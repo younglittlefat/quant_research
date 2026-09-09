@@ -1,0 +1,27 @@
+{
+  "legacy_commit": "58f8869aa60aec5fae222c26fca166a623e7232c",
+  "files": [
+    {
+      "source": "D:\\git\\backtesting\\common\\daily_signal_execution_policy.py",
+      "source_sha256": "8cc1619688f55315f8199b4056568b506e02adb0700174900ca82219c72c7889",
+      "target": "src\\quant_research\\markets\\execution_policy.py",
+      "initial_target_sha256": "4f44c266ec3741c755b29ef03c5b31b6be523d3abee1e271d40b562a5cb5c4d5",
+      "changes": "package import rewritten; market logic initially preserved"
+    },
+    {
+      "source": "D:\\git\\backtesting\\scripts\\research\\adaptive_etf_rotation\\broad194_replay.py",
+      "source_sha256": "2c5d2fcef405870d2659fc79c35816020e5eb4f84f1b9bd145d3b06840c0d0b6",
+      "target": "src\\quant_research\\markets\\etf_account.py",
+      "initial_target_sha256": "101d5ad98cfc5ee979cd66270b9244dcbde378164cc658c1a0cdb7a7f0148a8d",
+      "changes": "package import rewritten; market logic initially preserved"
+    },
+    {
+      "source": "D:\\git\\backtesting\\scripts\\research\\bank_fire_cashflow\\fire_iter39_account.py",
+      "source_sha256": "393103fd43a77b9591c21a28a6963e5441532c7ce0be8b23286fb1651778060b",
+      "target": "src\\quant_research\\markets\\cash_account.py",
+      "initial_target_sha256": "f76355b02126b8d7ead8fbb39fda4e9f2bee0c0100f181d70fbc724d2f0ed606",
+      "changes": "package import rewritten; market logic initially preserved"
+    }
+  ],
+  "license": "AGPL-3.0-or-later; original license retained"
+}

@@ -1,0 +1,82 @@
+"""Lane-owned orchestration; the runner consumes this small interface."""
+from pathlib import Path
+import pandas as pd
+from quant_research.adapters.storage import Snapshot
+from quant_research.adapters.market_inputs import load_stock_market,load_fire_market,add_government_funds
+from quant_research.markets import etf_account,cash_account
+from quant_research.markets.book import TargetPolicy
+from quant_research.core.audit import audit_cash_account,audit_etf_account
+from quant_research.core.source_audit import cash_sources,etf_sources
+from . import etf,stocks
+from .definitions import experiments,keys
+
+
+class Context:
+    def __init__(self,root):
+        self.root=Path(root);self.snapshots={};self.objects={}
+    def snapshot(self,name):
+        if name not in self.snapshots:self.snapshots[name]=Snapshot(self.root/name)
+        return self.snapshots[name]
+    def get(self,name,factory):
+        if name not in self.objects:self.objects[name]=factory()
+        return self.objects[name]
+
+
+class ETFResearch:
+    def __init__(self,lane,context):
+        self.lane=lane;self.context=context;self.is_fire=False
+        self.snapshot=context.snapshot('etf')
+        self.inputs=context.get('etf_inputs',lambda:etf.build(self.snapshot))
+        self.specs=experiments(lane);self.keys=keys(lane)
+        self.sources={'etf':self.snapshot.identity}
+    def targets(self,key,direction):
+        t,d,r=etf.targets(self.inputs,self.lane,key,direction=direction)
+        return t,{'decisions':d,'receipt':r}
+    def replay(self,targets,details,*,cost,delay,withdrawal,account_id):
+        quotes={k:v.reindex(index=targets.index,columns=targets.columns) for k,v in self.inputs['quotes'].items()}
+        dividends,splits,basis=etf.actions(self.snapshot,list(targets.columns))
+        dividends=dividends[pd.to_datetime(dividends.record_date).isin(targets.index)].copy()
+        splits=[e for e in splits if pd.Timestamp(e['record_date']) in targets.index and pd.Timestamp(e['effective_date']) in targets.index]
+        result=etf_account.replay_account(targets,quotes,dividends=dividends,split_events=splits,dividend_share_actions=basis,
+                 item_id=account_id,cost_bps=20 if cost>1 else 5,target_event_dates=details['decisions'],initial_cash=50000.,execution_lag=delay)
+        audit=audit_etf_account(result,targets,quotes,initial_cash=50000.)
+        audit['sources']=etf_sources(result,dividends,splits,basis)
+        for table in result.values():
+            if isinstance(table,pd.DataFrame) and 'split_ratio' in table:table['split_ratio']=table['split_ratio'].astype('string')
+        result['frozen_targets']=targets.rename_axis('formation_date').reset_index()
+        result['formation_receipt']=details['receipt']
+        return result,audit
+
+
+class StockResearch:
+    def __init__(self,lane,context):
+        self.lane=lane;self.context=context;self.is_fire=lane=='bank_fire_cashflow'
+        self.snapshot=context.snapshot('stocks')
+        stock_market=context.get('stock_market',lambda:load_stock_market(self.snapshot))
+        self.features=context.get('stock_features',lambda:stocks.build(self.snapshot,stock_market.calendar))
+        self.market=stock_market
+        self.sources={'stocks':self.snapshot.identity}
+        if self.is_fire:
+            fire_snapshot=context.snapshot('fire')
+            fire_market=context.get('fire_market',lambda:load_fire_market(fire_snapshot))
+            self.market=context.get('extended_fire_market',lambda:add_government_funds(stock_market,fire_market))
+            self.sources['fire']=fire_snapshot.identity
+        self.specs=experiments(lane);self.keys=keys(lane)
+    def targets(self,key,direction):
+        t,r=stocks.targets(self.features,self.lane,key,direction=direction,end='2025-12-31' if self.is_fire else '2026-09-08')
+        return t,{'receipt':r,'decisions':pd.DatetimeIndex(r.formation_date)}
+    def replay(self,targets,details,*,cost,delay,withdrawal,account_id):
+        result=cash_account.replay(self.market,TargetPolicy(targets,slot_limit=14 if self.is_fire else 12),initial_cash=50000.,
+                 start='2022-01-04',end='2025-12-31' if self.is_fire else '2026-09-08',cost_multiple=cost,withdrawal=withdrawal,delay=delay)
+        audit=audit_cash_account(result,initial_cash=50000.)
+        audit['sources']=cash_sources(result,self.market,cost_multiple=cost)
+        result['frozen_targets']=targets;result['formation_receipt']=details['receipt']
+        return result,audit
+
+
+REGISTRY={
+    'adaptive_etf_rotation':ETFResearch,
+    'trend_following':ETFResearch,
+    'bank_fire_cashflow':StockResearch,
+    'equity_market_neutral':StockResearch,
+}

@@ -1,0 +1,9 @@
+# Versions used for the initial 0.1.0 replay; Python 3.10.19 on Windows x64.
+numpy==2.2.6
+pandas==2.3.3
+pyarrow==25.0.1
+scipy==1.15.3
+python-dateutil==2.9.0.post0
+pytz==2026.3.post1
+six==1.17.0
+tzdata==2026.3
