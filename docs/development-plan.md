@@ -89,3 +89,11 @@
 ## 恢复工作入口
 
 先读本文件与reports/initial-v1/README.md，再看Git状态。初版研究已完成；有效输入/运行均为v2，不能把旧v1受影响账户再当最终证据。后续从decision_index及重开条件开始，不重置历史样本资格。保留归档的冻结字节，新研究使用新身份。
+
+## 2026-09-10 / 主干整理、可发现性和复盘深度复核
+
+- 按用户要求检查Git：新工程最初直接初始化在D:/git/quant-research，只有codex/initial-framework，无main且无附加worktree。已将52c5a93确立到main，验证包含关系后删除开发分支；worktree prune检查没有额外清理对象，保留唯一主工作区和证据归档。
+- 增加docs/agent-handoff.md与只读tools/research_status.py，在AGENTS/README挂接。查询直接读取已提交的research_summary/decision_index，不维护第二套结论。全量、单lane、单子项、未知子项和矛盾筛选五项命令检查通过。
+- 再次检查真实复盘：60目录、180窗口、9166段汇总均存在，但缺少完整信号状态/排名、买卖依据、退出后路径和反事实辨识。已修正「逐项复盘」深度表述，新增docs/deep-review-plan.md；第二轮深度复盘尚未执行。
+- 代码审查并单独复现新增P0：已完成result存在但账户manifest全缺失时，CLI仍可能显示verified checkpoint。真实60项账户未改；全量审计证据保留。该入口漏洞尚未修复，下一版需要完整性阻断及回归验证。
+- 本次仅修改接手/评审文档和只读查询工具，冻结计算src未变；主干整理与复盘计划不是新的研究轮次，未改生产或旧工程状态，未使用subagent。

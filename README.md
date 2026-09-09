@@ -9,6 +9,7 @@
 - [迁移、研究与验收合同](docs/migration-contract.md)
 - [研究结论与实操改进](reports/initial-v1/README.md)
 - [五项架构验收](docs/architecture-acceptance.md)
+- [其他 agent 速查与接手](docs/agent-handoff.md) / [深度复盘现状与计划](docs/deep-review-plan.md)
 - [数据准入](docs/data-access.md) / [归档与复现](docs/reproducibility.md)
 
 ## 开始使用
@@ -37,6 +38,8 @@ python -m venv .venv
 ```
 
 该已关闭/观察定义在无新证据时返回退出码 2。精确 key 见 decision_index.json；新 key 仍需语义检索。当前检查是独立工具，尚未强制接入运行器。
+
+快速查看四 lane 或单个子项，可用只读工具 `python tools/research_status.py` 或 `python tools/research_status.py --item F40-04`。它直接读已提交的汇总与决策，明确区分标准化诊断和尚未完成的完整深度复盘。
 
 ## 实现与边界
 

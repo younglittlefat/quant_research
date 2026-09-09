@@ -3,6 +3,7 @@
 本工程承载独立量化研究框架。项目知识、开发进展和研究证据保存在本工程；父目录中的通用记忆与社交工作流不作为本项目开发流程。
 
 - 本次初版由主 agent 亲自完成，禁止 subagent 或委托研究。
+- 查询研究结论或接手 lane，先读 `docs/agent-handoff.md`；可用 `python tools/research_status.py` 读取既有权威结果，无需先加载完整开发日志。
 - 开始或恢复工作先读 `docs/development-plan.md`；设计以 `docs/architecture.md` 为准。
 - 保留 backtesting 的科学边界、历史轮次与失败记忆；旧平台的目录、基类、报告格式通过迁移接口转换，不自动进入新内核。
 - 内核不得导入旧工程、数据库、调度器、Web API 或 Agent SDK。
@@ -14,3 +15,4 @@
 - 所有测试与结论绑定实际代码、配置和数据快照。发现旧结果错误时保留差异原因，不能为了数值一致复制错误。
 - 本任务授权研究、必要补录和初版 Git 提交；不包含实盘交易、生产信号变更或外部消息。
 
+初版已进入 main。结果发布名 initial-v1，有效执行与快照为 initial-v2 / snapshots-v2。已完成标准化诊断和部分重点机制讨论；完整第二轮深度复盘尚未完成，状态与范围见 docs/deep-review-plan.md。
