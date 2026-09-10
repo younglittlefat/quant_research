@@ -1,50 +1,30 @@
 # 研究速查与接手入口
 
-当前主干 main；初版研究提交 52c5a93778a584562a917212d564c614c7fda19e。后续文档/查询改进不改变该次冻结计算源码。
+main / 0.2.0，最新发布由reports/latest.json登记为second-pass-v1。四lane本轮编号仍为196/40/42/53，不宣称是独立演进的旧backtesting的全局最新轮次。
 
-以下轮次表示新工程初版发布，不宣称它们仍是正在独立演进的旧backtesting工程的全局最新轮次。
-
-**先看结论，再按子项定位证据。** 本页是导航，数值与决策的权威来源是 reports/initial-v1/research_summary.json、decision_index.json；叙述解释在 [研究总报告](../reports/initial-v1/README.md)。无需先阅读完整开发日志、旧平台 harness 或全部账户。
-
-| 用户名称 | Lane ID | 当前结果入口 |
-| --- | --- | --- |
-| 自适应 ETF | adaptive_etf_rotation | [iter196](../reports/initial-v1/adaptive_etf_rotation.md) |
-| FIRE | bank_fire_cashflow | [fire_iter40](../reports/initial-v1/bank_fire_cashflow.md) |
-| 趋势跟踪 | trend_following | [iter42](../reports/initial-v1/trend_following.md) |
-| 中大盘股 | equity_market_neutral | [EMN53](../reports/initial-v1/equity_market_neutral.md)；本轮为多头残差研究 |
-
-## 一条命令查询
-
-从新工程根目录执行，查询工具仅使用 Python 标准库，无需数据库或市场数据：
+先读[深度总报告](../reports/second-pass-v1/README.md)。标准库速查可从任何目录执行：
 
 ```powershell
-python tools/research_status.py
-python tools/research_status.py --lane bank_fire_cashflow
-python tools/research_status.py --item F40-04
+python D:/git/quant-research/tools/research_status.py
+python D:/git/quant-research/tools/research_status.py --item E53-04
+python D:/git/quant-research/tools/research_status.py --lane bank_fire_cashflow
 ```
 
-默认输出四 lane 的继承轮次、完成数、观察/关闭数量和报告路径；按子项输出原指标、决策、失败门槛、重开条件、账户身份及详细证据路径。工具只读取既有权威文件，不生成第二套结论。当前入口针对 initial-v1 发布，不会假装已自动发现尚未注册的后续轮次。
+| Lane | 深度报告 | 本次预算判断 |
+| --- | --- | --- |
+| adaptive_etf_rotation | [iter196](../reports/second-pass-v1/adaptive_etf_rotation.md) | 01/02/12观察，其余关闭 |
+| bank_fire_cashflow | [FIRE40](../reports/second-pass-v1/bank_fire_cashflow.md) | 04/13待修执行合同，其余关闭；原15项股债配置均不合格 |
+| trend_following | [iter42](../reports/second-pass-v1/trend_following.md) | 15项关闭，01/06冗余记忆合并 |
+| equity_market_neutral | [EMN53](../reports/second-pass-v1/equity_market_neutral.md) | 15项关闭；04持续性控制后仅0.36pp，12仅新机制线索 |
 
-## 去哪里查证
+数值权威来源是reports/initial-v1/research_summary.json的原生回测指标；最新专家判断与原标签并列保存在reports/second-pass-v1/decision_index.json。每项items/ID.md解释机制、支持/反证、五类微观场景和重开条件。速查直接读取注册发布；仅clone工程也能读结论。
 
-1. 经济判断：逐 lane Markdown、method_results.csv 和 decision_index.json。
-2. 逐项诊断：artifacts/review/initial-v1/子项ID 下的 review.json、episodes.json、instrument_pnl.parquet、holding_lifecycles.parquet。
-3. 原生账户：artifacts/runs/initial-v2/对应lane/items/子项ID/result.json 指向共享 _accounts 中的目标、订单、持仓、现金、分红及净值。有效快照为 artifacts/snapshots-v2。
-4. 归档与恢复：reports/initial-v1/archive_manifest.json 和 [复现说明](reproducibility.md)。代码/摘要在 Git；完整市场数据和账户不在 Git。仅 clone 工程的 agent 可以查结论，逐笔验证还需恢复归档。
+详细路径为artifacts/review/second-pass-v1/ID：summary、decision_trace、candidate/control_lifecycles、daily_attribution、五类窗口全部订单/持仓/形成信息。窗口案例的真实入场形成时刻已核对，不能拿窗口前随手找到的排名冒充买入原因。微观极值是收盘资产路径，盘中真实MFE/MAE不可观察；不足尾端的1/5/20/60日路径为缺失。
 
-查询返回的 present 只说明文件存在，不证明哈希完整；正式复核使用源/账户审计。不要读取 initial-v1 执行中的三份旧 E53-08 账户作为最终结果，发行人重复分红已由 initial-v2 替代。
+原生账户仍在artifacts/runs/initial-v2，来源是snapshots-v2；原0.1.0 wheel负责历史重现。snapshots-v3修正新增两组发行人权益，270个原现金账户经540次登记持仓检查证明不受影响。新研究不能换目录重开旧公式；runner已强制执行负结果准入，重开须有真实证据和机制审查。新版本恢复时缺少manifest、表、哈希不符或角色缺失都会拒绝。
 
-已知恢复入口缺陷：已完成result的账户manifest缺失时，CLI可能仍显示verified checkpoint；缺失恢复要以完整性审计为准。该路径已单独复现，尚未修复，详见架构验收中的新增P0。
+全部60项完成本次深度复盘；3观察、2执行阻塞、55关闭、0统计/部署晋级。当前修订财报不能恢复首发PIT；所有历史样本已重复查看。FIRE国债未成交、现金储备过大；EMN是多头残差，beta接近1。观察/深度完成不是科学通过。
 
-## 接手时必须保留的结论边界
+正式完整性检查用tools/final_audit.py及发布验证回执；速查中的present只说明文件存在。归档位置、增量关系和清理清单见[恢复说明](reproducibility.md)。后续研究方向及停止规则见[下一步合同](../reports/second-pass-v1/next-contracts.md)。
 
-- 所有研究是重复使用历史的探索；当前供应商财务版本不能当作已恢复首发 PIT。
-- 观察项不代表通过统计或部署门槛；不得把匹配研究控制当作原部署 Base。
-- FIRE 国债配置未满足最小交易单位；本轮现金账户表现不能证明计划中的股债比例已经落地。
-- ETF 冻结文案「收盘前」与代码23:59截止不同，本轮按晚间形成、次日开盘解释。
-- 已完成全量账户审计、标准化诊断和部分重点机制分析，**尚未完成60项逐项深度机制复盘**。计划见 [深度复盘计划](deep-review-plan.md)。
-- 新研究先查询关闭/观察定义及重开理由；check_research_memory.py 是独立检查工具，直接CLI尚未强制调用。
-
-## 其他工程中的 agent
-
-新工程内的 AGENTS.md 已指向本入口。本机其他工程的 agent 可通过绝对路径 D:/git/quant-research/docs/agent-handoff.md 接手；未访问该路径时，不会自动知道新框架结果。旧 backtesting 的 MySQL current-state/公共 reader 尚未发布这四个新轮次；不能说它们已经能从旧入口自动速查。本次未向其他 agent 发送消息，也未修改旧系统状态。
+本机其他工程的agent可直接访问本页绝对路径；未读取本页时不会自动知晓。旧backtesting的MySQL公共reader未写入本轮结果，本次未修改旧状态或向其他agent发消息。新工程AGENTS已路由本入口，无需先加载旧平台harness。

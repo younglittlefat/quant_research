@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 
 from quant_research.core.experiment import EvidenceError
+from quant_research.core.admission import DecisionClock
 
 
 @dataclass
@@ -81,7 +82,9 @@ class CashMarket:
 
 class TargetPolicy:
     """Frozen formation targets; no trades between explicit decision dates."""
-    def __init__(self, targets: pd.DataFrame, *, slot_limit=100000):
+    def __init__(self, targets: pd.DataFrame, *, slot_limit=100000, clock=None):
+        self.clock = clock or DecisionClock()
+        self.clock.require_native_open()
         self.slot_limit = slot_limit
         frame = targets.copy()
         frame["formation_date"] = pd.to_datetime(frame.formation_date)
@@ -89,15 +92,14 @@ class TargetPolicy:
             raise EvidenceError("signal", "duplicate formation target")
         if not np.isfinite(frame.target_weight).all() or frame.target_weight.lt(0).any() or frame.groupby("formation_date").target_weight.sum().gt(1+1e-9).any():
             raise EvidenceError("signal", "invalid long-only target weights")
-        if "available_at" in frame and (pd.to_datetime(frame.available_at) > frame.formation_date+pd.Timedelta(hours=23, minutes=59)).any():
+        if "available_at" in frame and (self.clock.publications(frame.available_at) > self.clock.at(frame.formation_date)).any():
             raise EvidenceError("timing", "target uses information after formation")
         self.groups = {day: g.sort_values(["target_weight", "ts_code"], ascending=[False, True]) for day, g in frame.groupby("formation_date")}
 
     def requests(self, formation, day, quantities):
         if formation not in self.groups:
             return {}
-        if not formation < day:
-            raise EvidenceError("timing", "cash-security decision must precede execution", formation=str(formation), execution=str(day))
+        self.clock.check_execution(formation, day)
         group = self.groups[formation]
         requests = {r.ts_code: {"target_weight": float(r.target_weight), "priority": i, "reason": "frozen_formation"} for i, r in enumerate(group.itertuples())}
         for code in quantities:
@@ -107,4 +109,3 @@ class TargetPolicy:
 
     def on_fill(self, code, day, filled, quantity):
         return None
-

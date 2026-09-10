@@ -2,12 +2,12 @@
 
 独立的量化研究框架：以较少的公共概念，把研究假设转成可复现、可比较、可追溯的证据。
 
-版本 0.1.0。自适应 ETF iter196、FIRE40、趋势42、中大盘 EMN53 各完成 15 个子项，共 60 项；6 项仅保留观察，0 项满足完整晋级要求。四条研究流程已在独立工程运行。旧系统数据采集桥接位于 tools，安装包及冻结快照回放不依赖旧工程。
+版本0.2.0。自适应ETF iter196、FIRE40、趋势42、中大盘EMN53各15项，已完成60项深度机制卡及300段双账户交易链路。最新结论为3项观察、2项待修执行合同、55项关闭；统计/部署晋级均0。旧数据采集桥接位于tools，安装包与冻结回放不依赖旧工程。
 
 - [开发计划与进展](docs/development-plan.md)
 - [架构与设计决策](docs/architecture.md)
 - [迁移、研究与验收合同](docs/migration-contract.md)
-- [研究结论与实操改进](reports/initial-v1/README.md)
+- [四lane深度复盘与实操改进](reports/second-pass-v1/README.md)
 - [五项架构验收](docs/architecture-acceptance.md)
 - [其他 agent 速查与接手](docs/agent-handoff.md) / [深度复盘现状与计划](docs/deep-review-plan.md)
 - [数据准入](docs/data-access.md) / [归档与复现](docs/reproducibility.md)
@@ -23,13 +23,21 @@ python -m venv .venv
 ./.venv/Scripts/python.exe examples/first_research.py
 ```
 
-示例是合成分红核算，不需要外部数据。真实回放需要先按归档说明恢复快照：
+示例是合成分红核算，不需要外部数据。查询结论只需标准库：
 
 ```powershell
-./.venv/Scripts/quant-research.exe run --lane all --snapshots artifacts/snapshots-v2 --out artifacts/runs/initial-v2
+python tools/research_status.py
+python tools/research_status.py --item E53-04
 ```
 
-已有结果会校验哈希并读回；如需全部重新计算，将 --out 指向新的空目录。来源或代码改变而仍使用旧目录，冻结检查会拒绝。--lane 也可选 adaptive_etf_rotation、bank_fire_cashflow、trend_following、equity_market_neutral；--limit 1 可检查首项，不能将部分执行计为整轮完成。
+历史审查和新研究分开。以下检查旧账户，或隔离当前源码使用原0.1.0 wheel重放5个代表案例；需先恢复旧归档的snapshots-v2、initial-v2和wheel。
+
+```powershell
+./.venv/Scripts/python.exe tools/final_audit.py
+./.venv/Scripts/python.exe -S tools/independent_replay.py --output reports/second-pass-v1/independent_replay.json
+```
+
+0.2.0不能冒用0.1.0旧计划继续运行。新研究先更新lane定义并说明实质差异，然后使用新输出目录、snapshots-v3及`--reopening`指向逐项重开合同；直接调用runner也会查重。同公式新目录不构成新证据。CLI支持`--initial-cash`，但原FIRE 50,000元的必需国债配置会被拒绝。
 
 全新研究前先查旧结论，例如：
 
@@ -37,14 +45,14 @@ python -m venv .venv
 ./.venv/Scripts/python.exe tools/check_research_memory.py --formula 'equity_market_neutral:research_productivity:native-v1'
 ```
 
-该已关闭/观察定义在无新证据时返回退出码 2。精确 key 见 decision_index.json；新 key 仍需语义检索。当前检查是独立工具，尚未强制接入运行器。
+该已关闭定义在无新证据时返回退出码2。重开合同要求change_type、explanation、mechanism_review和真实文件path/sha256的evidence_refs；同key或同公式改名都会阻断，阈值文字变动仍须人工审查，不声称自动识别经济新颖性。
 
-快速查看四 lane 或单个子项，可用只读工具 `python tools/research_status.py` 或 `python tools/research_status.py --item F40-04`。它直接读已提交的汇总与决策，明确区分标准化诊断和尚未完成的完整深度复盘。
+速查由reports/latest.json选择发布，原指标、原判断与本次深度判断同时保留。仅clone代码也能读60项结论；逐笔验证需恢复证据。
 
 ## 实现与边界
 
 core 管实验身份、比较及独立审计；markets 管原生现金/ETF 核算；lanes 管公式、目标与约束；adapters 管快照和持久化；CLI/runner 顺序执行。未复制旧 harness、平台发布和调度依赖。
 
-已验证 396 份账户的 3,312 张表，11 项测试、6 个原生 Base 对账和 5 个独立安装包重放均通过。财务首发版本、FIRE 整数手配置、晚间形成合同表达及负结果自动准入等限制见报告。本轮未替换生产信号。
+本次再次核验396份旧账户的3312张表、180组目标和5份新版原生账户数值。缺失checkpoint、时点、重复权益、必需配置和负结果准入已修复；5份旧wheel隔离复现通过。发布测试与恢复记录见reports/second-pass-v1。财务首发版本、日频执行和FIRE原合同不合格等限制保留；未替换生产信号。
 
 部分原生市场代码继承 AGPL-3.0-or-later 许可，见 LICENSE.md 与 docs/migration-source-manifest.json。

@@ -5,7 +5,8 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE = ROOT / 'reports/initial-v1'
+REGISTRATION = json.loads((ROOT/'reports/latest.json').read_text(encoding='utf-8'))
+RELEASE = ROOT / 'reports' / REGISTRATION['release']
 
 
 def read(path):
@@ -23,13 +24,13 @@ def lookup(lane=None, item=None):
     if not selected:
         raise ValueError('No matching research item')
     output = {
-        'release': 'initial-v1', 'effective_run': 'initial-v2',
+        'release': REGISTRATION['release'], 'effective_run': REGISTRATION['effective_run'],
         'evidence_stage': 'historical_exploration',
-        'review_depth': 'standardized_diagnostics_and_selected_mechanism_discussion',
-        'full_deep_review_completed': False,
+        'review_depth': summary['review_depth'],
+        'full_deep_review_completed': summary['full_deep_review_completed'],
         'handoff': str(ROOT / 'docs/agent-handoff.md'),
         'deep_review_plan': str(ROOT / 'docs/deep-review-plan.md'),
-        'post_release_audit': str(RELEASE / 'post_initial_audit.json'),
+        'post_release_audit': str(RELEASE / 'historical_audit/verification_summary.json'),
         'availability_scope': 'File existence only; not a replacement for hash/integrity audit.',
     }
     if item:
@@ -39,6 +40,12 @@ def lookup(lane=None, item=None):
         output['item'] = row
         output['decision'] = decision
         output['local_detail'] = {'path': str(detail), 'present': detail.is_file()}
+        deep = next(s for s in read(RELEASE/'deep_evidence.json')['items'] if s['item_id']==item)
+        output['deep_diagnostics'] = {k:deep[k] for k in ['net_active_pnl_cny','fixed_fill_gross_active_pnl_cny','fee_tax_saving_cny','candidate','control','cashflow'] if k in deep}
+        output['deep_diagnostics']['basis'] = 'Historical fixed-fill attribution; not a new investable zero-cost account.'
+        output['additional_diagnostic_comparisons'] = [
+            {'question':'persistent matched control','comparison':d['comparison'],'scope':d['scope']}
+            for d in read(RELEASE/'persistence_diagnostic.json') if d['item']==item]
     else:
         output['lanes'] = []
         for name, stats in summary['lanes'].items():
@@ -47,7 +54,8 @@ def lookup(lane=None, item=None):
             lane_rows = [r for r in selected if r['lane'] == name]
             output['lanes'].append({
                 'lane': name, **stats,
-                'watch_items': [r['item_id'] for r in lane_rows if r['economic_pass']],
+                'watch_items': [r['item_id'] for r in lane_rows if r['decision']=='watch_insufficient_evidence'],
+                'blocked_execution_items': [r['item_id'] for r in lane_rows if r['decision']=='blocked_execution_contract'],
                 'closed_exact_designs': sum(r['decision'] == 'close_exact_design' for r in lane_rows),
                 'report': str(RELEASE / (name + '.md')),
             })

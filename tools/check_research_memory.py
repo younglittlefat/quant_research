@@ -17,7 +17,9 @@ def check(index,formula_key,*,new_evidence=None):
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--index',type=Path,default=Path(__file__).resolve().parents[1]/'reports/initial-v1/decision_index.json');p.add_argument('--formula',required=True);p.add_argument('--new-evidence')
+    root=Path(__file__).resolve().parents[1]
+    release=json.loads((root/'reports/latest.json').read_text(encoding='utf-8'))['release']
+    p=argparse.ArgumentParser();p.add_argument('--index',type=Path,default=root/'reports'/release/'decision_index.json');p.add_argument('--formula',required=True);p.add_argument('--new-evidence')
     a=p.parse_args();result=check(json.loads(a.index.read_text(encoding='utf-8')),a.formula,new_evidence=a.new_evidence)
     print(json.dumps(result,ensure_ascii=False,indent=2))
     raise SystemExit(2 if result['status'].startswith('blocked') else 0)

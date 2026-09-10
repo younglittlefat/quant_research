@@ -5,21 +5,26 @@ from quant_research.core.experiment import EvidenceError
 from quant_research.adapters.storage import Snapshot, read_json
 from quant_research.markets.etf_account import DIVIDEND_COLUMNS
 from .definitions import keys
+from quant_research.core.admission import DecisionClock
 
 
-def align_available(frame, calendar, field, code=None):
+def align_available(frame, calendar, field, code=None, *, clock=None):
+    clock = clock or DecisionClock()
     f=frame if code is None else frame[frame.ts_code.eq(code)]
     f=f[['available_at',field]].dropna().copy()
-    f['available_at']=pd.to_datetime(f.available_at)
+    f['available_at']=clock.publications(f.available_at)
     f=f.sort_values('available_at').drop_duplicates('available_at',keep='last')
-    left=pd.DataFrame({'cutoff':calendar+pd.Timedelta(hours=23,minutes=59)})
+    left=pd.DataFrame({'cutoff':clock.at(calendar)})
     out=pd.merge_asof(left,f,left_on='cutoff',right_on='available_at',direction='backward')
     # A quote or publication gap never receives an infinite forward-fill license.
     stale=(out.cutoff-out.available_at)>pd.Timedelta(days=100 if field=='pmi' else 10)
     return pd.Series(out[field].mask(stale).to_numpy(float),index=calendar)
 
 
-def build(snapshot:Snapshot):
+def build(snapshot:Snapshot, *, clock=None):
+    clock = clock or DecisionClock()
+    # Every source alignment in this build uses the declared decision clock.
+    align = lambda frame, calendar, field, code=None: align_available(frame, calendar, field, code, clock=clock)
     q=snapshot.table('etf_quotes').copy()
     q.trade_date=pd.to_datetime(q.trade_date)
     calendar=pd.DatetimeIndex(sorted(q.trade_date.unique()))
@@ -43,28 +48,28 @@ def build(snapshot:Snapshot):
     cyclical.update({k:-1. for k in ['healthcare','medical','consumption','cn_dividend','govt_10y']})
     real={k:1. for k in ['gold','coal','steel','metal_equity','soymeal_futures','energy_chem_futures','industrial_futures']}
     sh=snapshot.table('shibor')
-    rate=align_available(sh,calendar,'rate_1w')
-    slope=align_available(sh,calendar,'rate_3m')-align_available(sh,calendar,'rate_on')
+    rate=align(sh,calendar,'rate_1w')
+    slope=align(sh,calendar,'rate_3m')-align(sh,calendar,'rate_on')
     features['funding_duration']=expose(slope,duration)
     features['funding_liquidity']=np.log(adv).sub(np.log(adv).mean(axis=1),axis=0).mul(rate.diff(20),axis=0)
     val=snapshot.table('valuation')
     features['valuation_rotation']=pd.DataFrame(0.,index=calendar,columns=codes)
     for benchmark,fams in {'000016.SH':['cn_large50'], '000300.SH':['cn_large300','cn_dividend'], '000905.SH':['cn_mid500']}.items():
-        pe=align_available(val,calendar,'pe_ttm',benchmark)
+        pe=align(val,calendar,'pe_ttm',benchmark)
         for c in codes:
             if family[c] in fams: features['valuation_rotation'][c]=1/pe.where(pe>0)
     tr=snapshot.table('treasury')
-    inflation=align_available(tr,calendar,'breakeven_10y').diff(20)
-    real_rate=align_available(tr,calendar,'y10_real').diff(20)
+    inflation=align(tr,calendar,'breakeven_10y').diff(20)
+    real_rate=align(tr,calendar,'y10_real').diff(20)
     features['inflation_real']=expose(inflation,real)
-    features['demand_cycle']=expose(align_available(snapshot.table('pmi_initial'),calendar,'pmi')-50,cyclical)
+    features['demand_cycle']=expose(align(snapshot.table('pmi_initial'),calendar,'pmi')-50,cyclical)
     margin=snapshot.table('margin')
-    credit=(align_available(margin,calendar,'rzmre')-align_available(margin,calendar,'rzche')).rolling(20).sum()/align_available(margin,calendar,'rzye')
+    credit=(align(margin,calendar,'rzmre')-align(margin,calendar,'rzche')).rolling(20).sum()/align(margin,calendar,'rzye')
     features['credit_absorption']=expose(credit,{'broker':1.,'bank':.5,**{k:.25 for k in domestic if k not in ['broker','bank']}})
     fx=snapshot.table('fx')
     features['currency_translation']=pd.DataFrame(0.,index=calendar,columns=codes)
     for currency,fams,sign in [('EURUSD.FXCM',['de_equity','fr_equity'],1),('USDJPY.FXCM',['jp_equity'],-1)]:
-        value=align_available(fx,calendar,'mid_close',currency).pct_change(20,fill_method=None)*sign
+        value=align(fx,calendar,'mid_close',currency).pct_change(20,fill_method=None)*sign
         for c in codes:
             if family[c] in fams: features['currency_translation'][c]=value
     shares=snapshot.table('shares')
@@ -72,14 +77,14 @@ def build(snapshot:Snapshot):
     for c in codes:
         observed=shares[shares.ts_code.eq(c)].dropna(subset=['flow_fraction']).copy()
         # Count a published creation fraction once, at its first available close.
-        positions=calendar.searchsorted(pd.to_datetime(observed.available_at).dt.normalize(),side='left')
+        positions=clock.at(calendar).searchsorted(clock.publications(observed.available_at),side='left')
         observed=observed[positions<len(calendar)].copy()
         observed['session']=calendar[positions[positions<len(calendar)]]
         values=observed.groupby('session').flow_fraction.sum()
         flow[c]=values.reindex(calendar,fill_value=0.)
-        freshness=align_available(shares,calendar,'flow_fraction',c).notna()
+        freshness=align(shares,calendar,'flow_fraction',c).notna()
         flow[c]=flow[c].where(freshness)
-    nav=pd.DataFrame({c:align_available(shares,calendar,'nav',c) for c in codes})
+    nav=pd.DataFrame({c:align(shares,calendar,'nav',c) for c in codes})
     flow20=flow.rolling(20,min_periods=15).sum()
     r20=total/total.shift(20)-1
     features['creation_diffusion']=flow20
@@ -90,7 +95,7 @@ def build(snapshot:Snapshot):
         f=shares[shares.ts_code.eq(c)].copy()
         f.trade_date=pd.to_datetime(f.trade_date)
         f['discount']=-((f.trade_date.map(pivot('raw_close')[c])/f.nav)-1)
-        discount[c]=align_available(f,calendar,'discount')
+        discount[c]=align(f,calendar,'discount')
         if family[c] in ['de_equity','fr_equity','us_equity','jp_equity','hk_equity']: discount[c]=0.
     features['nav_dislocation']=discount
     producer=r20.loc[:,family.isin(['metal_equity','steel','coal']).to_numpy()].mean(axis=1)
@@ -112,7 +117,7 @@ def build(snapshot:Snapshot):
         for event in declarations:
             if event['ts_code']==c:
                 f['normalized_nav']*=np.where(f.trade_date>=pd.Timestamp(event['effective_date']),float(event['ratio']),1.)
-        native_nav[c]=align_available(f,calendar,'normalized_nav')
+        native_nav[c]=align(f,calendar,'normalized_nav')
     features.update({
         'creation_confirmation':flow20,'redemption_resilience':features['redemption_absorption'],
         'nav_trend_confirmation':native_nav.pct_change(20,fill_method=None),

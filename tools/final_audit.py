@@ -5,13 +5,15 @@ import json
 import platform
 import sys
 import time
+import argparse
+import hashlib
+import zipfile
 
 import numpy as np
 import pandas as pd
 
 from quant_research.adapters.storage import Snapshot, RunStore, read_json, write_json
 from quant_research.core.experiment import canonical_hash
-from quant_research.runner import code_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN = ROOT / 'artifacts/runs/initial-v2'
@@ -19,6 +21,15 @@ OUT = ROOT / 'reports/initial-v1'
 
 
 def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--output',type=Path,default=ROOT/'reports/second-pass-v1/historical_audit')
+    args=parser.parse_args()
+    out=args.output
+    wheel=ROOT/'dist/quant_research-0.1.0-py3-none-any.whl'
+    assert hashlib.sha256(wheel.read_bytes()).hexdigest()=='8c5d61502769f69fad90b454d6ec3e1222a23bd2952a701612e7f1894d38485e'
+    with zipfile.ZipFile(wheel) as z:
+        frozen_code={n.removeprefix('quant_research/'):hashlib.sha256(z.read(n)).hexdigest()
+                     for n in z.namelist() if n.startswith('quant_research/') and n.endswith('.py')}
     start = time.perf_counter()
     sources = {name: Snapshot(ROOT / 'artifacts/snapshots-v2' / name).identity
                for name in ['etf', 'stocks', 'fire']}
@@ -30,9 +41,9 @@ def main():
     audit_kinds = Counter()
     for aid, ref in refs.items():
         assert canonical_hash(ref['identity']) == aid
-        assert ref['identity']['code_files'] == code_identity()
+        assert ref['identity']['code_files'] == frozen_code
         assert all(sources[name] == value for name, value in ref['identity']['sources'].items())
-        tables, manifest = cache.load_account(aid, ref['identity'])
+        tables, manifest = cache.load_account(aid, ref['identity'],required=True)
         assert manifest['audit'] == ref['audit']
         for key, value in manifest['audit'].items():
             if isinstance(value, dict) and 'status' in value:
@@ -44,6 +55,7 @@ def main():
         assert canonical_hash(plan) == r['plan_id']
         assert r['status'] == 'completed' and not r['deployment_allowed']
         assert r['design'] in plan['experiments']
+        assert set(r['accounts'])==set(plan['roles'])
 
     correlation = {}
     for lane in sorted({r['design']['lane'] for r in results}):
@@ -119,6 +131,7 @@ def main():
         'completed_items': len(results), 'account_roles': sum(len(r['accounts']) for r in results),
         'unique_final_accounts': len(refs), 'verified_tables': table_count, 'verified_table_rows': row_count,
         'source_identities': sources, 'code_identity_exact': True,
+        'code_comparison_basis':'archived 0.1.0 wheel, not evolving HEAD',
         'account_audit_status_counts': {str(k): v for k, v in audit_kinds.items()},
         'source_correction': {'affected_replayed': len(corrections), 'proved_unaffected_reused': 267,
                               'single_entitlement_verified': True},
@@ -129,10 +142,10 @@ def main():
         'runtime': {'python': sys.version, 'platform': platform.platform(),
                     'numpy': np.__version__, 'pandas': pd.__version__},
         'elapsed_seconds': time.perf_counter() - start}
-    write_json(OUT / 'verification_summary.json', summary)
-    write_json(OUT / 'mechanism_dependence.json', correlation)
-    write_json(OUT / 'fire_execution_feasibility.json', fire_execution)
-    write_json(ROOT / 'artifacts/verification/corrected_entitlement_audit.json', corrections)
+    write_json(out / 'verification_summary.json', summary)
+    write_json(out / 'mechanism_dependence.json', correlation)
+    write_json(out / 'fire_execution_feasibility.json', fire_execution)
+    write_json(out / 'corrected_entitlement_audit.json', corrections)
     print(json.dumps({k: v for k, v in summary.items() if k not in ['original_stages', 'independent_replay']}, ensure_ascii=False, indent=2))
     print('Fire bond filled orders:', sum(v['bond_filled_orders'] for v in fire_execution))
 

@@ -13,11 +13,8 @@ parser.add_argument('--output',type=Path,default=root/'artifacts/verification/in
 args=parser.parse_args()
 evidence_root=args.evidence_root.resolve()
 wheel=evidence_root/'dist/quant_research-0.1.0-py3-none-any.whl'
-package=root/'artifacts/verification/standalone_package'
-package.mkdir(parents=True,exist_ok=True)
-with zipfile.ZipFile(wheel) as z:z.extractall(package)
-sys.path.insert(0,str(root/'.venv/Lib/site-packages'))
-sys.path.insert(0,str(package))
+from frozen_runtime import activate
+wheel,package=activate(evidence_root)
 
 import pandas as pd
 import numpy as np

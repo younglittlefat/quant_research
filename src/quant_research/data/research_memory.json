@@ -1,0 +1,1720 @@
+{
+  "decisions": [
+    {
+      "account_id": "6325aafead17aaf34247021230857d6369b93ab3225bb8cdc81af0cc7508d4c3",
+      "decision": "watch_insufficient_evidence",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/A196-01/summary.json",
+      "detail_sha256": "952cf8ec1bfee5f083edd27644f7c70b2366329f37d8addd0d889ccf6072afb1",
+      "evidence": "reports/second-pass-v1/items/A196-01.md",
+      "expert_judgment": "收益和相对风险改善与防守配置一致，但实际投资比例只有约69%，相对控制88%，不能区分久期信息与现金降风险。2026年初明显错失上涨，说明它不是免费的保护。",
+      "failure_reasons": [
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "(SHIBOR 3m-ON) × government-duration exposure; 63-session risk-adjusted momentum plus one standardized driver; top 4; every 20 sessions",
+      "formula_key": "adaptive_etf_rotation:funding_duration:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "A196-01",
+      "lane": "adaptive_etf_rotation",
+      "next_step": "只保留观察。下一次应固定资本可成交性和事前风险预算，比较加入期限信息前后；不能追调SHIBOR期限或窗口。",
+      "previous_decision": "watch_insufficient_evidence",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "695cb28e8b14bdd6b13515292c8c4453f2654bba1f182ac0d252a3538bde6a9a",
+      "decision": "watch_insufficient_evidence",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/A196-02/summary.json",
+      "detail_sha256": "42ba4585a760b9ed4cdc055d608d9a32469850d396526701952499cf1d7452be",
+      "evidence": "reports/second-pass-v1/items/A196-02.md",
+      "expert_judgment": "毛主动收益为正且费用更高，不能把优势归于省手续费。但实际仓位97%超过控制88%，半导体等高流动性风险资产的配置也在变化，融资因果尚未识别。",
+      "failure_reasons": [
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "20-session SHIBOR 1w change × cross-sectional log ADV; 63-session risk-adjusted momentum plus one standardized driver; top 4; every 20 sessions",
+      "formula_key": "adaptive_etf_rotation:funding_liquidity:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "A196-02",
+      "lane": "adaptive_etf_rotation",
+      "next_step": "保留观察，先在同事前风险预算下验证流动性迁移，再谈预期收益；不扩大ETF名单寻找赢家。",
+      "previous_decision": "watch_insufficient_evidence",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "f02c385b29bc23f83f2c91a6d045234f80f7da9c456df561ab038115959d040e",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/A196-03/summary.json",
+      "detail_sha256": "963ebe54b0d6fb1506eb4273582a9ada680501876d46a8d580064f2437b8ffec",
+      "evidence": "reports/second-pass-v1/items/A196-03.md",
+      "expert_judgment": "持有更久、费用更低仍无法弥补毛主动亏损，低估值补偿没有转成这一持有周期的收益；跨族PE可比性也弱。",
+      "failure_reasons": [
+        "useful_return",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "inverse PE of corresponding domestic benchmark; 63-session risk-adjusted momentum plus one standardized driver; top 4; every 20 sessions",
+      "formula_key": "adaptive_etf_rotation:valuation_rotation:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "A196-03",
+      "lane": "adaptive_etf_rotation",
+      "next_step": "关闭精确定义；仅有更明确、可比的盈利预期或估值兑现机制才重开。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "d31f74563721a928a1af9e997eb58bb38474dad4aa12ca88e1e227d621bf6c1f",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/A196-04/summary.json",
+      "detail_sha256": "db65d73199d553d562d6c0dbef96487bf25451fc931c82328b9fab16b8cdff08",
+      "evidence": "reports/second-pass-v1/items/A196-04.md",
+      "expert_judgment": "毛收益和净收益均落后，风险加重，说明通胀预期变化与中国商品权益/期货载体利润并非稳定同向；不是一次费用问题。",
+      "failure_reasons": [
+        "useful_return",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "20-session US breakeven change × real-asset exposure; 63-session risk-adjusted momentum plus one standardized driver; top 4; every 20 sessions",
+      "formula_key": "adaptive_etf_rotation:inflation_real:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "A196-04",
+      "lane": "adaptive_etf_rotation",
+      "next_step": "关闭；重开需要明确各载体的需求、成本和期限传导，而非改20日长度。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "eb562bb4d2123302d98a6552c8642790f2c65d0b4d2241e3cb508e8319ecefac",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/A196-05/summary.json",
+      "detail_sha256": "74794c3a734047ab196abaf7091301859fa22352edd169702933d9e679281fda",
+      "evidence": "reports/second-pass-v1/items/A196-05.md",
+      "expert_judgment": "负毛主动收益大、回撤约40%，支持“景气水平已被价格反映或利润周期不同步”的反解释。初值PIT正确不能让宏观方向自动变成择时优势。",
+      "failure_reasons": [
+        "useful_return",
+        "volatility_noninferior",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "initial PMI minus 50 × cyclical-minus-defensive exposure; 63-session risk-adjusted momentum plus one standardized driver; top 4; every 20 sessions",
+      "formula_key": "adaptive_etf_rotation:demand_cycle:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "A196-05",
+      "lane": "adaptive_etf_rotation",
+      "next_step": "关闭水平阈值定义；不得把历史坏月拿来校准荣枯线。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "ef7d658f1f4385b6be0199491bb974a7e961b2952b3f89f6af3be582774b884d",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/A196-06/summary.json",
+      "detail_sha256": "1272dd0b94959e60c5d7c8c79c760e435f95c8cabe6118919ffe684a06e6fda9",
+      "evidence": "reports/second-pass-v1/items/A196-06.md",
+      "expert_judgment": "省略经济信息的控制更好，且费用增加；融资活跃可能是上涨的结果，不能从流量与价格共动推断领先信息。",
+      "failure_reasons": [
+        "useful_return",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "20-session net margin financing / balance × financial exposure; 63-session risk-adjusted momentum plus one standardized driver; top 4; every 20 sessions",
+      "formula_key": "adaptive_etf_rotation:credit_absorption:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "A196-06",
+      "lane": "adaptive_etf_rotation",
+      "next_step": "关闭；只有事前可辨别的融资约束冲击才值得另立机制。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "90741e0c7f6efba1b20c6af70123a0eb4934e45aef730a7bc7b7bf04d3171bec",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/A196-07/summary.json",
+      "detail_sha256": "8a61b23c4c2314fed1cd0a9bbd6491f389c40cd976913812e137628e4ce5cda9",
+      "evidence": "reports/second-pass-v1/items/A196-07.md",
+      "expert_judgment": "收益未覆盖新增摩擦；它不是完整人民币计价海外收益分解，也没有分开当地股价与人民币汇率。",
+      "failure_reasons": [
+        "useful_return",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "20-session local currency appreciation versus USD × regional exposure; 63-session risk-adjusted momentum plus one standardized driver; top 4; every 20 sessions",
+      "formula_key": "adaptive_etf_rotation:currency_translation:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "A196-07",
+      "lane": "adaptive_etf_rotation",
+      "next_step": "关闭本公式；完整币种收益分解属于新定义，不能宣称本轮已经测试所有海外汇率渠道。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "178e17f1e2c7661103749c3fcf29c0db4301b7a7e21721303cc5239154afba2f",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/A196-08/summary.json",
+      "detail_sha256": "3be5fb0975bb5562d810f4de76dedb9408e6794b9aee300edf0d1e79136167eb",
+      "evidence": "reports/second-pass-v1/items/A196-08.md",
+      "expert_judgment": "毛主动明显为负，支持申购追涨、套利创设或跨市场时差的反解释；基金份额增加本身不等于投资者未反映的买压。",
+      "failure_reasons": [
+        "useful_return",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "20-session sum of split-neutral fund creation fractions; 63-session risk-adjusted momentum plus one standardized driver; top 4; every 20 sessions",
+      "formula_key": "adaptive_etf_rotation:creation_diffusion:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "A196-08",
+      "lane": "adaptive_etf_rotation",
+      "next_step": "关闭日频20日累计定义；只有可公开复现的事件机制才重开。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "25f5886895a7ed444b87d3b86997398a6168f45329d053dc7ecc0cb20ccc205d",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/A196-09/summary.json",
+      "detail_sha256": "7a66f16a1074ce5e836704aa14a118d03e91294a1817cacc64768dc4350d2b07",
+      "evidence": "reports/second-pass-v1/items/A196-09.md",
+      "expert_judgment": "有正毛增益，但回撤恶化且费用增加；同一个正价格条件已经偏向强势资产，尚不能确认赎回提供了独立信息。",
+      "failure_reasons": [
+        "volatility_noninferior",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "negative fund flow × positive 20-session total return; 63-session risk-adjusted momentum plus one standardized driver; top 4; every 20 sessions",
+      "formula_key": "adaptive_etf_rotation:redemption_absorption:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "A196-09",
+      "lane": "adaptive_etf_rotation",
+      "next_step": "关闭精确定义；未来若重开必须与同趋势、同风险的价格控制比较。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "10640505ffeaeeef06f81f5f673c5c5774ad80994651201e234e53df49690d39",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/A196-10/summary.json",
+      "detail_sha256": "d6ae614b21a9fd16cf78a7a80c042c17d7396926a7f98534ff8f2e039fd7e234",
+      "evidence": "reports/second-pass-v1/items/A196-10.md",
+      "expert_judgment": "毛收益有利，但新增费用吞噬部分优势，净增益未到1个百分点；日频公布净值不代表次日开盘还能成交该价差。",
+      "failure_reasons": [
+        "useful_return",
+        "sharpe_uplift",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "negative market-price / available NAV dislocation, domestic funds only; 63-session risk-adjusted momentum plus one standardized driver; top 4; every 20 sessions",
+      "formula_key": "adaptive_etf_rotation:nav_dislocation:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "A196-10",
+      "lane": "adaptive_etf_rotation",
+      "next_step": "关闭；重开必须有可执行价差持续时间证据，不能直接套用日频净值。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "3b65afa0ae04e3625169a9ef8455603f738e6df3834bc465fd5fb08a9576d0e1",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/A196-11/summary.json",
+      "detail_sha256": "d20ab7be47eba30df44e0fcbe4ee52d4a911f29f5d6f73165666e784f8cd74cd",
+      "evidence": "reports/second-pass-v1/items/A196-11.md",
+      "expert_judgment": "毛收益为正但回撤较大，组合仍可能只是增加商品/周期权益暴露；不同产业链同时被一个差值驱动，利润方向不唯一。",
+      "failure_reasons": [
+        "volatility_noninferior",
+        "drawdown_noninferior",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "commodity-fund return minus producer-equity return × producer exposure; 63-session risk-adjusted momentum plus one standardized driver; top 4; every 20 sessions",
+      "formula_key": "adaptive_etf_rotation:upstream_transmission:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "A196-11",
+      "lane": "adaptive_etf_rotation",
+      "next_step": "关闭当前混合映射；只有事前明确的单产业投入产出传导可重开。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "0d41a3fbc6fd86030c1b779e69de23b928a52c4625624c036b693b3ff402b020",
+      "decision": "watch_insufficient_evidence",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/A196-12/summary.json",
+      "detail_sha256": "11aa5d639b29364eb2f9f20a1474197f3b9dbb8220e09766032f9f62a3c9017f",
+      "evidence": "reports/second-pass-v1/items/A196-12.md",
+      "expert_judgment": "约1.01万元固定成交毛主动收益说明不只是省费；但“低历史相关”没有约束组合内部商品共振。2026年5月煤炭被低相关加分推到第2，随后六月损失集中。",
+      "failure_reasons": [
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "negative 63-session correlation to domestic broad-equity return; 63-session risk-adjusted momentum plus one standardized driver; top 4; every 20 sessions",
+      "formula_key": "adaptive_etf_rotation:hedge_diversification:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "A196-12",
+      "lane": "adaptive_etf_rotation",
+      "next_step": "保留三条线索中最高优先级；先验证组合内部风险贡献和同风险部署Base比较，不能把六月坏窗用于调相关长度。",
+      "previous_decision": "watch_insufficient_evidence",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "e2c2ee4fbf5a2ccf1103bb8a0972030f138d0f36b61d4b6b51c6472706b8ed98",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/A196-13/summary.json",
+      "detail_sha256": "376a031fb58bf68ac53c37ef8c6bcbe06544b88f69d33930888a7762d567a5c4",
+      "evidence": "reports/second-pass-v1/items/A196-13.md",
+      "expert_judgment": "毛主动为负且交易费用最高的一组之一，支持注意力已经反映在价格、额外排序导致追逐热门的反解释。",
+      "failure_reasons": [
+        "useful_return",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "20-session log ADV growth times signed total return; 63-session risk-adjusted momentum plus one standardized driver; top 4; every 20 sessions",
+      "formula_key": "adaptive_etf_rotation:liquidity_attention:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "A196-13",
+      "lane": "adaptive_etf_rotation",
+      "next_step": "关闭；不能再把另一种成交量平滑计为新机制。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "2181aa567513f72244a0c05605d5ea8448c4e42b259891161824331963469a5a",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/A196-14/summary.json",
+      "detail_sha256": "153e370676d225f7dcca48144da4cc0bb81cec2156d9111d42a4328984feb667",
+      "evidence": "reports/second-pass-v1/items/A196-14.md",
+      "expert_judgment": "接近满仓且回撤约41%，应解释为高下行风险补偿尝试，不能把名称误读为防守因子；本次没有得到风险补偿。",
+      "failure_reasons": [
+        "useful_return",
+        "volatility_noninferior",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "negative mean of worst 20% returns over trailing 63 sessions; 63-session risk-adjusted momentum plus one standardized driver; top 4; every 20 sessions",
+      "formula_key": "adaptive_etf_rotation:downside_asymmetry:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "A196-14",
+      "lane": "adaptive_etf_rotation",
+      "next_step": "关闭并保留符号语义教训；若研究低尾部风险，必须明确反向经济假设和已有反向控制结果。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "883721134ea81c48dc022eb355d637258f5b6ea62cfe8ff0ac106e566e53f1ad",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/A196-15/summary.json",
+      "detail_sha256": "6dbebc872de423acb5f32b31561edbe80286dd371f98e89efc1bfd1c15df3119",
+      "evidence": "reports/second-pass-v1/items/A196-15.md",
+      "expert_judgment": "更长持有和更低费用仍然毛亏；当一个族只有一个可用载体时该信息为零，优势也不等于基础资产回报优势。",
+      "failure_reasons": [
+        "useful_return",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "within-family log ADV advantage over other available carriers; 63-session risk-adjusted momentum plus one standardized driver; top 4; every 20 sessions",
+      "formula_key": "adaptive_etf_rotation:carrier_competition:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "A196-15",
+      "lane": "adaptive_etf_rotation",
+      "next_step": "关闭收益预测用途；执行载体选择可作为成本问题单独验收，不占alpha研究名额。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "6dfdd0ce539baa6cf65927b49aee198176726bc952781f102887b4d8c2e992d4",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/F40-01/summary.json",
+      "detail_sha256": "08810d0e01e049225e67d4dceb490128b15d6267d9a575001617ffa6d5494e20",
+      "evidence": "reports/second-pass-v1/items/F40-01.md",
+      "expert_judgment": "固定成交毛优势存在，但税后已付股息仅覆盖约9%提款，现金仓位过大；不能称股息退休改善。",
+      "failure_reasons": [
+        "drawdown_noninferior",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "-accounts_receiv / total_assets; top-10 residual score; quarterly formation; 75% equities and 25% government funds; fixed 8% reserve/4% withdrawal",
+      "formula_key": "bank_fire_cashflow:receivables_quality:native-v1",
+      "historical_execution_qualified": false,
+      "item_id": "F40-01",
+      "lane": "bank_fire_cashflow",
+      "next_step": "关闭精确定义；现金资产准入修好后也不自动重开。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "37e4e7fa13425eaea07f6af87635f0b65f325f3d4447502ba95960deac422b0f",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/F40-02/summary.json",
+      "detail_sha256": "a25b8c89f1e8c90671cc9060b2c36ebb26b41dc546f00684d6161291b04f24b2",
+      "evidence": "reports/second-pass-v1/items/F40-02.md",
+      "expert_judgment": "长持有节省费用仍显著毛亏，收益不支持经营议价解释；负现金周期不能替代真实分红来源。",
+      "failure_reasons": [
+        "useful_return",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "accounts_pay / total_assets; top-10 residual score; quarterly formation; 75% equities and 25% government funds; fixed 8% reserve/4% withdrawal",
+      "formula_key": "bank_fire_cashflow:supplier_credit:native-v1",
+      "historical_execution_qualified": false,
+      "item_id": "F40-02",
+      "lane": "bank_fire_cashflow",
+      "next_step": "关闭；无付款能力与供应商关系的独立证据不重开。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "f37b721a541c0d539148039a351e2c1fcaf52e735ce6ce4906ccc6eb0cc9645a",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/F40-03/summary.json",
+      "detail_sha256": "f224156fa7d61697e5e006d010d7a9e6b35c63571649ca4e681414de51a9e2db",
+      "evidence": "reports/second-pass-v1/items/F40-03.md",
+      "expert_judgment": "候选仓位低于控制约11个百分点仍毛净落后，不能把预付款当成已实现利润或可支配现金。",
+      "failure_reasons": [
+        "useful_return",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "(contract_liab or adv_receipts) / total_assets; top-10 residual score; quarterly formation; 75% equities and 25% government funds; fixed 8% reserve/4% withdrawal",
+      "formula_key": "bank_fire_cashflow:customer_funding:native-v1",
+      "historical_execution_qualified": false,
+      "item_id": "F40-03",
+      "lane": "bank_fire_cashflow",
+      "next_step": "关闭；不靠降低股票仓位改善退休指标。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "16511931e9d0e8b41dcf4fb8895543ef96f59735cfc86f63250a1d1145fbd1bd",
+      "decision": "blocked_execution_contract",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/F40-04/summary.json",
+      "detail_sha256": "db7a9b95517811cd6724c1fb78550689bee4e9add4bb129c132d70997688734e",
+      "evidence": "reports/second-pass-v1/items/F40-04.md",
+      "expert_judgment": "毛增益较大，2024年600641、603105等集中损伤说明年度指标不能保护短期利润风险；分红仅覆盖23%提款。EMN同机制被持有对照诊断推翻，FIRE不能忽略这个反证，但不能直接套用不同持有期的数值。",
+      "failure_reasons": [
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "operate_profit / revenue × rd_exp / revenue; top-10 residual score; quarterly formation; 75% equities and 25% government funds; fixed 8% reserve/4% withdrawal",
+      "formula_key": "bank_fire_cashflow:research_productivity:native-v1",
+      "historical_execution_qualified": false,
+      "item_id": "F40-04",
+      "lane": "bank_fire_cashflow",
+      "next_step": "列为执行合同阻塞，先修国债可成交和现金预算；再用持久对照/首发财报验证，保持原定义不能晋级。",
+      "previous_decision": "watch_insufficient_evidence",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "c5fd3cd07d2ef06b40bc8fc906ad2546e3057d7aaa4e9d4b97097ec9d0680b74",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/F40-05/summary.json",
+      "detail_sha256": "4adf53dd28262ee3b73bb3cb0f845207d9530edd1b916a0189f7368eeda70d13",
+      "evidence": "reports/second-pass-v1/items/F40-05.md",
+      "expert_judgment": "收益最高但波动约15.28%不满足FIRE同风险要求，税后已付分红也仅覆盖约27%提款；高毛利可能来自周期价格而非稳定议价。",
+      "failure_reasons": [
+        "volatility_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "(revenue - oper_cost) / revenue; top-10 residual score; quarterly formation; 75% equities and 25% government funds; fixed 8% reserve/4% withdrawal",
+      "formula_key": "bank_fire_cashflow:pricing_power:native-v1",
+      "historical_execution_qualified": false,
+      "item_id": "F40-05",
+      "lane": "bank_fire_cashflow",
+      "next_step": "关闭本定义；不能因为收益高就放宽家庭风险上限。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "93857bf03746c92c0fc500dfdcd48a051d3e69c24515a0fe5d0a7d10eaad409b",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/F40-06/summary.json",
+      "detail_sha256": "bc0f2e926ca9e39b65a004a04f70405661b0f0f8cd9b4722f27a96a0393d7116",
+      "evidence": "reports/second-pass-v1/items/F40-06.md",
+      "expert_judgment": "节约千元左右费用仍未形成净优势，低期间费用也可能意味着未来竞争力投入不足。",
+      "failure_reasons": [
+        "useful_return",
+        "sharpe_uplift",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "-(total_cogs - oper_cost) / revenue; top-10 residual score; quarterly formation; 75% equities and 25% government funds; fixed 8% reserve/4% withdrawal",
+      "formula_key": "bank_fire_cashflow:overhead_discipline:native-v1",
+      "historical_execution_qualified": false,
+      "item_id": "F40-06",
+      "lane": "bank_fire_cashflow",
+      "next_step": "关闭；费用率高低不能直接当质量结论。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "a90b73bd53cddf7fccc36c70ead994f0da7dc9414dfa88c5177e8da7e31a4ed6",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/F40-07/summary.json",
+      "detail_sha256": "2388d5346acd315ade800e8b39cd4105ea43dd0fb01d2abd0287b8abbe11795d",
+      "evidence": "reports/second-pass-v1/items/F40-07.md",
+      "expert_judgment": "省费后仍亏，比例高并未保证母公司实际现金分配；复杂集团会计分配和现金上划不同。",
+      "failure_reasons": [
+        "useful_return",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "n_income_attr_p / positive n_income; top-10 residual score; quarterly formation; 75% equities and 25% government funds; fixed 8% reserve/4% withdrawal",
+      "formula_key": "bank_fire_cashflow:minority_leakage:native-v1",
+      "historical_execution_qualified": false,
+      "item_id": "F40-07",
+      "lane": "bank_fire_cashflow",
+      "next_step": "关闭；需要现金上划而非利润比例的新证据。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "12baa662f2b01b1b919310a7504a4b98ee49f18f445e8f41f83967343f112d29",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/F40-08/summary.json",
+      "detail_sha256": "71c64633cfd490d6f686ac5a6faf4d98e949895df17c77b081511f496b16a402",
+      "evidence": "reports/second-pass-v1/items/F40-08.md",
+      "expert_judgment": "正收益伴随近30%回撤和更高仓位；分母的非经常损失可把比例推高，这不是天然的稳定性分数。",
+      "failure_reasons": [
+        "volatility_noninferior",
+        "drawdown_noninferior",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "profit_dedt / abs(n_income_attr_p); top-10 residual score; quarterly formation; 75% equities and 25% government funds; fixed 8% reserve/4% withdrawal",
+      "formula_key": "bank_fire_cashflow:recurring_earnings:native-v1",
+      "historical_execution_qualified": false,
+      "item_id": "F40-08",
+      "lane": "bank_fire_cashflow",
+      "next_step": "关闭；不能把profit_dedt字段纠正或E53-08分红修复当本机制成立。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "e58a41a2995014fd188c9b8a3e3d4585f236afe5e829c24adfc773fc03eef0d1",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/F40-09/summary.json",
+      "detail_sha256": "349934b8b6cf68ee2071bea15c68dd2d6509574132c5c79ff90628d9d0c8a128",
+      "evidence": "reports/second-pass-v1/items/F40-09.md",
+      "expert_judgment": "相对略好但自身年化负、回撤约34%；经营现金缺口并不由低账面杠杆自动消失。",
+      "failure_reasons": [
+        "volatility_noninferior",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "-debt_to_assets; top-10 residual score; quarterly formation; 75% equities and 25% government funds; fixed 8% reserve/4% withdrawal",
+      "formula_key": "bank_fire_cashflow:balance_resilience:native-v1",
+      "historical_execution_qualified": false,
+      "item_id": "F40-09",
+      "lane": "bank_fire_cashflow",
+      "next_step": "关闭；同风险现金流能力没有得到支持。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "136e81f371455e8c389471448f632caded1dc633b26a84214d13180954d14829",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/F40-10/summary.json",
+      "detail_sha256": "5762a2c8eb96201f9f688c6c4abfa6f9e3dcaeadad9ed2396d7f0854cc87e37f",
+      "evidence": "reports/second-pass-v1/items/F40-10.md",
+      "expert_judgment": "候选约半仓仍相对落后，少在建可能是缺少成长投入；没有测量投产之后的真实增量现金。",
+      "failure_reasons": [
+        "useful_return",
+        "volatility_noninferior",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "-cip / (fix_assets + cip); top-10 residual score; quarterly formation; 75% equities and 25% government funds; fixed 8% reserve/4% withdrawal",
+      "formula_key": "bank_fire_cashflow:construction_execution:native-v1",
+      "historical_execution_qualified": false,
+      "item_id": "F40-10",
+      "lane": "bank_fire_cashflow",
+      "next_step": "关闭；重开需项目兑现事件，不调整比率阈值。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "1ac89459917043bf163307cc7be9ba73aa0b10a3ab12a276841dec9bc01fbbee",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/F40-11/summary.json",
+      "detail_sha256": "6f4c12755fbe4e758bc573bfa72ba667f506955d4a468aebecd31deac1d95d88",
+      "evidence": "reports/second-pass-v1/items/F40-11.md",
+      "expert_judgment": "毛收益有优势但税后股息只覆盖约20%提款；收入速度和经营利润、营运资金占用没有被同一比率区分。",
+      "failure_reasons": [
+        "volatility_noninferior",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "revenue / total_assets; top-10 residual score; quarterly formation; 75% equities and 25% government funds; fixed 8% reserve/4% withdrawal",
+      "formula_key": "bank_fire_cashflow:asset_productivity:native-v1",
+      "historical_execution_qualified": false,
+      "item_id": "F40-11",
+      "lane": "bank_fire_cashflow",
+      "next_step": "关闭未过完整经济门槛的定义；不把收入周转当退休分红率。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "27112c4b08ce360b0074b043fd5cc10ea02c66fa84f6e2b7c962d9e662577adb",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/F40-12/summary.json",
+      "detail_sha256": "b280c063388c9b7287c9d4af6ab70fc1159a60e278c744abce86bfea3f1fa4f6",
+      "evidence": "reports/second-pass-v1/items/F40-12.md",
+      "expert_judgment": "省费仍毛净落后，账面无形资产小不代表经济资本风险低；FIRE与EMN在持有期/筛选上结果不同。",
+      "failure_reasons": [
+        "useful_return",
+        "volatility_noninferior",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "extra_delay_gain",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "-intan_assets / total_assets; top-10 residual score; quarterly formation; 75% equities and 25% government funds; fixed 8% reserve/4% withdrawal",
+      "formula_key": "bank_fire_cashflow:intangible_fragility:native-v1",
+      "historical_execution_qualified": false,
+      "item_id": "F40-12",
+      "lane": "bank_fire_cashflow",
+      "next_step": "关闭，不依据EMN12较好结果越过本lane负证据。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "5b5e4c784bbea98063fb926b183ce1194fb8a97a05b1c5a065246e882f2cd657",
+      "decision": "blocked_execution_contract",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/F40-13/summary.json",
+      "detail_sha256": "b89dc0335538cdf942d9fe6e8d47749c9b64de36b1c977f0def97209631a14d6",
+      "evidence": "reports/second-pass-v1/items/F40-13.md",
+      "expert_judgment": "毛增益为正而费用贡献较小；但税后分红只覆盖20%提款，自由现金可能被留存，未实现国债导致现金缓冲过大。",
+      "failure_reasons": [
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "(n_cashflow_act - c_pay_acq_const_fiolta) / total_assets; top-10 residual score; quarterly formation; 75% equities and 25% government funds; fixed 8% reserve/4% withdrawal",
+      "formula_key": "bank_fire_cashflow:self_funded_capex:native-v1",
+      "historical_execution_qualified": false,
+      "item_id": "F40-13",
+      "lane": "bank_fire_cashflow",
+      "next_step": "列为执行合同阻塞，与04同批先修配置，再验证现金分配兑现；不得以资本翻倍后的收益替换本轮。",
+      "previous_decision": "watch_insufficient_evidence",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "bfb4fbf93de4a2b8255317a2b1d052927c5361f16daea0d94d0325bf1dcbfe71",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/F40-14/summary.json",
+      "detail_sha256": "b686b85a83bf4196628792627b193788f243e7d05e56a5ba692fc45dbd7db98d",
+      "evidence": "reports/second-pass-v1/items/F40-14.md",
+      "expert_judgment": "毛收益正但回撤23%，已付分红仅覆盖16%提款；经营现金并不等于扣掉资本开支、债务偿还后的可分配现金。",
+      "failure_reasons": [
+        "volatility_noninferior",
+        "drawdown_noninferior",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "n_cashflow_act / (circ_mv * 10000); top-10 residual score; quarterly formation; 75% equities and 25% government funds; fixed 8% reserve/4% withdrawal",
+      "formula_key": "bank_fire_cashflow:cash_distribution:native-v1",
+      "historical_execution_qualified": false,
+      "item_id": "F40-14",
+      "lane": "bank_fire_cashflow",
+      "next_step": "关闭；下一机制若考虑可分配现金，必须明确现金桥接而非换一个分母。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "80abcdeac50a65b26306adb14188b1371d6d31f8a86a31dff0bcd7e353867579",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/F40-15/summary.json",
+      "detail_sha256": "33107aa9b688e79810478f78c06ffa761d640b019c3b0c9d34abb07b55a14d44",
+      "evidence": "reports/second-pass-v1/items/F40-15.md",
+      "expert_judgment": "持有更久、省费仍显著落后；低库存可以是需求疲弱或供给受限，并非唯一的运营改善。",
+      "failure_reasons": [
+        "useful_return",
+        "volatility_noninferior",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "-inventories / total_assets; top-10 residual score; quarterly formation; 75% equities and 25% government funds; fixed 8% reserve/4% withdrawal",
+      "formula_key": "bank_fire_cashflow:inventory_commitment:native-v1",
+      "historical_execution_qualified": false,
+      "item_id": "F40-15",
+      "lane": "bank_fire_cashflow",
+      "next_step": "关闭；没有库存周转与需求的时点证据不重开。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "9e264f3179edff9a30cabe70437a317d57073a20993d02f68de07183029e66d1",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/T42-01/summary.json",
+      "detail_sha256": "ae2f0fceb05ece48b59d4b809e537f898fc03d49583197f29fe09f727afb18e7",
+      "evidence": "reports/second-pass-v1/items/T42-01.md",
+      "expert_judgment": "候选降仓却毛收益仍劣于控制，退出后20日资产路径中位数为正不能证明可交易反转；与06主动收益相关0.969，重复机制很强。",
+      "failure_reasons": [
+        "useful_return",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "creation_diffusion; 63/126-session positive trend; top 4; feature-confirmed weights; every 5 sessions",
+      "formula_key": "trend_following:creation_confirmation:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "T42-01",
+      "lane": "trend_following",
+      "next_step": "与06合并关闭本组确认思路，不再安排两组相邻流量变体。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "5a145f0fc138716496cbf7aa222ac6e8ff715e54ba0e664f331597d6d96ea60f",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/T42-02/summary.json",
+      "detail_sha256": "3de2fd4e71f8dfc49e1355b70deb5f66cf57f664ab9dca4fb8df7b4fd2f8bd6c",
+      "evidence": "reports/second-pass-v1/items/T42-02.md",
+      "expert_judgment": "相对增益部分来自少持仓；约45%回撤和负年化说明少亏尚未建立可用趋势组合。",
+      "failure_reasons": [
+        "sharpe_uplift",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "redemption_absorption; 63/126-session positive trend; top 4; feature-confirmed weights; every 5 sessions",
+      "formula_key": "trend_following:redemption_resilience:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "T42-02",
+      "lane": "trend_following",
+      "next_step": "关闭；已有等权去信息控制足够，不再新增一个形式相近的消融。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "6f657491942c576ebe9d65ae7818e42624bb47f76ab7032ca5f2e436fed86ebe",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/T42-03/summary.json",
+      "detail_sha256": "4ed50b1c1b3ebea83aae0ffc73e50b8716b25f0cd5ae0551e59dc898bf6e5e34",
+      "evidence": "reports/second-pass-v1/items/T42-03.md",
+      "expert_judgment": "相对改善小于最低效应且新增费用；NAV归一化处理拆分，但公布延迟与海外时差仍使其确认滞后。",
+      "failure_reasons": [
+        "useful_return",
+        "sharpe_uplift",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "20-session change of available NAV, adjusted for declared splits; 63/126-session positive trend; top 4; feature-confirmed weights; every 5 sessions",
+      "formula_key": "trend_following:nav_trend_confirmation:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "T42-03",
+      "lane": "trend_following",
+      "next_step": "关闭；不把修正净值单位误当新增预测信息。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "a5388de901b47cbe874f11da1e77286a41753a1f63b17b39182786e314c2dad4",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/T42-04/summary.json",
+      "detail_sha256": "c2c4a5b29f596bcbfe7beed95059e987fd036fbbf495900cf0b8034dc0e04ddc",
+      "evidence": "reports/second-pass-v1/items/T42-04.md",
+      "expert_judgment": "约70%仓位对应约45%回撤，微小相对优势不足以补偿交易；这只是日频开收盘拆分，不是逐笔订单流。",
+      "failure_reasons": [
+        "useful_return",
+        "sharpe_uplift",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "20-session log close/open minus log open/pre_close; 63/126-session positive trend; top 4; feature-confirmed weights; every 5 sessions",
+      "formula_key": "trend_following:intraday_participation:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "T42-04",
+      "lane": "trend_following",
+      "next_step": "关闭；无更细可知数据时不虚构盘中承接机制。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "9b0eec01d64121e6887f3cd75083b60e086a7fab55539297e2544940e5ecc6d7",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/T42-05/summary.json",
+      "detail_sha256": "2f0f19fe7d987f5c37fd7c64cf566ab5befd81f89b5ffa893b713d3f4d73026b",
+      "evidence": "reports/second-pass-v1/items/T42-05.md",
+      "expert_judgment": "本组相对最好，但年化仍负；毛主动约3869元被新增约642元费用削弱。2025年11月欧洲载体因活跃度偏弱从25%降到17.54%，十二月成为错失上涨的一部分。",
+      "failure_reasons": [
+        "sharpe_uplift",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "liquidity_attention; 63/126-session positive trend; top 4; feature-confirmed weights; every 5 sessions",
+      "formula_key": "trend_following:turnover_confirmation:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "T42-05",
+      "lane": "trend_following",
+      "next_step": "关闭本定义；下一步先验证趋势底座和最小交易摩擦，不能围绕05继续找最优确认阈值。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "329952179f4ba1dcae98314488786f70ac5059df1b041da19276e9337a56e8e4",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/T42-06/summary.json",
+      "detail_sha256": "0307a24668fcdc13f3ec292de6d4713d41c3c9623b37854a18f4ebda01247a43",
+      "evidence": "reports/second-pass-v1/items/T42-06.md",
+      "expert_judgment": "它和01的重点好坏窗口重合，新增回撤项并未改变主要经济暴露；净年化更差、毛收益落后。",
+      "failure_reasons": [
+        "useful_return",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "20-session creation fraction plus 20-session drawdown; 63/126-session positive trend; top 4; feature-confirmed weights; every 5 sessions",
+      "formula_key": "trend_following:crowding_exit:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "T42-06",
+      "lane": "trend_following",
+      "next_step": "与01合并关闭；不因多了一个回撤输入就称独立突破。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "3c70e132151e431522304c07c198434ac01fc8fd53508cc8b122003244abdda2",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/T42-07/summary.json",
+      "detail_sha256": "8f8b81636679c9218dfbdbfacd73f658e9a3893e0aa1d9d7c16e663ea8beb007",
+      "evidence": "reports/second-pass-v1/items/T42-07.md",
+      "expert_judgment": "仓位下降但净效应很小，广度与已有63日趋势共享价格信息；不能解释成新的跨资产领先因子。",
+      "failure_reasons": [
+        "useful_return",
+        "sharpe_uplift",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "fraction of domestic equity families in positive 63-session trend × domestic exposure; 63/126-session positive trend; top 4; feature-confirmed weights; every 5 sessions",
+      "formula_key": "trend_following:cross_asset_confirmation:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "T42-07",
+      "lane": "trend_following",
+      "next_step": "关闭；重开需要独立信息源或不同可证伪机制。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "c166dd805381b9c24f7afe7e10bb037a2a284bf3ca09997706969e84fb67109c",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/T42-08/summary.json",
+      "detail_sha256": "22b739a9d9219a247394958cc743a30ff76e6c5c22198a753338cbd99085ef8a",
+      "evidence": "reports/second-pass-v1/items/T42-08.md",
+      "expert_judgment": "轻微负主动收益、回撤接近48%；受影响资产较少，确认层未修复底层趋势错误。",
+      "failure_reasons": [
+        "useful_return",
+        "sharpe_uplift",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "negative 20-session SHIBOR change × duration exposure; 63/126-session positive trend; top 4; feature-confirmed weights; every 5 sessions",
+      "formula_key": "trend_following:duration_funding:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "T42-08",
+      "lane": "trend_following",
+      "next_step": "关闭；不通过增大久期权重强行放大效应。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "53b28312a9c3c73f5520c8fb65c0f1dc97e33a5d3178b27d1e707ba6113d604c",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/T42-09/summary.json",
+      "detail_sha256": "ea826ac4eb385bd62a6ac5fc04ba85ae64d3d0c898c63b837171f8db6c024fa0",
+      "evidence": "reports/second-pass-v1/items/T42-09.md",
+      "expert_judgment": "毛收益改善，但净效应未达1个百分点，仍约45%回撤；融资数据与强势行情的同向关系不足以识别领先性。",
+      "failure_reasons": [
+        "useful_return",
+        "sharpe_uplift",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "credit_absorption; 63/126-session positive trend; top 4; feature-confirmed weights; every 5 sessions",
+      "formula_key": "trend_following:credit_confirmation:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "T42-09",
+      "lane": "trend_following",
+      "next_step": "关闭本阈值定义；只保留“现有控制已测试去信息”这条负记忆。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "47c7a3483fe5aa9906076735a5fade832ceae8632ec128d9474248691d95792a",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/T42-10/summary.json",
+      "detail_sha256": "8de3c1f78c556cf92865173fee30c91782ca870a0fba201c0e460749a8d250c0",
+      "evidence": "reports/second-pass-v1/items/T42-10.md",
+      "expert_judgment": "降仓后毛净都落后、回撤约49%；外汇方向与当地权益趋势并非稳定同向，人民币计价分解也不完整。",
+      "failure_reasons": [
+        "useful_return",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "currency_translation; 63/126-session positive trend; top 4; feature-confirmed weights; every 5 sessions",
+      "formula_key": "trend_following:currency_confirmation:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "T42-10",
+      "lane": "trend_following",
+      "next_step": "关闭，不能将海外股市走势的偶然配合当汇率信息有效。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "48506bff21d963bce05f7f38f68ca5d0684293defd1480d62580328013a8fa3b",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/T42-11/summary.json",
+      "detail_sha256": "aa1bba2b638f3f042fa3cba262f76abd989e22c577fcb4d4dfa5aa2c926015f5",
+      "evidence": "reports/second-pass-v1/items/T42-11.md",
+      "expert_judgment": "净优势接近零而非被一项巨大费用吃掉；共同资产集合下传导确认没有新增辨识力。",
+      "failure_reasons": [
+        "useful_return",
+        "sharpe_uplift",
+        "extra_delay_gain",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "upstream_transmission; 63/126-session positive trend; top 4; feature-confirmed weights; every 5 sessions",
+      "formula_key": "trend_following:producer_confirmation:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "T42-11",
+      "lane": "trend_following",
+      "next_step": "关闭，不再加产业权重寻优。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "b2f6336308ef0a762b6ada6c108c36628698978e0bbf84de5cff1d0bc72a5dd5",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/T42-12/summary.json",
+      "detail_sha256": "91ef81591fa5c61f6b9308189ced28000cb80490ab4905e2541f8a9fda4df995",
+      "evidence": "reports/second-pass-v1/items/T42-12.md",
+      "expert_judgment": "相对表现略好，但高回撤与更低仓位并存，和已有趋势/估值久期的风险叠加未分开。",
+      "failure_reasons": [
+        "useful_return",
+        "sharpe_uplift",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "negative real-yield change × growth exposure; 63/126-session positive trend; top 4; feature-confirmed weights; every 5 sessions",
+      "formula_key": "trend_following:valuation_duration:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "T42-12",
+      "lane": "trend_following",
+      "next_step": "关闭；不把小幅相对少亏视为利率择时成立。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "c5b9ed18aa2a206b505e13ab4519d7a27e173cc1588481e9b0f177fe7b324fb1",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/T42-13/summary.json",
+      "detail_sha256": "b7623eb0e0068a3ff59c513adedde72481ab0dbf5ff9c7e86334aa3dd66c90b3",
+      "evidence": "reports/second-pass-v1/items/T42-13.md",
+      "expert_judgment": "仓位最低的一组仍毛净落后；缩仓时错过收益、持仓时承受损伤，通胀映射方向不足以稳健保护趋势。",
+      "failure_reasons": [
+        "useful_return",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "inflation_real; 63/126-session positive trend; top 4; feature-confirmed weights; every 5 sessions",
+      "formula_key": "trend_following:inflation_confirmation:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "T42-13",
+      "lane": "trend_following",
+      "next_step": "关闭；不根据现有窗口翻转映射。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "dc44f11f428c5630902bc5ceef0b24ce4eccb60afc9d7f929cef53244af6b64b",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/T42-14/summary.json",
+      "detail_sha256": "0cf44c8712c8eb353c1aadf593845afe17e3e420e3a1fba34e47bb78ed758af6",
+      "evidence": "reports/second-pass-v1/items/T42-14.md",
+      "expert_judgment": "净效应负，表明低频景气水平没有提供超出价格趋势的可用确认；首发数据可知性合格不代表模型有效。",
+      "failure_reasons": [
+        "useful_return",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "demand_cycle; 63/126-session positive trend; top 4; feature-confirmed weights; every 5 sessions",
+      "formula_key": "trend_following:demand_confirmation:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "T42-14",
+      "lane": "trend_following",
+      "next_step": "关闭；不按坏年份逐年调PMI阈值。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "c34494e1dd863a33ce87836e7a8d76bd53df448272d9124cf0c4dae1e68dff6d",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/T42-15/summary.json",
+      "detail_sha256": "c4bfb1762a28d67d0771543701735e1a2906ea320627015f8eaa92a03de7c6e3",
+      "evidence": "reports/second-pass-v1/items/T42-15.md",
+      "expert_judgment": "费用几乎相同但净效应仍小于1个百分点；风险虽相对改善，43%回撤仍不合格。AER12结果不能跨到这个不同操作直接复用。",
+      "failure_reasons": [
+        "useful_return",
+        "sharpe_uplift",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "hedge_diversification; 63/126-session positive trend; top 4; feature-confirmed weights; every 5 sessions",
+      "formula_key": "trend_following:hedge_break:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "T42-15",
+      "lane": "trend_following",
+      "next_step": "关闭趋势操作；低相关研究只在AER保留，避免跨lane重复包装。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+      }
+    },
+    {
+      "account_id": "6bd986eddb1883b56f1d401fcc3644ea3331be1e365dc42120c56f97ea66a200",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/E53-01/summary.json",
+      "detail_sha256": "174c712fdfc1d0070e0508b2f44b1146b0a32515b3a7bbee91eadb1dcc8825e3",
+      "evidence": "reports/second-pass-v1/items/E53-01.md",
+      "expert_judgment": "节省约3749元摩擦仍净落后，毛主动亏损更大；长期持有优势并未救回选股，不能归因于高交易费。",
+      "failure_reasons": [
+        "useful_return",
+        "sharpe_uplift",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "-accounts_receiv / total_assets; top-10 residual score; every 20 sessions; long-only and industry-capped",
+      "formula_key": "equity_market_neutral:receivables_quality:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "E53-01",
+      "lane": "equity_market_neutral",
+      "next_step": "关闭；只有兑现变化而非静态资产比率的新机制才能重开。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "feef0692dc26b582bf1b74a892080f64f9261e0722f28da0271e18f24c70fec5",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/E53-02/summary.json",
+      "detail_sha256": "392b97fccce611788c404c1132e8f492a645f53da200b93fbad7e8372707ea32",
+      "evidence": "reports/second-pass-v1/items/E53-02.md",
+      "expert_judgment": "平均仓位近似且毛净都落后，即便候选持有更久；“议价能力”反解释不足以抵挡拖欠风险。",
+      "failure_reasons": [
+        "useful_return",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "accounts_pay / total_assets; top-10 residual score; every 20 sessions; long-only and industry-capped",
+      "formula_key": "equity_market_neutral:supplier_credit:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "E53-02",
+      "lane": "equity_market_neutral",
+      "next_step": "关闭，不换行业分组寻找正结果。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "dec04b9b171c262bc7093eeb93eccf616f529325277ea878014b5071fa91b454",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/E53-03/summary.json",
+      "detail_sha256": "85b028a70bfce35727fe7fded72a71cce7b12c671f8246e2ff6e3921e4adda3c",
+      "evidence": "reports/second-pass-v1/items/E53-03.md",
+      "expert_judgment": "净主动为正但固定成交毛主动为负，优势来自约3825元的摩擦差；候选更低仓位也是混杂。",
+      "failure_reasons": [
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "(contract_liab or adv_receipts) / total_assets; top-10 residual score; every 20 sessions; long-only and industry-capped",
+      "formula_key": "equity_market_neutral:customer_funding:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "E53-03",
+      "lane": "equity_market_neutral",
+      "next_step": "关闭alpha解释；控制持有持续性不一致必须先处理。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "1d802e49bb9b41425f507a8799796466defba7d53dfbc9d69f26422fe1da8ee5",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/E53-04/summary.json",
+      "detail_sha256": "540a871c786fd63ffcd5a3b6ca77d5eceb05ab09a9ac365ecdefd2a3de9f17d2",
+      "evidence": "reports/second-pass-v1/items/E53-04.md",
+      "expert_judgment": "原净优势8.31pp，持久匹配后仅0.36pp，低于1pp且自身仍亏；改变控制身份/持有持续性足以消解主要优势，不能把差额全部称交易费。",
+      "failure_reasons": [
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "operate_profit / revenue × rd_exp / revenue; top-10 residual score; every 20 sessions; long-only and industry-capped",
+      "formula_key": "equity_market_neutral:research_productivity:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "E53-04",
+      "lane": "equity_market_neutral",
+      "next_step": "从观察降为关闭；保留这次反例，下一轮任何年度慢因子先检查控制换手再花研究预算。",
+      "previous_decision": "watch_insufficient_evidence",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "e8fdf9e2f397eed2f321039cac5379fad1a335610bdc642cf900d141c933733d",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/E53-05/summary.json",
+      "detail_sha256": "326fb90a9f0009ad25358d0f380f1a8e78e6471f2ece98ac3bba1843529c9be0",
+      "evidence": "reports/second-pass-v1/items/E53-05.md",
+      "expert_judgment": "固定成交毛优势为正但约3150元摩擦节省也很大，回撤约33%；周期高毛利和持有持续性仍未分开。",
+      "failure_reasons": [
+        "volatility_noninferior",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "(revenue - oper_cost) / revenue; top-10 residual score; every 20 sessions; long-only and industry-capped",
+      "formula_key": "equity_market_neutral:pricing_power:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "E53-05",
+      "lane": "equity_market_neutral",
+      "next_step": "关闭精确定义，不能用收益正掩盖风险和年度不稳。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "cd1439e88a39cc920ce52274f818b514ade7218f36884d7f0b48df7f168edb4d",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/E53-06/summary.json",
+      "detail_sha256": "821c1f2a690fdfadcff8a444656d30cdcd76932a4a9a46de2573eb8ebc5a01e0",
+      "evidence": "reports/second-pass-v1/items/E53-06.md",
+      "expert_judgment": "固定成交毛优势约3160元，小于约3731元摩擦节省，主要优势混合了慢指标持有持续性；削减费用未必改善长期经营。",
+      "failure_reasons": [
+        "volatility_noninferior",
+        "extra_delay_gain",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "-(total_cogs - oper_cost) / revenue; top-10 residual score; every 20 sessions; long-only and industry-capped",
+      "formula_key": "equity_market_neutral:overhead_discipline:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "E53-06",
+      "lane": "equity_market_neutral",
+      "next_step": "关闭，禁止对低频年度因子使用每期全换控制后直接解释alpha。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "2024de769b9b23da2b1f33e0883af157e8062c5407e50b6d03249d2560706225",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/E53-07/summary.json",
+      "detail_sha256": "be58ff543bf554d56a100cbdf10a3bab676a687285c4b882bfe86444bc1e4888",
+      "evidence": "reports/second-pass-v1/items/E53-07.md",
+      "expert_judgment": "候选实际仓位约90%，控制84%；毛优势只有约2042元，省费约3098元。较高权益暴露和持有差异均不能被“归母比例”直接解释。",
+      "failure_reasons": [
+        "volatility_noninferior",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "n_income_attr_p / positive n_income; top-10 residual score; every 20 sessions; long-only and industry-capped",
+      "formula_key": "equity_market_neutral:minority_leakage:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "E53-07",
+      "lane": "equity_market_neutral",
+      "next_step": "关闭；残差分数不等于组合在持有期间已经beta中性。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "71b4e629c7b112e27095a1e6c1ef9389c3cc2612a1502b2f335d64fa24cdf34d",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/E53-08/summary.json",
+      "detail_sha256": "08af3cc3a6d536e939f9057b63a60a7d7d80c5a05156ca5dab4792a62623a732",
+      "evidence": "reports/second-pass-v1/items/E53-08.md",
+      "expert_judgment": "毛主动约负1.77万元、回撤45%；入选比率中位数大于1，非经常亏损和小分母会把“质量”指标推高。来源纠错后仍失败。",
+      "failure_reasons": [
+        "useful_return",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "profit_dedt / abs(n_income_attr_p); top-10 residual score; every 20 sessions; long-only and industry-capped",
+      "formula_key": "equity_market_neutral:recurring_earnings:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "E53-08",
+      "lane": "equity_market_neutral",
+      "next_step": "关闭；600094分红修复属于会计正确性，不能作为质量alpha新证据。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "8ad0800ea59edbe43f7ab038f36cbb3b06497f31badc1b4d32a92761c2836e31",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/E53-09/summary.json",
+      "detail_sha256": "4f767bf67aad502ddb0b52b944a66d58d13167ec22a424eed5c460a006477a23",
+      "evidence": "reports/second-pass-v1/items/E53-09.md",
+      "expert_judgment": "相对控制优势大但自身仍负，回撤约39%，全家族校正后不显著；打败更差控制不等于可用股票收益。",
+      "failure_reasons": [
+        "volatility_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "-debt_to_assets; top-10 residual score; every 20 sessions; long-only and industry-capped",
+      "formula_key": "equity_market_neutral:balance_resilience:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "E53-09",
+      "lane": "equity_market_neutral",
+      "next_step": "关闭；仍有暴露与控制持续性混杂，但进一步回放不会改变风险不合格的预算决策。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "bafd0d07084001b53fade394d53819bad682d692f009c766fe96331797c20b81",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/E53-10/summary.json",
+      "detail_sha256": "83d25ed4e11d3a7a24b05d34867132659f06ae68ee334fc72ae1c90ebbbd9ead",
+      "evidence": "reports/second-pass-v1/items/E53-10.md",
+      "expert_judgment": "低仓位且费用节省仍有约负2.52万元毛主动，静态低在建与未来回报的联系被本定义反驳。",
+      "failure_reasons": [
+        "useful_return",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "-cip / (fix_assets + cip); top-10 residual score; every 20 sessions; long-only and industry-capped",
+      "formula_key": "equity_market_neutral:construction_execution:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "E53-10",
+      "lane": "equity_market_neutral",
+      "next_step": "关闭；项目级投产兑现才是可另立的新机制。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "d375ac260a507c4a1775e5645a69fc6bf48cf45457a76b064786ab53a1a180f4",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/E53-11/summary.json",
+      "detail_sha256": "2a55c18935f7108f3f3e625b96571ad1ff36b94742a5b4c7ace07725c59196da",
+      "evidence": "reports/second-pass-v1/items/E53-11.md",
+      "expert_judgment": "毛主动只有约239元，净优势几乎由约3779元摩擦节省构成；自身年化负、回撤44%。",
+      "failure_reasons": [
+        "drawdown_noninferior",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "revenue / total_assets; top-10 residual score; every 20 sessions; long-only and industry-capped",
+      "formula_key": "equity_market_neutral:asset_productivity:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "E53-11",
+      "lane": "equity_market_neutral",
+      "next_step": "关闭alpha解释；把主要教训写入控制构造规则。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "d3f1bb6b138135e331da61063ddfd63b13845060348c84430e0797fa76c4bb73",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/E53-12/summary.json",
+      "detail_sha256": "b402652e4000df5d955c521de217806be671115fcff28324993ee42416f47be2",
+      "evidence": "reports/second-pass-v1/items/E53-12.md",
+      "expert_judgment": "持久对照后增益仍5.25pp，说明不是原控制频繁换股就能解释；但回撤约30%、低无形资产也会选亏损重资产公司，如2022年600026与2026年600397。",
+      "failure_reasons": [
+        "volatility_noninferior",
+        "drawdown_noninferior",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "-intan_assets / total_assets; top-10 residual score; every 20 sessions; long-only and industry-capped",
+      "formula_key": "equity_market_neutral:intangible_fragility:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "E53-12",
+      "lane": "equity_market_neutral",
+      "next_step": "精确定义仍关闭；仅保留次级新假设线索，必须有盈利/经济资本机制与首发数据，不能把本结果升级为观察通过。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "f68558b00d61168e7d482189c6a6b400775c9bbeb327993cfc2d280b6475436e",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/E53-13/summary.json",
+      "detail_sha256": "43514eaf252713bd5d6edebf64033d7c074aab0078ca770757cad27a94f706e7",
+      "evidence": "reports/second-pass-v1/items/E53-13.md",
+      "expert_judgment": "毛主动约负8615元、净增益为负且回撤34%；FIRE同机制较好不代表本20日多头组合成立，持有周期与股票集合改变了实际承担的风险。",
+      "failure_reasons": [
+        "useful_return",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "(n_cashflow_act - c_pay_acq_const_fiolta) / total_assets; top-10 residual score; every 20 sessions; long-only and industry-capped",
+      "formula_key": "equity_market_neutral:self_funded_capex:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "E53-13",
+      "lane": "equity_market_neutral",
+      "next_step": "按本lane完整门槛关闭，禁止以跨lane好结果绕过负记忆。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "c89d6a162d99000a3b20cb5a5892d7db018259af6817de4be22125905000450d",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/E53-14/summary.json",
+      "detail_sha256": "fedfcc45c3e9d813dc4b4cf46c1b56c6775b69067d99ece6cdd621871179f333",
+      "evidence": "reports/second-pass-v1/items/E53-14.md",
+      "expert_judgment": "毛主动约负2.56万元、年化负12.78%、回撤52%，在近似仓位下仍严重落后；经营现金没有扣除必需投资，价值便宜可能是现金不可持续的补偿。",
+      "failure_reasons": [
+        "useful_return",
+        "volatility_noninferior",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "beats_inverse_information",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "n_cashflow_act / (circ_mv * 10000); top-10 residual score; every 20 sessions; long-only and industry-capped",
+      "formula_key": "equity_market_neutral:cash_distribution:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "E53-14",
+      "lane": "equity_market_neutral",
+      "next_step": "关闭当前定义；后续必须有可分配现金桥接及持久控制。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    },
+    {
+      "account_id": "f0cc3bc894fffdd17bcf76401a8fa41137ec00b674bbd5df54023c0bc5986887",
+      "decision": "close_exact_design",
+      "deployment_allowed": false,
+      "detail": "artifacts/review/second-pass-v1/E53-15/summary.json",
+      "detail_sha256": "c12357831f53a4a13bdd76c1f4f7061fcb845593daa7207d50e6b30347090868",
+      "evidence": "reports/second-pass-v1/items/E53-15.md",
+      "expert_judgment": "省费约3810元仍有约负2.17万元毛主动，低库存状态不能区分效率、萎缩和缺货；静态报表无法解释持有期需求冲击。",
+      "failure_reasons": [
+        "useful_return",
+        "volatility_noninferior",
+        "drawdown_noninferior",
+        "sharpe_uplift",
+        "higher_cost_gain",
+        "extra_delay_gain",
+        "all_years_noninferior",
+        "holm_15_significant"
+      ],
+      "formula": "-inventories / total_assets; top-10 residual score; every 20 sessions; long-only and industry-capped",
+      "formula_key": "equity_market_neutral:inventory_commitment:native-v1",
+      "historical_execution_qualified": true,
+      "item_id": "E53-15",
+      "lane": "equity_market_neutral",
+      "next_step": "关闭；不围绕现有年份调库存阈值。",
+      "previous_decision": "close_exact_design",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient.",
+      "review_depth": "full_economic_and_micro_diagnostic",
+      "source_identities": {
+        "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+      }
+    }
+  ],
+  "source": "reports/second-pass-v1/decision_index.json",
+  "source_sha256": "4a7ad2d0d4f68d362019ca17eebeb8e951fbb5f135e339889a4daa73cea23a40"
+}

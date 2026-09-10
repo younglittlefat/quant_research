@@ -1,6 +1,23 @@
 # 归档、恢复与独立复现
 
-工程在 D:/git/quant-research，数据不进入 Git。初版发布名 initial-v1，有效执行为 initial-v2，输入使用 snapshots-v2。首次运行保存的 initial-v1 和原始 snapshots 留作来源修正证据，不删除或冒充有效最终结果。
+工程在D:/git/quant-research，数据不进入Git。当前0.2.0深度发布second-pass-v1；历史回测仍为initial-v2/snapshots-v2，后续研究来源为snapshots-v3。原始initial-v1与snapshots作为来源修正证据保存在初版ZIP，不冒充最终结果。
+
+## 0.2.0当前恢复方式
+
+初版ZIP保持不变；second-pass-v1/evidence.zip是增量证据归档，包含完整v3快照、本次微观底稿/2份诊断账户、0.1/0.2 wheel、依赖锁定及执行工具/测试。其回执记录依赖的初版ZIP哈希。Git保存最新文档、60卡和轻量索引。恢复全链需先恢复初版，再将增量归档恢复到另一个空目录，核验后按同相对路径组合；不允许盲目覆盖不同哈希文件。
+
+```powershell
+./.venv/Scripts/python.exe tools/archive_artifacts.py --release second-pass-v1 --verify-only
+./.venv/Scripts/python.exe tools/archive_artifacts.py --release second-pass-v1 --restore-to D:/quant-review-restored
+./.venv/Scripts/python.exe tools/final_audit.py
+./.venv/Scripts/python.exe -S tools/independent_replay.py --output reports/second-pass-v1/independent_replay.json
+```
+
+final_audit由0.2.0读取历史证据，对照原wheel代码身份。independent_replay只从原wheel执行，提取目录含wheel哈希，避免混装。新研究runner不会把原0.1.0计划当当前版本恢复；同公式重开必须有真实证据合同。原FIRE研究数字可历史重现，但新版研究准入会拒绝未实现国债的50,000元配置。
+
+本次临时产物清理及实际恢复记录见reports/second-pass-v1/cleanup_manifest.json、archive_restore_verification.json与package_verification.json。已完成恢复验证的restore-check目录是可清理副本，原ZIP和回执保留。以下保留初版操作背景；0.1.0命令仅在明确冻结版本下用于历史计算，不作为新版入口。
+
+本次已完成：增量ZIP 4628文件、1134999506字节，SHA-256为03c32759c168294ea6805a4359acc5813ce74cae57c6d649826f6ce5e1545f9f；逐文件实际恢复通过。恢复的0.2.0 wheel运行24测试及示例通过，哈希57c1c6b5bcbcba4c0d90502b84f536d678de1cb5b005811551c3a71073682c6c。两个restore-check副本和可重建缓存/准备目录已清理；原ZIP仍在。归档tools是证据生成时的快照，最终报告文字与其生成器以Git提交为准；不要用归档中的tools覆盖main源码。
 
 ## 已保存的内容
 

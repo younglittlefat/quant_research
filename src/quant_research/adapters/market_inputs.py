@@ -5,6 +5,7 @@ import pandas as pd
 
 from quant_research.markets.book import CashMarket
 from .storage import Snapshot, read_json
+from quant_research.core.experiment import EvidenceError
 
 
 def load_fire_market(snapshot: Snapshot) -> CashMarket:
@@ -66,6 +67,13 @@ def stock_actions(raw: pd.DataFrame, calendar, codes: set[str]):
                            "share_available_date": listing, "taxable_bonus_per_share": bonus})
         except (ValueError, TypeError) as exc:
             issues.append({"event_id": eid, "ts_code": code, "record_date": str(record), "ex_date": str(ex), "error": str(exc)})
+    if events:
+        normalized = pd.DataFrame(events)
+        economic_key = ['ts_code', 'record_date', 'ex_date', 'pay_date', 'cash_per_share', 'share_ratio']
+        duplicate = normalized.duplicated(economic_key, keep=False)
+        if duplicate.any():
+            raise EvidenceError('corporate_action', 'same holder entitlement repeated across fiscal identities; adjudicate source first',
+                                events=normalized.loc[duplicate, ['event_id', *economic_key]].to_dict('records'))
     return events, issues
 
 

@@ -73,7 +73,7 @@ def experiments(lane):
             hypothesis=hypothesis,falsifier='同条件净年化未增加1个百分点、风险恶化、成本敏感性无增益或机制反向对照未被击败；统计证据不足则保留不确定性。',
             formula=formula+'; '+operation,formula_key=lane+':'+key+':native-v1',
             sources=(source,'etf_quotes' if lane in ('adaptive_etf_rotation','trend_following') else 'formation_features','native_actions'),
-            timing='仅形成日收盘前已公布信息；财务 max(ann_date,f_ann_date) 后一个交易日；外部数据使用已有 available_at；下一交易日原始开盘执行。',
+            timing='Asia/Shanghai 形成日23:59前已公布信息；财务 max(ann_date,f_ann_date) 后一个交易日；外部数据使用available_at；下一交易日09:30原始开盘执行。机器时刻字段为权威合同。',
             universe='PIT 42 ETF / 27 asset families; same-index carriers family-capped' if lane in ('adaptive_etf_rotation','trend_following') else 'PIT 沪深主板流通市值上70%；各机制仅使用当时非缺失来源；FIRE另含固定国债ETF。',
             comparison='同来源有效集合、同账户、去除此项经济信息的控制 + 反向信息控制 + 成本/延迟压力；部署Base另行同日历比较。',
             historical_delta='迁移后的机制适用边界研究：冻结完整组合与原始价格税费账户；保留历史失败，非旧公式重新寻优。ETF扩大经济资产族覆盖；股票引入本轮补齐的财务明细与机制级缺失掩码；FIRE扩大可投资现金来源。已有历史样本重复使用，仅探索。',

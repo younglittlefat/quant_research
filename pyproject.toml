@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quant-research"
-version = "0.1.0"
+version = "0.2.0"
 description = "Reproducible quantitative experiments with explicit market accounting"
 requires-python = ">=3.10"
 license = {text = "AGPL-3.0-or-later"}
@@ -19,6 +19,8 @@ quant-research = "quant_research.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+quant_research = ["data/*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-

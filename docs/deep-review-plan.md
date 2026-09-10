@@ -1,6 +1,6 @@
 # 初版研究的深度复盘计划
 
-2026-09-10。状态：计划已具象化，第二轮深度复盘尚未执行。工作类型为 diagnostic / risk_validation / data_or_artifact_contract，不开启新研究轮次，也不据此改变生产。
+2026-09-10。状态：**本计划已执行完成**，结果在[second-pass-v1](../reports/second-pass-v1/README.md)。60机制卡、每项5类双账户微观窗口、300个真实入场案例、现金/费用归因和两次预冻结持续性诊断已完成。下面保留启动前的范围和缺口记录；其中“尚未”描述启动前状态。工作类型为diagnostic / risk_validation / data_or_artifact_contract，不开启新研究轮次或改变生产。
 
 ## 目前做到了什么
 

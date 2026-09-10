@@ -119,17 +119,30 @@ class RunStore:
         write_json(folder/"manifest.json", manifest)
         return manifest
 
-    def load_account(self, name: str, identity: dict | None = None):
+    def load_account(self, name: str, identity: dict | None = None, *, required=False):
         folder = self.root/"accounts"/name
+        if not folder.resolve().is_relative_to((self.root/'accounts').resolve()):
+            raise EvidenceError('persistence', 'account path leaves root', account=name)
         path = folder/"manifest.json"
         if not path.exists():
+            if required:
+                raise EvidenceError('persistence', 'completed account manifest missing', account=name)
             return None
         manifest = read_json(path)
         if identity is not None and manifest["identity"] != json_value(identity):
             raise EvidenceError("identity", "account checkpoint differs from request", account=name)
+        if not isinstance(manifest.get('tables'), dict) or not manifest['tables']:
+            raise EvidenceError('persistence', 'empty account table manifest', account=name)
         tables = {}
         for key, ref in manifest["tables"].items():
-            if file_hash(folder/ref["file"]) != ref["sha256"]:
+            table_path = (folder/ref['file']).resolve()
+            if not table_path.is_relative_to(folder.resolve()):
+                raise EvidenceError('persistence', 'table path leaves account', account=name, table=key)
+            if not table_path.is_file():
+                raise EvidenceError('persistence', 'completed account table missing', account=name, table=key)
+            if file_hash(table_path) != ref["sha256"]:
                 raise EvidenceError("persistence", "account table corrupted", account=name, table=key)
-            tables[key] = pd.read_parquet(folder/ref["file"])
+            tables[key] = pd.read_parquet(table_path)
+            if len(tables[key]) != ref['rows'] or list(tables[key].columns) != ref['columns']:
+                raise EvidenceError('persistence', 'account schema or row count differs', account=name, table=key)
         return tables, manifest
