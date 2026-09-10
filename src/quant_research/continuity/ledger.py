@@ -1,0 +1,481 @@
+"""Transactional lane state, trial/exposure ledger and fenced single-owner leases.
+
+SQLite is local coordination, not a security boundary against its file owner.
+Events contain recoverable state deltas; the database is the only authority.
+"""
+from contextlib import contextmanager
+from copy import deepcopy
+from datetime import timedelta, datetime
+import json
+from pathlib import Path
+import re
+import sqlite3
+import uuid
+
+from .contracts import (BudgetExhausted, budget_require, environment_identity, memory, number, overlaps, require, required, runtime_identity,
+                        utcnow, validate_mandate, verify_provider, verify_ref, window)
+from ..core.admission import normalized_formula
+from ..core.experiment import Experiment, canonical_hash
+from ..core.knowledge import search_memory
+
+
+def _diff(before, after, path=()):
+    if isinstance(before, dict) and isinstance(after, dict):
+        changes = []
+        for key in sorted(before.keys()-after.keys()): changes.append({'path':[*path,key], 'delete':True})
+        for key,value in after.items():
+            changes.extend(_diff(before.get(key), value, (*path,key)))
+        return changes
+    if before == after: return []
+    if isinstance(before, list) and isinstance(after, list) and after[:len(before)] == before:
+        return [{'path':list(path),'extend':after[len(before):]}]
+    return [{'path':list(path),'value':after}]
+
+
+def _apply(state, changes):
+    for change in changes:
+        if not change['path']:
+            state = deepcopy(change['value']); continue
+        parent = state
+        for key in change['path'][:-1]: parent = parent[key]
+        key = change['path'][-1]
+        if change.get('delete'): del parent[key]
+        elif 'extend' in change: parent[key].extend(deepcopy(change['extend']))
+        else: parent[key] = deepcopy(change['value'])
+    return state
+
+
+class ResearchLedger:
+    def __init__(self, path, *, workspace='.'):
+        self.path = Path(path).resolve()
+        self.workspace = Path(workspace).resolve()
+
+    @contextmanager
+    def _transaction(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(self.path, timeout=5)
+        try:
+            con.execute('PRAGMA synchronous=FULL')
+            con.execute('BEGIN IMMEDIATE')
+            con.execute('CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, body TEXT NOT NULL, sha256 TEXT NOT NULL)')
+            yield con
+            con.commit()
+        except BaseException:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def _read(self, con):
+        previous = None; state = None; seq = 0
+        for seq, body, digest in con.execute('SELECT seq,body,sha256 FROM events ORDER BY seq'):
+            event = json.loads(body)
+            require(canonical_hash(event) == digest and event['previous'] == previous, 'ledger chain changed', sequence=seq)
+            require(event['sequence'] == seq, 'ledger sequence changed')
+            previous, state = digest, _apply(state, event['changes'])
+        return state, previous, seq
+
+    def _save(self, con, state, operation, payload, previous, seq, before=None):
+        event = {'sequence': seq+1, 'at': utcnow().isoformat(), 'operation': operation,
+                 'payload': payload, 'changes': _diff(before,state), 'previous': previous}
+        digest = canonical_hash(event)
+        con.execute('INSERT INTO events VALUES (?,?,?)', (seq+1, json.dumps(event, ensure_ascii=False, allow_nan=False), digest))
+        return {'sequence': seq+1, 'sha256': digest, 'state': deepcopy(state)}
+
+    def create(self, mandate):
+        validate_mandate(mandate, self.workspace)
+        if mandate['purpose'] == 'research':
+            canonical = self.workspace/'artifacts'/'continuous-research'/mandate['lane']/'ledger.sqlite'
+            require(self.path == canonical.resolve(), 'real research must use the canonical lane ledger', path=str(canonical))
+        from ..lanes.adapters import designs_for
+        historical = [d for d in memory()['decisions'] if d['lane'] == mandate['lane']]
+        with self._transaction() as con:
+            state, prev, seq = self._read(con)
+            require(state is None, 'lane ledger already exists; revise in place')
+            # All prior time is conservatively marked seen. V1 never grants a new
+            # historical holdout certificate from an agent's assertion.
+            state = {'schema': 1, 'lane': mandate['lane'], 'mode': 'broad_search', 'next_reason': mandate['objective'],
+                'versions': [self._version(mandate)], 'active_version': 0, 'directions': {}, 'trials': {},
+                'last_round': max(e.round_number for e in designs_for(mandate['lane'])), 'rounds': {},
+                'legacy_decisions': historical, 'history_complete': False, 'external_trials': {},
+                'history_note': mandate['history_note'], 'exposures': [{'start': '0001-01-01', 'end': utcnow().date().isoformat(),
+                    'reason': 'conservative imported history; unrecorded legacy attempts unknown'}],
+                'used': dict.fromkeys(['trials', 'attempts', 'seconds', 'data_calls', 'storage_bytes'], 0),
+                'confirmations': 0, 'lease': None, 'notifications': []}
+            return self._save(con, state, 'create', {'mandate_hash': canonical_hash(mandate)}, prev, seq)
+
+    def _version(self, mandate):
+        return {'mandate': deepcopy(mandate), 'sha256': canonical_hash(mandate),
+                'runtime': runtime_identity(), 'environment':environment_identity(), 'registered_at': utcnow().isoformat()}
+
+    def _change(self, operation, payload, action):
+        exhausted = None
+        with self._transaction() as con:
+            state, prev, seq = self._read(con)
+            require(state is not None, 'create the lane ledger first')
+            original = deepcopy(state)
+            try:
+                result = action(state)
+            except BudgetExhausted as exc:
+                exhausted = exc; state = deepcopy(original)
+                state['mode'] = 'paused'; state['next_reason'] = str(exc)
+                state['resume_condition'] = 'review the exhausted budget; do not reset trial or exposure history'
+                state['notifications'].append({'mode':'paused','reason':str(exc),'at':utcnow().isoformat()})
+                result = None
+            receipt = self._save(con, state, operation, payload, prev, seq, before=original)
+            receipt['result'] = result
+        if exhausted: raise exhausted
+        return receipt
+
+    def status(self):
+        require(self.path.is_file(), 'lane ledger does not exist')
+        with self._transaction() as con:
+            state, head, seq = self._read(con)
+        require(state is not None, 'empty lane ledger')
+        return {'sequence': seq, 'sha256': head, 'state': state}
+
+    @staticmethod
+    def mandate(state):
+        return state['versions'][state['active_version']]['mandate']
+
+    def revise(self, payload):
+        required(payload, ['mandate', 'reason', 'authorization_ref'])
+        verify_ref(payload['authorization_ref'], self.workspace)
+        validate_mandate(payload['mandate'], self.workspace)
+        def change(s):
+            require(s['lease'] is None and not any(t['status'] in ['planned', 'retryable', 'running'] for t in s['trials'].values()), 'resolve pending trials before mandate revision')
+            require(payload['mandate']['lane'] == s['lane'], 'cannot change lane in a ledger')
+            require(payload['mandate']['purpose'] == self.mandate(s)['purpose'], 'cannot turn fixture into research')
+            require(payload['mandate']['statistics'] == self.mandate(s)['statistics'], 'confirmation budget and statistical plan cannot reset in a revision')
+            s['versions'].append(self._version(payload['mandate'])); s['active_version'] += 1
+            for d in s['directions'].values():
+                if d['status'] in ['active', 'proposed', 'converged_positive']: d['status'] = 'prior_mandate'
+            s['mode'] = 'broad_search'; s['next_reason'] = payload['reason']
+        return self._change('revise', payload, change)
+
+    def direction(self, payload):
+        required(payload, ['direction_id', 'mechanism', 'difference', 'scope', 'data_status',
+                           'first_falsifier', 'priority_reason', 'memory_query', 'memory_application'])
+        require(payload['data_status'] in ['available', 'backfillable', 'unavailable'], 'unknown data readiness')
+        def change(s):
+            require(s['mode'] not in ['closed', 'review_ready', 'fixture_passed'], 'research is terminal')
+            require(payload['direction_id'] not in s['directions'], 'direction exists; converge or introduce an explicit new direction')
+            scope = payload['scope']; bounds = self.mandate(s)['constraints']
+            required(scope, ['assets', 'holding_sessions', 'max_gross', 'tushare_points'])
+            require(bool(scope['assets']) and set(scope['assets']) <= set(bounds['assets']), 'assets leave lane scope')
+            require(bounds['holding_sessions'][0] <= scope['holding_sessions'] <= bounds['holding_sessions'][1], 'holding period leaves lane scope')
+            require(number(scope['max_gross']) and scope['max_gross'] <= bounds['max_gross'], 'risk leaves lane scope')
+            require(number(scope['tushare_points']) and scope['tushare_points'] <= bounds['tushare_points'], 'data permission leaves lane scope')
+            if any(normalized_formula(d['mechanism']) == normalized_formula(payload['mechanism']) for d in s['directions'].values()):
+                reopening = payload.get('reopening', {})
+                require(reopening.get('reason') and reopening.get('evidence_refs'), 'same mechanism requires explicit convergence/reopening, not a renamed direction')
+                for ref in reopening['evidence_refs']: verify_ref(ref, self.workspace)
+            recalled = search_memory(memory(), query=payload['memory_query'], limit=8)
+            local = [{'trial_id': k, 'direction_id': t['direction_id'], 'plan_hash':t['plan_hash'],
+                      'outcome': {'status':t.get('outcome',{}).get('status')},
+                      'reflection': t.get('reflection')} for k, t in s['trials'].items() if t.get('reflection')][-20:]
+            s['directions'][payload['direction_id']] = {**deepcopy(payload), 'status': 'proposed',
+                'memory_recalled': recalled, 'local_lessons': local, 'version': s['active_version']}
+        return self._change('direction', payload, change)
+
+    def decide(self, payload):
+        required(payload, ['mode', 'reason', 'next_action'])
+        mode = payload['mode']
+        require(mode in ['broad_search', 'focused', 'waiting_data', 'waiting_observation', 'paused', 'closed'], 'mode must follow evidence; evaluation owns review_ready')
+        def change(s):
+            require(s['lease'] is None, 'cannot change direction during execution')
+            require(not any(t['status'] in ['planned', 'retryable'] for t in s['trials'].values()), 'finish or abandon pending trial first')
+            if mode == 'focused':
+                direction = s['directions'][payload['direction_id']]
+                resume = s['mode'] in ['paused','waiting_data','waiting_observation'] and direction['status'] == 'active'
+                require(not any(d['status'] == 'active' for k,d in s['directions'].items() if k != payload['direction_id']), 'converge the active direction before selecting another')
+                require((direction['status'] == 'proposed' or resume) and direction['data_status'] != 'unavailable', 'direction not selectable')
+                direction['status'] = 'active'; s['current_direction'] = payload['direction_id']
+            if mode in ['waiting_data', 'waiting_observation', 'paused', 'closed']:
+                required(payload, ['resume_condition'])
+            s['mode'] = mode; s['next_reason'] = payload['reason']; s['next_action'] = payload['next_action']
+            s['resume_condition'] = payload.get('resume_condition')
+            s['notifications'].append({'mode': mode, 'reason': payload['reason'], 'at': utcnow().isoformat()})
+        return self._change('decide', payload, change)
+
+    def converge(self, payload):
+        required(payload, ['direction_id', 'verdict', 'reason', 'failure_boundary', 'reopen_condition', 'next_action'])
+        require(payload['verdict'] in ['positive', 'negative'], 'invalid convergence')
+        def change(s):
+            require(s['lease'] is None, 'cannot converge a running trial')
+            d = s['directions'][payload['direction_id']]
+            trials = [t for t in s['trials'].values() if t['direction_id'] == payload['direction_id']]
+            require(trials and all(t['status'] in ['completed', 'abandoned', 'blocked'] for t in trials), 'convergence needs resolved evidence')
+            require(any(t.get('reflection') and not t['reflection'].get('pending') for t in trials), 'convergence needs a recorded explanation')
+            if payload['verdict'] == 'positive':
+                trial = s['trials'].get(payload.get('candidate_trial'))
+                require(trial is not None and trial['direction_id'] == payload['direction_id'] and trial.get('outcome', {}).get('status') == 'promising', 'positive convergence needs a qualified exploratory candidate')
+                d['frozen_candidate'] = payload['candidate_trial']; s['mode'] = 'confirming'
+            else:
+                require(any(t.get('outcome', {}).get('status') in ['not_better', 'diagnostic'] for t in trials), 'data/execution failures are not negative strategy evidence')
+                s['mode'] = 'broad_search'
+            d['status'] = 'converged_'+payload['verdict']; d['convergence'] = deepcopy(payload)
+            s['next_reason'] = payload['reason']; s['next_action'] = payload['next_action']
+        return self._change('converge', payload, change)
+
+    def plan(self, payload):
+        required(payload, ['trial_id', 'direction_id', 'kind', 'window', 'expected', 'falsifier', 'resources', 'memory_application'])
+        require(re.fullmatch(r'[A-Za-z0-9_-]{1,80}', payload['trial_id']) is not None, 'unsafe trial id')
+        require(payload['kind'] in ['diagnostic', 'replay', 'confirmation'], 'unknown trial kind')
+        start, end = window(payload['window'])
+        def change(s):
+            require(s['mode'] in ['focused', 'confirming'], 'select a direction before planning')
+            require(payload['trial_id'] not in s['trials'], 'trial exists; retries retain its identity')
+            require(not any(t['status'] in ['planned', 'retryable', 'running'] for t in s['trials'].values()), 'single-agent protocol has one unresolved trial')
+            require(not any(t.get('reflection', {}).get('pending') for t in s['trials'].values()), 'record the previous economic reflection before planning')
+            m = self.mandate(s); d = s['directions'][payload['direction_id']]
+            require(d['status'] == ('converged_positive' if payload['kind'] == 'confirmation' else 'active'), 'direction is not in the required phase')
+            budget_require(s['used']['trials'] < m['budget']['trials'], 'trials')
+            for k in ['seconds', 'data_calls', 'storage_bytes']:
+                require(number(payload['resources'].get(k)), 'invalid reservation', resource=k)
+                budget_require(s['used'][k]+payload['resources'][k] <= m['budget'][k], k)
+            require(payload['resources']['seconds'] > 0, 'execution needs a positive time reservation')
+            require(set(payload['resources']) == {'seconds','data_calls','storage_bytes'}, 'unknown reserved resource')
+            repair = s['trials'].get(payload.get('repair_of'))
+            if payload.get('repair_of'):
+                require(repair is not None and repair['status'] in ['blocked','abandoned'] and
+                        repair.get('outcome',{}).get('status') == 'infrastructure_failure', 'repair must name an infrastructure failure, not a rejected strategy')
+                require(payload.get('repair_reason') and payload.get('repair_refs'), 'repair needs a reason and evidence')
+                for ref in payload['repair_refs']: verify_ref(ref, self.workspace)
+            if payload['kind'] != 'diagnostic':
+                required(payload, ['experiment', 'candidate', 'data_refs'])
+                require(payload['data_refs'] or payload['kind'] == 'confirmation', 'research needs frozen input evidence')
+                for ref in payload['data_refs']: verify_ref(ref, self.workspace)
+                verify_provider(payload['candidate'], self.workspace)
+                spec = Experiment(**payload['experiment'])
+                require(spec.lane == s['lane'] and spec.holding_sessions == d['scope']['holding_sessions'], 'experiment differs from lane direction')
+                if payload['kind'] == 'confirmation':
+                    require(not payload['data_refs'], 'future confirmation binds its data contract now; seal actual data after the window')
+                    verify_ref(payload['data_contract_ref'], self.workspace)
+                    parent = s['trials'][d['frozen_candidate']]
+                    require(payload['candidate'] == parent['candidate'], 'confirmation strategy/config changed')
+                    require(parent['version'] == s['active_version'], 'Base or gate changed since candidate freeze')
+                    ignored = {'item_id', 'round_number', 'evidence_stage'}
+                    require({k:v for k,v in payload['experiment'].items() if k not in ignored} ==
+                            {k:v for k,v in parent['experiment'].items() if k not in ignored}, 'confirmation hypothesis changed')
+                    require(spec.evidence_stage == 'confirmatory', 'confirmation must declare its evidence stage')
+                    require(start > utcnow().date(), 'confirmation requires a future window registered before observation')
+                    require(not any(overlaps(payload['window'], w) for w in s['exposures']), 'confirmation overlaps exposed/reserved data')
+                    budget_require(s['confirmations'] < m['statistics']['max_confirmations'], 'confirmations')
+                    s['confirmations'] += 1
+                else:
+                    require(end <= utcnow().date(), 'exploration cannot inspect future data')
+                    require(spec.evidence_stage == 'exploratory', 'exploration cannot claim confirmation')
+                    require(not any(t['kind'] == 'confirmation' and overlaps(t['window'], payload['window']) for t in s['trials'].values()), 'exploration touches a reserved confirmation window')
+                    duplicate = any(t.get('candidate') == payload['candidate'] and t.get('window') == payload['window'] for t in s['trials'].values())
+                    require(not duplicate or repair is not None, 'duplicate strategy/sample; use retry or explain a new mechanism')
+                    for old in s['trials'].values():
+                        e = old.get('experiment')
+                        if e is not None:
+                            same = e['formula_key'] == spec.formula_key or normalized_formula(e['formula']) == normalized_formula(spec.formula)
+                            repair_chain = repair is not None and old.get('outcome',{}).get('status') == 'infrastructure_failure'
+                            require(not same or repair_chain, 'local formula already tried; use its frozen confirmation or a materially new hypothesis')
+                    for old in s['external_trials'].values():
+                        require(old['formula_key'] != spec.formula_key and normalized_formula(old['formula']) != normalized_formula(spec.formula), 'external formula already observed; propose a new hypothesis')
+                    for old in s['legacy_decisions']:
+                        same = old['formula_key'] == spec.formula_key or normalized_formula(old['formula']) == normalized_formula(spec.formula)
+                        require(not same or payload.get('reopening'), 'published definition requires reopening evidence')
+                round_key = repair.get('round_key', repair['trial_id']) if repair is not None else payload.get('round_key', payload['trial_id'])
+                if round_key not in s['rounds']:
+                    s['last_round'] += 1; s['rounds'][round_key] = s['last_round']
+                require(spec.round_number == s['rounds'][round_key], 'round must inherit ledger numbering', expected=s['rounds'][round_key])
+            else:
+                required(payload, ['diagnostic_question'])
+                require(end <= utcnow().date(), 'diagnostic cannot inspect future data')
+                require(not any(t['kind'] == 'confirmation' and overlaps(t['window'], payload['window']) for t in s['trials'].values()), 'diagnostic touches reserved confirmation data')
+            for c in payload.get('prediction_criteria', []):
+                require(c['metric'] in ['annual_return_gap','volatility_increment','drawdown_increment'] and
+                        c['operator'] in ['>=','<=','=='] and isinstance(c['threshold'], (int,float)), 'invalid numeric prediction')
+            s['used']['trials'] += 1
+            s['exposures'].append({**payload['window'], 'reason': 'planned '+payload['kind'], 'trial_id': payload['trial_id']})
+            trial = {**deepcopy(payload), 'version': s['active_version'], 'status': 'planned', 'attempts': [], 'planned_at': utcnow().isoformat()}
+            trial['plan_hash'] = canonical_hash(trial)
+            s['trials'][payload['trial_id']] = trial
+            if payload['kind'] == 'confirmation':
+                s['mode'] = 'waiting_observation'; s['next_reason'] = 'frozen confirmation awaits window end and sealed data'
+        return self._change('plan', payload, change)
+
+    def claim(self, trial_id, *, owner, lease_seconds=120):
+        require(owner and number(lease_seconds, minimum=1) and lease_seconds <= 3600, 'invalid lease')
+        def change(s):
+            now = utcnow(); old = s['lease']
+            if old is not None:
+                require(datetime.fromisoformat(old['expires_at']) <= now, 'another owner holds the lane')
+                abandoned = s['trials'][old['trial_id']]
+                # Reservation remains charged when a process dies; do not invent
+                # a refund without a durable usage receipt.
+                abandoned['attempts'][-1]['status'] = 'lease_expired'
+                abandoned['status'] = 'retryable'; s['lease'] = None
+            t = s['trials'][trial_id]; m = self.mandate(s)
+            require(s['mode'] not in ['paused','closed','review_ready','fixture_passed'], 'research is paused or terminal')
+            require(t['version'] == s['active_version'], 'trial belongs to a different mandate')
+            require(t['status'] in ['planned', 'retryable'], 'trial is not claimable')
+            require(s['versions'][t['version']]['runtime'] == runtime_identity(), 'frozen evaluator/runtime changed')
+            require(s['versions'][t['version']]['environment'] == environment_identity(), 'frozen execution environment changed')
+            if t['kind'] == 'confirmation':
+                require(utcnow().date() > window(t['window'])[1], 'confirmation window has not ended; no peeking')
+                require(not t.get('compromised'), 'confirmation was exposed outside its fixed evaluation')
+                require(t.get('sealed_data_refs'), 'seal confirmation data after its window closes')
+            budget_require(s['used']['attempts'] < m['budget']['attempts'], 'attempts')
+            for k, amount in t['resources'].items():
+                require(k in ['seconds', 'data_calls', 'storage_bytes'], 'unknown resource')
+                budget_require(s['used'][k]+amount <= m['budget'][k], k)
+            token = uuid.uuid4().hex
+            for k, amount in t['resources'].items(): s['used'][k] += amount
+            s['used']['attempts'] += 1
+            lease = {'trial_id': trial_id, 'owner': owner, 'token': token,
+                     'expires_at': (now+timedelta(seconds=lease_seconds)).isoformat()}
+            t['status'] = 'running'; t['attempts'].append({'token': token, 'status': 'running', 'at': now.isoformat()})
+            s['lease'] = lease
+            return lease
+        return self._change('claim', {'trial_id': trial_id, 'owner': owner}, change)['result']
+
+    @staticmethod
+    def _owned(s, token):
+        lease = s['lease']
+        require(lease is not None and lease['token'] == token and datetime.fromisoformat(lease['expires_at']) > utcnow(), 'stale or expired lease')
+        return s['trials'][lease['trial_id']]
+
+    def heartbeat(self, token, *, lease_seconds=120):
+        require(number(lease_seconds, minimum=1) and lease_seconds <= 3600, 'invalid lease duration')
+        def change(s):
+            self._owned(s, token)
+            s['lease']['expires_at'] = (utcnow()+timedelta(seconds=lease_seconds)).isoformat()
+        return self._change('heartbeat', {'token': token}, change)
+
+    def recover(self, payload):
+        required(payload, ['reason'])
+        def change(s):
+            lease = s['lease']
+            require(lease is not None and datetime.fromisoformat(lease['expires_at']) <= utcnow(), 'only an expired lease can be recovered')
+            t = s['trials'][lease['trial_id']]
+            t['status'] = 'retryable'; t['attempts'][-1]['status'] = 'lease_expired'; s['lease'] = None
+        return self._change('recover', payload, change)
+
+    def finish(self, token, *, outcome, usage, reflection):
+        required(reflection, ['observed', 'explanation', 'next_action', 'memory_application'])
+        def change(s):
+            t = self._owned(s, token)
+            require(t['kind'] == 'diagnostic', 'research outcomes must be computed by the fixed evaluator')
+            required(outcome, ['evidence_refs', 'finding'])
+            require(outcome['evidence_refs'], 'diagnosis needs evidence')
+            for ref in outcome['evidence_refs']: verify_ref(ref, self.workspace)
+            self._settle(s, t, usage)
+            t.update(status='completed', outcome={**outcome, 'status': 'diagnostic'}, reflection=reflection)
+            t['attempts'][-1]['status'] = 'completed'; s['lease'] = None
+        return self._change('diagnostic_finish', {'token': token}, change)
+
+    @staticmethod
+    def _settle(s, t, usage):
+        for k, reserved in t['resources'].items():
+            require(number(usage.get(k)), 'usage receipt missing', resource=k)
+            s['used'][k] += usage[k]-reserved
+        over = [k for k, limit in ResearchLedger.mandate(s)['budget'].items() if s['used'][k] > limit]
+        if over:
+            s['mode'] = 'paused'; s['next_reason'] = 'resource budget exceeded: '+', '.join(over)
+
+    def fail(self, token, *, kind, reason):
+        require(kind in ['transient', 'data', 'accounting', 'implementation', 'budget'], 'unknown failure class')
+        def change(s):
+            t = self._owned(s, token)
+            t['status'] = 'retryable' if kind == 'transient' else 'blocked'
+            t['attempts'][-1].update(status='failed', failure_class=kind, reason=reason)
+            t['outcome'] = {'status': 'infrastructure_failure', 'kind': kind, 'reason': reason}
+            s['lease'] = None
+            if kind != 'transient': s['mode'] = 'paused'; s['next_reason'] = reason
+            s['notifications'].append({'mode': s['mode'], 'reason': reason, 'at': utcnow().isoformat()})
+        return self._change('failure', {'token': token, 'kind': kind, 'reason': reason}, change)
+
+    def abandon(self, payload):
+        required(payload, ['trial_id', 'reason', 'next_action'])
+        def change(s):
+            t = s['trials'][payload['trial_id']]
+            require(t['status'] in ['planned', 'retryable', 'blocked'], 'cannot abandon live or completed trial')
+            t['status'] = 'abandoned'; t['reflection'] = payload
+        return self._change('abandon', payload, change)
+
+    def reflect(self, payload):
+        required(payload, ['trial_id', 'observed', 'explanation', 'next_action', 'memory_application', 'failure_boundary'])
+        def change(s):
+            t = s['trials'][payload['trial_id']]
+            require(t['status'] in ['completed', 'blocked'], 'reflection needs a resolved trial')
+            for ref in payload.get('learning_refs', []): verify_ref(ref, self.workspace)
+            t.setdefault('reflections', []).append(deepcopy(payload))
+            t['reflection'] = {**deepcopy(payload), 'pending':False}
+            s['next_reason'] = payload['explanation']; s['next_action'] = payload['next_action']
+        return self._change('reflect', payload, change)
+
+    def seal_data(self, payload):
+        required(payload, ['trial_id', 'data_refs'])
+        require(payload['data_refs'], 'empty confirmation data')
+        for ref in payload['data_refs']: verify_ref(ref, self.workspace)
+        def change(s):
+            t = s['trials'][payload['trial_id']]
+            require(t['kind'] == 'confirmation' and t['status'] == 'planned' and not t.get('sealed_data_refs'), 'confirmation data may be sealed exactly once before execution')
+            require(utcnow().date() > window(t['window'])[1], 'confirmation window has not ended')
+            require(not t.get('compromised'), 'confirmation sample was exposed')
+            verify_ref(t['data_contract_ref'], self.workspace)
+            t['sealed_data_refs'] = deepcopy(payload['data_refs']); t['data_sealed_at'] = utcnow().isoformat()
+            s['mode'] = 'confirming'; s['next_reason'] = 'confirmation data sealed; run the fixed evaluation once'
+        return self._change('seal_data', payload, change)
+
+    def expose(self, payload):
+        required(payload, ['window', 'reason', 'evidence_refs'])
+        window(payload['window'])
+        for ref in payload['evidence_refs']: verify_ref(ref, self.workspace)
+        def change(s):
+            s['exposures'].append({**payload['window'], 'reason':payload['reason'], 'external':True})
+            for t in s['trials'].values():
+                if t['kind'] == 'confirmation' and overlaps(t['window'], payload['window']):
+                    t['compromised'] = payload['reason']
+                    s['mode'] = 'paused'; s['next_reason'] = 'confirmation sample exposure reported'
+        return self._change('exposure', payload, change)
+
+    def import_history(self, payload):
+        required(payload, ['last_round', 'reason', 'evidence_refs', 'attempts'])
+        require(type(payload['last_round']) is int and payload['evidence_refs'], 'history requires a round and evidence')
+        for ref in payload['evidence_refs']: verify_ref(ref, self.workspace)
+        def change(s):
+            require(s['lease'] is None, 'import history outside an active execution')
+            require(payload['last_round'] >= s['last_round'], 'history cannot move round numbering backwards')
+            for attempt in payload['attempts']:
+                required(attempt, ['attempt_id','observed_at','formula_key','formula','window','outcome','usage'])
+                require(attempt['attempt_id'] not in s['external_trials'], 'external attempt already recorded')
+                window(attempt['window'])
+                observed = datetime.fromisoformat(attempt['observed_at'])
+                require(observed.tzinfo is not None and observed <= utcnow(), 'external observation time is invalid')
+                require(set(attempt['usage']) == {'seconds','data_calls','storage_bytes'} and
+                        all(number(v) for v in attempt['usage'].values()), 'external attempt needs usage')
+                s['external_trials'][attempt['attempt_id']] = {**deepcopy(attempt), 'evidence_refs':payload['evidence_refs'],
+                    'qualification':'reported outside protocol; never independently certified'}
+                s['exposures'].append({**attempt['window'], 'reason':'external trial '+attempt['attempt_id']})
+                if observed >= datetime.fromisoformat(s['versions'][0]['registered_at']):
+                    s['used']['trials'] += 1
+                    for resource,amount in attempt['usage'].items(): s['used'][resource] += amount
+                for t in s['trials'].values():
+                    if t['kind'] == 'confirmation' and overlaps(t['window'],attempt['window']):
+                        t['compromised'] = 'external trial '+attempt['attempt_id']; s['mode'] = 'paused'
+                        s['next_reason'] = 'confirmation sample exposed outside protocol'
+            s['last_round'] = payload['last_round']
+            if any(s['used'][k] > v for k,v in self.mandate(s)['budget'].items()):
+                s['mode'] = 'paused'; s['next_reason'] = 'reported external attempts exceed budget'
+            s['history_import_reason'] = payload['reason']
+        return self._change('import_history', payload, change)
+
+    def handoff(self):
+        result = self.status(); s = result['state']; m = self.mandate(s)
+        return {'lane': s['lane'], 'mode': s['mode'], 'objective': m['objective'], 'target': m['target'],
+            'mandate_sha256': s['versions'][s['active_version']]['sha256'], 'next_round': s['last_round']+1,
+            'benchmarks': {role:{'strategy_id':p.get('strategy_id'), 'identity':canonical_hash(p)} for role,p in m['benchmarks'].items()},
+            'next_reason': s['next_reason'], 'next_action': s.get('next_action'), 'resume_condition': s.get('resume_condition'),
+            'budget_remaining': {k: max(0, v-s['used'][k]) for k, v in m['budget'].items()},
+            'known_legacy_trials': len(s['legacy_decisions']), 'history_complete': s['history_complete'], 'external_trials':s['external_trials'],
+            'history_note': s['history_note'], 'new_trials': len(s['trials']), 'confirmations_used': s['confirmations'],
+            'directions': s['directions'], 'pending_trials': {k:t for k,t in s['trials'].items() if t['status'] in ['planned','retryable','running']},
+            'last_outcomes': [{'trial_id':k, 'outcome':t.get('outcome'), 'reflection':t.get('reflection')} for k,t in list(s['trials'].items())[-5:]],
+            'lease': s['lease'], 'ledger_sha256': result['sha256'], 'deployment_allowed': False}

@@ -1,0 +1,35 @@
+"""A compact command surface for an external research agent."""
+from pathlib import Path
+
+from .contracts import require
+from .ledger import ResearchLedger
+from ..adapters.storage import read_json
+
+
+def configure(sub):
+    p = sub.add_parser('research', help='Persistent single-lane research decisions and fixed evaluation')
+    p.add_argument('action', choices=['init','revise','direction','decide','converge','plan','claim','heartbeat',
+        'finish','fail','abandon','reflect','expose','seal-data','recover','import-history','run','status','handoff','learn'])
+    p.add_argument('--ledger', type=Path, required=True)
+    p.add_argument('--workspace', type=Path, default=Path('.'))
+    p.add_argument('--input', type=Path)
+
+
+def dispatch(args):
+    ledger = ResearchLedger(args.ledger, workspace=args.workspace)
+    if args.action in ['status','handoff']: return getattr(ledger,args.action)()
+    require(args.input is not None, 'this action requires --input JSON')
+    data = read_json(args.input)
+    if args.action == 'init': result = ledger.create(data)
+    elif args.action in ['revise','direction','decide','converge','plan','abandon','reflect','expose','seal-data','recover','import-history']:
+        result = getattr(ledger,args.action.replace('-','_'))(data)
+    elif args.action in ['claim','heartbeat','finish','fail']:
+        result = getattr(ledger,args.action)(**data)
+    elif args.action == 'run':
+        from .execution import run_trial
+        return run_trial(ledger, **data)
+    elif args.action == 'learn':
+        from .learning import sync_learning
+        return sync_learning(ledger, data['trial_id'])
+    if 'state' not in result: return result
+    return {k:v for k,v in result.items() if k != 'state'}

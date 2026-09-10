@@ -11,6 +11,8 @@ def main():
     if hasattr(sys.stdout,'reconfigure'):sys.stdout.reconfigure(encoding='utf-8')
     p=argparse.ArgumentParser(description='Frozen, native-account quantitative research')
     sub=p.add_subparsers(dest='command',required=True)
+    from .continuity.cli import configure
+    configure(sub)
     design=sub.add_parser('design');design.add_argument('--out',type=Path,required=True)
     run=sub.add_parser('run');run.add_argument('--lane',choices=['all',*REGISTRY],default='all');run.add_argument('--snapshots',type=Path,required=True);run.add_argument('--out',type=Path,required=True);run.add_argument('--limit',type=int)
     run.add_argument('--initial-cash',type=float,default=50000.)
@@ -25,7 +27,10 @@ def main():
     learning.add_argument('--evidence-root',type=Path,default=Path('.'))
     learning.add_argument('--input',type=Path)
     args=p.parse_args()
-    if args.command=='memory':
+    if args.command=='research':
+        from .continuity.cli import dispatch
+        print(json.dumps(dispatch(args),ensure_ascii=False,indent=2))
+    elif args.command=='memory':
         from importlib.resources import files
         from .core.knowledge import search_memory
         bundled=json.loads(files('quant_research').joinpath('data/research_memory.json').read_text(encoding='utf-8'))

@@ -1,0 +1,312 @@
+"""Frozen providers -> audited accounts -> fixed comparison -> review packet.
+
+Providers are trusted local Python files, pinned before use. This is an audit
+boundary, not a sandbox for adversarial strategy code or an autonomous scheduler.
+"""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+import numpy as np
+import pandas as pd
+
+from .contracts import environment_identity, require, runtime_identity, verify_provider, verify_ref, window
+from .ledger import ResearchLedger
+from ..adapters.admission import admit_research
+from ..adapters.storage import RunStore, file_hash, read_json, write_json
+from ..core.evaluation import paired_metrics, block_evidence
+from ..core.experiment import Experiment, EvidenceError, canonical_hash
+from ..runner import account_identity, execute_account
+
+
+def provider_call(provider, request, workspace):
+    verify_provider(provider, workspace)
+    path = verify_ref(provider['entrypoint'], workspace)
+    name = '_research_provider_'+provider['entrypoint']['sha256']
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    # Compile exact verified source bytes: stale timestamp-based pyc must not
+    # bypass a frozen provider. Dependencies remain declared trusted code.
+    exec(compile(path.read_bytes(), str(path), 'exec'), module.__dict__)
+    return getattr(module, provider['function'])({**request, 'config': provider['config'], 'workspace': str(workspace)})
+
+
+def prepare(provider, request, workspace):
+    result = provider_call(provider, request, workspace)
+    require(isinstance(result, dict) and {'adapter','targets','details','sessions'} <= set(result), 'provider must return adapter, targets, details and sessions')
+    adapter, targets, details = result['adapter'], result['targets'], result['details']
+    require(adapter.lane == request['lane'] and adapter.initial_cash == request['execution']['initial_cash'], 'provider changed lane or capital')
+    require(adapter.sources, 'provider must identify frozen sources')
+    adapter.preflight(targets, details)
+    sessions = pd.DatetimeIndex(result['sessions'])
+    require(len(sessions) >= 2 and sessions.is_unique and sessions.is_monotonic_increasing, 'invalid evaluation calendar')
+    start, end = window(request['window'])
+    require(sessions.min().date() >= start and sessions.max().date() <= end, 'provider calendar leaves frozen window')
+    weights = targets.pivot(index='formation_date',columns='ts_code',values='target_weight').fillna(0) if 'formation_date' in targets else targets
+    values = weights.to_numpy(dtype=float)
+    require(np.isfinite(values).all() and (values >= 0).all(), 'nonfinite or short target outside contract')
+    require((np.abs(values).sum(axis=1) <= request['constraints']['max_gross']+1e-9).all(), 'target gross exposure exceeds lane limit')
+    result['sessions'] = sessions
+    return result
+
+
+def variants(execution):
+    return {'normal': (execution['cost_multiple'], execution['delay_sessions']),
+            'cost': (execution['stress_cost_multiple'], execution['delay_sessions']),
+            'delay': (execution['cost_multiple'], execution['stress_delay_sessions'])}
+
+
+def definitions(request):
+    return {'candidate': request['trial']['candidate'], **request['mandate']['benchmarks']}
+
+
+def account_request(request, provider, prepared, cost, delay):
+    # Package, candidate and benchmark dependencies are all part of computation
+    # identity. This protects the adapter bridge without modifying core runners.
+    computation = {**request['runtime'], 'provider': canonical_hash(provider)}
+    return account_identity(prepared['adapter'], prepared['targets'], prepared['details'], cost=cost, delay=delay,
+                            withdrawal=False, computation_files=computation)
+
+
+def request_for(state, trial_id, workspace):
+    t = state['trials'][trial_id]; version = state['versions'][t['version']]; m = version['mandate']
+    require(version['runtime'] == runtime_identity(), 'frozen evaluator/runtime changed')
+    require(version['environment'] == environment_identity(), 'frozen execution environment changed')
+    data_refs = t.get('sealed_data_refs', t['data_refs'])
+    require(data_refs, 'confirmation data is not sealed')
+    for ref in data_refs: verify_ref(ref, workspace)
+    if t.get('data_contract_ref'): verify_ref(t['data_contract_ref'], workspace)
+    for provider in m['benchmarks'].values():
+        for ref in provider.get('reference_refs', []): verify_ref(ref, workspace)
+    return {'trial': t, 'mandate': m, 'mandate_sha256': version['sha256'], 'runtime': version['runtime'], 'environment':version['environment'],
+            'lane': state['lane'], 'window': t['window'], 'execution': m['execution'], 'constraints': m['constraints'],
+            'experiment': t['experiment'], 'data_refs': data_refs}
+
+
+def compute(request, root, workspace):
+    require(runtime_identity() == request['runtime'], 'worker runtime differs from frozen evaluator')
+    require(environment_identity() == request['environment'], 'worker environment differs from frozen environment')
+    require(canonical_hash(request['mandate']) == request['mandate_sha256'], 'frozen mandate changed')
+    require(request['trial']['resources']['data_calls'] == 0, 'automatic replay is offline; record backfill separately as a diagnostic')
+    for ref in request['data_refs']: verify_ref(ref, workspace)
+    store = RunStore(root); prepared = {}; refs = {}
+    for role, provider in definitions(request).items():
+        prepared[role] = prepare(provider, request, workspace)
+        p = prepared[role]
+        if role == 'candidate':
+            spec = Experiment(**request['experiment'])
+            admission = admit_research([spec], p['adapter'].sources, request['trial'].get('reopening'), adapter=p['adapter'])
+            write_json(Path(root)/'admission.json', admission)
+        else:
+            require(p['adapter'].sources == prepared['candidate']['adapter'].sources, 'Base and candidate use different sources')
+            require(p['sessions'].equals(prepared['candidate']['sessions']), 'Base and candidate calendars differ')
+            require(type(p['adapter']).__name__ == type(prepared['candidate']['adapter']).__name__, 'Base and candidate execution engines differ')
+        for variant, (cost, delay) in variants(request['execution']).items():
+            identity = account_request(request, provider, p, cost, delay)
+            account_id = canonical_hash(identity)
+            _, refs[role+':'+variant] = execute_account(p['adapter'], store, store, account_id, identity,
+                p['targets'], p['details'], cost=cost, delay=delay, withdrawal=False)
+    write_json(Path(root)/'accounts.json', {'plan_hash': request['trial']['plan_hash'],
+        'mandate_sha256': request['mandate_sha256'], 'accounts': refs})
+
+
+def evaluate(request, root, workspace):
+    """Rebuild identity and audit through the frozen Base, never submitted metrics."""
+    require(runtime_identity() == request['runtime'], 'fixed evaluator changed')
+    require(environment_identity() == request['environment'], 'fixed evaluator environment changed')
+    require(canonical_hash(request['mandate']) == request['mandate_sha256'], 'frozen mandate changed')
+    for ref in request['data_refs']: verify_ref(ref, workspace)
+    root = Path(root); store = RunStore(root); bundle = read_json(root/'accounts.json')
+    require(bundle['plan_hash'] == request['trial']['plan_hash'] and bundle['mandate_sha256'] == request['mandate_sha256'], 'account bundle belongs to a different trial/Base')
+    providers = definitions(request)
+    prepared = {role: prepare(p, request, workspace) for role,p in providers.items()}
+    target = request['mandate']['target']; auditor = prepared[target]['adapter']
+    expected_roles = {role+':'+variant for role in providers for variant in variants(request['execution'])}
+    require(set(bundle['accounts']) == expected_roles, 'account roles missing or unexpected')
+    daily = {}; audits = {}
+    for role, provider in providers.items():
+        p = prepared[role]
+        require(p['adapter'].sources == auditor.sources and p['sessions'].equals(prepared[target]['sessions']), 'comparison conditions differ')
+        for variant, (cost,delay) in variants(request['execution']).items():
+            key = role+':'+variant; ref = bundle['accounts'][key]
+            identity = account_request(request, provider, p, cost, delay)
+            require(identity == ref['identity'] and canonical_hash(identity) == ref['account_id'], 'account does not match frozen strategy/Base', role=key)
+            require(file_hash(root/'accounts'/ref['account_id']/'manifest.json') == ref['manifest_sha256'], 'account manifest changed')
+            tables, _ = store.load_account(ref['account_id'], identity, required=True)
+            audit = auditor.audit(tables, p['targets'], cost)
+            require(audit.get('status') == 'passed', 'fixed Base auditor did not pass', role=key)
+            audits[key] = audit
+            frame = tables['daily_equity'].copy(); frame['trade_date'] = pd.to_datetime(frame['trade_date'])
+            frame = frame.set_index('trade_date')
+            require(frame.index.equals(p['sessions']), 'daily account has gaps, duplicates or extra sample')
+            daily[key] = frame.daily_return
+    m = request['mandate']; stat = m['statistics']; c = m['criteria']; checks = {}; comparisons = {}
+    checks['enough_sessions'] = len(daily['candidate:normal']) >= stat['min_sessions']
+    for role in m['benchmarks']:
+        comparisons[role] = {}
+        for variant in variants(request['execution']):
+            pair = paired_metrics(daily['candidate:'+variant], daily[role+':'+variant])
+            comparisons[role][variant] = pair
+            if role == 'mechanism_control': continue
+            prefix = role+':'+variant+':'
+            checks[prefix+'return'] = pair['annual_return_gap'] >= (c['min_annual_return_gap'] if variant == 'normal' else c['min_stress_return_gap'])
+            checks[prefix+'volatility'] = pair['volatility_increment'] <= c['max_volatility_increment']
+            checks[prefix+'drawdown'] = pair['drawdown_increment'] <= c['max_drawdown_increment']
+            if variant == 'normal':
+                a,b = pair['candidate']['sharpe'],pair['control']['sharpe']
+                checks[prefix+'sharpe'] = a is not None and b is not None and a-b >= c['min_sharpe_gap']
+    qualification = {'checks': {}, 'limitations': ['No frozen lane execution qualification provider'], 'eligible': False}
+    if m.get('qualification') is not None:
+        qualification = provider_call(m['qualification'], {**request, 'accounts_root': str(root),
+            'accounts': bundle['accounts'], 'comparisons': comparisons, 'audits': audits}, workspace)
+    required_checks = ['point_in_time', 'execution', 'capacity', 'risk_exposure', 'negative_controls', 'switching']
+    if request['trial']['kind'] == 'confirmation': required_checks.append('shadow')
+    for name in required_checks:
+        checks['qualification:'+name] = qualification.get('checks', {}).get(name) is True
+    for name, passed_check in qualification.get('checks', {}).items():
+        checks['qualification:'+name] = passed_check is True
+    if request['trial']['kind'] == 'confirmation' and m['purpose'] == 'research':
+        for name in ['shadow', 'switching', 'rollback']:
+            ref = qualification.get('handoff_refs', {}).get(name)
+            checks['handoff:'+name] = ref is not None
+            if ref is not None: verify_ref(ref, workspace)
+    inference = {}
+    if checks['enough_sessions']:
+        for role in m['benchmarks']:
+            if role == 'mechanism_control': continue
+            evidence = block_evidence(daily['candidate:normal']-daily[role+':normal'],
+                block=stat['block_sessions'], draws=stat['bootstrap_draws'], seed=731)
+            # Fixed maximum number of confirmation looks across the whole lane
+            # ledger. This is not a correction for all exploratory data mining.
+            if request['trial']['kind'] == 'confirmation':
+                evidence['sample_status'] = 'registered prospective window; validity still depends on lane PIT and frozen implementation'
+                checks[role+':confirmation'] = evidence['one_sided_p'] <= stat['alpha']/stat['max_confirmations']
+            inference[role] = evidence
+    passed = all(checks.values())
+    if not passed:
+        if any(not v for k,v in checks.items() if k.startswith(('qualification:','handoff:'))): status = 'blocked_qualification'
+        elif not checks['enough_sessions']: status = 'inconclusive'
+        else: status = 'not_better'
+    elif request['trial']['kind'] == 'confirmation':
+        status = 'fixture_passed' if m['purpose'] == 'engineering_fixture' else 'review_ready'
+    else:
+        status = 'promising'
+    result = {'status': status, 'checks': checks, 'comparisons': comparisons, 'inference': inference,
+        'qualification': qualification, 'plan_hash': request['trial']['plan_hash'],
+        'mandate_sha256': request['mandate_sha256'], 'runtime_sha256': canonical_hash(request['runtime']),
+        'accounts_sha256': file_hash(root/'accounts.json'), 'deployment_allowed': False,
+        'evaluator_path':str(Path(__file__).resolve()),
+        'purpose': m['purpose'], 'limits': ['No production permission or automatic champion update',
+            'Historical trial inventory is incomplete; exploratory significance is not a replacement certificate',
+            'Qualification code is trusted and pinned, not a sandbox against a privileged file owner']}
+    return result
+
+
+def complete_evaluation(ledger, token, root, *, usage, reflection):
+    required_reflection = ['observed','explanation','next_action','memory_application']
+    from .contracts import required
+    required(reflection, required_reflection)
+    current = ledger.status()['state']; t = ledger._owned(current, token)
+    request = request_for(current, current['lease']['trial_id'], ledger.workspace)
+    result = evaluate(request, root, ledger.workspace)
+    report_path = Path(root)/'evaluation.json'; write_json(report_path, result)
+    return _commit_evaluation(ledger, token, root, result, usage=usage, reflection=reflection)
+
+
+def _commit_evaluation(ledger, token, root, result, *, usage, reflection):
+    current = ledger.status()['state']; t = ledger._owned(current, token)
+    version = current['versions'][t['version']]
+    require(version['runtime'] == runtime_identity(), 'evaluator changed before result commit')
+    for provider in version['mandate']['benchmarks'].values():
+        verify_provider(provider, ledger.workspace)
+        for ref in provider.get('reference_refs',[]): verify_ref(ref, ledger.workspace)
+    require(result['plan_hash'] == t['plan_hash'] and result['mandate_sha256'] == version['sha256'] and
+            result['runtime_sha256'] == canonical_hash(version['runtime']), 'evaluation belongs to a different plan/Base/runtime')
+    require(result['accounts_sha256'] == file_hash(Path(root)/'accounts.json'), 'accounts changed after evaluation')
+    report_path = Path(root)/'evaluation.json'
+    if t['kind'] == 'confirmation':
+        write_json(Path(root)/'review_packet.json', {'outcome':result, 'mandate':version['mandate'],
+            'strategy':t['candidate'], 'window':t['window'], 'data_refs':t.get('sealed_data_refs',[]),
+            'data_contract_ref':t.get('data_contract_ref'), 'account_bundle':read_json(Path(root)/'accounts.json'),
+            'environment':version['environment'], 'code_identity':version['runtime'],
+            'ledger_trial':t['trial_id'], 'deployment_allowed':False,
+            'next_action':'Review qualification, shadow, switching and rollback evidence; production requires explicit authorization'})
+    def change(s):
+        trial = ledger._owned(s, token)
+        require(trial['plan_hash'] == t['plan_hash'] and trial['version'] == s['active_version'], 'stale candidate/Base')
+        ledger._settle(s, trial, usage)
+        ref_path = report_path.relative_to(ledger.workspace).as_posix() if report_path.is_relative_to(ledger.workspace) else str(report_path)
+        trial.update(status='completed', outcome=result, reflection=reflection,
+            evaluation_ref={'path': ref_path, 'sha256': file_hash(report_path)})
+        trial['attempts'][-1]['status'] = 'completed'; s['lease'] = None
+        if result['status'] in ['review_ready','fixture_passed'] and s['mode'] != 'paused': s['mode'] = result['status']
+        s['next_reason'] = reflection['explanation']; s['next_action'] = reflection['next_action']
+        s['notifications'].append({'mode': s['mode'], 'trial_id': t['trial_id'], 'result': result['status']})
+    return ledger._change('evaluated', {'token': token, 'report_sha256': file_hash(report_path)}, change)
+
+
+def size_bytes(root):
+    return sum(p.stat().st_size for p in Path(root).rglob('*') if p.is_file())
+
+
+def run_trial(ledger, trial_id, *, owner='agent'):
+    """One bounded subprocess; an external agent owns the next research decision."""
+    s = ledger.status()['state']; t = s['trials'][trial_id]
+    require(t['kind'] != 'diagnostic', 'diagnostics use claim/finish with hashed evidence')
+    request = request_for(s, trial_id, ledger.workspace)
+    lease = ledger.claim(trial_id, owner=owner); token = lease['token']
+    # An expired process may still be alive. Its output directory must never be
+    # shared with a new fencing token, even though both attempts retain trial ID.
+    root = ledger.path.parent/'runs'/trial_id/token
+    start = time.monotonic(); proc = None
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        # Attempts retain one statistical identity and separate physical outputs.
+        frozen = {**request, 'trial': {k:v for k,v in t.items() if k not in ['status','attempts','outcome']}}
+        RunStore(root).freeze('request.json', frozen)
+        (root/'failure.json').unlink(missing_ok=True)
+        with (root/'worker.log').open('ab') as log:
+            env = os.environ.copy()
+            # A parent loaded from an isolated wheel must spawn that exact
+            # package too, rather than silently returning to an editable install.
+            env['PYTHONPATH'] = os.pathsep.join([str(Path(__file__).resolve().parents[2]), env.get('PYTHONPATH','')])
+            proc = subprocess.Popen([sys.executable, '-m', 'quant_research.continuity.worker',
+                '--request', str(root/'request.json'), '--out', str(root), '--workspace', str(ledger.workspace)],
+                stdout=log, stderr=subprocess.STDOUT, env=env)
+            last_heartbeat = start
+            while proc.poll() is None:
+                elapsed = time.monotonic()-start
+                if elapsed > t['resources']['seconds'] or size_bytes(root) > t['resources']['storage_bytes']:
+                    proc.kill(); proc.wait()
+                    ledger.fail(token, kind='budget', reason='worker exceeded its reserved time or storage')
+                    return ledger.handoff()
+                if time.monotonic()-last_heartbeat > 25:
+                    ledger.heartbeat(token); last_heartbeat = time.monotonic()
+                time.sleep(.1)
+        if proc.returncode:
+            failure = read_json(root/'failure.json') if (root/'failure.json').exists() else {'kind':'implementation','reason':'worker exited without a completion receipt; inspect worker.log'}
+            ledger.fail(token, kind=failure['kind'], reason=failure['reason'])
+            return ledger.handoff()
+        # The bounded child executes the fixed evaluator after replay, rebuilding
+        # and auditing accounts through the frozen Base. Parent only commits the
+        # resulting evidence under the current fencing token.
+        ledger.heartbeat(token)
+        if time.monotonic()-start > t['resources']['seconds'] or size_bytes(root) > t['resources']['storage_bytes']:
+            ledger.fail(token, kind='budget', reason='completed worker exceeded its resource reservation')
+            return ledger.handoff()
+        result = _commit_evaluation(ledger, token, root, read_json(root/'evaluation.json'), usage={'seconds':time.monotonic()-start,
+            'data_calls':0,'storage_bytes':size_bytes(root)}, reflection={'observed':'fixed account evaluation completed',
+            'explanation':'Economic reflection is pending; inspect failed checks before choosing another experiment.',
+            'next_action':'record reflection', 'memory_application':t['memory_application'], 'pending':True})
+        return {'outcome': result['state']['trials'][trial_id]['outcome'], 'handoff': ledger.handoff()}
+    except BaseException as exc:
+        if proc is not None and proc.poll() is None: proc.kill(); proc.wait()
+        current = ledger.status()['state']
+        if current['lease'] is not None and current['lease']['token'] == token:
+            try: ledger.fail(token, kind='implementation', reason=str(exc))
+            except EvidenceError: pass  # An expired worker cannot mutate newer ownership.
+        raise
