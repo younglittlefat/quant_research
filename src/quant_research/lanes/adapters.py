@@ -114,9 +114,18 @@ class StockResearch:
         return result,audit
 
 
+from .fsta import FSTAResearch
+
+
 REGISTRY={
     'adaptive_etf_rotation':ETFResearch,
     'trend_following':ETFResearch,
     'bank_fire_cashflow':StockResearch,
     'equity_market_neutral':StockResearch,
+    'financial_sector_tactical_allocation':FSTAResearch,
 }
+
+
+def designs_for(lane):
+    factory=REGISTRY[lane]
+    return factory.designs(lane) if hasattr(factory,'designs') else experiments(lane)

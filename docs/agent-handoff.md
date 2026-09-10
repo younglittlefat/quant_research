@@ -1,6 +1,6 @@
 # 研究速查与接手入口
 
-main / 0.2.0，最新发布由reports/latest.json登记为second-pass-v1。四lane本轮编号仍为196/40/42/53，不宣称是独立演进的旧backtesting的全局最新轮次。
+main / 0.3.0。最新发布按lane由reports/latest.json登记：原四lane为second-pass-v1，新FSTA为fsta-round02。五lane共75项完整复盘，3观察、2执行阻塞、70关闭，部署0。四lane编号196/40/42/53保留；FSTA第2轮继承旧v2/v3/v4同一次经济研究。不宣称这些是独立演进的旧backtesting的全局最新轮次。
 
 先读[深度总报告](../reports/second-pass-v1/README.md)。标准库速查可从任何目录执行：
 
@@ -8,6 +8,7 @@ main / 0.2.0，最新发布由reports/latest.json登记为second-pass-v1。四la
 python D:/git/quant-research/tools/research_status.py
 python D:/git/quant-research/tools/research_status.py --item E53-04
 python D:/git/quant-research/tools/research_status.py --lane bank_fire_cashflow
+python D:/git/quant-research/tools/research_status.py --item FSTA02-06
 ```
 
 | Lane | 深度报告 | 本次预算判断 |
@@ -16,6 +17,9 @@ python D:/git/quant-research/tools/research_status.py --lane bank_fire_cashflow
 | bank_fire_cashflow | [FIRE40](../reports/second-pass-v1/bank_fire_cashflow.md) | 04/13待修执行合同，其余关闭；原15项股债配置均不合格 |
 | trend_following | [iter42](../reports/second-pass-v1/trend_following.md) | 15项关闭，01/06冗余记忆合并 |
 | equity_market_neutral | [EMN53](../reports/second-pass-v1/equity_market_neutral.md) | 15项关闭；04持续性控制后仅0.36pp，12仅新机制线索 |
+| financial_sector_tactical_allocation | [FSTA第2轮](../reports/fsta-round02/README.md) | 15项关闭；06/05/13保留方向线索，不达经济/容量门槛 |
+
+FSTA数字和判断权威来源为reports/fsta-round02/research_summary.json及decision_index.json。其112账户560表、75窗口在artifacts/runs/fsta-round02及artifacts/review/fsta-round02，来源snapshots-fsta-v4。单项速查提供trace命令；复现必须使用本轮归档wheel/运行源码身份。下文60项及旧wheel说明专指原四lane。
 
 数值权威来源是reports/initial-v1/research_summary.json的原生回测指标；最新专家判断与原标签并列保存在reports/second-pass-v1/decision_index.json。每项items/ID.md解释机制、支持/反证、五类微观场景和重开条件。速查直接读取注册发布；仅clone工程也能读结论。
 

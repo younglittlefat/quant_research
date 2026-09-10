@@ -1,0 +1,836 @@
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+import pandas as pd
+
+from quant_research.markets.weight_integrity import (
+    ExecutionIntegrityError,
+    build_execution_contract,
+    build_execution_integrity_summary,
+    frame_fingerprint,
+    reconcile_portfolio_accounting,
+    reconcile_position_accounting,
+    require_position_price_coverage,
+    validate_target_execution_coverage,
+    validate_target_weight_contract,
+)
+
+
+@dataclass(frozen=True)
+class ExecutionPolicy:
+    cost_bps: int
+    quantity_tolerance: float = 1e-12
+    cash_tolerance: float = 1e-9
+    sell_before_buy: bool = True
+    allow_short: bool = False
+
+    @property
+    def cost_rate(self) -> float:
+        return self.cost_bps / 10_000.0
+
+
+@dataclass(frozen=True)
+class ExecutionQuote:
+    execution_price: float
+    limit_check_price: float
+    up_limit: float = float("inf")
+    down_limit: float = -float("inf")
+    is_suspended: bool = False
+    adv20: float | None = None
+
+
+@dataclass
+class FrozenOrder:
+    order_id: str
+    formation_id: str
+    formation_date: pd.Timestamp
+    initial_execution_date: pd.Timestamp
+    symbol: str
+    side: str
+    requested_quantity: float
+    requested_price: float
+    requested_notional: float
+    remaining_quantity: float
+    cumulative_fill_quantity: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.side not in {"buy", "sell"}:
+            raise ValueError(f"unsupported order side: {self.side}")
+        if self.side == "buy" and self.requested_quantity <= 0:
+            raise ValueError("buy order quantity must be positive")
+        if self.side == "sell" and self.requested_quantity >= 0:
+            raise ValueError("sell order quantity must be negative")
+
+
+@dataclass(frozen=True)
+class ExecutionResult:
+    pending_orders: tuple[FrozenOrder, ...]
+    positions: dict[str, float]
+    cash: float
+    ledger_rows: list[dict[str, Any]]
+    fill_notional: float
+    cost: float
+
+
+def _ledger_row(
+    order: FrozenOrder,
+    *,
+    trade_date: pd.Timestamp,
+    status: str,
+    reason: str,
+    quote: ExecutionQuote | None,
+    fill_quantity: float = 0.0,
+    cost: float = 0.0,
+    cancelled_quantity: float = 0.0,
+    superseded_by_formation_id: str | None = None,
+) -> dict[str, Any]:
+    price = quote.execution_price if quote is not None else None
+    fill_notional = fill_quantity * price if price is not None else 0.0
+    remaining_notional = order.remaining_quantity * price if price is not None else None
+    return {
+        "trade_date": pd.Timestamp(trade_date),
+        "formation_id": order.formation_id,
+        "formation_date": pd.Timestamp(order.formation_date),
+        "initial_execution_date": pd.Timestamp(order.initial_execution_date),
+        "order_id": order.order_id,
+        "ts_code": order.symbol,
+        "side": order.side,
+        "status": status,
+        "reason": reason,
+        "requested_quantity": order.requested_quantity,
+        "requested_price": order.requested_price,
+        "requested_notional": order.requested_notional,
+        "fill_quantity": fill_quantity,
+        "fill_notional": fill_notional,
+        "cumulative_fill_quantity": order.cumulative_fill_quantity,
+        "remaining_quantity": order.remaining_quantity,
+        "remaining_notional": remaining_notional,
+        "cancelled_quantity": cancelled_quantity,
+        "superseded_by_formation_id": superseded_by_formation_id,
+        "notional": fill_notional,
+        "price": price,
+        "limit_check_price": quote.limit_check_price if quote is not None else None,
+        "cost": cost,
+        "adv20": quote.adv20 if quote is not None else None,
+    }
+
+
+def _blocked_reason(order: FrozenOrder, quote: ExecutionQuote) -> str | None:
+    if quote.is_suspended:
+        return "suspended"
+    if order.side == "buy" and quote.limit_check_price >= quote.up_limit:
+        return "up_limit"
+    if order.side == "sell" and quote.limit_check_price <= quote.down_limit:
+        return "down_limit"
+    return None
+
+
+def execute_pending_orders(
+    orders: Iterable[FrozenOrder],
+    quotes: Mapping[str, ExecutionQuote],
+    *,
+    positions: Mapping[str, float],
+    cash: float,
+    trade_date: pd.Timestamp,
+    policy: ExecutionPolicy,
+) -> ExecutionResult:
+    """Advance pending orders by one trading day without changing frozen requests."""
+    current_positions = defaultdict(float, positions)
+    current_cash = float(cash)
+    pending: list[FrozenOrder] = []
+    ledger_rows: list[dict[str, Any]] = []
+    total_fill_notional = 0.0
+    total_cost = 0.0
+    ordered = list(orders)
+    if policy.sell_before_buy:
+        ordered.sort(key=lambda order: (order.side == "buy", order.symbol))
+
+    for order in ordered:
+        quote = quotes.get(order.symbol)
+        if quote is None or not math.isfinite(float(quote.execution_price)):
+            ledger_rows.append(
+                _ledger_row(
+                    order,
+                    trade_date=trade_date,
+                    status="deferred",
+                    reason="missing_price",
+                    quote=None,
+                )
+            )
+            pending.append(order)
+            continue
+        reason = _blocked_reason(order, quote)
+        if reason is not None:
+            ledger_rows.append(
+                _ledger_row(
+                    order,
+                    trade_date=trade_date,
+                    status="deferred",
+                    reason=reason,
+                    quote=quote,
+                )
+            )
+            pending.append(order)
+            continue
+
+        fill_quantity = order.remaining_quantity
+        if fill_quantity < 0 and not policy.allow_short:
+            available_quantity = max(float(current_positions.get(order.symbol, 0.0)), 0.0)
+            if -fill_quantity > available_quantity + policy.quantity_tolerance:
+                raise ExecutionIntegrityError(
+                    "UNDECLARED_SHORT_POSITION",
+                    "sell order exceeds the available long position",
+                    trade_date=pd.Timestamp(trade_date).strftime("%Y-%m-%d"),
+                    symbol=order.symbol,
+                    requested_sell_quantity=-float(fill_quantity),
+                    available_quantity=available_quantity,
+                )
+        if fill_quantity > 0:
+            affordable = max(current_cash, 0.0) / (
+                quote.execution_price * (1.0 + policy.cost_rate)
+            )
+            fill_quantity = min(fill_quantity, affordable)
+        if abs(fill_quantity) <= policy.quantity_tolerance:
+            ledger_rows.append(
+                _ledger_row(
+                    order,
+                    trade_date=trade_date,
+                    status="deferred",
+                    reason="cash_constraint",
+                    quote=quote,
+                )
+            )
+            pending.append(order)
+            continue
+
+        fill_notional = fill_quantity * quote.execution_price
+        cost = abs(fill_notional) * policy.cost_rate
+        current_positions[order.symbol] += fill_quantity
+        if abs(current_positions[order.symbol]) <= policy.quantity_tolerance:
+            current_positions.pop(order.symbol, None)
+        current_cash -= fill_notional + cost
+        order.cumulative_fill_quantity += fill_quantity
+        order.remaining_quantity -= fill_quantity
+        if abs(order.remaining_quantity) <= policy.quantity_tolerance:
+            order.remaining_quantity = 0.0
+        if current_cash < -policy.cash_tolerance:
+            raise RuntimeError(
+                f"cash constraint violated on {pd.Timestamp(trade_date):%Y-%m-%d}: "
+                f"{current_cash}"
+            )
+        if current_cash < 0:
+            current_cash = 0.0
+        completed = order.remaining_quantity == 0.0
+        ledger_rows.append(
+            _ledger_row(
+                order,
+                trade_date=trade_date,
+                status="filled" if completed else "partially_filled",
+                reason="rebalance" if completed else "cash_constraint",
+                quote=quote,
+                fill_quantity=fill_quantity,
+                cost=cost,
+            )
+        )
+        if not completed:
+            pending.append(order)
+        total_fill_notional += abs(fill_notional)
+        total_cost += cost
+
+    return ExecutionResult(
+        pending_orders=tuple(pending),
+        positions=dict(current_positions),
+        cash=current_cash,
+        ledger_rows=ledger_rows,
+        fill_notional=total_fill_notional,
+        cost=total_cost,
+    )
+
+
+def _close_orders(
+    orders: Iterable[FrozenOrder],
+    *,
+    trade_date: pd.Timestamp,
+    quotes: Mapping[str, ExecutionQuote],
+    status: str,
+    reason: str,
+    superseded_by_formation_id: str | None = None,
+) -> list[dict[str, Any]]:
+    rows = []
+    for order in orders:
+        cancelled = order.remaining_quantity
+        order.remaining_quantity = 0.0
+        rows.append(
+            _ledger_row(
+                order,
+                trade_date=trade_date,
+                status=status,
+                reason=reason,
+                quote=quotes.get(order.symbol),
+                cancelled_quantity=cancelled,
+                superseded_by_formation_id=superseded_by_formation_id,
+            )
+        )
+    return rows
+
+
+def supersede_pending_orders(
+    orders: Iterable[FrozenOrder],
+    *,
+    superseded_by_formation_id: str,
+    trade_date: pd.Timestamp,
+    quotes: Mapping[str, ExecutionQuote],
+) -> list[dict[str, Any]]:
+    return _close_orders(
+        orders,
+        trade_date=trade_date,
+        quotes=quotes,
+        status="superseded",
+        reason="new_formation",
+        superseded_by_formation_id=superseded_by_formation_id,
+    )
+
+
+def expire_pending_orders(
+    orders: Iterable[FrozenOrder],
+    *,
+    trade_date: pd.Timestamp,
+    quotes: Mapping[str, ExecutionQuote],
+) -> list[dict[str, Any]]:
+    return _close_orders(
+        orders,
+        trade_date=trade_date,
+        quotes=quotes,
+        status="expired",
+        reason="sample_end",
+    )
+
+
+def validate_one_shot_ledger(
+    trades: pd.DataFrame,
+    *,
+    cash_values: Iterable[float],
+) -> dict[str, Any]:
+    """Audit frozen requests, quantity conservation, ordering, closure, and cash."""
+    required = {
+        "trade_date",
+        "formation_id",
+        "formation_date",
+        "order_id",
+        "side",
+        "status",
+        "requested_quantity",
+        "requested_notional",
+        "fill_quantity",
+        "fill_notional",
+        "cumulative_fill_quantity",
+        "remaining_quantity",
+        "remaining_notional",
+        "cancelled_quantity",
+    }
+    missing = sorted(required.difference(trades.columns))
+    cash_numbers = pd.to_numeric(pd.Series(list(cash_values), dtype=float), errors="coerce")
+    checks = {
+        "required_fields": not missing,
+        "frozen_requested_quantity": False,
+        "frozen_requested_notional": False,
+        "formation_identity_stable": False,
+        "cumulative_fill_matches": False,
+        "quantity_conservation": False,
+        "fill_notional_matches": False,
+        "remaining_notional_matches": False,
+        "sell_before_buy": False,
+        "terminal_orders_closed": False,
+        "cash_nonnegative": bool(not cash_numbers.empty and cash_numbers.min() >= -1e-12),
+    }
+    if missing or trades.empty:
+        return {"status": "failed", "checks": checks, "missing_fields": missing}
+
+    order_keys = ["order_id"]
+    execution_keys = ["trade_date"]
+    if "method_id" in trades:
+        order_keys.insert(0, "method_id")
+        execution_keys.insert(0, "method_id")
+    grouped = trades.groupby(order_keys, sort=False)
+    checks["frozen_requested_quantity"] = bool(
+        grouped["requested_quantity"].nunique(dropna=False).le(1).all()
+    )
+    checks["frozen_requested_notional"] = bool(
+        grouped["requested_notional"].nunique(dropna=False).le(1).all()
+    )
+    checks["formation_identity_stable"] = bool(
+        grouped["formation_id"].nunique(dropna=False).le(1).all()
+        and grouped["formation_date"].nunique(dropna=False).le(1).all()
+    )
+    cumulative_matches = []
+    conservation = []
+    fill_notional_matches = []
+    remaining_notional_matches = []
+    terminal_open_order_count = 0
+    terminal_statuses = {"superseded", "expired", "cancelled"}
+    for _, group in grouped:
+        cumulative_fill = 0.0
+        for _, row in group.iterrows():
+            fill_quantity = float(row["fill_quantity"])
+            cumulative_fill += fill_quantity
+            cumulative_matches.append(
+                math.isclose(
+                    float(row["cumulative_fill_quantity"]),
+                    cumulative_fill,
+                    rel_tol=1e-12,
+                    abs_tol=1e-10,
+                )
+            )
+            accounted = cumulative_fill + float(
+                row["cancelled_quantity"]
+                if row["status"] in terminal_statuses
+                else row["remaining_quantity"]
+            )
+            conservation.append(
+                math.isclose(
+                    float(row["requested_quantity"]),
+                    accounted,
+                    rel_tol=1e-12,
+                    abs_tol=1e-10,
+                )
+            )
+            price = row.get("price")
+            if pd.isna(price):
+                fill_notional_matches.append(
+                    abs(fill_quantity) <= 1e-14
+                    and abs(float(row["fill_notional"])) <= 1e-14
+                )
+                remaining_notional_matches.append(pd.isna(row["remaining_notional"]))
+            else:
+                fill_notional_matches.append(
+                    math.isclose(
+                        float(row["fill_notional"]),
+                        fill_quantity * float(price),
+                        rel_tol=1e-12,
+                        abs_tol=1e-10,
+                    )
+                )
+                remaining_notional_matches.append(
+                    math.isclose(
+                        float(row["remaining_notional"]),
+                        float(row["remaining_quantity"]) * float(price),
+                        rel_tol=1e-12,
+                        abs_tol=1e-10,
+                    )
+                )
+        if abs(float(group.iloc[-1]["remaining_quantity"])) > 1e-10:
+            terminal_open_order_count += 1
+    checks["cumulative_fill_matches"] = all(cumulative_matches)
+    checks["quantity_conservation"] = all(conservation)
+    checks["fill_notional_matches"] = all(fill_notional_matches)
+    checks["remaining_notional_matches"] = all(remaining_notional_matches)
+    checks["terminal_orders_closed"] = terminal_open_order_count == 0
+
+    sell_before_buy = True
+    fills = trades[pd.to_numeric(trades["fill_quantity"], errors="coerce").ne(0)]
+    for _, group in fills.groupby(execution_keys, sort=False):
+        sides = list(group["side"].astype(str))
+        if "sell" in sides and "buy" in sides:
+            sell_before_buy = sell_before_buy and max(
+                index for index, side in enumerate(sides) if side == "sell"
+            ) < min(index for index, side in enumerate(sides) if side == "buy")
+    checks["sell_before_buy"] = bool(sell_before_buy)
+    return {
+        "status": "passed" if all(checks.values()) else "failed",
+        "checks": checks,
+        "missing_fields": missing,
+        "order_count": grouped.ngroups,
+        "ledger_row_count": len(trades),
+        "terminal_open_order_count": terminal_open_order_count,
+    }
+
+
+_LEGACY_LEDGER_COLUMNS = [
+    "trade_date",
+    "formation_id",
+    "formation_date",
+    "initial_execution_date",
+    "order_id",
+    "ts_code",
+    "side",
+    "status",
+    "reason",
+    "requested_quantity",
+    "requested_price",
+    "requested_notional",
+    "fill_quantity",
+    "fill_notional",
+    "cumulative_fill_quantity",
+    "remaining_quantity",
+    "remaining_notional",
+    "cancelled_quantity",
+    "superseded_by_formation_id",
+    "notional",
+    "price",
+    "cost",
+    "adv20",
+]
+
+
+def _quotes_for_rows(rows: pd.DataFrame) -> dict[str, ExecutionQuote]:
+    quotes = {}
+    for row in rows.itertuples():
+        price = float(row.open)
+        quotes[str(row.Index)] = ExecutionQuote(
+            execution_price=price,
+            limit_check_price=price,
+            up_limit=float(getattr(row,"up_limit",float('inf'))),
+            down_limit=float(getattr(row,"down_limit",-float('inf'))),
+            is_suspended=bool(getattr(row,"is_suspended",False)),
+            adv20=float(getattr(row,"adv20",0.0)),
+        )
+    return quotes
+
+
+def simulate_weight_target_portfolio(
+    prices: pd.DataFrame,
+    targets: pd.DataFrame,
+    *,
+    cost_bps: int,
+    declared_aum: float = 1.0,
+    lane_id: str = "shared_one_shot",
+    return_integrity: bool = False,
+    allow_implicit_cash: bool = True,
+    execution_lag: int = 1,
+) -> (
+    tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]
+    | tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, Any]]
+):
+    """Simulate formation weights with fail-closed target and valuation coverage."""
+    price = prices.copy()
+    price["trade_date"] = pd.to_datetime(price["trade_date"])
+    target = targets.copy()
+    target["formation_date"] = pd.to_datetime(target["formation_date"])
+    if not isinstance(execution_lag, int) or execution_lag < 1:
+        raise ValueError('execution_lag must be a positive number of exchange sessions')
+    if not math.isfinite(float(declared_aum)) or declared_aum <= 0:
+        raise ExecutionIntegrityError(
+            "DECLARED_AUM_INVALID",
+            "declared_aum must be positive and finite",
+            declared_aum=declared_aum,
+        )
+    validate_target_weight_contract(
+        target,
+        allow_short=False,
+        allow_leverage=False,
+        allow_implicit_cash=allow_implicit_cash,
+    )
+    target_coverage = validate_target_execution_coverage(
+        price,
+        target,
+        required_fields=("open",),
+    )
+    calendar = sorted(price["trade_date"].unique())
+    by_date = {
+        pd.Timestamp(day): group.set_index("ts_code") for day, group in price.groupby("trade_date")
+    }
+    target_by_execution = {}
+    for formation, group in target.groupby("formation_date"):
+        next_days = [pd.Timestamp(day) for day in calendar if pd.Timestamp(day) > formation]
+        if len(next_days) >= execution_lag:
+            target_by_execution[next_days[execution_lag-1]] = (
+                pd.Timestamp(formation),
+                dict(zip(group["ts_code"], group["target_weight"], strict=True)),
+            )
+
+    positions: dict[str, float] = defaultdict(float)
+    cash = float(declared_aum)
+    pending: tuple[FrozenOrder, ...] = ()
+    daily_rows = []
+    holding_rows = []
+    trade_rows = []
+    reconciliation_rows = []
+    position_reconciliation_rows = []
+    prior_nav = float(declared_aum)
+    policy = ExecutionPolicy(cost_bps=cost_bps)
+    requested_delta_count = 0
+    created_order_count = 0
+    valuation_coverage_min = 1.0
+
+    for day_value in calendar:
+        day = pd.Timestamp(day_value)
+        rows = by_date[day]
+        quotes = _quotes_for_rows(rows)
+        open_coverage = require_position_price_coverage(
+            rows,
+            positions,
+            price_field="open",
+            trade_date=day,
+        )
+        valuation_coverage_min = min(
+            valuation_coverage_min,
+            float(open_coverage["coverage"]),
+        )
+        open_nav = cash + sum(
+            quantity * float(rows.loc[symbol, "open"])
+            for symbol, quantity in positions.items()
+        )
+        if day in target_by_execution:
+            formation_date, target_weights = target_by_execution[day]
+            formation_id = f"formation_{formation_date:%Y%m%d}"
+            trade_rows.extend(
+                supersede_pending_orders(
+                    pending,
+                    superseded_by_formation_id=formation_id,
+                    trade_date=day,
+                    quotes=quotes,
+                )
+            )
+            pending = ()
+            for symbol in positions:
+                target_weights.setdefault(symbol, 0.0)
+            raw_orders = []
+            for symbol, target_weight in target_weights.items():
+                if symbol not in rows.index:
+                    raise ExecutionIntegrityError(
+                        "TARGET_SYMBOL_MISSING_EXECUTION_PANEL",
+                        "target symbol disappeared after preflight",
+                        trade_date=day.strftime("%Y-%m-%d"),
+                        symbol=str(symbol),
+                        target_weight=float(target_weight),
+                    )
+                open_price = float(rows.loc[symbol, "open"])
+                # A formally delisted security can be conservatively marked at
+                # zero recovery. Worthless units remain in the position book;
+                # there is no fictitious sale or cash credit.
+                if open_price == 0 and bool(rows.loc[symbol].get('is_delisted', False)) and float(target_weight) == 0:
+                    continue
+                quantity = (
+                    float(target_weight) * open_nav / open_price
+                    - positions.get(symbol, 0.0)
+                )
+                if abs(quantity) > 1e-14:
+                    raw_orders.append((symbol, quantity, open_price))
+            requested_delta_count += len(raw_orders)
+            expected_sell_cash = sum(
+                -quantity * open_price * (1.0 - policy.cost_rate)
+                for _, quantity, open_price in raw_orders
+                if quantity < 0
+            )
+            buy_cash_required = sum(
+                quantity * open_price * (1.0 + policy.cost_rate)
+                for _, quantity, open_price in raw_orders
+                if quantity > 0
+            )
+            buy_scale = (
+                min(1.0, max(cash + expected_sell_cash, 0.0) / buy_cash_required)
+                if buy_cash_required > 0
+                else 1.0
+            )
+            created = []
+            for symbol, raw_quantity, open_price in raw_orders:
+                quantity = raw_quantity * buy_scale if raw_quantity > 0 else raw_quantity
+                if abs(quantity) <= 1e-14:
+                    raise ExecutionIntegrityError(
+                        "ORPHAN_TARGET_DELTA",
+                        "non-zero target delta did not produce an order",
+                        trade_date=day.strftime("%Y-%m-%d"),
+                        symbol=str(symbol),
+                        requested_delta=float(raw_quantity),
+                        buy_scale=float(buy_scale),
+                    )
+                side = "buy" if quantity > 0 else "sell"
+                created.append(
+                    FrozenOrder(
+                        order_id=f"{formation_id}:{symbol}:{side}",
+                        formation_id=formation_id,
+                        formation_date=formation_date,
+                        initial_execution_date=day,
+                        symbol=str(symbol),
+                        side=side,
+                        requested_quantity=quantity,
+                        requested_price=open_price,
+                        requested_notional=quantity * open_price,
+                        remaining_quantity=quantity,
+                    )
+                )
+            pending = tuple(created)
+            created_order_count += len(created)
+
+        turnover = 0.0
+        total_cost = 0.0
+        cash_before_execution = cash
+        positions_before_execution = dict(positions)
+        signed_fill_notional = 0.0
+        daily_fill_quantities: dict[str, float] = defaultdict(float)
+        if pending:
+            result = execute_pending_orders(
+                pending,
+                quotes,
+                positions=positions,
+                cash=cash,
+                trade_date=day,
+                policy=policy,
+            )
+            pending = result.pending_orders
+            positions = result.positions
+            cash = result.cash
+            trade_rows.extend(result.ledger_rows)
+            signed_fill_notional = sum(
+                float(row["fill_notional"]) for row in result.ledger_rows
+            )
+            for row in result.ledger_rows:
+                daily_fill_quantities[str(row["ts_code"])] += float(row["fill_quantity"])
+            turnover = result.fill_notional / max(open_nav, 1e-12)
+            total_cost = result.cost
+
+        close_coverage = require_position_price_coverage(
+            rows,
+            positions,
+            price_field="close",
+            trade_date=day,
+        )
+        valuation_coverage_min = min(
+            valuation_coverage_min,
+            float(close_coverage["coverage"]),
+        )
+        close_values = {
+            symbol: quantity * float(rows.loc[symbol, "close"])
+            for symbol, quantity in positions.items()
+            if abs(quantity) > 1e-14
+        }
+        nav = cash + sum(close_values.values())
+        for symbol in sorted(
+            set(positions_before_execution) | set(positions) | set(daily_fill_quantities)
+        ):
+            position_reconciliation_rows.append(
+                {
+                    "trade_date": day,
+                    "ts_code": symbol,
+                    "position_before": positions_before_execution.get(symbol, 0.0),
+                    "fill_quantity": daily_fill_quantities.get(symbol, 0.0),
+                    "position_after": positions.get(symbol, 0.0),
+                }
+            )
+        reconciliation_rows.append(
+            {
+                "trade_date": day,
+                "cash_before": cash_before_execution,
+                "signed_fill_notional": signed_fill_notional,
+                "cost": total_cost,
+                "cash_after": cash,
+                "market_value": sum(close_values.values()),
+                "reported_nav": nav,
+            }
+        )
+        daily_rows.append(
+            {
+                "trade_date": day,
+                "nav": nav / declared_aum,
+                "daily_return": nav / prior_nav - 1.0 if prior_nav else 0.0,
+                "turnover": turnover,
+                "cost": total_cost,
+                "cash_weight": cash / nav if nav else 0.0,
+            }
+        )
+        total_exposure = sum(close_values.values()) / nav if nav else 0.0
+        for symbol, value in close_values.items():
+            holding_rows.append(
+                {
+                    "trade_date": day,
+                    "ts_code": symbol,
+                    "shares": positions[symbol],
+                    "market_value": value,
+                    "weight": value / nav if nav else 0.0,
+                    "total_exposure": total_exposure,
+                }
+            )
+        prior_nav = nav
+
+    if pending and calendar:
+        day = pd.Timestamp(calendar[-1])
+        trade_rows.extend(
+            expire_pending_orders(pending, trade_date=day, quotes=_quotes_for_rows(by_date[day]))
+        )
+
+    trades = pd.DataFrame(trade_rows)
+    if not trades.empty:
+        trades = trades[_LEGACY_LEDGER_COLUMNS]
+    daily = pd.DataFrame(daily_rows)
+    holdings = pd.DataFrame(holding_rows)
+    reconciliation, accounting_audit = reconcile_portfolio_accounting(
+        pd.DataFrame(reconciliation_rows)
+    )
+    if position_reconciliation_rows:
+        position_reconciliation, position_audit = reconcile_position_accounting(
+            pd.DataFrame(position_reconciliation_rows)
+        )
+    else:
+        position_reconciliation = pd.DataFrame()
+        position_audit = {"status": "not_applicable", "row_count": 0}
+    if trades.empty and requested_delta_count == 0:
+        order_audit: dict[str, Any] = {
+            "status": "not_applicable",
+            "order_count": 0,
+            "ledger_row_count": 0,
+        }
+    else:
+        order_audit = validate_one_shot_ledger(trades, cash_values=daily["cash_weight"])
+    if created_order_count != requested_delta_count:
+        order_audit = {
+            **order_audit,
+            "status": "failed",
+            "orphan_target_delta_count": requested_delta_count - created_order_count,
+        }
+    compact_target_coverage = {
+        key: value
+        for key, value in target_coverage.items()
+        if key not in {"audit_rows", "missing_rows"}
+    }
+    execution_contract = build_execution_contract(
+        lane_id=lane_id,
+        asset_class="equity_or_etf",
+        execution_engine_name="quant_research.weight_account",
+        execution_engine_version="3",
+        formation_clock="formation_date",
+        execution_clock=f"formation_plus_{execution_lag}_exchange_sessions_open",
+        valuation_clock="close",
+        calendar_id="price_panel_trade_dates",
+        target_schema_version="formation_weight.v1",
+        required_price_fields=("open", "close"),
+        missing_execution_price_policy="fail",
+        missing_valuation_price_policy="fail",
+        cash_policy="target_plus_cost_rounding_and_blocked_orders",
+        lot_policy="fractional_compatibility",
+        corporate_action_policy="adjusted_total_return_units; documented suspension marks; formally delisted zero recovery",
+        cost_model={"cost_bps": int(cost_bps)},
+        intended_symbols=target["ts_code"].astype(str).tolist(),
+        execution_panel_fingerprint=frame_fingerprint(
+            price,
+            columns=("trade_date", "ts_code", "open"),
+        ),
+        valuation_panel_fingerprint=frame_fingerprint(
+            price,
+            columns=("trade_date", "ts_code", "close"),
+        ),
+    )
+    integrity = build_execution_integrity_summary(
+        execution_contract=execution_contract,
+        target_coverage=compact_target_coverage,
+        valuation_coverage_min=valuation_coverage_min,
+        order_audit=order_audit,
+        accounting_audit=accounting_audit,
+        position_audit=position_audit,
+    )
+    integrity["execution_contract"] = execution_contract
+    integrity["reconciliation_row_count"] = len(reconciliation)
+    integrity["position_reconciliation_row_count"] = len(position_reconciliation)
+    if integrity["status"] != "passed":
+        raise ExecutionIntegrityError(
+            "EXECUTION_INTEGRITY_SUMMARY_FAILED",
+            "one-shot execution failed its integrity summary",
+            blockers=integrity["blockers"],
+        )
+    if return_integrity:
+        return daily, holdings, trades, integrity
+    return daily, holdings, trades

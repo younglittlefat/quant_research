@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quant-research"
-version = "0.2.0"
+version = "0.3.0"
 description = "Reproducible quantitative experiments with explicit market accounting"
 requires-python = ">=3.10"
 license = {text = "AGPL-3.0-or-later"}

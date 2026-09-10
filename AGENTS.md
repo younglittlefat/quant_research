@@ -15,4 +15,6 @@
 - 所有测试与结论绑定实际代码、配置和数据快照。发现旧结果错误时保留差异原因，不能为了数值一致复制错误。
 - 本任务授权研究、必要补录和初版 Git 提交；不包含实盘交易、生产信号变更或外部消息。
 
-当前主干main、版本0.2.0。reports/latest.json指向second-pass-v1深度复盘；原回测仍为initial-v2/snapshots-v2，后续研究用已裁决snapshots-v3。60项经济卡和300段双账户微观链路完成。3项观察、2项待修执行合同、55项关闭，部署0；禁止把FIRE零国债持仓或EMN04旧观察结论当有效晋级依据。深度复盘、历史重放和新研究有不同身份，不用新版代码冒充原计划。
+当前主干main、版本0.3.0。reports/latest.json按lane登记：原四lane为second-pass-v1，新增FSTA为fsta-round02。75项经济卡、375个代表窗口完成，3观察、2执行阻塞、70关闭、部署0。FSTA虽有06/05/13方向线索，收益/Sharpe/容量仍未完整通过；禁止凭改善数值自动晋级。
+
+原四lane回测仍为initial-v2/snapshots-v2，后续研究用已裁决snapshots-v3；FSTA使用snapshots-fsta-v4、独立连续份额模型，需显式1亿元资本，不能冒充整手/分红税/ADV约束已实现。历史重放和新研究有不同身份；新发布使用tools/publish_research.py同步登记与负记忆，勿手工只改一边。禁止把FIRE零国债持仓或EMN04旧观察结论当有效晋级依据。

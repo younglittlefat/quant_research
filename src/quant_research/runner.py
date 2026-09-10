@@ -33,13 +33,24 @@ def computation_identity(adapter):
 
 def run_campaign(adapter,root,*,limit=None,reopening=None):
     store=RunStore(Path(root)/adapter.lane)
+    jobs=getattr(adapter,'account_jobs',None)
+    if jobs is None:
+        jobs=[('candidate','candidate',1.,1,False),('control','control',1.,1,False),('reverse','reverse',1.,1,False),
+              ('candidate_cost','candidate',2.,1,False),('control_cost','control',2.,1,False),
+              ('candidate_delay','candidate',1.,2,False),('control_delay','control',1.,2,False)]
+        if adapter.is_fire:jobs += [('candidate_withdrawal','candidate',1.,1,True),('control_withdrawal','control',1.,1,True),('candidate_withdrawal_cost','candidate',2.,1,True),('control_withdrawal_cost','control',2.,1,True)]
+    directions=getattr(adapter,'target_directions',{'candidate':1,'control':0,'reverse':-1})
     designs=[e.to_dict() for e in adapter.specs]
     if len({(e.decision_time,e.execution_time,e.timezone) for e in adapter.specs})!=1:
         raise EvidenceError('timing','one adapter campaign must use one declared decision/execution clock')
     plan={'lane':adapter.lane,'round_number':adapter.specs[0].round_number,'experiments':designs,
           'quota':validate_campaign(adapter.specs,minimum=1,maximum=max(25,len(adapter.specs))),'source_identities':adapter.sources,'code_files':code_identity(),
           'initial_cash':adapter.initial_cash,'statistical_plan':{'block_sessions':20,'bootstrap_draws':2000,'seed':731,'holm_family':len(designs),'historical_sample_reused':True},
-          'roles':['candidate','control','reverse','candidate_cost','control_cost','candidate_delay','control_delay']+(['candidate_withdrawal','control_withdrawal','candidate_withdrawal_cost','control_withdrawal_cost'] if adapter.is_fire else [])}
+          'roles':[j[0] for j in jobs]}
+    if hasattr(adapter,'research_policy'):
+        plan['research_policy']=adapter.research_policy
+        plan['account_jobs']=jobs
+        plan['target_directions']=directions
     if (store.root/'plan.json').exists():
         previous=read_json(store.root/'plan.json')
         expected={k:v for k,v in previous.items() if k not in ['admission','reopening']}
@@ -72,7 +83,7 @@ def run_campaign(adapter,root,*,limit=None,reopening=None):
             results.append(existing);print(experiment.item_id,'verified checkpoint',flush=True);continue
         target_sets={}
         with store.timed('target_preflight',item=experiment.item_id):
-            for name,direction in [('candidate',1),('control',0),('reverse',-1)]:
+            for name,direction in directions.items():
                 target_sets[name]=adapter.targets(key,direction)
         c,details=target_sets['candidate'];b,_=target_sets['control']
         feasibility={name:adapter.preflight(t,d) for name,(t,d) in target_sets.items()}
@@ -84,10 +95,6 @@ def run_campaign(adapter,root,*,limit=None,reopening=None):
         if interventions<12:raise EvidenceError('signal','fewer than 12 independent formation interventions',item=experiment.item_id,actual=interventions)
         write_json(item_dir/'admission.json',{'status':'passed','interventions':interventions,'source_identities':adapter.sources,'design_hash':experiment.design_hash,'source_min':int(details['receipt'].source_qualified.min()),'feasibility':feasibility,'return_observed':False})
         accounts={};refs={}
-        jobs=[('candidate','candidate',1.,1,False),('control','control',1.,1,False),('reverse','reverse',1.,1,False),
-              ('candidate_cost','candidate',2.,1,False),('control_cost','control',2.,1,False),
-              ('candidate_delay','candidate',1.,2,False),('control_delay','control',1.,2,False)]
-        if adapter.is_fire:jobs += [('candidate_withdrawal','candidate',1.,1,True),('control_withdrawal','control',1.,1,True),('candidate_withdrawal_cost','candidate',2.,1,True),('control_withdrawal_cost','control',2.,1,True)]
         for role,target_key,cost,delay,withdrawal in jobs:
             targets,target_details=target_sets[target_key]
             identity={'sources':adapter.sources,'computation_files':computation_identity(adapter),'targets':frame_identity(targets),'decision_dates':[str(d) for d in target_details['decisions']],

@@ -18,9 +18,13 @@ def check(index,formula_key,*,new_evidence=None):
 
 def main():
     root=Path(__file__).resolve().parents[1]
-    release=json.loads((root/'reports/latest.json').read_text(encoding='utf-8'))['release']
-    p=argparse.ArgumentParser();p.add_argument('--index',type=Path,default=root/'reports'/release/'decision_index.json');p.add_argument('--formula',required=True);p.add_argument('--new-evidence')
-    a=p.parse_args();result=check(json.loads(a.index.read_text(encoding='utf-8')),a.formula,new_evidence=a.new_evidence)
+    p=argparse.ArgumentParser();p.add_argument('--index',type=Path);p.add_argument('--formula',required=True);p.add_argument('--new-evidence')
+    a=p.parse_args()
+    if a.index:index=json.loads(a.index.read_text(encoding='utf-8'))
+    else:
+        from publish_research import build_memory
+        index=build_memory(root,json.loads((root/'reports/latest.json').read_text(encoding='utf-8')))
+    result=check(index,a.formula,new_evidence=a.new_evidence)
     print(json.dumps(result,ensure_ascii=False,indent=2))
     raise SystemExit(2 if result['status'].startswith('blocked') else 0)
 

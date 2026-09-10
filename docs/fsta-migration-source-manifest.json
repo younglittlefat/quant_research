@@ -1,0 +1,39 @@
+{
+  "weight_integrity.py": {
+    "source_sha256": "3cbc3f4595c9994575a0afc746cd4cfdfc134994124bdef028a9d985ad3f02a3",
+    "retained_definitions": [
+      "ExecutionIntegrityError",
+      "ReconciliationTolerance",
+      "_json_default",
+      "_require_columns",
+      "build_execution_contract",
+      "build_execution_integrity_summary",
+      "canonical_payload_hash",
+      "frame_fingerprint",
+      "reconcile_portfolio_accounting",
+      "reconcile_position_accounting",
+      "require_position_price_coverage",
+      "symbol_union_hash",
+      "validate_execution_contract_hash",
+      "validate_target_execution_coverage",
+      "validate_target_weight_contract"
+    ],
+    "extracted_output_sha256": "d0e8f7ffdf18d1fff26e4475f15db6091731f718228f4c1a35de3f960fb04ebc",
+    "final_port_sha256": "9753ccfaa06d77e476cea3db10295b7b648158f644a41374c5f6e8074cde8d7c",
+    "reviewed_changes": [
+      "Extract only used pure definitions; remove ResearchContractError dependency",
+      "Batch held-price coverage validation",
+      "Permit zero mark only when explicitly delisted"
+    ]
+  },
+  "weight_account.py": {
+    "source_sha256": "711d724cd7dbaf24da4cdbe3b85126b3bebbecffcbb2380b79eba40838b6fe4c",
+    "extracted_output_sha256": "11d48b170fbbd5ae505cec1629eefdc4fdbfdc8b418718304f7bdb6bf8e31076",
+    "final_port_sha256": "c17019739551196010f2ebb6d1e1a621e58302f33974182dea740286520ddd21",
+    "reviewed_changes": [
+      "Own package import; actual exchange-session delay",
+      "Explicit zero-recovery delisting with worthless units retained",
+      "Quote iteration changed to itertuples with exact-table performance check"
+    ]
+  }
+}

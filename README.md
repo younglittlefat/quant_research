@@ -2,12 +2,13 @@
 
 独立的量化研究框架：以较少的公共概念，把研究假设转成可复现、可比较、可追溯的证据。
 
-版本0.2.0。自适应ETF iter196、FIRE40、趋势42、中大盘EMN53各15项，已完成60项深度机制卡及300段双账户交易链路。最新结论为3项观察、2项待修执行合同、55项关闭；统计/部署晋级均0。旧数据采集桥接位于tools，安装包与冻结回放不依赖旧工程。
+版本0.3.0。自适应ETF iter196、FIRE40、趋势42、中大盘EMN53及新增非银金融FSTA第2轮，各15项，已完成75项深度机制卡及375个双账户代表窗口。最新结论为3项观察、2项待修执行合同、70项关闭；部署晋级0。FSTA没有满足全部预设收益风险与容量条件的赢家。旧数据采集桥接位于tools，安装包与冻结回放不依赖旧工程。
 
 - [开发计划与进展](docs/development-plan.md)
 - [架构与设计决策](docs/architecture.md)
 - [迁移、研究与验收合同](docs/migration-contract.md)
 - [四lane深度复盘与实操改进](reports/second-pass-v1/README.md)
+- [新增FSTA研究与深度复盘](reports/fsta-round02/README.md) / [本次需求与进度](docs/fifth-lane-requirement.md)
 - [五项架构验收](docs/architecture-acceptance.md)
 - [其他 agent 速查与接手](docs/agent-handoff.md) / [深度复盘现状与计划](docs/deep-review-plan.md)
 - [数据准入](docs/data-access.md) / [归档与复现](docs/reproducibility.md)
@@ -28,6 +29,7 @@ python -m venv .venv
 ```powershell
 python tools/research_status.py
 python tools/research_status.py --item E53-04
+python tools/research_status.py --item FSTA02-06
 ```
 
 历史审查和新研究分开。以下检查旧账户，或隔离当前源码使用原0.1.0 wheel重放5个代表案例；需先恢复旧归档的snapshots-v2、initial-v2和wheel。
@@ -47,11 +49,13 @@ python tools/research_status.py --item E53-04
 
 该已关闭定义在无新证据时返回退出码2。重开合同要求change_type、explanation、mechanism_review和真实文件path/sha256的evidence_refs；同key或同公式改名都会阻断，阈值文字变动仍须人工审查，不声称自动识别经济新颖性。
 
-速查由reports/latest.json选择发布，原指标、原判断与本次深度判断同时保留。仅clone代码也能读60项结论；逐笔验证需恢复证据。
+速查由reports/latest.json按lane选择发布，原指标、原判断与深度判断同时保留。仅clone代码也能读75项结论；逐笔验证需恢复证据。结案后由tools/publish_research.py同时更新发布登记与包内负记忆；不再手工维护两份状态。
+
+FSTA与原四lane使用不同来源/执行语义。历史复现用`python -S tools/verify_fsta_package.py`（需恢复本轮归档）；新研究应先处理[后续合同](reports/fsta-round02/next-contracts.md)，再显式指定`--lane financial_sector_tactical_allocation --snapshots artifacts/snapshots-fsta-v4 --initial-cash 100000000`及真实重开证据。直接重跑已关闭公式会被拒绝。
 
 ## 实现与边界
 
-core 管实验身份、比较及独立审计；markets 管原生现金/ETF 核算；lanes 管公式、目标与约束；adapters 管快照和持久化；CLI/runner 顺序执行。未复制旧 harness、平台发布和调度依赖。
+core 管实验身份、比较及独立审计；markets 管原生现金/ETF及独立连续份额核算；lanes 管公式、目标与约束；adapters 管快照和持久化；CLI/runner 顺序执行。未复制旧 harness、平台发布和调度依赖。
 
 本次再次核验396份旧账户的3312张表、180组目标和5份新版原生账户数值。缺失checkpoint、时点、重复权益、必需配置和负结果准入已修复；5份旧wheel隔离复现通过。发布测试与恢复记录见reports/second-pass-v1。财务首发版本、日频执行和FIRE原合同不合格等限制保留；未替换生产信号。
 

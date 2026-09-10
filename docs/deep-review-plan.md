@@ -1,5 +1,7 @@
 # 初版研究的深度复盘计划
 
+0.3.0补充：新增FSTA另完成15项机制卡和75个双账户代表窗口，见[本轮需求与进度](fifth-lane-requirement.md)和[FSTA完整复盘](../reports/fsta-round02/README.md)。本页下文专指原四lane的60项历史复盘。
+
 2026-09-10。状态：**本计划已执行完成**，结果在[second-pass-v1](../reports/second-pass-v1/README.md)。60机制卡、每项5类双账户微观窗口、300个真实入场案例、现金/费用归因和两次预冻结持续性诊断已完成。下面保留启动前的范围和缺口记录；其中“尚未”描述启动前状态。工作类型为diagnostic / risk_validation / data_or_artifact_contract，不开启新研究轮次或改变生产。
 
 ## 目前做到了什么

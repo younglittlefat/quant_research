@@ -2,8 +2,7 @@ import argparse
 from pathlib import Path
 import json
 from .adapters.storage import write_json,read_json
-from .lanes.adapters import REGISTRY,Context
-from .lanes.definitions import ROUNDS,experiments
+from .lanes.adapters import REGISTRY,Context,designs_for
 from .runner import run_campaign
 
 
@@ -17,13 +16,14 @@ def main():
     args=p.parse_args()
     if args.command=='design':
         args.out.mkdir(parents=True,exist_ok=True)
-        for lane in ROUNDS:
-            specs=experiments(lane);write_json(args.out/(lane+'.json'),[e.to_dict() for e in specs])
+        count=0
+        for lane in REGISTRY:
+            specs=designs_for(lane);count+=len(specs);write_json(args.out/(lane+'.json'),[e.to_dict() for e in specs])
             lines=[f'# {lane} / {specs[0].round_number}','', '每个编号计一个独立机制。控制、成本、延迟和提款情景不重复计数。','']
             for e in specs:
                 lines += [f'## {e.item_id} · {e.mechanism}', '',e.hypothesis,'',f'- 公式：{e.formula}',f'- 证伪：{e.falsifier}',f'- 来源：{", ".join(e.sources)}',f'- 时点：{e.timing}',f'- 范围：{e.universe}',f'- 对照：{e.comparison}',f'- 历史差异：{e.historical_delta}',f'- 定义哈希：`{e.design_hash}`','']
             (args.out/(lane+'.md')).write_text('\n'.join(lines),encoding='utf-8')
-        print('60 research designs written')
+        print(f'{count} research designs written')
     else:
         context=Context(args.snapshots,initial_cash=args.initial_cash)
         lanes=list(REGISTRY) if args.lane=='all' else [args.lane]

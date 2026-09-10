@@ -1,6 +1,22 @@
 # 归档、恢复与独立复现
 
-工程在D:/git/quant-research，数据不进入Git。当前0.2.0深度发布second-pass-v1；历史回测仍为initial-v2/snapshots-v2，后续研究来源为snapshots-v3。原始initial-v1与snapshots作为来源修正证据保存在初版ZIP，不冒充最终结果。
+工程在D:/git/quant-research，数据不进入Git。当前0.3.0按lane发布：原四lane仍为second-pass-v1，新增FSTA为fsta-round02。以下旧恢复流程保持有效，不以新wheel冒充旧执行版本。
+
+## 0.3.0：FSTA独立归档与恢复
+
+本轮归档为D:/bt_shared_data/quant_research/fsta-round02/evidence.zip，包含FSTA各版本快照及补充来源、正式计划与27文件执行源码、112账户/560表、15项复盘及75窗口、0.3.0wheel、依赖版本、工具和轻量文档。FSTA重放自足；旧四lane账户仍用原归档恢复。精确ZIP和wheel哈希、文件数与实际恢复结果以reports/fsta-round02中的archive_manifest、archive_restore_manifest、package_verification、archive_restore_verification为准。
+
+```powershell
+./.venv/Scripts/python.exe tools/archive_fsta.py --verify-only
+./.venv/Scripts/python.exe tools/archive_fsta.py --restore-to D:/quant-fsta-restored
+./.venv/Scripts/python.exe -S D:/quant-fsta-restored/tools/verify_fsta_package.py --evidence-root D:/quant-fsta-restored --dependencies D:/git/quant-research/.venv/Lib/site-packages --output D:/git/quant-research/reports/fsta-round02/manual_restore_verification.json
+```
+
+恢复目标必须为空。该验证关闭site及editable注入，逐文件核对执行代码、来源和目标，再重放修正Base和06候选的全部五张表。正式运行结束后才从0.2.0更新版本字符串到0.3.0；原运行源码完整保留，验证只允许__init__.py这一明确的版本字符串差异，其余计算代码哈希全部匹配。新发布记忆由实际登记文件字节哈希绑定。
+
+这是同机独立目录/ZIP恢复，不是异机灾备。Python和依赖仍从明确的本机目录加载，requirements-replay.txt只是版本清单，未包含全部离线安装包。未来如果源服务修订，恢复本次输入仍可研究，但不能保证恢复所有历史首发财报版本。归档中的文档/工具属于打包时快照，最终验收和清理回执在Git；勿用其覆盖main。
+
+清理只移除已验证的恢复副本、性能剖析临时文件、构建/字节码缓存和一次性探针。正式快照、账户、研究底稿、wheel和ZIP均保留。
 
 ## 0.2.0当前恢复方式
 
