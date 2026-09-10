@@ -1,6 +1,6 @@
 # 自适应 ETF 部署替代研究需求与执行记录
 
-创建：2026-09-11。负责人：主 agent；不使用 subagent。状态：waiting_data，真实 Base 身份/时点接入受阻。
+创建：2026-09-11。负责人：主 agent；不使用 subagent。当前已恢复原账本，八日期真实函数前缀重放通过，完整重建执行中；历史首发与晋级资格缺口保留。后续进度见 [Cohort 重建](adaptive-etf-cohort-reconstruction.md)，下文接入记录为前阶段冻结事实。
 
 ## 目标与授权
 

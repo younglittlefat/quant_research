@@ -1,6 +1,6 @@
 # 研究速查与接手入口
 
-2026-09-11：用户已选择 adaptive_etf_rotation 真实持续任务，MySQL lane 已建立；[接入诊断](../reports/aer-continuous-v1/README.md)发现归档代理 Base 与当前每日模型身份/时点证明不足，当前 waiting_data。真实诊断及账户恢复已完成，真实接入和候选研究未完成。必须先用 research handoff 恢复，禁止把下文历史“尚未启动”当作新建账本理由。其他 lane 未因此启动。
+2026-09-11：adaptive_etf_rotation 已从 waiting_data 恢复到原 MySQL lane。[逐日前缀诊断](../reports/aer-cohorts-v1/README.md)八日期成功、最新完整决策与真实捕获一致；FULL-09 正执行完整当前规则重建，后续计算各 Cohort 原生账户。历史首发输入及开盘容量缺口仍保留，尚无候选替代资格。先用 research handoff 检查有效 lease，不能重复启动、初始化或重置预算。旧[接入诊断](../reports/aer-continuous-v1/README.md)是上一阶段冻结结论；下文“尚未启动”专指当时版本。其他 lane 未因此启动。
 
 0.6.0起，正式查询与状态以[统一存储入口](unified-storage-usage.md)为准。`quant-research storage search`同时查询新记忆和backtesting历史；`research handoff --lane LANE`读取跨工作区共享状态；`learning status --name optimization-v1`读取中心预测。包内JSON、下面的旧发布报告以及`research_status.py --offline`均为冻结快照。真实lane仍未启动。迁移/恢复/缺口以reports/storage-v1为准。
 
