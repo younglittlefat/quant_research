@@ -2,6 +2,8 @@
 
 日期：2026-09-10。研究判断保持75项、3观察、2执行阻塞、70关闭，未启动真实持续探索，也未变更生产。
 
+最新清理状态：用户改为自行删除，原13项临时内容已完整移至`D:/quant-research-cleanup-20260910`，10,816文件约0.974GB逐文件哈希验证通过。工程原位置已清空，D盘空间需用户删除临时目录后释放；本页末尾的删除拒绝是此前记录。见[移动回执](quarantine-receipt.json)。
+
 ## 结果
 
 正式决策、预测和持续lane状态使用现有NAS MySQL的qr_六张表。旧历史保留在research_artifact/result表，由同一入口实时查询。文件证据进入NAS的quant_research哈希对象目录，Git保留代码、规则与冻结报告。SQLite仅接受工程fixture。
@@ -52,6 +54,8 @@ CAS只去重整文件字节。四个带成员清单的历史ZIP中，已有18,92
 ## 接手与版本
 
 使用[统一存储操作入口](../../docs/unified-storage-usage.md)。`storage search`查新旧研究，`storage source/object`按历史哈希找证据，`research handoff --lane`恢复全局状态。正式DB连接失败会报错；`--offline`只读冻结投影。
+
+双工程查询已再实测，见[discovery-audit.json](discovery-audit.json)：新工程同查新旧记录约0.56秒，旧工程显式调用中心入口约0.58秒，迁移CSV由旧reader读回约0.41秒；单次测量不代表性能保证。旧工程默认查询/harness不会自动读qr_新结论，本次补齐双方文档路由，未声称已经强制合并历史。实时qr_object为21,689行、20,418,780,204外部对象字节，比20.40GB冻结目录多0.6交付ZIP。
 
 开发进度、验收与清理状态见[需求](../../docs/unified-storage-requirement.md)。本版在main提交，提交身份以包含本文的Git提交为准。尚未选择真实持续研究试点lane。
 

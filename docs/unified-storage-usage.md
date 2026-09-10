@@ -2,6 +2,21 @@
 
 正式记忆与持续研究状态以NAS MySQL为权威，证据以NAS哈希对象为权威。Git报告和安装包JSON是版本快照；SQLite仅用于工程演练。旧历史不要求先导入新表：统一查询直接读取旧research_artifact/result表并保留其来源与口径限制。
 
+## 数据实际放在哪里
+
+连接现有NAS MySQL的`qlib_data`数据库。约20.40GB指NAS文件对象的字节数，不是写入MySQL的正文体积；文件实际位于`\\FNOS\backtesting_archive\quant_research\objects\sha256`，由`BT_ARCHIVE_ROOT`映射。
+
+| 内容 | MySQL表 | 2026-09-10回读结果 |
+| --- | --- | --- |
+| 新框架正式决策与版本 | `qr_record`、`qr_head` | 各3行；`memory/published`一份JSON内含75项决策，正文180,160字节；另2项为迁移登记 |
+| NAS文件目录 | `qr_object` | 21,689行，仅SHA256、字节数和URI；文件在NAS |
+| 原路径到文件版本 | `qr_source` | 34,555行；一个路径可保留多个哈希版本 |
+| 持续研究/学习事件 | `qr_stream`、`qr_event` | 1条流、4事件，目前只有`learning:optimization-v1`；尚未启动真实lane流 |
+| 旧研究原文与文件引用 | `research_artifact_run/document/blob_ref` | 本次切换document引用17,578条、blob_ref引用17,643条；不是这些表的全库行数 |
+| 旧研究结构化指标及比较条件 | `research_result_run_contract/item/window/metric/gate/source_map`等 | 保留在旧表，未复制为新框架结论，也未改原指标 |
+
+35,221条旧引用指向12,703个不同旧文件；与`qr_source`的来源路径/版本记录不是一一对应关系。20.40GB冻结口径为21,688对象、20,398,744,666字节；本次实时目录多了0.6发布ZIP，合计21,689对象、20,418,780,204字节。数字和验证命令见[发现性审计](../reports/storage-v1/discovery-audit.json)。
+
 ## 连接与查询
 
 安装本工程及声明依赖。复用现有MYSQL_HOST、MYSQL_PORT、MYSQL_USER、MYSQL_PASSWORD、MYSQL_DATABASE环境机制；BT_ARCHIVE_ROOT指定本机访问NAS归档的根。凭据不得写进命令、提交或报告。新工程源码不导入backtesting；只有历史迁移工具使用其Git和数据库既有表结构。
@@ -24,6 +39,22 @@ quant-research storage object --sha256 HASH
 ```
 
 同路径有多个版本时不能猜最新。object命令先校验实际字节，再返回可读路径。NAS对象地址为`bt-archive://quant_research/sha256/前2位/次2位/完整哈希`，不同操作系统配置不同根，身份不随盘符变化。
+
+## 在backtesting中接手
+
+在本机任意工作目录（包括`D:/git/backtesting`）可使用已安装新框架的解释器，不需要切目录或把新代码复制进旧工程：
+
+```powershell
+& D:/git/quant-research/.venv/Scripts/python.exe -B -m quant_research.cli storage search --lane equity_market_neutral --query E53-04 --limit 2
+& D:/git/quant-research/.venv/Scripts/python.exe -B -m quant_research.cli storage source --name quant-research:reports/second-pass-v1/items/E53-04.md
+& D:/git/quant-research/.venv/Scripts/python.exe -B -m quant_research.cli storage object --sha256 d6e463dc7d64805706027ab4db5c7f73b02178c8e241da341d73d2983da6984f
+```
+
+这三步依次获得结论和证据路径、源路径对应的历史哈希、已验哈希的NAS文件位置。查询中的`evidence/detail`可能仍是冻结的相对路径；不应拼接当前工作目录，而应加上`quant-research:`命名空间后使用`storage source`。关键词检索可能返回相关项，精确结论还须核对`item_id`和版本。
+
+backtesting原有`query_repository`、`ResearchArtifactReader`及history gate读取`research_artifact_*`/`research_result_*`，已迁移的旧文件可通过原接口读取，但它们尚未自动合并`qr_`新决策。旧工程agent查历史时，必须另外执行上面的中心检索；旧查询未命中不代表新框架没有做过。仅有文档路由与可调用入口，不能声称旧harness已自动执行跨框架去重。旧工程的`doc/research_artifact_mysql_repository.md`同步提供此路由。
+
+2026-09-10实测：新工程同时命中新旧记录约0.56秒；在旧工程调用中心入口约0.58秒，返回相同E53-04决策哈希；按源路径查对象及验哈希约0.47/0.51秒；原reader读取迁移后CSV约0.41秒。均为本机单次调用，包含Python启动，不是吞吐或P95承诺。8个公开CLI探测完成，原CLI不包含E53-04这一边界也已核实。
 
 ## 持续研究与交接
 
