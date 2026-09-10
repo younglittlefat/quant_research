@@ -1,5 +1,7 @@
 # 自适应 ETF 实际每日 Base：逐日前缀接入
 
+2026-09-11 更新：1,262 日实际函数重建及 30 账户 / 300 表核对完成，26/39 个 Cohort 映射；实际导入持仓账另核对。详见 [Base 深度复盘](base-review.md)和 base-release.json。下文是八日期接入阶段的历史冻结记录，FULL-09 现已完成。继续 A12 信息/风险开发门禁，未具备部署替代资格。
+
 2026-09-11，主 agent 独立完成八日期诊断，完整逐日重建继续执行。正式状态从 MySQL `research handoff --lane adaptive_etf_rotation` 恢复；不能重跑初始化或已登记试验。
 
 ## 已验收部分
