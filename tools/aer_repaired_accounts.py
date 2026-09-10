@@ -1,5 +1,6 @@
 """Fixed supplementary input-repair accounts; the observed Base stays intact."""
 from pathlib import Path
+import shutil
 from copy import deepcopy
 import json,time
 import pandas as pd
@@ -21,6 +22,8 @@ def main():
     p['config']['decisions_ref']=ref(INPUT/'decisions.jsonl');p['config']['batch_result_ref']=ref(INPUT/'result.json')
     p['reference_refs']=[ref(INPUT/'artifact_bundle.json')];p['strategy_id']='adaptive_etf_rotation_top1/repaired_input_109_supplementary'
     OUT.mkdir();write_json(OUT/'provider.json',p)
+    prep=ROOT/'artifacts/aer-postrepair-prep-v1'
+    if prep.exists():shutil.copytree(prep,OUT/'preparation')
     original=read_json(BASE/'accounts.json');keys=sorted({k.split(':')[0] for k in original})
     design={'windows':keys,'variants':variants(m['execution']),'base_provider':read_json(BASE/'provider.json'),'repaired_provider':p,
         'interpretation':'Source repair diagnostic, not candidate alpha or current production input. No retrospective result is treated as independent OOS.',
@@ -49,7 +52,7 @@ def main():
                 comparisons[name]=paired_metrics(tables['daily_equity'],old['daily_equity'])
                 if end<'2025-01-06':
                     for table in tables:
-                        a=tables[table].drop(columns=['account_id'],errors='ignore');b=old[table].drop(columns=['account_id'],errors='ignore')
+                        a=tables[table].drop(columns=['account_id','item_id'],errors='ignore');b=old[table].drop(columns=['account_id','item_id'],errors='ignore')
                         pd.testing.assert_frame_equal(a,b)
             print(json.dumps({'cohort':key,'seconds':time.perf_counter()-started}),flush=True)
         write_json(OUT/'accounts.json',refs);write_json(OUT/'statistics.json',stats);write_json(OUT/'source-repair-comparisons.json',comparisons)

@@ -54,7 +54,7 @@ def main():
         write_json(OUT/'result.json',result); bundle=central.freeze_tree(OUT)
         l.finish(token,outcome={'finding':read_json(OUT/'result.json'),'evidence_refs':[bundle]},
             usage={'seconds':time.perf_counter()-started,'data_calls':0,'storage_bytes':sum(p.stat().st_size for p in OUT.rglob('*') if p.is_file())},
-            reflection={'observed':'30 accounts / 300 native tables restored from NAS with matching metrics and asset PnL; a fresh process under the other workspace reads the same task, lease, budget and hash.',
+            reflection={'observed':f'{len(verified)} accounts / {sum(r["tables"] for r in verified)} native tables restored from NAS with matching metrics and asset PnL; a fresh process under the other workspace reads the same task, lease, budget and hash.',
                 'explanation':'The source calculation succeeded; only in-memory timestamp publication failed. Recovery reads canonical serialized evidence rather than recomputing or altering results.',
                 'next_action':result['next_action'],'memory_application':'Both prior failure records retained. Current-vintage and opening-depth boundaries remain; no economic quota filled.'})
         print(json.dumps({'status':result['status'],'accounts':len(verified),'seconds':time.perf_counter()-started}))

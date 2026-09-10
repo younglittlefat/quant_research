@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+2026-09-11 最新：真实 Base 的原30账户和补齐行情后的30账户已核对；A01／A02／A12同风险开发功效均不足，全窗口候选收益N/A。159948停牌来源与估值／禁止开盘成交修复完成，失败预算保留。RESEARCH-RECOVERY-22已完成42账户／294表NAS恢复及新进程同任务验收；原24项预注册预算用尽，中心状态paused、无lease、无待执行试验。最新[研究与来源复盘](reports/aer-cohorts-v1/source-and-funding-review.md)；先读中心handoff确认lease及最终暂停状态，下文是较早阶段记录。
+
 本工程承载独立量化研究框架。项目知识和开发进展在Git维护；正式状态及证据按下述中心存储合同保存。父目录中的通用记忆与社交工作流不作为本项目开发流程。
 
 0.6.0存储规则优先于下方历史版本说明：正式记忆与lane状态使用NAS MySQL；证据使用NAS哈希归档；本地JSON/Git报告是冻结投影，SQLite只允许工程fixture。先读docs/unified-storage-usage.md。`storage search`必须用于提出新方向前的历史检索，`research handoff --lane`用于恢复；不得换工作区重置预算。数据库不可达时不能静默把本地缓存当权威。原始研究判断、旧轮次及缺失证据边界保留，见reports/storage-v1。
@@ -19,7 +21,7 @@
 
 当前主干main、版本0.6.0。中心决策与reports/latest.json冻结投影按lane登记：原四lane为second-pass-v1，新增FSTA为fsta-round02。75项经济卡、375个代表窗口完成，3观察、2执行阻塞、70关闭、部署0。FSTA虽有06/05/13方向线索，收益/Sharpe/容量仍未完整通过；禁止凭改善数值自动晋级。
 
-持续研究入口为docs/continuous-research-usage.md及research handoff --lane。外围事务账本保存方向、广域探索、试验/样本和预算；固定评价器重算账户，未来确认一次封存。2026-09-11用户已选择adaptive_etf_rotation，原lane从waiting_data恢复；实际函数1262日及30账户/300表重建通过，A12开发功效不足已保留inconclusive；109条已证实缺失行情正按SOURCE-REPLAY-13在独立研究副本重建，见reports/aer-cohorts-v1/research-review.md。首发时点及晋级资格仍未认证；原reports/aer-continuous-v1诊断和旧失败保留。其他lane未启动，合成演练不推进真实轮次。恢复须先检查中心有效lease、绑定真实Base与lane执行资格、核对历史轮次；不得重复运行或用fixture资格替代真实证据。正式研究使用跨工作区全局唯一的MySQL lane账本，不得新建空账本重置尝试。
+持续研究入口为docs/continuous-research-usage.md及research handoff --lane。外围事务账本保存方向、广域探索、试验/样本和预算；固定评价器重算账户，未来确认一次封存。2026-09-11用户已选择adaptive_etf_rotation，原lane从waiting_data恢复；实际函数1262日及30账户/210表重建通过，A12开发功效不足已保留inconclusive；109条已证实缺失行情正按SOURCE-REPLAY-13在独立研究副本重建，见reports/aer-cohorts-v1/research-review.md。首发时点及晋级资格仍未认证；原reports/aer-continuous-v1诊断和旧失败保留。其他lane未启动，合成演练不推进真实轮次。恢复须先检查中心有效lease、绑定真实Base与lane执行资格、核对历史轮次；不得重复运行或用fixture资格替代真实证据。正式研究使用跨工作区全局唯一的MySQL lane账本，不得新建空账本重置尝试。
 
 0.4工程优化和预测记录见docs/optimization-usage.md及reports/optimization-v1。先用memory命令按机制/失败层召回旧证据；相关命中仅提示，同lane精确定义仍须重开。共享缓存须显式指定、完整审计、复制到本run。数据重开需旧/新来源的实际消费投影差异。learning日志追加预测/验证/带理由的修订，不覆盖原反例；工程支持或反证不能替代策略研究。OPT-P01速度条件通过、峰值内存条件反证；OPT-P02和FSTA06容量命题待验证。
 

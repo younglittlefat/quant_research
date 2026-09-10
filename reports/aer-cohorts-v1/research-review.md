@@ -1,5 +1,7 @@
 # A12 诊断与广域研究进展
 
+最新：本页是 A12／广域检索阶段记录。来源修复及 A01／A02 开发诊断已完成，原24项预注册预算用尽并暂停；见 [后续完整复盘](source-and-funding-review.md)和 research-closeout-release.json。
+
 2026-09-11，承接实际 Base 核算。正式状态是原 MySQL lane；下文为 Git 投影。研究目标仍是部署替代评审，没有获准候选。
 
 ## A12 信息与风险辨识
