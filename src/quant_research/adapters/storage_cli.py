@@ -5,6 +5,20 @@ from .central import CentralStore, published_memory, check
 from ..core.knowledge import search_memory
 
 
+def continuity_context(store, lane):
+    """Keep live Base blockers visible beside frozen published search results."""
+    if not lane:
+        return None
+    with store.connection() as con, con.cursor() as cursor:
+        cursor.execute(f'SELECT 1 FROM {store.prefix}event WHERE stream_key=%s LIMIT 1', ('lane:'+lane,))
+        if cursor.fetchone() is None:
+            return None
+    from ..continuity.central_ledger import MySQLResearchLedger
+    handoff = MySQLResearchLedger(lane, store=store).handoff()
+    return {key:handoff[key] for key in ['lane','mode','mandate_sha256','ledger_sha256',
+        'next_round','next_reason','next_action','resume_condition','budget_remaining','last_outcomes']}
+
+
 def configure(sub):
     p = sub.add_parser('storage',help='Shared research authority and archive evidence')
     p.add_argument('action',choices=['status','search','document','source','object','restore','export'])
@@ -19,6 +33,7 @@ def dispatch(args):
         memory = published_memory(offline=False)
         return {'source':'shared_mysql','current':search_memory(memory,query=args.query,lane=args.lane,limit=args.limit),
                 'legacy':store.legacy_search(query=args.query,lane=args.lane,limit=args.limit),
+                'continuity_context':continuity_context(store,args.lane),
                 'memory_revision':memory['source_sha256']}
     if args.action == 'document':
         check(args.run and args.name,'document needs --run and --name')

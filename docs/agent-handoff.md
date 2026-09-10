@@ -1,5 +1,7 @@
 # 研究速查与接手入口
 
+2026-09-11：用户已选择 adaptive_etf_rotation 真实持续任务，MySQL lane 已建立；[接入诊断](../reports/aer-continuous-v1/README.md)发现归档代理 Base 与当前每日模型身份/时点证明不足，当前 waiting_data。真实诊断及账户恢复已完成，真实接入和候选研究未完成。必须先用 research handoff 恢复，禁止把下文历史“尚未启动”当作新建账本理由。其他 lane 未因此启动。
+
 0.6.0起，正式查询与状态以[统一存储入口](unified-storage-usage.md)为准。`quant-research storage search`同时查询新记忆和backtesting历史；`research handoff --lane LANE`读取跨工作区共享状态；`learning status --name optimization-v1`读取中心预测。包内JSON、下面的旧发布报告以及`research_status.py --offline`均为冻结快照。真实lane仍未启动。迁移/恢复/缺口以reports/storage-v1为准。
 
 main / 0.6.0。最新正式决策在MySQL，reports/latest.json保留冻结发布登记：原四lane为second-pass-v1，新FSTA为fsta-round02。五lane共75项完整复盘，3观察、2执行阻塞、70关闭，部署0。四lane编号196/40/42/53保留；FSTA第2轮继承旧v2/v3/v4同一次经济研究。不宣称这些是独立演进的旧backtesting的全局最新轮次。

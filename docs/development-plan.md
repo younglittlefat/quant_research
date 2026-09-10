@@ -1,5 +1,9 @@
 # 初版开发计划与进展
 
+## 2026-09-11：自适应 ETF 真实持续接入诊断
+
+需求与阶段结果见[专项需求](adaptive-etf-continuous-requirement.md)及[接入诊断报告](../reports/aer-continuous-v1/README.md)。主 agent 完成当前配置/代码/正式记录核实、中心唯一 lane 登记、真实归档目标 provider、三压力账户与旧 10 表对账、标签成熟诊断、六项故障验证及 NAS 新进程恢复。当前 waiting_data：归档四信号代理与实际岭回归模型同名但身份未证，历史输入版本及标签成熟也未满足。接入尚未验收，不开启候选收益或推进 iter197；旧轮次、75 项判断及所有配额保留。中心 storage search 补充实时 lane 上下文，避免只返回旧冻结发布；不引入新表、服务或调度。
+
 ## 0.6.0：统一研究记忆与持久证据（2026-09-10，开发与恢复验收完成）
 
 需求、阶段进度和验收见[统一存储需求](unified-storage-requirement.md)。从main / 9e9a246开始，按U0—U4实施；本次不启动真实lane探索、不改变75项研究判断。正式状态集中MySQL，大文件归档NAS，SQLite保留fixture用途。原证据在目标核验前保留。

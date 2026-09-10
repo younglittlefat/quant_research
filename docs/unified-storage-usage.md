@@ -31,6 +31,8 @@ quant-research storage document --run RUN_ID --name decision_index.json
 
 storage search同时返回中心新记忆和旧库命中、旧库登记run数与最近更新时间。它是有界词法检索，不能证明历史全覆盖或机制新颖；命中指标必须核对Base、cohort和原文，不产生跨口径排名。DB不可达直接报错；显式`quant-research --offline memory`只读包内冻结快照，不更新正式状态。
 
+2026-09-11起，指定 `--lane` 的 storage search 另返回 `continuity_context`：已登记 lane 的最新模式、Base/账本身份、阻塞/下一步、预算和最近诊断。该上下文不是关键词命中的策略结论，也不替代原始发布判断；它用于防止仅凭旧冻结报告忽略新的 Base 阻塞。没有 lane 流时为 null，数据库失败不降级。自适应 ETF 已登记真实接入诊断，真实资格仍未通过。
+
 报告中只有旧相对路径时，可先查版本，再按本轮所引哈希读取：
 
 ```powershell

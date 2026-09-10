@@ -78,6 +78,27 @@ def test_mysql_idempotent_records_and_exact_restore(mysql_store):
             for name in ['event','stream','source','object','head','record']:c.execute(f'DROP TABLE {prefix}{name}')
 
 
+def test_live_context_is_separate_from_frozen_decisions(mysql_store, tmp_path):
+    from quant_research.adapters.storage_cli import continuity_context
+    store = mysql_store
+    assert continuity_context(store, 'adaptive_etf_rotation') is None
+    fixture, mandate, _ = setup_case(tmp_path/'context')
+    mandate['purpose'] = 'research'
+    provider = mandate['benchmarks']['research_champion']
+    provider.update(strategy_id='test-reference', reference_refs=[provider['entrypoint']])
+    ledger = MySQLResearchLedger('trend_following', workspace=fixture.workspace, store=store)
+    ledger.create(mandate)
+    ledger.decide({'mode':'waiting_data','reason':'Base signal identity unproven',
+        'next_action':'recover source vintages','resume_condition':'exact Base parity'})
+    before = ledger.status()
+    context = continuity_context(store, 'trend_following')
+    assert context['mode'] == 'waiting_data'
+    assert context['next_reason'] == 'Base signal identity unproven'
+    assert context['ledger_sha256'] == before['sha256']
+    assert ledger.status() == before
+    assert len(store.get('memory','published')[0]['decisions']) == 75
+
+
 def test_mysql_shared_workspaces_leases_and_rollback(mysql_store,tmp_path):
     offline,mandate,dates=setup_case(tmp_path/'origin')
     # Formal namespace is global even when callers use unrelated workspaces.
