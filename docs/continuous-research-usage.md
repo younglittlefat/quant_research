@@ -17,7 +17,7 @@ mandate冻结lane、objective、purpose、target、benchmarks、constraints、ex
 3. decide选择方向，plan冻结实验、预期、证伪、样本及资源预留。不强制15–25项。诊断、失败和放弃也保留试验身份；诊断不占经济轮次。
 4. 数值预测先用learn登记，再run一个实验；补数/人工核对用claim、finish登记诊断证据和实际用量。
 5. reflect解释实际结果、机制、失败边界、记忆作用及下一步。未补经济复盘会阻止下一次计划。learn把账户指标投影到原learning日志，反例不改写。
-6. converge作正/负向收敛：负向回broad_search；正向固定候选进入确认。缺数据、账目错误或执行不合格不能充当负收益证据。
+6. converge作正/负向收敛：负向回broad_search；正向固定候选进入确认。证据明确为功效/样本不足、资格阻塞或基础设施失败时，可使用 verdict=inconclusive 返回 broad_search，原方向保存 converged_inconclusive、阻塞边界和重开条件；它不表示负收益，也不改变预算或轮次。缺数据、账目错误或执行不合格不能充当负收益证据。
 
 可以先登记多个广域方向，由agent选题。旧发布定义沿用原准入；本账本同key/同公式重复探索保守拒绝，只允许原候选冻结确认或提出实质不同假设。任意外部provider的局部数据修复投影尚未泛化，先作为诊断处理，不能填重开字符串绕过。相关机制命中不自动关闭另一资产或经济条件下的方向。
 

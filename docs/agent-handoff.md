@@ -1,5 +1,7 @@
 # 研究速查与接手入口
 
+2026-09-11 当前：A12 同风险信息诊断功效不足（1.91%/5.01%），全窗口候选收益 N/A，已回广域检索；发现并独立补取 501300 的 109 条真实缺失行情，SOURCE-REPLAY-13 逐日前缀重建运行中。原 Base 保留，补齐数据作为额外参照。最新 [研究复盘](../reports/aer-cohorts-v1/research-review.md)及 research-release.json；先读中心 lease，勿重复启动。
+
 2026-09-11 最新进度：实际函数 1,262 日重建完成，30 个原生 Base 账户及真实导入持仓账核对通过；26/39 个旧 Cohort 可映射。NAS 300 表恢复和新进程同任务/预算核对通过。COHORTS-10 的版本拒绝、10R1 的序列化失败及失败预留均保留，10R2 接入验收完成。后续为 A12 信息/风险辨识，开发功效不足不得计算全窗口候选收益。详见 [Base 复盘](../reports/aer-cohorts-v1/base-review.md)及中心 research handoff；下文较早进度为历史记录。首发、开盘执行、未来确认及影子缺口仍保留。
 
 2026-09-11：adaptive_etf_rotation 已从 waiting_data 恢复到原 MySQL lane。[逐日前缀诊断](../reports/aer-cohorts-v1/README.md)八日期成功、最新完整决策与真实捕获一致；FULL-09 正执行完整当前规则重建，后续计算各 Cohort 原生账户。历史首发输入及开盘容量缺口仍保留，尚无候选替代资格。先用 research handoff 检查有效 lease，不能重复启动、初始化或重置预算。旧[接入诊断](../reports/aer-continuous-v1/README.md)是上一阶段冻结结论；下文“尚未启动”专指当时版本。其他 lane 未因此启动。

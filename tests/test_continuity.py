@@ -108,6 +108,27 @@ def test_scope_and_fixed_runtime_are_enforced(tmp_path,monkeypatch):
     with pytest.raises(EvidenceError,match='runtime changed'):ledger.claim('T1',owner='agent')
 
 
+def test_insufficient_diagnostic_can_expand_without_negative_label_or_budget_reset(tmp_path):
+    ledger,_,dates=setup_case(tmp_path)
+    t=trial(ledger,dates,kind='diagnostic');t['diagnostic_question']='adequate effective sample?'
+    ledger.plan(t);token=ledger.claim('T1',owner='tester')['token']
+    evidence=tmp_path/'gate.json';write_json(evidence,{'status':'insufficient_effective_sample','power':.02})
+    ledger.finish(token,outcome={'finding':read_json(evidence),'evidence_refs':[{'path':str(evidence),'sha256':file_hash(evidence)}]},
+        usage={'seconds':2,'data_calls':0,'storage_bytes':100},reflection=reflection())
+    payload={'direction_id':'D1','verdict':'negative','reason':'insufficient power','failure_boundary':'development only',
+        'reopen_condition':'independent qualified sample','next_action':'new economic mechanism'}
+    with pytest.raises(EvidenceError,match='not negative strategy evidence'):ledger.converge(payload)
+    before=ledger.status()['state']
+    ledger.converge({**payload,'verdict':'inconclusive'})
+    restored=ResearchLedger(ledger.path,workspace=tmp_path)
+    assert restored.status()['state']['used']==before['used']
+    assert restored.status()['state']['last_round']==before['last_round']
+    assert restored.handoff()['directions']['D1']['status']=='converged_inconclusive'
+    restored.direction(direction('D2'))
+    restored.decide({'mode':'focused','direction_id':'D2','reason':'new mechanism','next_action':'register'})
+    assert restored.status()['state']['trials']['T1']['outcome']['finding']['status']=='insufficient_effective_sample'
+
+
 def test_lease_fencing_budget_and_transaction_rollback(tmp_path,monkeypatch):
     ledger,_,dates=setup_case(tmp_path);ledger.plan(trial(ledger,dates))
     first=ledger.claim('T1',owner='one')

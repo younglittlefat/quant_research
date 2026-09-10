@@ -209,7 +209,7 @@ class ResearchLedger:
 
     def converge(self, payload):
         required(payload, ['direction_id', 'verdict', 'reason', 'failure_boundary', 'reopen_condition', 'next_action'])
-        require(payload['verdict'] in ['positive', 'negative'], 'invalid convergence')
+        require(payload['verdict'] in ['positive', 'negative', 'inconclusive'], 'invalid convergence')
         def change(s):
             require(s['lease'] is None, 'cannot converge a running trial')
             d = s['directions'][payload['direction_id']]
@@ -220,8 +220,18 @@ class ResearchLedger:
                 trial = s['trials'].get(payload.get('candidate_trial'))
                 require(trial is not None and trial['direction_id'] == payload['direction_id'] and trial.get('outcome', {}).get('status') == 'promising', 'positive convergence needs a qualified exploratory candidate')
                 d['frozen_candidate'] = payload['candidate_trial']; s['mode'] = 'confirming'
+            elif payload['verdict'] == 'inconclusive':
+                insufficient = ['insufficient_effective_sample', 'inconclusive', 'blocked_qualification', 'infrastructure_failure']
+                require(any(t.get('outcome', {}).get('status') in insufficient or
+                            t.get('outcome', {}).get('finding', {}).get('status') in insufficient for t in trials),
+                        'inconclusive convergence needs an explicit evidence insufficiency')
+                s['mode'] = 'broad_search'
             else:
-                require(any(t.get('outcome', {}).get('status') in ['not_better', 'diagnostic'] for t in trials), 'data/execution failures are not negative strategy evidence')
+                require(any(t.get('outcome', {}).get('status') == 'not_better' or
+                            (t.get('outcome', {}).get('status') == 'diagnostic' and
+                             t.get('outcome', {}).get('finding', {}).get('status') not in
+                             ['insufficient_effective_sample', 'inconclusive', 'blocked_qualification', 'infrastructure_failure'])
+                            for t in trials), 'data/execution/sample failures are not negative strategy evidence')
                 s['mode'] = 'broad_search'
             d['status'] = 'converged_'+payload['verdict']; d['convergence'] = deepcopy(payload)
             s['next_reason'] = payload['reason']; s['next_action'] = payload['next_action']
