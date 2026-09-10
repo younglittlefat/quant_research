@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quant-research"
-version = "0.5.0"
+version = "0.6.0"
 description = "Reproducible quantitative experiments with explicit market accounting"
 requires-python = ">=3.10"
 license = {text = "AGPL-3.0-or-later"}
-dependencies = ["numpy==2.2.6", "pandas==2.3.3", "pyarrow==25.0.1", "scipy>=1.11,<2"]
+dependencies = ["numpy==2.2.6", "pandas==2.3.3", "pyarrow==25.0.1", "scipy>=1.11,<2", "PyMySQL>=1.1,<2"]
 
 [project.optional-dependencies]
 test = ["pytest>=8,<10"]

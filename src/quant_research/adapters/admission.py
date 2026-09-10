@@ -9,7 +9,8 @@ from .storage import file_hash
 
 
 def admit_research(designs, sources, reopening=None, *, adapter=None):
-    memory = json.loads(files('quant_research').joinpath('data/research_memory.json').read_text(encoding='utf-8'))
+    from .central import published_memory
+    memory = published_memory()
     for item, proposal in (reopening or {}).items():
         for ref in proposal.get('evidence_refs', []):
             if not isinstance(ref, dict) or not ref.get('path') or not ref.get('sha256'):

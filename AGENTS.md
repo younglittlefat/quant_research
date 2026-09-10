@@ -1,6 +1,8 @@
 # Quant Research 工作契约
 
-本工程承载独立量化研究框架。项目知识、开发进展和研究证据保存在本工程；父目录中的通用记忆与社交工作流不作为本项目开发流程。
+本工程承载独立量化研究框架。项目知识和开发进展在Git维护；正式状态及证据按下述中心存储合同保存。父目录中的通用记忆与社交工作流不作为本项目开发流程。
+
+0.6.0存储规则优先于下方历史版本说明：正式记忆与lane状态使用NAS MySQL；证据使用NAS哈希归档；本地JSON/Git报告是冻结投影，SQLite只允许工程fixture。先读docs/unified-storage-usage.md。`storage search`必须用于提出新方向前的历史检索，`research handoff --lane`用于恢复；不得换工作区重置预算。数据库不可达时不能静默把本地缓存当权威。原始研究判断、旧轮次及缺失证据边界保留，见reports/storage-v1。
 
 - 本次初版由主 agent 亲自完成，禁止 subagent 或委托研究。
 - 查询研究结论或接手 lane，先读 `docs/agent-handoff.md`；可用 `python tools/research_status.py` 读取既有权威结果，无需先加载完整开发日志。
@@ -15,9 +17,9 @@
 - 所有测试与结论绑定实际代码、配置和数据快照。发现旧结果错误时保留差异原因，不能为了数值一致复制错误。
 - 本任务授权研究、必要补录和初版 Git 提交；不包含实盘交易、生产信号变更或外部消息。
 
-当前主干main、版本0.5.0。reports/latest.json按lane登记：原四lane为second-pass-v1，新增FSTA为fsta-round02。75项经济卡、375个代表窗口完成，3观察、2执行阻塞、70关闭、部署0。FSTA虽有06/05/13方向线索，收益/Sharpe/容量仍未完整通过；禁止凭改善数值自动晋级。
+当前主干main、版本0.6.0。中心决策与reports/latest.json冻结投影按lane登记：原四lane为second-pass-v1，新增FSTA为fsta-round02。75项经济卡、375个代表窗口完成，3观察、2执行阻塞、70关闭、部署0。FSTA虽有06/05/13方向线索，收益/Sharpe/容量仍未完整通过；禁止凭改善数值自动晋级。
 
-0.5持续研究入口为docs/continuous-research-usage.md及research handoff。外围事务账本保存方向、广域探索、试验/样本和预算；固定评价器重算账户，未来确认一次封存。用户尚未选择真实试点lane，合成演练不推进真实轮次。试点先绑定真实Base与lane执行资格、核对历史轮次；不得用fixture资格替代真实证据。正式研究使用同工作区唯一lane账本，不得新建空账本重置尝试。
+持续研究入口为docs/continuous-research-usage.md及research handoff --lane。外围事务账本保存方向、广域探索、试验/样本和预算；固定评价器重算账户，未来确认一次封存。用户尚未选择真实试点lane，合成演练不推进真实轮次。试点先绑定真实Base与lane执行资格、核对历史轮次；不得用fixture资格替代真实证据。正式研究使用跨工作区全局唯一的MySQL lane账本，不得新建空账本重置尝试。
 
 0.4工程优化和预测记录见docs/optimization-usage.md及reports/optimization-v1。先用memory命令按机制/失败层召回旧证据；相关命中仅提示，同lane精确定义仍须重开。共享缓存须显式指定、完整审计、复制到本run。数据重开需旧/新来源的实际消费投影差异。learning日志追加预测/验证/带理由的修订，不覆盖原反例；工程支持或反证不能替代策略研究。OPT-P01速度条件通过、峰值内存条件反证；OPT-P02和FSTA06容量命题待验证。
 

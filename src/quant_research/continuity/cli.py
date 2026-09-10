@@ -10,13 +10,21 @@ def configure(sub):
     p = sub.add_parser('research', help='Persistent single-lane research decisions and fixed evaluation')
     p.add_argument('action', choices=['init','revise','direction','decide','converge','plan','claim','heartbeat',
         'finish','fail','abandon','reflect','expose','seal-data','recover','import-history','run','status','handoff','learn'])
-    p.add_argument('--ledger', type=Path, required=True)
+    target = p.add_mutually_exclusive_group(required=True)
+    target.add_argument('--ledger', type=Path, help='SQLite engineering fixture only')
+    target.add_argument('--lane', help='Shared MySQL research lane')
     p.add_argument('--workspace', type=Path, default=Path('.'))
     p.add_argument('--input', type=Path)
 
 
 def dispatch(args):
-    ledger = ResearchLedger(args.ledger, workspace=args.workspace)
+    if args.lane:
+        from .central_ledger import MySQLResearchLedger
+        ledger = MySQLResearchLedger(args.lane, workspace=args.workspace)
+    else:
+        import os
+        os.environ['QR_STORAGE_BACKEND'] = 'offline'
+        ledger = ResearchLedger(args.ledger, workspace=args.workspace)
     if args.action in ['status','handoff']: return getattr(ledger,args.action)()
     require(args.input is not None, 'this action requires --input JSON')
     data = read_json(args.input)

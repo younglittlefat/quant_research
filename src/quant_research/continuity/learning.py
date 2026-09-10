@@ -22,7 +22,11 @@ def sync_learning(ledger, trial_id):
         from ..adapters.storage import read_json
         require(read_json(plan_path) == payload, 'learning projection changed')
     else: write_json(plan_path, payload)
-    journal = LearningJournal(folder, evidence_root=ledger.workspace)
+    if getattr(ledger,'central_lane',None):
+        from ..adapters.central_learning import CentralLearningJournal
+        journal = CentralLearningJournal(ledger.stream_key,evidence_root=ledger.workspace,store=ledger.store)
+    else:
+        journal = LearningJournal(folder, evidence_root=ledger.workspace)
     def ref(path):
         return {'path':path.relative_to(ledger.workspace).as_posix() if path.is_relative_to(ledger.workspace) else str(path), 'sha256':file_hash(path)}
     claim_id = 'trial-'+trial_id+'-'+trial['plan_hash'][:12]

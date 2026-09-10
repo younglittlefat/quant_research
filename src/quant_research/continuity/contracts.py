@@ -39,7 +39,8 @@ def required(payload, names):
 
 
 def memory():
-    return json.loads(files('quant_research').joinpath('data/research_memory.json').read_text(encoding='utf-8'))
+    from ..adapters.central import published_memory
+    return published_memory()
 
 
 def runtime_identity():
@@ -54,9 +55,8 @@ def environment_identity():
 
 def verify_ref(ref, workspace):
     required(ref, ['path', 'sha256'])
-    path = Path(workspace)/ref['path']
-    require(path.is_file() and file_hash(path) == ref['sha256'], 'evidence missing or changed', path=str(path))
-    return path.resolve()
+    from ..adapters.central import resolve_evidence
+    return resolve_evidence(ref, workspace)
 
 
 def verify_provider(provider, workspace):

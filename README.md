@@ -2,9 +2,10 @@
 
 独立的量化研究框架：以较少的公共概念，把研究假设转成可复现、可比较、可追溯的证据。
 
-版本0.5.0。自适应ETF iter196、FIRE40、趋势42、中大盘EMN53及新增非银金融FSTA第2轮，各15项，已完成75项深度机制卡及375个双账户代表窗口。最新结论为3项观察、2项待修执行合同、70项关闭；部署晋级0。0.5增加持续研究协议，尚未选择真实试点lane。旧数据采集桥接位于tools，安装包与冻结回放不依赖旧工程。
+版本0.6.0。自适应ETF iter196、FIRE40、趋势42、中大盘EMN53及非银金融FSTA第2轮，共75项深度机制卡和375个双账户代表窗口。最新结论为3项观察、2项待修执行合同、70项关闭；部署晋级0。正式记忆和持续研究状态集中在NAS MySQL，证据进入NAS哈希归档；统一入口查询旧历史和新结论。尚未选择真实持续探索lane。旧数据采集桥接位于tools，安装包与冻结回放不依赖旧工程。
 
 - [开发计划与进展](docs/development-plan.md)
+- [0.6统一存储需求与验证](docs/unified-storage-requirement.md) / [操作入口](docs/unified-storage-usage.md) / [迁移结果](reports/storage-v1/README.md)
 - [0.5持续研究需求](docs/continuous-research-requirement.md) / [接手、广域探索与操作](docs/continuous-research-usage.md)
 - [0.4性能实测与失败预测复盘](reports/optimization-v1/README.md) / [缓存、机制记忆和预测验证用法](docs/optimization-usage.md)
 - [架构与设计决策](docs/architecture.md)
@@ -26,12 +27,13 @@ python -m venv .venv
 ./.venv/Scripts/python.exe examples/first_research.py
 ```
 
-示例是合成分红核算，不需要外部数据。查询结论只需标准库：
+示例是合成分红核算，不需要外部数据。正式查询复用现有MYSQL_*及BT_ARCHIVE_ROOT环境；显式`--offline`才读取Git冻结投影（该模式只需标准库）：
 
 ```powershell
 python tools/research_status.py
 python tools/research_status.py --item E53-04
 python tools/research_status.py --item FSTA02-06
+python tools/research_status.py --offline --item FSTA02-06
 ```
 
 历史审查和新研究分开。以下检查旧账户，或隔离当前源码使用原0.1.0 wheel重放5个代表案例；需先恢复旧归档的snapshots-v2、initial-v2和wheel。
@@ -51,7 +53,7 @@ python tools/research_status.py --item FSTA02-06
 
 该已关闭定义在无新证据时返回退出码2。重开合同要求change_type、explanation、mechanism_review和真实文件path/sha256的evidence_refs；同key或同公式改名都会阻断，阈值文字变动仍须人工审查，不声称自动识别经济新颖性。
 
-速查由reports/latest.json按lane选择发布，原指标、原判断与深度判断同时保留。仅clone代码也能读75项结论；逐笔验证需恢复证据。结案后由tools/publish_research.py同时更新发布登记与包内负记忆；不再手工维护两份状态。
+正式速查从MySQL取得最新记忆，原指标、原判断与深度判断同时保留。仅clone代码可显式离线读75项冻结结论；逐笔验证需按哈希恢复证据。结案后由tools/publish_research.py归档报告、提交中心版本并导出本地投影；不手工维护第二份权威状态。
 
 FSTA与原四lane使用不同来源/执行语义。历史复现用`python -S tools/verify_fsta_package.py`（需恢复本轮归档）；新研究应先处理[后续合同](reports/fsta-round02/next-contracts.md)，再显式指定`--lane financial_sector_tactical_allocation --snapshots artifacts/snapshots-fsta-v4 --initial-cash 100000000`及真实重开证据。直接重跑已关闭公式会被拒绝。
 

@@ -1,4 +1,4 @@
-# 0.5 持续研究：接手与操作
+# 持续研究：接手与操作（0.6存储更新）
 
 本层服务一个外部agent、一条lane，在CLI外围保存长期决策；五个核心研究概念保持不变。没有内置模型、唤醒服务或实盘权限。[需求与验收](continuous-research-requirement.md)为范围依据。
 
@@ -8,7 +8,7 @@ mandate冻结lane、objective、purpose、target、benchmarks、constraints、ex
 
 真实Base需strategy_id、代码/依赖哈希、函数、配置及reference_refs证明角色；缺部署参照不能选部署替代。代码、配置进入计算身份，Python/NumPy/pandas/Arrow/SciPy环境也冻结。任务变更使用同账本revise，需reason与authorization_ref；先解决未完成试验，确认统计计划与总额度不能重置。
 
-真实研究使用唯一位置`WORKSPACE/artifacts/continuous-research/LANE/ledger.sqlite`。同工作区换输出目录不清零历史；其他工作区、手动复制和绕过协议的尝试无法自动发现，agent必须报告。初始导入本lane已发布的15项及已知轮次，旧工程未记载的尝试保持未知。真实试点前须核对旧工程是否继续推进，用import-history提供来源哈希更新last_round及外部尝试；任务登记后发生的外部尝试同时计入预算，重复定义进入阻断，不能当作本框架认证结果。
+0.6.0正式研究使用MySQL中的全局lane事件流，入口为`research ... --lane LANE`，详见[统一存储](unified-storage-usage.md)。SQLite路径只用于工程fixture。不同工作区读取相同预算、历史和租约；绕过协议的外部尝试仍需报告。初始导入已发布决策及已知轮次；真实试点前须核对旧工程是否继续推进，用import-history提供来源哈希更新last_round及外部尝试。历史未知不因集中存储自动消失。
 
 ## agent循环
 
@@ -73,8 +73,8 @@ qualify(request)接收账户目录/引用、审计和对比，返回checks及lim
 
 确认名额跨方向和版本累计，放弃也消耗名额。区块bootstrap确认使用alpha/max_confirmations门槛；它只管理有限确认次数，不修复未知历史搜索，不保证金融时间序列独立。没有赢家可换方向，证据不足等待，预算耗尽暂停。完成的确认不能再次领取。
 
-SQLite事务统一领取、预算和差异事件；退出自动回滚，心跳不复制全历史。过期租约可恢复，旧token不能提交，每次尝试使用独立物理目录。失联进程预算不自动退款；时间与输出存储由父进程监测。回放离线且data_calls必须0，外部补数以诊断申报实际调用，框架不拦截任意Python的网络。数据/核算错误暂停，仅临时错误可在剩余预算内重试。
+正式MySQL事务统一领取、预算和差异事件，SQLite用于fixture；退出自动回滚，心跳不复制全历史。过期租约可恢复，旧token不能提交，每次尝试使用独立物理目录。失联进程预算不自动退款；时间与输出存储由父进程监测。回放不调用行情接口，data_calls必须0，中心记忆/证据可访问MySQL及NAS；外部补数以诊断申报实际调用，框架不拦截任意Python的网络。数据/核算错误暂停，仅临时错误可在剩余预算内重试。
 
-资源监测存在轮询延迟，不是操作系统资源/网络沙箱；哈希与SQLite不能阻止全部文件拥有者重造证据，也不隔离恶意provider。Git/归档提供外部身份。公开Python底层接口同样依赖可信研究者遵守协议。
+资源监测存在轮询延迟，不是操作系统资源/网络沙箱；哈希和数据库不能阻止拥有全部管理权限者重造证据，也不隔离恶意provider。Git/归档提供外部身份。公开Python底层接口同样依赖可信研究者遵守协议。
 
 确认产生review_packet.json，真实合格状态最多为review_ready，fixture只能fixture_passed；deployment_allowed始终false。没有自动更新冠军、部署或发送消息。任务版本修改须有所有者已覆盖的授权证据，不能自我降低标准毕业。

@@ -10,9 +10,12 @@ from .runner import run_campaign
 def main():
     if hasattr(sys.stdout,'reconfigure'):sys.stdout.reconfigure(encoding='utf-8')
     p=argparse.ArgumentParser(description='Frozen, native-account quantitative research')
+    p.add_argument('--offline',action='store_true',help='Explicit frozen projection; never a formal shared research authority')
     sub=p.add_subparsers(dest='command',required=True)
     from .continuity.cli import configure
     configure(sub)
+    from .adapters.storage_cli import configure as configure_storage
+    configure_storage(sub)
     design=sub.add_parser('design');design.add_argument('--out',type=Path,required=True)
     run=sub.add_parser('run');run.add_argument('--lane',choices=['all',*REGISTRY],default='all');run.add_argument('--snapshots',type=Path,required=True);run.add_argument('--out',type=Path,required=True);run.add_argument('--limit',type=int)
     run.add_argument('--initial-cash',type=float,default=50000.)
@@ -23,22 +26,37 @@ def main():
     memory.add_argument('--limit',type=int,default=10)
     learning=sub.add_parser('learning',help='Register, validate or inspect an append-only prediction journal')
     learning.add_argument('action',choices=['register','evaluate','status'])
-    learning.add_argument('--journal',type=Path,required=True)
+    journal_target=learning.add_mutually_exclusive_group(required=True)
+    journal_target.add_argument('--journal',type=Path,help='Offline historical JSONL only')
+    journal_target.add_argument('--name',help='Shared journal identity, e.g. optimization-v1')
     learning.add_argument('--evidence-root',type=Path,default=Path('.'))
     learning.add_argument('--input',type=Path)
     args=p.parse_args()
-    if args.command=='research':
+    import os
+    if args.offline: os.environ['QR_STORAGE_BACKEND']='offline'
+    if args.command=='storage':
+        from .adapters.storage_cli import dispatch
+        print(json.dumps(dispatch(args),ensure_ascii=False,indent=2,default=str))
+    elif args.command=='research':
+        if args.offline and args.lane:p.error('shared lane cannot run offline')
         from .continuity.cli import dispatch
         print(json.dumps(dispatch(args),ensure_ascii=False,indent=2))
     elif args.command=='memory':
         from importlib.resources import files
         from .core.knowledge import search_memory
-        bundled=json.loads(files('quant_research').joinpath('data/research_memory.json').read_text(encoding='utf-8'))
-        print(json.dumps(search_memory(bundled,query=args.query or '',mechanism=args.mechanism,
-            failure_layer=args.failure_layer,lane=args.lane,formula_key=args.formula_key,formula=args.formula,limit=args.limit),ensure_ascii=False,indent=2))
+        from .adapters.central import published_memory
+        bundled=published_memory()
+        print(json.dumps({'source':'frozen_offline' if os.environ.get('QR_STORAGE_BACKEND')=='offline' else 'shared_mysql',
+            'matches':search_memory(bundled,query=args.query or '',mechanism=args.mechanism,
+            failure_layer=args.failure_layer,lane=args.lane,formula_key=args.formula_key,formula=args.formula,limit=args.limit)},ensure_ascii=False,indent=2))
     elif args.command=='learning':
         from .adapters.learning import LearningJournal
-        journal=LearningJournal(args.journal,evidence_root=args.evidence_root)
+        if args.name:
+            from .adapters.central_learning import CentralLearningJournal
+            journal=CentralLearningJournal(args.name,evidence_root=args.evidence_root)
+        else:
+            if not args.offline and args.action!='status':p.error('local journal writes require --offline')
+            journal=LearningJournal(args.journal,evidence_root=args.evidence_root)
         if args.action!='status' and args.input is None:p.error('register/evaluate require --input')
         result=journal.status() if args.action=='status' else journal.append(args.action,read_json(args.input))
         print(json.dumps(result,ensure_ascii=False,indent=2))

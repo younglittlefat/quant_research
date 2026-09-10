@@ -66,9 +66,19 @@ class ResearchLedger:
         finally:
             con.close()
 
+    def _rows(self, con):
+        return con.execute('SELECT seq,body,sha256 FROM events ORDER BY seq')
+
+    def _insert(self, con, seq, body, digest):
+        con.execute('INSERT INTO events VALUES (?,?,?)', (seq, body, digest))
+
+    def _memory(self):
+        from ..adapters.central import published_memory
+        return published_memory(offline=True)
+
     def _read(self, con):
         previous = None; state = None; seq = 0
-        for seq, body, digest in con.execute('SELECT seq,body,sha256 FROM events ORDER BY seq'):
+        for seq, body, digest in self._rows(con):
             event = json.loads(body)
             require(canonical_hash(event) == digest and event['previous'] == previous, 'ledger chain changed', sequence=seq)
             require(event['sequence'] == seq, 'ledger sequence changed')
@@ -79,16 +89,15 @@ class ResearchLedger:
         event = {'sequence': seq+1, 'at': utcnow().isoformat(), 'operation': operation,
                  'payload': payload, 'changes': _diff(before,state), 'previous': previous}
         digest = canonical_hash(event)
-        con.execute('INSERT INTO events VALUES (?,?,?)', (seq+1, json.dumps(event, ensure_ascii=False, allow_nan=False), digest))
+        self._insert(con, seq+1, json.dumps(event, ensure_ascii=False, allow_nan=False), digest)
         return {'sequence': seq+1, 'sha256': digest, 'state': deepcopy(state)}
 
     def create(self, mandate):
         validate_mandate(mandate, self.workspace)
         if mandate['purpose'] == 'research':
-            canonical = self.workspace/'artifacts'/'continuous-research'/mandate['lane']/'ledger.sqlite'
-            require(self.path == canonical.resolve(), 'real research must use the canonical lane ledger', path=str(canonical))
+            require(getattr(self, 'central_lane', None) == mandate['lane'], 'real research requires the shared MySQL lane ledger')
         from ..lanes.adapters import designs_for
-        historical = [d for d in memory()['decisions'] if d['lane'] == mandate['lane']]
+        historical = [d for d in self._memory()['decisions'] if d['lane'] == mandate['lane']]
         with self._transaction() as con:
             state, prev, seq = self._read(con)
             require(state is None, 'lane ledger already exists; revise in place')
@@ -128,7 +137,7 @@ class ResearchLedger:
         return receipt
 
     def status(self):
-        require(self.path.is_file(), 'lane ledger does not exist')
+        require(getattr(self, 'central_lane', None) is not None or self.path.is_file(), 'lane ledger does not exist')
         with self._transaction() as con:
             state, head, seq = self._read(con)
         require(state is not None, 'empty lane ledger')
@@ -170,7 +179,7 @@ class ResearchLedger:
                 reopening = payload.get('reopening', {})
                 require(reopening.get('reason') and reopening.get('evidence_refs'), 'same mechanism requires explicit convergence/reopening, not a renamed direction')
                 for ref in reopening['evidence_refs']: verify_ref(ref, self.workspace)
-            recalled = search_memory(memory(), query=payload['memory_query'], limit=8)
+            recalled = search_memory(self._memory(), query=payload['memory_query'], limit=8)
             local = [{'trial_id': k, 'direction_id': t['direction_id'], 'plan_hash':t['plan_hash'],
                       'outcome': {'status':t.get('outcome',{}).get('status')},
                       'reflection': t.get('reflection')} for k, t in s['trials'].items() if t.get('reflection')][-20:]

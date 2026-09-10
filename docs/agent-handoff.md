@@ -1,12 +1,14 @@
 # 研究速查与接手入口
 
-main / 0.5.0。最新发布按lane由reports/latest.json登记：原四lane为second-pass-v1，新FSTA为fsta-round02。五lane共75项完整复盘，3观察、2执行阻塞、70关闭，部署0。四lane编号196/40/42/53保留；FSTA第2轮继承旧v2/v3/v4同一次经济研究。不宣称这些是独立演进的旧backtesting的全局最新轮次。
+0.6.0起，正式查询与状态以[统一存储入口](unified-storage-usage.md)为准。`quant-research storage search`同时查询新记忆和backtesting历史；`research handoff --lane LANE`读取跨工作区共享状态；`learning status --name optimization-v1`读取中心预测。包内JSON、下面的旧发布报告以及`research_status.py --offline`均为冻结快照。真实lane仍未启动。迁移/恢复/缺口以reports/storage-v1为准。
+
+main / 0.6.0。最新正式决策在MySQL，reports/latest.json保留冻结发布登记：原四lane为second-pass-v1，新FSTA为fsta-round02。五lane共75项完整复盘，3观察、2执行阻塞、70关闭，部署0。四lane编号196/40/42/53保留；FSTA第2轮继承旧v2/v3/v4同一次经济研究。不宣称这些是独立演进的旧backtesting的全局最新轮次。
 
 0.5已具备单agent持续研究协议，包含广域再探索、跨轮账本、固定账户评价和未来确认；真实lane尚未由用户选定。先读[持续研究操作](continuous-research-usage.md)，以research handoff接手，不凭聊天记录继续微调。启动试点前核对Base、旧工程最新轮次及lane执行资格。工程验证和剩余边界见[交付报告](../reports/continuity-v1/README.md)，原75项研究判断未改。
 
 0.4增加按机制和失败层的跨lane召回、显式共享账户缓存及追加式预测验证。安装包可执行`quant-research memory --query receivables_quality`；在工程根目录执行`quant-research learning status --journal reports/optimization-v1/learning`查看已反证/待验证命题。[操作说明](optimization-usage.md)给出完整用法，[实测和复盘](../reports/optimization-v1/README.md)保留性能预测的反例。历史75项decision原样保留，标签只作索引。FSTA后续容量研究没有在0.4中运行。
 
-先读[深度总报告](../reports/second-pass-v1/README.md)。标准库速查可从任何目录执行：
+先读[深度总报告](../reports/second-pass-v1/README.md)。安装包并配置现有环境后，可从任何目录查询中心；仅有标准库时加`--offline`读取Git冻结报告：
 
 ```powershell
 python D:/git/quant-research/tools/research_status.py

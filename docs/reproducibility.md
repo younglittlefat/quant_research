@@ -1,6 +1,8 @@
 # 归档、恢复与独立复现
 
-工程在D:/git/quant-research，数据不进入Git。当前0.3.0按lane发布：原四lane仍为second-pass-v1，新增FSTA为fsta-round02。以下旧恢复流程保持有效，不以新wheel冒充旧执行版本。
+0.6.0已增加NAS内容寻址证据与MySQL中心状态；当前入口见[统一存储操作](unified-storage-usage.md)，本次迁移及真实恢复验收见reports/storage-v1。以下各版本的D盘ZIP和哈希继续保留为独立副本，不因新增NAS位置而重写历史归档。新中心目录快照仅覆盖qr_表，不能冒充全旧数据库备份。
+
+工程在D:/git/quant-research，数据不进入Git。0.3.0起按lane发布：原四lane仍为second-pass-v1，新增FSTA为fsta-round02。以下旧恢复流程保持有效，不以新wheel冒充旧执行版本。
 
 ## 0.3.0：FSTA独立归档与恢复
 

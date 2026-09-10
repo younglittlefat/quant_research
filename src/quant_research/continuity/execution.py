@@ -4,6 +4,7 @@ Providers are trusted local Python files, pinned before use. This is an audit
 boundary, not a sandbox for adversarial strategy code or an autonomous scheduler.
 """
 import importlib.util
+from importlib.machinery import SourceFileLoader
 import json
 import os
 from pathlib import Path
@@ -27,7 +28,8 @@ def provider_call(provider, request, workspace):
     verify_provider(provider, workspace)
     path = verify_ref(provider['entrypoint'], workspace)
     name = '_research_provider_'+provider['entrypoint']['sha256']
-    spec = importlib.util.spec_from_file_location(name, path)
+    # Content-addressed archive paths intentionally have no .py extension.
+    spec = importlib.util.spec_from_file_location(name, path, loader=SourceFileLoader(name,str(path)))
     module = importlib.util.module_from_spec(spec)
     # Compile exact verified source bytes: stale timestamp-based pyc must not
     # bypass a frozen provider. Dependencies remain declared trusted code.
@@ -235,6 +237,7 @@ def _commit_evaluation(ledger, token, root, result, *, usage, reflection):
             'environment':version['environment'], 'code_identity':version['runtime'],
             'ledger_trial':t['trial_id'], 'deployment_allowed':False,
             'next_action':'Review qualification, shadow, switching and rollback evidence; production requires explicit authorization'})
+    artifact_ref = ledger.store.freeze_tree(root) if getattr(ledger,'central_lane',None) else None
     def change(s):
         trial = ledger._owned(s, token)
         require(trial['plan_hash'] == t['plan_hash'] and trial['version'] == s['active_version'], 'stale candidate/Base')
@@ -242,6 +245,7 @@ def _commit_evaluation(ledger, token, root, result, *, usage, reflection):
         ref_path = report_path.relative_to(ledger.workspace).as_posix() if report_path.is_relative_to(ledger.workspace) else str(report_path)
         trial.update(status='completed', outcome=result, reflection=reflection,
             evaluation_ref={'path': ref_path, 'sha256': file_hash(report_path)})
+        if artifact_ref is not None: trial['artifact_manifest_ref'] = artifact_ref
         trial['attempts'][-1]['status'] = 'completed'; s['lease'] = None
         if result['status'] in ['review_ready','fixture_passed'] and s['mode'] != 'paused': s['mode'] = result['status']
         s['next_reason'] = reflection['explanation']; s['next_action'] = reflection['next_action']

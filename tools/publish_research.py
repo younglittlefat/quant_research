@@ -1,6 +1,7 @@
 """Publish a completed lane and refresh the package's admission memory together."""
 import argparse
 import json
+import os
 from pathlib import Path
 from quant_research.adapters.storage import read_json,write_json,file_hash
 from quant_research.core.knowledge import annotate
@@ -65,21 +66,52 @@ def publish(lane,release,*,root=ROOT):
                      'decision_sha256':file_hash(directory/'decision_index.json'),
                      'summary_sha256':file_hash(directory/'research_summary.json')}
     registration['lane_releases']=lane_refs
-    # The registry rename is the publication point. Restore the prior package
-    # projection if that final rename fails; no new run can miss a new negative
-    # during the intervening conservative (memory-first) write.
+    # Central commit is authoritative; local files are an export. For explicit
+    # offline fixtures the registry rename remains the publication point.
     memory_path=root/'src/quant_research/data/research_memory.json'
     prior=memory_path.read_bytes() if memory_path.exists() else None
     pending=root/'reports/latest.pending.json'
     write_json(pending,registration)
     memory=build_memory(root,registration,registry_sha256=file_hash(pending))
+    central_revision=None
+    if os.environ.get('QR_STORAGE_BACKEND')!='offline':
+        from quant_research.adapters.central import CentralStore
+        from quant_research.core.knowledge import annotate
+        store=CentralStore()
+        current,expected=store.get('memory','published')
+        # Other lanes may have advanced from another checkout. Preserve them.
+        merged=[d for d in current['decisions'] if d['lane']!=lane]+[d for d in memory['decisions'] if d['lane']==lane]
+        memory={**current,'decisions':merged,'knowledge':{d['item_id']:annotate(d) for d in merged}}
+        if len({d['item_id'] for d in merged})!=len(merged):raise ValueError('Central item identity conflict')
+        source=(directory/'decision_index.json').relative_to(root).as_posix()
+        memory['decision_sources']={**current['decision_sources'],source:file_hash(directory/'decision_index.json')}
+        bundle=store.freeze_tree(directory)
+        memory['report_bundles']={**current.get('report_bundles',{}),lane:{k:bundle[k] for k in ('sha256','uri')}}
+        memory['published_lanes']={**current.get('published_lanes',{}),lane:lane_refs[lane]}
+        evidence_refs=dict(current.get('evidence_refs',{}))
+        for decision in merged:
+            if decision['lane']!=lane:continue
+            evidence=root/decision['evidence'];obj=store.stage_object(evidence)
+            store.register_objects([obj])
+            evidence_refs[decision['item_id']]=obj
+            if decision.get('detail_sha256'):
+                detail=root/decision['detail']
+                obj=store.stage_object(detail,decision['detail_sha256']) if detail.is_file() else None
+                if obj:store.register_objects([obj])
+                else:store.resolve(decision['detail_sha256'])
+        memory['evidence_refs']=evidence_refs
+        compare=lambda value:{k:v for k,v in value.items() if k!='previous_central_revision'}
+        if compare(memory)==compare(current):central_revision=expected
+        else:
+            memory['previous_central_revision']=expected
+            central_revision=store.put('memory','published',memory,expected=expected)
     try:
         write_json(memory_path,memory)
         pending.replace(root/'reports/latest.json')
     except Exception:
         if prior is not None:memory_path.write_bytes(prior)
         raise
-    return {'status':'published','lane':lane,'release':release,'memory_decisions':len(memory['decisions']),
+    return {'status':'published','central_revision':central_revision,'lane':lane,'release':release,'memory_decisions':len(memory['decisions']),
             'decision_sources':memory['decision_sources'],'registry_sha256':file_hash(root/'reports/latest.json')}
 
 

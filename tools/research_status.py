@@ -1,4 +1,4 @@
-"""Small read-only lookup of committed research conclusions; stdlib only."""
+"""Read shared research memory; --offline reads the frozen Git projection."""
 import argparse
 import hashlib
 import json
@@ -85,9 +85,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--lane', help='Canonical lane id; omit for all registered latest lanes')
     parser.add_argument('--item', help='For example A196-12, F40-04, T42-05, E53-12')
+    parser.add_argument('--offline',action='store_true',help='Read the frozen Git report projection')
     args = parser.parse_args()
     try:
-        result = lookup(args.lane, args.item)
+        if args.offline:
+            result = lookup(args.lane, args.item)
+            result['source']='frozen_git_projection'
+        else:
+            from quant_research.adapters.central import published_memory,CentralStore
+            memory=published_memory(offline=False)
+            selected=[d for d in memory['decisions'] if (not args.lane or d['lane']==args.lane) and (not args.item or d['item_id']==args.item)]
+            result={'source':'shared_mysql','memory_revision':memory['source_sha256'],'decisions':selected,
+                    'legacy':CentralStore().legacy_search(query=args.item or '',lane=args.lane,limit=5)}
     except ValueError as error:
         parser.error(str(error))
     if hasattr(sys.stdout, 'reconfigure'):
