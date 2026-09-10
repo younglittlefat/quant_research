@@ -45,7 +45,7 @@ def normalized_formula(text):
     return re.sub(r'\s+', '', text).casefold()
 
 
-def memory_admission(designs, decisions, *, sources, reopening=None):
+def memory_admission(designs, decisions, *, sources, reopening=None, verified_changes=None):
     matched = []
     for design in designs:
         hits = [d for d in decisions if d['lane'] == design.lane and
@@ -63,12 +63,15 @@ def memory_admission(designs, decisions, *, sources, reopening=None):
         if kind == 'economic_mechanism':
             changed = all(normalized_formula(design.formula) != normalized_formula(d['formula']) for d in hits)
         elif kind in {'prospective_data', 'verified_source_correction'}:
-            changed = all(sources != d['source_identities'] for d in hits)
+            receipt=(verified_changes or {}).get(design.item_id,{})
+            changed = all(sources != d['source_identities'] for d in hits) and receipt.get('status')=='verified'
+            changed = changed and {r['previous_item'] for r in receipt.get('comparisons',[])}=={d['item_id'] for d in hits}
         else:
             changed = False
         if not changed:
             raise EvidenceError('research_memory', 'relabeling is not new evidence', item=design.item_id)
-        matched.append({'item': design.item_id, 'previous': [d['item_id'] for d in hits], 'change_type': kind})
+        matched.append({'item': design.item_id, 'previous': [d['item_id'] for d in hits], 'change_type': kind,
+                        'source_change':(verified_changes or {}).get(design.item_id)})
     return {'status': 'passed', 'reopenings': matched, 'semantic_review': 'required human mechanism review; no automatic semantic novelty claim'}
 
 

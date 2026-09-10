@@ -1,20 +1,43 @@
 import argparse
 from pathlib import Path
 import json
+import sys
 from .adapters.storage import write_json,read_json
 from .lanes.adapters import REGISTRY,Context,designs_for
 from .runner import run_campaign
 
 
 def main():
+    if hasattr(sys.stdout,'reconfigure'):sys.stdout.reconfigure(encoding='utf-8')
     p=argparse.ArgumentParser(description='Frozen, native-account quantitative research')
     sub=p.add_subparsers(dest='command',required=True)
     design=sub.add_parser('design');design.add_argument('--out',type=Path,required=True)
     run=sub.add_parser('run');run.add_argument('--lane',choices=['all',*REGISTRY],default='all');run.add_argument('--snapshots',type=Path,required=True);run.add_argument('--out',type=Path,required=True);run.add_argument('--limit',type=int)
     run.add_argument('--initial-cash',type=float,default=50000.)
     run.add_argument('--reopening',type=Path,help='Item-keyed, evidence-hashed reopening contracts; no bypass flag')
+    run.add_argument('--account-cache',type=Path,help='Explicit immutable shared cache; admission and readback remain mandatory')
+    memory=sub.add_parser('memory',help='Search published mechanisms and failed layers across lanes')
+    for option in ['query','mechanism','failure-layer','lane','formula-key','formula']:memory.add_argument('--'+option)
+    memory.add_argument('--limit',type=int,default=10)
+    learning=sub.add_parser('learning',help='Register, validate or inspect an append-only prediction journal')
+    learning.add_argument('action',choices=['register','evaluate','status'])
+    learning.add_argument('--journal',type=Path,required=True)
+    learning.add_argument('--evidence-root',type=Path,default=Path('.'))
+    learning.add_argument('--input',type=Path)
     args=p.parse_args()
-    if args.command=='design':
+    if args.command=='memory':
+        from importlib.resources import files
+        from .core.knowledge import search_memory
+        bundled=json.loads(files('quant_research').joinpath('data/research_memory.json').read_text(encoding='utf-8'))
+        print(json.dumps(search_memory(bundled,query=args.query or '',mechanism=args.mechanism,
+            failure_layer=args.failure_layer,lane=args.lane,formula_key=args.formula_key,formula=args.formula,limit=args.limit),ensure_ascii=False,indent=2))
+    elif args.command=='learning':
+        from .adapters.learning import LearningJournal
+        journal=LearningJournal(args.journal,evidence_root=args.evidence_root)
+        if args.action!='status' and args.input is None:p.error('register/evaluate require --input')
+        result=journal.status() if args.action=='status' else journal.append(args.action,read_json(args.input))
+        print(json.dumps(result,ensure_ascii=False,indent=2))
+    elif args.command=='design':
         args.out.mkdir(parents=True,exist_ok=True)
         count=0
         for lane in REGISTRY:
@@ -30,7 +53,7 @@ def main():
         for lane in lanes:
             print('Preparing',lane,flush=True)
             adapter=REGISTRY[lane](lane,context)
-            run_campaign(adapter,args.out,limit=args.limit,reopening=read_json(args.reopening) if args.reopening else None)
+            run_campaign(adapter,args.out,limit=args.limit,reopening=read_json(args.reopening) if args.reopening else None,account_cache=args.account_cache)
 
 
 if __name__=='__main__':main()

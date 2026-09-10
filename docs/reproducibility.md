@@ -90,3 +90,19 @@ Git 保存代码、开发进展、研究定义、汇总/逐项报告和归档回
 tools/closeout.py 只读有效账户，重新生成逐项比较、180 个诊断窗口及生命周期；不计算新信号，也不调整参数。tools/reference_comparisons.py 生成部署参照，tools/final_audit.py 检查全部最终身份/表及公司行动修正。整轮恢复后的完整性验收以 final_audit 为准；不能只看 CLI 的 checkpoint 提示。它们默认使用当前工程的本轮目录，迁移工程位置后须恢复相同相对结构。
 
 **发布归档中的文件保持冻结。** 重算验证可以产生新的本地耗时回执，不应把新耗时混写进原归档或声称原历史被改变。需要发布后续结果时创建新的发布名及清单。
+
+## 0.4工程优化的独立恢复包
+
+`D:/bt_shared_data/quant_research/optimization-v1/evidence.zip`保存本次完整五遍FSTA基准、五lane选定回归案例、实际快照、0.3/0.4wheel和学习日志，共1431文件。全部旧研究及微观窗口仍使用对应旧归档；本包不取代它们。SHA256和每成员核查以reports/optimization-v1/archive_manifest.json为准。
+
+```powershell
+./.venv/Scripts/python.exe tools/archive_optimization.py --verify-only
+./.venv/Scripts/python.exe tools/archive_optimization.py --restore-to D:/quant-optimization-restored
+./.venv/Scripts/python.exe -S tools/verify_optimization.py --evidence-root D:/quant-optimization-restored --dependencies D:/git/quant-research/.venv/Lib/site-packages --output D:/quant-optimization-restored/acceptance/verification.json
+```
+
+恢复目录须不存在或为空；验证输出需新的acceptance目录。学习日志中的证据路径相对恢复根目录；可用`learning status --journal <恢复目录>/reports/optimization-v1/learning --evidence-root <恢复目录>`读取。其OPT-P01所引事前需求保持字节冻结，后续进展另记development-plan，不能改写原预测依据。
+
+本次已实际解压并再次核对全部1431文件，从恢复wheel通过50项测试和五lane代表回放，另直接读取恢复的热缓存run，70表精确一致；共享缓存目录不参与恢复。结果分别保存在archive_restore_manifest.json、restore_verification.json和restored_cache.json。验证目录已作为临时副本清理；回执中的绝对路径记录当时位置，不承诺该临时目录永久在线。
+
+归档先固定数据、安装包及当时证据；最终恢复/清理回执、更新后的文档和清理工具通过本版Git提交保存，不反向改写ZIP。依赖仍来自本机锁定目录，未完成跨机器或全依赖离线演练。

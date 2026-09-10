@@ -31,7 +31,60 @@ def computation_identity(adapter):
     return {name:all_files[name] for name in adapter.computation_dependencies}
 
 
-def run_campaign(adapter,root,*,limit=None,reopening=None):
+def account_identity(adapter, targets, details, *, cost, delay, withdrawal, computation_files=None):
+    return {'sources':adapter.sources,'computation_files':computation_files or computation_identity(adapter),
+            'targets':frame_identity(targets),'formation_receipt':frame_identity(details['receipt']),
+            'decision_dates':[str(d) for d in details['decisions']], 'engine':type(adapter).__name__,
+            'fire':adapter.is_fire,'cost':cost,'delay':delay,'withdrawal':withdrawal,'initial_cash':adapter.initial_cash}
+
+
+def execute_account(adapter, cache, events, account_id, identity, targets, details, *, cost, delay,
+                    withdrawal, shared_cache=None):
+    """Audit complete books, durably verify them, then retain only daily evaluation data."""
+    if canonical_hash(identity) != account_id:
+        raise EvidenceError('identity','account address differs from request')
+    requested=account_identity(adapter,targets,details,cost=cost,delay=delay,withdrawal=withdrawal,
+                               computation_files=identity['computation_files'])
+    if json_value(requested)!=json_value(identity):
+        raise EvidenceError('identity','account identity differs from actual inputs or execution settings')
+    shared=RunStore(shared_cache) if shared_cache is not None else None
+    origin='computed'
+    with events.timed('account_lookup',account_id=account_id):
+        loaded=cache.load_account(account_id,identity)
+        if loaded is not None:
+            origin='run'
+        elif shared is not None and (shared.root/'accounts'/account_id).exists():
+            cache.copy_account_from(shared,account_id,identity)
+            loaded=cache.load_account(account_id,identity,required=True)
+            origin='shared'
+    if loaded is not None:
+        tables,manifest=loaded
+        with events.timed('account_audit',account_id=account_id):
+            audit=adapter.audit(tables,targets,cost)
+    else:
+        with events.timed('account_replay_and_audit',account_id=account_id):
+            tables,audit=adapter.replay(targets,details,cost=cost,delay=delay,withdrawal=withdrawal,account_id=account_id)
+        with events.timed('account_write',account_id=account_id):
+            manifest=cache.save_account(account_id,tables,identity,audit)
+        with events.timed('account_readback',account_id=account_id):
+            readback,_=cache.load_account(account_id,identity,required=True)
+            persisted={name:frame for name,frame in tables.items() if isinstance(frame,pd.DataFrame)}
+            if set(readback)!=set(persisted):
+                raise EvidenceError('persistence','account readback table set differs')
+            for name,frame in readback.items():
+                pd.testing.assert_frame_equal(frame,persisted[name],check_exact=True)
+            del readback,frame
+    if shared is not None and origin!='shared':
+        with events.timed('account_cache_publish',account_id=account_id):
+            shared.copy_account_from(cache,account_id,identity)
+    reference={'account_id':account_id,'identity':identity,'audit':audit,
+               'manifest_sha256':file_hash(cache.root/'accounts'/account_id/'manifest.json'),
+               'reused':origin!='computed','cache_origin':origin}
+    # Keep FIRE's withdrawal columns too; this tiny daily table is the evaluation contract.
+    return {'daily_equity':tables['daily_equity']},reference
+
+
+def run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None):
     store=RunStore(Path(root)/adapter.lane)
     jobs=getattr(adapter,'account_jobs',None)
     if jobs is None:
@@ -58,11 +111,12 @@ def run_campaign(adapter,root,*,limit=None,reopening=None):
             raise EvidenceError('identity','resume differs from frozen campaign; historical versions require explicit replay',lane=adapter.lane)
         plan=previous
     else:
-        plan['admission']=admit_research(adapter.specs,adapter.sources,reopening)
+        plan['admission']=admit_research(adapter.specs,adapter.sources,reopening,adapter=adapter)
         plan['reopening']=reopening
     plan_id=store.freeze('plan.json',plan)
     cache=RunStore(Path(root)/'_accounts')
     results=[];start=time.perf_counter()
+    computation_files=None
     for experiment,key in list(zip(adapter.specs,adapter.keys))[:limit]:
         item_start=time.perf_counter();item_dir=store.root/'items'/experiment.item_id
         item_dir.mkdir(parents=True,exist_ok=True)
@@ -95,26 +149,15 @@ def run_campaign(adapter,root,*,limit=None,reopening=None):
         if interventions<12:raise EvidenceError('signal','fewer than 12 independent formation interventions',item=experiment.item_id,actual=interventions)
         write_json(item_dir/'admission.json',{'status':'passed','interventions':interventions,'source_identities':adapter.sources,'design_hash':experiment.design_hash,'source_min':int(details['receipt'].source_qualified.min()),'feasibility':feasibility,'return_observed':False})
         accounts={};refs={}
+        if computation_files is None:computation_files=computation_identity(adapter)
         for role,target_key,cost,delay,withdrawal in jobs:
             targets,target_details=target_sets[target_key]
-            identity={'sources':adapter.sources,'computation_files':computation_identity(adapter),'targets':frame_identity(targets),'decision_dates':[str(d) for d in target_details['decisions']],
-                      'engine':type(adapter).__name__,'fire':adapter.is_fire,'cost':cost,'delay':delay,'withdrawal':withdrawal,'initial_cash':adapter.initial_cash}
+            identity=account_identity(adapter,targets,target_details,cost=cost,delay=delay,withdrawal=withdrawal,computation_files=computation_files)
             account_id=canonical_hash(identity)
             with store.timed('account',item=experiment.item_id,role=role,account_id=account_id):
-                loaded=cache.load_account(account_id,identity)
-                if loaded:
-                    tables,manifest=loaded;reused=True
-                    audit=adapter.audit(tables,targets,cost)
-                else:
-                    tables,audit=adapter.replay(targets,target_details,cost=cost,delay=delay,withdrawal=withdrawal,account_id=account_id)
-                    manifest=cache.save_account(account_id,tables,identity,audit)
-                    # Durable readback is mandatory before an account can count.
-                    loaded_tables,_=cache.load_account(account_id,identity)
-                    for name,frame in loaded_tables.items():pd.testing.assert_frame_equal(frame,tables[name],check_dtype=True)
-                    reused=False
-                accounts[role]=tables
-                refs[role]={'account_id':account_id,'identity':identity,'audit':audit,'manifest_sha256':file_hash(cache.root/'accounts'/account_id/'manifest.json'),'reused':reused}
-            print(experiment.item_id,role,'readback' if reused else 'replayed',flush=True)
+                accounts[role],refs[role]=execute_account(adapter,cache,store,account_id,identity,targets,target_details,
+                    cost=cost,delay=delay,withdrawal=withdrawal,shared_cache=account_cache)
+            print(experiment.item_id,role,'readback' if refs[role]['reused'] else 'replayed',flush=True)
         comparison=paired_metrics(daily(accounts['candidate']),daily(accounts['control']))
         cost_comparison=paired_metrics(daily(accounts['candidate_cost']),daily(accounts['control_cost']))
         delay_comparison=paired_metrics(daily(accounts['candidate_delay']),daily(accounts['control_delay']))
@@ -134,6 +177,7 @@ def run_campaign(adapter,root,*,limit=None,reopening=None):
                 result['household'][role]={'withdrawal_cny':float(frame.withdrawal_cny.sum()),'unmet_withdrawal_cny':float(frame.unmet_withdrawal_cny.sum()),'forced_sales':int(frame.forced_sale_count.sum()),'reserve_breaches':int(frame.reserve_breach.sum()),'terminal_nav':float(frame.nav_cny.iloc[-1]),'total_wealth':float(frame.total_wealth_cny.iloc[-1])}
         write_json(item_dir/'result.json',result)
         results.append(result)
+        write_json(store.root/'progress.json',{'requested':len(designs),'completed':len(results),'status':'incomplete','elapsed_seconds':time.perf_counter()-start})
         store.event('research_item_completed',item=experiment.item_id,elapsed_seconds=result['elapsed_seconds'])
         print(experiment.item_id,'research completed',flush=True)
     write_json(store.root/'results.json',results)

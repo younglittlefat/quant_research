@@ -1,6 +1,8 @@
 # 研究速查与接手入口
 
-main / 0.3.0。最新发布按lane由reports/latest.json登记：原四lane为second-pass-v1，新FSTA为fsta-round02。五lane共75项完整复盘，3观察、2执行阻塞、70关闭，部署0。四lane编号196/40/42/53保留；FSTA第2轮继承旧v2/v3/v4同一次经济研究。不宣称这些是独立演进的旧backtesting的全局最新轮次。
+main / 0.4.0。最新发布按lane由reports/latest.json登记：原四lane为second-pass-v1，新FSTA为fsta-round02。五lane共75项完整复盘，3观察、2执行阻塞、70关闭，部署0。四lane编号196/40/42/53保留；FSTA第2轮继承旧v2/v3/v4同一次经济研究。不宣称这些是独立演进的旧backtesting的全局最新轮次。
+
+0.4增加按机制和失败层的跨lane召回、显式共享账户缓存及追加式预测验证。安装包可执行`quant-research memory --query receivables_quality`；在工程根目录执行`quant-research learning status --journal reports/optimization-v1/learning`查看已反证/待验证命题。[操作说明](optimization-usage.md)给出完整用法，[实测和复盘](../reports/optimization-v1/README.md)保留性能预测的反例。历史75项decision原样保留，标签只作索引。FSTA后续容量研究没有在0.4中运行。
 
 先读[深度总报告](../reports/second-pass-v1/README.md)。标准库速查可从任何目录执行：
 

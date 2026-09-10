@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 from quant_research.adapters.storage import read_json,write_json,file_hash
+from quant_research.core.knowledge import annotate
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -30,7 +31,8 @@ def build_memory(root,registration,*,registry_sha256=None):
         if read_json(registry_path)!=registration:raise ValueError('Unpublished registration requires its actual pending-file hash')
         registry_sha256=file_hash(registry_path)
     return {'source':'reports/latest.json','source_sha256':registry_sha256,
-            'decision_sources':sources,'decisions':decisions}
+            'decision_sources':sources,'decisions':decisions,
+            'knowledge':{d['item_id']:annotate(d) for d in decisions},'knowledge_schema':1}
 
 
 def refresh_memory(root=ROOT):

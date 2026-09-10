@@ -492,6 +492,38 @@ def _quotes_for_rows(rows: pd.DataFrame) -> dict[str, ExecutionQuote]:
     return quotes
 
 
+class PreparedWeightMarket:
+    """Private source copy and reusable day lookups; never contains account state."""
+
+    def __init__(self, prices: pd.DataFrame):
+        self.fingerprint = self.identity(prices)
+        self._price = prices.copy(deep=True)
+        self._price['trade_date'] = pd.to_datetime(self._price['trade_date'])
+        self.calendar = pd.DatetimeIndex(sorted(self._price.trade_date.unique()))
+        self._days = {pd.Timestamp(day): group.set_index('ts_code')
+                      for day, group in self._price.groupby('trade_date')}
+        self._quotes = {}
+        self._marks = {}
+
+    @staticmethod
+    def identity(prices):
+        import hashlib
+        return hashlib.sha256(pd.util.hash_pandas_object(prices, index=True).values.tobytes()
+            + str(list(zip(prices.columns, prices.dtypes.astype(str)))).encode()).hexdigest()
+
+    def check(self, prices):
+        if self.identity(prices) != self.fingerprint:
+            raise ValueError('Prepared market differs from requested prices')
+
+    def day(self, day):
+        from types import MappingProxyType
+        rows = self._days[day]
+        if day not in self._quotes:
+            self._quotes[day] = MappingProxyType(_quotes_for_rows(rows))
+            self._marks[day] = (MappingProxyType(rows.open.to_dict()), MappingProxyType(rows.close.to_dict()))
+        return rows, self._quotes[day], self._marks[day]
+
+
 def simulate_weight_target_portfolio(
     prices: pd.DataFrame,
     targets: pd.DataFrame,
@@ -502,13 +534,17 @@ def simulate_weight_target_portfolio(
     return_integrity: bool = False,
     allow_implicit_cash: bool = True,
     execution_lag: int = 1,
+    prepared: PreparedWeightMarket | None = None,
 ) -> (
     tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]
     | tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, Any]]
 ):
     """Simulate formation weights with fail-closed target and valuation coverage."""
-    price = prices.copy()
-    price["trade_date"] = pd.to_datetime(price["trade_date"])
+    if prepared is None:
+        prepared = PreparedWeightMarket(prices)
+    else:
+        prepared.check(prices)
+    price = prepared._price
     target = targets.copy()
     target["formation_date"] = pd.to_datetime(target["formation_date"])
     if not isinstance(execution_lag, int) or execution_lag < 1:
@@ -530,15 +566,12 @@ def simulate_weight_target_portfolio(
         target,
         required_fields=("open",),
     )
-    calendar = sorted(price["trade_date"].unique())
-    by_date = {
-        pd.Timestamp(day): group.set_index("ts_code") for day, group in price.groupby("trade_date")
-    }
+    calendar = prepared.calendar
     target_by_execution = {}
     for formation, group in target.groupby("formation_date"):
-        next_days = [pd.Timestamp(day) for day in calendar if pd.Timestamp(day) > formation]
-        if len(next_days) >= execution_lag:
-            target_by_execution[next_days[execution_lag-1]] = (
+        index = calendar.searchsorted(formation, side='right') + execution_lag - 1
+        if index < len(calendar):
+            target_by_execution[calendar[index]] = (
                 pd.Timestamp(formation),
                 dict(zip(group["ts_code"], group["target_weight"], strict=True)),
             )
@@ -559,8 +592,7 @@ def simulate_weight_target_portfolio(
 
     for day_value in calendar:
         day = pd.Timestamp(day_value)
-        rows = by_date[day]
-        quotes = _quotes_for_rows(rows)
+        rows, quotes, (open_marks, close_marks) = prepared.day(day)
         open_coverage = require_position_price_coverage(
             rows,
             positions,
@@ -572,7 +604,7 @@ def simulate_weight_target_portfolio(
             float(open_coverage["coverage"]),
         )
         open_nav = cash + sum(
-            quantity * float(rows.loc[symbol, "open"])
+            quantity * float(open_marks[symbol])
             for symbol, quantity in positions.items()
         )
         if day in target_by_execution:
@@ -599,7 +631,7 @@ def simulate_weight_target_portfolio(
                         symbol=str(symbol),
                         target_weight=float(target_weight),
                     )
-                open_price = float(rows.loc[symbol, "open"])
+                open_price = float(open_marks[symbol])
                 # A formally delisted security can be conservatively marked at
                 # zero recovery. Worthless units remain in the position book;
                 # there is no fictitious sale or cash credit.
@@ -695,7 +727,7 @@ def simulate_weight_target_portfolio(
             float(close_coverage["coverage"]),
         )
         close_values = {
-            symbol: quantity * float(rows.loc[symbol, "close"])
+            symbol: quantity * float(close_marks[symbol])
             for symbol, quantity in positions.items()
             if abs(quantity) > 1e-14
         }
@@ -747,10 +779,10 @@ def simulate_weight_target_portfolio(
             )
         prior_nav = nav
 
-    if pending and calendar:
+    if pending and len(calendar):
         day = pd.Timestamp(calendar[-1])
         trade_rows.extend(
-            expire_pending_orders(pending, trade_date=day, quotes=_quotes_for_rows(by_date[day]))
+            expire_pending_orders(pending, trade_date=day, quotes=prepared.day(day)[1])
         )
 
     trades = pd.DataFrame(trade_rows)

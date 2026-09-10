@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 from quant_research.core.admission import DecisionClock
 from quant_research.core.experiment import EvidenceError
-from quant_research.markets.weight_account import simulate_weight_target_portfolio,validate_one_shot_ledger
+from quant_research.markets.weight_account import simulate_weight_target_portfolio,validate_one_shot_ledger,PreparedWeightMarket
 from quant_research.markets.weight_integrity import validate_target_weight_contract,validate_target_execution_coverage
 from .fsta_definitions import DESIGNS,LANE,POLICY,experiments
 
@@ -124,6 +124,9 @@ def build_features(snapshot,base):
 
 
 class FSTAResearch:
+    def source_projection(self,key):
+        from .source_projection import fsta_projection
+        return fsta_projection(self,key)
     computation_dependencies=('lanes/fsta.py','markets/weight_account.py','markets/weight_integrity.py','core/admission.py')
     target_directions={'candidate':1,'control':0,'reverse':-1,'random':2,'financial':3,'bank':4}
     account_jobs=[('candidate','candidate',1.,1,False),('control','control',1.,1,False),('reverse','reverse',1.,1,False),
@@ -154,6 +157,7 @@ class FSTAResearch:
         self.base=self.base[self.base.formation_date<self.calendar[-2]].reset_index(drop=True)
         self.features=context.get('fsta_features',lambda:build_features(self.snapshot,self.base))
         self.frames={}
+        self.prepared_market=context.get(('fsta_market',self.snapshot.identity),lambda:PreparedWeightMarket(self.prices))
 
     def targets(self,key,direction):
         if (key,direction) in self.frames:return self.frames[key,direction]
@@ -239,7 +243,7 @@ class FSTAResearch:
     def replay(self,targets,details,*,cost,delay,withdrawal,account_id):
         if withdrawal:raise EvidenceError('design','FSTA has no household withdrawal contract')
         daily,holdings,trades,integrity=simulate_weight_target_portfolio(self.prices,targets,cost_bps=int(round(20*cost)),
-            declared_aum=self.initial_cash,lane_id=self.lane,return_integrity=True,execution_lag=delay)
+            declared_aum=self.initial_cash,lane_id=self.lane,return_integrity=True,execution_lag=delay,prepared=self.prepared_market)
         result={'daily_equity':daily,'holdings':holdings,'trade_ledger':trades,'frozen_targets':targets,'formation_receipt':details['receipt']}
         audit=self.audit(result,targets,cost);audit['engine_integrity']=integrity
         return result,audit

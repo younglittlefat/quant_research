@@ -6,6 +6,8 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import time
+import shutil
+import uuid
 from typing import Any
 
 import numpy as np
@@ -104,6 +106,8 @@ class RunStore:
 
     def save_account(self, name: str, tables: dict[str, pd.DataFrame], identity: dict, audit: dict):
         folder = self.root/"accounts"/name
+        if not folder.resolve().is_relative_to((self.root/'accounts').resolve()):
+            raise EvidenceError('persistence', 'account path leaves root', account=name)
         if (folder/'manifest.json').exists():
             raise EvidenceError('identity','refuse overwriting completed account; use a new run or verified checkpoint',account=name)
         folder.mkdir(parents=True, exist_ok=True)
@@ -146,3 +150,40 @@ class RunStore:
             if len(tables[key]) != ref['rows'] or list(tables[key].columns) != ref['columns']:
                 raise EvidenceError('persistence', 'account schema or row count differs', account=name, table=key)
         return tables, manifest
+
+    def copy_account_from(self, source: 'RunStore', name: str, identity: dict):
+        """Publish an independent copy atomically. A competing writer fails closed."""
+        if canonical_hash(identity) != name:
+            raise EvidenceError('identity', 'shared account address differs from identity')
+        loaded = source.load_account(name, identity, required=True)
+        manifest = loaded[1]
+        del loaded
+        accounts = self.root/'accounts'
+        accounts.mkdir(parents=True, exist_ok=True)
+        destination = accounts/name
+        lock = accounts/(name+'.lock')
+        try:
+            handle = lock.open('x', encoding='utf-8')
+        except FileExistsError as exc:
+            raise EvidenceError('persistence', 'shared account writer already active', account=name) from exc
+        temporary = accounts/(name+'.copy-'+uuid.uuid4().hex)
+        try:
+            with handle:
+                if destination.exists():
+                    self.load_account(name, identity, required=True)
+                    if file_hash(destination/'manifest.json') != file_hash(source.root/'accounts'/name/'manifest.json'):
+                        raise EvidenceError('identity', 'same account identity has different durable content', account=name)
+                    return
+                temporary.mkdir()
+                for ref in manifest['tables'].values():
+                    shutil.copy2(source.root/'accounts'/name/ref['file'], temporary/ref['file'])
+                shutil.copy2(source.root/'accounts'/name/'manifest.json', temporary/'manifest.json')
+                # Validate the copied bytes before making the manifest discoverable.
+                for ref in manifest['tables'].values():
+                    if file_hash(temporary/ref['file']) != ref['sha256']:
+                        raise EvidenceError('persistence', 'shared account copy corrupted', account=name)
+                temporary.rename(destination)
+        finally:
+            if temporary.exists() and temporary.resolve().is_relative_to(accounts.resolve()):
+                shutil.rmtree(temporary)
+            lock.unlink(missing_ok=True)

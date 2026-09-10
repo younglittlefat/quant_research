@@ -2174,6 +2174,1744 @@
       }
     }
   ],
+  "knowledge": {
+    "A196-01": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "adaptive_etf_rotation",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "e179358acccd9a909e652679c0114a5d77122f830bb0e017f229ed7cdc1e790e",
+      "failure_layers": [
+        "evidence"
+      ],
+      "item_id": "A196-01",
+      "mechanisms": [
+        "funding",
+        "funding_duration"
+      ],
+      "next_test": "只保留观察。下一次应固定资本可成交性和事前风险预算，比较加入期限信息前后；不能追调SHIBOR期限或窗口。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "A196-02": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "adaptive_etf_rotation",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "33662e7f86ec2a4348c3f4e2c71350eb748f7e41d4710f85d08a5feb6d8a44d0",
+      "failure_layers": [
+        "evidence"
+      ],
+      "item_id": "A196-02",
+      "mechanisms": [
+        "funding",
+        "funding_liquidity",
+        "liquidity"
+      ],
+      "next_test": "保留观察，先在同事前风险预算下验证流动性迁移，再谈预期收益；不扩大ETF名单寻找赢家。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "A196-03": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "adaptive_etf_rotation",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "96be1a3ce69a3801b8fc67158adacf88ff6f0f7fb18364d638b662d046af0d4d",
+      "failure_layers": [
+        "evidence",
+        "portfolio"
+      ],
+      "item_id": "A196-03",
+      "mechanisms": [
+        "valuation",
+        "valuation_rotation"
+      ],
+      "next_test": "关闭精确定义；仅有更明确、可比的盈利预期或估值兑现机制才重开。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "A196-04": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "adaptive_etf_rotation",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "707dfb7765478e8daf7c2f3c85f34336d8c8371ec2637ae26e303f0fa56c3d2a",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "A196-04",
+      "mechanisms": [
+        "inflation_real",
+        "macro_transmission"
+      ],
+      "next_test": "关闭；重开需要明确各载体的需求、成本和期限传导，而非改20日长度。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "A196-05": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "adaptive_etf_rotation",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "0cfc9a4fe29e2970962ed4fff23815180a63bd16e4ac9f912349be17ffa70de0",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio"
+      ],
+      "item_id": "A196-05",
+      "mechanisms": [
+        "demand_cycle",
+        "macro_transmission"
+      ],
+      "next_test": "关闭水平阈值定义；不得把历史坏月拿来校准荣枯线。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "A196-06": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "adaptive_etf_rotation",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "4016e605956f3c177ab6098958f6c581732fa3afca15e32f26188826858f07b8",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "A196-06",
+      "mechanisms": [
+        "credit_absorption",
+        "macro_transmission"
+      ],
+      "next_test": "关闭；只有事前可辨别的融资约束冲击才值得另立机制。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "A196-07": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "adaptive_etf_rotation",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "71ce2ebbdc2880278f8c3b6f25a6fa0e4a6932f717755e5335eb245f510a0aef",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "A196-07",
+      "mechanisms": [
+        "currency_translation",
+        "macro_transmission"
+      ],
+      "next_test": "关闭本公式；完整币种收益分解属于新定义，不能宣称本轮已经测试所有海外汇率渠道。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "A196-08": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "adaptive_etf_rotation",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "0ee005d98974a50fe7343e7575a5f81a6f07b8dbae2bc606fb22cd1ea0828102",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "A196-08",
+      "mechanisms": [
+        "creation_diffusion",
+        "liquidity"
+      ],
+      "next_test": "关闭日频20日累计定义；只有可公开复现的事件机制才重开。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "A196-09": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "adaptive_etf_rotation",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "f2645bd33fccaa7e407819d19aefab17ced2c2c7c74409627220b3f308ed95e9",
+      "failure_layers": [
+        "evidence",
+        "portfolio"
+      ],
+      "item_id": "A196-09",
+      "mechanisms": [
+        "liquidity",
+        "redemption_absorption"
+      ],
+      "next_test": "关闭精确定义；未来若重开必须与同趋势、同风险的价格控制比较。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "A196-10": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "adaptive_etf_rotation",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "2670b701b0a53988de03339fa461bc13ceb15e910b7cdace69777de607f4c7da",
+      "failure_layers": [
+        "evidence",
+        "portfolio"
+      ],
+      "item_id": "A196-10",
+      "mechanisms": [
+        "liquidity",
+        "nav_dislocation"
+      ],
+      "next_test": "关闭；重开必须有可执行价差持续时间证据，不能直接套用日频净值。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "A196-11": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "adaptive_etf_rotation",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "51450beaf0cf08de02207c2423c35e0c53b992e6a3c4f2bae333cf50135e3f6e",
+      "failure_layers": [
+        "evidence",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "A196-11",
+      "mechanisms": [
+        "macro_transmission",
+        "upstream_transmission"
+      ],
+      "next_test": "关闭当前混合映射；只有事前明确的单产业投入产出传导可重开。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "A196-12": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "adaptive_etf_rotation",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "1208623d68db4ed960688d7f4ec9e3b062f9a976511c0388e8b12dbe32e1276c",
+      "failure_layers": [
+        "evidence"
+      ],
+      "item_id": "A196-12",
+      "mechanisms": [
+        "hedge_diversification",
+        "risk_diversification"
+      ],
+      "next_test": "保留三条线索中最高优先级；先验证组合内部风险贡献和同风险部署Base比较，不能把六月坏窗用于调相关长度。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "A196-13": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "adaptive_etf_rotation",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "ebdbc87c5e441566a5d3aab05d0e809094973c2c0345439e758bd85dd53426b6",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio"
+      ],
+      "item_id": "A196-13",
+      "mechanisms": [
+        "liquidity",
+        "liquidity_attention"
+      ],
+      "next_test": "关闭；不能再把另一种成交量平滑计为新机制。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "A196-14": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "adaptive_etf_rotation",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "9139e5615ad2941e2e71b2827d333bc4d16b6c0e1f44e248fae6583e6c7d50be",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "A196-14",
+      "mechanisms": [
+        "downside_asymmetry",
+        "risk_diversification"
+      ],
+      "next_test": "关闭并保留符号语义教训；若研究低尾部风险，必须明确反向经济假设和已有反向控制结果。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "A196-15": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "adaptive_etf_rotation",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "16c27f81116e97bf577be47d2ada9330fcb60b5dac44c02c00655acf8a391cb5",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "A196-15",
+      "mechanisms": [
+        "carrier_competition"
+      ],
+      "next_test": "关闭收益预测用途；执行载体选择可作为成本问题单独验收，不占alpha研究名额。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "E53-01": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "equity_market_neutral",
+        "source_identities": {
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "c536830eb8d44543faa92aaf7579ca92690b3ecc4026046bbe5e7729e7a6494d",
+      "failure_layers": [
+        "evidence",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "E53-01",
+      "mechanisms": [
+        "financial_quality",
+        "receivables_quality"
+      ],
+      "next_test": "关闭；只有兑现变化而非静态资产比率的新机制才能重开。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "E53-02": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "equity_market_neutral",
+        "source_identities": {
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "7df59f6bed6f4bbed40f67d3377884a6ba8e673b71c6d775f6be5f0cbc2e89a8",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "E53-02",
+      "mechanisms": [
+        "financial_quality",
+        "macro_transmission",
+        "supplier_credit"
+      ],
+      "next_test": "关闭，不换行业分组寻找正结果。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "E53-03": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "equity_market_neutral",
+        "source_identities": {
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "a2228c20f978533b0e763151a0b356439377b9d2fa4ebddc484da4e13a49c692",
+      "failure_layers": [
+        "evidence",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "E53-03",
+      "mechanisms": [
+        "customer_funding",
+        "financial_quality",
+        "funding"
+      ],
+      "next_test": "关闭alpha解释；控制持有持续性不一致必须先处理。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "E53-04": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "equity_market_neutral",
+        "source_identities": {
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "d5db92712e2121a191d5304518ad8dd57e13cb68e9b964355a76ebfc39b5fbf5",
+      "failure_layers": [
+        "evidence"
+      ],
+      "item_id": "E53-04",
+      "mechanisms": [
+        "financial_quality",
+        "research_productivity"
+      ],
+      "next_test": "从观察降为关闭；保留这次反例，下一轮任何年度慢因子先检查控制换手再花研究预算。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "E53-05": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "equity_market_neutral",
+        "source_identities": {
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "08a47e5eb26b3ef503c6ed0c506f38c5583a7a256534f76404b4a61709ad0533",
+      "failure_layers": [
+        "evidence",
+        "portfolio"
+      ],
+      "item_id": "E53-05",
+      "mechanisms": [
+        "financial_quality",
+        "pricing_power"
+      ],
+      "next_test": "关闭精确定义，不能用收益正掩盖风险和年度不稳。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "E53-06": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "equity_market_neutral",
+        "source_identities": {
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "3c6dcd770d74ac8d15758241e640880d8693438f4dbf8dba90239699cd151d9f",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio"
+      ],
+      "item_id": "E53-06",
+      "mechanisms": [
+        "financial_quality",
+        "overhead_discipline"
+      ],
+      "next_test": "关闭，禁止对低频年度因子使用每期全换控制后直接解释alpha。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "E53-07": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "equity_market_neutral",
+        "source_identities": {
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "edb0baf8c48c5c9fa9faff99f5b3bc8ac505dba0d954dbbd6da50cec2784139c",
+      "failure_layers": [
+        "evidence",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "E53-07",
+      "mechanisms": [
+        "financial_quality",
+        "minority_leakage"
+      ],
+      "next_test": "关闭；残差分数不等于组合在持有期间已经beta中性。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "E53-08": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "equity_market_neutral",
+        "source_identities": {
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "4445702da08043637c162f578e59d81c5763b1dfa4f3acf97d03d0473ecb7d56",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "E53-08",
+      "mechanisms": [
+        "financial_quality",
+        "recurring_earnings"
+      ],
+      "next_test": "关闭；600094分红修复属于会计正确性，不能作为质量alpha新证据。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "E53-09": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "equity_market_neutral",
+        "source_identities": {
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "bd09befbc6b8a0fef475a5c82f96bdc20d27d3a1bba650ca0ff6a129ef6e0433",
+      "failure_layers": [
+        "evidence",
+        "portfolio"
+      ],
+      "item_id": "E53-09",
+      "mechanisms": [
+        "balance_resilience",
+        "financial_quality"
+      ],
+      "next_test": "关闭；仍有暴露与控制持续性混杂，但进一步回放不会改变风险不合格的预算决策。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "E53-10": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "equity_market_neutral",
+        "source_identities": {
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "0fcf45849342a561e490a58e0140796fed4840ce10df99b25a4c8d3747263ec8",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "E53-10",
+      "mechanisms": [
+        "construction_execution",
+        "financial_quality"
+      ],
+      "next_test": "关闭；项目级投产兑现才是可另立的新机制。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "E53-11": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "equity_market_neutral",
+        "source_identities": {
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "bb4cc0240b497dee02cc60ecfb62bc7fa78a0e5f8a92a6ba1fc1481c9a58c27f",
+      "failure_layers": [
+        "evidence",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "E53-11",
+      "mechanisms": [
+        "asset_productivity",
+        "financial_quality"
+      ],
+      "next_test": "关闭alpha解释；把主要教训写入控制构造规则。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "E53-12": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "equity_market_neutral",
+        "source_identities": {
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "433a51f547c97fc22b696d2b100614d4a3fc65840209f45d826bbb239bc6759c",
+      "failure_layers": [
+        "evidence",
+        "portfolio"
+      ],
+      "item_id": "E53-12",
+      "mechanisms": [
+        "financial_quality",
+        "intangible_fragility"
+      ],
+      "next_test": "精确定义仍关闭；仅保留次级新假设线索，必须有盈利/经济资本机制与首发数据，不能把本结果升级为观察通过。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "E53-13": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "equity_market_neutral",
+        "source_identities": {
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "86cfa364ddfe32afecfec9efb8fac2715cc8de10a71646b279210b4d715fdca0",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio"
+      ],
+      "item_id": "E53-13",
+      "mechanisms": [
+        "financial_quality",
+        "self_funded_capex"
+      ],
+      "next_test": "按本lane完整门槛关闭，禁止以跨lane好结果绕过负记忆。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "E53-14": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "equity_market_neutral",
+        "source_identities": {
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "a24ee8b7f7d07249a5c2c41092f897cd97257f69fea51af2dc25fe94c066cfd0",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "E53-14",
+      "mechanisms": [
+        "cash_distribution",
+        "valuation"
+      ],
+      "next_test": "关闭当前定义；后续必须有可分配现金桥接及持久控制。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "E53-15": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "equity_market_neutral",
+        "source_identities": {
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "94da6ad2585012113287e7e52e08930028237c32958c6bd20ed4a1f5c72e5a1e",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio"
+      ],
+      "item_id": "E53-15",
+      "mechanisms": [
+        "financial_quality",
+        "inventory_commitment"
+      ],
+      "next_test": "关闭；不围绕现有年份调库存阈值。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "F40-01": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "bank_fire_cashflow",
+        "source_identities": {
+          "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "3c275bb1fa77463a70da0530b75d7b088691c21b243432ffacb2888112a92e46",
+      "failure_layers": [
+        "evidence",
+        "portfolio"
+      ],
+      "item_id": "F40-01",
+      "mechanisms": [
+        "financial_quality",
+        "receivables_quality"
+      ],
+      "next_test": "关闭精确定义；现金资产准入修好后也不自动重开。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "F40-02": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "bank_fire_cashflow",
+        "source_identities": {
+          "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "325a6c3c3e5419c14db347b756181734896465a93960283ee903f568872c1720",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "F40-02",
+      "mechanisms": [
+        "financial_quality",
+        "macro_transmission",
+        "supplier_credit"
+      ],
+      "next_test": "关闭；无付款能力与供应商关系的独立证据不重开。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "F40-03": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "bank_fire_cashflow",
+        "source_identities": {
+          "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "96360c09068f75fd53930735c392a0665843a709ecf5278db37cc7837e3fea60",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio"
+      ],
+      "item_id": "F40-03",
+      "mechanisms": [
+        "customer_funding",
+        "financial_quality",
+        "funding"
+      ],
+      "next_test": "关闭；不靠降低股票仓位改善退休指标。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "F40-04": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "bank_fire_cashflow",
+        "source_identities": {
+          "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "486f5b37f5c1197d3920f775ef4b514b7862fc8201db9cf342df61c40e51a952",
+      "failure_layers": [
+        "evidence",
+        "execution"
+      ],
+      "item_id": "F40-04",
+      "mechanisms": [
+        "financial_quality",
+        "research_productivity"
+      ],
+      "next_test": "列为执行合同阻塞，先修国债可成交和现金预算；再用持久对照/首发财报验证，保持原定义不能晋级。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "F40-05": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "bank_fire_cashflow",
+        "source_identities": {
+          "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "3931ca9d0f63b55808896e6c035fc57c366fbb1ae6795cc4b9042fc0a0c712b8",
+      "failure_layers": [
+        "evidence",
+        "portfolio"
+      ],
+      "item_id": "F40-05",
+      "mechanisms": [
+        "financial_quality",
+        "pricing_power"
+      ],
+      "next_test": "关闭本定义；不能因为收益高就放宽家庭风险上限。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "F40-06": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "bank_fire_cashflow",
+        "source_identities": {
+          "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "16c840a72a955f94e98087c1f9dedfadf00c788e3ad7703989b97a0d8b01c3c4",
+      "failure_layers": [
+        "evidence",
+        "portfolio"
+      ],
+      "item_id": "F40-06",
+      "mechanisms": [
+        "financial_quality",
+        "overhead_discipline"
+      ],
+      "next_test": "关闭；费用率高低不能直接当质量结论。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "F40-07": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "bank_fire_cashflow",
+        "source_identities": {
+          "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "e0c0d2f8cbb0f63bfe178bc5db1e369b94a6b003b741a2552963b3ab6d61a905",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "F40-07",
+      "mechanisms": [
+        "financial_quality",
+        "minority_leakage"
+      ],
+      "next_test": "关闭；需要现金上划而非利润比例的新证据。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "F40-08": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "bank_fire_cashflow",
+        "source_identities": {
+          "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "594817ce9b9d03da5a01709ac23504700ff1a62944b023e30fe2bb6bef7e3fe7",
+      "failure_layers": [
+        "evidence",
+        "portfolio"
+      ],
+      "item_id": "F40-08",
+      "mechanisms": [
+        "financial_quality",
+        "recurring_earnings"
+      ],
+      "next_test": "关闭；不能把profit_dedt字段纠正或E53-08分红修复当本机制成立。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "F40-09": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "bank_fire_cashflow",
+        "source_identities": {
+          "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "091587285c899c1478cc07ba8bab45bebd80c230b5a8280afd272196b400a5cf",
+      "failure_layers": [
+        "evidence",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "F40-09",
+      "mechanisms": [
+        "balance_resilience",
+        "financial_quality"
+      ],
+      "next_test": "关闭；同风险现金流能力没有得到支持。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "F40-10": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "bank_fire_cashflow",
+        "source_identities": {
+          "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "644af63f5b7344a7c460f367732ab7b01dedce030c86aa57b4e2e21b7a6ed58c",
+      "failure_layers": [
+        "evidence",
+        "portfolio"
+      ],
+      "item_id": "F40-10",
+      "mechanisms": [
+        "construction_execution",
+        "financial_quality"
+      ],
+      "next_test": "关闭；重开需项目兑现事件，不调整比率阈值。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "F40-11": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "bank_fire_cashflow",
+        "source_identities": {
+          "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "5ab8d264b6e1c095afd471f88a713df966116fcb01b679a2a788121081c0e5ab",
+      "failure_layers": [
+        "evidence",
+        "portfolio"
+      ],
+      "item_id": "F40-11",
+      "mechanisms": [
+        "asset_productivity",
+        "financial_quality"
+      ],
+      "next_test": "关闭未过完整经济门槛的定义；不把收入周转当退休分红率。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "F40-12": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "bank_fire_cashflow",
+        "source_identities": {
+          "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "e53d12ae49a516793b2a693d69953da7f19310be2989828316353eba09141c24",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio"
+      ],
+      "item_id": "F40-12",
+      "mechanisms": [
+        "financial_quality",
+        "intangible_fragility"
+      ],
+      "next_test": "关闭，不依据EMN12较好结果越过本lane负证据。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "F40-13": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "bank_fire_cashflow",
+        "source_identities": {
+          "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "a89d734440f7c72d1ee25777cb0f1dd5bfdfccc9d3ec3e7c51ea1cece15a1aae",
+      "failure_layers": [
+        "evidence",
+        "execution"
+      ],
+      "item_id": "F40-13",
+      "mechanisms": [
+        "financial_quality",
+        "self_funded_capex"
+      ],
+      "next_test": "列为执行合同阻塞，与04同批先修配置，再验证现金分配兑现；不得以资本翻倍后的收益替换本轮。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "F40-14": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "bank_fire_cashflow",
+        "source_identities": {
+          "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "59c876a34313ec1fe9c843303e7b82521feb58b3684b0d037175aeef5000833a",
+      "failure_layers": [
+        "evidence",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "F40-14",
+      "mechanisms": [
+        "cash_distribution",
+        "valuation"
+      ],
+      "next_test": "关闭；下一机制若考虑可分配现金，必须明确现金桥接而非换一个分母。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "F40-15": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "bank_fire_cashflow",
+        "source_identities": {
+          "fire": "07137b5c0649fba201715e44b5bc411fad36fbbff993da7f8b0ad6211f12fb18",
+          "stocks": "3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "e3e9eadf178da77d1df81e2fce651b351c7090e1d9596e3009e698fb04100503",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio"
+      ],
+      "item_id": "F40-15",
+      "mechanisms": [
+        "financial_quality",
+        "inventory_commitment"
+      ],
+      "next_test": "关闭；没有库存周转与需求的时点证据不重开。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "FSTA02-01": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "financial_sector_tactical_allocation",
+        "source_identities": {
+          "fsta": "1847067567812d81242b8d5871308f0ebffa5bdec258baa2d8c61ae95ec08433"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "7afa9c24ba5cbe09f7b9077b5e8cf0c24fea2037a6a3a3c6e2e4647ca33704cd",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "FSTA02-01",
+      "mechanisms": [
+        "broker_activity_elasticity",
+        "macro_transmission"
+      ],
+      "next_test": "关闭此经营杠杆估计式。只有可观察的经纪、投行、自营业务收入结构形成独立机制时再提出新实验；不得搜索beta回看窗口补救。",
+      "reopen_rule": "Materially different economic mechanism, independently new prospective evidence, or verified source/accounting correction; no relabeling or threshold-only tuning."
+    },
+    "FSTA02-02": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "financial_sector_tactical_allocation",
+        "source_identities": {
+          "fsta": "1847067567812d81242b8d5871308f0ebffa5bdec258baa2d8c61ae95ec08433"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "f64e7875c52e36ce37344f76eba30d2249269376500ae63ba087eeaf81b101e6",
+      "failure_layers": [
+        "execution",
+        "portfolio"
+      ],
+      "item_id": "FSTA02-02",
+      "mechanisms": [
+        "funding",
+        "insurer_rate_elasticity"
+      ],
+      "next_test": "关闭本式。未来若取得积分范围内、历史可知的资产负债久期或负债成本，应先提出因果更直接的假设；不偷偷使用单独付费国债曲线。",
+      "reopen_rule": "Materially different economic mechanism, independently new prospective evidence, or verified source/accounting correction; no relabeling or threshold-only tuning."
+    },
+    "FSTA02-03": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "financial_sector_tactical_allocation",
+        "source_identities": {
+          "fsta": "1847067567812d81242b8d5871308f0ebffa5bdec258baa2d8c61ae95ec08433"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "7c3664fa70ad495d1486dc5f3c84b73ff76ddf3858476c0eb564528d08053845",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "FSTA02-03",
+      "mechanisms": [
+        "overnight_premium",
+        "price_behavior"
+      ],
+      "next_test": "关闭无条件隔夜反转；只有事前可识别的事件类型或报价偏差证据才可重开，不能用事后剔除退市股修饰历史。",
+      "reopen_rule": "Materially different economic mechanism, independently new prospective evidence, or verified source/accounting correction; no relabeling or threshold-only tuning."
+    },
+    "FSTA02-04": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "financial_sector_tactical_allocation",
+        "source_identities": {
+          "fsta": "1847067567812d81242b8d5871308f0ebffa5bdec258baa2d8c61ae95ec08433"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "e956b9c9a6c7b858500d1e65c30faa25a9d7ca5750df6af6995d1ad8d0d4643f",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "FSTA02-04",
+      "mechanisms": [
+        "gap_absorption",
+        "price_behavior"
+      ],
+      "next_test": "关闭当前承接强弱定义。若继续，须以新的订单流或事件信息证明承接持续性，日频收盘反弹不能代替该证据。",
+      "reopen_rule": "Materially different economic mechanism, independently new prospective evidence, or verified source/accounting correction; no relabeling or threshold-only tuning."
+    },
+    "FSTA02-05": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "financial_sector_tactical_allocation",
+        "source_identities": {
+          "fsta": "1847067567812d81242b8d5871308f0ebffa5bdec258baa2d8c61ae95ec08433"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "09c0ff39c272b686dc477cab7db52d97e52d365e3a9225acc651889df3eba6d9",
+      "failure_layers": [
+        "execution",
+        "portfolio"
+      ],
+      "item_id": "FSTA02-05",
+      "mechanisms": [
+        "lottery_jump",
+        "price_behavior"
+      ],
+      "next_test": "关闭本次精确设计并保留风险过滤线索。下一步须预先固定风险预算和成交容量，检查独立后续样本；不因差0.06个百分点而降低门槛。",
+      "reopen_rule": "Materially different economic mechanism, independently new prospective evidence, or verified source/accounting correction; no relabeling or threshold-only tuning."
+    },
+    "FSTA02-06": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "financial_sector_tactical_allocation",
+        "source_identities": {
+          "fsta": "1847067567812d81242b8d5871308f0ebffa5bdec258baa2d8c61ae95ec08433"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "77a9dce0b5399883a8264b429ff9c66deedc93947c77098ca159c16e823ebc4e",
+      "failure_layers": [
+        "execution",
+        "portfolio"
+      ],
+      "item_id": "FSTA02-06",
+      "mechanisms": [
+        "residual_variance",
+        "risk_diversification"
+      ],
+      "next_test": "关闭当前门槛未通过的设计，保留低公司风险机制。后续先以同事前风险预算、可成交份额和固定容量上限建立新合同，再收集独立样本；不直接加杠杆追收益。",
+      "reopen_rule": "Materially different economic mechanism, independently new prospective evidence, or verified source/accounting correction; no relabeling or threshold-only tuning."
+    },
+    "FSTA02-07": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "financial_sector_tactical_allocation",
+        "source_identities": {
+          "fsta": "1847067567812d81242b8d5871308f0ebffa5bdec258baa2d8c61ae95ec08433"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "044921dbc32b1a6f859596b7e91a55eaa7aa89a07a02f0cba9f668000b3ae67b",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "FSTA02-07",
+      "mechanisms": [
+        "price_behavior",
+        "residual_reversal"
+      ],
+      "next_test": "关闭本式。只有新的、可观察的流动性事件能定义预期修复期限时才重开；不能继续扫描5/10/20日窗口。",
+      "reopen_rule": "Materially different economic mechanism, independently new prospective evidence, or verified source/accounting correction; no relabeling or threshold-only tuning."
+    },
+    "FSTA02-08": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "financial_sector_tactical_allocation",
+        "source_identities": {
+          "fsta": "1847067567812d81242b8d5871308f0ebffa5bdec258baa2d8c61ae95ec08433"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "79927765d53d315f4f1272563b98646d7ba2f5909f4e595c1a579871f14565b7",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "FSTA02-08",
+      "mechanisms": [
+        "liquidity",
+        "volume_confirmation"
+      ],
+      "next_test": "关闭收益—成交变化相关式。继续研究必须有独立的资金持有人或交易事件来源，不能把同一价量序列再包装成资金流。",
+      "reopen_rule": "Materially different economic mechanism, independently new prospective evidence, or verified source/accounting correction; no relabeling or threshold-only tuning."
+    },
+    "FSTA02-09": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "financial_sector_tactical_allocation",
+        "source_identities": {
+          "fsta": "1847067567812d81242b8d5871308f0ebffa5bdec258baa2d8c61ae95ec08433"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "9066e9fa416ba8610344fc9e25ffec2bcaa7b0a14e3ca529c9c2a7a0fc140201",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio"
+      ],
+      "item_id": "FSTA02-09",
+      "mechanisms": [
+        "liquidity",
+        "price_impact"
+      ],
+      "next_test": "关闭其独立alpha身份；可以作为未来执行可行性输入，但必须显式阻止ADV缺失/为零的无约束成交，不能把过滤后的策略与原Base直接比高低。",
+      "reopen_rule": "Materially different economic mechanism, independently new prospective evidence, or verified source/accounting correction; no relabeling or threshold-only tuning."
+    },
+    "FSTA02-10": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "financial_sector_tactical_allocation",
+        "source_identities": {
+          "fsta": "1847067567812d81242b8d5871308f0ebffa5bdec258baa2d8c61ae95ec08433"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "bfae00a1c427d8943711d315370dc26d48ee824490ecb2a3cc36da77d0283b49",
+      "failure_layers": [
+        "execution",
+        "portfolio"
+      ],
+      "item_id": "FSTA02-10",
+      "mechanisms": [
+        "risk_diversification",
+        "sector_risk_budget"
+      ],
+      "next_test": "关闭其超额收益候选身份。可将风险预算作为风险约束研究，须与具有相同事前波动目标的Base比较，不能把普遍降风险当作择时信息。",
+      "reopen_rule": "Materially different economic mechanism, independently new prospective evidence, or verified source/accounting correction; no relabeling or threshold-only tuning."
+    },
+    "FSTA02-11": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "financial_sector_tactical_allocation",
+        "source_identities": {
+          "fsta": "1847067567812d81242b8d5871308f0ebffa5bdec258baa2d8c61ae95ec08433"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "f23d3f8eaca23a72c8b166182acf3ad06caaace276457ff42d5d1883575d3945",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "FSTA02-11",
+      "mechanisms": [
+        "correlation_crowding",
+        "risk_diversification"
+      ],
+      "next_test": "关闭低共振独立选股式。未来若研究分散，先区分正常经营公司的独立现金流与停牌、退市事件，不以事后存活名单过滤。",
+      "reopen_rule": "Materially different economic mechanism, independently new prospective evidence, or verified source/accounting correction; no relabeling or threshold-only tuning."
+    },
+    "FSTA02-12": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "financial_sector_tactical_allocation",
+        "source_identities": {
+          "fsta": "1847067567812d81242b8d5871308f0ebffa5bdec258baa2d8c61ae95ec08433"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "97819cf720382f4baf4c6c21f3fc9e8ce5a4590a16b06c8401856e010dfed9a1",
+      "failure_layers": [
+        "execution",
+        "portfolio"
+      ],
+      "item_id": "FSTA02-12",
+      "mechanisms": [
+        "risk_diversification",
+        "volatility_acceleration"
+      ],
+      "next_test": "关闭当前快速波动比率。不要扫描长短窗口挽救结果；若新研究强调风险约束，须预先说明换手预算和生效期限，并与慢速风险预算公平比较。",
+      "reopen_rule": "Materially different economic mechanism, independently new prospective evidence, or verified source/accounting correction; no relabeling or threshold-only tuning."
+    },
+    "FSTA02-13": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "financial_sector_tactical_allocation",
+        "source_identities": {
+          "fsta": "1847067567812d81242b8d5871308f0ebffa5bdec258baa2d8c61ae95ec08433"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "f2af63d03ed43d5ef97e367187dbe4279294f61007ce0851a7c7cc3bb915986d",
+      "failure_layers": [
+        "execution",
+        "portfolio"
+      ],
+      "item_id": "FSTA02-13",
+      "mechanisms": [
+        "dividend_carry",
+        "valuation"
+      ],
+      "next_test": "关闭本次精确设计并保留分红质量线索。先建立可观察除权除息、分红税和原始份额的共同Base，再以固定质量机制检验后续独立样本，不进行股息率阈值搜索。",
+      "reopen_rule": "Materially different economic mechanism, independently new prospective evidence, or verified source/accounting correction; no relabeling or threshold-only tuning."
+    },
+    "FSTA02-14": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "financial_sector_tactical_allocation",
+        "source_identities": {
+          "fsta": "1847067567812d81242b8d5871308f0ebffa5bdec258baa2d8c61ae95ec08433"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "bfa1e2f600452de25642f12ca881caabfa4e7d3b912901dcf4666be69560640c",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "FSTA02-14",
+      "mechanisms": [
+        "financial_quality",
+        "roe_stability"
+      ],
+      "next_test": "关闭当前四年ROE波动式。后续应先补首发财报/修订时间链和更直接的经营现金或承保质量证据；不根据本次结果选择更短或更长ROE窗口。",
+      "reopen_rule": "Materially different economic mechanism, independently new prospective evidence, or verified source/accounting correction; no relabeling or threshold-only tuning."
+    },
+    "FSTA02-15": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "financial_sector_tactical_allocation",
+        "source_identities": {
+          "fsta": "1847067567812d81242b8d5871308f0ebffa5bdec258baa2d8c61ae95ec08433"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "11334e05d8378504aaecd6c054eb3e855dbe699bc29aeb90d43cdec66517d394",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "FSTA02-15",
+      "mechanisms": [
+        "capital_cushion",
+        "financial_quality"
+      ],
+      "next_test": "关闭通用账面资本倍数式。只有取得历史可知、积分可准入的业务专属资本约束指标才值得重开；不可直接拿当前监管资本名单回填历史。",
+      "reopen_rule": "Materially different economic mechanism, independently new prospective evidence, or verified source/accounting correction; no relabeling or threshold-only tuning."
+    },
+    "T42-01": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "trend_following",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "11f1d9be0d5685519c40754d8734d73e81450a0e0f695dd5640c6b2695833dd4",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "T42-01",
+      "mechanisms": [
+        "creation_confirmation",
+        "liquidity"
+      ],
+      "next_test": "与06合并关闭本组确认思路，不再安排两组相邻流量变体。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "T42-02": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "trend_following",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "54ca0cc2ace9499000c122dc30d79c7a74240acc98c4b8b3bb9cb120afc21989",
+      "failure_layers": [
+        "evidence",
+        "portfolio"
+      ],
+      "item_id": "T42-02",
+      "mechanisms": [
+        "liquidity",
+        "redemption_resilience"
+      ],
+      "next_test": "关闭；已有等权去信息控制足够，不再新增一个形式相近的消融。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "T42-03": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "trend_following",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "f6696db96d08de3d58726c6e70faf0cfae6ecef461c28fb78562bbc7fd8804f1",
+      "failure_layers": [
+        "evidence",
+        "portfolio"
+      ],
+      "item_id": "T42-03",
+      "mechanisms": [
+        "liquidity",
+        "nav_trend_confirmation"
+      ],
+      "next_test": "关闭；不把修正净值单位误当新增预测信息。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "T42-04": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "trend_following",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "0ce20ad3bdd38d5a881a03527c821c9b74383f7dec4725ef3e15d3c17fbb1d77",
+      "failure_layers": [
+        "evidence",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "T42-04",
+      "mechanisms": [
+        "intraday_participation",
+        "price_behavior"
+      ],
+      "next_test": "关闭；无更细可知数据时不虚构盘中承接机制。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "T42-05": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "trend_following",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "a63c3cea8fa4eec270e622cdaf14917605a04e2e2ea1435071eb6f441a16bf60",
+      "failure_layers": [
+        "evidence",
+        "portfolio"
+      ],
+      "item_id": "T42-05",
+      "mechanisms": [
+        "liquidity",
+        "turnover_confirmation"
+      ],
+      "next_test": "关闭本定义；下一步先验证趋势底座和最小交易摩擦，不能围绕05继续找最优确认阈值。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "T42-06": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "trend_following",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "ca890118a23082152cb48581d474b86572e5beea5f1143f4840d06fb18b71b80",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "T42-06",
+      "mechanisms": [
+        "crowding_exit"
+      ],
+      "next_test": "与01合并关闭；不因多了一个回撤输入就称独立突破。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "T42-07": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "trend_following",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "188fa500d9c360a34bca682e0c26253b106d431845a1fbcaa388da96ae5dfd9e",
+      "failure_layers": [
+        "evidence",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "T42-07",
+      "mechanisms": [
+        "cross_asset_confirmation"
+      ],
+      "next_test": "关闭；重开需要独立信息源或不同可证伪机制。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "T42-08": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "trend_following",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "187da5bca63cd542d308f2913a8fde24600e3bb1d172472f050a81f1c505df16",
+      "failure_layers": [
+        "evidence",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "T42-08",
+      "mechanisms": [
+        "duration_funding",
+        "funding"
+      ],
+      "next_test": "关闭；不通过增大久期权重强行放大效应。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "T42-09": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "trend_following",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "b079a60e32ca0b1de20a9d3da77ca4386ada24c6285a09fe040999202f5804fe",
+      "failure_layers": [
+        "evidence",
+        "portfolio"
+      ],
+      "item_id": "T42-09",
+      "mechanisms": [
+        "credit_confirmation",
+        "macro_transmission"
+      ],
+      "next_test": "关闭本阈值定义；只保留“现有控制已测试去信息”这条负记忆。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "T42-10": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "trend_following",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "4262fdb48e859a0ef780f682bb2c76766a5b1f636ce2bb3a0be023c03bc87b8e",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "T42-10",
+      "mechanisms": [
+        "currency_confirmation",
+        "macro_transmission"
+      ],
+      "next_test": "关闭，不能将海外股市走势的偶然配合当汇率信息有效。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "T42-11": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "trend_following",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "9d339ad07b2718258cb68d91e0c8f772ba7fdf7639abc840e0b11e34df041ff4",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio"
+      ],
+      "item_id": "T42-11",
+      "mechanisms": [
+        "macro_transmission",
+        "producer_confirmation"
+      ],
+      "next_test": "关闭，不再加产业权重寻优。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "T42-12": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "trend_following",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "b10e029b99799bbc7d0d8239cf5301c3bafc8bfa3dd818861c90a3ac4b011ba1",
+      "failure_layers": [
+        "evidence",
+        "portfolio"
+      ],
+      "item_id": "T42-12",
+      "mechanisms": [
+        "funding",
+        "valuation",
+        "valuation_duration"
+      ],
+      "next_test": "关闭；不把小幅相对少亏视为利率择时成立。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "T42-13": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "trend_following",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "320141e38b9661b2a965071d87a73bd184b426a6168883bcc371f27eab13026f",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "T42-13",
+      "mechanisms": [
+        "inflation_confirmation",
+        "macro_transmission"
+      ],
+      "next_test": "关闭；不根据现有窗口翻转映射。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "T42-14": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "trend_following",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "dd806ea799a41f80ef29943d2ce4c2314d062d060b1c96a2ad70e768617982c5",
+      "failure_layers": [
+        "evidence",
+        "execution",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "T42-14",
+      "mechanisms": [
+        "demand_confirmation",
+        "macro_transmission"
+      ],
+      "next_test": "关闭；不按坏年份逐年调PMI阈值。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    },
+    "T42-15": {
+      "annotation_basis": "rule-derived labels from formula key and published failed checks; not causal proof",
+      "applicability": {
+        "lane": "trend_following",
+        "source_identities": {
+          "etf": "17d2ac02e8f011aa935992a3611c617242c7dfc52fa217fc84e57aee294501a7"
+        }
+      },
+      "confidence": "historical exploratory evidence; see original judgment",
+      "decision_sha256": "ade8d34787cb8c1ea6433a54a2a064326d5c715bbf8f4f91a73e375d15f1bd97",
+      "failure_layers": [
+        "evidence",
+        "portfolio",
+        "signal"
+      ],
+      "item_id": "T42-15",
+      "mechanisms": [
+        "hedge_break",
+        "risk_diversification"
+      ],
+      "next_test": "关闭趋势操作；低相关研究只在AER保留，避免跨lane重复包装。",
+      "reopen_rule": "Provide a materially different economic mechanism, independently new prospective evidence, or a verified source/accounting correction; threshold-only tuning is not sufficient."
+    }
+  },
+  "knowledge_schema": 1,
   "source": "reports/latest.json",
   "source_sha256": "4fe10624362ea08b2fb16899c564a8ecaad3c11a646472b7f98df60ad517f3c4"
 }

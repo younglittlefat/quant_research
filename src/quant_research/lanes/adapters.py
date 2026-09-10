@@ -26,6 +26,9 @@ class Context:
 
 
 class ETFResearch:
+    def source_projection(self,key):
+        from .source_projection import etf_projection
+        return etf_projection(self,key)
     computation_dependencies=('lanes/adapters.py','lanes/etf.py','markets/etf_account.py','markets/execution_policy.py','core/admission.py')
     def __init__(self,lane,context):
         self.lane=lane;self.context=context;self.is_fire=False
@@ -69,6 +72,9 @@ class ETFResearch:
 
 
 class StockResearch:
+    def source_projection(self,key):
+        from .source_projection import stock_projection
+        return stock_projection(self,key)
     computation_dependencies=('lanes/adapters.py','adapters/market_inputs.py','markets/cash_account.py','markets/book.py','markets/execution_policy.py','core/admission.py')
     def __init__(self,lane,context):
         self.lane=lane;self.context=context;self.is_fire=lane=='bank_fire_cashflow'
