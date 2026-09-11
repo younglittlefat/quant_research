@@ -2,6 +2,8 @@
 
 本 worktree 的趋势跟踪任务已在唯一中心 `lane:trend_following` 登记。接手先运行 `research handoff --lane trend_following --compact`。2026-09-11 用户追加的10万元标准化及原17个cohort/204账户重测已完成；普通四项10/17、三路径及对照6/17、正式替代0，完整[新本金结果与复盘](../reports/trend-capital-v1/README.md)已归档。资金配置见 `src/quant_research/data/trend_backtest.json`。本次有界任务结案后暂停，保留旧1万元账户及所有失败；不要重复执行22或重置预算。下面的 AER 说明属于另一 lane。
 
+2026-09-12 检索复核：当前候选与旧 lane 全部策略的统一10万元横向排名尚未完成，不得称为全 lane 最优。跨工作区查询、NAS报告精确版本及比较范围见[检索与范围说明](../reports/trend-capital-v1/comparison-scope.md)。本分支的代码、skills与文档尚未合并main；查询应包含中心连续研究记录，不能只读旧发布列表。
+
 2026-09-11。正式状态以 NAS MySQL 为准，Git 是带日期的冻结说明；数据库失败不降级为本地权威。
 
 ```powershell

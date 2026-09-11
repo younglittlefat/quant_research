@@ -24,3 +24,5 @@ $env:PYTHONPATH = 'D:/git/quant-research-worktrees/trend-continuous/src'
 `trend_capital_admission.py` 与 `trend_capital_validation.py` 是这次已登记执行的可复现实现，重复运行会拒绝，不会创建新预算。恢复时使用中心 plan、实际代码哈希、数据哈希与归档身份；本地同名文件不能覆盖旧版本。结果和当前限制见[10万元报告](../reports/trend-capital-v1/README.md)，完整旧本金结果见[1万元报告](../reports/trend-continuous-v1/cohort-review.md)。
 
 本金变化不改变公式、费用、样本和门槛，也不增加经济机制或未来确认。所有原反例和来源边界继续有效。
+
+跨工作区检索和“当前候选是否全 lane 最优”的证据边界见[比较范围与恢复入口](../reports/trend-capital-v1/comparison-scope.md)。本次只重测四个角色，没有将旧 lane 全部策略纳入统一排名；各报告已归档的原哈希版本保持不变。
