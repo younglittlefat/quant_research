@@ -32,10 +32,14 @@ def computation_identity(adapter):
 
 
 def account_identity(adapter, targets, details, *, cost, delay, withdrawal, computation_files=None):
-    return {'sources':adapter.sources,'computation_files':computation_files or computation_identity(adapter),
+    result = {'sources':adapter.sources,'computation_files':computation_files or computation_identity(adapter),
             'targets':frame_identity(targets),'formation_receipt':frame_identity(details['receipt']),
             'decision_dates':[str(d) for d in details['decisions']], 'engine':type(adapter).__name__,
             'fire':adapter.is_fire,'cost':cost,'delay':delay,'withdrawal':withdrawal,'initial_cash':adapter.initial_cash}
+    if getattr(adapter, 'session', None) is not None:
+        result['execution_session'] = {k: frame_identity(v) if isinstance(v, pd.DataFrame) else v
+                                       for k,v in adapter.session.items()}
+    return result
 
 
 def execute_account(adapter, cache, events, account_id, identity, targets, details, *, cost, delay,

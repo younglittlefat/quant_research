@@ -40,6 +40,9 @@ def provider_call(provider, request, workspace):
 def prepare(provider, request, workspace):
     result = provider_call(provider, request, workspace)
     require(isinstance(result, dict) and {'adapter','targets','details','sessions'} <= set(result), 'provider must return adapter, targets, details and sessions')
+    if 'source_preflight' in result:
+        require(result['source_preflight']['execution_inputs_ready'], 'source preflight has unresolved execution inputs',
+                unresolved_cells=result['source_preflight']['unresolved_input_cells'])
     adapter, targets, details = result['adapter'], result['targets'], result['details']
     require(adapter.lane == request['lane'] and adapter.initial_cash == request['execution']['initial_cash'], 'provider changed lane or capital')
     require(adapter.sources, 'provider must identify frozen sources')
@@ -63,7 +66,14 @@ def variants(execution):
 
 
 def definitions(request):
-    return {'candidate': request['trial']['candidate'], **request['mandate']['benchmarks']}
+    return {'candidate': request['trial']['candidate'], **request['mandate']['benchmarks'],
+            **{'control:'+k:v for k,v in request['trial'].get('controls', {}).items()}}
+
+
+def session_identity(prepared):
+    from ..runner import frame_identity
+    session = getattr(prepared['adapter'], 'session', None)
+    return None if session is None else {k:frame_identity(v) if isinstance(v,pd.DataFrame) else v for k,v in session.items()}
 
 
 def account_request(request, provider, prepared, cost, delay):
@@ -107,6 +117,7 @@ def compute(request, root, workspace):
             require(p['adapter'].sources == prepared['candidate']['adapter'].sources, 'Base and candidate use different sources')
             require(p['sessions'].equals(prepared['candidate']['sessions']), 'Base and candidate calendars differ')
             require(type(p['adapter']).__name__ == type(prepared['candidate']['adapter']).__name__, 'Base and candidate execution engines differ')
+            require(session_identity(p) == session_identity(prepared['candidate']), 'Base and candidate execution session inputs differ')
         for variant, (cost, delay) in variants(request['execution']).items():
             identity = account_request(request, provider, p, cost, delay)
             account_id = canonical_hash(identity)
@@ -133,6 +144,7 @@ def evaluate(request, root, workspace):
     for role, provider in providers.items():
         p = prepared[role]
         require(p['adapter'].sources == auditor.sources and p['sessions'].equals(prepared[target]['sessions']), 'comparison conditions differ')
+        require(session_identity(p) == session_identity(prepared[target]), 'comparison execution session inputs differ')
         for variant, (cost,delay) in variants(request['execution']).items():
             key = role+':'+variant; ref = bundle['accounts'][key]
             identity = account_request(request, provider, p, cost, delay)
@@ -161,6 +173,10 @@ def evaluate(request, root, workspace):
             if variant == 'normal':
                 a,b = pair['candidate']['sharpe'],pair['control']['sharpe']
                 checks[prefix+'sharpe'] = a is not None and b is not None and a-b >= c['min_sharpe_gap']
+    for role in providers:
+        if role.startswith('control:'):
+            comparisons[role] = {variant:paired_metrics(daily['candidate:'+variant], daily[role+':'+variant])
+                                 for variant in variants(request['execution'])}
     qualification = {'checks': {}, 'limitations': ['No frozen lane execution qualification provider'], 'eligible': False}
     if m.get('qualification') is not None:
         qualification = provider_call(m['qualification'], {**request, 'accounts_root': str(root),
@@ -219,8 +235,12 @@ def complete_evaluation(ledger, token, root, *, usage, reflection):
     return _commit_evaluation(ledger, token, root, result, usage=usage, reflection=reflection)
 
 
-def _commit_evaluation(ledger, token, root, result, *, usage, reflection):
+def _commit_evaluation(ledger, token, root, result, *, usage, reflection, sealed=False):
+    from .workflow import persistent_value, evidence_status, validate_reflection
+    from .publication import seal, anchored
+    result, usage, reflection = map(persistent_value, (result, usage, reflection))
     current = ledger.status()['state']; t = ledger._owned(current, token)
+    validate_reflection(t, ledger.mandate(current), reflection)
     version = current['versions'][t['version']]
     require(version['runtime'] == runtime_identity(), 'evaluator changed before result commit')
     for provider in version['mandate']['benchmarks'].values():
@@ -230,6 +250,7 @@ def _commit_evaluation(ledger, token, root, result, *, usage, reflection):
             result['runtime_sha256'] == canonical_hash(version['runtime']), 'evaluation belongs to a different plan/Base/runtime')
     require(result['accounts_sha256'] == file_hash(Path(root)/'accounts.json'), 'accounts changed after evaluation')
     report_path = Path(root)/'evaluation.json'
+    require(read_json(report_path) == result, 'evaluation file differs from the computed result')
     if t['kind'] == 'confirmation':
         write_json(Path(root)/'review_packet.json', {'outcome':result, 'mandate':version['mandate'],
             'strategy':t['candidate'], 'window':t['window'], 'data_refs':t.get('sealed_data_refs',[]),
@@ -237,7 +258,14 @@ def _commit_evaluation(ledger, token, root, result, *, usage, reflection):
             'environment':version['environment'], 'code_identity':version['runtime'],
             'ledger_trial':t['trial_id'], 'deployment_allowed':False,
             'next_action':'Review qualification, shadow, switching and rollback evidence; production requires explicit authorization'})
-    artifact_ref = ledger.store.freeze_tree(root) if getattr(ledger,'central_lane',None) else None
+    if sealed:
+        payload = anchored(ledger, current, t['trial_id'])
+        require(payload['kind'] == 'evaluation' and payload['result'] == result, 'sealed evaluation changed')
+        artifact_ref = payload.get('artifact_ref')
+    else:
+        artifact_ref = ledger.store.freeze_tree(root) if getattr(ledger,'central_lane',None) else None
+        seal(ledger, token, root, kind='evaluation', result=result, usage=usage,
+             reflection=reflection, artifact_ref=artifact_ref)
     def change(s):
         trial = ledger._owned(s, token)
         require(trial['plan_hash'] == t['plan_hash'] and trial['version'] == s['active_version'], 'stale candidate/Base')
@@ -245,6 +273,8 @@ def _commit_evaluation(ledger, token, root, result, *, usage, reflection):
         ref_path = report_path.relative_to(ledger.workspace).as_posix() if report_path.is_relative_to(ledger.workspace) else str(report_path)
         trial.update(status='completed', outcome=result, reflection=reflection,
             evaluation_ref={'path': ref_path, 'sha256': file_hash(report_path)})
+        trial['evidence_status'] = evidence_status(result)
+        trial['archive_status'] = 'archived' if artifact_ref is not None else 'fixture_local'
         if artifact_ref is not None: trial['artifact_manifest_ref'] = artifact_ref
         trial['attempts'][-1]['status'] = 'completed'; s['lease'] = None
         if result['status'] in ['review_ready','fixture_passed'] and s['mode'] != 'paused': s['mode'] = result['status']

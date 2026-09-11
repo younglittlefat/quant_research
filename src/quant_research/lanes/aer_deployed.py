@@ -20,7 +20,7 @@ class ArchivedDeployedETF:
     lane = 'adaptive_etf_rotation'
     is_fire = False
     computation_dependencies = ('lanes/aer_deployed.py', 'lanes/etf.py',
-        'markets/etf_account.py', 'markets/execution_policy.py', 'core/admission.py')
+        'markets/etf_account.py', 'markets/etf_session.py', 'markets/execution_policy.py', 'core/admission.py')
 
     def __init__(self, snapshot, targets, initial_cash):
         self.snapshot = snapshot
@@ -44,7 +44,10 @@ class ArchivedDeployedETF:
         return allocation_feasibility(targets, self.quotes['close'].iloc[0], initial_cash=self.initial_cash)
 
     def audit(self, result, targets, cost=1.):
-        audit = audit_etf_account(result, targets, self.quotes, initial_cash=self.initial_cash)
+        from ..markets.etf_session import session_quotes, audit_session
+        quotes, _ = session_quotes(self.quotes, getattr(self, 'session', None))
+        audit = audit_etf_account(result, targets, quotes, initial_cash=self.initial_cash)
+        audit['execution_session'] = audit_session(result, getattr(self, 'session', None))
         audit['sources'] = etf_sources(result, self.dividends, self.splits, self.basis)
         orders = result['order_ledger']
         if len(orders):
@@ -56,7 +59,7 @@ class ArchivedDeployedETF:
         result = etf_account.replay_account(targets, self.quotes, dividends=self.dividends,
             split_events=self.splits, dividend_share_actions=self.basis, item_id=account_id,
             cost_bps=20 if cost > 1 else 5, target_event_dates=details['decisions'],
-            initial_cash=self.initial_cash, execution_lag=delay)
+            initial_cash=self.initial_cash, execution_lag=delay, session=getattr(self, 'session', None))
         audit = self.audit(result, targets, cost)
         for frame in result.values():
             if isinstance(frame, pd.DataFrame) and 'split_ratio' in frame:

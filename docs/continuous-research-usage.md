@@ -2,6 +2,24 @@
 
 本层服务一个外部agent、一条lane，在CLI外围保存长期决策；五个核心研究概念保持不变。没有内置模型、唤醒服务或实盘权限。[需求与验收](continuous-research-requirement.md)为范围依据。
 
+2026-09-11 框架复盘改进已增加工作阶段、预算分配、复盘门禁、来源回执及发布恢复；实际验证和限制见[实施记录](framework-hardening.md)。以下新入口不增加真实研究预算。
+
+## 工作阶段、检查与恢复
+
+- 新真实计划必须提供 `stage`：`source_check`、`base_reconciliation`、`recovery_acceptance` 属工程；`development`、`candidate_evaluation`、`confirmation` 属研究。候选／控制 provider 不能放入工程计划。开发研究同样冻结 Experiment、provider、数据与选题卡，不能利用 diagnostic 绕开历史查重。
+- `budget.trials` 仍统计全部计划。可选 `plan_allocation` 在总額内分配 `engineering/research` 上限；attempt、计算、数据、存储及确认限制仍共用。版本修订保留旧消耗，没有分类证据的旧计划保守占用子额度。补分类不退款、不重置总数。
+- 真实研究的 `selection_card` 包含 `history_refs/history_application/mechanism_difference/data_availability/matched_controls/observations/active_risk_assumptions/effect_threshold/power_method/falsifier/stop_condition`；`effect_threshold` 必须等于 mandate 的最低年化改善门槛，匹配控制以 `controls` provider 字典冻结。经济新颖性仍需读原文判断。
+- `research preflight --lane LANE` 只读核对运行环境、代码和 Base。`research source-preflight --lane LANE --input request.json` 接受冻结 provider 与准备请求，返回来源回执；它只读取已有输入。真实 provider 有未解释的执行输入缺口时，通用执行入口在账户计算前拒绝。需要网络的数据补录必须另行预注册。
+- `research run-sources --lane LANE --input trial.json` 执行已登记的 `source_check`。计划的 `source_requests` 每项声明 `id/url/expected`（pdf 或 html）；费用来自该计划预留。每个响应单独留回执，一个失败不丢失已取得对象，但依赖它的回测仍阻塞。接口授权不能由下载成功或 8000 积分数值替代。
+- CLI `finish` 与通用评价均先封存回执，再正式提交。`research resume-publish --lane LANE --input retry.json` 接受 `trial_id/owner` 和可选的新恢复 `destination`；只恢复中心已锚定的回执，验证账户哈希、版本、lease 与预算，再发布原结果。无有效回执不能跳过固定评价。费用和失败保留，已发布返回原状态。
+- 工程故障复盘说明原因和恢复；真实候选复盘另需 `asset_attribution/regime_attribution/bad_windows/concentration/information_clock/control_findings/failure_boundary`。待复盘不能启动新计划；补复盘不覆盖预算暂停原因。修复前先写故障认识，修复后可用 `related_trial/learning_refs` 关联原计划。
+- `research annotate-work --lane LANE --input annotation.json` 给已结束的旧计划追加分类投影，要求理由、证据引用、精确 trial/plan_hash/stage/parent_mechanism；不修改旧 trial。diagnostic 不能补记成完整候选评价。
+- `research handoff --lane LANE --compact` 输出同一中心快照的一页摘要；保留完整 handoff 供恢复。工作计数区分执行、已复盘开发母方向、固定完整评价、已复盘候选及缺失项，不能只看 completed 总数。
+
+ETF 的 `execution_access_ref` 声明独立估值和成交资格；`scheduled_0930` 必须与 mandate 的 clock 一致。缺成交时点证据默认不可成交；全天停牌估值须有原始来源依据。legacy 首笔成交合同保持原义，完整开盘容量和历史首发资格仍单独检查。
+
+测试临时目录由 `tools/Manage-ResearchTemporary.ps1 -Action Create -Workspace PATH -Owner TASK` 创建并登记；Inspect 先检查归属、边界、正式引用和重解析点，Clean 还要求验证完成。既有未登记目录不被接管；审批拒绝不重试绕过。历史正式材料不设自动过期删除。
+
 ## 任务与基准
 
 mandate冻结lane、objective、purpose、target、benchmarks、constraints、execution、criteria、statistics、budget及history_note。target只能为research_champion或deployed，mechanism_control只作额外对照。候选必须同时满足所有提供的冠军/部署参照，不能只挑较弱者。

@@ -119,7 +119,8 @@ def test_mysql_shared_workspaces_leases_and_rollback(mysql_store,tmp_path):
     # Avoid economic interpretation of fixture content; exercise coordination only.
     a.direction(direction())
     a.decide({'mode':'focused','direction_id':'D1','reason':'test','next_action':'plan'})
-    proposal=trial(a,dates)
+    proposal=trial(a,dates,kind='diagnostic')
+    proposal.update(stage='source_check',diagnostic_question='Coordination fixture only; no economic evaluation')
     a.plan(proposal)
     first=a.claim('T1',owner='first',lease_seconds=120)
     with pytest.raises(EvidenceError):b.claim('T1',owner='second',lease_seconds=120)
@@ -189,3 +190,34 @@ def test_mysql_provider_runs_from_archive_without_source_extension(mysql_store,t
     source.rename(tmp_path/'retained.py')
     monkeypatch.setenv('QR_STORAGE_BACKEND','mysql');monkeypatch.setattr(central,'CentralStore',lambda:mysql_store)
     assert provider_call(provider,{},tmp_path/'empty-workspace')==42
+
+
+def test_mysql_sealed_publication_restores_into_another_workspace(mysql_store,tmp_path,monkeypatch):
+    from quant_research.adapters import central
+    from quant_research.continuity.execution import compute, request_for, complete_evaluation
+    from quant_research.continuity.publication import resume_publication
+    from test_continuity import reflection
+    first=tmp_path/'first';_,mandate,dates=setup_case(first)
+    monkeypatch.setenv('QR_STORAGE_BACKEND','mysql')
+    monkeypatch.setattr(central,'CentralStore',lambda:mysql_store)
+    ledger=MySQLResearchLedger('trend_following',workspace=first,store=mysql_store,fixture_id='sealed')
+    ledger.create(mandate);ledger.direction(direction())
+    ledger.decide({'mode':'focused','direction_id':'D1','reason':'fixture','next_action':'plan'})
+    ledger.plan(trial(ledger,dates));token=ledger.claim('T1',owner='test')['token']
+    root=first/'result';compute(request_for(ledger.status()['state'],'T1',first),root,first)
+    original=ledger._change
+    def interrupted(operation,*args,**kwargs):
+        if operation=='evaluated':raise ConnectionError('fixture publication outage')
+        return original(operation,*args,**kwargs)
+    monkeypatch.setattr(ledger,'_change',interrupted)
+    with pytest.raises(ConnectionError):complete_evaluation(ledger,token,root,
+        usage={'seconds':1,'data_calls':0,'storage_bytes':10000},reflection=reflection())
+    ledger.fail(token,kind='implementation',reason='publication outage')
+    second=tmp_path/'second';second.mkdir()
+    restarted=MySQLResearchLedger('trend_following',workspace=second,store=mysql_store,fixture_id='sealed')
+    result=resume_publication(restarted,'T1',destination=second/'restored')
+    assert result['handoff']['work_counts']['full_evaluations']==1
+    state=restarted.status()['state']
+    assert state['used']['trials']==1 and state['used']['attempts']==2
+    assert state['used']['storage_bytes']>10000
+    assert (second/'restored/accounts.json').read_bytes()==(root/'accounts.json').read_bytes()

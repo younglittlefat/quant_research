@@ -39,17 +39,19 @@ def reflection_pending(trial):
 
 
 def counts(state):
-    stages = Counter(t.get('stage', 'legacy_unclassified') for t in state['trials'].values())
-    classes = Counter(STAGES.get(t.get('stage'), 'legacy_unclassified') for t in state['trials'].values())
+    def stage(t): return t.get('stage', state.get('work_annotations', {}).get(t['trial_id'], {}).get('stage', 'legacy_unclassified'))
+    stages = Counter(stage(t) for t in state['trials'].values())
+    classes = Counter(STAGES.get(stage(t), 'legacy_unclassified') for t in state['trials'].values())
     # Imported attempts and unknown historical classifications never disappear
     # from the total or gain a free allocation.
     classes['legacy_unclassified'] += max(0, state['used']['trials'] - len(state['trials']))
     resolved = [t for t in state['trials'].values() if t['status'] == 'completed']
     return {'stages': dict(stages), 'plan_classes': dict(classes),
         'execution_completed': len(resolved),
-        'development_parents': len({t['direction_id'] for t in resolved if t.get('stage') == 'development'}),
+        'development_parents': len({state.get('work_annotations', {}).get(t['trial_id'], {}).get('parent_mechanism', t['direction_id']) for t in resolved if stage(t) == 'development' and not reflection_pending(t)}),
         'full_evaluations': sum(t['kind'] != 'diagnostic' and bool(t.get('evaluation_ref')) for t in resolved),
-        'unclassified_completed': sum('stage' not in t for t in resolved),
+        'fully_reviewed_candidates': sum(t['kind'] != 'diagnostic' and bool(t.get('evaluation_ref')) and not reflection_pending(t) for t in resolved),
+        'unclassified_completed': sum(stage(t) == 'legacy_unclassified' for t in resolved),
         'reflection_missing': [k for k,t in state['trials'].items() if reflection_pending(t)]}
 
 
@@ -83,6 +85,13 @@ def validate_selection(card, workspace):
     require(isinstance(card['history_refs'], list) and bool(card['history_refs']), 'selection needs original history refs')
     for ref in card['history_refs']: verify_ref(ref, workspace)
     persistent_value(card)
+
+
+def validate_reflection(trial, mandate, reflection):
+    if reflection.get('pending') or mandate['purpose'] != 'research': return
+    if STAGES.get(trial.get('stage')) == 'research':
+        required(reflection, ['asset_attribution', 'regime_attribution', 'bad_windows', 'concentration',
+                             'information_clock', 'control_findings', 'failure_boundary'])
 
 
 def evidence_status(outcome, *, diagnostic=False):

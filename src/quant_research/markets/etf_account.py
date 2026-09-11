@@ -165,9 +165,12 @@ def replay_account(targets: pd.DataFrame, quotes: dict[str, pd.DataFrame], *,
                    allow_decimal_share_actions: bool = True,
                    dividend_share_actions: dict[str, dict] | None = None,
                    execution_policy: dict | None = None,
-                   execution_lag: int = 1) -> dict:
+                   execution_lag: int = 1,
+                   session: dict | None = None) -> dict:
     """Return ledgers in memory only; no I/O, provider calls or strategy signals."""
     _validate_inputs(targets, quotes, cost_bps, initial_cash)
+    from .etf_session import session_quotes
+    quotes, eligible = session_quotes(quotes, session)
     if execution_lag not in (0,1,2):
         raise ValueError('Execution lag must be pre-open (0), next-session (1), or one additional stress session (2)')
     policy=ExecutionPolicyConfig.from_mapping(execution_policy)
@@ -280,6 +283,7 @@ def replay_account(targets: pd.DataFrame, quotes: dict[str, pd.DataFrame], *,
                                             for value in (open_price, close_price, pre_close)):
                 raise ValueError(f"Missing held quote: {day}/{code}")
             tradable = math.isfinite(open_price) and open_price > 0 and math.isfinite(volume) and volume > 0
+            if eligible is not None: tradable = tradable and bool(eligible.at[day, code])
             ratio = open_price / pre_close if math.isfinite(pre_close) and pre_close > 0 else math.nan
             daily_quotes[code] = (open_price, close_price, pre_close, tradable, ratio)
         open_nav = cash + receivable + sum(
@@ -319,7 +323,7 @@ def replay_account(targets: pd.DataFrame, quotes: dict[str, pd.DataFrame], *,
                 if side == "sell" and last_buy.get(code) == day:
                     reason = "t_plus_one_block"
                 elif not tradable:
-                    reason = "missing_open_or_zero_volume"
+                    reason = 'execution_clock_block' if eligible is not None and not eligible.at[day, code] else "missing_open_or_zero_volume"
                 elif side == "sell" and ratio <= .901:
                     reason = "limit_down_proxy_block"
                 elif side == "buy" and ratio >= 1.099:

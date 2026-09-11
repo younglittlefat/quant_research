@@ -18,7 +18,7 @@ from ..core.admission import normalized_formula
 from ..core.experiment import Experiment, canonical_hash
 from ..core.knowledge import search_memory
 from .workflow import (STAGES, classify, counts, evidence_status, persistent_value,
-                       reflection_pending, validate_selection)
+                       reflection_pending, validate_selection, validate_reflection)
 
 
 def _diff(before, after, path=()):
@@ -265,6 +265,8 @@ class ResearchLedger:
                 validate_selection(payload.get('selection_card', {}), self.workspace)
                 require(payload['selection_card']['effect_threshold'] == m['criteria']['min_annual_return_gap'],
                         'selection effect threshold differs from frozen mandate')
+                require(isinstance(payload.get('controls'), dict) and payload['controls'], 'research needs frozen matched control providers')
+                for control in payload['controls'].values(): verify_provider(control, self.workspace)
             require(d['status'] == ('converged_positive' if payload['kind'] == 'confirmation' else 'active'), 'direction is not in the required phase')
             budget_require(s['used']['trials'] < m['budget']['trials'], 'trials')
             for k in ['seconds', 'data_calls', 'storage_bytes']:
@@ -350,7 +352,7 @@ class ResearchLedger:
     def preflight(self):
         return self._preflight(self.status()['state'])
 
-    def claim(self, trial_id, *, owner, lease_seconds=120):
+    def claim(self, trial_id, *, owner, lease_seconds=120, publication=False):
         require(owner and number(lease_seconds, minimum=1) and lease_seconds <= 3600, 'invalid lease')
         def change(s):
             now = utcnow(); old = s['lease']
@@ -362,6 +364,17 @@ class ResearchLedger:
                 abandoned['attempts'][-1]['status'] = 'lease_expired'
                 abandoned['status'] = 'retryable'; s['lease'] = None
             t = s['trials'][trial_id]; m = self.mandate(s)
+            if publication:
+                from .publication import anchored
+                anchored(self, s, trial_id)
+                require(t['status'] in ['retryable', 'blocked'], 'publication needs a resolved or expired attempt')
+                if s['mode'] == 'paused':
+                    failure = t.get('outcome', {})
+                    require(failure.get('kind') in ['implementation', 'transient'] and
+                            s['next_reason'] == failure.get('reason'), 'pause is not a recoverable publication failure')
+                    require(all(s['used'][k] <= v for k,v in m['budget'].items()), 'publication cannot bypass exhausted resources')
+                    s['mode'] = 'confirming' if t['kind'] == 'confirmation' else 'focused'
+                t['status'] = 'retryable'
             require(s['mode'] not in ['paused','closed','review_ready','fixture_passed'], 'research is paused or terminal')
             require(t['version'] == s['active_version'], 'trial belongs to a different mandate')
             require(t['status'] in ['planned', 'retryable'], 'trial is not claimable')
@@ -413,9 +426,22 @@ class ResearchLedger:
         def change(s):
             t = self._owned(s, token)
             require(t['kind'] == 'diagnostic', 'research outcomes must be computed by the fixed evaluator')
+            validate_reflection(t, self.mandate(s), reflection)
             required(outcome, ['evidence_refs', 'finding'])
             require(outcome['evidence_refs'], 'diagnosis needs evidence')
             for ref in outcome['evidence_refs']: verify_ref(ref, self.workspace)
+            if STAGES.get(t.get('stage')) == 'engineering':
+                provider_hashes = {canonical_hash(p) for p in self.mandate(s)['benchmarks'].values()}
+                def check_accounts(value):
+                    if isinstance(value, dict):
+                        if 'account_id' in value and 'identity' in value:
+                            require(canonical_hash(value['identity']) == value['account_id'] and
+                                    value['identity'].get('computation_files', {}).get('provider') in provider_hashes,
+                                    'engineering account differs from frozen Base provider')
+                        for child in value.values(): check_accounts(child)
+                    elif isinstance(value, list):
+                        for child in value: check_accounts(child)
+                check_accounts(outcome['finding'])
             self._settle(s, t, usage)
             t.update(status='completed', outcome={**outcome, 'status': 'diagnostic'}, reflection=reflection)
             t['evidence_status'] = evidence_status(outcome, diagnostic=True)
@@ -427,7 +453,9 @@ class ResearchLedger:
     def _settle(s, t, usage):
         for k, reserved in t['resources'].items():
             require(number(usage.get(k)), 'usage receipt missing', resource=k)
-            s['used'][k] += usage[k]-reserved
+            previous = t['attempts'][-1].get('settled_usage', {}).get(k, reserved)
+            s['used'][k] += usage[k]-previous
+        t['attempts'][-1]['settled_usage'] = deepcopy(usage)
         over = [k for k, limit in ResearchLedger.mandate(s)['budget'].items() if s['used'][k] > limit]
         if over:
             s['mode'] = 'paused'; s['next_reason'] = 'resource budget exceeded: '+', '.join(over)
@@ -467,10 +495,30 @@ class ResearchLedger:
                 require(related.get('repair_of') == t['trial_id'] and related['status'] == 'completed', 'reflection repair relation is invalid')
                 require(bool(payload.get('learning_refs')), 'related reflection needs evidence refs')
             for ref in payload.get('learning_refs', []): verify_ref(ref, self.workspace)
+            validate_reflection(t, self.mandate(s), {**payload, 'pending': False})
             t.setdefault('reflections', []).append(deepcopy(payload))
             t['reflection'] = {**deepcopy(payload), 'pending':False}
-            s['next_reason'] = payload['explanation']; s['next_action'] = payload['next_action']
+            if s['mode'] not in ['paused', 'waiting_data', 'waiting_observation']:
+                s['next_reason'] = payload['explanation']; s['next_action'] = payload['next_action']
         return self._change('reflect', payload, change)
+
+    def annotate_work(self, payload):
+        """Append a sourced classification without changing historical plans or charges."""
+        required(payload, ['reason', 'evidence_refs', 'trials'])
+        require(bool(payload['evidence_refs']), 'work annotation needs evidence')
+        for ref in payload['evidence_refs']: verify_ref(ref, self.workspace)
+        def change(s):
+            require(s['lease'] is None, 'annotate history outside an active execution')
+            annotations = s.setdefault('work_annotations', {})
+            for row in payload['trials']:
+                required(row, ['trial_id', 'plan_hash', 'stage', 'parent_mechanism'])
+                t = s['trials'][row['trial_id']]
+                require(t['status'] in ['completed', 'blocked', 'abandoned'] and not t.get('stage'), 'annotation only classifies resolved legacy plans')
+                require(t['plan_hash'] == row['plan_hash'] and row['stage'] in STAGES, 'work annotation identity or stage differs')
+                require(t['kind'] != 'diagnostic' or row['stage'] not in ['candidate_evaluation', 'confirmation'], 'diagnostic history cannot become a full evaluation')
+                require(row['trial_id'] not in annotations, 'historical work already classified')
+                annotations[row['trial_id']] = {**deepcopy(row), 'reason': payload['reason'], 'evidence_refs': payload['evidence_refs']}
+        return self._change('annotate_work', payload, change)
 
     def seal_data(self, payload):
         required(payload, ['trial_id', 'data_refs'])

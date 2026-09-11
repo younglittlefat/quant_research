@@ -79,7 +79,8 @@ def capacity_amounts(snapshot):
 
 
 class ActualDailyETF(ArchivedDeployedETF):
-    computation_dependencies = ArchivedDeployedETF.computation_dependencies+('lanes/aer_actual.py',)
+    computation_dependencies = ArchivedDeployedETF.computation_dependencies+('lanes/aer_actual.py',
+        'lanes/aer_source_preflight.py')
 
     def __init__(self,snapshot,targets,initial_cash,source_refs):
         self.snapshot=snapshot; self.initial_cash=float(initial_cash)
@@ -137,7 +138,18 @@ def prepare(request):
     receipts=receipts[receipts.formation_date.isin(calendar)].reset_index(drop=True)
     refs={k:config[k] for k in ['decisions_ref','batch_result_ref','calendar_ref']}
     adapter=ActualDailyETF(snapshot,targets,request['execution']['initial_cash'],refs)
-    return {'adapter':adapter,'targets':targets,'details':{'decisions':calendar,'receipt':receipts},'sessions':calendar}
+    from .aer_source_preflight import load_session, quote_preflight
+    if config.get('execution_access_ref'):
+        adapter.session = load_session(adapter.quotes, config['execution_access_ref'], workspace)
+        require(adapter.session['clock'] == request['execution'].get('clock'), 'provider and mandate execution clocks differ')
+        adapter.sources['execution_access'] = config['execution_access_ref']['sha256']
+    permission_receipts = config.get('permission_receipts', [])
+    for permission in permission_receipts: verify_ref(permission['evidence_ref'], workspace)
+    report = quote_preflight(adapter.quotes, sources=adapter.sources,
+        clock=request['execution'].get('clock', 'first_tradable_print'), permissions=permission_receipts,
+        session=getattr(adapter, 'session', None))
+    return {'adapter':adapter,'targets':targets,'details':{'decisions':calendar,'receipt':receipts},
+            'sessions':calendar, 'source_preflight':report}
 
 
 def qualify(request):

@@ -69,3 +69,19 @@ def test_timestamp_persistence_and_compact_handoff_are_read_only(tmp_path):
     assert 'directions' not in compact
     for bad in [float('nan'), np.float32('nan'), np.array([np.inf]), {'bad': {1, 2}}]:
         with pytest.raises(EvidenceError): persistent_value(bad)
+
+
+def test_legacy_annotation_preserves_plans_budget_and_no_false_upgrade(tmp_path):
+    ledger,_,dates=setup_case(tmp_path)
+    p=trial(ledger,dates,kind='diagnostic');p['diagnostic_question']='legacy fixture'
+    ledger.plan(p);token=ledger.claim('T1',owner='test')['token']
+    ledger.finish(token,outcome={'finding':{},'evidence_refs':p['data_refs']},usage={'seconds':1,'data_calls':0,'storage_bytes':1},reflection=reflection())
+    ledger._change('simulate_legacy_schema',{},lambda s:s['trials']['T1'].pop('stage'))
+    old=ledger.status()['state']
+    row={'trial_id':'T1','plan_hash':old['trials']['T1']['plan_hash'],'stage':'development','parent_mechanism':'fixture-parent'}
+    payload={'reason':'verified legacy classification','evidence_refs':p['data_refs'],'trials':[row]}
+    with pytest.raises(EvidenceError,match='full evaluation'):
+        ledger.annotate_work({**payload,'trials':[{**row,'stage':'candidate_evaluation'}]})
+    ledger.annotate_work(payload);new=ledger.status()['state']
+    assert old['trials']==new['trials'] and old['used']==new['used'] and old['exposures']==new['exposures']
+    assert ledger.handoff(compact=True)['work_counts']['development_parents']==1
