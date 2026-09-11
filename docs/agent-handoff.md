@@ -7,15 +7,19 @@
 ./.venv/Scripts/quant-research.exe storage search --lane adaptive_etf_rotation --query funding
 ```
 
-当前 adaptive_etf_rotation 的原 24 项预注册额度已用尽，paused，无 lease、无待执行试验。已完成 3 个开发母方向的回测与诊断复盘，完整候选评价 0，未来确认 0/2，review_ready 0；下一轮尚未启动。新增工程维护不增加额度，不改变旧 193—195 未完成配额。
+用户随后明确要求在 worktree 持续探索并先验证 8000 积分内数据。本次在同一账本有界追加 24 项计划，原消耗和科学门槛未重置。冻结时点为 broad_search，无 lease、无待执行试验：已用 32 项计划（24 工程、8 研究尝试），5 个已复盘开发母方向，完整候选评价 0、未来确认 0/2、review_ready 0，下一经济轮次 199。详情见[本批研究与来源复盘](../reports/aer-data-ready-research-review.md)及[追加依据](adaptive-etf-data-ready-continuation.md)。
+
+工作区为 `D:/git/quant-research-worktrees/aer-iter197`、分支 `codex/aer-iter197`；中心引用含该工作区的冻结材料。先确认中心身份与 lease，不在原工作区重复运行已完成的 25—32 号脚本，也不删除正式材料或工作区来清理测试文件。
 
 实际部署 Base 是已核实的 adaptive_etf_rotation_top1 当前规则逐日前缀；原 30 账户与补齐行情后的 30 账户分别保留。精确身份、Cohort 收益风险和限定范围见 [Base 复盘](../reports/aer-cohorts-v1/base-review.md)及[最终研究／来源复盘](../reports/aer-cohorts-v1/source-and-funding-review.md)。A01／A02／A12 均未通过原开发功效门槛，全窗口候选收益为 N/A。
 
-本次框架改进和最终验证见[实施与验收](framework-hardening.md)。新代码需要显式冻结新的运行版本才能执行原 lane；旧证据仍按旧代码身份恢复。annotate-work 仅补历史工作的分类及证据引用，不改原 plan、账簿、消耗、失败或样本曝光。
+前次框架改进和最终验证见[实施与验收](framework-hardening.md)。新代码需要显式冻结新的运行版本才能执行原 lane；旧证据仍按旧代码身份恢复。annotate-work 仅补历史工作的分类及证据引用，不改原 plan、账簿、消耗、失败或样本曝光。
 
 2026-09-11 后续清理：用户授权将此前保留的五个测试临时目录移至 `D:/quant-research-temp-20260911`，供用户手动删除。搬移及逐文件哈希核验完成，原位置均已移空；[搬移回执](../reports/aer-cohorts-v1/temporary-transfer-20260911.json)与 NAS 清单保留。历史删除拒绝记录仍有效，但不再表示这些目录还留在工程内。
 
-下一步先确认中心暂停原因与预算；追加研究需新的明确预算授权。历史首发、严格开盘容量、真实候选完整评价、未来确认和影子／切换资格仍未完成，工程回归不能替代它们。没有自动唤醒任务。
+新增 A197 在 609 日无实质干预；A198 有 23／20 次实际干预，但普通开发收益低于 Base，四比较功效均不足。均为 inconclusive，全窗口候选收益 N/A。43 载体已数据准入，未纳入的 7 个载体不能先设计后补数。`storage search` 现在同时召回持续账本中的旧开发失败，读精确定义再提出下一项。
+
+下一步先确认中心剩余预算和状态。历史首发、严格开盘容量、真实候选完整评价、未来确认和影子／切换资格仍未完成，工程回归不能替代它们。没有新增自动唤醒任务。
 
 其他 lane 的正式已发布判断仍为五 lane 共 75 项、3 观察、2 执行阻塞、70 关闭、部署 0；本次未开展其他 lane 研究。按 lane 读取[深度报告](../reports/second-pass-v1/README.md)，或用 `python tools/research_status.py --lane LANE` 查询中心；离线输出必须明确标为历史快照。
 

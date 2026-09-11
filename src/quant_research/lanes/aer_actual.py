@@ -138,7 +138,7 @@ def prepare(request):
     receipts=receipts[receipts.formation_date.isin(calendar)].reset_index(drop=True)
     refs={k:config[k] for k in ['decisions_ref','batch_result_ref','calendar_ref']}
     adapter=ActualDailyETF(snapshot,targets,request['execution']['initial_cash'],refs)
-    from .aer_source_preflight import load_session, quote_preflight
+    from quant_research.lanes.aer_source_preflight import load_session, quote_preflight
     if config.get('execution_access_ref'):
         adapter.session = load_session(adapter.quotes, config['execution_access_ref'], workspace)
         require(adapter.session['clock'] == request['execution'].get('clock'), 'provider and mandate execution clocks differ')

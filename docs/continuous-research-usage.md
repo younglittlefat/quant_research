@@ -4,6 +4,8 @@
 
 2026-09-11 框架复盘改进已增加工作阶段、预算分配、复盘门禁、来源回执及发布恢复；实际验证和限制见[实施记录](framework-hardening.md)。以下新入口不增加真实研究预算。
 
+2026-09-11 后续：`storage search --lane LANE --query TEXT` 增加 `continuous` 结果，搜索同一 MySQL lane 全部历史试验的方向、实验、结果与复盘，保留失败／修复关系、证据引用及该搜索快照的账本哈希。它补充旧工程和已发布记忆，避免开发失败离开最近五条摘要后难以召回；不将 diagnostic 变成已发布完整结论。词法命中只提供线索，未命中不证明新颖性。无 lane 时该部分为空，需指定 lane 查询连续历史。
+
 ## 工作阶段、检查与恢复
 
 - 新真实计划必须提供 `stage`：`source_check`、`base_reconciliation`、`recovery_acceptance` 属工程；`development`、`candidate_evaluation`、`confirmation` 属研究。候选／控制 provider 不能放入工程计划。开发研究同样冻结 Experiment、provider、数据与选题卡，不能利用 diagnostic 绕开历史查重。
