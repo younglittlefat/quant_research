@@ -7,9 +7,9 @@
 ./.venv/Scripts/quant-research.exe storage search --lane adaptive_etf_rotation --query funding
 ```
 
-用户随后明确要求在 worktree 持续探索并先验证 8000 积分内数据。本次在同一账本有界追加 24 项计划，原消耗和科学门槛未重置。冻结时点为 broad_search，无 lease、无待执行试验：已用 36 项计划（28 工程、8 研究尝试），5 个已复盘开发母方向，完整候选评价 0、未来确认 0/2、review_ready 0，下一经济轮次 199。详情见[本批研究与来源复盘](../reports/aer-data-ready-research-review.md)、[同指数机会复核](../reports/aer-carrier-feasibility-review.md)、[来源及识别能力复核](../reports/aer-evidence-feasibility-review.md)及[追加依据](adaptive-etf-data-ready-continuation.md)。
+用户随后明确要求在 worktree 持续探索并先验证 8000 积分内数据。本次在同一账本有界追加 24 项计划，原消耗和科学门槛未重置。冻结时点为 broad_search，无 lease、无待执行试验：已用 38 项计划（30 工程、8 研究尝试），5 个已复盘开发母方向，完整候选评价 0、未来确认 0/2、review_ready 0，下一经济轮次 199。详情见[本批研究与来源复盘](../reports/aer-data-ready-research-review.md)、[商品指数来源核对](../reports/aer-commodity-source-review.md)及[追加依据](adaptive-etf-data-ready-continuation.md)。
 
-工作区为 `D:/git/quant-research-worktrees/aer-iter197`、分支 `codex/aer-iter197`；中心引用含该工作区的冻结材料。先确认中心身份与 lease，不在原工作区重复运行已完成的 25—36 号脚本，也不删除正式材料或工作区来清理测试文件。
+工作区为 `D:/git/quant-research-worktrees/aer-iter197`、分支 `codex/aer-iter197`；中心引用含该工作区的冻结材料。先确认中心身份与 lease，不在原工作区重复运行已完成的 25—38 号脚本，也不删除正式材料或工作区来清理测试文件。
 
 实际部署 Base 是已核实的 adaptive_etf_rotation_top1 当前规则逐日前缀；原 30 账户与补齐行情后的 30 账户分别保留。精确身份、Cohort 收益风险和限定范围见 [Base 复盘](../reports/aer-cohorts-v1/base-review.md)及[最终研究／来源复盘](../reports/aer-cohorts-v1/source-and-funding-review.md)。A01／A02／A12 均未通过原开发功效门槛，全窗口候选收益为 N/A。
 
@@ -27,4 +27,6 @@
 
 操作入口：[统一存储](unified-storage-usage.md)、[持续研究](continuous-research-usage.md)、[开发进度](development-plan.md)、[架构](architecture.md)。旧版本的详细判断与入口全文保存在[交接历史](agent-handoff-history-20260911.md)，其中“当前／未启动／正运行”仅描述当时阶段，不能覆盖本页或中心状态。
 
-36 号 PCF 实际六次请求已完成：两只代表 Base ETF 在 2021／2023 必要日期均空响应，2026 年有数据；未设计新策略。35 号零请求启动失败及预留消耗保留。见[PCF 准入检查](../reports/aer-pcf-source-review.md)。工程分配 28/28 已用，新增正式来源任务先在同一账本登记有界调整；研究剩余 12 不冒充工程配额。
+36 号 PCF 实际六次请求已完成：两只代表 Base ETF 在 2021／2023 必要日期均空响应，2026 年有数据；未设计新策略。35 号零请求启动失败及预留消耗保留。见[PCF 准入检查](../reports/aer-pcf-source-review.md)。随后同账本把 4 个未用研究名额转为工程，总计划仍为 48；目前工程 30/32、研究 8/16。
+
+37／38 号取得上期所 2023／2024 方案、锡变更通知及易盛 22 期 CCW／53 个去重换月事件。玻璃 2023-12-01 新旧均 FG405 的原表冲突未裁决；上期所 2024 权重表日期为周日也未擅改。来源尚未获得原 R07 完整准入。接续先读[商品来源复核](../reports/aer-commodity-source-review.md)，易盛列表已含完整正文，不重复下载现有详情或重建旧聚合点位。

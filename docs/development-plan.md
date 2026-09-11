@@ -4,7 +4,7 @@
 
 需求及阶段验收统一维护在 [framework-hardening.md](framework-hardening.md)，设计依据是[框架复盘实施方案](../reports/aer-cohorts-v1/framework-retrospective.md)。M1 已提交，M2—M4 实现与最终验收见该记录；不在本页重复实验清单或可变测试数字。
 
-原 24 项耗尽历史保留；用户新授权后在同一中心账本追加有界资源，目前已用 36 项。研究处于 broad_search、5 个已复盘开发母方向、完整评价 0；[同指数载体工程复核](../reports/aer-carrier-feasibility-review.md)排除了事件上限不足的纯载体替换路径，并保存 P01 后续停止边界；[来源及识别能力复核](../reports/aer-evidence-feasibility-review.md)保留期权逐项来源阻塞，并量化 A198 的原统计缺口。状态可能继续变化，恢复前读取[当前 handoff](agent-handoff.md)和中心状态。代码维护、测试和来源准备本身不填经济机制配额。
+原 24 项耗尽历史保留；用户新授权后在同一中心账本追加有界资源，目前已用 38 项。研究处于 broad_search、5 个已复盘开发母方向、完整评价 0；[同指数载体工程复核](../reports/aer-carrier-feasibility-review.md)排除了事件上限不足的纯载体替换路径；[来源及识别能力复核](../reports/aer-evidence-feasibility-review.md)保留期权逐项阻塞及 A198 的统计缺口；[商品指数来源复核](../reports/aer-commodity-source-review.md)补充历史 CCW 与换月公告，但保留原表冲突。状态可能继续变化，恢复前读取[当前 handoff](agent-handoff.md)和中心状态。来源准备本身不填经济机制配额。
 
 此前 Base 重建、来源修复与 A01／A02／A12 的结果保存在[研究复盘](../reports/aer-cohorts-v1/source-and-funding-review.md)。旧开发计划全文保存在[开发历史](development-history-20260911.md)，原 0.1—0.6 架构选择、失败及验收记录未删除。
 
