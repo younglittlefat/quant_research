@@ -29,7 +29,8 @@ def attribute(tables):
     values = matrix(positions, 'market_value')
     pnl = values.diff().fillna(values.iloc[0])-matrix(fills,'fill_notional')-matrix(fills,'cost')
     pnl += matrix(actions[actions.kind.eq('dividend_ex')], 'receivable_delta')
-    changes = nav.diff(); changes.iloc[0] = nav.iloc[0]-10000.
+    initial_cash=float(tables['execution_contract'].iloc[0].initial_cash)
+    changes = nav.diff(); changes.iloc[0] = nav.iloc[0]-initial_cash
     np.testing.assert_allclose(pnl.sum(axis=1), changes, rtol=0, atol=1e-6)
     return {'pnl_cny': {k: float(v) for k,v in pnl.sum().items()},
         'fees_cny': {k: float(v) for k,v in matrix(fills,'cost').sum().items()},

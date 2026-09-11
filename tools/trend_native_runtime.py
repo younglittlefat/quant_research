@@ -21,6 +21,7 @@ import zipfile
 
 import numpy as np
 import pandas as pd
+from quant_research.lanes.capital import initial_cash_for
 
 STRATEGY = 'trend_current_default_family_mix'
 SUPPORT = ['common/daily_signal_execution_policy.py', 'common/execution_price_provider.py',
@@ -160,9 +161,10 @@ def signature(generator):
     return json.dumps([type(generator).__module__, type(generator).__name__, parameters], sort_keys=True, default=str)
 
 
-def flat_portfolio(day):
-    return {'as_of_date': day, 'cash': 10000., 'total_value': 10000., 'holdings': {},
-        'cluster_assignments': {}, 'metadata': {'initial_capital': 10000.,
+def flat_portfolio(day,initial_cash=None):
+    capital=initial_cash_for('trend_following',initial_cash)
+    return {'as_of_date': day, 'cash': capital, 'total_value': capital, 'holdings': {},
+        'cluster_assignments': {}, 'metadata': {'initial_capital': capital,
         'cash_source': 'trade_history_ledger', 'ledger_scope': STRATEGY}}
 
 
@@ -189,7 +191,7 @@ def scan_day(day):
         assert key not in scans or scans[key] == result
         scans[key] = result
         return result
-    write(scratch/'portfolio.json', flat_portfolio(day))
+    write(scratch/'portfolio.json', flat_portfolio(day,runtime.get('initial_cash')))
     with patch.object(CoreOpsMixin, 'scan_signals', capture):
         normalize(run(config_path=str(config), as_of_date=day, portfolio_snapshot=str(scratch/'portfolio.json'),
                       dry_run=True, strategy_id=STRATEGY))

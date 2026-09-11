@@ -11,6 +11,7 @@ from fractions import Fraction
 
 import numpy as np
 import pandas as pd
+from quant_research.lanes.capital import initial_cash_for
 
 FILL_COLUMNS = ['trade_date', 'formation_date', 'order_id', 'ts_code', 'side', 'requested_quantity',
     'fill_quantity', 'cancelled_quantity', 'open', 'execution_price', 'fill_notional', 'cost',
@@ -52,8 +53,9 @@ def entitlement_shares(quantity, event):
     return quantity
 
 
-def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=10000., progress=None):
+def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=None, progress=None):
     assert delay in (1, 2) and cost in (1., 2.)
+    initial_cash=initial_cash_for('trend_following',initial_cash)
     quotes = quotes.copy()
     quotes['trade_date'] = pd.to_datetime(quotes.trade_date).dt.strftime('%Y-%m-%d')
     assert not quotes.duplicated(['trade_date', 'ts_code']).any()
@@ -190,14 +192,15 @@ def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=10
         'execution_contract': pd.DataFrame([dict(delay=delay, cost=cost, initial_cash=initial_cash, engine_version='trend_cash_share_v2_decimal')]),
         'daily_equity': pd.DataFrame({'trade_date': pd.to_datetime(account.trade_date), 'equity': account.reported_nav,
                                     'daily_return': account.reported_nav.pct_change().fillna(0.)})}
-    return tables, audit(tables, quotes, events, cost=cost)
+    return tables, audit(tables, quotes, events, cost=cost, initial_cash=initial_cash)
 
 
-def audit(tables, quotes, events, *, cost):
+def audit(tables, quotes, events, *, cost, initial_cash=None):
     """Rebuild balances independently, checking actual sources and decisions."""
     account, fills, positions = [tables[n] for n in ('daily_account', 'fills', 'positions')]
     contract = tables['execution_contract'].iloc[0]
-    assert contract.cost == cost and contract.delay in (1, 2) and contract.initial_cash == 10000.
+    expected_cash=initial_cash_for('trend_following',initial_cash)
+    assert contract.cost == cost and contract.delay in (1, 2) and contract.initial_cash == expected_cash
     dates = account.trade_date.astype(str).tolist()
     assert len(dates) >= 2 and dates == sorted(set(dates))
     delay = int(contract.delay)

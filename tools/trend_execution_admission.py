@@ -43,7 +43,7 @@ def sentinel(runtime, root):
             quantity = portfolio['holdings'].get(symbol, {}).get('shares', 0)
             orders = [] if quantity else [{'symbol': symbol, 'action': 'buy', 'shares': 100}]
             return {'orders': orders, 'target_portfolio': {'target_positions': {symbol: {'target_weight': 1.}}}}
-        tables, receipt = replay(frame, symbol_events, dates, order)
+        tables, receipt = replay(frame, symbol_events, dates, order, initial_cash=runtime.get('initial_cash'))
         destination = root/'data-sentinels'/symbol
         destination.mkdir(parents=True)
         for name, table in tables.items():

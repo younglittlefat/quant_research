@@ -13,6 +13,7 @@ import pandas as pd
 from quant_research.adapters.storage import read_json
 from quant_research.continuity.contracts import require, verify_ref
 from quant_research.core.experiment import canonical_hash
+from quant_research.lanes.capital import initial_cash_for
 
 
 def load_account_engine(reference, workspace):
@@ -24,7 +25,6 @@ def load_account_engine(reference, workspace):
 
 class TrendAccount:
     lane = 'trend_following'
-    initial_cash = 10000.
     is_fire = False
     computation_dependencies = ()
 
@@ -32,9 +32,11 @@ class TrendAccount:
         self.workspace = request['workspace']
         self.config = request['config']
         self.request = request
+        self.initial_cash = initial_cash_for('trend_following',request['execution']['initial_cash'])
         gate = read_json(verify_ref(self.config['admission_ref'], self.workspace))
         require(gate['status'] == 'passed' and gate['source_gate_before_candidate_design'],
                 'source and executable-data admission must precede strategy design')
+        require(gate.get('initial_cash')==self.initial_cash, 'capital differs from the execution admission')
         self.runtime = read_json(verify_ref(gate['runtime_ref'], self.workspace))
         self.sources = {name: ref['sha256'] for name, ref in self.runtime['sources'].items()}
         self.sources['native_runtime'] = gate['runtime_ref']['sha256']
@@ -85,7 +87,7 @@ class TrendAccount:
             actual = actual.set_index(['formation_date', 'ts_code']).target_weight
             require(set(actual.index) == set(expected.index), 'account targets differ from frozen policy')
             np.testing.assert_allclose(actual.sort_index().to_numpy(float), expected.sort_index().to_numpy(float), rtol=0, atol=1e-12)
-        return self.engine.audit(tables, self.quotes, self.events, cost=cost)
+        return self.engine.audit(tables, self.quotes, self.events, cost=cost, initial_cash=self.initial_cash)
 
     def replay(self, targets, details, *, cost, delay, withdrawal, account_id):
         require(not withdrawal and delay in (1, 2) and cost in (1., 2.), 'execution leaves admitted variants')
@@ -124,7 +126,7 @@ class TrendAccount:
             return {'orders': orders, 'target_portfolio': {'target_positions': target_positions},
                     'decision_model': 'declared_close_target_policy', 'decision_date': day}
         tables, _ = self.engine.replay(self.quotes, self.events,
-            self.sessions.strftime('%Y-%m-%d').tolist(), decide, cost=cost, delay=delay)
+            self.sessions.strftime('%Y-%m-%d').tolist(), decide, cost=cost, delay=delay, initial_cash=self.initial_cash)
         return tables, self.audit(tables, targets, cost)
 
 

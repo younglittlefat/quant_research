@@ -62,7 +62,10 @@ def qualify(request):
     controls_pass = bool(mechanisms) and all(all(gap > 0 for gap in controls[role].values()) for role in mechanisms)
     cash_pass = 'control:cash' in controls and all(gap > 0 for gap in controls['control:cash'].values())
     used_assets = set(candidate['fills'].ts_code) | set(base['fills'].ts_code)
-    switch_bound = (2*len(used_assets)*5 + .002*10000)/10000
+    initial_cash=float(request['execution']['initial_cash'])
+    for tables in accounts.values():
+        assert float(tables['execution_contract'].iloc[0].initial_cash)==initial_cash, 'qualification capital mismatch'
+    switch_bound = (2*len(used_assets)*5 + .002*initial_cash)/initial_cash
     switching_economics = comparisons['deployed']['normal']['annual_return_gap'] > 2*switch_bound
     checks = {'point_in_time': False, 'execution': all(v['status'] == 'passed' for v in request['audits'].values()),
         'capacity': False, 'risk_exposure': candidate_es <= 1.05*base_es,

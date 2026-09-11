@@ -6,13 +6,14 @@ from numbers import Real
 import numpy as np
 
 from .contracts import require, required, verify_ref, window
-from ..adapters.storage import json_value
+from ..adapters.storage import json_value, read_json
 from ..core.experiment import canonical_hash
 
 
 STAGES = {'source_check': 'engineering', 'base_reconciliation': 'engineering',
           'recovery_acceptance': 'engineering', 'development': 'research',
-          'candidate_evaluation': 'research', 'historical_validation': 'research', 'confirmation': 'research'}
+          'candidate_evaluation': 'research', 'historical_validation': 'research',
+          'capital_validation': 'research', 'confirmation': 'research'}
 
 
 def persistent_value(value):
@@ -93,7 +94,8 @@ def validate_historical_validation(payload, state, mandate, workspace):
     This is a diagnostic of one already evaluated parent. It cannot change
     policy/controls/gates, reset the round, or become prospective confirmation.
     """
-    if payload.get('stage') != 'historical_validation':
+    capital_change=payload.get('stage')=='capital_validation'
+    if payload.get('stage') not in ['historical_validation','capital_validation']:
         require(not payload.get('validation_of'), 'validation parent requires historical_validation stage')
         return None
     require(payload['kind'] == 'diagnostic', 'historical validation is diagnostic only')
@@ -103,11 +105,14 @@ def validate_historical_validation(payload, state, mandate, workspace):
     require(parent is not None and parent['status'] == 'completed' and parent['kind'] == 'replay'
             and parent.get('evaluation_ref'), 'validation needs a completed fixed parent evaluation')
     require(payload['parent_plan_hash'] == parent['plan_hash'], 'validation parent plan changed')
-    for field in ['candidate', 'controls', 'experiment']:
-        require(payload.get(field) == parent.get(field), 'historical validation changed parent '+field)
     previous = state['versions'][parent['version']]['mandate']
-    for field in ['benchmarks', 'criteria', 'statistics', 'constraints', 'execution', 'qualification']:
-        require(mandate.get(field) == previous.get(field), 'historical validation changed comparison '+field)
+    if capital_change:
+        validate_capital_change(payload,parent,mandate,previous,workspace)
+    else:
+        for field in ['candidate', 'controls', 'experiment']:
+            require(payload.get(field) == parent.get(field), 'historical validation changed parent '+field)
+        for field in ['benchmarks', 'criteria', 'statistics', 'constraints', 'execution', 'qualification']:
+            require(mandate.get(field) == previous.get(field), 'historical validation changed comparison '+field)
     for reference in [payload['validation_contract_ref'], payload['diagnostic_code_ref'], parent['evaluation_ref']]:
         verify_ref(reference, workspace)
     require(all(r in payload.get('data_refs', []) for r in parent['data_refs']), 'validation dropped parent source evidence')
@@ -122,10 +127,59 @@ def validate_historical_validation(payload, state, mandate, workspace):
         require((start, end) not in seen, 'duplicate historical validation window')
         seen.add((start, end))
     for old in state['trials'].values():
-        if old.get('validation_of') == payload['validation_of'] and old.get('validation_windows') == windows:
+        same_capital=(not capital_change and old.get('stage')=='historical_validation') or (capital_change and
+            state['versions'][old['version']]['mandate']['execution']['initial_cash']==mandate['execution']['initial_cash'])
+        if old.get('validation_of') == payload['validation_of'] and old.get('validation_windows') == windows and same_capital:
             require(old.get('outcome', {}).get('status') == 'infrastructure_failure' and payload.get('repair_of') == old['trial_id'],
                     'historical validation windows already registered')
     return parent
+
+
+def validate_capital_change(payload,parent,mandate,previous,workspace):
+    """An authorized cash scenario retains the formula, source and economic gates.
+
+    Infrastructure references may change only through an admitted account bridge;
+    they are pinned trusted code, not a sandbox for arbitrary providers.
+    """
+    required(payload,['capital_change_ref'])
+    change=read_json(verify_ref(payload['capital_change_ref'],workspace))
+    required(change,['parent_trial','previous_initial_cash','initial_cash','authorization_ref','account_admission_ref'])
+    require(change['parent_trial']==parent['trial_id'],'capital change parent differs')
+    verify_ref(change['authorization_ref'],workspace)
+    admission=read_json(verify_ref(change['account_admission_ref'],workspace))
+    require(admission['status']=='passed' and admission['initial_cash']==change['initial_cash'], 'capital execution admission differs')
+    require(admission.get('capital_only_change') is True and
+            admission.get('parent_execution_admission_ref')==previous['data_admission_ref'], 'capital validation changed source lineage')
+    require(change['previous_initial_cash']==previous['execution']['initial_cash'] and
+            change['initial_cash']==mandate['execution']['initial_cash'] and
+            change['initial_cash']!=change['previous_initial_cash'], 'declared capital change differs')
+    require(payload['experiment']==parent['experiment'],'capital validation changed formula')
+    for field in ['criteria','statistics']:
+        require(mandate[field]==previous[field],'capital validation changed '+field)
+    require({k:v for k,v in mandate['execution'].items() if k!='initial_cash'}==
+            {k:v for k,v in previous['execution'].items() if k!='initial_cash'},'capital validation changed execution rules')
+    descriptive={'capital_excluded_assets','universe_policy'}
+    require({k:v for k,v in mandate['constraints'].items() if k not in descriptive}==
+            {k:v for k,v in previous['constraints'].items() if k not in descriptive}, 'capital validation changed risk or universe')
+    require(mandate['data_admission_ref']==change['account_admission_ref'],'capital admission is not the active source gate')
+    def economic_provider(provider):
+        result=deepcopy(provider)
+        for key in ['entrypoint','dependencies','reference_refs']:result.pop(key,None)
+        config=result.get('config',{})
+        for key in ['admission_ref','account_code_ref','base_accounts','bridge_ref']:config.pop(key,None)
+        return result
+    pairs=[(payload['candidate'],parent['candidate']), (mandate['qualification'],previous['qualification'])]
+    require(payload['candidate']['entrypoint']==parent['candidate']['entrypoint'],'capital validation changed signal code')
+    require(set(payload['controls'])==set(parent['controls']),'capital validation changed controls')
+    require(set(mandate['benchmarks'])==set(previous['benchmarks']),'capital validation changed benchmarks')
+    pairs += [(v,parent['controls'][k]) for k,v in payload['controls'].items()]
+    for key,value in payload['controls'].items():
+        require(value['entrypoint']==parent['controls'][key]['entrypoint'],'capital validation changed control code')
+    pairs += [(v,previous['benchmarks'][k]) for k,v in mandate['benchmarks'].items()]
+    for current,old in pairs:
+        require(economic_provider(current)==economic_provider(old),'capital validation changed economic provider')
+        if 'symbols' in old.get('config',{}):
+            require(current['entrypoint']==old['entrypoint'],'capital validation changed signal code')
 
 
 def validate_reflection(trial, mandate, reflection):

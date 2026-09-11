@@ -19,6 +19,7 @@ def test_cash_policy_uses_actual_engine_and_audits_zero_targets():
     bridge, engine = module('trend_provider'), module('trend_account')
     adapter = bridge.TrendAccount.__new__(bridge.TrendAccount)
     adapter.mode = 'weights'; adapter.engine = engine
+    adapter.initial_cash=100000.
     adapter.sessions = pd.bdate_range('2025-01-06', periods=4)
     adapter.assets = ['A', 'PRELISTING']
     adapter.events = []
@@ -32,7 +33,7 @@ def test_cash_policy_uses_actual_engine_and_audits_zero_targets():
     assert audit['status'] == 'passed'
     assert len(tables['targets']) == 6
     assert tables['fills'].empty
-    np.testing.assert_array_equal(tables['daily_account'].reported_nav, 10000.)
+    np.testing.assert_array_equal(tables['daily_account'].reported_nav, 100000.)
     np.testing.assert_array_equal(tables['daily_equity'].daily_return, 0.)
     # Tampering with one submitted target must fail even without any fill.
     changed = targets.copy(); changed.iloc[0, 0] = .1

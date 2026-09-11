@@ -282,7 +282,7 @@ class ResearchLedger:
                 require(payload.get('repair_reason') and payload.get('repair_refs'), 'repair needs a reason and evidence')
                 for ref in payload['repair_refs']: verify_ref(ref, self.workspace)
             validation = validate_historical_validation(payload, s, m, self.workspace)
-            if payload['kind'] != 'diagnostic' or stage in ['development', 'historical_validation']:
+            if payload['kind'] != 'diagnostic' or stage in ['development', 'historical_validation','capital_validation']:
                 required(payload, ['experiment', 'candidate', 'data_refs'])
                 require(payload['data_refs'] or payload['kind'] == 'confirmation', 'research needs frozen input evidence')
                 for ref in payload['data_refs']: verify_ref(ref, self.workspace)

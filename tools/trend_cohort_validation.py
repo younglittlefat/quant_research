@@ -51,7 +51,7 @@ def cohort_prepared(full, cohort, native_root):
     receipt = full['details']['receipt'].copy()
     receipt = receipt[receipt.formation_date.isin(sessions)].copy()
     receipt['cohort_id'] = cohort['window_id']
-    receipt['initialization'] = '10000CNY empty; known target on initial formation; retain original global schedule'
+    receipt['initialization'] = f'{adapter.initial_cash:g}CNY empty; known target on initial formation; retain original global schedule'
     details = {**full['details'],'receipt':receipt,'decisions':decisions}
     adapter.preflight(targets,details)
     result.update(adapter=adapter,targets=targets,details=details,sessions=sessions)

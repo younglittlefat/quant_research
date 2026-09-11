@@ -11,6 +11,10 @@ account = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(account)
 
 
+def legacy_replay(*args, **kwargs):
+    return account.replay(*args,initial_cash=10000.,**kwargs)
+
+
 def market():
     dates = pd.bdate_range('2024-11-27', periods=6).strftime('%Y-%m-%d').tolist()
     quotes = pd.DataFrame({'trade_date': dates, 'ts_code': 'TEST.SH', 'open': 10., 'close': 10.,
@@ -26,8 +30,8 @@ def rule(day, portfolio):
 
 def test_minimum_fee_cash_and_delay_are_stateful():
     dates, quotes = market()
-    one, _ = account.replay(quotes, [], dates, rule)
-    two, _ = account.replay(quotes, [], dates, rule, delay=2)
+    one, _ = legacy_replay(quotes, [], dates, rule)
+    two, _ = legacy_replay(quotes, [], dates, rule, delay=2)
     assert one['fills'].iloc[0].fill_quantity == 900
     assert one['fills'].iloc[0].cost == 5.
     assert two['fills'].iloc[0].trade_date == dates[2]
@@ -42,10 +46,10 @@ def test_order_crossing_split_is_cancelled_and_odd_lot_is_retained():
     dates, quotes = market()
     event = {'symbol': 'TEST.SH', 'kind': 'split', 'ex_date': dates[2],
              'share_ratio': '1.117385865', 'rounding': 'floor_integer'}
-    tables, _ = account.replay(quotes, [event], dates, rule, delay=2)
+    tables, _ = legacy_replay(quotes, [event], dates, rule, delay=2)
     assert tables['fills'].iloc[0].reason == 'cancel_pre_split_quantity'
     assert tables['fills'].iloc[1].fill_quantity == 0
-    tables, _ = account.replay(quotes, [event], dates, rule)
+    tables, _ = legacy_replay(quotes, [event], dates, rule)
     assert tables['positions'].query('trade_date == @dates[2]').iloc[0].position_after == 1005
 
 
@@ -55,7 +59,7 @@ def test_dividend_post_split_entitlement_uses_actual_record_holdings():
         'ex_date': dates[3], 'pay_date': dates[4], 'cash_per_share': .1292,
         'entitlement_basis': {'status': 'confirmed', 'effective_date': dates[3],
                                'ratio': '2.5', 'rounding': 'ceiling_integer'}}
-    tables, _ = account.replay(quotes, [event], dates, rule)
+    tables, _ = legacy_replay(quotes, [event], dates, rule)
     assert tables['daily_account'].iloc[3].receivables == pytest.approx(900*2.5*.1292)
     assert tables['daily_account'].iloc[4].settlement_cashflow == pytest.approx(900*2.5*.1292)
 
@@ -63,32 +67,32 @@ def test_dividend_post_split_entitlement_uses_actual_record_holdings():
 def test_valuation_only_halt_and_missing_price_cannot_fill():
     dates, quotes = market()
     quotes.loc[1, 'valuation_only'] = True
-    tables, _ = account.replay(quotes, [], dates, rule)
+    tables, _ = legacy_replay(quotes, [], dates, rule)
     assert tables['fills'].iloc[0].fill_quantity == 0
     with pytest.raises((AssertionError, KeyError)):
-        account.replay(quotes.drop(index=1), [], dates, rule)
+        legacy_replay(quotes.drop(index=1), [], dates, rule)
 
 
 def test_independent_audit_rejects_forged_price_and_formation_date():
     dates, quotes = market()
-    tables, _ = account.replay(quotes, [], dates, rule)
+    tables, _ = legacy_replay(quotes, [], dates, rule)
     tables['fills'].loc[0, 'open'] = 1.
     with pytest.raises(AssertionError):
-        account.audit(tables, quotes, [], cost=1.)
-    tables, _ = account.replay(quotes, [], dates, rule)
+        account.audit(tables, quotes, [], cost=1., initial_cash=10000.)
+    tables, _ = legacy_replay(quotes, [], dates, rule)
     tables['fills'].loc[0, 'formation_date'] = dates[1]
     with pytest.raises(AssertionError):
-        account.audit(tables, quotes, [], cost=1.)
+        account.audit(tables, quotes, [], cost=1., initial_cash=10000.)
 
 
 def test_independent_audit_rejects_counterfactual_portfolio_input():
     dates, quotes = market()
-    tables, _ = account.replay(quotes, [], dates, rule)
+    tables, _ = legacy_replay(quotes, [], dates, rule)
     portfolio = json.loads(tables['decisions'].loc[1, 'portfolio_json'])
     portfolio['cash'] = 10000.
     tables['decisions'].loc[1, 'portfolio_json'] = json.dumps(portfolio)
     with pytest.raises(AssertionError):
-        account.audit(tables, quotes, [], cost=1.)
+        account.audit(tables, quotes, [], cost=1., initial_cash=10000.)
 
 
 def test_exact_integer_and_decimal_ceiling_follow_issuer_terms():

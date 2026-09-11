@@ -82,6 +82,8 @@ provider包含entrypoint（path/sha256）、function、config和dependencies引�
 
 request含lane、experiment、window、execution、constraints、data_refs、config和workspace。adapter复用sources、initial_cash、is_fire、preflight、replay、audit接口。冻结Base的provider负责完整官方交易日历，候选的来源/日历必须相同。框架检查目标非负与总仓位，执行普通、成本、延迟三组账户并完整读回，用冻结Base的audit重审，再从daily_equity重算指标，不接受调用者提交的收益汇总。
 
+趋势 lane 的新标准本金为 `src/quant_research/data/trend_backtest.json` 中的100,000元。`capital_validation` 是用户明确改变本金后的同公式历史诊断：引用已完成的父候选、授权和已通过的新资金执行验收，继承原轮次及公式，保留来源、资产、风险、费用和统计门槛。它消耗研究计划额度，但不增加经济机制数，不晋级或消耗未来确认。相同资金/父候选/窗口不得重复运行，基础设施失败需显式修复关系；旧资本只能按冻结合同复现。
+
 qualify(request)接收账户目录/引用、审计和对比，返回checks及limitations。必需检查为point_in_time、execution、capacity、risk_exposure、negative_controls、switching；确认另需shadow。所有附加lane检查也必须通过，例如FIRE提款/储备。真实确认还需有哈希的handoff_refs.shadow、switching、rollback。缺校验或有失败就不具备替代资格；通用收益曲线不能证明这些经济事实。
 
 示例qualify仅在fixture用途接受模拟时点、控制和影子条件，拒绝真实用途。现有五lane缺口保留：FIRE需处理必需国债和提款账户，FSTA需整手/税/事前容量，中大盘需区分多头与真正市场中性并重建目标Base。选定试点后接真实provider与资格，不能宣称本版已修好全部市场引擎。

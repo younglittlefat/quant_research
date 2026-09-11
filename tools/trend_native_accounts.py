@@ -9,6 +9,7 @@ import zipfile
 import pandas as pd
 
 from trend_account import replay
+from quant_research.lanes.capital import initial_cash_for
 from trend_native_runtime import STRATEGY, cached_scans, config_for, load_engine, normalize, read, write
 
 
@@ -47,7 +48,8 @@ def run(runtime_path, output, recovery, vintage, cost, delay):
         print(json.dumps({'phase': 'stateful_account', 'vintage': vintage, 'cost': cost, 'delay': delay,
             'day': day, 'completed': count, 'total': total, 'seconds': time.perf_counter()-start}), flush=True)
     with cached_scans(runtime, vintage):
-        tables, audit = replay(quotes, events, runtime['dates'], decide, cost=cost, delay=delay, progress=progress)
+        tables, audit = replay(quotes, events, runtime['dates'], decide, cost=cost, delay=delay,
+            initial_cash=initial_cash_for('trend_following',runtime.get('initial_cash')),progress=progress)
     for name, frame in tables.items():
         frame.to_parquet(output/(name+'.parquet'), index=False, compression='zstd')
         pd.testing.assert_frame_equal(pd.read_parquet(output/(name+'.parquet')), frame, check_exact=True)
