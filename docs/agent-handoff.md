@@ -1,5 +1,7 @@
 # 研究速查与接手入口
 
+2026-09-11 框架复盘补充：严格完成口径为3个开发诊断、0个完整候选评价，清理仍有5个测试目录／13.84MB。见[产出核查与改进优先级](../reports/aer-cohorts-v1/framework-retrospective.md)。仅文档复盘，未追加预算或实施建议。
+
 2026-09-11 最新：真实 Base 的原30账户和补齐行情后的30账户已核对；A01／A02／A12同风险开发功效均不足，全窗口候选收益N/A。159948停牌来源与估值／禁止开盘成交修复完成，失败预算保留。RESEARCH-RECOVERY-22已完成42账户／294表NAS恢复及新进程同任务验收；原24项预注册预算用尽，中心状态paused、无lease、无待执行试验。最新[研究与来源复盘](../reports/aer-cohorts-v1/source-and-funding-review.md)；先读中心handoff确认lease及最终暂停状态，下文是较早阶段记录。
 
 2026-09-11 当前：A12 同风险信息诊断功效不足（1.91%/5.01%），全窗口候选收益 N/A，已回广域检索；发现并独立补取 501300 的 109 条真实缺失行情，SOURCE-REPLAY-13 逐日前缀重建运行中。原 Base 保留，补齐数据作为额外参照。最新 [研究复盘](../reports/aer-cohorts-v1/research-review.md)及 research-release.json；先读中心 lease，勿重复启动。
