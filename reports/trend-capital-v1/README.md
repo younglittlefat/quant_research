@@ -24,4 +24,4 @@
 
 候选公式、形成日历、20只部署池、七只候选资产、原17个窗口、费用及门槛保持不变。所有账户都重新运行，没有放大旧净值或继承持仓。新本金下目标权重与原父候选精确一致。数据仍为已验收的当前修订历史版本；重叠历史窗口与事后指定资金不构成新样本外，首发数据、功效、容量、未来确认及切换资格仍未完成。
 
-正式状态以中心 `research handoff --lane trend_following --compact` 为准；证据及回读入口见 `evidence-index.json`。本次有界重测完成后暂停，无待执行试验或租约；未修改实盘资金或生产信号。
+正式状态以中心 `research handoff --lane trend_following --compact` 为准；证据及回读入口见 [evidence-index.json](evidence-index.json)，本目录最终可视报告和文本的NAS文件清单见 [artifact_bundle.json](artifact_bundle.json)。本次有界重测已完成并暂停，无待执行试验或租约；未修改实盘资金或生产信号。
