@@ -24,7 +24,8 @@ def test_target_precheck_uses_the_actual_ledger_insufficient_sample_state(tmp_pa
     ledger.direction(direction('D2'))
     ledger.decide({'mode':'focused','direction_id':'D2','reason':'fixture','next_action':'register'})
     plan = trial(ledger, dates)
-    plan.update(kind='diagnostic', stage='development', direction_id='D2')
+    plan.update(kind='diagnostic', stage='development', direction_id='D2',
+                required_instruments={'information': [], 'control': []})
     ledger.plan(plan)
     index = pd.bdate_range(dates['start'], dates['end'])
     targets = pd.DataFrame({'ETF': .5}, index=index)
