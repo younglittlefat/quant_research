@@ -34,8 +34,12 @@ def main():
         details={role:attribute(book)[0] for role,book in books.items()};attributions[c['window_id']]=details
         for role,book in books.items():
             details[role]['slippage_cny']=float(book['fills'].slippage_cost.sum())
-            details[role]['executed_symbols']=sorted(set(book['positions'].ts_code))
+            # The ledger also records zero-balance corporate-action/closed rows.
+            details[role]['held_symbols']=sorted(set(book['positions'].loc[book['positions'].position_after.gt(0),'ts_code']))
             details[role]['filled_orders']=int(book['fills'].fill_quantity.ne(0).sum())
+            if role!='deployed:normal':
+                require(set(details[role]['held_symbols'])<=set(request['trial']['candidate']['config']['symbols']),
+                    'reported candidate/control holdings leave the frozen seven-asset scope')
         require(abs(details['candidate:normal']['total_pnl_cny']-a['total_return']*capital)<1e-6,'attribution differs from paired return')
         qualifications[c['window_id']]=result['qualification']
         if c['cohort']=='recent':
@@ -99,7 +103,18 @@ def main():
     lines+=['','普通四项要求年化增益至少1个百分点、波动与回撤不增加、Sharpe增益至少0.1。三路径及对照进一步检查加压路径及相对现金和去趋势对照的收益。ES、统计功效、首发数据、容量、未来确认及影子切换仍属于正式资格。','',
         '| 窗口 | 旧1万元年化：候选/Base | 新10万元年化：候选/Base | 趋势相对去趋势年化增益 | 未通过的数值项 |',
         '| --- | ---: | ---: | ---: | --- |']
-    for r in rows:lines.append(f"| {r['window_id']} | {pct(r['previous_10000_candidate_annual_return'])}/{pct(r['previous_10000_base_annual_return'])} | {pct(r['candidate_annual_return'])}/{pct(r['base_annual_return'])} | {r['no_trend_annual_gap']*100:.2f}个百分点 | {r['failed_checks'] or '无'} |")
+    def failure_labels(value):
+        if not value:return '无'
+        phases={'normal':'普通','cost':'双倍滑点','delay':'T+2'}
+        metrics={'return':'收益增益','volatility':'波动','drawdown':'回撤','sharpe':'Sharpe增益'}
+        labels=[]
+        for key in value.split(','):
+            if key=='control:cash':labels.append('未胜现金')
+            elif key=='control:no_trend':labels.append('未胜去趋势')
+            else:
+                phase,metric=key.split(':');labels.append(phases[phase]+metrics[metric])
+        return '、'.join(labels)
+    for r in rows:lines.append(f"| {r['window_id']} | {pct(r['previous_10000_candidate_annual_return'])}/{pct(r['previous_10000_base_annual_return'])} | {pct(r['candidate_annual_return'])}/{pct(r['base_annual_return'])} | {r['no_trend_annual_gap']*100:.2f}个百分点 | {failure_labels(r['failed_checks'])} |")
     lines+=['','全部窗口包含重叠，且资金设置是在查看旧结果后由用户指定；本次为同机制的历史资金敏感性比较，不增加独立样本外证据。原1万元结果和失败预算保留。详细Sharpe、费用、仓位、功效及旧/新资金对照见同目录 `cohort-metrics.csv`。','']
     (REPORT/'cohort-review.md').write_text('\n'.join(lines),encoding='utf-8')
     print(frame[['window_id','candidate_annual_return','base_annual_return','candidate_volatility','base_volatility',

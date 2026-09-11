@@ -1,6 +1,6 @@
 # 开发计划与进展
 
-本 worktree 从 2026-09-11 开始执行[趋势跟踪持续研究要求](trend-continuous-requirement.md)。来源验收、原1万元 Base、首个候选及17个独立起账 cohort 已完成，结果见[旧本金比较](../reports/trend-continuous-v1/cohort-review.md)。用户随后将标准回测本金统一为10万元；目前同步资金配置、执行/审计/归因和研究技能，并登记同公式、同17窗口的新资金重测。旧50只来源检查、48只原资本准入和全部失败保留为当时口径，不能直接重标为10万元证据。正式状态通过中心 handoff 恢复。
+本 worktree 从 2026-09-11 开始执行[趋势跟踪持续研究要求](trend-continuous-requirement.md)。原1万元 Base、首个候选及17个独立起账cohort的[旧本金比较](../reports/trend-continuous-v1/cohort-review.md)保留。用户追加的10万元标准化已落实到配置、实际执行、审计、归因、缓存身份及研究技能；资金验收21完成三条原生Base、50来源执行账户、旧96表回归及NAS恢复，重测22完成同公式17窗口/204账户。普通四项10/17、三路径及对照6/17、正式替代0，见[新本金复盘](../reports/trend-capital-v1/README.md)。旧资金与验收20排序检查失败继续保留。正式状态通过中心handoff恢复，本次有界任务结案后暂停。
 
 2026-09-11：当前工作为 adaptive ETF 框架复盘的八项改进，主 agent 实施、验证并本地提交。
 

@@ -1,6 +1,6 @@
 # 研究速查与接手入口
 
-本 worktree 的趋势跟踪任务已在唯一中心 `lane:trend_following` 登记。接手先运行 `research handoff --lane trend_following --compact`。2026-09-11 用户追加要求统一10万元回测并重新比较原17个 cohort；配置见 `src/quant_research/data/trend_backtest.json`，阶段见[趋势记录](../reports/trend-continuous-v1/README.md)。旧1万元全204账户已归档，原结果不覆盖新本金状态。下面的 AER 说明属于另一 lane。
+本 worktree 的趋势跟踪任务已在唯一中心 `lane:trend_following` 登记。接手先运行 `research handoff --lane trend_following --compact`。2026-09-11 用户追加的10万元标准化及原17个cohort/204账户重测已完成；普通四项10/17、三路径及对照6/17、正式替代0，完整[新本金结果与复盘](../reports/trend-capital-v1/README.md)已归档。资金配置见 `src/quant_research/data/trend_backtest.json`。本次有界任务结案后暂停，保留旧1万元账户及所有失败；不要重复执行22或重置预算。下面的 AER 说明属于另一 lane。
 
 2026-09-11。正式状态以 NAS MySQL 为准，Git 是带日期的冻结说明；数据库失败不降级为本地权威。
 
