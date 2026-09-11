@@ -2,7 +2,7 @@
 
 2026-09-11。正式状态以 NAS MySQL 为准，Git 是带日期的冻结说明；数据库失败不降级为本地权威。
 
-最新资格审计后中心为 `paused`，无 lease、无待执行试验，尚无替代部署资格。41 项计划的旧用量、试验、曝光、确认、版本和轮次逐项核对保持不变；剩余 7 个研究计划保留。当前证据不足以进入完整候选评价与未来确认，开盘可成交性也未认证。恢复须有具体的数据／证据增量或已完成数据准入且经济上独立的假设，见[暂停与恢复条件](../reports/aer-qualification-pause.md)。下文 broad_search 是暂停前工作阶段。
+最新中心为 `broad_search`，无 lease、无待执行试验；此前将候选晋级限制扩大为整 lane 暂停已追加纠正，旧证据及消耗保留。42—45 号取得 63 个 PMI 发布版本／819 行，44 号解析失败有独立修复及原扣账。A200 的目标干预为 4／2 次，未生成账户、收益或功效结果。已用 46 项计划（36 工程、10 研究尝试），分配 36／12、剩余 2 个研究计划和 15 次尝试，下一经济轮次 201。7 个 development parent 是机械计数；完整评价 0、未来确认 0/2、部署资格 0。先读[本批复盘及 NAS 验收](../reports/aer-supplier-delivery-review.md)，再读中心状态，不重复运行 25—46 号。下文保留较早阶段记录。
 
 ```powershell
 ./.venv/Scripts/quant-research.exe research handoff --lane adaptive_etf_rotation --compact
