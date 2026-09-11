@@ -1,5 +1,5 @@
 from aer_treasury_calendar_source import Links
-from aer_treasury_html import attachment_links, wire_url
+from aer_treasury_html import attachment_links, wire_url, DocumentMedia
 
 
 def test_mof_attachment_hidden_in_static_script_is_recovered_without_execution():
@@ -29,3 +29,17 @@ def test_observed_chinese_attachment_path_is_encoded_once_without_losing_query()
     assert unquote(urlsplit(actual).path)==urlsplit(raw).path
     assert urlsplit(actual).query=='q=%E5%8F%91%E8%A1%8C&already=%E4%B8%80'
     assert not urlsplit(actual).fragment and wire_url(actual)==actual
+
+
+def test_article_images_exclude_sidebar_ads_and_script_literals():
+    page=DocumentMedia();page.feed('''<img src="logo.png"><div class="xhcj_detail_main">
+      <div><p><img src="plan.png"></p></div><img data-src="plan2.jpg"></div>
+      <div><img src="ad.png"></div><script>var ad='<img src="hidden.jpg">';</script>''')
+    assert page.images==['plan.png','plan2.jpg']
+
+
+def test_wrapper_only_selects_direct_static_pdf_containers():
+    page=DocumentMedia();page.feed('''<iframe src="other.html"></iframe>
+      <object data="calendar.PDF#page=1"></object><embed src="calendar2.pdf?download=1">
+      <script>load('dynamic.pdf')</script>''')
+    assert page.documents==['calendar.PDF#page=1','calendar2.pdf?download=1']

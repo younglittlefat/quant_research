@@ -1,5 +1,6 @@
 """Read MOF's static attachment literal without executing page JavaScript."""
 import re
+from html.parser import HTMLParser
 from urllib.parse import quote, urlsplit, urlunsplit
 from aer_treasury_calendar_source import Links
 
@@ -26,3 +27,24 @@ def wire_url(url):
     return urlunsplit((p.scheme,p.netloc,
         quote(p.path,safe="/%:@-._~!$&'()*+,;="),
         quote(p.query,safe="=&%:@/?-._~!$'()*+,;"),''))
+
+
+class DocumentMedia(HTMLParser):
+    """Extract article images and static document containers without running scripts."""
+    def __init__(self):
+        super().__init__();self.article_div_depth=0;self.images=[];self.documents=[]
+
+    def handle_starttag(self,tag,attrs):
+        a=dict(attrs)
+        if tag=='div':
+            if self.article_div_depth:self.article_div_depth+=1
+            elif 'xhcj_detail_main' in a.get('class','').split():self.article_div_depth=1
+        if tag=='img' and self.article_div_depth:
+            for name in ['src','data-src']:
+                if a.get(name):self.images.append(a[name])
+        if tag in ['iframe','embed','object']:
+            value=a.get('data' if tag=='object' else 'src','')
+            if re.search(r'\.pdf(?:[?#]|$)',value,re.I):self.documents.append(value)
+
+    def handle_endtag(self,tag):
+        if tag=='div' and self.article_div_depth:self.article_div_depth-=1
