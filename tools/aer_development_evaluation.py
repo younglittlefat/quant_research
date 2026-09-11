@@ -103,10 +103,11 @@ def evaluate(ledger, root, out, mandate, providers, plan, control):
             development = {key: metrics(t['daily_equity'].daily_return.to_numpy()) for key, t in tables.items()}
             review = financial_review(tables, control)
         passed = bool(gates) and all(g['passed'] for g in gates.values())
-        status = 'development_admissible' if passed else ('insufficient_effective_sample' if can_run else 'insufficient_target_activity')
+        status = 'development_admissible' if passed else 'insufficient_effective_sample'
         write_json(out/'accounts.json', refs); write_json(out/'native-audits.json', audits)
         write_json(out/'development-metrics.json', development); write_json(out/'development-review.json', review)
         result = {'status': status, 'target_activity': activity, 'gates': gates, 'development_accounts': len(refs),
+            'stop_stage': None if passed else ('native_development' if can_run else 'target_activity'),
             'full_candidate_replay_allowed': passed, 'candidate_full_return': None, 'deployment_qualified': False,
             'next_action': 'Fixed full evaluation only if all unchanged development gates pass; otherwise reflect on the exact mechanism and return to broad search without retuning.'}
         write_json(out/'result.json', result)

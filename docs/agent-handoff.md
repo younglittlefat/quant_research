@@ -7,9 +7,9 @@
 ./.venv/Scripts/quant-research.exe storage search --lane adaptive_etf_rotation --query funding
 ```
 
-用户随后明确要求在 worktree 持续探索并先验证 8000 积分内数据。本次在同一账本有界追加 24 项计划，原消耗和科学门槛未重置。冻结时点为 broad_search，无 lease、无待执行试验：已用 32 项计划（24 工程、8 研究尝试），5 个已复盘开发母方向，完整候选评价 0、未来确认 0/2、review_ready 0，下一经济轮次 199。详情见[本批研究与来源复盘](../reports/aer-data-ready-research-review.md)及[追加依据](adaptive-etf-data-ready-continuation.md)。
+用户随后明确要求在 worktree 持续探索并先验证 8000 积分内数据。本次在同一账本有界追加 24 项计划，原消耗和科学门槛未重置。冻结时点为 broad_search，无 lease、无待执行试验：已用 33 项计划（25 工程、8 研究尝试），5 个已复盘开发母方向，完整候选评价 0、未来确认 0/2、review_ready 0，下一经济轮次 199。详情见[本批研究与来源复盘](../reports/aer-data-ready-research-review.md)、[同指数机会复核](../reports/aer-carrier-feasibility-review.md)及[追加依据](adaptive-etf-data-ready-continuation.md)。
 
-工作区为 `D:/git/quant-research-worktrees/aer-iter197`、分支 `codex/aer-iter197`；中心引用含该工作区的冻结材料。先确认中心身份与 lease，不在原工作区重复运行已完成的 25—32 号脚本，也不删除正式材料或工作区来清理测试文件。
+工作区为 `D:/git/quant-research-worktrees/aer-iter197`、分支 `codex/aer-iter197`；中心引用含该工作区的冻结材料。先确认中心身份与 lease，不在原工作区重复运行已完成的 25—33 号脚本，也不删除正式材料或工作区来清理测试文件。
 
 实际部署 Base 是已核实的 adaptive_etf_rotation_top1 当前规则逐日前缀；原 30 账户与补齐行情后的 30 账户分别保留。精确身份、Cohort 收益风险和限定范围见 [Base 复盘](../reports/aer-cohorts-v1/base-review.md)及[最终研究／来源复盘](../reports/aer-cohorts-v1/source-and-funding-review.md)。A01／A02／A12 均未通过原开发功效门槛，全窗口候选收益为 N/A。
 
