@@ -5,14 +5,14 @@ import math
 from numbers import Real
 import numpy as np
 
-from .contracts import require, required, verify_ref
+from .contracts import require, required, verify_ref, window
 from ..adapters.storage import json_value
 from ..core.experiment import canonical_hash
 
 
 STAGES = {'source_check': 'engineering', 'base_reconciliation': 'engineering',
           'recovery_acceptance': 'engineering', 'development': 'research',
-          'candidate_evaluation': 'research', 'confirmation': 'research'}
+          'candidate_evaluation': 'research', 'historical_validation': 'research', 'confirmation': 'research'}
 
 
 def persistent_value(value):
@@ -85,6 +85,47 @@ def validate_selection(card, workspace):
     require(isinstance(card['history_refs'], list) and bool(card['history_refs']), 'selection needs original history refs')
     for ref in card['history_refs']: verify_ref(ref, workspace)
     persistent_value(card)
+
+
+def validate_historical_validation(payload, state, mandate, workspace):
+    """Allow bounded historical cohort checks without inventing a new formula.
+
+    This is a diagnostic of one already evaluated parent. It cannot change
+    policy/controls/gates, reset the round, or become prospective confirmation.
+    """
+    if payload.get('stage') != 'historical_validation':
+        require(not payload.get('validation_of'), 'validation parent requires historical_validation stage')
+        return None
+    require(payload['kind'] == 'diagnostic', 'historical validation is diagnostic only')
+    required(payload, ['validation_of', 'parent_plan_hash', 'validation_windows',
+                       'validation_contract_ref', 'diagnostic_code_ref', 'diagnostic_question'])
+    parent = state['trials'].get(payload['validation_of'])
+    require(parent is not None and parent['status'] == 'completed' and parent['kind'] == 'replay'
+            and parent.get('evaluation_ref'), 'validation needs a completed fixed parent evaluation')
+    require(payload['parent_plan_hash'] == parent['plan_hash'], 'validation parent plan changed')
+    for field in ['candidate', 'controls', 'experiment']:
+        require(payload.get(field) == parent.get(field), 'historical validation changed parent '+field)
+    previous = state['versions'][parent['version']]['mandate']
+    for field in ['benchmarks', 'criteria', 'statistics', 'constraints', 'execution', 'qualification']:
+        require(mandate.get(field) == previous.get(field), 'historical validation changed comparison '+field)
+    for reference in [payload['validation_contract_ref'], payload['diagnostic_code_ref'], parent['evaluation_ref']]:
+        verify_ref(reference, workspace)
+    require(all(r in payload.get('data_refs', []) for r in parent['data_refs']), 'validation dropped parent source evidence')
+    bounds = window(parent['window'])
+    windows = payload['validation_windows']
+    require(isinstance(windows, list) and windows, 'historical validation needs declared windows')
+    seen = set()
+    for value in windows:
+        start, end = window(value)
+        require(bounds[0] <= start < end <= bounds[1] and (start, end) != bounds,
+                'validation window must be a proper historical subwindow of the parent')
+        require((start, end) not in seen, 'duplicate historical validation window')
+        seen.add((start, end))
+    for old in state['trials'].values():
+        if old.get('validation_of') == payload['validation_of'] and old.get('validation_windows') == windows:
+            require(old.get('outcome', {}).get('status') == 'infrastructure_failure' and payload.get('repair_of') == old['trial_id'],
+                    'historical validation windows already registered')
+    return parent
 
 
 def validate_reflection(trial, mandate, reflection):

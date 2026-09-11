@@ -6,7 +6,8 @@
 
 ## 工作阶段、检查与恢复
 
-- 新真实计划必须提供 `stage`：`source_check`、`base_reconciliation`、`recovery_acceptance` 属工程；`development`、`candidate_evaluation`、`confirmation` 属研究。候选／控制 provider 不能放入工程计划。开发研究同样冻结 Experiment、provider、数据与选题卡，不能利用 diagnostic 绕开历史查重。
+- 新真实计划必须提供 `stage`：`source_check`、`base_reconciliation`、`recovery_acceptance` 属工程；`development`、`candidate_evaluation`、`historical_validation`、`confirmation` 属研究。候选／控制 provider 不能放入工程计划。开发研究同样冻结 Experiment、provider、数据与选题卡，不能利用 diagnostic 绕开历史查重。
+- `historical_validation` 只允许 diagnostic：必须引用已完成固定评价的父 trial／plan_hash，候选、控制和 Experiment 完全相同，Base、来源证据、风险收益标准、统计计划和执行规则不变。逐窗口边界及初始化规则先冻结；窗口必须是父样本的真子区间，重复窗口仅可显式修复基础设施失败。消耗研究计划和实际资源，继承原经济轮次，不成为新机制或未来确认，也不自动晋级。它用于独立起账的历史 cohort 验证；禁止把净值切片冒充重新起账。
 - `budget.trials` 仍统计全部计划。可选 `plan_allocation` 在总額内分配 `engineering/research` 上限；attempt、计算、数据、存储及确认限制仍共用。版本修订保留旧消耗，没有分类证据的旧计划保守占用子额度。补分类不退款、不重置总数。
 - 真实研究的 `selection_card` 包含 `history_refs/history_application/mechanism_difference/data_availability/matched_controls/observations/active_risk_assumptions/effect_threshold/power_method/falsifier/stop_condition`；`effect_threshold` 必须等于 mandate 的最低年化改善门槛，匹配控制以 `controls` provider 字典冻结。经济新颖性仍需读原文判断。
 - `research preflight --lane LANE` 只读核对运行环境、代码和 Base。`research source-preflight --lane LANE --input request.json` 接受冻结 provider 与准备请求，返回来源回执；它只读取已有输入。真实 provider 有未解释的执行输入缺口时，通用执行入口在账户计算前拒绝。需要网络的数据补录必须另行预注册。
