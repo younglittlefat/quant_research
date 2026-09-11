@@ -57,7 +57,7 @@ def direction(key='D1'):
 
 def trial(ledger, dates, key='T1', instrument='ALPHA', kind='replay'):
     state = ledger.status()['state']; m = ledger.mandate(state)
-    return {'trial_id':key,'direction_id':'D1','kind':kind,'window':dates,
+    result = {'trial_id':key,'direction_id':'D1','kind':kind,'window':dates,
         'expected':'lower-risk excess return','falsifier':'no excess after costs','memory_application':'fixture scoped only',
         'resources':{'seconds':30,'data_calls':0,'storage_bytes':10000000},
         'data_refs':[{'path':'prices.csv','sha256':file_hash(ledger.workspace/'prices.csv')}],
@@ -68,6 +68,9 @@ def trial(ledger, dates, key='T1', instrument='ALPHA', kind='replay'):
             'timing':'prior decision next open','universe':'synthetic ETF','comparison':'frozen research champion',
             'historical_delta':'new synthetic fixture','holding_sessions':20,'minimum_effect':.01,
             'max_volatility_increment':0.,'max_drawdown_increment':0.,'evidence_stage':'confirmatory' if kind=='confirmation' else 'exploratory'}}
+    if kind == 'diagnostic':
+        result.pop('candidate'); result.pop('experiment')
+    return result
 
 
 def reflection(key='T1'):
@@ -293,6 +296,7 @@ def test_insufficient_sample_is_inconclusive_and_not_negative(tmp_path):
 def test_explicit_infrastructure_repair_keeps_economic_round(tmp_path):
     ledger,_,dates=setup_case(tmp_path);original=trial(ledger,dates);ledger.plan(original)
     lease=ledger.claim('T1',owner='tester');ledger.fail(lease['token'],kind='implementation',reason='provider bug')
+    ledger.reflect(reflection())
     ledger.decide({'mode':'focused','direction_id':'D1','reason':'repair implementation','next_action':'register repaired attempt'})
     repaired={**deepcopy(original),'trial_id':'fixed','experiment':{**original['experiment'],'item_id':'fixed'},
         'repair_of':'T1','repair_reason':'verified provider correction','repair_refs':original['data_refs']}

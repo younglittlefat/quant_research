@@ -110,6 +110,8 @@ def validate_mandate(mandate, workspace):
         require(number(mandate['budget'].get(name)), 'invalid budget', resource=name)
         if name != 'seconds': require(type(mandate['budget'][name]) is int, 'count budgets must be integers', resource=name)
     require(mandate['budget']['trials'] >= 1 and mandate['budget']['attempts'] >= 1, 'empty research budget')
+    from .workflow import validate_allocation
+    validate_allocation(mandate)
     canonical_hash(mandate)
 
 

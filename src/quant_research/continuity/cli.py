@@ -9,12 +9,13 @@ from ..adapters.storage import read_json
 def configure(sub):
     p = sub.add_parser('research', help='Persistent single-lane research decisions and fixed evaluation')
     p.add_argument('action', choices=['init','revise','direction','decide','converge','plan','claim','heartbeat',
-        'finish','fail','abandon','reflect','expose','seal-data','recover','import-history','run','status','handoff','learn'])
+        'finish','fail','abandon','reflect','expose','seal-data','recover','import-history','run','status','handoff','learn','preflight'])
     target = p.add_mutually_exclusive_group(required=True)
     target.add_argument('--ledger', type=Path, help='SQLite engineering fixture only')
     target.add_argument('--lane', help='Shared MySQL research lane')
     p.add_argument('--workspace', type=Path, default=Path('.'))
     p.add_argument('--input', type=Path)
+    p.add_argument('--compact', action='store_true', help='One-page handoff; full state remains authoritative')
 
 
 def dispatch(args):
@@ -25,7 +26,8 @@ def dispatch(args):
         import os
         os.environ['QR_STORAGE_BACKEND'] = 'offline'
         ledger = ResearchLedger(args.ledger, workspace=args.workspace)
-    if args.action in ['status','handoff']: return getattr(ledger,args.action)()
+    if args.action == 'handoff': return ledger.handoff(compact=args.compact)
+    if args.action in ['status', 'preflight']: return getattr(ledger,args.action)()
     require(args.input is not None, 'this action requires --input JSON')
     data = read_json(args.input)
     if args.action == 'init': result = ledger.create(data)
