@@ -22,7 +22,11 @@ def main():
     results=read_json(verify_ref(latest['finding']['results_ref'],ROOT))
     require_count=len(results)
     assert require_count==17 and latest['finding']['execution_status']=='completed'
-    rows=[];attributions={}
+    rows=[];attributions={};lot_checks=[]
+    runtime=read_json(verify_ref(read_json(Path(latest['root'])/'request.json')['runtime_ref'],ROOT))
+    quotes=pd.read_parquet(verify_ref(runtime['sources']['quotes'],ROOT))
+    quotes['trade_date']=pd.to_datetime(quotes.trade_date).dt.strftime('%Y-%m-%d')
+    quotes=quotes.set_index(['trade_date','ts_code'])
     for result in results:
         c=result['cohort'];normal=result['comparisons']['deployed']['normal']
         a,b=normal['candidate'],normal['control']
@@ -32,6 +36,14 @@ def main():
                for role in ['candidate:normal','deployed:normal','control:no_trend:normal']}
         details={role:attribute(book)[0] for role,book in books.items()}
         attributions[c['window_id']]=details
+        if c['cohort']=='recent':
+            targets=books['candidate:normal']['targets'];first=targets.formation_date.min()
+            for target in targets[targets.formation_date.eq(first)].itertuples():
+                close=float(quotes.loc[(str(first),target.ts_code),'close'])
+                shares=int(target.target_weight*10000/close//100)*100
+                lot_checks.append({'cohort':c['window_id'],'formation_date':str(first),'ts_code':target.ts_code,
+                    'target_weight':target.target_weight,'raw_close':close,'target_cash':target.target_weight*10000,
+                    'one_lot_value':100*close,'whole_lot_target_shares':shares,'ticket_meets_500':shares*close>=500})
         normal_four=all(result['numeric_checks'][k] for k in ['normal:return','normal:volatility','normal:drawdown','normal:sharpe'])
         raw_dominance=normal['annual_return_gap']>0 and normal['volatility_increment']<=0 and normal['drawdown_increment']<=0
         rows.append({'window_id':c['window_id'],'cohort':c['cohort'],'start':c['start_date'],'end':c['end_date'],
@@ -56,6 +68,7 @@ def main():
     review_root=OUT/'reviews/TREND-COHORT-VALIDATION-19';review_root.mkdir(parents=True,exist_ok=True)
     write_json(review_root/'cohort-attribution.json',attributions)
     write_json(review_root/'cohort-summary.json',rows)
+    write_json(review_root/'initial-lot-feasibility.json',lot_checks)
     frame.to_csv(review_root/'cohort-metrics.csv',index=False,encoding='utf-8')
     groups=[]
     for group,f in frame.groupby('cohort',sort=False):
@@ -81,6 +94,19 @@ def main():
     for r in rows:
         lines.append(f"| {r['window_id']} | {r['start']}—{r['end']} | {pct(r['candidate_total_return'])} | {pct(r['base_total_return'])} | {pct(r['candidate_annual_return'])} | {pct(r['base_annual_return'])} | {pct(r['candidate_volatility'])}/{pct(r['base_volatility'])} | {pct(r['candidate_drawdown'])}/{pct(r['base_drawdown'])} | {'通过' if r['three_paths_and_controls'] else '未通过'} |")
     lines += ['', '这些是选择候选后进行的历史稳健性验证，窗口之间存在重叠，不是17个独立经济机制，也不是未来样本外。完整替代资格仍为0。全窗口优势、某一 cohort 优势与通过完整替代合同是不同结论，均分别保存。',
+        '', '普通四项通过的10个窗口：full_supported；official_four 的02／03／04；nonoverlap 的06／07／09／10；recent_bridge 和 v1_recent。加入成本、延后及对照后，仅剩6个：full_supported；official_four 的02／03；nonoverlap 的06／09／10。',
+        '', '不能省略的失败：wf_01 及 nonoverlap_01／02／03 的普通波动高于 Base；nonoverlap_04 虽然少亏且波动/回撤更低，但亏于现金且 Sharpe 改善不足；nonoverlap_05 收益落后；nonoverlap_08 收益和回撤同时落后。wf_04、nonoverlap_07 及两个近期窗口虽胜过 Base，却不能胜过去掉趋势的对照。',
+        '', '全历史窗口的原因分解（均为净账户结果，不能解释为完整因果分解）：',
+        '', '| 账户 | 年化收益 | 平均实际仓位 | 佣金 |',
+        '| --- | ---: | ---: | ---: |',
+        '| 实际每日 Base | -4.05% | 16.46% | 1805元 |',
+        '| 七资产去趋势对照 | 2.88% | 39.71% | 165元 |',
+        '| 七资产长期趋势候选 | 4.69% | 37.70% | 460元 |',
+        '', '去趋势对照已经形成了相对 Base 的大部分差额；在相同资产、风险规则和执行粒度下，加上趋势条件再增加约1.81个百分点年化。趋势候选的佣金比去趋势对照高，不能把趋势增量解释成进一步降低交易费用。候选比 Base 少付1345元佣金，而其净利润差额为4531.46元；两者是账目描述，不能把佣金差直接视为独立的可交易策略。',
+        '', '候选全历史净利润2632.29元，其中黄金974.42元、日经675.16元，合计62.67%；有色372.68元、豆粕222.91元、沪深300为203.84元、能源化工155.80元、恒生27.48元。候选实际仓位高于 Base，但其资产组合的实际波动和回撤更低；不能将优势归为“比 Base 更轻仓”。',
+        '', '胜出阶段的驱动也不同：2022年度窗口净利润345.82元，豆粕贡献466.06元并抵消其他损失；2023年度窗口净利润285.95元，日经和黄金合计465.12元。nonoverlap_08 的亏损集中在豆粕、能源化工及有色，分别为-138.46／-108.06／-58.88元。该阶段不能用全历史黄金盈利掩盖。',
+        '', '近期独立起账暴露实际配置门槛。2025-12-01 黄金目标497.08元，但一手916.10元；日经取整后的200股只有365.60元，低于500元最低订单额。2026-04-09 首次形成时，七只目标按整手取整后都达不到最低订单条件；之后才有部分资产形成实际持仓。两个近期窗口候选均只持有过恒生、有色和豆粕。该限制已真实进入账户，不能用名义七资产权重解释为实际七资产分散，也不能将早期账户继承的持仓当作近期空仓可买入。',
+        '', 'recent_bridge 候选累计2.30%，去趋势对照4.75%；主要差额来自对照的能源化工盈利177.00元及更少的恒生损失。v1_recent 候选累计1.6502%，去趋势对照1.6630%，趋势条件没有提供正增量。全历史1个百分点年化效果的规划功效约9.13%，仍低于80%；这些历史窗口不会补成未来确认。',
         '', f"细项、成本和归因的 NAS 清单 SHA256：`{bundle['sha256']}`。",'']
     (REPORT/'cohort-review.md').write_text('\n'.join(lines),encoding='utf-8')
     frame.to_csv(REPORT/'cohort-metrics.csv',index=False,encoding='utf-8')
