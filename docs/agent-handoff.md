@@ -2,7 +2,7 @@
 
 2026-09-11。正式状态以 NAS MySQL 为准，Git 是带日期的冻结说明；数据库失败不降级为本地权威。
 
-最新中心为 `broad_search`，无 lease、无待执行试验；此前将候选晋级限制扩大为整 lane 暂停已追加纠正，旧证据及消耗保留。42—45 号取得 63 个 PMI 发布版本／819 行，44 号解析失败有独立修复及原扣账。A200 的目标干预为 4／2 次，未生成账户、收益或功效结果。已用 46 项计划（36 工程、10 研究尝试），分配 36／12、剩余 2 个研究计划和 15 次尝试，下一经济轮次 201。7 个 development parent 是机械计数；完整评价 0、未来确认 0/2、部署资格 0。先读[本批复盘及 NAS 验收](../reports/aer-supplier-delivery-review.md)，再读中心状态，不重复运行 25—46 号。下文保留较早阶段记录。
+最新中心为 `broad_search`，无 lease、无待执行试验。47／48 号核验贷款六个共有字段和 62 个月变化量；原住户期限字段缺失保留，累计差额不冒充精确未修订月度首发。A201 完成六个开发账户，普通年化 −1.647%，低于 Base +0.624% 和控制 −0.963%，四比较功效未过，全窗口 N/A。基于该数据增量，同账本依持续授权追加 4 个计划；已用 49 项（38 工程、11 研究尝试），分配 39／13，剩余 3 项（工程 1、研究 2）和 12 次尝试，下一轮 202。8 个 development parent 是机械计数；完整评价 0、未来确认 0/2、部署资格 0。先读[贷款来源及 A201 复盘](../reports/aer-credit-investment-review.md)，再读中心状态，不重复运行 25—49 号。A200 的目标干预不足和此前暂停范围更正见[上一批](../reports/aer-supplier-delivery-review.md)，所有旧消耗保留。下文为较早阶段。
 
 ```powershell
 ./.venv/Scripts/quant-research.exe research handoff --lane adaptive_etf_rotation --compact

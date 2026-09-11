@@ -1,6 +1,6 @@
 # Quant Research 工作契约
 
-2026-09-11 最新：已纠正整lane暂停范围并恢复broad_search，候选资格限制保留。42—45号从已有原始发布页核验63个PMI发布版本／819行；44号解析失败及扣账保留。A200只有4／2次目标干预，账户、收益及功效未计算。已用46计划（36工程／10研究尝试），剩余2研究计划，无lease、无待执行试验，下一经济轮201。先读[本批复盘](reports/aer-supplier-delivery-review.md)和中心handoff，不重复运行25—46号。目标未达成；以下为较早冻结阶段。
+2026-09-11 最新：47／48号已核验贷款六个共有字段及62个月变化量，原八字段缺口保留。A201完成6个开发账户，普通年化−1.647%低于Base+0.624%与控制−0.963%，四项功效均未通过，全窗口N/A。同账本依持续授权追加4个计划，已用49（38工程／11研究尝试），剩余3（工程1／研究2）；broad_search，无lease、无待执行试验，下一经济轮202。先读[贷款来源与A201复盘](reports/aer-credit-investment-review.md)和中心handoff，不重复运行25—49号。A200及旧失败保留，目标未达成；以下为较早冻结阶段。
 
 2026-09-11 最新：worktree `codex/aer-iter197` 沿用同一 NAS MySQL 账本，原24项消耗未重置。43载体在设计前已完成数据准入。A197无干预，A198与新增A199的普通开发收益均低于真实Base、四比较功效不足，全窗口候选收益N/A。冻结时点41计划（32工程／9研究尝试）、6开发母方向、0完整评价，broad_search、无lease、无待执行试验，下一经济轮200；先读中心handoff核实，不重复运行25—41号。见[本批研究复盘](reports/aer-data-ready-research-review.md)与[A199复盘](reports/aer-continuous-information-review.md)。[同指数复核](reports/aer-carrier-feasibility-review.md)、[来源及识别能力复核](reports/aer-evidence-feasibility-review.md)、[PCF准入检查](reports/aer-pcf-source-review.md)和[商品来源核对](reports/aer-commodity-source-review.md)的失败边界继续有效；商品R07尚无完整准入。未来确认0/2，部署资格0。
 
