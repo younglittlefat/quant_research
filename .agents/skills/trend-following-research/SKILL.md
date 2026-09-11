@@ -7,7 +7,7 @@ description: Operate the quant-research trend_following lane, including source a
 
 Recover the global NAS MySQL lane with `research handoff --lane trend_following --compact`; use `storage search --lane trend_following` before proposing or reopening a mechanism. Read `docs/agent-handoff.md` and the matching evidence, not a local result directory as current authority.
 
-New standard backtests use **CNY 100,000**, zero initial positions, for every candidate, deployed-policy replay, matched control and cohort. Read `src/quant_research/data/trend_backtest.json` and `docs/trend-continuous-requirement.md`. Pass the declared cash into the actual engine and independent audit; bind it to account identity, reporting and switching-cost calculations.
+New standard backtests use **CNY 100,000**, zero initial positions, for every candidate, deployed-policy replay, matched control and cohort. Read `src/quant_research/data/trend_backtest.json`, `docs/trend-continuous-requirement.md` and `docs/trend-capital-usage.md`. Pass the declared cash into the actual engine and independent audit; bind it to account identity, reporting and switching-cost calculations.
 
 Each original cohort starts independently. Retain the original formula, formation clock, fees, integer lots, minimum ticket and gates when comparing a capital change. Rerun stateful production decisions using the new account's balances; multiplying an old NAV or importing another cohort's holdings is invalid.
 
