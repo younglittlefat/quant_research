@@ -23,8 +23,9 @@ ROOT=Path(__file__).resolve().parents[1]
 OLD=ROOT/'artifacts/trend-continuous-v1'
 OUT=ROOT/'artifacts/trend-capital-v1'
 LEGACY=Path('D:/git/backtesting/.worktrees/trend-capital-100k')
-TRIAL='TREND-CAPITAL-ADMISSION-20'
-DIRECTION='trend-capital-100k-execution-admission'
+TRIAL='TREND-CAPITAL-ADMISSION-21'
+DIRECTION='trend-capital-100k-execution-admission-repair'
+REPAIR='TREND-CAPITAL-ADMISSION-20'
 PARENT='TREND-CROSSASSET-18'
 IMPLEMENTATION=['trend_account.py','trend_native_runtime.py','trend_native_accounts.py',
     'trend_provider.py','trend_qualification.py','trend_execution_admission.py','trend_capital_admission.py']
@@ -98,6 +99,20 @@ def verify_scan_reuse(runtime_path):
     print('Fresh native scan checks match the explicitly copied cache.',flush=True)
 
 
+def assert_economic_parity(new,old):
+    """Target rows have a date/symbol key; persisted JSON sorts dictionary keys."""
+    require(set(new)==set(old),'account table inventory differs')
+    for name,frame in old.items():
+        actual=new[name]
+        if name=='targets':
+            keys=['formation_date','ts_code']
+            require(not frame.duplicated(keys).any() and not actual.duplicated(keys).any(),
+                    'target comparison needs unique date/symbol keys')
+            frame=frame.sort_values(keys).reset_index(drop=True)
+            actual=actual.sort_values(keys).reset_index(drop=True)
+        pd.testing.assert_frame_equal(actual,frame,check_exact=True)
+
+
 def old_capital_parity(root,state,runtime):
     parent=state['trials'][PARENT]
     original=verify_ref(parent['evaluation_ref'],ROOT).parent
@@ -118,9 +133,10 @@ def old_capital_parity(root,state,runtime):
         scoped_quotes=quotes[quotes.ts_code.isin(symbols)]
         scoped_events=[e for e in events if e['symbol'] in symbols]
         new,_=replay(scoped_quotes,scoped_events,dates,decision,initial_cash=capital,cost=float(contract.cost),delay=int(contract.delay))
-        for name,frame in old.items():pd.testing.assert_frame_equal(new[name],frame,check_exact=True)
+        assert_economic_parity(new,old)
         records.append({'account_role':role,'tables':len(old),'status':'exact_match','source_account':reference})
-    write_json(root/'old-capital-parity.json',{'status':'passed','initial_cash':10000.,'accounts':records})
+    write_json(root/'old-capital-parity.json',{'status':'passed','initial_cash':10000.,'accounts':records,
+        'comparison':'Exact values in all8 tables; targets aligned by unique formation_date/ts_code, other7 tables retain exact row order.'})
     print('All12 old-capital accounts match across96 tables with the explicit historical cash.',flush=True)
 
 
@@ -161,6 +177,7 @@ def main():
     OUT.mkdir(parents=True,exist_ok=True)
     ledger=MySQLResearchLedger('trend_following',workspace=ROOT);state=ledger.status()['state']
     require(state['lease'] is None and TRIAL not in state['trials'],'inspect existing capital admission; do not duplicate it')
+    require(state['trials'][REPAIR]['outcome']['status']=='infrastructure_failure', 'repair needs the preserved implementation failure')
     settings=trend_backtest_settings();capital=float(settings['initial_cash'])
     legacy=read_json(LEGACY/'config/trend_backtest_capital.json')
     require(all(legacy[k]==settings[k] for k in ['lane','currency','initial_cash','initial_positions','version']),'repository capital configurations differ')
@@ -186,12 +203,17 @@ def main():
         'data_status':'available','first_falsifier':'Any old-capital parity, new-capital account, source hash or stored-capital discrepancy blocks comparison.',
         'priority_reason':'Explicit user capital change must reach executable native accounts before same-cohort economics.',
         'memory_query':'capital','memory_application':'Preserve all old10000-CNY failures and17-cohort results. Funding sensitivity is not an independent alpha mechanism.',
-        'history_refs':[ref(history/'capital.json'),ref(history/'deployment.json')]})
+        'history_refs':[ref(history/'capital.json'),ref(history/'deployment.json')],
+        'parent_mechanism':state['trials'][REPAIR]['direction_id'],
+        'reopening':{'reason':'Repair target table comparison order only; retain exact values, all other table order and the failed reservation.',
+                     'evidence_refs':[ref(OUT/'target-parity-repair.json')]}})
     ledger.decide({'mode':'focused','direction_id':DIRECTION,'reason':'The user authorized100000-CNY backtests; validate the capital-aware engine with unchanged sources.',
         'next_action':'Run full native Base normal/cost/delay, old-capital parity, per-instrument source transports and NAS restoration; then install the100000-CNY mandate.'})
     dependencies=[ref(ROOT/'tools'/name) for name in IMPLEMENTATION]+[ref(TREND_CAPITAL_CONFIG),
         ref(ROOT/'src/quant_research/lanes/capital.py'),old_runtime_ref,previous['data_admission_ref'],ref(OUT/'capital-requirement.md'),ref(OUT/'legacy-capital-config.json')]
     ledger.plan({'trial_id':TRIAL,'direction_id':DIRECTION,'kind':'diagnostic','stage':'base_reconciliation',
+        'repair_of':REPAIR,'repair_reason':'Align targets by unique date/symbol keys after canonical JSON key serialization; compare every value exactly.',
+        'repair_refs':[ref(OUT/'target-parity-repair.json')],
         'window':parent['window'],'expected':'Declared100000-CNY native portfolios and source transports reconcile while explicit10000-CNY accounts remain exactly reproducible.',
         'falsifier':'Changed fixed signal, old economic table, source identity, capital mismatch, cash/share balance or unexecuted capital transport blocks admission.',
         'resources':{'seconds':3600.,'data_calls':0,'storage_bytes':805306368},
