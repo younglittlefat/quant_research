@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+2026-09-11 最终资格复核：中心已暂停，无lease、无待执行试验，目标未达成。原开发功效、开盘成交证据及至少252个预注册后未来交易日的要求仍未满足。41项消耗与剩余7个研究计划保留，未重置预算。先读[阻塞与恢复条件](reports/aer-qualification-pause.md)及中心handoff；下段broad_search为暂停前阶段。
+
 2026-09-11 最新：worktree `codex/aer-iter197` 沿用同一 NAS MySQL 账本，原24项消耗未重置。43载体在设计前已完成数据准入。A197无干预，A198与新增A199的普通开发收益均低于真实Base、四比较功效不足，全窗口候选收益N/A。冻结时点41计划（32工程／9研究尝试）、6开发母方向、0完整评价，broad_search、无lease、无待执行试验，下一经济轮200；先读中心handoff核实，不重复运行25—41号。见[本批研究复盘](reports/aer-data-ready-research-review.md)与[A199复盘](reports/aer-continuous-information-review.md)。[同指数复核](reports/aer-carrier-feasibility-review.md)、[来源及识别能力复核](reports/aer-evidence-feasibility-review.md)、[PCF准入检查](reports/aer-pcf-source-review.md)和[商品来源核对](reports/aer-commodity-source-review.md)的失败边界继续有效；商品R07尚无完整准入。未来确认0/2，部署资格0。
 
 较早阶段：真实 Base 的原30账户和补齐行情后的30账户已核对；A01／A02／A12同风险开发功效均不足。159948停牌来源与估值／禁止开盘成交修复完成，失败预算保留。RESEARCH-RECOVERY-22已完成42账户／294表NAS恢复及新进程同任务验收；原24项耗尽暂停历史见[研究与来源复盘](reports/aer-cohorts-v1/source-and-funding-review.md)，不能被新预算覆盖。

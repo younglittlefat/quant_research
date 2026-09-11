@@ -2,6 +2,8 @@
 
 2026-09-11。正式状态以 NAS MySQL 为准，Git 是带日期的冻结说明；数据库失败不降级为本地权威。
 
+最新资格审计后中心为 `paused`，无 lease、无待执行试验，尚无替代部署资格。41 项计划的旧用量、试验、曝光、确认、版本和轮次逐项核对保持不变；剩余 7 个研究计划保留。当前证据不足以进入完整候选评价与未来确认，开盘可成交性也未认证。恢复须有具体的数据／证据增量或已完成数据准入且经济上独立的假设，见[暂停与恢复条件](../reports/aer-qualification-pause.md)。下文 broad_search 是暂停前工作阶段。
+
 ```powershell
 ./.venv/Scripts/quant-research.exe research handoff --lane adaptive_etf_rotation --compact
 ./.venv/Scripts/quant-research.exe storage search --lane adaptive_etf_rotation --query funding

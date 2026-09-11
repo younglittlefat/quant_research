@@ -1,5 +1,7 @@
 # 开发计划与进展
 
+2026-09-11 资格复核后：中心已暂停，目标未实现。当前没有通过完整评价准入的候选，实际开盘证据和至少252个预注册后未来交易日尚缺。已有研究、资源消耗与剩余额度保留；按[明确恢复条件](../reports/aer-qualification-pause.md)接续，不靠重复旧变体推进计数。以下保留本次已完成工作。
+
 2026-09-11：当前工作为 adaptive ETF 的 worktree 持续研究，主 agent 独立实施。设计前数据准入、A197／A198 开发结果、失败修复和工程进化见[本批研究复盘](../reports/aer-data-ready-research-review.md)。当前尚无可替代部署策略的候选。
 
 需求及阶段验收统一维护在 [framework-hardening.md](framework-hardening.md)，设计依据是[框架复盘实施方案](../reports/aer-cohorts-v1/framework-retrospective.md)。M1 已提交，M2—M4 实现与最终验收见该记录；不在本页重复实验清单或可变测试数字。
