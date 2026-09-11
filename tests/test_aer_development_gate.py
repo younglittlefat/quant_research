@@ -5,12 +5,14 @@ from types import SimpleNamespace
 import importlib.util
 
 import pandas as pd
+import pytest
 
 from quant_research.adapters.storage import file_hash, write_json
 from test_continuity import setup_case, direction, trial
 
 
-def test_target_precheck_uses_the_actual_ledger_insufficient_sample_state(tmp_path, monkeypatch):
+@pytest.mark.parametrize('fail_after_finish', [False, True])
+def test_target_precheck_uses_the_actual_ledger_insufficient_sample_state(tmp_path, monkeypatch, fail_after_finish):
     tool_root = Path(__file__).resolve().parents[1]/'tools'
     monkeypatch.syspath_prepend(str(tool_root))
     spec = importlib.util.spec_from_file_location('aer_development_gate_fixture', tool_root/'aer_development_evaluation.py')
@@ -39,11 +41,21 @@ def test_target_precheck_uses_the_actual_ledger_insufficient_sample_state(tmp_pa
     monkeypatch.setattr(module, 'CentralStore', FixtureArchive)
     providers = {r:deepcopy(plan['candidate']) for r in ['deployed','information','control']}
     out = ledger.workspace/'result'; out.mkdir()
-    result, _, metrics, _ = module.evaluate(ledger, ledger.workspace, out, m, providers, plan, 'control')
-    assert result['status'] == 'insufficient_effective_sample' and result['stop_stage'] == 'target_activity'
-    assert result['development_accounts'] == 0 and not result['full_candidate_replay_allowed'] and metrics == {}
+    if fail_after_finish:
+        def rejected_convergence(*args):
+            raise RuntimeError('injected post-completion convergence rejection')
+        monkeypatch.setattr(ledger, 'converge', rejected_convergence)
+        with pytest.raises(RuntimeError, match='injected post-completion convergence rejection'):
+            module.evaluate(ledger, ledger.workspace, out, m, providers, plan, 'control')
+    else:
+        result, _, metrics, _ = module.evaluate(ledger, ledger.workspace, out, m, providers, plan, 'control')
+        assert result['status'] == 'insufficient_effective_sample' and result['stop_stage'] == 'target_activity'
+        assert result['development_accounts'] == 0 and not result['full_candidate_replay_allowed'] and metrics == {}
     state = ledger.status()['state']
-    assert state['mode'] == 'broad_search' and state['lease'] is None
+    assert state['lease'] is None
     assert state['trials']['T1']['status'] == 'completed'
-    assert state['directions']['D2']['status'] == 'converged_inconclusive'
+    assert state['trials']['T1']['outcome']['finding']['status'] == 'insufficient_effective_sample'
+    if not fail_after_finish:
+        assert state['mode'] == 'broad_search'
+        assert state['directions']['D2']['status'] == 'converged_inconclusive'
     assert state['used']['trials'] == state['used']['attempts'] == 1

@@ -68,7 +68,7 @@ def financial_review(tables, control):
 
 def evaluate(ledger, root, out, mandate, providers, plan, control):
     token = ledger.claim(plan['trial_id'], owner='primary-agent-aer-development', lease_seconds=900)['token']
-    started = time.perf_counter()
+    started = time.perf_counter(); finished = False
     try:
         request = {'lane': mandate['lane'], 'window': plan['window'], 'execution': mandate['execution'],
                    'constraints': mandate['constraints'], 'experiment': plan['experiment'],
@@ -125,6 +125,7 @@ def evaluate(ledger, root, out, mandate, providers, plan, control):
                 'information_clock': 'Formation-close causal information; T+1 first print. Historical source vintages and opening depth are not certified.',
                 'control_findings': {'ref': ref(out/'result.json'), 'comparisons': ['deployed', control]},
                 'failure_boundary': 'All history is exposed; stopped development is not a full-period negative return result and cannot qualify deployment.'})
+        finished = True
         if not passed:
             ledger.converge({'direction_id': plan['direction_id'], 'verdict': 'inconclusive',
                 'reason': status, 'failure_boundary': 'Exact frozen definition and matched controls; no sufficient original development evidence.',
@@ -132,5 +133,6 @@ def evaluate(ledger, root, out, mandate, providers, plan, control):
                 'next_action': 'Read financial or target attribution, preserve this result, and search a materially distinct data-ready proposition.'})
         return result, bundle, development, review
     except Exception as exc:
-        ledger.fail(token, kind='implementation', reason=type(exc).__name__+': '+str(exc))
+        if not finished:
+            ledger.fail(token, kind='implementation', reason=type(exc).__name__+': '+str(exc))
         raise
