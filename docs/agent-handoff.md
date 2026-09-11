@@ -7,9 +7,9 @@
 ./.venv/Scripts/quant-research.exe storage search --lane adaptive_etf_rotation --query funding
 ```
 
-用户随后明确要求在 worktree 持续探索并先验证 8000 积分内数据。本次在同一账本有界追加 24 项计划，原消耗和科学门槛未重置。冻结时点为 broad_search，无 lease、无待执行试验：已用 33 项计划（25 工程、8 研究尝试），5 个已复盘开发母方向，完整候选评价 0、未来确认 0/2、review_ready 0，下一经济轮次 199。详情见[本批研究与来源复盘](../reports/aer-data-ready-research-review.md)、[同指数机会复核](../reports/aer-carrier-feasibility-review.md)及[追加依据](adaptive-etf-data-ready-continuation.md)。
+用户随后明确要求在 worktree 持续探索并先验证 8000 积分内数据。本次在同一账本有界追加 24 项计划，原消耗和科学门槛未重置。冻结时点为 broad_search，无 lease、无待执行试验：已用 34 项计划（26 工程、8 研究尝试），5 个已复盘开发母方向，完整候选评价 0、未来确认 0/2、review_ready 0，下一经济轮次 199。详情见[本批研究与来源复盘](../reports/aer-data-ready-research-review.md)、[同指数机会复核](../reports/aer-carrier-feasibility-review.md)、[来源及识别能力复核](../reports/aer-evidence-feasibility-review.md)及[追加依据](adaptive-etf-data-ready-continuation.md)。
 
-工作区为 `D:/git/quant-research-worktrees/aer-iter197`、分支 `codex/aer-iter197`；中心引用含该工作区的冻结材料。先确认中心身份与 lease，不在原工作区重复运行已完成的 25—33 号脚本，也不删除正式材料或工作区来清理测试文件。
+工作区为 `D:/git/quant-research-worktrees/aer-iter197`、分支 `codex/aer-iter197`；中心引用含该工作区的冻结材料。先确认中心身份与 lease，不在原工作区重复运行已完成的 25—34 号脚本，也不删除正式材料或工作区来清理测试文件。
 
 实际部署 Base 是已核实的 adaptive_etf_rotation_top1 当前规则逐日前缀；原 30 账户与补齐行情后的 30 账户分别保留。精确身份、Cohort 收益风险和限定范围见 [Base 复盘](../reports/aer-cohorts-v1/base-review.md)及[最终研究／来源复盘](../reports/aer-cohorts-v1/source-and-funding-review.md)。A01／A02／A12 均未通过原开发功效门槛，全窗口候选收益为 N/A。
 
@@ -18,6 +18,8 @@
 2026-09-11 后续清理：用户授权将此前保留的五个测试临时目录移至 `D:/quant-research-temp-20260911`，供用户手动删除。搬移及逐文件哈希核验完成，原位置均已移空；[搬移回执](../reports/aer-cohorts-v1/temporary-transfer-20260911.json)与 NAS 清单保留。历史删除拒绝记录仍有效，但不再表示这些目录还留在工程内。
 
 新增 A197 在 609 日无实质干预；A198 有 23／20 次实际干预，但普通开发收益低于 Base，四比较功效均不足。均为 inconclusive，全窗口候选收益 N/A。43 载体已数据准入，未纳入的 7 个载体不能先设计后补数。`storage search` 现在同时召回持续账本中的旧开发失败，读精确定义再提出下一项。
+
+34 号复核保留 iter152 汇总 15 项来源通过与逐项 10 项阻塞的冲突，以精确逐项合同为准；其余 5 项也没有替代资格。A198 原生账户复算确认，按当前噪声假设再加 252 日仍不足以修复开发功效。期权文档积分门槛不等于新数据准入；集合竞价单独权限、历史始于 2025 年，不能认证 2021—2023 开盘容量。不要重跑这些旧定义或把一个短新增窗口当作统计修复。
 
 下一步先确认中心剩余预算和状态。历史首发、严格开盘容量、真实候选完整评价、未来确认和影子／切换资格仍未完成，工程回归不能替代它们。没有新增自动唤醒任务。
 
