@@ -200,31 +200,98 @@ class CentralStore:
 
     def legacy_search(self, *, query='', lane=None, limit=10):
         limit = max(1,min(int(limit),50))
-        where = ['d.logical_name IN (%s,%s,%s)']
-        values = ['summary.json','decision_index.json','artifact_paths/decision_index']
+        names = ['summary.json','decision_index.json','artifact_paths/decision_index',
+            'strategy_contracts.json','strategy_contracts','artifact_paths/strategy_contracts',
+            'research_item_contracts.json','artifact_paths/research_item_contracts',
+            'mechanism_cards.json','mechanism_cards.csv','artifact_paths/mechanism_cards',
+            'artifact_paths/item_mechanism_cards','artifact_paths/retrospective_mechanism_cards',
+            'artifact_paths/contract_specs','artifact_paths/study_contract']
+        where = ['d.logical_name IN ('+','.join(['%s']*len(names))+')']
+        values = list(names)
         if lane:
             where.append('r.strategy_family=%s'); values.append(lane)
+        scope = ' AND '.join(where); scope_values = list(values)
         if query:
-            where.append('(r.title LIKE %s OR d.content_json LIKE %s OR d.content_text LIKE %s)')
-            values.extend(['%'+query+'%']*3)
-        sql = ('SELECT r.run_id,r.strategy_family,r.title,r.status,r.updated_at,d.logical_name,d.sha256,'
-               'd.object_uri,c.normalization_status,c.comparability_cohort_id '
+            # A mechanism identifier's underscores are literal, not SQL wildcards.
+            pattern = '%'+query.lower().replace('!','!!').replace('%','!%').replace('_','!_')+'%'
+            where.append('('+' OR '.join("LOWER("+field+") LIKE %s ESCAPE '!'" for field in
+                ['r.run_id','r.title','d.content_json','d.content_text'])+')')
+            values.extend([pattern]*4)
+        select = ('SELECT r.run_id,r.strategy_family,r.title,r.status,r.updated_at,d.logical_name,d.sha256,'
+               'd.object_uri,c.normalization_status,c.comparability_cohort_id ')
+        joins = (
                'FROM research_artifact_run r JOIN research_artifact_document d ON r.run_id=d.run_id '
-               'LEFT JOIN research_result_run_contract c ON c.run_id=r.run_id WHERE '+ ' AND '.join(where)+
-               ' ORDER BY r.updated_at DESC LIMIT %s')
-        values.append(limit*3)
+               'LEFT JOIN research_result_run_contract c ON c.run_id=r.run_id ')
+        order = ' ORDER BY r.updated_at DESC,r.run_id,d.logical_name'
+        row_limit = limit*len(names)
+        sql = select+joins+'WHERE '+' AND '.join(where)+order+' LIMIT %s'
+        values.append(row_limit+1)
+        external = []; external_count = 0
         with self.connection() as con, con.cursor() as c:
             c.execute(sql,values)
             rows = c.fetchall()
             c.execute('SELECT COUNT(*),MAX(updated_at) FROM research_artifact_run'+(' WHERE strategy_family=%s' if lane else ''), (lane,) if lane else ())
             count, updated = c.fetchone()
+            if query:
+                external_scope = scope+' AND d.content_json IS NULL AND d.content_text IS NULL'
+                c.execute('SELECT COUNT(*) '+joins+'WHERE '+external_scope,scope_values)
+                external_count = c.fetchone()[0]
+                c.execute(select+',d.byte_size '+joins+'WHERE '+external_scope+order+' LIMIT %s',
+                          [*scope_values,512])
+                external = c.fetchall()
+        scan = {'eligible_documents':external_count,'selected_documents':len(external),
+            'verified_objects':0,'verified_bytes':0,'searched_documents':0,'skipped_documents':[],
+            'attempted_object_bytes':0,
+            'document_limit':512,'per_object_byte_limit':1024*1024,'total_byte_limit':16*1024*1024,
+            'all_selected_documents_searched':False,'eligible_scope_complete':False}
+        verified = {}; failures = {}; extra_rows = []
+        for row in external:
+            digest, size = row[6], row[10]
+            if digest not in verified:
+                reason = (failures.get(digest) or ('missing_identity' if not digest else
+                    'unknown_size' if size is None or size < 0 else
+                    'object_byte_limit' if size > scan['per_object_byte_limit'] else
+                    'total_byte_limit' if scan['attempted_object_bytes']+size > scan['total_byte_limit'] else None))
+                if reason is None:
+                    scan['attempted_object_bytes'] += size
+                    try:
+                        path = self.object_path(digest)
+                        check(path.is_file() and path.stat().st_size == size,
+                              'legacy document missing or size differs from archive')
+                        path = self.resolve(digest)
+                        text = path.read_text(encoding='utf-8-sig')
+                        if row[5].endswith('.json') or text.lstrip().startswith(('{','[')):
+                            text = encoded(json.loads(text))
+                    except EvidenceError as exc:
+                        reason = exc.reason
+                    except (UnicodeError,json.JSONDecodeError):
+                        reason = 'unparsed_document'
+                if reason:
+                    failures[digest] = reason
+                    scan['skipped_documents'].append({'run_id':row[0],'logical_name':row[5],
+                        'sha256':digest,'reason':reason})
+                    continue
+                # Evidence gaps remain explicit. Database/network failures propagate;
+                # no document is substituted from a local research directory.
+                verified[digest] = query.casefold() in text.casefold()
+                scan['verified_objects'] += 1; scan['verified_bytes'] += size
+            scan['searched_documents'] += 1
+            if verified[digest]: extra_rows.append(row[:10])
+        scan['all_selected_documents_searched'] = scan['searched_documents'] == len(external)
+        scan['eligible_scope_complete'] = bool(query) and external_count == scan['searched_documents']
         matches = {}
-        for run, family, title, status, at, logical, digest, uri, normalization, cohort in rows:
+        seen = set()
+        for run, family, title, status, at, logical, digest, uri, normalization, cohort in [*rows[:row_limit],*extra_rows]:
+            if (run,logical) in seen: continue
+            seen.add((run,logical))
             entry = matches.setdefault(run,{'run_id':run,'lane':family,'title':title,'status':status,'updated_at':str(at),
                 'source':'backtesting_mysql','normalization_status':normalization,'cohort':cohort,
                 'comparison_allowed':False,'evidence':[]})
             entry['evidence'].append({'logical_name':logical,'sha256':digest,'uri':uri,'document':f'mysql-artifact://{run}/{logical}'})
-        return {'matches':list(matches.values())[:limit], 'registered_runs':count,'latest_run_at':str(updated),
+        ordered = sorted(matches.values(),key=lambda m:(m['updated_at'],m['run_id']),reverse=True)
+        return {'matches':ordered[:limit], 'registered_runs':count,'latest_run_at':str(updated),
+                'searched_logical_names':names,'external_scan':scan,
+                'results_truncated':len(rows)>row_limit or len(matches)>limit,
                 'coverage':'bounded lexical query; unparsed history and absent matches do not establish novelty'}
 
     def legacy_document(self, run, logical):

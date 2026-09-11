@@ -31,6 +31,8 @@ quant-research storage document --run RUN_ID --name decision_index.json
 
 storage search同时返回中心新记忆和旧库命中、旧库登记run数与最近更新时间。它是有界词法检索，不能证明历史全覆盖或机制新颖；命中指标必须核对Base、cohort和原文，不产生跨口径排名。DB不可达直接报错；显式`quant-research --offline memory`只读包内冻结快照，不更新正式状态。
 
+2026-09-11：旧库检索补充策略合同、研究合同和机制卡，不再只查 summary／decision_index。关键词按字面处理，`_`、`%` 不是通配符；外置正文从 NAS 哈希归档验字节后检索。每次最多选择 512 份指定名称文档，单对象 1 MiB、累计尝试对象 16 MiB；同哈希只读一次。`searched_logical_names`、`external_scan` 和 `results_truncated` 给出范围、缺口与截断。缺失／损坏／未解析文档逐项保留，数据库或网络异常仍报错；空关键词只列登记引用，不扫描 NAS。`eligible_scope_complete` 只描述指定外置文档范围，不能证明全历史或同义词覆盖。此次“月末”召回 R12，但仍有 10 份旧文档未在当前 NAS 目录登记，见[历史检索复盘](../reports/aer-history-search-review.md)。
+
 2026-09-11起，指定 `--lane` 的 storage search 另返回 `continuity_context`：已登记 lane 的最新模式、Base/账本身份、阻塞/下一步、预算和最近诊断。该上下文不是关键词命中的策略结论，也不替代原始发布判断；它用于防止仅凭旧冻结报告忽略新的 Base 阻塞。没有 lane 流时为 null，数据库失败不降级。自适应 ETF 已登记真实接入诊断，真实资格仍未通过。
 
 报告中只有旧相对路径时，可先查版本，再按本轮所引哈希读取：
