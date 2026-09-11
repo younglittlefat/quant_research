@@ -11,7 +11,8 @@ def main():
     request_path, output_path = map(Path, sys.argv[1:3])
     specs = json.loads(request_path.read_text(encoding='utf-8'))['requests']
     assert 0 < len(specs) <= 12
-    allowed = {'fund_daily', 'fund_adj', 'fund_div', 'trade_cal', 'etf_basic'}
+    allowed = {'fund_daily', 'fund_adj', 'fund_div', 'trade_cal', 'etf_basic',
+               'etf_sh_cons', 'etf_sz_cons'}
     assert all(s['endpoint'] in allowed and 0 <= s['minimum_points'] <= 8000 for s in specs)
     output_path.mkdir(exist_ok=False)
     sys.path.insert(0, 'D:/git/backtesting')
