@@ -46,6 +46,19 @@ quant-research storage object --sha256 HASH
 
 ## 在backtesting中接手
 
+在隔离 worktree 中开发时，复用虚拟环境只复用解释器和依赖；editable 安装仍可能指向原主目录。2026-09-11 USDA 历史核对中已实际遇到此偏差，原查询和纠正后查询均保留。先显式选择当前 worktree 源码，再核对模块位置；不要仅以当前目录或 Git 分支证明执行了该版本：
+
+```powershell
+$env:PYTHONPATH = 'D:/git/quant-research-worktrees/aer-iter197/src'
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
+& D:/git/quant-research/.venv/Scripts/python.exe -B -c "import quant_research.adapters.central as m; print(m.__file__)"
+& D:/git/quant-research/.venv/Scripts/python.exe -B -m quant_research.cli research handoff --lane adaptive_etf_rotation --compact
+& D:/git/quant-research/.venv/Scripts/python.exe -B -m quant_research.cli storage search --lane adaptive_etf_rotation --query USDA
+```
+
+模块路径必须位于本次 worktree 的 `src`。环境设置只作用于当前进程及子进程；切换工作区时同步调整，不修改共享环境的安装来代替版本绑定。
+
 在本机任意工作目录（包括`D:/git/backtesting`）可使用已安装新框架的解释器，不需要切目录或把新代码复制进旧工程：
 
 ```powershell

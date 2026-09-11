@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+2026-09-11 后续：USDA 主题重开为旧 I194-H11，仍缺完整报告前调查中位数；未设计 A204、未新增计划／回测，原 54／56 状态保持。复用主目录虚拟环境时，先按 docs/unified-storage-usage.md 显式设置 worktree PYTHONPATH 并核对模块位置，避免 editable 安装调用主目录旧检索。见 reports/aer-usda-history-review.md。
+
 2026-09-11 最新：52 号外币来源解析遗漏保留，53 号按原页补齐 63 份发布／62 月输入；54 号 A203 六账户均有必需载体成交，但四项开发功效全未过，普通年化 −0.514% 低于 Base +0.624%，全窗口 N/A。已用 54／56 项，剩余 2 研究计划，原失败不退款。先读中心 handoff 和[外币数量复盘](reports/aer-fx-quantity-review.md)，不得重跑 52—54 号或按结果反转信号。
 
 2026-09-11 历史补充：I87 与 I194-R12 日历／月末研究已重开；不得把旧关键词未命中当新机制。`storage search` 已增加合同及 NAS 机制卡，返回有界扫描与缺失文档清单。此次不增试验／预算，中心仍以 handoff 为准。见[历史检索复盘](reports/aer-history-search-review.md)。
