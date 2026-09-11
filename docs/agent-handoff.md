@@ -1,5 +1,7 @@
 # 研究速查与接手入口
 
+本 worktree 的趋势跟踪持续任务已在唯一中心 `lane:trend_following` 登记。接手先运行 `research handoff --lane trend_following --compact`；来源阶段与下一步见[趋势接入记录](../reports/trend-continuous-v1/README.md)。下面的 AER 说明为原日期冻结投影，不覆盖其他工作区后来写入的中心状态。
+
 2026-09-11。正式状态以 NAS MySQL 为准，Git 是带日期的冻结说明；数据库失败不降级为本地权威。
 
 ```powershell

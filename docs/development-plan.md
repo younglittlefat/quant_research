@@ -1,5 +1,7 @@
 # 开发计划与进展
 
+本 worktree 从 2026-09-11 开始执行[趋势跟踪持续研究要求](trend-continuous-requirement.md)。当前完成真实 Base 恢复、现行配置核对和设计前数据初筛，下一步是实际持仓驱动的回放与完整执行数据验收。进度和来源边界见[趋势记录](../reports/trend-continuous-v1/README.md)，正式状态通过中心 handoff 恢复。
+
 2026-09-11：当前工作为 adaptive ETF 框架复盘的八项改进，主 agent 实施、验证并本地提交。
 
 需求及阶段验收统一维护在 [framework-hardening.md](framework-hardening.md)，设计依据是[框架复盘实施方案](../reports/aer-cohorts-v1/framework-retrospective.md)。M1 已提交，M2—M4 实现与最终验收见该记录；不在本页重复实验清单或可变测试数字。
