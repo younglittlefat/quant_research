@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+2026-09-11 后续：57—59 号补齐 2021Q1—2026Q3 共 23 季度可读国债计划，覆盖真实 Base 所涉 21 季度；移动页静态附件和中文 URI 解析错误已修复，旧错误、扣账及范围遗漏保留。部分发布时间仍不合格，未设计 A204、无新候选账户。已用 59／60 项（46 工程、13 研究尝试），工程额度已用尽，余 1 研究计划、2 尝试、96 请求；中心 broad_search、无 lease／待执行试验。先读中心 handoff 及[来源补齐复盘](reports/aer-treasury-source-completion-review.md)，不重跑已完成 55—59 号。下文是更早冻结时点。
+
 2026-09-11 后续：55／56 号国债发行来源检查将可读季度覆盖补至 16／22，仍缺 6 个季度及首发／实际发行资格；未设计 A204、无新候选回测。共用 56／56 项计划（43 工程、13 研究尝试），剩余 0 计划；中心 broad_search、无 lease／待执行试验，继续试验先按原持续授权在同账本登记有界预算。见[国债来源复盘](reports/aer-treasury-calendar-review.md)，不重跑已完成来源脚本。下文均保留各自冻结时点。
 
 2026-09-11 后续：USDA 主题重开为旧 I194-H11，仍缺完整报告前调查中位数；未设计 A204、未新增计划／回测，原 54／56 状态保持。复用主目录虚拟环境时，先按 docs/unified-storage-usage.md 显式设置 worktree PYTHONPATH 并核对模块位置，避免 editable 安装调用主目录旧检索。见 reports/aer-usda-history-review.md。
