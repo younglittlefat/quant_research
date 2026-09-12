@@ -60,8 +60,8 @@ def registered_contract(ledger,batch,trial,repair_of=None):
     path=OUT/('batch-'+batch+'-'+file_hash(__file__)[:12]+'-contract.json')
     require(not path.exists(),'batch contract already frozen');write_json(path,contract)
     response=subprocess.run([sys.executable,'-B','-m','quant_research.cli','storage','search','--lane','trend_following','--query','capital','--limit','4'],cwd=ROOT,capture_output=True,text=True,encoding='utf-8',check=True)
-    search=OUT/('batch-'+batch+'-history.json');write_json(search,json.loads(response.stdout))
-    direction='trend-historical-capital-'+batch
+    search=OUT/('batch-'+batch+'-history-'+file_hash(__file__)[:12]+'.json');write_json(search,json.loads(response.stdout))
+    direction='trend-historical-capital-'+batch+('-source37-v2' if batch=='corrected' else '')
     if direction not in state['directions']:
         ledger.direction({'direction_id':direction,'mechanism':'Frozen historicalETF policies at100000CNY',
         'difference':'Restore each original dated weight intention and native order-sizing contract; change cash to100000CNY with explicit corrected source/accounting terms, without tuning.',
