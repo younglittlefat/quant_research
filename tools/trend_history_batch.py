@@ -25,6 +25,12 @@ PILOT=['I04-B01','I03-C03','I06-C05','I09-A01']
 FILES=['trend_history_batch.py','trend_history_worker.py','trend_history_targets.py','trend_account.py','trend_review.py']
 
 
+def control_manifest(request):
+    config=request['config'];policies=read_json(verify_ref(config['policy_manifest_ref'],ROOT))['records']
+    return [r for r in policies if r['role']=='parent' or
+        (r['role']=='control' and r.get('parent') in config['definition_ids'])]
+
+
 def registered_contract(ledger,batch,trial):
     state=ledger.status()['state'];require(state['lease'] is None and trial not in state['trials'],'inspect existing trial before dispatch')
     mandate=deepcopy(ledger.mandate(state));gate_ref=mandate['historical_capital_admission_ref']
@@ -43,22 +49,42 @@ def registered_contract(ledger,batch,trial):
         'source_horizon_boundary':'These15 cohorts end by2025-12-01. The other two cohorts remain selected and require original formula/source extension.',
         'judgment_criteria':mandate['criteria'],'statistics':mandate['statistics'],
         'aliases':'Exact policy/source/calendar/cash/execution identities only. One immutable audited package may represent several named identities; correlation cannot establish equivalence.'}
-    path=OUT/('batch-'+batch+'-contract.json');require(not path.exists(),'batch contract already frozen');write_json(path,contract)
+    path=OUT/('batch-'+batch+'-'+file_hash(__file__)[:12]+'-contract.json')
+    require(not path.exists(),'batch contract already frozen');write_json(path,contract)
     response=subprocess.run([sys.executable,'-B','-m','quant_research.cli','storage','search','--lane','trend_following','--query','capital','--limit','4'],cwd=ROOT,capture_output=True,text=True,encoding='utf-8',check=True)
     search=OUT/('batch-'+batch+'-history.json');write_json(search,json.loads(response.stdout))
     direction='trend-historical-capital-'+batch
-    ledger.direction({'direction_id':direction,'mechanism':'Frozen historicalETF policies at100000CNY',
+    if direction not in state['directions']:
+        ledger.direction({'direction_id':direction,'mechanism':'Frozen historicalETF policies at100000CNY',
         'difference':'Restore each original dated weight intention and native order-sizing contract; change cash to100000CNY with explicit corrected source/accounting terms, without tuning.',
         'scope':{'assets':mandate['constraints']['assets'],'holding_sessions':1,'max_gross':1.,'tushare_points':8000},
         'data_status':'available','first_falsifier':'A cash/share audit or source identity failure blocks that execution; a poor economic result remains a completed historical result.',
         'priority_reason':'User authorized all historical potential definitions under the frozen678-entry selection.',
         'memory_query':'capital','memory_application':'No new economic mechanism or future observation; keep old failures, capital and availability-mask/accounting differences.',
-        'history_refs':[ref(search),gate['selection_ref'],gate_ref,ref(path)]})
-    ledger.decide({'mode':'focused','direction_id':direction,'reason':'Execute the fixed historical capital comparison after source and engine admission.',
-        'next_action':f'Complete and archive all{len(ids)} definitions across15 independent cohorts and all three paths; preserve every failed gate.'})
+        'history_refs':[ref(search),gate['selection_ref'],gate_ref,ref(path)],
+        'reopening':{'reason':'Execute the next nonoverlapping subset of the already frozen historical capital selection; no independent new mechanism.',
+            'evidence_refs':[gate['selection_ref'],gate_ref,ref(path)]}})
+    if state.get('current_direction')!=direction or state['mode']!='focused':
+        ledger.decide({'mode':'focused','direction_id':direction,'reason':'Execute the fixed historical capital comparison after source and engine admission.',
+            'next_action':f'Complete and archive all{len(ids)} definitions across15 independent cohorts and all three paths; preserve every failed gate.'})
+    control={'entrypoint':ref(__file__),'function':'control_manifest',
+        'config':{'policy_manifest_ref':gate['policy_manifest_ref'],'definition_ids':ids},'dependencies':references}
+    contract_controls=control_manifest({'config':control['config']})
+    card={'history_refs':[gate['selection_ref'],gate_ref,ref(path)],
+        'history_application':'Original failures and corrected sources are retained. The frozen positive-return/capital-friction selection precedes every new account return.',
+        'mechanism_difference':'None: same frozen native targets, native order clock, original symbol priority and minimum ticket; cash100000 and explicit official accounting normalization.',
+        'data_availability':{'status':'passed_execution_coverage','admission_ref':gate_ref,'recent_cohorts':'not_admitted'},
+        'matched_controls':{'manifest_provider':control,'definition_count':len(contract_controls),'deployed_base':'previousT22 accounts reaudited in31'},
+        'observations':{'definition_ids':ids,'cohorts':cohorts,'sample_status':'post_selection_historical'},
+        'active_risk_assumptions':'Each cohort starts with empty holdings and100000CNY; original clock/control failures and overlapping samples prevent prospective inference.',
+        'effect_threshold':mandate['criteria']['min_annual_return_gap'],
+        'power_method':'Fixed original block bootstrap reported descriptively for every cohort. No newly independent evidence, multiplicity rescue or parameter selection.',
+        'falsifier':'Any source/account mismatch blocks execution; all numerical risk/return/control misses remain completed historical failures.',
+        'stop_condition':'Execute all registered identities and paths once, archive every result, then review; no winner-dependent continuation.'}
     seconds=5400. if batch=='pilot' else 32000.
     ledger.plan({'trial_id':trial,'direction_id':direction,'kind':'diagnostic','stage':'legacy_capital_validation',
         'legacy_retest_ref':ref(path),'diagnostic_code_ref':ref(__file__),
+        'selection_card':card,'controls':{'frozen_legacy_controls':control},
         'window':{'start':'2020-08-13','end':'2025-12-01'},
         'diagnostic_question':'How do the frozen historical policies compare at100000CNY under independent initial balances, corrected official accounting, native sizing and fixed controls?',
         'data_refs':[ref(path),gate_ref,gate['selection_ref'],*references],
