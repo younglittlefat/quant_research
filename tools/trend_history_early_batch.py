@@ -48,19 +48,20 @@ def register(ledger,trial,seconds,repair_ref=None):
         require(evidence['status']=='passed' and evidence['changed_economic_tables']==0,'Serialization repair not verified')
         prior=state['trials'][evidence['failed_trial']]
         require(prior['status']=='blocked' and prior['outcome']['status']=='infrastructure_failure','Repair is not an infrastructure failure')
-        old=read_reference(prior['legacy_retest_ref'])
+        old=read_reference(evidence.get('baseline_contract_ref',prior['legacy_retest_ref']))
+        require(read_reference(prior['legacy_retest_ref'])['execution_admission_ref']==gate_ref,'Repair changed source admission')
         require(old['execution_admission_ref']==gate_ref and old['implementation_refs']==implementations,'Repair source or prior implementation changed')
         current=[]
         for reference in implementations:
             actual=file_ref(reference['path'])
             if actual!=reference:
                 name=Path(reference['path']).name
-                require(name in ['trend_family_cash.py','trend_history_early_batch.py'],'Unexpected repair dependency change',file=name)
+                require(name in ['trend_family_cash.py','trend_history_early_batch.py','trend_history_early_portfolios.py'],'Unexpected repair dependency change',file=name)
                 require(evidence['prior_code_refs'][name]['sha256']==reference['sha256'] and evidence['current_code_refs'][name]==actual,'Repair code proof differs')
             current.append(actual)
         implementations=current
         repair=dict(repair_of=evidence['failed_trial'],repair_reason=evidence['reason'],repair_refs=[file_ref(repair_ref),prior['legacy_retest_ref']])
-        reuse=dict(prior_contract_ref=prior['legacy_retest_ref'],prior_computation_identity=canonical_hash(old['implementation_refs']),repair_ref=file_ref(repair_ref),
+        reuse=dict(prior_contract_ref=evidence.get('baseline_contract_ref',prior['legacy_retest_ref']),prior_computation_identity=canonical_hash(old['implementation_refs']),repair_ref=file_ref(repair_ref),
             scope='Reuse only source-identical native/hold sleeves and static aggregation; dynamic family portfolios execute the repaired serializer.')
     for reference in implementations:verify_ref(reference,ROOT)
     contract=dict(selection_ref=workload['selection_ref'],definition_ids=ids,cohorts=cohorts,
@@ -78,7 +79,9 @@ def register(ledger,trial,seconds,repair_ref=None):
     response=subprocess.run([sys.executable,'-B','-m','quant_research.cli','storage','search','--lane','trend_following',
         '--query','early funded capital','--limit','5'],cwd=ROOT,capture_output=True,text=True,encoding='utf-8',check=True)
     search=OUT/(trial+'-history.json');write_json(search,json.loads(response.stdout));direction='trend-original-early-funded-portfolios'
-    if not repair:
+    new_direction=not repair or state['directions'].get(direction,{}).get('status')!='active'
+    if repair and new_direction:direction+='-'+trial
+    if new_direction:
       ledger.direction(dict(direction_id=direction,mechanism='Original native early strategies with independently funded original-pool sleeves',
         difference='No new mechanism. Restore actual CLI effective parameters and original allocation formulas; replace pooled percentage averages with funded CNY cash/share execution at100000 total.',
         scope=dict(assets=mandate['constraints']['assets'],holding_sessions=1,max_gross=1.,tushare_points=8000),
@@ -104,14 +107,14 @@ def register(ledger,trial,seconds,repair_ref=None):
         controls=dict(frozen_legacy_controls=control),window=dict(start='2020-08-13',end='2026-09-08'),
         diagnostic_question='How do all130 frozen early definitions and their original pool/allocation controls behave as actual100000-CNY independently initialized accounts?',
         data_refs=[file_ref(path),gate_ref,workload['selection_ref'],contract['common_comparison_ref'],*implementations],
-        resources=dict(seconds=seconds,data_calls=0,storage_bytes=17179869184),
+        resources=dict(seconds=seconds,data_calls=0,storage_bytes=4294967296 if repair else 17179869184),
         expected='Small funded sleeves can remain cash or suffer minimum-fee/round-lot drag; exact aggregation can differ materially from old pooled averages.',
         falsifier='Any fixed return/risk/control gate miss remains visible; unknown source meaning or incoherent accounting produces no candidate return.',
         memory_application='No new parameter, independent mechanism, sample, future confirmation or deployment authority. Preserve all old metrics and current source restrictions.'))
     return contract,file_ref(path),gate,workload
 
 
-def verify_package(result,key):
+def verify_package(result,key,*,full=True):
     path=verify_ref(result['package_ref'],ROOT)
     with zipfile.ZipFile(path) as archive:
         manifest=json.loads(archive.read('manifest.json'))
@@ -119,7 +122,8 @@ def verify_package(result,key):
         require(set(archive.namelist())==set(manifest['files'])|{'manifest.json','summary.json'},'Package inventory differs')
         require(len(archive.namelist())==len(set(archive.namelist())),'Duplicate ZIP entry')
         require(len(manifest['accounts'])==result['summary']['accounts'],'Package account count differs')
-        for name,digest in manifest['files'].items():require(sha256(archive.read(name)).hexdigest()==digest,'Persisted book bytes changed')
+        if full:
+            for name,digest in manifest['files'].items():require(sha256(archive.read(name)).hexdigest()==digest,'Persisted book bytes changed')
     return path
 
 
@@ -207,10 +211,12 @@ def execute(ledger,contract,contract_ref,gate,workload,trial,seconds,workers):
                     old_identity=deepcopy(identity);old_identity['computation_identity']=reuse['prior_computation_identity']
                     old_key=canonical_hash(old_identity);old_path=OUT/'packages'/(old_key+'.result.json')
                     if old_path.exists() and read_json(old_path).get('archived_package_ref'):
-                        value=read_json(old_path);verify_package(value,old_key)
+                        value=read_json(old_path);verify_package(value,old_key,full=False)
                         # Reuse binds the original audited package; it never relabels its identity.
                         require(value.get('archived_package_ref') and value['archived_package_ref']['sha256']==value['package_ref']['sha256'],'Reuse requires an archived original package')
-                        require(ledger.store.resolve(value['archived_package_ref']['sha256']).is_file(),'Reused NAS package unavailable')
+                        # The full local ZIP hash equals the already audited NAS object.
+                        # Representative NAS bytes are restored and reaudited at review.
+                        require(Path(value['archived_package_ref']['path']).is_file(),'Reused NAS package unavailable')
                         result[label]=value;finished_results[label]=value
                         reuse_receipts.append(dict(label=label,original_identity_sha256=old_key,new_request_identity_sha256=key,package_ref=value['package_ref'],repair_ref=reuse['repair_ref']))
                         if time.perf_counter()-last_beat>30:

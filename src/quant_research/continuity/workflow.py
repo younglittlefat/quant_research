@@ -179,6 +179,12 @@ def validate_legacy_capital_validation(payload,state,mandate,workspace):
         require(selected[definition]['original_refs'],'legacy definition needs original evidence')
         for reference in selected[definition]['original_refs']:verify_ref(reference,workspace)
     for reference in [payload['diagnostic_code_ref'],*payload['data_refs'],*contract['implementation_refs']]:verify_ref(reference,workspace)
+    repair_ancestors=set();repair_id=payload.get('repair_of')
+    while repair_id:
+        require(repair_id not in repair_ancestors and repair_id in state['trials'],'invalid legacy repair ancestry')
+        ancestor=state['trials'][repair_id]
+        require(ancestor.get('outcome',{}).get('status')=='infrastructure_failure','legacy repair ancestry contains economic results')
+        repair_ancestors.add(repair_id);repair_id=ancestor.get('repair_of')
     for previous in state['trials'].values():
         if previous.get('stage')!='legacy_capital_validation':continue
         old=read_json(verify_ref(previous['legacy_retest_ref'],workspace))
@@ -188,7 +194,7 @@ def validate_legacy_capital_validation(payload,state,mandate,workspace):
                 validate_source_reopening(payload, previous, old['execution_admission_ref'], contract['execution_admission_ref'], workspace)
                 require(old['selection_ref'] == contract['selection_ref'], 'source correction changed legacy selection')
                 continue
-            require(previous.get('outcome',{}).get('status')=='infrastructure_failure' and payload.get('repair_of')==previous['trial_id'],
+            require(previous.get('outcome',{}).get('status')=='infrastructure_failure' and previous['trial_id'] in repair_ancestors,
                     'legacy definition/cohort/capital already registered')
 
 

@@ -47,3 +47,17 @@ def test_original_cohort_bounds_and_evidence_are_not_rewritten(tmp_path):
     contract['cohorts'][0]['end_date']='2025-11-01'
     payload['legacy_retest_ref']=save('changed-window.json',contract)
     with pytest.raises(EvidenceError):validate_legacy_capital_validation(payload,{'trials':{}},mandate,tmp_path)
+
+
+def test_repeat_infrastructure_repair_requires_complete_failure_ancestry(tmp_path):
+    payload,_,mandate,_=setup_contract(tmp_path)
+    first={**payload,'trial_id':'FIRST','outcome':{'status':'infrastructure_failure'}}
+    second={**first,'trial_id':'SECOND','repair_of':'FIRST'}
+    state={'trials':{'FIRST':first,'SECOND':second}}
+    request={**payload,'repair_of':'SECOND'}
+    validate_legacy_capital_validation(request,state,mandate,tmp_path)
+    for changes in [{'outcome':{'status':'diagnostic'}},{'repair_of':'SECOND'}]:
+        changed=deepcopy(state);changed['trials']['FIRST'].update(changes)
+        with pytest.raises(EvidenceError):validate_legacy_capital_validation(request,changed,mandate,tmp_path)
+    unrelated=deepcopy(state);unrelated['trials']['UNRELATED']={**first,'trial_id':'UNRELATED'}
+    with pytest.raises(EvidenceError):validate_legacy_capital_validation(request,unrelated,mandate,tmp_path)

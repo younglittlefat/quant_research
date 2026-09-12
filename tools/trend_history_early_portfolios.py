@@ -68,6 +68,10 @@ def aggregate(request,workload,*,package_path):
         with ExitStack() as stack:
             archives={key:stack.enter_context(zipfile.ZipFile(verify_ref(reference,ROOT)))
                 for key,reference in request['children'].items()}
+            child_versions={key:json.loads(archive.read('manifest.json'))['identity']['computation_identity']
+                for key,archive in archives.items()}
+            assert all(v in request.get('admitted_child_computation_identities',[request['computation_identity']])
+                for v in child_versions.values()),'Child computation was not admitted for reuse'
             for cohort in request['cohorts']:
                 row=dict(cohort=cohort,variants={})
                 for variant,cost,delay in [('normal',1.,1),('cost',2.,1),('delay',1.,2)]:
@@ -77,7 +81,7 @@ def aggregate(request,workload,*,package_path):
                     for mapping in mappings:
                         key=child_key(mapping,role);spec=allowed[key]
                         assert spec['symbol']==mapping['symbol'] and spec['initial_cash']==mapping['initial_cash']
-                        native_request=dict(request,kind=child_kind,specification=spec)
+                        native_request=dict(request,kind=child_kind,specification=spec,computation_identity=child_versions[key])
                         identity=sleeve_identity(native_request,source_map[spec['symbol']],cohort,variant,cost,delay)
                         tables,manifest=load_book(archives[key],cohort['window_id'],variant,expected_identity=identity)
                         sid=mapping['component_id']+'|'+mapping['symbol']
@@ -176,6 +180,9 @@ def main():
     require(request['record'] in workload['records'],'Unregistered original funded portfolio')
     require(request['record']['definition_id'] in contract['definition_ids'],'Definition absent from contract')
     require(request['workload_ref']==contract['workload_ref'],'Portfolio workload changed')
+    request['admitted_child_computation_identities']=[request['computation_identity']]
+    if contract.get('serialization_repair_reuse'):
+        request['admitted_child_computation_identities'].append(contract['serialization_repair_reuse']['prior_computation_identity'])
     result=(dynamic(request,workload,gate,package_path=request['package_path']) if request['portfolio_role']=='dynamic_native' else
         aggregate(request,workload,package_path=request['package_path']))
     write_json(Path(request['result_path']),result)
