@@ -22,10 +22,17 @@ def _fee(notional):
     return max(5.,abs(notional)*.0003) if notional else 0.
 
 
-def _guard(quote,side,reference):
-    if bool(quote.get('valuation_only',False)) or quote.volume_shares<=0 or quote.high==quote.low:
+def _guard(quote,side,reference,session='open'):
+    opening_halt=bool(quote.get('opening_halt',False))
+    if (bool(quote.get('full_session_halt',False)) or
+            (opening_halt and session=='open') or
+            (bool(quote.get('afternoon_halt',False)) and session=='close') or
+            (bool(quote.get('valuation_only',False)) and not opening_halt)):
         return 'conservative_daily_bar_guard'
-    if abs(float(quote.open)/float(quote.pre_close)-1)>=.095:
+    if quote.volume_shares<=0 or quote.high==quote.low:
+        return 'conservative_daily_bar_guard'
+    observed_open=quote.get('observed_open',quote.open) if session!='open' else quote.open
+    if abs(float(observed_open)/float(quote.pre_close)-1)>=.095:
         return 'conservative_daily_bar_guard'
     if side=='buy' and reference>=quote.up_limit-1e-9:
         return 'price_at_limit'
@@ -90,7 +97,7 @@ class RouteCashBook:
             assert request>0 and side in ['buy','sell'] and np.isfinite(reference) and reference>0
             quote=self.quotes.loc[(date,symbol)]
             assert bool(quote.source_admitted)
-            reason=_guard(quote,side,reference);price=reference*(1+sign*5*self.cost/10000.)
+            reason=_guard(quote,side,reference,self.session);price=reference*(1+sign*5*self.cost/10000.)
             quantity=request
             if reason:quantity=0
             elif side=='buy':
@@ -232,13 +239,14 @@ def audit(tables,quotes,events):
             assert side==fill.side and fill.fill_quantity*sign>=0
             assert abs(fill.fill_quantity)<=abs(fill.requested_quantity)
             if fill.session in ['open','close']:
-                assert abs(fill.reference_price-float(quote[fill.session]))<1e-10
+                reference=quote.get('observed_open',quote.open) if fill.session=='open' and bool(quote.get('opening_halt',False)) else quote[fill.session]
+                assert abs(fill.reference_price-float(reference))<1e-10
             else:
                 assert float(quote.low)-1e-10<=fill.reference_price<=float(quote.high)+1e-10
             price=fill.reference_price*(1+sign*5*float(contract.cost)/10000.)
             value=fill.fill_quantity*price;fee=_fee(value)
             assert abs(price-fill.execution_price)<1e-10 and abs(value-fill.fill_notional)<1e-7 and abs(fee-fill.cost)<1e-8
-            guard=_guard(quote,side,fill.reference_price)
+            guard=_guard(quote,side,fill.reference_price,fill.session)
             if guard:assert fill.fill_quantity==0
             elif side=='buy':
                 if abs(fill.fill_quantity)+100<=abs(fill.requested_quantity):

@@ -116,8 +116,8 @@ def validate_dividends(dividends: pd.DataFrame, calendar: pd.DatetimeIndex,
 
 def _validate_inputs(targets: pd.DataFrame, quotes: dict[str, pd.DataFrame],
                      cost_bps: int, initial_cash: float) -> None:
-    if cost_bps not in (5, 20) or isinstance(cost_bps, bool):
-        raise ValueError("Frozen cost scope must be 5 or 20 bps")
+    if cost_bps not in (5, 8, 13, 20) or isinstance(cost_bps, bool):
+        raise ValueError("Frozen cost scope must be 5, 8, 13 or 20 bps")
     if not math.isfinite(initial_cash) or initial_cash <= 0:
         raise ValueError("initial_cash must be positive and finite")
     if not isinstance(targets.index, pd.DatetimeIndex) or targets.empty:
@@ -397,6 +397,8 @@ def replay_account(targets: pd.DataFrame, quotes: dict[str, pd.DataFrame], *,
             "dividend_entitlements": pd.DataFrame(events), "branch_counts": dict(counter),
             "account_version": DECIMAL_ACCOUNT_VERSION if allow_decimal_share_actions else ACCOUNT_VERSION,
             "execution_policy":policy.to_dict(),"execution_lag":execution_lag,
-            "cost_contract":"3bps brokerage/minimum CNY5 plus 2bps or 17bps slippage; cash interest zero",
+            "cost_contract":("3bps brokerage/minimum CNY5 plus 2bps or 17bps slippage; cash interest zero"
+                             if cost_bps in (5,20) else
+                             f"3bps brokerage/minimum CNY5 plus {cost_bps-3}bps slippage; cash interest zero"),
             "target_event_dates": target_event_dates,
             "unexecuted_terminal_event": bool(execution_lag and calendar[-1] in event_set)}

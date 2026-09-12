@@ -89,6 +89,24 @@ def main():
     attribution,_=attribute(empty)
     assert attribution['total_pnl_cny']==0 and empty['fills'].empty
     results.append(dict(case='all_cash_empty_table_attribution',audit=checked))
+    # An explicitly evidenced morning halt blocks only the opening route.
+    dates,quotes,weights,context=fixture()
+    quotes['opening_halt']=False;quotes['full_session_halt']=False;quotes['afternoon_halt']=False
+    quotes['observed_open']=quotes.open
+    quotes.loc[1,'observed_open']=10.2;context['raw_open'].iloc[1]=10.2
+    quotes.loc[1,['opening_halt','valuation_only']]=True
+    morning,checked=replay(quotes,[],dates,weights,context,'I29-A02')
+    first=morning['fills'].query('trade_date == "2020-01-02"')
+    assert first.loc[first.session.eq('open'),'fill_quantity'].sum()==0
+    assert first.loc[first.session.eq('close'),'fill_quantity'].sum()>0
+    results.append(dict(case='opening_halt_preserves_actual_close_route',audit=checked))
+    dates,quotes,weights,context=fixture()
+    quotes['afternoon_halt']=False;quotes.loc[1,'afternoon_halt']=True
+    afternoon,checked=replay(quotes,[],dates,weights,context,'I29-A02')
+    first=afternoon['fills'].query('trade_date == "2020-01-02"')
+    assert first.loc[first.session.eq('open'),'fill_quantity'].sum()>0
+    assert first.loc[first.session.eq('close'),'fill_quantity'].sum()==0
+    results.append(dict(case='afternoon_halt_preserves_actual_open_route',audit=checked))
     for name,table in tables.items():table.to_parquet(root/(name+'.parquet'),index=False)
     body=dict(status='engineering_fixture_passed',cases=results,case_count=len(results),
         candidate_returns_computed=0,market_data_calls=0,
