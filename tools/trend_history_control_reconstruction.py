@@ -15,20 +15,18 @@ from trend_history_targets import save_policy
 
 ROOT=Path(__file__).resolve().parents[1]
 PREP=ROOT/'artifacts/trend-history-capital-v1/input-preparation-final'
-PREFIXES=['mapped-feature-formula-prefix-v1/I14',*[f'mapped-feature-formula-prefix-v2/I{i}' for i in range(15,19)],
-    'mapped-feature-formula-prefix-v3/I19',*[f'macro-event-option-formula-prefix-v1/I{i}' for i in [21,23,24,32]],
-    'mapped-feature-formula-prefix-v5/I22','constituent-formula-prefix-v1/I34',
-    'constituent-formula-prefix-v2/I35','constituent-formula-prefix-v2/I36']
+PREFIXES=[f'remaining-original-control-targets-v1/I{i}' for i in [20,30,31,33]]
 
 
 def main():
-    started=time.perf_counter();folder=PREP/'original-control-reconstruction-v2'
+    started=time.perf_counter();folder=PREP/'original-control-reconstruction-v3'
     require(not folder.exists(),'Original control reconstruction already exists');folder.mkdir()
     shutil.copyfile(__file__,folder/Path(__file__).name)
-    prior_ref=ref(PREP/'original-control-inventory-v1/inventory.json');prior=read_json(verify_ref(prior_ref,ROOT))
+    prior_ref=ref(PREP/'original-control-reconstruction-v2/preparation.json');prior=read_json(verify_ref(prior_ref,ROOT))
     manifest=read_json(verify_ref(prior['primary_manifest_ref'],ROOT))
     parents={r['definition_id']:r for r in manifest['records'] if r['role']=='candidate'}
-    records={(r['parent'],r['definition_id']):r for r in prior['records']};blocked=[];sources=[]
+    records={(r['parent'],r['definition_id']):r for r in prior['records']}
+    blocked=list(prior['blocked_reconstructions']);sources=[]
     def add(did,name,target_ref,proof_ref,anchor_difference,control_difference=None):
         if (did,name) in records:return
         if anchor_difference>1e-10 or (control_difference is not None and control_difference>1e-10):
@@ -72,10 +70,11 @@ def main():
         for row in proof['targets']:
             key=row['definition_id']
             if key in proof['candidate_differences']:continue
-            matches=[did for did,pattern in patterns.items() if pattern.search(key)]
-            if len(matches)!=1:continue
-            did=matches[0]
-            add(did,key,row['targets_ref'],proof_ref,proof['candidate_differences'][did],row.get('maximum_difference'))
+            matches=proof.get('control_parent_map',{}).get(key)
+            if matches is None:matches=[did for did,pattern in patterns.items() if pattern.search(key)]
+            for did in matches:
+                if did in candidate_ids:
+                    add(did,key,row['targets_ref'],proof_ref,proof['candidate_differences'][did],row.get('maximum_difference'))
     proof_ref=ref(PREP/'accounting-formula-prefix-v1/prefix.json');proof=read_json(verify_ref(proof_ref,ROOT));sources.append(proof_ref)
     for code_ref in proof['code_refs']:verify_ref(code_ref,ROOT)
     for row in proof['records']:
@@ -100,7 +99,7 @@ if __name__=='__main__':
     started=time.perf_counter()
     try:main()
     except BaseException as exc:
-        folder=PREP/'original-control-reconstruction-v2'
+        folder=PREP/'original-control-reconstruction-v3'
         if folder.exists() and not (folder/'preparation.json').exists() and not (folder/'failure.json').exists():
             write_json(folder/'failure.json',dict(type=type(exc).__name__,reason=str(exc),seconds=time.perf_counter()-started,
                 candidate_returns_computed=0,provider_calls=0,mysql_queries=0))
