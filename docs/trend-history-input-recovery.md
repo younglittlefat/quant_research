@@ -57,3 +57,11 @@
 `tools/trend_history_northbound_source.py`恢复2019-01-02至2026-09-08的1808条原北向字段，原值保留。2024-08-19之前有571条负值、6条缺值；之后484条全为正值，中位数从约737增至240385（提供方字段单位为百万元）。2024-08-16为-6774.99，下一交易日为88110.55。这个断点与[上交所调整通知](https://big5.sse.com.cn/site/cht/www.sse.com.cn/lawandrules/sselawsrules2025/global/hkexsc/c/c_20250613_10781806.shtml)及已保存的[港交所通告](https://www.hkex.com.hk/-/media/HKEX-Market/Services/Circulars-and-Notices/Participant-and-Members-Circulars/SEHK/2024/CT03824E.pdf)一致：盘后不再分别公布北向买入／卖出总额。仅凭`north_money`字段名不能证明后续仍是净流入。
 
 17窗口中7个跨越该断点，北向动态定义在这些窗口保持净流入口径未证实；其余10个仍需缺值、交易日及历史来源验收。原20／120日滚动状态在各窗口分别保存，跨市场观测日延迟与中国交易日延迟的差异计数同时记录；没有执行新候选。原始SQL只读一次、公开文档读取3次，供应商API调用0。Tushare网页直接读取仅返回23字节，明确记录未取得所需正文，不把200状态码当作完整文档。v1使用错误窗口键后停止，v2复用所有已有字节并修正为`window_id`；两版均保留。
+
+`tools/trend_history_northbound_calendar.py`已保存港交所2019—2026八份年度日历，解析2088个工作日并核对每年日期唯一、完整和顺序。6条空值都对应日历中的北向休市；年度日历以外的5个无记录日期由当日停市公告逐项解释，例如[2020-10-13](https://www.hkex.com.hk/News/Market-Communications/2020/2010132news?sc_lang=en)、[2023-07-17](https://www.hkex.com.hk/News/Market-Communications/2023/2307172news?sc_lang=zh-HK)、[2023-09-01](https://www.hkex.com.hk/News/Market-Communications/2023/2309012news?sc_lang=en)、[2023-09-08](https://www.hkex.com.hk/News/Market-Communications/2023/2309083news?sc_lang=en)和[2024-09-06](https://www.hkex.com.hk/News/Market-Communications/2024/2409062news?sc_lang=en)。合并后没有尚未解释的应开市缺记录日期。2023日历中的H-1由脚注明确为北向交易日，没有误记成休市。
+
+此外，11个北向休市日的原库值为0、沪／深分项均为空；原滚动函数会将这些0计入观测，与之后的休市空值处理不同。各窗口的来源检查纳入原函数实际查询预热期，保留这些日期，不自动删除或填造新观测。2024-07-08另有总数-3209.23与分项-2199.92、1009.31不相加；不猜测应修改哪个符号。两项2024历史日文件的公开读取返回404，缺少精确当日交易所字节的边界保留。
+
+已取得[2026-09-08港交所原始日统计](https://www.hkex.com.hk/eng/csm/DailyStat/data_tab_daily_20260908e.js)：沪、深北向成交总额122752.05和143295.85百万元，与数据库`hgt`、`sgt`完全相同；两者之和266047.90也与`north_money`完全相同。因此该日的字段已证实承载成交总额，不能作为净流入。结合披露规则断点，后续区间继续保持净流入口径不合格，不能仅以有数字完成北向候选资格。
+
+成功输出为`northbound-calendar-audit-v2/audit.json`，旧抓取及首次审计的代码副本和响应均保留。视觉复核2021年下半年、2022年两页及2023年下半年日历；来源读取共18次公开请求（8日历、5停市公告、3日统计含2次404、日统计页面及脚本各1次），供应商API调用0，没有计算新净值。最初两个环境分别缺少pdfplumber或requests，最终复用应用附带PDF运行时、标准库HTTP和既有研究解释器，没有新增依赖。日历完整性、字段口径、首发版本和候选收益资格分别判断；上述准备尚待批次34结束后的正式来源验收。
