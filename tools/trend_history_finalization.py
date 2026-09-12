@@ -24,7 +24,8 @@ def preparation_usage():
     catalog=read_json(FINAL/'preparation-usage/catalog.json')['records']
     records={r['ref']['sha256']:dict(receipt_ref=r['ref'],seconds=r['seconds'],classification='unsettled') for r in catalog}
     extra=[*PREP.glob('early-native-fixtures-v*.json'),PREP/'constituent-context-v1/context.json',
-        FINAL/'early45-serialization-repair/repair.json',FINAL/'early46-identity-repair/repair.json']
+        FINAL/'early45-serialization-repair/repair.json',FINAL/'early46-identity-repair/repair.json',
+        FINAL/'early46e-sum-repair/repair.json']
     for path in extra:
         r=ref(path);value=read_json(path)
         if 'seconds' in value:records.setdefault(r['sha256'],dict(receipt_ref=r,seconds=float(value['seconds']),classification='unsettled'))
@@ -106,7 +107,7 @@ def main():
             '缺少来源、执行模型不支持或资金执行受阻的路径有明确证据与原因，收益保持N/A。已完成账户的数值失败照常保留；不把工程失败写成策略亏损，也不把期货零手数写成零账户收益。期货等价路径引用实际ETF母账户。','',
             '678项是原历史定义，不是678个独立经济机制。窗口存在重叠，全部属于选择后的历史诊断，未获得新的独立样本外资格。旧本金、旧收益率平均、原代码缺失及来源版本差异，使新旧收益差不能全部归因于本金。','',
             '批次40的473项均未在全部15个旧窗口通过固定门槛。按用户减少过度工程的要求，额外1,740条旧机制控制与近期额外机制置换只保留准备证据；近期执行候选及同总仓位等权控制。Base、现金、原父参照以及已注册早期／T42／期权／路由适用控制按各批次记录保留。未执行的额外控制没有通过结论。','',
-            '逐项文件包含原始指标与来源、账户包哈希、窗口收益风险和相对Base结果。费用、资产归因、年度归因及适用控制详见各子批次复盘。45及46C执行失败、46／46B／46D登记前错误、两次有证据的修复和全部资源消耗均保留。','',
+            '逐项文件包含原始指标与来源、账户包哈希、窗口收益风险和相对Base结果。费用、资产归因、年度归因及适用控制详见各子批次复盘。45、46C及46E执行失败，46／46B／46D登记前错误，保存格式、原子包身份及总本金求和修复和全部资源消耗均保留。修复没有放宽审计容差；本金求和修正只产生已记录的机器精度级归一化净值差异，现金、成交、费用和日收益不变。','',
             '| 原类别 | 定义数 |','|---|---:|',*[f'| {k} | {v} |' for k,v in sorted(categories.items())],'',
             '详细入口：[全部路径](definition-cohort-path-index.csv)、[定义汇总](definition-index.json)、[证据索引](final-evidence-index.json)。']
         report=REPORT/'final-review.md';report.write_text('\n'.join(lines)+'\n',encoding='utf-8')

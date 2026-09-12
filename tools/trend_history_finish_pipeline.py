@@ -34,7 +34,7 @@ def main():
     os.environ['PYTHONIOENCODING']='utf-8';os.environ['PYTHONWARNINGS']='ignore::FutureWarning'
     os.environ['PYTHONPATH']=';'.join([str(ROOT/'src'),str(ROOT/'tools'),'D:/git/backtesting/.worktrees/trend-capital-100k'])
     ledger=MySQLResearchLedger('trend_following',workspace=ROOT)
-    early='TREND-HISTORY-EARLY-REPAIR-46E'
+    early='TREND-HISTORY-EARLY-REPAIR-46F'
     while True:
         state=ledger.status()['state'];trial=state['trials'][early]
         if trial['status']=='completed':break

@@ -45,7 +45,7 @@ def register(ledger,trial,seconds,repair_ref=None):
     implementations=gate['execution_implementation_refs'];repair={};reuse=None
     if repair_ref:
         evidence=read_reference(file_ref(repair_ref))
-        require(evidence['status']=='passed' and evidence['changed_economic_tables']==0,'Serialization repair not verified')
+        require(evidence['status']=='passed' and evidence.get('cash_fills_daily_returns_exact',evidence['changed_economic_tables']==0),'Funded repair not verified')
         prior=state['trials'][evidence['failed_trial']]
         require(prior['status']=='blocked' and prior['outcome']['status']=='infrastructure_failure','Repair is not an infrastructure failure')
         old=read_reference(evidence.get('baseline_contract_ref',prior['legacy_retest_ref']))
@@ -63,6 +63,11 @@ def register(ledger,trial,seconds,repair_ref=None):
         repair=dict(repair_of=evidence['failed_trial'],repair_reason=evidence['reason'],repair_refs=[file_ref(repair_ref),prior['legacy_retest_ref']])
         reuse=dict(prior_contract_ref=evidence.get('baseline_contract_ref',prior['legacy_retest_ref']),prior_computation_identity=canonical_hash(old['implementation_refs']),repair_ref=file_ref(repair_ref),
             scope='Reuse only source-identical native/hold sleeves and static aggregation; dynamic family portfolios execute the repaired serializer.')
+        reuse['additional_static_computation_identities']=[]
+        for reference in evidence.get('static_reuse_contract_refs',[]):
+            previous=read_reference(reference)
+            require(all(previous[k]==old[k] for k in ['workload_ref','execution_admission_ref','cohorts','initial_cash']), 'Static reuse source or scope changed')
+            reuse['additional_static_computation_identities'].append(canonical_hash(previous['implementation_refs']))
     for reference in implementations:verify_ref(reference,ROOT)
     contract=dict(selection_ref=workload['selection_ref'],definition_ids=ids,cohorts=cohorts,
         execution_admission_ref=gate_ref,implementation_refs=implementations,initial_cash=100000.,
@@ -208,10 +213,16 @@ def execute(ledger,contract,contract_ref,gate,workload,trial,seconds,workers):
                 path=OUT/'packages'/(key+'.result.json')
                 reuse=contract.get('serialization_repair_reuse')
                 if reuse and request.get('portfolio_role')!='dynamic_native' and not path.exists():
-                    old_identity=deepcopy(identity);old_identity['computation_identity']=reuse['prior_computation_identity']
-                    old_key=canonical_hash(old_identity);old_path=OUT/'packages'/(old_key+'.result.json')
-                    if old_path.exists() and read_json(old_path).get('archived_package_ref'):
-                        value=read_json(old_path);verify_package(value,old_key,full=False)
+                    cached=None
+                    prior_versions=[reuse['prior_computation_identity']]
+                    if request.get('portfolio_role'):prior_versions+=reuse.get('additional_static_computation_identities',[])
+                    for version in prior_versions:
+                        old_identity=deepcopy(identity);old_identity['computation_identity']=version
+                        old_key=canonical_hash(old_identity);old_path=OUT/'packages'/(old_key+'.result.json')
+                        if old_path.exists() and read_json(old_path).get('archived_package_ref'):
+                            cached=(read_json(old_path),old_key);break
+                    if cached:
+                        value,old_key=cached;verify_package(value,old_key,full=False)
                         # Reuse binds the original audited package; it never relabels its identity.
                         require(value.get('archived_package_ref') and value['archived_package_ref']['sha256']==value['package_ref']['sha256'],'Reuse requires an archived original package')
                         # The full local ZIP hash equals the already audited NAS object.

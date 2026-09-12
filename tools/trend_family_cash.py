@@ -4,7 +4,7 @@ This migration boundary keeps native Strategy objects alive on funded sleeves.
 Allocation weights are intentions; cash, lot and source constraints determine
 the realized allocation. No weighted sum of independently funded returns is used.
 """
-from math import floor
+from math import floor,fsum
 import json
 
 import numpy as np
@@ -183,7 +183,7 @@ def replay_family(specs,dates,base_weights,policy,*,delay=1,cost=1.,flow_state=N
     assert len({s.id for s in sleeves})==len(sleeves)
     groups={c:[s for s in sleeves if s.component==c] for c in base_weights}
     assert all(groups.values()) and abs(sum(base_weights.values())-1)<1e-12
-    initial=sum(s.initial_cash for s in sleeves);assert abs(initial-100000.)<1e-8
+    initial=fsum(s.initial_cash for s in sleeves);assert abs(initial-100000.)<1e-8
     fund_units={c:sum(s.initial_cash for s in group) for c,group in groups.items()}
     assert all(abs(fund_units[c]-initial*base_weights[c])<1e-8 for c in base_weights)
     curves=[];states=[];allocation=[];unit_events=[]
@@ -253,7 +253,7 @@ def replay_family(specs,dates,base_weights,policy,*,delay=1,cost=1.,flow_state=N
         native_orders=pd.DataFrame([dict(sleeve_id=s.id,**o.record()) for s in sleeves for o in s.broker.all_orders]),
         daily_equity=pd.DataFrame(dict(trade_date=pd.to_datetime(aggregate.trade_date),equity=aggregate.reported_nav,
             daily_return=aggregate.reported_nav.pct_change().fillna(0.))),
-        execution_contract=pd.DataFrame([dict(initial_cash=initial,delay=delay,cost=cost,engine_version='funded_dynamic_family_v2',
+        execution_contract=pd.DataFrame([dict(initial_cash=initial,delay=delay,cost=cost,engine_version='funded_dynamic_family_v3',
             base_weights_json=json.dumps(base_weights,sort_keys=True),policy_json=json.dumps(policy,sort_keys=True),
             terminal_policy='mark_final_close',transfer_policy='proportional_lot_trades_and_actual_cash_only',
             unitization='component_units_issued_redeemed_at_each_open_cash_transfer')]))
