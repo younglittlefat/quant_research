@@ -35,7 +35,7 @@ MODULES = {
 }
 
 
-def main(out, families):
+def main(out, families, score_precision='default'):
     require(not out.exists(), 'prefix output already exists')
     out.mkdir(parents=True)
     shutil.copyfile(__file__, out / Path(__file__).name)
@@ -66,7 +66,8 @@ def main(out, families):
             for key in ['price_panel_hash', 'calendar_hash', 'base_score_hash', 'component_state_hashes']:
                 require(inputs['input_fingerprint'][key] == fingerprint_body[key], prefix + ' original input differs: ' + key)
             shutil.copyfile(verify_ref(score_ref, ROOT), folder / 'original-candidate-scores.csv')
-            scores = pd.read_csv(folder / 'original-candidate-scores.csv')
+            scores = pd.read_csv(folder / 'original-candidate-scores.csv',
+                float_precision=None if score_precision == 'default' else score_precision)
             for column in ['formation_date', 'trade_date']:
                 if column in scores:
                     scores[column] = pd.to_datetime(scores[column])
@@ -84,7 +85,8 @@ def main(out, families):
                 mapping_ref = store.legacy_document(contract.RUN_ID, 'artifact_paths/' + mapping_name)
                 shutil.copyfile(verify_ref(mapping_ref, ROOT), folder / 'original-mapping.csv')
                 mapping = pd.read_csv(folder / 'original-mapping.csv')
-                mapping.formation_date = pd.to_datetime(mapping.formation_date)
+                if 'formation_date' in mapping:
+                    mapping.formation_date = pd.to_datetime(mapping.formation_date)
                 additional_sources.append(mapping_ref)
                 if prefix in {'I16', 'I17', 'I18'}:
                     base_rows = rows.loc[rows.item_id.eq('CleanRoomBaseV1-comparable-score-replay')]
@@ -125,10 +127,12 @@ def main(out, families):
                 delta = np.abs(current.to_numpy() - previous.to_numpy())
                 require(np.isfinite(delta).all(), 'selected target prefix is incomplete')
                 selected_differences[item['definition_id']] = float(delta.max())
-            body = dict(status='original_score_to_target_prefix_verified_not_source_admission', run_id=contract.RUN_ID,
+            maximum_difference = max([*differences.values(), *selected_differences.values()])
+            body = dict(status='original_score_to_target_prefix_verified_not_source_admission' if maximum_difference <= 1e-10 else 'original_score_to_target_prefix_does_not_reproduce', run_id=contract.RUN_ID,
+                score_csv_precision=score_precision,
                 candidate_differences=selected_differences, all_candidate_control_differences=differences,
                 targets=target_records,
-                maximum_difference=max([*differences.values(), *selected_differences.values()]),
+                maximum_difference=maximum_difference,
                 source_refs=[extension_ref, admission['policy_manifest_ref'], target_ref, ref(folder / 'original-source-retrieval.json'), *additional_sources],
                 code_refs=[ref(native.__file__), ref(contract.__file__), ref(out / Path(__file__).name)],
                 candidate_returns_computed=0, source_queries=0, provider_calls=0, seconds=time.perf_counter() - begin)
@@ -153,5 +157,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--out', required=True)
     parser.add_argument('--families', nargs='+', choices=list(MODULES), default=list(MODULES))
+    parser.add_argument('--score-csv-precision', choices=['default', 'round_trip'], default='default')
     args = parser.parse_args()
-    main(Path(args.out), args.families)
+    main(Path(args.out), args.families, args.score_csv_precision)
