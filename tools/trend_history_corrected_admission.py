@@ -134,6 +134,9 @@ def main():
     transition = archived_references(transition, ledger.store, relocations)
     ledger.revise(dict(mandate=transition, authorization_ref=transition['requirements_ref'],
                        reason='Relocate changed historical source/clock adapter references to their archived bytes before explicit corrected execution admission. Keep all budgets, prior evidence, definitions and thresholds.'))
+    ledger.decide(dict(mode='focused', direction_id='trend-selected-historical-source-correction',
+                       reason='Continue the existing authorized source correction after relocating immutable old code references.',
+                       next_action='Complete94 source transports and three full corrected native Base paths, then rebuild the common17-cohort comparison.'))
     implementation = [ref(ROOT / 'tools' / p) for p in FILES]
     dependencies = [*implementation, *[ref(p) for p in PREPARATIONS],
                     ref(OUT / 'execution-updates-v1/signed-fill-count-correction.json'),
