@@ -13,16 +13,21 @@ from quant_research.continuity.execution import prepare,variants,account_request
 from quant_research.continuity.contracts import runtime_identity
 from quant_research.core.experiment import canonical_hash
 from quant_research.runner import execute_account
-from aer_energy_input import ROOT,OUT,PREP,TRIAL,copy_members
+from aer_energy_input import ROOT,OUT,PREP,TRIAL
 from aer_treasury_calendar_source import ref
 
 
-def main():
+def main(*, root=ROOT, out=OUT, prep=PREP, trial=TRIAL):
+    ROOT,OUT,PREP,TRIAL=root,out,prep,trial
     assert not (OUT/'market-validation.json').exists()
     rights=read_json(OUT/'rights-review.json');assert rights['retained_window_rights_and_index_identity_ready']
     store=CentralStore();ledger=MySQLResearchLedger('adaptive_etf_rotation',workspace=ROOT);state=ledger.status()['state']
     assert state['trials'][TRIAL]['status']=='running';mandate=deepcopy(ledger.mandate(state))
-    selected=read_json(PREP/'reuse-selection.json')['market'];copy_members(store,selected)
+    selected=read_json(PREP/'reuse-selection.json')['market']
+    for name,obj in selected.items():
+        target=OUT/name;assert target.resolve().is_relative_to(OUT) and not target.exists()
+        target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(store.resolve(obj['sha256']),target)
+        assert file_hash(target)==obj['sha256']
     assert len(selected)==616;write_json(OUT/'market-reuse.json',{'members':selected,'actual_NAS_reads':616,'new_requests':0})
     original_snapshot=Snapshot(OUT/'market/snapshot');q=original_snapshot.table('etf_quotes')
     assert '159930.SZ' not in set(q.ts_code)
