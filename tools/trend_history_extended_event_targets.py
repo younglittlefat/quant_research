@@ -71,6 +71,11 @@ def main():
         prefix='I09-'
     else:
         parent=target_frame(parent_records['I09-A01-frozen-reference']['targets_ref'])
+        archived_parent=target_frame(originals['I09-A01-frozen-reference']['targets_ref'])
+        assert archived_parent.index.difference(parent.index).empty
+        parent.loc[archived_parent.index,archived_parent.columns]=archived_parent
+        source_refs.append(originals['I09-A01-frozen-reference']['targets_ref'])
+        parent.rename_axis('formation_date').reset_index().to_parquet(out/'consumed-parent-targets.parquet',index=False)
         if args.mode=='path':
             from scripts.research.trend_following import trend_iter20_path_dependence_features as engine
             modules.extend([engine,engine._contract()])
