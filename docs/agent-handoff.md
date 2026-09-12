@@ -1,6 +1,8 @@
 # 研究速查与接手入口
 
-本 worktree 的趋势跟踪任务已在唯一中心 `lane:trend_following` 登记。接手先运行 `research handoff --lane trend_following --compact`。2026-09-11 用户追加的10万元标准化及原17个cohort/204账户重测已完成；普通四项10/17、三路径及对照6/17、正式替代0，完整[新本金结果与复盘](../reports/trend-capital-v1/README.md)已归档。资金配置见 `src/quant_research/data/trend_backtest.json`。本次有界任务结案后暂停，保留旧1万元账户及所有失败；不要重复执行22或重置预算。下面的 AER 说明属于另一 lane。
+本 worktree 的趋势跟踪任务已在唯一中心 `lane:trend_following` 登记。接手先运行 `research handoff --lane trend_following --compact`。2026-09-12 用户授权[历史潜力策略10万元复测](trend-history-capital-requirement.md)，中心已恢复该任务。库存检查23恢复190个有明确lane标签的run及507份原文；后续发现另有缺失lane标签的早期登记，正在补查，不能把190当作全历史覆盖。候选收益尚未开始重算。先核对中心lease，不重复执行23或重置预算。下面的 AER 说明属于另一 lane。
+
+此前2026-09-11的10万元标准化及原17个cohort/204账户重测已完成；普通四项10/17、三路径及对照6/17、正式替代0，完整[新本金结果与复盘](../reports/trend-capital-v1/README.md)已归档。资金配置见 `src/quant_research/data/trend_backtest.json`。保留旧1万元账户及所有失败；复测22作为已完成参照按哈希复用。
 
 2026-09-12 检索复核：当前候选与旧 lane 全部策略的统一10万元横向排名尚未完成，不得称为全 lane 最优。跨工作区查询、NAS报告精确版本及比较范围见[检索与范围说明](../reports/trend-capital-v1/comparison-scope.md)。本分支的代码、skills与文档尚未合并main；查询应包含中心连续研究记录，不能只读旧发布列表。
 
