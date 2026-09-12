@@ -9,11 +9,13 @@ from quant_research.continuity.contracts import require
 
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'artifacts/trend-history-capital-v1'
+FINAL_REPAIR=OUT/'input-finalization/framework47-decimal-repair/repair.json'
 NATIVE='D:/miniconda3/envs/backtesting/python.exe'
 QUANT='D:/git/quant-research/.venv/Scripts/python.exe'
 
 def run(script,*args,python=NATIVE):
-    log=OUT/('finish-'+script.removesuffix('.py')+'-20260913.log')
+    suffix=args[args.index('--trial')+1] if '--trial' in args else 'review'
+    log=OUT/('finish-'+script.removesuffix('.py')+'-'+suffix+'-20260913.log')
     require(not log.exists(),'Inspect prior pipeline command before retry',log=str(log))
     print('START',script,*args,flush=True)
     with log.open('w',encoding='utf-8') as stream:
@@ -46,7 +48,8 @@ def main():
     else:
         require(read_json(OUT/'early-reviewed-latest.json')['trial_id']==early,'Reviewed early pointer differs')
         if state['directions'][trial['direction_id']]['status']=='active':converge(ledger,early)
-    run('trend_history_framework_admission.py','--trial','TREND-HISTORY-FRAMEWORK-ADMISSION-47')
+    run('trend_history_framework_admission.py','--trial','TREND-HISTORY-FRAMEWORK-ADMISSION-47B',
+        '--repair-ref',str(FINAL_REPAIR))
     framework='TREND-HISTORY-FRAMEWORK-BATCH-48'
     run('trend_history_framework_batch.py','--trial',framework,'--seconds','10800','--workers','8')
     run('trend_history_framework_review.py','--trial',framework);converge(ledger,framework)

@@ -85,6 +85,24 @@ class FrameworkCostTests(unittest.TestCase):
             audit(bad, quotes, session, pd.DataFrame(actions['dividends']), actions['splits'],
                   actions['dividend_share_actions'], cost=1., delay=1, initial_cash=100000.)
 
+    def test_source_integer_string_preserves_exact_split_and_rejects_undeclared_rounding(self):
+        targets,quotes,session,actions=self.inputs();targets.iloc[1:,0]=.5
+        d=[str(x.date()) for x in targets.index]
+        event=dict(event_id='integer_split',ts_code='510300.SH',record_date=d[1],effective_date=d[2],
+            known_date=d[0],ratio='4',rounding='exact_integer',status='confirmed',
+            source_uri='fixture:issuer',source_sha256='a'*64)
+        for key in ['open','close','pre_close']:quotes[key].iloc[2:,0]=2.5
+        session['valuation_open']=quotes['open'].copy();session['valuation_close']=quotes['close'].copy()
+        results=[]
+        for ratio in ['4',4]:
+            actions['splits']=[dict(event,ratio=ratio)]
+            tables,_=replay(targets,quotes,session,actions,item_id='fixture',decisions=targets.index[:1])
+            self.assertEqual(tables['positions'].position_after.iloc[2],20000);results.append(tables)
+        for name in results[0]:pd.testing.assert_frame_equal(results[0][name],results[1][name],check_exact=True)
+        for bad in [dict(event,rounding='unknown'),dict(event,ratio=4.0)]:
+            actions['splits']=[bad]
+            with self.assertRaises(ValueError):replay(targets,quotes,session,actions,item_id='fixture',decisions=targets.index[:1])
+
 
 if __name__ == '__main__':
     unittest.main()

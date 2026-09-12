@@ -60,6 +60,14 @@ def replay(targets, quotes, session, actions, *, item_id, decisions, cost=1., de
     splits = [e for e in actions['splits'] if pd.Timestamp(e['record_date']) in targets.index
               and pd.Timestamp(e['effective_date']) in targets.index]
     basis = {key: value for key, value in actions['dividend_share_actions'].items() if key in set(dividends.event_id)}
+    def kernel_action(event):
+        event=dict(event)
+        if isinstance(event.get('ratio'),str) and event.get('rounding')=='exact_integer':
+            ratio=Fraction(event['ratio'])
+            if ratio.denominator==1 and ratio.numerator>=2:event['ratio']=ratio.numerator
+        return event
+    splits=[kernel_action(event) for event in splits]
+    basis={key:kernel_action(event) for key,event in basis.items()}
     result = _bound_replay()(targets, quotes, dividends=dividends, split_events=splits,
         dividend_share_actions=basis, item_id=item_id, cost_bps=8 if cost == 1 else 13,
         target_event_dates=decisions, initial_cash=initial_cash, execution_lag=delay, session=session)
@@ -133,7 +141,7 @@ def normalize(result, *, cost, delay, initial_cash):
     tables.update(daily_account=daily, positions=positions, fills=fills, corporate_actions=movements,
         daily_equity=pd.DataFrame(dict(trade_date=equity.trade_date, equity=equity.nav_cny, daily_return=equity.daily_return)),
         execution_contract=pd.DataFrame([dict(initial_cash=initial_cash, delay=delay, cost=cost,
-            engine_version='t42_original_daily_policy_common_cost_v1',
+            engine_version='t42_original_daily_policy_common_cost_v2',
             cost_contract='3bps brokerage on adverse fill notional, minimum CNY5; adverse price5/10bps',
             original_account_version=result['account_version'], dividend_payment_clock='pay_date_close',
             policy_min_notional=result['execution_policy']['min_notional'])]))

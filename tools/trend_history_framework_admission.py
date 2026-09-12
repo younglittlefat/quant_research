@@ -74,19 +74,27 @@ def verify(root):
     print('All129 framework source transports restored and independently audited from NAS.', flush=True)
 
 
-def main(trial_id):
+def main(trial_id,repair_ref=None):
     ledger = MySQLResearchLedger('trend_following', workspace=ROOT)
     state = ledger.status()['state']
     require(state['lease'] is None and trial_id not in state['trials'], 'inspect active or previous trial before admission')
     require(not any(t.get('reflection', {}).get('pending') for t in state['trials'].values()), 'prior reflection pending')
     mandate = deepcopy(ledger.mandate(state))
-    workload, fixture, preflight = read_json(WORKLOAD), read_json(FIXTURE), read_json(PREFLIGHT)
+    repair=read_json(verify_ref(ref(repair_ref),ROOT)) if repair_ref else None
+    fixture_path=verify_ref(repair['fixture_ref'],ROOT) if repair else FIXTURE
+    if repair:
+        require(repair['status']=='passed' and state['trials'][repair['failed_trial']]['outcome']['status']=='infrastructure_failure','Repair needs verified infrastructure evidence')
+        require(repair['workload_ref']==ref(WORKLOAD),'Repair changed the frozen T42 workload')
+    workload, fixture, preflight = read_json(WORKLOAD), read_json(fixture_path), read_json(PREFLIGHT)
     require(workload['definitions'] == 15 and workload['policies'] == 45 and fixture['status'] == 'passed', 'framework preparation incomplete')
     require(workload['parent_admission_ref'] == mandate['data_admission_ref'], 'framework parent source changed')
     require(preflight['workload_ref'] == ref(WORKLOAD) and len(preflight['records']) == 621,
             'framework target and source scope preflight changed')
     for reference in fixture['code_refs'] + workload['code_refs'] + preflight['code_refs']:
-        verify_ref(reference, ROOT)
+        current=ref(reference['path'])
+        if current!=reference:
+            require(repair and any(r['prior_ref']==reference and r['current_ref']==current for r in repair['code_replacements']), 'Unverified preparation code change')
+        else:verify_ref(reference, ROOT)
     implementation_refs = [*fixture['code_refs'], ref(__file__), ref(ROOT / 'tools/trend_history_framework_worker.py')]
     source = pd.read_parquet(verify_ref(workload['quote_ref'], ROOT))
     calendar = pd.DatetimeIndex(read_json(verify_ref(workload['runtime_ref'], ROOT))['dates'])
@@ -104,10 +112,10 @@ def main(trial_id):
         transports.append(dict(symbol=symbol, cohorts=scopes, initial_cash=100000.,
             policy='Engineering single-source full-weight intent every20 sessions after listing; independently initialized source scopes'))
     require(len(transports) == 42 and sum(len(r['cohorts']) for r in transports) == 43, 'framework source transport count changed')
-    contract = dict(schema='framework_funded_admission_contract.v1', workload_ref=ref(WORKLOAD), fixture_ref=ref(FIXTURE),
+    contract = dict(schema='framework_funded_admission_contract.v1', workload_ref=ref(WORKLOAD), fixture_ref=ref(fixture_path),
         source_target_preflight_ref=ref(PREFLIGHT),
         implementation_refs=implementation_refs, parent_execution_admission_ref=mandate['data_admission_ref'], transports=transports,
-        candidate_returns_computed=0, initial_cash_for_research=100000.,
+        candidate_returns_computed=0, initial_cash_for_research=100000.,repair_ref=ref(repair_ref) if repair else None,
         boundary='Original T42 sizing/order policy/pay-close dividend clocks with exact common costs.510190 remains globally unadmitted; transport scopes and later cohorts exclude its actual missing date. No strategy returns or formal source/PIT promotion.')
     path = OUT / (trial_id + '-contract.json')
     require(not path.exists(), 'framework admission contract already exists')
@@ -116,7 +124,7 @@ def main(trial_id):
         '--query', 'framework funded source', '--limit', '4'], cwd=ROOT, capture_output=True, text=True, encoding='utf-8', check=True)
     history = OUT / (trial_id + '-history.json')
     write_json(history, json.loads(result.stdout))
-    direction = 'trend-original-framework-funded-interface'
+    direction = 'trend-original-framework-funded-interface'+('-'+trial_id if repair else '')
     ledger.direction(dict(direction_id=direction, mechanism='Source and funded account admission for original T42 feature policies',
         difference='Preserve original45 intention paths and order policy; normalize CNY100000 funding and exact common costs.',
         scope=dict(assets=mandate['constraints']['assets'], holding_sessions=1, max_gross=1., tushare_points=8000),
@@ -128,8 +136,9 @@ def main(trial_id):
     ledger.decide(dict(mode='focused', direction_id=direction, reason='Admit T42 sources and common costs before original candidate accounts.',
         next_action='Complete129 source transports and independent NAS reconstruction, retaining per-window source blocks.'))
     ledger.plan(dict(trial_id=trial_id, direction_id=direction, kind='diagnostic', stage='base_reconciliation',
+        **(dict(repair_of=repair['failed_trial'],repair_reason=repair['reason'],repair_refs=[ref(repair_ref)]) if repair else {}),
         diagnostic_code_ref=ref(__file__), window=dict(start=str(calendar[0].date()), end=str(calendar[-1].date())),
-        data_refs=[ref(path), ref(WORKLOAD), ref(FIXTURE), ref(PREFLIGHT), *implementation_refs],
+        data_refs=[ref(path), ref(WORKLOAD), ref(fixture_path), ref(PREFLIGHT), *implementation_refs],
         diagnostic_question='Does the original T42 daily execution policy reconcile corrected sources and exact common cash costs after NAS restoration?',
         resources=dict(seconds=3600., data_calls=0, storage_bytes=2147483648),
         expected='129 real-source engineering transports restore and reconcile; missing-date/feature scopes stay blocked.',
@@ -143,7 +152,7 @@ def main(trial_id):
     write_json(root / 'request.json', request)
     started, last_beat, active, index = time.perf_counter(), time.perf_counter(), [], {}
     try:
-        prep_bundles = [ledger.store.freeze_tree(folder) for folder in [WORKLOAD.parent, FIXTURE.parent, PREFLIGHT.parent]]
+        prep_bundles = [ledger.store.freeze_tree(folder) for folder in [WORKLOAD.parent, fixture_path.parent, PREFLIGHT.parent]]
         pending = list(transports)
         while pending or active:
             require(time.perf_counter() - started < 3000, 'framework transport time bound reached')
@@ -206,7 +215,7 @@ def main(trial_id):
             ready_policy_cohorts=sum(map(len, ready.values())), blocked_policy_cohorts=sum(map(len, blocked.values())), candidate_returns_computed=0)
         write_json(root / 'summary.json', finding)
         bundle = ledger.store.freeze_tree(root)
-        byte_count = sum(p.stat().st_size for folder in [root, WORKLOAD.parent, FIXTURE.parent, PREFLIGHT.parent] for p in folder.rglob('*') if p.is_file())
+        byte_count = sum(p.stat().st_size for folder in [root, WORKLOAD.parent, fixture_path.parent, PREFLIGHT.parent] for p in folder.rglob('*') if p.is_file())
         ledger.finish(lease['token'], outcome=dict(finding=finding, evidence_refs=[bundle, *prep_bundles]),
             usage=dict(seconds=time.perf_counter() - started + fixture['seconds'] + workload['seconds'] + preflight['seconds'], data_calls=0, storage_bytes=byte_count),
             reflection=dict(observed='129 real-source framework transports restored from NAS and independently audited.',
@@ -238,8 +247,9 @@ if __name__ == '__main__':
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--trial')
     group.add_argument('--verify')
+    parser.add_argument('--repair-ref')
     args = parser.parse_args()
     if args.verify:
         verify(Path(args.verify))
     else:
-        main(args.trial)
+        main(args.trial,args.repair_ref)

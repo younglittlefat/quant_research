@@ -25,10 +25,13 @@ def preparation_usage():
     records={r['ref']['sha256']:dict(receipt_ref=r['ref'],seconds=r['seconds'],classification='unsettled') for r in catalog}
     extra=[*PREP.glob('early-native-fixtures-v*.json'),PREP/'constituent-context-v1/context.json',
         FINAL/'early45-serialization-repair/repair.json',FINAL/'early46-identity-repair/repair.json',
-        FINAL/'early46e-sum-repair/repair.json']
+        FINAL/'early46e-sum-repair/repair.json',FINAL/'framework47-decimal-repair/repair.json']
     for path in extra:
         r=ref(path);value=read_json(path)
         if 'seconds' in value:records.setdefault(r['sha256'],dict(receipt_ref=r,seconds=float(value['seconds']),classification='unsettled'))
+        if path==FINAL/'framework47-decimal-repair/repair.json':
+            records[r['sha256']]['seconds']-=read_json(value['fixture_ref']['path'])['seconds']
+            records[r['sha256']]['settled_nested_fixture_ref']=value['fixture_ref']
     # Nested component timers are contained in their parent invocation timer.
     for digest,row in records.items():
         path=Path(row['receipt_ref']['path'])
@@ -78,6 +81,7 @@ def main():
         require((OUT/name).exists(),'Subset review missing',name=name)
     usage=preparation_usage();proposal=OUT/'finalization-proposal';proposal.mkdir()
     write_json(proposal/'preparation-usage.json',usage)
+    archive_reservation=sum(p.stat().st_size for folder in [PREP,FINAL,proposal] for p in folder.rglob('*') if p.is_file())+134217728
     mandate=deepcopy(ledger.mandate(state))
     search=subprocess.run([sys.executable,'-B','-m','quant_research.cli','storage','search','--lane','trend_following',
         '--query','historical capital source repair','--limit','4'],cwd=ROOT,capture_output=True,text=True,encoding='utf-8',check=True)
@@ -95,7 +99,7 @@ def main():
     ledger.plan(dict(trial_id=trial,direction_id=direction,kind='diagnostic',stage='base_reconciliation',diagnostic_code_ref=ref(__file__),
         window=dict(start='2020-08-13',end='2026-09-08'),data_refs=[ref(proposal/'preparation-usage.json'),ref(FINAL/'final-coverage/summary.json')],
         diagnostic_question='Is every required historical path represented by an audited result or explicit execution/source evidence, and is its evidence retrievable?',
-        resources=dict(seconds=12000.,data_calls=173,storage_bytes=8589934592),expected='Complete34578-path evidence coverage; zero formal promotions.',
+        resources=dict(seconds=12000.,data_calls=173,storage_bytes=archive_reservation),expected='Complete34578-path evidence coverage; zero formal promotions.',
         falsifier='Any missing scope, false zero return, unresolved review or inaccessible archive blocks finalization.',
         memory_application='No statistical, source, capital or budget reset; retain all old and corrected evidence.'))
     lease=ledger.claim(trial,owner='trend-continuous',lease_seconds=3600);root=OUT/trial/lease['token'];root.mkdir(parents=True);started=time.perf_counter()
