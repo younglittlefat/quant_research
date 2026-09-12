@@ -15,12 +15,13 @@ from quant_research.continuity.contracts import require, verify_ref
 from trend_account import audit, replay
 from trend_capital_admission import archived_references, assert_economic_parity
 from trend_history_inventory import ref
-from trend_history_targets import prepare_primary,cohort_targets
+from trend_history_targets import prepare_primary,cohort_targets,formation_availability
 
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'artifacts/trend-history-capital-v1'
-TRIAL='TREND-HISTORY-ADMISSION-28'
-DIRECTION='trend-native-historical-target-account-admission'
+TRIAL='TREND-HISTORY-ADMISSION-29'
+DIRECTION='trend-native-historical-target-account-admission-control-repair'
+REPAIR=OUT/'TREND-HISTORY-ADMISSION-28/1ab101385bea42309a59188f10a40b25/failure.json'
 TABLES=['daily_account','fills','positions','corporate_actions','targets','decisions','execution_contract','daily_equity']
 
 
@@ -80,7 +81,9 @@ def main():
         'data_status':'available','first_falsifier':'Any target/source mismatch, oldBase parity failure or independent cash/share audit blocks candidate execution.',
         'priority_reason':'Native frozen target policies must be executable before capital comparison.',
         'memory_query':'capital','memory_application':'Keep all678 selected identities, source gaps and failed recovery attempts. Do not reinterpret old curve proxies as funded accounts.',
-        'history_refs':[ref(OUT/'admission-history-search.json'),selection_ref]})
+        'history_refs':[ref(OUT/'admission-history-search.json'),selection_ref],
+        'parent_mechanism':'trend-native-historical-target-account-admission',
+        'reopening':{'reason':'Restrict the matched control to actual formation-date quote availability; candidate formulas remain frozen.','evidence_refs':[ref(REPAIR)]}})
     ledger.decide({'mode':'focused','direction_id':DIRECTION,'reason':'Validate the native sizing clock and recovered target sources before new candidate returns.',
         'next_action':'Admit restoredETF target policies, audit51 archived100k Base accounts, replay oneBase exactly and validate three uninformative execution sentinels.'})
     implementation=[ref(ROOT/'tools'/n) for n in ['trend_history_admission.py','trend_history_targets.py','trend_account.py','trend_provider.py']]
@@ -91,13 +94,14 @@ def main():
         'resources':{'seconds':1800.,'data_calls':0,'storage_bytes':1073741824},
         'expected':'Existing Base values are unchanged; native open-target sizing preserves source order/minimum tickets and correct official corporate actions.',
         'falsifier':'A new historical candidate account cannot run until the corresponding source/target contract and execution audit pass.',
-        'memory_application':'Execution preparation does not count as a new mechanism, candidate result or removal of earlier failures.'})
+        'memory_application':'Execution preparation does not count as a new mechanism, candidate result or removal of earlier failures.',
+        'repair_of':'TREND-HISTORY-ADMISSION-28','repair_reason':'Equal-gross control must exclude unlisted/unavailable formation-date instruments.','repair_refs':[ref(REPAIR)]})
     lease=ledger.claim(TRIAL,owner='trend-continuous',lease_seconds=3600);root=OUT/TRIAL/lease['token'];root.mkdir(parents=True)
     started=time.perf_counter()
     try:
         runtime_ref=read_json(ROOT/'artifacts/trend-capital-v1/capital-admission-latest.json')['runtime_ref']
         runtime=read_json(verify_ref(runtime_ref,ROOT));quotes,events=market(runtime)
-        records,blocked=prepare_primary(selection,root,ROOT)
+        records,blocked=prepare_primary(selection,root,ROOT,quotes)
         sessions=pd.DatetimeIndex(pd.to_datetime(runtime['dates']))
         source_end=pd.Timestamp('2025-12-01')
         ready=[];coverage=[]
@@ -117,8 +121,10 @@ def main():
         # A fixed broad equal-weight execution sentinel carries no tested alpha.
         symbols=records[0]['execution_policy']['symbol_order'];q=quotes[quotes.ts_code.isin(symbols)];e=[v for v in events if v['symbol'] in symbols]
         dates=sessions[sessions<=source_end].strftime('%Y-%m-%d').tolist();decisions=set(dates[::5])
+        available=formation_availability(q).reindex(columns=symbols,fill_value=False)
         def sentinel(day,portfolio):
-            return {'orders':[],'rebalance':day in decisions,'target_portfolio':{'target_positions':{s:{'target_weight':1/len(symbols)} for s in symbols}}}
+            known=available.loc[pd.Timestamp(day)];count=int(known.sum())
+            return {'orders':[],'rebalance':day in decisions,'target_portfolio':{'target_positions':{s:{'target_weight':float(known[s])/count if count else 0.} for s in symbols}}}
         sentinels={};performance=[]
         for variant,cost,delay in [('normal',1.,1),('cost',2.,1),('delay',1.,2)]:
             tick=time.perf_counter()

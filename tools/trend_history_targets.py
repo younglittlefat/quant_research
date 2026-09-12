@@ -28,11 +28,26 @@ def save_policy(root,definition_id,frame,symbol_order,source_refs,*,role='candid
         'normalization':'Original next-open weight sizing, 1000-CNY minimum ticket and source symbol priority retained. Official source-declared corporate actions, raw-bar execution guards and coherent receivables replace old accounting defects; differences from old headline results are not capital-only.'}
 
 
-def prepare_primary(selection,root,workspace):
+def equal_gross_targets(weights,formation_available):
+    available=formation_available.reindex(index=weights.index,columns=weights.columns,fill_value=False).fillna(False).astype(bool)
+    gross=weights.sum(axis=1);counts=available.sum(axis=1)
+    require(not ((gross>0)&counts.eq(0)).any(),'positive gross has no known available control constituent')
+    return available.mul(gross.div(counts.where(counts>0)).fillna(0.),axis=0)
+
+
+def formation_availability(quotes):
+    q=quotes.copy();q.trade_date=pd.to_datetime(q.trade_date)
+    volume=q.volume_shares if 'volume_shares' in q else q.volume
+    q['available']=q.close.gt(0)&np.isfinite(q.close)&volume.gt(0)&~q.get('valuation_only',False)
+    return q.pivot(index='trade_date',columns='ts_code',values='available').fillna(False).astype(bool)
+
+
+def prepare_primary(selection,root,workspace,quotes):
     selected=[d for d in selection['definitions'] if d['selected'] and d['category']=='frozen_etf_target_policy']
     grouped=defaultdict(list)
     for d in selected:grouped[d['legacy_run_id']].append(d)
     records=[];blocked=[]
+    available=formation_availability(quotes)
     for rid,definitions in grouped.items():
         docs=definitions[0]['target_documents']
         sources=[d for d in docs if d['logical_name']=='artifact_paths/target_positions' and d['status']=='restored']
@@ -51,9 +66,10 @@ def prepare_primary(selection,root,workspace):
             weights=part.pivot(index='formation_date',columns='ts_code',values='target_weight').reindex(columns=symbols).sort_index()
             record=save_policy(root,d['definition_id'],weights,symbols,[reference,*d['original_refs']])
             records.append(record)
-            equal=pd.DataFrame(np.repeat((weights.sum(axis=1)/len(symbols)).to_numpy()[:,None],len(symbols),axis=1),
-                index=weights.index,columns=symbols)
-            records.append(save_policy(root,'GROSS-EQUAL-'+d['definition_id'],equal,symbols,[reference],role='control',parent=d['definition_id']))
+            equal=equal_gross_targets(weights,available)
+            control=save_policy(root,'GROSS-EQUAL-'+d['definition_id'],equal,symbols,[reference],role='control',parent=d['definition_id'])
+            control['definition']='Same candidate gross and formation dates; equal weight over original-pool members with an admitted positive-volume formation quote, with no future quote or selection-score lookup.'
+            records.append(control)
     # The four original parents are recovered from the corrected final primary run.
     latest=max(selected,key=lambda d:d['legacy_round'])
     reference=next(d['local_ref'] for d in latest['target_documents'] if d['logical_name']=='artifact_paths/target_positions' and d['status']=='restored')
@@ -68,7 +84,7 @@ def prepare_primary(selection,root,workspace):
             record=save_policy(root,'I03-C03',weights,symbols,[reference,*original['original_refs']])
             record['recovery_basis']='The corrected final primary run explicitly preserves I03-C03 as a frozen reference; the earlier standalone CSV hash remains unavailable and is not silently replaced.'
             records.append(record)
-            equal=pd.DataFrame(np.repeat((weights.sum(axis=1)/len(symbols)).to_numpy()[:,None],len(symbols),axis=1),index=weights.index,columns=symbols)
+            equal=equal_gross_targets(weights,available)
             records.append(save_policy(root,'GROSS-EQUAL-I03-C03',equal,symbols,[reference],role='control',parent='I03-C03'))
             blocked=[b for b in blocked if b['definition_id']!='I03-C03']
     write_json(root/'primary-policies.json',{'records':records,'blocked':blocked,
