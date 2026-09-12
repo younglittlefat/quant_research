@@ -19,9 +19,9 @@ from trend_history_targets import prepare_primary,cohort_targets,formation_avail
 
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'artifacts/trend-history-capital-v1'
-TRIAL='TREND-HISTORY-ADMISSION-29'
-DIRECTION='trend-native-historical-target-account-admission-control-repair'
-REPAIR=OUT/'TREND-HISTORY-ADMISSION-28/1ab101385bea42309a59188f10a40b25/failure.json'
+TRIAL='TREND-HISTORY-ADMISSION-31'
+DIRECTION='trend-native-historical-target-account-admission-base-scope-repair'
+REPAIR=OUT/'admission-30-reflection.json'
 TABLES=['daily_account','fills','positions','corporate_actions','targets','decisions','execution_contract','daily_equity']
 
 
@@ -41,7 +41,8 @@ def verify_base(ledger,mandate,quotes,events,root,token):
         accounts=read_json(folder/'accounts.json')['accounts']
         for variant in ['normal','cost','delay']:
             record=accounts['deployed:'+variant];tables,_=store.load_account(record['account_id'],record['identity'],required=True)
-            symbols=set(tables['targets'].ts_code);q=quotes[quotes.ts_code.isin(symbols)];e=[v for v in events if v['symbol'] in symbols]
+            symbols=set().union(*(set(t.ts_code) for t in tables.values() if 'ts_code' in t.columns))
+            q=quotes[quotes.ts_code.isin(symbols)];e=[v for v in events if v['symbol'] in symbols]
             cost=float(tables['execution_contract'].iloc[0].cost)
             checked=audit(tables,q,e,cost=cost,initial_cash=100000.)
             if cohort['window_id']=='full_supported' and variant=='normal':
@@ -83,7 +84,7 @@ def main():
         'memory_query':'capital','memory_application':'Keep all678 selected identities, source gaps and failed recovery attempts. Do not reinterpret old curve proxies as funded accounts.',
         'history_refs':[ref(OUT/'admission-history-search.json'),selection_ref],
         'parent_mechanism':'trend-native-historical-target-account-admission',
-        'reopening':{'reason':'Restrict the matched control to actual formation-date quote availability; candidate formulas remain frozen.','evidence_refs':[ref(REPAIR)]}})
+        'reopening':{'reason':'Include archived position and corporate-action symbols when loading the existingBase audit sources; preserve frozen candidate weights and source-clock defects.','evidence_refs':[ref(REPAIR)]}})
     ledger.decide({'mode':'focused','direction_id':DIRECTION,'reason':'Validate the native sizing clock and recovered target sources before new candidate returns.',
         'next_action':'Admit restoredETF target policies, audit51 archived100k Base accounts, replay oneBase exactly and validate three uninformative execution sentinels.'})
     implementation=[ref(ROOT/'tools'/n) for n in ['trend_history_admission.py','trend_history_targets.py','trend_account.py','trend_provider.py']]
@@ -95,7 +96,7 @@ def main():
         'expected':'Existing Base values are unchanged; native open-target sizing preserves source order/minimum tickets and correct official corporate actions.',
         'falsifier':'A new historical candidate account cannot run until the corresponding source/target contract and execution audit pass.',
         'memory_application':'Execution preparation does not count as a new mechanism, candidate result or removal of earlier failures.',
-        'repair_of':'TREND-HISTORY-ADMISSION-28','repair_reason':'Equal-gross control must exclude unlisted/unavailable formation-date instruments.','repair_refs':[ref(REPAIR)]})
+        'repair_of':'TREND-HISTORY-ADMISSION-30','repair_reason':'The Base audit needs source quotes for all persisted ledger symbols, including zero-position corporate-action rows; a target-only symbol subset is incomplete.','repair_refs':[ref(REPAIR)]})
     lease=ledger.claim(TRIAL,owner='trend-continuous',lease_seconds=3600);root=OUT/TRIAL/lease['token'];root.mkdir(parents=True)
     started=time.perf_counter()
     try:
@@ -112,9 +113,18 @@ def main():
             dates=sessions[sessions<=source_end]
             full=weights.reindex(weights.index.union(dates)).sort_index().ffill().reindex(dates).fillna(0.)
             active=full.stack();positive=active[active>0]
-            require(set(positive.index)<=available,'positive target has no admitted source quote',item=record['definition_id'])
+            missing=sorted(set(positive.index)-available)
+            clock_defects=[{'formation_date':str(d.date()),'symbol':s} for d,s in missing]
+            for delay in [1,2]:
+                shifted=full.shift(delay).fillna(0.).stack()
+                require(set(shifted[shifted>0].index)<=available,'positive delayed target has no execution/valuation quote',item=record['definition_id'],delay=delay)
+            record['original_information_clock_defects']=clock_defects
+            record['information_clock_judgment']='Historical diagnostic only. Original future-open availability masks and first-vintage uncertainty remain unqualified; no formal replacement eligibility.'
             if record['role']=='candidate':ready.append(record['definition_id'])
-            coverage.append({'definition_id':record['definition_id'],'positive_cells':len(positive),'status':'passed'})
+            coverage.append({'definition_id':record['definition_id'],'positive_cells':len(positive),'status':'passed_execution_coverage',
+                'original_information_clock_defects':clock_defects})
+        manifest=read_json(root/'primary-policies.json');manifest['records']=records
+        write_json(root/'primary-policies.json',manifest)
         write_json(root/'source-coverage.json',coverage)
         print(f'Restored and source-checked {len(ready)} candidate policies; {len(blocked)} original-source blocks retained.',flush=True)
         verify_base(ledger,mandate,quotes,events,root,lease['token'])

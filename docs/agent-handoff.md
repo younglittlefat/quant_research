@@ -1,6 +1,6 @@
 # 研究速查与接手入口
 
-本 worktree 的趋势跟踪任务已在唯一中心 `lane:trend_following` 登记。接手先运行 `research handoff --lane trend_following --compact`。2026-09-12 用户授权[历史潜力策略10万元复测](trend-history-capital-requirement.md)，中心已恢复该任务。库存检查23恢复190个有明确lane标签的run及507份原文；后续发现另有缺失lane标签的早期登记，正在补查，不能把190当作全历史覆盖。候选收益尚未开始重算。先核对中心lease，不重复执行23或重置预算。下面的 AER 说明属于另一 lane。
+本 worktree 的趋势跟踪任务已在唯一中心 `lane:trend_following` 登记。接手先运行 `research handoff --lane trend_following --compact`。2026-09-12 用户授权[历史潜力策略10万元复测](trend-history-capital-requirement.md)，中心已恢复该任务。库存23及恢复27已冻结678个潜力条目，未登记历史仍未知。验收31完成473个ETF候选的执行来源覆盖、51个既有10万元Base账户审计、完整8表重建及3条执行哨兵；原始目标缺失、早期净值代理、衍生品和近期公式延展继续处理。42个候选涉及原代码的次日可用性掩码，缺陷随诊断保留，不获得时点资格。批量研究入口为 `tools/trend_history_batch.py`，必须先核对中心lease和计划，不能重跑已登记定义／窗口或重置预算。下面的 AER 说明属于另一 lane。
 
 此前2026-09-11的10万元标准化及原17个cohort/204账户重测已完成；普通四项10/17、三路径及对照6/17、正式替代0，完整[新本金结果与复盘](../reports/trend-capital-v1/README.md)已归档。资金配置见 `src/quant_research/data/trend_backtest.json`。保留旧1万元账户及所有失败；复测22作为已完成参照按哈希复用。
 
