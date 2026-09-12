@@ -19,7 +19,7 @@ from ..core.experiment import Experiment, canonical_hash
 from ..core.knowledge import search_memory
 from .workflow import (STAGES, classify, counts, evidence_status, persistent_value,
                        reflection_pending, validate_selection, validate_reflection)
-from .workflow import validate_historical_validation
+from .workflow import validate_historical_validation, validate_legacy_capital_validation
 
 
 def _diff(before, after, path=()):
@@ -282,6 +282,7 @@ class ResearchLedger:
                 require(payload.get('repair_reason') and payload.get('repair_refs'), 'repair needs a reason and evidence')
                 for ref in payload['repair_refs']: verify_ref(ref, self.workspace)
             validation = validate_historical_validation(payload, s, m, self.workspace)
+            validate_legacy_capital_validation(payload,s,m,self.workspace)
             if payload['kind'] != 'diagnostic' or stage in ['development', 'historical_validation','capital_validation']:
                 required(payload, ['experiment', 'candidate', 'data_refs'])
                 require(payload['data_refs'] or payload['kind'] == 'confirmation', 'research needs frozen input evidence')

@@ -13,7 +13,7 @@ from ..core.experiment import canonical_hash
 STAGES = {'source_check': 'engineering', 'base_reconciliation': 'engineering',
           'recovery_acceptance': 'engineering', 'development': 'research',
           'candidate_evaluation': 'research', 'historical_validation': 'research',
-          'capital_validation': 'research', 'confirmation': 'research'}
+          'capital_validation': 'research', 'legacy_capital_validation': 'research', 'confirmation': 'research'}
 
 
 def persistent_value(value):
@@ -133,6 +133,48 @@ def validate_historical_validation(payload, state, mandate, workspace):
             require(old.get('outcome', {}).get('status') == 'infrastructure_failure' and payload.get('repair_of') == old['trial_id'],
                     'historical validation windows already registered')
     return parent
+
+
+def validate_legacy_capital_validation(payload,state,mandate,workspace):
+    """Charge bounded archived-definition replays to research without new rounds."""
+    if payload.get('stage')!='legacy_capital_validation':return
+    require(payload['kind']=='diagnostic' and not any(payload.get(k) for k in ['experiment','candidate','validation_of']),
+            'legacy capital retest cannot create or certify a new candidate')
+    required(payload,['legacy_retest_ref','diagnostic_code_ref','data_refs'])
+    contract=read_json(verify_ref(payload['legacy_retest_ref'],workspace))
+    required(contract,['selection_ref','definition_ids','cohorts','execution_admission_ref','implementation_refs',
+                       'initial_cash','formula_changes','sample_status','independent_mechanisms_added','deployment_allowed'])
+    require(contract['initial_cash']==mandate['execution']['initial_cash'] and contract['initial_cash']>0,
+            'legacy retest cash differs from mandate')
+    require(contract['formula_changes'] is False and contract['independent_mechanisms_added']==0
+            and contract['deployment_allowed'] is False and contract['sample_status']=='post_selection_historical',
+            'legacy retest changed formula or evidence status')
+    selection=read_json(verify_ref(contract['selection_ref'],workspace))
+    require(selection['initial_cash']==contract['initial_cash'],'legacy selection cash differs')
+    selected={d['definition_id']:d for d in selection['definitions'] if d['selected']}
+    ids=contract['definition_ids']
+    require(isinstance(ids,list) and ids and len(ids)==len(set(ids)) and set(ids)<=set(selected),
+            'legacy retest needs unique previously selected definitions')
+    expected={w['window_id']:w for w in selection['cohorts']}
+    cohorts=contract['cohorts']
+    require(cohorts and len(cohorts)==len({w['window_id'] for w in cohorts}) and
+            all(expected.get(w['window_id'])==w for w in cohorts),'legacy retest changed cohort definitions')
+    gate=read_json(verify_ref(contract['execution_admission_ref'],workspace))
+    require(gate['status']=='passed' and gate['initial_cash']==contract['initial_cash'] and
+            (gate['parent_execution_admission_ref']==mandate['data_admission_ref'] or
+             contract['execution_admission_ref']==mandate['data_admission_ref']), 'legacy retest execution/source admission differs')
+    require(set(ids)<=set(gate['ready_definition_ids']),'legacy definition was not execution-admitted')
+    for definition in ids:
+        require(selected[definition]['original_refs'],'legacy definition needs original evidence')
+        for reference in selected[definition]['original_refs']:verify_ref(reference,workspace)
+    for reference in [payload['diagnostic_code_ref'],*payload['data_refs'],*contract['implementation_refs']]:verify_ref(reference,workspace)
+    for previous in state['trials'].values():
+        if previous.get('stage')!='legacy_capital_validation':continue
+        old=read_json(verify_ref(previous['legacy_retest_ref'],workspace))
+        overlap=set(ids)&set(old['definition_ids']) and {w['window_id'] for w in cohorts}&{w['window_id'] for w in old['cohorts']}
+        if overlap and old['initial_cash']==contract['initial_cash']:
+            require(previous.get('outcome',{}).get('status')=='infrastructure_failure' and payload.get('repair_of')==previous['trial_id'],
+                    'legacy definition/cohort/capital already registered')
 
 
 def validate_capital_change(payload,parent,mandate,previous,workspace):

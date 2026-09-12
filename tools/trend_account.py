@@ -53,9 +53,14 @@ def entitlement_shares(quantity, event):
     return quantity
 
 
-def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=None, progress=None):
+def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=None, progress=None, open_target_policy=None):
     assert delay in (1, 2) and cost in (1., 2.)
     initial_cash=initial_cash_for('trend_following',initial_cash)
+    if open_target_policy is not None:
+        assert set(open_target_policy)=={'minimum_order_notional','symbol_order','preserve_odd_lot_residue'}
+        assert np.isfinite(open_target_policy['minimum_order_notional']) and open_target_policy['minimum_order_notional']>=0
+        assert type(open_target_policy['preserve_odd_lot_residue']) is bool
+        assert open_target_policy['symbol_order'] and len(open_target_policy['symbol_order'])==len(set(open_target_policy['symbol_order']))
     quotes = quotes.copy()
     quotes['trade_date'] = pd.to_datetime(quotes.trade_date).dt.strftime('%Y-%m-%d')
     assert not quotes.duplicated(['trade_date', 'ts_code']).any()
@@ -95,8 +100,26 @@ def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=No
                     actions.append(dict(trade_date=day, ts_code=symbol, kind='dividend_pay', quantity_before=0,
                         quantity_after=0, position_adjustment=0, share_ratio=1., rounding='none',
                         cash_paid=amount, receivable_delta=-amount))
+        pending=queue.pop(i, [])
+        if open_target_policy is not None and pending:
+            assert len(pending)==1
+            intent=pending[0];pending=[]
+            open_due=sum(entitlement.get(e['symbol']+'_'+e['ex_date'],0.) for e in events
+                if e['kind']=='cash_dividend' and e['ex_date']<=day<e['pay_date'])
+            open_nav=cash+open_due+sum(q*float(rows.loc[s,'open']) for s,q in holdings.items())
+            for symbol in open_target_policy['symbol_order']:
+                weight=intent['weights'].get(symbol,0.);current=holdings.get(symbol,0)
+                if weight==0. and current==0:continue
+                op=float(rows.loc[symbol,'open']);assert np.isfinite(op) and op>0
+                residue=current%100 if weight>0 and open_target_policy['preserve_odd_lot_residue'] else 0
+                target=math.floor(weight*open_nav/op/100)*100+residue
+                delta=target-current
+                if delta and (target==0 or abs(delta)*op>=open_target_policy['minimum_order_notional']):
+                    pending.append({'symbol':symbol,'action':'buy' if delta>0 else 'sell','shares':abs(delta),
+                        'formation_date':intent['formation_date'],'reason':'frozen_weight_sized_at_execution_open'})
         fill_deltas, notional_sum, fee_sum = {}, 0., 0.
-        for j, order in enumerate(sorted(queue.pop(i, []), key=lambda o: (o['action'].lower() == 'buy', o['symbol']))):
+        rank={s:n for n,s in enumerate(open_target_policy['symbol_order'])} if open_target_policy is not None else None
+        for j, order in enumerate(sorted(pending, key=lambda o: (o['action'].lower() == 'buy', rank[o['symbol']] if rank is not None else o['symbol']))):
             symbol, side, formation = order['symbol'], order['action'].lower(), order['formation_date']
             request = int(order['shares'])
             assert request > 0 and side in ('buy', 'sell')
@@ -109,7 +132,7 @@ def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=No
             quantity, reason = request, 'filled'
             split_since = any(e['kind'] == 'split' and e['symbol'] == symbol and formation < e['ex_date'] <= day for e in events)
             volume = quote.volume_shares if 'volume_shares' in quote else quote.volume
-            if split_since:
+            if split_since and open_target_policy is None:
                 quantity, reason = 0, 'cancel_pre_split_quantity'
             elif bool(quote.get('valuation_only', False)) or volume <= 0 or quote.high == quote.low or abs(op/float(quote.pre_close)-1) >= .095:
                 quantity, reason = 0, 'conservative_daily_bar_guard'
@@ -175,12 +198,15 @@ def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=No
         target_positions = core['target_portfolio'].get('target_positions', {})
         target_weights = {s: float(t.get('target_weight', t.get('weight', 0))) for s, t in target_positions.items()}
         assert all(np.isfinite(w) and w >= 0 for w in target_weights.values()) and sum(target_weights.values()) <= 1.+1e-8
+        if open_target_policy is not None:
+            assert orders==[] and type(core.get('rebalance')) is bool
+            assert set(target_weights)<=set(open_target_policy['symbol_order'])
         for s, weight in target_weights.items():
             targets.append(dict(formation_date=day, ts_code=s, target_weight=weight))
         decisions.append(dict(formation_date=day, portfolio_json=json.dumps(portfolio, sort_keys=True),
             result_json=json.dumps(core, ensure_ascii=False, sort_keys=True), execution_in_window=i+delay < len(dates)))
         if i+delay < len(dates):
-            queue[i+delay] = [{**o, 'formation_date': day} for o in orders]
+            queue[i+delay] = ([{'formation_date':day,'weights':target_weights}] if core['rebalance'] else []) if open_target_policy is not None else [{**o, 'formation_date': day} for o in orders]
         if progress and i % 100 == 0:
             progress(day, i+1, len(dates))
     account = pd.DataFrame(daily)
@@ -192,6 +218,9 @@ def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=No
         'execution_contract': pd.DataFrame([dict(delay=delay, cost=cost, initial_cash=initial_cash, engine_version='trend_cash_share_v2_decimal')]),
         'daily_equity': pd.DataFrame({'trade_date': pd.to_datetime(account.trade_date), 'equity': account.reported_nav,
                                     'daily_return': account.reported_nav.pct_change().fillna(0.)})}
+    if open_target_policy is not None:
+        tables['execution_contract']['open_target_policy_json']=json.dumps(open_target_policy,sort_keys=True)
+        tables['execution_contract']['engine_version']='trend_cash_share_v3_open_target'
     return tables, audit(tables, quotes, events, cost=cost, initial_cash=initial_cash)
 
 
@@ -199,6 +228,7 @@ def audit(tables, quotes, events, *, cost, initial_cash=None):
     """Rebuild balances independently, checking actual sources and decisions."""
     account, fills, positions = [tables[n] for n in ('daily_account', 'fills', 'positions')]
     contract = tables['execution_contract'].iloc[0]
+    open_policy=json.loads(contract.open_target_policy_json) if 'open_target_policy_json' in contract.index else None
     expected_cash=initial_cash_for('trend_following',initial_cash)
     assert contract.cost == cost and contract.delay in (1, 2) and contract.initial_cash == expected_cash
     dates = account.trade_date.astype(str).tolist()
@@ -214,6 +244,7 @@ def audit(tables, quotes, events, *, cost, initial_cash=None):
     assert decision_table.formation_date.tolist() == dates[:-1]
     portfolio_inputs = {r.formation_date: json.loads(r.portfolio_json) for r in decision_table.itertuples()}
     expected_targets = []
+    open_intents={}
     for decision in tables['decisions'].itertuples():
         core = json.loads(decision.result_json)
         for symbol, target in core['target_portfolio'].get('target_positions', {}).items():
@@ -222,10 +253,16 @@ def audit(tables, quotes, events, *, cost, initial_cash=None):
             assert decision.formation_date not in execution
             continue
         expected_dates.add(decision.formation_date)
-        requested = json.loads(decision.result_json)['orders']
-        expected = sorted((o['symbol'], o['action'].lower(), int(o['shares'])) for o in requested)
+        requested = core['orders']
         actual = actual_orders.get(decision.formation_date, pd.DataFrame(columns=FILL_COLUMNS))
-        assert expected == sorted((r.ts_code, r.side, abs(int(r.requested_quantity))) for r in actual.itertuples())
+        if open_policy is None:
+            expected = sorted((o['symbol'], o['action'].lower(), int(o['shares'])) for o in requested)
+            assert expected == sorted((r.ts_code, r.side, abs(int(r.requested_quantity))) for r in actual.itertuples())
+        else:
+            assert requested==[] and type(core.get('rebalance')) is bool
+            if core['rebalance']:
+                open_intents[execution[decision.formation_date]]={s:float(v['target_weight']) for s,v in core['target_portfolio']['target_positions'].items()}
+            else:assert actual.empty
         assert actual.trade_date.eq(execution[decision.formation_date]).all()
     assert set(actual_orders) <= expected_dates
     units, history, due = {}, {}, {}
@@ -257,6 +294,26 @@ def audit(tables, quotes, events, *, cost, initial_cash=None):
                 due[key] = quantity*event['cash_per_share']
             if event['kind'] == 'cash_dividend' and event['pay_date'] == day:
                 cash += due.get(key, 0.)
+        if open_policy is not None:
+            actual_orders_today=by_day.get(day,pd.DataFrame(columns=FILL_COLUMNS))
+            intended=[]
+            if day in open_intents:
+                receivable_at_open=sum(due.get(e['symbol']+'_'+e['ex_date'],0.) for e in events
+                    if e['kind']=='cash_dividend' and e['ex_date']<=day<e['pay_date'])
+                equity_at_open=cash+receivable_at_open+sum(q*float(source.loc[(day,s),'open']) for s,q in units.items() if q)
+                weights=open_intents[day]
+                for symbol in open_policy['symbol_order']:
+                    current=units.get(symbol,0);weight=weights.get(symbol,0.)
+                    if current==0 and weight==0.:continue
+                    opening=float(source.loc[(day,symbol),'open'])
+                    requested_units=int(weight*equity_at_open/opening/100)*100
+                    if weight>0 and open_policy['preserve_odd_lot_residue']:requested_units+=current%100
+                    delta=requested_units-current
+                    if delta and (requested_units==0 or abs(delta)*opening>=open_policy['minimum_order_notional']):
+                        intended.append((symbol,delta))
+                ranks={s:i for i,s in enumerate(open_policy['symbol_order'])}
+                intended.sort(key=lambda r:(r[1]>0,ranks[r[0]]))
+            assert intended==[(r.ts_code,int(r.requested_quantity)) for r in actual_orders_today.itertuples()]
         for fill in by_day.get(day, pd.DataFrame(columns=FILL_COLUMNS)).itertuples():
             assert fill.requested_quantity == fill.fill_quantity+fill.cancelled_quantity
             assert np.sign(fill.requested_quantity) == (1 if fill.side == 'buy' else -1)
@@ -271,7 +328,7 @@ def audit(tables, quotes, events, *, cost, initial_cash=None):
                 volume = q.volume_shares if 'volume_shares' in q else q.volume
                 assert not bool(q.get('valuation_only', False)) and volume > 0 and q.high != q.low
                 assert abs(float(q.open)/q.pre_close-1) < .095
-                assert not any(e['kind'] == 'split' and e['symbol'] == fill.ts_code and fill.formation_date < e['ex_date'] <= day for e in events)
+                assert open_policy is not None or not any(e['kind'] == 'split' and e['symbol'] == fill.ts_code and fill.formation_date < e['ex_date'] <= day for e in events)
                 if fill.side == 'buy':
                     assert fill.fill_quantity % 100 == 0
                     assert 'up_limit' not in q or q.open < q.up_limit-1e-9
