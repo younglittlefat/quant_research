@@ -119,7 +119,10 @@ def main(capture_root, prefix_path, out):
         assert file_ref(reference['path']) == reference
     capture_summary_ref = file_ref(capture_root / 'summary.json')
     captured = read_reference(capture_summary_ref)
-    assert captured['status'] == 'raw_source_acquisition_finished_not_admitted'
+    assert captured['status'] in {'raw_source_acquisition_finished_not_admitted', 'raw_source_subset_frozen_not_admitted'}
+    if captured['status'] == 'raw_source_subset_frozen_not_admitted':
+        assert {(r['endpoint'], r['period']) for r in captured['completed_subset']} == {
+            (endpoint, period) for endpoint in ['balancesheet_vip', 'income_vip'] for period in ['20260331', '20260630']}
     snapshot_ref = captured['accounting_snapshot_ref']
     snapshot = read_reference(snapshot_ref)
     raw_tables = {r['label']: verified_frame(r['result_ref']) for r in snapshot['receipts'] if 'result_ref' in r}
@@ -161,7 +164,23 @@ def main(capture_root, prefix_path, out):
                     additions.append(frame)
                     provider_refs.extend(references)
             if label not in blockers:
-                raw, audits[label] = merge_financial(raw, pd.concat(additions, ignore_index=True), consumed)
+                captured_rows = pd.concat(additions, ignore_index=True)
+                keys = ['ts_code', 'ann_date', 'f_ann_date', 'end_date', 'report_type', 'update_flag']
+                projection = captured_rows[keys + consumed].copy()
+                for key in keys:
+                    projection[key] = projection[key].fillna('').astype(str).str.strip()
+                projection = projection.drop_duplicates(keys + consumed)
+                conflicts = projection[projection.duplicated(keys, keep=False)]
+                if not conflicts.empty:
+                    conflict_path = out / (label + '-conflicting-captured-versions.parquet')
+                    conflicts.to_parquet(conflict_path, index=False)
+                    blockers.setdefault(label, []).append(dict(endpoint=endpoint,
+                        reason='same_original_ingestion_key_has_conflicting_consumed_values',
+                        conflicting_codes=sorted(conflicts.ts_code.unique()),
+                        mapped_conflicting_codes=sorted(set(conflicts.ts_code) & set(codes)),
+                        evidence_ref=file_ref(conflict_path)))
+                else:
+                    raw, audits[label] = merge_financial(raw, captured_rows, consumed)
         old = pd.read_pickle(prefix_cache / (label + '_pit.pkl'))
         if label in blockers:
             # Empty tail cannot accidentally become a parent fallback: all
@@ -232,4 +251,13 @@ if __name__ == '__main__':
     parser.add_argument('--prefix', required=True)
     parser.add_argument('--out', required=True)
     args = parser.parse_args()
-    main(args.capture_root, args.prefix, args.out)
+    started = time.perf_counter()
+    try:
+        main(args.capture_root, args.prefix, args.out)
+    except BaseException as exc:
+        folder = Path(args.out)
+        if folder.is_dir() and not (folder / 'failure.json').exists():
+            (folder / 'failure.json').write_text(json.dumps(dict(type=type(exc).__name__, reason=str(exc),
+                seconds=time.perf_counter() - started, candidate_returns_computed=0,
+                source_queries=0, provider_calls=0), ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        raise
