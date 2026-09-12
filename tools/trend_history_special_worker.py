@@ -60,7 +60,8 @@ def calculate(request, contract, workload):
             context = pd.read_pickle(verify_ref(scope['context_ref'], ROOT))
             if request['kind'] == 'transport':
                 weights = pd.DataFrame(0., index=dates[::20], columns=symbols)
-                weights['510050.SH'] = .5
+                require('159901.SZ' in symbols, 'Engineering funding symbol must belong to the frozen parent pool')
+                weights['159901.SZ'] = .5
                 weights = weights.loc[weights.index < dates[-1]]
             else:
                 record = dict(workload['original_parent_record'], targets_ref=scope['targets_ref'], source_end=cohort['end_date'])

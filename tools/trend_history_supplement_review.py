@@ -106,6 +106,9 @@ def main(kind):
         memory_application=contract['boundary'], failure_boundary='No formal replacement; original failures and unavailable control/source chains remain explicit.',
         asset_attribution=dict(ref=ref(folder/'asset-attribution.csv')) if assets else dict(reused_parent_results_ref=contract['control_supplement_of']['results_ref']),
         regime_attribution=dict(ref=ref(folder/'calendar-year-attribution.json')) if regimes else dict(reused_parent_results_ref=contract['control_supplement_of']['results_ref']),
+        bad_windows=dict(ref=ref(folder/'cohort-metrics.csv'),failed_definition_cohorts=len(normal)-summary['normal_four_pass']),
+        concentration=dict(asset_weights_and_pnl_ref=ref(folder/'asset-attribution.csv')) if assets else dict(reused_parent_results_ref=contract['control_supplement_of']['results_ref']),
+        information_clock=contract['boundary'],control_findings=dict(ref=ref(folder/'control-comparisons.csv'),boundary=contract['boundary']),
         learning_refs=[ref(folder/'summary.json'), ref(folder/'cohort-metrics.csv'), ref(folder/'control-comparisons.csv'),
                        ref(folder/'independent-nas-audit.json')])
     write_json(folder/'reflection.json', reflection); bundle = ledger.store.freeze_tree(folder)

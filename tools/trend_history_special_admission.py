@@ -24,7 +24,7 @@ OUT = ROOT/'artifacts/trend-history-capital-v1'
 WORKLOAD = OUT/'input-finalization/special-funded-workload/preparation.json'
 
 
-def main(trial_id):
+def main(trial_id, repair_ref=None):
     ledger = MySQLResearchLedger('trend_following', workspace=ROOT); state = ledger.status()['state']
     require(state['lease'] is None and trial_id not in state['trials'], 'Inspect active or previous trial')
     require(not any(t.get('reflection', {}).get('pending') for t in state['trials'].values()), 'Previous review pending')
@@ -50,15 +50,16 @@ def main(trial_id):
     options['source_admitted'] = True
     options.to_parquet(proposal/'engineering-option-quotes.parquet', index=False)
     contract = dict(workload_ref=ref(WORKLOAD), engineering_specs=specs,
+        repair_ref=ref(repair_ref) if repair_ref else None,
         option_quotes_ref=ref(proposal/'engineering-option-quotes.parquet'),
         implementation_refs=[*workload['code_refs'], ref(__file__), ref(ROOT/'tools/trend_history_special_worker.py')],
         parent_execution_admission_ref=mandate['data_admission_ref'], initial_cash=100000., candidate_returns_computed=0,
-        boundary='Fixed50%510050 engineering intentions exercise shared option and routed cash against corrected actual data; all other pool weights remain zero. Original28 plus three new integrated option cases and routing fixtures are retained. Known quote absence, expiry/delivery and unavailable recent source scopes remain blocking conditions, not zero-return substitutes.')
+        boundary='Fixed50%159901 engineering intentions exercise shared option and routed cash against corrected actual data within the original pool; all other pool weights remain zero. Original28 plus three new integrated option cases and routing fixtures are retained. Known quote absence, expiry/delivery and unavailable recent source scopes remain blocking conditions, not zero-return substitutes.')
     path = OUT/(trial_id+'-contract.json'); write_json(path, contract)
     search = subprocess.run([sys.executable,'-B','-m','quant_research.cli','storage','search','--lane','trend_following',
         '--query','option routing zero contracts','--limit','4'],cwd=ROOT,capture_output=True,text=True,encoding='utf-8',check=True)
     history_path = OUT/(trial_id+'-history.json'); write_json(history_path,json.loads(search.stdout))
-    direction = 'trend-special-funded-interface'
+    direction = 'trend-special-funded-interface-'+trial_id
     ledger.direction(dict(direction_id=direction, mechanism='Admit the remaining original derivative and routing account interfaces',
         difference='Use actual common cash, corrected ETF events, dated option units/margins and original route/selection functions.',
         scope=dict(assets=mandate['constraints']['assets'],holding_sessions=1,max_gross=1.,tushare_points=8000),
@@ -72,7 +73,7 @@ def main(trial_id):
         diagnostic_code_ref=ref(__file__),window=dict(start=scope['formation_start'],end=scope['end_date']),
         data_refs=[ref(path),ref(WORKLOAD),*workload['fixture_refs'],*contract['implementation_refs']],
         diagnostic_question='Do real-source option/routing books and exact zero-contract parent aliases reconcile under the100000-CNY contract?',
-        resources=dict(seconds=3600.,data_calls=0,storage_bytes=2147483648),
+        resources=dict(seconds=3600.,data_calls=0,storage_bytes=268435456),
         expected='Six funded source books restore and reconcile;37 empty derivative overlays retain exact parent accounts.',
         falsifier='Any source, term, cash/share, event clock, archive or lot-proof mismatch blocks admission.',memory_application=workload['boundary']))
     lease = ledger.claim(trial_id,owner='trend-continuous',lease_seconds=3600)
@@ -151,4 +152,4 @@ def main(trial_id):
 
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser();parser.add_argument('--trial',required=True);main(parser.parse_args().trial)
+    parser=argparse.ArgumentParser();parser.add_argument('--trial',required=True);parser.add_argument('--repair-ref');args=parser.parse_args();main(args.trial,args.repair_ref)

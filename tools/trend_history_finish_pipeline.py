@@ -38,12 +38,8 @@ def main():
     os.environ['PYTHONPATH']=';'.join([str(ROOT/'src'),str(ROOT/'tools'),'D:/git/backtesting/.worktrees/trend-capital-100k'])
     ledger=MySQLResearchLedger('trend_following',workspace=ROOT)
     state=ledger.status()['state']
-    for completed in ['TREND-HISTORY-EARLY-REPAIR-46F','TREND-HISTORY-FRAMEWORK-ADMISSION-47B','TREND-HISTORY-FRAMEWORK-BATCH-48']:
+    for completed in ['TREND-HISTORY-EARLY-REPAIR-46F','TREND-HISTORY-FRAMEWORK-ADMISSION-47B','TREND-HISTORY-FRAMEWORK-BATCH-48','TREND-HISTORY-REMAINING-ADMISSION-49B','TREND-HISTORY-RECENT-BATCH-50']:
         require(state['trials'][completed]['status']=='completed' and not state['trials'][completed]['reflection'].get('pending'),'Prior subset is not reviewed',trial=completed)
-    run('trend_history_remaining_admission.py','--trial','TREND-HISTORY-REMAINING-ADMISSION-49B',python=QUANT)
-    recent='TREND-HISTORY-RECENT-BATCH-50'
-    run('trend_history_supplement_batch.py','--kind','recent','--trial',recent,'--seconds','7200','--workers','16',python=QUANT)
-    run('trend_history_supplement_review.py','--kind','recent',python=QUANT);converge(ledger,recent)
     run('trend_history_special_admission.py','--trial','TREND-HISTORY-SPECIAL-ADMISSION-51')
     special='TREND-HISTORY-SPECIAL-BATCH-52'
     run('trend_history_special_batch.py','--trial',special,'--seconds','7200','--workers','16')

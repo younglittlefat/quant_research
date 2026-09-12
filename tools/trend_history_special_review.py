@@ -88,7 +88,9 @@ def main():
                 for symbol,pnl in attr['pnl_cny'].items():
                     assets.append(dict(definition_id=did,window_id=cid,symbol=symbol,pnl_cny=pnl,
                         fees_cny=attr['fees_cny'].get(symbol,0.),average_nav_weight=attr['average_nav_weight'].get(symbol,0.)))
-                regimes.append(dict(definition_id=did,window_id=cid,calendar_year_attribution=years,zero_derivative_increment=alias))
+                regimes.append(dict(definition_id=did,window_id=cid,calendar_year_attribution=years,zero_derivative_increment=alias,
+                    largest_positive_asset_pnl=sorted(attr['pnl_cny'].items(),key=lambda item:item[1],reverse=True)[:3],
+                    total_pnl_cny=sum(attr['pnl_cny'].values())))
     require(len(rows)==57 and len(metrics)==57*17*3 and alias_count==1665,'Special scope coverage differs')
     for name,values in [('cohort-metrics',metrics),('control-comparisons',comparisons),('asset-attribution',assets),('blocked-paths',blocked)]:
         pd.DataFrame(values).to_csv(folder/(name+'.csv'),index=False,encoding='utf-8')
@@ -104,6 +106,9 @@ def main():
         memory_application='No zero-return proxy, pure-capital causal claim, mechanism superiority or formal promotion. Optional extra controls remain unexecuted under the scope-convergence decision.',
         failure_boundary='Numerical failures, zero-lot feasibility, source gaps, unsupported delivery/locking and funding execution blocks remain separate.',
         asset_attribution=dict(ref=ref(folder/'asset-attribution.csv')),regime_attribution=dict(ref=ref(folder/'calendar-year-attribution.json')),
+        bad_windows=dict(ref=ref(folder/'cohort-metrics.csv'),blocked_ref=ref(folder/'blocked-paths.csv')),
+        concentration=dict(ref=ref(folder/'calendar-year-attribution.json')),information_clock=contract['boundary'],
+        control_findings=dict(ref=ref(folder/'control-comparisons.csv'),boundary='Incomplete controls remain unverified; no formal promotion.'),
         learning_refs=[ref(folder/n) for n in ['summary.json','cohort-metrics.csv','control-comparisons.csv','blocked-paths.csv','independent-nas-audit.json']])
     write_json(folder/'reflection.json',reflection);bundle=ledger.store.freeze_tree(folder);ledger.reflect(read_json(folder/'reflection.json'))
     report=ROOT/'reports/trend-history-capital-v1/special-review.json';write_json(report,summary)
