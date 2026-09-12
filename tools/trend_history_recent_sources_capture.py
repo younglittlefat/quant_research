@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -63,7 +64,10 @@ def validate(frame, item, fields):
             if item['endpoint'] == 'yc_cb' and field == 'ts_code':
                 require(set(frame[field].astype(str)) <= {'1001.CB', '101'}, 'unknown curve identifier')
             else:
-                require(frame[field].astype(str).str.upper().eq(str(params[field]).upper()).all(), 'provider returned an unrelated requested identifier')
+                expected = {str(params[field]).upper()}
+                if field == 'ts_code' and item['endpoint'] in {'stk_managers', 'stk_rewards'}:
+                    expected = {code.strip().upper() for code in str(params[field]).split(',')}
+                require(frame[field].astype(str).str.upper().isin(expected).all(), 'provider returned an unrelated requested identifier')
     if item['endpoint'] == 'yc_cb':
         require(frame.curve_type.astype(str).eq(params['curve_type']).all(), 'curve type differs from original source')
         require(pd.to_numeric(frame.curve_term).eq(params['curve_term']).all(), 'curve term differs from original source')
@@ -192,7 +196,8 @@ def main(trial, plan_path):
     plan = read_json(verify_ref(plan_ref, ROOT))
     verify_ref(plan['code_ref'], ROOT)
     sources = [plan_ref, ref(__file__), plan['extension_ref'], plan['calendar_ref'], plan['prior_horizon_ref'],
-               plan['docs_ref'], plan['accounting_profile_ref'], plan['accounting_snapshot_ref']]
+               plan['docs_ref'], plan['accounting_profile_ref'], plan['accounting_snapshot_ref'],
+               *plan.get('preparation_source_refs', [])]
     for reference in sources:
         verify_ref(reference, ROOT)
     mandate = ledger.mandate(state)
@@ -216,7 +221,7 @@ def main(trial, plan_path):
         next_action='Capture bounded raw requests and explicit pagination/cap/error coverage, then reconcile original formulas before account admission.'))
     ledger.plan(dict(trial_id=trial, direction_id=direction, kind='diagnostic', stage='source_check',
         diagnostic_code_ref=ref(__file__), network_requests_ref=plan_ref,
-        window=dict(start='2026-04-30', end='2026-09-08'), data_refs=[ref(search_path), *sources],
+        window=plan.get('window', dict(start='2026-04-30', end='2026-09-08')), data_refs=[ref(search_path), *sources],
         diagnostic_question='Can the frozen known recent source gaps be acquired without silently accepting truncation, missing schemas or unmapped member positions?',
         resources=dict(seconds=plan['max_seconds'], data_calls=plan['max_provider_calls'] + plan['already_incurred_preparation_data_calls'],
                        storage_bytes=plan['max_storage_bytes']),
@@ -229,6 +234,15 @@ def main(trial, plan_path):
     started = time.perf_counter()
     try:
         write_json(root / 'request-plan.json', plan)
+        preparation_copies = []
+        for number, reference in enumerate(plan.get('preparation_source_refs', []), 1):
+            source = verify_ref(reference, ROOT)
+            target = root / 'preparation-sources' / f'{number:03d}-{source.name}'
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+            require(ref(target)['sha256'] == reference['sha256'], 'preparation copy identity changed')
+            preparation_copies.append(dict(original_ref=reference, copied_ref=ref(target)))
+        write_json(root / 'preparation-source-copies.json', preparation_copies)
         accounting_path = verify_ref(plan['accounting_snapshot_ref'], ROOT)
         accounting_snapshot = read_json(accounting_path)
         accounting_bundle = ledger.store.freeze_tree(accounting_path.parent)
@@ -254,7 +268,7 @@ def main(trial, plan_path):
         write_json(root / 'summary.json', finding)
         bundle = ledger.store.freeze_tree(root)
         ledger.finish(lease['token'], outcome=dict(finding=finding, evidence_refs=[bundle, accounting_bundle]),
-            usage=dict(seconds=time.perf_counter() - started + accounting_snapshot['seconds'],
+            usage=dict(seconds=time.perf_counter() - started + accounting_snapshot['seconds'] + plan.get('supplemental_preparation_seconds', 0.),
                        data_calls=len(receipts) + plan['already_incurred_preparation_data_calls'],
                        storage_bytes=preparation_bytes + sum(p.stat().st_size for p in root.rglob('*') if p.is_file())),
             reflection=dict(observed='Every request and its raw schema, date, cap, error or pagination result is preserved.',

@@ -71,3 +71,20 @@ def test_permission_failure_retains_skipped_coverage_on_disk(tmp_path, monkeypat
     assert len(receipts) == 1 and not pending
     assert [row['coverage'] for row in leaves] == ['unresolved_permission', 'not_attempted_after_permission_denial']
     assert json.loads((tmp_path / 'leaf-coverage.json').read_text(encoding='utf-8')) == leaves
+
+
+def test_multi_stock_rewards_does_not_confuse_reporting_and_announcement_dates():
+    item = dict(endpoint='stk_rewards', params=dict(ts_code='000001.SZ,600000.SH', end_date='20260630'),
+                date_field='end_date', expected_period='20260630')
+    fields = 'ts_code,ann_date,end_date,hold_vol'
+    frame = pd.DataFrame([('000001.SZ', '20260808', '20260630', 0.),
+                          ('600000.SH', '20260829', '20260630', 12500.)], columns=fields.split(','))
+    capture.validate(frame, item, fields)
+    unrelated = frame.copy()
+    unrelated.loc[0, 'ts_code'] = '000002.SZ'
+    with pytest.raises(Exception, match='unrelated'):
+        capture.validate(unrelated, item, fields)
+    wrong_period = frame.copy()
+    wrong_period.loc[0, 'end_date'] = '20260331'
+    with pytest.raises(Exception, match='reporting period'):
+        capture.validate(wrong_period, item, fields)
