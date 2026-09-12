@@ -231,30 +231,43 @@ def replay_native(strategy_class, parameters, signal_bars, quotes, events, dates
     assert source.ts_code.nunique() == 1 and not source.trade_date.duplicated().any()
     symbol = source.ts_code.iloc[0]
     source = source.set_index('trade_date').reindex(dates)
-    assert not source[['open','high','low','close','pre_close']].isna().any().any()
-    assert np.isfinite(source[['open','close','pre_close']]).all().all()
-    assert source[['open','close','pre_close']].gt(0).all().all()
+    pre_inception=source.get('pre_inception',pd.Series(False,index=source.index))
+    assert pre_inception.isin([True,False]).all()
+    pre_inception=pre_inception.astype(bool)
+    if pre_inception.any():
+        assert 'listed_date' in source and source.listed_date.notna().all()
+        assert pd.to_datetime(source.listed_date).nunique()==1
+        assert (pre_inception.to_numpy()==(pd.to_datetime(source.index)<pd.to_datetime(source.listed_date.iloc[0]))).all()
+        assert source.loc[pre_inception,['open','high','low','close','pre_close']].isna().all().all()
+    listed=source.loc[~pre_inception]
+    assert not listed[['open','high','low','close','pre_close']].isna().any().any()
+    assert np.isfinite(listed[['open','close','pre_close']]).all().all()
+    assert listed[['open','close','pre_close']].gt(0).all().all()
     assert all(e['symbol']==symbol for e in events)
     signal = signal_bars.copy()
     assert signal.index.is_unique and signal.index.is_monotonic_increasing
     signal = signal.loc[(signal.index >= pd.Timestamp(dates[0])) & (signal.index <= pd.Timestamp(dates[-1]))]
-    assert len(signal) >= 2 and set(signal.index.strftime('%Y-%m-%d')) <= set(dates)
+    assert set(signal.index.strftime('%Y-%m-%d')) <= set(listed.index)
     assert not signal[['Open','High','Low','Close','Volume']].isna().any().any()
     broker = FundedBroker(initial_cash, delay, exclusive_orders)
-    data = _Data(signal)
-    strategy = strategy_class(broker, data, parameters)
-    strategy.init()
-    assert not broker.all_orders, 'Native init submitted an order'
-    data._update()
-    indicators = _strategy_indicators(strategy)
-    warmup = int(1+_indicator_warmup_nbars(strategy))
+    data,strategy,indicators,warmup=None,None,[],2
+    if len(signal)>=2:
+        data = _Data(signal)
+        strategy = strategy_class(broker, data, parameters)
+        strategy.init()
+        assert not broker.all_orders, 'Native init submitted an order'
+        data._update()
+        indicators = _strategy_indicators(strategy)
+        warmup = int(1+_indicator_warmup_nbars(strategy))
     signal_index = {str(d.date()): i for i,d in enumerate(signal.index)}
     rows, fills, positions, actions, decisions = [], [], [], [], []
     entitlements = {}
     for i, day in enumerate(dates):
         broker.index, broker.day = i, day
         q = source.loc[day]
-        broker.last_price = float(q.close)
+        if pre_inception.loc[day]:
+            assert not broker.position and not broker.orders
+        broker.last_price = 0. if pre_inception.loc[day] else float(q.close)
         before_cash, before_units = broker.cash, broker.position.size
         flow, adjustment = 0., 0
         for event in events:
@@ -288,11 +301,11 @@ def replay_native(strategy_class, parameters, signal_bars, quotes, events, dates
         signed = sum(f['fill_quantity'] for f in day_fills)
         positions.append(dict(trade_date=day,ts_code=symbol,position_before=before_units,
             position_adjustment=adjustment,fill_quantity=signed,position_after=broker.position.size,
-            close=float(q.close),market_value=broker.position.size*float(q.close)))
+            close=float(q.close),market_value=broker.position.size*broker.last_price))
         rows.append(dict(trade_date=day,cash_before=before_cash,
             signed_fill_notional=sum(f['fill_notional'] for f in day_fills),cost=sum(f['cost'] for f in day_fills),
             settlement_cashflow=flow,cash_after=broker.cash,receivables=broker.receivables,
-            market_value=broker.position.size*float(q.close),reported_nav=broker.equity,
+            market_value=broker.position.size*broker.last_price,reported_nav=broker.equity,
             nav=broker.equity/initial_cash,position_count=int(bool(broker.position))))
         if i == len(dates)-1:
             break
@@ -301,7 +314,7 @@ def replay_native(strategy_class, parameters, signal_bars, quotes, events, dates
             pending_orders=[o.record() for o in broker.orders])
         previous_states = {o.order_id:o.status for o in broker.all_orders}
         si = signal_index.get(day)
-        if si is not None and si >= warmup:
+        if strategy is not None and si is not None and si >= warmup:
             data._set_length(si+1)
             broker.unit_ratio = float(signal.iloc[si].Close)/float(q.close)
             for attr,indicator in indicators:
@@ -374,6 +387,13 @@ def audit_native(tables, quotes, events, signal_bars):
     for i,row in enumerate(account.itertuples()):
         day, before_cash, before_units = row.trade_date, cash, units
         q = source.loc[day]
+        pre_inception=bool(q.get('pre_inception',False))
+        if pre_inception:
+            assert day<str(pd.Timestamp(q.listed_date).date()) and units==0
+            assert q[['open','high','low','close','pre_close']].isna().all()
+            assert day not in by_day
+        else:
+            assert np.isfinite(q[['open','high','low','close','pre_close']].astype(float)).all()
         paid = 0.
         for event in events:
             if event['kind']=='split' and day==event['ex_date'] and i:
@@ -463,14 +483,15 @@ def audit_native(tables, quotes, events, signal_bars):
         held_trades={k:v for k,v in held_trades.items() if v}
         assert sum(held_trades.values())==units
         receivable=sum(due.get(e['ex_date'],0.) for e in events if e['kind']=='cash_dividend' and e['ex_date']<=day<e['pay_date'])
-        mv=units*float(q.close)
+        mv=0. if pre_inception else units*float(q.close)
         expected=[before_cash,net_value,fees,paid,cash,receivable,mv,cash+receivable+mv]
         observed=[row.cash_before,row.signed_fill_notional,row.cost,row.settlement_cashflow,row.cash_after,row.receivables,row.market_value,row.reported_nav]
         worst=max(worst,max(abs(a-b) for a,b in zip(expected,observed)))
         position=tables['positions'].iloc[i]
         assert position.trade_date==day and position.position_before==before_units
         assert position.position_adjustment==adjustment and position.fill_quantity==net_quantity
-        assert position.position_after==units and abs(position.close-q.close)<1e-10
+        assert position.position_after==units
+        assert (pd.isna(position.close) and pd.isna(q.close)) if pre_inception else abs(position.close-q.close)<1e-10
         if day in decision_records:
             portfolio=json.loads(decision_records[day].portfolio_json)
             assert portfolio['shares']==units and abs(portfolio['cash']-cash)<1e-8

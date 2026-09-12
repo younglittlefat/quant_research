@@ -72,6 +72,18 @@ class EarlyAccountTests(unittest.TestCase):
         self.assertEqual(tables['fills'].fill_quantity.tolist(),[0])
         self.assertTrue(tables['daily_account'].reported_nav.eq(500.).all())
 
+    def test_prelisting_sleeve_keeps_cash_without_inventing_quotes(self):
+        dates,q,s=fixture()
+        q['listed_date']=dates[5];q['pre_inception']=q.trade_date<dates[5]
+        q.loc[:4,['open','high','low','close','pre_close']]=np.nan
+        tables,_=self.run_fixture(quotes=q,signal=s.iloc[5:])
+        self.assertTrue(tables['daily_account'].reported_nav.iloc[:7].eq(10000.).all())
+        self.assertEqual(tables['fills'].trade_date.tolist(),[str(dates[7].date())])
+        self.assertTrue(tables['positions'].close.iloc[:5].isna().all())
+        cash_only,_=replay_native(Once,{},s.iloc[0:0],q.iloc[:4],[],dates[:4],initial_cash=5000.)
+        self.assertTrue(cash_only['daily_account'].reported_nav.eq(5000.).all())
+        self.assertTrue(cash_only['fills'].empty)
+
     def test_halt_cancels_order_and_does_not_make_position(self):
         _,q,s=fixture()
         q['valuation_only']=False
