@@ -106,7 +106,16 @@ def validate_historical_validation(payload, state, mandate, workspace):
             and parent.get('evaluation_ref'), 'validation needs a completed fixed parent evaluation')
     require(payload['parent_plan_hash'] == parent['plan_hash'], 'validation parent plan changed')
     previous = state['versions'][parent['version']]['mandate']
-    if capital_change:
+    source_correction = payload.get('source_correction_of')
+    if source_correction:
+        require(not capital_change and len(source_correction) == 1, 'common source correction needs one original comparison')
+        comparison = state['trials'].get(source_correction[0])
+        require(comparison is not None and comparison.get('validation_of') == payload['validation_of'] and
+                comparison.get('validation_windows') == payload['validation_windows'], 'source correction changed original comparison windows')
+        original = state['versions'][comparison['version']]['mandate']
+        validate_source_reopening(payload, comparison, original['data_admission_ref'], mandate['data_admission_ref'], workspace)
+        validate_source_comparison(payload, comparison, mandate, original)
+    elif capital_change:
         validate_capital_change(payload,parent,mandate,previous,workspace)
     else:
         for field in ['candidate', 'controls', 'experiment']:
@@ -127,9 +136,11 @@ def validate_historical_validation(payload, state, mandate, workspace):
         require((start, end) not in seen, 'duplicate historical validation window')
         seen.add((start, end))
     for old in state['trials'].values():
-        same_capital=(not capital_change and old.get('stage')=='historical_validation') or (capital_change and
+        same_capital=(not (capital_change or source_correction) and old.get('stage')=='historical_validation') or ((capital_change or source_correction) and
             state['versions'][old['version']]['mandate']['execution']['initial_cash']==mandate['execution']['initial_cash'])
         if old.get('validation_of') == payload['validation_of'] and old.get('validation_windows') == windows and same_capital:
+            if source_correction and old['trial_id'] in source_correction:
+                continue
             require(old.get('outcome', {}).get('status') == 'infrastructure_failure' and payload.get('repair_of') == old['trial_id'],
                     'historical validation windows already registered')
     return parent
@@ -173,8 +184,73 @@ def validate_legacy_capital_validation(payload,state,mandate,workspace):
         old=read_json(verify_ref(previous['legacy_retest_ref'],workspace))
         overlap=set(ids)&set(old['definition_ids']) and {w['window_id'] for w in cohorts}&{w['window_id'] for w in old['cohorts']}
         if overlap and old['initial_cash']==contract['initial_cash']:
+            if previous['trial_id'] in payload.get('source_correction_of', []):
+                validate_source_reopening(payload, previous, old['execution_admission_ref'], contract['execution_admission_ref'], workspace)
+                require(old['selection_ref'] == contract['selection_ref'], 'source correction changed legacy selection')
+                continue
             require(previous.get('outcome',{}).get('status')=='infrastructure_failure' and payload.get('repair_of')==previous['trial_id'],
                     'legacy definition/cohort/capital already registered')
+
+
+def validate_source_reopening(payload, previous, old_gate_ref, new_gate_ref, workspace):
+    """Permit an evidenced source repair without erasing a completed judgment."""
+    required(payload, ['source_correction_ref', 'source_correction_of'])
+    require(previous['trial_id'] in payload['source_correction_of'], 'source correction does not name the previous trial')
+    proof = payload['source_correction_ref']
+    verify_ref(proof, workspace)
+    require(previous.get('status') == 'completed' or previous.get('outcome', {}).get('status') == 'infrastructure_failure',
+            'source correction cannot overlap an unresolved execution')
+    if previous.get('outcome', {}).get('status') != 'infrastructure_failure':
+        require(proof in previous.get('reflection', {}).get('learning_refs', []),
+                'completed source judgment lacks an appended correction evidence reference')
+    old_gate = read_json(verify_ref(old_gate_ref, workspace))
+    new_gate = read_json(verify_ref(new_gate_ref, workspace))
+    require(new_gate['status'] == 'passed' and new_gate.get('source_correction_ref') == proof,
+            'new source gate lacks matching passed correction evidence')
+    require(new_gate['initial_cash'] == old_gate['initial_cash'], 'source correction changed initial cash')
+    old_runtime_ref, new_runtime_ref = old_gate['runtime_ref'], new_gate['runtime_ref']
+    old_runtime = read_json(verify_ref(old_runtime_ref, workspace))
+    new_runtime = read_json(verify_ref(new_runtime_ref, workspace))
+    parent_ref = new_runtime.get('corrected_source_parent_runtime_ref', {})
+    require(parent_ref.get('sha256') == old_runtime_ref['sha256'], 'source correction runtime has a different parent')
+    verify_ref(parent_ref, workspace)
+    for field in ['engine_sha256', 'configuration_sha256', 'pool_sha256', 'support_identity', 'initial_cash', 'dates']:
+        require(field in old_runtime and field in new_runtime and old_runtime[field] == new_runtime[field],
+                'source correction changed frozen runtime ' + field)
+    for runtime in [old_runtime, new_runtime]:
+        for reference in runtime['sources'].values():
+            verify_ref(reference, workspace)
+    require(any(k in old_runtime['sources'] and k in new_runtime['sources'] and
+                old_runtime['sources'][k]['sha256'] != new_runtime['sources'][k]['sha256'] for k in ['quotes', 'events']),
+            'source correction has no actual consumed source difference')
+
+
+def validate_source_comparison(payload, comparison, mandate, original):
+    """A source correction retains its original cash, formula and risk rules."""
+    require(payload['experiment'] == comparison['experiment'], 'source correction changed formula')
+    for field in ['criteria', 'statistics', 'execution']:
+        require(mandate[field] == original[field], 'source correction changed ' + field)
+    descriptive = {'assets', 'capital_excluded_assets', 'universe_policy'}
+    require({k:v for k,v in mandate['constraints'].items() if k not in descriptive} ==
+            {k:v for k,v in original['constraints'].items() if k not in descriptive}, 'source correction changed risk constraints')
+    require(set(original['constraints']['assets']) <= set(mandate['constraints']['assets']), 'source correction dropped the original universe')
+    def economic(provider):
+        result = deepcopy(provider)
+        for key in ['entrypoint', 'dependencies', 'reference_refs']:
+            result.pop(key, None)
+        for key in ['admission_ref', 'account_code_ref', 'base_accounts', 'bridge_ref']:
+            result.get('config', {}).pop(key, None)
+        return result
+    require(set(payload['controls']) == set(comparison['controls']) and
+            set(mandate['benchmarks']) == set(original['benchmarks']), 'source correction changed comparison roles')
+    pairs = [(payload['candidate'], comparison['candidate'], True),
+             (mandate['qualification'], original['qualification'], True)]
+    pairs += [(value, comparison['controls'][name], True) for name, value in payload['controls'].items()]
+    pairs += [(value, original['benchmarks'][name], False) for name, value in mandate['benchmarks'].items()]
+    for current, old, fixed_code in pairs:
+        require(economic(current) == economic(old), 'source correction changed economic provider')
+        if fixed_code:
+            require(current['entrypoint']['sha256'] == old['entrypoint']['sha256'], 'source correction changed signal or qualification code')
 
 
 def validate_capital_change(payload,parent,mandate,previous,workspace):
