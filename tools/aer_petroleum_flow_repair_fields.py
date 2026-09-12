@@ -131,14 +131,16 @@ def parse(path, identity):
             for f in by_stream if by_text[f] != by_stream[f]]}
 
 
-def main(sample=False):
+def main(sample=False, *, output=OUT, discovery=DISCOVERY, previous105=False):
+    OUT = Path(output); DISCOVERY = Path(discovery)
     root = DISCOVERY/'source99' if sample else OUT/'source99'
     dest = DISCOVERY/'preview' if sample else OUT
     assert not (dest/'field-review.json').exists()
     records = read(root/'original-vintages.json')['releases']
     if sample: records = [r for r in records if r['data_week'] in read(DISCOVERY/'discovery.json')['preview_original_days']]
     previous = {} if sample else {r['data_week']: r for r in read(OUT/'source104/original-flow-vintages.json')['releases'] if r['parse_status'] == 'parsed'}
-    preserved = []
+    prior105 = {r['data_week']: r for r in read(OUT/'source105/original-flow-vintages.json')['releases'] if r['parse_status'] == 'parsed'} if previous105 and not sample else {}
+    preserved = []; preserved105 = []
     dest.mkdir(parents=True, exist_ok=True)
     handler = logging.FileHandler(dest/'pdf-warnings.log', encoding='utf-8'); logging.getLogger('pypdf').addHandler(handler)
     results = []; errors = []; failures = []
@@ -152,6 +154,10 @@ def main(sample=False):
                 assert parsed['values'] == previous[old['data_week']]['values']
                 assert parsed['identity_checks'] == previous[old['data_week']]['identity_checks']
                 preserved.append(old['data_week'])
+            if old['data_week'] in prior105:
+                assert parsed['values'] == prior105[old['data_week']]['values']
+                assert parsed['identity_checks'] == prior105[old['data_week']]['identity_checks']
+                preserved105.append(old['data_week'])
             (dest/'text').mkdir(exist_ok=True); (dest/'text'/(old['data_week']+'.txt')).write_text(text, encoding='utf-8')
             row.update(parsed, parse_status='parsed', original_date_exception=old.get('date_source_exception'),
                 old_later_stock_errata=old.get('later_errata_on_reported_current'))
@@ -166,6 +172,10 @@ def main(sample=False):
         'admitted_columns': ['current'], 'no_historical_comparability_certification': True})
     preservation_ok = sample or len(preserved) == len(previous) == 287
     save(dest/'previous104-preservation.json', {'successful104_reports': len(previous), 'preserved_reports': preserved, 'all_old_successful_values_and_checks_equal': preservation_ok, 'old_failures_not_overwritten': True})
+    if previous105 and not sample:
+        preservation105_ok = len(preserved105) == len(prior105) == 264
+        save(dest/'previous105-preservation.json', {'successful105_reports': len(prior105), 'preserved_reports': preserved105, 'all_old_successful_values_and_checks_equal': preservation105_ok, 'old_failures_not_overwritten': True})
+        preservation_ok = preservation_ok and preservation105_ok
     summary = {'all_current_fields_valid': len(parsed) == len(records) and not failures and preservation_ok, 'parsed_releases': len(parsed),
         'independent_original_cells_checked': sum(r['independent_cells_equal'] for r in parsed),
         'identity_checks': sum(len(r['identity_checks']) for r in parsed), 'parse_errors': errors, 'identity_failures': failures,

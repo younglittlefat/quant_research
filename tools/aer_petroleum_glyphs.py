@@ -1,4 +1,4 @@
-"""Read positions from simple horizontal EIA PDF text, including Tc spacing.
+"""Read positions from horizontal EIA PDF text, including Tc and CID fonts.
 
 This deliberately limited reader rejects unsupported text transformations/fonts.
 It uses pypdf's raw content and font metrics; pdfplumber is the other decoder.
@@ -13,7 +13,11 @@ from pypdf.generic import ContentStream
 def positioned_glyphs(pdf, page):
     def load_fonts(resources):
         found = {str(name): Font.from_font_resource(obj.get_object()) for name, obj in resources.get('/Font', {}).items()}
-        assert all(f.sub_type in ['Type1', 'TrueType'] and f.interpretable for f in found.values())
+        for name, font in found.items():
+            assert font.interpretable and font.sub_type in ['Type1', 'TrueType', 'Type0']
+            if font.sub_type == 'Type0':
+                raw = resources['/Font'][name].get_object()
+                assert raw['/Encoding'] == '/Identity-H' and font.encoding == 'utf-16-be'
         return found
 
     fonts = load_fonts(page['/Resources'])
@@ -37,13 +41,16 @@ def positioned_glyphs(pdf, page):
         assert isinstance(raw, bytes), 'Raw content must preserve byte codes'
         if isinstance(font.encoding, str): decoded = raw.decode(font.encoding)
         else: decoded = ''.join(font.encoding.get(value, chr(value)) for value in raw)
-        assert len(decoded) == len(raw), 'Multibyte glyph encoding is outside this reader'
+        cid = font.sub_type == 'Type0'
+        assert len(raw) == (2 if cid else 1)*len(decoded), 'Unsupported character code length'
         if abs(state['tc']) > 0 and raw.strip():
             spacing.append({'raw_hex': raw.hex(), 'decoded': decoded, 'x': tm[4], 'y': tm[5],
                 'tc': state['tc'], 'font_size': state['size'], 'horizontal_scale': state['scale'], 'matrix_scale': tm[0]})
-        for original in decoded:
+        for index, original in enumerate(decoded):
             char = font.character_map.get(original, original)
-            assert len(char) == 1, 'Multicharacter glyph mapping is outside this reader'
+            assert isinstance(char, str) and char
+            # A ToUnicode mapping can contain multiple Unicode characters for
+            # one CID glyph. Preserve that mapping and advance only once.
             width = font.character_widths.get(char, font.character_widths.get('default'))
             assert width is not None
             if char in '0123456789,-.': assert char in font.character_widths
@@ -51,7 +58,10 @@ def positioned_glyphs(pdf, page):
             x = tm[4]; y = tm[5]+state['rise']*tm[3]
             result.append({'text': char, 'x0': x, 'x1': x+glyph_width*tm[0],
                 'baseline_top': float(page.mediabox.height)-y, 'font': state['font'], 'tc': state['tc']})
-            distance = (float(width)/1000*state['size']+state['tc']+(state['tw'] if original == ' ' else 0))*state['scale']
+            # PDF 32000-1 9.3.3: Tw applies only to single-byte code32,
+            # never to byte32 or a mapped space inside a two-byte CID.
+            word_spacing = state['tw'] if not cid and raw[index] == 32 else 0
+            distance = (float(width)/1000*state['size']+state['tc']+word_spacing)*state['scale']
             advance(distance)
 
     def run(content, resources, depth=0):
