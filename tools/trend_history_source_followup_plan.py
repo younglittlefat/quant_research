@@ -55,7 +55,9 @@ def main(out):
     for leaf in leaves:
         if leaf['coverage'] in {'complete_pagination', 'complete_uncapped_query'}:
             continue
-        if leaf['coverage'] != 'unresolved_error' or leaf.get('error_type') not in {'URLError', 'TimeoutError', 'ConnectionResetError', 'ConnectionAbortedError'}:
+        transient = leaf['coverage'] == 'unresolved_error' and leaf.get('error_type') in {'URLError', 'TimeoutError', 'ConnectionResetError', 'ConnectionAbortedError'}
+        bounded_pages = leaf['coverage'] == 'unresolved_page_bound' and leaf['endpoint'] == 'fund_share' and leaf['mode'] == 'pages'
+        if not transient and not bounded_pages:
             excluded.append(leaf)
             continue
         original = next(r for r in broad['requests'] if r['query_id'] == leaf['query_id'])
@@ -65,6 +67,15 @@ def main(out):
         request.update(query_id=f'RETRY{len(retries) + 1:03d}', parent=None, attempt=1,
             prior_trial_id=trial_id, prior_query_id=leaf['query_id'], prior_leaf_number=leaf['number'])
         request['retry_boundary'] = 'One additional bounded capture, at most two attempts; prior failed receipts retained. Paginated requests restart their original query and retain prior pages separately.'
+        request['followup_reason'] = 'transient_connection_failure' if transient else 'observed_progress_at_page_bound'
+        if bounded_pages:
+            pages = [r for r in receipts if r['query_id'] == leaf['query_id'] and r.get('data_ref') and r.get('status') in {'page_progress', 'page_bound'}]
+            require(len(pages) == original['max_pages'] == 10 and all(r['rows'] == 2000 and r.get('cross_page_duplicate_rows') == 0 for r in pages),
+                    'page-bound followup lacks the observed ten progressing full pages')
+            require([r['params']['offset'] for r in pages] == list(range(0, 20000, 2000)), 'page-bound offsets do not form a complete prefix')
+            request['max_pages'] = 20
+            request['observed_prefix_pages'] = [r['number'] for r in pages]
+            request['retry_boundary'] = 'Restart the full original quarter-end query with a20-page bound after ten distinct full pages exhausted the old bound. Preserve and later compare every prior page; completeness still requires an empty continuation. This changes only the bounded acquisition resources, not a formula or evidence criterion.'
         retries.append(request)
         plan['fields'][request['endpoint']] = broad['fields'][request['endpoint']]
     require(len(retries) <= 10, 'transient retry scope exceeds this bounded followup')
@@ -79,9 +90,9 @@ def main(out):
         preparation_seconds=previous['preparation_seconds'] + time.perf_counter() - started,
         preparation_data_calls=previous['preparation_data_calls'],
         preparation_counting='Retain the original five documentation operations; this version reads only existing source/central evidence and incurs no new market query. Raw retry/provider requests are charged on execution.',
-        boundary=previous['boundary'] + ' Version2 admits the observed Hong Kong code types for the two original Hong Kong indices. Only explicitly classified transient failures from completed source41 receive one bounded new query. Permission failures and other unresolved evidence remain excluded and visible.')
+        boundary=previous['boundary'] + ' Version2 admits the observed Hong Kong code types for the two original Hong Kong indices. Explicit transient failures and the two quarter-end fund-share queries with ten progressing full pages receive one bounded new query. The latter restart from offset0 with20 pages; no partial continuation is mislabeled complete. Permission failures and other unresolved evidence remain excluded and visible.')
     write_json(out / 'plan.json', plan)
-    print(dict(plan_ref=ref(out / 'plan.json'), requests=len(requests), transient_retries=len(retries), excluded_unresolved=len(excluded)), flush=True)
+    print(dict(plan_ref=ref(out / 'plan.json'), requests=len(requests), followups=dict(Counter(r['followup_reason'] for r in retries)), excluded_unresolved=len(excluded)), flush=True)
 
 
 if __name__ == '__main__':
