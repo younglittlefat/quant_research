@@ -17,8 +17,9 @@ from trend_history_inventory import ref, records
 
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'artifacts/trend-history-capital-v1'
-TRIAL='TREND-HISTORY-RECOVERY-24'
-DIRECTION='trend-unclassified-history-and-target-recovery'
+TRIAL='TREND-HISTORY-RECOVERY-25'
+DIRECTION='trend-unclassified-history-and-target-recovery-sql-repair'
+REPAIR=OUT/'TREND-HISTORY-RECOVERY-24/e687b1b6ad28444d89f1cf64c34fd74c/failure.json'
 EARLY=['9297b52f730a429494262af1f2d00c7e','baacd36ea59b41fbb3862e6cdc691688',
     'f70f83b458314da99e724fb6973e272e','7a3513740ba74f3eb60490acc3fa1d04','34f49b0c39ac44f2b94d8f2d679687bb']
 
@@ -41,7 +42,9 @@ def main():
         'data_status':'available','first_falsifier':'Missing request, target, native capital or source horizon remains unresolved; it cannot be turned into a negative strategy result.',
         'priority_reason':'User requested all promising historical strategies, including early retained anchors.',
         'memory_query':'capital','memory_application':'Inventory23 is complete only for explicitly tagged runs. Expand coverage and keep that limitation, old failed accounting and unviewed capital results separate.',
-        'history_refs':[ref(OUT/'recovery-history-search.json'),read_json(OUT/'inventory-latest.json')['bundle']]})
+        'history_refs':[ref(OUT/'recovery-history-search.json'),read_json(OUT/'inventory-latest.json')['bundle']],
+        'parent_mechanism':'trend-unclassified-history-and-target-recovery',
+        'reopening':{'reason':'Repair SQL parameter binding failure before any source rows or returns were recovered.','evidence_refs':[ref(REPAIR)]}})
     ledger.decide({'mode':'focused','direction_id':DIRECTION,'reason':'Restore historical policy evidence before selecting and executing capital comparisons.',
         'next_action':'Recover unclassified requests and all primary frozen target grids, check dates/symbols/weights, then freeze potential coverage.'})
     ledger.plan({'trial_id':TRIAL,'direction_id':DIRECTION,'kind':'diagnostic','stage':'source_check',
@@ -51,7 +54,8 @@ def main():
         'resources':{'seconds':1800.,'data_calls':0,'storage_bytes':1073741824},
         'expected':'Registered frozen ETF target grids exist; recent extension and derivative executability need separate admission.',
         'falsifier':'Incomplete source recovery prevents an account-ready claim; no newly computed candidate returns are allowed.',
-        'memory_application':'No new formula, candidate result, independent sample or historical round is created.'})
+        'memory_application':'No new formula, candidate result, independent sample or historical round is created.',
+        'repair_of':'TREND-HISTORY-RECOVERY-24','repair_reason':'Bind LIKE patterns instead of formatting literal percent signs.','repair_refs':[ref(REPAIR)]})
     lease=ledger.claim(TRIAL,owner='trend-continuous',lease_seconds=2400)
     root=OUT/TRIAL/lease['token'];root.mkdir(parents=True)
     started=time.perf_counter()
@@ -60,7 +64,8 @@ def main():
         runs=read_json(inventory/'registered-runs.json')
         items=read_json(inventory/'items.json')
         with ledger.store.connection() as con,con.cursor() as c:
-            extra=records(c,"SELECT r.* FROM research_artifact_run r WHERE r.strategy_family IS NULL AND (r.source_path LIKE '%trend%' OR r.metadata_json LIKE '%trend%' OR r.title LIKE '%trend%' OR EXISTS (SELECT 1 FROM research_artifact_document d WHERE d.run_id=r.run_id AND d.logical_name IN ('strategy_lane_metadata.json','request.json') AND (d.content_json LIKE '%trend_following%' OR d.content_text LIKE '%trend_following%' OR d.content_json LIKE '%family_mix_portfolio%' OR d.content_json LIKE '%supertrend%' OR d.content_json LIKE '%macd_cross%' OR d.content_json LIKE '%aroon_hybrid%')))")
+            extra=records(c,"SELECT r.* FROM research_artifact_run r WHERE r.strategy_family IS NULL AND (r.source_path LIKE %s OR r.metadata_json LIKE %s OR r.title LIKE %s OR EXISTS (SELECT 1 FROM research_artifact_document d WHERE d.run_id=r.run_id AND d.logical_name IN ('strategy_lane_metadata.json','request.json') AND (d.content_json LIKE %s OR d.content_text LIKE %s OR d.content_json LIKE %s OR d.content_json LIKE %s OR d.content_json LIKE %s OR d.content_json LIKE %s)))",
+                ('%trend%','%trend%','%trend%','%trend_following%','%trend_following%','%family_mix_portfolio%','%supertrend%','%macd_cross%','%aroon_hybrid%'))
             write_json(root/'additional-run-catalog.json',extra)
             all_ids={r['run_id'] for r in extra}|set(EARLY)
             names=['request.json','analysis_summary.json','summary.json','round_manifest.json','linked_pool_run.json',
