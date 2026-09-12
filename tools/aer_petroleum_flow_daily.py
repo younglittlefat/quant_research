@@ -19,12 +19,13 @@ ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'artifacts/aer-petroleum-flow-input-v1'
 
 
-def main():
+def main(*, output=OUT, trial_id='AER-PETROLEUM-FLOW-INPUT-104'):
+    OUT = Path(output)
     gate=read_json(OUT/'field-review.json')
     assert gate['all_current_fields_valid'] and not gate['parse_errors']
     assert not (OUT/'daily-validation.json').exists()
     ledger=MySQLResearchLedger('adaptive_etf_rotation',workspace=ROOT); state=ledger.status()['state']
-    assert state['trials']['AER-PETROLEUM-FLOW-INPUT-104']['status']=='running'
+    assert state['trials'][trial_id]['status']=='running'
     assert state['lease']['token']==read_json(OUT/'execution.json')['token']
     actual_preflight=ledger.preflight(); mandate=deepcopy(ledger.mandate(state))
     ready=OUT/'market/ready'; observed_root=OUT/'market/observed'
