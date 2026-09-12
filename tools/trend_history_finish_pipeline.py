@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import subprocess
 import time
+from quant_research.adapters.storage import read_json
 from quant_research.continuity.central_ledger import MySQLResearchLedger
 from quant_research.continuity.contracts import require
 
@@ -40,7 +41,11 @@ def main():
         if trial['status']=='completed':break
         require(trial['status']=='running' and state['lease'] and state['lease']['trial_id']==early,'Early repair needs attention before continuation')
         time.sleep(45)
-    run('trend_history_early_review.py','--trial',early);converge(ledger,early)
+    if trial['reflection'].get('pending'):
+        run('trend_history_early_review.py','--trial',early);converge(ledger,early)
+    else:
+        require(read_json(OUT/'early-reviewed-latest.json')['trial_id']==early,'Reviewed early pointer differs')
+        if state['directions'][trial['direction_id']]['status']=='active':converge(ledger,early)
     run('trend_history_framework_admission.py','--trial','TREND-HISTORY-FRAMEWORK-ADMISSION-47')
     framework='TREND-HISTORY-FRAMEWORK-BATCH-48'
     run('trend_history_framework_batch.py','--trial',framework,'--seconds','10800','--workers','8')

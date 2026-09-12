@@ -109,7 +109,7 @@ def main(kind):
         learning_refs=[ref(folder/'summary.json'), ref(folder/'cohort-metrics.csv'), ref(folder/'control-comparisons.csv'),
                        ref(folder/'independent-nas-audit.json')])
     write_json(folder/'reflection.json', reflection); bundle = ledger.store.freeze_tree(folder)
-    ledger.reflect(reflection)
+    ledger.reflect(read_json(folder/'reflection.json'))
     report = REPORT/(kind+'-review.json'); write_json(report, summary)
     obj = ledger.store.stage_object(report); obj['sources']=['quant-research:'+report.relative_to(ROOT).as_posix()]
     ledger.store.register_objects([obj])

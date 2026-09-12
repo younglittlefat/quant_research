@@ -105,7 +105,7 @@ def main():
         failure_boundary='Numerical failures, zero-lot feasibility, source gaps, unsupported delivery/locking and funding execution blocks remain separate.',
         asset_attribution=dict(ref=ref(folder/'asset-attribution.csv')),regime_attribution=dict(ref=ref(folder/'calendar-year-attribution.json')),
         learning_refs=[ref(folder/n) for n in ['summary.json','cohort-metrics.csv','control-comparisons.csv','blocked-paths.csv','independent-nas-audit.json']])
-    write_json(folder/'reflection.json',reflection);bundle=ledger.store.freeze_tree(folder);ledger.reflect(reflection)
+    write_json(folder/'reflection.json',reflection);bundle=ledger.store.freeze_tree(folder);ledger.reflect(read_json(folder/'reflection.json'))
     report=ROOT/'reports/trend-history-capital-v1/special-review.json';write_json(report,summary)
     obj=ledger.store.stage_object(report);obj['sources']=['quant-research:'+report.relative_to(ROOT).as_posix()];ledger.store.register_objects([obj])
     write_json(OUT/'special-reviewed-latest.json',dict(trial_id=trial,summary=summary,bundle=bundle,review_ref=ref(folder/'summary.json')))

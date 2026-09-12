@@ -156,7 +156,7 @@ def main(trial_id):
         failure_boundary=contract['old_new_difference_boundary'], learning_refs=[ref(report), ref(folder / 'summary.json'), ref(folder / 'definition-review.json'), restored])
     write_json(folder / 'reflection.json', reflection)
     bundle = ledger.store.freeze_tree(folder)
-    ledger.reflect(reflection)
+    ledger.reflect(read_json(folder / 'reflection.json'))
     for path in [report, REPORT / 'framework-funded-cohort-metrics.csv', REPORT / 'framework-funded-asset-attribution.csv']:
         obj = ledger.store.stage_object(path)
         obj['sources'] = ['quant-research:' + path.relative_to(ROOT).as_posix()]
