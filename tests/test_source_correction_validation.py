@@ -52,6 +52,8 @@ def test_explicit_source_correction_preserves_original_completed_result(tmp_path
     original = deepcopy(s)
     assert validate_historical_validation(p, s, m, tmp_path) == s['trials']['P']
     assert s == original
+    m['execution']['recovery_boundary'] = 'Corrected descriptive label; actual cash unchanged.'
+    assert validate_historical_validation(p, s, m, tmp_path) == s['trials']['P']
 
 
 @pytest.mark.parametrize('change', ['no_evidence', 'unchanged_source', 'wrong_parent', 'engine', 'pool', 'formula', 'threshold', 'capital', 'fees', 'controls', 'signal', 'cohort', 'duplicate'])

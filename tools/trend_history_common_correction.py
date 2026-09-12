@@ -26,7 +26,7 @@ OLD = ROOT / 'artifacts/trend-continuous-v1'
 TRIAL = 'TREND-HISTORY-COMMON-CORRECTION-38'
 PARENT = 'TREND-CROSSASSET-18'
 PREVIOUS = 'TREND-CAPITAL-VALIDATION-22'
-DIRECTION = 'trend-corrected-common-cohort-reference'
+DIRECTION = 'trend-corrected-common-cohort-reference-v2'
 FILES = ['trend_history_common_correction.py', 'trend_capital_validation.py',
          'trend_cohort_native.py', 'trend_cohort_validation.py', 'trend_native_accounts.py',
          'trend_native_runtime.py', 'trend_account.py', 'trend_provider.py',

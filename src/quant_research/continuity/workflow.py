@@ -228,8 +228,12 @@ def validate_source_reopening(payload, previous, old_gate_ref, new_gate_ref, wor
 def validate_source_comparison(payload, comparison, mandate, original):
     """A source correction retains its original cash, formula and risk rules."""
     require(payload['experiment'] == comparison['experiment'], 'source correction changed formula')
-    for field in ['criteria', 'statistics', 'execution']:
+    for field in ['criteria', 'statistics']:
         require(mandate[field] == original[field], 'source correction changed ' + field)
+    # Old completed capital reports retained a stale cash label in this prose
+    # field; executable cash, cost, delay and initialization values remain exact.
+    require({k:v for k,v in mandate['execution'].items() if k != 'recovery_boundary'} ==
+            {k:v for k,v in original['execution'].items() if k != 'recovery_boundary'}, 'source correction changed execution')
     descriptive = {'assets', 'capital_excluded_assets', 'universe_policy'}
     require({k:v for k,v in mandate['constraints'].items() if k not in descriptive} ==
             {k:v for k,v in original['constraints'].items() if k not in descriptive}, 'source correction changed risk constraints')
