@@ -90,17 +90,29 @@ def main():
                 mappings.append(dict(component_id=component['component_id'],symbol=symbol,
                     initial_cash=identity['initial_cash'],sleeve_key=key,buy_hold_sleeve_key=hold_key))
         assert abs(sum(m['initial_cash'] for m in mappings)-100000.)<1e-8
+        pool_symbols=list(dict.fromkeys(m['symbol'] for m in mappings));pool_hold=[]
+        for symbol in pool_symbols:
+            identity=dict(symbol=symbol,initial_cash=100000./len(pool_symbols),
+                policy='First available close requests fully funded next-open buy; retry while empty; then hold issuer-adjusted shares and cash dividends.')
+            key=canonical_hash(identity);hold.setdefault(key,dict(sleeve_key=key,**identity))
+            pool_hold.append(dict(component_id='original_equal_weight_pool',symbol=symbol,initial_cash=identity['initial_cash'],buy_hold_sleeve_key=key))
         records.append(dict(definition_id=record['definition_id'],allocation_policy=record['allocation_policy'],
             components=[dict(component_id=c['component_id'],weight=c['weight']) for c in record['components']],
-            sleeves=mappings,source_status='prepared_for_native_interface_admission',
+            sleeves=mappings,pool_buy_hold_sleeves=pool_hold,source_status='prepared_for_native_interface_admission',
             dynamic_source_status='requires_explicit_flow_or_account_state_admission' if record['allocation_policy'] else None,
-            comparison='Actual deployed Base, cash, same original-pool funded buy-and-hold. Dynamic mixtures additionally require their same-sleeve static-weight account.',
+            comparison='Actual deployed Base, cash and one equal-CNY buy-and-hold sleeve per original-pool symbol. Mixtures also retain same-family-funding hold controls; dynamic mixtures additionally require their same-sleeve static-weight account.',
             original_code_identity_qualified=record['historical_code_identity_qualified']))
     static_keys={m['sleeve_key'] for r in records if not r['allocation_policy'] for m in r['sleeves']}
-    body=dict(schema='early_funded_workload_preparation.v1',definitions_ref=file_ref(args.definitions),
+    from web_api import backtest_standard_diagnostics
+    from web_api.research_platform.family_mix_execution import common
+    control_code_refs=[file_ref(backtest_standard_diagnostics.__file__),file_ref(common.__file__)]
+    body=dict(schema='early_funded_workload_preparation.v2',definitions_ref=file_ref(args.definitions),
         selection_ref=prepared['selection_ref'],source_admission_ref=latest['admission_ref'],runtime_ref=latest['runtime_ref'],
         quotes_ref=runtime['sources']['quotes'],events_ref=runtime['sources']['events'],
-        code_refs=[file_ref(__file__),*code_refs.values()],sources=source_records,records=records,
+        code_refs=[file_ref(__file__),*code_refs.values(),*control_code_refs],sources=source_records,records=records,
+        original_control_proof=dict(code_refs=control_code_refs,
+            finding='Original build_equal_weight_buy_hold_control averages normalized closes once per pool symbol; family mixtures reuse a component control. It does not split hold capital into family fractions. Its old common-overlap/truncated window and zero explicit execution costs remain historical proxy boundaries.',
+            funded_translation='Use one100000/N-CNY sleeve per original pool symbol for the primary hold control across each full declared cohort. Preserve prelisting cash and actual costs. A separate same-family-funding hold control identifies any extra minimum-fee/lot cost caused by family splitting.'),
         unique_native_sleeves=list(exact.values()),unique_buy_hold_sleeves=list(hold.values()),cohorts=cohorts,
         counts=dict(definitions=len(records),static_definitions=sum(not r['allocation_policy'] for r in records),
             dynamic_definitions=sum(bool(r['allocation_policy']) for r in records),

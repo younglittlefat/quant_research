@@ -30,6 +30,12 @@ def sleeve_identity(request,source,cohort,variant,cost,delay):
         terminal_policy='Final raw close mark; no same-bar liquidation')
 
 
+def package_identity(request,source,cohorts):
+    return dict(schema='funded_native_sleeve_package.v1',kind=request['kind'],
+        specification=request['specification'],source=source,events_ref=request['events_ref'],cohorts=cohorts,
+        native_code_identity=request['native_code_identity'],computation_identity=request['computation_identity'])
+
+
 def calculate(request,source,cohorts,*,package_path):
     from strategies.catalog import load_strategy_class
     spec=request['specification']
@@ -38,13 +44,11 @@ def calculate(request,source,cohorts,*,package_path):
     quotes=pd.read_parquet(source['quotes_ref']['path'])
     signal=pd.read_parquet(source['signal_ref']['path'])
     assert quotes.source_admitted.eq(True).all()
+    assert quotes.loc[quotes.opening_halt.fillna(False)|quotes.full_session_halt.fillna(False),'valuation_only'].eq(True).all()
     events=[e for e in read_reference(request['events_ref']) if e['symbol']==spec['symbol']]
     calendar=pd.DatetimeIndex(request['dates'])
     cls=load_strategy_class(spec['strategy']) if request['kind']=='native' else None
-    package_identity=dict(schema='funded_native_sleeve_package.v1',kind=request['kind'],
-        specification=spec,source=source,events_ref=request['events_ref'],cohorts=cohorts,
-        native_code_identity=request['native_code_identity'],computation_identity=request['computation_identity'])
-    writer=BookWriter(package_path,package_identity)
+    writer=BookWriter(package_path,package_identity(request,source,cohorts))
     started=time.perf_counter();results=[]
     try:
         for cohort in cohorts:
@@ -87,9 +91,7 @@ def calculate(request,source,cohorts,*,package_path):
     return dict(package_ref=reference,summary=summary,seconds=time.perf_counter()-started)
 
 
-def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--request',required=True);args=parser.parse_args()
-    request=read_json(args.request)
+def admitted_request(request):
     ledger=MySQLResearchLedger('trend_following',workspace=ROOT);state=central_operation(ledger.status)['state']
     lease=state['lease'];trial=state['trials'][request['trial_id']]
     require(lease and lease['token']==request['token'] and lease['trial_id']==request['trial_id']
@@ -102,17 +104,25 @@ def main():
     require(gate['status']=='passed' and gate['native_funded_interface_status']=='passed','Native interface not admitted')
     workload=read_reference(contract['workload_ref'])
     require(request['cohorts']==contract['cohorts'],'Native worker cohort scope changed')
-    require(request['kind'] in ['native','hold'],'Unknown funded sleeve kind')
-    allowed=workload['unique_native_sleeves' if request['kind']=='native' else 'unique_buy_hold_sleeves']
-    require(request['specification'] in allowed,'Unregistered effective funded sleeve')
     require(request['dates']==read_reference(workload['runtime_ref'])['dates'],'Worker calendar changed')
     require(request['events_ref']==workload['events_ref'],'Worker corporate actions changed')
     require(request['native_code_identity']==canonical_hash(workload['code_refs']),'Native code declaration changed')
     for reference in workload['code_refs']:verify_ref(reference,ROOT)
     require(request['computation_identity']==canonical_hash(contract['implementation_refs']),'Worker implementation identity changed')
-    source=next(s for s in workload['sources'] if s['symbol']==request['specification']['symbol'])
     destination=Path(request['package_path']).resolve()
     require(destination.is_relative_to((OUT/'packages').resolve()),'Native package leaves owned output directory')
+    return contract,gate,workload
+
+
+def main():
+    parser=argparse.ArgumentParser();parser.add_argument('--request',required=True);args=parser.parse_args()
+    request=read_json(args.request)
+    _,_,workload=admitted_request(request)
+    require(request['kind'] in ['native','hold'],'Unknown funded sleeve kind')
+    allowed=workload['unique_native_sleeves' if request['kind']=='native' else 'unique_buy_hold_sleeves']
+    require(request['specification'] in allowed,'Unregistered effective funded sleeve')
+    source=next(s for s in workload['sources'] if s['symbol']==request['specification']['symbol'])
+    destination=Path(request['package_path']).resolve()
     result=calculate(request,source,request['cohorts'],package_path=destination)
     write_json(Path(request['result_path']),result)
     print(json.dumps(dict(sleeve=request['specification']['sleeve_key'],accounts=result['summary']['accounts'],seconds=result['seconds'])),flush=True)
