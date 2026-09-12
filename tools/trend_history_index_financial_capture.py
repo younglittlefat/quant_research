@@ -110,12 +110,12 @@ def run(trial_id, plan_path):
         verify_ref(source, ROOT)
     require(ref(__file__)['sha256'] == plan['code_ref']['sha256'], 'registered follow-up code changed')
     mandate = ledger.mandate(state)
-    history_path = OUT / (trial_id + '-history.json')
+    history_path = OUT / (trial_id + '-' + plan_ref['sha256'][:12] + '-history.json')
     result = subprocess.run([sys.executable, '-B', '-m', 'quant_research.cli', 'storage', 'search',
         '--lane', 'trend_following', '--query', 'index financial source', '--limit', '4'], cwd=ROOT,
         capture_output=True, text=True, encoding='utf-8', check=True)
     write_json(history_path, json.loads(result.stdout))
-    direction = 'trend-selected-index-financial-source-crosscheck'
+    direction = 'trend-selected-index-financial-source-crosscheck-' + plan_ref['sha256'][:12]
     ledger.direction(dict(direction_id=direction,
         mechanism='Close actual monthly source gaps, cross-check conflicting financial keys and retry specifically evidenced transient failures',
         difference='Preparation identified July-only index snapshots, four conflicting Q2 cash keys and any explicitly referenced transient failures in the prior completed capture.',
