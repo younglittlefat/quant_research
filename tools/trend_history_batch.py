@@ -37,13 +37,20 @@ def registered_contract(ledger,batch,trial,repair_of=None):
     mandate=deepcopy(ledger.mandate(state));gate_ref=mandate['historical_capital_admission_ref']
     gate=read_json(verify_ref(gate_ref,ROOT));selection=read_json(verify_ref(gate['selection_ref'],ROOT))
     policies=read_json(verify_ref(gate['policy_manifest_ref'],ROOT))['records']
-    ids=PILOT if batch=='pilot' else [d for d in gate['ready_definition_ids'] if d not in PILOT]
+    ids=(list(gate['ready_definition_ids']) if batch=='corrected' else
+         PILOT if batch=='pilot' else [d for d in gate['ready_definition_ids'] if d not in PILOT])
     require(set(ids)<=set(gate['ready_definition_ids']),'requested policy lacks admission')
     cohorts=[w for w in selection['cohorts'] if w['window_id'] in gate['ready_cohorts']]
     require(len(cohorts)==15,'historical batch cohort coverage changed')
     references=[ref(ROOT/'tools'/n) for n in FILES]
+    common_ref=mandate.get('historical_common_comparison_ref')
+    require(common_ref is not None,'historical batches require the explicitly reviewed corrected common reference')
+    common=read_json(verify_ref(common_ref,ROOT))
+    require(common['status']=='corrected_common_reference_active' and common['cohorts']==17 and
+            common['source_admission_ref']==gate_ref,'common reference uses different execution/source admission')
     contract={'selection_ref':gate['selection_ref'],'definition_ids':ids,'cohorts':cohorts,
         'execution_admission_ref':gate_ref,'implementation_refs':references,'initial_cash':100000.,
+        'common_comparison_ref':common_ref,'runtime_ref':gate['runtime_ref'],
         'formula_changes':False,'sample_status':'post_selection_historical','independent_mechanisms_added':0,'deployment_allowed':False,
         'variants':['normal','cost','delay'],'comparison_policy':'Compare every selected policy with actual deployedBase, cash, its same-gross equal-weight control and all four frozen original parents. Report the completed T22 candidate at the same cash separately.',
         'original_control_boundary':'Inverse, lag, permutation, constituent and price controls not represented by archived primary target tables remain unverified; retain original control failures and no formal mechanism promotion.',
@@ -75,7 +82,7 @@ def registered_contract(ledger,batch,trial,repair_of=None):
         'history_application':'Original failures and corrected sources are retained. The frozen positive-return/capital-friction selection precedes every new account return.',
         'mechanism_difference':'None: same frozen native targets, native order clock, original symbol priority and minimum ticket; cash100000 and explicit official accounting normalization.',
         'data_availability':{'status':'passed_execution_coverage','admission_ref':gate_ref,'recent_cohorts':'not_admitted'},
-        'matched_controls':{'manifest_provider':control,'definition_count':len(contract_controls),'deployed_base':'previousT22 accounts reaudited in31'},
+        'matched_controls':{'manifest_provider':control,'definition_count':len(contract_controls),'deployed_base':common_ref},
         'observations':{'definition_ids':ids,'cohorts':cohorts,'sample_status':'post_selection_historical'},
         'active_risk_assumptions':'Each cohort starts with empty holdings and100000CNY; original clock/control failures and overlapping samples prevent prospective inference.',
         'effect_threshold':mandate['criteria']['min_annual_return_gap'],
@@ -88,12 +95,22 @@ def registered_contract(ledger,batch,trial,repair_of=None):
         failure=next((OUT/repair_of).glob('*/failure.json'))
         repair={'repair_of':repair_of,'repair_reason':'Retry only MySQL1213 fully-aborted startup/heartbeat transactions; preserve policy, sources, cohorts and all failed budget charges.',
             'repair_refs':[ref(failure)]}
-    ledger.plan({'trial_id':trial,'direction_id':direction,'kind':'diagnostic','stage':'legacy_capital_validation',**repair,
+    source_correction={}
+    if batch=='corrected':
+        superseded=[]
+        for previous in state['trials'].values():
+            if previous.get('stage')!='legacy_capital_validation':continue
+            old=read_json(verify_ref(previous['legacy_retest_ref'],ROOT))
+            if set(ids)&set(old['definition_ids']) and {w['window_id'] for w in cohorts}&{w['window_id'] for w in old['cohorts']}:
+                superseded.append(previous['trial_id'])
+        require(superseded,'corrected batch must name the earlier source-bearing trials')
+        source_correction={'source_correction_of':superseded,'source_correction_ref':mandate['historical_source_correction_ref']}
+    ledger.plan({'trial_id':trial,'direction_id':direction,'kind':'diagnostic','stage':'legacy_capital_validation',**repair,**source_correction,
         'legacy_retest_ref':ref(path),'diagnostic_code_ref':ref(__file__),
         'selection_card':card,'controls':{'frozen_legacy_controls':control},
         'window':{'start':'2020-08-13','end':'2025-12-01'},
         'diagnostic_question':'How do the frozen historical policies compare at100000CNY under independent initial balances, corrected official accounting, native sizing and fixed controls?',
-        'data_refs':[ref(path),gate_ref,gate['selection_ref'],*references],
+        'data_refs':[ref(path),gate_ref,gate['selection_ref'],common_ref,*references],
         'resources':{'seconds':seconds,'data_calls':0,'storage_bytes':1073741824 if batch=='pilot' else 17179869184},
         'expected':'Cash and minimum-fee sensitivity may alter ranking; no source, economic or control failure is silently dropped.',
         'falsifier':'Any original return/risk/control gate failure remains visible. Audit/source failures cannot be reported as strategy losses.',
@@ -120,8 +137,9 @@ def returns_from_package(result):
             for row in result['summary']['cohorts']}
 
 
-def frozen_references(cohorts):
-    previous=read_json(ROOT/'artifacts/trend-capital-v1/cohort-validation-latest.json');oldroot=Path(previous['root'])
+def frozen_references(cohorts,reference):
+    common=read_json(verify_ref(reference,ROOT));previous=common['execution'];oldroot=Path(previous['root'])
+    require(common['status']=='corrected_common_reference_active' and common['initial_cash']==100000.,'unreviewed common comparison')
     result={}
     for cohort in cohorts:
         folder=oldroot/cohort['window_id']/'evaluated';store=RunStore(folder);records=read_json(folder/'accounts.json')['accounts']
@@ -130,6 +148,7 @@ def frozen_references(cohorts):
             frame=pd.DataFrame()
             for variant in ['normal','cost','delay']:
                 record=records[role+':'+variant];tables,_=store.load_account(record['account_id'],record['identity'],required=True)
+                require(float(tables['execution_contract'].iloc[0].initial_cash)==100000.,'common reference capital differs')
                 curve=tables['daily_equity'].set_index('trade_date').daily_return.iloc[1:]
                 require(len(curve)==cohort['expected_return_sessions'],'previous reference cohort sample differs')
                 frame[variant]=curve;refs[role+':'+variant]=ref(folder/'accounts'/record['account_id']/'manifest.json')
@@ -140,7 +159,7 @@ def frozen_references(cohorts):
 
 def evaluate(contract,records,results,root):
     by_name={r['definition_id']:r for r in records};packages={k:returns_from_package(v) for k,v in results.items()}
-    baseline=frozen_references(contract['cohorts']);criteria=contract['judgment_criteria'];rows=[]
+    baseline=frozen_references(contract['cohorts'],contract['common_comparison_ref']);criteria=contract['judgment_criteria'];rows=[]
     for item in contract['definition_ids']:
         record=by_name[item];candidate=packages[record['policy_hash']];evaluations=[]
         control=by_name['GROSS-EQUAL-'+item]
@@ -185,7 +204,7 @@ def main(batch,trial,repair_of=None):
     contract,contract_ref,records,seconds=registered_contract(ledger,batch,trial,repair_of)
     lease=ledger.claim(trial,owner='trend-continuous',lease_seconds=3600);token=lease['token']
     root=OUT/trial/token;root.mkdir(parents=True);started=time.perf_counter()
-    runtime_ref=read_json(ROOT/'artifacts/trend-capital-v1/capital-admission-latest.json')['runtime_ref']
+    runtime_ref=contract['runtime_ref']
     runtime=read_json(verify_ref(runtime_ref,ROOT));runtime_hash=canonical_hash(runtime_identity())
     computation={n:file_hash(ROOT/'tools'/n) for n in FILES}
     sources={k:v['sha256'] for k,v in runtime['sources'].items()}
@@ -195,7 +214,7 @@ def main(batch,trial,repair_of=None):
     try:
         while pending or active:
             require(time.perf_counter()-started<seconds-120,'batch exceeded its predeclared runtime budget')
-            while pending and len(active)<4:
+            while pending and len(active)<8:
                 record=pending.pop(0)
                 identity={'policy_hash':record['policy_hash'],'cohorts':contract['cohorts'],'sources':sources,
                     'computation_files':{'runtime':runtime_hash,**computation},'initial_cash':100000.,'variants':['normal','cost','delay']}
@@ -258,6 +277,6 @@ def main(batch,trial,repair_of=None):
 
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser();parser.add_argument('--batch',choices=['pilot','remaining'],required=True)
+    parser=argparse.ArgumentParser();parser.add_argument('--batch',choices=['pilot','remaining','corrected'],required=True)
     parser.add_argument('--trial',required=True);parser.add_argument('--repair-of')
     args=parser.parse_args();main(args.batch,args.trial,args.repair_of)
