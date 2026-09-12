@@ -18,11 +18,17 @@ from trend_history_inventory import ref, records
 
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'artifacts/trend-history-capital-v1'
-TRIAL='TREND-HISTORY-RECOVERY-26'
-DIRECTION='trend-unclassified-history-and-target-recovery-archive-repair'
-REPAIR=OUT/'TREND-HISTORY-RECOVERY-25/86b7b6aba2824042b852ac21c83b180e/failure.json'
+TRIAL='TREND-HISTORY-RECOVERY-27'
+DIRECTION='trend-unclassified-history-and-target-recovery-nullable-repair'
+REPAIR=OUT/'TREND-HISTORY-RECOVERY-26/21154684b0464b8bb2e8ccc6407b6e92/failure.json'
 EARLY=['9297b52f730a429494262af1f2d00c7e','baacd36ea59b41fbb3862e6cdc691688',
     'f70f83b458314da99e724fb6973e272e','7a3513740ba74f3eb60490acc3fa1d04','34f49b0c39ac44f2b94d8f2d679687bb']
+
+
+def identifier_summary(series):
+    values=series.dropna().astype(str)
+    return {'distinct':int(values.nunique()),'nulls':int(series.isna().sum()),
+        'min':values.min() if len(values) else None,'max':values.max() if len(values) else None}
 
 
 def main():
@@ -45,7 +51,7 @@ def main():
         'memory_query':'capital','memory_application':'Inventory23 is complete only for explicitly tagged runs. Expand coverage and keep that limitation, old failed accounting and unviewed capital results separate.',
         'history_refs':[ref(OUT/'recovery-history-search.json'),read_json(OUT/'inventory-latest.json')['bundle']],
         'parent_mechanism':'trend-unclassified-history-and-target-recovery',
-        'reopening':{'reason':'Supplement missing NAS object registrations using only exact registered original URI bytes; no new strategy returns.','evidence_refs':[ref(REPAIR)]}})
+        'reopening':{'reason':'Handle nullable identifiers in native derivative target metadata without altering original rows; no new strategy returns.','evidence_refs':[ref(REPAIR)]}})
     ledger.decide({'mode':'focused','direction_id':DIRECTION,'reason':'Restore historical policy evidence before selecting and executing capital comparisons.',
         'next_action':'Recover unclassified requests and all primary frozen target grids, check dates/symbols/weights, then freeze potential coverage.'})
     ledger.plan({'trial_id':TRIAL,'direction_id':DIRECTION,'kind':'diagnostic','stage':'source_check',
@@ -56,7 +62,7 @@ def main():
         'expected':'Registered frozen ETF target grids exist; recent extension and derivative executability need separate admission.',
         'falsifier':'Incomplete source recovery prevents an account-ready claim; no newly computed candidate returns are allowed.',
         'memory_application':'No new formula, candidate result, independent sample or historical round is created.',
-        'repair_of':'TREND-HISTORY-RECOVERY-25','repair_reason':'Recover exact original-URI bytes when the legacy target is not registered in qr_object.','repair_refs':[ref(REPAIR)]})
+        'repair_of':'TREND-HISTORY-RECOVERY-26','repair_reason':'Summarize nonnull identifiers as strings and retain explicit null counts.','repair_refs':[ref(REPAIR)]})
     lease=ledger.claim(TRIAL,owner='trend-continuous',lease_seconds=2400)
     root=OUT/TRIAL/lease['token'];root.mkdir(parents=True)
     started=time.perf_counter()
@@ -130,7 +136,7 @@ def main():
                     'rows':len(frame),'columns':list(frame),'status':'restored'}
                 for col in ['formation_date','ts_code','item_id']:
                     if col in frame:
-                        info[col]={'distinct':int(frame[col].nunique()),'min':str(frame[col].min()),'max':str(frame[col].max())}
+                        info[col]=identifier_summary(frame[col])
                 if {'formation_date','ts_code','item_id','target_weight'}.issubset(frame):
                     info['duplicate_keys']=int(frame.duplicated(['formation_date','ts_code','item_id']).sum())
                     info['nonfinite_weights']=int((~pd.to_numeric(frame.target_weight,errors='coerce').map(lambda x:pd.notna(x) and abs(x)<float('inf'))).sum())
