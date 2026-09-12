@@ -13,6 +13,7 @@ from quant_research.continuity.contracts import require, verify_ref, runtime_ide
 from quant_research.core.experiment import canonical_hash
 from trend_history_inventory import ref
 from trend_history_targets import cohort_targets
+from trend_history_batch import FILES
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,13 +41,26 @@ def main(trial_id):
     require(recent['parent_admission_ref'] == parent_ref and controls['source_admission_ref'] == parent_ref,
             'Prepared targets use different execution sources')
     runtime = read_json(verify_ref(parent['runtime_ref'], ROOT))
-    for reference in [*runtime['sources'].values(), *parent['account_code_refs'], parent['independent_audit_ref']]:
+    for reference in [*runtime['sources'].values(), parent['independent_audit_ref']]:
         verify_ref(reference, ROOT)
+    source_code_refs=[];historical_code_relocations=[]
+    for reference in parent['account_code_refs']:
+        if ref(reference['path'])!=reference:
+            name=Path(reference['path']).name
+            require(name in ['trend_option_account.py','trend_family_cash.py'] and name not in FILES,
+                'A consumed ETF execution dependency changed',name=name)
+            archived=ref(ledger.store.resolve(reference['sha256']))
+            require(archived['sha256']==reference['sha256'],'Historical admission code bytes differ')
+            historical_code_relocations.append(dict(original_ref=reference,archived_ref=archived,
+                reason='Historical source-admission dependency outside the recent ETF worker dependency set; retain original code by immutable NAS hash.'))
+            source_code_refs.append(archived)
+        else:
+            verify_ref(reference,ROOT);source_code_refs.append(reference)
     selection = read_json(verify_ref(parent['selection_ref'], ROOT))
     old_cohorts = [c for c in selection['cohorts'] if c['window_id'] in parent['ready_cohorts']]
     contract = dict(schema='remaining_target_source_reuse.v1', parent_execution_admission_ref=parent_ref,
         runtime_ref=parent['runtime_ref'], recent_workload_ref=recent_ref, original_controls_ref=controls_ref,
-        scope_convergence_ref=scope_ref,
+        scope_convergence_ref=scope_ref,historical_code_relocations=historical_code_relocations,
         source_audit_reused_ref=parent['independent_audit_ref'], implementation_refs=[ref(__file__),
             ref(ROOT/'tools/trend_history_targets.py'), ref(ROOT/'tools/trend_history_worker.py'),
             ref(ROOT/'tools/trend_account.py')], core_runtime_hash=canonical_hash(runtime_identity()),
@@ -113,7 +127,8 @@ def main(trial_id):
             gate = dict(status='passed', initial_cash=100000., parent_execution_admission_ref=parent_ref,
                 selection_ref=parent['selection_ref'], runtime_ref=parent['runtime_ref'],
                 policy_manifest_ref=ref(manifest_path), ready_definition_ids=ready,
-                ready_cohorts=[c['window_id'] for c in cohorts], account_code_refs=parent['account_code_refs'],
+                ready_cohorts=[c['window_id'] for c in cohorts], account_code_refs=source_code_refs,
+                historical_code_relocations=historical_code_relocations,
                 reused_source_audit_ref=parent['independent_audit_ref'], admission_contract_ref=ref(contract_path),
                 scope_convergence_ref=scope_ref, prepared_optional_controls_executed=False,
                 workload_ref=recent_ref if kind == 'recent' else controls_ref, boundary=contract['boundary'])

@@ -37,23 +37,10 @@ def main():
     os.environ['PYTHONIOENCODING']='utf-8';os.environ['PYTHONWARNINGS']='ignore::FutureWarning'
     os.environ['PYTHONPATH']=';'.join([str(ROOT/'src'),str(ROOT/'tools'),'D:/git/backtesting/.worktrees/trend-capital-100k'])
     ledger=MySQLResearchLedger('trend_following',workspace=ROOT)
-    early='TREND-HISTORY-EARLY-REPAIR-46F'
-    while True:
-        state=ledger.status()['state'];trial=state['trials'][early]
-        if trial['status']=='completed':break
-        require(trial['status']=='running' and state['lease'] and state['lease']['trial_id']==early,'Early repair needs attention before continuation')
-        time.sleep(45)
-    if trial['reflection'].get('pending'):
-        run('trend_history_early_review.py','--trial',early);converge(ledger,early)
-    else:
-        require(read_json(OUT/'early-reviewed-latest.json')['trial_id']==early,'Reviewed early pointer differs')
-        if state['directions'][trial['direction_id']]['status']=='active':converge(ledger,early)
-    run('trend_history_framework_admission.py','--trial','TREND-HISTORY-FRAMEWORK-ADMISSION-47B',
-        '--repair-ref',str(FINAL_REPAIR))
-    framework='TREND-HISTORY-FRAMEWORK-BATCH-48'
-    run('trend_history_framework_batch.py','--trial',framework,'--seconds','10800','--workers','8')
-    run('trend_history_framework_review.py','--trial',framework);converge(ledger,framework)
-    run('trend_history_remaining_admission.py','--trial','TREND-HISTORY-REMAINING-ADMISSION-49',python=QUANT)
+    state=ledger.status()['state']
+    for completed in ['TREND-HISTORY-EARLY-REPAIR-46F','TREND-HISTORY-FRAMEWORK-ADMISSION-47B','TREND-HISTORY-FRAMEWORK-BATCH-48']:
+        require(state['trials'][completed]['status']=='completed' and not state['trials'][completed]['reflection'].get('pending'),'Prior subset is not reviewed',trial=completed)
+    run('trend_history_remaining_admission.py','--trial','TREND-HISTORY-REMAINING-ADMISSION-49B',python=QUANT)
     recent='TREND-HISTORY-RECENT-BATCH-50'
     run('trend_history_supplement_batch.py','--kind','recent','--trial',recent,'--seconds','7200','--workers','16',python=QUANT)
     run('trend_history_supplement_review.py','--kind','recent',python=QUANT);converge(ledger,recent)
