@@ -26,6 +26,7 @@ def control_manifest(request):
 
 
 def register(ledger, kind, trial, seconds):
+    require(kind == 'recent', 'Optional control supplement excluded by the converged execution scope')
     state = ledger.status()['state']
     require(state['lease'] is None and trial not in state['trials'], 'Inspect active or previous execution')
     require(not any(t.get('reflection', {}).get('pending') for t in state['trials'].values()), 'Prior review pending')
@@ -44,8 +45,9 @@ def register(ledger, kind, trial, seconds):
         formula_changes=False, independent_mechanisms_added=0, deployment_allowed=False, sample_status='post_selection_historical',
         account_scope='controls_only' if kind == 'controls' else 'recent_candidates_and_controls',
         control_manifest_ref=gate['policy_manifest_ref'], workload_ref=gate['workload_ref'],
-        comparison_policy='Actual deployed Base and cash in the same independent cohort; same-gross control for recent candidates; all restored applicable original controls. Original control gaps remain explicit. Control positive gaps are descriptive, not automatic promotion.',
-        boundary='Original source vintages, next-day availability masks, calibration exposure and old failures remain. Only admitted new account scopes execute; completed old candidate accounts are reused for comparisons.')
+        scope_convergence_ref=gate['scope_convergence_ref'], prepared_optional_controls_executed=False,
+        comparison_policy='Actual deployed Base, cash and same-gross equal-weight control in the same independently initialized recent cohort. Additional prepared mechanism controls remain unexecuted under the explicit scope-convergence decision.',
+        boundary='Original source vintages, next-day availability masks, calibration exposure and old failures remain. All473 completed old definitions already miss the all-window mandatory gate. Extra mechanism controls cannot rescue that miss and remain unverified; no mechanism superiority or formal eligibility is inferred. Candidate coverage, capital, formulas and fixed gates are unchanged.')
     if kind == 'controls':
         parent = read_json(OUT/'batch-corrected-latest.json')
         parent_trial = Path(parent['root']).parent.name
@@ -220,7 +222,7 @@ def main(kind, trial, seconds, workers):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(); parser.add_argument('--kind', choices=['recent', 'controls'], required=True)
+    parser = argparse.ArgumentParser(); parser.add_argument('--kind', choices=['recent'], required=True)
     parser.add_argument('--trial', required=True); parser.add_argument('--seconds', type=float, required=True)
     parser.add_argument('--workers', type=int, default=16)
     args = parser.parse_args(); main(args.kind, args.trial, args.seconds, args.workers)

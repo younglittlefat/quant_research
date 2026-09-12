@@ -4,6 +4,7 @@ from pathlib import Path
 from hashlib import sha256
 import argparse
 import json
+import shutil
 import zipfile
 
 import pandas as pd
@@ -29,6 +30,7 @@ def main(kind):
     index = read_json(verify_ref(latest['finding']['package_index_ref'], ROOT))
     folder = OUT/'reviews'/trial
     require(not folder.exists(), 'Supplement review exists'); folder.mkdir(parents=True)
+    shutil.copyfile(__file__,folder/Path(__file__).name)
     runtime = read_json(verify_ref(contract['runtime_ref'], ROOT))
     quotes = pd.read_parquet(verify_ref(runtime['sources']['quotes'], ROOT)); quotes = quotes[quotes.source_admitted]
     events = read_json(verify_ref(runtime['sources']['events'], ROOT)); samples = []
@@ -96,7 +98,7 @@ def main(kind):
         all_available_controls_positive=sum(r['all_available_controls_positive'] for r in normal),
         comparison_rows=len(controls), newly_executed_accounts=latest['finding']['unique_accounts'],
         reused_old_candidates=kind == 'controls', nas_sample_accounts=len(samples), formal_eligible=0,
-        results_ref=latest['finding']['results_ref'], boundary=contract['boundary'])
+        results_ref=latest['finding']['results_ref'], review_code_ref=ref(folder/Path(__file__).name), boundary=contract['boundary'])
     write_json(folder/'summary.json', summary)
     reflection = dict(trial_id=trial, observed=json.dumps(summary, ensure_ascii=False),
         explanation='Actual source-audited funded books preserve cash, shares and costs. Every comparison is reported; positive control gaps do not override original evidence qualifications.',

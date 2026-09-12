@@ -50,6 +50,7 @@ def replay(quotes,events,dates,weights,option_quotes,item_id,*,cost=1.,delay=1,i
             formation=executions[date];orders=[]
             for symbol in symbol_order:
                 weight=float(weights.loc[formation,symbol]);current=book.units.get(symbol,0)
+                if weight==0 and current==0:continue
                 price=float(rows.loc[symbol,'open']);assert np.isfinite(price) and price>0
                 target=math.floor(weight*open_nav/price/100)*100+(current%100 if weight>0 else 0)
                 delta=target-current
@@ -118,7 +119,7 @@ def replay(quotes,events,dates,weights,option_quotes,item_id,*,cost=1.,delay=1,i
         etf_order_intentions=pd.DataFrame(decisions),option_selections=pd.DataFrame(selection),
         option_fills=pd.DataFrame(option.fills),option_positions=pd.DataFrame(option.position_rows),
         option_attempts=pd.DataFrame(option.attempts),option_term_changes=pd.DataFrame(option.term_changes),option_margin_events=pd.DataFrame(option.margin_events),
-        execution_contract=pd.DataFrame([dict(engine_version='trend_shared_etf_option_cash_v1',initial_cash=initial_cash,cost=cost,delay=delay,
+        execution_contract=pd.DataFrame([dict(engine_version='trend_shared_etf_option_cash_v2',initial_cash=initial_cash,cost=cost,delay=delay,
             symbol_order=';'.join(symbol_order),original_item_id=item_id,option_fee=5.,option_slippage_bps=50.*cost,
             option_schedule='cohort_first_close_then_every20sessions_or_expiry_le10days',option_schedule_offset=5 if item_id=='BCTRL_roll_delay5' else 0,
             etf_open_nav_option_mark='last_completed_close')]),

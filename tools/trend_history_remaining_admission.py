@@ -1,5 +1,6 @@
 """Reuse admitted execution sources for recent targets and original controls."""
 from pathlib import Path
+from copy import deepcopy
 import argparse
 import json
 import subprocess
@@ -32,6 +33,10 @@ def main(trial_id):
     recent_ref = ref(PREP/'recent-funded-workload-v1/preparation.json')
     controls_ref = ref(PREP/'original-control-reconstruction-v3/preparation.json')
     recent, controls = read_json(recent_ref['path']), read_json(controls_ref['path'])
+    scope_ref = ref(OUT/'input-finalization/scope-convergence/decision.json')
+    scope = read_json(verify_ref(scope_ref, ROOT))
+    require(scope['selected_definitions_preserved'] == 678 and scope['no_control_supplement_ledger_change_needed'],
+            'Converged execution scope differs')
     require(recent['parent_admission_ref'] == parent_ref and controls['source_admission_ref'] == parent_ref,
             'Prepared targets use different execution sources')
     runtime = read_json(verify_ref(parent['runtime_ref'], ROOT))
@@ -41,6 +46,7 @@ def main(trial_id):
     old_cohorts = [c for c in selection['cohorts'] if c['window_id'] in parent['ready_cohorts']]
     contract = dict(schema='remaining_target_source_reuse.v1', parent_execution_admission_ref=parent_ref,
         runtime_ref=parent['runtime_ref'], recent_workload_ref=recent_ref, original_controls_ref=controls_ref,
+        scope_convergence_ref=scope_ref,
         source_audit_reused_ref=parent['independent_audit_ref'], implementation_refs=[ref(__file__),
             ref(ROOT/'tools/trend_history_targets.py'), ref(ROOT/'tools/trend_history_worker.py'),
             ref(ROOT/'tools/trend_account.py')], core_runtime_hash=canonical_hash(runtime_identity()),
@@ -67,7 +73,7 @@ def main(trial_id):
         next_action='Verify all target/cohort and source bindings, archive the admission, then execute registered research accounts.'))
     ledger.plan(dict(trial_id=trial_id, direction_id=direction, kind='diagnostic', stage='base_reconciliation',
         diagnostic_code_ref=ref(__file__), window=dict(start='2020-08-13', end='2026-09-08'),
-        data_refs=[ref(contract_path), recent_ref, controls_ref, parent_ref, *contract['implementation_refs']],
+        data_refs=[ref(contract_path), recent_ref, controls_ref, scope_ref, parent_ref, *contract['implementation_refs']],
         diagnostic_question='Do prepared recent and control targets retain the admitted source, execution and independent-cohort contract?',
         resources=dict(seconds=1800., data_calls=0, storage_bytes=1073741824),
         expected='Prepared scopes pass; known recent source and original-control reconstruction blocks remain explicit.',
@@ -79,7 +85,7 @@ def main(trial_id):
     try:
         prepared_folders = [PREP/'recent-funded-workload-v1', PREP/'original-control-inventory-v1',
             PREP/'original-control-reconstruction-v1', PREP/'original-control-reconstruction-v2',
-            PREP/'original-control-reconstruction-v3', *[
+            PREP/'original-control-reconstruction-v3', OUT/'input-finalization/scope-convergence', *[
                 PREP/'remaining-original-control-targets-v1'/f'I{i}' for i in [20,30,31,33]]]
         preparation_usage = []
         prep_bundles = []
@@ -94,9 +100,8 @@ def main(trial_id):
         write_json(root/'preparation-usage.json', preparation_usage)
         calendar = pd.DatetimeIndex(runtime['dates'])
         gates = {}
-        for kind, workload, cohorts in [('recent', recent, recent['cohorts']), ('controls', controls, old_cohorts)]:
-            records = workload['records']
-            require(kind != 'controls' or all(r['role'] == 'control' for r in records), 'Control supplement contains a candidate')
+        for kind, workload, cohorts in [('recent', recent, recent['cohorts'])]:
+            records = [r for r in workload['records'] if r['role'] == 'candidate' or r['definition_id'].startswith('equal-gross:')]
             for row in {r['policy_hash']: r for r in records}.values():
                 require(set(row['execution_policy']['symbol_order']) <= set(parent['ready_symbols']), 'Target pool has an unadmitted source')
                 for cohort in cohorts:
@@ -110,6 +115,7 @@ def main(trial_id):
                 policy_manifest_ref=ref(manifest_path), ready_definition_ids=ready,
                 ready_cohorts=[c['window_id'] for c in cohorts], account_code_refs=parent['account_code_refs'],
                 reused_source_audit_ref=parent['independent_audit_ref'], admission_contract_ref=ref(contract_path),
+                scope_convergence_ref=scope_ref, prepared_optional_controls_executed=False,
                 workload_ref=recent_ref if kind == 'recent' else controls_ref, boundary=contract['boundary'])
             write_json(root/(kind+'-admission.json'), gate)
             gates[kind] = ref(root/(kind+'-admission.json'))
@@ -120,9 +126,13 @@ def main(trial_id):
             usage=dict(seconds=time.perf_counter()-started + sum(r['seconds'] for r in preparation_usage), data_calls=0,
                 storage_bytes=sum(p.stat().st_size for folder in [root, *prepared_folders] for p in folder.rglob('*') if p.is_file())),
             reflection=dict(observed='All prepared target/cohort scopes retain the corrected admitted execution sources.',
-                explanation=contract['boundary'], next_action='Run the recent accounts and separately registered control supplement.',
+                explanation=contract['boundary'], next_action='Run recent candidates and primary comparisons; retain optional controls as unexecuted prepared evidence.',
                 memory_application='Keep source blocks and old clock failures; target admission is not candidate efficacy.'))
         write_json(OUT/'remaining-admission-latest.json', dict(trial_id=trial_id, root=str(root), gates=gates, bundle=bundle))
+        current = deepcopy(ledger.mandate(ledger.status()['state']))
+        current['historical_remaining_admission_refs'] = gates
+        ledger.revise(dict(mandate=current, authorization_ref=current['requirements_ref'],
+            reason='Bind prepared recent/control target scopes to reused corrected execution admission, preserving all budgets, source blocks and completed accounts.'))
         print(json.dumps(gates), flush=True)
     except BaseException as exc:
         write_json(root/'failure.json', dict(type=type(exc).__name__, reason=str(exc), candidate_returns_computed=0))

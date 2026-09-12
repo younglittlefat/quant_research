@@ -89,6 +89,20 @@ def main():
         try:audit(broken,q,events,o)
         except AssertionError:rejected=True
         assert rejected;checks.append(dict(case='reject_corrupt_'+table+'_'+column,passed=True))
+    for cost,delay in [(1.,1),(2.,1),(1.,2)]:
+        dates,q,w,o,selector=data(.8)
+        base,_=replay(q,[],dates,w,o,'I11-B01',cost=cost,delay=delay,option_selector=selector)
+        missing=q.copy();missing['ts_code']='UNLISTED'
+        for column in ['open','high','low','close','pre_close']:missing[column]=np.nan
+        extended=pd.concat([q,missing],ignore_index=True);weights=w.assign(UNLISTED=0.)
+        kept,checked=replay(extended,[],dates,weights,o,'I11-B01',cost=cost,delay=delay,option_selector=selector)
+        for table in ['daily_account','daily_equity','fills','positions']:
+            pd.testing.assert_frame_equal(base[table],kept[table],check_exact=True)
+        weights['UNLISTED']=.1;rejected=False
+        try:replay(extended,[],dates,weights,o,'I11-B01',cost=cost,delay=delay,option_selector=selector)
+        except AssertionError:rejected=True
+        assert rejected
+        checks.append(dict(case=f'unused_unlisted_does_not_change_books_active_missing_source_rejected_{cost}_{delay}',audit=checked))
     import trend_option_cash,trend_option_account
     result=dict(schema='trend_option_account_fixture.v1',passed=len(checks),checks=checks,candidate_accounts_executed=0,
         code_refs=[file_ref(__file__),file_ref(trend_option_cash.__file__),file_ref(trend_option_account.__file__)])
