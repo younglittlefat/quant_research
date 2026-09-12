@@ -86,16 +86,16 @@ class NativeSleeve:
             if event['kind']=='split' and b.day==event['ex_date'] and i:
                 old,new=b.split(event);self.adjustment+=new-old
                 self.actions.append(dict(trade_date=b.day,sleeve_id=self.id,ts_code=self.symbol,kind='split',
-                    quantity_before=old,quantity_after=new,position_adjustment=new-old,share_ratio=event['share_ratio'],
+                    quantity_before=old,quantity_after=new,position_adjustment=new-old,share_ratio=str(event['share_ratio']),
                     rounding=event['rounding'],cash_paid=0.,receivable_delta=0.))
             elif event['kind']=='cash_dividend':
                 if b.day==event['ex_date']:
                     self.actions.append(dict(trade_date=b.day,sleeve_id=self.id,ts_code=self.symbol,kind='dividend_ex',
-                        quantity_before=0,quantity_after=0,position_adjustment=0,share_ratio=1.,rounding='none',cash_paid=0.,receivable_delta=amount))
+                        quantity_before=0,quantity_after=0,position_adjustment=0,share_ratio='1',rounding='none',cash_paid=0.,receivable_delta=amount))
                 if b.day==event['pay_date']:
                     b.cash+=amount;self.settlement+=amount
                     self.actions.append(dict(trade_date=b.day,sleeve_id=self.id,ts_code=self.symbol,kind='dividend_pay',
-                        quantity_before=0,quantity_after=0,position_adjustment=0,share_ratio=1.,rounding='none',cash_paid=amount,receivable_delta=-amount))
+                        quantity_before=0,quantity_after=0,position_adjustment=0,share_ratio='1',rounding='none',cash_paid=amount,receivable_delta=-amount))
         b.receivables=sum(self.entitlements.get(e['ex_date'],0.) for e in self.events
             if e['kind']=='cash_dividend' and e['ex_date']<=b.day<e['pay_date'])
         self.day_fills=[];self.day_transfer=0.;self.sequence=0
@@ -253,7 +253,7 @@ def replay_family(specs,dates,base_weights,policy,*,delay=1,cost=1.,flow_state=N
         native_orders=pd.DataFrame([dict(sleeve_id=s.id,**o.record()) for s in sleeves for o in s.broker.all_orders]),
         daily_equity=pd.DataFrame(dict(trade_date=pd.to_datetime(aggregate.trade_date),equity=aggregate.reported_nav,
             daily_return=aggregate.reported_nav.pct_change().fillna(0.))),
-        execution_contract=pd.DataFrame([dict(initial_cash=initial,delay=delay,cost=cost,engine_version='funded_dynamic_family_v1',
+        execution_contract=pd.DataFrame([dict(initial_cash=initial,delay=delay,cost=cost,engine_version='funded_dynamic_family_v2',
             base_weights_json=json.dumps(base_weights,sort_keys=True),policy_json=json.dumps(policy,sort_keys=True),
             terminal_policy='mark_final_close',transfer_policy='proportional_lot_trades_and_actual_cash_only',
             unitization='component_units_issued_redeemed_at_each_open_cash_transfer')]))

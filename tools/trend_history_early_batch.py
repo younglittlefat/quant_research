@@ -35,14 +35,33 @@ def control_manifest(request):
         for r in workload['records']]
 
 
-def register(ledger,trial,seconds):
+def register(ledger,trial,seconds,repair_ref=None):
     state=ledger.status()['state'];require(state['lease'] is None and trial not in state['trials'],'Inspect the active or prior trial first')
     mandate=deepcopy(ledger.mandate(state));gate_ref=mandate['historical_early_admission_ref']
     gate=read_reference(gate_ref);require(gate['status']=='passed','Early funded interface not admitted')
     workload=read_reference(gate['workload_ref']);cohorts=workload['cohorts']
     ids=[r['definition_id'] for r in workload['records']]
     require(set(ids)==set(gate['ready_definition_ids']) and len(ids)==130,'Early selection changed')
-    implementations=gate['execution_implementation_refs']
+    implementations=gate['execution_implementation_refs'];repair={};reuse=None
+    if repair_ref:
+        evidence=read_reference(file_ref(repair_ref))
+        require(evidence['status']=='passed' and evidence['changed_economic_tables']==0,'Serialization repair not verified')
+        prior=state['trials'][evidence['failed_trial']]
+        require(prior['status']=='blocked' and prior['outcome']['status']=='infrastructure_failure','Repair is not an infrastructure failure')
+        old=read_reference(prior['legacy_retest_ref'])
+        require(old['execution_admission_ref']==gate_ref and old['implementation_refs']==implementations,'Repair source or prior implementation changed')
+        current=[]
+        for reference in implementations:
+            actual=file_ref(reference['path'])
+            if actual!=reference:
+                name=Path(reference['path']).name
+                require(name in ['trend_family_cash.py','trend_history_early_batch.py'],'Unexpected repair dependency change',file=name)
+                require(evidence['prior_code_refs'][name]['sha256']==reference['sha256'] and evidence['current_code_refs'][name]==actual,'Repair code proof differs')
+            current.append(actual)
+        implementations=current
+        repair=dict(repair_of=evidence['failed_trial'],repair_reason=evidence['reason'],repair_refs=[file_ref(repair_ref),prior['legacy_retest_ref']])
+        reuse=dict(prior_contract_ref=prior['legacy_retest_ref'],prior_computation_identity=canonical_hash(old['implementation_refs']),repair_ref=file_ref(repair_ref),
+            scope='Reuse only source-identical native/hold sleeves and static aggregation; dynamic family portfolios execute the repaired serializer.')
     for reference in implementations:verify_ref(reference,ROOT)
     contract=dict(selection_ref=workload['selection_ref'],definition_ids=ids,cohorts=cohorts,
         execution_admission_ref=gate_ref,implementation_refs=implementations,initial_cash=100000.,
@@ -54,12 +73,13 @@ def register(ledger,trial,seconds):
         funding_policy=workload['aggregation'],initialization=workload['initialization'],
         original_evidence_boundary='Historical per-strategy code hashes were not retained. Old pooled averages and native final liquidation differ from funded independent CNY books; descriptive old/new differences cannot isolate a pure capital effect.',
         blocked_policy='Record source-semantic blocks per original definition/cohort/path with N/A metrics; preserve all other windows and controls. No zero-return surrogate.',
-        alias_policy=workload['equality_policy'])
+        alias_policy=workload['equality_policy'],serialization_repair_reuse=reuse)
     path=OUT/(trial+'-contract.json');require(not path.exists(),'Frozen early contract already exists');write_json(path,contract)
     response=subprocess.run([sys.executable,'-B','-m','quant_research.cli','storage','search','--lane','trend_following',
         '--query','early funded capital','--limit','5'],cwd=ROOT,capture_output=True,text=True,encoding='utf-8',check=True)
     search=OUT/(trial+'-history.json');write_json(search,json.loads(response.stdout));direction='trend-original-early-funded-portfolios'
-    ledger.direction(dict(direction_id=direction,mechanism='Original native early strategies with independently funded original-pool sleeves',
+    if not repair:
+      ledger.direction(dict(direction_id=direction,mechanism='Original native early strategies with independently funded original-pool sleeves',
         difference='No new mechanism. Restore actual CLI effective parameters and original allocation formulas; replace pooled percentage averages with funded CNY cash/share execution at100000 total.',
         scope=dict(assets=mandate['constraints']['assets'],holding_sessions=1,max_gross=1.,tushare_points=8000),
         data_status='available',first_falsifier='Any source, funded sizing, native lifecycle or aggregation error blocks the affected execution; poor numerical outcomes remain completed failures.',
@@ -79,7 +99,7 @@ def register(ledger,trial,seconds):
         power_method='Same fixed descriptive block bootstrap. Overlapping already-viewed samples are not independent prospective evidence.',
         falsifier='Audit/source failures remain distinct from economic misses. Original risk/return/control thresholds are unchanged.',
         stop_condition='Complete all registered definitions/scopes and controls once, then review every outcome without winner-dependent continuation.')
-    ledger.plan(dict(trial_id=trial,direction_id=direction,kind='diagnostic',stage='legacy_capital_validation',
+    ledger.plan(dict(trial_id=trial,direction_id=direction,kind='diagnostic',stage='legacy_capital_validation',**repair,
         legacy_retest_ref=file_ref(path),diagnostic_code_ref=file_ref(__file__),selection_card=card,
         controls=dict(frozen_legacy_controls=control),window=dict(start='2020-08-13',end='2026-09-08'),
         diagnostic_question='How do all130 frozen early definitions and their original pool/allocation controls behave as actual100000-CNY independently initialized accounts?',
@@ -168,7 +188,7 @@ def evaluate(contract,workload,portfolios,root):
 def execute(ledger,contract,contract_ref,gate,workload,trial,seconds,workers):
     lease=ledger.claim(trial,owner='trend-continuous',lease_seconds=3600);token=lease['token'];root=OUT/trial/token
     root.mkdir(parents=True);started=time.perf_counter();last_beat=started;written=0;active=[];finished_results={}
-    runtime=read_reference(workload['runtime_ref'])
+    runtime=read_reference(workload['runtime_ref']);reuse_receipts=[]
     common_request=dict(trial_id=trial,token=token,contract_ref=contract_ref,cohorts=contract['cohorts'],workload_ref=contract['workload_ref'],
         dates=runtime['dates'],events_ref=workload['events_ref'],core_runtime_hash=canonical_hash(runtime_identity()),
         native_code_identity=canonical_hash(workload['code_refs']),computation_identity=canonical_hash(contract['implementation_refs']))
@@ -182,6 +202,20 @@ def execute(ledger,contract,contract_ref,gate,workload,trial,seconds,workers):
             while pending and len(active)<workers:
                 label,request,identity,worker=pending.pop(0);key=canonical_hash(identity)
                 path=OUT/'packages'/(key+'.result.json')
+                reuse=contract.get('serialization_repair_reuse')
+                if reuse and request.get('portfolio_role')!='dynamic_native' and not path.exists():
+                    old_identity=deepcopy(identity);old_identity['computation_identity']=reuse['prior_computation_identity']
+                    old_key=canonical_hash(old_identity);old_path=OUT/'packages'/(old_key+'.result.json')
+                    if old_path.exists() and read_json(old_path).get('archived_package_ref'):
+                        value=read_json(old_path);verify_package(value,old_key)
+                        # Reuse binds the original audited package; it never relabels its identity.
+                        require(value.get('archived_package_ref') and value['archived_package_ref']['sha256']==value['package_ref']['sha256'],'Reuse requires an archived original package')
+                        require(ledger.store.resolve(value['archived_package_ref']['sha256']).is_file(),'Reused NAS package unavailable')
+                        result[label]=value;finished_results[label]=value
+                        reuse_receipts.append(dict(label=label,original_identity_sha256=old_key,new_request_identity_sha256=key,package_ref=value['package_ref'],repair_ref=reuse['repair_ref']))
+                        if time.perf_counter()-last_beat>30:
+                            central_operation(lambda:ledger.heartbeat(token,lease_seconds=3600));last_beat=time.perf_counter()
+                        continue
                 if path.exists():
                     value=read_json(path);verify_package(value,key);result[label]=value;finished_results[label]=value
                     continue
@@ -229,6 +263,7 @@ def execute(ledger,contract,contract_ref,gate,workload,trial,seconds,workers):
                     request['children']={child_key(m,role):sleeves[kind+':'+child_key(m,role)]['package_ref'] for m in funded_mappings(record,role)}
                 jobs.append((did+':'+label,request,portfolio_identity(request,gate),'trend_history_early_portfolios.py'))
         portfolios=run(jobs,'portfolios');write_json(root/'portfolio-package-index.json',portfolios)
+        write_json(root/'serialization-repair-reuse.json',dict(records=reuse_receipts,reused_packages=len(reuse_receipts)))
         # The comparisons can take longer than a worker heartbeat interval.
         central_operation(lambda:ledger.heartbeat(token,lease_seconds=3600))
         rows=evaluate(contract,workload,portfolios,root)
@@ -262,10 +297,11 @@ def execute(ledger,contract,contract_ref,gate,workload,trial,seconds,workers):
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--trial',required=True)
-    parser.add_argument('--seconds',type=float,default=43200.);parser.add_argument('--workers',type=int,default=8);args=parser.parse_args()
+    parser.add_argument('--seconds',type=float,default=43200.);parser.add_argument('--workers',type=int,default=8)
+    parser.add_argument('--repair-ref');args=parser.parse_args()
     assert 1<=args.workers<=8
     ledger=MySQLResearchLedger('trend_following',workspace=ROOT)
-    contract,reference,gate,workload=register(ledger,args.trial,args.seconds)
+    contract,reference,gate,workload=register(ledger,args.trial,args.seconds,args.repair_ref)
     execute(ledger,contract,reference,gate,workload,args.trial,args.seconds,args.workers)
 
 
