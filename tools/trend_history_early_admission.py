@@ -23,10 +23,10 @@ from trend_history_worker import central_operation
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'artifacts/trend-history-capital-v1'
 NATIVE='D:/miniconda3/envs/backtesting/python.exe'
-WORKLOAD=OUT/'input-preparation-final/early-funded-workload-v3/preparation.json'
+WORKLOAD=OUT/'input-preparation-final/early-funded-workload-v5/preparation.json'
 FLOW=OUT/'input-preparation-final/family-flow-scopes-v1/preparation.json'
-NATIVE_FIXTURE=OUT/'input-preparation-final/early-native-fixtures-v3.json'
-FAMILY_FIXTURE=OUT/'input-preparation-final/family-cash-fixture-v3/fixture.json'
+NATIVE_FIXTURE=OUT/'input-preparation-final/early-native-fixtures-v4.json'
+FAMILY_FIXTURE=OUT/'input-preparation-final/family-cash-fixture-v4/fixture.json'
 FILES=['trend_history_early_admission.py','trend_history_early_batch.py','trend_history_early_worker.py',
     'trend_history_early_portfolios.py','trend_funded_packages.py','trend_early_account.py','trend_early_definitions.py',
     'trend_family_cash.py','trend_family_audit.py','trend_review.py','trend_account.py','trend_history_batch.py','trend_history_worker.py']
@@ -95,7 +95,7 @@ def independent(root):
     print('All174 native source-transport accounts restored from NAS and independently audited; CNY aggregation passed.',flush=True)
 
 
-def main(trial):
+def main(trial,repair_ref=None):
     ledger=MySQLResearchLedger('trend_following',workspace=ROOT);state=ledger.status()['state']
     require(state['lease'] is None and trial not in state['trials'],'Inspect active or prior admission before dispatch')
     mandate=deepcopy(ledger.mandate(state));workload=read_reference(file_ref(WORKLOAD));flow=read_reference(file_ref(FLOW))
@@ -107,6 +107,12 @@ def main(trial):
     require(family_fixture['passed']==38,'Dynamic funded fixture coverage changed')
     for reference in family_fixture['code_refs']:verify_ref(reference,ROOT)
     for reference in workload['code_refs']:verify_ref(reference,ROOT)
+    repair=read_reference(file_ref(repair_ref)) if repair_ref else None
+    if repair:
+        prior=state['trials'][repair['failed_trial']]
+        require(prior['status']=='blocked' and not prior['reflection'].get('pending'),'Failed admission must be reflected first')
+        require(repair['status']=='passed' and repair['candidate_returns_computed']==0,'Repair evidence is not engineering only')
+        verify_ref(repair['repaired_code_ref'],ROOT)
     runtime=read_reference(workload['runtime_ref']);dates=runtime['dates']
     cohort=dict(window_id='engineering_full',cohort='source_transport',formation_start=dates[0],start_date=dates[1],end_date=dates[-1],expected_return_sessions=len(dates)-1)
     code=implementations();contract=dict(schema='early_native_admission_contract.v1',workload_ref=file_ref(WORKLOAD),
@@ -114,11 +120,12 @@ def main(trial):
         implementation_refs=code,parent_execution_admission_ref=mandate['data_admission_ref'],transport_cohorts=[cohort],
         source_transport_policy='174 hold transports,58 admitted ETF/LOF symbols,37113CNY per independent probe,three fixed paths. Not an original selected candidate definition.',
         validation='Every probe package is read from NAS and independently reaudited in a new process. Sum two persisted CNY child accounts and re-audit its serialization.',
-        candidate_returns_computed=0,initial_cash_for_later_research=100000.)
+        candidate_returns_computed=0,initial_cash_for_later_research=100000.,
+        prior_failed_admission_repair_ref=file_ref(repair_ref) if repair_ref else None)
     path=OUT/(trial+'-contract.json');require(not path.exists(),'Admission contract already exists');write_json(path,contract)
     response=subprocess.run([sys.executable,'-B','-m','quant_research.cli','storage','search','--lane','trend_following',
         '--query','native funded interface','--limit','4'],cwd=ROOT,capture_output=True,text=True,encoding='utf-8',check=True)
-    search=OUT/(trial+'-history.json');write_json(search,json.loads(response.stdout));direction='trend-original-early-native-interface'
+    search=OUT/(trial+'-history.json');write_json(search,json.loads(response.stdout));direction='trend-original-early-native-interface-'+trial.lower()
     ledger.direction(dict(direction_id=direction,mechanism='Native funded early strategy interface',
         difference='Engineering admission of original CLI effective parameters, native trade lifecycle, separately funded sleeves, actual family transfers and immutable CNY books.',
         scope=dict(assets=mandate['constraints']['assets'],holding_sessions=1,max_gross=1.,tushare_points=8000),
@@ -126,11 +133,12 @@ def main(trial):
         priority_reason='Necessary execution boundary for130 already-selected early definitions.',memory_query='native funded interface',
         memory_application='Preserve old pooled averages, incorrect requested-versus-effective CLI flags, missing historical native hashes and flow-disclosure source blocks.',
         history_refs=[file_ref(search),file_ref(path),workload['selection_ref'],mandate['data_admission_ref']],
-        reopening=dict(reason='Complete a separate original early native execution interface before its funded candidate accounts.',evidence_refs=[file_ref(path),file_ref(WORKLOAD)])))
+        reopening=dict(reason='Complete the original early native execution interface before funded candidates; any prior failed admission and its consumption remain unchanged.',
+            evidence_refs=[file_ref(path),file_ref(WORKLOAD),*([file_ref(repair_ref)] if repair_ref else [])])))
     ledger.decide(dict(mode='focused',direction_id=direction,reason='Admit the source/native accounting interface before early candidate execution.',
         next_action='Verify58 real source transports,63 native parameter sets,38 family checks and NAS reconstruction; preserve cohort-specific flow blocks.'))
     ledger.plan(dict(trial_id=trial,direction_id=direction,kind='diagnostic',stage='base_reconciliation',diagnostic_code_ref=file_ref(__file__),
-        window=dict(start=dates[0],end=dates[-1]),data_refs=[file_ref(path),file_ref(WORKLOAD),file_ref(FLOW),file_ref(NATIVE_FIXTURE),file_ref(FAMILY_FIXTURE),*code],
+        window=dict(start=dates[0],end=dates[-1]),data_refs=[file_ref(path),file_ref(WORKLOAD),file_ref(FLOW),file_ref(NATIVE_FIXTURE),file_ref(FAMILY_FIXTURE),*code,*([file_ref(repair_ref)] if repair_ref else [])],
         diagnostic_question='Does the fixed native interface execute and independently reconstruct admitted ETF/LOF sources and funded CNY portfolio books before original early candidates?',
         resources=dict(seconds=5400.,data_calls=0,storage_bytes=2147483648),
         expected='Native fixtures and174 source transports restore from NAS without a prohibited buy/sell or cash/share mismatch; flow scopes remain10 ready and7 blocked.',
@@ -221,7 +229,8 @@ def main(trial):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser();group=parser.add_mutually_exclusive_group(required=True)
-    group.add_argument('--trial');group.add_argument('--probe');group.add_argument('--verify');args=parser.parse_args()
+    group.add_argument('--trial');group.add_argument('--probe');group.add_argument('--verify')
+    parser.add_argument('--repair-ref');args=parser.parse_args()
     if args.probe:probe(args.probe)
     elif args.verify:independent(args.verify)
-    else:main(args.trial)
+    else:main(args.trial,args.repair_ref)

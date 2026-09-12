@@ -1,6 +1,9 @@
 """Engineering fixtures only: no historical candidate outcome is computed here."""
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+import zipfile
 
 import numpy as np
 import pandas as pd
@@ -135,6 +138,29 @@ class EarlyAccountTests(unittest.TestCase):
         tables,_=self.run_fixture(Tagged)
         self.assertEqual(tables['fills'].fill_quantity.tolist(),[300,-300])
         self.assertEqual(tables['native_orders'].iloc[0].status,'cancelled_by_strategy')
+
+    def test_mixed_source_split_ratios_roundtrip_and_metadata_audit(self):
+        from trend_funded_packages import BookWriter, load_book
+        dates,q,s=fixture()
+        events=[dict(symbol='TEST.SZ',kind='split',ex_date=str(dates[4].date()),
+                share_ratio='1.003',rounding='ceiling_integer'),
+            dict(symbol='TEST.SZ',kind='split',ex_date=str(dates[7].date()),
+                share_ratio=2,rounding='exact_integer'),
+            dict(symbol='TEST.SZ',kind='cash_dividend',record_date=str(dates[8].date()),
+                ex_date=str(dates[9].date()),pay_date=str(dates[11].date()),cash_per_share=.1)]
+        tables,checked=self.run_fixture(quotes=q,signal=s,events=events)
+        self.assertEqual(tables['corporate_actions'].share_ratio.tolist(),['1.003','2','1','1'])
+        with TemporaryDirectory() as folder:
+            writer=BookWriter(Path(folder)/'book.zip',dict(purpose='mixed_ratio_fixture'))
+            restored=writer.add('fixture','normal',tables,{},checked)
+            self.assertEqual(audit_native(restored,q,events,s),checked)
+            reference=writer.finish(dict(status='passed'))
+            with zipfile.ZipFile(reference['path']) as archive:
+                restored,_=load_book(archive,'fixture','normal',expected_identity={})
+            self.assertEqual(audit_native(restored,q,events,s),checked)
+        for column,value in [('share_ratio','1.003000000000001'),('rounding','floor_integer')]:
+            bad=deepcopy(restored);bad['corporate_actions'].loc[0,column]=value
+            with self.assertRaises(AssertionError):audit_native(bad,q,events,s)
 
     def test_separate_tags_and_split_rounding_total_account(self):
         dates,q,s=fixture()

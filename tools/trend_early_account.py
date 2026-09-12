@@ -277,19 +277,19 @@ def replay_native(strategy_class, parameters, signal_bars, quotes, events, dates
                 old,new = broker.split(event)
                 adjustment += new-old
                 actions.append(dict(trade_date=day,ts_code=symbol,kind='split',quantity_before=old,
-                    quantity_after=new,position_adjustment=new-old,share_ratio=event['share_ratio'],
+                    quantity_after=new,position_adjustment=new-old,share_ratio=str(event['share_ratio']),
                     rounding=event['rounding'],cash_paid=0.,receivable_delta=0.))
             elif event['kind']=='cash_dividend':
                 amount = entitlements.get(event['ex_date'],0.)
                 if day==event['ex_date']:
                     actions.append(dict(trade_date=day,ts_code=symbol,kind='dividend_ex',quantity_before=0,
-                        quantity_after=0,position_adjustment=0,share_ratio=1.,rounding='none',
+                        quantity_after=0,position_adjustment=0,share_ratio='1',rounding='none',
                         cash_paid=0.,receivable_delta=amount))
                 if day==event['pay_date']:
                     broker.cash += amount
                     flow += amount
                     actions.append(dict(trade_date=day,ts_code=symbol,kind='dividend_pay',quantity_before=0,
-                        quantity_after=0,position_adjustment=0,share_ratio=1.,rounding='none',
+                        quantity_after=0,position_adjustment=0,share_ratio='1',rounding='none',
                         cash_paid=amount,receivable_delta=-amount))
         day_fills = broker.execute(q, events, cost)
         for fill in day_fills:
@@ -339,7 +339,7 @@ def replay_native(strategy_class, parameters, signal_bars, quotes, events, dates
         corporate_actions=pd.DataFrame(actions,columns=ACTION_COLUMNS),
         decisions=pd.DataFrame(decisions),
         execution_contract=pd.DataFrame([dict(initial_cash=initial_cash,delay=delay,cost=cost,
-            engine_version='early_native_funded_v2',exclusive_orders=exclusive_orders,policy_kind=policy_kind,
+            engine_version='early_native_funded_v3',exclusive_orders=exclusive_orders,policy_kind=policy_kind,
             terminal_policy='mark_at_final_raw_close_no_same_bar_finalization',
             fractional_sizing='available_open_cash_net_minimum_fee_and_100_share_lots')]),
         daily_equity=pd.DataFrame(dict(trade_date=pd.to_datetime(account.trade_date),equity=account.reported_nav,
@@ -419,7 +419,7 @@ def audit_native(tables, quotes, events, signal_bars):
                         assigned=endpoint
                 held_trades={k:v for k,v in held_trades.items() if v}
                 units=new
-                expected_actions.append((day,'split',old,new,new-old,0.,0.))
+                expected_actions.append((day,'split',old,new,new-old,str(event['share_ratio']),event['rounding'],0.,0.))
             elif event['kind']=='cash_dividend':
                 if day==event['ex_date']:
                     entitled = history.get(event['record_date'],0)
@@ -427,11 +427,11 @@ def audit_native(tables, quotes, events, signal_bars):
                         basis=event['entitlement_basis']
                         entitled=source_units(entitled,dict(share_ratio=basis['ratio'],rounding=basis['rounding']))
                     due[event['ex_date']]=entitled*event['cash_per_share']
-                    expected_actions.append((day,'dividend_ex',0,0,0,0.,due[event['ex_date']]))
+                    expected_actions.append((day,'dividend_ex',0,0,0,'1','none',0.,due[event['ex_date']]))
                 if day==event['pay_date']:
                     amount=due.get(event['ex_date'],0.)
                     cash+=amount;paid+=amount
-                    expected_actions.append((day,'dividend_pay',0,0,0,amount,-amount))
+                    expected_actions.append((day,'dividend_pay',0,0,0,'1','none',amount,-amount))
         adjustment=units-before_units
         net_quantity, net_value, fees = 0,0.,0.
         for fill in by_day.get(day,pd.DataFrame()).itertuples():
@@ -516,7 +516,7 @@ def audit_native(tables, quotes, events, signal_bars):
         history[day]=units
     expected_fills={oid for oid,o in orders.items() if o.due_index<len(dates) and oid not in cancellations}
     assert seen==expected_fills and worst<=.01
-    actual_actions=[(r.trade_date,r.kind,r.quantity_before,r.quantity_after,r.position_adjustment,r.cash_paid,r.receivable_delta)
+    actual_actions=[(r.trade_date,r.kind,r.quantity_before,r.quantity_after,r.position_adjustment,r.share_ratio,r.rounding,r.cash_paid,r.receivable_delta)
         for r in tables['corporate_actions'].itertuples()]
     assert actual_actions==expected_actions
     np.testing.assert_allclose(tables['daily_equity'].daily_return,account.reported_nav.pct_change().fillna(0.),rtol=0,atol=1e-12)

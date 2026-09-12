@@ -68,6 +68,17 @@ def main(out, captures):
                 require(conflicts.empty, 'captured CYQ consumed fields conflict at an original ingestion key')
                 new = cyq_ingest.canonicalize(raw)
                 new['source_kind'] = 'tushare_provider'
+                repair_audit_path = Path('D:/bt_shared_data/research_artifacts/trend_following/20260813_trend_iter35_constituent_cost_distribution_migration_supply_elasticity_support_preserving_replacement/source_backfill/source_health_repair_audit.json')
+                repair_audit = read_json(repair_audit_path)
+                require(repair_audit['passed'] and repair_audit['candidate_returns_started'] is False
+                    and repair_audit['winner_rate_policy'] == 'clip provider upper-rounding values in (100,101] to 100', 'original bounded CYQ repair evidence differs')
+                shutil.copyfile(repair_audit_path, folder / 'original-source-health-repair-audit.json')
+                require(new.winner_rate.ge(0).all() and new.winner_rate.le(101).all(), 'CYQ rate leaves the original bounded repair policy')
+                repaired = new.loc[new.winner_rate.gt(100)].copy()
+                repaired['original_winner_rate'] = repaired.winner_rate
+                repaired['repaired_winner_rate'] = 100.
+                repaired.to_parquet(folder / 'winner-rate-repair-log.parquet', index=False)
+                new.loc[new.winner_rate.gt(100), 'winner_rate'] = 100.
                 health = new[list(cyq_ingest.NUMERIC_FIELDS)].apply(pd.to_numeric, errors='coerce')
                 costs = ['cost_5pct', 'cost_15pct', 'cost_50pct', 'cost_85pct', 'cost_95pct']
                 valid = health.notna().all(axis=1) & health[costs].gt(0).all(axis=1) & health.winner_rate.between(0, 100)
@@ -86,7 +97,9 @@ def main(out, captures):
                 overlap.to_parquet(folder / 'actual-replaced-source-rows.parquet', index=False)
                 merged = pd.concat([old.loc[~replaced], new], ignore_index=True)
                 merge_policy = 'Original canonical ts_code/trade_date upsert; captured provider rows supersede prior source kinds at the exact key. Every replaced consumed row is preserved for subsequent prefix reconciliation.'
-                extra = dict(replaced_old_rows=int(replaced.sum()), canonical_captured_rows=len(new))
+                extra = dict(replaced_old_rows=int(replaced.sum()), canonical_captured_rows=len(new), winner_rate_repaired_rows=len(repaired),
+                    original_health_repair_ref=ref(folder / 'original-source-health-repair-audit.json'), repair_log_ref=ref(folder / 'winner-rate-repair-log.parquet'),
+                    repair_boundary='Apply the already documented original (100,101] rounding repair exactly; negative rates, rates above101 and any other health failure remain blocked. Full raw values and the first blocked projection are retained.')
             elif label == 'pledge':
                 new = pledge_ingest.canonicalize(raw, requested_code='')[columns]
                 merged = pd.concat([old, new], ignore_index=True).drop_duplicates('source_row_hash', keep='first')
