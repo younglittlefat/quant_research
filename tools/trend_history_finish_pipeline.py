@@ -38,11 +38,10 @@ def main():
     os.environ['PYTHONPATH']=';'.join([str(ROOT/'src'),str(ROOT/'tools'),'D:/git/backtesting/.worktrees/trend-capital-100k'])
     ledger=MySQLResearchLedger('trend_following',workspace=ROOT)
     state=ledger.status()['state']
-    for completed in ['TREND-HISTORY-EARLY-REPAIR-46F','TREND-HISTORY-FRAMEWORK-ADMISSION-47B','TREND-HISTORY-FRAMEWORK-BATCH-48','TREND-HISTORY-REMAINING-ADMISSION-49B','TREND-HISTORY-RECENT-BATCH-50']:
+    for completed in ['TREND-HISTORY-EARLY-REPAIR-46F','TREND-HISTORY-FRAMEWORK-ADMISSION-47B','TREND-HISTORY-FRAMEWORK-BATCH-48','TREND-HISTORY-REMAINING-ADMISSION-49B','TREND-HISTORY-RECENT-BATCH-50','TREND-HISTORY-SPECIAL-ADMISSION-51C']:
         require(state['trials'][completed]['status']=='completed' and not state['trials'][completed]['reflection'].get('pending'),'Prior subset is not reviewed',trial=completed)
-    run('trend_history_special_admission.py','--trial','TREND-HISTORY-SPECIAL-ADMISSION-51')
-    special='TREND-HISTORY-SPECIAL-BATCH-52'
-    run('trend_history_special_batch.py','--trial',special,'--seconds','7200','--workers','16')
+    special='TREND-HISTORY-SPECIAL-BATCH-52C'
+    require(state['trials'][special]['status']=='completed','Special batch still running or failed')
     run('trend_history_special_review.py');converge(ledger,special)
     run('trend_history_coverage_index.py','--out',str(OUT/'input-finalization/final-coverage'),'--final',python=QUANT)
     print('ALL_FIXED_BATCHES_REVIEWED_FINAL_ARCHIVAL_PENDING',flush=True)

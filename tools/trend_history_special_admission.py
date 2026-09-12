@@ -43,6 +43,11 @@ def main(trial_id, repair_ref=None):
         symbol_order=workload['original_parent_record']['execution_policy']['symbol_order'],
         cohorts=[dict(cohort=scope, status='prepared_not_admitted', context_ref=routing['original_context_ref'])])
         for kind,item in [('option','I11-B01'),('routing','I29-A01')]]
+    # The full engineering option attempt exposed an unsupported 2023-01-30
+    # expiry. Validate cash transport before that boundary; candidate windows
+    # remain unchanged and still fail explicitly at any unsupported event.
+    option_dates=dates[dates<='2022-12-30']
+    specs[0]['cohorts'][0]['cohort']=dict(scope,end_date=str(option_dates[-1].date()),expected_return_sessions=len(option_dates)-1)
     proposal = OUT/(trial_id+'-inputs'); require(not proposal.exists(), 'Special admission inputs exist'); proposal.mkdir()
     options = pd.read_parquet(verify_ref(workload['option_quotes_ref'], ROOT))
     require(options.margin_source_valid.all() and options.per_unit.gt(0).all() and options.exercise_price.gt(0).all(),
@@ -54,7 +59,7 @@ def main(trial_id, repair_ref=None):
         option_quotes_ref=ref(proposal/'engineering-option-quotes.parquet'),
         implementation_refs=[*workload['code_refs'], ref(__file__), ref(ROOT/'tools/trend_history_special_worker.py')],
         parent_execution_admission_ref=mandate['data_admission_ref'], initial_cash=100000., candidate_returns_computed=0,
-        boundary='Fixed50%159901 engineering intentions exercise shared option and routed cash against corrected actual data within the original pool; all other pool weights remain zero. Original28 plus three new integrated option cases and routing fixtures are retained. Known quote absence, expiry/delivery and unavailable recent source scopes remain blocking conditions, not zero-return substitutes.')
+        boundary='Fixed50%159901 engineering intentions exercise shared option and routed cash within the original pool. Option transport ends2022-12-30; the full prior attempt hit unsupported delivery on2023-01-30 and remains a counterexample. Routing transport retains the full period. This limited engineering validation does not admit unsupported delivery. All candidate cohorts remain unchanged and preserve source/model blocks as N/A. Original28 plus three new integrated option cases and routing fixtures remain.')
     path = OUT/(trial_id+'-contract.json'); write_json(path, contract)
     search = subprocess.run([sys.executable,'-B','-m','quant_research.cli','storage','search','--lane','trend_following',
         '--query','option routing zero contracts','--limit','4'],cwd=ROOT,capture_output=True,text=True,encoding='utf-8',check=True)

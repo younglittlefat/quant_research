@@ -32,7 +32,7 @@ def control_manifest(request):
         for r in workload['records']]
 
 
-def register(ledger, trial, seconds):
+def register(ledger, trial, seconds, repair_ref=None):
     state = ledger.status()['state']
     require(state['lease'] is None and trial not in state['trials'], 'Inspect active or previous execution')
     require(not any(t.get('reflection',{}).get('pending') for t in state['trials'].values()), 'Previous review pending')
@@ -49,10 +49,17 @@ def register(ledger, trial, seconds):
     pd.testing.assert_frame_equal(a.reindex(columns=b.columns), b, check_exact=True, check_names=False)
     future = read_json(verify_ref(workload['future_evidence_ref'], ROOT))
     implementations = [*gate['execution_implementation_refs'], ref(__file__)]
+    repair={}
+    if repair_ref:
+        evidence=read_json(repair_ref)
+        require(evidence['failed_trial'] in ['TREND-HISTORY-SPECIAL-BATCH-52','TREND-HISTORY-SPECIAL-BATCH-52B'],'Unexpected special repair ancestor')
+        worker=ROOT/'tools/trend_history_special_worker.py'
+        implementations=[ref(worker) if Path(r['path'])==worker else r for r in implementations]
+        repair=dict(repair_of=evidence['failed_trial'],repair_reason=evidence['reason'],repair_refs=[ref(repair_ref)])
     contract = dict(selection_ref=workload['selection_ref'], definition_ids=gate['ready_definition_ids'],
         cohorts=selection['cohorts'], execution_admission_ref=gate_ref, workload_ref=gate['workload_ref'],
         option_quotes_ref=gate['option_quotes_ref'], implementation_refs=implementations, initial_cash=100000.,
-        formula_changes=False, independent_mechanisms_added=0, deployment_allowed=False, sample_status='post_selection_historical',
+        formula_changes=False, independent_mechanisms_added=0, deployment_allowed=False, sample_status='post_selection_historical',repair=repair,
         variants=['normal','cost','delay'], judgment_criteria=mandate['criteria'], statistics=mandate['statistics'],
         common_comparison_ref=mandate['historical_common_comparison_ref'],
         old_parent_package_ref=future['parent_package_ref'], recent_parent_results_ref=recent['finding']['results_ref'],
@@ -64,7 +71,7 @@ def register(ledger, trial, seconds):
     history=subprocess.run([sys.executable,'-B','-m','quant_research.cli','storage','search','--lane','trend_following',
         '--query','funded special original accounts','--limit','4'],cwd=ROOT,capture_output=True,text=True,encoding='utf-8',check=True)
     history_path=OUT/(trial+'-history.json');write_json(history_path,json.loads(history.stdout))
-    direction='trend-special-funded-completion'
+    direction='trend-special-funded-completion-'+trial
     ledger.direction(dict(direction_id=direction,mechanism='Complete the57 selected derivative/routing definitions at fixed capital',
         difference='Original selection and route functions, actual shared cash and dated units; zero derivative overlays reuse pointwise-proven parent books.',
         scope=dict(assets=mandate['constraints']['assets'],holding_sessions=1,max_gross=1.,tushare_points=8000),data_status='available',
@@ -83,11 +90,11 @@ def register(ledger, trial, seconds):
         power_method='Descriptive fixed-cohort comparisons; no new independent or prospective observations.',
         falsifier='Fixed return/risk/control misses retained; source/cash-model failures do not become economic negative returns.',
         stop_condition='Finish the registered scopes once without tuning or replacing missing data.')
-    ledger.plan(dict(trial_id=trial,direction_id=direction,kind='diagnostic',stage='legacy_capital_validation',
+    ledger.plan(dict(trial_id=trial,direction_id=direction,kind='diagnostic',stage='legacy_capital_validation',**repair,
         legacy_retest_ref=ref(path),diagnostic_code_ref=ref(__file__),selection_card=card,controls=dict(frozen_legacy_controls=provider),
         window=dict(start='2020-08-13',end='2026-09-08'),data_refs=[ref(path),gate_ref,gate['workload_ref'],*implementations],
         diagnostic_question='How do all57 original derivative/routing definitions and primary controls behave as actual100000-CNY accounts or exact zero-contract aliases?',
-        resources=dict(seconds=seconds,data_calls=0,storage_bytes=4294967296),expected='Integer lots, common cash and original control/source failures may preserve closures.',
+        resources=dict(seconds=seconds,data_calls=0,storage_bytes=1073741824),expected='Integer lots, common cash and original control/source failures may preserve closures.',
         falsifier='Every numerical miss, zero-lot limitation and source/execution block is retained.',memory_application=contract['boundary']))
     return contract,ref(path),workload
 
@@ -166,10 +173,10 @@ def evaluate(contract,workload,index,root):
     write_json(root/'definition-results.json',results);return results
 
 
-def main(trial,seconds,workers):
+def main(trial,seconds,workers,repair_ref=None):
     require(1<=workers<=16,'Special worker bound exceeded')
     ledger=MySQLResearchLedger('trend_following',workspace=ROOT)
-    contract,contract_ref,workload=register(ledger,trial,seconds)
+    contract,contract_ref,workload=register(ledger,trial,seconds,repair_ref)
     lease=ledger.claim(trial,owner='trend-continuous',lease_seconds=3600)
     root=OUT/trial/lease['token'];root.mkdir(parents=True)
     pending=[r for r in workload['records'] if r['kind']!='zero_contract_alias']
@@ -233,4 +240,4 @@ def main(trial,seconds,workers):
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--trial',required=True)
     parser.add_argument('--seconds',type=float,default=7200.);parser.add_argument('--workers',type=int,default=16)
-    args=parser.parse_args();main(args.trial,args.seconds,args.workers)
+    parser.add_argument('--repair-ref');args=parser.parse_args();main(args.trial,args.seconds,args.workers,args.repair_ref)

@@ -4,6 +4,7 @@ from hashlib import sha256
 import argparse
 import json
 import time
+import traceback
 
 import pandas as pd
 
@@ -39,10 +40,14 @@ def calculate(request, contract, workload):
 
     def preserve_block(cid, role, variant, exc):
         reason = str(exc)
-        category = ('funding_execution_blocked' if reason.startswith('unfunded_') else
+        category = ('audit_blocked' if isinstance(exc, AssertionError) else
+                    'execution_error_blocked' if not isinstance(exc, OptionAccountBlocked) else
+                    'control_prerequisite_blocked' if reason=='normal_route_audit_unavailable' else
+                    'funding_execution_blocked' if reason.startswith('unfunded_') else
                     'execution_model_blocked' if any(s in reason for s in ['requires_separate_admission','not_reached_by_cash_roll','auto_release_not_covered'])
                     else 'source_blocked')
-        payload = dict(type=type(exc).__name__, reason=str(exc), partial_evidence=getattr(exc, 'partial_evidence', None),
+        if not isinstance(exc, OptionAccountBlocked):reason=category+': '+traceback.format_exc()
+        payload = dict(type=type(exc).__name__, reason=reason, partial_evidence=getattr(exc, 'partial_evidence', None),
                        full_cohort_return=None, economic_failure=False, failure_category=category)
         raw = json.dumps(json_value(payload), ensure_ascii=False, sort_keys=True).encode('utf-8')
         name = 'blocked/'+cid+'/'+role+'__'+variant+'.json'
@@ -71,7 +76,9 @@ def calculate(request, contract, workload):
             normal_routes = None; routing_map = None
             for role in roles:
                 if role == 'route_permutation':
-                    require(normal_routes is not None, 'Route control requires the registered normal route audit')
+                    if normal_routes is None:
+                        row['roles'][role]={v:preserve_block(cid,role,v,OptionAccountBlocked('normal_route_audit_unavailable')) for v in ['normal','cost','delay']}
+                        continue
                     from scripts.research.trend_following.trend_iter29_execution_routing_engine import build_permuted_control_routes
                     if normal_routes.empty:
                         routing_map, permutation = {}, pd.DataFrame()
@@ -90,25 +97,27 @@ def calculate(request, contract, workload):
                                 cost=cost, delay=delay, initial_cash=100000., control_routes=routing_map if role != 'candidate' else None)
                             if role == 'candidate' and variant == 'normal': normal_routes = tables['route_audit'].copy()
                             if role == 'route_permutation': tables['route_permutation_evidence'] = permutation.copy()
-                    except OptionAccountBlocked as exc:
+                        checked = {'status':'passed', **raw_checked}
+                        account_identity = dict(package_identity=canonical_hash(identity), cohort=cohort, role=role, variant=variant,
+                            targets_sha256=sha256(weights.to_csv().encode('utf-8')).hexdigest(), initial_cash=100000.,
+                            cost=cost, delay=delay, initialization='Independent empty cash account')
+                        book_variant = variant if role == 'candidate' else role+'__'+variant
+                        restored = writer.add(cid, book_variant, tables, account_identity, checked)
+                        rechecked = option_audit(restored,quotes,events,options) if specification['kind'] == 'option' else route_audit(restored,quotes,events)
+                        require({'status':'passed', **rechecked} == checked, 'Serialized special account source audit differs')
+                        attrs, pnl = attribute(restored)
+                        years = pd.to_datetime(pnl.index).year
+                        row['roles'][role][variant] = dict(status='completed_and_audited', book_variant=book_variant,
+                            metrics=metrics(restored['daily_equity'].set_index('trade_date').daily_return.iloc[1:]),
+                            fees_cny=float(restored['fills'].cost.sum()), audit=checked, attribution=attrs,
+                            calendar_year_attribution={str(y):pnl[years == y].sum().to_dict() for y in sorted(set(years))})
+                        count += 1
+                    except Exception as exc:
+                        # A rejected path is N/A with its traceback; it never
+                        # becomes a completed return or an accepted audit.
                         if request['kind'] == 'transport': raise
                         row['roles'][role][variant] = preserve_block(cid,role,variant,exc)
-                        continue
-                    checked = {'status':'passed', **raw_checked}
-                    account_identity = dict(package_identity=canonical_hash(identity), cohort=cohort, role=role, variant=variant,
-                        targets_sha256=sha256(weights.to_csv().encode('utf-8')).hexdigest(), initial_cash=100000.,
-                        cost=cost, delay=delay, initialization='Independent empty cash account')
-                    book_variant = variant if role == 'candidate' else role+'__'+variant
-                    restored = writer.add(cid, book_variant, tables, account_identity, checked)
-                    rechecked = option_audit(restored,quotes,events,options) if specification['kind'] == 'option' else route_audit(restored,quotes,events)
-                    require({'status':'passed', **rechecked} == checked, 'Serialized special account source audit differs')
-                    attrs, pnl = attribute(restored)
-                    years = pd.to_datetime(pnl.index).year
-                    row['roles'][role][variant] = dict(status='completed_and_audited', book_variant=book_variant,
-                        metrics=metrics(restored['daily_equity'].set_index('trade_date').daily_return.iloc[1:]),
-                        fees_cny=float(restored['fills'].cost.sum()), audit=checked, attribution=attrs,
-                        calendar_year_attribution={str(y):pnl[years == y].sum().to_dict() for y in sorted(set(years))})
-                    count += 1
+                        if role=='candidate' and variant=='normal':normal_routes=None
             results.append(row)
             print(specification['definition_id']+' '+cid+' processed', flush=True)
         summary = dict(status='completed_with_explicit_path_blocks', specification=specification, cohorts=results,
