@@ -3,6 +3,7 @@ from pathlib import Path
 from hashlib import sha256
 import argparse
 import json
+import os
 import time
 import zipfile
 
@@ -22,6 +23,16 @@ from trend_review import attribute
 
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'artifacts/trend-history-capital-v1'
+
+
+def central_operation(call):
+    """Retry only a MySQL-aborted deadlock transaction, never an uncertain write."""
+    from pymysql.err import OperationalError
+    for attempt in range(8):
+        try:return call()
+        except OperationalError as exc:
+            if not exc.args or exc.args[0]!=1213 or attempt==7:raise
+            time.sleep(.15*(attempt+1)+(os.getpid()%13)/50.)
 
 
 class HistoricalWeightAccount:
@@ -73,7 +84,7 @@ def pack(folder,destination,identity):
 
 def main(request_path):
     request=read_json(request_path)
-    ledger=MySQLResearchLedger('trend_following',workspace=ROOT);state=ledger.status()['state']
+    ledger=MySQLResearchLedger('trend_following',workspace=ROOT);state=central_operation(ledger.status)['state']
     lease=state['lease'];trial=state['trials'][request['trial_id']]
     require(lease and lease['token']==request['token'] and lease['trial_id']==request['trial_id'] and
         trial['status']=='running' and trial['stage']=='legacy_capital_validation','policy worker has no active registered research lease')

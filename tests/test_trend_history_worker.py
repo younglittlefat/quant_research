@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
-from trend_history_worker import HistoricalWeightAccount,pack
+from trend_history_worker import HistoricalWeightAccount,pack,central_operation
 from quant_research.adapters.storage import RunStore
 from quant_research.core.experiment import canonical_hash
 from quant_research.runner import account_identity,execute_account
@@ -35,3 +35,16 @@ def test_policy_adapter_reopens_same_cash_and_delayed_fills_and_rejects_target_c
     assert observed==[str(d.date()) for d in dates[1:3]]
     result=pack(store.root,tmp_path/'fixture.zip',{'fixture':'one'})
     assert Path(result['path']).is_file()
+
+
+def test_central_retry_only_retries_definitely_aborted_deadlocks(monkeypatch):
+    from pymysql.err import OperationalError
+    monkeypatch.setattr('trend_history_worker.time.sleep',lambda _:None)
+    calls=[]
+    def eventual():
+        calls.append(1)
+        if len(calls)<3:raise OperationalError(1213,'aborted deadlock')
+        return 'live central lease'
+    assert central_operation(eventual)=='live central lease' and len(calls)==3
+    def uncertain():raise OperationalError(2013,'connection lost; outcome uncertain')
+    with pytest.raises(OperationalError):central_operation(uncertain)

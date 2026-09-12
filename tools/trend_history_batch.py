@@ -18,6 +18,7 @@ from quant_research.continuity.contracts import require,verify_ref,runtime_ident
 from quant_research.core.evaluation import paired_metrics,block_evidence
 from quant_research.core.experiment import canonical_hash
 from trend_history_inventory import ref
+from trend_history_worker import central_operation
 
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'artifacts/trend-history-capital-v1'
@@ -31,7 +32,7 @@ def control_manifest(request):
         (r['role']=='control' and r.get('parent') in config['definition_ids'])]
 
 
-def registered_contract(ledger,batch,trial):
+def registered_contract(ledger,batch,trial,repair_of=None):
     state=ledger.status()['state'];require(state['lease'] is None and trial not in state['trials'],'inspect existing trial before dispatch')
     mandate=deepcopy(ledger.mandate(state));gate_ref=mandate['historical_capital_admission_ref']
     gate=read_json(verify_ref(gate_ref,ROOT));selection=read_json(verify_ref(gate['selection_ref'],ROOT))
@@ -82,7 +83,12 @@ def registered_contract(ledger,batch,trial):
         'falsifier':'Any source/account mismatch blocks execution; all numerical risk/return/control misses remain completed historical failures.',
         'stop_condition':'Execute all registered identities and paths once, archive every result, then review; no winner-dependent continuation.'}
     seconds=5400. if batch=='pilot' else 32000.
-    ledger.plan({'trial_id':trial,'direction_id':direction,'kind':'diagnostic','stage':'legacy_capital_validation',
+    repair={}
+    if repair_of:
+        failure=next((OUT/repair_of).glob('*/failure.json'))
+        repair={'repair_of':repair_of,'repair_reason':'Retry only MySQL1213 fully-aborted startup/heartbeat transactions; preserve policy, sources, cohorts and all failed budget charges.',
+            'repair_refs':[ref(failure)]}
+    ledger.plan({'trial_id':trial,'direction_id':direction,'kind':'diagnostic','stage':'legacy_capital_validation',**repair,
         'legacy_retest_ref':ref(path),'diagnostic_code_ref':ref(__file__),
         'selection_card':card,'controls':{'frozen_legacy_controls':control},
         'window':{'start':'2020-08-13','end':'2025-12-01'},
@@ -174,16 +180,16 @@ def evaluate(contract,records,results,root):
     return rows
 
 
-def main(batch,trial):
+def main(batch,trial,repair_of=None):
     ledger=MySQLResearchLedger('trend_following',workspace=ROOT)
-    contract,contract_ref,records,seconds=registered_contract(ledger,batch,trial)
+    contract,contract_ref,records,seconds=registered_contract(ledger,batch,trial,repair_of)
     lease=ledger.claim(trial,owner='trend-continuous',lease_seconds=3600);token=lease['token']
     root=OUT/trial/token;root.mkdir(parents=True);started=time.perf_counter()
     runtime_ref=read_json(ROOT/'artifacts/trend-capital-v1/capital-admission-latest.json')['runtime_ref']
     runtime=read_json(verify_ref(runtime_ref,ROOT));runtime_hash=canonical_hash(runtime_identity())
     computation={n:file_hash(ROOT/'tools'/n) for n in FILES}
     sources={k:v['sha256'] for k,v in runtime['sources'].items()}
-    unique={r['policy_hash']:r for r in reversed(records)};pending=list(unique.values());active=[];results={};new_bytes=0;last_beat=0.
+    unique={r['policy_hash']:r for r in reversed(records)};pending=list(unique.values());active=[];results={};new_bytes=0;last_beat=started
     write_json(root/'dispatch.json',{'contract_ref':contract_ref,'runtime_ref':runtime_ref,'runtime_hash':runtime_hash,
         'computation_files':computation,'named_records':records,'unique_policies':len(unique)})
     try:
@@ -222,7 +228,7 @@ def main(batch,trial):
                     'completed_accounts':len(results)*len(contract['cohorts'])*3,'elapsed_seconds':time.perf_counter()-started})
                 print(f"Completed policy {record['definition_id']} ({len(results)}/{len(unique)});45 accounts audited",flush=True)
             if time.perf_counter()-last_beat>30:
-                ledger.heartbeat(token,lease_seconds=3600);last_beat=time.perf_counter()
+                central_operation(lambda:ledger.heartbeat(token,lease_seconds=3600));last_beat=time.perf_counter()
             if not finished:time.sleep(2)
         rows=evaluate(contract,records,results,root)
         write_json(root/'package-index.json',{k:{'package_ref':v['package_ref'],'archived_package_ref':v.get('archived_package_ref'),
@@ -253,4 +259,5 @@ def main(batch,trial):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--batch',choices=['pilot','remaining'],required=True)
-    parser.add_argument('--trial',required=True);args=parser.parse_args();main(args.batch,args.trial)
+    parser.add_argument('--trial',required=True);parser.add_argument('--repair-of')
+    args=parser.parse_args();main(args.batch,args.trial,args.repair_of)
