@@ -40,7 +40,7 @@ def main():
             common = dict(cohort=cohort, role=role, account_id=record['account_id'])
             fills = tables['fills'].merge(days, on=['ts_code', 'trade_date'])
             positions = tables['positions'].merge(days, on=['ts_code', 'trade_date'])
-            positive = fills.loc[fills.fill_quantity.gt(0)]
+            positive = fills.loc[fills.fill_quantity.ne(0)]
             held = positions.loc[positions.position_before.gt(0)]
             bad_fills.extend(dict(**common, **r) for r in positive.to_dict('records'))
             accounts.append(dict(**common, forbidden_opening_fills=len(positive), halt_order_attempts=len(fills),

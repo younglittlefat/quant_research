@@ -68,7 +68,7 @@ def main():
                     frame = pd.read_parquet(BytesIO(data))
                     rows = frame.merge(days, on=['ts_code', 'trade_date'])
                     if table == 'fills':
-                        forbidden = rows.loc[rows.fill_quantity.gt(0)]
+                        forbidden = rows.loc[rows.fill_quantity.ne(0)]
                         bad_fills.extend(dict(**common, **r) for r in forbidden.to_dict('records'))
                         counts.update(halt_order_attempts=len(rows), forbidden_opening_fills=len(forbidden))
                     else:

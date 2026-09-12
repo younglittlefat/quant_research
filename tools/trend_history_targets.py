@@ -38,7 +38,8 @@ def equal_gross_targets(weights,formation_available):
 def formation_availability(quotes):
     q=quotes.copy();q.trade_date=pd.to_datetime(q.trade_date)
     volume=q.volume_shares if 'volume_shares' in q else q.volume
-    q['available']=q.close.gt(0)&np.isfinite(q.close)&volume.gt(0)&~q.get('valuation_only',False)
+    full_halt=q['full_session_halt'] if 'full_session_halt' in q else q.get('valuation_only',False)
+    q['available']=q.close.gt(0)&np.isfinite(q.close)&volume.gt(0)&~full_halt
     return q.pivot(index='trade_date',columns='ts_code',values='available').fillna(False).astype(bool)
 
 
