@@ -27,6 +27,7 @@ OUT = ROOT / 'artifacts/trend-history-capital-v1'
 OLD = ROOT / 'artifacts/trend-continuous-v1'
 NATIVE = 'D:/miniconda3/envs/backtesting/python.exe'
 TRIAL = 'TREND-HISTORY-CORRECTED-ADMISSION-37'
+DIRECTION = 'trend-known-halt-native-admission'
 PREPARATIONS = [OUT / 'input-preparation/etf-known-halt-quotes-v1/preparation.json',
                 OUT / 'execution-updates-v1/early-33-quotes-v2/preparation.json']
 FILES = ['trend_history_corrected_admission.py', 'trend_history_targets.py', 'trend_account.py',
@@ -132,16 +133,30 @@ def main():
     transition = deepcopy(ledger.mandate(state))
     relocations = []
     transition = archived_references(transition, ledger.store, relocations)
-    ledger.revise(dict(mandate=transition, authorization_ref=transition['requirements_ref'],
-                       reason='Relocate changed historical source/clock adapter references to their archived bytes before explicit corrected execution admission. Keep all budgets, prior evidence, definitions and thresholds.'))
-    ledger.decide(dict(mode='focused', direction_id='trend-selected-historical-source-correction',
-                       reason='Continue the existing authorized source correction after relocating immutable old code references.',
+    if transition != ledger.mandate(state):
+        ledger.revise(dict(mandate=transition, authorization_ref=transition['requirements_ref'],
+                           reason='Relocate changed historical source/clock adapter references to their archived bytes before explicit corrected execution admission. Keep all budgets, prior evidence, definitions and thresholds.'))
+    searched = subprocess.run([sys.executable, '-B', '-m', 'quant_research.cli', 'storage', 'search',
+        '--lane', 'trend_following', '--query', 'halt source', '--limit', '4'],
+        cwd=ROOT, capture_output=True, text=True, encoding='utf-8', check=True)
+    write_json(OUT / 'corrected-admission37-history.json', json.loads(searched.stdout))
+    previous_direction = state['directions']['trend-selected-historical-source-correction']
+    direction = {k: deepcopy(previous_direction[k]) for k in ['mechanism', 'difference', 'scope', 'first_falsifier',
+        'priority_reason', 'memory_query', 'memory_application']}
+    direction.update(direction_id=DIRECTION, data_status='available',
+        parent_mechanism='trend-selected-historical-source-correction',
+        history_refs=[ref(OUT / 'corrected-admission37-history.json'), transition['historical_source_correction_ref']],
+        reopening=dict(reason='Continue the same source correction after the signed-count report and code-reference mandate revision; now independently execute the prepared sources and original native Base.',
+                       evidence_refs=[transition['historical_source_correction_ref'], *[ref(p) for p in PREPARATIONS]]))
+    ledger.direction(direction)
+    ledger.decide(dict(mode='focused', direction_id=DIRECTION,
+                       reason='Continue authorized source correction with an explicit continuation after the prior mandate.',
                        next_action='Complete94 source transports and three full corrected native Base paths, then rebuild the common17-cohort comparison.'))
     implementation = [ref(ROOT / 'tools' / p) for p in FILES]
     dependencies = [*implementation, *[ref(p) for p in PREPARATIONS],
                     ref(OUT / 'execution-updates-v1/signed-fill-count-correction.json'),
                     ref(OUT / 'action-source36-latest.json')]
-    ledger.plan(dict(trial_id=TRIAL, direction_id='trend-selected-historical-source-correction', kind='diagnostic',
+    ledger.plan(dict(trial_id=TRIAL, direction_id=DIRECTION, kind='diagnostic',
         stage='base_reconciliation', diagnostic_code_ref=ref(__file__),
         window=dict(start='2020-08-13', end='2026-09-08'),
         diagnostic_question='Do corrected known halt intervals, exact issuer actions and actual observed native bars yield coherent100000-CNY Base accounts before any further historical candidate execution?',
