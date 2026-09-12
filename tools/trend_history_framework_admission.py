@@ -197,6 +197,7 @@ def main(trial_id):
         for reference in implementation_refs:
             verify_ref(reference, ROOT)
         gate = dict(status='passed', framework_funded_interface_status='passed', initial_cash=100000.,
+            ready_definition_ids=sorted({r['definition_id'] for r in workload['records']}),
             workload_ref=ref(WORKLOAD), selection_ref=workload['selection_ref'], parent_execution_admission_ref=mandate['data_admission_ref'],
             execution_implementation_refs=implementation_refs, ready_policy_cohorts=ready, blocked_policy_cohorts=blocked,
             independent_nas_audit_ref=ref(root / 'independent-nas-audit.json'), candidate_returns_computed=0, boundary=contract['boundary'])

@@ -35,7 +35,7 @@ def validate(frame, item, fields):
     if item['endpoint'] == 'index_weight':
         require(frame.index_code.astype(str).eq(item['params']['index_code']).all(),
                 'returned index identity differs')
-        require(frame.con_code.astype(str).str.fullmatch(r'\d{6}\.(SH|SZ|BJ)').all(),
+        require(frame.con_code.astype(str).str.fullmatch(item.get('constituent_pattern', r'\d{6}\.(SH|SZ|BJ)')).all(),
                 'unrecognized constituent identifier')
         weight = pd.to_numeric(frame.weight, errors='coerce')
         require(weight.notna().all() and weight.between(0, 100).all(), 'invalid index weight')
@@ -70,10 +70,11 @@ def prepare(out):
     broad = read_json(verify_ref(broad_ref, ROOT))
     requests = []
     for code in codes:
+        has_hk = weights.loc[weights.index_code.eq(code), 'con_code'].astype(str).str.fullmatch(r'\d{4,5}\.HK').any()
         for start, end in [('20260801', '20260831'), ('20260901', '20260908')]:
             requests.append(dict(endpoint='index_weight', mode='pages', page_limit=2000, max_pages=12,
                 params=dict(index_code=code, start_date=start, end_date=end, limit=2000, offset=0),
-                date_field='trade_date'))
+                date_field='trade_date', constituent_pattern=r'(?:\d{6}\.(?:SH|SZ|BJ)|\d{4,5}\.HK)' if has_hk else r'\d{6}\.(SH|SZ|BJ)'))
     for code in stocks:
         requests.append(dict(endpoint='balancesheet', mode='pages', page_limit=2000, max_pages=5,
             params=dict(ts_code=code, period='20260630', report_type='1', limit=2000, offset=0),
@@ -116,8 +117,8 @@ def run(trial_id, plan_path):
     write_json(history_path, json.loads(result.stdout))
     direction = 'trend-selected-index-financial-source-crosscheck'
     ledger.direction(dict(direction_id=direction,
-        mechanism='Close actual monthly source gaps and cross-check conflicting original financial ingestion keys',
-        difference='The source-to-formula preparation identified July-only index snapshots and four companies with conflicting Q2 cash values.',
+        mechanism='Close actual monthly source gaps, cross-check conflicting financial keys and retry specifically evidenced transient failures',
+        difference='Preparation identified July-only index snapshots, four conflicting Q2 cash keys and any explicitly referenced transient failures in the prior completed capture.',
         scope=dict(assets=mandate['constraints']['assets'], holding_sessions=1, max_gross=1., tushare_points=8000),
         data_status='backfillable', first_falsifier='Inconsistent or incomplete source stays blocked.',
         priority_reason='Complete the same selected678-definition17-cohort source scope.',
@@ -126,7 +127,7 @@ def run(trial_id, plan_path):
         reopening=dict(reason='Same authorized selected scope with specific source-gap evidence.',
                        evidence_refs=[mandate['requirements_ref'], *sources])))
     ledger.decide(dict(mode='focused', direction_id=direction,
-        reason='Acquire observed index tails and independent per-stock endpoint responses.',
+        reason='Acquire observed index tails, independent per-stock responses and the exact evidenced transient retries in the frozen plan.',
         next_action='Review returned keys and source coverage before original formula admission.'))
     ledger.plan(dict(trial_id=trial_id, direction_id=direction, kind='diagnostic', stage='source_check',
         diagnostic_code_ref=ref(__file__), network_requests_ref=plan_ref, window=plan['window'],
