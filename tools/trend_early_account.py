@@ -218,11 +218,13 @@ class FundedBroker:
 
 
 def replay_native(strategy_class, parameters, signal_bars, quotes, events, dates, *,
-                  initial_cash, delay=1, cost=1., exclusive_orders=True):
+                  initial_cash, delay=1, cost=1., exclusive_orders=True, policy_kind='native'):
     """Replay one isolated sleeve; no candidate data may be passed before admission."""
     # Import the original Strategy runtime only at this migration boundary.
     from backtesting._util import _Data, _indicator_warmup_nbars, _strategy_indicators
     assert cost in (1., 2.)
+    assert policy_kind in ('native','buy_hold')
+    assert policy_kind=='native' or (strategy_class is None and not parameters)
     assert not parameters.get('allow_short', getattr(strategy_class, 'allow_short', False))
     dates = [str(d)[:10] for d in dates]
     assert len(dates) >= 2 and dates == sorted(set(dates))
@@ -251,7 +253,7 @@ def replay_native(strategy_class, parameters, signal_bars, quotes, events, dates
     assert not signal[['Open','High','Low','Close','Volume']].isna().any().any()
     broker = FundedBroker(initial_cash, delay, exclusive_orders)
     data,strategy,indicators,warmup=None,None,[],2
-    if len(signal)>=2:
+    if policy_kind=='native' and len(signal)>=2:
         data = _Data(signal)
         strategy = strategy_class(broker, data, parameters)
         strategy.init()
@@ -314,7 +316,10 @@ def replay_native(strategy_class, parameters, signal_bars, quotes, events, dates
             pending_orders=[o.record() for o in broker.orders])
         previous_states = {o.order_id:o.status for o in broker.all_orders}
         si = signal_index.get(day)
-        if strategy is not None and si is not None and si >= warmup:
+        if policy_kind=='buy_hold' and si is not None and not broker.position and not broker.orders:
+            broker.unit_ratio=float(signal.iloc[si].Close)/float(q.close)
+            broker.new_order(float(np.nextafter(1.,0.)),tag='funded_buy_hold')
+        elif strategy is not None and si is not None and si >= warmup:
             data._set_length(si+1)
             broker.unit_ratio = float(signal.iloc[si].Close)/float(q.close)
             for attr,indicator in indicators:
@@ -334,12 +339,14 @@ def replay_native(strategy_class, parameters, signal_bars, quotes, events, dates
         corporate_actions=pd.DataFrame(actions,columns=ACTION_COLUMNS),
         decisions=pd.DataFrame(decisions),
         execution_contract=pd.DataFrame([dict(initial_cash=initial_cash,delay=delay,cost=cost,
-            engine_version='early_native_funded_v1',exclusive_orders=exclusive_orders,
+            engine_version='early_native_funded_v2',exclusive_orders=exclusive_orders,policy_kind=policy_kind,
             terminal_policy='mark_at_final_raw_close_no_same_bar_finalization',
             fractional_sizing='available_open_cash_net_minimum_fee_and_100_share_lots')]),
         daily_equity=pd.DataFrame(dict(trade_date=pd.to_datetime(account.trade_date),equity=account.reported_nav,
             daily_return=account.reported_nav.pct_change().fillna(0.))),
-        native_orders=pd.DataFrame([o.record() for o in broker.all_orders]))
+        native_orders=pd.DataFrame([o.record() for o in broker.all_orders],columns=[
+            'order_id','native_size','tag','parent_trade_id','formation_date','due_index',
+            'unit_ratio','status','cancellation_date']))
     return tables, audit_native(tables,quotes,events,signal)
 
 
@@ -371,6 +378,10 @@ def audit_native(tables, quotes, events, signal_bars):
             if order['status']=='cancelled_by_strategy':
                 assert order['cancellation_date']==day
                 cancellations[oid]=day
+    if contract.get('policy_kind','native')=='buy_hold':
+        assert not cancellations
+        assert all(o.parent_trade_id is None and o.tag=='funded_buy_hold'
+            and o.native_size==float(np.nextafter(1.,0.)) for o in orders.values())
     assert set(orders)==set(creation)
     by_day={d:f for d,f in tables['fills'].groupby('trade_date')}
     held_trades = {}
@@ -497,6 +508,11 @@ def audit_native(tables, quotes, events, signal_bars):
             assert portfolio['shares']==units and abs(portfolio['cash']-cash)<1e-8
             assert abs(portfolio['total_value']-row.reported_nav)<1e-8
             assert {t['trade_id']:t['size'] for t in portfolio['active_trades']}==held_trades
+            if contract.get('policy_kind','native')=='buy_hold':
+                changes=json.loads(decision_records[day].result_json)['native_order_changes']
+                pending=[o for o in portfolio['pending_orders'] if o['status']=='pending']
+                eligible=pd.Timestamp(day) in signal_bars.index and units==0 and not pending
+                assert len(changes)==int(eligible), 'Buy/hold control changed its first available close or retry rule'
         history[day]=units
     expected_fills={oid for oid,o in orders.items() if o.due_index<len(dates) and oid not in cancellations}
     assert seen==expected_fills and worst<=.01

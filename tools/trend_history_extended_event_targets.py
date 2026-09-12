@@ -26,6 +26,8 @@ def main():
     parser.add_argument('--admission',required=True)
     parser.add_argument('--parent-extension',required=True)
     parser.add_argument('--features')
+    parser.add_argument('--archived-parent-csv')
+    parser.add_argument('--precision-audit')
     parser.add_argument('--out',required=True)
     args=parser.parse_args();started=time.perf_counter()
     out=Path(args.out);assert not out.exists();out.mkdir(parents=True)
@@ -72,6 +74,16 @@ def main():
     else:
         parent=target_frame(parent_records['I09-A01-frozen-reference']['targets_ref'])
         archived_parent=target_frame(originals['I09-A01-frozen-reference']['targets_ref'])
+        if args.archived_parent_csv:
+            assert args.mode=='covariance'
+            original_source=read_reference(file_ref(args.archived_parent_csv))
+            assert file_ref(original_source['path'])['sha256']==original_source['sha256']
+            original_rows=pd.read_csv(original_source['path'],encoding='utf-8-sig',
+                usecols=['item_id','formation_date','ts_code','target_weight'])
+            original_rows=original_rows[original_rows.item_id.eq('I09-A01-frozen-reference')].copy()
+            original_rows['formation_date']=pd.to_datetime(original_rows.formation_date)
+            archived_parent=original_rows.pivot(index='formation_date',columns='ts_code',values='target_weight').fillna(0.).sort_index()
+            source_refs.extend([file_ref(args.archived_parent_csv),original_source])
         assert archived_parent.index.difference(parent.index).empty
         parent.loc[archived_parent.index,archived_parent.columns]=archived_parent
         source_refs.append(originals['I09-A01-frozen-reference']['targets_ref'])
@@ -87,6 +99,24 @@ def main():
         else:
             from scripts.research.trend_following import trend_iter27_regularized_covariance_live_carrier_full_capital_replacement as engine
             modules.extend([engine,engine.features])
+            if args.precision_audit:
+                precision=read_reference(file_ref(args.precision_audit))
+                matched=next(r for r in precision['results'] if r['mode']=='round_trip_csv')
+                assert matched['original_matrix_matches']==matched['matrices']
+                assert matched['price_panel_hash']==matched['original_price_panel_hash']
+                assert file_ref(matched['inputs_ref']['path'])==matched['inputs_ref']
+                exact=pd.read_pickle(matched['inputs_ref']['path'])
+                assert exact['symbols']==inputs['symbols']
+                for symbol,old in exact['data_dict'].items():
+                    extended=inputs['data_dict'][symbol]
+                    bridge=old.index[-1]
+                    ratio=float(old.loc[bridge,'adj_close'])/float(extended.loc[bridge,'adj_close'])
+                    tail=extended[extended.index>bridge].copy()
+                    for column in ['open','high','low','close','adj_close']:tail[column]*=ratio
+                    inputs['data_dict'][symbol]=pd.concat([old,tail]).sort_index()
+                    assert not inputs['data_dict'][symbol].index.duplicated().any()
+                pd.to_pickle(inputs['data_dict'],out/'consumed-exact-price-frames.pkl')
+                source_refs.extend([file_ref(args.precision_audit),matched['inputs_ref'],file_ref(out/'consumed-exact-price-frames.pkl')])
             output=engine.build_candidate_and_control_weights(parent,inputs)
             targets=output[0]
             for number,frame in enumerate(output[1:],start=1):

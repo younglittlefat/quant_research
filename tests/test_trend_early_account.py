@@ -49,6 +49,31 @@ class Tagged(Strategy):
 
 
 class EarlyAccountTests(unittest.TestCase):
+    def test_buy_hold_first_close_halt_retry_and_delayed_open(self):
+        dates,q,s=fixture()
+        q['valuation_only']=False
+        q.loc[1,'valuation_only']=True
+        for delay,expected_fill_day in [(1,dates[2]),(2,dates[2])]:
+            tables,checked=replay_native(None,{},s,q,[],dates,initial_cash=5000.,delay=delay,policy_kind='buy_hold')
+            filled=tables['fills'].query('fill_quantity > 0')
+            self.assertEqual(len(filled),1)
+            self.assertEqual(filled.trade_date.iloc[0],str(expected_fill_day.date()))
+            self.assertEqual(filled.fill_quantity.iloc[0],400)
+            self.assertEqual(checked['status'],'passed')
+            bad=deepcopy(tables)
+            bad['native_orders'].loc[0,'tag']='altered_control'
+            with self.assertRaises(AssertionError):audit_native(bad,q,[],s)
+
+    def test_buy_hold_preserves_empty_schema_and_insufficient_cash(self):
+        dates,q,s=fixture()
+        tables,checked=replay_native(None,{},s,q,[],dates,initial_cash=50.,policy_kind='buy_hold')
+        self.assertTrue(tables['daily_account'].reported_nav.eq(50.).all())
+        self.assertTrue(tables['fills'].fill_quantity.eq(0).all())
+        self.assertEqual(checked['status'],'passed')
+        empty,_=replay_native(None,{},s.iloc[:0],q,[],dates,initial_cash=50.,policy_kind='buy_hold')
+        self.assertIn('order_id',empty['native_orders'])
+        self.assertEqual(len(empty['native_orders']),0)
+
     def run_fixture(self, cls=Once, *, initial_cash=10000., delay=1, exclusive=True, quotes=None, signal=None, events=None):
         dates,q,s=fixture()
         q=q if quotes is None else quotes
