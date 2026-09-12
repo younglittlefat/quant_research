@@ -57,7 +57,7 @@ def validate(frame, item, fields):
             require(value.eq(params['trade_date']).all(), 'returned dates differ from requested session')
         if item.get('expected_period'):
             require(value.eq(item['expected_period']).all(), 'returned financial reporting period changed')
-    for field in ['ts_code', 'symbol', 'fut_code', 'opt_code']:
+    for field in ['ts_code', 'symbol', 'fut_code', 'opt_code', 'market_type']:
         if field in params and field in frame:
             # The yc_cb documentation itself shows numeric101 for requested1001.CB;
             # preserve it for the original ingestion mapping rather than inventing a replacement.
@@ -71,6 +71,11 @@ def validate(frame, item, fields):
     if item['endpoint'] == 'yc_cb':
         require(frame.curve_type.astype(str).eq(params['curve_type']).all(), 'curve type differs from original source')
         require(pd.to_numeric(frame.curve_term).eq(params['curve_term']).all(), 'curve term differs from original source')
+    if item['endpoint'] == 'hsgt_top10':
+        rank = pd.to_numeric(frame['rank'], errors='raise')
+        require(len(frame) <= 10 and rank.between(1, 10).all() and rank.mod(1).eq(0).all(), 'invalid top10 rank or count')
+        require(not frame.duplicated(['trade_date', 'market_type', 'rank']).any() and
+                not frame.duplicated(['trade_date', 'market_type', 'ts_code']).any(), 'duplicate top10 rank or stock')
 
 
 def split_interval(item, number):

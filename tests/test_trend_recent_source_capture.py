@@ -88,3 +88,17 @@ def test_multi_stock_rewards_does_not_confuse_reporting_and_announcement_dates()
     wrong_period.loc[0, 'end_date'] = '20260331'
     with pytest.raises(Exception, match='reporting period'):
         capture.validate(wrong_period, item, fields)
+
+
+def test_top10_validates_market_rank_and_preserves_unavailable_flow_fields():
+    item = dict(endpoint='hsgt_top10', params=dict(trade_date='20260908', market_type='1'), date_field='trade_date')
+    fields = 'trade_date,ts_code,market_type,rank,amount,net_amount'
+    frame = pd.DataFrame([('20260908', '600000.SH', '1', 1, 10000., None)], columns=fields.split(','))
+    capture.validate(frame, item, fields)
+    assert frame.net_amount.isna().all()
+    wrong = frame.copy()
+    wrong.loc[0, 'market_type'] = '3'
+    with pytest.raises(Exception, match='unrelated'):
+        capture.validate(wrong, item, fields)
+    with pytest.raises(Exception, match='duplicate top10'):
+        capture.validate(pd.concat([frame, frame]), item, fields)
