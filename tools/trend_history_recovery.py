@@ -13,13 +13,14 @@ import pandas as pd
 from quant_research.adapters.storage import read_json, write_json
 from quant_research.continuity.central_ledger import MySQLResearchLedger
 from quant_research.continuity.contracts import require
+from quant_research.core.experiment import EvidenceError
 from trend_history_inventory import ref, records
 
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'artifacts/trend-history-capital-v1'
-TRIAL='TREND-HISTORY-RECOVERY-25'
-DIRECTION='trend-unclassified-history-and-target-recovery-sql-repair'
-REPAIR=OUT/'TREND-HISTORY-RECOVERY-24/e687b1b6ad28444d89f1cf64c34fd74c/failure.json'
+TRIAL='TREND-HISTORY-RECOVERY-26'
+DIRECTION='trend-unclassified-history-and-target-recovery-archive-repair'
+REPAIR=OUT/'TREND-HISTORY-RECOVERY-25/86b7b6aba2824042b852ac21c83b180e/failure.json'
 EARLY=['9297b52f730a429494262af1f2d00c7e','baacd36ea59b41fbb3862e6cdc691688',
     'f70f83b458314da99e724fb6973e272e','7a3513740ba74f3eb60490acc3fa1d04','34f49b0c39ac44f2b94d8f2d679687bb']
 
@@ -44,18 +45,18 @@ def main():
         'memory_query':'capital','memory_application':'Inventory23 is complete only for explicitly tagged runs. Expand coverage and keep that limitation, old failed accounting and unviewed capital results separate.',
         'history_refs':[ref(OUT/'recovery-history-search.json'),read_json(OUT/'inventory-latest.json')['bundle']],
         'parent_mechanism':'trend-unclassified-history-and-target-recovery',
-        'reopening':{'reason':'Repair SQL parameter binding failure before any source rows or returns were recovered.','evidence_refs':[ref(REPAIR)]}})
+        'reopening':{'reason':'Supplement missing NAS object registrations using only exact registered original URI bytes; no new strategy returns.','evidence_refs':[ref(REPAIR)]}})
     ledger.decide({'mode':'focused','direction_id':DIRECTION,'reason':'Restore historical policy evidence before selecting and executing capital comparisons.',
         'next_action':'Recover unclassified requests and all primary frozen target grids, check dates/symbols/weights, then freeze potential coverage.'})
     ledger.plan({'trial_id':TRIAL,'direction_id':DIRECTION,'kind':'diagnostic','stage':'source_check',
         'window':{'start':'2020-08-13','end':'2026-09-08'},'diagnostic_code_ref':ref(__file__),
         'diagnostic_question':'Which unclassified early trend definitions and native target grids can be restored with verified original identities?',
         'data_refs':[mandate['requirements_ref'],read_json(OUT/'inventory-latest.json')['bundle']],
-        'resources':{'seconds':1800.,'data_calls':0,'storage_bytes':1073741824},
+        'resources':{'seconds':1800.,'data_calls':0,'storage_bytes':536870912},
         'expected':'Registered frozen ETF target grids exist; recent extension and derivative executability need separate admission.',
         'falsifier':'Incomplete source recovery prevents an account-ready claim; no newly computed candidate returns are allowed.',
         'memory_application':'No new formula, candidate result, independent sample or historical round is created.',
-        'repair_of':'TREND-HISTORY-RECOVERY-24','repair_reason':'Bind LIKE patterns instead of formatting literal percent signs.','repair_refs':[ref(REPAIR)]})
+        'repair_of':'TREND-HISTORY-RECOVERY-25','repair_reason':'Recover exact original-URI bytes when the legacy target is not registered in qr_object.','repair_refs':[ref(REPAIR)]})
     lease=ledger.claim(TRIAL,owner='trend-continuous',lease_seconds=2400)
     root=OUT/TRIAL/lease['token'];root.mkdir(parents=True)
     started=time.perf_counter()
@@ -102,7 +103,23 @@ def main():
                 any(k in d['logical_name'].lower() for k in ['target_position','derivative_target','overlay_target'])]
             entry={'round':n,'run_id':rid,'candidate_count':primary[n][0],'documents':[]}
             for doc in catalog:
-                value=ledger.store.legacy_document(rid,doc['logical_name'])
+                try:
+                    value=ledger.store.legacy_document(rid,doc['logical_name'])
+                except EvidenceError as exc:
+                    if 'object is not registered' not in str(exc):raise
+                    with ledger.store.connection() as con,con.cursor() as c:
+                        c.execute('SELECT object_uri FROM research_artifact_document WHERE run_id=%s AND logical_name=%s',(rid,doc['logical_name']))
+                        uri=c.fetchone()[0]
+                    original=Path(uri)
+                    if not original.is_file():
+                        entry['documents'].append({'logical_name':doc['logical_name'],'status':'missing_registered_original',
+                            'source_sha256':doc['sha256'],'original_uri':uri});continue
+                    if ref(original)['sha256']!=doc['sha256']:
+                        entry['documents'].append({'logical_name':doc['logical_name'],'status':'registered_original_hash_differs',
+                            'source_sha256':doc['sha256'],'original_uri':uri,'actual_sha256':ref(original)['sha256']});continue
+                    obj=ledger.store.stage_object(original,expected=doc['sha256'])
+                    ledger.store.register_objects([{**obj,'sources':['backtesting:'+uri]}])
+                    value=ledger.store.legacy_document(rid,doc['logical_name'])
                 if 'path' not in value:
                     entry['documents'].append({'logical_name':doc['logical_name'],'status':'inline_non_table','source_sha256':value['sha256']});continue
                 source=Path(value['path']);target=root/'targets'/rid/(doc['logical_name'].replace('/','__')+'.csv')
