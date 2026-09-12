@@ -101,9 +101,12 @@ def main():
     lease=ledger.claim(trial,owner='trend-continuous',lease_seconds=3600);root=OUT/trial/lease['token'];root.mkdir(parents=True);started=time.perf_counter()
     try:
         definitions=read_json(FINAL/'final-coverage/definition-index.json');categories=Counter(d['category'] for d in definitions)
+        complete_definitions=sum(d['execution_counts'].get('completed_and_audited',0)==51 for d in definitions)
+        all17_normal_pass=sum(d['all17_normal_four_pass'] is True for d in definitions)
         REPORT.mkdir(exist_ok=True)
         lines=['# 678项历史趋势定义：10万元复测','',
             f'已覆盖678个原历史定义、17个独立起账窗口、普通／加倍滑点／T+2三路径，共34,578个结果位置。实际执行状态：{json.dumps(summary["execution_counts"],ensure_ascii=False)}。本金均为100,000元，正式替代资格为0。','',
+            f'{complete_definitions}个定义具有全部51条实际账户路径，其中{all17_normal_pass}个在全部17个窗口通过普通路径四项固定门槛；{678-complete_definitions}个定义存在至少一条明确缺证或执行受阻路径。普通门槛通过不等于适用控制、来源时点及正式替代资格通过。','',
             '缺少来源、执行模型不支持或资金执行受阻的路径有明确证据与原因，收益保持N/A。已完成账户的数值失败照常保留；不把工程失败写成策略亏损，也不把期货零手数写成零账户收益。期货等价路径引用实际ETF母账户。','',
             '678项是原历史定义，不是678个独立经济机制。窗口存在重叠，全部属于选择后的历史诊断，未获得新的独立样本外资格。旧本金、旧收益率平均、原代码缺失及来源版本差异，使新旧收益差不能全部归因于本金。','',
             '批次40的473项均未在全部15个旧窗口通过固定门槛。按用户减少过度工程的要求，额外1,740条旧机制控制与近期额外机制置换只保留准备证据；近期执行候选及同总仓位等权控制。Base、现金、原父参照以及已注册早期／T42／期权／路由适用控制按各批次记录保留。未执行的额外控制没有通过结论。','',
