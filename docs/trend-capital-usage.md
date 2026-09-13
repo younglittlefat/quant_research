@@ -4,7 +4,7 @@
 
 标准回测使用人民币100,000元和空仓。唯一资金配置是 `src/quant_research/data/trend_backtest.json`，由 `lanes.capital` 读取；趋势 CLI 默认、ETF 适配器、原生每日策略回放、对照、独立账户审计、归因和账户身份都使用声明本金。其他 lane 的资金合同保持原值。
 
-`D:/git/backtesting/.worktrees/trend-capital-100k/config/trend_backtest_capital.json` 是旧工程的配置投影；资金执行验收逐字段核对两处配置。实际每日策略从隔离归档的函数、配置和行情运行，新账户资金及实际持仓进入每日决策；独立审计检查资金与执行合同一致。这里的10万元不改变生产账户资金。
+`D:/git/backtesting/config/trend_backtest_capital.json` 是旧工程主干的配置投影；资金执行验收逐字段核对两处配置。实际每日策略从隔离归档的函数、配置和行情运行，新账户资金及实际持仓进入每日决策；独立审计检查资金与执行合同一致。这里的10万元不改变生产账户资金。主干迁移后的运行路径见[整合回执](../reports/trend-mainline-merge-v1/README.md)。
 
 | 证据 | 本金 | 用途 |
 | --- | ---: | --- |
@@ -18,7 +18,7 @@
 接手先读取中心：
 
 ```powershell
-$env:PYTHONPATH = 'D:/git/quant-research-worktrees/trend-continuous/src'
+$env:PYTHONPATH = 'D:/git/quant-research/src'
 & D:/git/quant-research/.venv/Scripts/python.exe -B -m quant_research.cli research handoff --lane trend_following --compact
 & D:/git/quant-research/.venv/Scripts/python.exe -B -m quant_research.cli storage search --lane trend_following --query capital --limit 4
 ```

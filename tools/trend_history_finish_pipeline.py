@@ -35,7 +35,7 @@ def converge(ledger,trial_id):
 
 def main():
     os.environ['PYTHONIOENCODING']='utf-8';os.environ['PYTHONWARNINGS']='ignore::FutureWarning'
-    os.environ['PYTHONPATH']=';'.join([str(ROOT/'src'),str(ROOT/'tools'),'D:/git/backtesting/.worktrees/trend-capital-100k'])
+    os.environ['PYTHONPATH']=';'.join([str(ROOT/'src'),str(ROOT/'tools'),'D:/git/backtesting'])
     ledger=MySQLResearchLedger('trend_following',workspace=ROOT)
     state=ledger.status()['state']
     for completed in ['TREND-HISTORY-EARLY-REPAIR-46F','TREND-HISTORY-FRAMEWORK-ADMISSION-47B','TREND-HISTORY-FRAMEWORK-BATCH-48','TREND-HISTORY-REMAINING-ADMISSION-49B','TREND-HISTORY-RECENT-BATCH-50','TREND-HISTORY-SPECIAL-ADMISSION-51C']:

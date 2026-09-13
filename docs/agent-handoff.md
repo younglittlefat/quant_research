@@ -1,5 +1,7 @@
 # 研究速查与接手入口
 
+2026-09-13 主干接手：趋势代码与报告已合入D:/git/quant-research/main，10个产物目录原样迁入主干artifacts；用当前中心mandate的mainline_runtime_ref读取只调整路径的运行配置，历史冻结runtime不可直接改写。正式账户与来源仍按原哈希解析，旧1万元结论继续退役。迁移、验证和worktree删除状态见[主干整合回执](../reports/trend-mainline-merge-v1/README.md)。trend_following保持暂停，本次未开展新研究；AER账本未因本次合并修改。
+
 2026-09-13 最新：旧1万元Base、候选18、cohort19退役为历史资金口径，退出当前排名与替代判断；失败17、原账户与NAS证据保留，共享来源／原生函数不退役。当前34578行完整索引均为10万元，无旧本金混入。恢复先查中心与[退役登记](../reports/trend-10k-retirement-v1/README.md)。此前已按用户授权移除trend_following及adaptive_etf_rotation的内部资源上限，used和统计确认限制保留；trend_following继续暂停，等待用户指令。
 
 2026-09-13 最新暂停交接：用户授权的第1、2步已完成，见[同风险筛选与近一年／两年结果](../reports/trend-risk-recent-v1/README.md)。209项完整ETF定义固定选出I28-B01、I35-B02、I40-02，以约31.5%仓位在独立10万元账户检验；84账户全部通过NAS恢复复审。收益与回撤改善，但波动／现金／同仓位等权门槛仍有失败，18条缩放路径仅2条通过本轮门槛、0个代表全部通过、正式替代资格0。54失败及资源消耗、54B登记前错误和54C修复证据全部保留；没有新增来源调用或上调预算。中心trend_following已暂停，无lease、待执行试验或待补反思，等待用户指令。恢复先查中心handoff与历史；低仓位等权仅为控制线索，不是获准部署策略。下文保留此前任务记录。

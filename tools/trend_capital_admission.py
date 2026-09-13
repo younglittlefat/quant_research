@@ -22,7 +22,7 @@ from trend_native_accounts import inputs
 ROOT=Path(__file__).resolve().parents[1]
 OLD=ROOT/'artifacts/trend-continuous-v1'
 OUT=ROOT/'artifacts/trend-capital-v1'
-LEGACY=Path('D:/git/backtesting/.worktrees/trend-capital-100k')
+LEGACY=Path('D:/git/backtesting')
 TRIAL='TREND-CAPITAL-ADMISSION-21'
 DIRECTION='trend-capital-100k-execution-admission-repair'
 REPAIR='TREND-CAPITAL-ADMISSION-20'

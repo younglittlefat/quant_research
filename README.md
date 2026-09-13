@@ -5,7 +5,7 @@
 版本0.6.0。已发布的五lane快照包括自适应ETF iter196、FIRE40、趋势42、中大盘EMN53及非银金融FSTA第2轮，共75项深度机制卡和375个双账户代表窗口；3项观察、2项待修执行合同、70项关闭，部署晋级0。后续真实持续研究状态集中在NAS MySQL，证据进入NAS哈希归档；通过中心 handoff 与 storage search 查询。本 worktree 的趋势跟踪标准回测本金已按用户要求统一为人民币100,000元；独立17窗口比较见下方入口。旧数据采集桥接位于tools，安装包与冻结回放不依赖旧工程。
 
 - [开发计划与进展](docs/development-plan.md)
-- [趋势10万元同cohort比较](reports/trend-capital-v1/README.md) / [资金配置与历史证据边界](docs/trend-capital-usage.md)
+- [趋势10万元完整历史复测](reports/trend-history-capital-v1/final-review.md) / [近一年／两年验证](reports/trend-risk-recent-v1/README.md) / [主干接手](reports/trend-mainline-merge-v1/README.md) / [资金与历史边界](docs/trend-capital-usage.md)
 - [0.6统一存储需求与验证](docs/unified-storage-requirement.md) / [操作入口](docs/unified-storage-usage.md) / [迁移结果](reports/storage-v1/README.md)
 - [0.5持续研究需求](docs/continuous-research-requirement.md) / [接手、广域探索与操作](docs/continuous-research-usage.md)
 - [0.4性能实测与失败预测复盘](reports/optimization-v1/README.md) / [缓存、机制记忆和预测验证用法](docs/optimization-usage.md)

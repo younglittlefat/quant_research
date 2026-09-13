@@ -12,7 +12,6 @@ from trend_history_inventory import ref
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'artifacts/trend-history-capital-v1'
 PREP = OUT / 'input-preparation-final'
-NATIVE = Path('D:/git/backtesting/.worktrees/trend-capital-100k')
 ROOTS = ['IF.CFX', 'IH.CFX', 'IC.CFX', 'AL.SHF', 'CU.SHF', 'HC.SHF',
          'I.DCE', 'J.DCE', 'JM.DCE', 'NI.SHF', 'RB.SHF', 'ZN.SHF']
 EXCHANGES = {'CFX': 'CFFEX', 'SHF': 'SHFE', 'DCE': 'DCE'}
