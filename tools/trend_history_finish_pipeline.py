@@ -1,0 +1,49 @@
+"""Run the remaining already authorized fixed batches in ledger order."""
+from pathlib import Path
+import os
+import subprocess
+import time
+from quant_research.adapters.storage import read_json
+from quant_research.continuity.central_ledger import MySQLResearchLedger
+from quant_research.continuity.contracts import require
+
+ROOT=Path(__file__).resolve().parents[1]
+OUT=ROOT/'artifacts/trend-history-capital-v1'
+FINAL_REPAIR=OUT/'input-finalization/framework47-decimal-repair/repair.json'
+NATIVE='D:/miniconda3/envs/backtesting/python.exe'
+QUANT='D:/git/quant-research/.venv/Scripts/python.exe'
+
+def run(script,*args,python=NATIVE):
+    suffix=args[args.index('--trial')+1] if '--trial' in args else 'review'
+    log=OUT/('finish-'+script.removesuffix('.py')+'-'+suffix+'-20260913.log')
+    require(not log.exists(),'Inspect prior pipeline command before retry',log=str(log))
+    print('START',script,*args,flush=True)
+    with log.open('w',encoding='utf-8') as stream:
+        process=subprocess.run([python,'-B',str(ROOT/'tools'/script),*args],cwd=ROOT,
+            stdout=stream,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    require(process.returncode==0,'Pipeline stopped at failed command',script=script,log=str(log))
+    print('DONE',script,flush=True)
+
+def converge(ledger,trial_id):
+    state=ledger.status()['state'];trial=state['trials'][trial_id]
+    require(state['lease'] is None and trial['status']=='completed' and not trial['reflection'].get('pending'),'Review before convergence')
+    ledger.converge(dict(direction_id=trial['direction_id'],verdict='inconclusive',
+        reason='The fixed historical subset is executed and reviewed; retain every numerical miss and evidence block.',
+        failure_boundary=trial['reflection']['failure_boundary'],
+        reopen_condition='Explicit new evidence and authorization; no retuning, independent-sample relabeling or omitted-control superiority.',
+        next_action='Continue the remaining frozen678-definition coverage, then archive and pause after final retrieval verification.'))
+
+def main():
+    os.environ['PYTHONIOENCODING']='utf-8';os.environ['PYTHONWARNINGS']='ignore::FutureWarning'
+    os.environ['PYTHONPATH']=';'.join([str(ROOT/'src'),str(ROOT/'tools'),'D:/git/backtesting/.worktrees/trend-capital-100k'])
+    ledger=MySQLResearchLedger('trend_following',workspace=ROOT)
+    state=ledger.status()['state']
+    for completed in ['TREND-HISTORY-EARLY-REPAIR-46F','TREND-HISTORY-FRAMEWORK-ADMISSION-47B','TREND-HISTORY-FRAMEWORK-BATCH-48','TREND-HISTORY-REMAINING-ADMISSION-49B','TREND-HISTORY-RECENT-BATCH-50','TREND-HISTORY-SPECIAL-ADMISSION-51C']:
+        require(state['trials'][completed]['status']=='completed' and not state['trials'][completed]['reflection'].get('pending'),'Prior subset is not reviewed',trial=completed)
+    special='TREND-HISTORY-SPECIAL-BATCH-52C'
+    require(state['trials'][special]['status']=='completed','Special batch still running or failed')
+    run('trend_history_special_review.py');converge(ledger,special)
+    run('trend_history_coverage_index.py','--out',str(OUT/'input-finalization/final-coverage'),'--final',python=QUANT)
+    print('ALL_FIXED_BATCHES_REVIEWED_FINAL_ARCHIVAL_PENDING',flush=True)
+
+if __name__=='__main__':main()

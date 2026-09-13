@@ -6,7 +6,8 @@
 
 ## 工作阶段、检查与恢复
 
-- 新真实计划必须提供 `stage`：`source_check`、`base_reconciliation`、`recovery_acceptance` 属工程；`development`、`candidate_evaluation`、`confirmation` 属研究。候选／控制 provider 不能放入工程计划。开发研究同样冻结 Experiment、provider、数据与选题卡，不能利用 diagnostic 绕开历史查重。
+- 新真实计划必须提供 `stage`：`source_check`、`base_reconciliation`、`recovery_acceptance` 属工程；`development`、`candidate_evaluation`、`historical_validation`、`confirmation` 属研究。候选／控制 provider 不能放入工程计划。开发研究同样冻结 Experiment、provider、数据与选题卡，不能利用 diagnostic 绕开历史查重。
+- `historical_validation` 只允许 diagnostic：必须引用已完成固定评价的父 trial／plan_hash，候选、控制和 Experiment 完全相同，Base、来源证据、风险收益标准、统计计划和执行规则不变。逐窗口边界及初始化规则先冻结；窗口必须是父样本的真子区间，重复窗口仅可显式修复基础设施失败。消耗研究计划和实际资源，继承原经济轮次，不成为新机制或未来确认，也不自动晋级。它用于独立起账的历史 cohort 验证；禁止把净值切片冒充重新起账。
 - `used` 记录全部资源用量。`budget` 的五个必填字段（trials、attempts、seconds、data_calls、storage_bytes）可显式设为 `null`，表示该资源不设硬上限；handoff对应余额也为 `null`。数值上限仍按原规则执行，单次资源预留／实际用量仍须填写。可选 `plan_allocation` 单独限制工程／研究计划数；移除总计划上限时若也不需要子额度，应删除该字段。统计确认限制由 `statistics.max_confirmations` 独立管理，不随资源上限取消。版本修订保留旧消耗和历史，不重置总数。两lane本次授权见[资源限制调整](resource-limits-removed.md)。
 - 真实研究的 `selection_card` 包含 `history_refs/history_application/mechanism_difference/data_availability/matched_controls/observations/active_risk_assumptions/effect_threshold/power_method/falsifier/stop_condition`；`effect_threshold` 必须等于 mandate 的最低年化改善门槛，匹配控制以 `controls` provider 字典冻结。经济新颖性仍需读原文判断。
 - `research preflight --lane LANE` 只读核对运行环境、代码和 Base。`research source-preflight --lane LANE --input request.json` 接受冻结 provider 与准备请求，返回来源回执；它只读取已有输入。真实 provider 有未解释的执行输入缺口时，通用执行入口在账户计算前拒绝。需要网络的数据补录必须另行预注册。
@@ -80,6 +81,8 @@ provider包含entrypoint（path/sha256）、function、config和dependencies引�
 ```
 
 request含lane、experiment、window、execution、constraints、data_refs、config和workspace。adapter复用sources、initial_cash、is_fire、preflight、replay、audit接口。冻结Base的provider负责完整官方交易日历，候选的来源/日历必须相同。框架检查目标非负与总仓位，执行普通、成本、延迟三组账户并完整读回，用冻结Base的audit重审，再从daily_equity重算指标，不接受调用者提交的收益汇总。
+
+趋势 lane 的新标准本金为 `src/quant_research/data/trend_backtest.json` 中的100,000元。`capital_validation` 是用户明确改变本金后的同公式历史诊断：引用已完成的父候选、授权和已通过的新资金执行验收，继承原轮次及公式，保留来源、资产、风险、费用和统计门槛。它消耗研究计划额度，但不增加经济机制数，不晋级或消耗未来确认。相同资金/父候选/窗口不得重复运行，基础设施失败需显式修复关系；旧资本只能按冻结合同复现。
 
 qualify(request)接收账户目录/引用、审计和对比，返回checks及limitations。必需检查为point_in_time、execution、capacity、risk_exposure、negative_controls、switching；确认另需shadow。所有附加lane检查也必须通过，例如FIRE提款/储备。真实确认还需有哈希的handoff_refs.shadow、switching、rollback。缺校验或有失败就不具备替代资格；通用收益曲线不能证明这些经济事实。
 

@@ -1,0 +1,10 @@
+{
+  "lane": "trend_following",
+  "version": "20260911-capital-100k",
+  "currency": "CNY",
+  "initial_cash": 100000.0,
+  "initial_positions": {},
+  "scope": "Standard research backtests for candidate, deployed-policy replay and matched controls in every cohort.",
+  "historical_replay": "Earlier sealed capital contracts remain reproducible through an explicit historical initial_cash; never relabel or scale old NAV.",
+  "authorization": "2026-09-11 user requested uniform100000-CNY trend backtests and same-cohort reruns. This configuration does not fund or alter a live trading account."
+}

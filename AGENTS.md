@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+本 worktree 的趋势跟踪任务：标准回测本金为 **10 万元人民币**，统一读取 `src/quant_research/data/trend_backtest.json`。2026-09-11 原17个cohort/204账户同资金独立起账重测完成并归档；普通四项10/17、三路径及对照6/17、正式替代0，见[10万元复盘](reports/trend-capital-v1/README.md)。旧1万元证据和失败按原合同保留。接手先读中心 `research handoff --lane trend_following --compact`、[趋势任务要求](docs/trend-continuous-requirement.md)及 `.agents/skills/trend-following-research/SKILL.md`；本次有界任务结案后暂停。资金变更只覆盖回测，不改变生产账户。下面的 AER 状态属于另一 lane。
+
 2026-09-11 最新：真实 Base 的原30账户和补齐行情后的30账户已核对；A01／A02／A12同风险开发功效均不足，全窗口候选收益N/A。159948停牌来源与估值／禁止开盘成交修复完成，失败预算保留。RESEARCH-RECOVERY-22已完成42账户／294表NAS恢复及新进程同任务验收；原24项预注册预算用尽，中心状态paused、无lease、无待执行试验。最新[研究与来源复盘](reports/aer-cohorts-v1/source-and-funding-review.md)；先读中心handoff确认lease及最终暂停状态，下文是较早阶段记录。
 
 本工程承载独立量化研究框架。项目知识和开发进展在Git维护；正式状态及证据按下述中心存储合同保存。父目录中的通用记忆与社交工作流不作为本项目开发流程。

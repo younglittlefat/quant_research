@@ -18,7 +18,8 @@ def main():
     configure_storage(sub)
     design=sub.add_parser('design');design.add_argument('--out',type=Path,required=True)
     run=sub.add_parser('run');run.add_argument('--lane',choices=['all',*REGISTRY],default='all');run.add_argument('--snapshots',type=Path,required=True);run.add_argument('--out',type=Path,required=True);run.add_argument('--limit',type=int)
-    run.add_argument('--initial-cash',type=float,default=50000.)
+    run.add_argument('--initial-cash',type=float,default=None,
+        help='Explicit capital for a frozen historical contract; default trend_following=100000 CNY, other lanes=50000 CNY')
     run.add_argument('--reopening',type=Path,help='Item-keyed, evidence-hashed reopening contracts; no bypass flag')
     run.add_argument('--account-cache',type=Path,help='Explicit immutable shared cache; admission and readback remain mandatory')
     memory=sub.add_parser('memory',help='Search published mechanisms and failed layers across lanes')

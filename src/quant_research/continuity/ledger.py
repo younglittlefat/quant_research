@@ -19,6 +19,7 @@ from ..core.experiment import Experiment, canonical_hash
 from ..core.knowledge import search_memory
 from .workflow import (STAGES, classify, counts, evidence_status, persistent_value,
                        reflection_pending, validate_selection, validate_reflection)
+from .workflow import validate_historical_validation, validate_legacy_capital_validation
 
 
 def _diff(before, after, path=()):
@@ -280,7 +281,9 @@ class ResearchLedger:
                         repair.get('outcome',{}).get('status') == 'infrastructure_failure', 'repair must name an infrastructure failure, not a rejected strategy')
                 require(payload.get('repair_reason') and payload.get('repair_refs'), 'repair needs a reason and evidence')
                 for ref in payload['repair_refs']: verify_ref(ref, self.workspace)
-            if payload['kind'] != 'diagnostic' or stage == 'development':
+            validation = validate_historical_validation(payload, s, m, self.workspace)
+            validate_legacy_capital_validation(payload,s,m,self.workspace)
+            if payload['kind'] != 'diagnostic' or stage in ['development', 'historical_validation','capital_validation']:
                 required(payload, ['experiment', 'candidate', 'data_refs'])
                 require(payload['data_refs'] or payload['kind'] == 'confirmation', 'research needs frozen input evidence')
                 for ref in payload['data_refs']: verify_ref(ref, self.workspace)
@@ -306,19 +309,24 @@ class ResearchLedger:
                     require(spec.evidence_stage == 'exploratory', 'exploration cannot claim confirmation')
                     require(not any(t['kind'] == 'confirmation' and overlaps(t['window'], payload['window']) for t in s['trials'].values()), 'exploration touches a reserved confirmation window')
                     duplicate = any(t.get('candidate') == payload['candidate'] and t.get('window') == payload['window'] for t in s['trials'].values())
-                    require(not duplicate or repair is not None, 'duplicate strategy/sample; use retry or explain a new mechanism')
+                    require(not duplicate or repair is not None or validation is not None, 'duplicate strategy/sample; use retry or explain a new mechanism')
                     for old in s['trials'].values():
                         e = old.get('experiment')
                         if e is not None:
                             same = e['formula_key'] == spec.formula_key or normalized_formula(e['formula']) == normalized_formula(spec.formula)
                             repair_chain = repair is not None and old.get('outcome',{}).get('status') == 'infrastructure_failure'
-                            require(not same or repair_chain, 'local formula already tried; use its frozen confirmation or a materially new hypothesis')
+                            validation_chain = validation is not None and e == validation['experiment']
+                            require(not same or repair_chain or validation_chain, 'local formula already tried; use its frozen confirmation or a materially new hypothesis')
                     for old in s['external_trials'].values():
                         require(old['formula_key'] != spec.formula_key and normalized_formula(old['formula']) != normalized_formula(spec.formula), 'external formula already observed; propose a new hypothesis')
                     for old in s['legacy_decisions']:
                         same = old['formula_key'] == spec.formula_key or normalized_formula(old['formula']) == normalized_formula(spec.formula)
                         require(not same or payload.get('reopening'), 'published definition requires reopening evidence')
                 round_key = repair.get('round_key', repair['trial_id']) if repair is not None else payload.get('round_key', payload['trial_id'])
+                if validation is not None:
+                    round_keys = [k for k,v in s['rounds'].items() if v == validation['experiment']['round_number']]
+                    require(len(round_keys) == 1, 'validation parent round is ambiguous')
+                    round_key = round_keys[0]
                 if round_key not in s['rounds']:
                     s['last_round'] += 1; s['rounds'][round_key] = s['last_round']
                 require(spec.round_number == s['rounds'][round_key], 'round must inherit ledger numbering', expected=s['rounds'][round_key])

@@ -11,12 +11,16 @@ from quant_research.core.source_audit import cash_sources,etf_sources
 from . import etf,stocks
 from .definitions import experiments,keys
 from quant_research.core.admission import DecisionClock, allocation_feasibility
+from .capital import initial_cash_for
 
 
 class Context:
-    def __init__(self,root,*,initial_cash=50000.):
-        if not math.isfinite(initial_cash) or initial_cash <= 0: raise ValueError('initial_cash must be finite and positive')
-        self.root=Path(root);self.snapshots={};self.objects={};self.initial_cash=float(initial_cash)
+    def __init__(self,root,*,initial_cash=None):
+        self.root=Path(root);self.snapshots={};self.objects={}
+        self.explicit_initial_cash=initial_cash
+        self.initial_cash=initial_cash_for(None,initial_cash)
+    def capital_for(self,lane):
+        return initial_cash_for(lane,self.explicit_initial_cash)
     def snapshot(self,name):
         if name not in self.snapshots:self.snapshots[name]=Snapshot(self.root/name)
         return self.snapshots[name]
@@ -29,10 +33,10 @@ class ETFResearch:
     def source_projection(self,key):
         from .source_projection import etf_projection
         return etf_projection(self,key)
-    computation_dependencies=('lanes/adapters.py','lanes/etf.py','markets/etf_account.py','markets/execution_policy.py','core/admission.py')
+    computation_dependencies=('lanes/adapters.py','lanes/capital.py','data/trend_backtest.json','lanes/etf.py','markets/etf_account.py','markets/execution_policy.py','core/admission.py')
     def __init__(self,lane,context):
         self.lane=lane;self.context=context;self.is_fire=False
-        self.initial_cash=context.initial_cash
+        self.initial_cash=context.capital_for(lane)
         self.specs=experiments(lane);self.keys=keys(lane)
         self.clock=DecisionClock(self.specs[0].decision_time,self.specs[0].execution_time,self.specs[0].timezone)
         self.clock.require_native_open()

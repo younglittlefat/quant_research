@@ -9,6 +9,21 @@ from quant_research.markets.cash_account import replay, tax_rate
 from quant_research.markets.etf_account import replay_account, DIVIDEND_COLUMNS
 
 
+@pytest.mark.parametrize('cost_bps,fee,cash', [(5,49.5,950.5),(8,79.2,920.8),(13,128.7,871.3),(20,198.,802.)])
+def test_native_etf_100k_integer_cash_with_frozen_cost_paths(cost_bps,fee,cash):
+    days=pd.bdate_range('2024-01-02',periods=3)
+    quotes={name:pd.DataFrame({'ETF':[10.]*3},index=days) for name in ['open','close','pre_close']}
+    quotes['volume']=pd.DataFrame({'ETF':[1e8]*3},index=days)
+    targets=pd.DataFrame({'ETF':[1.]*3},index=days)
+    result=replay_account(targets,quotes,dividends=pd.DataFrame(columns=DIVIDEND_COLUMNS),
+                          item_id='fixture',cost_bps=cost_bps,initial_cash=100000.,target_event_dates=days[:1])
+    fills=result['order_ledger'].query('filled_shares > 0')
+    assert fills.filled_shares.tolist()==[9900]
+    assert fills.commission_cny.sum()==pytest.approx(fee)
+    assert result['daily_equity'].iloc[-1].cash_cny==pytest.approx(cash)
+    assert audit_etf_account(result,targets,quotes,initial_cash=100000.)['status']=='passed'
+
+
 def market():
     days = pd.bdate_range("2024-01-02", periods=8)
     p = np.array([10., 10., 10., 9., 9., 9., 9., 9.])[:, None]
@@ -71,4 +86,3 @@ def test_etf_split_cash_and_exit_reconcile():
     assert r["daily_equity"].iloc[6].position_count == 0
     assert r["daily_equity"].iloc[6].receivable_cny > 0
     assert r["daily_equity"].iloc[7].receivable_cny == 0
-

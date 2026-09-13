@@ -1,0 +1,16 @@
+---
+name: trend-following-research
+description: Operate the quant-research trend_following lane, including source admission, same-cohort deployed-policy comparisons and archived research recovery. Use only for this repository's trend lane.
+---
+
+# Trend-following research
+
+Recover the global NAS MySQL lane with `research handoff --lane trend_following --compact`; use `storage search --lane trend_following` before proposing or reopening a mechanism. Read `docs/agent-handoff.md` and the matching evidence, not a local result directory as current authority.
+
+New standard backtests use **CNY 100,000**, zero initial positions, for every candidate, deployed-policy replay, matched control and cohort. Read `src/quant_research/data/trend_backtest.json`, `docs/trend-continuous-requirement.md` and `docs/trend-capital-usage.md`. Pass the declared cash into the actual engine and independent audit; bind it to account identity, reporting and switching-cost calculations.
+
+Each original cohort starts independently. Retain the original formula, formation clock, fees, integer lots, minimum ticket and gates when comparing a capital change. Rerun stateful production decisions using the new account's balances; multiplying an old NAV or importing another cohort's holdings is invalid.
+
+Earlier sealed CNY 10,000 evidence remains historical. Reproduce it only with its explicit old capital and frozen code/configuration. Capital sensitivity is the same economic mechanism and exposed history, not a new hypothesis or OOS confirmation. Preserve central attempts, failures, budget use and parentage.
+
+The configured backtest capital does not alter live cash, production signal parameters or deployment authorization. Data must already be executable within Tushare8000 before a new strategy is designed. Source success and historical numerical improvement do not replace power, capacity, future confirmation and shadow requirements.
