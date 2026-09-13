@@ -107,9 +107,11 @@ def validate_mandate(mandate, workspace):
     require(stat['min_sessions'] >= 3*stat['block_sessions'] and stat['bootstrap_draws'] >= 100, 'insufficient statistical plan')
     require(number(stat.get('alpha'), minimum=.000001) and stat['alpha'] <= .1, 'invalid confirmation alpha')
     for name in ['trials', 'attempts', 'seconds', 'data_calls', 'storage_bytes']:
+        require(name in mandate['budget'], 'missing budget', resource=name)
+        if mandate['budget'][name] is None: continue  # Explicitly unlimited; usage is still recorded.
         require(number(mandate['budget'].get(name)), 'invalid budget', resource=name)
         if name != 'seconds': require(type(mandate['budget'][name]) is int, 'count budgets must be integers', resource=name)
-    require(mandate['budget']['trials'] >= 1 and mandate['budget']['attempts'] >= 1, 'empty research budget')
+    require(all(mandate['budget'][k] is None or mandate['budget'][k] >= 1 for k in ['trials','attempts']), 'empty research budget')
     from .workflow import validate_allocation
     validate_allocation(mandate)
     canonical_hash(mandate)

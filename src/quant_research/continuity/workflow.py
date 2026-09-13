@@ -61,7 +61,7 @@ def validate_allocation(mandate):
     if allocation is None: return
     require(set(allocation) == {'engineering', 'research'}, 'invalid plan allocation')
     require(all(type(v) is int and v >= 0 for v in allocation.values()), 'invalid allocation count')
-    require(sum(allocation.values()) <= mandate['budget']['trials'], 'allocations exceed total plans')
+    require(mandate['budget']['trials'] is None or sum(allocation.values()) <= mandate['budget']['trials'], 'allocations exceed total plans')
 
 
 def classify(payload, mandate):

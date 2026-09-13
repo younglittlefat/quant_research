@@ -269,10 +269,10 @@ class ResearchLedger:
                 require(isinstance(payload.get('controls'), dict) and payload['controls'], 'research needs frozen matched control providers')
                 for control in payload['controls'].values(): verify_provider(control, self.workspace)
             require(d['status'] == ('converged_positive' if payload['kind'] == 'confirmation' else 'active'), 'direction is not in the required phase')
-            budget_require(s['used']['trials'] < m['budget']['trials'], 'trials')
+            budget_require(m['budget']['trials'] is None or s['used']['trials'] < m['budget']['trials'], 'trials')
             for k in ['seconds', 'data_calls', 'storage_bytes']:
                 require(number(payload['resources'].get(k)), 'invalid reservation', resource=k)
-                budget_require(s['used'][k]+payload['resources'][k] <= m['budget'][k], k)
+                budget_require(m['budget'][k] is None or s['used'][k]+payload['resources'][k] <= m['budget'][k], k)
             require(payload['resources']['seconds'] > 0, 'execution needs a positive time reservation')
             require(set(payload['resources']) == {'seconds','data_calls','storage_bytes'}, 'unknown reserved resource')
             repair = s['trials'].get(payload.get('repair_of'))
@@ -380,7 +380,7 @@ class ResearchLedger:
                     failure = t.get('outcome', {})
                     require(failure.get('kind') in ['implementation', 'transient'] and
                             s['next_reason'] == failure.get('reason'), 'pause is not a recoverable publication failure')
-                    require(all(s['used'][k] <= v for k,v in m['budget'].items()), 'publication cannot bypass exhausted resources')
+                    require(all(v is None or s['used'][k] <= v for k,v in m['budget'].items()), 'publication cannot bypass exhausted resources')
                     s['mode'] = 'confirming' if t['kind'] == 'confirmation' else 'focused'
                 t['status'] = 'retryable'
             require(s['mode'] not in ['paused','closed','review_ready','fixture_passed'], 'research is paused or terminal')
@@ -392,10 +392,10 @@ class ResearchLedger:
                 require(utcnow().date() > window(t['window'])[1], 'confirmation window has not ended; no peeking')
                 require(not t.get('compromised'), 'confirmation was exposed outside its fixed evaluation')
                 require(t.get('sealed_data_refs'), 'seal confirmation data after its window closes')
-            budget_require(s['used']['attempts'] < m['budget']['attempts'], 'attempts')
+            budget_require(m['budget']['attempts'] is None or s['used']['attempts'] < m['budget']['attempts'], 'attempts')
             for k, amount in t['resources'].items():
                 require(k in ['seconds', 'data_calls', 'storage_bytes'], 'unknown resource')
-                budget_require(s['used'][k]+amount <= m['budget'][k], k)
+                budget_require(m['budget'][k] is None or s['used'][k]+amount <= m['budget'][k], k)
             token = uuid.uuid4().hex
             for k, amount in t['resources'].items(): s['used'][k] += amount
             s['used']['attempts'] += 1
@@ -464,7 +464,7 @@ class ResearchLedger:
             previous = t['attempts'][-1].get('settled_usage', {}).get(k, reserved)
             s['used'][k] += usage[k]-previous
         t['attempts'][-1]['settled_usage'] = deepcopy(usage)
-        over = [k for k, limit in ResearchLedger.mandate(s)['budget'].items() if s['used'][k] > limit]
+        over = [k for k, limit in ResearchLedger.mandate(s)['budget'].items() if limit is not None and s['used'][k] > limit]
         if over:
             s['mode'] = 'paused'; s['next_reason'] = 'resource budget exceeded: '+', '.join(over)
 
@@ -580,7 +580,7 @@ class ResearchLedger:
                         t['compromised'] = 'external trial '+attempt['attempt_id']; s['mode'] = 'paused'
                         s['next_reason'] = 'confirmation sample exposed outside protocol'
             s['last_round'] = payload['last_round']
-            if any(s['used'][k] > v for k,v in self.mandate(s)['budget'].items()):
+            if any(v is not None and s['used'][k] > v for k,v in self.mandate(s)['budget'].items()):
                 s['mode'] = 'paused'; s['next_reason'] = 'reported external attempts exceed budget'
             s['history_import_reason'] = payload['reason']
         return self._change('import_history', payload, change)
@@ -591,7 +591,7 @@ class ResearchLedger:
             'mandate_sha256': s['versions'][s['active_version']]['sha256'], 'next_round': s['last_round']+1,
             'benchmarks': {role:{'strategy_id':p.get('strategy_id'), 'identity':canonical_hash(p)} for role,p in m['benchmarks'].items()},
             'next_reason': s['next_reason'], 'next_action': s.get('next_action'), 'resume_condition': s.get('resume_condition'),
-            'budget_remaining': {k: max(0, v-s['used'][k]) for k, v in m['budget'].items()},
+            'budget_remaining': {k: None if v is None else max(0, v-s['used'][k]) for k, v in m['budget'].items()},
             'known_legacy_trials': len(s['legacy_decisions']), 'history_complete': s['history_complete'], 'external_trials':s['external_trials'],
             'history_note': s['history_note'], 'new_trials': len(s['trials']), 'confirmations_used': s['confirmations'],
             'directions': s['directions'], 'pending_trials': {k:t for k,t in s['trials'].items() if t['status'] in ['planned','retryable','running']},
