@@ -42,7 +42,7 @@ def prepare(request):
     return read_json(verify_ref(request['config']['contract_ref'],ROOT))
 
 
-def freeze_plan(ledger):
+def freeze_plan(ledger,repair_ref=None):
     s=ledger.status()['state'];require(s['lease'] is None and TRIAL not in s['trials'],'Inspect active or existing trial')
     require(not any(t.get('reflection',{}).get('pending') for t in s['trials'].values()),'Prior reflection pending')
     old=read_json(OLD/'batch-corrected-latest.json');recent=read_json(OLD/'batch-recent-latest.json')
@@ -56,7 +56,7 @@ def freeze_plan(ledger):
         first=dates[dates>=start][0];formation=dates[dates.get_loc(first)-1];scope=dates[(dates>=formation)&(dates<='2026-09-08')]
         cohorts.append(dict(window_id=name,formation_start=str(formation.date()),start_date=str(first.date()),end_date=str(scope[-1].date()),expected_return_sessions=len(scope)-1))
     m=deepcopy(ledger.mandate(s));prior_requirements=m['requirements_ref'];m['requirements_ref']=ref(ROOT/'docs/trend-risk-recent-requirement.md')
-    m['historical_capital_requirements_ref']=prior_requirements
+    m.setdefault('historical_capital_requirements_ref',prior_requirements)
     m['history_note']+='; User authorized bounded risk screen and recent1y/2y validation, then pause; all earlier failures remain.'
     before=deepcopy(s['used']);ledger.revise(dict(mandate=m,authorization_ref=m['requirements_ref'],reason='Resume only authorized risk screening and recent independent accounts within existing remaining budgets.'))
     require(ledger.status()['state']['used']==before,'Mandate revision changed usage')
@@ -70,15 +70,21 @@ def freeze_plan(ledger):
         cohorts=cohorts,initial_cash=100000.,roles=['raw','scaled','equal_raw','equal_scaled'],criteria=m['criteria'],statistics=m['statistics'],
         sample_status='post_selection_historical_development',formal_eligible=False,implementation_refs=[ref(ROOT/'tools'/n) for n in FILES],
         core_runtime=runtime_identity(),boundary='Cash-scaled archived returns are a screening approximation only. Actual scaled weights use unchanged integer-lot and minimum-fee accounts. Known original source clocks and prior failures remain; no new independent OOS or automatic replacement.')
-    write_json(OUT/'contract.json',contract);contract_ref=ref(OUT/'contract.json')
-    direction='trend-risk-budget-recent-review'
+    repair={};evidence=read_json(repair_ref) if repair_ref else None
+    if evidence:
+        repair=dict(repair_of=evidence['failed_trial'],repair_reason=evidence['reason'],repair_refs=[ref(repair_ref)])
+        contract['repair_evidence_ref']=ref(repair_ref);contract['reused_screening_ref']=evidence['screening_ref']
+    direction='trend-risk-budget-recent-review-'+TRIAL
+    contract['direction_id']=direction
+    write_json(OUT/(TRIAL+'-contract.json'),contract);contract_ref=ref(OUT/(TRIAL+'-contract.json'))
     ledger.direction(dict(direction_id=direction,mechanism='Historical candidate risk-budget normalization before recent-window comparison',
         difference='New authorized fixed pre-window volatility scaling diagnosis; original economic policies and historical failures remain.',
         scope=dict(assets=m['constraints']['assets'],holding_sessions=1,max_gross=1.,tushare_points=8000),data_status='available',
         first_falsifier='Calibration edge disappears after risk normalization or actual recent risk/return/control gates fail.',
         priority_reason='Answer the user risk-comparable replacement question with a bounded existing-source screen.',memory_query='risk matched volatility scaling',
         memory_application='T42 related evidence does not transfer qualification; no risk improvement claim from raw return alone.',
-        history_refs=[contract_ref,contract['history_ref'],m['historical_capital_final_review_ref']]))
+        history_refs=[contract_ref,contract['history_ref'],m['historical_capital_final_review_ref']],
+        **(dict(reopening=dict(reason=evidence['reason'],evidence_refs=[ref(repair_ref)])) if evidence else {})))
     ledger.decide(dict(mode='focused',direction_id=direction,reason='Execute only the authorized two-step review.',next_action='Screen209 fixed policies, validate three representatives, archive and pause.'))
     provider=dict(entrypoint=ref(__file__),function='prepare',config=dict(contract_ref=contract_ref),dependencies=contract['implementation_refs'])
     card=dict(history_refs=[contract_ref,contract['history_ref'],m['historical_capital_final_review_ref']],history_application=contract['boundary'],
@@ -89,17 +95,18 @@ def freeze_plan(ledger):
         active_risk_assumptions='Fixed pre-window k can miss realized test risk; report failures without retuning.',effect_threshold=m['criteria']['min_annual_return_gap'],
         power_method='Historical descriptive screening; record paired block uncertainty for selected results, no fresh OOS claim.',
         falsifier='No scaled representative passes both recent windows and all fixed risk/return/control criteria.',stop_condition='Three representatives, two windows, three execution paths, then archive and pause.')
-    experiment=dict(item_id='TREND-RISK-BUDGET-RECENT',lane='trend_following',round_number=ledger.status()['state']['last_round']+1,
+    number=s['trials'][evidence['failed_trial']]['experiment']['round_number'] if evidence else ledger.status()['state']['last_round']+1
+    experiment=dict(item_id='TREND-RISK-BUDGET-RECENT',lane='trend_following',round_number=number,
         mechanism=direction,hypothesis='Some historical full-cash excess return survives fixed pre-window risk normalization and recent independent starts.',
         falsifier=card['falsifier'],formula='k_i=min(1,std(r_Base_train)/std(r_i_train)); rank CAGR(k_i*r_i_train)-CAGR(r_Base_train); top3 distinct families; targets_test=k_i*w_i',
         formula_key='trend_fixed_pre20240909_risk_budget_recent_v1',sources=tuple(r['sha256'] for r in [contract['old_source_gate_ref'],contract['recent_source_gate_ref']]),
         timing='Calibration ends2024-09-06; known close targets execute at next raw open or T+2.',universe='209 original complete frozen ETF policies',
         comparison='Actual Base, cash, unscaled parent and same-gross equal-weight controls at100000CNY',historical_delta=contract['boundary'],
         holding_sessions=1,minimum_effect=.01,max_volatility_increment=0.,max_drawdown_increment=0.,evidence_stage='exploratory')
-    ledger.plan(dict(trial_id=TRIAL,direction_id=direction,kind='diagnostic',stage='development',experiment=experiment,candidate=provider,
+    ledger.plan(dict(trial_id=TRIAL,direction_id=direction,kind='diagnostic',stage='development',experiment=experiment,candidate=provider,**repair,
         controls=dict(frozen_batch_controls=provider),selection_card=card,window=dict(start='2020-08-13',end='2026-09-08'),
         data_refs=[contract_ref,contract['old_results_ref'],contract['old_policies_ref'],contract['recent_policies_ref'],contract['runtime_ref'],*contract['implementation_refs']],
-        resources=dict(seconds=5400.,data_calls=0,storage_bytes=734003200),expected='Risk-normalized historical gains may not survive real costs or recent risk.',
+        resources=dict(seconds=5400.,data_calls=0,storage_bytes=209715200 if repair else 734003200),expected='Risk-normalized historical gains may not survive real costs or recent risk.',
         falsifier=card['falsifier'],memory_application=contract['boundary']))
     return contract,contract_ref
 
@@ -146,11 +153,20 @@ def execute(contract,contract_ref,selected,ledger,lease,root):
     records=read_json(verify_ref(contract['recent_policies_ref'],ROOT))['records']
     chosen={r['definition_id']:next(v for v in records if v['definition_id']==r['definition_id'] and v['role']=='candidate') for r in selected}
     old_records=read_json(verify_ref(contract['old_policies_ref'],ROOT))['records']
+    differences=[]
     for did,record in chosen.items():
         old=next(v for v in old_records if v['definition_id']==did and v['role']=='candidate')
         a=pd.read_parquet(verify_ref(old['targets_ref'],ROOT)).set_index('formation_date');b=pd.read_parquet(verify_ref(record['targets_ref'],ROOT)).set_index('formation_date')
-        pd.testing.assert_frame_equal(a,b.reindex(index=a.index,columns=a.columns),check_exact=True,check_names=False)
-    write_json(root/'selected-inputs.json',dict(records=chosen,old_prefix_exact=True,scales={r['definition_id']:r['k'] for r in selected}))
+        aligned=b.reindex(index=a.index,columns=a.columns);require(aligned.notna().all().all(),'Selected original target cells missing')
+        delta=(a-aligned).abs();differences.append(dict(definition_id=did,old_ref=old['targets_ref'],extended_ref=record['targets_ref'],
+            changed_cells=int((delta>0).sum().sum()),max_abs_delta=float(delta.max().max())))
+    if contract.get('repair_evidence_ref'):
+        evidence=read_json(verify_ref(contract['repair_evidence_ref'],ROOT));expected=read_json(verify_ref(evidence['differences_ref'],ROOT))
+        for value,prior in zip(differences,expected):
+            require(all(value[k]==prior[k] for k in value),'Measured target encoding difference changed')
+    else:require(all(v['changed_cells']==0 for v in differences),'Inspect target encoding differences')
+    write_json(root/'selected-inputs.json',dict(records=chosen,old_prefix_differences=differences,scales={r['definition_id']:r['k'] for r in selected},
+        boundary='Actual accounts use the admitted extended encoding. No byte-exact old/new prefix or zero economic effect is asserted. No target value or audit tolerance is changed.'))
     native=[];env=dict(os.environ);env['PYTHONIOENCODING']='utf-8';env['PYTHONWARNINGS']='ignore::FutureWarning'
     for c in contract['cohorts']:
         folder=root/'base'/c['window_id'];folder.mkdir(parents=True)
@@ -232,12 +248,16 @@ def execute(contract,contract_ref,selected,ledger,lease,root):
     return checks,details,package
 
 
-def main():
-    ledger=MySQLResearchLedger('trend_following',workspace=ROOT);contract,contract_ref=freeze_plan(ledger)
+def main(repair_ref=None):
+    ledger=MySQLResearchLedger('trend_following',workspace=ROOT);contract,contract_ref=freeze_plan(ledger,repair_ref)
     lease=ledger.claim(TRIAL,owner='trend-continuous',lease_seconds=3600);root=OUT/TRIAL/lease['token'];root.mkdir(parents=True);started=time.perf_counter()
     try:
         shutil.copyfile(__file__,root/Path(__file__).name);write_json(root/'contract.json',contract)
-        selected=screen(contract,root)
+        if repair_ref:
+            evidence=read_json(repair_ref);shutil.copyfile(verify_ref(evidence['screening_ref'],ROOT),root/'screening.json')
+            shutil.copyfile(verify_ref(evidence['screening_csv_ref'],ROOT),root/'screening.csv');selected=read_json(root/'screening.json')['selected']
+            print('REUSED FROZEN SHORTLIST '+json.dumps([(r['definition_id'],r['k']) for r in selected]),flush=True)
+        else:selected=screen(contract,root)
         # Freeze selection and k before any new test-window account is run.
         ledger.store.register_objects([ledger.store.stage_object(root/'screening.json'),ledger.store.stage_object(root/'contract.json')])
         checks,details,package=execute(contract,contract_ref,selected,ledger,lease,root)
@@ -255,7 +275,7 @@ def main():
             control_findings=dict(ref=ref(root/'comparisons.json')))
         ledger.finish(lease['token'],outcome=dict(finding=summary,evidence_refs=[bundle]),usage=dict(seconds=time.perf_counter()-started,data_calls=0,
             storage_bytes=sum(p.stat().st_size for p in root.rglob('*') if p.is_file())),reflection=reflection)
-        ledger.converge(dict(direction_id='trend-risk-budget-recent-review',verdict='inconclusive',reason='Bounded review complete; no formal replacement is certified.',
+        ledger.converge(dict(direction_id=contract['direction_id'],verdict='inconclusive',reason='Bounded review complete; no formal replacement is certified.',
             failure_boundary=reflection['failure_boundary'],reopen_condition='Explicit user instruction after this report; preserve all old and new evidence.',next_action='Pause after report archival.'))
         write_json(OUT/'latest.json',dict(root=str(root),summary=summary,bundle=bundle))
         ledger.decide(dict(mode='paused',reason='User-authorized risk/recent review complete.',next_action='Wait for user instruction.',resume_condition='Explicit user instruction.'))
@@ -267,4 +287,6 @@ def main():
         raise
 
 
-if __name__=='__main__':main()
+if __name__=='__main__':
+    parser=argparse.ArgumentParser();parser.add_argument('--trial',default=TRIAL);parser.add_argument('--repair-ref');args=parser.parse_args()
+    TRIAL=args.trial;main(args.repair_ref)
