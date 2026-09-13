@@ -10,6 +10,33 @@ from quant_research.core.experiment import EvidenceError
 from test_continuity import setup_case, trial, reflection
 
 
+def test_unlimited_revision_preserves_usage_and_records_new_consumption(tmp_path):
+    from test_continuity import direction
+    from quant_research.continuity.contracts import validate_mandate
+    ledger, mandate, dates = setup_case(tmp_path)
+    # Represent a lane that has already exhausted all five resource limits.
+    ledger._change('fixture_usage', {}, lambda s: s['used'].update(mandate['budget']))
+    before = ledger.status()['state']
+    mandate['budget'] = dict.fromkeys(mandate['budget'])
+    authorization = tmp_path/'authorization.json'; write_json(authorization, {'fixture': 'remove resource caps'})
+    ledger.revise({'mandate': mandate, 'reason': 'explicit resource cap removal',
+                   'authorization_ref': {'path': str(authorization), 'sha256': file_hash(authorization)}})
+    assert ledger.status()['state']['used'] == before['used']
+    assert ledger.mandate(ledger.status()['state'])['statistics'] == ledger.mandate(before)['statistics']
+    ledger.direction(direction('D2'))
+    ledger.decide({'mode': 'focused', 'direction_id': 'D2', 'reason': 'fixture', 'next_action': 'plan'})
+    p = trial(ledger, dates, kind='diagnostic'); p.update(direction_id='D2', diagnostic_question='usage accounting')
+    ledger.plan(p); token = ledger.claim('T1', owner='test')['token']
+    ledger.finish(token, outcome={'finding': {}, 'evidence_refs': p['data_refs']},
+                  usage={'seconds': 1001, 'data_calls': 11, 'storage_bytes': 100000001}, reflection=reflection())
+    after = ledger.status()['state']
+    assert all(after['used'][k] > before['used'][k] for k in before['used'])
+    assert after['mode'] == 'focused'
+    assert ledger.handoff(compact=True)['budget_remaining'] == mandate['budget']
+    invalid = deepcopy(mandate); del invalid['budget']['seconds']
+    with pytest.raises(EvidenceError, match='missing budget'): validate_mandate(invalid, tmp_path)
+
+
 def test_allocations_and_retries_preserve_total_and_legacy(tmp_path):
     ledger, mandate, dates = setup_case(tmp_path)
     mandate['plan_allocation'] = {'engineering': 1, 'research': 19}

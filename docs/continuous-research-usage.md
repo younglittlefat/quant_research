@@ -7,7 +7,7 @@
 ## 工作阶段、检查与恢复
 
 - 新真实计划必须提供 `stage`：`source_check`、`base_reconciliation`、`recovery_acceptance` 属工程；`development`、`candidate_evaluation`、`confirmation` 属研究。候选／控制 provider 不能放入工程计划。开发研究同样冻结 Experiment、provider、数据与选题卡，不能利用 diagnostic 绕开历史查重。
-- `budget.trials` 仍统计全部计划。可选 `plan_allocation` 在总額内分配 `engineering/research` 上限；attempt、计算、数据、存储及确认限制仍共用。版本修订保留旧消耗，没有分类证据的旧计划保守占用子额度。补分类不退款、不重置总数。
+- `used` 记录全部资源用量。`budget` 的五个必填字段（trials、attempts、seconds、data_calls、storage_bytes）可显式设为 `null`，表示该资源不设硬上限；handoff对应余额也为 `null`。数值上限仍按原规则执行，单次资源预留／实际用量仍须填写。可选 `plan_allocation` 单独限制工程／研究计划数；移除总计划上限时若也不需要子额度，应删除该字段。统计确认限制由 `statistics.max_confirmations` 独立管理，不随资源上限取消。版本修订保留旧消耗和历史，不重置总数。两lane本次授权见[资源限制调整](resource-limits-removed.md)。
 - 真实研究的 `selection_card` 包含 `history_refs/history_application/mechanism_difference/data_availability/matched_controls/observations/active_risk_assumptions/effect_threshold/power_method/falsifier/stop_condition`；`effect_threshold` 必须等于 mandate 的最低年化改善门槛，匹配控制以 `controls` provider 字典冻结。经济新颖性仍需读原文判断。
 - `research preflight --lane LANE` 只读核对运行环境、代码和 Base。`research source-preflight --lane LANE --input request.json` 接受冻结 provider 与准备请求，返回来源回执；它只读取已有输入。真实 provider 有未解释的执行输入缺口时，通用执行入口在账户计算前拒绝。需要网络的数据补录必须另行预注册。
 - `research run-sources --lane LANE --input trial.json` 执行已登记的 `source_check`。计划的 `source_requests` 每项声明 `id/url/expected`（pdf 或 html）；费用来自该计划预留。每个响应单独留回执，一个失败不丢失已取得对象，但依赖它的回测仍阻塞。接口授权不能由下载成功或 8000 积分数值替代。

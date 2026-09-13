@@ -21,7 +21,7 @@ from quant_research.core.experiment import EvidenceError
 PROVIDER = Path(__file__).resolve().parents[1]/'examples/continuous_provider.py'
 
 
-def setup_case(root, *, start='2024-01-02', periods=100, qualification=True, min_sessions=30):
+def setup_case(root, *, start='2024-01-02', periods=100, qualification=True, min_sessions=30, unlimited=False):
     root.mkdir(parents=True, exist_ok=True)
     days = pd.bdate_range(start, periods=periods)
     x = np.arange(periods)
@@ -41,6 +41,7 @@ def setup_case(root, *, start='2024-01-02', periods=100, qualification=True, min
         'statistics':{'block_sessions':5,'bootstrap_draws':200,'min_sessions':min_sessions,'max_confirmations':2,'alpha':.05},
         'budget':{'trials':20,'attempts':30,'seconds':1000,'data_calls':10,'storage_bytes':100000000},
         'history_note':'Known published history imported; unrecorded old attempts unknown'}
+    if unlimited: mandate['budget'] = dict.fromkeys(mandate['budget'])
     if qualification: mandate['qualification'] = {**deepcopy(provider),'function':'qualify','config':{}}
     ledger = ResearchLedger(root/'lane.sqlite', workspace=root); ledger.create(mandate)
     ledger.direction(direction())
@@ -318,8 +319,9 @@ def test_external_history_updates_round_and_blocks_hidden_repeat(tmp_path):
     with pytest.raises(EvidenceError,match='already recorded'):ledger.import_history(payload)
 
 
-def test_abandoned_confirmations_consume_global_budget(tmp_path):
-    ledger,_,dates=setup_case(tmp_path);replay_local(ledger,trial(ledger,dates))
+@pytest.mark.parametrize('unlimited', [False, True])
+def test_abandoned_confirmations_consume_global_budget(tmp_path, unlimited):
+    ledger,_,dates=setup_case(tmp_path, unlimited=unlimited);replay_local(ledger,trial(ledger,dates))
     parent=ledger.status()['state']['trials']['T1']
     contract=tmp_path/'contract.json';write_json(contract,{'source':'fixture future input'})
     for i in range(3):
