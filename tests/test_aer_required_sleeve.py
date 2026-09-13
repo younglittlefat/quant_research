@@ -66,9 +66,14 @@ def test_empty_control_sleeve_blocks_power_and_return_summaries(tmp_path, monkey
         'details': {'receipt': pd.DataFrame({'formation_date': index})}})
     monkeypatch.setattr(evaluator, 'target_activity', lambda *args: {'target_interventions_passed': True, 'interventions': 20})
     providers = {r: {**deepcopy(plan['candidate']), 'strategy_id': r} for r in ['deployed', 'information', 'control']}
-    monkeypatch.setattr(evaluator, 'account_request', lambda request, provider, *args: {'role': provider['strategy_id']})
+    monkeypatch.setattr(evaluator, 'account_request', lambda request, provider, prepared, cost, delay:
+        {'role': provider['strategy_id'], 'cost': cost, 'delay': delay})
+    executed = {}
     def execute(*args, **kwargs):
         assert not unaffordable, 'Capital feasibility must stop before any account'
+        identity = args[4]
+        assert identity['cost'] == kwargs['cost'] and identity['delay'] == kwargs['delay']
+        executed[args[3]] = {'cost_multiple': kwargs['cost'], 'delay_sessions': kwargs['delay']}
         return {}, {'account_id': args[3]}
     monkeypatch.setattr(evaluator, 'execute_account', execute)
     class FixtureRunStore:
@@ -89,6 +94,12 @@ def test_empty_control_sleeve_blocks_power_and_return_summaries(tmp_path, monkey
     assert result['stop_stage'] == ('required_sleeve_feasibility' if unaffordable else 'required_sleeve_participation')
     assert not result['full_candidate_replay_allowed'] and result['candidate_full_return'] is None
     assert result['gates'] == {} and summaries == {}
+    recorded = result['execution_scenarios']['completed_accounts']
+    assert len(recorded) == (0 if unaffordable else 6)
+    for key, row in recorded.items():
+        assert {k: v for k, v in row.items() if k != 'account_id'} == executed[row['account_id']]
+        assert row['delay_sessions'] == 1
+        assert row['cost_multiple'] == (4. if key.endswith(':cost') else 1.)
     if not unaffordable: assert not result['required_sleeve_participation']['control:normal']['passed']
     state = ledger.status()['state']; assert state['lease'] is None and state['mode'] == 'broad_search'
     assert state['trials']['T1']['outcome']['finding']['status'] == 'blocked_qualification'

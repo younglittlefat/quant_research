@@ -52,6 +52,8 @@ def test_target_precheck_uses_the_actual_ledger_insufficient_sample_state(tmp_pa
         result, _, metrics, _ = module.evaluate(ledger, ledger.workspace, out, m, providers, plan, 'control')
         assert result['status'] == 'insufficient_effective_sample' and result['stop_stage'] == 'target_activity'
         assert result['development_accounts'] == 0 and not result['full_candidate_replay_allowed'] and metrics == {}
+        assert result['execution_scenarios']['completed_accounts'] == {}
+        assert result['execution_scenarios']['planned']['cost'] == {'cost_multiple': 4., 'delay_sessions': 1}
     state = ledger.status()['state']
     assert state['lease'] is None
     assert state['trials']['T1']['status'] == 'completed'

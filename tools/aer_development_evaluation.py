@@ -115,6 +115,14 @@ def evaluate(ledger, root, out, mandate, providers, plan, control):
     token = ledger.claim(plan['trial_id'], owner='primary-agent-aer-development', lease_seconds=900)['token']
     started = time.perf_counter(); finished = False
     try:
+        # The development power family changes fees only. Record the exact
+        # requests so a cost-only result cannot be described as a delay test.
+        scenarios = {name: {'cost_multiple': cost, 'delay_sessions': delay}
+                     for name, (cost, delay) in variants(mandate['execution']).items()
+                     if name in ['normal', 'cost']}
+        scenario_receipt = {'planned': scenarios, 'completed_accounts': {},
+            'configured_stress_delay_sessions': mandate['execution']['stress_delay_sessions'],
+            'scope': 'Development normal and cost-only comparisons. Separate delay and combined cost/delay stress are not executed here; later qualification requirements remain necessary.'}
         request = {'lane': mandate['lane'], 'window': plan['window'], 'execution': mandate['execution'],
                    'constraints': mandate['constraints'], 'experiment': plan['experiment'],
                    'data_refs': plan['data_refs'], 'runtime': runtime_identity()}
@@ -143,13 +151,15 @@ def evaluate(ledger, root, out, mandate, providers, plan, control):
             store = RunStore(out/'run')
             for role, p in prepared.items():
                 for variant in ['normal', 'cost']:
-                    cost, delay = variants(mandate['execution'])[variant]
+                    scenario = scenarios[variant]
+                    cost, delay = scenario['cost_multiple'], scenario['delay_sessions']
                     identity = account_request(request, providers[role], p, cost, delay)
                     account_id = canonical_hash(identity); key = role+':'+variant
                     _, refs[key] = execute_account(p['adapter'], store, store, account_id, identity,
                         p['targets'], p['details'], cost=cost, delay=delay, withdrawal=False)
                     tables[key], _ = store.load_account(account_id, identity, required=True)
                     audits[key] = prepared['deployed']['adapter'].audit(tables[key], p['targets'], cost)
+                    scenario_receipt['completed_accounts'][key] = {**scenario, 'account_id': account_id}
             implementation = {role+':'+variant: required_sleeve_participation(prepared[role]['targets'], tables[role+':'+variant], codes)
                 for role, codes in required.items() for variant in ['normal', 'cost']}
             if all(row['passed'] for row in implementation.values()):
@@ -168,7 +178,9 @@ def evaluate(ledger, root, out, mandate, providers, plan, control):
         write_json(out/'required-sleeve-feasibility.json', feasibility)
         write_json(out/'required-sleeve-participation.json', implementation)
         write_json(out/'development-metrics.json', development); write_json(out/'development-review.json', review)
+        write_json(out/'execution-scenarios.json', scenario_receipt)
         result = {'status': status, 'target_activity': activity, 'gates': gates, 'development_accounts': len(refs),
+            'execution_scenarios': scenario_receipt,
             'required_sleeve_participation': implementation,
             'required_sleeve_feasibility': feasibility,
             'stop_stage': None if passed else ('required_sleeve_feasibility' if feasibility_failed else 'required_sleeve_participation' if implementation_failed else 'native_development' if can_run else 'target_activity'),
