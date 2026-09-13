@@ -63,7 +63,7 @@ def collect():
     write_json(OUT/'search-summary.json', {'queries': summary, 'central_unchanged': True, 'candidate_designed': False})
 
 
-def exact():
+def exact(*, max_documents=100):
     s = CentralStore(); l = MySQLResearchLedger('adaptive_etf_rotation', workspace=ROOT)
     before = read_json(OUT/'lane-before.json')
     assert l.status() == before and not (OUT/'exact-review.json').exists()
@@ -85,7 +85,7 @@ def exact():
             entry['queries'][query] = occurrences({'mechanism': direction['mechanism'],
                 'experiment': trial.get('experiment'), 'memory_application': trial.get('memory_application'),
                 'finding': trial.get('outcome', {}).get('finding')}, query)
-    assert len(specs) <= 100
+    assert len(specs) <= max_documents
     docs = []; size = 0
     for i, ((run, logical, expected_sha), queries) in enumerate(specs.items()):
         with s.connection() as connection, connection.cursor() as cursor:
