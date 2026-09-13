@@ -1,5 +1,7 @@
 # 趋势 lane 的回测资金与证据
 
+2026-09-13：旧1万元Base、候选18及cohort19已正式退役为历史资金口径，不参与当前排名或替代判断；失败17继续保留。当前10万元结果入口、旧证据索引及可恢复副本清理见[退役登记](../reports/trend-10k-retirement-v1/README.md)。共享来源和原生函数仍可作为10万元研究依赖。
+
 标准回测使用人民币100,000元和空仓。唯一资金配置是 `src/quant_research/data/trend_backtest.json`，由 `lanes.capital` 读取；趋势 CLI 默认、ETF 适配器、原生每日策略回放、对照、独立账户审计、归因和账户身份都使用声明本金。其他 lane 的资金合同保持原值。
 
 `D:/git/backtesting/.worktrees/trend-capital-100k/config/trend_backtest_capital.json` 是旧工程的配置投影；资金执行验收逐字段核对两处配置。实际每日策略从隔离归档的函数、配置和行情运行，新账户资金及实际持仓进入每日决策；独立审计检查资金与执行合同一致。这里的10万元不改变生产账户资金。

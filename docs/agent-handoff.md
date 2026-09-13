@@ -1,5 +1,7 @@
 # 研究速查与接手入口
 
+2026-09-13 最新：旧1万元Base、候选18、cohort19退役为历史资金口径，退出当前排名与替代判断；失败17、原账户与NAS证据保留，共享来源／原生函数不退役。当前34578行完整索引均为10万元，无旧本金混入。恢复先查中心与[退役登记](../reports/trend-10k-retirement-v1/README.md)。此前已按用户授权移除trend_following及adaptive_etf_rotation的内部资源上限，used和统计确认限制保留；trend_following继续暂停，等待用户指令。
+
 2026-09-13 最新暂停交接：用户授权的第1、2步已完成，见[同风险筛选与近一年／两年结果](../reports/trend-risk-recent-v1/README.md)。209项完整ETF定义固定选出I28-B01、I35-B02、I40-02，以约31.5%仓位在独立10万元账户检验；84账户全部通过NAS恢复复审。收益与回撤改善，但波动／现金／同仓位等权门槛仍有失败，18条缩放路径仅2条通过本轮门槛、0个代表全部通过、正式替代资格0。54失败及资源消耗、54B登记前错误和54C修复证据全部保留；没有新增来源调用或上调预算。中心trend_following已暂停，无lease、待执行试验或待补反思，等待用户指令。恢复先查中心handoff与历史；低仓位等权仅为控制线索，不是获准部署策略。下文保留此前任务记录。
 
 2026-09-13 最终结案：678项历史定义／17个独立现金起账窗口／三路径的34,578个结果位置全部有记录；32,077条账户路径审计通过，2,199条来源缺证、163条审计拒绝、72条原特征或执行链错误、67条执行模型不支持，受阻收益均为N/A。335个定义具有完整51条路径，全部17窗口普通四项门槛通过数为0，正式资格0。早期46F、T42批次48、近期50和特殊52C均已复盘；最终53完成NAS归档及从D:/git/backtesting无worktree PYTHONPATH的CLI哈希回读。中心trend_following已paused、无lease、无待执行试验；实际恢复仍先读中心handoff。入口为[最终复盘](../reports/trend-history-capital-v1/final-review.md)、[全部路径](../reports/trend-history-capital-v1/definition-cohort-path-index.csv)及[最终交接投影](../reports/trend-history-capital-v1/final-handoff.json)，主归档a991d99fdac57d8f234b4cdd97cc5bd112e92c0fa1635a1ad5276acfc8577847。
