@@ -98,3 +98,8 @@ qualify(request)接收账户目录/引用、审计和对比，返回checks及lim
 资源监测存在轮询延迟，不是操作系统资源/网络沙箱；哈希和数据库不能阻止拥有全部管理权限者重造证据，也不隔离恶意provider。Git/归档提供外部身份。公开Python底层接口同样依赖可信研究者遵守协议。
 
 确认产生review_packet.json，真实合格状态最多为review_ready，fixture只能fixture_passed；deployment_allowed始终false。没有自动更新冠军、部署或发送消息。任务版本修改须有所有者已覆盖的授权证据，不能自我降低标准毕业。
+
+
+## 2026-09-15 耗时与效率要求
+
+新启动/恢复任务按 [研究效率与耗时记录纪律](research-efficiency-discipline.md) 开始任务总历时和阶段日志。资源硬上限仍取消，失败与旧扣账不重置；计时与预算账分列。历史诊断和新经济机制分列，不用账户/窗口/重试充策略数量。
