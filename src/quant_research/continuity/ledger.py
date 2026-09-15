@@ -171,6 +171,10 @@ class ResearchLedger:
         require(payload['data_status'] in ['available', 'backfillable', 'unavailable'], 'unknown data readiness')
         def change(s):
             require(s['mode'] not in ['closed', 'review_ready', 'fixture_passed'], 'research is terminal')
+            if self.mandate(s).get('efficiency_policy', {}).get('require_feasibility'):
+                from ..adapters.admission import assess_feasibility
+                assessed = assess_feasibility(payload.get('feasibility', {}), workspace=self.workspace)
+                require(assessed['decision'] != 'stop', 'stopped feasibility cannot open a direction')
             require(payload['direction_id'] not in s['directions'], 'direction exists; converge or introduce an explicit new direction')
             scope = payload['scope']; bounds = self.mandate(s)['constraints']
             required(scope, ['assets', 'holding_sessions', 'max_gross', 'tushare_points'])
@@ -252,6 +256,12 @@ class ResearchLedger:
             require(not any(t['status'] in ['planned', 'retryable', 'running'] for t in s['trials'].values()), 'single-agent protocol has one unresolved trial')
             require(not any(reflection_pending(t) for t in s['trials'].values()), 'record the previous economic reflection before planning')
             m = self.mandate(s); d = s['directions'][payload['direction_id']]
+            if m.get('efficiency_policy', {}).get('require_feasibility'):
+                from ..adapters.admission import assess_feasibility
+                assessed = assess_feasibility(payload.get('feasibility', d.get('feasibility', {})), workspace=self.workspace)
+                require(assessed['decision'] != 'stop', 'stopped feasibility cannot schedule work')
+                if payload.get('stage') not in ['source_check', 'base_reconciliation', 'recovery_acceptance']:
+                    require(assessed['decision'] == 'proceed_historical', 'probe-only inputs cannot run candidate research')
             classified = classify(payload, m)
             stage = classified['stage']
             self._preflight(s)

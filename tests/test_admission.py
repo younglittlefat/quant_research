@@ -33,6 +33,8 @@ def test_completed_checkpoint_never_succeeds_with_missing_evidence(tmp_path, dam
         write_json(folder/'manifest.json',manifest)
     write_json(tmp_path/'fixture/items/fixture-1/result.json',{'plan_id':canonical_hash(plan),'accounts':refs,'status':'completed'})
     with pytest.raises(EvidenceError):run_campaign(adapter,tmp_path)
+    delivery = read_json(tmp_path/'fixture/delivery-summary.json')
+    assert delivery['planned'] == 1 and delivery['completed'] == 0
 
 
 def test_new_campaign_direct_call_cannot_bypass_memory(tmp_path):

@@ -30,8 +30,10 @@ def seal(ledger, token, root, *, kind, result, usage, reflection, artifact_ref=N
 def diagnostic_finish(ledger, token, root, *, outcome, usage, reflection):
     outcome, usage, reflection = map(persistent_value, (outcome, usage, reflection))
     for ref in outcome['evidence_refs']: verify_ref(ref, ledger.workspace)
-    seal(ledger, token, root, kind='diagnostic', result=outcome, usage=usage, reflection=reflection)
-    return ledger.finish(token, outcome=outcome, usage=usage, reflection=reflection)
+    operations = RunStore(Path(root).parent/'_operations'/Path(root).name)
+    with operations.timed('archive_publish'):
+        seal(ledger, token, root, kind='diagnostic', result=outcome, usage=usage, reflection=reflection)
+        return ledger.finish(token, outcome=outcome, usage=usage, reflection=reflection)
 
 
 def anchored(ledger, state, trial_id):

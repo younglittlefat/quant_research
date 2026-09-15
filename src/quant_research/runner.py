@@ -12,7 +12,8 @@ from .adapters.admission import admit_research
 
 def code_identity():
     root=Path(__file__).parent
-    return {str(p.relative_to(root)).replace('\\','/'):file_hash(p) for p in sorted(root.rglob('*.py')) if '__pycache__' not in str(p)}
+    return {str(p.relative_to(root)).replace('\\','/'):file_hash(p) for p in sorted(root.rglob('*'))
+            if p.is_file() and p.suffix in ('.py', '.json') and '__pycache__' not in str(p)}
 
 
 def frame_identity(frame):
@@ -84,11 +85,38 @@ def execute_account(adapter, cache, events, account_id, identity, targets, detai
     reference={'account_id':account_id,'identity':identity,'audit':audit,
                'manifest_sha256':file_hash(cache.root/'accounts'/account_id/'manifest.json'),
                'reused':origin!='computed','cache_origin':origin}
+    events.event('account_result', account_id=account_id, cache_origin=origin,
+                 new_accounts=int(origin == 'computed'), reused_accounts=int(origin != 'computed'))
     # Keep FIRE's withdrawal columns too; this tiny daily table is the evaluation contract.
     return {'daily_equity':tables['daily_equity']},reference
 
 
-def run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None):
+def run_campaign(adapter, root, **options):
+    """Always retain the original delivery denominator, including interrupted items."""
+    error = None
+    validated = set()
+    try:
+        return _run_campaign(adapter, root, _validated=validated, **options)
+    except BaseException as exc:
+        error = type(exc).__name__
+        raise
+    finally:
+        folder = Path(root)/adapter.lane
+        if (folder/'plan.json').exists():
+            frozen_plan = read_json(folder/'plan.json')
+            rows = []
+            for item in frozen_plan['experiments']:
+                result_path = folder/'items'/item['item_id']/'result.json'
+                result = read_json(result_path) if result_path.exists() else None
+                valid = item['item_id'] in validated
+                rows.append({'item_id': item['item_id'], 'status': 'completed' if valid else 'not_delivered',
+                             'reason': None if valid else error or 'limit_or_incomplete',
+                             'result_path': str(result_path) if valid else None})
+            write_json(folder/'delivery-summary.json', {'planned': len(rows),
+                'completed': sum(r['status'] == 'completed' for r in rows), 'items': rows})
+
+
+def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,feasibility=None,_validated=None):
     store=RunStore(Path(root)/adapter.lane)
     jobs=getattr(adapter,'account_jobs',None)
     if jobs is None:
@@ -104,6 +132,12 @@ def run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None):
           'quota':validate_campaign(adapter.specs,minimum=1,maximum=max(25,len(adapter.specs))),'source_identities':adapter.sources,'code_files':code_identity(),
           'initial_cash':adapter.initial_cash,'statistical_plan':{'block_sessions':20,'bootstrap_draws':2000,'seed':731,'holm_family':len(designs),'historical_sample_reused':True},
           'roles':[j[0] for j in jobs]}
+    if feasibility is not None:
+        from .adapters.admission import assess_feasibility
+        plan['feasibility'] = {key: assess_feasibility(value) for key, value in feasibility.items()}
+        if set(plan['feasibility']) != {e.item_id for e in adapter.specs} or any(
+                c['decision'] != 'proceed_historical' for c in plan['feasibility'].values()):
+            raise EvidenceError('research_feasibility', 'campaign needs ready inputs for every frozen item')
     if hasattr(adapter,'research_policy'):
         plan['research_policy']=adapter.research_policy
         plan['account_jobs']=jobs
@@ -138,7 +172,9 @@ def run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None):
                 manifest_path=cache.root/'accounts'/ref['account_id']/'manifest.json'
                 if ref.get('manifest_sha256')!=file_hash(manifest_path):
                     raise EvidenceError('persistence','completed account manifest changed',item=experiment.item_id,role=name)
-            results.append(existing);print(experiment.item_id,'verified checkpoint',flush=True);continue
+            results.append(existing)
+            if _validated is not None: _validated.add(experiment.item_id)
+            print(experiment.item_id,'verified checkpoint',flush=True);continue
         target_sets={}
         with store.timed('target_preflight',item=experiment.item_id):
             for name,direction in directions.items():
@@ -154,13 +190,21 @@ def run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None):
         write_json(item_dir/'admission.json',{'status':'passed','interventions':interventions,'source_identities':adapter.sources,'design_hash':experiment.design_hash,'source_min':int(details['receipt'].source_qualified.min()),'feasibility':feasibility,'return_observed':False})
         accounts={};refs={}
         if computation_files is None:computation_files=computation_identity(adapter)
+        from .adapters.research_efficiency import workload_rows
+        def identify(targets, target_details, cost, delay, withdrawal):
+            identity = account_identity(adapter, targets, target_details, cost=cost, delay=delay,
+                                        withdrawal=withdrawal, computation_files=computation_files)
+            return identity, canonical_hash(identity)
+        workload = workload_rows(adapter.lane, experiment.item_id, target_sets, jobs, identify)
+        RunStore(item_dir).freeze('workload.json', workload)
         for role,target_key,cost,delay,withdrawal in jobs:
             targets,target_details=target_sets[target_key]
             identity=account_identity(adapter,targets,target_details,cost=cost,delay=delay,withdrawal=withdrawal,computation_files=computation_files)
             account_id=canonical_hash(identity)
-            with store.timed('account',item=experiment.item_id,role=role,account_id=account_id):
+            with store.timed('account',item=experiment.item_id,role=role,account_id=account_id) as counters:
                 accounts[role],refs[role]=execute_account(adapter,cache,store,account_id,identity,targets,target_details,
                     cost=cost,delay=delay,withdrawal=withdrawal,shared_cache=account_cache)
+                counters.update(new_accounts=int(not refs[role]['reused']), reused_accounts=int(refs[role]['reused']))
             print(experiment.item_id,role,'readback' if refs[role]['reused'] else 'replayed',flush=True)
         comparison=paired_metrics(daily(accounts['candidate']),daily(accounts['control']))
         cost_comparison=paired_metrics(daily(accounts['candidate_cost']),daily(accounts['control_cost']))
@@ -180,7 +224,13 @@ def run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None):
                 frame=accounts[role]['daily_equity']
                 result['household'][role]={'withdrawal_cny':float(frame.withdrawal_cny.sum()),'unmet_withdrawal_cny':float(frame.unmet_withdrawal_cny.sum()),'forced_sales':int(frame.forced_sale_count.sum()),'reserve_breaches':int(frame.reserve_breach.sum()),'terminal_nav':float(frame.nav_cny.iloc[-1]),'total_wealth':float(frame.total_wealth_cny.iloc[-1])}
         write_json(item_dir/'result.json',result)
+        write_json(item_dir/'delivery.json', {'planned_roles': plan['roles'], 'completed_roles': list(refs),
+                                            'missing_roles': sorted(set(plan['roles'])-set(refs)),
+                                            'unique_accounts': len({r['account_id'] for r in refs.values()})})
+        store.event('research_delivery', item_id=experiment.item_id, status='completed')
+        store.event('evidence_available', item_id=experiment.item_id, evidence_path=str(item_dir/'result.json'))
         results.append(result)
+        if _validated is not None: _validated.add(experiment.item_id)
         write_json(store.root/'progress.json',{'requested':len(designs),'completed':len(results),'status':'incomplete','elapsed_seconds':time.perf_counter()-start})
         store.event('research_item_completed',item=experiment.item_id,elapsed_seconds=result['elapsed_seconds'])
         print(experiment.item_id,'research completed',flush=True)

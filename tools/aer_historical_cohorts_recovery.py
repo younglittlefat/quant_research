@@ -11,7 +11,7 @@ import traceback
 import numpy as np
 import pandas as pd
 from quant_research.adapters.central import CentralStore
-from quant_research.adapters.storage import read_json, write_json, file_hash, RunStore, Snapshot
+from quant_research.adapters.storage import read_json, write_json, file_hash, RunStore, Snapshot, ResearchTiming, timing_context
 from quant_research.continuity.central_ledger import MySQLResearchLedger
 from quant_research.continuity.contracts import verify_ref, runtime_identity
 from quant_research.continuity.execution import prepare, account_request, variants
@@ -32,17 +32,8 @@ def ref(path):
 
 @contextmanager
 def timed(stage,**fields):
-    begin=time.perf_counter(); OUT.mkdir(exist_ok=True,parents=True)
-    row={'stage':stage,**fields,'started_at':datetime.now(timezone.utc).isoformat()}
-    try:
+    with RunStore(OUT).timed(stage, **fields):
         yield
-        row['status']='completed'
-    except Exception as e:
-        row.update(status='failed',error=str(e)); raise
-    finally:
-        row.update(seconds=time.perf_counter()-begin,finished_at=datetime.now(timezone.utc).isoformat())
-        with (OUT/'timing.jsonl').open('a',encoding='utf-8') as f: f.write(json.dumps(row,ensure_ascii=False)+'\n')
-        print(json.dumps(row,ensure_ascii=False),flush=True)
 
 def preflight():
     assert not (PREP/'protocol.json').exists()
@@ -167,19 +158,27 @@ def economic_key(p):
         'session':{k:frame_identity(v) if isinstance(v,pd.DataFrame) else v for k,v in getattr(a,'session',{}).items()}})
 
 def run():
+    import uuid
+    clock = ResearchTiming(OUT.parent/'_operations'/(OUT.name+'-'+uuid.uuid4().hex+'.jsonl'),
+                           run_id=timing_context().get('run_id', TRIAL), lane='adaptive_etf_rotation', trial_id=TRIAL)
+    clock.start_task()
+    status = 'failed'
+    try:
+        with clock.stage('historical_batch'), Snapshot.reuse_scope():
+            result = _run()
+        status = 'completed'
+        return result
+    finally:
+        clock.finish_task(status)
+
+
+def _run():
     protocol=read_json(PREP/'protocol.json'); l=MySQLResearchLedger('adaptive_etf_rotation',workspace=ROOT)
     assert protocol['driver_ref']['sha256']==file_hash(__file__)
     token=l.claim(TRIAL,owner='primary-agent-historical-cohorts',lease_seconds=3600)['token']
     write_json(OUT/'claim.json',{'token':token,'started_at':datetime.now(timezone.utc).isoformat()})
     start=time.perf_counter(); records=[]; errors=[]; bases={}; prepared_bases={}; snapshots={}
-    # Explicit per-batch snapshot cache; all input bytes copied and hashed before registration.
-    import quant_research.adapters.storage as storage
-    import quant_research.lanes.aer_actual as actual
-    def cached_snapshot(root,**kw):
-        key=str(Path(root).resolve())
-        if key not in snapshots: snapshots[key]=Snapshot(root,**kw)
-        return snapshots[key]
-    storage.Snapshot=cached_snapshot; actual.Snapshot=cached_snapshot
+    # The outer scope reuses verification without changing global provider classes.
     store=RunStore(OUT/'run')
     request={'lane':'adaptive_etf_rotation','window':FULL,'execution':protocol['execution'],
              'constraints':protocol['constraints'],'runtime':runtime_identity(),'data_refs':[]}

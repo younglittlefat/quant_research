@@ -2,6 +2,7 @@ import argparse
 from pathlib import Path
 import json
 import sys
+import uuid
 from .adapters.storage import write_json,read_json
 from .lanes.adapters import REGISTRY,Context,designs_for
 from .runner import run_campaign
@@ -22,6 +23,18 @@ def main():
         help='Explicit capital for a frozen historical contract; default trend_following=100000 CNY, other lanes=50000 CNY')
     run.add_argument('--reopening',type=Path,help='Item-keyed, evidence-hashed reopening contracts; no bypass flag')
     run.add_argument('--account-cache',type=Path,help='Explicit immutable shared cache; admission and readback remain mandatory')
+    run.add_argument('--feasibility', type=Path, help='Item-keyed return-blind readiness cards checked before loading market data')
+    run.add_argument('--task-id', help='Operational task identity; defaults to a new ID')
+    timing = sub.add_parser('timing', help='Start or finish the whole research task, including work outside replay')
+    timing.add_argument('action', choices=['start','finish'])
+    timing.add_argument('--path', type=Path, required=True); timing.add_argument('--run-id', required=True)
+    timing.add_argument('--lane', required=True); timing.add_argument('--status', default='completed')
+    efficiency = sub.add_parser('efficiency', help='Generate per-lane timing views from existing logs')
+    efficiency.add_argument('--logs', type=Path, nargs='+', required=True)
+    efficiency.add_argument('--out', type=Path, required=True); efficiency.add_argument('--expected-seconds', type=float)
+    feasibility = sub.add_parser('feasibility', help='Check a source/sample readiness judgement without computing returns')
+    feasibility.add_argument('--input', type=Path, required=True); feasibility.add_argument('--out', type=Path, required=True)
+    feasibility.add_argument('--workspace', type=Path, default=Path('.'))
     memory=sub.add_parser('memory',help='Search published mechanisms and failed layers across lanes')
     for option in ['query','mechanism','failure-layer','lane','formula-key','formula']:memory.add_argument('--'+option)
     memory.add_argument('--limit',type=int,default=10)
@@ -35,7 +48,22 @@ def main():
     args=p.parse_args()
     import os
     if args.offline: os.environ['QR_STORAGE_BACKEND']='offline'
-    if args.command=='storage':
+    if args.command == 'timing':
+        from .adapters.storage import ResearchTiming
+        timer = ResearchTiming(args.path, run_id=args.run_id, lane=args.lane)
+        timer.start_task() if args.action == 'start' else timer.finish_task(args.status)
+        print(json.dumps({'path': str(args.path), 'action': args.action}))
+    elif args.command == 'efficiency':
+        from .adapters.research_efficiency import summarize, export, efficiency_alerts
+        summary = summarize(args.logs, lanes=REGISTRY)
+        summary['alerts'] = efficiency_alerts(summary, expected_seconds=args.expected_seconds)
+        print(export(summary, args.out))
+    elif args.command == 'feasibility':
+        from .adapters.admission import assess_feasibility
+        result = assess_feasibility(read_json(args.input), workspace=args.workspace)
+        write_json(args.out, result)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif args.command=='storage':
         from .adapters.storage_cli import dispatch
         print(json.dumps(dispatch(args),ensure_ascii=False,indent=2,default=str))
     elif args.command=='research':
@@ -72,12 +100,48 @@ def main():
             (args.out/(lane+'.md')).write_text('\n'.join(lines),encoding='utf-8')
         print(f'{count} research designs written')
     else:
-        context=Context(args.snapshots,initial_cash=args.initial_cash)
-        lanes=list(REGISTRY) if args.lane=='all' else [args.lane]
-        for lane in lanes:
-            print('Preparing',lane,flush=True)
-            adapter=REGISTRY[lane](lane,context)
-            run_campaign(adapter,args.out,limit=args.limit,reopening=read_json(args.reopening) if args.reopening else None,account_cache=args.account_cache)
+        from .adapters.storage import ResearchTiming, Snapshot
+        from .adapters.research_efficiency import summarize, export
+        from .adapters.admission import assess_feasibility
+        import re
+        task_id = args.task_id or uuid.uuid4().hex
+        if not re.fullmatch(r'[A-Za-z0-9_-]+', task_id):
+            p.error('task-id must contain only letters, digits, underscore or hyphen')
+        clock_dir = args.out/'_timing'/task_id
+        timer = ResearchTiming(clock_dir/'task.jsonl', run_id=task_id, lane='cross_lane')
+        timer.start_task()
+        status = 'failed'
+        try:
+            with timer.activate(), Snapshot.reuse_scope():
+                cards = read_json(args.feasibility) if args.feasibility else None
+                if cards is not None:
+                    with timer.stage('feasibility'):
+                        for value in cards.values():
+                            if assess_feasibility(value)['decision'] != 'proceed_historical':
+                                raise ValueError('Complete inputs required before market preparation')
+                context=Context(args.snapshots,initial_cash=args.initial_cash)
+                lanes=list(REGISTRY) if args.lane=='all' else [args.lane]
+                for lane in lanes:
+                    lane_timer = ResearchTiming(clock_dir/(lane+'.jsonl'), run_id=task_id, lane=lane)
+                    lane_timer.start_task()
+                    lane_status = 'failed'
+                    try:
+                        with lane_timer.activate():
+                            with lane_timer.stage('input_prepare'):
+                                adapter=REGISTRY[lane](lane,context)
+                            lane_cards = {e.item_id:cards[e.item_id] for e in adapter.specs} if cards is not None else None
+                            with lane_timer.stage('research_batch'):
+                                run_campaign(adapter,args.out,limit=args.limit,
+                                    reopening=read_json(args.reopening) if args.reopening else None,
+                                    account_cache=args.account_cache, feasibility=lane_cards)
+                            lane_status = 'completed' if args.limit is None or args.limit >= len(adapter.specs) else 'partial'
+                    finally:
+                        lane_timer.finish_task(lane_status)
+                status = 'partial' if args.limit is not None and any(args.limit < len(designs_for(lane)) for lane in lanes) else 'completed'
+        finally:
+            timer.finish_task(status)
+            paths = list(clock_dir.glob('*.jsonl')) + list(args.out.glob('*/events-*.jsonl'))
+            export(summarize(paths, lanes=REGISTRY), clock_dir/'summary')
 
 
 if __name__=='__main__':main()

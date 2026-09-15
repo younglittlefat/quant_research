@@ -10,7 +10,7 @@ import zipfile
 import numpy as np
 import pandas as pd
 
-from quant_research.adapters.storage import RunStore, file_hash, read_json, write_json
+from quant_research.adapters.storage import RunStore, ResearchTiming, timing_context, file_hash, read_json, write_json
 from quant_research.continuity.central_ledger import MySQLResearchLedger
 from quant_research.continuity.contracts import require, verify_ref, runtime_identity
 from quant_research.core.evaluation import metrics
@@ -83,6 +83,18 @@ def pack(folder,destination,identity):
 
 
 def main(request_path):
+    request = read_json(request_path)
+    # Timing stays outside the immutable policy package.
+    clock = ResearchTiming(Path(request['result_path']).parent/'_operations'/
+                           (request['package_key']+'-'+str(os.getpid())+'.jsonl'),
+                           run_id=timing_context().get('run_id', request['trial_id']), lane='trend_following',
+                           trial_id=request['trial_id'])
+    # A parent batch owns the whole-task clock; policy workers record spans only.
+    with clock.stage('historical_policy', parent_mechanism=request['record']['definition_id']):
+        return _main(request_path)
+
+
+def _main(request_path):
     request=read_json(request_path)
     ledger=MySQLResearchLedger('trend_following',workspace=ROOT);state=central_operation(ledger.status)['state']
     lease=state['lease'];trial=state['trials'][request['trial_id']]

@@ -5,7 +5,7 @@ import time
 from .contracts import require
 from .publication import diagnostic_finish
 from ..adapters.source_requests import collect_sources
-from ..adapters.storage import file_hash, write_json
+from ..adapters.storage import file_hash, write_json, RunStore, timing_context
 
 
 def run_source_check(ledger, trial_id, *, owner='agent'):
@@ -15,8 +15,11 @@ def run_source_check(ledger, trial_id, *, owner='agent'):
     token=ledger.claim(trial_id,owner=owner)['token']
     root=ledger.path.parent/'runs'/trial_id/token; start=time.monotonic()
     try:
-        finding=collect_sources(trial['source_requests'],root,max_calls=trial['resources']['data_calls'],
-            max_seconds=trial['resources']['seconds'],max_bytes=max(0,trial['resources']['storage_bytes']-65536))
+        with RunStore(root).timed('source_requests', lane=state['lane'], run_id=timing_context().get('run_id', trial_id),
+                                  trial_id=trial_id, parent_mechanism=trial['direction_id']) as counters:
+            finding=collect_sources(trial['source_requests'],root,max_calls=trial['resources']['data_calls'],
+                max_seconds=trial['resources']['seconds'],max_bytes=max(0,trial['resources']['storage_bytes']-65536))
+            counters.update(requests=finding['calls'], pending=len(finding['pending']))
         path=root/'source-result.json';write_json(path,finding)
         ref={'path':str(path.resolve()),'sha256':file_hash(path)}
         refs=[ref,{'path':str((root/'source-receipts.json').resolve()),'sha256':file_hash(root/'source-receipts.json')}] if (root/'source-receipts.json').exists() else [ref]

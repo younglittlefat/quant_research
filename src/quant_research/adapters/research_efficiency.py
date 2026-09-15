@@ -1,0 +1,199 @@
+"""Read-only aggregation of task and legacy phase logs; no research decisions."""
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+import csv
+import json
+
+from .storage import read_json, write_json
+
+
+def union_seconds(intervals):
+    total = 0.0
+    end = None
+    for start, stop in sorted(intervals):
+        if stop < start:
+            continue
+        total += max(0.0, stop-max(start, end if end is not None else start))
+        end = max(stop, end if end is not None else stop)
+    return total
+
+
+def timestamp(value):
+    if value is None:
+        return None
+    try:
+        date = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except (ValueError, AttributeError):
+        return None
+    return date.timestamp() if date.tzinfo is not None else None
+
+
+def summarize(paths, *, lanes=()):
+    """Durations are inclusive work; coverage is a union of observed UTC intervals."""
+    records, incomplete, tasks, outcomes = [], [], defaultdict(list), defaultdict(list)
+    for path in sorted({Path(p).resolve() for p in paths}):
+        pending = {}
+        for line_number, line in enumerate(path.read_text(encoding='utf-8-sig').splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                incomplete.append({'source': str(path), 'line': line_number, 'reason': 'invalid_or_partial_json'})
+                continue
+            if row.get('event', '').startswith('task_'):
+                tasks[(row.get('lane', 'unknown'), row.get('run_id', str(path)))].append(row)
+                continue
+            event = row.get('event', row.get('phase'))
+            if event in ('account_result', 'research_delivery', 'evidence_available'):
+                outcomes[(row.get('lane', 'unknown'), row.get('run_id', str(path)))].append(row)
+                continue
+            stage = row.get('stage') or row.get('phase')
+            key = row.get('span_id') or (stage, row.get('item'), row.get('account_id'), row.get('role'))
+            if event == 'started':
+                if key in pending:
+                    incomplete.append({'source': str(path), 'reason': 'duplicate_start', 'record': pending[key]})
+                pending[key] = row
+                continue
+            if event not in ('finished', 'completed', 'failed'):
+                continue
+            start = pending.pop(key, {})
+            seconds = row.get('wall_seconds', row.get('elapsed_seconds'))
+            status = row.get('status', 'failed' if event == 'failed' else 'completed')
+            a = timestamp(row.get('started_at') or start.get('at') or start.get('started_at'))
+            b = timestamp(row.get('finished_at') or row.get('at'))
+            if a is not None and b is not None and b < a:
+                incomplete.append({'source': str(path), 'reason': 'clock_anomaly', 'span_id': row.get('span_id')})
+                a = b = None
+            records.append({'lane': row.get('lane', start.get('lane', 'unknown')),
+                            'run_id': row.get('run_id', start.get('run_id', str(path))),
+                            'trial_id': row.get('trial_id'), 'parent_mechanism': row.get('parent_mechanism') or row.get('item'),
+                            'stage': stage, 'span_id': row.get('span_id'), 'parent_span_id': row.get('parent_span_id'),
+                            'pid': row.get('pid'), 'status': status, 'wall_seconds': seconds,
+                            'comparison_key': row.get('comparison_key'), 'rework_reason': row.get('rework_reason'),
+                            'code_ref': row.get('code_ref'), 'input_ref': row.get('input_ref'),
+                            'cpu_seconds': row.get('cpu_seconds'), 'start': a, 'end': b,
+                            'account_id': row.get('account_id'), 'role': row.get('role'),
+                            'counters': row.get('counters', {}), 'source': str(path),
+                            'error_type': row.get('error_type') or (row['error'].get('type') if isinstance(row.get('error'), dict) else None)})
+        incomplete.extend({'source': str(path), 'reason': 'unclosed_span', 'record': r} for r in pending.values())
+    groups = defaultdict(list)
+    for row in records:
+        groups[(row['lane'], row['run_id'])].append(row)
+    overview, phases = [], []
+    for key in sorted(set(groups) | set(tasks) | set(outcomes)):
+        lane, run = key
+        rows = groups[key]
+        starts = [r for r in tasks[key] if r['event'] == 'task_started']
+        finishes = [r for r in tasks[key] if r['event'] == 'task_finished']
+        a = timestamp(starts[0]['at']) if len(starts) == 1 else None
+        b = timestamp(finishes[0]['at']) if len(finishes) == 1 else None
+        elapsed = b-a if a is not None and b is not None and b >= a else None
+        intervals = [(max(a, r['start']), min(b, r['end'])) for r in rows
+                     if elapsed is not None and r['start'] is not None and r['end'] is not None
+                     and r['end'] >= a and r['start'] <= b]
+        covered = union_seconds(intervals) if elapsed is not None else None
+        accounts = [r for r in outcomes[key] if r.get('event', r.get('phase')) == 'account_result']
+        deliveries = [r for r in outcomes[key] if r.get('event', r.get('phase')) == 'research_delivery']
+        evidence = [timestamp(r.get('at')) for r in outcomes[key]
+                    if r.get('event', r.get('phase')) == 'evidence_available']
+        evidence = [t for t in evidence if t is not None and a is not None and t >= a]
+        def account_count(name):
+            if accounts:
+                return sum(r.get(name, 0) for r in accounts)
+            values = [r['counters'][name] for r in rows if name in r['counters']]
+            return sum(values) if values else None
+        overview.append({'lane': lane, 'run_id': run,
+                         'status': finishes[0].get('status') if len(finishes) == 1 else 'unfinished_or_unknown',
+                         'task_wall_seconds': elapsed, 'covered_seconds': covered,
+                         'uncovered_seconds': max(0, elapsed-covered) if elapsed is not None else None,
+                         'coverage_fraction': covered/elapsed if elapsed else None,
+                         'completed_spans': len(rows), 'failed_spans': sum(r['status'] == 'failed' for r in rows),
+                         'new_accounts': account_count('new_accounts'),
+                         'reused_accounts': account_count('reused_accounts'),
+                         'first_comparable_evidence_seconds': min(evidence)-a if evidence else None,
+                         'delivered_mechanisms': len({r['item_id'] for r in deliveries if r.get('status') == 'completed'}),
+                         'blocked_mechanisms': len({r['item_id'] for r in deliveries if r.get('status') == 'blocked'}),
+                         'expected_seconds': starts[0].get('expected_seconds') if len(starts) == 1 else None,
+                         'new_mechanisms': starts[0].get('new_mechanisms') if len(starts) == 1 else None,
+                         'inherited_mechanisms': starts[0].get('inherited_mechanisms') if len(starts) == 1 else None,
+                         'task_clock_valid': elapsed is not None})
+        for stage in sorted({r['stage'] for r in rows}):
+            subset = [r for r in rows if r['stage'] == stage]
+            cpu = [r['cpu_seconds'] for r in subset if r['cpu_seconds'] is not None]
+            durations = [r['wall_seconds'] for r in subset if r['wall_seconds'] is not None]
+            phases.append({'lane': lane, 'run_id': run, 'stage': stage, 'calls': len(subset),
+                           'failed': sum(r['status'] == 'failed' for r in subset),
+                           'inclusive_work_seconds': sum(durations) if durations else None,
+                           'missing_duration_count': sum(r['wall_seconds'] is None for r in subset),
+                           'cpu_seconds': sum(cpu) if cpu else None,
+                           'missing_cpu_count': len(subset)-len(cpu)})
+    present = {r['lane'] for r in overview}
+    overview.extend({'lane': lane, 'run_id': None, 'status': 'no_observations', 'task_wall_seconds': None}
+                    for lane in lanes if lane not in present)
+    return {'schema': 1, 'overview': overview, 'phases': phases, 'attempts': records,
+            'incomplete': incomplete, 'outcomes': [r for group in outcomes.values() for r in group],
+            'scope': 'Observed tasks only; absent observations do not mean paused or zero cost. Phase work is inclusive; never sum parent and child as task elapsed.'}
+
+
+def export(summary, destination):
+    out = Path(destination)
+    out.mkdir(parents=True, exist_ok=True)
+    write_json(out/'efficiency.json', summary)
+    for name in ['overview', 'phases', 'attempts']:
+        rows = summary[name]
+        fields = sorted({key for row in rows for key in row})
+        with (out/(name+'.csv')).open('w', encoding='utf-8-sig', newline='') as stream:
+            writer = csv.DictWriter(stream, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows({k: json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v
+                             for k, v in row.items()} for row in rows)
+    lines = ['# 研究耗时摘要', '', '实际任务历时与阶段工作量分开统计；未知时间不填零。', '',
+             '| 研究方向 | 任务 | 状态 | 总历时（秒） | 未覆盖（秒） |', '|---|---|---|---:|---:|']
+    for row in summary['overview']:
+        def fmt(key):
+            value = row.get(key)
+            return f'{value:.3f}' if value is not None else '未知'
+        lines.append(f"| {row['lane']} | {row.get('run_id') or '—'} | {row['status']} | {fmt('task_wall_seconds')} | {fmt('uncovered_seconds')} |")
+    lines += ['', f"未闭合或异常记录：{len(summary['incomplete'])}。详见 efficiency.json 和三份明细 CSV。", '']
+    (out/'README.md').write_text('\n'.join(lines), encoding='utf-8')
+    return out/'efficiency.json'
+
+
+def workload_rows(lane, item, prepared, roles, identity_factory):
+    """Freeze real account addresses before returns; roles are not new mechanisms."""
+    rows = []
+    for role, target_key, cost, delay, withdrawal in roles:
+        targets, details = prepared[target_key]
+        identity, account_id = identity_factory(targets, details, cost, delay, withdrawal)
+        rows.append({'lane': lane, 'item_id': item, 'role': role, 'account_id': account_id,
+                     'target_key': target_key, 'cost': cost, 'delay': delay, 'withdrawal': withdrawal,
+                     'initial_cash': identity['initial_cash']})
+    return {'comparisons': rows, 'unique_accounts': len({r['account_id'] for r in rows}),
+            'role_count': len(rows), 'economic_mechanisms': 1}
+
+
+def efficiency_alerts(summary, *, expected_seconds=None):
+    alerts = []
+    for row in summary['overview']:
+        expected = expected_seconds or row.get('expected_seconds')
+        if expected and row.get('task_wall_seconds') is not None and row['task_wall_seconds'] > expected*2:
+            alerts.append({'lane': row['lane'], 'run_id': row['run_id'], 'reason': 'elapsed_exceeds_estimate_twice'})
+    for row in summary['phases']:
+        if row['stage'] in ('source_prepare', 'source_requests', 'input_prepare') and (row['inclusive_work_seconds'] or 0) > 1800:
+            alerts.append({'lane': row['lane'], 'run_id': row['run_id'], 'reason': 'source_work_exceeds_30_minutes'})
+    from statistics import median
+    comparable = defaultdict(list)
+    for row in summary['attempts']:
+        if row.get('comparison_key') and row['stage'] == 'account' and row['wall_seconds'] is not None:
+            comparable[(row['lane'], row['comparison_key'])].append(row)
+    for (lane, key), rows in comparable.items():
+        history = []
+        for row in sorted(rows, key=lambda r: r['start'] or 0):
+            if len(history) >= 3 and row['wall_seconds'] > median(history)*3:
+                alerts.append({'lane': lane, 'run_id': row['run_id'], 'account_id': row['account_id'],
+                               'reason': 'account_exceeds_comparable_median_three_times', 'comparison_key': key})
+            if row['status'] == 'completed':
+                history.append(row['wall_seconds'])
+    return alerts

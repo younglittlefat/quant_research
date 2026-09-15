@@ -96,18 +96,24 @@ def request_for(state, trial_id, workspace):
         for ref in provider.get('reference_refs', []): verify_ref(ref, workspace)
     return {'trial': t, 'mandate': m, 'mandate_sha256': version['sha256'], 'runtime': version['runtime'], 'environment':version['environment'],
             'lane': state['lane'], 'window': t['window'], 'execution': m['execution'], 'constraints': m['constraints'],
-            'experiment': t['experiment'], 'data_refs': data_refs}
+            'experiment': t['experiment'], 'data_refs': data_refs,
+            **({'account_cache': m['account_cache']} if m.get('account_cache') else {})}
 
 
 def compute(request, root, workspace):
+    from ..adapters.storage import Snapshot
     require(runtime_identity() == request['runtime'], 'worker runtime differs from frozen evaluator')
     require(environment_identity() == request['environment'], 'worker environment differs from frozen environment')
     require(canonical_hash(request['mandate']) == request['mandate_sha256'], 'frozen mandate changed')
     require(request['trial']['resources']['data_calls'] == 0, 'automatic replay is offline; record backfill separately as a diagnostic')
     for ref in request['data_refs']: verify_ref(ref, workspace)
     store = RunStore(root); prepared = {}; refs = {}
+    with Snapshot.reuse_scope():
+        for role, provider in definitions(request).items():
+            with store.timed('input_prepare', role=role, parent_mechanism=request['trial'].get('direction_id')):
+                prepared[role] = prepare(provider, request, workspace)
+    work = []
     for role, provider in definitions(request).items():
-        prepared[role] = prepare(provider, request, workspace)
         p = prepared[role]
         if role == 'candidate':
             spec = Experiment(**request['experiment'])
@@ -121,8 +127,24 @@ def compute(request, root, workspace):
         for variant, (cost, delay) in variants(request['execution']).items():
             identity = account_request(request, provider, p, cost, delay)
             account_id = canonical_hash(identity)
+            work.append((role, variant, cost, delay, identity, account_id))
+    store.freeze('workload.json', {'comparisons': [
+        {'role': role, 'variant': variant, 'cost': cost, 'delay': delay, 'account_id': account_id,
+         'window': request['window'], 'initial_cash': request['execution']['initial_cash']}
+        for role, variant, cost, delay, identity, account_id in work],
+        'unique_accounts': len({row[-1] for row in work})})
+    shared_cache = request.get('account_cache')
+    require(shared_cache == request['mandate'].get('account_cache'), 'shared cache differs from frozen mandate')
+    if shared_cache is not None:
+        require(isinstance(shared_cache, str) and Path(shared_cache).is_absolute(), 'shared cache needs an explicit absolute path')
+    for role, variant, cost, delay, identity, account_id in work:
+        p = prepared[role]
+        with store.timed('account', role=role+':'+variant, account_id=account_id,
+                         parent_mechanism=request['trial'].get('direction_id')) as counters:
             _, refs[role+':'+variant] = execute_account(p['adapter'], store, store, account_id, identity,
-                p['targets'], p['details'], cost=cost, delay=delay, withdrawal=False)
+                p['targets'], p['details'], cost=cost, delay=delay, withdrawal=False, shared_cache=shared_cache)
+            counters.update(new_accounts=int(not refs[role+':'+variant]['reused']),
+                            reused_accounts=int(refs[role+':'+variant]['reused']))
     write_json(Path(root)/'accounts.json', {'plan_hash': request['trial']['plan_hash'],
         'mandate_sha256': request['mandate_sha256'], 'accounts': refs})
 
@@ -136,7 +158,9 @@ def evaluate(request, root, workspace):
     root = Path(root); store = RunStore(root); bundle = read_json(root/'accounts.json')
     require(bundle['plan_hash'] == request['trial']['plan_hash'] and bundle['mandate_sha256'] == request['mandate_sha256'], 'account bundle belongs to a different trial/Base')
     providers = definitions(request)
-    prepared = {role: prepare(p, request, workspace) for role,p in providers.items()}
+    from ..adapters.storage import Snapshot
+    with Snapshot.reuse_scope():
+        prepared = {role: prepare(p, request, workspace) for role,p in providers.items()}
     target = request['mandate']['target']; auditor = prepared[target]['adapter']
     expected_roles = {role+':'+variant for role in providers for variant in variants(request['execution'])}
     require(set(bundle['accounts']) == expected_roles, 'account roles missing or unexpected')
@@ -232,6 +256,7 @@ def complete_evaluation(ledger, token, root, *, usage, reflection):
     request = request_for(current, current['lease']['trial_id'], ledger.workspace)
     result = evaluate(request, root, ledger.workspace)
     report_path = Path(root)/'evaluation.json'; write_json(report_path, result)
+    RunStore(root).event('evidence_available', trial_id=request['trial']['trial_id'], evidence_path=str(report_path))
     return _commit_evaluation(ledger, token, root, result, usage=usage, reflection=reflection)
 
 
@@ -305,6 +330,9 @@ def run_trial(ledger, trial_id, *, owner='agent'):
         (root/'failure.json').unlink(missing_ok=True)
         with (root/'worker.log').open('ab') as log:
             env = os.environ.copy()
+            from ..adapters.storage import timing_context
+            env['QR_RESEARCH_CONTEXT'] = json.dumps({**timing_context(),
+                'run_id': timing_context().get('run_id', trial_id), 'lane': s['lane'], 'trial_id': trial_id})
             # A parent loaded from an isolated wheel must spawn that exact
             # package too, rather than silently returning to an editable install.
             env['PYTHONPATH'] = os.pathsep.join([str(Path(__file__).resolve().parents[2]), env.get('PYTHONPATH','')])
