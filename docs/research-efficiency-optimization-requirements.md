@@ -1,6 +1,6 @@
 # 各研究方向的效率优化需求
 
-审阅稿 v3 · 2026-09-15 · **待用户审阅，尚未实施**
+审阅稿 v4 · 2026-09-15 · **待用户审阅，尚未实施**
 
 适用于现有五条研究方向，以及以后新增的方向。本次调整文档表达和需求范围；原版文档及证据继续保留。
 
@@ -49,7 +49,9 @@
 
 ## 3. 要做的六项改进
 
-下面六项合并了原稿的重复要求。它们都是待实施需求，不能因为文档写了就视为已上线。
+下面六项合并了原稿的重复要求。每项都写明修改位置、做法和验收。文件位置已对照当前代码核实；标为“拟新增”的文件目前不存在。它们都是待实施需求，不能因为文档写了就视为已上线。
+
+本工程有三类实际入口：普通批量研究、中心账本管理的持续研究、旧策略历史复测。它们已经共用部分账户计算能力，但准备和报告步骤不同。因此下列改动要覆盖实际使用的入口，不能只改一个运行文件就宣称所有方向完成。
 
 ### R1. 先判断数据够不够，再投入大量准备
 
@@ -58,6 +60,18 @@
 **要求：** 大量补录前，先检查数据能否取得、覆盖多久、多久更新一次、当时是否已公开，以及这些信息能否支持本轮要判断的改善幅度。已有研究的相同思路先查原结论，不能只换名称重做。
 
 **验收：** 数据明显不够的思路在昂贵补录前给出处理结论：暂停、补一个明确缺口，或只做带限制说明的历史分析。这个检查应使用现有数据做简短判断，不能为了判断可行性又建一套复杂模型。
+
+**改哪里：**
+
+| 位置 | 已有能力 | 要补的内容 |
+|---|---|---|
+| [adapters/admission.py](D:/git/quant-research/src/quant_research/adapters/admission.py) 的 `admit_research()`；[adapters/storage_cli.py](D:/git/quant-research/src/quant_research/adapters/storage_cli.py) 的历史查询入口 | 能核对已发布研究、原结论和重开证据，也能查询旧资料 | 在前者增加一个可供各入口调用的轻量可行性检查；历史查询继续用后者，不另写旧库查询系统 |
+| [continuity/workflow.py](D:/git/quant-research/src/quant_research/continuity/workflow.py) 的 `validate_selection()`；[continuity/ledger.py](D:/git/quant-research/src/quant_research/continuity/ledger.py) 的 `direction()` / `plan()` | 研究说明已经包含数据可得性、观察数量、改善目标和停止条件 | 将同一份可行性判断关联到研究方向及后续补录/研究计划，避免每次重抄；新计划缺少必要判断时提示补齐，旧记录仍可原样读取 |
+| [cli.py](D:/git/quant-research/src/quant_research/cli.py) 的研究启动分支；[continuity/source_work.py](D:/git/quant-research/src/quant_research/continuity/source_work.py) 的 `run_source_check()` | 前者创建数据和策略对象，后者启动已登记的数据获取 | 在大量加载或获取数据前读取上述判断；具体数据含义仍由对应研究方向填写，不让公共模块猜测 |
+
+**怎么改：** 先保存一份简短结论，列出原思路及旧证据、缺哪些数据、可取得的年份、真实更新次数、可判断的研究问题和继续条件。已有合格结论可复用，只补变化部分。先做不依赖完整下载的检查；确实无法提前判断时，只允许有明确问题和范围的小规模补查，并记录“仍未知”。需要得到策略目标后才能检查的资金可行性、实际交易次数等，继续执行原有检查，不能用这份初步判断替代。
+
+**具体验收例：** 某思路只有 11 次季度信息，研究者应在补齐全部行情前说明它能否支持本轮结论。系统检查判断和依据是否齐全，不自动把 11 次设成所有方向通用的淘汰线；正式统计门槛仍按原研究要求执行。
 
 ### R2. 开始时说清这一批要交付什么
 
@@ -68,6 +82,18 @@
 先列出需要的比较结果，再决定计算哪些账户。例如，已有连续账户的 2024—2026 年表现可以直接截取；如果问题是“2024 年拿现金重新开始会怎样”，就需要重新计算账户。
 
 **验收：** 批次结束时，每个计划交付项都有结果或明确的无法完成原因；缺数据的显示“无法计算”，不能消失。15 个策略只是可选批次大小，不要求每个方向都凑满 15 个，也不把改参数算作新思路。
+
+**改哪里：**
+
+| 位置 | 已有能力 | 要补的内容 |
+|---|---|---|
+| [runner.py](D:/git/quant-research/src/quant_research/runner.py) 的 `run_campaign()` | 已保存策略计划、角色清单、逐项结果和进度 | 在现有计划中补齐本轮交付范围；目标生成后、账户计算前，生成实际账户清单并识别重复项；按项保存，避免全部目标长期占用内存 |
+| [continuity/execution.py](D:/git/quant-research/src/quant_research/continuity/execution.py) 的 `request_for()` / `definitions()` / `variants()` / `compute()` | 已有候选、Base、对照和费用/延迟场景 | 使用同一份交付清单组织这些组合，输出每个组合的结果或受阻原因；连续账户截取与现金重新起账明确区分 |
+| [continuity/workflow.py](D:/git/quant-research/src/quant_research/continuity/workflow.py) 及 `ResearchLedger.plan()`；历史复测参考 [trend_history_batch.py](D:/git/quant-research/tools/trend_history_batch.py) | 已有工作类型和历史比较合同 | 让新批次登记时引用交付清单，结案时核对是否覆盖完整范围；历史诊断继续沿用已获授权的类型，不伪装成正式确认 |
+
+**怎么改：** 清单每行回答“哪个思路、与谁比较、从哪天到哪天、从现金还是已有持仓开始、费用和成交延迟是什么、要交付什么”。相同计算只保留一个账户任务，各比较行引用它。一个清单可以覆盖多个顺序执行的试验，但中心账本仍逐项登记、一次只保留一个未解决试验，不为批处理新增并行调度或绕过原流程。
+
+**具体验收例：** 2024—2026 年连续表现直接读取已有净值；2024 年现金起账生成新账户。两行都必须出现在最终结果中。一项缺价时该行显示原因，完成率分母保持原清单，不通过删行提高完成率。
 
 ### R3. 已做对的继续用，出错的局部修
 
@@ -82,6 +108,18 @@
 
 **验收：** 重试不重算已成功且未受影响的账户；报告改动不触发回测；实际数据或交易规则改变时，系统拒绝错误复用。已见过的资产范围、依赖版本、日期索引和保存字段类型问题要有针对性检查。
 
+**改哪里：**
+
+| 位置 | 已有能力 | 要补的内容 |
+|---|---|---|
+| [lanes/adapters.py](D:/git/quant-research/src/quant_research/lanes/adapters.py) 的 `Context.snapshot()` / `Context.get()`；[adapters/storage.py](D:/git/quant-research/src/quant_research/adapters/storage.py) 的 `Snapshot` | 同一上下文已经能复用数据和准备结果 | 各入口传递同一份任务内上下文，减少重复读盘；复用依据是已验证的数据版本和准备规则，不能只凭路径相同 |
+| [runner.py](D:/git/quant-research/src/quant_research/runner.py) 的 `account_identity()` / `execute_account()`；[adapters/storage.py](D:/git/quant-research/src/quant_research/adapters/storage.py) 的 `RunStore` | 已有账户识别、共享缓存、复制、保存、读回和审计 | 主要补入口接线：持续执行目前调用 `execute_account()` 时未传共享缓存，要在新请求中明确传入合格缓存位置；保持原身份和审计检查 |
+| [continuity/publication.py](D:/git/quant-research/src/quant_research/continuity/publication.py) 的 `resume_publication()`；[adapters/source_requests.py](D:/git/quant-research/src/quant_research/adapters/source_requests.py) 的 `collect_sources()` | 已有发布恢复、逐请求记录和数据获取逻辑 | 让新任务优先走已有恢复功能；按成功回执与内容校验复用原始资料，失败后只处理缺口，不重新下载整批 |
+
+**怎么改：** 先核对请求需要的代码、来源、资金和目标，再决定读取旧账户或计算新账户。将适用的日期索引、字段类型检查放在账户生成前，不等整批保存失败才发现。共享准备与执行结果分别复用，旧结果不能因为名字相同就命中。普通账户已有计算依赖识别，持续研究还绑定了完整运行版本；新版本只在证明哪些代码会影响计算后才能缩小复用范围，不能直接删掉原版本校验来强行命中缓存。
+
+**具体验收例：** 人为制造保存或发布失败后，从已有账表恢复并完成归档，实际新增回测为零；修改手续费后旧账户必须被拒绝。验证复用是否正确可扩展现有 [test_optimization.py](D:/git/quant-research/tests/test_optimization.py) 和 [test_publication_recovery.py](D:/git/quant-research/tests/test_publication_recovery.py)，不另做一套重复测试框架。
+
 ### R4. 每条研究方向都有完整耗时记录
 
 **问题：** 旧记录主要记程序运行或资源扣账，无法解释整个研究为什么持续两天多。
@@ -89,6 +127,20 @@
 **要求：** 从任务真正开始到交付，记录准备、设计与编码、信号计算、回测、核对、复盘、归档、等待和返工。保留各阶段的工作量、失败原因、复用次数，以及不能解释的时间。
 
 **验收：** 每条研究方向都能回答“花了多久、慢在哪、产出了什么、优化后改善多少”。具体交付形式和统计方法只在第 4 节定义，其他地方不再重复维护一套规则。
+
+**改哪里：**
+
+| 位置 | 已有能力 | 要补的内容 |
+|---|---|---|
+| [adapters/storage.py](D:/git/quant-research/src/quant_research/adapters/storage.py) 的 `RunStore.timed()` / `event()`；AER worktree 中的 [research_timing.py](D:/git/quant-research-worktrees/aer-iter197/tools/research_timing.py) | 主干有阶段耗时；AER 已补任务起止、CPU 和父子阶段 | 将 AER 已验证的通用计时能力提取到主干现有存储模块，统一新事件的关联信息；旧事件格式保留兼容，不批量改写旧日志 |
+| [cli.py](D:/git/quant-research/src/quant_research/cli.py)、[continuity/source_work.py](D:/git/quant-research/src/quant_research/continuity/source_work.py)、[continuity/execution.py](D:/git/quant-research/src/quant_research/continuity/execution.py)、[continuity/worker.py](D:/git/quant-research/src/quant_research/continuity/worker.py) | 分别承担启动、来源准备、运行控制和子进程执行 | 在现有步骤起止处接入同一个任务编号；子进程继承编号但单独记时间，恢复时保留原任务并增加尝试记录 |
+| 拟新增 `src/quant_research/adapters/research_efficiency.py`；[cli.py](D:/git/quant-research/src/quant_research/cli.py) | 目前没有覆盖所有方向的统一耗时汇总 | 新增一个小型日志汇总模块，由 CLI 提供开始/结束计时和生成摘要的入口；输出第 4 节的一份摘要及明细，不增加数据库服务或网页 |
+
+**怎么改：** 任务时钟必须在实际检索和设计前启动，而不是等回测函数才启动；设计、沟通和等待由任务外层记录。运行中各模块只追加自己的阶段事件，汇总模块负责去重、关联共享准备和标记未知。报告、NAS 归档和 MySQL 发布也要接入，交付准备完成后才能写任务结束。
+
+**完整计时与冻结存档如何兼容：** 已冻结的运行证据不回写。归档和发布后的最后耗时写入追加的交付回执，再由既有 MySQL 记录关联；如果回执自身还有最终保存动作，另记为收尾用时，不宣称前面的计时已经覆盖了它。无需为每条计时事件单独创建研究试验。
+
+**具体验收例：** 正常结束、中断恢复、父子阶段、两个并行账户、两条方向共享准备，都能得到不重复的总览。旧日志字段不足时显示未知；CPU 时间不能当作整项研究耗时。
 
 ### R5. 让额外分析和性能优化有明确用途
 
@@ -100,6 +152,18 @@
 
 **验收：** 不再为每个数据小步骤增加专用脚本和长报告；追加工作能说明用途；速度变化有同口径实测和账目检查支持。
 
+**改哪里：**
+
+| 位置 | 已有能力 | 要补的内容 |
+|---|---|---|
+| [tools/closeout.py](D:/git/quant-research/tools/closeout.py)、[tools/closeout_fsta.py](D:/git/quant-research/tools/closeout_fsta.py)；历史复盘参考 [trend_history_review.py](D:/git/quant-research/tools/trend_history_review.py) | 已有收益、风险、交易及资金归因和报告生成 | 新批次报告直接读取现有结果及 R4 摘要，自动生成共用表格；各方向只补独特分析。旧脚本硬编码的历史目录不直接改成新任务目录，提取所需函数供新版本入口使用 |
+| [tools/publish_research.py](D:/git/quant-research/tools/publish_research.py) 的 `publish()`；[continuity/publication.py](D:/git/quant-research/src/quant_research/continuity/publication.py) | 普通研究和持续研究已有各自发布路径 | 在各自发布材料中关联同一份耗时摘要和交付清单，保留原完整性检查；工程统计不进入策略收益和晋级判定 |
+| R4 的拟新增汇总模块；[docs/continuous-research-usage.md](D:/git/quant-research/docs/continuous-research-usage.md) | 已有研究执行说明，暂无统一异常耗时摘要 | 模块在现有进度更新时检查第 4.5 节阈值；使用说明补“追加分析的用途、估时修订和结束条件”，不新增审批状态 |
+
+**怎么改：** 每轮主报告由结果清单生成，逐项明细按需查看；追加计算前在现有研究说明中写一句“它可能改变什么判断”。已有结果足以决定下一步时结束本轮分析。预计时间来自同类记录，实际变慢就显示具体阶段；只有该阶段是主要瓶颈时才修改相应代码，例如执行规则在 [markets/execution_policy.py](D:/git/quant-research/src/quant_research/markets/execution_policy.py)，不能预先把所有市场代码列为重构目标。
+
+**具体验收例：** 仅修改复盘文字或重新生成耗时表，回测调用次数为零；重复提醒合并为一条说明。一次性能修改只验证受影响路径，但相关订单、持仓、现金及费用仍按原标准核对。
+
 ### R6. 现有和新增研究方向共用操作能力
 
 **问题：** 每条方向各自实现计时、缓存、恢复和报告，会重复开发，并让统计口径不一致。
@@ -107,6 +171,26 @@
 **要求：** 在现有运行程序中补齐共同能力。各方向只保留自己的策略、数据含义和交易规则。新方向从第一个真实任务开始使用同一套耗时记录。
 
 **验收：** 五条现有方向接入统一统计；使用现有市场规则的新方向主要增加策略定义和必要的数据转换，不另写一套回测管理流程。只有实际出现尚不支持的交易规则时，才增加相应能力，不承诺任意新方向都能零改动接入。
+
+**改哪里：**
+
+| 位置 | 已有能力 | 要补的内容 |
+|---|---|---|
+| [lanes/adapters.py](D:/git/quant-research/src/quant_research/lanes/adapters.py) 的 `REGISTRY`、`ETFResearch`、`StockResearch`；[lanes/fsta.py](D:/git/quant-research/src/quant_research/lanes/fsta.py) 的 `FSTAResearch` | 五方向已有注册与策略准备、核验、回测接口 | 接入同一任务上下文和耗时记录；保留各自资本、提款及交易差异，不为提效修改策略公式 |
+| [runner.py](D:/git/quant-research/src/quant_research/runner.py) 与 [continuity/execution.py](D:/git/quant-research/src/quant_research/continuity/execution.py) | 普通研究与持续研究分别组织任务，账户层已有共用 | 共用 R1—R5 的结果格式、复用和记录能力；保留两类入口各自职责，不强行合成万能运行器 |
+| 真实 AER 的 [lanes/aer_actual.py](D:/git/quant-research/src/quant_research/lanes/aer_actual.py)；历史趋势的 [trend_history_worker.py](D:/git/quant-research/tools/trend_history_worker.py)；AER worktree 的 [历史补测恢复入口](D:/git/quant-research-worktrees/aer-iter197/tools/aer_historical_cohorts_recovery.py) | 真实部署对照与历史复测有独立准备和执行入口，部分直接调用账户函数 | 新执行版本也须传入共同任务信息、数据准备结果和共享缓存；不能只验证注册表中的通用 ETF 类，就宣布真实 AER 和全部趋势复测已接入 |
+
+**怎么改：** 先盘点上述入口实际使用的函数，挑选 AER 与一个不同类型案例验证；随后让股票/FIRE、FSTA、趋势的不同实际执行方式逐一接入。新方向仍按现有注册方式提供策略和数据接口，在首项任务中验证时间记录、结果保存和恢复，不增加插件管理系统。
+
+**版本如何处理：** 主干是后续公共改动的落点。AER worktree 的计时、历史诊断分类等已验证差异先逐项核对，只提取需要的部分；旧脚本、旧运行包和原证据保持原样。新入口使用新的代码版本与研究登记，旧账本和失败不重置。任何新增运行文件都必须有当前调用方，不能为将来可能出现的方向预建空目录和接口。
+
+**具体验收例：** 通用 AER、真实部署 AER、趋势历史复测分别出现在接入清单中；FIRE 保留提款与储备检查，FSTA 保留原执行模型。所有实际入口接入并验证后才算完成，不支持的新市场明确列为未完成。
+
+### 这六项合起来，实际改动范围有多大
+
+主要修改现有的启动、准入、运行、存储和报告入口；**当前明确需要新增的独立公共文件只有耗时汇总模块**。其他通用功能优先放入已有模块，遇到确实无法覆盖的当前调用场景再说明原因。第 3 章表中的“参考旧脚本”用于识别可复用逻辑，不代表要批量改写所有历史脚本。
+
+落地顺序为：先完成 R4 的基础计时，再将 R1/R2 的准备判断和交付清单接入两个代表入口，接着补 R3 的复用和恢复、R5 的报告关联，最后按 R6 覆盖剩余入口。过程中已有能力直接复用，不必按六项各做一套实现。实施验收仍按第 7 节分两步交付。
 
 ## 4. 每条研究方向的耗时，怎么作为提效依据
 
