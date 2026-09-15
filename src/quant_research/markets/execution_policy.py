@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from functools import lru_cache
 from typing import Any
 
 
@@ -144,6 +145,13 @@ def _row_notional(row: dict[str, Any]) -> float:
 
 def _parse_date(value: Any) -> datetime | None:
     text = str(value or "").strip()
+    return _parse_date_text(text)
+
+
+@lru_cache(maxsize=8192)
+def _parse_date_text(text: str) -> datetime | None:
+    # Replayed policy history repeats the same dates millions of times.
+    # Cache only immutable normalized text; preserve parsing and policy semantics.
     if not text:
         return None
     for fmt in ("%Y-%m-%d", "%Y%m%d"):

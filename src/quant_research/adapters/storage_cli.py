@@ -19,6 +19,46 @@ def continuity_context(store, lane):
         'next_round','next_reason','next_action','resume_condition','budget_remaining','last_outcomes']}
 
 
+def search_continuous_trials(snapshot, *, query='', limit=10):
+    """Recall old development/failure evidence beyond the five latest outcomes.
+
+    This projection is discovery only. It never publishes a strategy decision,
+    hides a failed repair parent, or promotes a diagnostic to a full evaluation.
+    """
+    state = snapshot['state']; matches = []; needle = query.casefold()
+    for trial_id, trial in reversed(list(state['trials'].items())):
+        direction = state['directions'].get(trial['direction_id'], {})
+        reflection = trial.get('reflection') or {}
+        fields = {key:trial.get(key) for key in ['experiment','expected','falsifier','memory_application','outcome']}
+        fields.update(trial_id=trial_id, direction=direction, reflection=reflection,
+                      reflections=trial.get('reflections', []))
+        if needle and needle not in json.dumps(fields, ensure_ascii=False).casefold():
+            continue
+        matches.append({'trial_id':trial_id, 'direction_id':trial['direction_id'],
+            'status':trial['status'], 'stage':trial.get('stage'), 'kind':trial['kind'],
+            'repair_of':trial.get('repair_of'), 'experiment':trial.get('experiment'),
+            'mechanism':direction.get('mechanism'), 'plan_hash':trial.get('plan_hash'),
+            'finding':(trial.get('outcome') or {}).get('finding'),
+            'evidence_refs':(trial.get('outcome') or {}).get('evidence_refs', []),
+            'reflection':reflection, 'comparison_allowed':False, 'deployment_allowed':False})
+        if len(matches) >= max(1,min(int(limit),50)):
+            break
+    return {'lane':state['lane'], 'ledger_sha256':snapshot['sha256'],
+        'source':'shared_mysql_lane', 'matches':matches,
+        'coverage':'Bounded lexical trial/direction/reflection search; a match is related evidence, not duplicate-definition proof or promotion.'}
+
+
+def continuous_trial_search(store, lane, *, query='', limit=10):
+    if not lane:
+        return None
+    with store.connection() as con, con.cursor() as cursor:
+        cursor.execute(f'SELECT 1 FROM {store.prefix}event WHERE stream_key=%s LIMIT 1', ('lane:'+lane,))
+        if cursor.fetchone() is None:
+            return None
+    from ..continuity.central_ledger import MySQLResearchLedger
+    return search_continuous_trials(MySQLResearchLedger(lane, store=store).status(), query=query, limit=limit)
+
+
 def configure(sub):
     p = sub.add_parser('storage',help='Shared research authority and archive evidence')
     p.add_argument('action',choices=['status','search','document','source','object','restore','export'])
@@ -33,6 +73,7 @@ def dispatch(args):
         memory = published_memory(offline=False)
         return {'source':'shared_mysql','current':search_memory(memory,query=args.query,lane=args.lane,limit=args.limit),
                 'legacy':store.legacy_search(query=args.query,lane=args.lane,limit=args.limit),
+                'continuous':continuous_trial_search(store,args.lane,query=args.query,limit=args.limit),
                 'continuity_context':continuity_context(store,args.lane),
                 'memory_revision':memory['source_sha256']}
     if args.action == 'document':

@@ -52,3 +52,46 @@ def test_partial_worker_cannot_claim_complete_base(tmp_path,prefix_rows):
     write_json(result,{'complete':False,'worker':{'completed_dates':len(prefix_rows)}})
     c['batch_result_ref']['sha256']=file_hash(result)
     with pytest.raises(EvidenceError,match='incomplete'): load_prefixes(c,tmp_path)
+
+
+def test_actual_provider_loads_its_preflight_without_package_context(tmp_path, monkeypatch):
+    """Exercise the same source loader as real CLI run, using in-memory inputs."""
+    import pandas as pd
+    import quant_research.lanes.aer_actual as actual
+    from quant_research.continuity.execution import provider_call
+
+    days = pd.bdate_range('2024-01-02', periods=2)
+    prices = pd.DataFrame({'trade_date': days, 'ts_code': ['ETF']*2,
+                          'open': [10., 10.], 'close': [10., 10.],
+                          'pre_close': [10., 10.], 'volume': [10000., 10000.]})
+    class FakeSnapshot:
+        identity = 'fixture-source'
+        def __init__(self, path): pass
+        def table(self, name): return prices
+    class FakeAdapter:
+        def __init__(self, snapshot, targets, initial_cash, refs):
+            self.sources = {'fixture': snapshot.identity}
+            self.quotes = {field: prices.pivot(index='trade_date', columns='ts_code', values=field)
+                           for field in ['open', 'close', 'pre_close', 'volume']}
+    monkeypatch.setattr('quant_research.adapters.storage.Snapshot', FakeSnapshot)
+    source = Path(actual.__file__).read_text(encoding='utf-8')
+    # Override only the expensive capture/account constructors; retain the
+    # actual prepare function and imports under the real source loader.
+    fixture = tmp_path/'provider.py'
+    fixture.write_text(source+'\nfrom fixture_parts import FakeAdapter as ActualDailyETF, prefixes as load_prefixes\n', encoding='utf-8')
+    import types, sys
+    parts = types.ModuleType('fixture_parts')
+    parts.FakeAdapter = FakeAdapter
+    parts.prefixes = lambda c, w: (pd.DataFrame(.5, index=days, columns=['ETF']),
+                                  pd.DataFrame({'formation_date': days}))
+    monkeypatch.setitem(sys.modules, 'fixture_parts', parts)
+    calendar = tmp_path/'calendar.json'
+    write_json(calendar, {'rows': [{'cal_date': str(d.date()), 'is_open': 1} for d in days]})
+    provider = {'entrypoint': {'path': str(fixture), 'sha256': file_hash(fixture)},
+                'function': 'prepare', 'dependencies': [], 'config': {
+                    'snapshot_root': str(tmp_path), 'snapshot_identity': 'fixture-source',
+                    'calendar_ref': {'path': str(calendar), 'sha256': file_hash(calendar)},
+                    'decisions_ref': {}, 'batch_result_ref': {}, 'execution_codes': ['ETF']}}
+    result = provider_call(provider, {'window': {'start': '2024-01-02', 'end': '2024-01-03'},
+        'execution': {'initial_cash': 50000.}, 'constraints': {'assets': ['ETF']}}, tmp_path)
+    assert result['source_preflight']['execution_inputs_ready']

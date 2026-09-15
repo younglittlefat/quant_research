@@ -4,10 +4,14 @@
 
 2026-09-11 框架复盘改进已增加工作阶段、预算分配、复盘门禁、来源回执及发布恢复；实际验证和限制见[实施记录](framework-hardening.md)。以下新入口不增加真实研究预算。
 
+2026-09-11 后续：`storage search --lane LANE --query TEXT` 增加 `continuous` 结果，搜索同一 MySQL lane 全部历史试验的方向、实验、结果与复盘，保留失败／修复关系、证据引用及该搜索快照的账本哈希。它补充旧工程和已发布记忆，避免开发失败离开最近五条摘要后难以召回；不将 diagnostic 变成已发布完整结论。词法命中只提供线索，未命中不证明新颖性。无 lane 时该部分为空，需指定 lane 查询连续历史。
+
 ## 工作阶段、检查与恢复
 
 - 新真实计划必须提供 `stage`：`source_check`、`base_reconciliation`、`recovery_acceptance` 属工程；`development`、`candidate_evaluation`、`historical_validation`、`confirmation` 属研究。候选／控制 provider 不能放入工程计划。开发研究同样冻结 Experiment、provider、数据与选题卡，不能利用 diagnostic 绕开历史查重。
 - `historical_validation` 只允许 diagnostic：必须引用已完成固定评价的父 trial／plan_hash，候选、控制和 Experiment 完全相同，Base、来源证据、风险收益标准、统计计划和执行规则不变。逐窗口边界及初始化规则先冻结；窗口必须是父样本的真子区间，重复窗口仅可显式修复基础设施失败。消耗研究计划和实际资源，继承原经济轮次，不成为新机制或未来确认，也不自动晋级。它用于独立起账的历史 cohort 验证；禁止把净值切片冒充重新起账。
+
+- 新真实计划必须提供 `stage`：`source_check`、`base_reconciliation`、`recovery_acceptance` 属工程；`development`、`candidate_evaluation`、`confirmation` 属研究。候选／控制 provider 不能放入工程计划。开发研究同样冻结 Experiment、provider、数据与选题卡，不能利用 diagnostic 绕开历史查重。
 - `used` 记录全部资源用量。`budget` 的五个必填字段（trials、attempts、seconds、data_calls、storage_bytes）可显式设为 `null`，表示该资源不设硬上限；handoff对应余额也为 `null`。数值上限仍按原规则执行，单次资源预留／实际用量仍须填写。可选 `plan_allocation` 单独限制工程／研究计划数；移除总计划上限时若也不需要子额度，应删除该字段。统计确认限制由 `statistics.max_confirmations` 独立管理，不随资源上限取消。版本修订保留旧消耗和历史，不重置总数。两lane本次授权见[资源限制调整](resource-limits-removed.md)。
 - 真实研究的 `selection_card` 包含 `history_refs/history_application/mechanism_difference/data_availability/matched_controls/observations/active_risk_assumptions/effect_threshold/power_method/falsifier/stop_condition`；`effect_threshold` 必须等于 mandate 的最低年化改善门槛，匹配控制以 `controls` provider 字典冻结。经济新颖性仍需读原文判断。
 - `research preflight --lane LANE` 只读核对运行环境、代码和 Base。`research source-preflight --lane LANE --input request.json` 接受冻结 provider 与准备请求，返回来源回执；它只读取已有输入。真实 provider 有未解释的执行输入缺口时，通用执行入口在账户计算前拒绝。需要网络的数据补录必须另行预注册。
@@ -99,3 +103,8 @@ qualify(request)接收账户目录/引用、审计和对比，返回checks及lim
 资源监测存在轮询延迟，不是操作系统资源/网络沙箱；哈希和数据库不能阻止拥有全部管理权限者重造证据，也不隔离恶意provider。Git/归档提供外部身份。公开Python底层接口同样依赖可信研究者遵守协议。
 
 确认产生review_packet.json，真实合格状态最多为review_ready，fixture只能fixture_passed；deployment_allowed始终false。没有自动更新冠军、部署或发送消息。任务版本修改须有所有者已覆盖的授权证据，不能自我降低标准毕业。
+
+
+## 2026-09-15 耗时与效率要求
+
+新启动/恢复任务按 [研究效率与耗时记录纪律](research-efficiency-discipline.md) 开始任务总历时和阶段日志。资源硬上限仍取消，失败与旧扣账不重置；计时与预算账分列。历史诊断和新经济机制分列，不用账户/窗口/重试充策略数量。

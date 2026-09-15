@@ -13,7 +13,8 @@ from ..core.experiment import canonical_hash
 STAGES = {'source_check': 'engineering', 'base_reconciliation': 'engineering',
           'recovery_acceptance': 'engineering', 'development': 'research',
           'candidate_evaluation': 'research', 'historical_validation': 'research',
-          'capital_validation': 'research', 'legacy_capital_validation': 'research', 'confirmation': 'research'}
+          'capital_validation': 'research', 'legacy_capital_validation': 'research',
+          'confirmation': 'research', 'historical_diagnostic': 'research'}
 
 
 def persistent_value(value):
@@ -51,6 +52,7 @@ def counts(state):
         'execution_completed': len(resolved),
         'development_parents': len({state.get('work_annotations', {}).get(t['trial_id'], {}).get('parent_mechanism', t['direction_id']) for t in resolved if stage(t) == 'development' and not reflection_pending(t)}),
         'full_evaluations': sum(t['kind'] != 'diagnostic' and bool(t.get('evaluation_ref')) for t in resolved),
+        'historical_diagnostic_batches': sum(stage(t) == 'historical_diagnostic' for t in resolved),
         'fully_reviewed_candidates': sum(t['kind'] != 'diagnostic' and bool(t.get('evaluation_ref')) and not reflection_pending(t) for t in resolved),
         'unclassified_completed': sum(stage(t) == 'legacy_unclassified' for t in resolved),
         'reflection_missing': [k for k,t in state['trials'].items() if reflection_pending(t)]}
@@ -70,6 +72,13 @@ def classify(payload, mandate):
     p.setdefault('stage', {'diagnostic': 'source_check', 'replay': 'candidate_evaluation',
                            'confirmation': 'confirmation'}[p['kind']])
     require(p['stage'] in STAGES, 'unknown work stage')
+    if p['stage'] == 'historical_diagnostic':
+        require(p['kind'] == 'diagnostic', 'historical diagnostic cannot confer promotion')
+        policy = mandate.get('historical_diagnostic_policy', {})
+        require(policy.get('authorization_ref') and p.get('protocol_ref') == policy.get('protocol_ref'),
+                'historical diagnostic needs explicitly authorized frozen protocol')
+        require(p.get('parent_trials') == policy.get('parent_trials') and bool(p.get('parent_trials')),
+                'historical diagnostic parent set differs from authorization')
     if p['kind'] == 'replay': require(p['stage'] == 'candidate_evaluation', 'replay stage differs')
     elif p['kind'] == 'confirmation': require(p['stage'] == 'confirmation', 'confirmation stage differs')
     else: require(p['stage'] not in ['candidate_evaluation', 'confirmation'], 'diagnostic cannot certify a candidate')
