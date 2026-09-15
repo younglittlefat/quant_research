@@ -1,6 +1,6 @@
 # 开发计划与进展
 
-2026-09-16：用户已授权合并 AER worktree 到 main、按效率需求开发，并由 gpt-5.6-sol / xhigh 子 agent 在独立 worktree 做优化前后基线与新一轮 AER 研究；该授权覆盖下面初版禁止委托的历史条款。本轮详细计划见 docs/research-efficiency-execution-plan.md。历史记录及统计确认保持，生产信号不变。
+2026-09-16：完成用户授权的AER worktree合并、main公共效率改动、两位gpt-5.6-sol/xhigh独立前后对照及有界新研究，代码和报告已合回main。固定36账户冷/热四阶段117.47→116.95秒、60.96→59.37秒，18行经济指标一致，未证明明显提速。新研究55.41分钟，15位置筛选后1个带旧谱系假设活动5/12，0账户、0替代；风险预检错误修正并通过2项回归。公共计时实际接入仍有事件格式、任务关联和共享准备归属缺口，完整验收未全部通过。结果和原始证据见[实施报告](../reports/research-efficiency-implementation-v1/README.md)及[执行计划](research-efficiency-execution-plan.md)，[第二轮需求](research-efficiency-round2-requirements.md)仅记录、不自动执行。AER中心v144及趋势均暂停、无待办；原记录和确认不重置。本次用户子agent授权覆盖初版历史限制。
 
 2026-09-13：按用户要求合并trend-continuous到main，并在验证后撤销该worktree。合并完整保留Git历史；10个本地产物目录按同卷目录重命名迁移，当前原生运行依赖141文件哈希不变，单独登记路径投影。量化环境与原生环境合计209测试通过、8按原条件跳过、另8个subtest通过；从主干回读审计3条1473日真实Base账户通过。原生冻结函数及缓存可从主干加载，未执行新账户或新信号。详情见[整合记录](../reports/trend-mainline-merge-v1/README.md)。
 
