@@ -132,7 +132,7 @@
 
 | 位置 | 已有能力 | 要补的内容 |
 |---|---|---|
-| [adapters/storage.py](D:/git/quant-research/src/quant_research/adapters/storage.py) 的 `RunStore.timed()` / `event()`；AER worktree 中的 [research_timing.py](D:/git/quant-research-worktrees/aer-iter197/tools/research_timing.py) | 主干有阶段耗时；AER 已补任务起止、CPU 和父子阶段 | 将 AER 已验证的通用计时能力提取到主干现有存储模块，统一新事件的关联信息；旧事件格式保留兼容，不批量改写旧日志 |
+| [adapters/storage.py](D:/git/quant-research/src/quant_research/adapters/storage.py) 的 `RunStore.timed()` / `event()`；AER worktree 中的 [research_timing.py](D:/git/quant-research/tools/research_timing.py) | 主干有阶段耗时；AER 已补任务起止、CPU 和父子阶段 | 将 AER 已验证的通用计时能力提取到主干现有存储模块，统一新事件的关联信息；旧事件格式保留兼容，不批量改写旧日志 |
 | [cli.py](D:/git/quant-research/src/quant_research/cli.py)、[continuity/source_work.py](D:/git/quant-research/src/quant_research/continuity/source_work.py)、[continuity/execution.py](D:/git/quant-research/src/quant_research/continuity/execution.py)、[continuity/worker.py](D:/git/quant-research/src/quant_research/continuity/worker.py) | 分别承担启动、来源准备、运行控制和子进程执行 | 在现有步骤起止处接入同一个任务编号；子进程继承编号但单独记时间，恢复时保留原任务并增加尝试记录 |
 | 拟新增 `src/quant_research/adapters/research_efficiency.py`；[cli.py](D:/git/quant-research/src/quant_research/cli.py) | 目前没有覆盖所有方向的统一耗时汇总 | 新增一个小型日志汇总模块，由 CLI 提供开始/结束计时和生成摘要的入口；输出第 4 节的一份摘要及明细，不增加数据库服务或网页 |
 
@@ -178,7 +178,7 @@
 |---|---|---|
 | [lanes/adapters.py](D:/git/quant-research/src/quant_research/lanes/adapters.py) 的 `REGISTRY`、`ETFResearch`、`StockResearch`；[lanes/fsta.py](D:/git/quant-research/src/quant_research/lanes/fsta.py) 的 `FSTAResearch` | 五方向已有注册与策略准备、核验、回测接口 | 接入同一任务上下文和耗时记录；保留各自资本、提款及交易差异，不为提效修改策略公式 |
 | [runner.py](D:/git/quant-research/src/quant_research/runner.py) 与 [continuity/execution.py](D:/git/quant-research/src/quant_research/continuity/execution.py) | 普通研究与持续研究分别组织任务，账户层已有共用 | 共用 R1—R5 的结果格式、复用和记录能力；保留两类入口各自职责，不强行合成万能运行器 |
-| 真实 AER 的 [lanes/aer_actual.py](D:/git/quant-research/src/quant_research/lanes/aer_actual.py)；历史趋势的 [trend_history_worker.py](D:/git/quant-research/tools/trend_history_worker.py)；AER worktree 的 [历史补测恢复入口](D:/git/quant-research-worktrees/aer-iter197/tools/aer_historical_cohorts_recovery.py) | 真实部署对照与历史复测有独立准备和执行入口，部分直接调用账户函数 | 新执行版本也须传入共同任务信息、数据准备结果和共享缓存；不能只验证注册表中的通用 ETF 类，就宣布真实 AER 和全部趋势复测已接入 |
+| 真实 AER 的 [lanes/aer_actual.py](D:/git/quant-research/src/quant_research/lanes/aer_actual.py)；历史趋势的 [trend_history_worker.py](D:/git/quant-research/tools/trend_history_worker.py)；AER worktree 的 [历史补测恢复入口](D:/git/quant-research/tools/aer_historical_cohorts_recovery.py) | 真实部署对照与历史复测有独立准备和执行入口，部分直接调用账户函数 | 新执行版本也须传入共同任务信息、数据准备结果和共享缓存；不能只验证注册表中的通用 ETF 类，就宣布真实 AER 和全部趋势复测已接入 |
 
 **怎么改：** 先盘点上述入口实际使用的函数，挑选 AER 与一个不同类型案例验证；随后让股票/FIRE、FSTA、趋势的不同实际执行方式逐一接入。新方向仍按现有注册方式提供策略和数据接口，在首项任务中验证时间记录、结果保存和恢复，不增加插件管理系统。
 
@@ -336,8 +336,8 @@
 
 ### C. 可核实的原始材料
 
-- [AER 效率复盘](D:/git/quant-research-worktrees/aer-iter197/reports/aer-efficiency-review-v1/README.md)：169 项计划、22/19 个思路口径及旧账本耗时。
-- [AER 历史比较](D:/git/quant-research-worktrees/aer-iter197/reports/aer-historical-cohorts-v1/README.md)：16 项完成、180 个不同账户、624 条比较结果及缺行情限制。
+- [AER 效率复盘](D:/git/quant-research/reports/aer-efficiency-review-v1/README.md)：169 项计划、22/19 个思路口径及旧账本耗时。
+- [AER 历史比较](D:/git/quant-research/reports/aer-historical-cohorts-v1/README.md)：16 项完成、180 个不同账户、624 条比较结果及缺行情限制。
 - [四方向首轮研究](../reports/initial-v1/README.md)：60 项、868 秒计算口径及复盘深度限制。
 - [后续深度复盘](../reports/second-pass-v1/README.md)：仅新增两账户，以及已有账户的复用依据。
 - [FSTA 第二轮](../reports/fsta-round02/README.md)与[性能实测](../reports/optimization-v1/README.md)：112 个不同账户，以及首次计算和复用的不同耗时。
