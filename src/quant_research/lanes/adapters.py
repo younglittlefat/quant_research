@@ -2,7 +2,8 @@
 from pathlib import Path
 import math
 import pandas as pd
-from quant_research.adapters.storage import Snapshot
+from quant_research.adapters.storage import Snapshot, ResearchTiming, timing_context
+from quant_research.core.experiment import canonical_hash
 from quant_research.adapters.market_inputs import load_stock_market,load_fire_market,add_government_funds
 from quant_research.markets import etf_account,cash_account
 from quant_research.markets.book import TargetPolicy
@@ -22,11 +23,20 @@ class Context:
     def capital_for(self,lane):
         return initial_cash_for(lane,self.explicit_initial_cash)
     def snapshot(self,name):
-        if name not in self.snapshots:self.snapshots[name]=Snapshot(self.root/name)
-        return self.snapshots[name]
+        return self._shared(self.snapshots, 'snapshot:'+name, lambda:Snapshot(self.root/name))
     def get(self,name,factory):
-        if name not in self.objects:self.objects[name]=factory()
-        return self.objects[name]
+        return self._shared(self.objects, name, factory)
+    def _shared(self, cache, name, factory):
+        context=timing_context()
+        if not context.get('timing_path'):
+            if name not in cache: cache[name]=factory()
+            return cache[name]
+        key=canonical_hash({'root':str(self.root.resolve()),'key':str(name)})
+        timer=ResearchTiming(context['timing_path'], run_id=context['run_id'], lane=context['lane'])
+        if name not in cache:
+            with timer.stage('shared_prepare', shared_key=key): cache[name]=factory()
+        timer.event('shared_preparation_used',shared_key=key,consumer_lane=context['lane'])
+        return cache[name]
 
 
 class ETFResearch:

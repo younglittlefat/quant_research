@@ -1,5 +1,7 @@
 # 研究速查与接手入口
 
+2026-09-16共同流程：持续研究的大致目标由 `.agents/skills/continuous-lane-research/SKILL.md` 接入 `research task/continue`，先恢复根时钟、中心合同和历史索引，再处理研究与交付。专用lane规则继续适用。第二轮正在按授权完成独立前后对照，见 `docs/research-efficiency-round2-execution-plan.md`，勿将第一轮结果当本轮验收。
+
 2026-09-16：用户授权的AER合并、主干效率优化、两个gpt-5.6-sol/xhigh独立前后对照及有界新研究已结案。固定经济结果一致，冷/热完整四阶段仅减少0.44%/2.60%，未证明明显提速；新研究15位置筛选后仅1个带旧谱系假设进入目标预检，活动5/12，账户回测0，替代0。AER中心active_version144、seq1552暂停，趋势状态不变；两者无lease/pending/reflection，旧失败、预算及确认保留。接手先读[实施报告](../reports/research-efficiency-implementation-v1/README.md)及[第二轮需求](research-efficiency-round2-requirements.md)，第二轮尚未授权执行。原AER worktree已撤销，前后对照worktree保留复核；临时内容在D:/quant-research-cleanup/20260916/。本次明确子agent授权覆盖下面初版禁止委托的历史条款，不改变生产信号。
 
 2026-09-13 主干接手：趋势代码与报告已合入D:/git/quant-research/main，10个产物目录原样迁入主干artifacts；用当前中心mandate的mainline_runtime_ref读取只调整路径的运行配置，历史冻结runtime不可直接改写。正式账户与来源仍按原哈希解析，旧1万元结论继续退役。迁移、验证和worktree删除状态见[主干整合回执](../reports/trend-mainline-merge-v1/README.md)。trend_following保持暂停，本次未开展新研究；AER账本未因本次合并修改。

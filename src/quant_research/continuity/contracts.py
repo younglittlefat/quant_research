@@ -65,6 +65,10 @@ def verify_provider(provider, workspace):
     verify_ref(provider['entrypoint'], workspace)
     for ref in provider['dependencies']:
         verify_ref(ref, workspace)
+    require(provider.get('dependency_mode', 'verify') in ('verify', 'frozen'), 'unknown dependency loading mode')
+    for name, ref in provider.get('dependency_modules', {}).items():
+        require(all(part.isidentifier() for part in name.split('.')), 'invalid dependency module name')
+        require(ref in provider['dependencies'], 'module mapping must reference a declared dependency')
 
 
 def validate_mandate(mandate, workspace):

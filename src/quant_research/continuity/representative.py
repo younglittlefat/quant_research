@@ -1,0 +1,82 @@
+"""One known account through the real delivery tail, before admitting a batch."""
+from pathlib import Path
+import pandas as pd
+
+from .contracts import require
+from .session import flow_identity, reference, validate_representative
+from ..adapters.storage import RunStore, write_json, read_json, file_hash
+from ..runner import account_identity, execute_account
+from ..core.experiment import canonical_hash
+
+
+def validate_delivery(prepare, *, root, reference_root, reference_account,
+                      cost, delay, store, bindings):
+    """prepare returns already-admitted adapter/targets/details, or raises.
+
+    This is a historical engineering validation, never a way to qualify a
+    failed economic candidate. Interrupted reporting reuses the audited account.
+    """
+    root = Path(root).resolve()
+    output = RunStore(root/'evidence')
+    output.freeze('request.json', {'bindings': bindings, 'flow_identity': flow_identity(),
+                                 'reference_account': reference_account, 'cost': cost, 'delay': delay})
+    receipt_path = root/'representative.json'
+    if receipt_path.exists():
+        receipt = validate_representative(reference(receipt_path), root)
+        require(receipt['bindings'] == bindings, 'representative bindings changed')
+        return reference(receipt_path)
+    with output.timed('representative_prepare'):
+        prepared = prepare()
+        adapter, targets, details = (prepared[k] for k in ('adapter','targets','details'))
+        adapter.preflight(targets, details)
+    identity = account_identity(adapter, targets, details, cost=cost, delay=delay, withdrawal=False)
+    account_id = canonical_hash(identity)
+    cache = RunStore(root/'accounts')
+    _, account = execute_account(adapter, cache, output, account_id, identity, targets, details,
+                                 cost=cost, delay=delay, withdrawal=False)
+    current, _ = cache.load_account(account_id, identity, required=True)
+    previous, _ = RunStore(reference_root).load_account(reference_account['account_id'], reference_account['identity'], required=True)
+    with output.timed('representative_comparison'):
+        require(set(current) == set(previous), 'representative table set differs')
+        mapped = 0
+        for name, frame in current.items():
+            expected = previous[name]
+            if 'item_id' in frame or 'item_id' in expected:
+                require('item_id' in frame and 'item_id' in expected, 'identity column missing')
+                require(set(frame.item_id.astype(str)) == {account_id} and
+                        set(expected.item_id.astype(str)) == {reference_account['account_id']}, 'account identity column differs')
+                frame = frame.copy(); frame['item_id'] = expected.item_id.to_numpy(); mapped += 1
+            pd.testing.assert_frame_equal(frame, expected, check_exact=True)
+        output.freeze('comparison.json', {'tables': len(current), 'identity_columns_mapped': mapped, 'status': 'passed'})
+    with output.timed('representative_report'):
+        output.freeze('report.json', {'scope': 'one historical account, no economic promotion',
+            'account': {k:v for k,v in account.items() if k not in ('reused','cache_origin')},
+            'dependency_receipt': prepared.get('_dependency_receipt'),
+            'bindings': bindings, 'status': 'passed'})
+    archive_path = root/'archive.json'
+    with output.timed('representative_archive_readback'):
+        # Logs stay outside the frozen payload.
+        payload = root/'payload'; payload.mkdir(exist_ok=True)
+        import shutil
+        for name in ('request.json','comparison.json','report.json'):
+            shutil.copyfile(output.root/name, payload/name)
+        account_dir = payload/'accounts'/account_id
+        account_dir.mkdir(parents=True, exist_ok=True)
+        for source in (cache.root/'accounts'/account_id).iterdir():
+            if source.is_file(): shutil.copyfile(source, account_dir/source.name)
+        archive = read_json(archive_path) if archive_path.exists() else store.freeze_tree(payload)
+        if not archive_path.exists(): write_json(archive_path, archive)
+        restored = root/'readback'
+        if not restored.exists(): store.restore_tree(archive['sha256'], restored)
+        manifest = read_json(store.resolve(archive['sha256']))
+        require(all(file_hash(restored/name) == item['sha256'] for name,item in manifest['files'].items()), 'representative readback incomplete')
+    evidence = {'prepare': output.root/'request.json', 'replay': cache.root/'accounts'/account_id/'manifest.json',
+                'audit': cache.root/'accounts'/account_id/'manifest.json', 'comparison': output.root/'comparison.json',
+                'report': output.root/'report.json', 'archive': archive_path, 'readback': restored/'report.json'}
+    receipt = {'flow_identity': flow_identity(), 'bindings': bindings,
+               'adapter_engine': type(adapter).__name__, 'initial_cash': adapter.initial_cash,
+               'steps': {name: {'status': 'passed','evidence_refs':[reference(path)]} for name,path in evidence.items()},
+               'account_refs': [{**account, 'root': str(cache.root)}]}
+    write_json(receipt_path, receipt)
+    validate_representative(reference(receipt_path), root)
+    return reference(receipt_path)

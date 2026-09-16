@@ -1,5 +1,41 @@
 # 研究效率记录与复用操作
 
+## 第二轮共同任务入口
+
+用户给lane和目标，agent按公共skill使用以下入口。它们保存操作上下文，不修改中心经济状态、预算、生产信号或历史失败。普通 `run`、direction/plan/claim及经济worker不接受省略上下文来跳过检查。
+
+```powershell
+python -m quant_research.cli research task --lane adaptive_etf_rotation --goal "寻找有证据替代Base的策略"
+python -m quant_research.cli research continue --lane adaptive_etf_rotation
+python -m quant_research.cli research task-stage --lane adaptive_etf_rotation --phase history_reading
+python -m quant_research.cli research task-stage --lane adaptive_etf_rotation --span-id 返回的编号
+```
+
+历史诊断用 `task --scope historical_diagnostic`，不会因此获得新经济试验资格。跨worktree恢复可在 `continue` 带原 `--run-id`，程序从中心恢复上下文；原日志缺失仍标未知，不新造开始时间。命令前的环境/工作区设置时间单列，无法还原的不估算。
+
+程序接口 `continuity.session.session_scope(ledger)` 绑定根任务，并向现有子进程传递环境上下文。ResearchTiming与RunStore自动登记日志位置；根任务汇总读取这些明确关联，不按编号后缀猜父子。读取旧日志可用 `summarize(paths, task_links={child: {'run_id': root, 'lane': lane}})`，原始文件不改。首份目标证据与首份收益证据分列；账户和思路无事件时显示未知。
+
+完整代表验证由 `continuity.representative.validate_delivery(prepare, root=..., reference_root=..., reference_account=..., cost=..., delay=..., store=CentralStore(), bindings=...)` 生成：prepare调用已有准入入口；对一个真实账户执行回放、审计、所有账表精确比较、报告和NAS恢复。账户编号列只在核验两个实际编号后映射，资金列不忽略。回执绑定实现、原输入/依赖引用、交易模型和资金，改变后须重新验证；只发生归档故障时复用账户。调用者从现有同类案例选代表，不能为生成回执绕过经济门槛。
+
+以下动作使用 `research ACTION --lane LANE --input 文件.json`。文件由agent根据实际产物生成；用户无须填写。引用统一为程序生成的 `{path, sha256}`。
+
+| ACTION | JSON内容 |
+|---|---|
+| task-validation | `ref`：上述代表回执引用 |
+| task-review | `trigger`：程序返回编号；`reason`、`gap`、`alternative`：继续理由、缺口、替代路径 |
+| task-delivery | `item_id`、`classification`、`status`（completed/blocked）、`result_ref` |
+| task-evidence | `evidence_kind`（targets/returns）、`evidence_refs`；原生prepare/runner已有自动事件，孤立诊断用这个入口绑定证据 |
+| target-check | AER同坐标目标表引用 `base`、`target`；收尾再传 `expected` 核对同一回执结构 |
+| closeout | `conclusion`、`evidence_refs`，可追加明确 `log_paths` |
+
+结案自动生成统一result和耗时摘要，只冻结一次同内容目录并恢复核对；失败重试复用归档与账户。任务结束事件单独归档，不重写冻结证据。结案后有新结果应开启关联新任务。必需报告/证据/NAS/MySQL失败不准结案；可选日志或CPU失败显示缺失，不掩盖原研究错误。
+
+已知经济模块由provider `dependency_modules` 映射到声明引用。`dependency_mode: frozen`在现有独立worker中恢复指定字节，准备后核对实际模块；公共runner/storage仍为本次版本。非已知的Python依赖必须明确映射，不能靠旧文件哈希推断导入成功。不支持在并发线程中替换模块，也不加载任意第三方包版本。
+
+`CentralStore.measurements` 分列建连次数/时间、目录查询次数/时间、文件暂存及恢复复制/哈希时间。目录查询统计范围为对象登记与恢复，不假装覆盖全部业务SQL；嵌套耗时不可相加。NAS恢复批量查目录，每个源对象和复制文件仍核验SHA。
+
+下面保留第一轮的低层工具说明；持续任务优先使用上述公共入口，不另开一份总时钟。
+
 2026-09-16，第一轮实现。适用于注册表中的五条 lane，也覆盖真实 AER 持续研究与历史趋势 worker。金融公式、资金、费用和资格门槛保持原合同。前后实测结果另见执行计划链接的最终报告。
 
 ## 1. 每批从开始研究到完成归档使用一个任务编号

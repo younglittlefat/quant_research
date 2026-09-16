@@ -1,0 +1,190 @@
+from pathlib import Path
+from types import SimpleNamespace
+import json
+import sys
+import pytest
+
+from quant_research.adapters.storage import ResearchTiming, RunStore, read_json, write_json, timing_context
+from quant_research.adapters.research_efficiency import summarize, timestamp
+from quant_research.core.experiment import EvidenceError, canonical_hash
+from quant_research.continuity import session
+from quant_research.continuity.execution import provider_call
+from test_continuity import setup_case, direction, trial
+
+
+def test_session_resume_and_guard_do_not_reenter_ledger_transaction(tmp_path):
+    ledger, _, _ = setup_case(tmp_path)
+    prepared = session.prepare_session(ledger, run_id='task')
+    resumed = session.prepare_session(ledger, resume=True)
+    assert prepared['started_at'] == resumed['started_at'] and prepared['run_id'] == resumed['run_id']
+    state = ledger.status()['state']
+    state['versions'][state['active_version']]['mandate']['efficiency_policy'] = {'require_session': True}
+    ledger.status = lambda: pytest.fail('guard cannot re-enter a state transaction')
+    card = {'classification': 'inherited', 'history_refs': [prepared['history_ref']]}
+    assert session.require_session(ledger, state, payload=card)['run_id'] == 'task'
+    with pytest.raises(EvidenceError, match='classification'):
+        session.require_session(ledger, state, payload={})
+    with pytest.raises(EvidenceError, match='representative'):
+        session.require_session(ledger, state, batch=True)
+
+
+def test_automatic_task_links_and_typed_evidence(tmp_path, monkeypatch):
+    ledger, _, _ = setup_case(tmp_path)
+    task = session.prepare_session(ledger, run_id='linked')
+    with session.session_scope(ledger):
+        child = ResearchTiming(tmp_path/'worker.jsonl', run_id='worker', lane='trend_following')
+        child.start_task()
+        with child.stage('work'):
+            RunStore(tmp_path/'run').event('account_result', new_accounts=1, reused_accounts=0)
+        child.finish_task()
+    session.record_evidence(ledger, evidence_kind='targets', evidence_refs=[task['history_ref']])
+    body, path, _ = session.load_session(ledger)
+    result = summarize(session.task_logs(body, path))
+    row = result['overview'][0]
+    assert len(result['overview']) == 1 and row['run_id'] == 'linked'
+    assert row['new_accounts'] == 1 and row['first_target_evidence_seconds'] is not None
+    assert row['first_comparable_evidence_seconds'] is None and row['delivered_mechanisms'] is None
+    assert not timing_context().get('root_run_id')
+
+
+def test_optional_log_failure_preserves_original_research_error(tmp_path, monkeypatch):
+    timer = ResearchTiming(tmp_path/'timing', run_id='x', lane='fixture')
+    original = Path.open
+    def fail_log(path, *a, **kw):
+        if path == timer.path or path == timer.path.with_suffix('.writing'): raise PermissionError('fixture')
+        return original(path, *a, **kw)
+    monkeypatch.setattr(Path, 'open', fail_log)
+    with pytest.warns(RuntimeWarning, match='incomplete'):
+        with pytest.raises(EvidenceError, match='original audit failure'):
+            with timer.stage('account'):
+                raise EvidenceError('audit', 'original audit failure')
+    assert timer.observation_incomplete
+    with pytest.raises(PermissionError): write_json(timer.path, {'mandatory': True})
+    assert summarize([timer.path])['incomplete'][0]['reason'] == 'missing_or_unreadable_log'
+
+
+def test_legacy_timestamps_and_explicit_child_mapping(tmp_path):
+    assert timestamp('2026-09-16T00:00:00.1234567Z') == timestamp('2026-09-16T00:00:00.123456Z')
+    assert timestamp({}) is None
+    path=tmp_path/'legacy.jsonl'
+    rows=[{'run_id':'root','lane':'lane','event':'task_started','at':'2026-01-01T00:00:00Z'},
+          {'run_id':'root','lane':'lane','event':'task_finished','at':'2026-01-01T00:00:05Z'},
+          {'run_id':'child','lane':'lane','event':'phase_started','phase':'reading','at_utc':'2026-01-01T00:00:01.0000000Z'},
+          {'run_id':'child','lane':'lane','event':'phase_finished','phase':'reading','at_utc':'2026-01-01T00:00:04.0000000Z','wall_seconds':3}]
+    path.write_text('\n'.join(json.dumps(r) for r in rows))
+    before=path.read_bytes()
+    result=summarize([path], task_links={'child':{'run_id':'root','lane':'lane'}})
+    assert result['overview'][0]['covered_seconds'] == 3 and path.read_bytes() == before
+
+
+def test_partial_observation_does_not_block_finishing_task(tmp_path):
+    timer=ResearchTiming(tmp_path/'clock.jsonl',run_id='partial',lane='fixture')
+    timer.start_task()
+    with timer.path.open('a') as stream: stream.write('{"partial":\n')
+    with pytest.warns(RuntimeWarning,match='incomplete'): timer.finish_task()
+    result=summarize([timer.path])
+    assert result['overview'][0]['task_clock_valid']
+    assert result['incomplete'][0]['reason']=='invalid_or_partial_json'
+
+
+def test_actual_dependency_mismatch_and_frozen_restore(tmp_path, monkeypatch):
+    import types
+    name='fixture_economic_module'
+    old=tmp_path/'old.py'; old.write_text('VALUE=1\n')
+    new=tmp_path/'new.py'; new.write_text('VALUE=2\n')
+    entry=tmp_path/'provider.py'; entry.write_text('import fixture_economic_module as e\ndef prepare(request): return {"value":e.VALUE}\n')
+    loaded=types.ModuleType(name); loaded.__file__=str(new); loaded.VALUE=2
+    monkeypatch.setitem(sys.modules,name,loaded)
+    provider={'entrypoint':session.reference(entry),'dependencies':[session.reference(old)],'function':'prepare','config':{},
+              'dependency_modules':{name:session.reference(old)}}
+    with pytest.raises(EvidenceError,match='actual imported dependency'):
+        provider_call(provider,{'require_dependency_modules':True},tmp_path)
+    provider['dependency_mode']='frozen'
+    result=provider_call(provider,{'require_dependency_modules':True},tmp_path)
+    assert result['value']==1 and sys.modules[name] is loaded
+    assert result['_dependency_receipt']['economic_modules'][0]['sha256']==session.reference(old)['sha256']
+    assert 'runner.py' in result['_dependency_receipt']['shared_runtime']
+
+
+class ArchiveFixture:
+    """No SQL substitute for production; bounded CAS behavior for recovery faults."""
+    def __init__(self, root):
+        self.root=root; self.root.mkdir(); self.frozen=0; self.records={}
+    def stage_object(self,path,expected=None):
+        import shutil
+        ref=session.reference(path); dest=self.root/ref['sha256']
+        shutil.copyfile(path,dest)
+        return {'sha256':ref['sha256']}
+    def register_objects(self,objects): pass
+    def resolve(self,digest): return self.root/digest
+    def freeze_tree(self,root):
+        self.frozen+=1
+        rows={p.relative_to(root).as_posix():self.stage_object(p) for p in root.rglob('*') if p.is_file() and p.name!='artifact_bundle.json'}
+        path=root/'artifact_bundle.json'; write_json(path,{'schema':1,'files':rows})
+        return self.stage_object(path)
+    def restore_tree(self,digest,destination):
+        import shutil
+        for name,ref in read_json(self.resolve(digest))['files'].items():
+            target=destination/name; target.parent.mkdir(parents=True,exist_ok=True); shutil.copyfile(self.resolve(ref['sha256']),target)
+    def put(self,kind,key,body,expected=None):
+        value=json.loads(json.dumps(body)); self.records[(kind,key)]=(value,canonical_hash(value)); return canonical_hash(value)
+    def get(self,kind,key): return self.records[(kind,key)]
+
+
+def test_closeout_recovery_does_not_repeat_freeze_or_reset_clock(tmp_path, monkeypatch):
+    ledger,_,_=setup_case(tmp_path/'lane')
+    ledger.store=ArchiveFixture(tmp_path/'archive')
+    task=session.prepare_session(ledger,run_id='close')
+    evidence=tmp_path/'result.json'; write_json(evidence,{'result':'no promotion'})
+    args={'evidence_refs':[session.reference(evidence)],'conclusion':'historical diagnosis'}
+    original=session._finish_closeout
+    monkeypatch.setattr(session,'_finish_closeout',lambda *a,**k: (_ for _ in ()).throw(RuntimeError('crash after receipt')))
+    with pytest.raises(RuntimeError,match='crash'): session.close_session(ledger,**args)
+    monkeypatch.setattr(session,'_finish_closeout',original)
+    session.close_session(ledger,**args)
+    result=session.close_session(ledger,**args)
+    assert result['already_published'] and ledger.store.frozen==1
+    events=[json.loads(line) for line in Path(task['timing_path']).read_text().splitlines()]
+    assert sum(e['event']=='task_started' for e in events)==sum(e['event']=='task_finished' for e in events)==1
+
+
+def test_representative_recovery_validates_tail_without_replay(tmp_path, monkeypatch):
+    from quant_research.continuity.execution import request_for, prepare
+    from quant_research.continuity.representative import validate_delivery
+    from quant_research.runner import account_identity,execute_account
+    ledger,_,dates=setup_case(tmp_path/'lane',periods=30)
+    t=trial(ledger,dates); ledger.plan(t)
+    request=request_for(ledger.status()['state'],'T1',ledger.workspace)
+    candidate=prepare(t['candidate'],request,ledger.workspace)
+    adapter=candidate['adapter']
+    # The fixture has no public adapter dependency declaration; bind actual runtime.
+    adapter.computation_dependencies=('markets/etf_account.py',)
+    identity=account_identity(adapter,candidate['targets'],candidate['details'],cost=1.,delay=1,withdrawal=False)
+    old=RunStore(tmp_path/'reference'); _,ref=execute_account(adapter,old,old,canonical_hash(identity),identity,candidate['targets'],candidate['details'],cost=1.,delay=1,withdrawal=False)
+    archive=ArchiveFixture(tmp_path/'archive')
+    kwargs=dict(root=tmp_path/'validation', reference_root=old.root,reference_account=ref,cost=1.,delay=1,store=archive,bindings={'model':'etf'})
+    real=archive.freeze_tree; calls=[]
+    def fail_once(root):
+        calls.append(1)
+        if len(calls)==1: raise OSError('archive unavailable')
+        return real(root)
+    monkeypatch.setattr(archive,'freeze_tree',fail_once)
+    with pytest.raises(OSError,match='archive unavailable'): validate_delivery(lambda:candidate,**kwargs)
+    monkeypatch.setattr(adapter,'replay',lambda *a,**k:pytest.fail('completed account must be reused'))
+    receipt=validate_delivery(lambda:candidate,**kwargs)
+    assert validate_delivery(lambda:pytest.fail('already validated'),**kwargs)==receipt
+    body=read_json(receipt['path']); body['steps'].pop('report'); write_json(receipt['path'],body)
+    with pytest.raises(EvidenceError,match='incomplete'): session.validate_representative(session.reference(receipt['path']),tmp_path)
+
+
+def test_shared_preparation_names_every_consumer(tmp_path):
+    from quant_research.lanes.adapters import Context
+    context=Context(tmp_path)
+    logs=[]
+    for lane in ('adaptive_etf_rotation','new_registered_lane'):
+        timer=ResearchTiming(tmp_path/(lane+'.jsonl'),run_id='multi',lane=lane); logs.append(timer.path)
+        with timer.activate():
+            assert context.get('shared',lambda:7)==7
+    result=summarize(logs)
+    assert len(result['shared_preparation'])==1
+    assert result['shared_preparation'][0]['benefiting_lanes']==['adaptive_etf_rotation','new_registered_lane']

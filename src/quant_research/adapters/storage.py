@@ -10,6 +10,7 @@ from pathlib import Path
 import time
 import shutil
 import uuid
+import warnings
 from typing import Any
 
 import numpy as np
@@ -68,17 +69,55 @@ _timing_parent = ContextVar('research_span', default=None)
 _snapshot_scope = ContextVar('verified_snapshot_scope', default=None)
 
 
+def observation_error(owner, error):
+    """Optional observations must not replace account or publication failures."""
+    owner.observation_incomplete = True
+    if not getattr(owner, '_observation_warned', False):
+        owner._observation_warned = True
+        try:
+            warnings.warn('Research observation incomplete: '+type(error).__name__, RuntimeWarning, stacklevel=2)
+        except Warning:
+            pass
+
+
+def process_cpu():
+    try:
+        return time.process_time()
+    except (OSError, AttributeError, NotImplementedError):
+        return None
+
+
 def timing_context():
     inherited = json.loads(os.environ.get('QR_RESEARCH_CONTEXT', '{}'))
     return {**inherited, **_timing_context.get()}
+
+
+def register_timing_log(owner, path, context):
+    session = context.get('session_path')
+    if not session: return
+    key = (session, str(Path(path).resolve()))
+    seen = getattr(owner, '_registered_logs', set())
+    if key in seen: return
+    try:
+        with (Path(session).parent/'timing-links.jsonl').open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps({'path': key[1], 'run_id': context.get('root_run_id', context.get('run_id'))})+'\n')
+        seen.add(key); owner._registered_logs = seen
+    except OSError as exc:
+        observation_error(owner, exc)
 
 
 class ResearchTiming:
     """Task clock and phase records; operational observations never change budgets."""
     def __init__(self, path, *, run_id, lane, trial_id=None, **metadata):
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.context = {**metadata, 'schema': 1, 'run_id': run_id, 'lane': lane, 'trial_id': trial_id}
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            observation_error(self, exc)
+        inherited = timing_context()
+        self.context = {**{k: inherited[k] for k in ('root_run_id', 'root_lane', 'session_path') if k in inherited},
+                        **metadata, 'schema': 1, 'run_id': run_id, 'lane': lane, 'trial_id': trial_id,
+                        'timing_path': str(self.path.resolve())}
 
     @contextmanager
     def activate(self):
@@ -89,15 +128,57 @@ class ResearchTiming:
             _timing_context.reset(token)
 
     def _write(self, event):
-        with self.path.open('a', encoding='utf-8') as stream:
-            stream.write(json.dumps({**self.context, 'pid': os.getpid(), **event}, ensure_ascii=False, allow_nan=False)+'\n')
-            stream.flush()
+        register_timing_log(self, self.path, self.context)
+        try:
+            with self.path.open('a', encoding='utf-8') as stream:
+                stream.write(json.dumps({**self.context, 'pid': os.getpid(), **event}, ensure_ascii=False, allow_nan=False)+'\n')
+                stream.flush()
+            return True
+        except OSError as exc:
+            observation_error(self, exc)
+            return False
+
+    def event(self, event, **fields):
+        if event not in ('account_result', 'research_delivery', 'evidence_available', 'shared_preparation_used', 'efficiency_review'):
+            raise ValueError('Unknown research observation event')
+        return self._write({'event': event, 'at': datetime.now(timezone.utc).isoformat(), **fields})
+
+    def start_stage(self, phase, *, span_id=None, **fields):
+        span_id = span_id or uuid.uuid4().hex
+        self._write({'event': 'started', 'phase': phase, 'span_id': span_id,
+                     'started_at': datetime.now(timezone.utc).isoformat(), **fields})
+        return span_id
+
+    def finish_stage(self, span_id, *, status='completed', **fields):
+        try:
+            return self._finish_stage(span_id, status=status, **fields)
+        except OSError as exc:
+            observation_error(self, exc)
+            return False
+
+    def _finish_stage(self, span_id, *, status, **fields):
+        rows = self._read_events()
+        matching = [r for r in rows if r.get('run_id') == self.context['run_id'] and r.get('span_id') == span_id]
+        if len(matching) != 1 or matching[0]['event'] != 'started':
+            raise ValueError('Expected one unfinished stage')
+        start = matching[0]
+        now = datetime.now(timezone.utc)
+        self._write({**start, **fields, 'event': 'finished', 'status': status,
+                     'finished_at': now.isoformat(), 'cpu_seconds': None,
+                     'wall_seconds': (now-datetime.fromisoformat(start['started_at'])).total_seconds()})
 
     def _task_events(self):
         if not self.path.exists():
             return []
-        return [r for r in map(json.loads, self.path.read_text(encoding='utf-8').splitlines())
-                if r.get('run_id') == self.context['run_id'] and r.get('event', '').startswith('task_')]
+        return [r for r in self._read_events() if r.get('run_id') == self.context['run_id'] and r.get('event', '').startswith('task_')]
+
+    def _read_events(self):
+        rows = []
+        for line in self.path.read_text(encoding='utf-8').splitlines():
+            if not line.strip(): continue
+            try: rows.append(json.loads(line))
+            except json.JSONDecodeError as exc: observation_error(self, exc)
+        return rows
 
     @contextmanager
     def _clock_lock(self):
@@ -110,12 +191,25 @@ class ResearchTiming:
             lock.unlink()
 
     def start_task(self):
-        with self._clock_lock():
-            if self._task_events():
-                raise ValueError('Use a new run_id; an existing task clock cannot reset')
-            self._write({'event': 'task_started', 'at': datetime.now(timezone.utc).isoformat()})
+        try:
+            with self._clock_lock():
+                if self._task_events():
+                    raise ValueError('Use a new run_id; an existing task clock cannot reset')
+                self._write({'event': 'task_started', 'at': datetime.now(timezone.utc).isoformat()})
+        except OSError as exc:
+            observation_error(self, exc)
 
     def finish_task(self, status='completed'):
+        try:
+            return self._finish_task(status)
+        except OSError as exc:
+            observation_error(self, exc)
+            return False
+
+    def _finish_task(self, status):
+        if not self._task_events():
+            observation_error(self, OSError('missing task clock'))
+            return False
         with self._clock_lock():
             rows = self._task_events()
             if len(rows) != 1 or rows[0]['event'] != 'task_started':
@@ -134,7 +228,7 @@ class ResearchTiming:
                'parent_mechanism': parent_mechanism, **fields,
                'started_at': datetime.now(timezone.utc).isoformat()}
         mark = _timing_parent.set(span)
-        start, cpu = time.perf_counter(), time.process_time()
+        start, cpu = time.perf_counter(), process_cpu()
         self._write({**row, 'event': 'started'})
         counters = {}
         status, error = 'completed', None
@@ -147,7 +241,7 @@ class ResearchTiming:
         finally:
             self._write({**row, 'event': 'finished', 'status': status, 'error': error,
                          'finished_at': datetime.now(timezone.utc).isoformat(),
-                         'wall_seconds': time.perf_counter()-start, 'cpu_seconds': time.process_time()-cpu,
+                         'wall_seconds': time.perf_counter()-start, 'cpu_seconds': (end_cpu-cpu) if cpu is not None and (end_cpu := process_cpu()) is not None else None,
                          'cpu_scope': 'this process', 'aggregation': 'inclusive; do not sum parents and children',
                          'counters': counters})
             _timing_parent.reset(mark)
@@ -224,12 +318,16 @@ class RunStore:
                'pid': os.getpid(), **payload}
         # A bound task may have multiple workers. Each owns a separate journal.
         filename = f"events-{os.getpid()}.jsonl" if context else 'events.jsonl'
-        with (self.root/filename).open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(json_value(row), ensure_ascii=False, allow_nan=False)+"\n")
+        register_timing_log(self, self.root/filename, context)
+        try:
+            with (self.root/filename).open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(json_value(row), ensure_ascii=False, allow_nan=False)+"\n")
+        except OSError as exc:
+            observation_error(self, exc)
 
     @contextmanager
     def timed(self, stage: str, **payload):
-        begin, cpu = time.perf_counter(), time.process_time()
+        begin, cpu = time.perf_counter(), process_cpu()
         span = uuid.uuid4().hex
         fields = {'span_id': span, 'parent_span_id': _timing_parent.get(), **payload}
         token = _timing_parent.set(span)
@@ -239,12 +337,12 @@ class RunStore:
             yield counters
         except BaseException as exc:
             self.event("failed", stage=stage, elapsed_seconds=time.perf_counter()-begin,
-                       cpu_seconds=time.process_time()-cpu, counters=counters,
+                       cpu_seconds=(end_cpu-cpu) if cpu is not None and (end_cpu := process_cpu()) is not None else None, counters=counters,
                        error_type=type(exc).__name__, **fields)
             raise
         else:
             self.event("completed", stage=stage, elapsed_seconds=time.perf_counter()-begin,
-                       cpu_seconds=time.process_time()-cpu, counters=counters, **fields)
+                       cpu_seconds=(end_cpu-cpu) if cpu is not None and (end_cpu := process_cpu()) is not None else None, counters=counters, **fields)
         finally:
             _timing_parent.reset(token)
 

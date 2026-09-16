@@ -5,6 +5,8 @@ description: Operate the quant-research trend_following lane, including source a
 
 # Trend-following research
 
+For a sustained lane task, first use `../continuous-lane-research/SKILL.md` and its shared task context. Do not start a second independent task clock. This skill supplies only the trend-specific contracts below.
+
 Recover the global NAS MySQL lane with `research handoff --lane trend_following --compact`; use `storage search --lane trend_following` before proposing or reopening a mechanism. Read `docs/agent-handoff.md` and the matching evidence, not a local result directory as current authority.
 
 New standard backtests use **CNY 100,000**, zero initial positions, for every candidate, deployed-policy replay, matched control and cohort. Read `src/quant_research/data/trend_backtest.json`, `docs/trend-continuous-requirement.md` and `docs/trend-capital-usage.md`. Pass the declared cash into the actual engine and independent audit; bind it to account identity, reporting and switching-cost calculations.

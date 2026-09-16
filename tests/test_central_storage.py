@@ -117,7 +117,9 @@ def test_mysql_shared_workspaces_leases_and_rollback(mysql_store,tmp_path):
             raise RuntimeError('simulated crash before commit')
     assert a.status()==before
     # Avoid economic interpretation of fixture content; exercise coordination only.
-    a.direction(direction())
+    from quant_research.continuity.session import prepare_session
+    task = prepare_session(a,run_id='coordination-fixture')
+    a.direction({**direction(),'classification':'inherited','history_refs':[task['history_ref']]})
     a.decide({'mode':'focused','direction_id':'D1','reason':'test','next_action':'plan'})
     proposal=trial(a,dates,kind='diagnostic')
     proposal.update(stage='source_check',diagnostic_question='Coordination fixture only; no economic evaluation')

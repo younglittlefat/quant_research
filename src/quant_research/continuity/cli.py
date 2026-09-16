@@ -9,12 +9,19 @@ from ..adapters.storage import read_json
 def configure(sub):
     p = sub.add_parser('research', help='Persistent single-lane research decisions and fixed evaluation')
     p.add_argument('action', choices=['init','revise','direction','decide','converge','plan','claim','heartbeat',
-        'finish','fail','abandon','reflect','expose','seal-data','recover','import-history','run','status','handoff','learn','preflight','resume-publish','source-preflight','run-sources','annotate-work'])
+        'finish','fail','abandon','reflect','expose','seal-data','recover','import-history','run','status','handoff','learn','preflight','resume-publish','source-preflight','run-sources','annotate-work',
+        'task','continue','task-stage','task-review','task-validation','task-delivery','task-evidence','target-check','closeout'])
     target = p.add_mutually_exclusive_group(required=True)
     target.add_argument('--ledger', type=Path, help='SQLite engineering fixture only')
     target.add_argument('--lane', help='Shared MySQL research lane')
     p.add_argument('--workspace', type=Path, default=Path('.'))
     p.add_argument('--input', type=Path)
+    p.add_argument('--goal')
+    p.add_argument('--run-id')
+    p.add_argument('--scope', choices=['research','historical_diagnostic','engineering_fixture'], default='research')
+    p.add_argument('--phase')
+    p.add_argument('--span-id')
+    p.add_argument('--status', default='completed')
     p.add_argument('--compact', action='store_true', help='One-page handoff; full state remains authoritative')
 
 
@@ -28,8 +35,35 @@ def dispatch(args):
         ledger = ResearchLedger(args.ledger, workspace=args.workspace)
     if args.action == 'handoff': return ledger.handoff(compact=args.compact)
     if args.action in ['status', 'preflight']: return getattr(ledger,args.action)()
+    from . import session
+    if args.action in ('task', 'continue'):
+        return session.prepare_session(ledger, goal=args.goal, run_id=args.run_id,
+                                       scope=args.scope, resume=args.action == 'continue')
+    if args.action == 'task-stage':
+        return session.stage_session(ledger, phase=args.phase, span_id=args.span_id, status=args.status)
     require(args.input is not None, 'this action requires --input JSON')
     data = read_json(args.input)
+    if args.action == 'target-check':
+        import pandas as pd
+        from .contracts import verify_ref
+        from ..lanes.aer_target_checks import activity, verify_activity
+        require(ledger.status()['state']['lane'] == 'adaptive_etf_rotation', 'AER target receipt belongs to its lane')
+        base = pd.read_parquet(verify_ref(data['base'], ledger.workspace))
+        target = pd.read_parquet(verify_ref(data['target'], ledger.workspace))
+        result = verify_activity(base, target, data['expected']) if 'expected' in data else activity(base, target)
+        return result
+    actions = {'task-review': session.record_review, 'task-validation': session.record_validation,
+               'task-delivery': session.record_delivery, 'task-evidence': session.record_evidence,
+               'closeout': session.close_session}
+    if args.action in actions: return actions[args.action](ledger, **data)
+    state = ledger.status()['state'] if args.action != 'init' else None
+    if state and ledger.mandate(state)['purpose'] == 'research' and args.action in ('run','run-sources','source-preflight','resume-publish','finish'):
+        with session.session_scope(ledger):
+            return dispatch_data(args, ledger, data)
+    return dispatch_data(args, ledger, data)
+
+
+def dispatch_data(args, ledger, data):
     if args.action == 'resume-publish':
         from .publication import resume_publication
         return resume_publication(ledger, **data)

@@ -170,6 +170,8 @@ class ResearchLedger:
                            'first_falsifier', 'priority_reason', 'memory_query', 'memory_application'])
         require(payload['data_status'] in ['available', 'backfillable', 'unavailable'], 'unknown data readiness')
         def change(s):
+            from .session import require_session
+            require_session(self, s, payload=payload)
             require(s['mode'] not in ['closed', 'review_ready', 'fixture_passed'], 'research is terminal')
             if self.mandate(s).get('efficiency_policy', {}).get('require_feasibility'):
                 from ..adapters.admission import assess_feasibility
@@ -264,6 +266,12 @@ class ResearchLedger:
                     require(assessed['decision'] == 'proceed_historical', 'probe-only inputs cannot run candidate research')
             classified = classify(payload, m)
             stage = classified['stage']
+            from .session import require_session
+            require_session(self, s, payload=payload if STAGES[stage] == 'research' else None,
+                            batch=STAGES[stage] == 'research')
+            if m['purpose'] == 'research' and STAGES[stage] == 'research':
+                require(payload.get('selection_card', {}).get('classification') not in ('unknown', 'duplicate'),
+                        'unknown or duplicate mechanism cannot enter a new economic plan')
             self._preflight(s)
             allocation = m.get('plan_allocation')
             if allocation is not None:
@@ -382,6 +390,9 @@ class ResearchLedger:
                 abandoned['attempts'][-1]['status'] = 'lease_expired'
                 abandoned['status'] = 'retryable'; s['lease'] = None
             t = s['trials'][trial_id]; m = self.mandate(s)
+            from .session import require_session
+            require_session(self, s, batch=not publication and STAGES.get(t.get('stage')) == 'research',
+                            publication=publication)
             if publication:
                 from .publication import anchored
                 anchored(self, s, trial_id)

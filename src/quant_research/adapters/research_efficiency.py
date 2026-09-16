@@ -4,6 +4,7 @@ from datetime import datetime
 from pathlib import Path
 import csv
 import json
+import re
 
 from .storage import read_json, write_json
 
@@ -23,18 +24,25 @@ def timestamp(value):
     if value is None:
         return None
     try:
-        date = datetime.fromisoformat(value.replace('Z', '+00:00'))
-    except (ValueError, AttributeError):
+        normalized = re.sub(r'(\.\d{6})\d+(?=Z|[+-]\d\d:\d\d|$)', r'\1', value)
+        date = datetime.fromisoformat(normalized.replace('Z', '+00:00'))
+    except (ValueError, AttributeError, TypeError):
         return None
     return date.timestamp() if date.tzinfo is not None else None
 
 
-def summarize(paths, *, lanes=()):
+def summarize(paths, *, lanes=(), task_links=None):
     """Durations are inclusive work; coverage is a union of observed UTC intervals."""
     records, incomplete, tasks, outcomes = [], [], defaultdict(list), defaultdict(list)
+    task_links = task_links or {}
     for path in sorted({Path(p).resolve() for p in paths}):
         pending = {}
-        for line_number, line in enumerate(path.read_text(encoding='utf-8-sig').splitlines(), 1):
+        try:
+            lines = path.read_text(encoding='utf-8-sig').splitlines()
+        except OSError:
+            incomplete.append({'source': str(path), 'reason': 'missing_or_unreadable_log'})
+            continue
+        for line_number, line in enumerate(lines, 1):
             if not line.strip():
                 continue
             try:
@@ -42,11 +50,27 @@ def summarize(paths, *, lanes=()):
             except json.JSONDecodeError:
                 incomplete.append({'source': str(path), 'line': line_number, 'reason': 'invalid_or_partial_json'})
                 continue
+            original_run, original_lane = row.get('run_id'), row.get('lane')
+            # Explicit metadata or caller-supplied links only, never suffix guessing.
+            link = task_links.get(original_run, {})
+            root_run = row.get('root_run_id') or link.get('run_id')
+            root_lane = row.get('root_lane') or link.get('lane') or original_lane
+            if row.get('event') in ('phase_started', 'phase_finished'):
+                row['event'] = {'phase_started': 'started', 'phase_finished': 'finished'}[row['event']]
+                row['at'] = row.get('at_utc')
+            if root_run and original_run != root_run:
+                row['run_id'], row['lane'] = root_run, root_lane
+                if row.get('event') in ('task_started', 'task_finished'):
+                    row.update(event='started' if row['event'] == 'task_started' else 'finished',
+                               phase='child_task', span_id='child-clock:'+str(original_run))
+            row['original_run_id'] = original_run
+            row['original_lane'] = original_lane
+            row['source_log'] = str(path)
             if row.get('event', '').startswith('task_'):
                 tasks[(row.get('lane', 'unknown'), row.get('run_id', str(path)))].append(row)
                 continue
             event = row.get('event', row.get('phase'))
-            if event in ('account_result', 'research_delivery', 'evidence_available'):
+            if event in ('account_result', 'research_delivery', 'evidence_available', 'shared_preparation_used', 'efficiency_review'):
                 outcomes[(row.get('lane', 'unknown'), row.get('run_id', str(path)))].append(row)
                 continue
             stage = row.get('stage') or row.get('phase')
@@ -76,6 +100,8 @@ def summarize(paths, *, lanes=()):
                             'cpu_seconds': row.get('cpu_seconds'), 'start': a, 'end': b,
                             'account_id': row.get('account_id'), 'role': row.get('role'),
                             'counters': row.get('counters', {}), 'source': str(path),
+                            'original_run_id': original_run, 'original_lane': original_lane,
+                            'shared_key': row.get('shared_key'),
                             'error_type': row.get('error_type') or (row['error'].get('type') if isinstance(row.get('error'), dict) else None)})
         incomplete.extend({'source': str(path), 'reason': 'unclosed_span', 'record': r} for r in pending.values())
     groups = defaultdict(list)
@@ -90,6 +116,7 @@ def summarize(paths, *, lanes=()):
         a = timestamp(starts[0]['at']) if len(starts) == 1 else None
         b = timestamp(finishes[0]['at']) if len(finishes) == 1 else None
         elapsed = b-a if a is not None and b is not None and b >= a else None
+        observed_end = max([r['end'] for r in rows if r['end'] is not None]+[b or a or 0])
         intervals = [(max(a, r['start']), min(b, r['end'])) for r in rows
                      if elapsed is not None and r['start'] is not None and r['end'] is not None
                      and r['end'] >= a and r['start'] <= b]
@@ -97,24 +124,32 @@ def summarize(paths, *, lanes=()):
         accounts = [r for r in outcomes[key] if r.get('event', r.get('phase')) == 'account_result']
         deliveries = [r for r in outcomes[key] if r.get('event', r.get('phase')) == 'research_delivery']
         evidence = [timestamp(r.get('at')) for r in outcomes[key]
-                    if r.get('event', r.get('phase')) == 'evidence_available']
+                    if r.get('event', r.get('phase')) == 'evidence_available' and r.get('evidence_kind', 'returns') == 'returns']
         evidence = [t for t in evidence if t is not None and a is not None and t >= a]
+        targets = [timestamp(r.get('at')) for r in outcomes[key]
+                   if r.get('event', r.get('phase')) == 'evidence_available' and r.get('evidence_kind') == 'targets']
+        targets = [t for t in targets if t is not None and a is not None and t >= a]
         def account_count(name):
             if accounts:
-                return sum(r.get(name, 0) for r in accounts)
+                return sum(r[name] for r in accounts) if all(name in r for r in accounts) else None
             values = [r['counters'][name] for r in rows if name in r['counters']]
             return sum(values) if values else None
         overview.append({'lane': lane, 'run_id': run,
                          'status': finishes[0].get('status') if len(finishes) == 1 else 'unfinished_or_unknown',
                          'task_wall_seconds': elapsed, 'covered_seconds': covered,
+                         'observed_elapsed_seconds': observed_end-a if a is not None else None,
+                         'observed_end': observed_end,
                          'uncovered_seconds': max(0, elapsed-covered) if elapsed is not None else None,
                          'coverage_fraction': covered/elapsed if elapsed else None,
                          'completed_spans': len(rows), 'failed_spans': sum(r['status'] == 'failed' for r in rows),
                          'new_accounts': account_count('new_accounts'),
                          'reused_accounts': account_count('reused_accounts'),
                          'first_comparable_evidence_seconds': min(evidence)-a if evidence else None,
-                         'delivered_mechanisms': len({r['item_id'] for r in deliveries if r.get('status') == 'completed'}),
-                         'blocked_mechanisms': len({r['item_id'] for r in deliveries if r.get('status') == 'blocked'}),
+                         'first_target_evidence_seconds': min(targets)-a if targets else None,
+                         'delivered_mechanisms': len({r['item_id'] for r in deliveries if r.get('status') == 'completed'}) if deliveries else None,
+                         'blocked_mechanisms': len({r['item_id'] for r in deliveries if r.get('status') == 'blocked'}) if deliveries else None,
+                         'mechanism_classes': {kind: len({r['item_id'] for r in deliveries if r.get('classification') == kind})
+                                               for kind in ('new', 'inherited', 'variant', 'reopening', 'duplicate', 'unknown')} if deliveries else None,
                          'expected_seconds': starts[0].get('expected_seconds') if len(starts) == 1 else None,
                          'new_mechanisms': starts[0].get('new_mechanisms') if len(starts) == 1 else None,
                          'inherited_mechanisms': starts[0].get('inherited_mechanisms') if len(starts) == 1 else None,
@@ -132,7 +167,14 @@ def summarize(paths, *, lanes=()):
     present = {r['lane'] for r in overview}
     overview.extend({'lane': lane, 'run_id': None, 'status': 'no_observations', 'task_wall_seconds': None}
                     for lane in lanes if lane not in present)
-    return {'schema': 1, 'overview': overview, 'phases': phases, 'attempts': records,
+    shared = []
+    for row in records:
+        if row.get('shared_key') and row['stage'] == 'shared_prepare':
+            consumers = {e.get('consumer_lane') for group in outcomes.values() for e in group
+                         if e.get('phase', e.get('event')) == 'shared_preparation_used'
+                         and e.get('shared_key') == row['shared_key'] and e.get('run_id') == row['run_id']}
+            shared.append({**row, 'benefiting_lanes': sorted(c for c in consumers if c)})
+    return {'schema': 2, 'overview': overview, 'phases': phases, 'attempts': records, 'shared_preparation': shared,
             'incomplete': incomplete, 'outcomes': [r for group in outcomes.values() for r in group],
             'scope': 'Observed tasks only; absent observations do not mean paused or zero cost. Phase work is inclusive; never sum parent and child as task elapsed.'}
 
@@ -178,11 +220,12 @@ def efficiency_alerts(summary, *, expected_seconds=None):
     alerts = []
     for row in summary['overview']:
         expected = expected_seconds or row.get('expected_seconds')
-        if expected and row.get('task_wall_seconds') is not None and row['task_wall_seconds'] > expected*2:
+        if expected and (row.get('observed_elapsed_seconds') or row.get('task_wall_seconds') or 0) > expected*2:
             alerts.append({'lane': row['lane'], 'run_id': row['run_id'], 'reason': 'elapsed_exceeds_estimate_twice'})
     for row in summary['phases']:
         if row['stage'] in ('source_prepare', 'source_requests', 'input_prepare') and (row['inclusive_work_seconds'] or 0) > 1800:
-            alerts.append({'lane': row['lane'], 'run_id': row['run_id'], 'reason': 'source_work_exceeds_30_minutes'})
+            alerts.append({'lane': row['lane'], 'run_id': row['run_id'], 'reason': 'source_work_exceeds_30_minutes',
+                           'interval': int(row['inclusive_work_seconds']//1800)})
     from statistics import median
     comparable = defaultdict(list)
     for row in summary['attempts']:
@@ -196,4 +239,14 @@ def efficiency_alerts(summary, *, expected_seconds=None):
                                'reason': 'account_exceeds_comparable_median_three_times', 'comparison_key': key})
             if row['status'] == 'completed':
                 history.append(row['wall_seconds'])
+    for row in summary['overview']:
+        if (row.get('observed_elapsed_seconds') or row.get('task_wall_seconds') or 0) > 3600:
+            evidence = [timestamp(e.get('at')) for e in summary.get('outcomes', [])
+                        if e.get('run_id') == row['run_id'] and e.get('event', e.get('phase')) == 'evidence_available']
+            ends = [r['end'] for r in summary['attempts'] if r['run_id'] == row['run_id'] and r['end'] is not None]
+            valid = [e for e in evidence if e is not None]
+            gap = max(ends)-max(valid) if valid and ends else row.get('observed_elapsed_seconds') or 0
+            if gap > 3600:
+                alerts.append({'lane': row['lane'], 'run_id': row['run_id'], 'reason': 'one_hour_since_evidence',
+                               'trigger': max(valid) if valid else 'task_start', 'interval': int(gap//3600)})
     return alerts

@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import uuid
+import time
 
 from ..core.experiment import canonical_hash, EvidenceError
 from .storage import file_hash
@@ -27,11 +28,15 @@ class CentralStore:
         check(bool(re.fullmatch(r'qr_[a-z0-9_]*', prefix)), 'invalid table namespace')
         self.prefix = prefix
         self._connect = connect
+        self.measurements = {'connections': 0, 'connection_seconds': 0., 'catalog_queries': 0,
+                             'catalog_seconds': 0., 'stage_files': 0, 'stage_seconds': 0.,
+                             'restore_files': 0, 'restore_copy_seconds': 0.}
         self.archive_root = Path(archive_root or os.environ.get('BT_ARCHIVE_ROOT', ''))
         check(bool(archive_root or os.environ.get('BT_ARCHIVE_ROOT')), 'BT_ARCHIVE_ROOT is required')
 
     @contextmanager
     def connection(self):
+        started = time.perf_counter()
         if self._connect:
             con = self._connect()
         else:
@@ -42,6 +47,8 @@ class CentralStore:
                 user=os.environ['MYSQL_USER'], password=os.environ['MYSQL_PASSWORD'],
                 database=os.environ['MYSQL_DATABASE'], charset='utf8mb4', autocommit=False,
                 connect_timeout=10, read_timeout=90, write_timeout=90)
+        self.measurements['connections'] += 1
+        self.measurements['connection_seconds'] += time.perf_counter()-started
         try:
             yield con
             con.commit()
@@ -108,6 +115,7 @@ class CentralStore:
         return self.archive_root/'quant_research'/'objects'/'sha256'/digest[:2]/digest[2:4]/digest
 
     def stage_object(self, source, expected=None):
+        started = time.perf_counter()
         source = Path(source)
         digest = file_hash(source)
         check(expected is None or digest == expected, 'source hash differs from registered evidence')
@@ -123,14 +131,16 @@ class CentralStore:
             finally:
                 temporary.unlink(missing_ok=True)
         check(file_hash(target) == digest, 'archive object is corrupt')
+        self.measurements['stage_files'] += 1
+        self.measurements['stage_seconds'] += time.perf_counter()-started
         return {'sha256':digest,'byte_size':target.stat().st_size,
                 'uri':f'bt-archive://quant_research/sha256/{digest[:2]}/{digest[2:4]}/{digest}'}
 
     def register_objects(self, objects):
         with self.connection() as con, con.cursor() as c:
             for item in objects:
-                c.execute(f'INSERT IGNORE INTO {self.prefix}object VALUES (%s,%s,%s)', (item['sha256'],item['byte_size'],item['uri']))
-                c.execute(f'SELECT byte_size,uri FROM {self.prefix}object WHERE sha256=%s', (item['sha256'],))
+                self.catalog_query(c, f'INSERT IGNORE INTO {self.prefix}object VALUES (%s,%s,%s)', (item['sha256'],item['byte_size'],item['uri']))
+                self.catalog_query(c, f'SELECT byte_size,uri FROM {self.prefix}object WHERE sha256=%s', (item['sha256'],))
                 check(c.fetchone() == (item['byte_size'],item['uri']), 'object catalog conflict')
                 for source in item.get('sources',[]):
                     key = hashlib.sha256(source.encode('utf-8')).hexdigest()
@@ -138,12 +148,39 @@ class CentralStore:
 
     def resolve(self, digest):
         with self.connection() as con, con.cursor() as c:
-            c.execute(f'SELECT byte_size,uri FROM {self.prefix}object WHERE sha256=%s',(digest,))
+            self.catalog_query(c, f'SELECT byte_size,uri FROM {self.prefix}object WHERE sha256=%s',(digest,))
             row = c.fetchone()
         check(row is not None, 'object is not registered')
         path = self.object_path(digest)
         check(path.is_file() and path.stat().st_size == row[0] and file_hash(path) == digest, 'registered archive object missing or changed')
         return path
+
+    def catalog_query(self, cursor, sql, values):
+        started = time.perf_counter()
+        try:
+            return cursor.execute(sql, values)
+        finally:
+            self.measurements['catalog_queries'] += 1
+            self.measurements['catalog_seconds'] += time.perf_counter()-started
+
+    def resolve_many(self, digests):
+        """One catalog connection per bounded bundle; every byte hash still checked."""
+        digests = list(dict.fromkeys(digests))
+        rows = {}
+        with self.connection() as con, con.cursor() as cursor:
+            for offset in range(0, len(digests), 500):
+                part = digests[offset:offset+500]
+                self.catalog_query(cursor, f'SELECT sha256,byte_size,uri FROM {self.prefix}object WHERE sha256 IN ('+
+                                   ','.join(['%s']*len(part))+')', tuple(part))
+                rows.update({r[0]: r[1:] for r in cursor.fetchall()})
+        result = {}
+        for digest in digests:
+            check(digest in rows, 'object is not registered')
+            path = self.object_path(digest)
+            check(path.is_file() and path.stat().st_size == rows[digest][0] and file_hash(path) == digest,
+                  'registered archive object missing or changed')
+            result[digest] = path
+        return result
 
     def source_versions(self, source):
         key=hashlib.sha256(source.encode('utf-8')).hexdigest()
@@ -177,10 +214,14 @@ class CentralStore:
             target=(destination/name).resolve()
             check(target.is_relative_to(destination) and target!=destination,'bundle path escapes destination')
             targets.append((target,item))
+        sources = self.resolve_many(item['sha256'] for _,item in targets)
         for target,item in targets:
-            source=self.resolve(item['sha256']);target.parent.mkdir(parents=True,exist_ok=True)
+            source=sources[item['sha256']];target.parent.mkdir(parents=True,exist_ok=True)
+            started = time.perf_counter()
             shutil.copyfile(source,target)
             check(file_hash(target)==item['sha256'],'restored file hash differs')
+            self.measurements['restore_files'] += 1
+            self.measurements['restore_copy_seconds'] += time.perf_counter()-started
         return {'files':len(targets),'path':str(destination),'manifest_sha256':digest}
 
     @contextmanager

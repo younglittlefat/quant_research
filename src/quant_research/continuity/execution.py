@@ -11,6 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 
 import numpy as np
 import pandas as pd
@@ -18,10 +19,74 @@ import pandas as pd
 from .contracts import environment_identity, require, runtime_identity, verify_provider, verify_ref, window
 from .ledger import ResearchLedger
 from ..adapters.admission import admit_research
-from ..adapters.storage import RunStore, file_hash, read_json, write_json
+from ..adapters.storage import RunStore, ResearchTiming, timing_context, file_hash, read_json, write_json
 from ..core.evaluation import paired_metrics, block_evidence
 from ..core.experiment import Experiment, EvidenceError, canonical_hash
 from ..runner import account_identity, execute_account
+
+
+ECONOMIC_MODULES = {
+    'etf.py': 'quant_research.lanes.etf',
+    'aer_actual.py': 'quant_research.lanes.aer_actual',
+    'aer_correlation.py': 'quant_research.lanes.aer_correlation',
+    'aer_funding_provider.py': 'aer_funding_provider',
+}
+
+
+@contextmanager
+def provider_dependencies(provider, workspace, *, strict=False):
+    """Known project economic modules only; shared execution stays live.
+
+    Frozen loading is explicit. An old declaration alone is not proof that
+    imports use those bytes. Returned objects retain their module globals.
+    """
+    mapped = dict(provider.get('dependency_modules', {}))
+    for ref in provider['dependencies']:
+        name = ECONOMIC_MODULES.get(Path(ref['path']).name)
+        if name:
+            require(name not in mapped or mapped[name]['sha256'] == ref['sha256'], 'conflicting dependency mapping')
+            mapped[name] = ref
+    unbound = [r for r in provider['dependencies'] if Path(r['path']).suffix == '.py'
+               and r not in mapped.values() and r != provider['entrypoint']]
+    require(not strict or not unbound, 'economic Python dependency needs an explicit module mapping')
+    mapped = {name: mapped[name] for name in [*ECONOMIC_MODULES.values(), *mapped]
+              if name in mapped}
+    receipt, saved = [], []
+    try:
+        if provider.get('dependency_mode') == 'frozen':
+            for name, ref in mapped.items():
+                require(not name.startswith(('quant_research.core.', 'quant_research.adapters.', 'quant_research.continuity.'))
+                        and name != 'quant_research.runner', 'shared execution modules cannot be mounted as economic dependencies')
+                path = verify_ref(ref, workspace)
+                old = sys.modules.get(name)
+                if old and getattr(old, '__file__', None) and file_hash(old.__file__) == ref['sha256']:
+                    continue
+                parent_name, _, attr = name.rpartition('.')
+                parent = importlib.import_module(parent_name) if parent_name else None
+                had_attr = parent is not None and hasattr(parent, attr)
+                saved.append((name, old, parent, attr, had_attr, getattr(parent, attr, None) if parent else None))
+                spec = importlib.util.spec_from_file_location(name, path, loader=SourceFileLoader(name, str(path)))
+                module = importlib.util.module_from_spec(spec)
+                sys.modules[name] = module
+                if parent: setattr(parent, attr, module)
+                exec(compile(path.read_bytes(), str(path), 'exec'), module.__dict__)
+        yield receipt
+        for name, ref in mapped.items():
+            module = sys.modules.get(name)
+            require(module is not None and getattr(module, '__file__', None), 'declared dependency was not imported', module=name)
+            path = Path(module.__file__).resolve()
+            digest = file_hash(path)
+            require(digest == ref['sha256'], 'actual imported dependency differs from frozen declaration', module=name)
+            receipt.append({'module': name, 'path': str(path), 'sha256': digest})
+        if unbound:
+            receipt.append({'status': 'legacy_unmapped', 'declared_files': [r['sha256'] for r in unbound]})
+    finally:
+        for name, old, parent, attr, had_attr, old_attr in reversed(saved):
+            if old is None: sys.modules.pop(name, None)
+            else: sys.modules[name] = old
+            if parent:
+                if had_attr: setattr(parent, attr, old_attr)
+                elif hasattr(parent, attr): delattr(parent, attr)
 
 
 def provider_call(provider, request, workspace):
@@ -33,8 +98,13 @@ def provider_call(provider, request, workspace):
     module = importlib.util.module_from_spec(spec)
     # Compile exact verified source bytes: stale timestamp-based pyc must not
     # bypass a frozen provider. Dependencies remain declared trusted code.
-    exec(compile(path.read_bytes(), str(path), 'exec'), module.__dict__)
-    return getattr(module, provider['function'])({**request, 'config': provider['config'], 'workspace': str(workspace)})
+    strict = request.get('mandate', {}).get('purpose') == 'research' or request.get('require_dependency_modules', False)
+    with provider_dependencies(provider, workspace, strict=strict) as receipt:
+        exec(compile(path.read_bytes(), str(path), 'exec'), module.__dict__)
+        result = getattr(module, provider['function'])({**request, 'config': provider['config'], 'workspace': str(workspace)})
+    if isinstance(result, dict):
+        result['_dependency_receipt'] = {'economic_modules': receipt, 'shared_runtime': runtime_identity()}
+    return result
 
 
 def prepare(provider, request, workspace):
@@ -56,6 +126,12 @@ def prepare(provider, request, workspace):
     require(np.isfinite(values).all() and (values >= 0).all(), 'nonfinite or short target outside contract')
     require((np.abs(values).sum(axis=1) <= request['constraints']['max_gross']+1e-9).all(), 'target gross exposure exceeds lane limit')
     result['sessions'] = sessions
+    context = timing_context()
+    if context.get('timing_path'):
+        from ..runner import frame_identity
+        ResearchTiming(context['timing_path'], run_id=context['run_id'], lane=context['lane']).event(
+            'evidence_available', evidence_kind='targets', provider_sha256=canonical_hash(provider),
+            targets_sha256=frame_identity(targets), scope='prepared targets; return evidence not yet available')
     return result
 
 
@@ -112,6 +188,14 @@ def compute(request, root, workspace):
         for role, provider in definitions(request).items():
             with store.timed('input_prepare', role=role, parent_mechanism=request['trial'].get('direction_id')):
                 prepared[role] = prepare(provider, request, workspace)
+    if request['mandate']['purpose'] == 'research':
+        from .session import require_session, validate_representative
+        from .central_ledger import MySQLResearchLedger
+        ledger = MySQLResearchLedger(request['lane'], workspace=workspace)
+        state = ledger.status()['state']
+        task = require_session(ledger, state, batch=True)
+        require(timing_context().get('root_run_id') == task['run_id'], 'execution requires its prepared task context')
+        validate_representative(task['validation_ref'], workspace, adapter=prepared['candidate']['adapter'])
     work = []
     for role, provider in definitions(request).items():
         p = prepared[role]

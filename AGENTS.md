@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+2026-09-16 第二轮流程接入：收到开启/继续任一lane持续研究的大致目标，即读取 `.agents/skills/continuous-lane-research/SKILL.md` 并使用 `research task/continue`。公共代码核查历史、代表交付和任务上下文；专用lane skill只补差异。操作见 `docs/research-efficiency-usage.md`。这条是接入规则，不构成启动新经济研究或修改生产的授权。
+
 2026-09-16 第二轮已获用户授权：先gpt-5.6-sol/xhigh独立worktree研究基线，再main实现/验证/提交，再同模型独立worktree研究及比较；按docs/research-efficiency-round2-execution-plan.md和最新第二轮需求执行。授权覆盖旧“第二轮不得自动执行”及历史禁止委托条款。固定历史研究与操作归档不改变生产信号、中心经济试验、旧失败、预算或确认；新经济研究不自动扩范围。已整合worktree在证据保全后撤销，临时内容移D:/quant-research-cleanup/20260916/round2/。
 
 2026-09-16：用户授权的AER合并、main效率优化、两位gpt-5.6-sol/xhigh独立前后对照及有界新研究已结案。固定对照经济值一致，但冷/热四阶段只减少0.44%/2.60%，没有证明明显提速；新研究15位置最终1个带旧谱系假设活动5/12，0账户、0替代。AER中心active_version144、seq1552暂停，趋势不变，两者无lease/pending/reflection；旧记录、无上限预算及确认保留。接手先读reports/research-efficiency-implementation-v1/README.md和docs/research-efficiency-round2-requirements.md，第二轮不得自动执行。原AER worktree已撤销，前后对照worktree保留，临时文件移到D:/quant-research-cleanup/20260916/。本次明确子agent授权覆盖下面初版禁止委托的历史条款；生产信号不变。

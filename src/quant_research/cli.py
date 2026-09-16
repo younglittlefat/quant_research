@@ -122,11 +122,15 @@ def main():
                 context=Context(args.snapshots,initial_cash=args.initial_cash)
                 lanes=list(REGISTRY) if args.lane=='all' else [args.lane]
                 for lane in lanes:
+                    from .continuity.central_ledger import MySQLResearchLedger
+                    from .continuity.session import load_session, prepare_session, session_scope
+                    ledger = MySQLResearchLedger(lane, workspace=Path.cwd())
+                    load_session(ledger)  # Missing preparation gives the canonical recovery command.
                     lane_timer = ResearchTiming(clock_dir/(lane+'.jsonl'), run_id=task_id, lane=lane)
                     lane_timer.start_task()
                     lane_status = 'failed'
                     try:
-                        with lane_timer.activate():
+                        with session_scope(ledger), lane_timer.activate():
                             with lane_timer.stage('input_prepare'):
                                 adapter=REGISTRY[lane](lane,context)
                             lane_cards = {e.item_id:cards[e.item_id] for e in adapter.specs} if cards is not None else None

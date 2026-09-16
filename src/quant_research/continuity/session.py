@@ -1,0 +1,357 @@
+"""Small operational task wrapper around the existing lane ledger and archive.
+
+This stores task identity and evidence references, not a second research state
+machine. It cannot select a strategy or authorize a lane transition.
+"""
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+import json
+import os
+import re
+import uuid
+
+from .contracts import require, verify_ref
+from ..adapters.storage import ResearchTiming, read_json, write_json, file_hash, timing_context
+from ..adapters.research_efficiency import summarize, export, efficiency_alerts
+from ..core.experiment import canonical_hash, EvidenceError
+
+
+def reference(path):
+    path = Path(path).resolve()
+    return {'path': str(path), 'sha256': file_hash(path)}
+
+
+def flow_identity():
+    root = Path(__file__).resolve().parents[1]
+    names = ['runner.py', 'continuity/execution.py', 'continuity/publication.py',
+             'continuity/session.py', 'adapters/storage.py', 'core/audit.py',
+             'continuity/representative.py', 'adapters/central.py',
+             'adapters/research_efficiency.py', 'continuity/contracts.py', 'lanes/aer_target_checks.py',
+             'markets/etf_account.py', 'markets/cash_account.py']
+    return {name: file_hash(root/name) for name in names}
+
+
+def history_view(state):
+    directions = [{'parent_mechanism': key, 'mechanism': d['mechanism'],
+                   'status': d['status'], 'difference': d.get('difference'),
+                   'convergence': d.get('convergence'), 'version': d.get('version')}
+                  for key, d in state['directions'].items()]
+    trials = [{'trial_id': key, 'parent_mechanism': t['direction_id'], 'status': t['status'],
+               'stage': t.get('stage'), 'reflection': t.get('reflection'),
+               'outcome_status': t.get('outcome', {}).get('status')}
+              for key, t in state['trials'].items()]
+    return {'lane': state['lane'], 'directions': directions, 'trials': trials,
+            'legacy_decisions': state.get('legacy_decisions', []),
+            'history_complete': state.get('history_complete', False),
+            'history_note': state.get('history_note'),
+            'scope': 'Projection of central records; missing legacy originals remain unknown. Exact candidate lookup is still required.'}
+
+
+def _pointer(ledger, lane):
+    return ledger.workspace/'artifacts'/'research-sessions'/('active-'+lane+'.json')
+
+
+def _save(ledger, body, path, *, expected=None):
+    if getattr(ledger, 'store', None):
+        ref = body.get('history_ref')
+        if ref:
+            obj = ledger.store.stage_object(verify_ref(ref, ledger.workspace), ref['sha256'])
+            ledger.store.register_objects([obj])
+        revision = ledger.store.put('research_session', body['lane']+'/'+body['run_id'], body, expected=expected)
+    else:
+        revision = canonical_hash(body)
+    write_json(path, {'record': body, 'revision': revision})
+    return revision
+
+
+def load_session(ledger, path=None, *, state=None):
+    state = state if state is not None else ledger.status()['state']
+    pointer_path = _pointer(ledger, state['lane'])
+    pointer = read_json(pointer_path) if path is None and pointer_path.exists() else None
+    require(path is not None or pointer is not None, 'Prepare the research task before registration: research task --lane LANE')
+    path = Path(path or pointer['path'])
+    local = read_json(path)
+    if getattr(ledger, 'store', None):
+        body, revision = ledger.store.get('research_session', local['record']['lane']+'/'+local['record']['run_id'])
+    else:
+        body, revision = local['record'], local['revision']
+    require(canonical_hash(body) == revision, 'task context identity changed')
+    require(body['lane'] == state['lane'], 'task belongs to another lane')
+    return body, path, revision
+
+
+def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=False):
+    state = ledger.status()['state']
+    require(scope in ('research', 'historical_diagnostic', 'engineering_fixture'), 'unknown task scope')
+    require(not state['lease'], 'another execution holds the lane; inspect handoff before task preparation')
+    if resume:
+        if run_id and getattr(ledger, 'store', None):
+            restored, rev = ledger.store.get('research_session', state['lane']+'/'+run_id)
+            path = ledger.workspace/'artifacts'/'research-sessions'/run_id/'session.json'
+            require(restored['run_id'] == run_id and restored['lane'] == state['lane'], 'restored task differs')
+            # Preserve original clock location, including a known gap if unavailable.
+            write_json(path, {'record': restored, 'revision': rev})
+            write_json(_pointer(ledger, state['lane']), {'path': str(path.resolve()), 'run_id': run_id})
+        body, path, revision = load_session(ledger, state=state)
+        require(body['status'] == 'active', 'completed task cannot restart its clock; prepare a new task')
+        view = history_view(state)
+        history_path = path.parent/('history-'+canonical_hash(view)+'.json')
+        write_json(history_path, view)
+        body['history_ref'] = reference(history_path)
+        body['mandate_sha256'] = state['versions'][state['active_version']]['sha256']
+        _save(ledger, body, path, expected=revision)
+        return {**body, 'session_path': str(path), 'next_action': state.get('next_action')}
+    pointer = _pointer(ledger, state['lane'])
+    if pointer.exists():
+        previous, _, _ = load_session(ledger)
+        require(previous['status'] != 'active', 'unfinished task exists; use research continue')
+    run_id = run_id or ('research-'+uuid.uuid4().hex)
+    require(bool(re.fullmatch(r'[A-Za-z0-9_-]{1,100}', run_id)), 'invalid research task id')
+    root = ledger.workspace/'artifacts'/'research-sessions'/run_id
+    require(not root.exists(), 'task output already exists')
+    root.mkdir(parents=True)
+    timer = ResearchTiming(root/'timing.jsonl', run_id=run_id, lane=state['lane'])
+    timer.start_task()
+    with timer.stage('history_prepare'):
+        view = history_view(state)
+        history_path = root/'history.json'; write_json(history_path, view)
+    body = {'schema': 1, 'run_id': run_id, 'lane': state['lane'], 'scope': scope,
+            'status': 'active', 'goal': goal or ledger.mandate(state)['objective'],
+            'mandate_sha256': state['versions'][state['active_version']]['sha256'],
+            'started_at': datetime.now(timezone.utc).isoformat(), 'history_ref': reference(history_path),
+            'flow_identity': flow_identity(), 'timing_path': str(timer.path.resolve()),
+            'report_owner': 'task_primary_agent', 'reviews': [], 'deliveries': [], 'validation_ref': None}
+    path = root/'session.json'; _save(ledger, body, path)
+    write_json(pointer, {'path': str(path.resolve()), 'run_id': run_id})
+    return {**body, 'session_path': str(path.resolve()), 'next_action': state.get('next_action'),
+            'lane_mode': state['mode'], 'pending_trials': [k for k,t in state['trials'].items() if t['status'] in ('planned','retryable','running')]}
+
+
+@contextmanager
+def session_scope(ledger):
+    body, path, _ = load_session(ledger)
+    require(body['status'] == 'active', 'task already completed')
+    timer = ResearchTiming(body['timing_path'], run_id=body['run_id'], lane=body['lane'],
+                           root_run_id=body['run_id'], root_lane=body['lane'], session_path=str(path))
+    previous = os.environ.get('QR_RESEARCH_CONTEXT')
+    os.environ['QR_RESEARCH_CONTEXT'] = json.dumps(timer.context)
+    try:
+        with timer.activate():
+            yield timer
+    finally:
+        if previous is None: os.environ.pop('QR_RESEARCH_CONTEXT', None)
+        else: os.environ['QR_RESEARCH_CONTEXT'] = previous
+
+
+def stage_session(ledger, *, phase=None, span_id=None, status='completed'):
+    with session_scope(ledger) as timer:
+        if span_id:
+            timer.finish_stage(span_id, status=status)
+            body, path, _ = load_session(ledger)
+            return {'finished': span_id, 'alerts': efficiency_alerts(summarize(task_logs(body, path)))}
+        require(phase, 'stage name required')
+        return {'span_id': timer.start_stage(phase)}
+
+
+def task_logs(body, path):
+    paths = {body['timing_path']}
+    links = Path(path).parent/'timing-links.jsonl'
+    if links.exists():
+        paths.add(str(links))  # Preserve incomplete mapping records in observation QA.
+        try: lines = links.read_text(encoding='utf-8').splitlines()
+        except OSError: lines = []
+        for line in lines:
+            try: row = json.loads(line)
+            except json.JSONDecodeError: continue
+            if row.get('run_id') == body['run_id']: paths.add(row['path'])
+    return sorted(paths)
+
+
+def require_session(ledger, state, *, payload=None, batch=False, publication=False):
+    mandate = ledger.mandate(state)
+    if mandate['purpose'] != 'research' and not mandate.get('efficiency_policy', {}).get('require_session'):
+        return None
+    body, path, _ = load_session(ledger, state=state)
+    require(body['status'] == 'active' and body['scope'] == 'research', 'active research task required for economic registration')
+    require(body['mandate_sha256'] == state['versions'][state['active_version']]['sha256'], 'task contract changed; research continue refreshes context')
+    verify_ref(body['history_ref'], ledger.workspace)
+    if not publication:
+        summary = summarize(task_logs(body, path))
+        alerts = efficiency_alerts(summary)
+        streak = []
+        for trial in sorted(state['trials'].values(), key=lambda t:t.get('planned_at','')):
+            if trial.get('planned_at','') < body['started_at']: continue
+            if trial.get('stage') != 'source_check':
+                streak = []
+            elif trial['status'] in ('completed','blocked','abandoned'):
+                streak.append(trial['trial_id'])
+                if len(streak) == 3:
+                    alerts.append({'reason': 'three_source_steps_without_economic_trial', 'trials': streak})
+                    streak = []
+        for alert in alerts:
+            key = canonical_hash(alert)
+            require(any(r['trigger'] == key for r in body['reviews']), 'efficiency checkpoint requires a recorded review', trigger=key, reason=alert)
+    if batch:
+        require(body.get('validation_ref'), 'representative delivery validation required before batch')
+        validate_representative(body['validation_ref'], ledger.workspace)
+    if payload is not None:
+        selection = payload.get('selection_card', payload)
+        require(selection.get('classification') in ('new','inherited','variant','reopening','duplicate','unknown'), 'mechanism classification required')
+        refs = selection.get('history_refs') or payload.get('feasibility', {}).get('history_refs')
+        require(refs, 'exact history evidence required before proposing a mechanism')
+        for ref in refs: verify_ref(ref, ledger.workspace)
+        if selection['classification'] == 'reopening':
+            reopen = payload.get('reopening', selection.get('reopening', {}))
+            require(reopen.get('parent_mechanism') in state['directions'] and reopen.get('evidence_refs') and reopen.get('reason'), 'reopening needs an existing parent and new evidence')
+            for ref in reopen['evidence_refs']: verify_ref(ref, ledger.workspace)
+    return body
+
+
+REPRESENTATIVE_STEPS = ('prepare', 'replay', 'audit', 'comparison', 'report', 'archive', 'readback')
+
+
+def guard_campaign(adapter, feasibility):
+    """Shared standard adapters cannot bypass task/history/representative gates."""
+    from .central_ledger import MySQLResearchLedger
+    from ..adapters.admission import assess_feasibility
+    ledger = MySQLResearchLedger(adapter.lane, workspace=Path.cwd())
+    state = ledger.status()['state']
+    body = require_session(ledger, state, batch=True)
+    require(body is not None and timing_context().get('root_run_id') == body['run_id'],
+            'campaign must run inside its prepared task context')
+    validate_representative(body['validation_ref'], ledger.workspace, adapter=adapter)
+    require(feasibility and set(feasibility) == {e.item_id for e in adapter.specs}, 'every campaign item needs exact history and readiness evidence')
+    for card in feasibility.values():
+        require_session(ledger, state, payload=card)
+        require(card.get('classification') not in ('duplicate','unknown'), 'unresolved novelty cannot enter a new campaign')
+        require(assess_feasibility(card, workspace=ledger.workspace)['decision'] == 'proceed_historical', 'campaign inputs not ready')
+
+
+def validate_representative(ref, workspace, *, adapter=None):
+    receipt = read_json(verify_ref(ref, workspace))
+    require(receipt.get('flow_identity') == flow_identity(), 'representative validation is stale for this implementation')
+    if adapter is not None:
+        require(receipt.get('adapter_engine') == type(adapter).__name__ and receipt.get('initial_cash') == adapter.initial_cash,
+                'representative trading model or capital differs')
+    require(set(receipt.get('steps', {})) == set(REPRESENTATIVE_STEPS), 'representative delivery steps incomplete')
+    for step in receipt['steps'].values():
+        require(step.get('status') == 'passed' and step.get('evidence_refs'), 'representative step did not pass')
+        for item in step['evidence_refs']: verify_ref(item, workspace)
+    require(receipt.get('account_refs'), 'representative has no verified account')
+    from ..adapters.storage import RunStore
+    for row in receipt['account_refs']:
+        store = RunStore(Path(row['root']))
+        tables, manifest = store.load_account(row['account_id'], row['identity'], required=True)
+        require(file_hash(store.root/'accounts'/row['account_id']/'manifest.json') == row.get('manifest_sha256'), 'representative manifest identity differs')
+        require(manifest['audit'].get('status') == 'passed', 'representative account audit failed')
+    return receipt
+
+
+def record_validation(ledger, ref):
+    body, path, revision = load_session(ledger)
+    validate_representative(ref, ledger.workspace)
+    body['validation_ref'] = ref
+    _save(ledger, body, path, expected=revision)
+    return ref
+
+
+def record_review(ledger, *, trigger, reason, gap, alternative):
+    require(all(isinstance(v, str) and v.strip() for v in (trigger,reason,gap,alternative)), 'review needs reason, gap and alternative')
+    body, path, revision = load_session(ledger)
+    if not any(row['trigger'] == trigger for row in body['reviews']):
+        body['reviews'].append({'trigger': trigger, 'reason': reason, 'gap': gap, 'alternative': alternative})
+        _save(ledger, body, path, expected=revision)
+    return {'reviewed': trigger}
+
+
+def record_delivery(ledger, *, item_id, classification, status, result_ref):
+    require(classification in ('new','inherited','variant','reopening','duplicate','unknown'), 'invalid delivery classification')
+    require(status in ('completed', 'blocked'), 'invalid delivery status')
+    verify_ref(result_ref, ledger.workspace)
+    body, path, revision = load_session(ledger)
+    row = {'item_id': item_id, 'classification': classification, 'status': status, 'result_ref': result_ref}
+    old = next((r for r in body['deliveries'] if r['item_id'] == item_id), None)
+    require(old is None or old == row, 'delivery changed; use a new explicitly linked result identity')
+    if old is None:
+        body['deliveries'].append(row); _save(ledger, body, path, expected=revision)
+        with session_scope(ledger) as timer:
+            timer.event('research_delivery', **row)
+    return row
+
+
+def record_evidence(ledger, *, evidence_kind, evidence_refs):
+    require(evidence_kind in ('targets','returns') and evidence_refs, 'typed evidence with references required')
+    for ref in evidence_refs: verify_ref(ref, ledger.workspace)
+    with session_scope(ledger) as timer:
+        timer.event('evidence_available', evidence_kind=evidence_kind, evidence_refs=evidence_refs)
+    return {'evidence_kind': evidence_kind, 'evidence_refs': evidence_refs}
+
+
+def close_session(ledger, *, evidence_refs, log_paths=(), conclusion):
+    """Idempotent content publication. Frozen output excludes the live timer."""
+    require(conclusion and evidence_refs, 'closeout needs a conclusion and evidence')
+    body, path, revision = load_session(ledger)
+    state = ledger.status()['state']
+    require(not state['lease'], 'cannot close during lane execution')
+    require(not any(t['status'] in ('planned','retryable','running') for t in state['trials'].values()), 'resolve pending trials before closeout')
+    for ref in evidence_refs: verify_ref(ref, ledger.workspace)
+    identity = canonical_hash({'evidence_refs': evidence_refs, 'conclusion': conclusion, 'deliveries': body['deliveries']})
+    root = path.parent/'deliveries'/identity
+    root.mkdir(parents=True, exist_ok=True)
+    receipt_path = path.parent/('closeout-'+identity+'.json')
+    if receipt_path.exists():
+        receipt = read_json(receipt_path)
+        if getattr(ledger, 'store', None):
+            ledger.store.resolve(receipt['archive']['sha256'])
+        if body['status'] == 'completed':
+            return {**receipt, 'already_published': True}
+        return _finish_closeout(ledger, body, path, revision, receipt_path, receipt)
+    require(body['status'] == 'active', 'new deliverables after closeout require a linked new task, not a reset clock')
+    logs = sorted({str(Path(p).resolve()) for p in [*task_logs(body, path), *log_paths]})
+    if not (root/'result.json').exists():
+        summary = summarize(logs)
+        export(summary, root/'timing')
+    for ref in evidence_refs:
+        # Frozen references are reused; avoid another copy of whole account trees.
+        if getattr(ledger, 'store', None):
+            obj = ledger.store.stage_object(verify_ref(ref, ledger.workspace), ref['sha256'])
+            ledger.store.register_objects([obj])
+    if not (root/'result.json').exists():
+        write_json(root/'result.json', {'schema': 1, 'run_id': body['run_id'], 'lane': body['lane'],
+               'scope': body['scope'], 'conclusion': conclusion, 'deliveries': body['deliveries'],
+               'evidence_refs': evidence_refs, 'history_ref': body['history_ref'], 'timing_logs': logs})
+    receipt = {'run_id': body['run_id'], 'content_id': identity, 'result_ref': reference(root/'result.json')}
+    if getattr(ledger, 'store', None):
+        with session_scope(ledger) as timer, timer.stage('task_archive_readback'):
+            archive_path = path.parent/('archive-'+identity+'.json')
+            if archive_path.exists():
+                archive = read_json(archive_path)
+                ledger.store.resolve(archive['sha256'])
+            else:
+                archive = ledger.store.freeze_tree(root)
+                write_json(archive_path, archive)
+            restored = path.parent/('readback-'+identity)
+            if restored.exists():
+                manifest = read_json(ledger.store.resolve(archive['sha256']))
+                require(all(file_hash(restored/name) == item['sha256'] for name,item in manifest['files'].items()), 'partial closeout readback differs')
+            else:
+                ledger.store.restore_tree(archive['sha256'], restored)
+            receipt['archive'] = archive
+            receipt['storage_measurements'] = dict(ledger.store.measurements) if hasattr(ledger.store, 'measurements') else None
+            receipt['publication_revision'] = ledger.store.put('operational_review', body['lane']+'/'+body['run_id'], receipt)
+    write_json(receipt_path, receipt)
+    return _finish_closeout(ledger, body, path, revision, receipt_path, receipt)
+
+
+def _finish_closeout(ledger, body, path, revision, receipt_path, receipt):
+    timer = ResearchTiming(body['timing_path'], run_id=body['run_id'], lane=body['lane'])
+    if not any(e['event'] == 'task_finished' for e in timer._task_events()):
+        timer.finish_task()
+    body.update(status='completed', closeout_ref=reference(receipt_path))
+    # Final clock is a separate operational record, never a rewrite of frozen evidence.
+    if getattr(ledger, 'store', None) and timer.path.is_file():
+        clock = ledger.store.stage_object(timer.path); ledger.store.register_objects([clock])
+        ledger.store.put('operational_review', body['lane']+'/'+body['run_id']+'/clock', clock)
+    _save(ledger, body, path, expected=revision)
+    return receipt

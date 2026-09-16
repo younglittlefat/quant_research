@@ -72,7 +72,7 @@ def audit_etf_account(result: dict, targets: pd.DataFrame, quotes: dict, *, init
             raise EvidenceError("timing", "ETF execution does not follow signal")
         filled = orders[orders.filled_shares.ne(0)].copy()
         filled["signed"] = filled.filled_shares
-        fills = filled.groupby(["trade_date", "ts_code"]).signed.sum()
+        fills = filled.groupby(["trade_date", "ts_code"]).signed.sum().to_dict()
         for row in filled.itertuples():
             residuals.append(_equal(row.execution_price, quotes["open"].at[row.trade_date, row.ts_code], layer="execution", reason="fill does not match raw open"))
             expected = max(abs(row.filled_shares)*row.execution_price*.0003, 5.)+abs(row.filled_shares)*row.execution_price*(row.cost_bps-3)/10000
@@ -81,17 +81,20 @@ def audit_etf_account(result: dict, targets: pd.DataFrame, quotes: dict, *, init
             raise EvidenceError("execution", "ETF non-round-lot buy")
     else:
         filled = orders
-        fills = pd.Series(dtype=float)
-    held = {d: g.set_index("ts_code").shares.to_dict() for d, g in holdings.groupby("trade_date")} if len(holdings) else {}
+        fills = {}
+    held = {}
+    for row in holdings.itertuples():
+        held.setdefault(row.trade_date, {})[row.ts_code] = row.shares
     split = actions[actions.phase.eq("split_pre_open")] if len(actions) and "phase" in actions else pd.DataFrame()
+    # A split ledger is invariant throughout this audit. Repeated DataFrame
+    # filtering for every holding/day was the measured dominant cost.
+    split_deltas = split.groupby(['trade_date', 'ts_code']).shares_delta.sum().to_dict() if len(split) else {}
     # The imported event ledger names are normalized by callers when needed.
     prior = {}
     for day in daily.index:
         after = held.get(day, {})
         for code in set(prior)|set(after):
-            adjustments = 0
-            if len(split):
-                adjustments = split.loc[split.trade_date.eq(day)&split.ts_code.eq(code), "shares_delta"].sum()
+            adjustments = split_deltas.get((day, code), 0)
             residuals.append(_equal(prior.get(code, 0)+fills.get((day, code), 0)+adjustments, after.get(code, 0),
                                     layer="positions", reason="ETF shares differ from fills/actions", day=str(day), instrument=code, tolerance=0))
         prior = after

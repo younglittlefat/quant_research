@@ -93,6 +93,9 @@ def execute_account(adapter, cache, events, account_id, identity, targets, detai
 
 def run_campaign(adapter, root, **options):
     """Always retain the original delivery denominator, including interrupted items."""
+    if hasattr(adapter, 'context'):
+        from .continuity.session import guard_campaign
+        guard_campaign(adapter, options.get('feasibility'))
     error = None
     validated = set()
     try:
@@ -173,6 +176,13 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                 if ref.get('manifest_sha256')!=file_hash(manifest_path):
                     raise EvidenceError('persistence','completed account manifest changed',item=experiment.item_id,role=name)
             results.append(existing)
+            for ref in existing['accounts'].values():
+                store.event('account_result', account_id=ref['account_id'], new_accounts=0, reused_accounts=1,
+                            cache_origin='verified_checkpoint')
+            store.event('research_delivery', item_id=experiment.item_id, status='completed',
+                        classification=plan.get('feasibility', {}).get(experiment.item_id, {}).get('classification', 'unknown'))
+            store.event('evidence_available', item_id=experiment.item_id, evidence_kind='returns',
+                        evidence_path=str(item_dir/'result.json'))
             if _validated is not None: _validated.add(experiment.item_id)
             print(experiment.item_id,'verified checkpoint',flush=True);continue
         target_sets={}
@@ -188,6 +198,8 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
         interventions=int(cw.sub(bw,fill_value=0).abs().sum(axis=1).reindex(details['decisions']).gt(1e-8).sum())
         if interventions<12:raise EvidenceError('signal','fewer than 12 independent formation interventions',item=experiment.item_id,actual=interventions)
         write_json(item_dir/'admission.json',{'status':'passed','interventions':interventions,'source_identities':adapter.sources,'design_hash':experiment.design_hash,'source_min':int(details['receipt'].source_qualified.min()),'feasibility':feasibility,'return_observed':False})
+        store.event('evidence_available', item_id=experiment.item_id, evidence_kind='targets',
+                    evidence_path=str(item_dir/'admission.json'))
         accounts={};refs={}
         if computation_files is None:computation_files=computation_identity(adapter)
         from .adapters.research_efficiency import workload_rows
@@ -227,8 +239,9 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
         write_json(item_dir/'delivery.json', {'planned_roles': plan['roles'], 'completed_roles': list(refs),
                                             'missing_roles': sorted(set(plan['roles'])-set(refs)),
                                             'unique_accounts': len({r['account_id'] for r in refs.values()})})
-        store.event('research_delivery', item_id=experiment.item_id, status='completed')
-        store.event('evidence_available', item_id=experiment.item_id, evidence_path=str(item_dir/'result.json'))
+        store.event('research_delivery', item_id=experiment.item_id, status='completed',
+                    classification=plan.get('feasibility', {}).get(experiment.item_id, {}).get('classification', 'unknown'))
+        store.event('evidence_available', item_id=experiment.item_id, evidence_kind='returns', evidence_path=str(item_dir/'result.json'))
         results.append(result)
         if _validated is not None: _validated.add(experiment.item_id)
         write_json(store.root/'progress.json',{'requested':len(designs),'completed':len(results),'status':'incomplete','elapsed_seconds':time.perf_counter()-start})
