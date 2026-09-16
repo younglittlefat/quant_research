@@ -7,12 +7,12 @@
 | 步骤 | 状态 | 完成依据 |
 |---|---|---|
 | 1. 检查中断、整合与撤销旧worktree | 已完成 | 两份before报告合入40198ed；冻结驱动SHA相同。旧目录完整移到D盘清理目录，登记已撤销，分支和全部证据保留 |
-| 2. 冻结共同研究任务和测量口径 | 已明确，随本文件提交冻结 | 下述任务、原始驱动/协议及输入引用；记录优化前main SHA |
+| 2. 冻结共同研究任务和测量口径 | 已完成 | 40198ed为before起点；原驱动与协议SHA未变 |
 | 3. 优化前subagent在新worktree完成研究 | 已完成 | /root/round2_before；40198ed起点，报告提交90d0042。独立报告与固定任务已归档，尚不向after提供答案 |
 | 4. 在main实现第二轮R1—R7 | 已完成 | 公共skill、任务上下文、机械检查、计时/恢复/结案；实测审计与MySQL建连热点后修改，见implementation.md |
-| 5. 验证并提交main | 已验证，随本次提交固定 | 60项相关回归、11项真实MySQL、最后28项复测通过（有重叠）；真实代表v3绑定最终实现，validation.json记录身份 |
-| 6. 优化后独立subagent创建新worktree研究 | 待开始 | 与步骤3相同研究题/数据/模型；独立判断，不读取before答案 |
-| 7. 对比、归档、合入研究产物并撤销worktree | 待开始 | 同cohort财务结果与完整性、阶段耗时/总历时可比性、剩余问题、NAS/MySQL回执与清理清单 |
+| 5. 验证并提交main | 已完成 | 8ae9909实现；60项相关回归、11项真实MySQL、最后28项复测通过（有重叠）；真实代表v3。2b8d21b补日志兼容与尾部恢复，3项测试通过，src身份未改 |
+| 6. 优化后独立subagent创建新worktree研究 | 已完成 | /root/round2_after从8ae9909创建，合入2b8d21b修复；独立报告d7c1c3c，main合并bc476af；36冷新算/36热复用，18行经济结果一致 |
+| 7. 对比、归档、合入研究产物并撤销worktree | 已完成 | reports/research-efficiency-round2/README.md含结论；archive-receipt.json为正式回执，cleanup.json为完整移动投影；只剩main worktree；后续建议未自动执行 |
 
 ## 两位agent共用的简短研究任务
 

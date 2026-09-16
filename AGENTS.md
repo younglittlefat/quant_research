@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+2026-09-17（本轮始于9月16日）：第二轮优化对照已结案，两位gpt-5.6-sol/xhigh独立研究均完成；main代码8ae9909、兼容恢复2b8d21b，报告合并bc476af。固定冷/热四阶段减少39.02%/68.59%，36账户与18行经济指标一致；整轮before至少13分05秒、after22分17秒，含日志失败与恢复，未证明整轮提速。零新经济机制、零替代。原经济账本SHA 0bfb11ec…、AER active144/seq1552暂停无lease/pending、确认0/2与生产保持。四个效率worktree报告已合main、登记均撤销，目录完整移D:/quant-research-cleanup/20260916/round2/；分支保留。先读reports/research-efficiency-round2/README.md及其中归档/清理回执；下一轮建议docs/research-efficiency-round3-proposals.md未获自动执行授权。下列第一轮与过程记录保留历史含义。
+
 2026-09-16 第二轮流程接入：收到开启/继续任一lane持续研究的大致目标，即读取 `.agents/skills/continuous-lane-research/SKILL.md` 并使用 `research task/continue`。公共代码核查历史、代表交付和任务上下文；专用lane skill只补差异。操作见 `docs/research-efficiency-usage.md`。这条是接入规则，不构成启动新经济研究或修改生产的授权。
 
 2026-09-16 第二轮已获用户授权：先gpt-5.6-sol/xhigh独立worktree研究基线，再main实现/验证/提交，再同模型独立worktree研究及比较；按docs/research-efficiency-round2-execution-plan.md和最新第二轮需求执行。授权覆盖旧“第二轮不得自动执行”及历史禁止委托条款。固定历史研究与操作归档不改变生产信号、中心经济试验、旧失败、预算或确认；新经济研究不自动扩范围。已整合worktree在证据保全后撤销，临时内容移D:/quant-research-cleanup/20260916/round2/。

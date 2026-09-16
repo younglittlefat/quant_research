@@ -10,7 +10,7 @@
 
 ## 改动总览
 
-第二轮开发落点及实测验收见 [实现索引](../reports/research-efficiency-round2/implementation.md)。下文保留原需求，以便逐项对照；整体提速与结果完整性须待独立after完成后判定，不能用局部profile替代。
+第二轮已完成，开发落点见 [实现索引](../reports/research-efficiency-round2/implementation.md)，实测结果见 [对照结论](../reports/research-efficiency-round2/README.md)。固定计算提速、经济指标一致，但整轮交付提速尚未证明。下文保留冻结需求的“拟新增”等原表述，以便逐项核对，不代表当前尚未实现；后续未执行建议另见 [下一轮建议](research-efficiency-round3-proposals.md)。
 
 | 编号 | 要解决的问题 | 主要改动载体 | 边界 |
 |---|---|---|---|

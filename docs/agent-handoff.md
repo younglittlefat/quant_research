@@ -1,5 +1,7 @@
 # 研究速查与接手入口
 
+2026-09-17第二轮结案：main已实现公共研究流程与审计/存储热点优化；独立前后研究的固定冷/热四阶段减少39.02%/68.59%，36账户、18行经济指标一致。before整轮至少13分05秒，after22分17秒，故障和恢复仍属任务成本，未证明整轮提速。零新经济机制、零替代，中心经济状态不变。四个效率worktree已合main并撤销，完整目录移D盘；详见[本轮结论、归档与清理](../reports/research-efficiency-round2/README.md)。后续[改进建议](research-efficiency-round3-proposals.md)未自动执行。以下过程与第一轮记录保留历史含义。
+
 2026-09-16共同流程：持续研究的大致目标由 `.agents/skills/continuous-lane-research/SKILL.md` 接入 `research task/continue`，先恢复根时钟、中心合同和历史索引，再处理研究与交付。专用lane规则继续适用。第二轮正在按授权完成独立前后对照，见 `docs/research-efficiency-round2-execution-plan.md`，勿将第一轮结果当本轮验收。
 
 2026-09-16：用户授权的AER合并、主干效率优化、两个gpt-5.6-sol/xhigh独立前后对照及有界新研究已结案。固定经济结果一致，冷/热完整四阶段仅减少0.44%/2.60%，未证明明显提速；新研究15位置筛选后仅1个带旧谱系假设进入目标预检，活动5/12，账户回测0，替代0。AER中心active_version144、seq1552暂停，趋势状态不变；两者无lease/pending/reflection，旧失败、预算及确认保留。接手先读[实施报告](../reports/research-efficiency-implementation-v1/README.md)及[第二轮需求](research-efficiency-round2-requirements.md)，第二轮尚未授权执行。原AER worktree已撤销，前后对照worktree保留复核；临时内容在D:/quant-research-cleanup/20260916/。本次明确子agent授权覆盖下面初版禁止委托的历史条款，不改变生产信号。
