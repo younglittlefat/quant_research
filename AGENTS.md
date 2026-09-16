@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+2026-09-16 第二轮已获用户授权：先gpt-5.6-sol/xhigh独立worktree研究基线，再main实现/验证/提交，再同模型独立worktree研究及比较；按docs/research-efficiency-round2-execution-plan.md和最新第二轮需求执行。授权覆盖旧“第二轮不得自动执行”及历史禁止委托条款。固定历史研究与操作归档不改变生产信号、中心经济试验、旧失败、预算或确认；新经济研究不自动扩范围。已整合worktree在证据保全后撤销，临时内容移D:/quant-research-cleanup/20260916/round2/。
+
 2026-09-16：用户授权的AER合并、main效率优化、两位gpt-5.6-sol/xhigh独立前后对照及有界新研究已结案。固定对照经济值一致，但冷/热四阶段只减少0.44%/2.60%，没有证明明显提速；新研究15位置最终1个带旧谱系假设活动5/12，0账户、0替代。AER中心active_version144、seq1552暂停，趋势不变，两者无lease/pending/reflection；旧记录、无上限预算及确认保留。接手先读reports/research-efficiency-implementation-v1/README.md和docs/research-efficiency-round2-requirements.md，第二轮不得自动执行。原AER worktree已撤销，前后对照worktree保留，临时文件移到D:/quant-research-cleanup/20260916/。本次明确子agent授权覆盖下面初版禁止委托的历史条款；生产信号不变。
 
 2026-09-13 主干整合：趋势研究代码、10万元资金配置、报告及退役索引已合入本main，后续从D:/git/quant-research接手。中心trend_following保持暂停；两个lane的内部资源上限已按用户要求取消，累计用量、失败和统计确认规则不变。旧worktree的产物原样迁到本目录artifacts，冻结证据不改写；运行路径投影、验证与worktree撤销状态见reports/trend-mainline-merge-v1/README.md。下面带日期的趋势及AER阶段记录只描述当时状态，不能覆盖中心handoff。
