@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+2026-09-18：用户已授权第三轮：补齐单agent归档责任，先整理旧docs、验证并单独提交，再按docs/research-efficiency-round3-proposals.md开发及验证。独立gpt-5.6-sol/xhigh在干净worktree以一句目标开展一轮真实lane研究验收；不预给候选或研究答案。单agent直接完成研究、归档回读和报告交付；有子任务时各自归档、父任务整合。文档入口docs/README.md；历史冻结方案保留原字节路径。该授权覆盖下方第三轮未获授权的旧描述，生产切换仍不在范围内。
+
 2026-09-17（本轮始于9月16日）：第二轮优化对照已结案，两位gpt-5.6-sol/xhigh独立研究均完成；main代码8ae9909、兼容恢复2b8d21b，报告合并bc476af。固定冷/热四阶段减少39.02%/68.59%，36账户与18行经济指标一致；整轮before至少13分05秒、after22分17秒，含日志失败与恢复，未证明整轮提速。零新经济机制、零替代。原经济账本SHA 0bfb11ec…、AER active144/seq1552暂停无lease/pending、确认0/2与生产保持。四个效率worktree报告已合main、登记均撤销，目录完整移D:/quant-research-cleanup/20260916/round2/；分支保留。先读reports/research-efficiency-round2/README.md及其中归档/清理回执；下一轮建议docs/research-efficiency-round3-proposals.md未获自动执行授权。下列第一轮与过程记录保留历史含义。
 
 2026-09-16 第二轮流程接入：收到开启/继续任一lane持续研究的大致目标，即读取 `.agents/skills/continuous-lane-research/SKILL.md` 并使用 `research task/continue`。公共代码核查历史、代表交付和任务上下文；专用lane skill只补差异。操作见 `docs/research-efficiency-usage.md`。这条是接入规则，不构成启动新经济研究或修改生产的授权。

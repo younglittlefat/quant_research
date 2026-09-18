@@ -1,0 +1,28 @@
+# 文档入口
+
+当前操作先读本页、适用skill和中心 `research handoff --lane ... --compact`。中心合同与账本决定资金、Base、资格及实际状态；旧报告里的“下一步”和日期记录不构成新授权。
+
+## 当前规范与用法
+
+- [架构](architecture.md)、[数据准入](data-access.md)、[复现](reproducibility.md)。
+- [公共研究流程](../.agents/skills/continuous-lane-research/SKILL.md)、[研究任务与归档](research-efficiency-usage.md)、[持续研究操作](continuous-research-usage.md)、[存储检索](unified-storage-usage.md)、[计算复用](optimization-usage.md)。
+- [AER任务合同说明](adaptive-etf-continuous-requirement.md)、[趋势任务](trend-continuous-requirement.md)、[趋势资金](trend-capital-usage.md)、[取消内部资源硬上限](resource-limits-removed.md)。具体生效版本仍从中心取得。
+
+## 当前工程任务
+
+[round3需求与验收](research-efficiency-round3-proposals.md)已于2026-09-18获授权：先整理旧文档、验证并提交，再开发和独立研究验收。结果在相应报告中登记，需求文字本身不表示功能已通过。
+
+## 历史入口
+
+- 单次AER来源核验与开发方案：原位保留的 `adaptive-etf-*.md`（上述当前任务要求除外），按文件标题及精确trial核对。它们包含预先冻结定义和失败边界，不能改名后重当新机制。
+- [第一轮效率报告](../reports/research-efficiency-implementation-v1/README.md)、[第二轮报告](../reports/research-efficiency-round2/README.md)；原执行计划、授权和需求原位保留。
+- [趋势复测](../reports/trend-history-capital-v1/final-review.md)、[趋势主干整合](../reports/trend-mainline-merge-v1/README.md)；原资金及输入恢复计划保留为该次研究依据。
+- [接手过程记录](agent-handoff.md)、[开发过程记录](development-plan.md)和其20260911快照是历史投影，实际待办从中心读取。
+- `campaigns/`保存历史批次合同；旧迁移、初版验收和优化计划按适用版本读取，不按文件修改时间认定生效关系。
+- [本次旧文档盘点与归档](../reports/docs-organization-20260918/README.md)含逐文件标题、用途、原路径、SHA、Git来源与保留理由。未确认用途的项标为未知。
+
+## 新文件与检索
+
+长期规范放 `docs/`；单轮方案和报告放 `reports/<run_id>/`；原件、账户和日志放 `artifacts/<run_id>/`并归档NAS。冻结方案在看收益前登记；结案时使用现有任务结果和回执，不另建共享手填清单。单agent自行闭环；有subagent时子任务归档、父任务整合授权报告。
+
+先 `storage search --lane LANE --query "机制或任务ID"`，再以 `rg -n "关键词" docs reports`补查本地正文。按返回哈希从NAS取得原件并核对；未命中不证明未研究过。旧文档不因归档而改变科学资格，未知归属不编造run_id。
