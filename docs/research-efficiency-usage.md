@@ -38,6 +38,8 @@ python -m quant_research.cli research task-stage --lane adaptive_etf_rotation --
 
 `storage search --lane LANE --run RUN_ID --query "主题"`返回现有历史结果及任务文档条目，包含路径／SHA、用途、原任务、记录版本和覆盖截断。搜索覆盖最多500份匹配的现有结案记录版本；未登记旧文档与Markdown全文不在此查询范围。本地全文用`rg -n "主题" docs reports`补查。`storage object --sha256 SHA`核验并取得NAS原文，工作区撤销后也可读取；文档的current是登记时快照，当前规范仍读Git和适用中心合同。
 
+实际勘误或补验报告可在其`document_metadata`条目中明确填写`related_run_ids`，用途说明与原任务的关系。按旧run查询时会同时找到原报告和关联报告，并各自保留真实run_id、哈希及版本。关联不是自动覆盖或晋级；只在有实际证据时填写，不按日期推断替代关系。
+
 已知经济模块由provider `dependency_modules` 映射到声明引用。`dependency_mode: frozen`在现有独立worker中恢复指定字节，准备后核对实际模块；公共runner/storage仍为本次版本。非已知的Python依赖必须明确映射，不能靠旧文件哈希推断导入成功。不支持在并发线程中替换模块，也不加载任意第三方包版本。
 
 `CentralStore.measurements` 分列建连次数/时间、目录查询次数/时间、文件暂存及恢复复制/哈希时间。目录查询统计范围为对象登记与恢复，不假装覆盖全部业务SQL；嵌套耗时不可相加。NAS恢复批量查目录，每个源对象和复制文件仍核验SHA。

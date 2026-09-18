@@ -131,7 +131,7 @@ class CentralStore:
             for doc in body.get('documents', []):
                 if lane and doc.get('lane') not in (None, lane):
                     continue
-                if run_id and run_id != (doc.get('run_id') or body.get('run_id')):
+                if run_id and run_id != (doc.get('run_id') or body.get('run_id')) and run_id not in doc.get('related_run_ids', []):
                     continue
                 if query and query.casefold() not in (encoded(doc)+' '+key).casefold():
                     continue

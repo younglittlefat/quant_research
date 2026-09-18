@@ -95,6 +95,12 @@ def test_task_document_search_keeps_failed_versions_and_literal_identifiers(mysq
     assert store.search_documents(query='trial%12')['matches']==[]
     assert store.search_documents(lane='trend_following')['matches']==[]
     assert store.search_documents(query='trial_12',limit=1)['truncated']
+    correction={**doc('c'*64,'historical'),'run_id':'task-correction',
+                'related_run_ids':['task-1'],'title':'Gate interpretation correction'}
+    store.put('operational_review','adaptive_etf_rotation/task-correction',{'run_id':'task-correction','documents':[correction]})
+    linked=store.search_documents(lane='adaptive_etf_rotation',run_id='task-1')
+    assert {r['sha256'] for r in linked['matches']}=={'a'*64,'b'*64,'c'*64}
+    assert next(r for r in linked['matches'] if r['sha256']=='c'*64)['run_id']=='task-correction'
 
 
 def test_mysql_closeout_reads_back_documents_and_final_clock(mysql_store, tmp_path):

@@ -53,11 +53,15 @@ def collect_documents(body, workspace, evidence_refs, report_dirs=(), document_m
             continue
         name = path.relative_to(workspace).as_posix() if path.is_relative_to(workspace) else str(path)
         info = metadata.get(name, {})
+        related = info.get('related_run_ids', [])
+        require(isinstance(related, list) and all(isinstance(run, str) and run for run in related),
+                'related document task ids must be explicit nonempty strings')
         title = next((line[2:].strip() for line in path.read_text(encoding='utf-8-sig').splitlines()
                       if line.startswith('# ')), path.stem)
         documents.append({'title': title, 'purpose': info.get('purpose', title),
                           'lane': body['lane'], 'run_id': body['run_id'], 'path': name,
                           'sha256': ref['sha256'], 'status': info.get('status',
                               'historical' if path.is_relative_to(workspace/'reports') else 'unknown'),
+                          **({'related_run_ids': related} if related else {}),
                           **({'retention_reason': info['retention_reason']} if info.get('retention_reason') else {})})
     return list(refs.values()), documents
