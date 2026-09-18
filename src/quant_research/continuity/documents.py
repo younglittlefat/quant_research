@@ -17,7 +17,7 @@ def git_documents(workspace, base=None):
     if probe.returncode or Path(probe.stdout.decode().strip()).resolve() != workspace.resolve():
         return {'head': None, 'files': {}}
     head = git('rev-parse', 'HEAD')
-    names = git('diff', '--name-only', '-z', '--diff-filter=AM', base or 'HEAD', '--', 'docs').split('\0')
+    names = git('diff', '--name-only', '-z', '--no-renames', '--diff-filter=AM', base or 'HEAD', '--', 'docs').split('\0')
     names += git('ls-files', '--others', '--exclude-standard', '-z', '--', 'docs').split('\0')
     return {'head': head, 'files': {name: file_hash(workspace/name) for name in names
             if name.lower().endswith('.md') and (workspace/name).is_file()}}

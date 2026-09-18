@@ -197,6 +197,9 @@ def test_changed_docs_are_scoped_and_require_declared_purpose(tmp_path):
     docs=tmp_path/'docs'; docs.mkdir(); old=docs/'old.md'; old.write_text('# Existing rule\n')
     git('add','.'); git('commit','-m','base')
     body={'run_id':'one','lane':'fixture','document_baseline':git_documents(tmp_path)}
+    git('mv','docs/old.md','docs/renamed.md')
+    assert set(git_documents(tmp_path,body['document_baseline']['head'])['files'])=={'docs/renamed.md'}
+    git('mv','docs/renamed.md','docs/old.md')
     new=docs/'new.md'; new.write_text('# One-off plan\n')
     with pytest.raises(EvidenceError,match='changed docs'): collect_documents(body,tmp_path,[])
     refs,rows=collect_documents(body,tmp_path,[],document_metadata={'docs/new.md':{'purpose':'Frozen path referenced by plan','status':'historical','retention_reason':'Preserve registered path'}})
