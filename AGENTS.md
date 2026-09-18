@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+2026-09-19（本轮始于9月18日）：第三轮工程及有界纠错已结案。旧docs161份原位归档先提交904dd34；公共实现341362b，改名完整性f0e66ee、科学复核908f26a、更正关联检索5201c33。独立gpt-5.6-sol/xhigh首次把11季度误作12次干预上界，M3／无干预验收失败；原报告保留，事后实质干预只补Source169原路径。补验真实18／20目标干预后六账户42表，四项功效均失败，普通费对Base有效干预11／12；零新经济母机制、零替代。实现失败216B及REPAIR1分开保留，更正合入a557d87。中心AER active145、ledger c15fb5ab…暂停，无lease/pending/漏反思，确认0/2；趋势账本722484b5…不变。当前合同引用D:/git/quant-research-r3-acceptance，故目录／分支保留，报告与脚本已合main。先读reports/research-efficiency-round3/README.md、最终回执及实时handoff；首次自主验收不能记全通过，未授权扩展研究或切换生产。
+
 2026-09-18：用户已授权第三轮：补齐单agent归档责任，先整理旧docs、验证并单独提交，再按docs/research-efficiency-round3-proposals.md开发及验证。独立gpt-5.6-sol/xhigh在干净worktree以一句目标开展一轮真实lane研究验收；不预给候选或研究答案。单agent直接完成研究、归档回读和报告交付；有子任务时各自归档、父任务整合。文档入口docs/README.md；历史冻结方案保留原字节路径。该授权覆盖下方第三轮未获授权的旧描述，生产切换仍不在范围内。
 
 2026-09-17（本轮始于9月16日）：第二轮优化对照已结案，两位gpt-5.6-sol/xhigh独立研究均完成；main代码8ae9909、兼容恢复2b8d21b，报告合并bc476af。固定冷/热四阶段减少39.02%/68.59%，36账户与18行经济指标一致；整轮before至少13分05秒、after22分17秒，含日志失败与恢复，未证明整轮提速。零新经济机制、零替代。原经济账本SHA 0bfb11ec…、AER active144/seq1552暂停无lease/pending、确认0/2与生产保持。四个效率worktree报告已合main、登记均撤销，目录完整移D:/quant-research-cleanup/20260916/round2/；分支保留。先读reports/research-efficiency-round2/README.md及其中归档/清理回执；下一轮建议docs/research-efficiency-round3-proposals.md未获自动执行授权。下列第一轮与过程记录保留历史含义。

@@ -10,7 +10,7 @@
 
 ## 当前工程任务
 
-[round3需求与验收](research-efficiency-round3-proposals.md)已于2026-09-18获授权：先整理旧文档、验证并提交，再开发和独立研究验收。结果在相应报告中登记，需求文字本身不表示功能已通过。
+[round3需求与验收](research-efficiency-round3-proposals.md)已执行结案，见[第三轮结果](../reports/research-efficiency-round3/README.md)：工程实现及有界纠错完成，首次独立科学验收失败，不能称无干预全部通过；补验六账户仍无合格替代。需求文字本身不表示每项验收已通过。
 
 ## 历史入口
 
