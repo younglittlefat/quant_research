@@ -78,6 +78,42 @@ def test_mysql_idempotent_records_and_exact_restore(mysql_store):
             for name in ['event','stream','source','object','head','record']:c.execute(f'DROP TABLE {prefix}{name}')
 
 
+def test_task_document_search_keeps_failed_versions_and_literal_identifiers(mysql_store):
+    store=mysql_store
+    def doc(digest, status):
+        return {'title':'Scope trial_12','purpose':'Frozen study plan','lane':'adaptive_etf_rotation',
+                'run_id':'task-1','path':'reports/task-1/plan.md','sha256':digest,'status':status}
+    old={'run_id':'task-1','documents':[doc('a'*64,'historical')]}
+    new={'run_id':'task-1','documents':[doc('b'*64,'historical')]}
+    old_rev=store.put('operational_review','adaptive_etf_rotation/task-1',old)
+    store.put('operational_review','adaptive_etf_rotation/task-1',new)
+    store.put('operational_review','adaptive_etf_rotation/unindexed',{'result':'old receipt without document entries'})
+    found=store.search_documents(lane='adaptive_etf_rotation',query='trial_12',run_id='task-1')
+    assert {r['sha256'] for r in found['matches']}=={'a'*64,'b'*64}
+    assert old_rev in {r['record_revision'] for r in found['matches']}
+    assert not found['truncated'] and found['scanned_records']==2
+    assert store.search_documents(query='trial%12')['matches']==[]
+    assert store.search_documents(lane='trend_following')['matches']==[]
+    assert store.search_documents(query='trial_12',limit=1)['truncated']
+
+
+def test_mysql_closeout_reads_back_documents_and_final_clock(mysql_store, tmp_path):
+    from quant_research.continuity import session
+    ledger,_,_=setup_case(tmp_path/'local-coordination')
+    ledger.store=mysql_store
+    task=session.prepare_session(ledger,run_id='closeout-fixture',scope='engineering_fixture')
+    report=ledger.workspace/'reports/closeout-fixture/README.md'; report.parent.mkdir(parents=True)
+    report.write_text('# Engineering closeout\nNo economic trial.',encoding='utf-8')
+    args={'conclusion':'Document and final-clock transport checked.','evidence_refs':[task['history_ref']]}
+    first=session.close_session(ledger,**args)
+    assert session.close_session(ledger,**args)['already_published']
+    found=mysql_store.search_documents(lane=task['lane'],run_id=task['run_id'])
+    assert len(found['matches'])==1
+    assert mysql_store.resolve(found['matches'][0]['sha256']).read_bytes()==report.read_bytes()
+    assert first['final_timing']['overview'][0]['status']=='completed'
+    assert mysql_store.get('operational_review',task['lane']+'/'+task['run_id'])[1]==first['publication_revision']
+
+
 def test_live_context_is_separate_from_frozen_decisions(mysql_store, tmp_path):
     from quant_research.adapters.storage_cli import continuity_context
     store = mysql_store
@@ -118,7 +154,7 @@ def test_mysql_shared_workspaces_leases_and_rollback(mysql_store,tmp_path):
     assert a.status()==before
     # Avoid economic interpretation of fixture content; exercise coordination only.
     from quant_research.continuity.session import prepare_session
-    task = prepare_session(a,run_id='coordination-fixture')
+    task = prepare_session(a,run_id='coordination-fixture',round_scope='Validate one lease acquisition and rollback; no economic inference.')
     a.direction({**direction(),'classification':'inherited','history_refs':[task['history_ref']]})
     a.decide({'mode':'focused','direction_id':'D1','reason':'test','next_action':'plan'})
     proposal=trial(a,dates,kind='diagnostic')

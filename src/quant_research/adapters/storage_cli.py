@@ -74,6 +74,7 @@ def dispatch(args):
         return {'source':'shared_mysql','current':search_memory(memory,query=args.query,lane=args.lane,limit=args.limit),
                 'legacy':store.legacy_search(query=args.query,lane=args.lane,limit=args.limit),
                 'continuous':continuous_trial_search(store,args.lane,query=args.query,limit=args.limit),
+                'documents':store.search_documents(query=args.query,lane=args.lane,run_id=args.run,limit=args.limit),
                 'continuity_context':continuity_context(store,args.lane),
                 'memory_revision':memory['source_sha256']}
     if args.action == 'document':

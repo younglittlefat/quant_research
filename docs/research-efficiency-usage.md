@@ -1,6 +1,6 @@
 # 研究效率记录与复用操作
 
-## 第二轮共同任务入口
+## 共同任务入口
 
 用户给lane和目标，agent按公共skill使用以下入口。它们保存操作上下文，不修改中心经济状态、预算、生产信号或历史失败。普通 `run`、direction/plan/claim及经济worker不接受省略上下文来跳过检查。
 
@@ -13,6 +13,10 @@ python -m quant_research.cli research task-stage --lane adaptive_etf_rotation --
 
 历史诊断用 `task --scope historical_diagnostic`，不会因此获得新经济试验资格。跨worktree恢复可在 `continue` 带原 `--run-id`，程序从中心恢复上下文；原日志缺失仍标未知，不新造开始时间。命令前的环境/工作区设置时间单列，无法还原的不估算。
 
+一轮任务在登记经济工作前，用现有`task`或`continue --input scope.json`传`{"round_scope":"本轮问题、筛选范围、交付和结束条件"}`。由agent读取历史后确定，用户无须写操作提示。修改范围时在本任务报告解释，原session版本仍留在中心；不新增硬预算或固定候选数。scope、目标和结果不能替代正式trial预注册。
+
+新正式方案和报告放session返回的`reports/<run_id>/`，产物放artifacts/NAS；不要逐步骤新建docs。当前长期规则才修改docs。单agent完成自己任务的归档、回读与授权报告整合；有子任务时子agent归档、父任务引用其回执整合，二者都不依赖创建额外任务。
+
 程序接口 `continuity.session.session_scope(ledger)` 绑定根任务，并向现有子进程传递环境上下文。ResearchTiming与RunStore自动登记日志位置；根任务汇总读取这些明确关联，不按编号后缀猜父子。读取旧日志可用 `summarize(paths, task_links={child: {'run_id': root, 'lane': lane}})`，原始文件不改。首份目标证据与首份收益证据分列；账户和思路无事件时显示未知。
 
 完整代表验证由 `continuity.representative.validate_delivery(prepare, root=..., reference_root=..., reference_account=..., cost=..., delay=..., store=CentralStore(), bindings=...)` 生成：prepare调用已有准入入口；对一个真实账户执行回放、审计、所有账表精确比较、报告和NAS恢复。账户编号列只在核验两个实际编号后映射，资金列不忽略。回执绑定实现、原输入/依赖引用、交易模型和资金，改变后须重新验证；只发生归档故障时复用账户。调用者从现有同类案例选代表，不能为生成回执绕过经济门槛。
@@ -23,12 +27,16 @@ python -m quant_research.cli research task-stage --lane adaptive_etf_rotation --
 |---|---|
 | task-validation | `ref`：上述代表回执引用 |
 | task-review | `trigger`：程序返回编号；`reason`、`gap`、`alternative`：继续理由、缺口、替代路径 |
-| task-delivery | `item_id`、`classification`、`status`（completed/blocked）、`result_ref` |
+| task-delivery | `item_id`、`classification`、`status`（completed/blocked）、`result_ref`；正式试验带`trial_id`，也可从结果JSON同名字段读取 |
 | task-evidence | `evidence_kind`（targets/returns）、`evidence_refs`；原生prepare/runner已有自动事件，孤立诊断用这个入口绑定证据 |
 | target-check | AER同坐标目标表引用 `base`、`target`；收尾再传 `expected` 核对同一回执结构 |
-| closeout | `conclusion`、`evidence_refs`，可追加明确 `log_paths` |
+| closeout | `conclusion`、`evidence_refs`，可追加明确 `log_paths`、`report_dirs`（workspace内reports任务子目录）和`document_metadata` |
 
-结案自动生成统一result和耗时摘要，只冻结一次同内容目录并恢复核对；失败重试复用归档与账户。任务结束事件单独归档，不重写冻结证据。结案后有新结果应开启关联新任务。必需报告/证据/NAS/MySQL失败不准结案；可选日志或CPU失败显示缺失，不掩盖原研究错误。
+结案检查本轮新trial是否都有交付，并自动合入delivery结果引用、本任务报告目录的Markdown。Git工作区只检查本任务起点后变动的docs；归档不会扫描或搬动整个仓库。新增／修改docs须在`document_metadata`按仓库相对路径说明`purpose`、`status`（current/proposal/historical/unknown）和`retention_reason`，或将单轮文件归位reports。标题从一级标题读取，用途缺省为标题；报告状态默认历史，不推断科学资格。其他已有Markdown引用也进入文档登记，未知状态保留unknown。
+
+统一result和耗时摘要只冻结一次同内容目录并恢复核对；失败重试复用归档与账户。任务结束事件单独归档，不重写冻结证据；最终回执的`task_status/final_timing/final_clock`关联实际结束，原结案前摘要仍保留。NAS文件及MySQL记录回读后才能结案。结案后有新结果应开启关联新任务。可选日志或CPU失败显示缺失，不掩盖原研究错误。
+
+`storage search --lane LANE --run RUN_ID --query "主题"`返回现有历史结果及任务文档条目，包含路径／SHA、用途、原任务、记录版本和覆盖截断。搜索覆盖最多500份匹配的现有结案记录版本；未登记旧文档与Markdown全文不在此查询范围。本地全文用`rg -n "主题" docs reports`补查。`storage object --sha256 SHA`核验并取得NAS原文，工作区撤销后也可读取；文档的current是登记时快照，当前规范仍读Git和适用中心合同。
 
 已知经济模块由provider `dependency_modules` 映射到声明引用。`dependency_mode: frozen`在现有独立worker中恢复指定字节，准备后核对实际模块；公共runner/storage仍为本次版本。非已知的Python依赖必须明确映射，不能靠旧文件哈希推断导入成功。不支持在并发线程中替换模块，也不加载任意第三方包版本。
 

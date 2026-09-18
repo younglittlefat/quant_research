@@ -38,7 +38,8 @@ def dispatch(args):
     from . import session
     if args.action in ('task', 'continue'):
         return session.prepare_session(ledger, goal=args.goal, run_id=args.run_id,
-                                       scope=args.scope, resume=args.action == 'continue')
+                                       scope=args.scope, resume=args.action == 'continue',
+                                       **(read_json(args.input) if args.input else {}))
     if args.action == 'task-stage':
         return session.stage_session(ledger, phase=args.phase, span_id=args.span_id, status=args.status)
     require(args.input is not None, 'this action requires --input JSON')

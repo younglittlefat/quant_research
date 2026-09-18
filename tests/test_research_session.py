@@ -14,7 +14,7 @@ from test_continuity import setup_case, direction, trial
 
 def test_session_resume_and_guard_do_not_reenter_ledger_transaction(tmp_path):
     ledger, _, _ = setup_case(tmp_path)
-    prepared = session.prepare_session(ledger, run_id='task')
+    prepared = session.prepare_session(ledger, run_id='task', round_scope='Review the registered lane and stop after this round.')
     resumed = session.prepare_session(ledger, resume=True)
     assert prepared['started_at'] == resumed['started_at'] and prepared['run_id'] == resumed['run_id']
     state = ledger.status()['state']
@@ -117,6 +117,11 @@ class ArchiveFixture:
         return {'sha256':ref['sha256']}
     def register_objects(self,objects): pass
     def resolve(self,digest): return self.root/digest
+    def resolve_many(self,digests):
+        from quant_research.adapters.storage import file_hash
+        result = {d:self.resolve(d) for d in digests}
+        assert all(file_hash(p)==d for d,p in result.items())
+        return result
     def freeze_tree(self,root):
         self.frozen+=1
         rows={p.relative_to(root).as_posix():self.stage_object(p) for p in root.rglob('*') if p.is_file() and p.name!='artifact_bundle.json'}
@@ -134,7 +139,7 @@ class ArchiveFixture:
 def test_closeout_recovery_does_not_repeat_freeze_or_reset_clock(tmp_path, monkeypatch):
     ledger,_,_=setup_case(tmp_path/'lane')
     ledger.store=ArchiveFixture(tmp_path/'archive')
-    task=session.prepare_session(ledger,run_id='close')
+    task=session.prepare_session(ledger,run_id='close',scope='historical_diagnostic')
     evidence=tmp_path/'result.json'; write_json(evidence,{'result':'no promotion'})
     args={'evidence_refs':[session.reference(evidence)],'conclusion':'historical diagnosis'}
     original=session._finish_closeout
@@ -144,8 +149,60 @@ def test_closeout_recovery_does_not_repeat_freeze_or_reset_clock(tmp_path, monke
     session.close_session(ledger,**args)
     result=session.close_session(ledger,**args)
     assert result['already_published'] and ledger.store.frozen==1
+    assert result['task_status']=='completed' and result['final_timing']['overview'][0]['task_clock_valid']
+    assert result['final_timing']['overview'][0]['status']=='completed'
+    assert ledger.store.get('operational_review',task['lane']+'/close')[0]['final_clock']==result['final_clock']
     events=[json.loads(line) for line in Path(task['timing_path']).read_text().splitlines()]
     assert sum(e['event']=='task_started' for e in events)==sum(e['event']=='task_finished' for e in events)==1
+
+
+def test_closeout_collects_reports_and_delivery_evidence_but_requires_round_completion(tmp_path):
+    ledger,_,_=setup_case(tmp_path/'lane')
+    ledger.store=ArchiveFixture(tmp_path/'archive')
+    task=session.prepare_session(ledger,run_id='documents',round_scope='Screen known mechanisms, report all blockers and stop.')
+    report=ledger.workspace/'reports/documents/README.md'; report.parent.mkdir(parents=True)
+    report.write_text('# No eligible replacement\nData gap retained.',encoding='utf-8')
+    evidence=ledger.workspace/'screen.json'; write_json(evidence,{'status':'blocked','reason':'source unavailable'})
+    args={'conclusion':'No candidate admitted; account path not triggered.','evidence_refs':[session.reference(evidence)]}
+    with pytest.raises(EvidenceError,match='deliveries'): session.close_session(ledger,**args)
+    session.record_delivery(ledger,item_id='screen',classification='unknown',status='blocked',result_ref=session.reference(evidence))
+    receipt=session.close_session(ledger,**args)
+    doc=receipt['documents'][0]
+    assert doc['title']=='No eligible replacement' and doc['status']=='historical'
+    assert doc['path']=='reports/documents/README.md'
+    assert ledger.store.resolve(doc['sha256']).read_bytes()==report.read_bytes()
+    with pytest.raises(EvidenceError,match='completed task'): session.record_delivery(ledger,item_id='late',classification='new',status='blocked',result_ref=session.reference(evidence))
+
+
+def test_delivery_checks_trial_identity_and_closeout_missing_trial(tmp_path):
+    ledger,_,dates=setup_case(tmp_path/'lane')
+    session.prepare_session(ledger,run_id='trial-delivery',round_scope='One registered trial and its terminal result.')
+    t=trial(ledger,dates); ledger.plan(t)
+    evidence=ledger.workspace/'trial-result.json'; write_json(evidence,{'trial_id':'T1','parent_mechanism':'wrong'})
+    with pytest.raises(EvidenceError,match='trial identity'): session.record_delivery(ledger,item_id='x',classification='inherited',status='completed',result_ref=session.reference(evidence),trial_id='T2')
+    snapshot=ledger.status(); snapshot['state']['trials']['T1']['status']='blocked'
+    snapshot['state']['trials']['T1']['reflection']={k:'fixture terminal explanation' for k in ('observed','explanation','next_action','memory_application')}
+    ledger.status=lambda:snapshot
+    with pytest.raises(EvidenceError,match='parent'): session.record_delivery(ledger,item_id='x',classification='inherited',status='blocked',result_ref=session.reference(evidence))
+    screen=ledger.workspace/'screen.json'; write_json(screen,{'blocked':True})
+    session.record_delivery(ledger,item_id='screen',classification='unknown',status='blocked',result_ref=session.reference(screen))
+    with pytest.raises(EvidenceError,match='missing task deliveries'): session.close_session(ledger,conclusion='blocked',evidence_refs=[session.reference(screen)])
+
+
+def test_changed_docs_are_scoped_and_require_declared_purpose(tmp_path):
+    import subprocess
+    from quant_research.continuity.documents import git_documents, collect_documents
+    def git(*args): subprocess.run(['git',*args],cwd=tmp_path,check=True,capture_output=True)
+    git('init'); git('config','user.name','Fixture'); git('config','user.email','fixture@example.invalid')
+    docs=tmp_path/'docs'; docs.mkdir(); old=docs/'old.md'; old.write_text('# Existing rule\n')
+    git('add','.'); git('commit','-m','base')
+    body={'run_id':'one','lane':'fixture','document_baseline':git_documents(tmp_path)}
+    new=docs/'new.md'; new.write_text('# One-off plan\n')
+    with pytest.raises(EvidenceError,match='changed docs'): collect_documents(body,tmp_path,[])
+    refs,rows=collect_documents(body,tmp_path,[],document_metadata={'docs/new.md':{'purpose':'Frozen path referenced by plan','status':'historical','retention_reason':'Preserve registered path'}})
+    assert len(rows)==1 and rows[0]['path']=='docs/new.md' and rows[0]['status']=='historical'
+    assert len(refs)==1
+    with pytest.raises(EvidenceError,match='task folder'): collect_documents(body,tmp_path,[],report_dirs=['docs'])
 
 
 def test_representative_recovery_validates_tail_without_replay(tmp_path, monkeypatch):

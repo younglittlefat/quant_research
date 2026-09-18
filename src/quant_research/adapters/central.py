@@ -110,6 +110,42 @@ class CentralStore:
         check(canonical_hash(body) == revision, 'central record hash mismatch')
         return body, revision
 
+    def search_documents(self, *, query='', lane=None, run_id=None, limit=10):
+        """Bounded lexical discovery over existing closeout records, all revisions."""
+        limit = max(1, min(int(limit), 50))
+        where = ["kind='operational_review'", "JSON_CONTAINS_PATH(body, 'one', '$.documents')"]
+        values = []
+        for needle in (query, lane, run_id):
+            if needle:
+                pattern = '%'+needle.casefold().replace('!', '!!').replace('%', '!%').replace('_', '!_')+'%'
+                where.append("(LOWER(body) LIKE %s ESCAPE '!' OR LOWER(record_key) LIKE %s ESCAPE '!')")
+                values.extend([pattern, pattern])
+        with self.connection() as con, con.cursor() as cursor:
+            cursor.execute(f'SELECT record_key,revision,body FROM {self.prefix}record WHERE '
+                           +' AND '.join(where)+' ORDER BY record_key,revision LIMIT 501', values)
+            rows = cursor.fetchall()
+        matches = []; seen = set()
+        for key, revision, raw in rows[:500]:
+            body = json.loads(raw)
+            check(canonical_hash(body) == revision, 'document record hash mismatch')
+            for doc in body.get('documents', []):
+                if lane and doc.get('lane') not in (None, lane):
+                    continue
+                if run_id and run_id != (doc.get('run_id') or body.get('run_id')):
+                    continue
+                if query and query.casefold() not in (encoded(doc)+' '+key).casefold():
+                    continue
+                identity = (key, doc.get('path'), doc.get('sha256'), doc.get('status'))
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                matches.append({**doc, 'record_key': key, 'record_revision': revision,
+                                'object_readback': 'not_checked_by_search'})
+        return {'matches': matches[:limit], 'scanned_records': min(len(rows), 500),
+                'truncated': len(rows) > 500 or len(matches) > limit,
+                'query': query, 'lane': lane, 'run_id': run_id,
+                'coverage': 'Up to 500 matching operational_review revisions with document entries; excludes older unregistered documents and full Markdown text. Recorded status is a snapshot, not current Git authority. Use scoped rg for local docs/reports; resolve SHA for original bytes.'}
+
     def object_path(self, digest):
         check(bool(re.fullmatch('[0-9a-f]{64}',digest)), 'invalid object digest')
         return self.archive_root/'quant_research'/'objects'/'sha256'/digest[:2]/digest[2:4]/digest

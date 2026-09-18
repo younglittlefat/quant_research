@@ -12,6 +12,7 @@ import re
 import uuid
 
 from .contracts import require, verify_ref
+from .documents import collect_documents, git_documents
 from ..adapters.storage import ResearchTiming, read_json, write_json, file_hash, timing_context
 from ..adapters.research_efficiency import summarize, export, efficiency_alerts
 from ..core.experiment import canonical_hash, EvidenceError
@@ -25,7 +26,7 @@ def reference(path):
 def flow_identity():
     root = Path(__file__).resolve().parents[1]
     names = ['runner.py', 'continuity/execution.py', 'continuity/publication.py',
-             'continuity/session.py', 'adapters/storage.py', 'core/audit.py',
+             'continuity/session.py', 'continuity/documents.py', 'adapters/storage.py', 'core/audit.py',
              'continuity/representative.py', 'adapters/central.py',
              'adapters/research_efficiency.py', 'continuity/contracts.py', 'lanes/aer_target_checks.py',
              'markets/etf_account.py', 'markets/cash_account.py']
@@ -81,9 +82,11 @@ def load_session(ledger, path=None, *, state=None):
     return body, path, revision
 
 
-def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=False):
+def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=False, round_scope=None):
     state = ledger.status()['state']
     require(scope in ('research', 'historical_diagnostic', 'engineering_fixture'), 'unknown task scope')
+    require(round_scope is None or (isinstance(round_scope, str) and round_scope.strip()),
+            'round scope must describe the question and end conditions')
     require(not state['lease'], 'another execution holds the lane; inspect handoff before task preparation')
     if resume:
         if run_id and getattr(ledger, 'store', None):
@@ -100,6 +103,9 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
         write_json(history_path, view)
         body['history_ref'] = reference(history_path)
         body['mandate_sha256'] = state['versions'][state['active_version']]['sha256']
+        if round_scope is not None:
+            require(isinstance(round_scope, str) and round_scope.strip(), 'round scope must describe the question and end conditions')
+            body['round_scope'] = round_scope
         _save(ledger, body, path, expected=revision)
         return {**body, 'session_path': str(path), 'next_action': state.get('next_action')}
     pointer = _pointer(ledger, state['lane'])
@@ -121,6 +127,8 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
             'mandate_sha256': state['versions'][state['active_version']]['sha256'],
             'started_at': datetime.now(timezone.utc).isoformat(), 'history_ref': reference(history_path),
             'flow_identity': flow_identity(), 'timing_path': str(timer.path.resolve()),
+            'round_scope': round_scope, 'document_baseline': git_documents(ledger.workspace),
+            'report_directory': 'reports/'+run_id,
             'report_owner': 'task_primary_agent', 'reviews': [], 'deliveries': [], 'validation_ref': None}
     path = root/'session.json'; _save(ledger, body, path)
     write_json(pointer, {'path': str(path.resolve()), 'run_id': run_id})
@@ -175,6 +183,7 @@ def require_session(ledger, state, *, payload=None, batch=False, publication=Fal
     body, path, _ = load_session(ledger, state=state)
     require(body['status'] == 'active' and body['scope'] == 'research', 'active research task required for economic registration')
     require(body['mandate_sha256'] == state['versions'][state['active_version']]['sha256'], 'task contract changed; research continue refreshes context')
+    require(body.get('round_scope'), 'record the round question and end conditions with research continue --input before registration')
     verify_ref(body['history_ref'], ledger.workspace)
     if not publication:
         summary = summarize(task_logs(body, path))
@@ -265,12 +274,26 @@ def record_review(ledger, *, trigger, reason, gap, alternative):
     return {'reviewed': trigger}
 
 
-def record_delivery(ledger, *, item_id, classification, status, result_ref):
+def record_delivery(ledger, *, item_id, classification, status, result_ref, trial_id=None):
     require(classification in ('new','inherited','variant','reopening','duplicate','unknown'), 'invalid delivery classification')
     require(status in ('completed', 'blocked'), 'invalid delivery status')
     verify_ref(result_ref, ledger.workspace)
     body, path, revision = load_session(ledger)
+    require(body['status'] == 'active', 'completed task cannot accept deliveries')
+    result_path = verify_ref(result_ref, ledger.workspace)
+    result = read_json(result_path) if result_path.suffix.lower() == '.json' else {}
+    if isinstance(result, dict):
+        require(trial_id is None or result.get('trial_id', trial_id) == trial_id, 'delivery trial identity differs from result')
+        trial_id = trial_id or result.get('trial_id')
+    if trial_id:
+        trial = ledger.status()['state']['trials'].get(trial_id)
+        require(trial is not None, 'delivery references an unknown trial')
+        require(trial['status'] not in ('planned', 'retryable', 'running'), 'trial has no terminal result')
+        if isinstance(result, dict):
+            require(result.get('parent_mechanism', trial['direction_id']) == trial['direction_id'], 'delivery parent differs from trial')
     row = {'item_id': item_id, 'classification': classification, 'status': status, 'result_ref': result_ref}
+    if trial_id:
+        row['trial_id'] = trial_id
     old = next((r for r in body['deliveries'] if r['item_id'] == item_id), None)
     require(old is None or old == row, 'delivery changed; use a new explicitly linked result identity')
     if old is None:
@@ -288,15 +311,26 @@ def record_evidence(ledger, *, evidence_kind, evidence_refs):
     return {'evidence_kind': evidence_kind, 'evidence_refs': evidence_refs}
 
 
-def close_session(ledger, *, evidence_refs, log_paths=(), conclusion):
+def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dirs=(), document_metadata=None):
     """Idempotent content publication. Frozen output excludes the live timer."""
     require(conclusion and evidence_refs, 'closeout needs a conclusion and evidence')
     body, path, revision = load_session(ledger)
     state = ledger.status()['state']
     require(not state['lease'], 'cannot close during lane execution')
     require(not any(t['status'] in ('planned','retryable','running') for t in state['trials'].values()), 'resolve pending trials before closeout')
+    from .workflow import reflection_pending
+    require(not any(reflection_pending(t) for t in state['trials'].values()), 'record pending trial reflections before closeout')
+    if body['scope'] == 'research':
+        require(body.get('round_scope') and body['deliveries'], 'research closeout needs round scope and completed/blocked deliveries')
+        delivered = {r.get('trial_id') for r in body['deliveries']}
+        missing = [key for key, trial in state['trials'].items()
+                   if trial.get('planned_at', '') >= body['started_at'] and key not in delivered]
+        require(not missing, 'new trials missing task deliveries', trials=missing)
+    evidence_refs = [*evidence_refs, *[r['result_ref'] for r in body['deliveries']]]
+    evidence_refs, documents = collect_documents(body, ledger.workspace, evidence_refs, report_dirs, document_metadata)
     for ref in evidence_refs: verify_ref(ref, ledger.workspace)
-    identity = canonical_hash({'evidence_refs': evidence_refs, 'conclusion': conclusion, 'deliveries': body['deliveries']})
+    identity = canonical_hash({'evidence_refs': evidence_refs, 'conclusion': conclusion, 'deliveries': body['deliveries'],
+                               'documents': documents, 'round_scope': body.get('round_scope')})
     root = path.parent/'deliveries'/identity
     root.mkdir(parents=True, exist_ok=True)
     receipt_path = path.parent/('closeout-'+identity+'.json')
@@ -304,7 +338,13 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion):
         receipt = read_json(receipt_path)
         if getattr(ledger, 'store', None):
             ledger.store.resolve(receipt['archive']['sha256'])
+            ledger.store.resolve_many(ref['sha256'] for ref in evidence_refs)
         if body['status'] == 'completed':
+            if getattr(ledger, 'store', None):
+                require(ledger.store.get('operational_review', body['lane']+'/'+body['run_id'])[1] == receipt['publication_revision'],
+                        'completed closeout readback differs')
+                if receipt.get('final_clock'):
+                    ledger.store.resolve(receipt['final_clock']['sha256'])
             return {**receipt, 'already_published': True}
         return _finish_closeout(ledger, body, path, revision, receipt_path, receipt)
     require(body['status'] == 'active', 'new deliverables after closeout require a linked new task, not a reset clock')
@@ -317,11 +357,16 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion):
         if getattr(ledger, 'store', None):
             obj = ledger.store.stage_object(verify_ref(ref, ledger.workspace), ref['sha256'])
             ledger.store.register_objects([obj])
+    if getattr(ledger, 'store', None):
+        ledger.store.resolve_many(ref['sha256'] for ref in evidence_refs)
     if not (root/'result.json').exists():
         write_json(root/'result.json', {'schema': 1, 'run_id': body['run_id'], 'lane': body['lane'],
-               'scope': body['scope'], 'conclusion': conclusion, 'deliveries': body['deliveries'],
+               'scope': body['scope'], 'round_scope': body.get('round_scope'),
+               'mandate_sha256': body['mandate_sha256'], 'conclusion': conclusion, 'deliveries': body['deliveries'],
+               'documents': documents,
                'evidence_refs': evidence_refs, 'history_ref': body['history_ref'], 'timing_logs': logs})
-    receipt = {'run_id': body['run_id'], 'content_id': identity, 'result_ref': reference(root/'result.json')}
+    receipt = {'run_id': body['run_id'], 'lane': body['lane'], 'content_id': identity,
+               'documents': documents, 'result_ref': reference(root/'result.json')}
     if getattr(ledger, 'store', None):
         with session_scope(ledger) as timer, timer.stage('task_archive_readback'):
             archive_path = path.parent/('archive-'+identity+'.json')
@@ -340,6 +385,8 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion):
             receipt['archive'] = archive
             receipt['storage_measurements'] = dict(ledger.store.measurements) if hasattr(ledger.store, 'measurements') else None
             receipt['publication_revision'] = ledger.store.put('operational_review', body['lane']+'/'+body['run_id'], receipt)
+            require(ledger.store.get('operational_review', body['lane']+'/'+body['run_id'])[1] == receipt['publication_revision'],
+                    'closeout publication readback differs')
     write_json(receipt_path, receipt)
     return _finish_closeout(ledger, body, path, revision, receipt_path, receipt)
 
@@ -348,10 +395,22 @@ def _finish_closeout(ledger, body, path, revision, receipt_path, receipt):
     timer = ResearchTiming(body['timing_path'], run_id=body['run_id'], lane=body['lane'])
     if not any(e['event'] == 'task_finished' for e in timer._task_events()):
         timer.finish_task()
-    body.update(status='completed', closeout_ref=reference(receipt_path))
     # Final clock is a separate operational record, never a rewrite of frozen evidence.
+    summary = summarize(read_json(verify_ref(receipt['result_ref'], ledger.workspace))['timing_logs'])
+    receipt['task_status'] = 'completed'
+    receipt['final_timing'] = {'overview': summary['overview'], 'incomplete': summary['incomplete']}
     if getattr(ledger, 'store', None) and timer.path.is_file():
         clock = ledger.store.stage_object(timer.path); ledger.store.register_objects([clock])
+        ledger.store.resolve(clock['sha256'])
         ledger.store.put('operational_review', body['lane']+'/'+body['run_id']+'/clock', clock)
+        require(ledger.store.get('operational_review', body['lane']+'/'+body['run_id']+'/clock')[0] == clock,
+                'final clock readback differs')
+        receipt['final_clock'] = clock
+        final_body = {k: v for k, v in receipt.items() if k != 'publication_revision'}
+        receipt['publication_revision'] = ledger.store.put('operational_review', body['lane']+'/'+body['run_id'], final_body)
+        require(ledger.store.get('operational_review', body['lane']+'/'+body['run_id'])[1] == receipt['publication_revision'],
+                'final closeout readback differs')
+    write_json(receipt_path, receipt)
+    body.update(status='completed', closeout_ref=reference(receipt_path))
     _save(ledger, body, path, expected=revision)
     return receipt
