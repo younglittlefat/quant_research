@@ -384,7 +384,9 @@ def _commit_evaluation(ledger, token, root, result, *, usage, reflection, sealed
         trial = ledger._owned(s, token)
         require(trial['plan_hash'] == t['plan_hash'] and trial['version'] == s['active_version'], 'stale candidate/Base')
         ledger._settle(s, trial, usage)
-        ref_path = report_path.relative_to(ledger.workspace).as_posix() if report_path.is_relative_to(ledger.workspace) else str(report_path)
+        # A continued task may execute in several workspaces. Keep this
+        # attempt's declared location; SHA recovery handles later retirement.
+        ref_path = str(report_path.resolve())
         trial.update(status='completed', outcome=result, reflection=reflection,
             evaluation_ref={'path': ref_path, 'sha256': file_hash(report_path)})
         trial['evidence_status'] = evidence_status(result)

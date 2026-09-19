@@ -11,5 +11,7 @@
 - [实施入口保全](receipts/implementation-entry.json)：本次修改前6份规范与文档的冻结回读。
 - [AER描述性比较开发](../research-efficiency-round5-aer-implementation/README.md)：代码、测试及保留的首次失败。
 - [三lane接入核验](../research-efficiency-round5-onboarding/README.md)：原合同、Base、provider和实际阻塞。
+- [原生campaign开发](../research-efficiency-round5-campaign-implementation/README.md)：FIRE/FSTA角色、真实Base与NAS恢复。
+- [FSTA研究Base接入](../research-efficiency-round5-fsta-onboarding/README.md)：保持历史研究角色、曝光与资格边界。
 
 进展、逐lane候选收益风险与复盘结论写入需求文档；实机研究各自使用独立的`reports/<run_id>/`，本目录只索引已有证据。

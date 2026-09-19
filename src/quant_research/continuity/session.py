@@ -307,9 +307,16 @@ def register_comparison(ledger, *, trial_id, account_root, accounts, candidate_r
     trial = state['trials'][trial_id]
     require(trial.get('planned_at', '') >= body['started_at'], 'old trial cannot fill a new round quota')
     spec = comparison_spec(state, trial_id, account_root, accounts, candidate_role)
-    old = next((s for s in body.get('comparisons', []) if s['trial_id'] == trial_id), None)
+    attempts = [s for s in body.get('comparisons', []) if s.get('trial_id') == trial_id]
+    old = next((s for s in attempts if s['account_root'] == spec['account_root']), None)
     require(old is None or old == spec, 'comparison inventory changed; preserve the frozen attempt')
     if old is None:
+        if attempts:
+            lease = state.get('lease')
+            require(lease and lease['trial_id'] == trial_id and trial['status'] == 'running' and
+                    len(trial['attempts']) > len(attempts), 'new account root requires a new fenced trial attempt')
+            require(all(s['accounts'] == accounts and s['candidate_role'] == candidate_role for s in attempts),
+                    'retry changed frozen account inventory')
         root = Path(account_root)
         require(not any((root/'accounts'/r['account_id']/'manifest.json').exists()
                         for r in accounts.values()), 'register comparison before creating its accounts')
@@ -366,13 +373,20 @@ def task_progress(ledger):
     return {k:v for k,v in progress(body,state,ledger.workspace).items() if k != 'evidence_refs'}
 
 
+def _comparison(body, *, trial_id=None, comparison_id=None):
+    matches = [s for s in body.get('comparisons', []) if
+               (s.get('comparison_id') == comparison_id if comparison_id else s.get('trial_id') == trial_id)]
+    require(len(matches) == 1, 'name exactly one registered comparison; retries require comparison_id')
+    spec = matches[0]
+    require(trial_id is None or spec.get('trial_id') == trial_id, 'comparison belongs to another trial')
+    return spec
+
+
 def economic_review(ledger, *, trial_id=None, comparison_id=None, report_ref, analysis, evidence_refs, output):
     from .delivery import build_review, inspect_comparison
     body, _, _ = load_session(ledger)
-    require(bool(trial_id) != bool(comparison_id), 'economic review needs exactly one trial or campaign comparison identity')
-    spec = next((s for s in body.get('comparisons', []) if
-                 (s.get('trial_id') == trial_id if trial_id else s.get('comparison_id') == comparison_id)), None)
-    require(spec is not None, 'research item has no registered account comparison')
+    require(trial_id or comparison_id, 'economic review needs a registered comparison identity')
+    spec = _comparison(body, trial_id=trial_id, comparison_id=comparison_id)
     observed, _, _ = inspect_comparison(spec, body, ledger.status()['state'], ledger.workspace)
     return build_review(spec, report_ref=report_ref, analysis=analysis, evidence_refs=evidence_refs,
                         output=output, workspace=ledger.workspace, observed=observed)
@@ -386,7 +400,8 @@ def record_delivery(ledger, *, item_id, classification, status, result_ref, tria
     require(body['status'] == 'active', 'completed task cannot accept deliveries')
     result_path = verify_ref(result_ref, ledger.workspace)
     result = read_json(result_path) if Path(result_ref['path']).suffix.lower() == '.json' else {}
-    require(not (trial_id and comparison_id), 'delivery cannot name both a trial and a campaign item')
+    spec = _comparison(body, trial_id=trial_id, comparison_id=comparison_id) if comparison_id else None
+    trial_id = trial_id or (spec or {}).get('trial_id')
     if isinstance(result, dict):
         require(trial_id is None or result.get('trial_id', trial_id) == trial_id, 'delivery trial identity differs from result')
         trial_id = trial_id or result.get('trial_id')
@@ -400,21 +415,19 @@ def record_delivery(ledger, *, item_id, classification, status, result_ref, tria
     if trial_id:
         row['trial_id'] = trial_id
     if comparison_id:
-        from .campaign_delivery import final_result
-        spec = next((s for s in body.get('comparisons', []) if s.get('comparison_id') == comparison_id), None)
-        require(spec is not None, 'delivery references an unknown campaign item')
-        require(result.get('delivery_comparison_id') == comparison_id, 'delivery campaign identity differs from result')
-        if status == 'completed': final_result(spec, ledger.workspace, result=result)
+        if spec.get('kind') == 'campaign':
+            from .campaign_delivery import final_result
+            require(result.get('delivery_comparison_id') == comparison_id, 'delivery campaign identity differs from result')
+            if status == 'completed': final_result(spec, ledger.workspace, result=result)
         row['comparison_id'] = comparison_id
     if economic_review_ref:
         require(trial_id is not None or comparison_id is not None, 'economic review must name its registered comparison')
         from .delivery import inspect_comparison, verify_review
-        spec = next((s for s in body.get('comparisons', []) if
-                     (s.get('trial_id') == trial_id if trial_id else s.get('comparison_id') == comparison_id)), None)
-        require(spec is not None, 'economic review has no registered comparison')
+        spec = spec or _comparison(body, trial_id=trial_id)
         observed, _, _ = inspect_comparison(spec, body, ledger.status()['state'], ledger.workspace)
         verify_review(economic_review_ref, spec, observed, ledger.workspace)
         row['economic_review_ref'] = economic_review_ref
+        row['comparison_id'] = spec['comparison_id']
     old = next((r for r in body['deliveries'] if r['item_id'] == item_id), None)
     require(old is None or old == row, 'delivery changed; use a new explicitly linked result identity')
     if old is None:

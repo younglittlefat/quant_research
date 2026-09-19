@@ -18,3 +18,5 @@ mandate 保留 1 亿元、2017-01-03 至 2026-06-09、20bps 正常成本、50bps
 FIRE 的四条公司行动裁决及 2019 窗口、EMN 缺少可认证 Base 均未改动，继续作为各自独立验收的真实阻塞。
 
 本分支草案 mandate SHA 为 `a5e7d4af65cb740bc83ba6da7e62a711dae4b91617f71bd4110d8e32fef01a56`。`test_round5_fsta_onboarding.py`、原 onboarding、continuity、central storage 和 round delivery 的组合测试为 **40 passed, 10 skipped**；`git diff --check` 与三个接入模块的 `py_compile` 均通过。
+
+父级复核更正：原资格桥额外要求`first_vintage_certified`，未找到FSTA全lane原门槛依据，已删除这一新增推断。`POLICY`与旧评审只对相应财务/成员数据保留版本限制；具体候选的`point_in_time_certified`仍须自身证据。上述草案保留原SHA，不能直接作为当前合同执行，初始化使用最终main重新生成的版本。

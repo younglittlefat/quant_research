@@ -48,6 +48,7 @@ def comparison_spec(state, trial_id, account_root, accounts, candidate_role):
                     identity['cost'] == cost and identity['delay'] == delay and not identity['withdrawal'],
                     'comparison capital or scenario differs from plan')
     return {'trial_id': trial_id, 'plan_hash': trial['plan_hash'],
+            'comparison_id': 'trial:'+trial_id+':'+canonical_hash({'root':str(Path(account_root).resolve())}),
             'candidate_id': candidate_identity(trial['experiment']),
             'provider_id': canonical_hash({'entrypoint':trial['candidate']['entrypoint']['sha256'],
                 'function':trial['candidate']['function'], 'config':trial['candidate']['config'],
@@ -183,13 +184,18 @@ def inspect_comparison(spec, body, state, workspace):
                 evidence = [spec['plan_ref'], spec['workload_ref'], result_ref]
         else:
             trial = state['trials'][spec['trial_id']]; finding = trial.get('outcome', {}).get('finding', {})
-            if trial.get('evaluation_ref'):
+            evaluation_path = Path(trial.get('evaluation_ref', {}).get('path', '.'))
+            if not evaluation_path.is_absolute():
+                evaluation_path = Path(body.get('origin_workspace', workspace))/evaluation_path
+            if (trial.get('evaluation_ref') and
+                    evaluation_path.parent.resolve() == Path(spec['account_root']).resolve()):
                 evaluation = read_json(verify_ref(trial['evaluation_ref'], workspace))
                 require(evaluation['plan_hash'] == trial['plan_hash'], 'fixed account evaluation changed')
                 bundle_ref = {'path':str(Path(spec['account_root'])/'accounts.json'), 'sha256':evaluation['accounts_sha256']}
                 final_refs = read_json(verify_ref(bundle_ref, workspace))['accounts']
                 eligible = trial['status'] == 'completed'; evidence = [trial['evaluation_ref'], bundle_ref]
-            elif finding.get('account_refs'):
+            elif (finding.get('account_refs') and
+                    Path(finding.get('account_root', spec['account_root'])).resolve() == Path(spec['account_root']).resolve()):
                 require(finding.get('comparison_protocol') == 'descriptive_comparison_v1' and
                         finding.get('plan_hash') == trial['plan_hash'], 'descriptive evaluation identity differs')
                 final_refs = finding['account_refs']
@@ -200,6 +206,25 @@ def inspect_comparison(spec, body, state, workspace):
             require(set(final_refs) == set(spec['accounts']), 'evaluated account inventory differs')
     except (EvidenceError, KeyError, ValueError, OSError) as exc:
         proof_error = str(exc); eligible = False
+    # Preserve earlier partial reviews even after a successful completion.
+    # Without a final bundle they recover only the books actually observed.
+    reviewed_refs = {}
+    for row in body['deliveries']:
+        if row.get('comparison_id') != spec.get('comparison_id') or not row.get('economic_review_ref'):
+            continue
+        review = read_json(verify_ref(row['economic_review_ref'], workspace))
+        require(review['comparison_sha256'] == canonical_hash(spec), 'attempt review identity changed')
+        evidence.extend([row['economic_review_ref'], review['report_ref'],
+                         *review['evidence_refs'], *review['account_refs']])
+        hashes = {str(Path(r['path']).resolve()):r['sha256'] for r in review['account_refs']}
+        attempt_refs = {role:{'account_id':account['account_id'], 'manifest_sha256':hashes[path]}
+            for role,account in spec['accounts'].items()
+            if (path := str((Path(spec['account_root'])/'accounts'/account['account_id']/'manifest.json').resolve())) in hashes}
+        for role, ref in attempt_refs.items():
+            require(role not in reviewed_refs or reviewed_refs[role] == ref, 'partial account changed across frozen reviews')
+            reviewed_refs[role] = ref
+    if final_refs is None:
+        final_refs = reviewed_refs or None
     observed = inspect_accounts(spec, frozen_refs=final_refs, workspace=workspace,
         recovery_root=Path(workspace)/'artifacts/research-sessions'/body['run_id']/'readback',
         restore_missing_root=not Path(body.get('origin_workspace',body.get('runtime_location',{}).get('workspace',workspace))).exists())
@@ -219,7 +244,7 @@ def progress(body, state, workspace):
             trial = state['trials'].get(spec.get('trial_id'))
             require(trial and trial['plan_hash'] == spec['plan_hash'], 'registered comparison plan changed')
             current = comparison_spec(state, spec['trial_id'], spec['account_root'], spec['accounts'], spec['candidate_role'])
-            selector = ('trial_id', spec['trial_id'])
+            selector = ('comparison_id', spec['comparison_id'])
         require(current == spec, 'registered comparison differs from frozen trial')
         cid = spec['candidate_id']
         # Exact formula keys also deduplicate variations in descriptive whitespace or names.
@@ -240,7 +265,20 @@ def progress(body, state, workspace):
             except (EvidenceError,KeyError,ValueError,OSError) as exc:
                 review_errors.append(str(exc))
         if observed['backtested']: backtested.add(cid)
+        requirement_id = spec.get('trial_id') or spec['comparison_id']
+        if spec.get('trial_id'):
+            current_trial = state['trials'][spec['trial_id']]
+            while current_trial.get('repair_of'):
+                parent = state['trials'][current_trial['repair_of']]
+                current_mandate = state['versions'][current_trial['version']]['mandate']
+                parent_mandate = state['versions'][parent['version']]['mandate']
+                if (candidate_identity(current_trial['experiment']) != candidate_identity(parent['experiment']) or
+                        current_trial['window'] != parent['window'] or current_trial.get('controls') != parent.get('controls') or
+                        any(current_mandate[k] != parent_mandate[k] for k in ('benchmarks','execution','constraints'))):
+                    break
+                requirement_id = parent['trial_id']; current_trial = parent
         rows.append({'trial_id': spec.get('trial_id'), 'comparison_id': spec.get('comparison_id'),
+                     'requirement_id': requirement_id,
                      'campaign_id': spec.get('campaign_id'), 'item_id': spec.get('item_id'),
                      'candidate_id': cid, 'name': spec['name'],
                      'backtested': observed['backtested'], 'comparable': valid,
@@ -248,7 +286,11 @@ def progress(body, state, workspace):
                      'errors': observed['errors']+review_errors, 'cohorts': observed['cohorts'],
                      'comparisons': observed['comparisons']})
     # All backtested attempts of a repeated candidate must be explained, not only its best attempt.
-    completed = {cid for cid in backtested if all(r['comparable'] for r in rows if r['candidate_id'] == cid)}
+    # A successful fenced retry repairs its original comparison. Separate
+    # cohorts still each need a complete result; every attempt needs a review.
+    completed = {cid for cid in backtested if all(
+        any(r['comparable'] for r in rows if r['candidate_id'] == cid and r['requirement_id'] == requirement)
+        for requirement in {r['requirement_id'] for r in rows if r['candidate_id'] == cid})}
     reviewed = {cid for cid in backtested if all(r['economic_review'] for r in rows
                 if r['candidate_id'] == cid and r['backtested'])}
     known_trials = {r['trial_id'] for r in rows if r.get('trial_id')}

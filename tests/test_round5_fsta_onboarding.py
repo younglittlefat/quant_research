@@ -77,7 +77,7 @@ def test_descriptive_native_evidence_keeps_confirmation_and_deployment_closed():
         interventions=113,
         qualified_formations=113,
         formation_count=113,
-        source={"point_in_time_certified": True, "first_vintage_certified": True},
+        source={"point_in_time_certified": True},
     )
     result = bridge.assess_native(evidence)
     assert result["economic_gate_passed"] is True

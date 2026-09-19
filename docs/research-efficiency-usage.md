@@ -32,8 +32,8 @@ python -m quant_research.cli research task-stage --lane adaptive_etf_rotation --
 |---|---|
 | task-validation | `ref`：上述代表回执引用 |
 | task-review | `trigger`：程序返回编号；`reason`、`gap`、`alternative`：继续理由、缺口、替代路径 |
-| task-delivery | `item_id`、`classification`、`status`（completed/blocked）、`result_ref`；正式试验带`trial_id`，经济复盘完成后增加`economic_review_ref` |
-| economic-review | `trial_id`、人读`report_ref`、六项`analysis`、详细分析的`evidence_refs`和`output`；重读账户核对指标，返回供task-delivery使用的ref，不重新执行策略 |
+| task-delivery | `item_id`、`classification`、`status`（completed/blocked）、`result_ref`；正式试验带`trial_id`；campaign或多attempt用`comparison_id`定位，经济复盘完成后增加`economic_review_ref` |
+| economic-review | 单次试验用`trial_id`，campaign或多attempt用登记返回的`comparison_id`；另传人读`report_ref`、六项`analysis`、详细分析的`evidence_refs`和`output`；重读账户核对指标，返回供task-delivery使用的ref，不重新执行策略 |
 | task-evidence | `evidence_kind`（targets/returns）、`evidence_refs`；原生prepare/runner已有自动事件，孤立诊断用这个入口绑定证据 |
 | target-check | AER同坐标目标表引用 `base`、`target`；收尾再传 `expected` 核对同一回执结构 |
 | closeout | `conclusion`、`evidence_refs`，可追加明确 `log_paths`、`report_dirs`（workspace内reports任务子目录）和`document_metadata` |
@@ -43,6 +43,10 @@ python -m quant_research.cli research task-stage --lane adaptive_etf_rotation --
 `research task-progress --lane LANE`无需input，显示N（全部必要比较完成的不同候选）、M（本轮已产生候选账户）、R（已复盘候选）及逐项缺口。新普通研究只在N≥5、M>0、R=M、所有计划已绑定且归档回读成功后完成；0/0不算100%，有6个回测只复盘5个不通过。相同候选全部预登记cohort都须完成；改名、相同实现、控制、压力与重试不加数。原资格失败不等于没有回测结果；数据/账户非法不能计入完整比较。旧完成回执仍按原版本读取。
 
 六项`analysis`字段为`hypothesis`、`pnl_drivers`、`risk_and_regimes`、`cost_and_exposure`、`controls_and_qualification`、`decision`，均由研究者根据真实证据写解释。`report_ref`指向候选review.md；`evidence_refs`引用现有AER/trend/FSTA归因或适用现金流分析，不复制其大文件。工具绑定原生账户指标、cohort和报告身份，机器校验不能替代人读内容审查。补复盘可用新item_id关联原trial，保留原交付，不改写旧报告。
+
+标准campaign直接登记原计划与原生账户，不重复创建正式trial；程序从中央`mandate.target`准备真实Base，只有目标、账户条件等完全一致才复用控制组，否则补Base自己的匹配账户。正式trial的新token重试使用独立目录，沿用原比较身份与候选计数；每个有账户的attempt仍须复盘。显式`repair_of`只有经济定义、cohort、Base、执行和控制不变才可补齐原比较，其他预登记cohort仍各自完成。归档恢复保持原路径/SHA，只在原worktree已退休时按已冻结证据投影；原目录存在但账表损坏时报告缺口。
+
+FSTA的`research_base`表示有原件支持的历史研究比较对象，不等于已部署或研究冠军。该lane接入与原生14角色边界见[接入报告](../reports/research-efficiency-round5-fsta-onboarding/README.md)。空账本不得把历史控制组擅自升级成Base。
 
 正式持续执行自动在首个账户前登记comparison清单；自定义已冻结driver用`session.register_comparison(ledger, trial_id=..., account_root=..., accounts={role: {account_id, identity}}, candidate_role=...)`。AER新描述性协议在trial冻结`comparison_protocol: descriptive_comparison_v1`，并将实际`aer_development_evaluation.py`、`aer_a12_decomposition.py`、`closeout.py`源码引用加入data_refs；调用时才加协议会被拒绝。新协议交付普通/成本/延迟账户，原4项普通/成本功效及12次门槛不变。预检失败先修复登记问题，不接着执行不存在的trial。
 

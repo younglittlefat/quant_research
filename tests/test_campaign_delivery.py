@@ -329,3 +329,39 @@ def test_existing_corrupt_account_is_not_silently_restored_or_dropped(tmp_path,m
     assert (after['N'],after['M'],after['R'])==(0,1,0)
     assert after['candidates'][0]['errors'] or after['candidates'][0]['missing_roles']
     assert not missing.exists()
+
+
+def test_two_partial_reviews_restore_all_observed_books_after_retirement(tmp_path,monkeypatch):
+    import quant_research.adapters.central as central
+    from quant_research.continuity.delivery import progress
+    original=tmp_path/'original'
+    ledger,adapter,root=campaign_case(original,monkeypatch)
+    execute=runner.execute_account
+    for stop in (2,3):
+        calls=[]
+        def interrupted(*args,**kwargs):
+            calls.append(args[3])
+            if len(calls)==stop:raise RuntimeError('next native account interrupted')
+            return execute(*args,**kwargs)
+        monkeypatch.setattr(runner,'execute_account',interrupted)
+        with pytest.raises(RuntimeError,match='next native'):run(ledger,adapter,root)
+        body,_,_=session.load_session(ledger);spec=body['comparisons'][0]
+        failure=[row for row in body['deliveries'] if row.get('comparison_id')==spec['comparison_id']][-1]
+        report=original/f'partial-{stop}.md';report.write_text('Review all currently saved native accounts; comparison remains incomplete.',encoding='utf-8')
+        ref=session.economic_review(ledger,comparison_id=spec['comparison_id'],report_ref=session.reference(report),
+            analysis={name:'Partial actual fixture '+name for name in ANALYSIS_FIELDS},
+            evidence_refs=[failure['result_ref'],spec['plan_ref'],spec['workload_ref']],output=original/f'partial-{stop}.json')
+        session.record_delivery(ledger,item_id=f'partial-review-{stop}',comparison_id=spec['comparison_id'],
+            classification='new',status='blocked',result_ref=failure['result_ref'],economic_review_ref=ref)
+    body,_,_=session.load_session(ledger);state=ledger.status()['state']
+    before=progress(body,state,original)
+    assert (before['N'],before['M'],before['R'])==(0,1,1)
+    assert len(list((Path(spec['account_root'])/'accounts').glob('*/manifest.json')))==2
+    archive=tmp_path/'objects';archive_fixture_refs(before['evidence_refs'],archive)
+    original.rename(tmp_path/'retired')
+    fresh=tmp_path/'fresh';fresh.mkdir()
+    monkeypatch.setattr(central,'resolve_evidence',fixture_resolver(archive))
+    after=progress(body,state,fresh)
+    assert (after['N'],after['M'],after['R'])==(0,1,1)
+    assert after['candidates']==before['candidates']
+    assert len(list((fresh/'artifacts/research-sessions/campaign-round/readback').rglob('manifest.json')))==2
