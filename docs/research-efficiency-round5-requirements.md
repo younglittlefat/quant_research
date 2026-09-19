@@ -1,6 +1,6 @@
 # Round5优化需求：全lane统一交付至少5个候选与100%经济复盘
 
-状态：**用户已批准，开发与测试进行中，五lane真实研究验收尚未开始。** 最新授权要求每条lane各自开启subagent验收，研究结果及收益风险/复盘登记本文；不符合预期的事实与整改方案另写round6。此授权覆盖下文需求阶段“只做两lane完整研究”和“待审阅”的旧安排。每条lane每轮至少5个不同候选各完成同cohort比较，不能跨lane、控制组、费用/延迟情景或重复运行凑数。需求阶段原版已按SHA保全。
+状态：**开发与105项相关测试已完成，五lane独立实机验收进行中。** 最新授权要求每条lane各自开启subagent验收，研究结果及收益风险/复盘登记本文；不符合预期的事实与整改方案另写round6。此授权覆盖下文需求阶段“只做两lane完整研究”和“待审阅”的旧安排。每条lane每轮至少5个不同候选各完成同cohort比较，不能跨lane、控制组、费用/延迟情景或重复运行凑数。需求阶段原版已按SHA保全。
 
 2026-09-19补充：用户明确方法论须覆盖全部lane。本版已检查注册表、公共入口、三类适配器和五条中央账本，将实际接入缺口并入本轮开发范围，并收窄重复文档、通用抽象和验证矩阵；不是只给AER、趋势加规则。新增核查与方案仍未等同于开发完成。
 
@@ -274,3 +274,19 @@ artifacts/continuous-research/<lane>/runs/<trial>/<attempt>/
 五lane验收结果表在各subagent真实预注册和回测后追加；当前没有新策略收益数字，不用工程fixture充数。
 
 2026-09-19最终实施组合验证：14个相关测试文件共**105 passed，96.63秒**，覆盖新任务5lane门槛、AER描述性协议、原生campaign、真实Base、正式retry/repair、多cohort、所有attempt复盘、退休目录恢复、换workspace后继续新trial、旧publication恢复、FSTA资格角色和现金舍入。该数字不包含任何真实市场候选；五lane实机验收仍单独判定。
+
+### 8.1 实机验收派发与接手
+
+真实验收从`8d32021`创建五个独立worktree，资金、旧历史与资格按各自合同保留。下表是过程状态，不是最终研究验收表。
+
+| lane | 实际责任subagent / worktree | 已观察进展 |
+| --- | --- | --- |
+| AER | `/root/round5_aer_implementation`；`quant-research-r5-acceptance-aer` | 已创建`research-29693e0b47e345f1996b9d23d489f48f`；先修订同一mandate的运行时身份，565份既有行情SHA核验，代表交付进行中 |
+| FIRE | `/root/round5_fire_acceptance`；`quant-research-r5-acceptance-fire` | 中央空账本实测；发现原50,000元无法满足必需债券部位的交易单位要求，正在独立固定阻塞证据 |
+| 股票 | `/root/round5_emn_acceptance`；`quant-research-r5-acceptance-emn` | 中央空账本实测；旧EMN42研究Base可查，但213只非主板缺当前快照，另有重复权益与50持仓/12槽冲突，正在固定证据 |
+| 趋势 | `quant-research-r5-acceptance-trend` | worktree已备，等待执行槽位派发 |
+| FSTA | `quant-research-r5-acceptance-fsta` | 原1亿元研究Base合同和15项旧决策已接入，等待执行槽位派发；尚未新增候选 |
+
+FSTA初始化[回执](../reports/research-efficiency-round5/receipts/fsta-init.json)：seq2，research_base身份，旧曝光/未知历史用量继续保留，`history_complete=false`不强行改真，确认0且无lease；稳定输入在main的`artifacts/research-inputs/round5/fsta`，不依赖开发worktree。初始化与研究候选回测分开计数。
+
+过程纠错：最初嵌套FIRE/股票agent没有出现在工具的agent清单中，对其路径发送消息也返回`not found`，父任务据此重派；后收到嵌套agent消息与同工作区新文件，确认实际发生重复只读验收。已冻结两份证据并指定上述可协调agent统一整合，暂停并发提交；没有把重复探针计为候选或重写中央经济账本。后续派发以实际工作区回执及父子消息核对，不能只凭一方口头派发声明或不完整清单。

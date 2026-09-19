@@ -1,6 +1,6 @@
 # Round5流程优化产物
 
-已获授权开发、测试和五lane独立subagent实机验收。当前在实现与联测；尚未宣称五lane研究交付完成。实时状态以需求文档第8节为准。
+已获授权开发、测试和五lane独立subagent实机验收。开发与105项相关测试已完成，实机验收进行中；尚未宣称五lane研究交付完成。实时状态以需求文档第8节为准。
 
 - [优化需求文档](../../docs/research-efficiency-round5-requirements.md)：背景、明确的5候选/100%复盘目标、问题、文件改法及验收方案。
 - [round4目录与归档审计](audits/round4-layout.json)：本地归属/体积、Git脚本分布、中心原件发现及7包221成员NAS回读结果；没有搬动历史产物。
@@ -13,5 +13,7 @@
 - [三lane接入核验](../research-efficiency-round5-onboarding/README.md)：原合同、Base、provider和实际阻塞。
 - [原生campaign开发](../research-efficiency-round5-campaign-implementation/README.md)：FIRE/FSTA角色、真实Base与NAS恢复。
 - [FSTA研究Base接入](../research-efficiency-round5-fsta-onboarding/README.md)：保持历史研究角色、曝光与资格边界。
+- [最终实施验证](implementation-validation.md)：105项相关检查、修复及保留的失败边界。
+- [FSTA中央初始化](receipts/fsta-init.json)：原研究Base及15项历史接入，无新增候选。
 
 进展、逐lane候选收益风险与复盘结论写入需求文档；实机研究各自使用独立的`reports/<run_id>/`，本目录只索引已有证据。
