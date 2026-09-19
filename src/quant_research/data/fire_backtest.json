@@ -1,0 +1,8 @@
+{
+  "lane": "bank_fire_cashflow",
+  "currency": "CNY",
+  "initial_cash": 1000000.0,
+  "initial_positions": {},
+  "scope": "research defaults only; explicit historical capital and production remain unchanged",
+  "authorized_on": "2026-09-20"
+}

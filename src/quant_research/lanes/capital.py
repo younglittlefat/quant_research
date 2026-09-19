@@ -5,6 +5,7 @@ from pathlib import Path
 
 
 TREND_CAPITAL_CONFIG = Path(__file__).resolve().parents[1]/'data/trend_backtest.json'
+FIRE_CAPITAL_CONFIG = Path(__file__).resolve().parents[1]/'data/fire_backtest.json'
 
 
 def trend_backtest_settings():
@@ -18,7 +19,17 @@ def trend_backtest_settings():
 
 
 def initial_cash_for(lane, explicit=None):
-    cash=explicit if explicit is not None else (trend_backtest_settings()['initial_cash'] if lane=='trend_following' else 50000.)
+    if explicit is not None:
+        cash = explicit
+    elif lane == 'trend_following':
+        cash = trend_backtest_settings()['initial_cash']
+    elif lane == 'bank_fire_cashflow':
+        value = json.loads(FIRE_CAPITAL_CONFIG.read_text(encoding='utf-8'))
+        if value['lane'] != lane or value['currency'] != 'CNY' or value['initial_positions'] != {}:
+            raise ValueError('invalid FIRE capital configuration')
+        cash = value['initial_cash']
+    else:
+        cash = 50000.
     cash=float(cash)
     if not math.isfinite(cash) or cash<=0:
         raise ValueError('initial_cash must be finite and positive')
