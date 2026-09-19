@@ -1,4 +1,6 @@
-# Round6 整改：equity_market_neutral 合同接入与真实整轮验收
+# Round6 股票lane历史分项草案
+
+**此稿已由父任务纠错并整合，当前审阅请读[统一Round6](research-efficiency-round6-requirements.md)。** 本文原字节已随子任务归档。下列235缺报价、需要再次批准research_base及重新裁决两组权益属于早期建议：完整行情补查应为213，research_base已支持，v3裁决已存在且父任务实测通过。旧短窗本身也不是未来事前冻结共同短窗的禁令。其余原内容保留历史含义。
 
 状态：**待整改，未获生产变更授权。** 本文承接 Round5 独立验收的真实阻塞，不表示 Base 已认证、候选已预登记或未来样本已形成。
 

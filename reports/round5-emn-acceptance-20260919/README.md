@@ -21,6 +21,8 @@ EMN42 原件的执行窗口为2024-03-26至2026-04-21，持仓形成日为2024-0
 
 ## 真实源阻塞
 
+父任务后续核验更正：下述v2重复权益错误确实发生，但既有`reports/second-pass-v1/source_revision.json`已记录发行人裁决和v3。父任务实测同一v3以100万元构造EMN股票adapter成功，见[回执](../research-efficiency-round5/receipts/v3-source-and-fire-bridge.json)。因此无须再采集这两份公告；恢复路径应绑定v3，继续解决真实Base、213只非主板覆盖、50目标/12槽和适用交易单位问题。原v2异常与原报告字节保留，不改为当时已通过。
+
 股票快照 identity 为 `3407a2115c26cb0640602194a2dd3f5f570483bfeaf172ef810f9b97f555fb2d`，manifest SHA 为 `db7d26b003297567a66585ab93f8e32b60f26dc6b968832db1f181c645a75ca4`。本次未改任何快照字节。
 
 `adapters/market_inputs.py::stock_actions` 报告：
@@ -44,7 +46,7 @@ EMN42恢复还涉及 `lanes/adapters.py::StockResearch.replay` 的12个槽位和
 
 ## 候选逐项状态与历史参照
 
-本轮没有合法预登记的候选编号或名称。候选命名属于正式任务和方案冻结的一部分；在 mandate、Base provider 与代表回执缺失时先列五个名字，会绕过本轮计数合同。
+本轮没有合法预登记的候选编号或名称。可以讨论候选想法，但五个名字不能代替五个有可核验账户的比较结果。
 
 | 项目 | 本轮身份 | cohort / Base | 相对 Base 收益风险 | 经济解释 | 计数 |
 | --- | --- | --- | --- | --- | ---: |

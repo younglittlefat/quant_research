@@ -267,12 +267,12 @@ artifacts/continuous-research/<lane>/runs/<trial>/<attempt>/
 | FSTA现金数值边界 | 1亿元、10bps、满仓输入产生-1.4901161193847656e-08元舍入差。134eb36只对会触发原约束失败且位于浮点舍入上界内的买入略减成交数量，原现金容差/借款限制不变；2项边界测试及6项FSTA迁移测试通过 | 原14角色满仓campaign回归待完成；70%仓位接线测试不能替代该边界验收 |
 | 原生campaign完成 | 合入5c2ac78/4019ea7；真实Base准备/等价证明、FIRE提款、FSTA原生角色、描述性比较与归档恢复接通。固定组合77项通过，最终加强原生测试13项通过；FSTA已恢复1亿元100%仓位，14原生角色+5Base路径通过 | 正式跨attempt与接入补丁合并后组合验证 |
 | 正式重试与迁移 | 同token不能另开账户根；合法新token或同合同显式repair可补齐原比较，各次账户都须复盘，改变cohort不能抹去旧缺口。第一轮最终组合103项通过；独立审查随后发现跨workspace相对评价路径与多次中断账户恢复遗漏，已补实际回归 | 最终受影响组合重跑，不以先前通过数字替代最终源码验证 |
-| EMN独立实机验收 | worktree起点8d32021；中央handoff/task/task-progress均实返`empty lane ledger`，published memory保留E53-01…15全部关闭。旧rank301-1800精确Base只覆盖2024-03-26…2026-04-21，EMN42-B1仍为shadow且冻结合同无可执行strategy class/base；其500标的有213个非本轮主板并无当前快照报价，287个主板标的在合并quote_supplement后覆盖。当前StockResearch另因002307.SZ/600188.SH重复权益阻断；matched controls未升格、未引入做空、未生成账户 | **未通过，N/M/R=0/0/0。** 缺同100万元、2022-01-04…2026-09-08合同的可执行Base provider、公司行动裁决、qualification、中央mandate/history导入和代表交付；详见[验收报告](../reports/round5-emn-acceptance-20260919/README.md)及[Round6整改](research-efficiency-round6-equity-market-neutral.md) |
+| EMN独立实机验收 | 中央为空且有15项旧关闭决策；完整行情核验后，旧EMN42的500标的有213个非主板缺当前快照，50目标/12槽及交易单位不兼容。v2重复权益异常保留；父任务已验证仓库原有v3可正常构造股票adapter | **未通过，N/M/R=0/0/0。** 需有原件支持的研究Base及完整来源/执行桥；research_base已支持，不能仅因无部署权限或旧短窗而阻断。详见[报告](../reports/round5-emn-acceptance-20260919/README.md)和[整合Round6](research-efficiency-round6-requirements.md) |
 | FSTA角色及资格核对 | 合入7d65570；新增research_base及历史/合同草案，原15项曝光保留。复核发现资格桥将first_vintage推断为全lane硬门，原POLICY不支持，已删除该新增推断；具体候选仍核对自身PIT来源限制 | 最终main重生成并初始化合同；1亿元原生模型保持研究用途，不能自动取得确认/部署资格 |
 
 实施初次观测日志使用不受支持的`known_gap`事件名称被拒，任务开始钟已创建；未重开时钟。建钟前读取/环境准备时间保持未知，此工程观察错误没有产生经济试验、账户或预算扣账。
 
-五lane验收结果表在各subagent真实预注册和回测后追加；当前没有新策略收益数字，不用工程fixture充数。
+以下保留各阶段当时的观测；后续更正和真实策略结果追加于第8.1节以后。工程fixture始终不计新候选。
 
 2026-09-19最终实施组合验证：14个相关测试文件共**105 passed，96.63秒**，覆盖新任务5lane门槛、AER描述性协议、原生campaign、真实Base、正式retry/repair、多cohort、所有attempt复盘、退休目录恢复、换workspace后继续新trial、旧publication恢复、FSTA资格角色和现金舍入。该数字不包含任何真实市场候选；五lane实机验收仍单独判定。
 
@@ -297,3 +297,17 @@ FSTA初始化[回执](../reports/research-efficiency-round5/receipts/fsta-init.j
 ### 8.2 已产生的真实研究进展（最终数值以逐候选归档复核为准）
 
 AER首个候选“加速度选择”已完成9个账户并获公共交付N/M/R=1/1/1；普通路径年化-3.721%，同cohort Base +0.624%，匹配控制-3.430%，四项原功效均失败。该结果证明“可执行描述性回测与晋级资格分开”已用于真实研究，但1/5仍不合格，agent继续后续候选。完整cohort、波动、回撤、费用归因与后续候选会在各自报告交付后统一追加，当前不以不完整快报充作最终经济复盘表。
+
+
+### 8.3 FIRE与股票验收结论及工程归档
+
+| lane | 正式候选 / 完整比较 / 已回测 / 经济复盘 | 收益风险与cohort | 结论 |
+| --- | --- | --- | --- |
+| FIRE | 0 / 0 / 0 / 0；另有5个未预登记财务特征草案，均不计候选 | 未生成新账户，收益、波动、回撤未计算；原2019—2025及2022—2025 Base准入均有整手失败证据 | 未达5/100%。原50,000元/8%储备与两国债整手门冲突；不得自行增资或豁免。误初始化记录保留，中央waiting_data且无trial/lease。见[报告](../reports/round5-fire-acceptance/README.md) |
+| 股票 | 0 / 0 / 0 / 0 | 未生成新账户，收益风险未计算。旧EMN42的2024-03-26—2026-04-21账户仅作历史参照，不算本轮 | 未达5/100%。真实Base输入与原执行模型尚未完整恢复；213只非主板、50目标/12槽等缺口保留。见[报告](../reports/round5-emn-acceptance-20260919/README.md) |
+
+两lane均因全候选共用Base入口失败而未完成，不是某个策略亏损后停止；0/0复盘不称100%。FIRE原四个Base账户的现金/来源审计通过、必需持仓审计失败分开记录，不能借旧审计passed放行。源v3已解决的权益裁决不再列为待重做工程。
+
+工程实施72份材料、两开发worktree历史版本23/51份材料已NAS/MySQL回读；两个开发目录已完整移至`D:/quant-research-cleanup/20260919/round5/development`并撤销worktree登记，branch保留。当前五条中央mandate无这两个退休目录依赖，旧round3目录仍被Base引用而保留。见[实施归档](../reports/research-efficiency-round5/receipts/implementation-archive.json)、[开发原版](../reports/research-efficiency-round5/receipts/dev-worktree-archives.json)、[清理回执](../reports/research-efficiency-round5/receipts/dev-worktree-cleanup.json)。FIRE验收89份原件/失败/代码草案已回读，股票原验收17份工作证据与4份报告已回读；父任务最终修订另行保全，不覆盖旧版本。剩余研究worktree待有效产物归档并核对可恢复后再清理。
+
+整改统一进入[Round6优化文档](research-efficiency-round6-requirements.md)：真实Base执行检查、FIRE实施合同及桥、股票Base恢复、适用来源修订和单责任者验收；不新增调度系统、数据库或自动经济评分器。

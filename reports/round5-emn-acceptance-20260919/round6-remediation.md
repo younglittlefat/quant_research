@@ -2,6 +2,8 @@
 
 此建议对应 Round5 N=0、M=0、R=0 的未完成事实；不预授权生产变更，不认定旧 frontier 为 champion，也不把研究角色当作部署资格。
 
+后续更正：两组分红的发行人裁决及v3在仓库已有，父任务实际加载通过；下面“重新裁决”建议被“核验复用v3”取代，避免重复工程。research_base无需再次索取角色授权，短cohort可在看收益前按真实可用范围明确冻结；未认证的控制仍不能擅自升级。最终方案见[整合Round6](../../docs/research-efficiency-round6-requirements.md)。
+
 | 问题 | 具体文件/改法 | 验收证据 |
 | --- | --- | --- |
 | Base角色及可执行入口缺失 | 沿用 `continuity/contracts.py::validate_mandate` 已支持的 `research_base`；在本轮专用 provider 中引用真实历史frontier/研究Base原件，或者恢复经过认证的同合同主板Base。不得另造默认等权控制或空仓Base | 明确strategy_id、reference_refs、目标形成规则、资金/窗口/执行/来源与原账户引用；角色只按原证据认定 |
