@@ -11,6 +11,8 @@ description: Start or continue one round or sustained research in any registered
 
 命令使用本工作区的源码：在仓库根目录设置`PYTHONPATH=<本工作区>/src`，再用已有Python环境执行`python -m quant_research.cli`。task/continue会在写入前拒绝另一个checkout的意外导入。记录的公共运行时与已核验的冻结经济provider可以不同，后者仍走原依赖验证。普通单agent在当前项目工作；仅需隔离时创建worktree。
 
+空账本首次接入先核对历史与真实Base。合同合法、目标表可读、`continuity.execution.prepare`真实执行预检、`continuity.representative.validate_delivery`代表账户七步回读是四个不同阶段；只有必要阶段全部通过才可init/import-history并进入研究，不能把provider.prepare成功标ready。已有未完成合同先修订并continue，保留原失败与时钟；不再init。最新来源按source_revision及SHA核验并复用原裁决，不按日期猜选版本。
+
 1. 接手后立即 `research task --lane LANE --goal "本次目标"`；已有未完成任务则 `research continue --lane LANE`。任务生成根编号、历史索引、原合同引用和总时钟，不修改中心暂停状态或授权。跨worktree恢复可带原 `--run-id`，保留原时钟和缺口。读取返回的历史索引及中心handoff，先处理原有待执行、失败恢复和反思。
    用户要求“一轮”时，在经济登记前用同一task/continue的`--input`保存简短`round_scope`：研究问题、筛选范围、交付及结束条件。范围变化在报告解释，中心保留原session版本。范围不能降低5候选/全复盘要求，也不是资源或最多尝试次数；达到交付下限后按本轮目标收尾，没有替代也可得出完整结论。“持续到找到”沿用其持续目标，真实受阻时说明未完成部分。
    新用户目标授权的是本次lane研究；已暂停或已结案的旧任务不能继续其时钟。处理真实pending后，从全lane相关历史与可用输入确定新一轮范围，不机械照抄旧next_action：某个旧方向的重开条件只约束该方向，不意味着其他独立方向都被禁止。在既有范围/报告中说明为何选这些路径、排除什么以及为何足以结束本轮；未完成的旧任务才用continue恢复。
@@ -27,7 +29,7 @@ description: Start or continue one round or sustained research in any registered
    宣称门槛通过或失败时，核对原评价函数及实际计算回执。来源发布次数、目标配置干预、实际成交有效干预、活动收益日和功效是不同量，不能相互替代，也不能把研究者保守判断写成未执行评价器的结论。若用某个计数给另一项设上界，须有当前定义下的证明并核对已知反例。未来新发布不会增加冻结旧窗口的证据；后续建议若依赖换窗口或新定义，必须明确其授权与重新预注册条件。事后发现此类错误时保留冻结结果、追加勘误并只补受影响路径，不能仅换停止措辞冒充原范围已完成。
    已有输入足够但停止推断缺证据时，先冻结定义，再执行能区分结论的最小目标检查；不要先看收益或为了流程强行放行来源不足的候选。在现有result/报告中分别写“已计算的门槛结论”“有原件依据的来源/映射缺口”“未执行”，引用相应回执或精确原件。结案前由执行者核对范围内每条路径，尤其全部受阻时检查是否还有输入已就绪却被推断跳过的路径；不新增表单或强制第二agent。
 8. 先检查全部计划、比较与复盘逐项对应；`task-progress`达N≥5、M>0、R=M且没有未绑定结果后才调用`research closeout`成功结案。来源/执行未准入不为凑数放行；可执行的资格失败比较仍如实分析。未达交付目标保持可continue，不能改成historical_diagnostic绕过。报告保留同cohort比较、失败、未触发路径及后续条件；收益／波动为年化时才标年化，回撤和Sharpe分别标单位。结案附结论及已有结果/报告引用，自动收齐任务报告Markdown、登记身份、归档回读并关联最终时钟。额外报告目录用`report_dirs`声明；修改docs须说明用途、状态和保留理由。NAS/MySQL失败阻止结案，可选观测失败只标缺失。
-   单agent自行完成上述归档和授权报告整合，无需另开子任务。有subagent时，各自归档，父任务只整合授权报告并引用已有回执；确认从中心可找回原文后才清理worktree。报告是历史证据，建议不会自动成为当前规范。
+   单agent自行完成上述归档和授权报告整合，无需另开子任务。有subagent时，父任务直接派发，每条lane仅一个写入责任者，不嵌套转派后重复启动；清单/消息异常先查实际session、事件链和原派发者。各自归档，父任务引用已有回执整合，并在最终归档前刷新中央状态、lease、pending、候选及复盘数；确认从中心可找回原文和最终closeout回执后才清理worktree。报告是历史证据，建议不会自动成为当前规范。
 
 每轮报告根README是阅读入口，候选产物放`candidates/<candidate_id>/`，回执放`receipts/`；已有冻结计划/结果只引用，不复制多种格式。一次研究脚本放`tools/research/<run_id>/`；大文件和临时回读放session对应artifacts，正式trial账户保留原目录。资金、Base、提款、角色和资格按lane合同，空账本先核实历史与真实Base再接入，不能从零重置旧研究或默认把控制组当部署策略。
 

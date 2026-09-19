@@ -14,7 +14,7 @@
 
 本版补充全5条lane覆盖：公共规则统一，另补FIRE/股票/FSTA的中央合同与历史接入、标准campaign交付计数及各自Base/资金/必要场景。FSTA研究Base与旧历史已接入；FIRE/股票共用Base仍有实际执行缺口，不能宣称全部接通。公共检查、原生模型代表和五lane独立研究分别判断。
 
-[Round6整改需求](research-efficiency-round6-requirements.md)：根据Round5真实未达项拟定，当前未执行；2026-09-20新增FIRE研究本金100万元：当前每日Base、历史Top10、国债ETF买持基准按完整旧周期及新增周期重测归档。仍包括股票Base恢复、共用入口、输出/计时及最终回执归档；目前只更新需求。
+[Round6整改需求](research-efficiency-round6-requirements.md)：用户已授权开发、测试及subagent实机验收，实施中；2026-09-20新增FIRE研究本金100万元：当前每日Base、历史Top10、国债ETF买持基准按完整旧周期及新增周期重测归档。仍包括股票Base恢复、共用入口、输出/计时及最终回执归档；进展及实机结论持续记录在该文档。
 
 [round4需求与进展](research-efficiency-round4-requirements.md)：2026-09-19四项局部改进及AER／趋势独立实机验证完成，44项针对性测试通过，研究/失败归档并合main，本轮两worktree已撤销；零合格替代。完整旧AGENTS历史从[原件](../reports/research-efficiency-round4/AGENTS.before.md)按需读取，当前接手以短AGENTS及中心为准。
 

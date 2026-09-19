@@ -2,6 +2,8 @@
 
 ## 共同任务入口
 
+首次接入空账本时，依次区分合同合法、目标表可读、真实Base执行preflight、代表账户七步归档回读。既有`tools/research/round5-onboarding/prepare.py::check_base_readiness`只读检查这些结果；缺回执就不能标ready/init。已有未完成任务核对后修订并continue，不重建历史或时钟。代表账户不抵扣5个研究候选。
+
 用户给lane和目标，agent按公共skill使用以下入口。它们保存操作上下文，不修改中心经济状态、预算、生产信号或历史失败。普通 `run`、direction/plan/claim及经济worker不接受省略上下文来跳过检查。
 
 ```powershell
@@ -22,7 +24,7 @@ python -m quant_research.cli research task-stage --lane adaptive_etf_rotation --
 
 新正式方案和报告放session返回的`reports/<run_id>/`，产物放artifacts/NAS；不要逐步骤新建docs。当前长期规则才修改docs。单agent完成自己任务的归档、回读与授权报告整合；有子任务时子agent归档、父任务引用其回执整合，二者都不依赖创建额外任务。
 
-程序接口 `continuity.session.session_scope(ledger)` 绑定根任务，并向现有子进程传递环境上下文。ResearchTiming与RunStore自动登记日志位置；根任务汇总读取这些明确关联，不按编号后缀猜父子。读取旧日志可用 `summarize(paths, task_links={child: {'run_id': root, 'lane': lane}})`，原始文件不改。首份目标证据与首份收益证据分列；账户和思路无事件时显示未知。
+程序接口 `continuity.session.session_scope(ledger)` 绑定根任务，并向现有子进程传递环境上下文。ResearchTiming与RunStore自动登记日志位置；根任务汇总读取这些明确关联，不按编号后缀猜父子。读取旧日志可用 `summarize(paths, task_links={child: {'run_id': root, 'lane': lane}})`，原始文件不改。首份目标证据与首份收益证据分列；完整比较账户及审计齐全才记录returns。结果、runner、复盘按同一candidate/comparison身份只计一次；未知身份不按名称后缀猜测。账户和思路无事件时显示未知。
 
 完整代表验证由 `continuity.representative.validate_delivery(prepare, root=..., reference_root=..., reference_account=..., cost=..., delay=..., store=CentralStore(), bindings=...)` 生成：prepare调用已有准入入口；对一个真实账户执行回放、审计、所有账表精确比较、报告和NAS恢复。账户编号列只在核验两个实际编号后映射，资金列不忽略。回执绑定实现、原输入/依赖引用、交易模型和资金，改变后须重新验证；只发生归档故障时复用账户。调用者从现有同类案例选代表，不能为生成回执绕过经济门槛。
 
@@ -52,7 +54,9 @@ FSTA的`research_base`表示有原件支持的历史研究比较对象，不等�
 
 新产物：本轮README汇总进度和比较表；候选报告放`reports/<run_id>/candidates/<candidate_id>/`，已有冻结plan/result直接引用，回执放`receipts/`；一次性代码放`tools/research/<run_id>/`。操作性数据/回读放`artifacts/research-sessions/<run_id>/`对应子目录，正式账户沿用`artifacts/continuous-research/<lane>/runs/...`。只创建实际需要的文件，不强制导出多份plan/result/CSV。
 
-统一result和耗时摘要只冻结一次同内容目录并恢复核对；失败重试复用归档与账户。任务结束事件单独归档，不重写冻结证据；最终回执的`task_status/final_timing/final_clock`关联实际结束，原结案前摘要仍保留。NAS文件及MySQL记录回读后才能结案。结案后有新结果应开启关联新任务。可选日志或CPU失败显示缺失，不掩盖原研究错误。
+统一result和耗时摘要只冻结一次同内容目录并恢复核对；失败重试复用归档与账户。任务结束事件单独归档，不重写冻结证据；最终回执的`task_status/final_timing/final_clock`关联实际结束，原结案前摘要仍保留。最终回执在写入最终clock和publication版本后，其自身SHA也登记NAS/MySQL并回读，再保存completed session。旧遗漏只有在原字节或同SHA Git原件存在时才能补存；不重造回执。NAS文件及MySQL记录回读后才能结案。结案后有新结果应开启关联新任务。可选日志或CPU失败显示缺失，不掩盖原研究错误。
+
+`storage search --lane LANE --run RUN_ID --query "主题" --out 路径`将完整查询保存到文件，控制台返回SHA引用；不带out保持原返回。`research run`只回紧凑handoff与本次outcome，完整历史保留在中心。
 
 `storage search --lane LANE --run RUN_ID --query "主题"`返回现有历史结果及任务文档条目，包含路径／SHA、用途、原任务、记录版本和覆盖截断。搜索覆盖最多500份匹配的现有结案记录版本；未登记旧文档与Markdown全文不在此查询范围。本地全文用`rg -n "主题" docs reports`补查。`storage object --sha256 SHA`核验并取得NAS原文，工作区撤销后也可读取；文档的current是登记时快照，当前规范仍读Git和适用中心合同。
 
@@ -118,3 +122,5 @@ quant-research efficiency --logs $logs --out D:/research/task-efficiency
 公共账户层、普通五 lane 入口、持续研究、真实 AER 历史入口和趋势历史 worker 已接入。账户保存/复用、旧记录兼容、失败、时间重叠、可变输入隔离等用工程测试验证；真实 AER 前后对照由独立同模型 agent 执行。股票/FIRE/FSTA 与趋势沿用各自的经济与现金流测试，不为计时重跑全部历史。
 
 旧任务的缺失设计/等待时间无法恢复；新入口接入不等于每条 lane 已有完整真实整轮计时样本。批次早停后继续无关思路仍由现有逐试验流程和研究者负责，不新增调度器。真实批次需要同时交付原计划中的受阻项、准确性检查、NAS/MySQL回执和限制说明。第一轮实测不支持长期平均或P95承诺。
+
+多lane子任务由父任务直接派发，一条lane仅一个写入者；消息not found先核实实际session/工作区/事件链，不能据此重派。最终状态在归档前刷新，原失败与追加更正分开保存。

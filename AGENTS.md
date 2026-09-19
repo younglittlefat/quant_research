@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+2026-09-20 Round6已获用户授权开发、测试及subagent实机验收：按docs/research-efficiency-round6-requirements.md执行。FIRE研究本金100万元，先部署Base＋历史另10策略＋国债ETF对照，再新5候选/全部经济复盘；股票恢复真实研究Base。父任务直接派发单一lane责任者，最终归档回读并清理临时worktree；进展写Round6，未达项列Round7。生产策略、调度及真实账户不变。此授权覆盖下方旧提案阶段描述。
+
 本工程的当前规则在此维护；中心合同与账本决定实际状态，历史报告不构成新授权。收到一轮或持续lane研究目标时，自动读取 `.agents/skills/continuous-lane-research/SKILL.md`，使用现有research task/continue，无需用户提供命令或候选。
 
 ## 接手
