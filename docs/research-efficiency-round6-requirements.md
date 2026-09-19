@@ -67,6 +67,8 @@ AER另实测历史搜索选中243篇、实际搜索233篇，10篇原件缺失或
 
 经济复盘继续同时展示收益增量与实际现金/风险暴露。AER前四项现金比例显著不同，本轮已解释；后续若主张纯信息增益，应在收益前冻结有经济依据的暴露匹配控制。这是候选设计约束，不给所有lane强加同一现金阈值，不事后修改本轮控制以争取通过。
 
+趋势还实遇两处Round5尚未补全的输出问题：`adapters/storage_cli.py::dispatch`接受`search --out`却在写文件前return；按已有参数把完整结果写out，控制台仅给摘要和路径（或明确拒绝不支持参数），补一个命令级反例。`continuity/execution.py::run_trial`仍返回完整handoff，首次执行回执达到9,277,714字节；沿用现有compact handoff，只返回outcome和所需引用，完整账本仍在中心，不再逐trial重复落盘。这两项修现有命令，不新增SDK、日志系统或另一层API。
+
 ### R6-5 修正效率摘要的重复计数和首次结果时点
 
 **改哪里**：`adapters/research_efficiency.py`的`research_delivery`汇总、`continuity/session.py`交付事件字段，以及`tools/aer_development_evaluation.py`描述性比较完成段。
