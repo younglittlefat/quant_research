@@ -432,13 +432,17 @@ def record_delivery(ledger, *, item_id, classification, status, result_ref, tria
     require(old is None or old == row, 'delivery changed; use a new explicitly linked result identity')
     if old is None:
         body['deliveries'].append(row); _save(ledger, body, path, expected=revision)
+        timing_identity = {}
         if spec is None and trial_id:
             specs = [s for s in body.get('comparisons', []) if s.get('trial_id') == trial_id]
             spec = specs[0] if len(specs) == 1 else None
+            candidate_ids = {s['candidate_id'] for s in specs}
+            if len(candidate_ids) == 1:
+                timing_identity['candidate_id'] = next(iter(candidate_ids))
+        if spec:
+            timing_identity.update(candidate_id=spec['candidate_id'], comparison_id=spec['comparison_id'])
         with session_scope(ledger) as timer:
-            timer.event('research_delivery', **{**row, **({
-                'candidate_id': spec['candidate_id'], 'comparison_id': spec['comparison_id']
-            } if spec else {})})
+            timer.event('research_delivery', **{**row, **timing_identity})
         if spec and status == 'completed' and not any(r is not row and r.get('status') == 'completed' and
                 (r.get('comparison_id') == spec['comparison_id'] or
                  (trial_id and r.get('trial_id') == trial_id)) for r in body['deliveries']):
