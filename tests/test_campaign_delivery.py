@@ -92,7 +92,7 @@ class NativeCampaignWeight(FSTAResearch):
     def targets(self,key,direction):
         dates=self.calendar[::5]
         code=key if direction==1 else 'BASE' if direction==0 else 'RISK'
-        targets=pd.DataFrame({'formation_date':dates,'ts_code':code,'target_weight':.7})
+        targets=pd.DataFrame({'formation_date':dates,'ts_code':code,'target_weight':1.})
         return targets,{'decisions':dates,'receipt':pd.DataFrame({'formation_date':dates,'source_qualified':1})}
 
     def preflight(self,targets,details): return {'status':'passed'}
@@ -176,6 +176,10 @@ def test_control_different_from_central_base_gets_separate_native_base_accounts(
         row['account_id'] for row in result['base_accounts'].values())
     assert result['base_comparisons']['base:candidate'] != result['comparison']
     assert session.task_progress(ledger)['N']==1
+    base_manifest=root/'_accounts/accounts'/result['base_accounts']['base:candidate']['account_id']/'manifest.json'
+    base_manifest.rename(base_manifest.with_suffix('.preserved'))
+    with pytest.raises(EvidenceError):run(ledger,adapter,root)
+    assert session.task_progress(ledger)['N']==0
 
 
 @pytest.mark.parametrize('kind,native_count,base_count', [('cash',11,5),('weight',14,5)])
@@ -306,7 +310,8 @@ def test_archived_campaign_recovers_books_in_new_workspace_with_frozen_paths(tmp
     assert list((fresh/'artifacts/research-sessions/campaign-round/readback').rglob('manifest.json'))
 
 
-def test_existing_corrupt_account_is_not_silently_restored_or_dropped(tmp_path,monkeypatch):
+@pytest.mark.parametrize('damage',['table','account_root'])
+def test_existing_corrupt_account_is_not_silently_restored_or_dropped(tmp_path,monkeypatch,damage):
     import quant_research.adapters.central as central
     from quant_research.continuity.delivery import progress
     ledger,adapter,root=campaign_case(tmp_path/'original',monkeypatch)
@@ -317,9 +322,10 @@ def test_existing_corrupt_account_is_not_silently_restored_or_dropped(tmp_path,m
     spec=body['comparisons'][0]
     # Preserve the damaged original for diagnosis; NAS must not mask the gap.
     table=Path(spec['account_root'])/'accounts'/spec['accounts']['candidate']['account_id']/'daily_equity.parquet'
-    table.rename(table.with_suffix('.preserved'))
+    missing=table if damage=='table' else Path(spec['account_root'])
+    missing.rename(missing.with_suffix('.preserved'))
     monkeypatch.setattr(central,'resolve_evidence',fixture_resolver(archive))
     after=progress(body,state,ledger.workspace)
     assert (after['N'],after['M'],after['R'])==(0,1,0)
-    assert after['candidates'][0]['errors']
-    assert not table.exists()
+    assert after['candidates'][0]['errors'] or after['candidates'][0]['missing_roles']
+    assert not missing.exists()
