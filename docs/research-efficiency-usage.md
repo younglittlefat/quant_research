@@ -16,7 +16,7 @@ python -m quant_research.cli research task-stage --lane adaptive_etf_rotation --
 
 历史诊断用 `task --scope historical_diagnostic`，不会因此获得新经济试验资格。跨worktree恢复可在 `continue` 带原 `--run-id`，程序从中心恢复上下文；原日志缺失仍标未知，不新造开始时间。命令前的环境/工作区设置时间单列，无法还原的不估算。
 
-一轮任务在登记经济工作前，用现有`task`或`continue --input scope.json`传`{"round_scope":"本轮问题、筛选范围、交付和结束条件"}`。由agent读取历史后确定，用户无须写操作提示。修改范围时在本任务报告解释，原session版本仍留在中心；不新增硬预算或固定候选数。scope、目标和结果不能替代正式trial预注册。
+一轮任务在登记经济工作前，用现有`task`或`continue --input scope.json`传`{"round_scope":"本轮问题、筛选范围、交付和结束条件"}`。由agent读取历史后确定，用户无须写操作提示。所有注册lane的新研究默认至少5个不同候选完整比较、所有已回测候选经济复盘100%；round_scope不能降低这个下限，它也不是最多尝试次数。修改范围在报告解释，中心保留原版本；scope、目标和结果不能替代正式trial预注册。
 
 同一未完成任务用continue；已结案后的新一轮用task。旧方向next_action及重开门槛保留其适用范围，不能覆盖新用户的全lane目标。新轮仍须处理当前pending、核查相关历史并解释筛选与结束依据。正式运行使用登记后的trial与公共claim/preflight，plan_hash属于含登记元数据的正式trial，不与原输入JSON直接比较。
 
@@ -32,12 +32,21 @@ python -m quant_research.cli research task-stage --lane adaptive_etf_rotation --
 |---|---|
 | task-validation | `ref`：上述代表回执引用 |
 | task-review | `trigger`：程序返回编号；`reason`、`gap`、`alternative`：继续理由、缺口、替代路径 |
-| task-delivery | `item_id`、`classification`、`status`（completed/blocked）、`result_ref`；正式试验带`trial_id`，也可从结果JSON同名字段读取 |
+| task-delivery | `item_id`、`classification`、`status`（completed/blocked）、`result_ref`；正式试验带`trial_id`，经济复盘完成后增加`economic_review_ref` |
+| economic-review | `trial_id`、人读`report_ref`、六项`analysis`、详细分析的`evidence_refs`和`output`；重读账户核对指标，返回供task-delivery使用的ref，不重新执行策略 |
 | task-evidence | `evidence_kind`（targets/returns）、`evidence_refs`；原生prepare/runner已有自动事件，孤立诊断用这个入口绑定证据 |
 | target-check | AER同坐标目标表引用 `base`、`target`；收尾再传 `expected` 核对同一回执结构 |
 | closeout | `conclusion`、`evidence_refs`，可追加明确 `log_paths`、`report_dirs`（workspace内reports任务子目录）和`document_metadata` |
 
 结案检查本轮新trial是否都有交付，并自动合入delivery结果引用、本任务报告目录的Markdown。Git工作区只检查本任务起点后变动的docs；归档不会扫描或搬动整个仓库。新增／修改docs须在`document_metadata`按仓库相对路径说明`purpose`、`status`（current/proposal/historical/unknown）和`retention_reason`，或将单轮文件归位reports。标题从一级标题读取，用途缺省为标题；报告状态默认历史，不推断科学资格。其他已有Markdown引用也进入文档登记，未知状态保留unknown。
+
+`research task-progress --lane LANE`无需input，显示N（全部必要比较完成的不同候选）、M（本轮已产生候选账户）、R（已复盘候选）及逐项缺口。新普通研究只在N≥5、M>0、R=M、所有计划已绑定且归档回读成功后完成；0/0不算100%，有6个回测只复盘5个不通过。相同候选全部预登记cohort都须完成；改名、相同实现、控制、压力与重试不加数。原资格失败不等于没有回测结果；数据/账户非法不能计入完整比较。旧完成回执仍按原版本读取。
+
+六项`analysis`字段为`hypothesis`、`pnl_drivers`、`risk_and_regimes`、`cost_and_exposure`、`controls_and_qualification`、`decision`，均由研究者根据真实证据写解释。`report_ref`指向候选review.md；`evidence_refs`引用现有AER/trend/FSTA归因或适用现金流分析，不复制其大文件。工具绑定原生账户指标、cohort和报告身份，机器校验不能替代人读内容审查。补复盘可用新item_id关联原trial，保留原交付，不改写旧报告。
+
+正式持续执行自动在首个账户前登记comparison清单；自定义已冻结driver用`session.register_comparison(ledger, trial_id=..., account_root=..., accounts={role: {account_id, identity}}, candidate_role=...)`。AER新描述性协议在trial冻结`comparison_protocol: descriptive_comparison_v1`，并将实际`aer_development_evaluation.py`、`aer_a12_decomposition.py`、`closeout.py`源码引用加入data_refs；调用时才加协议会被拒绝。新协议交付普通/成本/延迟账户，原4项普通/成本功效及12次门槛不变。预检失败先修复登记问题，不接着执行不存在的trial。
+
+新产物：本轮README汇总进度和比较表；候选报告放`reports/<run_id>/candidates/<candidate_id>/`，已有冻结plan/result直接引用，回执放`receipts/`；一次性代码放`tools/research/<run_id>/`。操作性数据/回读放`artifacts/research-sessions/<run_id>/`对应子目录，正式账户沿用`artifacts/continuous-research/<lane>/runs/...`。只创建实际需要的文件，不强制导出多份plan/result/CSV。
 
 统一result和耗时摘要只冻结一次同内容目录并恢复核对；失败重试复用归档与账户。任务结束事件单独归档，不重写冻结证据；最终回执的`task_status/final_timing/final_clock`关联实际结束，原结案前摘要仍保留。NAS文件及MySQL记录回读后才能结案。结案后有新结果应开启关联新任务。可选日志或CPU失败显示缺失，不掩盖原研究错误。
 

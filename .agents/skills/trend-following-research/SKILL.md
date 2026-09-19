@@ -7,6 +7,8 @@ description: Operate the quant-research trend_following lane, including source a
 
 For one round or a sustained lane task, first use `../continuous-lane-research/SKILL.md` and its shared task context. Do not start a second independent task clock. A new round uses the user's current scope; dated completed campaigns and their paused state are historical, not a ban on separately authorized new research. This skill supplies only the trend-specific contracts below.
 
+The shared round completion requirements apply unchanged: at least five distinct candidates with complete same-cohort comparisons, and economic reviews for every backtested candidate. Controls, execution scenarios, cohorts and retries are not separate candidates. Use the shared progress/review/closeout interfaces; a failed qualification does not remove the obligation to review its completed accounts.
+
 Recover the global NAS MySQL lane with `research handoff --lane trend_following --compact`; use `storage search --lane trend_following` before proposing or reopening a mechanism. Read `docs/README.md` and the exact matching historical evidence; `docs/agent-handoff.md` is a historical projection, not the current authority.
 
 New standard backtests use **CNY 100,000**, zero initial positions, for every candidate, deployed-policy replay, matched control and cohort. Read `src/quant_research/data/trend_backtest.json`, `docs/trend-continuous-requirement.md` and `docs/trend-capital-usage.md`. Pass the declared cash into the actual engine and independent audit; bind it to account identity, reporting and switching-cost calculations.

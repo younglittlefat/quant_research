@@ -110,6 +110,10 @@ def test_identical_provider_and_partial_fifth_do_not_fill_quota(tmp_path):
     state=session.task_progress(ledger)
     assert (state['N'],state['M'],state['R'])==(1,2,2)
     assert state['candidates'][-1]['missing_roles']==['candidate:delay']
+    second_cohort={**dates,'start':str((pd.Timestamp(dates['start'])+pd.offsets.BDay(2)).date())}
+    run_candidate(ledger,second_cohort,3,instrument='ASSET0',partial=True)
+    state=session.task_progress(ledger)
+    assert (state['N'],state['M'],state['R'])==(0,2,2)  # All required cohorts, not any successful cohort.
 
 
 def test_review_wrong_identity_fake_numbers_and_omitted_scenarios_rejected(tmp_path):
