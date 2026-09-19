@@ -26,6 +26,9 @@ def configure(sub):
 
 
 def dispatch(args):
+    from . import session
+    if args.action not in ('handoff', 'status'):
+        session.verify_workspace_runtime(args.workspace)
     if args.lane:
         from .central_ledger import MySQLResearchLedger
         ledger = MySQLResearchLedger(args.lane, workspace=args.workspace)
@@ -35,7 +38,6 @@ def dispatch(args):
         ledger = ResearchLedger(args.ledger, workspace=args.workspace)
     if args.action == 'handoff': return ledger.handoff(compact=args.compact)
     if args.action in ['status', 'preflight']: return getattr(ledger,args.action)()
-    from . import session
     if args.action in ('task', 'continue'):
         return session.prepare_session(ledger, goal=args.goal, run_id=args.run_id,
                                        scope=args.scope, resume=args.action == 'continue',

@@ -12,6 +12,36 @@ from quant_research.continuity.execution import provider_call
 from test_continuity import setup_case, direction, trial
 
 
+def test_wrong_checkout_rejected_before_state_or_task_write(tmp_path):
+    (tmp_path/'src/quant_research').mkdir(parents=True)
+    ledger = SimpleNamespace(workspace=tmp_path, status=lambda: pytest.fail('must reject before reading or writing state'))
+    for action in (lambda: session.prepare_session(ledger),
+                   lambda: session.prepare_session(ledger, resume=True),
+                   lambda: session.load_session(ledger)):
+        with pytest.raises(EvidenceError, match='another checkout'):
+            action()
+    assert not (tmp_path/'artifacts').exists()
+
+
+def test_workspace_runtime_accepts_current_source_and_isolated_output(tmp_path):
+    root = Path(session.__file__).resolve().parents[3]
+    assert session.verify_workspace_runtime(root)['source_root'] == str(root/'src/quant_research')
+    assert session.verify_workspace_runtime(tmp_path)['workspace'] == str(tmp_path.resolve())
+
+
+def test_cli_rejects_editable_import_from_other_checkout(tmp_path):
+    import os
+    import subprocess
+    (tmp_path/'src/quant_research').mkdir(parents=True)
+    env = {**os.environ, 'PYTHONPATH': str(Path(session.__file__).resolve().parents[2])}
+    result = subprocess.run([sys.executable, '-m', 'quant_research.cli', 'research', 'task',
+                             '--lane', 'adaptive_etf_rotation', '--workspace', str(tmp_path)],
+                            cwd=tmp_path, env=env, text=True, encoding='utf-8', capture_output=True)
+    assert result.returncode != 0
+    assert 'another checkout' in result.stdout+result.stderr
+    assert not (tmp_path/'artifacts').exists()
+
+
 def test_session_resume_and_guard_do_not_reenter_ledger_transaction(tmp_path):
     ledger, _, _ = setup_case(tmp_path)
     prepared = session.prepare_session(ledger, run_id='task', round_scope='Review the registered lane and stop after this round.')

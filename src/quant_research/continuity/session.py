@@ -33,6 +33,21 @@ def flow_identity():
     return {name: file_hash(root/name) for name in names}
 
 
+def verify_workspace_runtime(workspace):
+    """Reject an accidental editable import from another source checkout.
+
+    A source-less directory remains valid for engineering fixtures and isolated
+    output. Frozen economic providers are checked separately by provider_call.
+    """
+    expected = Path(workspace).resolve()/'src'/'quant_research'
+    actual = Path(__file__).resolve().parents[1]
+    if expected.is_dir():
+        require(expected == actual, 'research workspace imports another checkout; '
+                'set PYTHONPATH to the workspace src directory and invoke python -m quant_research.cli',
+                expected_source=str(expected), actual_source=str(actual))
+    return {'workspace': str(Path(workspace).resolve()), 'source_root': str(actual)}
+
+
 def history_view(state):
     directions = [{'parent_mechanism': key, 'mechanism': d['mechanism'],
                    'status': d['status'], 'difference': d.get('difference'),
@@ -67,6 +82,7 @@ def _save(ledger, body, path, *, expected=None):
 
 
 def load_session(ledger, path=None, *, state=None):
+    verify_workspace_runtime(ledger.workspace)
     state = state if state is not None else ledger.status()['state']
     pointer_path = _pointer(ledger, state['lane'])
     pointer = read_json(pointer_path) if path is None and pointer_path.exists() else None
@@ -83,6 +99,7 @@ def load_session(ledger, path=None, *, state=None):
 
 
 def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=False, round_scope=None):
+    runtime = verify_workspace_runtime(ledger.workspace)
     state = ledger.status()['state']
     require(scope in ('research', 'historical_diagnostic', 'engineering_fixture'), 'unknown task scope')
     require(round_scope is None or (isinstance(round_scope, str) and round_scope.strip()),
@@ -103,6 +120,7 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
         write_json(history_path, view)
         body['history_ref'] = reference(history_path)
         body['mandate_sha256'] = state['versions'][state['active_version']]['sha256']
+        body['runtime_location'] = runtime
         if round_scope is not None:
             require(isinstance(round_scope, str) and round_scope.strip(), 'round scope must describe the question and end conditions')
             body['round_scope'] = round_scope
@@ -126,7 +144,7 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
             'status': 'active', 'goal': goal or ledger.mandate(state)['objective'],
             'mandate_sha256': state['versions'][state['active_version']]['sha256'],
             'started_at': datetime.now(timezone.utc).isoformat(), 'history_ref': reference(history_path),
-            'flow_identity': flow_identity(), 'timing_path': str(timer.path.resolve()),
+            'flow_identity': flow_identity(), 'runtime_location': runtime, 'timing_path': str(timer.path.resolve()),
             'round_scope': round_scope, 'document_baseline': git_documents(ledger.workspace),
             'report_directory': 'reports/'+run_id,
             'report_owner': 'task_primary_agent', 'reviews': [], 'deliveries': [], 'validation_ref': None}

@@ -5,15 +5,20 @@
 用户给lane和目标，agent按公共skill使用以下入口。它们保存操作上下文，不修改中心经济状态、预算、生产信号或历史失败。普通 `run`、direction/plan/claim及经济worker不接受省略上下文来跳过检查。
 
 ```powershell
+$env:PYTHONPATH = Join-Path (Get-Location) 'src'
 python -m quant_research.cli research task --lane adaptive_etf_rotation --goal "寻找有证据替代Base的策略"
 python -m quant_research.cli research continue --lane adaptive_etf_rotation
 python -m quant_research.cli research task-stage --lane adaptive_etf_rotation --phase history_reading
 python -m quant_research.cli research task-stage --lane adaptive_etf_rotation --span-id 返回的编号
 ```
 
+在实际仓库/worktree根目录执行，Python可以复用已有虚拟环境，但源码必须来自该工作区。入口先核对实际导入目录；错用editable安装的另一checkout会在任务/经济写入前拒绝，报出预期与实际目录。只读handoff/status仍可诊断。无源码的工程fixture产物目录不受checkout限制；冻结经济provider依旧由原SHA/依赖映射核验，不要求改成当前代码。
+
 历史诊断用 `task --scope historical_diagnostic`，不会因此获得新经济试验资格。跨worktree恢复可在 `continue` 带原 `--run-id`，程序从中心恢复上下文；原日志缺失仍标未知，不新造开始时间。命令前的环境/工作区设置时间单列，无法还原的不估算。
 
 一轮任务在登记经济工作前，用现有`task`或`continue --input scope.json`传`{"round_scope":"本轮问题、筛选范围、交付和结束条件"}`。由agent读取历史后确定，用户无须写操作提示。修改范围时在本任务报告解释，原session版本仍留在中心；不新增硬预算或固定候选数。scope、目标和结果不能替代正式trial预注册。
+
+同一未完成任务用continue；已结案后的新一轮用task。旧方向next_action及重开门槛保留其适用范围，不能覆盖新用户的全lane目标。新轮仍须处理当前pending、核查相关历史并解释筛选与结束依据。正式运行使用登记后的trial与公共claim/preflight，plan_hash属于含登记元数据的正式trial，不与原输入JSON直接比较。
 
 新正式方案和报告放session返回的`reports/<run_id>/`，产物放artifacts/NAS；不要逐步骤新建docs。当前长期规则才修改docs。单agent完成自己任务的归档、回读与授权报告整合；有子任务时子agent归档、父任务引用其回执整合，二者都不依赖创建额外任务。
 
