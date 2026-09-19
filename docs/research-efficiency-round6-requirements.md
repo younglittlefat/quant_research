@@ -63,6 +63,10 @@ cohort可在看收益前按实际可用证据冻结为共同短窗，并明确�
 
 **验收**：一个lane没有并发写入者；归档中的最终状态绑定最新事件链；旧v2失败与v3已修复明确区分；FIRE误初始化任务保留且不被误报空账本。没有账户的任务不报100%复盘；未达5不能成功closeout。
 
+AER另实测历史搜索选中243篇、实际搜索233篇，10篇原件缺失或尺寸不符。对这10个确切条目，在现有`adapters/central.py::legacy_search/legacy_document`及原索引核对路径/SHA并从已存原件修正映射；无法恢复仍标缺口。不全库重新下载，也不把未命中自动当创新。公共skill已要求说明检索覆盖，不再添加第二张手工历史台账。
+
+经济复盘继续同时展示收益增量与实际现金/风险暴露。AER前四项现金比例显著不同，本轮已解释；后续若主张纯信息增益，应在收益前冻结有经济依据的暴露匹配控制。这是候选设计约束，不给所有lane强加同一现金阈值，不事后修改本轮控制以争取通过。
+
 ### R6-5 修正效率摘要的重复计数和首次结果时点
 
 **改哪里**：`adapters/research_efficiency.py`的`research_delivery`汇总、`continuity/session.py`交付事件字段，以及`tools/aer_development_evaluation.py`描述性比较完成段。
@@ -70,6 +74,14 @@ cohort可在看收益前按实际可用证据冻结为共同短窗，并明确�
 **怎么改**：结果登记和经济复盘登记都是合法事件，但同一个comparison/trial只能算一个交付候选；与公共task-progress使用一致的身份口径，保持Base/控制/代表验证不计候选。首个完整可比账户清单及审计真正齐全时，用既有`task-evidence/record_evidence`记录`returns`引用；只有目标、单边账户或部分压力情景时不提前报可比结果。不重估旧时间，也不改本次原计时回执。
 
 **验收**：5个候选各有结果和复盘两次登记，效率汇总仍为5；首次可比时点可追溯到真实完整账户，恢复/重试不重复起钟。保留AER本次10与null的旧统计及其更正说明。只补必要的去重及事件接线测试，不做新的计时系统。
+
+### R6-6 把最终结案回执自身也完成内容归档
+
+**问题与证据**：AER已成功closeout，结果包、账户和clock均有NAS对象，但`session.closeout_ref`指向的最终receipt SHA尚未登记，父任务直接`store.resolve`实返`object is not registered`。原目录在时本地verify_ref掩盖这个尾部遗漏。父任务在清理前将原字节补存并验证，没有重跑账户或改写结果。
+
+**改哪里、怎么改**：`continuity/session.py::_finish_closeout`写完最终receipt后，按最终SHA调用现有stage/register/readback，再保存引用该SHA的session。不能归档更新final_clock/publication_revision之前的旧receipt后误称完成。旧已完成任务缺此对象时，仅在原件或经SHA核对的Git副本存在时补存；没有原件必须保留缺口，不能重造不同字节冒充旧回执。
+
+**验收**：撤去整个原worktree后，main从中央session取得closeout_ref、结果、账户及clock，真实5/5/5和相同指标仍可核验，重复closeout返回同一完成回执；无新回测或计时重置。只补这条真实漏归档的集成反例，不重写NAS或publication框架。
 
 ## 4. 范围控制和最终交付
 
