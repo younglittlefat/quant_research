@@ -1,6 +1,6 @@
 # 第四轮：一句目标启动并完成可靠的lane研究
 
-状态：2026-09-19用户已授权需求编写、开发、测试、两个lane独立subagent实机验证及必要修复。进展更新在本文；原研究结果独立冻结归档。授权覆盖AER及趋势各一轮有界真实研究、受影响路径补验、报告整合与验收worktree清理，不包含生产切换、修改科学门槛或重复暴露样本冒充确认。
+状态：2026-09-19四项改进、开发测试及两lane独立实机验收完成；原研究、失败、报告和必要代码归档并合main，本轮两个worktree已撤销。本文统一保留需求、进展及最终验收，原研究结果独立冻结。用户授权覆盖AER及趋势各一轮有界真实研究、受影响路径补验、报告整合与清理，不包含生产切换、修改科学门槛或重复暴露样本冒充确认。
 
 ## 背景与问题
 
@@ -55,5 +55,40 @@
 | 2026-09-19 独立派发 | 实现固定`fc27396`；`round4_aer`在`D:/git/quant-research-r4-aer`、`round4_trend`在`D:/git/quant-research-r4-trend`，各独立分支、无对话历史继承、模型/推理设置沿用主任务默认而未覆盖。两worktree均通过2项入口基线测试且干净；分别只给一句lane目标及环境位置 | 主任务独立检查最终证据，不提前提供候选或答案 |
 | 2026-09-19 接手观测 | AER任务`research-5c3a1e2f406d49839becacaadd14c7f8`、趋势任务`research-86ca5b1d72634cc3b567c7958e6806ef`均记录自身worktree源码；AER报告沿用5万元真实Base、无冠军，七步代表交付已登记`4f86448e…`，正在全lane筛查而非照抄Source169旧next_action | 尚未作科学结论或最终验收；等待真实研究及归档 |
 | 2026-09-19 趋势选题观测 | 趋势agent确认10万元部署参照有效，从全lane历史筛选已准入债券载体分支，按变体处理并保留父候选、去趋势及现金控制；消息时尚未查看新候选目标/收益 | 主任务不提供公式或选题答案，等待原计划及计算证据 |
+| 2026-09-19 趋势执行观测 | `TREND-BOND-INCLUSIVE-55`预登记九资产趋势变体及原控制，普通/双倍滑点/T+2共15账户已生成；公共固定评价器正在审计归档。agent报告仅更新运行时及旧Base显式依赖映射，稳定main入口与科学门槛未变 | 主任务待正式结案后核对合同差异、固定评价和回执；此时不提前认定通过 |
+| 2026-09-19 AER选题与自修复 | agent报告核查155方向/175试验索引、8组精确检索及A12/A14/I24/I29/I30/I32/I36旧定义，选择组合下半矩共同损失的黄金/国债变体及同载体无条件相关性控制；565市场文件验SHA、609日、零网络补数。登记前因果测试发现未来零方差事件使回执多列，目标未变，执行者自行固定schema后2测试通过 | 已冻结范围并进入正式目标/开发门；保留原测试失败，主任务未提供经济设计或修复 |
+| 2026-09-19 AER预检与恢复 | 首次plan因中心冻结runtime与当前四个公共文件版本不同被拒，尚无trial、lease或账户；随后run读取未登记trial的KeyError保留。执行者自行沿用revise绑定当前runtime，保持经济mandate及候选不变，再登记未执行方向 | 核对恢复前后科学字段及最终回执；不把发生过错误写成首次全部命令成功 |
+| 2026-09-19 趋势结案与主任务回读 | 子提交`b834037`已合main为`dda718b`。15账户120表（12新回放、3同条件Base复用），正式包143成员及21个引用原件由主任务NAS独立验SHA；中心检索2份Markdown、结案包6成员及最终钟通过。普通候选年化2.349%对Base0.538%，三路径Base门过、控制门失败；73有效干预块通过，1个百分点效应功效9.083%失败。无替代，无未来确认资格 | 趋势中心paused、无pending/lease/漏反思；科学合同不变，仅补旧Base明确依赖加载。待清理及清理后接手核验 |
+| 2026-09-19 趋势worktree清理 | 10份合入文件逐份哈希一致；完整目录移至`D:/quant-research-cleanup/20260919/round4/quant-research-r4-trend`，Git登记已撤销、分支保留。随后仅从main验证当前合同并成功prepare实际Base的1473日目标，中心账本哈希不变 | 趋势归档、整合及清理闭环通过；继续等待AER正式结案与回读 |
+| 2026-09-19 AER实际停止依据复核 | 主任务从NAS读取冻结三目标表，以未修改原`target_activity`复算：对部署24次/541活动日、对控制4次/80活动日，与原回执逐项一致；两项均须≥12，故不触发开发账户。0账户、收益/成交干预/功效均未计算，不记为收益失败。候选自修复和运行时恢复完成，中心已paused | 等待支持包、closeout及提交，再独立检索回读和清理；无主任务经济干预 |
+| 2026-09-19 AER结案及归档回读 | 子提交`a556ea4`合main为`83af0ae`。主任务由中心检索2份Markdown、结案包6成员及结束钟；NAS核对13个引用、15评价文件、38支持文件、2失败文件及11代表包成员。尾部曾误读session封装导致KeyError，执行者改用已有load_session、复用归档恢复，未重算。合入后2项研究测试通过0.80秒 | 经济mandate逐字段相同，两个lane均paused、无pending/lease/漏反思，确认0/2 |
+| 2026-09-19 AER清理及最终核验 | 13份合入文件哈希一致；完整目录移至`D:/quant-research-cleanup/20260919/round4/quant-research-r4-aer`，Git登记撤销、分支保留。仅从main验证当前合同并prepare实际Base609日目标成功，中心账本哈希不变 | 两lane归档、主干整合、清理和清理后接手均闭环；汇总及最终内容归档回执见下 |
 
-最终结论、提交、测试、两个任务ID、干预、归档及清理回执在完成后更新到本文；未通过项不提前标完成。
+## 最终验收
+
+R1—R4在本次两lane独立研究中均通过。公共实现仅在现有session和CLI增加源码身份核对与记录，其余沿用已有范围、原评价器、代表验证和closeout；没有新数据库、调度器、科学评分器或恢复状态机。
+
+| 验收点 | AER | 趋势 |
+| --- | --- | --- |
+| 一句目标接手及源码身份 | 自行读取5万元部署Base、中心历史，使用本worktree源码 | 自行读取10万元部署Base、中心历史，使用本worktree源码 |
+| 独立范围与冻结 | 全lane筛查后冻结共同下跌选择变体，未把Source169约束扩大到全lane | 全lane筛查后冻结债券九资产变体及控制，未沿用旧暂停作为禁令 |
+| 实际门槛与应交付项 | 原目标函数24/4次，必要控制4<12；0账户、收益/功效未算；主任务NAS复算一致 | 15账户120表齐全；73持仓干预块通过，三路径控制及9.083%功效失败；未来确认未触发 |
+| 闭环交付 | 代表七步、原失败/自修复、NAS/MySQL结案与主任务异目录回读齐全 | 代表七步、原错误、NAS/MySQL结案与主任务异目录回读齐全 |
+| 清理后接手 | main实际Base609日prepare通过、账本不变 | main实际Base1473日prepare通过、账本不变 |
+
+两位执行者没有收到主任务的候选、公式或经济判断答案；主任务没有在派发后修公共代码。主任务的状态询问、事后证据回读、合入和清理不计为经济干预。AER自行修复回执schema、旧runtime预检、依赖run及尾部读取错误；趋势保留只读构造/搜索错误。**这是独立完成及自行恢复通过，不是所有首次命令零错误。**
+
+研究产出为两个已有机制的变体、零独立新机制、零合格替代。AER不推断未算收益；趋势普通历史收益领先不等于最佳Base或替代资格。两lane科学门槛、已用资源、曝光及确认规则保留，生产信号未改变。当前中心AER active146、趋势active46，均暂停、无待执行/lease/漏反思，确认仍0/2。AER经济mandate完全相同；趋势只给同字节旧Base依赖补明确冻结加载映射。
+
+针对性测试共44个不同测试通过（公共41+真实CLI跨checkout1+本轮研究因果/风险2），worktree重复smoke不重复计数；两skill结构检查通过。没有为报告或文档改动重跑历史账户。两个任务钟分别为AER1398.84秒、趋势967.26秒，阶段覆盖72.49%／98.06%；建钟前读取、未分类间隙保持未知，粗阶段不等于精确人工工时。父任务钟包含等待及回读，不能与子任务相加；未做整轮前后对照，不声称长期提速或所有未来研究都会无误。
+
+## 交付与回执
+
+- 实现提交`fc27396`，派发/测试记录`a01e462`；研究合入`dda718b`（趋势）及`83af0ae`（AER）。
+- [AER研究报告](../reports/research-5c3a1e2f406d49839becacaadd14c7f8/README.md)、[原结果与证据索引](../reports/research-5c3a1e2f406d49839becacaadd14c7f8/result.json)、[结案](../reports/research-5c3a1e2f406d49839becacaadd14c7f8/closeout-receipt.json)。
+- [趋势研究报告](../reports/research-86ca5b1d72634cc3b567c7958e6806ef/README.md)、[证据索引](../reports/research-86ca5b1d72634cc3b567c7958e6806ef/evidence-index.json)、[结案](../reports/research-86ca5b1d72634cc3b567c7958e6806ef/closeout.json)。
+- [主任务验收](../reports/research-efficiency-round4/acceptance-review.json)、[测试](../reports/research-efficiency-round4/validation.json)、[科学合同差异与中心状态](../reports/research-efficiency-round4/state-audit.json)、[AER原函数复算](../reports/research-efficiency-round4/aer-target-recheck.json)。各lane的`*-task-readback.json`及`*-archive-audit.json`记录中心检索和NAS逐SHA回读。
+- [本轮worktree清理](../reports/research-efficiency-round4/cleanup.json)及`*-post-cleanup.json`记录撤销和main接手验证。完整目录、分支及失败保留；先前round3目录仍为当前AER Base的既有依赖，未混作本轮两个worktree删除。
+- [最终内容归档及MySQL回执](../reports/research-efficiency-round4/archive-receipt.json)、[父任务计时及边界](../reports/research-efficiency-round4/root-timing.json)。旧长AGENTS原字节及本轮结案前短入口分别由`entry-archive.json`和`entry-before-closeout.json`保全；冻结子报告不改写。
+
+后续可直接在本工程发起一句lane目标；agent按短AGENTS及公共skill自行启动新task，查历史、界定一轮并执行至归档。无合格替代时保留Base并解释原门槛结论。当前轮次已完成，不自动继续新的经济试验或切换生产。

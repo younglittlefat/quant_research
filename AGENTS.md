@@ -29,7 +29,7 @@
 
 ## 当前授权与历史入口
 
-2026-09-19用户授权round4四项开发、测试，以及AER和趋势各一位独立subagent真实研究验证；失败保留后修复受影响路径，至符合目标、归档、主干整合和验收worktree清理。需求和所有进展统一更新 `docs/research-efficiency-round4-requirements.md`。该授权覆盖旧“初版禁止委托”和旧暂停描述；不含实盘交易、生产信号变更或外部消息。任何后续研究仍以当次用户目标为准。
+2026-09-19 round4四项开发及两lane独立实机验收完成，报告/代码已合main，本轮两验收worktree归档回读后已撤销。44项不同针对性测试通过；AER217按真实24/4次目标干预停止，趋势55完成15账户但控制/功效失败，均无替代。执行者自行修复的错误保留，主任务未提供经济答案；详情及回执见 `docs/research-efficiency-round4-requirements.md`。该次委托授权已履行，普通后续研究仍默认单agent、以当次用户目标为准；不含实盘交易、生产信号变更或外部消息。
 
 第三轮首次独立科学验收未通过，补验六账户仍无替代；原错误及216B/REPAIR1保留。见 `reports/research-efficiency-round3/README.md`。第三轮worktree仍因当时合同引用保留，实际当前状态先查中心。趋势整合见 `reports/trend-mainline-merge-v1/README.md`，10万元结果见 `reports/trend-capital-v1/README.md`。
 

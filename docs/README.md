@@ -10,7 +10,7 @@
 
 ## 当前工程任务
 
-[round4需求与进展](research-efficiency-round4-requirements.md)：2026-09-19已授权四项局部改进及AER／趋势独立实机验证，进行中。完整旧AGENTS历史从[原件](../reports/research-efficiency-round4/AGENTS.before.md)按需读取，当前接手以短AGENTS及中心为准。
+[round4需求与进展](research-efficiency-round4-requirements.md)：2026-09-19四项局部改进及AER／趋势独立实机验证完成，44项针对性测试通过，研究/失败归档并合main，本轮两worktree已撤销；零合格替代。完整旧AGENTS历史从[原件](../reports/research-efficiency-round4/AGENTS.before.md)按需读取，当前接手以短AGENTS及中心为准。
 
 [round3需求与验收](research-efficiency-round3-proposals.md)已执行结案，见[第三轮结果](../reports/research-efficiency-round3/README.md)：工程实现及有界纠错完成，首次独立科学验收失败，不能称无干预全部通过；补验六账户仍无合格替代。需求文字本身不表示每项验收已通过。
 
