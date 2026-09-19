@@ -32,14 +32,15 @@ def test_drafts_preserve_lane_native_contracts_and_block_unsupported_initializat
     assert emn["replacement_target"] is None
     assert emn["base"]["control_is_replacement_base"] is False
     fsta = drafts["financial_sector_tactical_allocation"]
-    assert fsta["replacement_target"] is None
-    assert fsta["base"]["role"] == "historical_research_base"
+    assert fsta["replacement_target"] == "research_base"
+    assert fsta["base"]["role"] == "research_base"
     assert fsta["base"]["initial_cash_cny"] == 100_000_000
     assert len(fsta["execution"]["required_account_roles"]) == 14
     assert fsta["execution"]["native_tables"] == [
         "daily_equity", "holdings", "trade_ledger", "frozen_targets", "formation_receipt"
     ]
-    assert not any(draft["central_init_ready"] for draft in drafts.values())
+    assert fsta["central_init_ready"] is True
+    assert not fire["central_init_ready"] and not emn["central_init_ready"]
 
 
 def test_provider_refuses_emn_before_reading_snapshots():

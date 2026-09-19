@@ -77,9 +77,9 @@ def validate_mandate(mandate, workspace):
     from ..lanes.adapters import REGISTRY
     require(mandate['lane'] in REGISTRY, 'unknown lane')
     require(mandate['purpose'] in ['research', 'engineering_fixture'], 'invalid purpose')
-    require(mandate['target'] in ['research_champion', 'deployed'], 'invalid replacement target')
+    require(mandate['target'] in ['research_base', 'research_champion', 'deployed'], 'invalid replacement target')
     require(mandate['target'] in mandate['benchmarks'], 'replacement Base is missing')
-    require(set(mandate['benchmarks']) <= {'research_champion', 'deployed', 'mechanism_control'}, 'unknown benchmark role')
+    require(set(mandate['benchmarks']) <= {'research_base', 'research_champion', 'deployed', 'mechanism_control'}, 'unknown benchmark role')
     for provider in mandate['benchmarks'].values():
         verify_provider(provider, workspace)
         if mandate['purpose'] == 'research':
