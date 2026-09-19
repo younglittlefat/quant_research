@@ -230,7 +230,12 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
             all_withdrawals += posted
         market_value = 0.
         current = {code: sum(lot.quantity for lot in book) for code, book in lots.items() if sum(lot.quantity for lot in book) > 0}
-        for code in set(before)|set(current)|set(fills)|set(adjustments):
+        valuation_codes = set(before)|set(current)|set(fills)|set(adjustments)
+        # Preserve frozen legacy behavior. New board-aware accounts must have
+        # identical table order and accumulation order across Python processes.
+        if execution_units != LEGACY:
+            valuation_codes = sorted(valuation_codes)
+        for code in valuation_codes:
             quantity = current.get(code, 0)
             close = market.mark(day, code, last_marks) if quantity or before.get(code, 0) else 0.
             price_before = last_marks.get(code, close)
