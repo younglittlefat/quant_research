@@ -26,7 +26,7 @@ def reference(path):
 def flow_identity():
     root = Path(__file__).resolve().parents[1]
     names = ['runner.py', 'continuity/execution.py', 'continuity/publication.py',
-             'continuity/session.py', 'continuity/delivery.py', 'continuity/documents.py', 'adapters/storage.py', 'core/audit.py',
+             'continuity/session.py', 'continuity/delivery.py', 'continuity/campaign_delivery.py', 'continuity/documents.py', 'adapters/storage.py', 'core/audit.py',
              'continuity/representative.py', 'adapters/central.py',
              'adapters/research_efficiency.py', 'continuity/contracts.py', 'lanes/aer_target_checks.py',
              'markets/etf_account.py', 'markets/cash_account.py']
@@ -120,6 +120,7 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
         write_json(history_path, view)
         body['history_ref'] = reference(history_path)
         body['mandate_sha256'] = state['versions'][state['active_version']]['sha256']
+        body.setdefault('origin_workspace', body.get('runtime_location', {}).get('workspace', str(ledger.workspace)))
         body['runtime_location'] = runtime
         if round_scope is not None:
             require(isinstance(round_scope, str) and round_scope.strip(), 'round scope must describe the question and end conditions')
@@ -146,6 +147,7 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
             'mandate_sha256': state['versions'][state['active_version']]['sha256'],
             'started_at': datetime.now(timezone.utc).isoformat(), 'history_ref': reference(history_path),
             'flow_identity': flow_identity(), 'runtime_location': runtime, 'timing_path': str(timer.path.resolve()),
+            'origin_workspace': str(ledger.workspace.resolve()),
             'round_scope': round_scope, 'document_baseline': git_documents(ledger.workspace),
             'report_directory': 'reports/'+run_id,
             'report_owner': 'task_primary_agent', 'reviews': [], 'deliveries': [], 'validation_ref': None,
@@ -326,9 +328,35 @@ def register_campaign(ledger, *, plan_ref, trial_ids=None):
     old = next((r for r in body.get('campaigns', []) if r['plan_ref']['sha256'] == plan_ref['sha256']), None)
     require(old is None or old == row, 'campaign registration changed')
     if old is None:
+        if plan.get('delivery_contract'):
+            from .campaign_delivery import verify_contract
+            verify_contract(ledger.status()['state'], plan)
+            require(not list((Path(plan_ref['path']).parent/'items').glob('*/workload.json')),
+                    'register native campaign before its first account workload')
+        if getattr(ledger, 'store', None):
+            obj = ledger.store.stage_object(verify_ref(plan_ref, ledger.workspace), plan_ref['sha256'])
+            ledger.store.register_objects([obj])
         body.setdefault('campaigns', []).append(row)
         _save(ledger, body, path, expected=revision)
     return row
+
+
+def register_campaign_comparison(ledger, *, plan_ref, workload_ref, account_root):
+    from .campaign_delivery import comparison_spec
+    state = ledger.status()['state']; body, path, revision = load_session(ledger, state=state)
+    require(body['status'] == 'active' and body['scope'] == 'research', 'active research task required')
+    require(any(row['plan_ref'] == plan_ref for row in body.get('campaigns', [])), 'campaign plan is not registered')
+    spec = comparison_spec(state, plan_ref, workload_ref, account_root, ledger.workspace)
+    old = next((row for row in body.get('comparisons', []) if row.get('comparison_id') == spec['comparison_id']), None)
+    require(old is None or old == spec, 'native campaign workload changed')
+    if old is None:
+        require(not Path(spec['result_path']).exists(), 'old campaign result cannot fill a new round quota')
+        if getattr(ledger, 'store', None):
+            obj = ledger.store.stage_object(verify_ref(workload_ref, ledger.workspace), workload_ref['sha256'])
+            ledger.store.register_objects([obj])
+        body.setdefault('comparisons', []).append(spec)
+        _save(ledger, body, path, expected=revision)
+    return spec
 
 
 def task_progress(ledger):
@@ -338,23 +366,27 @@ def task_progress(ledger):
     return {k:v for k,v in progress(body,state,ledger.workspace).items() if k != 'evidence_refs'}
 
 
-def economic_review(ledger, *, trial_id, report_ref, analysis, evidence_refs, output):
-    from .delivery import build_review
+def economic_review(ledger, *, trial_id=None, comparison_id=None, report_ref, analysis, evidence_refs, output):
+    from .delivery import build_review, inspect_comparison
     body, _, _ = load_session(ledger)
-    spec = next((s for s in body.get('comparisons', []) if s['trial_id'] == trial_id), None)
-    require(spec is not None, 'trial has no registered account comparison')
+    require(bool(trial_id) != bool(comparison_id), 'economic review needs exactly one trial or campaign comparison identity')
+    spec = next((s for s in body.get('comparisons', []) if
+                 (s.get('trial_id') == trial_id if trial_id else s.get('comparison_id') == comparison_id)), None)
+    require(spec is not None, 'research item has no registered account comparison')
+    observed, _, _ = inspect_comparison(spec, body, ledger.status()['state'], ledger.workspace)
     return build_review(spec, report_ref=report_ref, analysis=analysis, evidence_refs=evidence_refs,
-                        output=output, workspace=ledger.workspace)
+                        output=output, workspace=ledger.workspace, observed=observed)
 
 
-def record_delivery(ledger, *, item_id, classification, status, result_ref, trial_id=None, economic_review_ref=None):
+def record_delivery(ledger, *, item_id, classification, status, result_ref, trial_id=None, comparison_id=None, economic_review_ref=None):
     require(classification in ('new','inherited','variant','reopening','duplicate','unknown'), 'invalid delivery classification')
     require(status in ('completed', 'blocked'), 'invalid delivery status')
     verify_ref(result_ref, ledger.workspace)
     body, path, revision = load_session(ledger)
     require(body['status'] == 'active', 'completed task cannot accept deliveries')
     result_path = verify_ref(result_ref, ledger.workspace)
-    result = read_json(result_path) if result_path.suffix.lower() == '.json' else {}
+    result = read_json(result_path) if Path(result_ref['path']).suffix.lower() == '.json' else {}
+    require(not (trial_id and comparison_id), 'delivery cannot name both a trial and a campaign item')
     if isinstance(result, dict):
         require(trial_id is None or result.get('trial_id', trial_id) == trial_id, 'delivery trial identity differs from result')
         trial_id = trial_id or result.get('trial_id')
@@ -367,12 +399,21 @@ def record_delivery(ledger, *, item_id, classification, status, result_ref, tria
     row = {'item_id': item_id, 'classification': classification, 'status': status, 'result_ref': result_ref}
     if trial_id:
         row['trial_id'] = trial_id
+    if comparison_id:
+        from .campaign_delivery import final_result
+        spec = next((s for s in body.get('comparisons', []) if s.get('comparison_id') == comparison_id), None)
+        require(spec is not None, 'delivery references an unknown campaign item')
+        require(result.get('delivery_comparison_id') == comparison_id, 'delivery campaign identity differs from result')
+        if status == 'completed': final_result(spec, ledger.workspace, result=result)
+        row['comparison_id'] = comparison_id
     if economic_review_ref:
-        require(trial_id is not None, 'economic review must name its registered trial')
-        from .delivery import inspect_accounts, verify_review
-        spec = next((s for s in body.get('comparisons', []) if s['trial_id'] == trial_id), None)
+        require(trial_id is not None or comparison_id is not None, 'economic review must name its registered comparison')
+        from .delivery import inspect_comparison, verify_review
+        spec = next((s for s in body.get('comparisons', []) if
+                     (s.get('trial_id') == trial_id if trial_id else s.get('comparison_id') == comparison_id)), None)
         require(spec is not None, 'economic review has no registered comparison')
-        verify_review(economic_review_ref, spec, inspect_accounts(spec), ledger.workspace)
+        observed, _, _ = inspect_comparison(spec, body, ledger.status()['state'], ledger.workspace)
+        verify_review(economic_review_ref, spec, observed, ledger.workspace)
         row['economic_review_ref'] = economic_review_ref
     old = next((r for r in body['deliveries'] if r['item_id'] == item_id), None)
     require(old is None or old == row, 'delivery changed; use a new explicitly linked result identity')

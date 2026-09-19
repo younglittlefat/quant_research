@@ -40,6 +40,14 @@ class Context:
 
 
 class ETFResearch:
+    account_tables = ('daily_equity', 'order_ledger', 'holding_ledger', 'corporate_action_ledger',
+                      'dividend_entitlements', 'frozen_targets', 'formation_receipt')
+
+    @property
+    def evaluation_sessions(self):
+        calendar = self.inputs['calendar']
+        return calendar[(calendar >= '2021-07-01') & (calendar <= '2026-07-16')]
+
     def source_projection(self,key):
         from .source_projection import etf_projection
         return etf_projection(self,key)
@@ -86,12 +94,21 @@ class ETFResearch:
 
 
 class StockResearch:
+    account_tables = ('daily_equity', 'orders', 'positions', 'corporate_actions', 'tax_ledger',
+                      'accounting', 'targets', 'frozen_targets', 'formation_receipt')
+
+    @property
+    def evaluation_sessions(self):
+        calendar = self.market.calendar
+        return calendar[(calendar >= self.start) & (calendar <= self.end)]
+
     def source_projection(self,key):
         from .source_projection import stock_projection
         return stock_projection(self,key)
     computation_dependencies=('lanes/adapters.py','adapters/market_inputs.py','markets/cash_account.py','markets/book.py','markets/execution_policy.py','core/admission.py')
     def __init__(self,lane,context):
         self.lane=lane;self.context=context;self.is_fire=lane=='bank_fire_cashflow'
+        self.start = '2022-01-04'; self.end = '2025-12-31' if self.is_fire else '2026-09-08'
         self.initial_cash=context.initial_cash
         self.specs=experiments(lane);self.keys=keys(lane)
         self.clock=DecisionClock(self.specs[0].decision_time,self.specs[0].execution_time,self.specs[0].timezone)
@@ -106,7 +123,7 @@ class StockResearch:
             self.market=context.get('extended_fire_market',lambda:add_government_funds(stock_market,fire_market))
             self.sources['fire']=fire_snapshot.identity
     def targets(self,key,direction):
-        t,r=stocks.targets(self.features,self.lane,key,direction=direction,end='2025-12-31' if self.is_fire else '2026-09-08')
+        t,r=stocks.targets(self.features,self.lane,key,direction=direction,end=self.end)
         return t,{'receipt':r,'decisions':pd.DatetimeIndex(r.formation_date)}
     def preflight(self,targets,details):
         day=pd.to_datetime(targets.formation_date).min()
@@ -128,7 +145,7 @@ class StockResearch:
         return audit
     def replay(self,targets,details,*,cost,delay,withdrawal,account_id):
         result=cash_account.replay(self.market,TargetPolicy(targets,slot_limit=14 if self.is_fire else 12,clock=self.clock),initial_cash=self.initial_cash,
-                 start='2022-01-04',end='2025-12-31' if self.is_fire else '2026-09-08',cost_multiple=cost,withdrawal=withdrawal,delay=delay)
+                 start=self.start,end=self.end,cost_multiple=cost,withdrawal=withdrawal,delay=delay)
         audit=self.audit(result,targets,cost)
         result['frozen_targets']=targets;result['formation_receipt']=details['receipt']
         return result,audit

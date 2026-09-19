@@ -124,6 +124,12 @@ def build_features(snapshot,base):
 
 
 class FSTAResearch:
+    account_tables = ('daily_equity', 'holdings', 'trade_ledger', 'frozen_targets', 'formation_receipt')
+
+    @property
+    def evaluation_sessions(self):
+        return self.calendar
+
     def source_projection(self,key):
         from .source_projection import fsta_projection
         return fsta_projection(self,key)

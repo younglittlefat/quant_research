@@ -97,13 +97,15 @@ def run_campaign(adapter, root, **options):
         from .continuity.session import guard_campaign
         task = guard_campaign(adapter, options.get('feasibility'))
         if task.get('completion_contract'):
+            from .continuity.central_ledger import MySQLResearchLedger
             options['comparison_protocol'] = 'descriptive_comparison_v1'
+            options['_ledger'] = MySQLResearchLedger(adapter.lane, workspace=Path.cwd())
     error = None
     validated = set()
     try:
         return _run_campaign(adapter, root, _validated=validated, **options)
     except BaseException as exc:
-        error = type(exc).__name__
+        error = type(exc).__name__+': '+str(exc)
         raise
     finally:
         folder = Path(root)/adapter.lane
@@ -119,9 +121,24 @@ def run_campaign(adapter, root, **options):
                              'result_path': str(result_path) if valid else None})
             write_json(folder/'delivery-summary.json', {'planned': len(rows),
                 'completed': sum(r['status'] == 'completed' for r in rows), 'items': rows})
+            if error and options.get('_ledger') is not None:
+                from .continuity.session import record_delivery, reference
+                for row in rows:
+                    item_root = folder/'items'/row['item_id']
+                    if row['status'] == 'completed' or not (item_root/'workload.json').exists(): continue
+                    workload = read_json(item_root/'workload.json')
+                    if 'native_accounts' not in workload: continue
+                    comparison_id = 'campaign:'+workload['plan_id']+':'+row['item_id']
+                    failure = {'delivery_comparison_id': comparison_id, 'status':'blocked', 'reason':error,
+                               'workload_ref':reference(item_root/'workload.json')}
+                    name = 'failure-'+canonical_hash(failure)+'.json'
+                    RunStore(item_root).freeze(name, failure)
+                    record_delivery(options['_ledger'],item_id=comparison_id+':'+name,
+                        comparison_id=comparison_id,classification=frozen_plan.get('feasibility',{}).get(row['item_id'],{}).get('classification','unknown'),
+                        status='blocked',result_ref=reference(item_root/name))
 
 
-def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,feasibility=None,_validated=None,comparison_protocol=None):
+def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,feasibility=None,_validated=None,comparison_protocol=None,_ledger=None):
     store=RunStore(Path(root)/adapter.lane)
     jobs=getattr(adapter,'account_jobs',None)
     if jobs is None:
@@ -141,6 +158,11 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
         if comparison_protocol != 'descriptive_comparison_v1':
             raise EvidenceError('design','unknown comparison protocol')
         plan['comparison_protocol'] = comparison_protocol
+    if _ledger is not None:
+        from .continuity.campaign_delivery import contract_binding
+        plan.update(account_jobs=jobs, target_directions=directions,
+                    strategy_keys={e.item_id:key for e,key in zip(adapter.specs,adapter.keys)},
+                    delivery_contract=contract_binding(_ledger, adapter))
     if feasibility is not None:
         from .adapters.admission import assess_feasibility
         plan['feasibility'] = {key: assess_feasibility(value) for key, value in feasibility.items()}
@@ -161,11 +183,9 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
         plan['admission']=admit_research(adapter.specs,adapter.sources,reopening,adapter=adapter)
         plan['reopening']=reopening
     plan_id=store.freeze('plan.json',plan)
-    if hasattr(adapter,'context'):
-        from .continuity.central_ledger import MySQLResearchLedger
+    if _ledger is not None:
         from .continuity.session import register_campaign, reference
-        register_campaign(MySQLResearchLedger(adapter.lane, workspace=Path.cwd()),
-                          plan_ref=reference(store.root/'plan.json'))
+        register_campaign(_ledger, plan_ref=reference(store.root/'plan.json'))
     cache=RunStore(Path(root)/'_accounts')
     results=[];start=time.perf_counter()
     computation_files=None
@@ -179,13 +199,19 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             if existing['plan_id']!=plan_id:raise EvidenceError('identity','completed item plan mismatch')
             if set(existing.get('accounts',{}))!=set(plan['roles']):
                 raise EvidenceError('persistence','completed item account roles missing',item=experiment.item_id)
-            for name,ref in existing['accounts'].items():
+            if plan.get('delivery_contract'):
+                expected_base = {'base:'+role for role,target,*_ in plan['account_jobs'] if target == 'candidate'}
+                if set(existing.get('base_accounts',{})) != expected_base:
+                    raise EvidenceError('persistence','completed item actual Base roles missing',item=experiment.item_id)
+            for name,ref in {**existing['accounts'], **existing.get('base_accounts',{})}.items():
                 if canonical_hash(ref['identity'])!=ref['account_id']:
                     raise EvidenceError('identity','account identity and address disagree',role=name)
-                cache.load_account(ref['account_id'],ref['identity'],required=True)
+                tables,_ = cache.load_account(ref['account_id'],ref['identity'],required=True)
                 manifest_path=cache.root/'accounts'/ref['account_id']/'manifest.json'
                 if ref.get('manifest_sha256')!=file_hash(manifest_path):
                     raise EvidenceError('persistence','completed account manifest changed',item=experiment.item_id,role=name)
+                if plan.get('delivery_contract'):
+                    _validate_campaign_account(cache, ref, tables, plan['delivery_contract'])
             results.append(existing)
             for ref in existing['accounts'].values():
                 store.event('account_result', account_id=ref['account_id'], new_accounts=0, reused_accounts=1,
@@ -195,6 +221,11 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             store.event('evidence_available', item_id=experiment.item_id, evidence_kind='returns',
                         evidence_path=str(item_dir/'result.json'))
             if _validated is not None: _validated.add(experiment.item_id)
+            if _ledger is not None:
+                from .continuity.session import record_delivery, reference
+                record_delivery(_ledger, item_id=existing['delivery_comparison_id'],
+                    comparison_id=existing['delivery_comparison_id'], classification=plan.get('feasibility', {}).get(experiment.item_id, {}).get('classification', 'unknown'),
+                    status='completed', result_ref=reference(item_dir/'result.json'))
             print(experiment.item_id,'verified checkpoint',flush=True);continue
         target_sets={}
         with store.timed('target_preflight',item=experiment.item_id):
@@ -220,7 +251,27 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                                         withdrawal=withdrawal, computation_files=computation_files)
             return identity, canonical_hash(identity)
         workload = workload_rows(adapter.lane, experiment.item_id, target_sets, jobs, identify)
+        native_inventory = {role: {'identity': identity, 'account_id': account_id}
+            for role,target_key,cost,delay,withdrawal in jobs
+            for identity,account_id in [identify(*target_sets[target_key],cost,delay,withdrawal)]}
+        base_inventory = {}; base_work = {}; base_equivalences = {}; delivery_spec = None
+        if _ledger is not None:
+            from .continuity.campaign_delivery import prepare_base
+            from .continuity.session import register_campaign_comparison, reference
+            try:
+                base_inventory, base_work, base_equivalences = prepare_base(_ledger, adapter, plan, experiment, native_inventory)
+            except Exception as exc:
+                failure = {'item_id': experiment.item_id, 'plan_id': plan_id,
+                           'reason': type(exc).__name__+': '+str(exc), 'status': 'Base comparison unavailable'}
+                RunStore(item_dir).freeze('base-failure-'+canonical_hash(failure)+'.json', failure)
+                raise
+            workload.update(item_id=experiment.item_id, plan_id=plan_id,
+                native_accounts=native_inventory, base_accounts=base_inventory, base_equivalences=base_equivalences,
+                computation_files=computation_files, result_path=str((item_dir/'result.json').resolve()))
         RunStore(item_dir).freeze('workload.json', workload)
+        if _ledger is not None:
+            delivery_spec = register_campaign_comparison(_ledger, plan_ref=reference(store.root/'plan.json'),
+                workload_ref=reference(item_dir/'workload.json'), account_root=cache.root)
         for role,target_key,cost,delay,withdrawal in jobs:
             targets,target_details=target_sets[target_key]
             identity=account_identity(adapter,targets,target_details,cost=cost,delay=delay,withdrawal=withdrawal,computation_files=computation_files)
@@ -228,28 +279,55 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             with store.timed('account',item=experiment.item_id,role=role,account_id=account_id) as counters:
                 accounts[role],refs[role]=execute_account(adapter,cache,store,account_id,identity,targets,target_details,
                     cost=cost,delay=delay,withdrawal=withdrawal,shared_cache=account_cache)
+                if delivery_spec:
+                    _validate_campaign_account(cache, refs[role], accounts[role], delivery_spec)
                 counters.update(new_accounts=int(not refs[role]['reused']), reused_accounts=int(refs[role]['reused']))
             print(experiment.item_id,role,'readback' if refs[role]['reused'] else 'replayed',flush=True)
+        base_refs = {}; base_daily = {}
+        for role,row in base_inventory.items():
+            if role in base_equivalences:
+                alias = base_equivalences[role]['native_role']
+                base_refs[role], base_daily[role] = refs[alias], accounts[alias]
+            else:
+                job = base_work[role]; p = job['prepared']
+                base_daily[role], base_refs[role] = execute_account(p['adapter'],cache,store,row['account_id'],row['identity'],
+                    p['targets'],p['details'],cost=job['cost'],delay=job['delay'],withdrawal=job['withdrawal'],shared_cache=account_cache)
+                _validate_campaign_account(cache, base_refs[role], base_daily[role], delivery_spec)
         comparison=paired_metrics(daily(accounts['candidate']),daily(accounts['control']))
         cost_comparison=paired_metrics(daily(accounts['candidate_cost']),daily(accounts['control_cost']))
         delay_comparison=paired_metrics(daily(accounts['candidate_delay']),daily(accounts['control_delay']))
         reverse_comparison=paired_metrics(daily(accounts['candidate']),daily(accounts['reverse']))
-        inference=block_evidence(daily(accounts['candidate'])-daily(accounts['control']),block=20,draws=2000,seed=731)
+        enough_blocks = len(daily(accounts['candidate'])) >= 60
+        inference=(block_evidence(daily(accounts['candidate'])-daily(accounts['control']),block=20,draws=2000,seed=731)
+            if enough_blocks or comparison_protocol != 'descriptive_comparison_v1'
+            else {'status':'unavailable','reason':'Fewer than three 20-session blocks; no qualification evidence.'})
         windows=[]
         for year in sorted(daily(accounts['candidate']).index.year.unique()):
             a=daily(accounts['candidate']);v=daily(accounts['control']);m=a.index.year==year
-            windows.append({'year':int(year),**paired_metrics(a[m],v[m])})
+            windows.append({'year':int(year),**(paired_metrics(a[m],v[m]) if int(m.sum()) >= 2
+                else {'status':'unavailable','reason':'Fewer than two observations in this annual slice.'})})
         result={'item_id':experiment.item_id,'plan_id':plan_id,'design':experiment.to_dict(),'interventions':interventions,'accounts':refs,'comparison':comparison,
                 'cost_comparison':cost_comparison,'delay_comparison':delay_comparison,'reverse_comparison':reverse_comparison,'inference':inference,'year_windows':windows,
                 'status':'completed','deployment_allowed':False,'elapsed_seconds':time.perf_counter()-item_start}
         result['qualification'] = {'target_interventions_passed': interventions >= 12,
-                                  'minimum_interventions': 12, 'comparison_protocol': comparison_protocol}
+                                  'minimum_interventions': 12, 'enough_inference_blocks': enough_blocks,
+                                  'comparison_protocol': comparison_protocol}
+        if delivery_spec:
+            result.update(delivery_comparison_id=delivery_spec['comparison_id'], base_accounts=base_refs,
+                base_equivalences=base_equivalences,
+                base_comparisons={role:paired_metrics(daily(accounts[role.removeprefix('base:')]),daily(table))
+                                  for role,table in base_daily.items()})
         if adapter.is_fire:
             result['household']={}
             for role in ['candidate_withdrawal','control_withdrawal','candidate_withdrawal_cost','control_withdrawal_cost']:
                 frame=accounts[role]['daily_equity']
                 result['household'][role]={'withdrawal_cny':float(frame.withdrawal_cny.sum()),'unmet_withdrawal_cny':float(frame.unmet_withdrawal_cny.sum()),'forced_sales':int(frame.forced_sale_count.sum()),'reserve_breaches':int(frame.reserve_breach.sum()),'terminal_nav':float(frame.nav_cny.iloc[-1]),'total_wealth':float(frame.total_wealth_cny.iloc[-1])}
         write_json(item_dir/'result.json',result)
+        if delivery_spec:
+            from .continuity.session import record_delivery, reference
+            record_delivery(_ledger, item_id=delivery_spec['comparison_id'], comparison_id=delivery_spec['comparison_id'],
+                classification=plan.get('feasibility', {}).get(experiment.item_id, {}).get('classification', 'unknown'),
+                status='completed', result_ref=reference(item_dir/'result.json'))
         write_json(item_dir/'delivery.json', {'planned_roles': plan['roles'], 'completed_roles': list(refs),
                                             'missing_roles': sorted(set(plan['roles'])-set(refs)),
                                             'unique_accounts': len({r['account_id'] for r in refs.values()})})
@@ -264,3 +342,12 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
     write_json(store.root/'results.json',results)
     write_json(store.root/'progress.json',{'requested':len(designs),'completed':len(results),'status':'completed' if len(results)==len(designs) else 'incomplete','elapsed_seconds':time.perf_counter()-start})
     return results
+
+
+def _validate_campaign_account(store, ref, account, spec):
+    from .continuity.contracts import require
+    manifest = read_json(store.root/'accounts'/ref['account_id']/'manifest.json')
+    require(set(spec['required_tables']) <= set(manifest['tables']) and
+            ref['audit'].get('status') == 'passed', 'campaign native book or audit is incomplete')
+    require(pd.DatetimeIndex(account['daily_equity'].trade_date).equals(pd.DatetimeIndex(spec['sessions'])),
+            'campaign account does not cover its complete frozen calendar')
