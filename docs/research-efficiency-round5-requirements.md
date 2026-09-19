@@ -267,6 +267,7 @@ artifacts/continuous-research/<lane>/runs/<trial>/<attempt>/
 | FSTA现金数值边界 | 1亿元、10bps、满仓输入产生-1.4901161193847656e-08元舍入差。134eb36只对会触发原约束失败且位于浮点舍入上界内的买入略减成交数量，原现金容差/借款限制不变；2项边界测试及6项FSTA迁移测试通过 | 原14角色满仓campaign回归待完成；70%仓位接线测试不能替代该边界验收 |
 | 原生campaign完成 | 合入5c2ac78/4019ea7；真实Base准备/等价证明、FIRE提款、FSTA原生角色、描述性比较与归档恢复接通。固定组合77项通过，最终加强原生测试13项通过；FSTA已恢复1亿元100%仓位，14原生角色+5Base路径通过 | 正式跨attempt与接入补丁合并后组合验证 |
 | 正式重试与迁移 | 同token不能另开账户根；合法新token或同合同显式repair可补齐原比较，各次账户都须复盘，改变cohort不能抹去旧缺口。第一轮最终组合103项通过；独立审查随后发现跨workspace相对评价路径与多次中断账户恢复遗漏，已补实际回归 | 最终受影响组合重跑，不以先前通过数字替代最终源码验证 |
+| EMN独立实机验收 | worktree起点8d32021；中央handoff/task/task-progress均实返`empty lane ledger`，published memory保留E53-01…15全部关闭。旧rank301-1800精确Base只覆盖2024-03-26…2026-04-21，EMN42-B1仍为shadow且冻结合同无可执行strategy class/base；其500标的有213个非本轮主板并无当前快照报价，287个主板标的在合并quote_supplement后覆盖。当前StockResearch另因002307.SZ/600188.SH重复权益阻断；matched controls未升格、未引入做空、未生成账户 | **未通过，N/M/R=0/0/0。** 缺同100万元、2022-01-04…2026-09-08合同的可执行Base provider、公司行动裁决、qualification、中央mandate/history导入和代表交付；详见[验收报告](../reports/round5-emn-acceptance-20260919/README.md)及[Round6整改](research-efficiency-round6-equity-market-neutral.md) |
 | FSTA角色及资格核对 | 合入7d65570；新增research_base及历史/合同草案，原15项曝光保留。复核发现资格桥将first_vintage推断为全lane硬门，原POLICY不支持，已删除该新增推断；具体候选仍核对自身PIT来源限制 | 最终main重生成并初始化合同；1亿元原生模型保持研究用途，不能自动取得确认/部署资格 |
 
 实施初次观测日志使用不受支持的`known_gap`事件名称被拒，任务开始钟已创建；未重开时钟。建钟前读取/环境准备时间保持未知，此工程观察错误没有产生经济试验、账户或预算扣账。
