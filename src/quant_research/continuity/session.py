@@ -366,6 +366,43 @@ def register_campaign_comparison(ledger, *, plan_ref, workload_ref, account_root
     return spec
 
 
+def link_campaign_repair(ledger, *, old_plan_ref, new_plan_ref, failure_ref, reason):
+    """Link a failed, wholly unexecuted campaign to its unchanged replacement."""
+    from .campaign_delivery import unexecuted_campaign_files, validate_repair
+    from ..adapters.storage import RunStore
+    state = ledger.status()['state']; body, path, revision = load_session(ledger, state=state)
+    require(body['status'] == 'active' and body['scope'] == 'research' and reason,
+            'campaign repair needs an active research task and explanation')
+    links = body.get('campaign_repairs', [])
+    old = next((r for r in links if r['old_plan_ref'] == old_plan_ref), None)
+    if old:
+        require(old['new_plan_ref'] == new_plan_ref and old['failure_ref'] == failure_ref and old['reason'] == reason,
+                'campaign repair already has a different successor or evidence')
+        validate_repair(old, body, state, ledger.workspace)
+        return old
+    edges = {r['old_plan_ref']['sha256']: r['new_plan_ref']['sha256'] for r in links}
+    cursor = new_plan_ref['sha256']; seen = {old_plan_ref['sha256']}
+    while True:
+        require(cursor not in seen, 'campaign repair cycle is forbidden')
+        seen.add(cursor)
+        if cursor not in edges: break
+        cursor = edges[cursor]
+    root = Path(old_plan_ref['path']).resolve().parent.parent
+    proof = {'schema': 1, 'root': str(root), 'files': unexecuted_campaign_files(root)}
+    proof_path = path.parent/'campaign-repairs'/(canonical_hash(proof)+'.json')
+    RunStore(proof_path.parent).freeze(proof_path.name, proof)
+    row = {'old_plan_ref': old_plan_ref, 'new_plan_ref': new_plan_ref, 'failure_ref': failure_ref,
+           'unexecuted_ref': reference(proof_path), 'reason': reason}
+    _, _, refs = validate_repair(row, body, state, ledger.workspace)
+    if getattr(ledger, 'store', None):
+        objects = [ledger.store.stage_object(verify_ref(ref, ledger.workspace), ref['sha256']) for ref in refs]
+        ledger.store.register_objects(objects)
+        ledger.store.resolve_many(ref['sha256'] for ref in refs)
+    body.setdefault('campaign_repairs', []).append(row)
+    _save(ledger, body, path, expected=revision)
+    return row
+
+
 def task_progress(ledger):
     from .delivery import progress
     state = ledger.status()['state']; body, _, _ = load_session(ledger, state=state)

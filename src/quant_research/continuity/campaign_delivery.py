@@ -9,7 +9,7 @@ import pandas as pd
 
 from .contracts import require, verify_ref, runtime_identity
 from .execution import prepare
-from ..adapters.storage import read_json
+from ..adapters.storage import read_json, file_hash
 from ..core.experiment import canonical_hash
 
 
@@ -143,3 +143,91 @@ def final_result(spec, workspace, *, result=None):
             result.get('item_id') == spec['item_id'] and result.get('delivery_comparison_id') == spec['comparison_id'],
             'campaign item has no matching completed result')
     return {**result['accounts'], **result['base_accounts']}
+
+
+def unexecuted_campaign_files(root):
+    """Inspect an existing native run before freezing its zero-execution proof."""
+    root = Path(root).resolve()
+    require(root.is_dir(), 'campaign repair needs the original run directory or its frozen proof')
+    files = {}
+    for path in sorted(root.rglob('*')):
+        require(path.resolve().is_relative_to(root), 'campaign repair evidence escapes original run')
+        if path.is_dir():
+            require(not (path.parent.name == 'accounts' and path.parent.parent.name == '_accounts'),
+                    'campaign repair cannot discard an account directory')
+            continue
+        if path == root/'artifact_bundle.json': continue
+        name = path.relative_to(root).as_posix()
+        require(path.name not in ('workload.json', 'result.json', 'results.json') and
+                '_accounts' not in path.relative_to(root).parts,
+                'campaign repair cannot discard workloads or accounts', path=name)
+        files[name] = {'path': str(path.resolve()), 'sha256': file_hash(path)}
+    return files
+
+
+def validate_repair(row, body, state, workspace):
+    """Revalidate a narrow pre-account repair using frozen originals, including CAS."""
+    registered = {r['plan_ref']['sha256']: r for r in body.get('campaigns', [])}
+    old_ref, new_ref = row['old_plan_ref'], row['new_plan_ref']
+    require(old_ref['sha256'] != new_ref['sha256'] and
+            registered.get(old_ref['sha256'], {}).get('plan_ref') == old_ref and
+            registered.get(new_ref['sha256'], {}).get('plan_ref') == new_ref,
+            'campaign repair needs two distinct registered plans')
+    old = read_json(verify_ref(old_ref, workspace)); new = read_json(verify_ref(new_ref, workspace))
+    old_id, new_id = canonical_hash(old), canonical_hash(new)
+    require(not registered[old_ref['sha256']].get('trial_ids') and not any(
+        s.get('campaign_id') == old_id for s in body.get('comparisons', [])),
+        'campaign repair cannot discard a registered workload or trial')
+    for key in ('lane', 'experiments', 'strategy_keys', 'initial_cash', 'roles', 'account_jobs',
+                'target_directions', 'statistical_plan', 'research_policy', 'comparison_protocol'):
+        require(old.get(key) == new.get(key), 'campaign repair changes frozen economic definition', field=key)
+    require(old.get('comparison_protocol') == 'descriptive_comparison_v1', 'campaign repair needs native delivery protocol')
+    old_m = verify_contract(state, old); new_m = verify_contract(state, new)
+    for key in ('sessions', 'required_tables', 'base_role'):
+        require(old['delivery_contract'][key] == new['delivery_contract'][key],
+                'campaign repair changes cohort or Base role', field=key)
+    for key in ('target', 'execution', 'constraints', 'criteria', 'statistics'):
+        require(old_m.get(key) == new_m.get(key), 'campaign repair changes central economic terms', field=key)
+    # Corrected input snapshots and frozen code paths may differ. The Base
+    # function and economic configuration must retain their original meaning.
+    a = old['delivery_contract']['base_provider']; b = new['delivery_contract']['base_provider']
+    source_keys = {'snapshot_root', 'source_identity', 'source_identities'}
+    require(a['function'] == b['function'] and
+            {k:v for k,v in a['config'].items() if k not in source_keys} ==
+            {k:v for k,v in b['config'].items() if k not in source_keys},
+            'campaign repair changes Base economic configuration')
+    proof = read_json(verify_ref(row['unexecuted_ref'], workspace))
+    root = Path(proof['root'])
+    require(proof.get('schema') == 1 and root == Path(old_ref['path']).resolve().parent.parent,
+            'campaign repair proof belongs to another run')
+    expected_plan = old['lane']+'/plan.json'; expected_failure = old['lane']+'/delivery-summary.json'
+    require(proof['files'].get(expected_plan) == old_ref and
+            proof['files'].get(expected_failure) == row['failure_ref'],
+            'campaign repair lacks original plan and failure evidence')
+    refs = [old_ref, new_ref, row['failure_ref'], row['unexecuted_ref']]
+    for name, ref in proof['files'].items():
+        member = (root/name).resolve()
+        require(member.is_relative_to(root) and str(member) == ref['path'] and
+                Path(name).name not in ('workload.json', 'result.json', 'results.json') and
+                '_accounts' not in Path(name).parts,
+                'campaign repair proof contains workload or account evidence')
+        resolved = verify_ref(ref, workspace); refs.append(ref)
+        if Path(name).suffix == '.jsonl':
+            import json
+            for line in resolved.read_text(encoding='utf-8').splitlines():
+                event = json.loads(line)
+                require(not event.get('account_id') and event.get('stage') not in
+                        ('account', 'account_replay_and_audit', 'account_write', 'account_readback', 'account_cache_publish')
+                        and event.get('phase') != 'account_result',
+                        'campaign repair cannot discard account execution evidence')
+    if root.exists():
+        require(unexecuted_campaign_files(root) == proof['files'], 'original campaign changed after repair evidence was frozen')
+    failure = read_json(verify_ref(row['failure_ref'], workspace))
+    items = {item['item_id'] for item in old['experiments']}
+    failed = failure.get('items', [])
+    require(failure.get('planned') == len(items) and failure.get('completed') == 0 and
+            len(failed) == len(items) and {item.get('item_id') for item in failed} == items and
+            all(item.get('status') == 'not_delivered' and not item.get('result_path') and
+                item.get('reason') and item['reason'] != 'limit_or_incomplete' for item in failed),
+            'campaign repair needs a preserved pre-account failure for every item')
+    return old_id, new_id, refs

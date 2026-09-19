@@ -299,6 +299,13 @@ def progress(body, state, workspace):
         if t.get('planned_at','') >= body['started_at'] and t.get('experiment') and key not in known_trials:
             if t.get('evaluation_ref') or t.get('outcome',{}).get('finding',{}).get('development_accounts',0):
                 incomplete_campaigns.append({'trial_id':key,'reason':'economic result has no registered comparison'})
+    repair_successors = {}
+    for repair in body.get('campaign_repairs', []):
+        from .campaign_delivery import validate_repair
+        old_id, new_id, refs = validate_repair(repair, body, state, workspace)
+        require(old_id not in repair_successors, 'campaign repair has multiple successors')
+        repair_successors[old_id] = new_id
+        evidence.extend(refs)
     for registered in body.get('campaigns', []):
         plan = read_json(verify_ref(registered['plan_ref'], workspace))
         # Legacy trial links remain readable; new native items use their own
@@ -306,7 +313,9 @@ def progress(body, state, workspace):
         linked = registered.get('trial_ids', {})
         for item in plan['experiments']:
             native = any(row.get('campaign_id') == canonical_hash(plan) and row.get('item_id') == item['item_id'] for row in rows)
-            if not native and linked.get(item['item_id']) not in known_trials:
+            repaired = any(row.get('campaign_id') == repair_successors.get(canonical_hash(plan)) and
+                           row.get('item_id') == item['item_id'] and row['comparable'] for row in rows)
+            if not native and not repaired and linked.get(item['item_id']) not in known_trials:
                 incomplete_campaigns.append({'campaign_item':item['item_id'],
                     'reason':'campaign item lacks a frozen native workload and actual Base comparison'})
     contract = body.get('completion_contract', COMPLETION_CONTRACT)
