@@ -10,7 +10,7 @@ def configure(sub):
     p = sub.add_parser('research', help='Persistent single-lane research decisions and fixed evaluation')
     p.add_argument('action', choices=['init','revise','direction','decide','converge','plan','claim','heartbeat',
         'finish','fail','abandon','reflect','expose','seal-data','recover','import-history','run','status','handoff','learn','preflight','resume-publish','source-preflight','run-sources','annotate-work',
-        'task','continue','task-stage','task-review','task-validation','task-delivery','task-evidence','target-check','closeout'])
+        'task','continue','task-stage','task-review','task-validation','task-delivery','task-evidence','task-progress','economic-review','target-check','closeout'])
     target = p.add_mutually_exclusive_group(required=True)
     target.add_argument('--ledger', type=Path, help='SQLite engineering fixture only')
     target.add_argument('--lane', help='Shared MySQL research lane')
@@ -38,6 +38,7 @@ def dispatch(args):
         ledger = ResearchLedger(args.ledger, workspace=args.workspace)
     if args.action == 'handoff': return ledger.handoff(compact=args.compact)
     if args.action in ['status', 'preflight']: return getattr(ledger,args.action)()
+    if args.action == 'task-progress': return session.task_progress(ledger)
     if args.action in ('task', 'continue'):
         return session.prepare_session(ledger, goal=args.goal, run_id=args.run_id,
                                        scope=args.scope, resume=args.action == 'continue',
@@ -57,7 +58,7 @@ def dispatch(args):
         return result
     actions = {'task-review': session.record_review, 'task-validation': session.record_validation,
                'task-delivery': session.record_delivery, 'task-evidence': session.record_evidence,
-               'closeout': session.close_session}
+               'closeout': session.close_session, 'economic-review': session.economic_review}
     if args.action in actions: return actions[args.action](ledger, **data)
     state = ledger.status()['state'] if args.action != 'init' else None
     if state and ledger.mandate(state)['purpose'] == 'research' and args.action in ('run','run-sources','source-preflight','resume-publish','finish'):

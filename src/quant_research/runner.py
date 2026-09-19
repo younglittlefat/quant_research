@@ -95,7 +95,9 @@ def run_campaign(adapter, root, **options):
     """Always retain the original delivery denominator, including interrupted items."""
     if hasattr(adapter, 'context'):
         from .continuity.session import guard_campaign
-        guard_campaign(adapter, options.get('feasibility'))
+        task = guard_campaign(adapter, options.get('feasibility'))
+        if task.get('completion_contract'):
+            options['comparison_protocol'] = 'descriptive_comparison_v1'
     error = None
     validated = set()
     try:
@@ -119,7 +121,7 @@ def run_campaign(adapter, root, **options):
                 'completed': sum(r['status'] == 'completed' for r in rows), 'items': rows})
 
 
-def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,feasibility=None,_validated=None):
+def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,feasibility=None,_validated=None,comparison_protocol=None):
     store=RunStore(Path(root)/adapter.lane)
     jobs=getattr(adapter,'account_jobs',None)
     if jobs is None:
@@ -135,6 +137,10 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
           'quota':validate_campaign(adapter.specs,minimum=1,maximum=max(25,len(adapter.specs))),'source_identities':adapter.sources,'code_files':code_identity(),
           'initial_cash':adapter.initial_cash,'statistical_plan':{'block_sessions':20,'bootstrap_draws':2000,'seed':731,'holm_family':len(designs),'historical_sample_reused':True},
           'roles':[j[0] for j in jobs]}
+    if comparison_protocol is not None:
+        if comparison_protocol != 'descriptive_comparison_v1':
+            raise EvidenceError('design','unknown comparison protocol')
+        plan['comparison_protocol'] = comparison_protocol
     if feasibility is not None:
         from .adapters.admission import assess_feasibility
         plan['feasibility'] = {key: assess_feasibility(value) for key, value in feasibility.items()}
@@ -155,6 +161,11 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
         plan['admission']=admit_research(adapter.specs,adapter.sources,reopening,adapter=adapter)
         plan['reopening']=reopening
     plan_id=store.freeze('plan.json',plan)
+    if hasattr(adapter,'context'):
+        from .continuity.central_ledger import MySQLResearchLedger
+        from .continuity.session import register_campaign, reference
+        register_campaign(MySQLResearchLedger(adapter.lane, workspace=Path.cwd()),
+                          plan_ref=reference(store.root/'plan.json'))
     cache=RunStore(Path(root)/'_accounts')
     results=[];start=time.perf_counter()
     computation_files=None
@@ -196,7 +207,8 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             bw=b.pivot(index='formation_date',columns='ts_code',values='target_weight').fillna(0)
         else:cw,bw=c,b
         interventions=int(cw.sub(bw,fill_value=0).abs().sum(axis=1).reindex(details['decisions']).gt(1e-8).sum())
-        if interventions<12:raise EvidenceError('signal','fewer than 12 independent formation interventions',item=experiment.item_id,actual=interventions)
+        if interventions<12 and comparison_protocol != 'descriptive_comparison_v1':
+            raise EvidenceError('signal','fewer than 12 independent formation interventions',item=experiment.item_id,actual=interventions)
         write_json(item_dir/'admission.json',{'status':'passed','interventions':interventions,'source_identities':adapter.sources,'design_hash':experiment.design_hash,'source_min':int(details['receipt'].source_qualified.min()),'feasibility':feasibility,'return_observed':False})
         store.event('evidence_available', item_id=experiment.item_id, evidence_kind='targets',
                     evidence_path=str(item_dir/'admission.json'))
@@ -230,6 +242,8 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
         result={'item_id':experiment.item_id,'plan_id':plan_id,'design':experiment.to_dict(),'interventions':interventions,'accounts':refs,'comparison':comparison,
                 'cost_comparison':cost_comparison,'delay_comparison':delay_comparison,'reverse_comparison':reverse_comparison,'inference':inference,'year_windows':windows,
                 'status':'completed','deployment_allowed':False,'elapsed_seconds':time.perf_counter()-item_start}
+        result['qualification'] = {'target_interventions_passed': interventions >= 12,
+                                  'minimum_interventions': 12, 'comparison_protocol': comparison_protocol}
         if adapter.is_fire:
             result['household']={}
             for role in ['candidate_withdrawal','control_withdrawal','candidate_withdrawal_cost','control_withdrawal_cost']:

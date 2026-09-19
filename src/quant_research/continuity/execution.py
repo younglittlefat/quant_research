@@ -217,6 +217,11 @@ def compute(request, root, workspace):
          'window': request['window'], 'initial_cash': request['execution']['initial_cash']}
         for role, variant, cost, delay, identity, account_id in work],
         'unique_accounts': len({row[-1] for row in work})})
+    if request['mandate']['purpose'] == 'research' and task.get('completion_contract'):
+        from .session import register_comparison
+        register_comparison(ledger, trial_id=request['trial']['trial_id'], account_root=root,
+                            accounts={role+':'+variant:{'identity':identity,'account_id':account_id}
+                                      for role,variant,cost,delay,identity,account_id in work})
     shared_cache = request.get('account_cache')
     require(shared_cache == request['mandate'].get('account_cache'), 'shared cache differs from frozen mandate')
     if shared_cache is not None:

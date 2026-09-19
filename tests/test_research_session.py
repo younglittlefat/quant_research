@@ -196,12 +196,11 @@ def test_closeout_collects_reports_and_delivery_evidence_but_requires_round_comp
     args={'conclusion':'No candidate admitted; account path not triggered.','evidence_refs':[session.reference(evidence)]}
     with pytest.raises(EvidenceError,match='deliveries'): session.close_session(ledger,**args)
     session.record_delivery(ledger,item_id='screen',classification='unknown',status='blocked',result_ref=session.reference(evidence))
-    receipt=session.close_session(ledger,**args)
-    doc=receipt['documents'][0]
-    assert doc['title']=='No eligible replacement' and doc['status']=='historical'
-    assert doc['path']=='reports/documents/README.md'
-    assert ledger.store.resolve(doc['sha256']).read_bytes()==report.read_bytes()
-    with pytest.raises(EvidenceError,match='completed task'): session.record_delivery(ledger,item_id='late',classification='new',status='blocked',result_ref=session.reference(evidence))
+    with pytest.raises(EvidenceError,match='research delivery incomplete') as failure:
+        session.close_session(ledger,**args)
+    assert failure.value.context['N'] == failure.value.context['M'] == failure.value.context['R'] == 0
+    assert session.load_session(ledger)[0]['status'] == 'active'
+    assert not any(e['event']=='task_finished' for e in ResearchTiming(task['timing_path'],run_id=task['run_id'],lane=task['lane'])._task_events())
 
 
 def test_delivery_checks_trial_identity_and_closeout_missing_trial(tmp_path):

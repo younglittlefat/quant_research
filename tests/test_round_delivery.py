@@ -1,0 +1,140 @@
+from copy import deepcopy
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from quant_research.adapters.storage import read_json, write_json
+from quant_research.continuity import session
+from quant_research.continuity.delivery import COMPLETION_CONTRACT, ANALYSIS_FIELDS
+from quant_research.continuity.execution import (request_for, prepare, definitions, variants,
+    account_request, compute, complete_evaluation)
+from quant_research.core.experiment import canonical_hash, EvidenceError
+from quant_research.lanes.adapters import REGISTRY
+from test_continuity import setup_case, trial, reflection
+
+
+def native_round(tmp_path):
+    ledger, _, dates = setup_case(tmp_path, periods=30)
+    prices = pd.read_csv(tmp_path/'prices.csv', index_col=0)
+    for i in range(6):
+        prices['ASSET'+str(i)] = prices.ALPHA*(1+pd.Series(range(len(prices)),index=prices.index)*.0001*i)
+    prices.to_csv(tmp_path/'prices.csv')
+    session.prepare_session(ledger,run_id='round',round_scope='Five distinct synthetic instruments; test delivery only.')
+    return ledger, dates
+
+
+def run_candidate(ledger, dates, index, *, review=True, instrument=None, partial=False):
+    key = 'T'+str(index)
+    plan = trial(ledger, dates, key=key, instrument=instrument or 'ASSET'+str(index))
+    ledger.plan(plan)
+    req = request_for(ledger.status()['state'], key, ledger.workspace)
+    root = ledger.workspace/'runs'/key
+    inventory = {}
+    for role,p in definitions(req).items():
+        prepared = prepare(p,req,ledger.workspace)
+        for variant,(cost,delay) in variants(req['execution']).items():
+            identity = account_request(req,p,prepared,cost,delay)
+            inventory[role+':'+variant] = {'identity':identity,'account_id':canonical_hash(identity)}
+    session.register_comparison(ledger,trial_id=key,account_root=root,accounts=inventory)
+    lease = ledger.claim(key,owner='fixture')
+    compute(req,root,ledger.workspace)
+    complete_evaluation(ledger,lease['token'],root,usage={'seconds':1,'data_calls':0,'storage_bytes':1000},reflection=reflection(key))
+    if partial:
+        # A damaged/missing stress account must invalidate completeness, despite the saved result.
+        p = root/'accounts'/inventory['candidate:delay']['account_id']/'manifest.json'
+        p.rename(p.with_suffix('.preserved'))
+    result_ref = session.reference(root/'evaluation.json')
+    review_ref = add_review(ledger,key,result_ref) if review else None
+    session.record_delivery(ledger,item_id=key,classification='new',status='completed',
+        result_ref=result_ref,trial_id=key,economic_review_ref=review_ref)
+    return result_ref, review_ref
+
+
+def add_review(ledger,key,result_ref):
+    root = ledger.workspace/'reports/round/candidates'/key
+    root.mkdir(parents=True,exist_ok=True)
+    report = root/'review.md'
+    report.write_text('# Synthetic account review\nNative account fixture; no market evidence or deployment claim.',encoding='utf-8')
+    return session.economic_review(ledger,trial_id=key,report_ref=session.reference(report),
+        analysis={k:'Fixture-only explanation of '+k+'; inspect frozen evaluation and native accounts.' for k in ANALYSIS_FIELDS},
+        evidence_refs=[result_ref], output=root/'review.json')
+
+
+@pytest.mark.parametrize('lane', sorted(REGISTRY))
+def test_every_lane_receives_same_minimum_and_cannot_close_with_screen_only(tmp_path,lane):
+    ledger,_,_=setup_case(tmp_path)
+    snapshot=ledger.status(); snapshot['state']['lane']=lane
+    ledger.status=lambda:snapshot
+    task=session.prepare_session(ledger,run_id='minimum',round_scope='One failed direction is not a complete round.')
+    assert task['lane']==lane and task['completion_contract']==COMPLETION_CONTRACT
+    ref=tmp_path/'screen.json';write_json(ref,{'reason':'data unavailable'})
+    session.record_delivery(ledger,item_id='screen',classification='unknown',status='blocked',result_ref=session.reference(ref))
+    with pytest.raises(EvidenceError,match='delivery incomplete'):
+        session.close_session(ledger,conclusion='screened only',evidence_refs=[session.reference(ref)])
+    assert session.task_progress(ledger)['economic_review_rate'] is None
+
+
+def test_five_native_comparisons_all_reviews_then_sixth_missing_review(tmp_path):
+    ledger,dates=native_round(tmp_path)
+    refs=[]
+    for i in range(5):
+        refs.append(run_candidate(ledger,dates,i)[0])
+        state=session.task_progress(ledger)
+        assert state['N']==state['M']==state['R']==i+1
+        assert state['ready'] is (i==4)
+    last,_=run_candidate(ledger,dates,5,review=False)
+    state=session.task_progress(ledger)
+    assert (state['N'],state['M'],state['R'])==(6,6,5) and not state['ready']
+    with pytest.raises(EvidenceError,match='delivery incomplete'):
+        session.close_session(ledger,conclusion='complete',evidence_refs=refs)
+    review=add_review(ledger,'T5',last)
+    session.record_delivery(ledger,item_id='T5-review',classification='new',status='completed',
+        result_ref=last,trial_id='T5',economic_review_ref=review)
+    result=session.close_session(ledger,conclusion='complete',evidence_refs=refs)
+    assert result['task_status']=='completed'
+    assert session.close_session(ledger,conclusion='complete',evidence_refs=refs)['already_published']
+    frozen=read_json(result['result_ref']['path'])
+    assert frozen['delivery_progress']['N']==6 and frozen['delivery_progress']['economic_review_rate']==1
+    assert any(r['path'].endswith('daily_equity.parquet') for r in frozen['evidence_refs'])
+
+
+def test_identical_provider_and_partial_fifth_do_not_fill_quota(tmp_path):
+    ledger,dates=native_round(tmp_path)
+    run_candidate(ledger,dates,0)
+    shorter={**dates,'start':str((pd.Timestamp(dates['start'])+pd.offsets.BDay()).date())}
+    run_candidate(ledger,shorter,1,instrument='ASSET0')
+    state=session.task_progress(ledger)
+    assert (state['N'],state['M'],state['R'])==(1,1,1)
+    run_candidate(ledger,dates,2,partial=True)
+    state=session.task_progress(ledger)
+    assert (state['N'],state['M'],state['R'])==(1,2,2)
+    assert state['candidates'][-1]['missing_roles']==['candidate:delay']
+
+
+def test_review_wrong_identity_fake_numbers_and_omitted_scenarios_rejected(tmp_path):
+    ledger,dates=native_round(tmp_path)
+    result,ref=run_candidate(ledger,dates,0)
+    body,_,_=session.load_session(ledger);spec=body['comparisons'][0]
+    bad=deepcopy(spec['accounts']);bad.pop('candidate:delay')
+    with pytest.raises(EvidenceError,match='required roles or scenarios'):
+        session.register_comparison(ledger,trial_id='T0',account_root=spec['account_root'],accounts=bad)
+    wrong=read_json(ref['path']);wrong['comparisons']['research_champion:normal']['annual_return_gap']=99
+    fake=tmp_path/'fake.json';write_json(fake,wrong)
+    with pytest.raises(EvidenceError,match='actual accounts'):
+        session.record_delivery(ledger,item_id='fake',classification='new',status='completed',
+            result_ref=result,trial_id='T0',economic_review_ref=session.reference(fake))
+    wrong['comparison_sha256']='0'*64;write_json(fake,wrong)
+    with pytest.raises(EvidenceError,match='another comparison'):
+        session.record_delivery(ledger,item_id='fake',classification='new',status='completed',
+            result_ref=result,trial_id='T0',economic_review_ref=session.reference(fake))
+
+
+def test_campaign_cannot_disappear_from_completion_check(tmp_path):
+    ledger,dates=native_round(tmp_path)
+    plan=tmp_path/'campaign.json'
+    write_json(plan,{'lane':'trend_following','experiments':[{'item_id':'not-reported'}]})
+    session.register_campaign(ledger,plan_ref=session.reference(plan))
+    progress=session.task_progress(ledger)
+    assert progress['unbound_results'][0]['campaign_item']=='not-reported'
+    assert not progress['ready']
