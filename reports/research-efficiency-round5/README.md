@@ -1,6 +1,6 @@
 # Round5流程优化产物
 
-已获授权开发、测试和五lane独立subagent实机验收。开发与105项相关测试已完成，实机验收进行中；尚未宣称五lane研究交付完成。实时状态以需求文档第8节为准。
+已获授权开发、测试和五lane独立subagent实机验收。开发与105项相关测试已完成；五lane独立验收为3条研究交付通过、2条未达标。AER、趋势、FSTA各5候选与100%复盘，FIRE和股票各0/5，共0合格替代。结果以需求文档第8节和最终回执为准。
 
 - [优化需求文档](../../docs/research-efficiency-round5-requirements.md)：背景、明确的5候选/100%复盘目标、问题、文件改法及验收方案。
 - [round4目录与归档审计](audits/round4-layout.json)：本地归属/体积、Git脚本分布、中心原件发现及7包221成员NAS回读结果；没有搬动历史产物。
@@ -23,3 +23,9 @@
 - [Round6整改文档](../../docs/research-efficiency-round6-requirements.md)：按实机缺口写背景、目标、文件改法与验收，避免重复工程。
 
 进展、逐lane候选收益风险与复盘结论写入需求文档；实机研究各自使用独立的`reports/<run_id>/`，本目录只索引已有证据。
+
+- [FSTA真实研究](../research-8ef0d833e7d749808dce7ce10e0007a9/README.md)：5项研究与42个唯一campaign账户，研究Base和资格边界保持。
+- [趋势真实研究](../research-e95c0f500c7c4071bcb04c102fc1939e/README.md)：5项配置变体、78条角色路径，0正式替代。
+- [最终总归档回执](receipts/final-archive.json)：整合文件快照、最终中央状态、NAS/MySQL及文档检索回读。
+
+本轮2个开发和5个验收worktree完整移至cleanup保留区并撤销登记，相关分支和失败原件保留。旧round3因实际Base依赖保留。未完成FIRE已迁移main，不能误称空账本或重开同一任务；完整恢复条件见Round6。

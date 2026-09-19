@@ -31,7 +31,7 @@
 
 ## 当前授权与历史入口
 
-2026-09-19 Round5已获用户授权开发、测试及全部5条lane分别由subagent真实研究验收，进度与各候选收益风险/复盘写`docs/research-efficiency-round5-requirements.md`；未达标项保留事实并整理成Round6整改文档。该授权覆盖下文Round4已履行的委托范围；不含生产变更或放宽科学门槛。实现与验收尚在进行，不能把需求、工程fixture或成功归档称为完整研究通过。
+2026-09-19 Round5本轮开发/测试及五lane独立验收已收尾：105项相关测试通过；AER、趋势、FSTA各5候选/100%经济复盘，FIRE、股票各0/5未通过，共0合格替代、无生产变更。详情和逐候选收益风险见`docs/research-efficiency-round5-requirements.md`，具体未达项与改法见`docs/research-efficiency-round6-requirements.md`（需求已整理，未开始开发）。本轮2个开发和5个验收worktree已保全撤销，三个completed任务在main退休后实际账户回读通过。FIRE任务research-45483c7bfbbf429a84db1d2fe63ee8b1已迁移main、waiting_data且无trial/lease，原资金/必需整手和Base桥仍阻塞，须修原合同后continue，不重置或成功closeout；股票持续账本仍空，保留15项历史。其他lane当前状态读中央；普通新研究仍默认单agent，最新用户目标授权本轮范围，不能放宽原科学资格。
 
 2026-09-19 round4四项开发及两lane独立实机验收完成，报告/代码已合main，本轮两验收worktree归档回读后已撤销。44项不同针对性测试通过；AER217按真实24/4次目标干预停止，趋势55完成15账户但控制/功效失败，均无替代。执行者自行修复的错误保留，主任务未提供经济答案；详情及回执见 `docs/research-efficiency-round4-requirements.md`。该次委托授权已履行，普通后续研究仍默认单agent、以当次用户目标为准；不含实盘交易、生产信号变更或外部消息。
 

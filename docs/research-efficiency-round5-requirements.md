@@ -1,8 +1,8 @@
 # Round5优化需求：全lane统一交付至少5个候选与100%经济复盘
 
-状态：**开发与105项相关测试已完成，五lane独立实机验收进行中。** 最新授权要求每条lane各自开启subagent验收，研究结果及收益风险/复盘登记本文；不符合预期的事实与整改方案另写round6。此授权覆盖下文需求阶段“只做两lane完整研究”和“待审阅”的旧安排。每条lane每轮至少5个不同候选各完成同cohort比较，不能跨lane、控制组、费用/延迟情景或重复运行凑数。需求阶段原版已按SHA保全。
+状态：**本轮开发、105项相关测试及五lane独立实机验收已完成；研究交付3条通过、2条未达标，不能宣布全lane目标已实现。** 最新授权要求每条lane各自开启subagent验收，研究结果及收益风险/复盘登记本文；不符合预期的事实与整改方案另写round6。此授权覆盖下文需求阶段“只做两lane完整研究”和“待审阅”的旧安排。每条lane每轮至少5个不同候选各完成同cohort比较，不能跨lane、控制组、费用/延迟情景或重复运行凑数。需求阶段原版已按SHA保全。
 
-2026-09-19补充：用户明确方法论须覆盖全部lane。本版已检查注册表、公共入口、三类适配器和五条中央账本，将实际接入缺口并入本轮开发范围，并收窄重复文档、通用抽象和验证矩阵；不是只给AER、趋势加规则。新增核查与方案仍未等同于开发完成。
+2026-09-19补充：用户明确方法论须覆盖全部lane。本版已检查注册表、公共入口、三类适配器和五条中央账本，将实际接入缺口并入本轮开发范围，并收窄重复文档、通用抽象和验证矩阵；不是只给AER、趋势加规则。需求阶段核查不作为实现证据；本轮最终状态和回执见第8.7节。
 
 ## 1. 背景与目标
 
@@ -274,9 +274,9 @@ artifacts/continuous-research/<lane>/runs/<trial>/<attempt>/
 
 以下保留各阶段当时的观测；后续更正和真实策略结果追加于第8.1节以后。工程fixture始终不计新候选。
 
-2026-09-19最终实施组合验证：14个相关测试文件共**105 passed，96.63秒**，覆盖新任务5lane门槛、AER描述性协议、原生campaign、真实Base、正式retry/repair、多cohort、所有attempt复盘、退休目录恢复、换workspace后继续新trial、旧publication恢复、FSTA资格角色和现金舍入。该数字不包含任何真实市场候选；五lane实机验收仍单独判定。
+2026-09-19最终实施组合验证：14个相关测试文件共**105 passed，96.63秒**，覆盖新任务5lane门槛、AER描述性协议、原生campaign、真实Base、正式retry/repair、多cohort、所有attempt复盘、退休目录恢复、换workspace后继续新trial、旧publication恢复、FSTA资格角色和现金舍入。该数字不包含任何真实市场候选；五lane实机验收单独判定，最终3条通过交付、2条未达标。
 
-### 8.1 实机验收派发与接手
+### 8.1 实机验收派发与接手（启动时点，最终状态见8.7）
 
 真实验收从`8d32021`创建五个独立worktree，资金、旧历史与资格按各自合同保留。下表是过程状态，不是最终研究验收表。
 
@@ -365,3 +365,51 @@ AER首个候选“加速度选择”已完成9个账户并获公共交付N/M/R=1
 FSTA原效率摘要显示15个delivered mechanisms，实际候选是5：runner/result/review事件重复计数，沿用Round6 R6-5整改，不用15声称完成15策略。
 
 FSTA工作目录也已完整移到cleanup保留区并撤销worktree登记；[退休后main回读](../reports/research-efficiency-round5/receipts/financial_sector_tactical_allocation-after-retirement.json)确认N/M/R仍5/5/5、账户指标/cohort相同、原时钟可读、重复closeout幂等且0新回放。[报告指标核对](../reports/research-efficiency-round5/receipts/fsta-report-metrics-check.json)逐项确认主路径指标和五种Base情景差值等于真实账户比较。
+
+
+### 8.6 趋势：5个候选完整比较与复盘，无正式替代
+
+中央任务 `research-e95c0f500c7c4071bcb04c102fc1939e` 实际N/M/R=5/5/5，经济复盘100%。五项是原七资产趋势的五种实质配置变体：类别分组、下行风险预算、相关冗余折扣、趋势强度预算、交错形成日；每项有经济差异，不是五个新独立信号家族，也不按控制/账户数凑数。收益前[计划和历史谱系](../reports/research-e95c0f500c7c4071bcb04c102fc1939e/plan.md)保留旧I27/I31、技术smoke等边界。
+
+**Cohort**：2020-08-13—2026-09-08，1473个交易会话，10万元、空仓起账，94载体源快照。真实部署Base为 `trend_current_default_family_mix`；七资产parent7、去趋势、现金是必要控制，第五项另有每日父策略。普通T+1、双倍滑点、T+2全部完成，共78条角色/路径账户、624张账表；仍只计5候选。100股整手、500元最低调仓额、佣金3bps且最低5元、普通滑点5bps，原合同不变。
+
+普通路径Base年化 **0.5379%**、波动 **7.2813%**、最大回撤幅度 **15.2170%**、Sharpe **0.1100**；parent7年化 **5.9492%**。表中回撤为正幅度，收益差为百分点。
+
+| 候选 | 年化收益 | 相对Base | 年化波动 | 最大回撤幅度 | Sharpe | 对parent7 | 双倍滑点 / T+2相对Base | 经济复盘结论 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 股权/实物资产分组预算趋势 | 5.1435% | +4.6056pp | 4.9823% | 5.2768% | 1.0317 | -0.8057pp | +5.0353 / +3.3419pp | 类别各半分配后，黄金相对父策略少贡献3139元，日本股票多1054元不能弥补；三路径均落后parent7。 |
+| 下行风险预算趋势 | 5.9934% | +5.4554pp | 5.1891% | 5.0420% | 1.1478 | +0.0441pp | +5.8891 / +4.2325pp | 普通比父策略仅多342元净损益，年化多0.044pp，波动和回撤略高；三路径必要收益控制通过，但原1pp效应功效仅8.81%，不具替代资格。 |
+| 相关冗余折扣趋势 | 6.1231% | +5.5852pp | 5.1971% | 4.9301% | 1.1697 | +0.1739pp | +6.0471 / +4.3569pp | 黄金和日本股票分别多贡献1521/747元；普通年化最高，但T+2去趋势控制6.0424%超过候选5.9953%，增量趋势价值不稳定。 |
+| 趋势强度预算 | 5.1618% | +4.6238pp | 5.1246% | 6.5402% | 1.0079 | -0.7875pp | +5.0795 / +3.5225pp | 豆粕/有色少贡献约5326/3108元，香港股票多3131元不能弥补；去趋势和parent7三路径均更好。 |
+| 交错形成日趋势 | 4.6659% | +4.1280pp | 4.7447% | 5.0132% | 0.9850 | -1.2833pp | +4.5834 / -2.2562pp | 普通佣金7510元，parent7仅1484元；T+2佣金24935元、年化−0.6178%，输同路径Base和现金。普通/加滑点还输每日父策略，平滑未形成整体改善。 |
+
+五项实际干预均73区块，但预冻结1pp效应功效仅约8.74%—8.96%；首发版本、开盘容量、正式切换/回滚和未来确认仍未满足。普通路径均比Base收益高且波动/回撤低，也不能越过这些失败。候选平均未投资比例约58.65%—65.32%，Base约75.43%；资产与风险敞口不同，不能把全部收益差称为新信息价值。
+
+五项在2021和2024年度切片均落后Base；最差相对126会话片段均为2024-05-06—2024-11-07，年化差约−22.37至−24.53pp。切片属于同一历史账户描述，不是新cohort或样本外确认。[独立报告](../reports/research-e95c0f500c7c4071bcb04c102fc1939e/README.md)及各候选复盘含完整角色/路径收益风险、年度表现、损益归因、费用和实际失败项；[精确指标](../reports/research-e95c0f500c7c4071bcb04c102fc1939e/results.json)保留原数值与SHA引用。
+
+研究中发现`storage search --out`没有落盘、首次run返回约9.3MB完整handoff，子任务后续自行保存紧凑引用；公共源码未改，两个缺口列Round6 R6-4。3份早期research_item_contracts原文缺失，历史覆盖限制保留，未把未命中当新颖性证明。
+
+
+趋势742个原trial包成员和78账户清单已异目录逐SHA回读，任务包、最终时钟和最终receipt自身已登记；[目录退休后的main回读](../reports/research-efficiency-round5/receipts/trend_following-after-retirement.json)再次确认5/5/5与相同指标，[人读报告核对](../reports/research-efficiency-round5/receipts/trend-report-metrics-check.json)确认63组角色/路径比较指标逐值一致。原计时44.13分钟、覆盖79.52%、542.31秒未分类；首次可比事件有实际记录，本lane交付机制计数为5，不能把AER/FSTA的计时问题概括成所有lane均发生。
+
+### 8.7 最终验收、归档和未达标处理
+
+本次受授权的开发、测试、五lane实机验收及整改方案编制已执行完毕；**全lane能够“一句话完成一轮”的产品目标仍未全部实现**。5/100%检查已覆盖公共入口，真实研究交付结果如下。N为不同候选完整比较数，M为应复盘的已回测候选数，R为已完成经济复盘数。
+
+| lane | N / 最低5 | R / M | 研究交付 | 替代资格 | 最终状态及后续 |
+| --- | ---: | ---: | --- | --- | --- |
+| 自适应ETF AER | 5 / 5 | 5 / 5（100%） | 通过 | 0 | completed；负结果与低干预也完成收益风险复盘；效率摘要和归档尾部缺口入Round6 |
+| 趋势跟踪 | 5 / 5 | 5 / 5（100%） | 通过 | 0 | completed，lane paused；五项变体全路径完成，原功效和资格失败保留 |
+| 非银金融配置 FSTA | 5 / 5 | 5 / 5（100%） | 通过 | 0 | completed；保留research Base身份，容量/收益/多重性失败不晋级 |
+| 银行FIRE | 0 / 5 | 0 / 0（不适用） | 未通过 | 0 | 原资金/必需整手与Base执行桥阻塞；已有未完成任务在main继续，waiting_data，不能重新init或成功结案 |
+| 股票多空 EMN | 0 / 5 | 0 / 0（不适用） | 未通过 | 0 | 中央持续账本仍空；旧15项历史保留，真实研究Base的来源和执行桥尚待补齐 |
+
+共15个不同候选完成、15份经济复盘，不跨lane抵扣FIRE/股票缺口。无合格替代，无生产变更，未来确认没有增加。105项公共及受影响实现检查通过；FSTA另跑20项相关回归（与组合有重叠，不加成125个独立测试）。所有已执行经济结果均入账与复盘，没有只挑获利候选汇报。
+
+主任务已读完逐候选复盘，并从main实际恢复AER、趋势、FSTA账户，对照原closeout确认cohort/候选身份/收益风险一致、无unbound结果、无待执行trial或待反思；重复closeout返回原结案，未产生新回测。AER/FSTA报告中的历史领先都没有变成新确认。FIRE只做原字节路径投影和运行时迁移，经济合同、旧用量、失败和原始时钟未重置；实际Base硬阻塞仍在，见[main接手回执](../reports/research-efficiency-round5/receipts/fire-main-after-retirement.json)。
+
+**目录和清理**：正式报告按run分开，候选各有子目录；专用代码在`tools/research/<run>`，实际账户沿原`artifacts/continuous-research/<lane>/runs/...`并以SHA引用。开发2个、验收5个worktree均在有效/失败证据NAS回读、报告合main及依赖检查后完整移入`D:/quant-research-cleanup/20260919/round5/`，撤销Git worktree登记、保留分支。cleanup是原目录保留区，不是报告入口。旧round3仍被Base引用，继续保留；main FSTA稳定输入、FIRE v3来源及已迁移任务也保留。
+
+清理证据：[开发](../reports/research-efficiency-round5/receipts/dev-worktree-cleanup.json)、[FIRE与股票](../reports/research-efficiency-round5/receipts/blocked-lanes-cleanup.json)、[AER](../reports/research-efficiency-round5/receipts/aer-cleanup.json)、[FSTA](../reports/research-efficiency-round5/receipts/fsta-cleanup.json)、[趋势](../reports/research-efficiency-round5/receipts/trend-cleanup.json)。总文件快照、最终中央状态、NAS/MySQL和目录检索的回读见[最终总归档](../reports/research-efficiency-round5/receipts/final-archive.json)。
+
+**整改交付**：[Round6优化需求](research-efficiency-round6-requirements.md)已列背景、目标、每项具体文件与改法、实机验收标准：真实Base先执行后接入，FIRE合同与桥，股票Base恢复，来源/派发/输出核对，效率计数，最终receipt归档。只解决本轮已有证据的缺口，复用现有session/runner/审计/NAS，不新增基础设施。Round6尚未开始开发。候选没有取得替代资格本身是合格负结果，不要求靠调参、放宽门槛或重新解释旧失败来整改。
