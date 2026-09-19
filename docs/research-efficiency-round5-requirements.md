@@ -284,9 +284,15 @@ artifacts/continuous-research/<lane>/runs/<trial>/<attempt>/
 | AER | `/root/round5_aer_implementation`；`quant-research-r5-acceptance-aer` | 已创建`research-29693e0b47e345f1996b9d23d489f48f`；先修订同一mandate的运行时身份，565份既有行情SHA核验，代表交付进行中 |
 | FIRE | `/root/round5_fire_acceptance`；`quant-research-r5-acceptance-fire` | 中央空账本实测；发现原50,000元无法满足必需债券部位的交易单位要求，正在独立固定阻塞证据 |
 | 股票 | `/root/round5_emn_acceptance`；`quant-research-r5-acceptance-emn` | 中央空账本实测；旧EMN42研究Base可查，但213只非主板缺当前快照，另有重复权益与50持仓/12槽冲突，正在固定证据 |
-| 趋势 | `quant-research-r5-acceptance-trend` | worktree已备，等待执行槽位派发 |
-| FSTA | `quant-research-r5-acceptance-fsta` | 原1亿元研究Base合同和15项旧决策已接入，等待执行槽位派发；尚未新增候选 |
+| 趋势 | `/root/round5_aer_implementation/read_only_delivery_review`；`quant-research-r5-acceptance-trend` | 已启动`research-e95c0f500c7c4071bcb04c102fc1939e`，10万元、原部署Base及5/100%条件保持 |
+| FSTA | `/root/round3_acceptance`；`quant-research-r5-acceptance-fsta` | 已启动`research-8ef0d833e7d749808dce7ce10e0007a9`，原1亿元研究Base合同和15项旧决策保持，未重复init |
 
 FSTA初始化[回执](../reports/research-efficiency-round5/receipts/fsta-init.json)：seq2，research_base身份，旧曝光/未知历史用量继续保留，`history_complete=false`不强行改真，确认0且无lease；稳定输入在main的`artifacts/research-inputs/round5/fsta`，不依赖开发worktree。初始化与研究候选回测分开计数。
 
 过程纠错：最初嵌套FIRE/股票agent没有出现在工具的agent清单中，对其路径发送消息也返回`not found`，父任务据此重派；后收到嵌套agent消息与同工作区新文件，确认实际发生重复只读验收。已冻结两份证据并指定上述可协调agent统一整合，暂停并发提交；没有把重复探针计为候选或重写中央经济账本。后续派发以实际工作区回执及父子消息核对，不能只凭一方口头派发声明或不完整清单。
+
+**后续事实更正**：暂停协调通知到达前，嵌套FIRE实际执行了init/import-history并创建`research-45483c7bfbbf429a84db1d2fe63ee8b1`。因此前述“只读、中央空账本”仅适用于较早独立探针时点，不能作为末态。尚无trial/候选账户/收益；其provider.prepare通过不代表真实Base preflight通过。父任务已保留初始化失败，设置`waiting_data`并关闭原history_reading阶段，未删除历史、重置时钟或标记研究完成，见[纠错回执](../reports/research-efficiency-round5/receipts/fire-onboarding-block.json)。这个未完成研究任务不获得成功closeout；Base入口修复后仍须补足5候选及全部复盘。
+
+### 8.2 已产生的真实研究进展（最终数值以逐候选归档复核为准）
+
+AER首个候选“加速度选择”已完成9个账户并获公共交付N/M/R=1/1/1；普通路径年化-3.721%，同cohort Base +0.624%，匹配控制-3.430%，四项原功效均失败。该结果证明“可执行描述性回测与晋级资格分开”已用于真实研究，但1/5仍不合格，agent继续后续候选。完整cohort、波动、回撤、费用归因与后续候选会在各自报告交付后统一追加，当前不以不完整快报充作最终经济复盘表。
