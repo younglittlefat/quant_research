@@ -223,7 +223,7 @@ def require_session(ledger, state, *, payload=None, batch=False, publication=Fal
                     streak = []
         for alert in alerts:
             key = canonical_hash(alert)
-            require(any(r['trigger'] == key for r in body['reviews']), 'efficiency checkpoint requires a recorded review', trigger=key, reason=alert)
+            require(any(r['trigger'] == key for r in body['reviews']), 'efficiency checkpoint requires a recorded review', trigger=key, alert=alert)
     if batch:
         require(body.get('validation_ref'), 'representative delivery validation required before batch')
         validate_representative(body['validation_ref'], ledger.workspace)

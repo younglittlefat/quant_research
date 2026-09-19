@@ -77,6 +77,23 @@ def test_automatic_task_links_and_typed_evidence(tmp_path, monkeypatch):
     assert not timing_context().get('root_run_id')
 
 
+def test_efficiency_checkpoint_blocks_then_accepts_exact_recorded_review(tmp_path):
+    ledger, _, _ = setup_case(tmp_path)
+    task = session.prepare_session(ledger, run_id='checkpoint', round_scope='Complete the recorded research round.')
+    state = ledger.status()['state']
+    state['versions'][state['active_version']]['mandate']['efficiency_policy'] = {'require_session': True}
+    ids = ['source1', 'source2', 'source3']
+    state['trials'] = {name: {'trial_id': name, 'stage': 'source_check', 'status': 'completed',
+                            'planned_at': task['started_at']} for name in ids}
+    trigger = canonical_hash({'reason': 'three_source_steps_without_economic_trial', 'trials': ids})
+    with pytest.raises(EvidenceError, match='recorded review'):
+        session.require_session(ledger, state)
+    session.record_review(ledger, trigger=trigger, reason='Sources are now available.',
+                          gap='The registered economic comparison remains.',
+                          alternative='Use the already admitted inputs.')
+    assert session.require_session(ledger, state)['run_id'] == task['run_id']
+
+
 def test_optional_log_failure_preserves_original_research_error(tmp_path, monkeypatch):
     timer = ResearchTiming(tmp_path/'timing', run_id='x', lane='fixture')
     original = Path.open
