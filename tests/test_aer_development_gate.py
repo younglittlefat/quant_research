@@ -112,6 +112,7 @@ def descriptive_case(tmp_path, monkeypatch):
         assert not (payload['account_root']/'accounts').exists()
         registrations.append(payload)
     monkeypatch.setattr(sessions, 'register_comparison', register_comparison, raising=False)
+    monkeypatch.setattr(sessions, 'record_evidence', lambda *args, **kwargs: kwargs)
     out = ledger.workspace/'result'; out.mkdir()
     return module, ledger, m, plan, providers, out, registrations
 

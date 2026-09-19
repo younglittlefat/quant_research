@@ -143,7 +143,9 @@ class ArchiveFixture:
     def stage_object(self,path,expected=None):
         import shutil
         ref=session.reference(path); dest=self.root/ref['sha256']
-        shutil.copyfile(path,dest)
+        assert expected is None or expected == ref['sha256']
+        if not dest.exists(): shutil.copyfile(path,dest)
+        assert session.reference(dest)['sha256'] == ref['sha256']
         return {'sha256':ref['sha256']}
     def register_objects(self,objects): pass
     def resolve(self,digest): return self.root/digest
@@ -182,6 +184,14 @@ def test_closeout_recovery_does_not_repeat_freeze_or_reset_clock(tmp_path, monke
     assert result['task_status']=='completed' and result['final_timing']['overview'][0]['task_clock_valid']
     assert result['final_timing']['overview'][0]['status']=='completed'
     assert ledger.store.get('operational_review',task['lane']+'/close')[0]['final_clock']==result['final_clock']
+    body, _, _ = session.load_session(ledger)
+    closeout_ref = body['closeout_ref']
+    assert session.reference(ledger.store.resolve(closeout_ref['sha256']))['sha256'] == closeout_ref['sha256']
+    Path(closeout_ref['path']).unlink()
+    original_verify = session.verify_ref
+    monkeypatch.setattr(session, 'verify_ref', lambda ref, workspace:
+        ledger.store.resolve(ref['sha256']) if ref == closeout_ref else original_verify(ref, workspace))
+    assert session.close_session(ledger, **args)['already_published']
     events=[json.loads(line) for line in Path(task['timing_path']).read_text().splitlines()]
     assert sum(e['event']=='task_started' for e in events)==sum(e['event']=='task_finished' for e in events)==1
 

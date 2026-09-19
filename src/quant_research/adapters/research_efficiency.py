@@ -123,6 +123,16 @@ def summarize(paths, *, lanes=(), task_links=None):
         covered = union_seconds(intervals) if elapsed is not None else None
         accounts = [r for r in outcomes[key] if r.get('event', r.get('phase')) == 'account_result']
         deliveries = [r for r in outcomes[key] if r.get('event', r.get('phase')) == 'research_delivery']
+        # A result, its economic review and a resumed runner all describe the
+        # same candidate. Use registered identities, never item-name suffixes.
+        delivery_groups = defaultdict(list)
+        for row in deliveries:
+            identity = next(((field, row[field]) for field in
+                ('candidate_id', 'comparison_id', 'trial_id', 'item_id') if row.get(field)), None)
+            if identity is not None:
+                delivery_groups[identity].append(row)
+        delivered = [next((r for r in reversed(group) if r.get('status') == 'completed'), group[-1])
+                     for group in delivery_groups.values()]
         evidence = [timestamp(r.get('at')) for r in outcomes[key]
                     if r.get('event', r.get('phase')) == 'evidence_available' and r.get('evidence_kind', 'returns') == 'returns']
         evidence = [t for t in evidence if t is not None and a is not None and t >= a]
@@ -146,9 +156,9 @@ def summarize(paths, *, lanes=(), task_links=None):
                          'reused_accounts': account_count('reused_accounts'),
                          'first_comparable_evidence_seconds': min(evidence)-a if evidence else None,
                          'first_target_evidence_seconds': min(targets)-a if targets else None,
-                         'delivered_mechanisms': len({r['item_id'] for r in deliveries if r.get('status') == 'completed'}) if deliveries else None,
-                         'blocked_mechanisms': len({r['item_id'] for r in deliveries if r.get('status') == 'blocked'}) if deliveries else None,
-                         'mechanism_classes': {kind: len({r['item_id'] for r in deliveries if r.get('classification') == kind})
+                         'delivered_mechanisms': sum(r.get('status') == 'completed' for r in delivered) if deliveries else None,
+                         'blocked_mechanisms': sum(r.get('status') == 'blocked' for r in delivered) if deliveries else None,
+                         'mechanism_classes': {kind: sum(r.get('classification') == kind for r in delivered)
                                                for kind in ('new', 'inherited', 'variant', 'reopening', 'duplicate', 'unknown')} if deliveries else None,
                          'expected_seconds': starts[0].get('expected_seconds') if len(starts) == 1 else None,
                          'new_mechanisms': starts[0].get('new_mechanisms') if len(starts) == 1 else None,

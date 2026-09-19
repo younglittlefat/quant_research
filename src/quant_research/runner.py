@@ -40,6 +40,9 @@ def account_identity(adapter, targets, details, *, cost, delay, withdrawal, comp
     if getattr(adapter, 'session', None) is not None:
         result['execution_session'] = {k: frame_identity(v) if isinstance(v, pd.DataFrame) else v
                                        for k,v in adapter.session.items()}
+    for name in ('execution_units', 'slot_limit', 'account_window'):
+        if hasattr(adapter, name):
+            result[name] = getattr(adapter, name)
     return result
 
 
@@ -216,7 +219,10 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             for ref in existing['accounts'].values():
                 store.event('account_result', account_id=ref['account_id'], new_accounts=0, reused_accounts=1,
                             cache_origin='verified_checkpoint')
+            from .continuity.delivery import candidate_identity
             store.event('research_delivery', item_id=experiment.item_id, status='completed',
+                        comparison_id=existing.get('delivery_comparison_id'),
+                        candidate_id=candidate_identity(experiment.to_dict()) if existing.get('delivery_comparison_id') else None,
                         classification=plan.get('feasibility', {}).get(experiment.item_id, {}).get('classification', 'unknown'))
             store.event('evidence_available', item_id=experiment.item_id, evidence_kind='returns',
                         evidence_path=str(item_dir/'result.json'))
@@ -332,6 +338,8 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                                             'missing_roles': sorted(set(plan['roles'])-set(refs)),
                                             'unique_accounts': len({r['account_id'] for r in refs.values()})})
         store.event('research_delivery', item_id=experiment.item_id, status='completed',
+                    comparison_id=delivery_spec['comparison_id'] if delivery_spec else None,
+                    candidate_id=delivery_spec['candidate_id'] if delivery_spec else None,
                     classification=plan.get('feasibility', {}).get(experiment.item_id, {}).get('classification', 'unknown'))
         store.event('evidence_available', item_id=experiment.item_id, evidence_kind='returns', evidence_path=str(item_dir/'result.json'))
         results.append(result)

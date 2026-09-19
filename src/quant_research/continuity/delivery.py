@@ -127,7 +127,8 @@ def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=No
         a,b = daily[candidate],daily[base]
         ia,ib = spec['accounts'][candidate]['identity'],spec['accounts'][base]['identity']
         if not a.index.equals(b.index) or any(ia.get(k) != ib.get(k)
-                for k in ('sources','engine','initial_cash','cost','delay','withdrawal','execution_session')):
+                for k in ('sources','engine','initial_cash','cost','delay','withdrawal','execution_session',
+                          'execution_units','slot_limit','account_window')):
             errors.append({'role': key, 'reason': 'candidate and comparison conditions differ'}); continue
         comparisons[key] = paired_metrics(a,b)
         cohorts[key] = {'start': str(a.index[0].date()), 'end': str(a.index[-1].date()),

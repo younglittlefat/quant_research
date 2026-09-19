@@ -432,8 +432,20 @@ def record_delivery(ledger, *, item_id, classification, status, result_ref, tria
     require(old is None or old == row, 'delivery changed; use a new explicitly linked result identity')
     if old is None:
         body['deliveries'].append(row); _save(ledger, body, path, expected=revision)
+        if spec is None and trial_id:
+            specs = [s for s in body.get('comparisons', []) if s.get('trial_id') == trial_id]
+            spec = specs[0] if len(specs) == 1 else None
         with session_scope(ledger) as timer:
-            timer.event('research_delivery', **row)
+            timer.event('research_delivery', **{**row, **({
+                'candidate_id': spec['candidate_id'], 'comparison_id': spec['comparison_id']
+            } if spec else {})})
+        if spec and status == 'completed' and not any(r is not row and r.get('status') == 'completed' and
+                (r.get('comparison_id') == spec['comparison_id'] or
+                 (trial_id and r.get('trial_id') == trial_id)) for r in body['deliveries']):
+            from .delivery import inspect_comparison
+            observed, eligible, _ = inspect_comparison(spec, body, ledger.status()['state'], ledger.workspace)
+            if eligible and observed['complete']:
+                record_evidence(ledger, evidence_kind='returns', evidence_refs=[result_ref, *observed['account_refs']])
     return row
 
 
@@ -450,7 +462,8 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
     require(conclusion and evidence_refs, 'closeout needs a conclusion and evidence')
     body, path, revision = load_session(ledger)
     if body['status'] == 'completed' and body.get('closeout_ref'):
-        receipt = read_json(verify_ref(body['closeout_ref'], ledger.workspace))
+        receipt_path = verify_ref(body['closeout_ref'], ledger.workspace)
+        receipt = read_json(receipt_path)
         frozen = read_json(verify_ref(receipt['result_ref'], ledger.workspace))
         frozen_refs = {(r['path'],r['sha256']) for r in frozen['evidence_refs']}
         require(conclusion == frozen['conclusion'] and all((r['path'],r['sha256']) in frozen_refs
@@ -459,6 +472,11 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
             require(ledger.store.get('operational_review', body['lane']+'/'+body['run_id'])[1] ==
                     receipt['publication_revision'], 'completed closeout readback differs')
             ledger.store.resolve(receipt['archive']['sha256'])
+            # Older successful closeouts can lack only this final CAS object.
+            # verify_ref above must recover the exact original bytes first.
+            obj = ledger.store.stage_object(receipt_path, body['closeout_ref']['sha256'])
+            ledger.store.register_objects([obj])
+            ledger.store.resolve(obj['sha256'])
         return {**receipt,'already_published':True}
     state = ledger.status()['state']
     require(not state['lease'], 'cannot close during lane execution')
@@ -569,6 +587,10 @@ def _finish_closeout(ledger, body, path, revision, receipt_path, receipt):
         require(ledger.store.get('operational_review', body['lane']+'/'+body['run_id'])[1] == receipt['publication_revision'],
                 'final closeout readback differs')
     write_json(receipt_path, receipt)
+    if getattr(ledger, 'store', None):
+        obj = ledger.store.stage_object(receipt_path, file_hash(receipt_path))
+        ledger.store.register_objects([obj])
+        ledger.store.resolve(obj['sha256'])
     body.update(status='completed', closeout_ref=reference(receipt_path))
     _save(ledger, body, path, expected=revision)
     return receipt

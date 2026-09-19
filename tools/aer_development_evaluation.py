@@ -279,6 +279,10 @@ def evaluate(ledger, root, out, mandate, providers, plan, control):
                 descriptive_comparison_complete=bool(comparison) and not feasibility_failed and not implementation_failed,
                 economic_review_complete=bool(tables))
         write_json(out/'result.json', result)
+        if descriptive and result['descriptive_comparison_complete']:
+            from quant_research.continuity.session import record_evidence
+            record_evidence(ledger, evidence_kind='returns', evidence_refs=[ref(out/name) for name in
+                ('result.json', 'accounts.json', 'native-audits.json', 'execution-scenarios.json', 'comparisons.json')])
         bundle = CentralStore().freeze_tree(out)
         ledger.finish(token, outcome={'finding': result, 'evidence_refs': [bundle]},
             usage={'seconds': time.perf_counter()-started, 'data_calls': 0,

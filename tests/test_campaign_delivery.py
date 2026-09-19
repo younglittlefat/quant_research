@@ -166,6 +166,9 @@ def test_five_native_items_count_without_duplicate_trials_and_require_all_review
     receipt=session.close_session(ledger,conclusion='Five fixture comparisons only.',
         evidence_refs=[session.reference(root/adapter.lane/'results.json')])
     assert receipt['task_status']=='completed'
+    timing = receipt['final_timing']['overview'][0]
+    assert timing['delivered_mechanisms'] == 5
+    assert timing['first_comparable_evidence_seconds'] is not None
 
 
 def test_control_different_from_central_base_gets_separate_native_base_accounts(tmp_path,monkeypatch):
@@ -207,6 +210,9 @@ def test_interrupted_native_item_keeps_review_denominator_and_resumes(tmp_path,m
         return execute(*args,**kwargs)
     monkeypatch.setattr(runner,'execute_account',interrupted)
     with pytest.raises(RuntimeError,match='injected interruption'):run(ledger,adapter,root)
+    from quant_research.adapters.research_efficiency import summarize
+    body, path, _ = session.load_session(ledger)
+    assert summarize(session.task_logs(body, path))['overview'][0]['first_comparable_evidence_seconds'] is None
     progress=session.task_progress(ledger)
     assert (progress['N'],progress['M'],progress['R'])==(0,1,0)
     assert len(progress['unbound_results'])==1 and not progress['ready']

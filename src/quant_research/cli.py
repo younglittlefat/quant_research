@@ -20,7 +20,7 @@ def main():
     design=sub.add_parser('design');design.add_argument('--out',type=Path,required=True)
     run=sub.add_parser('run');run.add_argument('--lane',choices=['all',*REGISTRY],default='all');run.add_argument('--snapshots',type=Path,required=True);run.add_argument('--out',type=Path,required=True);run.add_argument('--limit',type=int)
     run.add_argument('--initial-cash',type=float,default=None,
-        help='Explicit capital for a frozen historical contract; default trend_following=100000 CNY, other lanes=50000 CNY')
+        help='Explicit capital for a frozen historical contract; defaults: trend_following=100000, bank_fire_cashflow=1000000, other lanes=50000 CNY')
     run.add_argument('--reopening',type=Path,help='Item-keyed, evidence-hashed reopening contracts; no bypass flag')
     run.add_argument('--account-cache',type=Path,help='Explicit immutable shared cache; admission and readback remain mandatory')
     run.add_argument('--feasibility', type=Path, help='Item-keyed return-blind readiness cards checked before loading market data')

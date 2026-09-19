@@ -119,7 +119,8 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
                     {k:v for k,v in prepared_identity.items() if k != 'computation_files'},
                     'campaign control equivalence to Base was not demonstrated')
         require(all(identity.get(k) == native[role]['identity'].get(k)
-                    for k in ('sources','engine','initial_cash','cost','delay','withdrawal','execution_session')),
+                    for k in ('sources','engine','initial_cash','cost','delay','withdrawal','execution_session',
+                              'execution_units','slot_limit','account_window')),
                 'campaign Base and candidate execution conditions differ')
         pairs[name] = [role, name]
     binding = plan['delivery_contract']; plan_id = canonical_hash(plan)

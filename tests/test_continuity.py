@@ -192,6 +192,8 @@ def test_learning_prior_prediction_and_subprocess_execution(tmp_path):
     ledger.plan(t);sync_learning(ledger,'T1')
     result=run_trial(ledger,'T1')
     assert result['outcome']['status']=='promising'
+    assert 'directions' not in result['handoff'] and 'last_outcomes' not in result['handoff']
+    assert result['handoff']['ledger_sha256'] == ledger.status()['sha256']
     assert ledger.handoff()['last_outcomes'][0]['reflection']['pending']
     with pytest.raises(EvidenceError,match='reflection'):ledger.plan(trial(ledger,dates,key='T2',instrument='RISK'))
     learned=sync_learning(ledger,'T1')

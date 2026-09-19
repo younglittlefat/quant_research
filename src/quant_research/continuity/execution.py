@@ -436,26 +436,26 @@ def run_trial(ledger, trial_id, *, owner='agent'):
                 if elapsed > t['resources']['seconds'] or size_bytes(root) > t['resources']['storage_bytes']:
                     proc.kill(); proc.wait()
                     ledger.fail(token, kind='budget', reason='worker exceeded its reserved time or storage')
-                    return ledger.handoff()
+                    return ledger.handoff(compact=True)
                 if time.monotonic()-last_heartbeat > 25:
                     ledger.heartbeat(token); last_heartbeat = time.monotonic()
                 time.sleep(.1)
         if proc.returncode:
             failure = read_json(root/'failure.json') if (root/'failure.json').exists() else {'kind':'implementation','reason':'worker exited without a completion receipt; inspect worker.log'}
             ledger.fail(token, kind=failure['kind'], reason=failure['reason'])
-            return ledger.handoff()
+            return ledger.handoff(compact=True)
         # The bounded child executes the fixed evaluator after replay, rebuilding
         # and auditing accounts through the frozen Base. Parent only commits the
         # resulting evidence under the current fencing token.
         ledger.heartbeat(token)
         if time.monotonic()-start > t['resources']['seconds'] or size_bytes(root) > t['resources']['storage_bytes']:
             ledger.fail(token, kind='budget', reason='completed worker exceeded its resource reservation')
-            return ledger.handoff()
+            return ledger.handoff(compact=True)
         result = _commit_evaluation(ledger, token, root, read_json(root/'evaluation.json'), usage={'seconds':time.monotonic()-start,
             'data_calls':0,'storage_bytes':size_bytes(root)}, reflection={'observed':'fixed account evaluation completed',
             'explanation':'Economic reflection is pending; inspect failed checks before choosing another experiment.',
             'next_action':'record reflection', 'memory_application':t['memory_application'], 'pending':True})
-        return {'outcome': result['state']['trials'][trial_id]['outcome'], 'handoff': ledger.handoff()}
+        return {'outcome': result['state']['trials'][trial_id]['outcome'], 'handoff': ledger.handoff(compact=True)}
     except BaseException as exc:
         if proc is not None and proc.poll() is None: proc.kill(); proc.wait()
         current = ledger.status()['state']

@@ -6,6 +6,7 @@ from test_aer_development_gate import descriptive_case
 from test_continuity import direction
 
 PUBLIC_REGISTER = session.register_comparison
+PUBLIC_EVIDENCE = session.record_evidence
 
 
 def test_aer_low_activity_counts_one_comparison_only_after_real_review(descriptive_case, monkeypatch):
@@ -20,6 +21,7 @@ def test_aer_low_activity_counts_one_comparison_only_after_real_review(descripti
     plan['direction_id']='D3'
     session.prepare_session(ledger,run_id='aer-round',round_scope='Synthetic AER protocol integration, not real research.')
     monkeypatch.setattr(session,'register_comparison',PUBLIC_REGISTER)
+    monkeypatch.setattr(session,'record_evidence',PUBLIC_EVIDENCE)
     ledger.plan(plan)
     result,_,_,_=tool.evaluate(ledger,ledger.workspace,out,mandate,providers,plan,'control')
     progress=session.task_progress(ledger)
@@ -35,3 +37,8 @@ def test_aer_low_activity_counts_one_comparison_only_after_real_review(descripti
         result_ref=session.reference(out/'result.json'),economic_review_ref=review)
     progress=session.task_progress(ledger)
     assert (progress['N'],progress['M'],progress['R'])==(1,1,1) and not progress['ready']
+    from quant_research.adapters.research_efficiency import summarize
+    body, path, _ = session.load_session(ledger)
+    timing = summarize(session.task_logs(body, path))['overview'][0]
+    assert timing['delivered_mechanisms'] == 1
+    assert timing['first_comparable_evidence_seconds'] is not None

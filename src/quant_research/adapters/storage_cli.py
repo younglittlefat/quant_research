@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 from .central import CentralStore, published_memory, check
+from .storage import write_json, file_hash
 from ..core.knowledge import search_memory
 
 
@@ -71,12 +72,18 @@ def dispatch(args):
     store = CentralStore()
     if args.action == 'search':
         memory = published_memory(offline=False)
-        return {'source':'shared_mysql','current':search_memory(memory,query=args.query,lane=args.lane,limit=args.limit),
+        result = {'source':'shared_mysql','current':search_memory(memory,query=args.query,lane=args.lane,limit=args.limit),
                 'legacy':store.legacy_search(query=args.query,lane=args.lane,limit=args.limit),
                 'continuous':continuous_trial_search(store,args.lane,query=args.query,limit=args.limit),
                 'documents':store.search_documents(query=args.query,lane=args.lane,run_id=args.run,limit=args.limit),
                 'continuity_context':continuity_context(store,args.lane),
                 'memory_revision':memory['source_sha256']}
+        if args.out:
+            write_json(args.out, result)
+            return {'source': result['source'], 'result_ref': {'path': str(args.out.resolve()),
+                    'sha256': file_hash(args.out)}, 'memory_revision': result['memory_revision'],
+                    'continuity_context': result['continuity_context']}
+        return result
     if args.action == 'document':
         check(args.run and args.name,'document needs --run and --name')
         return store.legacy_document(args.run,args.name)
