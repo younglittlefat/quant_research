@@ -14,6 +14,8 @@
 
 本版补充全5条lane覆盖：公共规则统一，另补FIRE/股票/FSTA的中央合同与历史接入、标准campaign交付计数及各自Base/资金/必要场景。FSTA研究Base与旧历史已接入；FIRE/股票共用Base仍有实际执行缺口，不能宣称全部接通。公共检查、原生模型代表和五lane独立研究分别判断。
 
+[Round6整改草案](research-efficiency-round6-requirements.md)：根据Round5真实未达项拟定，当前未执行；包括Base实际准入、FIRE/股票恢复、来源与派发核对、效率口径及最终回执归档。
+
 [round4需求与进展](research-efficiency-round4-requirements.md)：2026-09-19四项局部改进及AER／趋势独立实机验证完成，44项针对性测试通过，研究/失败归档并合main，本轮两worktree已撤销；零合格替代。完整旧AGENTS历史从[原件](../reports/research-efficiency-round4/AGENTS.before.md)按需读取，当前接手以短AGENTS及中心为准。
 
 [round3需求与验收](research-efficiency-round3-proposals.md)已执行结案，见[第三轮结果](../reports/research-efficiency-round3/README.md)：工程实现及有界纠错完成，首次独立科学验收失败，不能称无干预全部通过；补验六账户仍无合格替代。需求文字本身不表示每项验收已通过。

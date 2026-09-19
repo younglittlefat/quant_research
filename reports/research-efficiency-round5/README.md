@@ -17,4 +17,9 @@
 - [FSTA中央初始化](receipts/fsta-init.json)：原研究Base及15项历史接入，无新增候选。
 - [实施版本归档](receipts/implementation-archive.json)：72份实施材料NAS与MySQL回读，实机验收另行判定。
 
+- [AER真实研究](../research-29693e0b47e345f1996b9d23d489f48f/README.md)：5个候选/5份复盘，零合格替代；退休目录后main重读指标一致。
+- [FIRE未通过验收](../round5-fire-acceptance/README.md)：原资金与必需部位不兼容，保留误初始化及未完成任务。
+- [股票未通过验收](../round5-emn-acceptance-20260919/README.md)：真实研究Base的来源与执行模型尚未完整恢复。
+- [Round6整改文档](../../docs/research-efficiency-round6-requirements.md)：按实机缺口写背景、目标、文件改法与验收，避免重复工程。
+
 进展、逐lane候选收益风险与复盘结论写入需求文档；实机研究各自使用独立的`reports/<run_id>/`，本目录只索引已有证据。
