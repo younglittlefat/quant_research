@@ -13,6 +13,7 @@ import math
 import numpy as np
 import pandas as pd
 from quant_research.markets.execution_policy import apply_daily_signal_execution_policy, build_execution_policy_history_entries, merge_execution_policy_history
+from quant_research.markets.trading_units import LEGACY, units, target_quantity, buy_quantity, sale_quantity
 
 
 def tax_rate(bought, sold):
@@ -43,11 +44,12 @@ class Lot:
 
 
 def replay(market, policy, *, initial_cash=50000., start="20190102", end="20251231",
-           cost_multiple=1., withdrawal=False, delay=1):
+           cost_multiple=1., withdrawal=False, delay=1, execution_units=LEGACY):
     """Policy reads prior-session information; all order requests receive a ledger row."""
     days = market.calendar[(market.calendar >= pd.Timestamp(start)) & (market.calendar <= pd.Timestamp(end))]
     if len(days) < 2:
         raise ValueError("Insufficient account calendar")
+    units('', execution_units)
     cash, last_nav, receivable = float(initial_cash), float(initial_cash), 0.
     reserve = initial_cash*.08 if withdrawal else 0.
     lots, last_marks = defaultdict(list), {}
@@ -138,9 +140,12 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
                 delta = None
             else:
                 allocation = investable*request["target_weight"]
-                target = math.floor(allocation/price/100)*100
+                target = target_quantity(allocation/price, code, execution_units)
+                minimum, step, _ = units(code, execution_units)
                 while target > 0 and target*price+transaction_cost(target*price, day, code in market.stocks, False, cost_multiple) > allocation+1e-8:
-                    target -= 100
+                    target -= step
+                    if target < minimum:
+                        target = 0
                 delta = target-old
             executable_requests.append((code, request, old, quote, delta))
         # Sales precede buys; priority among buys is the frozen signal rank.
@@ -163,23 +168,22 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
             target_rows.append({"target_id": target_id, "formation": formation, "trade_date": day, "ts_code": code, "target_weight": request.get("target_weight", np.nan), "requested_quantity": delta, "reason": request["reason"]})
             filled, fee, tax = 0, 0., 0.
             if not reason and delta:
-                capacity = math.floor(quote["adv20"]*.01/price/100)*100
+                _, step, _ = units(code, execution_units)
+                capacity = math.floor(quote["adv20"]*.01/price/step)*step
                 if delta > 0:
                     # A pre-existing bonus-share remainder never licenses an
                     # odd-lot buy (e.g. 130 held, target 200 cannot buy 70).
-                    quantity = min(delta, capacity)//100*100
+                    quantity = buy_quantity(min(delta, capacity), code, execution_units)
                     available_cash = max(0., cash-reserve)
                     while quantity > 0 and quantity*price+transaction_cost(quantity*price, day, code in market.stocks, False, cost_multiple) > available_cash+1e-8:
-                        quantity -= 100
+                        quantity = buy_quantity(quantity-step, code, execution_units)
                     filled = max(0, quantity)
                     if filled:
                         lots[code].append(Lot(code, filled, day, market.next_session(day)))
                 else:
                     available = sum(lot.quantity for lot in lots[code] if lot.available <= day)
-                    quantity = min(-delta, available, capacity)
+                    quantity = sale_quantity(min(-delta, capacity), available, code, execution_units)
                     # Keep any odd remainder in a single closing sale.
-                    if quantity < available:
-                        quantity = quantity//100*100
                     remaining = quantity
                     for lot in sorted(lots[code], key=lambda lot: (lot.acquired, lot.available)):
                         if not remaining:

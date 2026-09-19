@@ -109,7 +109,9 @@ class StockResearch:
     def __init__(self,lane,context):
         self.lane=lane;self.context=context;self.is_fire=lane=='bank_fire_cashflow'
         self.start = '2022-01-04'; self.end = '2025-12-31' if self.is_fire else '2026-09-08'
-        self.initial_cash=context.initial_cash
+        self.initial_cash=context.capital_for(lane)
+        if self.is_fire:
+            self.computation_dependencies = (*self.computation_dependencies, 'lanes/capital.py', 'data/fire_backtest.json')
         self.specs=experiments(lane);self.keys=keys(lane)
         self.clock=DecisionClock(self.specs[0].decision_time,self.specs[0].execution_time,self.specs[0].timezone)
         self.snapshot=context.snapshot('stocks')

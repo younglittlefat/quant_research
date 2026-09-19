@@ -14,7 +14,7 @@ def _equal(a, b, *, layer, reason, tolerance=1e-6, **context):
     return float(delta.max()) if delta.size else 0.
 
 
-def audit_cash_account(result: dict, *, initial_cash: float) -> dict:
+def audit_cash_account(result: dict, *, initial_cash: float, execution_units='round_lot_100') -> dict:
     """Independent cash/position/return and contribution reconstruction."""
     daily, orders, positions, accounting = (result[k] for k in ("daily_equity", "orders", "positions", "accounting"))
     if daily.trade_date.duplicated().any() or not daily.trade_date.is_monotonic_increasing:
@@ -43,7 +43,8 @@ def audit_cash_account(result: dict, *, initial_cash: float) -> dict:
         if not (pd.to_datetime(orders.formation) < pd.to_datetime(orders.trade_date)).all():
             raise EvidenceError("timing", "execution does not follow signal")
         buys = orders[orders.fill_quantity > 0]
-        if (buys.fill_quantity % 100).ne(0).any():
+        from ..markets.trading_units import valid_buy
+        if any(not valid_buy(r.fill_quantity, r.ts_code, execution_units) for r in buys.itertuples()):
             raise EvidenceError("execution", "non-round-lot buy")
         notional = (orders.fill_quantity*orders.execution_price).fillna(0).groupby(orders.trade_date).sum().reindex(daily.trade_date, fill_value=0)
         residuals.append(_equal(notional, accounting.signed_fill_notional, layer="execution", reason="fills differ from cash ledger"))
