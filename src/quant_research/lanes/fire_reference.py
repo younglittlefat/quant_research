@@ -36,11 +36,12 @@ class FIREReference:
                       'tax_ledger', 'accounting', 'targets', 'frozen_targets', 'formation_receipt')
     computation_dependencies = ('lanes/fire_reference.py', 'lanes/capital.py', 'data/fire_backtest.json',
                                 'adapters/market_inputs.py', 'markets/cash_account.py', 'markets/book.py',
-                                'markets/execution_policy.py', 'core/admission.py')
+                                'markets/execution_policy.py', 'markets/trading_units.py', 'core/admission.py')
 
     def __init__(self, context, *, start, end, required_instruments=('511010.SH', '511260.SH')):
         self.lane = 'bank_fire_cashflow'
         self.is_fire = True
+        self.execution_units = 'a_share_board_v1'
         self.context = context
         self.initial_cash = context.capital_for(self.lane)
         self.start, self.end = str(start), str(end)
@@ -86,7 +87,7 @@ class FIREReference:
                                       required_instruments=self.required_instruments, reserve_fraction=.08)
 
     def audit(self, result, targets, cost=1.):
-        audit = audit_cash_account(result, initial_cash=self.initial_cash)
+        audit = audit_cash_account(result, initial_cash=self.initial_cash, execution_units=self.execution_units)
         audit['sources'] = cash_sources(result, self.market, cost_multiple=cost)
         held = set(result['positions'].loc[result['positions'].position_after.gt(0), 'ts_code'])
         missing = set(self.required_instruments) - held
@@ -97,7 +98,8 @@ class FIREReference:
     def replay(self, targets, details, *, cost, delay, withdrawal, account_id):
         result = cash_account.replay(self.market, DailyCarryPolicy(targets, clock=self.clock),
                                     initial_cash=self.initial_cash, start=self.start, end=self.end,
-                                    cost_multiple=cost, delay=delay, withdrawal=withdrawal)
+                                    cost_multiple=cost, delay=delay, withdrawal=withdrawal,
+                                    execution_units=self.execution_units)
         audit = self.audit(result, targets, cost)
         # Empty native event tables have no economic rows. Parquet preserves an
         # object column index; normalizing it keeps exact readback verifiable.
