@@ -80,9 +80,18 @@ def dispatch(args):
                 'memory_revision':memory['source_sha256']}
         if args.out:
             write_json(args.out, result)
+            context = result['continuity_context']
+            if context is not None:
+                # Full outcomes remain in the referenced file. In AER these
+                # can contain entire account targets, so even five are large.
+                context = {**context, 'last_outcomes': [
+                    {'trial_id': row['trial_id'],
+                     'status': (row.get('outcome') or {}).get('status'),
+                     'finding_status': ((row.get('outcome') or {}).get('finding') or {}).get('status')}
+                    for row in context.get('last_outcomes', [])]}
             return {'source': result['source'], 'result_ref': {'path': str(args.out.resolve()),
                     'sha256': file_hash(args.out)}, 'memory_revision': result['memory_revision'],
-                    'continuity_context': result['continuity_context']}
+                    'continuity_context': context}
         return result
     if args.action == 'document':
         check(args.run and args.name,'document needs --run and --name')
