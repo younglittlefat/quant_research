@@ -15,5 +15,6 @@
 - [FSTA研究Base接入](../research-efficiency-round5-fsta-onboarding/README.md)：保持历史研究角色、曝光与资格边界。
 - [最终实施验证](implementation-validation.md)：105项相关检查、修复及保留的失败边界。
 - [FSTA中央初始化](receipts/fsta-init.json)：原研究Base及15项历史接入，无新增候选。
+- [实施版本归档](receipts/implementation-archive.json)：72份实施材料NAS与MySQL回读，实机验收另行判定。
 
 进展、逐lane候选收益风险与复盘结论写入需求文档；实机研究各自使用独立的`reports/<run_id>/`，本目录只索引已有证据。

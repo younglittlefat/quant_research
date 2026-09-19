@@ -10,9 +10,9 @@
 
 ## 当前工程任务
 
-[round5优化需求与实施进展](research-efficiency-round5-requirements.md)：已获授权开发/测试，以及5条lane各由subagent真实研究验收，未达项整理Round6。每轮至少5个不同候选完整比较、所有已回测候选经济复盘100%；按此标准round4的AER为0/5、趋势为1/5。当前正在开发联测，尚未开始五lane新研究，不将工程fixture或方案归档计作研究通过。下方round4结案保留其当时工程验收含义。
+[round5优化需求与实施进展](research-efficiency-round5-requirements.md)：已获授权开发/测试，以及5条lane各由subagent真实研究验收，未达项整理Round6。每轮至少5个不同候选完整比较、所有已回测候选经济复盘100%；按此标准round4的AER为0/5、趋势为1/5。开发与105项相关测试已完成，独立实机验收进行中，不将工程fixture或方案归档计作研究通过。下方round4结案保留其当时工程验收含义。
 
-本版补充全5条lane覆盖：公共规则统一，另补FIRE/股票/FSTA的中央合同与历史接入、标准campaign交付计数及各自Base/资金/必要场景；已实查三条中央持续账本为空，不能宣称已全部接通。验证采用公共规则、原生模型代表及AER/趋势整轮分层，避免复制5套流程或扩大新经济研究。
+本版补充全5条lane覆盖：公共规则统一，另补FIRE/股票/FSTA的中央合同与历史接入、标准campaign交付计数及各自Base/资金/必要场景。FSTA研究Base与旧历史已接入；FIRE/股票共用Base仍有实际执行缺口，不能宣称全部接通。公共检查、原生模型代表和五lane独立研究分别判断。
 
 [round4需求与进展](research-efficiency-round4-requirements.md)：2026-09-19四项局部改进及AER／趋势独立实机验证完成，44项针对性测试通过，研究/失败归档并合main，本轮两worktree已撤销；零合格替代。完整旧AGENTS历史从[原件](../reports/research-efficiency-round4/AGENTS.before.md)按需读取，当前接手以短AGENTS及中心为准。
 
