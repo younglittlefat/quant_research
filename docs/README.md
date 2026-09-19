@@ -10,6 +10,8 @@
 
 ## 当前工程任务
 
+[round5优化需求](research-efficiency-round5-requirements.md)：待审阅方案。用户已明确每轮至少5个不同候选策略各完成可比较回测、所有已回测候选经济复盘100%；按此标准round4的AER为0/5、趋势为1/5，两轮均不合格。方案包括结案硬检查、回测与资格分离、复盘要求及产物目录；本次只完成设计和归档核查，未开发或启动新研究。下方round4结案记录保留其当时工程验收含义。
+
 [round4需求与进展](research-efficiency-round4-requirements.md)：2026-09-19四项局部改进及AER／趋势独立实机验证完成，44项针对性测试通过，研究/失败归档并合main，本轮两worktree已撤销；零合格替代。完整旧AGENTS历史从[原件](../reports/research-efficiency-round4/AGENTS.before.md)按需读取，当前接手以短AGENTS及中心为准。
 
 [round3需求与验收](research-efficiency-round3-proposals.md)已执行结案，见[第三轮结果](../reports/research-efficiency-round3/README.md)：工程实现及有界纠错完成，首次独立科学验收失败，不能称无干预全部通过；补验六账户仍无合格替代。需求文字本身不表示每项验收已通过。
