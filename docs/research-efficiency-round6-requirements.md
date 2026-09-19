@@ -18,7 +18,7 @@ Round5已经把“至少5个完整比较、所有已回测候选都复盘”接�
 | 股票 | 旧EMN42有真实研究前沿，但其500标的中213个非主板不在当前完整行情并集；每期50只目标与现adapter 12槽不符，非主板交易单位未适配 | N=0/5，M=0、R=0；可恢复研究Base不等于已完成接入 |
 | 来源恢复 | 两lane探针先用了v2并重遇重复权益，仓库其实已有发行人裁决v3；父任务真实加载v3通过股票构造 | 原失败保留；新工作应复用v3，不重复采公告或写同一修复 |
 | 多agent验收 | 嵌套agent未出现在清单中、消息路径not found，父任务误重派；后续出现共享工作区并发及迟到的中央写入 | 多一次探针不增加候选数；要统一责任和末态核对 |
-| AER计时摘要 | 实际公共进度5/5/5且closeout完成，但timing将每项result delivery和review delivery各数一次，显示10机制；已有账户却first_comparable_evidence_seconds为空 | 研究交付计数正确，效率摘要口径不正确，原回执保留 |
+| AER计时摘要 | AER、FSTA实际公共进度均5/5/5且closeout完成，但timing按runner/result/review事件重复计数，AER显示10机制、FSTA显示15；已有账户却first_comparable_evidence_seconds为空 | 研究交付计数正确，效率摘要口径不正确，原回执保留 |
 | 趋势、FSTA | 正在真实研究，最终候选表及是否达标待回读 | 不预先写通过或推断失败 |
 
 证据：[FIRE报告](../reports/round5-fire-acceptance/README.md)、[股票报告](../reports/round5-emn-acceptance-20260919/README.md)、[v3和FIRE桥实测](../reports/research-efficiency-round5/receipts/v3-source-and-fire-bridge.json)、[FIRE中央纠错](../reports/research-efficiency-round5/receipts/fire-onboarding-block.json)。0/0不是100%经济复盘。
@@ -75,7 +75,7 @@ AER另实测历史搜索选中243篇、实际搜索233篇，10篇原件缺失或
 
 **怎么改**：结果登记和经济复盘登记都是合法事件，但同一个comparison/trial只能算一个交付候选；与公共task-progress使用一致的身份口径，保持Base/控制/代表验证不计候选。首个完整可比账户清单及审计真正齐全时，用既有`task-evidence/record_evidence`记录`returns`引用；只有目标、单边账户或部分压力情景时不提前报可比结果。不重估旧时间，也不改本次原计时回执。
 
-**验收**：5个候选各有结果和复盘两次登记，效率汇总仍为5；首次可比时点可追溯到真实完整账户，恢复/重试不重复起钟。保留AER本次10与null的旧统计及其更正说明。只补必要的去重及事件接线测试，不做新的计时系统。
+**验收**：5个候选各有结果和复盘两次登记，效率汇总仍为5；首次可比时点可追溯到真实完整账户，恢复/重试不重复起钟。保留AER本次10与null、FSTA本次15的旧统计及其更正说明。只补必要的去重及事件接线测试，不做新的计时系统。
 
 ### R6-6 把最终结案回执自身也完成内容归档
 
