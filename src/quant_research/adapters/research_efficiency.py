@@ -122,7 +122,7 @@ def summarize(paths, *, lanes=(), task_links=None):
                      and r['end'] >= a and r['start'] <= b]
         covered = union_seconds(intervals) if elapsed is not None else None
         accounts = [r for r in outcomes[key] if r.get('event', r.get('phase')) == 'account_result']
-        deliveries = [r for r in outcomes[key] if r.get('event', r.get('phase')) == 'research_delivery']
+        deliveries = [r for r in outcomes[key] if r.get('event', r.get('phase')) == 'research_delivery' and not r.get('reference_matrix')]
         # A result, its economic review and a resumed runner all describe the
         # same candidate. Use registered identities, never item-name suffixes.
         delivery_groups = defaultdict(list)

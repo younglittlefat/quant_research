@@ -44,6 +44,8 @@ python -m quant_research.cli research task-stage --lane adaptive_etf_rotation --
 
 `research task-progress --lane LANE`无需input，显示N（全部必要比较完成的不同候选）、M（本轮已产生候选账户）、R（已复盘候选）及逐项缺口。新普通研究只在N≥5、M>0、R=M、所有计划已绑定且归档回读成功后完成；0/0不算100%，有6个回测只复盘5个不通过。相同候选全部预登记cohort都须完成；改名、相同实现、控制、压力与重试不加数。原资格失败不等于没有回测结果；数据/账户非法不能计入完整比较。旧完成回执仍按原版本读取。
 
+用户明确要求额外参考集时，mandate的`reference_matrix_ref`绑定冻结计划：策略身份/定义引用、全部cohort交易日、资金、必要情景及每格预先准备的account_id。结果沿用`task-delivery`，`item_id`以`reference-matrix:`开头，`result_ref`指向`reference_matrix_result_v1`结果，绑定计划SHA及逐格manifest/复盘引用；同一策略可用一份分格复盘JSON，不复制账户identity全文。公共`reference_delivery.py`核验实际账户日历、审计、账表哈希/结构、收益指标、六项经济解释、人读报告及NAS回读；`research_ready`、`reference_matrix_ready`与整体`ready`分别显示，closeout复用同一检查。参考集不进入N或效率机制数。Round6旧cohort引用在正式矩阵补齐前继续阻止整体结案，不因旧格式被忽略；普通无额外参考集任务无需新增流程。
+
 六项`analysis`字段为`hypothesis`、`pnl_drivers`、`risk_and_regimes`、`cost_and_exposure`、`controls_and_qualification`、`decision`，均由研究者根据真实证据写解释。`report_ref`指向候选review.md；`evidence_refs`引用现有AER/trend/FSTA归因或适用现金流分析，不复制其大文件。工具绑定原生账户指标、cohort和报告身份，机器校验不能替代人读内容审查。补复盘可用新item_id关联原trial，保留原交付，不改写旧报告。
 
 标准campaign直接登记原计划与原生账户，不重复创建正式trial；程序从中央`mandate.target`准备真实Base，只有目标、账户条件等完全一致才复用控制组，否则补Base自己的匹配账户。正式trial的新token重试使用独立目录，沿用原比较身份与候选计数；每个有账户的attempt仍须复盘。显式`repair_of`只有经济定义、cohort、Base、执行和控制不变才可补齐原比较，其他预登记cohort仍各自完成。归档恢复保持原路径/SHA，只在原worktree已退休时按已冻结证据投影；原目录存在但账表损坏时报告缺口。

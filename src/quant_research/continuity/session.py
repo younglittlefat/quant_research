@@ -27,7 +27,7 @@ def flow_identity():
     root = Path(__file__).resolve().parents[1]
     names = ['runner.py', 'continuity/execution.py', 'continuity/publication.py',
              'continuity/session.py', 'continuity/delivery.py', 'continuity/campaign_delivery.py', 'continuity/documents.py', 'adapters/storage.py', 'core/audit.py',
-             'continuity/representative.py', 'adapters/central.py',
+             'continuity/representative.py', 'continuity/reference_delivery.py', 'adapters/central.py',
              'adapters/research_efficiency.py', 'continuity/contracts.py', 'lanes/aer_target_checks.py',
              'markets/etf_account.py', 'markets/cash_account.py']
     return {name: file_hash(root/name) for name in names}
@@ -407,7 +407,7 @@ def task_progress(ledger):
     from .delivery import progress
     state = ledger.status()['state']; body, _, _ = load_session(ledger, state=state)
     require(body['scope'] == 'research', 'economic progress belongs to a research task')
-    return {k:v for k,v in progress(body,state,ledger.workspace).items() if k != 'evidence_refs'}
+    return {k:v for k,v in progress(body,state,ledger.workspace,store=getattr(ledger,'store',None)).items() if k != 'evidence_refs'}
 
 
 def _comparison(body, *, trial_id=None, comparison_id=None):
@@ -442,6 +442,11 @@ def record_delivery(ledger, *, item_id, classification, status, result_ref, tria
     if isinstance(result, dict):
         require(trial_id is None or result.get('trial_id', trial_id) == trial_id, 'delivery trial identity differs from result')
         trial_id = trial_id or result.get('trial_id')
+    from .reference_delivery import DELIVERY_PREFIX, RESULT_SCHEMA
+    matrix_delivery = item_id.startswith(DELIVERY_PREFIX)
+    if matrix_delivery:
+        require(result.get('schema') == RESULT_SCHEMA and not trial_id and not comparison_id and not economic_review_ref,
+                'reference matrix delivery cannot count as a research candidate')
     if trial_id:
         trial = ledger.status()['state']['trials'].get(trial_id)
         require(trial is not None, 'delivery references an unknown trial')
@@ -478,6 +483,8 @@ def record_delivery(ledger, *, item_id, classification, status, result_ref, tria
                 timing_identity['candidate_id'] = next(iter(candidate_ids))
         if spec:
             timing_identity.update(candidate_id=spec['candidate_id'], comparison_id=spec['comparison_id'])
+        if matrix_delivery:
+            timing_identity['reference_matrix'] = True
         with session_scope(ledger) as timer:
             timer.event('research_delivery', **{**row, **timing_identity})
         if spec and status == 'completed' and not any(r is not row and r.get('status') == 'completed' and
@@ -533,11 +540,12 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
         if body.get('completion_contract') and body['status'] != 'completed':
             from .delivery import COMPLETION_CONTRACT, progress
             require(body['completion_contract'] == COMPLETION_CONTRACT, 'research completion contract changed')
-            delivery_progress = progress(body, state, ledger.workspace)
+            delivery_progress = progress(body, state, ledger.workspace, store=getattr(ledger,'store',None))
             require(delivery_progress['ready'], 'research delivery incomplete; continue candidates or economic reviews',
                     N=delivery_progress['N'], M=delivery_progress['M'], R=delivery_progress['R'],
                     minimum=delivery_progress['minimum_candidates'],
                     unbound_results=delivery_progress['unbound_results'],
+                    reference_matrix=delivery_progress['reference_matrix'],
                     candidate_gaps=[{k:r[k] for k in ('trial_id','comparable','economic_review','missing_roles','errors')}
                                     for r in delivery_progress['candidates'] if not r['comparable'] or not r['economic_review']])
             evidence_refs = [*evidence_refs, *delivery_progress['evidence_refs']]

@@ -233,7 +233,7 @@ def inspect_comparison(spec, body, state, workspace):
     return observed, eligible and observed['complete'], evidence
 
 
-def progress(body, state, workspace):
+def progress(body, state, workspace, *, store=None):
     rows = []; evidence = []; backtested = set(); completed = set(); reviewed = set()
     formula_owners = {}; provider_owners = {}; incomplete_campaigns = []
     for spec in body.get('comparisons', []):
@@ -321,8 +321,12 @@ def progress(body, state, workspace):
     contract = body.get('completion_contract', COMPLETION_CONTRACT)
     ready = (len(completed) >= contract['minimum_candidates'] and bool(backtested) and
              reviewed == backtested and not incomplete_campaigns)
+    from .reference_delivery import progress as reference_progress
+    matrix, matrix_refs = reference_progress(body, state, workspace, store=store)
+    evidence.extend(matrix_refs)
     return {'N':len(completed),'M':len(backtested),'R':len(reviewed),
             'minimum_candidates':contract['minimum_candidates'],
             'economic_review_rate':len(reviewed)/len(backtested) if backtested and not incomplete_campaigns else None,
-            'ready':ready, 'candidates':rows, 'unbound_results':incomplete_campaigns,
+            'research_ready':ready, 'reference_matrix_ready':matrix['ready'], 'reference_matrix':matrix,
+            'ready':ready and matrix['ready'], 'candidates':rows, 'unbound_results':incomplete_campaigns,
             'evidence_refs':evidence}
