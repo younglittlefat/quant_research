@@ -7,7 +7,14 @@ from .audit import _equal
 from .experiment import EvidenceError
 
 
-def cash_sources(result,market,cost_multiple=1.):
+def cash_sources(result,market,cost_multiple=1., *, liquidity_mode='adv20_1pct'):
+    if liquidity_mode not in ('adv20_1pct', 'theoretical_treasury'):
+        raise ValueError('unknown liquidity mode')
+    if liquidity_mode == 'theoretical_treasury':
+        for name in ('orders', 'positions', 'targets'):
+            frame = result[name]
+            if len(frame) and set(frame.ts_code) - {'511010.SH'}:
+                raise EvidenceError('execution', 'theoretical treasury reference only supports 511010.SH')
     checks=[]
     p=result['positions']
     positions=p.set_index(['trade_date','ts_code']).position_after if len(p) else pd.Series(dtype=float)
@@ -32,13 +39,18 @@ def cash_sources(result,market,cost_multiple=1.):
         stamp=n*(.001 if r.trade_date<pd.Timestamp('2023-08-28') else .0005) if stock and r.fill_quantity<0 else 0.
         transfer=n*(.00002 if r.trade_date<pd.Timestamp('2022-04-29') else .00001) if stock else 0.
         checks.append(_equal(r.fee_cny,cost_multiple*(max(5,n*.001)+stamp+transfer),layer='execution',reason='cash-security fee differs from frozen contract'))
-        if n>quote['adv20']*.01+1e-5: raise EvidenceError('execution','fill exceeds native liquidity capacity')
+        if liquidity_mode == 'adv20_1pct' and n>quote['adv20']*.01+1e-5:
+            raise EvidenceError('execution','fill exceeds native liquidity capacity')
     for r in result['tax_ledger'].itertuples():
         bought,sold=pd.Timestamp(r.acquired),pd.Timestamp(r.trade_date)
         expected=.2 if sold<=bought+pd.DateOffset(months=1) else .1 if sold<=bought+pd.DateOffset(years=1) else 0.
         checks.append(_equal(r.rate,expected,layer='tax',reason='FIFO tax calendar rate differs'))
         checks.append(_equal(r.tax_cny,r.quantity*r.taxable_per_share*expected,layer='tax',reason='lot tax cash differs'))
-    return {'status':'passed','checks':len(checks),'max_residual':max(checks,default=0.),'scope':'native record entitlement, actual payment clocks, raw fills, fees, ADV capacity and lot tax arithmetic; FIFO boundary fixture separately verified'}
+    capacity_scope = ('ADV capacity verified' if liquidity_mode == 'adv20_1pct' else
+                      'theoretical Treasury reference: ADV capacity not imposed or verified')
+    return {'status':'passed','checks':len(checks),'max_residual':max(checks,default=0.),
+            'liquidity_mode':liquidity_mode,
+            'scope':'native record entitlement, actual payment clocks, raw fills, fees, '+capacity_scope+' and lot tax arithmetic; FIFO boundary fixture separately verified'}
 
 
 def etf_sources(result,dividends,splits,basis):

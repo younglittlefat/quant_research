@@ -112,10 +112,11 @@ def progress(body, state, workspace, *, store=None):
                     'reference calendar differs from the frozen market source')
             calendar_source = canonical_hash(source)
             _legacy_scope(plan, legacy, calendar)
-        strategy_targets = {}
+        strategy_targets = {}; definitions = {}
         for key, strategy in strategies.items():
             require(strategy.get('role'), 'reference strategy role is missing')
             definition = document(strategy['definition_ref'])
+            definitions[key] = definition
             require(definition['strategy_id'] == key, 'reference definition names another strategy')
             by_cohort = definition.get('targets_by_cohort')
             require(not by_cohort or set(by_cohort) == set(cohorts), 'reference target cohorts differ')
@@ -172,6 +173,13 @@ def progress(body, state, workspace, *, store=None):
                         'reference strategy targets differ from actual account')
                 execution = identity.get('execution_session', {})
                 strategy = strategies[cell['strategy_id']]
+                definition = definitions[cell['strategy_id']]
+                if definition.get('liquidity_mode'):
+                    require(execution.get('strategy_id') == cell['strategy_id'] and
+                            execution.get('definition_sha256') == strategy['definition_ref']['sha256'] and
+                            execution.get('liquidity_mode') == definition['liquidity_mode'] and
+                            manifest['audit'].get('sources', {}).get('liquidity_mode') == definition['liquidity_mode'],
+                            'reference liquidity policy lacks explicit execution and audit binding')
                 require(execution.get('strategy_id', cell['strategy_id']) == cell['strategy_id'] and
                         execution.get('definition_sha256', strategy['definition_ref']['sha256']) == strategy['definition_ref']['sha256'],
                         'reference strategy differs from actual execution definition')

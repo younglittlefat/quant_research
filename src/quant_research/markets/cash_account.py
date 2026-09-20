@@ -44,8 +44,11 @@ class Lot:
 
 
 def replay(market, policy, *, initial_cash=50000., start="20190102", end="20251231",
-           cost_multiple=1., withdrawal=False, delay=1, execution_units=LEGACY):
+           cost_multiple=1., withdrawal=False, delay=1, execution_units=LEGACY,
+           liquidity_mode="adv20_1pct"):
     """Policy reads prior-session information; all order requests receive a ledger row."""
+    if liquidity_mode not in ("adv20_1pct", "theoretical_treasury"):
+        raise ValueError("unknown liquidity mode")
     days = market.calendar[(market.calendar >= pd.Timestamp(start)) & (market.calendar <= pd.Timestamp(end))]
     if len(days) < 2:
         raise ValueError("Insufficient account calendar")
@@ -105,6 +108,8 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
         quantities = {code: sum(lot.quantity for lot in book) for code, book in lots.items() if sum(lot.quantity for lot in book) > 0}
         formation = market.prior_session(day, delay)
         requests = policy.requests(formation, day, quantities)
+        if liquidity_mode == "theoretical_treasury" and (set(requests) | set(quantities)) - {"511010.SH"}:
+            raise ValueError("theoretical treasury reference only supports 511010.SH")
         # A common reserve rule attempts to restore two initial years of reserve
         # before monthly spending; failed sale requests stay visible as shortfalls.
         month = (day.year, day.month)
@@ -169,7 +174,10 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
             filled, fee, tax = 0, 0., 0.
             if not reason and delta:
                 _, step, _ = units(code, execution_units)
-                capacity = math.floor(quote["adv20"]*.01/price/step)*step
+                # The explicit opportunity-cost reference keeps source prices
+                # and ledgers, but makes no claim of available execution size.
+                capacity = (abs(delta) if liquidity_mode == "theoretical_treasury" else
+                            math.floor(quote["adv20"]*.01/price/step)*step)
                 if delta > 0:
                     # A pre-existing bonus-share remainder never licenses an
                     # odd-lot buy (e.g. 130 held, target 200 cannot buy 70).
