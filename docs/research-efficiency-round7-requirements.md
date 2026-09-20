@@ -184,6 +184,32 @@ NAS归档包`34a7d616c9cb92dd254a7420763bbf3ce3ad02e5ebadf92a8737b7937911fca4`�
 
 筛选复盘整改已完成：49项均补具体中文规则，弱结果同样分析。例如“龙虎榜净买吸收后增配银行”费用38.84万元，较Base多35.53万元、成交多4370笔，年化落后5.91个百分点、回撤幅度多9.40个百分点；实际高换手和费用拖累明确保留，不声称已单独识别因果。“银行目标分阶段调整”按原代码解释为银行每次最多变动±5个百分点、其他资产每次调整目标差的一半，避免旧名称中的ADV字样误导。首版笼统报告已先归档，修订没有重跑账户。
 
+#### 19个未完成筛选的策略
+
+筛选完整回测率为49/68（72.1%），已有完整回测的经济复盘率为49/49（100%）。以下19项在共同筛选cohort发生511270持仓估值缺口，未形成完整可比账户，收益、波动、回撤及相对Base差均未计算，不填零，也不计入Top10。它们是来源受阻的筛选项；正式10个策略的26×6交付仍须全部完成。
+
+| 策略身份 | 首次阻塞日期 | 结果 |
+| --- | --- | --- |
+| [I10P3_cash_bond_coupon_rate_router](../reports/round7-fire/candidates/I10P3_cash_bond_coupon_rate_router/screen.md) | 2019-11-07 | 511270缺原价，完整回测/经济复盘均0 |
+| [I11A1_bond_sleeve_coupon_duration_rotation](../reports/round7-fire/candidates/I11A1_bond_sleeve_coupon_duration_rotation/screen.md) | 2019-11-07 | 511270缺原价，完整回测/经济复盘均0 |
+| [I11A2_cash_floor_opportunity_cost_router](../reports/round7-fire/candidates/I11A2_cash_floor_opportunity_cost_router/screen.md) | 2019-11-07 | 511270缺原价，完整回测/经济复盘均0 |
+| [I11A4_bond_etf_distribution_quality_filter](../reports/round7-fire/candidates/I11A4_bond_etf_distribution_quality_filter/screen.md) | 2019-11-07 | 511270缺原价，完整回测/经济复盘均0 |
+| [I12B1_c5_plus_a4_bond_distribution_quality_combo](../reports/round7-fire/candidates/I12B1_c5_plus_a4_bond_distribution_quality_combo/screen.md) | 2019-11-07 | 511270缺原价，完整回测/经济复盘均0 |
+| [I12B2_c5_plus_i10p3_cash_bond_coupon_rate_router](../reports/round7-fire/candidates/I12B2_c5_plus_i10p3_cash_bond_coupon_rate_router/screen.md) | 2019-11-07 | 511270缺原价，完整回测/经济复盘均0 |
+| [I12B3_coupon_pay_date_after_tax_total_return](../reports/round7-fire/candidates/I12B3_coupon_pay_date_after_tax_total_return/screen.md) | 2019-11-07 | 511270缺原价，完整回测/经济复盘均0 |
+| [I13A2_b2_adv_cap_staged_execution](../reports/round7-fire/candidates/I13A2_b2_adv_cap_staged_execution/screen.md) | 2019-11-07 | 511270缺原价，完整回测/经济复盘均0 |
+| [I13A5_b2_bank_nonbank_cross_netting](../reports/round7-fire/candidates/I13A5_b2_bank_nonbank_cross_netting/screen.md) | 2019-11-07 | 511270缺原价，完整回测/经济复盘均0 |
+| [I13B1_pure_cash_bond_coupon_rate_router](../reports/round7-fire/candidates/I13B1_pure_cash_bond_coupon_rate_router/screen.md) | 2019-11-07 | 511270缺原价，完整回测/经济复盘均0 |
+| [I13B2_bond_distribution_quality_allocator](../reports/round7-fire/candidates/I13B2_bond_distribution_quality_allocator/screen.md) | 2019-11-07 | 511270缺原价，完整回测/经济复盘均0 |
+| [I13B5_nonbank_carry_risk_parity](../reports/round7-fire/candidates/I13B5_nonbank_carry_risk_parity/screen.md) | 2019-11-07 | 511270缺原价，完整回测/经济复盘均0 |
+| [I14A1_adv_spillover_true_order_net_return](../reports/round7-fire/candidates/I14A1_adv_spillover_true_order_net_return/screen.md) | 2019-11-07 | 511270缺原价，完整回测/经济复盘均0 |
+| [I14A2_order_half_life_residual_decay](../reports/round7-fire/candidates/I14A2_order_half_life_residual_decay/screen.md) | 2019-11-07 | 511270缺原价，完整回测/经济复盘均0 |
+| [I14A3_edge_per_cost_fill_priority](../reports/round7-fire/candidates/I14A3_edge_per_cost_fill_priority/screen.md) | 2019-11-07 | 511270缺原价，完整回测/经济复盘均0 |
+| [I14C4_pay_date_after_tax_reserve](../reports/round7-fire/candidates/I14C4_pay_date_after_tax_reserve/screen.md) | 2019-11-07 | 511270缺原价，完整回测/经济复盘均0 |
+| [I9A1_b1_b3_cashflow_router_combo](../reports/round7-fire/candidates/I9A1_b1_b3_cashflow_router_combo/screen.md) | 2019-11-07 | 511270缺原价，完整回测/经济复盘均0 |
+| [I9A4_coupon_sleeve_bad_state_allocator](../reports/round7-fire/candidates/I9A4_coupon_sleeve_bad_state_allocator/screen.md) | 2020-01-07 | 511270缺原价，完整回测/经济复盘均0 |
+| [I9A5_low_turnover_composite_band](../reports/round7-fire/candidates/I9A5_low_turnover_composite_band/screen.md) | 2019-11-07 | 511270缺原价，完整回测/经济复盘均0 |
+
 ### 4.5 公共流程独立实机验收与最终工程测试
 
 公共结束检查和skill对所有注册lane生效；明确要求额外参考集时才增加该交付检查，普通研究继续执行5个不同候选及全部经济复盘要求。FIRE的100万元、Top10和国债是本轮特定任务范围，不被套给其他lane。
