@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+2026-09-20 Round7现已获用户授权实施、测试和subagent实机验收，进展与所有回测复盘写docs/research-efficiency-round7-requirements.md；本轮不写Round8。FIRE原active任务继续，仅一位子agent有lane写入权；公共结束检查与历史定点恢复独立推进。国债基准口径已向用户提问，回复前不改变该基准容量规则；其余已授权工作继续。生产不变，旧冻结证据保留，归档回读后再清理本轮worktree。此条覆盖下方Round7待审描述。
+
 2026-09-20 Round6实现和subagent实机验收已执行：113项相关测试通过；股票/FIRE各5候选、100%经济复盘，0替代。股票已completed；FIRE原任务research-45483c7bfbbf429a84db1d2fe63ee8b1保持active，百万Base156/156、国债96/156，Top10及60个国债缺格未补齐，不能仅凭task-progress的研究ready=true整体closeout。额外参考集机器结束检查尚缺，整改见docs/research-efficiency-round7-requirements.md（待审，不自动执行）。接手先读Round6第7节与最终回执；本轮临时worktree证据保全后撤销，main恢复继续，第三轮既有合同依赖目录保留。生产策略、调度和真实账户未改。
 
 2026-09-20 Round6已获用户授权开发、测试及subagent实机验收：按docs/research-efficiency-round6-requirements.md执行。FIRE研究本金100万元，先部署Base＋历史另10策略＋国债ETF对照，再新5候选/全部经济复盘；股票恢复真实研究Base。父任务直接派发单一lane责任者，最终归档回读并清理临时worktree；进展写Round6，未达项列Round7。生产策略、调度及真实账户不变。此授权覆盖下方旧提案阶段描述。
