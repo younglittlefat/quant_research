@@ -132,55 +132,55 @@ NAS归档包`34a7d616c9cb92dd254a7420763bbf3ce3ad02e5ebadf92a8737b7937911fca4`�
 
 | 排名/策略 | 年化收益 | 年化波动 | 最大回撤 | 相对Base年化差 | 本阶段结论 |
 | --- | ---: | ---: | ---: | ---: | --- |
-| 1. [已公告分红保护卖单](../reports/round7-fire/candidates/I12A5_c5_visible_dividend_order_protection/screen.md) | 10.38% | 6.68% | -5.69% | -0.14个百分点  入选固定Top10 |
-| 2. [防守到期后双信号续期](../reports/round7-fire/candidates/I11C5_one_month_defense_expiry_dual_signal_renewal/screen.md) | 10.37% | 6.65% | -5.69% | -0.14个百分点  入选固定Top10 |
-| 3. [小额交易合并与净额调仓](../reports/round7-fire/candidates/I12A2_c5_min_trade_band_netting/screen.md) | 10.38% | 6.65% | -5.70% | -0.14个百分点  入选固定Top10 |
-| 4. [银行仓位按剩余趋势分配](../reports/round7-fire/candidates/I13C4_bank_sleeve_residual_trend_budget/screen.md) | 10.23% | 6.46% | -5.70% | -0.29个百分点  入选固定Top10 |
-| 5. [银行目标分阶段调整](../reports/round7-fire/candidates/I12A3_c5_adv_participation_staged_execution/screen.md) | 10.56% | 6.61% | -5.89% | +0.05个百分点  入选固定Top10 |
-| 6. [债券久期与回撤预算切换](../reports/round7-fire/candidates/I12B4_duration_drawdown_budget_router/screen.md) | 10.36% | 6.65% | -5.80% | -0.16个百分点  入选固定Top10 |
-| 7. [融资与北向双压力续期](../reports/round7-fire/candidates/I12C2_margin_northbound_dual_pressure_renewal/screen.md) | 10.63% | 6.55% | -6.10% | +0.11个百分点  入选固定Top10 |
-| 8. [提款顺序风险代理与再加仓](../reports/round7-fire/candidates/I13D5_sequence_risk_guardrail_re_risk_condition/screen.md) | 10.73% | 6.68% | -6.16% | +0.21个百分点  入选固定Top10 |
-| 9. [融资与北向压力到期预算](../reports/round7-fire/candidates/I13C2_margin_northbound_dual_pressure_expiry_budget/screen.md) | 10.62% | 6.55% | -6.14% | +0.11个百分点  入选固定Top10 |
-| 10. [按现金闲置代价部署缓冲金](../reports/round7-fire/candidates/I13D2_cash_buffer_opportunity_cost_deployment/screen.md) | 10.62% | 6.55% | -6.20% | +0.10个百分点  入选固定Top10 |
-| 11. [银行与债券共跌时的黄金防守](../reports/round7-fire/candidates/I10P4_gold_joint_stress_short_guard/screen.md) | 10.59% | 6.57% | -6.19% | +0.08个百分点  已复盘，未入选Top10 |
-| 12. [北向负面状态及时到期](../reports/round7-fire/candidates/I11C3_northbound_negative_state_expiry/screen.md) | 10.47% | 6.55% | -6.14% | -0.05个百分点  已复盘，未入选Top10 |
-| 13. [宏观融资压力下限制银行仓位](../reports/round7-fire/candidates/I13C1_macro_funding_stress_drawdown_cap/screen.md) | 10.51% | 6.47% | -6.19% | -0.01个百分点  已复盘，未入选Top10 |
-| 14. [有收益余量才降低波动](../reports/round7-fire/candidates/I10P5_return_floor_vol_target/screen.md) | 10.48% | 6.47% | -6.17% | -0.04个百分点  已复盘，未入选Top10 |
-| 15. [银行中度回撤后确认恢复再加仓](../reports/round7-fire/candidates/I10P2_bank_drawdown_recovery_budget/screen.md) | 10.47% | 6.61% | -6.18% | -0.04个百分点  已复盘，未入选Top10 |
-| 16. [曲线与久期回撤控制债券风险](../reports/round7-fire/candidates/I13B3_yield_curve_duration_drawdown_state/screen.md) | 10.53% | 6.55% | -6.26% | +0.01个百分点  已复盘，未入选Top10 |
-| 17. [融资压力消退后分步恢复仓位](../reports/round7-fire/candidates/I11C2_margin_pressure_decay_release_ladder/screen.md) | 10.38% | 6.57% | -6.20% | -0.14个百分点  已复盘，未入选Top10 |
-| 18. [银行收益不足以补偿风险时转票息](../reports/round7-fire/candidates/I11A5_cash_bond_carry_vol_budget_exchange/screen.md) | 10.47% | 6.43% | -6.28% | -0.05个百分点  已复盘，未入选Top10 |
-| 19. [低估值高股息时增加新资金预算](../reports/round7-fire/candidates/I13D3_monthly_contribution_valuation_accelerator/screen.md) | 11.37% | 7.16% | -6.86% | +0.85个百分点  已复盘，未入选Top10 |
-| 20. [四资产边际收益风险调仓](../reports/round7-fire/candidates/I10P1_four_asset_marginal_sharpe_band/screen.md) | 9.55% | 6.08% | -5.81% | -0.97个百分点  已复盘，未入选Top10 |
-| 21. [用已公告待到账分红桥接现金](../reports/round7-fire/candidates/I11A3_bank_dividend_pending_cash_bridge/screen.md) | 10.76% | 6.68% | -6.61% | +0.24个百分点  已复盘，未入选Top10 |
-| 22. [公开银行信息冲击后小幅防守](../reports/round7-fire/candidates/I13C5_post_published_bank_fact_shock_state/screen.md) | 10.37% | 6.48% | -6.40% | -0.15个百分点  已复盘，未入选Top10 |
-| 23. [除息后价格恢复即解除禁入](../reports/round7-fire/candidates/I11C1_exdiv_veto_rebound_release/screen.md) | 10.02% | 6.61% | -6.24% | -0.49个百分点  已复盘，未入选Top10 |
-| 24. [正动量低相关恒生ETF仓位](../reports/round7-fire/candidates/I15E4_hangseng_low_corr_growth_sleeve/screen.md) | 10.40% | 6.53% | -6.48% | -0.12个百分点  已复盘，未入选Top10 |
-| 25. [上涨广度确认后允许银行加仓](../reports/round7-fire/candidates/I10C1_bank_breadth_add_permission/screen.md) | 10.81% | 6.89% | -6.74% | +0.29个百分点  已复盘，未入选Top10 |
-| 26. [大跌后用上涨广度确认重新入场](../reports/round7-fire/candidates/I14D2_drawdown_reentry_breadth_confirmation/screen.md) | 10.78% | 6.85% | -6.73% | +0.26个百分点  已复盘，未入选Top10 |
-| 27. [分散失效时降低银行预算](../reports/round7-fire/candidates/I13C3_cross_asset_vol_corr_state/screen.md) | 10.50% | 6.53% | -6.56% | -0.02个百分点  已复盘，未入选Top10 |
-| 28. [按税后收入与风险比配置](../reports/round7-fire/candidates/I13D4_income_risk_contribution_allocator/screen.md) | 10.83% | 6.69% | -6.77% | +0.32个百分点  已复盘，未入选Top10 |
-| 29. [削减股息风险后的股息估值评分](../reports/round7-fire/candidates/I9C3_dividend_stability_posterior_shrinkage/screen.md) | 10.40% | 6.80% | -6.57% | -0.11个百分点  已复盘，未入选Top10 |
-| 30. [PMI订单与库存恢复时增配银行](../reports/round7-fire/candidates/BFI33A5_pmi_inventory_cycle_wf_attack/screen.md) | 10.27% | 6.72% | -6.56% | -0.25个百分点  已复盘，未入选Top10 |
-| 31. [股息与持续支付能力双重筛选](../reports/round7-fire/candidates/I14B3_dividend_yield_sustainability_double_gate/screen.md) | 10.29% | 6.53% | -6.68% | -0.23个百分点  已复盘，未入选Top10 |
-| 32. [财报前谨慎买入与公布后放行](../reports/round7-fire/candidates/I11C4_report_calendar_post_release/screen.md) | 9.90% | 6.49% | -6.43% | -0.62个百分点  已复盘，未入选Top10 |
-| 33. [按FIRE收入缺口分配风险](../reports/round7-fire/candidates/I13D1_required_return_gap_risk_budget_router/screen.md) | 9.72% | 5.95% | -6.32% | -0.80个百分点  已复盘，未入选Top10 |
-| 34. [用证券ETF分担个股压力](../reports/round7-fire/candidates/I15E2_bank_etf_capacity_valve/screen.md) | 10.46% | 6.52% | -6.83% | -0.06个百分点  已复盘，未入选Top10 |
-| 35. [只缩放主动仓位的波动控制](../reports/round7-fire/candidates/I14D4_active_overlay_vol_target/screen.md) | 10.30% | 6.47% | -6.76% | -0.21个百分点  已复盘，未入选Top10 |
-| 36. [财报信息确认质量配置](../reports/round7-fire/candidates/I14B5_report_revision_quality_confirmation/screen.md) | 9.99% | 6.50% | -6.67% | -0.53个百分点  已复盘，未入选Top10 |
-| 37. [质量估值组合挑选银行](../reports/round7-fire/candidates/I14B1_pit_quality_valuation_bank_allocator/screen.md) | 10.20% | 6.56% | -6.83% | -0.32个百分点  已复盘，未入选Top10 |
-| 38. [边际夏普与融资压力决定银行比例](../reports/round7-fire/candidates/I9A2_a1_a5_margin_marginal_sharpe_budget/screen.md) | 10.28% | 6.47% | -6.97% | -0.24个百分点  已复盘，未入选Top10 |
-| 39. [股息估值质量动量联合评分](../reports/round7-fire/candidates/I9C1_quality_value_dividend_barbell/screen.md) | 10.04% | 6.76% | -6.90% | -0.48个百分点  已复盘，未入选Top10 |
-| 40. [盈利修正只用于剔除弱银行](../reports/round7-fire/candidates/I9C4_report_revision_as_veto_not_alpha/screen.md) | 9.97% | 6.57% | -7.08% | -0.54个百分点  已复盘，未入选Top10 |
-| 41. [信用扩张与PMI确认后增配银行](../reports/round7-fire/candidates/BFI33A4_credit_impulse_wf_attack/screen.md) | 9.80% | 7.05% | -7.65% | -0.71个百分点  已复盘，未入选Top10 |
-| 42. [中证500期指压力释放后增配银行](../reports/round7-fire/candidates/BFI34A2_ic_equity_risk_appetite_attack/screen.md) | 8.97% | 6.73% | -9.17% | -1.55个百分点  已复盘，未入选Top10 |
-| 43. [沪深300及上证50期指压力释放](../reports/round7-fire/candidates/BFI34A1_if_ih_hedge_pressure_release_attack/screen.md) | 8.17% | 6.93% | -10.98% | -2.35个百分点  已复盘，未入选Top10 |
-| 44. [国债曲线陡峭化与短端宽松](../reports/round7-fire/candidates/BFI33A1_curve_steepening_wf_attack/screen.md) | 7.39% | 6.68% | -9.99% | -3.13个百分点  已复盘，未入选Top10 |
-| 45. [回购融资与成交压力恢复](../reports/round7-fire/candidates/BFI33A3_repo_stress_release_wf_attack/screen.md) | 6.78% | 6.63% | -12.74% | -3.74个百分点  已复盘，未入选Top10 |
-| 46. [ETF期权恐慌缓和后重新入场](../reports/round7-fire/candidates/BFI34A3_etf_option_put_call_reentry_attack/screen.md) | 6.59% | 6.65% | -12.74% | -3.92个百分点  已复盘，未入选Top10 |
-| 47. [Shibor期限利差显示流动性缓和](../reports/round7-fire/candidates/BFI33A2_shibor_liquidity_wf_attack/screen.md) | 5.48% | 6.64% | -13.91% | -5.03个百分点  已复盘，未入选Top10 |
-| 48. [市场跌停压力缓和后增配银行](../reports/round7-fire/candidates/BFI34A4_limit_down_pressure_release_attack/screen.md) | 5.95% | 6.75% | -16.48% | -4.57个百分点  已复盘，未入选Top10 |
-| 49. [龙虎榜净买吸收后增配银行](../reports/round7-fire/candidates/BFI34A5_top_list_net_buy_absorption_attack/screen.md) | 4.61% | 6.75% | -15.39% | -5.91个百分点  已复盘，未入选Top10 |
+| 1. [已公告分红保护卖单](../reports/round7-fire/candidates/I12A5_c5_visible_dividend_order_protection/screen.md) | 10.38% | 6.68% | -5.69% | -0.14个百分点 | 入选固定Top10 |
+| 2. [防守到期后双信号续期](../reports/round7-fire/candidates/I11C5_one_month_defense_expiry_dual_signal_renewal/screen.md) | 10.37% | 6.65% | -5.69% | -0.14个百分点 | 入选固定Top10 |
+| 3. [小额交易合并与净额调仓](../reports/round7-fire/candidates/I12A2_c5_min_trade_band_netting/screen.md) | 10.38% | 6.65% | -5.70% | -0.14个百分点 | 入选固定Top10 |
+| 4. [银行仓位按剩余趋势分配](../reports/round7-fire/candidates/I13C4_bank_sleeve_residual_trend_budget/screen.md) | 10.23% | 6.46% | -5.70% | -0.29个百分点 | 入选固定Top10 |
+| 5. [银行目标分阶段调整](../reports/round7-fire/candidates/I12A3_c5_adv_participation_staged_execution/screen.md) | 10.56% | 6.61% | -5.89% | +0.05个百分点 | 入选固定Top10 |
+| 6. [债券久期与回撤预算切换](../reports/round7-fire/candidates/I12B4_duration_drawdown_budget_router/screen.md) | 10.36% | 6.65% | -5.80% | -0.16个百分点 | 入选固定Top10 |
+| 7. [融资与北向双压力续期](../reports/round7-fire/candidates/I12C2_margin_northbound_dual_pressure_renewal/screen.md) | 10.63% | 6.55% | -6.10% | +0.11个百分点 | 入选固定Top10 |
+| 8. [提款顺序风险代理与再加仓](../reports/round7-fire/candidates/I13D5_sequence_risk_guardrail_re_risk_condition/screen.md) | 10.73% | 6.68% | -6.16% | +0.21个百分点 | 入选固定Top10 |
+| 9. [融资与北向压力到期预算](../reports/round7-fire/candidates/I13C2_margin_northbound_dual_pressure_expiry_budget/screen.md) | 10.62% | 6.55% | -6.14% | +0.11个百分点 | 入选固定Top10 |
+| 10. [按现金闲置代价部署缓冲金](../reports/round7-fire/candidates/I13D2_cash_buffer_opportunity_cost_deployment/screen.md) | 10.62% | 6.55% | -6.20% | +0.10个百分点 | 入选固定Top10 |
+| 11. [银行与债券共跌时的黄金防守](../reports/round7-fire/candidates/I10P4_gold_joint_stress_short_guard/screen.md) | 10.59% | 6.57% | -6.19% | +0.08个百分点 | 已复盘，未入选Top10 |
+| 12. [北向负面状态及时到期](../reports/round7-fire/candidates/I11C3_northbound_negative_state_expiry/screen.md) | 10.47% | 6.55% | -6.14% | -0.05个百分点 | 已复盘，未入选Top10 |
+| 13. [宏观融资压力下限制银行仓位](../reports/round7-fire/candidates/I13C1_macro_funding_stress_drawdown_cap/screen.md) | 10.51% | 6.47% | -6.19% | -0.01个百分点 | 已复盘，未入选Top10 |
+| 14. [有收益余量才降低波动](../reports/round7-fire/candidates/I10P5_return_floor_vol_target/screen.md) | 10.48% | 6.47% | -6.17% | -0.04个百分点 | 已复盘，未入选Top10 |
+| 15. [银行中度回撤后确认恢复再加仓](../reports/round7-fire/candidates/I10P2_bank_drawdown_recovery_budget/screen.md) | 10.47% | 6.61% | -6.18% | -0.04个百分点 | 已复盘，未入选Top10 |
+| 16. [曲线与久期回撤控制债券风险](../reports/round7-fire/candidates/I13B3_yield_curve_duration_drawdown_state/screen.md) | 10.53% | 6.55% | -6.26% | +0.01个百分点 | 已复盘，未入选Top10 |
+| 17. [融资压力消退后分步恢复仓位](../reports/round7-fire/candidates/I11C2_margin_pressure_decay_release_ladder/screen.md) | 10.38% | 6.57% | -6.20% | -0.14个百分点 | 已复盘，未入选Top10 |
+| 18. [银行收益不足以补偿风险时转票息](../reports/round7-fire/candidates/I11A5_cash_bond_carry_vol_budget_exchange/screen.md) | 10.47% | 6.43% | -6.28% | -0.05个百分点 | 已复盘，未入选Top10 |
+| 19. [低估值高股息时增加新资金预算](../reports/round7-fire/candidates/I13D3_monthly_contribution_valuation_accelerator/screen.md) | 11.37% | 7.16% | -6.86% | +0.85个百分点 | 已复盘，未入选Top10 |
+| 20. [四资产边际收益风险调仓](../reports/round7-fire/candidates/I10P1_four_asset_marginal_sharpe_band/screen.md) | 9.55% | 6.08% | -5.81% | -0.97个百分点 | 已复盘，未入选Top10 |
+| 21. [用已公告待到账分红桥接现金](../reports/round7-fire/candidates/I11A3_bank_dividend_pending_cash_bridge/screen.md) | 10.76% | 6.68% | -6.61% | +0.24个百分点 | 已复盘，未入选Top10 |
+| 22. [公开银行信息冲击后小幅防守](../reports/round7-fire/candidates/I13C5_post_published_bank_fact_shock_state/screen.md) | 10.37% | 6.48% | -6.40% | -0.15个百分点 | 已复盘，未入选Top10 |
+| 23. [除息后价格恢复即解除禁入](../reports/round7-fire/candidates/I11C1_exdiv_veto_rebound_release/screen.md) | 10.02% | 6.61% | -6.24% | -0.49个百分点 | 已复盘，未入选Top10 |
+| 24. [正动量低相关恒生ETF仓位](../reports/round7-fire/candidates/I15E4_hangseng_low_corr_growth_sleeve/screen.md) | 10.40% | 6.53% | -6.48% | -0.12个百分点 | 已复盘，未入选Top10 |
+| 25. [上涨广度确认后允许银行加仓](../reports/round7-fire/candidates/I10C1_bank_breadth_add_permission/screen.md) | 10.81% | 6.89% | -6.74% | +0.29个百分点 | 已复盘，未入选Top10 |
+| 26. [大跌后用上涨广度确认重新入场](../reports/round7-fire/candidates/I14D2_drawdown_reentry_breadth_confirmation/screen.md) | 10.78% | 6.85% | -6.73% | +0.26个百分点 | 已复盘，未入选Top10 |
+| 27. [分散失效时降低银行预算](../reports/round7-fire/candidates/I13C3_cross_asset_vol_corr_state/screen.md) | 10.50% | 6.53% | -6.56% | -0.02个百分点 | 已复盘，未入选Top10 |
+| 28. [按税后收入与风险比配置](../reports/round7-fire/candidates/I13D4_income_risk_contribution_allocator/screen.md) | 10.83% | 6.69% | -6.77% | +0.32个百分点 | 已复盘，未入选Top10 |
+| 29. [削减股息风险后的股息估值评分](../reports/round7-fire/candidates/I9C3_dividend_stability_posterior_shrinkage/screen.md) | 10.40% | 6.80% | -6.57% | -0.11个百分点 | 已复盘，未入选Top10 |
+| 30. [PMI订单与库存恢复时增配银行](../reports/round7-fire/candidates/BFI33A5_pmi_inventory_cycle_wf_attack/screen.md) | 10.27% | 6.72% | -6.56% | -0.25个百分点 | 已复盘，未入选Top10 |
+| 31. [股息与持续支付能力双重筛选](../reports/round7-fire/candidates/I14B3_dividend_yield_sustainability_double_gate/screen.md) | 10.29% | 6.53% | -6.68% | -0.23个百分点 | 已复盘，未入选Top10 |
+| 32. [财报前谨慎买入与公布后放行](../reports/round7-fire/candidates/I11C4_report_calendar_post_release/screen.md) | 9.90% | 6.49% | -6.43% | -0.62个百分点 | 已复盘，未入选Top10 |
+| 33. [按FIRE收入缺口分配风险](../reports/round7-fire/candidates/I13D1_required_return_gap_risk_budget_router/screen.md) | 9.72% | 5.95% | -6.32% | -0.80个百分点 | 已复盘，未入选Top10 |
+| 34. [用证券ETF分担个股压力](../reports/round7-fire/candidates/I15E2_bank_etf_capacity_valve/screen.md) | 10.46% | 6.52% | -6.83% | -0.06个百分点 | 已复盘，未入选Top10 |
+| 35. [只缩放主动仓位的波动控制](../reports/round7-fire/candidates/I14D4_active_overlay_vol_target/screen.md) | 10.30% | 6.47% | -6.76% | -0.21个百分点 | 已复盘，未入选Top10 |
+| 36. [财报信息确认质量配置](../reports/round7-fire/candidates/I14B5_report_revision_quality_confirmation/screen.md) | 9.99% | 6.50% | -6.67% | -0.53个百分点 | 已复盘，未入选Top10 |
+| 37. [质量估值组合挑选银行](../reports/round7-fire/candidates/I14B1_pit_quality_valuation_bank_allocator/screen.md) | 10.20% | 6.56% | -6.83% | -0.32个百分点 | 已复盘，未入选Top10 |
+| 38. [边际夏普与融资压力决定银行比例](../reports/round7-fire/candidates/I9A2_a1_a5_margin_marginal_sharpe_budget/screen.md) | 10.28% | 6.47% | -6.97% | -0.24个百分点 | 已复盘，未入选Top10 |
+| 39. [股息估值质量动量联合评分](../reports/round7-fire/candidates/I9C1_quality_value_dividend_barbell/screen.md) | 10.04% | 6.76% | -6.90% | -0.48个百分点 | 已复盘，未入选Top10 |
+| 40. [盈利修正只用于剔除弱银行](../reports/round7-fire/candidates/I9C4_report_revision_as_veto_not_alpha/screen.md) | 9.97% | 6.57% | -7.08% | -0.54个百分点 | 已复盘，未入选Top10 |
+| 41. [信用扩张与PMI确认后增配银行](../reports/round7-fire/candidates/BFI33A4_credit_impulse_wf_attack/screen.md) | 9.80% | 7.05% | -7.65% | -0.71个百分点 | 已复盘，未入选Top10 |
+| 42. [中证500期指压力释放后增配银行](../reports/round7-fire/candidates/BFI34A2_ic_equity_risk_appetite_attack/screen.md) | 8.97% | 6.73% | -9.17% | -1.55个百分点 | 已复盘，未入选Top10 |
+| 43. [沪深300及上证50期指压力释放](../reports/round7-fire/candidates/BFI34A1_if_ih_hedge_pressure_release_attack/screen.md) | 8.17% | 6.93% | -10.98% | -2.35个百分点 | 已复盘，未入选Top10 |
+| 44. [国债曲线陡峭化与短端宽松](../reports/round7-fire/candidates/BFI33A1_curve_steepening_wf_attack/screen.md) | 7.39% | 6.68% | -9.99% | -3.13个百分点 | 已复盘，未入选Top10 |
+| 45. [回购融资与成交压力恢复](../reports/round7-fire/candidates/BFI33A3_repo_stress_release_wf_attack/screen.md) | 6.78% | 6.63% | -12.74% | -3.74个百分点 | 已复盘，未入选Top10 |
+| 46. [ETF期权恐慌缓和后重新入场](../reports/round7-fire/candidates/BFI34A3_etf_option_put_call_reentry_attack/screen.md) | 6.59% | 6.65% | -12.74% | -3.92个百分点 | 已复盘，未入选Top10 |
+| 47. [Shibor期限利差显示流动性缓和](../reports/round7-fire/candidates/BFI33A2_shibor_liquidity_wf_attack/screen.md) | 5.48% | 6.64% | -13.91% | -5.03个百分点 | 已复盘，未入选Top10 |
+| 48. [市场跌停压力缓和后增配银行](../reports/round7-fire/candidates/BFI34A4_limit_down_pressure_release_attack/screen.md) | 5.95% | 6.75% | -16.48% | -4.57个百分点 | 已复盘，未入选Top10 |
+| 49. [龙虎榜净买吸收后增配银行](../reports/round7-fire/candidates/BFI34A5_top_list_net_buy_absorption_attack/screen.md) | 4.61% | 6.75% | -15.39% | -5.91个百分点 | 已复盘，未入选Top10 |
 
 筛选复盘整改已完成：49项均补具体中文规则，弱结果同样分析。例如“龙虎榜净买吸收后增配银行”账户总成本38.84万元，较Base多35.53万元、成交多4370笔，年化落后5.91个百分点、回撤幅度多9.40个百分点；实际高换手和费用拖累明确保留，不声称已单独识别因果。“银行目标分阶段调整”按原代码解释为银行内部个股配置先截在旧值±5个百分点再归一化、资产类别目标每次调整目标差的一半；这不保证最终账户每只股票的权重变化都不超过5个百分点，避免旧名称中的ADV字样误导。首版笼统报告已先归档，修订没有重跑账户。
 
