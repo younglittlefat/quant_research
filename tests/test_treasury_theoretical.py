@@ -1,16 +1,20 @@
 """Independent economic fixtures for the explicitly theoretical Treasury reference."""
 from copy import deepcopy
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from quant_research.core.audit import audit_cash_account
+from quant_research.adapters.storage import RunStore
 from quant_research.core.experiment import EvidenceError
+from quant_research.core.experiment import canonical_hash
 from quant_research.core.source_audit import cash_sources
 from quant_research.markets.book import CashMarket
 from quant_research.markets.cash_account import replay
 from quant_research.markets.trading_units import BOARD
+from quant_research.runner import account_identity, execute_account
 
 
 CODE = '511010.SH'
@@ -182,3 +186,40 @@ def test_static_initial_allocation_delay_changes_formation_clock_not_buy_day():
     assert a.trade_date == b.trade_date == market.calendar[2]
     assert a.formation == market.calendar[1] and b.formation == market.calendar[0]
     pd.testing.assert_frame_equal(ordinary['daily_equity'], delayed['daily_equity'], check_exact=True)
+
+
+def test_theoretical_adapter_saved_account_can_be_reused_with_theoretical_audit(tmp_path, monkeypatch):
+    from quant_research.lanes.treasury_reference import TheoreticalTreasuryReference
+
+    market = fixture_market(dividend=True)
+
+    class FixtureContext:
+        def capital_for(self, _):
+            return 1_000_000.
+
+        def snapshot(self, _):
+            return SimpleNamespace(identity='fixture-native-treasury-market')
+
+        def get(self, *_):
+            return market
+
+    adapter = TheoreticalTreasuryReference(FixtureContext(), start=str(market.calendar[2].date()),
+        end=str(market.calendar[-1].date()), definition_sha256='a'*64)
+    targets, details = adapter.base_targets()
+    scenario = dict(cost=1., delay=1, withdrawal=False)
+    identity = account_identity(adapter, targets, details, **scenario, computation_files={'fixture': 'b'*64})
+    assert identity['execution_session']['strategy_id'] == '511010_theoretical_initial_buy_hold_v1'
+    assert identity['execution_session']['definition_sha256'] == 'a'*64
+    assert identity['execution_session']['liquidity_mode'] == THEORY
+    assert identity['execution_session']['executable'] is False
+    aid = canonical_hash(identity)
+    store = RunStore(tmp_path)
+    first, ref = execute_account(adapter, store, store, aid, identity, targets, details, **scenario)
+
+    def must_not_replay(*args, **kwargs):
+        raise AssertionError('A complete identical account must be read and audited, not replayed.')
+
+    monkeypatch.setattr(adapter, 'replay', must_not_replay)
+    restored, reused_ref = execute_account(adapter, store, store, aid, identity, targets, details, **scenario)
+    assert reused_ref['account_id'] == ref['account_id'] == aid
+    pd.testing.assert_frame_equal(first['daily_equity'], restored['daily_equity'], check_exact=True)
