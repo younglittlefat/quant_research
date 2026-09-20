@@ -223,3 +223,34 @@ def test_theoretical_adapter_saved_account_can_be_reused_with_theoretical_audit(
     restored, reused_ref = execute_account(adapter, store, store, aid, identity, targets, details, **scenario)
     assert reused_ref['account_id'] == ref['account_id'] == aid
     pd.testing.assert_frame_equal(first['daily_equity'], restored['daily_equity'], check_exact=True)
+
+
+def test_old_accounts_cannot_be_relabelled_as_a_theoretical_reference(tmp_path):
+    from quant_research.adapters.storage import read_json, write_json
+    from quant_research.continuity import reference_delivery, session
+    from test_reference_delivery import make_matrix, register
+    from test_round_delivery import native_round, run_candidate
+
+    ledger, dates = native_round(tmp_path)
+    run_candidate(ledger, dates, 0)
+    folder, plan, result = make_matrix(ledger)
+    register(ledger, folder, result, 'original')
+    body, _, _ = session.load_session(ledger)
+    state = ledger.status()['state']
+    assert reference_delivery.progress(body, state, tmp_path)[0]['ready']
+    # Keep the actual account IDs and target tables, but claim a new policy.
+    # It must fail even though all ordinary account and target checks pass.
+    definition = read_json(folder/'definition.json')
+    definition['liquidity_mode'] = THEORY
+    write_json(folder/'theory-definition.json', definition)
+    plan['strategies'][0]['definition_ref'] = session.reference(folder/'theory-definition.json')
+    write_json(folder/'theory-plan.json', plan)
+    plan_ref = session.reference(folder/'theory-plan.json')
+    state['versions'][state['active_version']]['mandate']['reference_matrix_ref'] = plan_ref
+    result['plan_sha256'] = plan_ref['sha256']
+    write_json(folder/'theory-result.json', result)
+    body['deliveries'][-1]['result_ref'] = session.reference(folder/'theory-result.json')
+    observed, _ = reference_delivery.progress(body, state, tmp_path)
+    assert not observed['ready'] and observed['completed'] == 0
+    assert len(observed['errors']) == 2
+    assert all('liquidity policy' in row['reason'] for row in observed['errors'])
