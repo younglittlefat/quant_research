@@ -1,6 +1,6 @@
 # Round7优化需求：补齐FIRE对照口径和剩余历史证据
 
-状态：2026-09-20，**R7-2、R7-3、R7-4已通过独立验收；R7-1待国债基准口径选择，整体未完成；main收尾恢复中。本轮不写Round8、不修改生产**。原待审版及入口文件已按原字节归档，见[启动回执](../reports/research-efficiency-round7/receipts/start.json)。Round6已交付两条lane各5候选与100%经济复盘，但FIRE长期参考集仍未全部完成。研究与归档证据见[Round6第7节](research-efficiency-round6-requirements.md#7-round6实施与验收进展持续更新)及相应回执。
+状态：2026-09-20，**R7-2、R7-3、R7-4已通过独立验收；R7-1待国债基准口径选择，整体未完成；main接回及撤销后回读全部通过。本轮不写Round8、不修改生产**。原待审版及入口文件已按原字节归档，见[启动回执](../reports/research-efficiency-round7/receipts/start.json)。Round6已交付两条lane各5候选与100%经济复盘，但FIRE长期参考集仍未全部完成。研究与归档证据见[Round6第7节](research-efficiency-round6-requirements.md#7-round6实施与验收进展持续更新)及相应回执。
 
 ## 1. 背景与目标
 
@@ -255,7 +255,7 @@ NAS归档包`34a7d616c9cb92dd254a7420763bbf3ce3ad02e5ebadf92a8737b7937911fca4`�
 
 固定的10个历史策略各完成26个cohort×6情景，共**1560/1560完整比较、1560/1560经济复盘**，名单全程未换；回放实际耗时3628.39秒。10个共同筛选账户按相同身份复用，新增矩阵计算1550个。49个筛选账户加1560个矩阵格共1609条引用，去重为1599个账户身份；这些历史参考不增加原任务5个新候选的计数。
 
-全部cohort采用100万元独立空仓起账，正常费用10bps、压力费用20bps，延迟情景T+2，其余T+1，真实整手与1%此前ADV20容量不变。原21种范围全部保留，新增5种范围；共同筛选窗的10项结果已在4.4节列出。下面补上延长全窗和2026年至今，并列出跨26个正常情景的现象。具体日期、逐格费用/延迟/提款结果及六项复盘见[完整汇总](../reports/round7-fire/matrix-summary.md)和每个策略的matrix.md。全部复盘、NAS异目录回读及独立总验收已通过；父任务进行main收尾恢复。
+全部cohort采用100万元独立空仓起账，正常费用10bps、压力费用20bps，延迟情景T+2，其余T+1，真实整手与1%此前ADV20容量不变。原21种范围全部保留，新增5种范围；共同筛选窗的10项结果已在4.4节列出。下面补上延长全窗和2026年至今，并列出跨26个正常情景的现象。具体日期、逐格费用/延迟/提款结果及六项复盘见[完整汇总](../reports/round7-fire/matrix-summary.md)和每个策略的matrix.md。全部复盘、NAS异目录回读及独立总验收已通过；父任务main接回和撤销后完整回读也已通过。
 
 差值单位为百分点；极小的负差保留三位小数，避免四舍五入显示为负零。
 
@@ -323,7 +323,7 @@ NAS归档包`34a7d616c9cb92dd254a7420763bbf3ce3ad02e5ebadf92a8737b7937911fca4`�
 
 父任务已从main按真实中央记录核对1812/1872及全部已完成复盘，并只读准备原研究Base：100万元、969交易日、12855目标行；见[撤销前回读](../reports/research-efficiency-round7/receipts/fire-before-retirement.json)。原研究Base与长期参考矩阵分别保留各自已冻结的输入，未为了统一目录而改账户。原任务ID、开始时间和主时钟未变。
 
-归档、异目录回读及main准备通过后，本轮三个worktree均已撤销登记；目录保全到`D:/quant-research-cleanup/20260920/round7/`，分支保留。历史目录的撤销后核查见4.3；[FIRE/QA目录映射](../reports/research-efficiency-round7/receipts/fire-qa-retirement.json)记录另外两个目录。QA撤销后再次核对593个归档文件及原工程fixture，5/5/5和参考2/2仍通过，见[QA撤销后回读](../reports/research-efficiency-round7/receipts/qa-after-retirement.json)。FIRE撤销后完整检查仍在进行，未将该项提前标为通过。第三轮既有依赖worktree保留。
+归档、异目录回读及main准备通过后，本轮三个worktree均已撤销登记；目录保全到`D:/quant-research-cleanup/20260920/round7/`，分支保留。历史目录的撤销后核查见4.3；[FIRE/QA目录映射](../reports/research-efficiency-round7/receipts/fire-qa-retirement.json)记录另外两个目录。QA撤销后再次核对593个归档文件及原工程fixture，5/5/5和参考2/2仍通过，见[QA撤销后回读](../reports/research-efficiency-round7/receipts/qa-after-retirement.json)。[FIRE撤销后完整回读](../reports/research-efficiency-round7/receipts/fire-after-retirement.json)也通过：1812个参考账户及1812份复盘可读，只有原国债60缺格，无校验错误；原Base仍可准备，主时钟和经济状态未变。第三轮既有依赖worktree保留。
 
 迁移时发现原路径和新路径同时加入计时索引会重复累计耗时；已在保全原链接文件的基础上，仅对main可写投影映射与去重。12份worker日志迁移后合计15个有效链接，无缺失，主时钟SHA不变，见[计时映射回执](../reports/research-efficiency-round7/receipts/fire-log-mapping.json)。原并发中断遗留阶段的实际结束时刻未知，继续保留未知，不补造时长；未改变公共计时器。
 
@@ -334,3 +334,5 @@ R7-2历史Top10、R7-3整体结束检查、R7-4历史缺口调查已完成。历
 **Round7整体仍未完成：R7-1需要用户选择国债基准口径。**若选择理论期初买持，只对该机会成本基准取消成交容量限制，保留原价、整手、费用和分红；若选择可执行买持，则保留1%容量、按预登记规则分批建仓。选定后明确修订基准合同及身份，完成全部26×6计算和复盘，旧96个结果与60个失败仍保存，不能将旧96个直接改称新口径结果。只实现选定的一套，实际策略容量不放宽；原任务继续，已经有效的Base和Top10不重跑。
 
 其余验收未发现必须追加开发的未达项。生产策略、调度和真实账户均未改变，正式替代为0；本轮没有新增Round8文档。
+
+父任务合并材料、工程测试、最终状态和收尾计时统一归档，回执入口为[最终归档回执](../reports/research-efficiency-round7/receipts/final-archive.json)。
