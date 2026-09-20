@@ -1,6 +1,6 @@
 # Round7优化需求：补齐FIRE对照口径和剩余历史证据
 
-状态：2026-09-20，**R7-2、R7-3、R7-4已通过独立验收；R7-1待国债基准口径选择，整体未完成；main接回及撤销后回读全部通过。本轮不写Round8、不修改生产**。原待审版及入口文件已按原字节归档，见[启动回执](../reports/research-efficiency-round7/receipts/start.json)。Round6已交付两条lane各5候选与100%经济复盘，但FIRE长期参考集仍未全部完成。研究与归档证据见[Round6第7节](research-efficiency-round6-requirements.md#7-round6实施与验收进展持续更新)及相应回执。
+状态：2026-09-21，**Round7已完成并正式结案：理论国债156格新算，完整参考1872/1872、经济复盘100%、整体ready=true；R7-1至R7-4均已按验收范围完成，最终回执见第5节。本轮不写Round8、不修改生产**。历史调查仍保留2份不可恢复AER原件，不能称全部历史原件已找回。原待审版及入口文件已按原字节归档，见[启动回执](../reports/research-efficiency-round7/receipts/start.json)；本次续办前版本再次保全，见[续办入口回执](../reports/round7-treasury/receipts/entry.json)。Round6已交付两条lane各5候选与100%经济复盘，但FIRE长期参考集当时仍未全部完成。研究与归档证据见[Round6第7节](research-efficiency-round6-requirements.md#7-round6实施与验收进展持续更新)及相应回执。
 
 ## 1. 背景与目标
 
@@ -18,9 +18,9 @@ Round6随后实际执行了选定的511010全部26个cohort、每个6种情景�
 
 **目标**：提供用户所要的“钱全部投入国债ETF后会怎样”对照，同时让可成交策略的比较口径可辨识、可重复。国债ETF仍有价格波动和回撤，报告称“国债ETF买持基准”，不把收益写成保证无风险。
 
-**改哪里**：FIRE专用对照计划，复用`tools/research/round6-fire/`的既有矩阵逻辑，在`tools/research/round7-fire/`保存本轮执行与复盘脚本，保留旧冻结版本；`src/quant_research/lanes/fire_reference.py`仅在既有基准角色不足时作局部调整；公共执行默认不变。
+**改哪里**：FIRE专用对照计划复用既有矩阵；此次选定口径的脚本在`tools/research/round7-treasury/`，保留原`round6-fire/`及`round7-fire/`冻结版本。新增`lanes/treasury_reference.py`专用适配器，在`markets/cash_account.py`及`core/source_audit.py`加显式理论口径，公共执行默认不变；`continuity/reference_delivery.py`核对实际身份与容量口径。
 
-**具体怎么改（待审口径）**：先保留当前真实容量失败。建议由用户选择一种基准口径后再实施：如优先回答“期初把钱全部投国债会怎样”，采用只用于机会成本比较的理论买持基准，保留真实原价、整手、费用与现金分红，明确不施加成交容量；如优先真实可成交，则采用预登记分批建仓的买持基准，明确不是期初一次买满。只实现选定的一种，不预建两套账户；理论结果不能自动填补原12身份矩阵的可执行交付门，也不能成为策略可成交的证据。
+**具体怎么改（已选定）**：用户选择理论期初全买。保留原96成功/60失败，新增独立理论国债参考身份，显式修改参考合同后重算全部156格。普通场景首日以全本金扣费后买最大整手、分红留现金；提款压力场景沿用8%储备。该参考所有成交不施加ADV容量，其他实际策略仍按原1%容量。只实现选定口径，不新增分批版本。理论结果在授权后的矩阵中只承担机会成本参考角色，不成为策略可成交证据。代码与完整口径见第5节和[用户选择记录](../reports/round7-treasury/authorization.md)。
 
 **验收**：用户选定并明确更新对照合同后，全部规定周期完成选定口径的真实计算及复盘；基准身份与费用/容量口径写入账户和对照清单。“只有未完成原因”只算诊断交付，不能算原对照集达标。此项涉及原需求取舍，审阅选择前不放宽容量执行。
 
@@ -336,3 +336,99 @@ R7-2历史Top10、R7-3整体结束检查、R7-4历史缺口调查已完成。历
 其余验收未发现必须追加开发的未达项。生产策略、调度和真实账户均未改变，正式替代为0；本轮没有新增Round8文档。
 
 父任务合并材料、工程测试、最终状态和收尾计时统一归档，回执入口为[最终归档回执](../reports/research-efficiency-round7/receipts/final-archive.json)。
+
+## 5. 用户选定理论期初全买后的完成尾部
+
+本节为第4节“等待选择”检查点的后续。用户已明确选择，旧检查点、96个旧国债成功账户和60个失败记录原样保留。
+
+### 5.1 范围、代码与进展
+
+- 沿用原任务和计时，未新开FIRE研究或重算五候选。新身份 `511010_theoretical_initial_buy_hold_v1`，全部26周期×6场景先冻结，再计算。每日Base156和Top10的1560格从旧计划逐字继承身份，不以改动后的代码重新推算旧ID。
+- `markets/cash_account.py`、`core/source_audit.py`增加显式理论国债口径，默认仍1% ADV20；理论口径拒绝其他证券，保留真实价格、成交额字段、整手、费用、分红、可售时点和现金账。`lanes/treasury_reference.py`仅实现选定的国债政策，包括缓存回读时的同口径审计。
+- `continuity/reference_delivery.py`对声明容量口径的参考，要求实际账户策略、定义SHA、容量口径和审计明确匹配，阻止把旧账户改名冒充新口径。
+- 一次性续办脚本在 `tools/research/round7-treasury/`；报告在 `reports/round7-treasury/`，大账户和计划在 `artifacts/round7-treasury/`及NAS，继续使用既有task-delivery/closeout，不增加账本。
+- 第一批相关测试19项通过，覆盖隔离的理论容量、默认行为、旧账户改名拒绝和公共参考结束检查。独立subagent正在自己的worktree验收，结束前补正式测试、回测、经济复盘及归档回执。
+
+普通场景以100万元首日买入扣费后可买的最大整手，余款及现金分红保留；提款场景保留8万元储备、其余首日买入，首年提4万元并每年增长2%。这两个情景明确区分，后者不声称全部本金入市。T+2保留原信息时点规则，静态买持仍在首日执行，不是延后一天入市。
+
+### 5.2 新国债156格的回测与经济复盘
+
+全部156账户已经完成，156/156经济复盘。普通场景只有首日一次买入，分红留现金；提款场景后续只因支出和补储备卖出。各场景均无未满足提款。国债价格有涨跌，理论参考不等于保本或保证利率。
+
+下面列出全部26个独立起账cohort的普通情景。包括原5万元研究的所有21个时间范围（12个原独立范围、9个原年度/开发/验证切片改为独立百万账户），以及5个新增窗口。窗口重叠，不能把26个当作独立统计样本。6情景完整表、费用、提款和同条件差值见[国债逐账户复盘](../reports/round7-treasury/candidates/511010_theoretical_initial_buy_hold_v1/theoretical-comparison.md)。
+
+| Cohort起止 | 交易日 | 国债年化收益 | 波动 | 最大回撤 | 相对每日Base年化差 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2019-01-02—2019-12-31 | 244 | 2.77% | 1.66% | -1.09% | -6.79pp |
+| 2019-01-02—2022-12-30 | 972 | 2.63% | 2.35% | -4.89% | -0.75pp |
+| 2019-01-02—2023-12-29 | 1214 | 2.79% | 2.18% | -4.89% | -2.64pp |
+| 2019-01-02—2025-12-31 | 1699 | 2.95% | 2.03% | -4.89% | -7.56pp |
+| 2019-04-01—2024-03-29 | 1214 | 2.99% | 2.17% | -4.90% | -3.49pp |
+| 2019-07-01—2024-06-28 | 1213 | 3.28% | 2.16% | -4.90% | -3.42pp |
+| 2019-10-08—2024-09-30 | 1212 | 3.18% | 2.18% | -4.90% | -4.66pp |
+| 2020-01-02—2020-12-31 | 243 | 1.37% | 3.62% | -4.89% | +2.37pp |
+| 2020-01-02—2024-12-31 | 1212 | 3.47% | 2.19% | -4.89% | -5.41pp |
+| 2020-03-02—2025-12-31 | 1419 | 2.72% | 1.91% | -4.87% | -8.47pp |
+| 2020-04-01—2025-03-31 | 1211 | 2.68% | 1.96% | -4.92% | -7.74pp |
+| 2020-07-01—2025-06-30 | 1212 | 3.07% | 1.75% | -1.84% | -7.90pp |
+| 2020-10-09—2025-09-30 | 1212 | 3.31% | 1.64% | -1.54% | -7.90pp |
+| 2021-01-04—2021-12-31 | 243 | 4.45% | 1.69% | -0.77% | +4.53pp |
+| 2021-01-04—2025-12-31 | 1212 | 3.35% | 1.61% | -1.55% | -9.73pp |
+| 2022-01-04—2022-12-30 | 242 | 2.10% | 1.83% | -1.21% | -2.79pp |
+| 2022-01-04—2025-12-31 | 969 | 3.08% | 1.60% | -1.56% | -13.57pp |
+| 2023-01-03—2023-12-29 | 242 | 3.27% | 1.31% | -0.96% | -10.57pp |
+| 2023-01-03—2025-12-31 | 727 | 3.34% | 1.51% | -1.55% | -17.41pp |
+| 2024-01-02—2024-12-31 | 242 | 5.95% | 1.73% | -0.86% | -23.02pp |
+| 2025-01-02—2025-12-31 | 243 | 0.51% | 1.43% | -1.54% | -18.91pp |
+| 2019-01-02—2026-09-18 | 1873 | 2.92% | 1.94% | -4.89% | -7.14pp |
+| 2026-01-05—2026-09-18 | 174 | 2.53% | 0.72% | -0.32% | -2.72pp |
+| 2025-09-18—2026-09-18 | 243 | 2.20% | 0.78% | -0.38% | -9.87pp |
+| 2023-09-18—2026-09-18 | 728 | 3.20% | 1.42% | -1.54% | -14.59pp |
+| 2021-09-22—2026-09-18 | 1211 | 3.12% | 1.49% | -1.56% | -10.91pp |
+
+经济结论：延长全周期普通场景（2019-01-02—2026-09-18、1873日），国债期末账户1,238,670.78元，年化2.92%，波动1.94%，最大回撤-4.89%。对应提款场景累计提款331,831.91元，期末账户849,545.45元，含提款总财富1,181,377.36元，未满足提款0.00元。提款支出不是投资亏损，两个财富口径分列。
+
+旧容量允许买满的96格在新口径下经济指标恰好相同，但全部是新身份真实计算；旧容量失败的60格首单确实超过旧1%上限，不能反过来声称原真实容量问题已解决。
+
+### 5.3 每日Base和固定Top10相对新国债的结果
+
+11个既有策略共1716账户与原账户SHA完全一致。本次逐格补充与新理论国债的比较，原六项复盘及原报告保留。下表统一使用延长全周期普通场景；全26×6明细从策略名进入。理论国债无容量上限，真实策略仍有上限，因此收益差只是机会成本对照。
+
+| 策略 | 年化收益 | 波动 | 最大回撤 | 相对每日Base年化差 | 相对理论国债年化差 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [511010国债ETF理论期初买持](../reports/round7-treasury/candidates/511010_theoretical_initial_buy_hold_v1/theoretical-comparison.md) | 2.92% | 1.94% | -4.89% | -7.14pp | +0.00pp |
+| [当前每日部署Base](../reports/round7-treasury/candidates/bank_fire_i9a3_exdiv_reentry_margin_veto/theoretical-comparison.md) | 10.06% | 6.82% | -5.99% | +0.00pp | +7.14pp |
+| [防守到期后双信号续期](../reports/round7-treasury/candidates/I11C5_one_month_defense_expiry_dual_signal_renewal/theoretical-comparison.md) | 10.05% | 6.95% | -5.69% | -0.01pp | +7.13pp |
+| [小额交易合并与净额调仓](../reports/round7-treasury/candidates/I12A2_c5_min_trade_band_netting/theoretical-comparison.md) | 10.05% | 6.95% | -5.70% | -0.01pp | +7.13pp |
+| [银行目标分阶段调整](../reports/round7-treasury/candidates/I12A3_c5_adv_participation_staged_execution/theoretical-comparison.md) | 10.06% | 6.91% | -5.89% | -0.00pp | +7.14pp |
+| [已公告分红保护卖单](../reports/round7-treasury/candidates/I12A5_c5_visible_dividend_order_protection/theoretical-comparison.md) | 10.06% | 6.97% | -5.69% | -0.00pp | +7.14pp |
+| [债券久期与回撤预算切换](../reports/round7-treasury/candidates/I12B4_duration_drawdown_budget_router/theoretical-comparison.md) | 10.04% | 6.94% | -5.80% | -0.03pp | +7.11pp |
+| [融资与北向双压力续期](../reports/round7-treasury/candidates/I12C2_margin_northbound_dual_pressure_renewal/theoretical-comparison.md) | 10.15% | 6.88% | -6.10% | +0.09pp | +7.23pp |
+| [融资与北向压力到期预算](../reports/round7-treasury/candidates/I13C2_margin_northbound_dual_pressure_expiry_budget/theoretical-comparison.md) | 10.14% | 6.88% | -6.14% | +0.08pp | +7.22pp |
+| [银行仓位按剩余趋势分配](../reports/round7-treasury/candidates/I13C4_bank_sleeve_residual_trend_budget/theoretical-comparison.md) | 9.71% | 6.83% | -6.06% | -0.35pp | +6.79pp |
+| [按现金闲置代价部署缓冲金](../reports/round7-treasury/candidates/I13D2_cash_buffer_opportunity_cost_deployment/theoretical-comparison.md) | 10.14% | 6.88% | -6.20% | +0.08pp | +7.22pp |
+| [提款顺序风险代理与再加仓](../reports/round7-treasury/candidates/I13D5_sequence_risk_guardrail_re_risk_condition/theoretical-comparison.md) | 10.20% | 7.02% | -6.16% | +0.13pp | +7.27pp |
+
+经济结论：相对国债的较高收益同时带来更高波动和回撤，不能只看收益就宣布替代。Top10仍是原68策略池中49个完整账户按冻结Calmar/Sharpe/成本筛选的历史参考，19个来源受阻策略继续保留失败；新国债结果没有改变名单。原研究五候选已经5/5且100%经济复盘，本次156/1716参考账户均不凑五候选。正式替代仍为0。
+
+### 5.4 独立验收、修复与完成检查
+
+独立subagent `round7_treasury_qa`在独立worktree完成13项fixture，逐一检查新156真实账户，以及全部1872经济复盘的身份和同cohort比较。新156的开盘价、整手最大可买、实际ADV留存、费用/分红、现金、持仓损益、年度切片、提款和原96不混用全部通过；旧1716计划cell、策略定义及账户SHA不变，原60失败也有真实新算证据。
+
+主工作区最终36项相关测试通过，包含上述13项独立fixture，不能与19项初测相加。此前公共86项是上一阶段不同快照的基线，保留原回执。此次错误与处理：批量脚本缓存校验漏传identity，导致代表账户的复用入口报错；155个并行新账户已完整落盘，修复后逐文件校验156成功账户并复用，没有重算或删掉失败证据。一次测试命令引用不存在的测试文件，实际执行0项；随后按真实文件清单完成36项，原错误记录保留。
+
+[测试与代码SHA](../reports/round7-treasury/receipts/tests.json)、[新参考复盘索引](../reports/round7-treasury/receipts/reviews.json)、[独立验收结论](../reports/round7-treasury-qa/README.md)及[独立归档回执](../reports/round7-treasury-qa/receipt.json)。
+
+### 5.5 正式完成、归档与接手
+
+原FIRE任务 `research-45483c7bfbbf429a84db1d2fe63ee8b1` 已在中心正式 `completed`。实际公共结束门返回 N=M=R=5、经济复盘率1.0，研究子项、参考集和整体ready均为true；参考planned=completed=reviewed=1872，缺格和errors均为空。这里使用真实closeout结束检查及归档发布，不是手填完成计数。见[正式结案回执](../reports/round7-treasury/receipts/closeout.json)。
+
+结案结果SHA为 `f723845ba5bdc7a7cc098abebb4dc376b18301c824c389d0fe03fcfd49116842`，MySQL正式发布revision为 `33e77c8452273409ffe997ff0e18467342467d7f7abd3c2536b76ae2cc0dbb01`。原开始时间 `2026-09-19T14:49:15.135819+00:00` 与原时钟均保留；旧中断留下的未关闭计时段和子agent计时开始前的阅读耗时仍标未知，交付完成不代表这些历史计时缺口已补齐。正式结束门及逐文件NAS归档尾部合计约31分钟，未因此跳过核验或重复回测。
+
+新国债原件及复盘包 `7ab66c77fd3253c238aa0fa8cc72da52a9bcd61825bf846fce27eabbb5037f2c` 共1856文件，156个完整账户均从另一目录回读通过；旧Base和Top10继续由原归档及同SHA位置映射取回。见[账户归档回执](../reports/round7-treasury/receipts/artifact-archive.json)。独立QA的25个artifact文件和1个报告也从NAS异目录逐SHA回读，撤销原工作区后再次验证成功。
+
+本次唯一新增验收worktree `D:/git/quant-research-r7-treasury-qa` 已移至 `D:/quant-research-cleanup/20260920/round7/quant-research-r7-treasury-qa` 保全，Git登记已撤销；QA日志以相同SHA接回main，未重复计入旧路径。此前三处Round7工作区的清理回执继续有效；原Round3合同依赖工作区保留。见[清理及撤销后回读](../reports/round7-treasury/receipts/qa-retirement.json)。
+
+中心lane现为 `broad_search`，无lease、无pending。后续用户另开研究轮时新建task，使用原每日Base及本轮长期对照，不能continue这个已结案任务或把已暴露历史当新样本外。每日调度文件SHA仍为 `61022459c1695938e18a2d6305d6602eedab167a60f074f94b052c7552d2cf71`，生产不变、正式替代为0。R7-4的2份AER历史原件缺失仍是明确边界，调查已经完成，不伪造原件。
+
+本轮最终文档、代码、回执及清理映射另作一次[最终归档](../reports/round7-treasury/receipts/final-archive.json)，入口为[完成说明](../reports/round7-treasury/completion.md)。不增加Round8文档。

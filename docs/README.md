@@ -16,7 +16,7 @@
 
 [Round6整改需求与结果](research-efficiency-round6-requirements.md)：公共修复和113项相关测试通过；股票/FIRE各5候选、100%经济复盘，均0替代。FIRE100万元、26周期的每日Base156/156账户完成，国债96/156完成；历史Top10未冻结，整体参考集未交齐，原FIRE任务保持active。收益风险、失败、归档和工作区清理回执均从该文档进入。
 
-[Round7整改需求与结果](research-efficiency-round7-requirements.md)：公共86项测试通过；FIRE固定Top10全部1560格回测及经济复盘通过独立验收，完整参考1812/1872，60格国债口径待用户选择，整体未完成。历史13项调查完成：8份旧SHA恢复、3个请求名未登记、2份原件仍缺。原FIRE任务在main继续，本轮worktree均归档保全撤销，撤销后复验通过；不写Round8、不切换生产。
+[Round7整改需求与结果](research-efficiency-round7-requirements.md)：2026-09-21正式完成。用户选择的国债理论期初买持156格新算并复盘，复用每日Base156和固定Top10的1560格，完整参考1872/1872、100%复盘，整体ready=true；原FIRE任务已completed，原五候选5/5/5。最终36项相关测试（含独立13项）通过，上一阶段公共86项基线另留；独立实机验收及NAS异目录回读通过，QA worktree已归档保全撤销。历史13项调查为8旧SHA恢复、3请求名未登记、2原件仍缺。生产不变，零正式替代，不写Round8。最终入口见[完成回执说明](../reports/round7-treasury/completion.md)。
 
 [round4需求与进展](research-efficiency-round4-requirements.md)：2026-09-19四项局部改进及AER／趋势独立实机验证完成，44项针对性测试通过，研究/失败归档并合main，本轮两worktree已撤销；零合格替代。完整旧AGENTS历史从[原件](../reports/research-efficiency-round4/AGENTS.before.md)按需读取，当前接手以短AGENTS及中心为准。
 
