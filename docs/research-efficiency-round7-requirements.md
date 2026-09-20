@@ -250,3 +250,67 @@ NAS归档包`34a7d616c9cb92dd254a7420763bbf3ce3ad02e5ebadf92a8737b7937911fca4`�
 修订保留旧报告和旧六项JSON，追加更正映射；原公式、目标、排名及账户不变，不为文案修订重复回测。人读正式报告收敛为每策略一次机制/经济结论、26个cohort说明和156格完整指标表；逐格六项解释仍存在机器复盘，不删除明细。
 
 为了让整改对所有lane有效，公共`.agents/skills/continuous-lane-research/SKILL.md`在已有经济复盘步骤增加一句内容核对要求：负责研究的agent按冻结代码与实际目标核对机制，区分成本组成，增量改动核对直接父策略，不把字段齐全或收益差当因果证明。原skill版本已按SHA `8c8ac31a5e782e571ae61ad455f1525c36feda93b17d576e17fa61fcfa68e785`保全。只补已有流程中的自查，不新增表单、自动语义评分器或强制第二agent。
+
+### 4.7 Top10完整矩阵与经济复盘结果
+
+固定的10个历史策略各完成26个cohort×6情景，共**1560/1560完整比较、1560/1560经济复盘**，名单全程未换；回放实际耗时3628.39秒。10个共同筛选账户按相同身份复用，新增矩阵计算1550个。49个筛选账户加1560个矩阵格共1609条引用，去重为1599个账户身份；这些历史参考不增加原任务5个新候选的计数。
+
+全部cohort采用100万元独立空仓起账，正常费用10bps、压力费用20bps，延迟情景T+2，其余T+1，真实整手与1%此前ADV20容量不变。原21种范围全部保留，新增5种范围；共同筛选窗的10项结果已在4.4节列出。下面补上延长全窗和2026年至今，并列出跨26个正常情景的现象。具体日期、逐格费用/延迟/提款结果及六项复盘见[完整汇总](../reports/round7-fire/matrix-summary.md)和每个策略的matrix.md。复盘已生成，NAS归档与独立总验收仍在进行。
+
+差值单位为百分点；极小的负差保留三位小数，避免四舍五入显示为负零。
+
+#### 2019年至最新数据：2019-01-02—2026-09-18 / 1873交易日
+
+| 策略 | 年化收益 | 年化波动 | 最大回撤 | Sharpe | Δ每日Base | Δ国债 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 每日Base | 10.06% | 6.82% | -5.99% | 1.439 | +0.00 | +7.14 |
+| 国债买持 | 2.92% | 1.94% | -4.89% | 1.493 | -7.14 | +0.00 |
+| [已公告分红保护卖单](../reports/round7-fire/candidates/I12A5_c5_visible_dividend_order_protection/matrix.md) | 10.06% | 6.97% | -5.69% | 1.410 | -0.003 | +7.14 |
+| [防守到期后双信号续期](../reports/round7-fire/candidates/I11C5_one_month_defense_expiry_dual_signal_renewal/matrix.md) | 10.05% | 6.95% | -5.69% | 1.414 | -0.01 | +7.13 |
+| [小额交易合并与净额调仓](../reports/round7-fire/candidates/I12A2_c5_min_trade_band_netting/matrix.md) | 10.05% | 6.95% | -5.70% | 1.414 | -0.01 | +7.13 |
+| [银行仓位按剩余趋势分配](../reports/round7-fire/candidates/I13C4_bank_sleeve_residual_trend_budget/matrix.md) | 9.71% | 6.83% | -6.06% | 1.391 | -0.35 | +6.79 |
+| [银行目标分阶段调整](../reports/round7-fire/candidates/I12A3_c5_adv_participation_staged_execution/matrix.md) | 10.06% | 6.91% | -5.89% | 1.422 | -0.001 | +7.14 |
+| [债券久期与回撤预算切换](../reports/round7-fire/candidates/I12B4_duration_drawdown_budget_router/matrix.md) | 10.04% | 6.94% | -5.80% | 1.412 | -0.03 | +7.11 |
+| [融资与北向双压力续期](../reports/round7-fire/candidates/I12C2_margin_northbound_dual_pressure_renewal/matrix.md) | 10.15% | 6.88% | -6.10% | 1.440 | +0.09 | +7.23 |
+| [提款顺序风险代理与再加仓](../reports/round7-fire/candidates/I13D5_sequence_risk_guardrail_re_risk_condition/matrix.md) | 10.20% | 7.02% | -6.16% | 1.419 | +0.13 | +7.27 |
+| [融资与北向压力到期预算](../reports/round7-fire/candidates/I13C2_margin_northbound_dual_pressure_expiry_budget/matrix.md) | 10.14% | 6.88% | -6.14% | 1.439 | +0.08 | +7.22 |
+| [按现金闲置代价部署缓冲金](../reports/round7-fire/candidates/I13D2_cash_buffer_opportunity_cost_deployment/matrix.md) | 10.14% | 6.88% | -6.20% | 1.438 | +0.08 | +7.22 |
+
+#### 2026年至最新数据：2026-01-05—2026-09-18 / 174交易日
+
+| 策略 | 年化收益 | 年化波动 | 最大回撤 | Sharpe | Δ每日Base | Δ国债 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 每日Base | 5.24% | 9.44% | -5.86% | 0.588 | +0.00 | +2.72 |
+| 国债买持 | 2.53% | 0.72% | -0.32% | 3.446 | -2.72 | +0.00 |
+| [已公告分红保护卖单](../reports/round7-fire/candidates/I12A5_c5_visible_dividend_order_protection/matrix.md) | 6.57% | 9.37% | -5.30% | 0.726 | +1.33 | +4.04 |
+| [防守到期后双信号续期](../reports/round7-fire/candidates/I11C5_one_month_defense_expiry_dual_signal_renewal/matrix.md) | 6.57% | 9.37% | -5.30% | 0.726 | +1.33 | +4.04 |
+| [小额交易合并与净额调仓](../reports/round7-fire/candidates/I12A2_c5_min_trade_band_netting/matrix.md) | 6.56% | 9.37% | -5.30% | 0.725 | +1.31 | +4.03 |
+| [银行仓位按剩余趋势分配](../reports/round7-fire/candidates/I13C4_bank_sleeve_residual_trend_budget/matrix.md) | 4.26% | 9.73% | -6.07% | 0.477 | -0.98 | +1.73 |
+| [银行目标分阶段调整](../reports/round7-fire/candidates/I12A3_c5_adv_participation_staged_execution/matrix.md) | 4.88% | 9.38% | -5.57% | 0.555 | -0.37 | +2.35 |
+| [债券久期与回撤预算切换](../reports/round7-fire/candidates/I12B4_duration_drawdown_budget_router/matrix.md) | 6.56% | 9.37% | -5.30% | 0.725 | +1.32 | +4.04 |
+| [融资与北向双压力续期](../reports/round7-fire/candidates/I12C2_margin_northbound_dual_pressure_renewal/matrix.md) | 5.03% | 9.51% | -5.78% | 0.564 | -0.21 | +2.51 |
+| [提款顺序风险代理与再加仓](../reports/round7-fire/candidates/I13D5_sequence_risk_guardrail_re_risk_condition/matrix.md) | 4.70% | 9.73% | -5.94% | 0.521 | -0.54 | +2.17 |
+| [融资与北向压力到期预算](../reports/round7-fire/candidates/I13C2_margin_northbound_dual_pressure_expiry_budget/matrix.md) | 5.03% | 9.51% | -5.78% | 0.564 | -0.21 | +2.51 |
+| [按现金闲置代价部署缓冲金](../reports/round7-fire/candidates/I13D2_cash_buffer_opportunity_cost_deployment/matrix.md) | 5.03% | 9.51% | -5.78% | 0.564 | -0.21 | +2.51 |
+
+#### 各策略跨范围现象
+
+以下计数只是26个已重叠cohort的描述；没有计算独立命中率或新的统计功效。
+
+| 策略 | 正常收益高于Base的cohort | 正常回撤不大于Base的cohort | 最多未满足提款 |
+| --- | ---: | ---: | ---: |
+| 已公告分红保护卖单 | 14/26 | 17/26 | 0.00元 |
+| 防守到期后双信号续期 | 12/26 | 17/26 | 0.00元 |
+| 小额交易合并与净额调仓 | 14/26 | 17/26 | 0.00元 |
+| 银行仓位按剩余趋势分配 | 5/26 | 17/26 | 0.00元 |
+| 银行目标分阶段调整 | 16/26 | 18/26 | 0.00元 |
+| 债券久期与回撤预算切换 | 10/26 | 17/26 | 0.00元 |
+| 融资与北向双压力续期 | 18/26 | 6/26 | 0.00元 |
+| 提款顺序风险代理与再加仓 | 17/26 | 2/26 | 0.00元 |
+| 融资与北向压力到期预算 | 19/26 | 6/26 | 0.00元 |
+| 按现金闲置代价部署缓冲金 | 17/26 | 6/26 | 0.00元 |
+
+
+经济结论：分红保护、短期防守及小额净额调整在部分窗口降低回撤，但长期收益并未明显超过每日Base；净额调仓相对直接父策略也没有实现节费。顺序风险代理的延长窗收益最高，但回撤更大、仅2/26个正常窗口的回撤不大于Base，不能只凭最高收益推荐替代。银行剩余趋势延长窗年化落后0.35个百分点，在2026短窗也落后；正式矩阵未因这些结果换人。全部提款格的未满足提款为0，这只支持所测提款路径，不代表任意退休支出保证。
+
+这些重叠历史窗口使用当前保留版本的输入，只形成描述性对照；没有新增独立样本外、统计功效或未来确认资格，正式替代数仍为0。旧Base156格、国债96格与本次1560格合计1812/1872，剩余60格国债口径待用户选定，原FIRE任务仍active。
