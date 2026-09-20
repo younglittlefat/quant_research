@@ -1,5 +1,6 @@
 """Read-only completion checks for an explicitly required reference matrix."""
 from itertools import product
+from collections import Counter
 from pathlib import Path
 import math
 
@@ -10,10 +11,36 @@ from .contracts import require, verify_ref
 from ..adapters.storage import read_json, json_value
 from ..core.evaluation import metrics
 from ..core.experiment import canonical_hash, EvidenceError
+from ..runner import frame_identity
 
 
 RESULT_SCHEMA = 'reference_matrix_result_v1'
 DELIVERY_PREFIX = 'reference-matrix:'
+
+
+def _legacy_scope(plan, legacy, calendar):
+    # Round6 is an existing contract, not an optional replacement plan. Names in
+    # its source use cost2/delay2; execution plans may use cost/delay aliases.
+    old = {c['cohort_id']:c for c in legacy['cohorts']}
+    new = {c['cohort_id']:c for c in plan['cohorts']}
+    require(set(old) == set(new) and len(old) == len(legacy['cohorts']),
+            'reference plan shrinks or changes the original cohorts')
+    require(Counter(s['role'] for s in plan['strategies']) ==
+            {'deployed_base':1, 'treasury_reference':1, 'historical_reference':10},
+            'reference plan changes the original twelve strategy roles')
+    expected = {
+        'normal':(1,1,False), 'cost2':(2,1,False), 'delay2':(1,2,False),
+        'withdrawal':(1,1,True), 'withdrawal_cost2':(2,1,True), 'withdrawal_delay2':(1,2,True)}
+    require(set(legacy['scenarios']) == set(expected), 'unrecognized original reference scenarios')
+    actual = [tuple(s[k] for k in ('cost','delay','withdrawal')) for s in plan['scenarios'].values()]
+    require(Counter(actual) == Counter(expected.values()), 'reference scenarios change the original contract')
+    calendar = pd.DatetimeIndex(calendar)
+    require(calendar.is_unique and calendar.is_monotonic_increasing, 'reference source calendar is invalid')
+    for key, cohort in old.items():
+        require(plan['initial_cash'] == cohort['initial_cash'], 'reference capital changes the original contract')
+        sessions = calendar[(calendar >= cohort['start']) & (calendar <= cohort['end'])]
+        require(len(sessions) >= 2 and sessions.equals(pd.DatetimeIndex(new[key]['sessions'])),
+                'reference cohort differs from original window on the frozen market calendar')
 
 
 def progress(body, state, workspace, *, store=None):
@@ -28,7 +55,7 @@ def progress(body, state, workspace, *, store=None):
               'planned': 0, 'completed': 0, 'reviewed': 0, 'missing_cells': [], 'errors': []}
     if not output['required']:
         return output, []
-    references = {}; paths = {}; documents = {}
+    references = {}; paths = {}; documents = {}; target_hashes = {}
 
     def resolve(ref):
         key = (ref['path'], ref['sha256'])
@@ -47,10 +74,23 @@ def progress(body, state, workspace, *, store=None):
             documents[key] = read_json(resolve(ref))
         return documents[key]
 
+    def target_hash(ref, *, stored=False):
+        path = resolve(ref)
+        key = (ref['sha256'], stored)
+        if key not in target_hashes:
+            frame = pd.read_parquet(path)
+            # ETF stores its indexed wide input with a named date column;
+            # FIRE's long target table is already byte-for-byte the input frame.
+            if stored and 'formation_date' in frame and 'target_weight' not in frame:
+                frame = frame.set_index('formation_date').rename_axis(None)
+            target_hashes[key] = frame_identity(frame)
+        return target_hashes[key]
+
     try:
-        if not plan_ref:
-            legacy = document(legacy_ref)
+        legacy = document(legacy_ref) if legacy_ref else None
+        if legacy:
             output['planned'] = 12*len(legacy.get('cohorts', []))*len(legacy.get('scenarios', []))
+        if not plan_ref:
             output['errors'].append('legacy reference scope has no frozen strategy/account matrix')
             return output, list(references.values())
         plan = document(plan_ref)
@@ -63,11 +103,27 @@ def progress(body, state, workspace, *, store=None):
         require(strategies and cohorts and scenarios and
                 len(strategies) == len(plan['strategies']) and len(cohorts) == len(plan['cohorts']),
                 'reference matrix has missing or duplicate axes')
-        for strategy in strategies.values():
+        if legacy:
+            # Use the preserved market source rather than treating non-trading
+            # requested boundary dates as if they were actual sessions.
+            calendar = document(plan['calendar_ref'])['calendar']
+            _legacy_scope(plan, legacy, calendar)
+        strategy_targets = {}
+        for key, strategy in strategies.items():
             require(strategy.get('role'), 'reference strategy role is missing')
-            resolve(strategy['definition_ref'])
-        require(len({s['definition_ref']['sha256'] for s in strategies.values()}) == len(strategies),
-                'duplicate reference strategy definitions')
+            definition = document(strategy['definition_ref'])
+            require(definition['strategy_id'] == key, 'reference definition names another strategy')
+            by_cohort = definition.get('targets_by_cohort')
+            require(not by_cohort or set(by_cohort) == set(cohorts), 'reference target cohorts differ')
+            hashes = {}
+            for cohort_id in cohorts:
+                declared = by_cohort[cohort_id] if by_cohort else definition
+                digest = target_hash(declared['targets_ref'])
+                require(declared.get('targets_identity', digest) == digest, 'reference declared targets differ from original table')
+                hashes[cohort_id] = digest
+            strategy_targets[key] = hashes
+        require(len({canonical_hash(v) for v in strategy_targets.values()}) == len(strategies),
+                'duplicate reference strategy target definitions')
         for ref in plan.get('input_refs', []):
             resolve(ref)
         for cohort in cohorts.values():
@@ -106,17 +162,29 @@ def progress(body, state, workspace, *, store=None):
                 identity = manifest['identity']
                 require(canonical_hash(identity) == cell['account_id'], 'reference account differs from frozen plan')
                 require(identity['initial_cash'] == plan['initial_cash'], 'reference capital differs')
+                require(identity['targets'] == strategy_targets[cell['strategy_id']][cell['cohort_id']],
+                        'reference strategy targets differ from actual account')
+                execution = identity.get('execution_session', {})
+                strategy = strategies[cell['strategy_id']]
+                require(execution.get('strategy_id', cell['strategy_id']) == cell['strategy_id'] and
+                        execution.get('definition_sha256', strategy['definition_ref']['sha256']) == strategy['definition_ref']['sha256'],
+                        'reference strategy differs from actual execution definition')
                 require(all(identity[k] == scenarios[cell['scenario']][k] for k in ('cost', 'delay', 'withdrawal')),
                         'reference scenario differs')
                 require(manifest['audit'].get('status') == 'passed', 'reference account audit failed')
                 require(plan['required_tables'] and 'daily_equity' in plan['required_tables'] and
                         set(plan['required_tables']) <= set(manifest['tables']), 'reference account tables missing')
-                account_dir = Path(ref['path']).parent.resolve()
+                require('frozen_targets' in manifest['tables'], 'reference frozen targets table missing')
+                account_dir = (Path(workspace)/ref['path']).parent.resolve()
                 daily = None
                 for name, table in manifest['tables'].items():
                     path = (account_dir/table['file']).resolve()
                     require(path.is_relative_to(account_dir), 'reference table escapes account')
-                    resolved = resolve({'path': str(path), 'sha256': table['sha256']})
+                    table_ref = {'path': str(path), 'sha256': table['sha256']}
+                    resolved = resolve(table_ref)
+                    if name == 'frozen_targets':
+                        require(target_hash(table_ref, stored=True) == identity['targets'],
+                                'reference persisted targets differ from actual account identity')
                     info = parquet.read_metadata(resolved)
                     require(info.num_rows == table['rows'] and info.schema.to_arrow_schema().names == table['columns'],
                             'reference account table schema differs')

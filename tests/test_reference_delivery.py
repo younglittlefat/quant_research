@@ -11,6 +11,7 @@ from quant_research.continuity import session, reference_delivery
 from quant_research.continuity.delivery import ANALYSIS_FIELDS
 from quant_research.core.evaluation import metrics
 from quant_research.core.experiment import EvidenceError
+from quant_research.runner import frame_identity
 from test_round_delivery import native_round, run_candidate
 
 
@@ -18,7 +19,14 @@ def make_matrix(ledger):
     body, _, _ = session.load_session(ledger)
     spec = body['comparisons'][0]
     folder = ledger.workspace/'references'
-    write_json(folder/'definition.json', {'economic_definition': 'Original fixture instrument, used as extra reference only.'})
+    first_account = spec['accounts']['candidate:normal']
+    first_manifest = read_json(Path(spec['account_root'])/'accounts'/first_account['account_id']/'manifest.json')
+    frozen = pd.read_parquet(Path(spec['account_root'])/'accounts'/first_account['account_id']/first_manifest['tables']['frozen_targets']['file'])
+    targets = frozen.set_index('formation_date').rename_axis(None)
+    folder.mkdir(parents=True, exist_ok=True)
+    targets.to_parquet(folder/'targets.parquet')
+    assert frame_identity(targets) == first_account['identity']['targets']
+    write_json(folder/'definition.json', {'strategy_id':'original', 'targets_ref':session.reference(folder/'targets.parquet')})
     report = folder/'review.md'
     report.write_text('# Reference account review\nFixture original daily returns and risks, with zero production claims.', encoding='utf-8')
     plan = {'schema':'reference_matrix_v1', 'lane':body['lane'], 'initial_cash':spec['initial_cash'],
@@ -130,3 +138,60 @@ def test_matrix_checks_actual_calendar_identity_reviews_archive_and_legacy_scope
     m['round6_reference_matrix_ref']=session.reference(folder/'legacy.json')
     observed,_=reference_delivery.progress(body,legacy,tmp_path)
     assert not observed['ready'] and observed['planned']==1872
+
+
+def test_old_scope_and_actual_strategy_targets_cannot_be_relabelled(tmp_path):
+    ledger, dates = native_round(tmp_path)
+    run_candidate(ledger,dates,0)
+    folder, plan, result = make_matrix(ledger)
+    register(ledger,folder,result,'complete')
+    body,_,_ = session.load_session(ledger)
+    state = ledger.status()['state']
+    legacy = {'cohorts':[{'cohort_id':f'old-{i}', 'start':dates['start'], 'end':dates['end'], 'initial_cash':plan['initial_cash']} for i in range(26)],
+              'scenarios':['normal','cost2','delay2','withdrawal','withdrawal_cost2','withdrawal_delay2']}
+    write_json(folder/'legacy.json', legacy)
+    write_json(folder/'calendar.json', {'calendar':plan['cohorts'][0]['sessions']})
+    plan['calendar_ref'] = session.reference(folder/'calendar.json')
+    write_json(folder/'plan.json',plan)
+    result['plan_sha256'] = session.reference(folder/'plan.json')['sha256']
+    write_json(folder/'complete.json',result)
+    body['deliveries'][-1]['result_ref'] = session.reference(folder/'complete.json')
+    state['versions'][state['active_version']]['mandate']['reference_matrix_ref'] = session.reference(folder/'plan.json')
+    scoped = deepcopy(state)
+    scoped['versions'][scoped['active_version']]['mandate']['round6_reference_matrix_ref'] = session.reference(folder/'legacy.json')
+    observed,_ = reference_delivery.progress(body,scoped,tmp_path)
+    assert not observed['ready'] and observed['planned'] == 1872, observed
+
+    targets = pd.read_parquet(folder/'targets.parquet')*.5
+    targets.to_parquet(folder/'other-targets.parquet')
+    definition = {'strategy_id':'original','targets_ref':session.reference(folder/'other-targets.parquet')}
+    write_json(folder/'other-definition.json',definition)
+    changed = deepcopy(plan); changed['strategies'][0]['definition_ref'] = session.reference(folder/'other-definition.json')
+    write_json(folder/'relabeled-plan.json',changed)
+    scoped = deepcopy(state)
+    plan_ref=session.reference(folder/'relabeled-plan.json')
+    scoped['versions'][scoped['active_version']]['mandate']['reference_matrix_ref']=plan_ref
+    changed_result=deepcopy(result); changed_result['plan_sha256']=plan_ref['sha256']
+    write_json(folder/'relabeled-result.json',changed_result)
+    test_body=deepcopy(body);test_body['deliveries'][-1]['result_ref']=session.reference(folder/'relabeled-result.json')
+    observed,_=reference_delivery.progress(test_body,scoped,tmp_path)
+    assert not observed['ready'] and 'targets differ' in observed['errors'][0]['reason'], observed
+
+
+def test_legacy_scope_keeps_calendar_roles_and_scenario_semantics():
+    calendar = pd.bdate_range('2024-01-01',periods=40)
+    cohorts = [{'cohort_id':str(i),'start':'2024-01-06','end':'2024-02-04','initial_cash':1000000} for i in range(26)]
+    original_scenarios = ['normal','cost2','delay2','withdrawal','withdrawal_cost2','withdrawal_delay2']
+    legacy = {'cohorts':cohorts,'scenarios':original_scenarios}
+    sessions = [str(d.date()) for d in calendar[(calendar>='2024-01-06') & (calendar<='2024-02-04')]]
+    plan = {'initial_cash':1000000,'cohorts':[{'cohort_id':str(i),'sessions':sessions.copy()} for i in range(26)],
+        'strategies':[{'role':role} for role in ['deployed_base','treasury_reference']+['historical_reference']*10],
+        'scenarios':{name:{'cost':cost,'delay':delay,'withdrawal':withdrawal} for name,cost,delay,withdrawal in
+            [('normal',1,1,False),('cost',2,1,False),('delay',1,2,False),('withdrawal',1,1,True),('withdrawal_cost',2,1,True),('withdrawal_delay',1,2,True)]}}
+    reference_delivery._legacy_scope(plan,legacy,calendar)
+    for mutate in (lambda p:p['cohorts'].pop(), lambda p:p['strategies'].pop(),
+                   lambda p:p['scenarios']['cost'].update(cost=1),lambda p:p['cohorts'][0]['sessions'].pop(),
+                   lambda p:p.update(initial_cash=50000)):
+        changed=deepcopy(plan); mutate(changed)
+        with pytest.raises(EvidenceError):
+            reference_delivery._legacy_scope(changed,legacy,calendar)
