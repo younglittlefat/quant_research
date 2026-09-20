@@ -2,7 +2,9 @@
 
 筛选池在查看本轮收益前冻结：Iter09–15和BFI33/34的68条不同真实目标策略；其中49条完成原生回测和经济复盘，19条因511270持仓日期原价缺失未完成、不参与排序。这不是全lane历史最佳证明。
 
-共同cohort：2019-01-02至2025-12-31，1699个交易日；各账户100万元独立空仓起账、原价/整手/10bps/T+1/1%前序ADV20，不提款。排序规则为Calmar、Sharpe、实际费用、同分时策略ID。
+共同cohort：2019-01-02至2025-12-31，1699个交易日；各账户100万元独立空仓起账、原价/整手/10bps/T+1/1%前序ADV20，不提款。排序规则为Calmar、Sharpe、实际账户成本（交易费用加股息追税）、同分时策略ID。
+
+相对Base/国债差值按未四舍五入的原始指标计算，表格保留两位；因此显示10.37%与10.52%时，原始差值四舍五入仍可能为-0.14个百分点。金额差同样用原数计算。
 
 ## 已冻结Top10
 
@@ -17,7 +19,7 @@
 | [银行目标分阶段调整](candidates/I12A3_c5_adv_participation_staged_execution/screen.md) | 10.56% | 6.61% | -5.89% | +0.05pp | 1.793 |
 | [债券久期与回撤预算切换](candidates/I12B4_duration_drawdown_budget_router/screen.md) | 10.36% | 6.65% | -5.80% | -0.16pp | 1.786 |
 | [融资与北向双压力续期](candidates/I12C2_margin_northbound_dual_pressure_renewal/screen.md) | 10.63% | 6.55% | -6.10% | +0.11pp | 1.743 |
-| [提款顺序风险约束后的再加仓](candidates/I13D5_sequence_risk_guardrail_re_risk_condition/screen.md) | 10.73% | 6.68% | -6.16% | +0.21pp | 1.741 |
+| [提款顺序风险代理与再加仓](candidates/I13D5_sequence_risk_guardrail_re_risk_condition/screen.md) | 10.73% | 6.68% | -6.16% | +0.21pp | 1.741 |
 | [融资与北向压力到期预算](candidates/I13C2_margin_northbound_dual_pressure_expiry_budget/screen.md) | 10.62% | 6.55% | -6.14% | +0.11pp | 1.730 |
 | [按现金闲置代价部署缓冲金](candidates/I13D2_cash_buffer_opportunity_cost_deployment/screen.md) | 10.62% | 6.55% | -6.20% | +0.10pp | 1.714 |
 
@@ -34,7 +36,7 @@
 | 5. [银行目标分阶段调整 / I12A3_c5_adv_participation_staged_execution](candidates/I12A3_c5_adv_participation_staged_execution/screen.md) | 10.56% | 6.61% | -5.89% | +0.05pp |
 | 6. [债券久期与回撤预算切换 / I12B4_duration_drawdown_budget_router](candidates/I12B4_duration_drawdown_budget_router/screen.md) | 10.36% | 6.65% | -5.80% | -0.16pp |
 | 7. [融资与北向双压力续期 / I12C2_margin_northbound_dual_pressure_renewal](candidates/I12C2_margin_northbound_dual_pressure_renewal/screen.md) | 10.63% | 6.55% | -6.10% | +0.11pp |
-| 8. [提款顺序风险约束后的再加仓 / I13D5_sequence_risk_guardrail_re_risk_condition](candidates/I13D5_sequence_risk_guardrail_re_risk_condition/screen.md) | 10.73% | 6.68% | -6.16% | +0.21pp |
+| 8. [提款顺序风险代理与再加仓 / I13D5_sequence_risk_guardrail_re_risk_condition](candidates/I13D5_sequence_risk_guardrail_re_risk_condition/screen.md) | 10.73% | 6.68% | -6.16% | +0.21pp |
 | 9. [融资与北向压力到期预算 / I13C2_margin_northbound_dual_pressure_expiry_budget](candidates/I13C2_margin_northbound_dual_pressure_expiry_budget/screen.md) | 10.62% | 6.55% | -6.14% | +0.11pp |
 | 10. [按现金闲置代价部署缓冲金 / I13D2_cash_buffer_opportunity_cost_deployment](candidates/I13D2_cash_buffer_opportunity_cost_deployment/screen.md) | 10.62% | 6.55% | -6.20% | +0.10pp |
 | 11. [银行与债券共跌时的黄金防守 / I10P4_gold_joint_stress_short_guard](candidates/I10P4_gold_joint_stress_short_guard/screen.md) | 10.59% | 6.57% | -6.19% | +0.08pp |
