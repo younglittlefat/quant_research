@@ -152,6 +152,8 @@ def test_old_scope_and_actual_strategy_targets_cannot_be_relabelled(tmp_path):
     write_json(folder/'legacy.json', legacy)
     write_json(folder/'calendar.json', {'calendar':plan['cohorts'][0]['sessions']})
     plan['calendar_ref'] = session.reference(folder/'calendar.json')
+    write_json(folder/'source.json', {'entries':{'market.json':{'sha256':plan['calendar_ref']['sha256']}}})
+    plan['calendar_source_ref'] = session.reference(folder/'source.json')
     write_json(folder/'plan.json',plan)
     result['plan_sha256'] = session.reference(folder/'plan.json')['sha256']
     write_json(folder/'complete.json',result)

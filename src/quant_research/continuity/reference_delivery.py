@@ -107,6 +107,10 @@ def progress(body, state, workspace, *, store=None):
             # Use the preserved market source rather than treating non-trading
             # requested boundary dates as if they were actual sessions.
             calendar = document(plan['calendar_ref'])['calendar']
+            source = document(plan['calendar_source_ref'])
+            require(source['entries']['market.json']['sha256'] == plan['calendar_ref']['sha256'],
+                    'reference calendar differs from the frozen market source')
+            calendar_source = canonical_hash(source)
             _legacy_scope(plan, legacy, calendar)
         strategy_targets = {}
         for key, strategy in strategies.items():
@@ -162,6 +166,8 @@ def progress(body, state, workspace, *, store=None):
                 identity = manifest['identity']
                 require(canonical_hash(identity) == cell['account_id'], 'reference account differs from frozen plan')
                 require(identity['initial_cash'] == plan['initial_cash'], 'reference capital differs')
+                require(not legacy or identity['sources'].get('fire') == calendar_source,
+                        'reference account uses another market calendar source')
                 require(identity['targets'] == strategy_targets[cell['strategy_id']][cell['cohort_id']],
                         'reference strategy targets differ from actual account')
                 execution = identity.get('execution_session', {})
