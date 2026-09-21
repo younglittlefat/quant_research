@@ -78,6 +78,29 @@ def test_mysql_idempotent_records_and_exact_restore(mysql_store):
             for name in ['event','stream','source','object','head','record']:c.execute(f'DROP TABLE {prefix}{name}')
 
 
+def test_mysql_round8_session_lookup_and_batch_archive(mysql_store, tmp_path):
+    store = mysql_store
+    assert store.latest_completed_session('fixture_lane') is None
+    body = {'lane':'fixture_lane','scope':'research','status':'completed',
+            'run_id':'closed','started_at':'2026-01-01T00:00:00+00:00'}
+    digest = store.put('research_session','fixture_lane/closed',body)
+    store.put('research_session','fixture_lane/open',
+              {**body,'run_id':'open','status':'active','started_at':'2026-02-01T00:00:00+00:00'})
+    store.put('research_session','fixture_lane/engineering',
+              {**body,'run_id':'engineering','scope':'engineering_fixture','started_at':'2026-03-01T00:00:00+00:00'})
+    assert store.latest_completed_session('fixture_lane') == (body,digest)
+    refs = []
+    for name, raw in [('a',b'same'),('alias',b'same'),('b',b'other')]:
+        path = tmp_path/name; path.write_bytes(raw)
+        refs.append({'path':str(path),'sha256':file_hash(path)})
+    before = store.measurements['connections']
+    result = store.archive_evidence(refs,tmp_path)
+    assert result == {'refs':3,'distinct_paths':3,'unique_objects':2,'restored_paths':0}
+    assert store.measurements['connections']-before == 2
+    for ref in refs:
+        assert store.resolve(ref['sha256']).read_bytes() == Path(ref['path']).read_bytes()
+
+
 def test_task_document_search_keeps_failed_versions_and_literal_identifiers(mysql_store):
     store=mysql_store
     def doc(digest, status):
