@@ -178,6 +178,8 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
         plan['target_directions']=directions
     if (store.root/'plan.json').exists():
         previous=read_json(store.root/'plan.json')
+        if _ledger is not None:
+            plan['delivery_contract'] = contract_binding(_ledger, adapter, frozen=previous)
         expected={k:v for k,v in previous.items() if k not in ['admission','reopening']}
         if json_value(plan)!=expected:
             raise EvidenceError('identity','resume differs from frozen campaign; historical versions require explicit replay',lane=adapter.lane)

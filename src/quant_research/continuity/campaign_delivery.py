@@ -13,7 +13,7 @@ from ..adapters.storage import read_json, file_hash
 from ..core.experiment import canonical_hash
 
 
-def contract_binding(ledger, adapter):
+def contract_binding(ledger, adapter, *, frozen=None):
     state = ledger.status()['state']; version = state['versions'][state['active_version']]
     mandate = version['mandate']; base_role = mandate['target']
     require(mandate['lane'] == adapter.lane and mandate['execution']['initial_cash'] == adapter.initial_cash,
@@ -23,10 +23,23 @@ def contract_binding(ledger, adapter):
     require(len(sessions) >= 2 and sessions.is_unique and sessions.is_monotonic_increasing,
             'campaign needs the native complete execution calendar')
     require(getattr(adapter, 'account_tables', None), 'campaign must declare its native account tables')
-    return {'version': state['active_version'], 'mandate_sha256': version['sha256'],
+    binding = {'version': state['active_version'], 'mandate_sha256': version['sha256'],
             'base_role': base_role, 'base_provider': mandate['benchmarks'][base_role],
             'sessions': [str(day.date()) for day in sessions],
             'required_tables': list(adapter.account_tables)}
+    if frozen is not None:
+        verify_contract(state, frozen)
+        previous = frozen['delivery_contract']
+        if previous['version'] != binding['version']:
+            require(previous['mandate_sha256'] == binding['mandate_sha256'] and
+                    {k:v for k,v in previous.items() if k != 'version'} ==
+                    {k:v for k,v in binding.items() if k != 'version'},
+                    'campaign central contract changed beyond runtime version')
+            ledger._preflight(state)
+            # The original plan remains immutable. Runner still compares every
+            # source, code file and other plan field before reusing any account.
+            return previous
+    return binding
 
 
 def verify_contract(state, plan):

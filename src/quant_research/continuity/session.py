@@ -265,6 +265,7 @@ def guard_campaign(adapter, feasibility):
     from ..adapters.admission import assess_feasibility
     ledger = MySQLResearchLedger(adapter.lane, workspace=Path.cwd())
     state = ledger.status()['state']
+    ledger._preflight(state)
     body = require_session(ledger, state, batch=True)
     require(body is not None and timing_context().get('root_run_id') == body['run_id'],
             'campaign must run inside its prepared task context')
