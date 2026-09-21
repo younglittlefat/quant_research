@@ -308,3 +308,48 @@ def test_shared_preparation_names_every_consumer(tmp_path):
     result=summarize(logs)
     assert len(result['shared_preparation'])==1
     assert result['shared_preparation'][0]['benefiting_lanes']==['adaptive_etf_rotation','new_registered_lane']
+
+
+@pytest.mark.parametrize('archive_fails', [False, True])
+def test_validation_receipt_and_step_originals_archive_before_registration(tmp_path, monkeypatch, archive_fails):
+    from quant_research.continuity.execution import request_for, prepare
+    from quant_research.continuity.representative import validate_delivery
+    from quant_research.runner import account_identity, execute_account
+    ledger, _, dates = setup_case(tmp_path/'lane', periods=30)
+    ledger.store = ArchiveFixture(tmp_path/'archive')
+    task = session.prepare_session(ledger, run_id='validation-archive', scope='engineering_fixture')
+    t = trial(ledger, dates); ledger.plan(t)
+    prepared = prepare(t['candidate'], request_for(ledger.status()['state'], 'T1', ledger.workspace), ledger.workspace)
+    adapter = prepared['adapter']; adapter.computation_dependencies = ('markets/etf_account.py',)
+    identity = account_identity(adapter, prepared['targets'], prepared['details'], cost=1., delay=1, withdrawal=False)
+    old = RunStore(tmp_path/'reference')
+    _, account = execute_account(adapter, old, old, canonical_hash(identity), identity,
+        prepared['targets'], prepared['details'], cost=1., delay=1, withdrawal=False)
+    root = tmp_path/'validation'
+    ref = validate_delivery(lambda:prepared, root=root, reference_root=old.root,
+        reference_account=account, cost=1., delay=1, store=ledger.store, bindings={'model':'etf'})
+    receipt = read_json(ref['path'])
+    refs = [ref, *[item for step in receipt['steps'].values() for item in step['evidence_refs']]]
+    originals = {item['sha256']:Path(item['path']).read_bytes() for item in refs}
+    before, _, before_revision = session.load_session(ledger)
+    local_before = Path(task['session_path']).read_bytes()
+    if archive_fails:
+        def fail_archive(*args, **kwargs): raise OSError('validation archive unavailable')
+        monkeypatch.setattr(ledger.store, 'archive_evidence', fail_archive)
+        with pytest.raises(OSError, match='validation archive unavailable'):
+            session.record_validation(ledger, ref)
+        after, _, after_revision = session.load_session(ledger)
+        assert after == before and after_revision == before_revision
+        assert Path(task['session_path']).read_bytes() == local_before
+        assert after['validation_ref'] is None
+    else:
+        assert session.record_validation(ledger, ref) == ref
+        assert session.load_session(ledger)[0]['validation_ref'] == ref
+        root.rename(tmp_path/'retained-validation')
+        assert all(not Path(item['path']).exists() for item in refs)
+        recovered = tmp_path/'sha-readback'; recovered.mkdir()
+        for digest, raw in originals.items():
+            source = ledger.store.resolve(digest)
+            (recovered/digest).write_bytes(source.read_bytes())
+            assert (recovered/digest).read_bytes() == raw
+            assert session.reference(recovered/digest)['sha256'] == digest

@@ -300,7 +300,10 @@ def validate_representative(ref, workspace, *, adapter=None):
 
 def record_validation(ledger, ref):
     body, path, revision = load_session(ledger)
-    validate_representative(ref, ledger.workspace)
+    receipt = validate_representative(ref, ledger.workspace)
+    if getattr(ledger, 'store', None):
+        ledger.store.archive_evidence([ref, *[item for step in receipt['steps'].values()
+                                            for item in step['evidence_refs']]], ledger.workspace)
     body['validation_ref'] = ref
     _save(ledger, body, path, expected=revision)
     return ref
