@@ -110,6 +110,27 @@ class CentralStore:
         check(canonical_hash(body) == revision, 'central record hash mismatch')
         return body, revision
 
+    def latest_completed_session(self, lane):
+        """Discover the latest closed research task without changing its head."""
+        with self.connection() as con, con.cursor() as cursor:
+            cursor.execute(f'SELECT r.revision,r.body FROM {self.prefix}head h '
+                f'JOIN {self.prefix}record r ON r.kind=h.kind AND r.record_key=h.record_key '
+                "AND r.revision=h.revision WHERE h.kind='research_session' "
+                "AND JSON_UNQUOTE(JSON_EXTRACT(r.body,'$.lane'))=%s "
+                "AND JSON_UNQUOTE(JSON_EXTRACT(r.body,'$.scope'))='research' "
+                "AND JSON_UNQUOTE(JSON_EXTRACT(r.body,'$.status'))='completed' "
+                "ORDER BY JSON_UNQUOTE(JSON_EXTRACT(r.body,'$.started_at')) DESC,h.record_key DESC LIMIT 1",
+                (lane,))
+            row = cursor.fetchone()
+        if row is None:
+            return None
+        revision, raw = row
+        body = json.loads(raw)
+        check(canonical_hash(body) == revision, 'central record hash mismatch')
+        check(body.get('lane') == lane and body.get('scope') == 'research'
+              and body.get('status') == 'completed', 'completed session scope differs')
+        return body, revision
+
     def search_documents(self, *, query='', lane=None, run_id=None, limit=10):
         """Bounded lexical discovery over existing closeout records, all revisions."""
         limit = max(1, min(int(limit), 50))
@@ -181,6 +202,58 @@ class CentralStore:
                 for source in item.get('sources',[]):
                     key = hashlib.sha256(source.encode('utf-8')).hexdigest()
                     c.execute(f'INSERT IGNORE INTO {self.prefix}source VALUES (%s,%s,%s)',(key,item['sha256'],source))
+
+    def archive_evidence(self, refs, workspace, *, progress=None):
+        """Verify all declared paths, then register and read back each SHA once."""
+        refs = list(refs)
+        paths = {}
+        counts = {'refs': len(refs), 'distinct_paths': 0, 'unique_objects': 0, 'restored_paths': 0}
+        def notify(phase, completed, total):
+            if progress:
+                progress(phase, {**counts, 'completed': completed, 'total': total})
+        notify('verify', 0, len(refs))
+        # Deduplicate path+SHA, not SHA alone: a corrupt second local copy must fail.
+        for index, ref in enumerate(refs, 1):
+            path = (Path(workspace)/ref['path']).resolve()
+            digest = ref['sha256']
+            self.object_path(digest)
+            key = (path, digest)
+            if key not in paths:
+                if path.is_file():
+                    check(file_hash(path) == digest, 'local evidence missing or changed')
+                    paths[key] = path
+                else:
+                    paths[key] = None
+            if index % 500 == 0:
+                notify('verify', index, len(refs))
+        counts['distinct_paths'] = len({key[0] for key in paths})
+        missing = [key for key, path in paths.items() if path is None]
+        if missing:
+            check(os.environ.get('QR_STORAGE_BACKEND') != 'offline', 'offline evidence is missing')
+            resolved = self.resolve_many(digest for _, digest in missing)
+            for key in missing:
+                paths[key] = resolved[key[1]]
+            counts['restored_paths'] = len(missing)
+        sources = {}
+        for (_, digest), path in paths.items():
+            sources.setdefault(digest, path)
+        counts['unique_objects'] = len(sources)
+        notify('verify', len(refs), len(refs))
+        objects = []
+        notify('stage', 0, len(sources))
+        for index, (digest, path) in enumerate(sources.items(), 1):
+            objects.append(self.stage_object(path, digest))
+            if index % 500 == 0:
+                notify('stage', index, len(sources))
+        notify('stage', len(sources), len(sources))
+        if objects:
+            notify('register', 0, len(objects))
+            self.register_objects(objects)
+            notify('register', len(objects), len(objects))
+            notify('readback', 0, len(objects))
+            self.resolve_many(sources)
+            notify('readback', len(objects), len(objects))
+        return counts
 
     def resolve(self, digest):
         with self.connection() as con, con.cursor() as c:

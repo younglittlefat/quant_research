@@ -1,0 +1,146 @@
+"""Local SQL/CAS fixtures for batching; never a fallback research authority."""
+import sqlite3
+
+import pytest
+
+from quant_research.adapters.central import CentralStore, encoded
+from quant_research.adapters.storage import file_hash
+from quant_research.core.experiment import EvidenceError, canonical_hash
+
+
+class Cursor:
+    def __init__(self, db): self.cursor = db.cursor()
+    def __enter__(self): return self
+    def __exit__(self, *args): self.cursor.close()
+    def execute(self, sql, values=()):
+        return self.cursor.execute(sql.replace('%s', '?').replace('INSERT IGNORE', 'INSERT OR IGNORE'), values)
+    def fetchone(self): return self.cursor.fetchone()
+    def fetchall(self): return self.cursor.fetchall()
+
+
+class Connection:
+    def __init__(self, path):
+        self.db = sqlite3.connect(path)
+        self.db.create_function('JSON_UNQUOTE', 1, lambda value: value)
+    def cursor(self): return Cursor(self.db)
+    def commit(self): self.db.commit()
+    def rollback(self): self.db.rollback()
+    def close(self): self.db.close()
+
+
+@pytest.fixture
+def store(tmp_path):
+    path = tmp_path/'fixture.sqlite'
+    with sqlite3.connect(path) as db:
+        db.executescript('''
+            CREATE TABLE qr_object (sha256 TEXT PRIMARY KEY, byte_size INTEGER, uri TEXT);
+            CREATE TABLE qr_record (kind TEXT,record_key TEXT,revision TEXT,body TEXT,
+                PRIMARY KEY(kind,record_key,revision));
+            CREATE TABLE qr_head (kind TEXT,record_key TEXT,revision TEXT,PRIMARY KEY(kind,record_key));
+        ''')
+    return CentralStore(connect=lambda:Connection(path), archive_root=tmp_path/'archive')
+
+
+def evidence(tmp_path, name, raw):
+    path = tmp_path/name
+    path.write_bytes(raw)
+    return {'path': str(path), 'sha256': file_hash(path)}
+
+
+def test_archive_batches_and_deduplicates_content_after_path_validation(store, tmp_path):
+    a = evidence(tmp_path, 'a', b'first')
+    alias = evidence(tmp_path, 'alias', b'first')
+    b = evidence(tmp_path, 'b', b'second')
+    updates = []
+    result = store.archive_evidence([a, alias, b, a], tmp_path, progress=lambda *row:updates.append(row))
+    assert result == {'refs': 4, 'distinct_paths': 3, 'unique_objects': 2, 'restored_paths': 0}
+    assert store.measurements['connections'] == 2
+    assert store.measurements['stage_files'] == 2
+    assert store.measurements['catalog_queries'] == 5
+    assert [phase for phase, _ in updates] == ['verify','verify','stage','stage','register','register','readback','readback']
+    assert updates[-1][1]['completed'] == 2
+    assert store.archive_evidence([], tmp_path)['unique_objects'] == 0
+    assert store.measurements['connections'] == 2
+
+
+@pytest.mark.parametrize('conflict', ['corrupt_alias', 'conflicting_digest'])
+def test_archive_rejects_every_local_path_claim_before_dedup(store, tmp_path, conflict):
+    a = evidence(tmp_path, 'a', b'valid')
+    if conflict == 'corrupt_alias':
+        bad = evidence(tmp_path, 'alias', b'wrong')
+        bad['sha256'] = a['sha256']
+    else:
+        bad = {**a, 'sha256': '0'*64}
+    with pytest.raises(EvidenceError, match='local evidence missing or changed'):
+        store.archive_evidence([a, bad], tmp_path)
+    assert store.measurements['stage_files'] == 0
+    assert store.measurements['connections'] == 0
+
+
+def test_missing_local_refs_use_one_batched_resolve_and_missing_object_fails(store, tmp_path, monkeypatch):
+    monkeypatch.delenv('QR_STORAGE_BACKEND', raising=False)
+    refs = [evidence(tmp_path, name, name.encode()) for name in ('a','b')]
+    store.archive_evidence(refs, tmp_path)
+    for name in ('a','b'):
+        (tmp_path/name).rename(tmp_path/(name+'.retained'))
+    before = store.measurements['connections']
+    result = store.archive_evidence(refs, tmp_path)
+    assert result['restored_paths'] == 2
+    assert store.measurements['connections']-before == 3
+    with pytest.raises(EvidenceError, match='object is not registered'):
+        store.archive_evidence([{'path':'missing','sha256':'0'*64}], tmp_path)
+    monkeypatch.setenv('QR_STORAGE_BACKEND', 'offline')
+    with pytest.raises(EvidenceError, match='offline evidence is missing'):
+        store.archive_evidence(refs, tmp_path)
+
+
+@pytest.mark.parametrize('changed', ['local', 'archive'])
+def test_archive_has_no_cross_operation_verification_cache(store, tmp_path, changed):
+    ref = evidence(tmp_path, 'a', b'original')
+    store.archive_evidence([ref], tmp_path)
+    target = tmp_path/'a' if changed == 'local' else store.object_path(ref['sha256'])
+    target.write_bytes(b'changed')
+    with pytest.raises(EvidenceError, match='changed|corrupt'):
+        store.archive_evidence([ref], tmp_path)
+
+
+def test_archive_final_readback_detects_corruption_after_registration(store, tmp_path):
+    ref = evidence(tmp_path, 'a', b'original')
+    def corrupt(phase, counts):
+        if phase == 'register' and counts['completed']:
+            store.object_path(ref['sha256']).write_bytes(b'corrupt')
+    with pytest.raises(EvidenceError, match='archive object missing or changed'):
+        store.archive_evidence([ref], tmp_path, progress=corrupt)
+
+
+def add_session(store, body, *, head=True, digest=None):
+    digest = digest or canonical_hash(body)
+    with store.connection() as con, con.cursor() as cursor:
+        cursor.execute('INSERT INTO qr_record VALUES (%s,%s,%s,%s)',
+                       ('research_session', body['run_id'], digest, encoded(body)))
+        if head:
+            cursor.execute('INSERT OR REPLACE INTO qr_head VALUES (%s,%s,%s)',
+                           ('research_session', body['run_id'], digest))
+    return digest
+
+
+def test_latest_completed_session_uses_heads_lane_and_research_scope(store):
+    assert store.latest_completed_session('lane') is None
+    base = {'lane':'lane','run_id':'old','scope':'research','status':'completed','started_at':'2026-01-01T00:00:00+00:00'}
+    add_session(store, base)
+    newest = {**base,'run_id':'newest','started_at':'2026-02-01T00:00:00+00:00'}
+    expected = add_session(store, newest)
+    for run, changes in [('active',{'status':'active'}), ('other',{'lane':'other'}),
+                         ('fixture',{'scope':'engineering_fixture'})]:
+        add_session(store, {**base,'run_id':run,'started_at':'2026-03-01T00:00:00+00:00',**changes})
+    closed_old_head = {**base,'run_id':'changed','started_at':'2026-04-01T00:00:00+00:00'}
+    add_session(store, closed_old_head)
+    add_session(store, {**closed_old_head,'status':'active'})
+    assert store.latest_completed_session('lane') == (newest, expected)
+
+
+def test_latest_completed_session_rejects_corrupt_body(store):
+    body = {'lane':'lane','run_id':'corrupt','scope':'research','status':'completed','started_at':'2026-01-01'}
+    add_session(store, body, digest='0'*64)
+    with pytest.raises(EvidenceError, match='central record hash mismatch'):
+        store.latest_completed_session('lane')
