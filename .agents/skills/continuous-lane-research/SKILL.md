@@ -20,6 +20,7 @@ description: Start or continue one round or sustained research in any registered
 2. 设计、历史阅读、沟通或等待开始时使用 `research task-stage --lane LANE --phase reading` 等命令；结束时提交返回的span-id。没有记录的过去时间保持未知。新子进程在 `session_scope` 内启动，自动继承根任务和日志清单。
    新 task 会从中心同 lane 已结案研究自动接续同计划、同经济口径的完整长期参考，检查返回的 `reference_inheritance`；继承结果不计入本轮候选数。未继承时读原因并处理实际缺口，不能重跑旧结果凑数。`task-progress` 和 closeout 仍重新核验真实原件/账户/复盘，旧 ready 不豁免证据损坏。
 3. 选题先执行 `storage search --lane LANE`，读取精确旧文档和原件。研究卡写历史引用及分类：new、inherited、variant、reopening、duplicate或unknown；同时评估数据、时点、有效样本及原功效门槛。代码只核查引用和分类存在，经济差异必须由研究者解释。旧机制换名不算新机制；数据未就绪不先凑满候选数。
+   可行性卡的 `effective_events` 须说明研究事件单位；仅有来源可用日/网格数时填未知并按现有 bounded_probe 处理，把网格数量放 coverage。后续目标干预、成交干预与独立功效仍由实际评价函数计算，不能用网格数量替代。历史冻结字段有歧义时补说明，不改写旧字节。
 4. 使用 `continuity.representative.validate_delivery` 对已有准入的代表账户验证准备、回放、保存、审计、身份列映射比较、报告、NAS和回读，再用 `research task-validation` 登记回执。选择同交易模型、资金和适用边界；本次代码不同或回执缺步骤会失效。可以先验证一个已有Base，不得为测试流程放行经济门槛失败的候选。失败时复用已核验账户，完成剩余交付。
 5. 通过公共direction/plan/claim/run或标准campaign入口研究。入口强制检查上下文、历史和代表回执。冻结provider使用明确模块映射和公共加载检查；执行在现有独立worker进程中进行，不能在并发线程里替换模块。保留旧冻结文件，不能忽略新门槛冒充当前资格。
    经济登记前先做现有preflight，修正实际版本/依赖差异后再plan；plan失败不能接着run。新AER描述性计划用正式trial冻结`comparison_protocol: descriptive_comparison_v1`及评价工具实际源码引用，数据/资本/执行检查通过后完成普通、成本、延迟比较，原活动/功效/晋级门保留。公共执行在首个账户前登记完整账户清单，保证中断结果仍被追踪；自定义driver复用`session.register_comparison`，不能事后删掉失败情景。其他lane沿用各自必要账户清单及审计，不强套ETF账表。
