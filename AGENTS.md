@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+2026-09-21 用户已授权 Round8 三项优化开发、测试，并对全部五条 lane 各派一个 subagent 实机研究验收。按 `docs/research-efficiency-round8-requirements.md` 执行：长期参考自动接续、首个候选提前核对经济解释、同次归档批量化。每 lane 新一轮仍至少 5 个不同候选完整同 cohort 比较、已回测候选经济复盘 100%；旧候选和参考不凑数。父任务整合原件/收益风险/复盘及进度，归档回读后清理本轮临时 worktree，生产不变。此授权覆盖下方历史“不写 Round8”；Round7 已完成事实保持。
+
 2026-09-21 Round7已正式完成：用户选择的国债理论期初买持511010_theoretical_initial_buy_hold_v1已新算156格；原Base+Top10共1716账户保持，完整参考1872/1872、复盘100%、errors及缺格为空，整体ready=true。原FIRE任务research-45483c7bfbbf429a84db1d2fe63ee8b1已completed，原开始时间/时钟保留；lane为broad_search，无lease/pending，下一轮须新建task而非continue已结案任务。仅理论参考免ADV容量，真实策略默认不变，提款仍8%储备，旧96成功/60失败保留。36项最终相关测试（含独立13项fixture）、156真实账户及1872复盘独立验收、NAS异目录回读通过；本次QA worktree已保全撤销，原Round3依赖目录保留。历史13项调查仍为8原件恢复/3请求名未登记/2AER原件缺失；旧计时缺口仍未知。结果及最终回执见docs/research-efficiency-round7-requirements.md第5节和reports/round7-treasury/completion.md。生产不变，零正式替代，不写Round8。此条覆盖下方所有旧Round7待选择/active状态。
 
 2026-09-20 Round7的R7-2/3/4已完成并通过独立验收：公共86项测试通过；FIRE固定Top10全部1560格/100%复盘，完整参考1812/1872，errors为空；历史8份旧SHA原件恢复、3个趋势请求名未登记、2份AER机制卡原件仍缺。R7-1国债理论期初买持或可执行分批口径仍待用户选择，回复前不改变容量规则。FIRE原任务research-45483c7bfbbf429a84db1d2fe63ee8b1保持active/waiting_data，无lease/pending；已接回main，原开始时间/时钟不变，子agent均已交回写权。三处本轮worktree已归档、异目录回读并保全撤销，main撤销后复验通过；第三轮既有依赖目录保留。结果及继续条件见docs/research-efficiency-round7-requirements.md第4节。生产不变，零正式替代；本轮不写Round8。此条覆盖下方旧Round7待审/执行状态。
