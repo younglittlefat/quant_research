@@ -9,6 +9,7 @@ from pathlib import Path
 import json
 import os
 import re
+import sys
 import uuid
 
 from .contracts import require, verify_ref
@@ -128,9 +129,19 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
         _save(ledger, body, path, expected=revision)
         return {**body, 'session_path': str(path), 'next_action': state.get('next_action')}
     pointer = _pointer(ledger, state['lane'])
+    previous = None
     if pointer.exists():
         previous, _, _ = load_session(ledger)
         require(previous['status'] != 'active', 'unfinished task exists; use research continue')
+    inherited = None
+    inheritance = None
+    if scope == 'research' and ledger.mandate(state).get('reference_matrix_ref'):
+        if getattr(ledger, 'store', None):
+            completed = ledger.store.latest_completed_session(state['lane'])
+            previous = completed[0] if completed else None
+        from .reference_delivery import inherit_completed
+        inherited, inheritance = inherit_completed(previous, state, ledger.workspace,
+                                                    store=getattr(ledger, 'store', None))
     run_id = run_id or ('research-'+uuid.uuid4().hex)
     require(bool(re.fullmatch(r'[A-Za-z0-9_-]{1,100}', run_id)), 'invalid research task id')
     root = ledger.workspace/'artifacts'/'research-sessions'/run_id
@@ -153,6 +164,11 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
             'report_owner': 'task_primary_agent', 'reviews': [], 'deliveries': [], 'validation_ref': None,
             'completion_contract': dict(COMPLETION_CONTRACT) if scope == 'research' else None,
             'comparisons': [], 'campaigns': []}
+    if inheritance is not None:
+        body['reference_inheritance'] = inheritance
+    if inherited is not None:
+        body['deliveries'].append(inherited)
+        timer.event('research_delivery', **inherited, reference_matrix=True)
     path = root/'session.json'; _save(ledger, body, path)
     write_json(pointer, {'path': str(path.resolve()), 'run_id': run_id})
     return {**body, 'session_path': str(path.resolve()), 'next_action': state.get('next_action'),
@@ -540,6 +556,7 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
         if body.get('completion_contract') and body['status'] != 'completed':
             from .delivery import COMPLETION_CONTRACT, progress
             require(body['completion_contract'] == COMPLETION_CONTRACT, 'research completion contract changed')
+            print('closeout: checking candidate and reference accounts', file=sys.stderr, flush=True)
             delivery_progress = progress(body, state, ledger.workspace, store=getattr(ledger,'store',None))
             require(delivery_progress['ready'], 'research delivery incomplete; continue candidates or economic reviews',
                     N=delivery_progress['N'], M=delivery_progress['M'], R=delivery_progress['R'],
@@ -575,13 +592,13 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
     if not (root/'result.json').exists():
         summary = summarize(logs)
         export(summary, root/'timing')
-    for ref in evidence_refs:
-        # Frozen references are reused; avoid another copy of whole account trees.
-        if getattr(ledger, 'store', None):
-            obj = ledger.store.stage_object(verify_ref(ref, ledger.workspace), ref['sha256'])
-            ledger.store.register_objects([obj])
+    archive_counts = None
     if getattr(ledger, 'store', None):
-        ledger.store.resolve_many(ref['sha256'] for ref in evidence_refs)
+        def archive_progress(phase, counts):
+            print(f"closeout: evidence {phase} {counts['completed']}/{counts['total']}",
+                  file=sys.stderr, flush=True)
+        # Content dedup is operation-local; every distinct local path is checked.
+        archive_counts = ledger.store.archive_evidence(evidence_refs, ledger.workspace, progress=archive_progress)
     if not (root/'result.json').exists():
         write_json(root/'result.json', {'schema': 1, 'run_id': body['run_id'], 'lane': body['lane'],
                'scope': body['scope'], 'round_scope': body.get('round_scope'),
@@ -591,7 +608,8 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
                    if 'delivery_progress' in locals() else None,
                'evidence_refs': evidence_refs, 'history_ref': body['history_ref'], 'timing_logs': logs})
     receipt = {'run_id': body['run_id'], 'lane': body['lane'], 'content_id': identity,
-               'documents': documents, 'result_ref': reference(root/'result.json')}
+               'documents': documents, 'result_ref': reference(root/'result.json'),
+               'evidence_archive': archive_counts}
     if getattr(ledger, 'store', None):
         with session_scope(ledger) as timer, timer.stage('task_archive_readback'):
             archive_path = path.parent/('archive-'+identity+'.json')

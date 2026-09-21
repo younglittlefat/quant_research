@@ -95,6 +95,62 @@ def test_five_reviewed_candidates_need_last_reference_cell_and_review_without_re
     assert receipt['task_status'] == 'completed'
     assert original_manifests == {p:file_hash(p) for p in tmp_path.rglob('manifest.json')}
 
+    next_task = session.prepare_session(ledger, run_id='next-round', round_scope='Five new candidates required.')
+    assert next_task['reference_inheritance']['status'] == 'inherited'
+    assert len(next_task['deliveries']) == 1 and not next_task['comparisons']
+    following = session.task_progress(ledger)
+    assert following['N'] == following['M'] == following['R'] == 0
+    assert not following['ready'] and following['reference_matrix_ready']
+    assert following['reference_matrix']['completed'] == 2
+    assert original_manifests == {p:file_hash(p) for p in tmp_path.rglob('manifest.json')}
+    # A completed earlier closeout cannot hide later corruption of real bytes.
+    damaged = Path(result['cells'][0]['manifest_ref']['path'])
+    damaged.write_text('{}', encoding='utf-8')
+    assert not session.task_progress(ledger)['reference_matrix_ready']
+
+
+def test_reference_inheritance_rejects_changed_basis_or_unfinished_frozen_result(tmp_path):
+    ledger, dates = native_round(tmp_path)
+    run_candidate(ledger, dates, 0)
+    folder, plan, result = make_matrix(ledger)
+    result_ref = register(ledger, folder, result, 'complete')
+    state = ledger.status()['state']
+    body, _, _ = session.load_session(ledger)
+    frozen = {'run_id':body['run_id'], 'lane':body['lane'], 'scope':'research',
+              'mandate_sha256':body['mandate_sha256'], 'deliveries':body['deliveries'],
+              'delivery_progress':{'ready':True, 'reference_matrix':{
+                  'required':True, 'ready':True, 'planned':2, 'completed':2, 'reviewed':2,
+                  'missing_cells':[], 'errors':[]}}}
+    write_json(folder/'frozen.json', frozen)
+    receipt = {'run_id':body['run_id'], 'lane':body['lane'], 'task_status':'completed',
+               'result_ref':session.reference(folder/'frozen.json')}
+    write_json(folder/'closeout.json', receipt)
+    previous = {**body, 'status':'completed', 'closeout_ref':session.reference(folder/'closeout.json')}
+    inherited, status = reference_delivery.inherit_completed(previous, state, tmp_path)
+    assert status['status'] == 'inherited' and inherited['result_ref'] == result_ref
+    for key, value in (('reference_matrix_ref', {'sha256':'another-plan'}),
+                       ('execution', {'initial_cash':999}), ('benchmarks', {'other':'base'}),
+                       ('treasury_reference_policy', {'mode':'changed'})):
+        changed = deepcopy(state)
+        new = deepcopy(changed['versions'][changed['active_version']])
+        new['sha256'] = 'new-mandate'
+        new['mandate'][key] = value
+        changed['versions'].append(new); changed['active_version'] = len(changed['versions'])-1
+        inherited, status = reference_delivery.inherit_completed(previous, changed, tmp_path)
+        assert inherited is None and status['status'] == 'unavailable', key
+    for mutate in (lambda f:f['delivery_progress']['reference_matrix'].update(reviewed=1),
+                   lambda f:f.update(run_id='different-task'),
+                   lambda f:f.update(deliveries=[])):
+        changed = deepcopy(frozen); mutate(changed)
+        write_json(folder/'changed.json', changed)
+        changed_receipt = {**receipt, 'result_ref':session.reference(folder/'changed.json')}
+        write_json(folder/'changed-closeout.json', changed_receipt)
+        altered = {**previous, 'closeout_ref':session.reference(folder/'changed-closeout.json')}
+        assert reference_delivery.inherit_completed(altered, state, tmp_path)[0] is None
+    # Unchanged declared hash, different bytes: no silent use of old ready=True.
+    (folder/'frozen.json').write_text('{}', encoding='utf-8')
+    assert reference_delivery.inherit_completed(previous, state, tmp_path)[0] is None
+
 
 def test_matrix_checks_actual_calendar_identity_reviews_archive_and_legacy_scope(tmp_path):
     ledger, dates = native_round(tmp_path)

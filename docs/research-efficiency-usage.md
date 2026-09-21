@@ -50,6 +50,10 @@ python -m quant_research.cli research task-stage --lane adaptive_etf_rotation --
 
 六项`analysis`字段为`hypothesis`、`pnl_drivers`、`risk_and_regimes`、`cost_and_exposure`、`controls_and_qualification`、`decision`，均由研究者根据真实证据写解释。`report_ref`指向候选review.md；`evidence_refs`引用现有AER/trend/FSTA归因或适用现金流分析，不复制其大文件。工具绑定原生账户指标、cohort和报告身份，机器校验不能替代人读内容审查。补复盘可用新item_id关联原trial，保留原交付，不改写旧报告。
 
+新 `task` 从中心最近的同 lane 已结案研究查找长期参考。原结案/冻结结果完整、计划 SHA 与经济口径一致，自动添加一个带原任务回执的继承参考交付；返回的 `reference_inheritance` 说明是否接续及未接续原因。继承不带入旧候选数量，当前任务仍须 N≥5、R=M；计划/本金/执行/对照变化不能冒充同一参考，真实缺失或损坏仍由当前 `task-progress`/closeout 阻止。没有参考矩阵的 lane 无额外要求。
+
+closeout 证据按每个声明的本地路径验哈希，再按 SHA 合并归档登记，使用批量目录查询并重新核验 NAS 字节。去重只限一次操作；回执 `evidence_archive` 保留声明数量、路径数、唯一对象数及缺失本地路径的恢复数，`storage_measurements` 保留连接和耗时。阶段/数量写 stderr，不污染 stdout 的 JSON；失败仍按原幂等流程修复，不重新开始任务。
+
 首个候选产生完整比较后，先完成它的六项经济复盘，再继续其余候选；此时对照冻结公式、实际目标/订单、直接父策略，核对术语、阈值与作用层级，区分交易费和税款。后续候选逐一复盘；不从首份直接复制经济结论。此顺序沿用已有报告与记录，不要求新审批人或新表单；自然语言因果仍由研究者负责，不能将字段齐全当成内容已验证。
 
 标准campaign直接登记原计划与原生账户，不重复创建正式trial；程序从中央`mandate.target`准备真实Base，只有目标、账户条件等完全一致才复用控制组，否则补Base自己的匹配账户。正式trial的新token重试使用独立目录，沿用原比较身份与候选计数；每个有账户的attempt仍须复盘。显式`repair_of`只有经济定义、cohort、Base、执行和控制不变才可补齐原比较，其他预登记cohort仍各自完成。归档恢复保持原路径/SHA，只在原worktree已退休时按已冻结证据投影；原目录存在但账表损坏时报告缺口。

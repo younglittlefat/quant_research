@@ -18,6 +18,7 @@ description: Start or continue one round or sustained research in any registered
    新用户目标授权的是本次lane研究；已暂停或已结案的旧任务不能继续其时钟。处理真实pending后，从全lane相关历史与可用输入确定新一轮范围，不机械照抄旧next_action：某个旧方向的重开条件只约束该方向，不意味着其他独立方向都被禁止。在既有范围/报告中说明为何选这些路径、排除什么以及为何足以结束本轮；未完成的旧任务才用continue恢复。
    从本session绑定的mandate核对`target/benchmarks`、真实`strategy_id/reference_refs`、资金及费用；用现有合同验证入口，不另填Base登记表。研究最佳与部署策略分别标明，同cohort独立起账比较。缺失或冲突据实受阻，不能挑较弱快照。新方案／报告放返回的`report_directory`，数据和日志留artifacts/NAS；冻结方案仍须在看目标与收益前按原流程登记。
 2. 设计、历史阅读、沟通或等待开始时使用 `research task-stage --lane LANE --phase reading` 等命令；结束时提交返回的span-id。没有记录的过去时间保持未知。新子进程在 `session_scope` 内启动，自动继承根任务和日志清单。
+   新 task 会从中心同 lane 已结案研究自动接续同计划、同经济口径的完整长期参考，检查返回的 `reference_inheritance`；继承结果不计入本轮候选数。未继承时读原因并处理实际缺口，不能重跑旧结果凑数。`task-progress` 和 closeout 仍重新核验真实原件/账户/复盘，旧 ready 不豁免证据损坏。
 3. 选题先执行 `storage search --lane LANE`，读取精确旧文档和原件。研究卡写历史引用及分类：new、inherited、variant、reopening、duplicate或unknown；同时评估数据、时点、有效样本及原功效门槛。代码只核查引用和分类存在，经济差异必须由研究者解释。旧机制换名不算新机制；数据未就绪不先凑满候选数。
 4. 使用 `continuity.representative.validate_delivery` 对已有准入的代表账户验证准备、回放、保存、审计、身份列映射比较、报告、NAS和回读，再用 `research task-validation` 登记回执。选择同交易模型、资金和适用边界；本次代码不同或回执缺步骤会失效。可以先验证一个已有Base，不得为测试流程放行经济门槛失败的候选。失败时复用已核验账户，完成剩余交付。
 5. 通过公共direction/plan/claim/run或标准campaign入口研究。入口强制检查上下文、历史和代表回执。冻结provider使用明确模块映射和公共加载检查；执行在现有独立worker进程中进行，不能在并发线程里替换模块。保留旧冻结文件，不能忽略新门槛冒充当前资格。

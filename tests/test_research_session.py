@@ -165,6 +165,10 @@ class ArchiveFixture:
         assert session.reference(dest)['sha256'] == ref['sha256']
         return {'sha256':ref['sha256']}
     def register_objects(self,objects): pass
+    def object_path(self,digest): return self.root/digest
+    def archive_evidence(self, refs, workspace, **kwargs):
+        from quant_research.adapters.central import CentralStore
+        return CentralStore.archive_evidence(self, refs, workspace, **kwargs)
     def resolve(self,digest): return self.root/digest
     def resolve_many(self,digests):
         from quant_research.adapters.storage import file_hash

@@ -18,6 +18,74 @@ RESULT_SCHEMA = 'reference_matrix_result_v1'
 DELIVERY_PREFIX = 'reference-matrix:'
 
 
+def inherit_completed(previous, state, workspace, *, store=None):
+    """Link a frozen completed reference, never old candidate credit.
+
+    This is a provenance check at task preparation. The ordinary progress and
+    closeout checks still inspect every referenced account and review afresh.
+    """
+    current = state['versions'][state['active_version']]['mandate']
+    plan_ref = current.get('reference_matrix_ref')
+    if not plan_ref:
+        return None, {'status': 'not_required'}
+    if not previous:
+        return None, {'status': 'unavailable', 'reason': 'no completed research task'}
+
+    def document(ref):
+        local = Path(workspace)/ref['path']
+        path = (store.resolve(ref['sha256']) if store is not None and not local.is_file()
+                else verify_ref(ref, workspace))
+        return read_json(path)
+
+    try:
+        require(previous.get('status') == 'completed' and previous.get('scope') == 'research'
+                and previous.get('lane') == state['lane'], 'prior task is not completed research in this lane')
+        old = next((v['mandate'] for v in state['versions']
+                    if v['sha256'] == previous.get('mandate_sha256')), None)
+        require(old is not None, 'prior reference mandate is unavailable')
+        require(old.get('reference_matrix_ref', {}).get('sha256') == plan_ref['sha256'],
+                'reference plan changed')
+        # Plan SHA binds reference inputs, windows and strategy definitions.
+        # Current economic contract changes must not silently reuse that basis.
+        for key in ('execution', 'benchmarks', 'constraints', 'treasury_reference_policy'):
+            require(old.get(key) == current.get(key), 'reference economic basis changed: '+key)
+        require((old.get('round6_reference_matrix_ref') or {}).get('sha256') ==
+                (current.get('round6_reference_matrix_ref') or {}).get('sha256'),
+                'original reference scope changed')
+        plan = document(plan_ref)
+        require(plan.get('schema') == 'reference_matrix_v1' and plan.get('lane') == state['lane'],
+                'reference plan schema or lane differs')
+        receipt = document(previous['closeout_ref'])
+        require(receipt.get('task_status') == 'completed' and receipt.get('run_id') == previous['run_id']
+                and receipt.get('lane') == state['lane'], 'prior closeout identity or status differs')
+        frozen = document(receipt['result_ref'])
+        require(frozen.get('run_id') == previous['run_id'] and frozen.get('lane') == state['lane']
+                and frozen.get('scope') == 'research'
+                and frozen.get('mandate_sha256') == previous['mandate_sha256'],
+                'prior frozen result identity differs')
+        delivered = frozen.get('delivery_progress') or {}
+        matrix = delivered.get('reference_matrix') or {}
+        require(delivered.get('ready') and matrix.get('ready') and matrix.get('required')
+                and matrix.get('planned', 0) > 0
+                and matrix.get('planned') == matrix.get('completed') == matrix.get('reviewed')
+                and not matrix.get('missing_cells') and not matrix.get('errors'),
+                'prior reference matrix was not fully completed and reviewed')
+        matches = []
+        for row in frozen.get('deliveries', []):
+            if row.get('status') == 'completed' and row.get('item_id', '').startswith(DELIVERY_PREFIX):
+                result = document(row['result_ref'])
+                if result.get('schema') == RESULT_SCHEMA and result.get('plan_sha256') == plan_ref['sha256']:
+                    matches.append(row['result_ref'])
+        require(matches, 'prior completed result lacks the required reference delivery')
+        provenance = {'run_id': previous['run_id'], 'closeout_ref': previous['closeout_ref'],
+                      'frozen_result_ref': receipt['result_ref'], 'plan_sha256': plan_ref['sha256']}
+        row = {'item_id': DELIVERY_PREFIX+'inherited-'+plan_ref['sha256'], 'classification': 'inherited',
+               'status': 'completed', 'result_ref': matches[-1], 'inherited_from': provenance}
+        return row, {'status': 'inherited', **provenance}
+    except (EvidenceError, KeyError, ValueError, OSError, TypeError) as exc:
+        return None, {'status': 'unavailable', 'reason': str(exc), 'run_id': previous.get('run_id')}
+
+
 def _legacy_scope(plan, legacy, calendar):
     # Round6 is an existing contract, not an optional replacement plan. Names in
     # its source use cost2/delay2; execution plans may use cost/delay aliases.
