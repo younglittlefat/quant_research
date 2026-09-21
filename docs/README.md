@@ -10,7 +10,7 @@
 
 ## 当前工程任务
 
-[Round8 优化需求与实施进度](research-efficiency-round8-requirements.md)：用户已授权参考结果自动接续、首份候选提前经济复盘、归档批量化，以及全部五条 lane 的 subagent 实机研究验收。进行中；本授权覆盖下方 Round7 结案时的“不写 Round8”，旧结果保持历史事实。
+[Round8 优化需求与结果](research-efficiency-round8-requirements.md)：2026-09-21完成。全 lane 参考自动接续、首份候选提前经济复盘、归档批量化及实机暴露的接续/回执漏项已修复；最终76项测试、独立五lane接续预检通过。五个subagent各5候选、100%复盘，共25/25；FIRE继承1872格且零重算，正式替代0。七个临时worktree已归档保全撤销，生产不变；逐策略收益风险及复盘从该文档读取，[最终回执](../reports/research-efficiency-round8/completion.json)。本轮授权覆盖下方Round7历史“不写Round8”，旧结果仍按原版本读取。
 
 [round5优化需求与实施进展](research-efficiency-round5-requirements.md)：已获授权开发/测试，以及5条lane各由subagent真实研究验收，未达项整理Round6。每轮至少5个不同候选完整比较、所有已回测候选经济复盘100%；按此标准round4的AER为0/5、趋势为1/5。开发与105项相关测试已完成；五lane实机验收为AER/趋势/FSTA各5候选与100%复盘通过，FIRE/股票0/5未通过，0合格替代。本轮worktree已归档撤销，main恢复核验通过。下方round4结案保留其当时工程验收含义。
 

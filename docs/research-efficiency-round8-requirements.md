@@ -1,6 +1,6 @@
 # Round8：研究接续、早期经济复盘与归档效率
 
-状态：用户已授权开发、测试及全部五条 lane 的 subagent 实机验收，进行中。日期：2026-09-21。
+状态：开发、测试及全部五条 lane 的 subagent 实机验收完成。日期：2026-09-21。最终 76 项相关测试通过；五 lane 各交付 5 个候选、全部经济复盘，合计 25/25；零正式替代，生产不变。
 
 ## 1. 背景与目标
 
@@ -54,30 +54,30 @@ Round7 已完成 FIRE 百万元长期对照：部署 Base、固定历史 Top10 �
 |---|---|---|
 | 入口与旧文档保全 | 完成 | `reports/research-efficiency-round8/receipts/start.json`；五 lane 均无 lease/pending；公共规范旧字节已入 NAS |
 | R8-1 参考继承 | 实现、故障测试及 FIRE 新轮实机通过 | 新任务自动继承 1872 格，旧账户重算 0，新候选从零到 5；账户损坏、经济口径变动、旧结果未完成仍拒绝 |
-| R8-2 首份经济复盘 | 五 lane 首份均已执行，整轮验收继续 | AER/趋势/FIRE 全轮完成；股票多空首份纠正净贡献措辞，金融板块配置首份完成；均保留真实顺序 |
+| R8-2 首份经济复盘 | 五 lane 全部通过 | 各自首份复盘均先于后四项执行，父任务查过真实账表/公式；净贡献、无持仓零值、事件单位等错误已修正并保留原稿 |
 | R8-3 归档批量化 | 实现及本地/真实 MySQL 隔离用例通过 | `archive_evidence` 按本地声明验哈希后按 SHA 批量；3 路径/2 SHA 归档仅 2 次 DB 连接，保留缺失/损坏拒绝与每次新验 |
-| 相关测试 | 53 项不同相关用例全部通过 | 本地 42 项与真实库隔离存储验收去重合计 53 项；最终无跳过。首跑故障测试选错非参考 manifest，修正为确切参考格后通过，原失败 XML 保留。`receipts/engineering-tests.json` 绑定实际源码及逐项 XML；存储子任务另有 23 项交叉覆盖，不重复相加 |
-| 五 lane 独立实机验收 | AER/趋势/FIRE 已通过，股票/FSTA 进行中 | 前三条均 5/5、100% 复盘、零正式替代；后两条原任务持续执行 |
-| 实机发现的版本接续缺口 | 整改中 | 原生 campaign 漏了中央 runtime 预检，且仅版本号改变会误拦续跑；补既有预检与严格同合同接续，不放宽代码/来源/经济一致性 |
-| 最终归档、回读与临时目录清理 | 已完成前三条及存储开发目录，余项待完成 | 已移入 D 盘 cleanup 并撤销注册，清理后主工程预检和 NAS 回读通过 |
+| 相关测试 | 最终 main 76 项通过，0 失败/跳过 | 含实际 MySQL 隔离用例，151.27 秒；初版 53 项 + 14 项 campaign + 7 项接续 + 2 项代表原件归档。原失败及早期 53 项回执保留，不将重复运行相加。最终身份/XML见 `receipts/final-engineering-tests.json` |
+| 五 lane 独立实机验收 | 五条全部完成并通过父任务账表验收 | 每条 5/5、100% 复盘；合计 25 候选，零正式替代 |
+| 实机发现的版本接续/回执缺口 | 已修复并验证 | 原生入口提前预检；仅版本号变化可严格续跑；代表原件先归档后登记，归档失败不留成功状态 |
+| 最终归档、回读与临时目录清理 | 完成 | 五研究目录、存储开发及接续补丁目录均保全移入 D 盘 cleanup、撤销注册并回读；Round3 历史依赖目录保留 |
 
 研究开始前的阅读耗时未完整观测，保持未知；本轮工程计时见 `artifacts/research-efficiency-round8/timing.jsonl`。
 
 ## 5. 各 lane 实机研究结果
 
-下表是验收清单，不是已完成声明。每条 lane 回收后追加逐候选表、cohort 定义、相对 Base 的收益风险、经济复盘、资格和原件回执；回测百分比只统计真实交付。
+下表为最终中央结案及父任务核验结果。后续各节给出逐候选表、cohort 定义、相对 Base 的收益风险、经济复盘、资格和原件回执；回测百分比只统计真实交付。
 
 | lane | 研究本金 | 合同 Base 角色 | task / subagent | 新候选 N/5 | 复盘 R/M | 验收结论 |
 |---|---:|---|---|---|---|---|
 | 自适应 ETF `adaptive_etf_rotation` | 5 万元 | 部署 Base | `round8_aer` / `research-7ec7c15ba1d446e998a0b04316d757be` | 5/5 | 5/5，100% | 正式完成，父验及清理后回读通过 |
 | 趋势跟踪 `trend_following` | 10 万元 | 部署 Base | `round8_trend` / `research-b76c3de5d36341a5af23b060435b9749` | 5/5 | 5/5，100% | 正式完成，父验及清理后回读通过 |
 | 银行 FIRE `bank_fire_cashflow` | 100 万元 | 部署 Base；另继承长期参考 | `round8_fire` / `research-719e6baea4d447dbbbfcebf603489589` | 5/5 | 5/5，100% | 整体 1872 格核验通过，版本接续修正后清理完成 |
-| 股票多空 `equity_market_neutral` | 100 万元 | 研究 Base EMN42-B1 | `round8_emn` / `research-3eb15588c5a74c969b83dd79908c5d3d` | 1/5 | 1/1，100% | 修复版本编号误冲突后续跑原任务，其余四项进行中 |
-| 金融板块战术配置 `financial_sector_tactical_allocation` | 1 亿元 | 研究 Base 非银等权控制 | `round8_fsta` / `research-da4585f7dd864c5c93b0c113bb91b053` | 1/5 | 1/1，100% | 首份完成，后续候选待执行 |
+| 股票多空 `equity_market_neutral` | 100 万元 | 研究 Base EMN42-B1 | `round8_emn` / `research-3eb15588c5a74c969b83dd79908c5d3d` | 5/5 | 5/5，100% | 正式完成，父验及清理后回读通过 |
+| 金融板块战术配置 `financial_sector_tactical_allocation` | 1 亿元 | 研究 Base 非银等权控制 | `round8_fsta` / `research-da4585f7dd864c5c93b0c113bb91b053` | 5/5 | 5/5，100% | 正式完成，父验及清理后回读通过 |
 
 Base 角色依中心合同，研究 Base 不冒充已部署策略。本轮不承诺一定找到替代；承诺交付足额可比较研究和真实结论。
 
-存储开发子任务已独立验收并交回；[报告](../reports/round8-storage/README.md)、[回执](../reports/round8-storage/receipt.json)、[保全清理记录](../reports/research-efficiency-round8/receipts/storage-retirement.json)。原目录 `D:/git/quant-research-r8-storage` 已移到 `D:/quant-research-cleanup/20260921/round8/quant-research-r8-storage`，撤销注册后 12 份 NAS 异目录原件再次逐 SHA 回读通过；源代码与 main 一致。此处只代表开发子任务清理，五 lane 研究目录尚未清理。
+存储开发子任务已独立验收并交回；[报告](../reports/round8-storage/README.md)、[回执](../reports/round8-storage/receipt.json)、[保全清理记录](../reports/research-efficiency-round8/receipts/storage-retirement.json)。原目录 `D:/git/quant-research-r8-storage` 已移到 `D:/quant-research-cleanup/20260921/round8/quant-research-r8-storage`，撤销注册后 12 份 NAS 异目录原件再次逐 SHA 回读通过；五条研究与后续补丁目录也已完成相同清理，分别见各节及第 6 节。
 
 ### 5.1 自适应 ETF：正式完成并通过父任务验收
 
@@ -143,3 +143,62 @@ Cohort 为 **2020-08-13—2026-09-08，1473 个交易会话，10 万元空仓起
 真实结案 19457 路径合并为 13512 份不同内容；该存储实例累计 42 次连接、建连 1.841 秒、内容暂存 188.435 秒。这包括其自身检查/归档，未覆盖其他存储实例及之后全量异目录复制，不能当作全任务总耗时或与 Round7 直接计算提速倍数。765 个 artifact 文件、60 个账户账表及报告脚本均 NAS 归档并异目录回读，[归档原件](../reports/research-719e6baea4d447dbbbfcebf603489589/receipts/archive.json)、[完整研究结论](../reports/research-719e6baea4d447dbbbfcebf603489589/README.md)、[父任务账户核验](../reports/research-efficiency-round8/receipts/bank_fire_cashflow-acceptance.json)。
 
 清理检查发现中央 runtime 仍为旧版，原生 campaign 缺少预检；该遗漏如实保留，不能宣称执行前已通过。父任务以原经济 mandate 的同一 SHA 通过既有 revise 刷新运行版本 6→7，不重开已完成任务、不重算账户。实际主工程预检通过后才清理，移走后再次回读通过，[运行接续回执](../reports/research-efficiency-round8/receipts/bank_fire_cashflow-runtime-6.json)、[清理记录](../reports/research-efficiency-round8/receipts/fire-retirement.json)。公共入口补检及仅版本号不同的严格接续修复在本轮完成。
+
+### 5.4 股票多空：正式完成并通过父任务验收
+
+Cohort 为 **2024-03-26—2026-04-21，501 个交易会话、25 个形成日，100 万元空仓起账**，已暴露历史窗口；当前实现是只做多的残差选股，没有真实融券做空。真实研究 Base 是 EMN42-B1；候选 50 股与 Base 原 500 股全板块范围不同，收益差不能解释成纯信息增益。每候选 8 个原生角色（含直接父公式）及 3 个 Base 情景，共 55 条角色引用、43 个不同账户，普通、双倍交易费及 T+2 均完成。分红税不随交易费情景翻倍。
+
+| 候选/策略名 | 年化收益 | 相对研究 Base 收益差 | 年化波动 | 最大回撤 | 总成本/经济复盘 |
+|---|---:|---:|---:|---:|---|
+| 研究 Base EMN42-B1 | 35.6205% | — | 23.9887% | -18.2533% | 46824.29 元，同资金真实回放 |
+| EMN55-01 利润现金含量改善 | 11.9302% | -23.6902pp | 24.3903% | -22.4594% | 22604.53 元；也比直接父公式低 6.6238pp，平均现金及证券范围不同，不能把省费用当作机制成功 |
+| EMN55-02 投资现金覆盖改善 | 10.8048% | -24.8157pp | 21.4353% | -20.3746% | 22021.05 元；比直接父公式低 10.9435pp，波动降低未补偿收益损失，资本开支覆盖改善未形成优势 |
+| EMN55-03 两年毛利率底线 | 25.9881% | -9.6324pp | 22.2732% | -23.1524% | 14652.40 元；本轮收益最高，仍比直接父公式低 3.9908pp，回撤更深，不能升级 Base |
+| EMN55-04 无形资产占用下降 | 19.7612% | -15.8592pp | 21.8270% | -17.0277% | 21231.72 元；收益与风险的交换，比匹配控制好、却比直接父公式低 1.0165pp；资产占比下降不是实际减值改善 |
+| EMN55-05 负债率下降 | 19.4781% | -16.1423pp | 24.4600% | -24.6105% | 24833.78 元；比直接父公式低 5.8112pp，波动回撤均更高；负债率下降也可能来自资产增长，不能称主动现金偿债 |
+
+五项全为明确的财务机制变体，全部落后真实 Base 与同口径直接父公式。原实际行业暴露、控制、显著性、时点及独立样本失败保留；统计功效没有计算，不能冒充已通过。正式替代为零。
+
+首份复盘先于其余四项。检查发现归因字段已经扣除费用/分红税，原稿“毛损益”错误；先保全原稿和旧交付，再追加净损益更正。11 个角色的净贡献合计与实际期末利润最大残差仅 1.63e-9 元，账户零重跑；后四项用更正术语。[父任务首份账表核验](../reports/research-efficiency-round8/receipts/emn-first-review-parent-check.json)。
+
+接续修复保留实际时序：首项已执行后才补中央预检，发现 13 个旧 runtime 文件差异；没有倒填“执行前已通过”。原经济合同 SHA 不变，既有 revise 更新版本 0→1、continue 原任务并通过实际预检。一次性恢复脚本先证明源码、来源与原计划完全相同，旧/当前比较绑定仅版本编号不同，冻结并归档检查后才显式沿用原 binding。旧首项逐表验证 checkpoint，后四项新增执行；原冻结计划、失败与开始时间保持。公共修复将这一判断纳入原入口，而非保留一套旁路状态。
+
+已正式 completed；619 文件及全部 43 个账户异目录回读通过，结案 471 个声明路径合并为 412 份内容，16 次连接、建连 0.721 秒。[完整报告](../reports/research-3eb15588c5a74c969b83dd79908c5d3d/README.md)、[大结果原件索引](../reports/research-3eb15588c5a74c969b83dd79908c5d3d/results-index.json)、[父任务五项账户核验](../reports/research-efficiency-round8/receipts/equity_market_neutral-acceptance.json)。临时目录已保全撤销，main 预检与移走后 NAS 原件回读通过，[清理回执](../reports/research-efficiency-round8/receipts/emn-retirement.json)。
+
+### 5.5 金融板块战术配置：正式完成并通过父任务验收
+
+Cohort 为 **2017-01-03—2026-06-09，2288 个交易日、113 个实际月度形成点，1 亿元空仓起账**；研究 Base 为 `fsta_nonbank_equal_weight_control_v1`，没有部署或 champion 身份。使用历史非银成员、形成日前一日数据，T+1 复权开盘；连续份额/一次性订单的既有研究模型，无提款，未声称完成真实整手和独立分红税部署验证。
+
+每项 14 个原生角色及 5 个真实 Base 场景绑定；原生控制与 Base 身份相同则复用，不多计候选。主路径成本为成交额 20bps，另有 5/10/50bps 和 20bps/T+2。这是综合研究成本，账表没有佣金与税款拆分。收益/波动为年化，回撤为负数。
+
+| 候选/策略名 | 年化收益 | 相对研究 Base 收益差 | 年化波动 | 最大回撤 | 成本/经济复盘 |
+|---|---:|---:|---:|---:|---|
+| 研究 Base 非银等权控制 | -3.5491% | — | 26.3778% | -50.5920% | 1432301.04 元，真实同 cohort 控制 |
+| FSTA08-01 价格修复滞后回避 | -4.2542% | -0.7050pp | 26.4328% | -52.6396% | 2487209.66 元；多付约 105 万元成本，波动回撤也更差；低于局部高点的时间比例没有改善账户 |
+| FSTA08-02 带方向成交额积累 | -4.9843% | -1.4352pp | 26.5538% | -52.7536% | 3577844.51 元；成本大增，未胜反向/随机排序；上涨日成交额占优不等于真实净流入 |
+| FSTA08-03 同业残差持续性配置 | -4.1690% | -0.6198pp | 26.4656% | -51.7811% | 5764860.43 元；五项成本最高，收益及风险仍差于 Base，同业残差持续性未转化为净优势 |
+| FSTA08-04 下跌成交冲击不对称回避 | -3.2287% | +0.3204pp | 26.2712% | -48.5253% | 2435457.99 元；收益略好、回撤幅度少 2.0667pp，但达不到 +1pp 收益/0.1 Sharpe，近两年与容量门未过，不能升级 Base |
+| FSTA08-05 隔夜与盘中分歧承接 | -4.7680% | -1.2189pp | 26.2994% | -51.7525% | 3769753.65 元；波动略降但收益/回撤更差，未胜反向及随机；隔夜盘中相关性不是实际资金承接证明 |
+
+首份复盘在后四项前完成；父任务从候选/Base 原账表重算收益风险一致，核对 63 日局部高点、126 日低于高点的比例及滞后一会话，与报告相符。它不是连续“水下时长”。首稿差值单位另存说明为 pp，原字节保留。全部实际资产归因与账户总损益对平，不使用未持有的零贡献。[父任务首份核验](../reports/research-efficiency-round8/receipts/fsta-first-review-parent-check.json)。
+
+本 lane 在首候选前就由实际预检发现旧运行版本并通过既有 revise/continue 修好，经济 mandate SHA 保持；七步代表验证另行完成。113 次目标干预、来源覆盖、成交及功效分别说明。原 FSTA `assess_native` 逐项执行，控制、ADV 容量、分段、近两年及未来确认门保留，零正式替代。
+
+最终 42 个不同账户、95 条角色引用均完成，另有 1 个代表账户；NAS 异目录逐 SHA 回读通过。结案 314 条路径合并为 253 份内容，12 次连接、建连 0.480 秒。[完整研究结论](../reports/research-da4585f7dd864c5c93b0c113bb91b053/README.md)、[父任务五项账户核验](../reports/research-efficiency-round8/receipts/financial_sector_tactical_allocation-acceptance.json)、[清理回执](../reports/research-efficiency-round8/receipts/fsta-retirement.json)。整体任务 1300.65 秒，阶段覆盖约 53.88%，其余 599.92 秒没有完整分类，保留未知，不能称计时覆盖 100%。
+
+## 6. 实机发现的修复与最终接续
+
+本轮在三个既定目标内修正实际暴露的问题，没有增加新平台：
+
+- **运行版本预检与续跑。** `continuity/session.py::guard_campaign` 在目标/账户执行前调用已有中央预检；`campaign_delivery.py::contract_binding` 和 `runner.py` 仅在经济合同 SHA、来源、代码、cohort、所有其他计划字段完全相同且当前预检通过时，允许沿用原合同版本绑定。费用、来源、代码或经济规则变化仍拒绝。原计划、首项账户与中断失败均保留；无需第二套恢复账本。
+- **复盘用语。** 公共 skill 与用法补充净/毛损益、真实参与资产排名、全负差及来源事件单位。解释错误追加更正关系；不改账户、不冒充统计功效、不制造新的审批环节。
+- **收尾路径。** 各 lane 原始计时和中央 completed 记录保留，父任务只投影回 main，核验实际 Base 引用及 NAS 原件后才移走临时目录。大文件由每个 run 的索引指向 NAS，候选复盘留在各自子目录，不在 docs 堆原始账表。
+- **代表验证回执原件。** FSTA 发现“回执里有 SHA”不代表回执文件本身已入 NAS；`session.record_validation` 现先批量归档回执及七步证据，再登记验证完成，归档失败不能留下成功状态。父任务逐条核查五 lane，AER/趋势各有 2 个漏登记原件，已从保全目录按原 SHA 精确补存；FIRE/股票已齐，FSTA 自行补齐。40 条回执/步骤引用全部 NAS 回读通过，旧身份及账户不变，[原件核查记录](../reports/research-efficiency-round8/receipts/representative-archive-audit.json)。此为同次归档完整性修复，没有增加新证据格式或存储系统。
+
+新增运行接续补丁独立 37 项测试通过，其中 7 项直接覆盖陈旧 runtime、原计划无损续跑、经济/来源/代码/cohort 变化拒绝；代表归档补丁增加 2 个失败/恢复用例。全部研究停写后，最终主工程组合 **76 项通过**，包含实际 MySQL 隔离测试。已有 25 项研究仍绑定各自实际执行版本，未把新补丁版本倒写成旧回测的执行版本。[最终工程回执](../reports/research-efficiency-round8/receipts/final-engineering-tests.json)。
+
+最终 runtime 通过原 revise 机制按同一经济 mandate SHA 登记：AER 149、趋势 49、FIRE 8、股票多空 2、FSTA 2。独立 subagent 从 main 实际执行五条预检全部通过；五个原任务均 completed/ready、N=M=R=5、无 lease/pending，FIRE 参考 1872/1872/1872，40 条代表原件/步骤引用全部回读。此次检查零新任务、零账户重算，前后中央状态及原会话字节/版本不变。[独立主工程接续验收](../reports/round8-resume/final-main-check.json)。
+
+本轮共七个临时 worktree 已保全至 `D:/quant-research-cleanup/20260921/round8/` 并撤销注册，包括五研究、存储开发及接续补丁；原 Round3 依赖目录未动。补丁的两份归档包及计时在撤销前后再次回读通过，[补丁清理回执](../reports/research-efficiency-round8/receipts/resume-retirement.json)。无新增数据库、调度器、通用迁移框架、经济解释评分器或额外审批角色。当前 Base 均保留，零生产变更；旧历史证据和旧计时缺口保持原状。
+
+最终需求/规范、实现/测试、父验/清理回执及完整父任务时钟已统一归档并异目录恢复；[完成回执](../reports/research-efficiency-round8/completion.json) 记录 NAS 内容身份和中心发布版本。研究原件继续按 `reports/<run_id>/candidates/<candidate_id>/` 组织，大账户与失败由各自 artifacts/NAS 索引读取。
