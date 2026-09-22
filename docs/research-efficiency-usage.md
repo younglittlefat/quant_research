@@ -22,6 +22,10 @@ python -m quant_research.cli research task-stage --lane adaptive_etf_rotation --
 
 同一未完成任务用continue；已结案后的新一轮用task。旧方向next_action及重开门槛保留其适用范围，不能覆盖新用户的全lane目标。新轮仍须处理当前pending、核查相关历史并解释筛选与结束依据。正式运行使用登记后的trial与公共claim/preflight，plan_hash属于含登记元数据的正式trial，不与原输入JSON直接比较。
 
+新研究task返回中心分配的`round_key`及`round_number`。本轮所有新候选的Experiment.round_number、trial和campaign均沿用它；候选ID单独区分。continue和重试不领取新号，handoff.next_round是下一个新task的号码，工程Round9也不是lane研究轮号。旧活动任务保持原冻结编号，历史编号补正只追加有原件支持的映射与上界，不改旧账户/曝光/计数。
+
+选题按[公共skill第3步](../.agents/skills/continuous-lane-research/SKILL.md)执行：在round_scope写默认“2个已有改进＋2个独立探索＋1个灵活候选”，收益前说明必要调整。沿用已有卡和hypothesis/historical_delta/falsifier说明经济来源、历史差异和如何证伪；Base是比较对象，不要求独立探索从Base改出来。真实Base比较之外，只补足回答关键问题的父策略、历史领先项或机制对照，并披露资金闲置/资产池/风险暴露差异。语义质量由研究者读原件判断，字段齐全不是质量证书；不增设评分、审批或台账。完整负结果可交付，预筛不计入五候选，全部已回测候选仍须复盘。
+
 新正式方案和报告放session返回的`reports/<run_id>/`，产物放artifacts/NAS；不要逐步骤新建docs。当前长期规则才修改docs。单agent完成自己任务的归档、回读与授权报告整合；有子任务时子agent归档、父任务引用其回执整合，二者都不依赖创建额外任务。
 
 程序接口 `continuity.session.session_scope(ledger)` 绑定根任务，并向现有子进程传递环境上下文。ResearchTiming与RunStore自动登记日志位置；根任务汇总读取这些明确关联，不按编号后缀猜父子。读取旧日志可用 `summarize(paths, task_links={child: {'run_id': root, 'lane': lane}})`，原始文件不改。首份目标证据与首份收益证据分列；完整比较账户及审计齐全才记录returns。结果、runner、复盘按同一candidate/comparison身份只计一次；未知身份不按名称后缀猜测。账户和思路无事件时显示未知。

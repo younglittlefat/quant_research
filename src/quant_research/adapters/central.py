@@ -336,7 +336,10 @@ class CentralStore:
     @contextmanager
     def stream(self, key):
         with self.connection() as con, con.cursor() as c:
-            c.execute(f'INSERT IGNORE INTO {self.prefix}stream VALUES (%s)',(key,))
+            # Take an exclusive lock directly. INSERT IGNORE first takes a
+            # shared duplicate-key lock; two readers upgrading it can deadlock.
+            c.execute(f'INSERT INTO {self.prefix}stream VALUES (%s) '
+                      'ON DUPLICATE KEY UPDATE stream_key=VALUES(stream_key)', (key,))
             c.execute(f'SELECT stream_key FROM {self.prefix}stream WHERE stream_key=%s FOR UPDATE',(key,))
             c.fetchone()
             yield c

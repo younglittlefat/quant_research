@@ -1,0 +1,41 @@
+---
+name: continuous-lane-research
+description: Start or continue one round or sustained research in any registered quant-research lane, with central history, task timing, representative validation and durable closeout. Trigger on a broad lane research goal; the user need not name the skill or provide workflow details.
+---
+
+# 持续研究共同流程
+
+用户只给研究方向和目标即可。读取 `docs/README.md` 和 `docs/research-efficiency-usage.md` 的实际命令；从 `lanes/adapters.py::REGISTRY` 确认lane，再读取其合同和已有专用skill。新lane也必须先有合同和标准适配器，不能靠改名跳过关口。
+
+全部注册lane的新研究每轮至少完成5个不同候选的完整同cohort比较，所有已产生回测账户的候选经济复盘100%。失败候选可贡献真实比较结果，但控制组、情景、额外cohort、重复/修复、旧研究恢复不增加候选数。完成条件由公共session核验；没有达到就继续选题或补复盘，不能把一轮缩成一次筛查。数据/中心真实受阻时保存未完成进度与恢复条件，不宣称本轮成功。
+
+命令使用本工作区的源码：在仓库根目录设置`PYTHONPATH=<本工作区>/src`，再用已有Python环境执行`python -m quant_research.cli`。task/continue会在写入前拒绝另一个checkout的意外导入。记录的公共运行时与已核验的冻结经济provider可以不同，后者仍走原依赖验证。普通单agent在当前项目工作；仅需隔离时创建worktree。
+
+空账本首次接入先核对历史与真实Base。合同合法、目标表可读、`continuity.execution.prepare`真实执行预检、`continuity.representative.validate_delivery`代表账户七步回读是四个不同阶段；只有必要阶段全部通过才可init/import-history并进入研究，不能把provider.prepare成功标ready。已有未完成合同先修订并continue，保留原失败与时钟；不再init。最新来源按source_revision及SHA核验并复用原裁决，不按日期猜选版本。
+
+1. 接手后立即 `research task --lane LANE --goal "本次目标"`；已有未完成任务则 `research continue --lane LANE`。任务生成根编号、历史索引、原合同引用和总时钟，不修改中心暂停状态或授权。跨worktree恢复可带原 `--run-id`，保留原时钟和缺口。读取返回的历史索引及中心handoff，先处理原有待执行、失败恢复和反思。
+   用户要求“一轮”时，在经济登记前用同一task/continue的`--input`保存简短`round_scope`：研究问题、筛选范围、交付及结束条件。范围变化在报告解释，中心保留原session版本。范围不能降低5候选/全复盘要求，也不是资源或最多尝试次数；达到交付下限后按本轮目标收尾，没有替代也可得出完整结论。“持续到找到”沿用其持续目标，真实受阻时说明未完成部分。
+   新用户目标授权的是本次lane研究；已暂停或已结案的旧任务不能继续其时钟。处理真实pending后，从全lane相关历史与可用输入确定新一轮范围，不机械照抄旧next_action：某个旧方向的重开条件只约束该方向，不意味着其他独立方向都被禁止。在既有范围/报告中说明为何选这些路径、排除什么以及为何足以结束本轮；未完成的旧任务才用continue恢复。
+   从本session绑定的mandate核对`target/benchmarks`、真实`strategy_id/reference_refs`、资金及费用；用现有合同验证入口，不另填Base登记表。研究最佳与部署策略分别标明，同cohort独立起账比较。缺失或冲突据实受阻，不能挑较弱快照。新方案／报告放返回的`report_directory`，数据和日志留artifacts/NAS；冻结方案仍须在看目标与收益前按原流程登记。
+2. 设计、历史阅读、沟通或等待开始时使用 `research task-stage --lane LANE --phase reading` 等命令；结束时提交返回的span-id。没有记录的过去时间保持未知。新子进程在 `session_scope` 内启动，自动继承根任务和日志清单。
+   新 task 会从中心同 lane 已结案研究自动接续同计划、同经济口径的完整长期参考，检查返回的 `reference_inheritance`；继承结果不计入本轮候选数。未继承时读原因并处理实际缺口，不能重跑旧结果凑数。`task-progress` 和 closeout 仍重新核验真实原件/账户/复盘，旧 ready 不豁免证据损坏。
+3. 选题先执行 `storage search --lane LANE`，读取精确旧文档和原件。研究卡写历史引用及分类：new、inherited、variant、reopening、duplicate或unknown；同时评估数据、时点、有效样本及原功效门槛。代码只核查引用和分类存在，经济差异必须由研究者解释。旧机制换名不算新机制；数据未就绪不先凑满候选数。
+   可行性卡的 `effective_events` 须说明研究事件单位；仅有来源可用日/网格数时填未知，先按现有 bounded_probe 补查，把网格数量放 coverage；正式 campaign 仍须达到原 proceed_historical 门槛。后续目标干预、成交干预与独立功效仍由实际评价函数计算，不能用网格数量替代。历史冻结字段有歧义时补说明，不改写旧字节。
+4. 使用 `continuity.representative.validate_delivery` 对已有准入的代表账户验证准备、回放、保存、审计、身份列映射比较、报告、NAS和回读，再用 `research task-validation` 登记回执。选择同交易模型、资金和适用边界；本次代码不同或回执缺步骤会失效。可以先验证一个已有Base，不得为测试流程放行经济门槛失败的候选。失败时复用已核验账户，完成剩余交付。
+5. 通过公共direction/plan/claim/run或标准campaign入口研究。入口强制检查上下文、历史和代表回执。冻结provider使用明确模块映射和公共加载检查；执行在现有独立worker进程中进行，不能在并发线程里替换模块。保留旧冻结文件，不能忽略新门槛冒充当前资格。
+   经济登记前先做现有preflight，修正实际版本/依赖差异后再plan；plan失败不能接着run。新AER描述性计划用正式trial冻结`comparison_protocol: descriptive_comparison_v1`及评价工具实际源码引用，数据/资本/执行检查通过后完成普通、成本、延迟比较，原活动/功效/晋级门保留。公共执行在首个账户前登记完整账户清单，保证中断结果仍被追踪；自定义driver复用`session.register_comparison`，不能事后删掉失败情景。其他lane沿用各自必要账户清单及审计，不强套ETF账表。
+   研究脚本沿用已登记trial及公共preflight/claim的身份，不把原输入JSON哈希与含登记元数据的plan_hash比较，也不重写一套状态恢复。需要核对提交内容时比较其原字段；冻结结果中的plan_hash取正式trial。非必要不把稳定Base入口改到临时worktree；按SHA恢复旧原件，退出前核验后续执行不会依赖待撤销目录。
+6. 每阶段后检查耗时提示，下一计划前处理必要复盘：写继续理由、剩余缺口及替代路径。来源超过30分钟、连续三次来源步骤未到经济试验、证据停滞一小时、同类账户异常或超过估时两倍触发检查。不是隐藏预算；获授权且仍有价值的工作继续。
+7. 每项结果用 `research task-delivery` 登记completed或blocked、分类及精确结果引用；涉及正式试验时关联原`trial_id`。目标证据和收益证据分开；未核验旧结果不计本次完成。正式经济试验仍走原publication，先读中心结果，补反思，再决定下一项。交付前再查最新相关历史：结果引用原parent/trial、资格失败与允许动作，不能沿用旧报告中已过时的下一步。功效或开发未过不因时间流逝自动取得未来确认资格；普通观察建议无需另造研究卡。
+   所有已回测候选补人读`review.md`：同cohort/资金/执行、相对真实Base及控制的收益风险、盈亏来源、持仓/现金/费用、坏阶段、资格与决策。复用现有机器归因，用`research economic-review`绑定六项解释、人读报告与真实证据，返回ref交给`task-delivery.economic_review_ref`。`task-progress`显示N（完整不同候选）、M（所有已回测候选）、R（已复盘）；N不足5继续新方向，R不足M先补已有账户分析，不重跑。无成交/部分失败也说明实际范围，不能把“N/A”当已有收益的复盘。
+   首个候选完成可比较账户后，立即完成其经济复盘，再继续后续候选；先按冻结代码、实际目标/订单和直接父策略核对机制解释，纠正后才沿用报告格式。不要等整批结束才解释，也不凭策略名或模板推断阈值、作用层级和参照对象。按账表区分交易费、税款及毛/净损益；贡献排名限实际策略资产，全为负差就说明负差最小，不把未持有资产的零值当改善。不能把总成本、成交笔数或收益差单独当作因果证明。六项字段齐全只是机器检查，不能代替经济内容核对；不增加第二位审批人。纠正解释先保全旧版本，账户不受影响时只补复盘。
+   宣称门槛通过或失败时，核对原评价函数及实际计算回执。来源发布次数、目标配置干预、实际成交有效干预、活动收益日和功效是不同量，不能相互替代，也不能把研究者保守判断写成未执行评价器的结论。若用某个计数给另一项设上界，须有当前定义下的证明并核对已知反例。未来新发布不会增加冻结旧窗口的证据；后续建议若依赖换窗口或新定义，必须明确其授权与重新预注册条件。事后发现此类错误时保留冻结结果、追加勘误并只补受影响路径，不能仅换停止措辞冒充原范围已完成。
+   已有输入足够但停止推断缺证据时，先冻结定义，再执行能区分结论的最小目标检查；不要先看收益或为了流程强行放行来源不足的候选。在现有result/报告中分别写“已计算的门槛结论”“有原件依据的来源/映射缺口”“未执行”，引用相应回执或精确原件。结案前由执行者核对范围内每条路径，尤其全部受阻时检查是否还有输入已就绪却被推断跳过的路径；不新增表单或强制第二agent。
+8. 先检查全部计划、比较与复盘逐项对应；`task-progress`达N≥5、M>0、R=M且没有未绑定结果，并且整体`ready=true`后才调用`research closeout`成功结案。明确要求额外参考集的任务须在mandate登记冻结`reference_matrix_ref`，由既有task-delivery登记参考矩阵结果；`research_ready`只表示5候选子项，`reference_matrix_ready`还须逐格核验账户、复盘与归档。Base/参考集不增加候选数；没有额外要求的任务维持原规则。来源/执行未准入不为凑数放行；可执行的资格失败比较仍如实分析。未达交付目标保持可continue，不能改成historical_diagnostic绕过。报告保留同cohort比较、失败、未触发路径及后续条件；收益／波动为年化时才标年化，回撤和Sharpe分别标单位。结案附结论及已有结果/报告引用，自动收齐任务报告Markdown、登记身份、归档回读并关联最终时钟。额外报告目录用`report_dirs`声明；修改docs须说明用途、状态和保留理由。NAS/MySQL失败阻止结案，可选观测失败只标缺失。
+   单agent自行完成上述归档和授权报告整合，无需另开子任务。有subagent时，父任务直接派发，每条lane仅一个写入责任者，不嵌套转派后重复启动；清单/消息异常先查实际session、事件链和原派发者。各自归档，父任务引用已有回执整合，并在最终归档前刷新中央状态、lease、pending、候选及复盘数；确认从中心可找回原文和最终closeout回执后才清理worktree。报告是历史证据，建议不会自动成为当前规范。
+
+每轮报告根README是阅读入口，候选产物放`candidates/<candidate_id>/`，回执放`receipts/`；已有冻结计划/结果只引用，不复制多种格式。一次研究脚本放`tools/research/<run_id>/`；大文件和临时回读放session对应artifacts，正式trial账户保留原目录。资金、Base、提款、角色和资格按lane合同，空账本先核实历史与真实Base再接入，不能从零重置旧研究或默认把控制组当部署策略。
+
+恢复先刷新handoff、lease、session与原publication状态，复用`resume-publish`或已有交付尾部恢复。不要同时启动第二个恢复进程，不重算已核验账户或重复扣账。重复closeout复用内容身份；已冻结报告不能覆盖更新。继续同一任务不重开时钟；结案后的新工作另建关联任务，未知且不能恢复的故障如实受阻。
+
+一轮研究可以得到“无合格替代，保留Base”的完整结论；持续研究不因写完一页报告自动终止，也不自动创建后台调度。不把历史收益较好说成已获准替代，不更改生产信号、原失败、曝光、预算和未来确认条件。记录研究结果和计时完整性分别是否通过。检索先用`storage search --lane LANE --run RUN_ID`或主题查询，再按SHA取原文；本地用限定docs/reports的rg补查。未命中及覆盖截断不证明新颖性。

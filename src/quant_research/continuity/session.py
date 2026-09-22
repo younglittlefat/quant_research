@@ -27,7 +27,7 @@ def reference(path):
 def flow_identity():
     root = Path(__file__).resolve().parents[1]
     names = ['runner.py', 'continuity/execution.py', 'continuity/publication.py',
-             'continuity/session.py', 'continuity/delivery.py', 'continuity/campaign_delivery.py', 'continuity/documents.py', 'adapters/storage.py', 'core/audit.py',
+             'continuity/session.py', 'continuity/ledger.py', 'continuity/delivery.py', 'continuity/campaign_delivery.py', 'continuity/documents.py', 'adapters/storage.py', 'core/audit.py',
              'continuity/representative.py', 'continuity/reference_delivery.py', 'adapters/central.py',
              'adapters/research_efficiency.py', 'continuity/contracts.py', 'lanes/aer_target_checks.py',
              'markets/etf_account.py', 'markets/cash_account.py']
@@ -126,6 +126,8 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
         if round_scope is not None:
             require(isinstance(round_scope, str) and round_scope.strip(), 'round scope must describe the question and end conditions')
             body['round_scope'] = round_scope
+        if body.get('round_key') and body.get('round_number') is None:
+            body.update(ledger.reserve_round(body['round_key']))
         _save(ledger, body, path, expected=revision)
         return {**body, 'session_path': str(path), 'next_action': state.get('next_action')}
     pointer = _pointer(ledger, state['lane'])
@@ -164,13 +166,21 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
             'report_owner': 'task_primary_agent', 'reviews': [], 'deliveries': [], 'validation_ref': None,
             'completion_contract': dict(COMPLETION_CONTRACT) if scope == 'research' else None,
             'comparisons': [], 'campaigns': []}
+    if scope == 'research' and (ledger.mandate(state)['purpose'] == 'research'
+                               or ledger.mandate(state).get('efficiency_policy', {}).get('require_session')):
+        body.update(round_key='task:'+run_id, round_number=None)
     if inheritance is not None:
         body['reference_inheritance'] = inheritance
     if inherited is not None:
         body['deliveries'].append(inherited)
         timer.event('research_delivery', **inherited, reference_matrix=True)
-    path = root/'session.json'; _save(ledger, body, path)
+    path = root/'session.json'; revision = _save(ledger, body, path)
     write_json(pointer, {'path': str(path.resolve()), 'run_id': run_id})
+    # Persist the task/pointer first: a failure between allocation and session
+    # save can be recovered by continue, reusing the same central round key.
+    if body.get('round_key'):
+        body.update(ledger.reserve_round(body['round_key']))
+        _save(ledger, body, path, expected=revision)
     return {**body, 'session_path': str(path.resolve()), 'next_action': state.get('next_action'),
             'lane_mode': state['mode'], 'pending_trials': [k for k,t in state['trials'].items() if t['status'] in ('planned','retryable','running')]}
 
@@ -223,6 +233,10 @@ def require_session(ledger, state, *, payload=None, batch=False, publication=Fal
     require(body['status'] == 'active' and body['scope'] == 'research', 'active research task required for economic registration')
     require(body['mandate_sha256'] == state['versions'][state['active_version']]['sha256'], 'task contract changed; research continue refreshes context')
     require(body.get('round_scope'), 'record the round question and end conditions with research continue --input before registration')
+    if body.get('round_key'):
+        require(body.get('round_number') is not None
+                and state['rounds'].get(body['round_key']) == body['round_number'],
+                'research task round allocation missing or changed; continue the task')
     verify_ref(body['history_ref'], ledger.workspace)
     if not publication:
         summary = summarize(task_logs(body, path))
@@ -270,6 +284,9 @@ def guard_campaign(adapter, feasibility):
     require(body is not None and timing_context().get('root_run_id') == body['run_id'],
             'campaign must run inside its prepared task context')
     validate_representative(body['validation_ref'], ledger.workspace, adapter=adapter)
+    if body.get('round_key'):
+        require(all(e.round_number == body['round_number'] for e in adapter.specs),
+                'campaign round must match research task', expected=body['round_number'])
     require(feasibility and set(feasibility) == {e.item_id for e in adapter.specs}, 'every campaign item needs exact history and readiness evidence')
     for card in feasibility.values():
         require_session(ledger, state, payload=card)
@@ -351,6 +368,13 @@ def register_campaign(ledger, *, plan_ref, trial_ids=None):
     body, path, revision = load_session(ledger)
     require(body['status'] == 'active' and body['scope'] == 'research', 'active research task required')
     require(plan['lane'] == body['lane'] and plan.get('experiments'), 'campaign belongs to another lane')
+    if body.get('round_key'):
+        state = ledger.status()['state']
+        require(body.get('round_number') is not None
+                and state['rounds'].get(body['round_key']) == body['round_number']
+                and plan.get('round_number') == body['round_number']
+                and all(e['round_number'] == body['round_number'] for e in plan['experiments']),
+                'campaign round must match research task', expected=body['round_number'])
     row = {'plan_ref': plan_ref, 'trial_ids': trial_ids or {}}
     old = next((r for r in body.get('campaigns', []) if r['plan_ref']['sha256'] == plan_ref['sha256']), None)
     require(old is None or old == row, 'campaign registration changed')
@@ -606,6 +630,7 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
     if not (root/'result.json').exists():
         write_json(root/'result.json', {'schema': 1, 'run_id': body['run_id'], 'lane': body['lane'],
                'scope': body['scope'], 'round_scope': body.get('round_scope'),
+               'round_key': body.get('round_key'), 'round_number': body.get('round_number'),
                'mandate_sha256': body['mandate_sha256'], 'conclusion': conclusion, 'deliveries': body['deliveries'],
                'documents': documents,
                'delivery_progress': {k:v for k,v in delivery_progress.items() if k != 'evidence_refs'}

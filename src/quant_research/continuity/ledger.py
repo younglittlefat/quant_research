@@ -146,6 +146,20 @@ class ResearchLedger:
         require(state is not None, 'empty lane ledger')
         return {'sequence': seq, 'sha256': head, 'state': state}
 
+    def reserve_round(self, round_key):
+        """Allocate once per research task in the existing lane transaction."""
+        require(isinstance(round_key, str) and bool(re.fullmatch(r'task:[A-Za-z0-9_-]{1,100}', round_key)),
+                'invalid research round key')
+        def change(s):
+            require(s['lease'] is None, 'cannot allocate a round during execution')
+            if round_key not in s['rounds']:
+                require(not any(t['status'] in ('planned', 'retryable', 'running') for t in s['trials'].values()),
+                        'resolve pending trials before allocating a new round')
+                s['last_round'] += 1
+                s['rounds'][round_key] = s['last_round']
+            return {'round_key': round_key, 'round_number': s['rounds'][round_key]}
+        return self._change('reserve_round', {'round_key': round_key}, change)['result']
+
     @staticmethod
     def mandate(state):
         return state['versions'][state['active_version']]['mandate']
@@ -267,8 +281,8 @@ class ResearchLedger:
             classified = classify(payload, m)
             stage = classified['stage']
             from .session import require_session
-            require_session(self, s, payload=payload if STAGES[stage] == 'research' else None,
-                            batch=STAGES[stage] == 'research')
+            task = require_session(self, s, payload=payload if STAGES[stage] == 'research' else None,
+                                   batch=STAGES[stage] == 'research')
             if m['purpose'] == 'research' and STAGES[stage] == 'research':
                 require(payload.get('selection_card', {}).get('classification') not in ('unknown', 'duplicate'),
                         'unknown or duplicate mechanism cannot enter a new economic plan')
@@ -345,6 +359,12 @@ class ResearchLedger:
                     round_keys = [k for k,v in s['rounds'].items() if v == validation['experiment']['round_number']]
                     require(len(round_keys) == 1, 'validation parent round is ambiguous')
                     round_key = round_keys[0]
+                elif repair is None and task and task.get('round_key'):
+                    require(payload.get('round_key', task['round_key']) == task['round_key'],
+                            'trial round key differs from research task')
+                    round_key = task['round_key']
+                    require(s['rounds'].get(round_key) == task.get('round_number'),
+                            'research task round allocation missing or changed; continue the task')
                 if round_key not in s['rounds']:
                     s['last_round'] += 1; s['rounds'][round_key] = s['last_round']
                 require(spec.round_number == s['rounds'][round_key], 'round must inherit ledger numbering', expected=s['rounds'][round_key])
@@ -358,6 +378,8 @@ class ResearchLedger:
             s['used']['trials'] += 1
             s['exposures'].append({**payload['window'], 'reason': 'planned '+payload['kind'], 'trial_id': payload['trial_id']})
             trial = {**deepcopy(payload), 'version': s['active_version'], 'status': 'planned', 'attempts': [], 'planned_at': utcnow().isoformat()}
+            if payload.get('experiment'):
+                trial['round_key'] = round_key
             trial['stage'] = stage
             trial['plan_hash'] = canonical_hash(trial)
             s['trials'][payload['trial_id']] = trial

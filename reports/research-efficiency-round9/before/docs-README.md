@@ -1,0 +1,40 @@
+# 文档入口
+
+当前操作先读本页、适用skill和中心 `research handoff --lane ... --compact`。中心合同与账本决定资金、Base、资格及实际状态；旧报告里的“下一步”和日期记录不构成新授权。
+
+## 当前规范与用法
+
+- [架构](architecture.md)、[数据准入](data-access.md)、[复现](reproducibility.md)。
+- [公共研究流程](../.agents/skills/continuous-lane-research/SKILL.md)、[研究任务与归档](research-efficiency-usage.md)、[持续研究操作](continuous-research-usage.md)、[存储检索](unified-storage-usage.md)、[计算复用](optimization-usage.md)。
+- [AER任务合同说明](adaptive-etf-continuous-requirement.md)、[趋势任务](trend-continuous-requirement.md)、[趋势资金](trend-capital-usage.md)、[取消内部资源硬上限](resource-limits-removed.md)。具体生效版本仍从中心取得。
+
+## 当前工程任务
+
+[Round8 优化需求与结果](research-efficiency-round8-requirements.md)：2026-09-21完成。全 lane 参考自动接续、首份候选提前经济复盘、归档批量化及实机暴露的接续/回执漏项已修复；最终76项测试、独立五lane接续预检通过。五个subagent各5候选、100%复盘，共25/25；FIRE继承1872格且零重算，正式替代0。七个临时worktree已归档保全撤销，生产不变；逐策略收益风险及复盘从该文档读取，[最终回执](../reports/research-efficiency-round8/completion.json)。本轮授权覆盖下方Round7历史“不写Round8”，旧结果仍按原版本读取。
+
+[round5优化需求与实施进展](research-efficiency-round5-requirements.md)：已获授权开发/测试，以及5条lane各由subagent真实研究验收，未达项整理Round6。每轮至少5个不同候选完整比较、所有已回测候选经济复盘100%；按此标准round4的AER为0/5、趋势为1/5。开发与105项相关测试已完成；五lane实机验收为AER/趋势/FSTA各5候选与100%复盘通过，FIRE/股票0/5未通过，0合格替代。本轮worktree已归档撤销，main恢复核验通过。下方round4结案保留其当时工程验收含义。
+
+本版补充全5条lane覆盖：公共规则统一，另补FIRE/股票/FSTA的中央合同与历史接入、标准campaign交付计数及各自Base/资金/必要场景。FSTA研究Base与旧历史已接入；FIRE/股票共用Base仍有实际执行缺口，不能宣称全部接通。公共检查、原生模型代表和五lane独立研究分别判断。
+
+[Round6整改需求与结果](research-efficiency-round6-requirements.md)：公共修复和113项相关测试通过；股票/FIRE各5候选、100%经济复盘，均0替代。FIRE100万元、26周期的每日Base156/156账户完成，国债96/156完成；历史Top10未冻结，整体参考集未交齐，原FIRE任务保持active。收益风险、失败、归档和工作区清理回执均从该文档进入。
+
+[Round7整改需求与结果](research-efficiency-round7-requirements.md)：2026-09-21正式完成。用户选择的国债理论期初买持156格新算并复盘，复用每日Base156和固定Top10的1560格，完整参考1872/1872、100%复盘，整体ready=true；原FIRE任务已completed，原五候选5/5/5。最终36项相关测试（含独立13项）通过，上一阶段公共86项基线另留；独立实机验收及NAS异目录回读通过，QA worktree已归档保全撤销。历史13项调查为8旧SHA恢复、3请求名未登记、2原件仍缺。生产不变，零正式替代，不写Round8。最终入口见[完成回执说明](../reports/round7-treasury/completion.md)。
+
+[round4需求与进展](research-efficiency-round4-requirements.md)：2026-09-19四项局部改进及AER／趋势独立实机验证完成，44项针对性测试通过，研究/失败归档并合main，本轮两worktree已撤销；零合格替代。完整旧AGENTS历史从[原件](../reports/research-efficiency-round4/AGENTS.before.md)按需读取，当前接手以短AGENTS及中心为准。
+
+[round3需求与验收](research-efficiency-round3-proposals.md)已执行结案，见[第三轮结果](../reports/research-efficiency-round3/README.md)：工程实现及有界纠错完成，首次独立科学验收失败，不能称无干预全部通过；补验六账户仍无合格替代。需求文字本身不表示每项验收已通过。
+
+## 历史入口
+
+- 单次AER来源核验与开发方案：原位保留的 `adaptive-etf-*.md`（上述当前任务要求除外），按文件标题及精确trial核对。它们包含预先冻结定义和失败边界，不能改名后重当新机制。
+- [第一轮效率报告](../reports/research-efficiency-implementation-v1/README.md)、[第二轮报告](../reports/research-efficiency-round2/README.md)；原执行计划、授权和需求原位保留。
+- [趋势复测](../reports/trend-history-capital-v1/final-review.md)、[趋势主干整合](../reports/trend-mainline-merge-v1/README.md)；原资金及输入恢复计划保留为该次研究依据。
+- [接手过程记录](agent-handoff.md)、[开发过程记录](development-plan.md)和其20260911快照是历史投影，实际待办从中心读取。
+- `campaigns/`保存历史批次合同；旧迁移、初版验收和优化计划按适用版本读取，不按文件修改时间认定生效关系。
+- [本次旧文档盘点与归档](../reports/docs-organization-20260918/README.md)含逐文件标题、用途、原路径、SHA、Git来源与保留理由。未确认用途的项标为未知。
+
+## 新文件与检索
+
+长期规范放 `docs/`；单轮方案和报告放 `reports/<run_id>/`；原件、账户和日志放 `artifacts/<run_id>/`并归档NAS。冻结方案在看收益前登记；结案时使用现有任务结果和回执，不另建共享手填清单。单agent自行闭环；有subagent时子任务归档、父任务整合授权报告。
+
+先 `storage search --lane LANE --query "机制或任务ID"`，再以 `rg -n "关键词" docs reports`补查本地正文。按返回哈希从NAS取得原件并核对；未命中不证明未研究过。旧文档不因归档而改变科学资格，未知归属不编造run_id。

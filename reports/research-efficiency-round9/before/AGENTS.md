@@ -1,0 +1,54 @@
+# Quant Research 工作契约
+
+2026-09-21 Round8已完成：长期参考自动继承、首候选提前经济复盘、同次归档批量化已对全lane生效。五lane独立实机验收各5个新候选、全部经济复盘，共25/25，零正式替代；FIRE继承1872格、旧参考重算0。实机发现的原生campaign漏runtime预检、同经济合同仅版本编号续跑误拦、代表回执原件漏登记均已修好，最终main 76项测试及独立五lane预检通过；原研究保留真实旧执行flow，不冒充补丁重跑。五原task均completed，无lease/pending，下一轮新建task；本金与Base按中心合同。七个本轮worktree已NAS归档/异目录回读后保全撤销，Round3历史依赖目录保留。详细25策略收益风险、复盘、更正、版本接续及清理见docs/research-efficiency-round8-requirements.md，完成回执reports/research-efficiency-round8/completion.json。生产及旧科学资格不变；历史缺证/计时未知保持。此条覆盖下方Round8进行中状态。
+
+2026-09-21 用户已授权 Round8 三项优化开发、测试，并对全部五条 lane 各派一个 subagent 实机研究验收。按 `docs/research-efficiency-round8-requirements.md` 执行：长期参考自动接续、首个候选提前核对经济解释、同次归档批量化。每 lane 新一轮仍至少 5 个不同候选完整同 cohort 比较、已回测候选经济复盘 100%；旧候选和参考不凑数。父任务整合原件/收益风险/复盘及进度，归档回读后清理本轮临时 worktree，生产不变。此授权覆盖下方历史“不写 Round8”；Round7 已完成事实保持。
+
+2026-09-21 Round7已正式完成：用户选择的国债理论期初买持511010_theoretical_initial_buy_hold_v1已新算156格；原Base+Top10共1716账户保持，完整参考1872/1872、复盘100%、errors及缺格为空，整体ready=true。原FIRE任务research-45483c7bfbbf429a84db1d2fe63ee8b1已completed，原开始时间/时钟保留；lane为broad_search，无lease/pending，下一轮须新建task而非continue已结案任务。仅理论参考免ADV容量，真实策略默认不变，提款仍8%储备，旧96成功/60失败保留。36项最终相关测试（含独立13项fixture）、156真实账户及1872复盘独立验收、NAS异目录回读通过；本次QA worktree已保全撤销，原Round3依赖目录保留。历史13项调查仍为8原件恢复/3请求名未登记/2AER原件缺失；旧计时缺口仍未知。结果及最终回执见docs/research-efficiency-round7-requirements.md第5节和reports/round7-treasury/completion.md。生产不变，零正式替代，不写Round8。此条覆盖下方所有旧Round7待选择/active状态。
+
+2026-09-20 Round7的R7-2/3/4已完成并通过独立验收：公共86项测试通过；FIRE固定Top10全部1560格/100%复盘，完整参考1812/1872，errors为空；历史8份旧SHA原件恢复、3个趋势请求名未登记、2份AER机制卡原件仍缺。R7-1国债理论期初买持或可执行分批口径仍待用户选择，回复前不改变容量规则。FIRE原任务research-45483c7bfbbf429a84db1d2fe63ee8b1保持active/waiting_data，无lease/pending；已接回main，原开始时间/时钟不变，子agent均已交回写权。三处本轮worktree已归档、异目录回读并保全撤销，main撤销后复验通过；第三轮既有依赖目录保留。结果及继续条件见docs/research-efficiency-round7-requirements.md第4节。生产不变，零正式替代；本轮不写Round8。此条覆盖下方旧Round7待审/执行状态。
+
+2026-09-20 Round6实现和subagent实机验收已执行：113项相关测试通过；股票/FIRE各5候选、100%经济复盘，0替代。股票已completed；FIRE原任务research-45483c7bfbbf429a84db1d2fe63ee8b1保持active，百万Base156/156、国债96/156，Top10及60个国债缺格未补齐，不能仅凭task-progress的研究ready=true整体closeout。额外参考集机器结束检查尚缺，整改见docs/research-efficiency-round7-requirements.md（待审，不自动执行）。接手先读Round6第7节与最终回执；本轮临时worktree证据保全后撤销，main恢复继续，第三轮既有合同依赖目录保留。生产策略、调度和真实账户未改。
+
+2026-09-20 Round6已获用户授权开发、测试及subagent实机验收：按docs/research-efficiency-round6-requirements.md执行。FIRE研究本金100万元，先部署Base＋历史另10策略＋国债ETF对照，再新5候选/全部经济复盘；股票恢复真实研究Base。父任务直接派发单一lane责任者，最终归档回读并清理临时worktree；进展写Round6，未达项列Round7。生产策略、调度及真实账户不变。此授权覆盖下方旧提案阶段描述。
+
+本工程的当前规则在此维护；中心合同与账本决定实际状态，历史报告不构成新授权。收到一轮或持续lane研究目标时，自动读取 `.agents/skills/continuous-lane-research/SKILL.md`，使用现有research task/continue，无需用户提供命令或候选。
+
+## 接手
+
+1. 读 `docs/README.md`、公共skill及 `docs/research-efficiency-usage.md`，从REGISTRY确认lane。
+2. 在当前仓库根目录设置 `PYTHONPATH=<当前工作区>/src`，使用已有Python环境执行 `python -m quant_research.cli`。不要让editable安装悄悄导入另一worktree；命令会核对来源。
+3. 读取中心 `research handoff --lane LANE --compact` 和相关历史。未完成任务用continue；已结案后的新一轮用task。用户新目标决定本轮范围，某旧方向的重开条件只约束该方向。真实pending/lease先按原机制处理，不能竞争恢复。
+4. 趋势另读 `.agents/skills/trend-following-research/SKILL.md`；标准回测本金从 `src/quant_research/data/trend_backtest.json` 读取，当前为10万元。AER使用中心合同资金，当前为5万元。部署Base与研究最佳Base按合同角色区分，不自行挑弱比较对象。
+
+## 科学与执行约束
+
+- 每轮先精确 `storage search` 并读取相关原文；覆盖不全或未命中不证明新颖性。新机制、继承、变体、重开、重复、未知分别说明，参数或控制不充当独立机制。
+- 数据在Tushare 8000积分范围及原合同要求下实际可用后才设计新策略；来源、时点、真实载体及执行单位须有证据。凭据仅经既有安全机制读取，不写日志或产物。
+- 在目标或收益检查前冻结适用假设、输入、公式、对照、cohort、费用和停止规则。同cohort按规定资金空仓起账，保存真实订单/持仓/现金/NAV；旧资金结果不能缩放冒充新账户。
+- 门槛通过或失败须对应原评价函数和实际回执。来源发布数、目标干预、成交干预、活动日、功效不能互换；未执行如实标明。发现错误保留旧证据、关联更正，只补受影响路径。
+- 研究完成、历史领先和正式替代资格分别判断；不放宽功效、风险收益、时点、容量及未来确认要求。已暴露窗口不得改称新样本外；等待不能自动赋予确认资格。
+- 已取消的内部资源硬上限不恢复；累计消耗、失败、曝光及统计确认保留，不能换目录/账本重置。全部注册lane的新研究每轮至少交付5个不同候选的完整同cohort比较，所有已回测候选经济复盘100%。这是交付下限，不是最多尝试5个；不足就继续找方向，不能自行缩小范围结案。控制组、情景、多cohort和重试不凑数。
+- 普通任务由一个agent闭环。明确授权且可独立推进时才委托；两agent不得同时拥有同lane执行/恢复。内核保持纯计算，不导入旧工程、数据库、调度、Web API或Agent SDK。
+
+## 存储与交付
+
+正式状态和记忆使用NAS MySQL，原件/账户/代码/失败使用NAS内容哈希。Git及本地JSON是可检索投影，SQLite仅限工程fixture；中心不可达不能降级为本地权威。操作见 `docs/unified-storage-usage.md`。
+
+新单轮报告放 `reports/<run_id>/`，大文件和日志放artifacts/NAS，长期规范才放docs。沿用trial/publication及task-delivery/closeout，不另造账本。计划事项与交付对应，真实归档及回读失败不能结案；计时缺口保持未知。单agent自己整合授权报告；有子任务时父任务核验后合入。清理worktree前确认产物已归档、可异目录取回且后续执行引用有效；临时目录移至D盘cleanup保留，记录路径映射。
+
+一轮多个候选放`reports/<run_id>/candidates/<candidate_id>/`，已有冻结计划/结果直接引用，每个候选提供易读经济复盘；本轮README汇总cohort、收益风险、资格和N/5、R/M。一次性脚本放`tools/research/<run_id>/`，正式账户保留原位置。使用`research task-progress`核查数量和复盘缺口；真实外部阻塞只能报告未完成，不能伪造100%。合法可执行的描述性回测与科学资格分列，资格不足不豁免已有账户的经济复盘。
+
+冻结历史字节/路径不改写。修改当前文档前保全被引用的旧版本；中文显式UTF-8。验证绑定实际代码、配置及输入快照，复用有效账户，不为报告改动重跑全部历史。
+
+## 当前授权与历史入口
+
+2026-09-20用户明确FIRE研究本金改为100万元，要求当前每日策略Base、另外10个历史收益风险综合领先策略、期初买持国债ETF基准覆盖原5万元全部周期及合理新增周期，重测并持久归档。当前先更新Round6需求并说明方案，尚未修改运行代码/中央合同或执行重测；后续实施依`docs/research-efficiency-round6-requirements.md`。该要求覆盖旧“FIRE本金待定”描述；不改变生产账户或每日策略，旧5万元证据保留。
+
+2026-09-19 Round5本轮开发/测试及五lane独立验收已收尾：105项相关测试通过；AER、趋势、FSTA各5候选/100%经济复盘，FIRE、股票各0/5未通过，共0合格替代、无生产变更。详情和逐候选收益风险见`docs/research-efficiency-round5-requirements.md`，具体未达项与改法见`docs/research-efficiency-round6-requirements.md`（需求已整理，未开始开发）。本轮2个开发和5个验收worktree已保全撤销，三个completed任务在main退休后实际账户回读通过。FIRE任务research-45483c7bfbbf429a84db1d2fe63ee8b1已迁移main、waiting_data且无trial/lease，原资金/必需整手和Base桥仍阻塞，须修原合同后continue，不重置或成功closeout；股票持续账本仍空，保留15项历史。其他lane当前状态读中央；普通新研究仍默认单agent，最新用户目标授权本轮范围，不能放宽原科学资格。
+
+2026-09-19 round4四项开发及两lane独立实机验收完成，报告/代码已合main，本轮两验收worktree归档回读后已撤销。44项不同针对性测试通过；AER217按真实24/4次目标干预停止，趋势55完成15账户但控制/功效失败，均无替代。执行者自行修复的错误保留，主任务未提供经济答案；详情及回执见 `docs/research-efficiency-round4-requirements.md`。该次委托授权已履行，普通后续研究仍默认单agent、以当次用户目标为准；不含实盘交易、生产信号变更或外部消息。
+
+第三轮首次独立科学验收未通过，补验六账户仍无替代；原错误及216B/REPAIR1保留。见 `reports/research-efficiency-round3/README.md`。第三轮worktree仍因当时合同引用保留，实际当前状态先查中心。趋势整合见 `reports/trend-mainline-merge-v1/README.md`，10万元结果见 `reports/trend-capital-v1/README.md`。
+
+完整旧AGENTS原件见 `reports/research-efficiency-round4/AGENTS.before.md`，NAS/MySQL回执见同目录 `entry-archive.json`；需要具体历史时按lane/机制检索，不默认加载全部过程日志。旧 `docs/agent-handoff.md`、`docs/development-plan.md`及带日期的持续任务文档仅保留原适用范围；长期架构见 `docs/architecture.md`。
