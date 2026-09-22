@@ -45,6 +45,30 @@ def test_cash_target_dates_cannot_hide_daily_carry_behind_slow_metadata():
         prepare_check(adapter, targets, details, days, {**scope,'holding_sessions':[3,3]})
 
 
+@pytest.mark.parametrize('invalid', [None, 'wrong_date', 'outside_stock'])
+def test_fire_dated_universe_uses_stock_snapshot_not_fire_prices(invalid):
+    adapter, targets, details, days, scope = targets_case('bank_fire_cashflow')
+    scope['assets'] = ['PIT沪深主板流通市值上70%', 'B']
+    members = pd.DataFrame({'formation_date':days, 'ts_code':'A'})
+    if invalid == 'wrong_date':
+        members = members.iloc[1:]
+    elif invalid == 'outside_stock':
+        members['ts_code'] = 'OTHER'
+    def stock_table(name):
+        assert name == 'formation_features'
+        return members
+    def snapshot(name):
+        assert name == 'stocks'
+        return SimpleNamespace(table=stock_table)
+    adapter.context = SimpleNamespace(snapshot=snapshot)
+    adapter.snapshot = SimpleNamespace()  # FIRE price snapshot has no membership table.
+    if invalid:
+        with pytest.raises(EvidenceError, match='dated stock universe'):
+            prepare_check(adapter, targets, details, days, scope)
+    else:
+        assert prepare_check(adapter, targets, details, days, scope)['status'] == 'passed'
+
+
 def test_candidate_contract_does_not_apply_to_deployed_base(monkeypatch):
     adapter, targets, details, days, scope = targets_case()
     adapter.initial_cash=50000.; adapter.sources={'fixture':'frozen'}; adapter.preflight=lambda *args:None

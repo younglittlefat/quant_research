@@ -33,7 +33,7 @@ def prepare_check(adapter, targets, details, sessions, constraints):
         require(semantic == {'PIT沪深主板流通市值上70%'} and adapter.lane == 'bank_fire_cashflow',
                 'actual candidate assets leave mandate', instruments=sorted(outside.ts_code.unique()))
         # The admitted stock snapshot already supplies the dated eligible universe.
-        members = adapter.snapshot.table('formation_features')[['formation_date','ts_code']].copy()
+        members = adapter.context.snapshot('stocks').table('formation_features')[['formation_date','ts_code']].copy()
         members.formation_date = pd.to_datetime(members.formation_date)
         permitted = pd.MultiIndex.from_frame(members.drop_duplicates())
         require(pd.MultiIndex.from_frame(outside[['formation_date','ts_code']]).isin(permitted).all(),
