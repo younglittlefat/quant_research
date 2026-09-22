@@ -197,3 +197,5 @@ AER221已逐SHA恢复阅读上轮六份结果、六份复盘及04控制勘误；
 三个研究任务均已结案，下一新轮分别趋势59、FIRE46、AER222；新目标新建task，不能continue已结案任务。三个全新subagent依次完成后才启动下一位，父未并行回测，串行时间证据由最终父回执绑定原任务时钟。
 
 父汇总原件在`reports/research-efficiency-round10/`，逐策略报告与一次性脚本分别保留各中央task的`reports/<run_id>/candidates/`、`tools/research/<run_id>/`，实际账户按NAS内容哈希恢复。研究worktree全部完成归档/异目录回读后保全撤销；R3历史合同依赖目录保持。父总时钟封存后保全开发目录及7份原测试XML，最终父回执为`reports/research-efficiency-round10/completion.json`；时钟结束后的Git和目录收尾不计入研究时间，实际清理记录另存housekeeping回执。本节在收尾后追加实际状态，旧已封存版本保持可读。
+
+2026-09-23最终收尾已完成：父汇总30文件NAS异目录回读、中央发布及原总时钟封存通过。开发目录7份成功/失败测试XML及最终时钟共8文件另行归档、异目录逐SHA回读后，保全移至`D:/quant-research-cleanup/20260923/research-efficiency-round10/quant-research-r10-dev`并撤销登记；移动后原件SHA和NAS再次核验。至此本轮4个临时worktree均保全撤销，Git只保留main与R3依赖工作区。最终main五lane实际preflight全部通过、无lease/pending，运行时代码与父completion一致、生产调度SHA不变；见`receipts/development-retirement.json`、`receipts/final-main-check.json`。本次纯收尾文档版本及清理结果追加为`reports/research-efficiency-round10/housekeeping.json`并回登中心，原completion及其冻结文档字节保持，未改研究结论或旧任务时钟。
