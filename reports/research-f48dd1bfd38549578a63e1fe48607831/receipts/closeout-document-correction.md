@@ -1,0 +1,5 @@
+# 结案文档元数据补充
+
+第一次closeout通过候选与长期参考检查后，在collect_documents阶段停止：相对原task起点faba529，同步父main的e14c412带入docs/research-efficiency-round10-requirements.md更新，缺少purpose/status/retention_reason元数据。本研究者未改该公共文档。
+
+在私有finish.py的close_session调用中标明其current公共规范用途和保留原因；未改变公共文件、中央科学合同、账户、原task或时钟。原失败日志closeout-attempt1.log及document delta原件保留在本run artifacts。第二次仍使用原公共检查，不绕过参考、文档或NAS验证。此为结案阶段执行遗漏，自行发现修正并通知父，未发生经济方案纠偏。
