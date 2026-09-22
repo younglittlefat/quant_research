@@ -10,7 +10,7 @@
 
 ## 当前工程任务
 
-[Round9 优化需求与进展](research-efficiency-round9-requirements.md)：2026-09-22已授权实施。统一task研究轮号、选题增加独立探索、必要对照解释经济结果；公共规则适用于全部lane。计划趋势→FIRE串行subagent实机验收，同一时间只运行一个；其余lane核查历史接续与公共预检，发现独有问题再补验。
+[Round9 优化需求与结果](research-efficiency-round9-requirements.md)：2026-09-22已完成。统一task研究轮号、独立探索和必要对照对全lane生效；101项测试通过，趋势56→FIRE43严格串行实机共10个候选/100%经济复盘，零正式替代。FIRE继承1872参考、旧参考重算0；五lane最终预检及NAS回读通过，两个本轮worktree已保全撤销。各策略收益风险、提款复盘、真实更正与验收边界均在文档，完成回执见reports/research-efficiency-round9/completion.json。
 
 [Round8 优化需求与结果](research-efficiency-round8-requirements.md)：2026-09-21完成。全 lane 参考自动接续、首份候选提前经济复盘、归档批量化及实机暴露的接续/回执漏项已修复；最终76项测试、独立五lane接续预检通过。五个subagent各5候选、100%复盘，共25/25；FIRE继承1872格且零重算，正式替代0。七个临时worktree已归档保全撤销，生产不变；逐策略收益风险及复盘从该文档读取，[最终回执](../reports/research-efficiency-round8/completion.json)。本轮授权覆盖下方Round7历史“不写Round8”，旧结果仍按原版本读取。
 

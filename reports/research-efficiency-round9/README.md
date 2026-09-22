@@ -10,5 +10,9 @@
 - [五lane历史接续及预检](receipts/lane-preparation.json)
 - [趋势第56轮结果](../research-6c320a7c9b2b4f03bdc3d98910b94809/README.md)
 - [趋势父验收](receipts/trend_following-acceptance.json)及[工作区清理](receipts/trend-retirement.json)
+- [FIRE第43轮结果](../research-92f234c3451648efa72bbf0583fe06df/README.md)
+- [FIRE父验收](receipts/bank_fire_cashflow-acceptance.json)及[工作区清理](receipts/fire-retirement.json)
+- [全部FIRE账户核验](receipts/fire-all-account-metrics.json)及[NAS回读](receipts/fire-all-account-NAS-readback.json)
+- [最终完成回执](completion.json)
 
-状态：开发及101项测试通过；趋势5/5候选、100%经济复盘并已正式结案、归档和保全清理。趋势subagent结束后才启动FIRE，FIRE验收进行中。整个Round9尚未结案。
+状态：Round9完成。101项测试通过；趋势与FIRE各5/5候选、100%经济复盘，两任务正式结案，原件归档回读及临时worktree保全清理完成；零正式替代。五lane最终预检通过，其他三lane本轮未新增经济回测，覆盖范围如实分列。
