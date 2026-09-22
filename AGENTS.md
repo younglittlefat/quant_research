@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+2026-09-22用户授权Round10开发、测试、提交合入main，再由三个全新subagent顺序开展趋势/FIRE/AER下一轮研究，一次最多一个子agent，不嵌套、不与父并行回测。按docs/research-efficiency-round10-requirements.md执行，比较前轮57/44/220的选题、实现、证据及收益风险，不预设有赢家。公共规则对全部lane生效，五不同候选/全复盘、中央状态/NAS原件/清理要求及科学资格不变；旧研究和文档按原版本保留。原子agent授权已履行，不复用。Round10尚在开发，此条覆盖旧工程任务结束后的授权范围，不授权生产或默认扩大FIRE资产/频率。
+
 2026-09-22 Round9已完成：全lane统一task研究轮号、默认2已有改进+2独立探索+1灵活候选、必要对照解释收益风险；101项相关测试通过。趋势56→FIRE43严格串行subagent实机，各5个新候选/100%经济复盘，共10/10、正式替代0；FIRE继承1872/1872、旧参考重算0。五lane最终预检通过，无lease/pending；收口时下一新task分别AER220、趋势57、FIRE44、股票56、FSTA9，接手仍读中心。实机更正原件保留；公共skill补明冻结前核对实际回看窗口/缺值/单位/时点，不仅看字段存在。两task均completed，不可continue；原件NAS归档/异目录回读、父核验通过，本轮两个worktree已保全撤销，Round3历史依赖保留。详见docs/research-efficiency-round9-requirements.md及reports/research-efficiency-round9/completion.json。生产与科学资格不变，历史缺证/计时未知保持。本轮委托授权已履行；普通研究仍单agent，后续获授权多lane委托也一次只运行一个subagent，不嵌套，不与父任务并行回测，除非用户另行明确调整。
 
 2026-09-21 Round8已完成：长期参考自动继承、首候选提前经济复盘、同次归档批量化已对全lane生效。五lane独立实机验收各5个新候选、全部经济复盘，共25/25，零正式替代；FIRE继承1872格、旧参考重算0。实机发现的原生campaign漏runtime预检、同经济合同仅版本编号续跑误拦、代表回执原件漏登记均已修好，最终main 76项测试及独立五lane预检通过；原研究保留真实旧执行flow，不冒充补丁重跑。五原task均completed，无lease/pending，下一轮新建task；本金与Base按中心合同。七个本轮worktree已NAS归档/异目录回读后保全撤销，Round3历史依赖目录保留。详细25策略收益风险、复盘、更正、版本接续及清理见docs/research-efficiency-round8-requirements.md，完成回执reports/research-efficiency-round8/completion.json。生产及旧科学资格不变；历史缺证/计时未知保持。此条覆盖下方Round8进行中状态。

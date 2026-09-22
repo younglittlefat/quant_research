@@ -1,5 +1,22 @@
 # 研究效率记录与复用操作
 
+## Round10的新任务检查与接续
+
+公共要求见[研究skill](../.agents/skills/continuous-lane-research/SKILL.md)；开发及实机结果见[Round10](research-efficiency-round10-requirements.md)。新task的history_ref含`previous_completed_task`，从中心上轮任务取得trial及campaign交付/复盘原件引用；接手仍需精确检索相关更早历史，索引不证明全历史覆盖或新颖性。已有字段记录失败边界、采用/不沿用理由、强参照与最小下一步，不增加知识库。
+
+新私有provider在冻结代码返回的details中声明：
+
+```python
+details['implementation'] = {
+    'signal_start': 'YYYY-MM-DD',  # 新规则首次信号日期，排除共同Base预热
+    'required_instruments': [],   # 只列假设必须实际实现的载体；原计划解释空列表
+}
+```
+
+`decisions`仍是账户引擎实际使用的信号形成日历，不能用60日元数据掩盖每日目标。候选资产/频率从中央合同核验，真实Base例外只适用其角色。新检查回执绑定目标、形成原件、合同及日历，并进入账户身份；旧账户身份不覆盖。第一普通账户保存后检查新规则期必需持仓，缺实现则原账户保留、必须经济复盘、不能充五项，补修复或不同方向。其他条件未触发不一律失败，低功效或负收益也不取消完整比较义务。原生ETF/股票/FSTA账表保持原格式。
+
+75%股票等历史设计不是永久约束；候选不必长得像Base。每项在原选题卡写目标关联、简单强对照和证伪条件，在原review写当前判断、未排除解释和能改变决策的最小检查。已有数据补机制证据与取得正式资格分别说明；旧控制已曝光，不改名为新候选或样本外。
+
 ## 共同任务入口
 
 首次接入空账本时，依次区分合同合法、目标表可读、真实Base执行preflight、代表账户七步归档回读。既有`tools/research/round5-onboarding/prepare.py::check_base_readiness`只读检查这些结果；缺回执就不能标ready/init。已有未完成任务核对后修订并continue，不重建历史或时钟。代表账户不抵扣5个研究候选。

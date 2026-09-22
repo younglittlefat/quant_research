@@ -107,7 +107,7 @@ def provider_call(provider, request, workspace):
     return result
 
 
-def prepare(provider, request, workspace):
+def prepare(provider, request, workspace, *, role=None):
     result = provider_call(provider, request, workspace)
     require(isinstance(result, dict) and {'adapter','targets','details','sessions'} <= set(result), 'provider must return adapter, targets, details and sessions')
     if 'source_preflight' in result:
@@ -125,6 +125,10 @@ def prepare(provider, request, workspace):
     values = weights.to_numpy(dtype=float)
     require(np.isfinite(values).all() and (values >= 0).all(), 'nonfinite or short target outside contract')
     require((np.abs(values).sum(axis=1) <= request['constraints']['max_gross']+1e-9).all(), 'target gross exposure exceeds lane limit')
+    candidate = role in ('candidate','information') if role is not None else provider == request.get('trial', {}).get('candidate')
+    if request.get('implementation_checks') and candidate:
+        from .implementation import prepare_check
+        details['_implementation_check'] = prepare_check(adapter, targets, details, sessions, request['constraints'])
     result['sessions'] = sessions
     context = timing_context()
     if context.get('timing_path'):
@@ -170,7 +174,14 @@ def request_for(state, trial_id, workspace):
     if t.get('data_contract_ref'): verify_ref(t['data_contract_ref'], workspace)
     for provider in m['benchmarks'].values():
         for ref in provider.get('reference_refs', []): verify_ref(ref, workspace)
+    checks = False
+    if m['purpose'] == 'research':
+        from .session import load_session
+        from .central_ledger import MySQLResearchLedger
+        task, _, _ = load_session(MySQLResearchLedger(state['lane'], workspace=workspace), state=state)
+        checks = task.get('completion_contract', {}).get('implementation_checks', False)
     return {'trial': t, 'mandate': m, 'mandate_sha256': version['sha256'], 'runtime': version['runtime'], 'environment':version['environment'],
+            'implementation_checks': checks,
             'lane': state['lane'], 'window': t['window'], 'execution': m['execution'], 'constraints': m['constraints'],
             'experiment': t['experiment'], 'data_refs': data_refs,
             **({'account_cache': m['account_cache']} if m.get('account_cache') else {})}
@@ -187,7 +198,7 @@ def compute(request, root, workspace):
     with Snapshot.reuse_scope():
         for role, provider in definitions(request).items():
             with store.timed('input_prepare', role=role, parent_mechanism=request['trial'].get('direction_id')):
-                prepared[role] = prepare(provider, request, workspace)
+                prepared[role] = prepare(provider, request, workspace, role=role)
     if request['mandate']['purpose'] == 'research':
         from .session import require_session, validate_representative
         from .central_ledger import MySQLResearchLedger

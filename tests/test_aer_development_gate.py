@@ -30,7 +30,7 @@ def test_target_precheck_uses_the_actual_ledger_insufficient_sample_state(tmp_pa
     ledger.plan(plan)
     index = pd.bdate_range(dates['start'], dates['end'])
     targets = pd.DataFrame({'ETF': .5}, index=index)
-    monkeypatch.setattr(module, 'prepare', lambda *args: {
+    monkeypatch.setattr(module, 'prepare', lambda *args, **kwargs: {
         'adapter':SimpleNamespace(sources={'fixture':'same frozen source'}), 'targets':targets.copy(),
         'details':{'receipt':pd.DataFrame({'formation_date':index})}})
     def unexpected_account(*args, **kwargs):
@@ -91,7 +91,7 @@ def descriptive_case(tmp_path, monkeypatch):
         for name in ['aer_development_evaluation.py', 'aer_a12_decomposition.py', 'closeout.py'])
     providers = {'deployed': m['benchmarks']['deployed'], 'information': plan['candidate'], 'control': control}
     prepare = module.prepare
-    def fixture_prepare(provider, request, root):
+    def fixture_prepare(provider, request, root, *, role=None):
         p = prepare(provider, request, root)
         weights = provider['config'].get('block_weights')
         if weights:
@@ -174,9 +174,9 @@ def test_execution_failures_cannot_count_as_comparisons(descriptive_case, monkey
     if failure == 'data_missing': (ledger.workspace/'prices.csv').unlink()
     elif failure in ('source_preflight', 'audit'):
         prepare = module.prepare
-        def failed_prepare(*args):
+        def failed_prepare(*args, **kwargs):
             if failure == 'source_preflight': raise EvidenceError('source', 'unresolved causal input')
-            p = prepare(*args)
+            p = prepare(*args, **kwargs)
             p['adapter'].audit = lambda *args, **kwargs: {'status': 'failed'}
             return p
         monkeypatch.setattr(module, 'prepare', failed_prepare)
@@ -196,8 +196,8 @@ def test_unfilled_required_sleeve_still_gets_economic_review(descriptive_case, m
     module, ledger, m, plan, providers, out, _ = descriptive_case
     ledger.plan(plan)
     prepare = module.prepare
-    def unfilled_control(provider, *args):
-        p = prepare(provider, *args)
+    def unfilled_control(provider, *args, **kwargs):
+        p = prepare(provider, *args, **kwargs)
         if provider == providers['control']:
             # Frozen synthetic counterexample: feasible prices, zero executable
             # volume. Native runner must retain a cash-only control account.

@@ -211,7 +211,9 @@ class FSTAResearch:
             t=trace[['formation_date','ts_code','subindustry','target_weight']]
         target=t[['formation_date','ts_code','target_weight']].reset_index(drop=True)
         details={'decisions':pd.DatetimeIndex(sorted(target.formation_date.unique())),
-                 'receipt':trace.groupby('formation_date',as_index=False).source_qualified.min(),'trace':trace}
+                 'receipt':trace.groupby('formation_date',as_index=False).source_qualified.min(),'trace':trace,
+                 'implementation':{'signal_start':str(pd.to_datetime(target.formation_date).min().date()),
+                                   'required_instruments':[]}}
         result=(target,details);self.frames[key,direction]=result
         return result
 

@@ -187,6 +187,10 @@ class ArchiveFixture:
     def put(self,kind,key,body,expected=None):
         value=json.loads(json.dumps(body)); self.records[(kind,key)]=(value,canonical_hash(value)); return canonical_hash(value)
     def get(self,kind,key): return self.records[(kind,key)]
+    def latest_completed_session(self,lane):
+        rows=[v for (kind,_),v in self.records.items() if kind=='research_session'
+              and v[0]['lane']==lane and v[0]['scope']=='research' and v[0]['status']=='completed']
+        return max(rows,key=lambda v:v[0]['started_at']) if rows else None
 
 
 def test_closeout_recovery_does_not_repeat_freeze_or_reset_clock(tmp_path, monkeypatch):

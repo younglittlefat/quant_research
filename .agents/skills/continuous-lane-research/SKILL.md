@@ -5,6 +5,13 @@ description: Start or continue one round or sustained research in any registered
 
 # 持续研究共同流程
 
+## Round10：跨轮学习与实际实现
+
+- 新task的history_ref同时索引上轮completed task的trial/campaign交付、经济复盘和closeout原件，异工作区也从中心接续。先读相关原文，在原history_application/memory_application说明采用或不沿用的理由；索引不是结论或新授权，不只读last-five-trials，旧控制不得改名凑新候选。continue保留原前驱。
+- 原selection/feasibility卡说明本候选怎样服务lane目标、最简单的相关强对照是什么。用户约束、数据能力和过去设计选择分开；FIRE75%股票等历史配比不自动成为新约束。独立探索不必复制Base配置，高风险完整负结果仍有价值，正式替代必须过原门。合同资产/频率与目标冲突时明确差异，未修订前不自行扩权。2/2/1允许收益前有依据调整，不设预测收益准入评分。
+- 新任务使用执行检查版交付合同。冻结provider的details声明`implementation={signal_start:新机制首次生效信号日, required_instruments:事前必需载体列表}`；列表可为空但原研究卡须解释。有Base预热时排除预热，decisions为真实信号决策日历而非成交日；现金或条件未触发可以零交易。公共trial/campaign检查实际资产、日历/总仓位，execute_account在保存账户后检查必需载体的新信号买入及持仓；证据绑定身份并由交付重建。原生adapter提供默认声明，私有provider按真实机制明确覆盖，不能为过检查删关键资产。普通候选账户实现失败先保留/复盘，再修复或另找方向；收益差、活动/功效失败不因此提前终止必要比较。旧任务保持原协议。
+- 现有review.md和中央反思结尾明确：当前判断、未排除解释、哪个最小检查会改变决策、失败边界及重开条件。区分实现错误、条件未触发、机制发生但无效；仓位差及贡献集中先复用账表，必要时只补一组事前固定对照。只关闭已检验实现，不否定整个机制家族；线索不是认证Base。原round_scope注明补机制证据或晋级缺口，旧窗口可探索，但时点/容量/独立确认按原门补证，重复旧窗口不能升级资格。不另造评分器、结论账本或知识库。
+
 用户只给研究方向和目标即可。读取 `docs/README.md` 和 `docs/research-efficiency-usage.md` 的实际命令；从 `lanes/adapters.py::REGISTRY` 确认lane，再读取其合同和已有专用skill。新lane也必须先有合同和标准适配器，不能靠改名跳过关口。
 
 全部注册lane的新研究每轮至少完成5个不同候选的完整同cohort比较，所有已产生回测账户的候选经济复盘100%。失败候选可贡献真实比较结果，但控制组、情景、额外cohort、重复/修复、旧研究恢复不增加候选数。完成条件由公共session核验；没有达到就继续选题或补复盘，不能把一轮缩成一次筛查。数据/中心真实受阻时保存未完成进度与恢复条件，不宣称本轮成功。

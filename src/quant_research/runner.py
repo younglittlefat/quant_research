@@ -43,6 +43,8 @@ def account_identity(adapter, targets, details, *, cost, delay, withdrawal, comp
     for name in ('execution_units', 'slot_limit', 'account_window'):
         if hasattr(adapter, name):
             result[name] = getattr(adapter, name)
+    if details.get('_implementation_check') is not None:
+        result['implementation_check'] = details['_implementation_check']
     return result
 
 
@@ -69,9 +71,15 @@ def execute_account(adapter, cache, events, account_id, identity, targets, detai
         tables,manifest=loaded
         with events.timed('account_audit',account_id=account_id):
             audit=adapter.audit(tables,targets,cost)
+            if identity.get('implementation_check'):
+                from .continuity.implementation import inspect_participation
+                audit['implementation'] = inspect_participation(tables, identity['implementation_check'], delay)
     else:
         with events.timed('account_replay_and_audit',account_id=account_id):
             tables,audit=adapter.replay(targets,details,cost=cost,delay=delay,withdrawal=withdrawal,account_id=account_id)
+            if identity.get('implementation_check'):
+                from .continuity.implementation import inspect_participation
+                audit['implementation'] = inspect_participation(tables, identity['implementation_check'], delay)
         with events.timed('account_write',account_id=account_id):
             manifest=cache.save_account(account_id,tables,identity,audit)
         with events.timed('account_readback',account_id=account_id):
@@ -90,6 +98,10 @@ def execute_account(adapter, cache, events, account_id, identity, targets, detai
                'reused':origin!='computed','cache_origin':origin}
     events.event('account_result', account_id=account_id, cache_origin=origin,
                  new_accounts=int(origin == 'computed'), reused_accounts=int(origin != 'computed'))
+    if audit.get('implementation', {}).get('status') == 'failed':
+        # Save/verify first: failed real accounts stay in the review denominator.
+        raise EvidenceError('implementation', 'required new-rule participation failed; account preserved',
+                            account_id=account_id, receipt=audit['implementation'])
     # Keep FIRE's withdrawal columns too; this tiny daily table is the evaluation contract.
     return {'daily_equity':tables['daily_equity']},reference
 
@@ -240,6 +252,12 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             for name,direction in directions.items():
                 target_sets[name]=adapter.targets(key,direction)
         c,details=target_sets['candidate'];b,_=target_sets['control']
+        if plan.get('delivery_contract', {}).get('implementation_checks'):
+            from .continuity.implementation import prepare_check
+            from .continuity.campaign_delivery import verify_contract
+            mandate = verify_contract(_ledger.status()['state'], plan)
+            details['_implementation_check'] = prepare_check(adapter, c, details,
+                adapter.evaluation_sessions, mandate['constraints'])
         feasibility={name:adapter.preflight(t,d) for name,(t,d) in target_sets.items()}
         if 'formation_date' in c:
             cw=c.pivot(index='formation_date',columns='ts_code',values='target_weight').fillna(0)

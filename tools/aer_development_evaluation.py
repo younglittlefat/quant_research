@@ -161,7 +161,7 @@ def evaluate(ledger, root, out, mandate, providers, plan, control):
         request = frozen_request or {'lane': mandate['lane'], 'window': plan['window'], 'execution': mandate['execution'],
                    'constraints': mandate['constraints'], 'experiment': plan['experiment'],
                    'data_refs': plan['data_refs'], 'runtime': runtime_identity()}
-        prepared = {role: prepare(p, request, root) for role, p in providers.items()}
+        prepared = {role: prepare(p, request, root, role=role) for role, p in providers.items()}
         for role, p in prepared.items():
             assert p['adapter'].sources == prepared['deployed']['adapter'].sources
             if descriptive:

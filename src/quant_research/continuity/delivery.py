@@ -11,9 +11,30 @@ from ..core.evaluation import paired_metrics
 from ..core.experiment import canonical_hash, EvidenceError
 
 
-COMPLETION_CONTRACT = {'version': 1, 'minimum_candidates': 5, 'economic_review': 'all_backtested'}
+COMPLETION_CONTRACT = {'version': 2, 'minimum_candidates': 5, 'economic_review': 'all_backtested',
+                       'implementation_checks': True}
 ANALYSIS_FIELDS = ('hypothesis', 'pnl_drivers', 'risk_and_regimes', 'cost_and_exposure',
                    'controls_and_qualification', 'decision')
+
+
+def validate_implementation_inventory(spec, body, state):
+    if not body.get('completion_contract', {}).get('implementation_checks'):
+        return
+    mandate_hash = spec.get('mandate_sha256')
+    version = next((v for v in state['versions'] if v.get('sha256') == mandate_hash), None) if mandate_hash else state['versions'][state['active_version']]
+    require(version is not None, 'comparison frozen mandate is absent')
+    mandate = version['mandate']
+    if mandate['purpose'] != 'research':
+        return
+    roles = spec.get('candidate_accounts', [r for r in spec['accounts'] if r.startswith(spec['candidate_role']+':')])
+    for role in roles:
+        check = spec['accounts'][role]['identity'].get('implementation_check')
+        require(check and check.get('status') == 'passed' and check.get('schema') == 1,
+                'new candidate account inventory lacks actual implementation preflight', role=role)
+        identity = spec['accounts'][role]['identity']
+        require(check['constraints_sha256'] == canonical_hash(mandate['constraints']) and
+                check['targets_sha256'] == identity['targets'] and check['receipt_sha256'] == identity['formation_receipt'],
+                'implementation preflight differs from actual targets, receipt or mandate', role=role)
 
 
 def candidate_identity(experiment):
@@ -48,6 +69,7 @@ def comparison_spec(state, trial_id, account_root, accounts, candidate_role):
                     identity['cost'] == cost and identity['delay'] == delay and not identity['withdrawal'],
                     'comparison capital or scenario differs from plan')
     return {'trial_id': trial_id, 'plan_hash': trial['plan_hash'],
+            'mandate_sha256': state['versions'][trial['version']]['sha256'],
             'comparison_id': 'trial:'+trial_id+':'+canonical_hash({'root':str(Path(account_root).resolve())}),
             'candidate_id': candidate_identity(trial['experiment']),
             'provider_id': canonical_hash({'entrypoint':trial['candidate']['entrypoint']['sha256'],
@@ -118,6 +140,12 @@ def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=No
             refs.append({'path': str(declared_manifest), 'sha256': file_hash(manifest_path)})
             refs.extend({'path':str(declared_manifest.parent/info['file']), 'sha256':info['sha256']}
                         for info in manifest['tables'].values())
+            if row['identity'].get('implementation_check'):
+                from .implementation import inspect_participation
+                check = inspect_participation(tables, row['identity']['implementation_check'], row['identity']['delay'])
+                if manifest['audit'].get('implementation') != check or check['status'] != 'passed':
+                    errors.append({'role':role, 'reason':'actual new-rule implementation failed or receipt differs',
+                                   'implementation':check})
         except (EvidenceError, KeyError, ValueError, OSError) as exc:
             errors.append({'role': role, 'reason': str(exc)})
     comparisons = {}; cohorts = {}
@@ -176,6 +204,7 @@ def inspect_comparison(spec, body, state, workspace):
     """Use sealed evaluation identities when accounts need a new local projection."""
     final_refs = None; eligible = False; evidence = []; proof_error = None
     try:
+        validate_implementation_inventory(spec, body, state)
         if spec.get('kind') == 'campaign':
             from .campaign_delivery import final_result
             deliveries = [row for row in body['deliveries'] if row.get('comparison_id') == spec['comparison_id'] and row['status'] == 'completed']

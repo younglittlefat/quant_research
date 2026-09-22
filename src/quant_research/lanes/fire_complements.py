@@ -91,7 +91,9 @@ class FIRERound6(FIREReference):
     def targets(self, key, direction):
         targets, receipt = stocks.targets(self.feature_frame(), self.lane, key, direction=direction, end=self.end)
         receipt['economic_policy'] = 'formation60'
-        return targets, {'receipt': receipt, 'decisions': pd.DatetimeIndex(receipt.formation_date), 'mode': 'formation60'}
+        return targets, {'receipt': receipt, 'decisions': pd.DatetimeIndex(receipt.formation_date), 'mode': 'formation60',
+                         'implementation':{'signal_start':str(pd.to_datetime(receipt.formation_date).min().date()),
+                                           'required_instruments':list(self.required_instruments)}}
 
     def preflight(self, targets, details):
         if details.get('mode') == 'deployed_daily_carry':

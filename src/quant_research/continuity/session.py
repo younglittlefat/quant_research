@@ -30,7 +30,7 @@ def flow_identity():
              'continuity/session.py', 'continuity/ledger.py', 'continuity/delivery.py', 'continuity/campaign_delivery.py', 'continuity/documents.py', 'adapters/storage.py', 'core/audit.py',
              'continuity/representative.py', 'continuity/reference_delivery.py', 'adapters/central.py',
              'adapters/research_efficiency.py', 'continuity/contracts.py', 'lanes/aer_target_checks.py',
-             'markets/etf_account.py', 'markets/cash_account.py']
+             'markets/etf_account.py', 'markets/cash_account.py', 'continuity/implementation.py']
     return {name: file_hash(root/name) for name in names}
 
 
@@ -49,7 +49,7 @@ def verify_workspace_runtime(workspace):
     return {'workspace': str(Path(workspace).resolve()), 'source_root': str(actual)}
 
 
-def history_view(state):
+def history_view(state, previous=None):
     directions = [{'parent_mechanism': key, 'mechanism': d['mechanism'],
                    'status': d['status'], 'difference': d.get('difference'),
                    'convergence': d.get('convergence'), 'version': d.get('version')}
@@ -58,7 +58,24 @@ def history_view(state):
                'stage': t.get('stage'), 'reflection': t.get('reflection'),
                'outcome_status': t.get('outcome', {}).get('status')}
               for key, t in state['trials'].items()]
+    completed = None
+    if previous is not None:
+        require(previous['lane'] == state['lane'] and previous['status'] == 'completed',
+                'history predecessor must be a completed task in this lane')
+        # Both trial and native campaign deliveries live in this existing task.
+        # Keep references, not another interpretation or copied result ledger.
+        completed = {key:previous.get(key) for key in
+                     ('run_id','round_number','goal','round_scope','closeout_ref','report_directory')}
+        completed['comparisons'] = [{key:s.get(key) for key in
+            ('comparison_id','kind','trial_id','item_id','name','candidate_id')}
+            for s in previous.get('comparisons', [])]
+        ids = {s['comparison_id'] for s in previous.get('comparisons', [])}
+        trial_ids = {s.get('trial_id') for s in previous.get('comparisons', []) if s.get('trial_id')}
+        completed['deliveries'] = [row for row in previous.get('deliveries', [])
+            if row.get('comparison_id') in ids or (row.get('trial_id') and row['trial_id'] in trial_ids)]
+        completed['scope'] = 'Read linked original reviews before selection. Past suggestions are not authorization; exposed results are not fresh candidates.'
     return {'lane': state['lane'], 'directions': directions, 'trials': trials,
+            'previous_completed_task': completed,
             'legacy_decisions': state.get('legacy_decisions', []),
             'history_complete': state.get('history_complete', False),
             'history_note': state.get('history_note'),
@@ -116,7 +133,15 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
             write_json(_pointer(ledger, state['lane']), {'path': str(path.resolve()), 'run_id': run_id})
         body, path, revision = load_session(ledger, state=state)
         require(body['status'] == 'active', 'completed task cannot restart its clock; prepare a new task')
-        view = history_view(state)
+        previous = None
+        if body.get('previous_completed_run_id'):
+            if getattr(ledger, 'store', None):
+                previous, _ = ledger.store.get('research_session', state['lane']+'/'+body['previous_completed_run_id'])
+            else:
+                old_history = read_json(verify_ref(body['history_ref'], ledger.workspace))
+        view = history_view(state, previous)
+        if body.get('previous_completed_run_id') and not getattr(ledger, 'store', None):
+            view['previous_completed_task'] = old_history.get('previous_completed_task')
         history_path = path.parent/('history-'+canonical_hash(view)+'.json')
         write_json(history_path, view)
         body['history_ref'] = reference(history_path)
@@ -135,12 +160,12 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
     if pointer.exists():
         previous, _, _ = load_session(ledger)
         require(previous['status'] != 'active', 'unfinished task exists; use research continue')
+    if scope == 'research' and getattr(ledger, 'store', None):
+        completed = ledger.store.latest_completed_session(state['lane'])
+        previous = completed[0] if completed else None
     inherited = None
     inheritance = None
     if scope == 'research' and ledger.mandate(state).get('reference_matrix_ref'):
-        if getattr(ledger, 'store', None):
-            completed = ledger.store.latest_completed_session(state['lane'])
-            previous = completed[0] if completed else None
         from .reference_delivery import inherit_completed
         inherited, inheritance = inherit_completed(previous, state, ledger.workspace,
                                                     store=getattr(ledger, 'store', None))
@@ -152,7 +177,7 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
     timer = ResearchTiming(root/'timing.jsonl', run_id=run_id, lane=state['lane'])
     timer.start_task()
     with timer.stage('history_prepare'):
-        view = history_view(state)
+        view = history_view(state, previous)
         history_path = root/'history.json'; write_json(history_path, view)
     from .delivery import COMPLETION_CONTRACT
     body = {'schema': 2, 'run_id': run_id, 'lane': state['lane'], 'scope': scope,
@@ -165,7 +190,8 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
             'report_directory': 'reports/'+run_id,
             'report_owner': 'task_primary_agent', 'reviews': [], 'deliveries': [], 'validation_ref': None,
             'completion_contract': dict(COMPLETION_CONTRACT) if scope == 'research' else None,
-            'comparisons': [], 'campaigns': []}
+            'comparisons': [], 'campaigns': [],
+            'previous_completed_run_id': previous['run_id'] if previous else None}
     if scope == 'research' and (ledger.mandate(state)['purpose'] == 'research'
                                or ledger.mandate(state).get('efficiency_policy', {}).get('require_session')):
         body.update(round_key='task:'+run_id, round_number=None)
@@ -344,6 +370,8 @@ def register_comparison(ledger, *, trial_id, account_root, accounts, candidate_r
     trial = state['trials'][trial_id]
     require(trial.get('planned_at', '') >= body['started_at'], 'old trial cannot fill a new round quota')
     spec = comparison_spec(state, trial_id, account_root, accounts, candidate_role)
+    from .delivery import validate_implementation_inventory
+    validate_implementation_inventory(spec, body, state)
     attempts = [s for s in body.get('comparisons', []) if s.get('trial_id') == trial_id]
     old = next((s for s in attempts if s['account_root'] == spec['account_root']), None)
     require(old is None or old == spec, 'comparison inventory changed; preserve the frozen attempt')
@@ -398,6 +426,8 @@ def register_campaign_comparison(ledger, *, plan_ref, workload_ref, account_root
     require(body['status'] == 'active' and body['scope'] == 'research', 'active research task required')
     require(any(row['plan_ref'] == plan_ref for row in body.get('campaigns', [])), 'campaign plan is not registered')
     spec = comparison_spec(state, plan_ref, workload_ref, account_root, ledger.workspace)
+    from .delivery import validate_implementation_inventory
+    validate_implementation_inventory(spec, body, state)
     old = next((row for row in body.get('comparisons', []) if row.get('comparison_id') == spec['comparison_id']), None)
     require(old is None or old == spec, 'native campaign workload changed')
     if old is None:
@@ -583,7 +613,8 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
         require(not missing, 'new trials missing task deliveries', trials=missing)
         if body.get('completion_contract') and body['status'] != 'completed':
             from .delivery import COMPLETION_CONTRACT, progress
-            require(body['completion_contract'] == COMPLETION_CONTRACT, 'research completion contract changed')
+            legacy = {'version': 1, 'minimum_candidates': 5, 'economic_review': 'all_backtested'}
+            require(body['completion_contract'] in (COMPLETION_CONTRACT, legacy), 'research completion contract changed')
             print('closeout: checking candidate and reference accounts', file=sys.stderr, flush=True)
             delivery_progress = progress(body, state, ledger.workspace, store=getattr(ledger,'store',None))
             require(delivery_progress['ready'], 'research delivery incomplete; continue candidates or economic reviews',

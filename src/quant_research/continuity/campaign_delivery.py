@@ -27,6 +27,11 @@ def contract_binding(ledger, adapter, *, frozen=None):
             'base_role': base_role, 'base_provider': mandate['benchmarks'][base_role],
             'sessions': [str(day.date()) for day in sessions],
             'required_tables': list(adapter.account_tables)}
+    if mandate['purpose'] == 'research':
+        from .session import load_session
+        task, _, _ = load_session(ledger, state=state)
+        if task.get('completion_contract', {}).get('implementation_checks'):
+            binding['implementation_checks'] = True
     if frozen is not None:
         verify_contract(state, frozen)
         previous = frozen['delivery_contract']
@@ -138,6 +143,7 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
         pairs[name] = [role, name]
     binding = plan['delivery_contract']; plan_id = canonical_hash(plan)
     return {'kind': 'campaign', 'comparison_id': 'campaign:'+plan_id+':'+item['item_id'],
+            'mandate_sha256': binding['mandate_sha256'],
             'campaign_id': plan_id, 'item_id': item['item_id'], 'plan_ref': plan_ref, 'workload_ref': workload_ref,
             'candidate_id': candidate_identity(item), 'formula_key': item['formula_key'], 'name': item['mechanism'],
             'provider_id': canonical_hash({'lane': plan['lane'], 'engine': native['candidate']['identity']['engine'],

@@ -63,7 +63,8 @@ class ETFResearch:
         self.sources={'etf':self.snapshot.identity}
     def targets(self,key,direction):
         t,d,r=etf.targets(self.inputs,self.lane,key,direction=direction)
-        return t,{'decisions':d,'receipt':r}
+        return t,{'decisions':d,'receipt':r, 'implementation':{
+            'signal_start':str(pd.Timestamp(t.index[0]).date()), 'required_instruments':[]}}
     def preflight(self,targets,details):
         for day in details['decisions']:
             i=self.inputs['calendar'].searchsorted(day,side='right')
@@ -126,7 +127,9 @@ class StockResearch:
             self.sources['fire']=fire_snapshot.identity
     def targets(self,key,direction):
         t,r=stocks.targets(self.features,self.lane,key,direction=direction,end=self.end)
-        return t,{'receipt':r,'decisions':pd.DatetimeIndex(r.formation_date)}
+        return t,{'receipt':r,'decisions':pd.DatetimeIndex(r.formation_date), 'implementation':{
+            'signal_start':str(pd.to_datetime(r.formation_date).min().date()),
+            'required_instruments':['511010.SH','511260.SH'] if self.is_fire else []}}
     def preflight(self,targets,details):
         day=pd.to_datetime(targets.formation_date).min()
         first=targets[pd.to_datetime(targets.formation_date).eq(day)].set_index('ts_code').target_weight
