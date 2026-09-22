@@ -66,3 +66,7 @@ Round8 已完成五 lane 各五候选、100%经济复盘，但审阅发现三个
 - 第一轮101项测试：99通过、2失败。一个是新fixture在修订合同后没有重新选择方向（后续又发现五条fixture使用相同provider身份）；均修正fixture设置。另一个是真实MySQL隔离测试暴露既有`INSERT IGNORE`共享锁随后升级的死锁；改为同一stream行的无内容变更upsert直接取排他锁，不增加重试层或表。第一次11项针对性复验中并发分配已通过、fixture仍有一项设置错误；原日志保留，修正后最终组合测试进行中。
 - 最终组合复验：101项全部通过，零失败/跳过，198.76秒。覆盖五lane分配、五trial同号、campaign逐项核对、恢复不重领、旧任务/诊断兼容、真实MySQL跨工作区并发分配，以及既有交付、复盘、参考继承、campaign恢复和归档。测试原件：`artifacts/research-efficiency-round9/final-tests.xml`与同名log；早先失败日志保留。
 - 五lane真实历史接续和preflight通过；经济合同SHA、旧trial/曝光/消耗均未改变。下一新task轮号为AER220、趋势56、FIRE43、股票56、FSTA9。FSTA保留历史误用的8为已占用上界，不把历史改写为6，也不将下一研究9解释成工程Round9。回执见`reports/research-efficiency-round9/receipts/lane-preparation.json`。
+
+### 6.2 串行实机验收
+
+趋势子任务已启动：`research-6c320a7c9b2b4f03bdc3d98910b94809`，中心实发研究轮号56，round_key为`task:research-6c320a7c9b2b4f03bdc3d98910b94809`；handoff下一新task提示57，未被错用于当前候选。工作区`D:/git/quant-research-r9-trend`；起点`18f2cc8`，工作区导入来源的2项检查通过。正在历史阅读与收益前选题；FIRE尚未启动。旧任务、旧历史领先项仅作参考，不计本轮候选。
