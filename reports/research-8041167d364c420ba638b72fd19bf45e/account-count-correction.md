@@ -1,0 +1,7 @@
+# 终审账户集合与文字勘误
+
+结束前按实际account_id集合核对：五个完整候选105条角色引用、55个不同账户；原01只有5个独有实际账户，和完整候选集合交集0；全轮并集60。两处campaign共70个manifest路径，10个是跨批次的相同身份副本，不增加经济账户数。代表验证另1个身份be544c00794d27938b69e7b8a50d77ec1aa7e08397fecb435e30401b5841b488，在accounts/payload/readback三处保存，不算3账户，也不包含在60内。
+
+先前文字推断“原01后来多了5个共享Base可见角色”不成立。原01预先把parent的native身份作为Base等价别名，后续03/04单独执行的Base是provider绑定身份，因此原01manifest仍缺这部分。其初版与final-partial机器回执实际observed均正确保持原5账户，未伪造新Base或改动账户；final-partial的人读共享Base描述按此勘误。外部FIRE43 Base只供分析参考，未填入原01未执行角色。
+
+README和执行更正页在closeout运行期间按实际集合更正，旧两稿存receipts/*.pre-count-audit.md。首轮closeout随后在新增文档SHA校验时失败，不能证明编辑严格发生在收集SHA前；失败及补充审计见closeout-retry-note.md。finish.py原汇总模板保留其当时代码字节，本页说明最终人工核对更正，不再运行旧summary覆盖最终README。所有经济账户、已冻结逐候选指标、原失败与经济复盘原件未改写。

@@ -1,0 +1,7 @@
+# FIRE44冻结元数据勘误
+
+首个campaign已登记并开始执行后，核对发现Experiment.holding_sessions统一继承60，与01/02/05逐日覆盖策略不一致。原study_v2、designs和campaign plan字节保留；此处更正解释，不把它写成有意的60日持有合同。
+
+01/02/05实际形成表、receipt.economic_policy和details.mode为deployed_daily_carry，FIRERound6.replay实际构造DailyCarryPolicy并每日执行最新已知目标；03/04为formation60，实际每60交易日形成。源代码检索显示holding_sessions只在Experiment验证为正数，无runner、账户执行器、评价函数或统计功效消费；原bootstrap使用计划中20日block而非此字段。因此该元数据错误不影响实际账户、费用、目标干预计数或功效，修报告而不重算账户。逐项866/866/17/17/866是真实目标形成差异，仍不等于独立样本。
+
+另澄清05原365日窗口发现的是完整来源下的真实零付款，非缺失数据。正实付收益率权重和倒数反向控制原定义无法容纳零值，故在0候选账户、未看收益时改用730日平均实付款收益率，原失败保持。

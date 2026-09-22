@@ -1,0 +1,7 @@
+# 首轮结案失败与同任务重试
+
+首轮closeout日志保留在artifacts/research-sessions/research-8041167d364c420ba638b72fd19bf45e/close.log。完整候选及1872参考进度门通过后，collect_documents返回，session.py第599行对合并引用verify_ref报local evidence missing or changed；归档与发布尚未开始，任务仍active。错误当时没有输出具体引用，不能声称已定位某一个文件。
+
+终审曾在此长流程运行期间更正README、execution-corrections和账户集合文字。其与新增Markdown收集存在竞态的可能，先前“尚未收集SHA”的断言无充分证据，现保全原说法并更正。未修改已冻结逐候选复盘、指标或账户。本轮私有脚本递归本地审计了2046个JSON、6555个引用，本轮冻结引用无不一致；搜索结果中的4个历史Round7 screen旧版本及已退休绝对路径单列在local-reference-audit.json，不用当前路径替代旧SHA。这些是搜索/历史发现条目，并不等于本次完成门缺失。
+
+本次重试先冻结全部最终Markdown并保存SHA清单，之后不再编辑。沿原close_session完整重走结束检查、归档、NAS回读与发布，不绕过1872参考门、不重跑账户、不修改公共源码。私有失败诊断包装只在原verify_ref异常时输出具体引用并原样抛出；正常校验行为不变。原活跃close-2.log和session.json不作为显式不可变证据。
