@@ -1,0 +1,11 @@
+# 低波动父项的逆波动分散：冻结计划
+
+Single-carrier low-volatility selection can concentrate exposure in bonds. A four-carrier inverse-volatility allocation may diversify that risk and retain more equity/gold return without exceeding Base risk.
+
+At first63-observation date and every20th cohort session compute sample_sd63. Information raw=.5*Base+.5*BaseGross*normalized(1/sd63) across159915/159919/511260/518880. Matched raw=.5*Base+.5*BaseGross*single minimum-sd63 carrier; ties smallest code. Freeze allocation between formation dates; daily risk scaling remains.
+
+Same exposed609-session development cohort2021-07-01..2023-12-29;50000CNY empty start;actual deployed44-carrier Base unchanged. Four optional carriers are explicitly within actual mandate; target_ensemble may hold any permitted Base carrier. For every ready date candidate and necessary matched raw vectors scale DOWN to min(Cov63 variance(Base),variance(candidate_raw),variance(matched_raw)); never scale up; long-only,gross<=current BaseGross<=1. Missing/nonfinite full63 observations for any needed active carrier causes both roles to fallback to actual Base. Input risk library starts2021-07-01: no pre-window observations are supplied by this frozen library, not a claim that no broader source could exist. First62 cohort days fallback to Base. Weight generation of standalone designs is independent; gross ceiling,risk cap,warmup still inherit Base. Common ex-ante variance is not identical actual cash,gross,risk or realized holdings. Formation atT close23:59, native next-session raw opening print; normal5bps/T+1,cost20bps/T+1,delay5bps/T+2;100-share lots,min5CNY commission and raw execution/capacity audits unchanged. Original12 actual intervention,42 activity-day and1pp MDE80%power gates stay; descriptive nine-role delivery regardless of scientific gate failure; no future OOS claim or post-return retuning.
+
+历史关系（variant）：AER219-05 ordinary-vol control and five-round D01 are direct low-volatility selectors. I29-D04 mixes two defensive bonds by inverse-volatility; this experiment diversifies the entire four-carrier sleeve, not its estimation window. Direct strong low-vol control retained, not promoted into a new candidate. Known portfolio-family variant, no global novelty claim.
+
+原数据、时点、风险、功效和未来确认门槛不变；活动不足仍按新协议做合法描述性比较。未满足5个完整候选不得结案。
