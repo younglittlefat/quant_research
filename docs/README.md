@@ -10,6 +10,8 @@
 
 ## 当前工程任务
 
+[Round11 优化需求（待审阅）](research-efficiency-round11-requirements.md)：在原有2个历史改进＋2个独立探索＋1个灵活候选内提高证据推进质量，明确组合价值与信号增量的比较口径，使实施检查符合持有/交易的经济含义；AER抽点适用性先核查。当前仅需求稿，尚未开发、回测或实机验收，现行Round10规则保持。
+
 [Round10 优化需求与结果](research-efficiency-round10-requirements.md)：公共改进及测试已合main，全新subagent串行完成趋势58→FIRE45→AER221，共15个新候选、全部复盘，正式替代0。逐策略收益风险、与57/44/220的客观比较、真实错误及归档清理证据集中在该文档；研究过程有改善，长期alpha尚未证明改善。
 
 [Round9 优化需求与结果](research-efficiency-round9-requirements.md)：2026-09-22已完成。统一task研究轮号、独立探索和必要对照对全lane生效；101项测试通过，趋势56→FIRE43严格串行实机共10个候选/100%经济复盘，零正式替代。FIRE继承1872参考、旧参考重算0；五lane最终预检及NAS回读通过，两个本轮worktree已保全撤销。各策略收益风险、提款复盘、真实更正与验收边界均在文档，完成回执见reports/research-efficiency-round9/completion.json。
