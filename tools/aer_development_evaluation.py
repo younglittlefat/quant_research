@@ -83,7 +83,7 @@ def financial_review(tables, control, *, initial_cash=50000., scenarios=('normal
         from quant_research.continuity.account_summary import summarize_account, compare_summaries
         start = identities['information:normal'].get('implementation_check', {}).get('declaration', {}).get('signal_start')
         summaries = {key:summarize_account(table, identities[key], signal_start=start) for key,table in tables.items()}
-        result['account_summary'] = {'version':1, 'roles':summaries,
+        result['account_summary'] = {'version':2, 'roles':summaries,
             'differences':{other+':'+variant:compare_summaries(summaries['information:'+variant], summaries[other+':'+variant])
                 for other in ['deployed', control] for variant in scenarios}}
     return result

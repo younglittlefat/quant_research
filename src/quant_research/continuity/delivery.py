@@ -83,7 +83,7 @@ def comparison_spec(state, trial_id, account_root, accounts, candidate_role):
             'window': trial['window'], 'initial_cash': mandate['execution']['initial_cash']}
 
 
-def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=None, restore_missing_root=True):
+def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=None, restore_missing_root=True, summary_version=2):
     """A saved candidate account enters the review denominator even after interruption."""
     declared_root = Path(spec['account_root']); actual_root = declared_root
     if not declared_root.exists() and frozen_refs and workspace is not None and restore_missing_root:
@@ -142,7 +142,7 @@ def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=No
                     'account leaves frozen cohort', role=role)
             if spec.get('sessions'):
                 require(values.index.equals(pd.DatetimeIndex(spec['sessions'])), 'account has an incomplete frozen calendar', role=role)
-            summaries[role] = summarize_account(tables, row['identity'], signal_start=starts.get(role))
+            summaries[role] = summarize_account(tables, row['identity'], signal_start=starts.get(role), version=summary_version)
             daily[role] = values
             refs.append({'path': str(declared_manifest), 'sha256': file_hash(manifest_path)})
             refs.extend({'path':str(declared_manifest.parent/info['file']), 'sha256':info['sha256']}
@@ -171,7 +171,7 @@ def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=No
     complete = not missing and not errors and set(comparisons) == set(spec['pairs'])
     return {'backtested': observed_candidate, 'complete': complete, 'missing_roles': missing,
             'errors': errors, 'comparisons': comparisons, 'cohorts': cohorts, 'account_refs': refs,
-            'account_summary': {'version':1, 'roles':summaries, 'differences':{key:compare_summaries(summaries[a],summaries[b])
+            'account_summary': {'version':summary_version, 'roles':summaries, 'differences':{key:compare_summaries(summaries[a],summaries[b])
                 for key,(a,b) in spec['pairs'].items() if a in summaries and b in summaries}}}
 
 
@@ -186,7 +186,7 @@ def build_review(spec, *, report_ref, analysis, evidence_refs, output, workspace
     for ref in evidence_refs: verify_ref(ref, workspace)
     observed = inspect_accounts(spec) if observed is None else observed
     require(observed['backtested'], 'no candidate accounts to review')
-    value = {'summary_version':1, 'trial_id': spec.get('trial_id'), 'comparison_id': spec.get('comparison_id'), 'candidate_id': spec['candidate_id'],
+    value = {'summary_version':2, 'trial_id': spec.get('trial_id'), 'comparison_id': spec.get('comparison_id'), 'candidate_id': spec['candidate_id'],
              'comparison_sha256': canonical_hash(spec), 'report_ref': report_ref,
              'analysis': analysis, 'evidence_refs': evidence_refs, **observed}
     write_json(output, value)
@@ -206,8 +206,18 @@ def verify_review(ref, spec, observed, workspace):
     for r in review['evidence_refs']: verify_ref(r, workspace)
     for field in ('backtested','complete','missing_roles','errors','comparisons','cohorts','account_refs'):
         require(review.get(field) == observed[field], 'economic review differs from actual accounts', field=field)
-    if review.get('summary_version') == 1:
-        require(review.get('account_summary') == observed['account_summary'],
+    version = review.get('summary_version')
+    if version is not None:
+        require(version in (1, 2), 'unknown economic summary version')
+        expected = observed
+        if version != observed['account_summary']['version']:
+            refs = {r['path']:r['sha256'] for r in observed['account_refs']}
+            frozen = {}
+            for role, row in spec['accounts'].items():
+                path = str(Path(spec['account_root'])/'accounts'/row['account_id']/'manifest.json')
+                if path in refs: frozen[role] = {'account_id':row['account_id'],'manifest_sha256':refs[path]}
+            expected = inspect_accounts(spec, frozen_refs=frozen, workspace=workspace, summary_version=version)
+        require(review.get('account_summary') == expected['account_summary'],
                 'economic review summary differs from actual accounts')
     return [ref, review['report_ref'], *review['evidence_refs'], *observed['account_refs']]
 
