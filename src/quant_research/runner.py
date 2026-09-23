@@ -43,6 +43,8 @@ def account_identity(adapter, targets, details, *, cost, delay, withdrawal, comp
     for name in ('execution_units', 'slot_limit', 'account_window'):
         if hasattr(adapter, name):
             result[name] = getattr(adapter, name)
+    if details.get('asset_classes') is not None:
+        result['asset_classes'] = details['asset_classes']
     if details.get('_implementation_check') is not None:
         result['implementation_check'] = details['_implementation_check']
     return result

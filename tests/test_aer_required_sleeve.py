@@ -62,7 +62,7 @@ def test_empty_control_sleeve_blocks_power_and_return_summaries(tmp_path, monkey
     targets = pd.DataFrame({'SHORT': .25}, index=index)
     adapter = SimpleNamespace(sources={'fixture': 'same'}, audit=lambda *args: {'status': 'passed'},
         quotes={'close': pd.DataFrame({'SHORT': 150. if unaffordable else 100.}, index=index)})
-    monkeypatch.setattr(evaluator, 'prepare', lambda *args: {'adapter': adapter, 'targets': targets.copy(),
+    monkeypatch.setattr(evaluator, 'prepare', lambda *args, **kwargs: {'adapter': adapter, 'targets': targets.copy(),
         'details': {'receipt': pd.DataFrame({'formation_date': index})}})
     monkeypatch.setattr(evaluator, 'target_activity', lambda *args: {'target_interventions_passed': True, 'interventions': 20})
     providers = {r: {**deepcopy(plan['candidate']), 'strategy_id': r} for r in ['deployed', 'information', 'control']}
@@ -103,3 +103,20 @@ def test_empty_control_sleeve_blocks_power_and_return_summaries(tmp_path, monkey
     if not unaffordable: assert not result['required_sleeve_participation']['control:normal']['passed']
     state = ledger.status()['state']; assert state['lease'] is None and state['mode'] == 'broad_search'
     assert state['trials']['T1']['outcome']['finding']['status'] == 'blocked_qualification'
+
+
+
+def test_aer_new_holding_role_uses_the_public_participation_rule(evaluator):
+    from quant_research.continuity.implementation import prepare_check
+    days=pd.bdate_range('2024-01-02',periods=8)
+    targets=pd.DataFrame({'SHORT':.25},index=days)
+    details={'decisions':days,'receipt':pd.DataFrame({'formation_date':days}),
+        'implementation':{'version':2,'signal_start':str(days[3].date()),
+                          'required_instruments':['SHORT'],'participation':{'SHORT':'holding'}}}
+    check=prepare_check(SimpleNamespace(lane='adaptive_etf_rotation'),targets,details,days,
+        {'assets':['SHORT'],'max_gross':1.,'holding_sessions':[1,20]})
+    tables={'daily_equity':pd.DataFrame({'trade_date':days}),
+        'holding_ledger':pd.DataFrame({'trade_date':days,'ts_code':'SHORT','shares':100,'market_value_cny':2500.}),
+        'order_ledger':pd.DataFrame({'trade_date':[days[1]],'signal_date':[days[0]],'ts_code':'SHORT','filled_shares':100})}
+    result=evaluator.required_sleeve_participation(targets,tables,['SHORT'],check=check,delay=1)
+    assert result['passed'] and result['required_instruments']['SHORT']['new_signal_buys']==0

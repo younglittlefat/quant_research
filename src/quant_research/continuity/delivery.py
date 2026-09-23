@@ -29,7 +29,7 @@ def validate_implementation_inventory(spec, body, state):
     roles = spec.get('candidate_accounts', [r for r in spec['accounts'] if r.startswith(spec['candidate_role']+':')])
     for role in roles:
         check = spec['accounts'][role]['identity'].get('implementation_check')
-        require(check and check.get('status') == 'passed' and check.get('schema') == 1,
+        require(check and check.get('status') == 'passed' and check.get('schema') in (1, 2),
                 'new candidate account inventory lacks actual implementation preflight', role=role)
         identity = spec['accounts'][role]['identity']
         require(check['constraints_sha256'] == canonical_hash(mandate['constraints']) and
@@ -89,7 +89,13 @@ def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=No
     if not declared_root.exists() and frozen_refs and workspace is not None and restore_missing_root:
         actual_root = Path(recovery_root or Path(workspace)/'artifacts/research-sessions/readback')/canonical_hash({'root':str(declared_root)})
     store = RunStore(actual_root) if actual_root.exists() else None
-    daily = {}; refs = []; missing = []; errors = []
+    daily = {}; refs = []; missing = []; errors = []; summaries = {}
+    from .account_summary import summarize_account, compare_summaries
+    starts = {}
+    for candidate, reference in spec['pairs'].values():
+        start = spec['accounts'][candidate]['identity'].get('implementation_check', {}).get('declaration', {}).get('signal_start')
+        if start is not None:
+            starts[candidate] = start; starts[reference] = start
     candidate_roles = spec.get('candidate_accounts', [role for role in spec['accounts'] if role.startswith(spec['candidate_role']+':')])
     observed_candidate = any(role in (frozen_refs or {}) for role in candidate_roles)
     for role,row in spec['accounts'].items():
@@ -136,6 +142,7 @@ def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=No
                     'account leaves frozen cohort', role=role)
             if spec.get('sessions'):
                 require(values.index.equals(pd.DatetimeIndex(spec['sessions'])), 'account has an incomplete frozen calendar', role=role)
+            summaries[role] = summarize_account(tables, row['identity'], signal_start=starts.get(role))
             daily[role] = values
             refs.append({'path': str(declared_manifest), 'sha256': file_hash(manifest_path)})
             refs.extend({'path':str(declared_manifest.parent/info['file']), 'sha256':info['sha256']}
@@ -163,7 +170,9 @@ def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=No
                         'sessions': len(a), 'initial_cash': spec['initial_cash']}
     complete = not missing and not errors and set(comparisons) == set(spec['pairs'])
     return {'backtested': observed_candidate, 'complete': complete, 'missing_roles': missing,
-            'errors': errors, 'comparisons': comparisons, 'cohorts': cohorts, 'account_refs': refs}
+            'errors': errors, 'comparisons': comparisons, 'cohorts': cohorts, 'account_refs': refs,
+            'account_summary': {'version':1, 'roles':summaries, 'differences':{key:compare_summaries(summaries[a],summaries[b])
+                for key,(a,b) in spec['pairs'].items() if a in summaries and b in summaries}}}
 
 
 def build_review(spec, *, report_ref, analysis, evidence_refs, output, workspace, observed=None):
@@ -177,7 +186,7 @@ def build_review(spec, *, report_ref, analysis, evidence_refs, output, workspace
     for ref in evidence_refs: verify_ref(ref, workspace)
     observed = inspect_accounts(spec) if observed is None else observed
     require(observed['backtested'], 'no candidate accounts to review')
-    value = {'trial_id': spec.get('trial_id'), 'comparison_id': spec.get('comparison_id'), 'candidate_id': spec['candidate_id'],
+    value = {'summary_version':1, 'trial_id': spec.get('trial_id'), 'comparison_id': spec.get('comparison_id'), 'candidate_id': spec['candidate_id'],
              'comparison_sha256': canonical_hash(spec), 'report_ref': report_ref,
              'analysis': analysis, 'evidence_refs': evidence_refs, **observed}
     write_json(output, value)
@@ -197,6 +206,9 @@ def verify_review(ref, spec, observed, workspace):
     for r in review['evidence_refs']: verify_ref(r, workspace)
     for field in ('backtested','complete','missing_roles','errors','comparisons','cohorts','account_refs'):
         require(review.get(field) == observed[field], 'economic review differs from actual accounts', field=field)
+    if review.get('summary_version') == 1:
+        require(review.get('account_summary') == observed['account_summary'],
+                'economic review summary differs from actual accounts')
     return [ref, review['report_ref'], *review['evidence_refs'], *observed['account_refs']]
 
 

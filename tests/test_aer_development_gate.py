@@ -226,3 +226,48 @@ def test_short_cohort_and_nondefault_capital_are_explained_in_review(descriptive
         'control', initial_cash=100000., scenarios=['normal'])
     assert review['roles']['information:normal']['daily_closure_error_cny'] < 1e-6
     assert all(row['reason'] == 'Fewer than 20 matched sessions.' for row in review['bad_windows'].values())
+
+
+@pytest.mark.parametrize('case,old_count,new_count,effective', [
+    ('fixed',1,1,1), ('checkpoint',1,1,1), ('between',0,1,1),
+    ('micro',1,1,1), ('unfilled',1,1,0), ('delayed_boundary',0,1,1)])
+def test_event_sampling_scope_preserves_v1_and_versions_short_lived_events(case,old_count,new_count,effective,monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]/'tools'))
+    import aer_development_evaluation as evaluator
+    days=pd.bdate_range('2024-01-02',periods=60)
+    a=pd.DataFrame({'A':0.},index=days); b=a.copy(); event=0
+    if case in ('fixed','unfilled'): a['A']=.5
+    elif case=='checkpoint': a.loc[days[20]:,'A']=.5; event=20
+    elif case=='between': a.loc[days[5]:days[10],'A']=.5; event=5
+    elif case=='micro': a['A']=[.3+i*.001 for i in range(60)]
+    else: a.loc[days[19],'A']=.5; event=19
+    criteria={'minimum_weight_gap':.1,'minimum_interventions':12,'minimum_effective_interventions':12,
+        'minimum_active_return_gap':.00001,'minimum_active_days':60,'minimum_equity_gap':.001,
+        'target_power':.8,'minimum_meaningful_effect':.01}
+    daily=pd.DataFrame({'trade_date':days,'daily_return':0.,'nav_cny':50000.})
+    trade=days[event+(2 if case=='delayed_boundary' else 1)]
+    orders=pd.DataFrame({'trade_date':[trade],'signal_date':[days[event]],'ts_code':'A','filled_shares':[0 if case=='unfilled' else 100]})
+    ta={'daily_equity':daily,'order_ledger':orders}
+    tb={'daily_equity':daily,'order_ledger':orders.iloc[:0]}
+    old=evaluator.target_activity(a,b,criteria)
+    assert old['interventions']==old_count
+    updated={**criteria,'activity_definition':'event_blocks_v2'}
+    assert evaluator.target_activity(a,b,updated)['interventions']==new_count
+    result=evaluator.effectiveness(ta,tb,a,b,updated)
+    assert result['evidence']['effective_interventions']==effective
+    assert result['evidence']['interventions']==new_count
+    assert not result['passed']  # A counted event is not adequate power or qualification.
+    assert evaluator.target_activity(a,b,criteria)==old
+
+
+def test_new_activity_definition_does_not_double_count_adjacent_block_boundaries(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]/'tools'))
+    from aer_a12_decomposition import target_events
+    days=pd.bdate_range('2024-01-02',periods=65)
+    candidate=pd.DataFrame({'A':0.},index=days);base=candidate.copy()
+    candidate.loc[days[19],'A']=.5
+    candidate.loc[days[20],'A']=.8
+    candidate.loc[days[39],'A']=.5
+    events=target_events(candidate,base,{'minimum_weight_gap':.1})
+    assert list(events)==[days[19],days[39]]
+    assert list(events.values())==[0,1]
