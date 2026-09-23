@@ -1,0 +1,11 @@
+# 波动扩张与正趋势同时出现时增加权益：收益前冻结计划
+
+A rising volatility episode accompanied by an advancing broad market may represent informative breakout rather than pure danger, but it may simply magnify risk and costs. Primary claim is incremental net reward per added breakout exposure versus a persistent modest equity sleeve.
+
+Base raw equity159915 share20% and treasury51126080%. Add30 percentage points equity (subtract treasury) only if its last20-session sample volatility exceeds trailing63-session volatility and its 20-session compounded return is positive. Control retains fixed20%equity/80%treasury. Daily, BaseGross and independent down-only BaseCov63 cap.
+
+历史应用：Earlier AER trend and covariance budgets exist; this rule conditions a prespecified incremental equity sleeve on a joint volatility expansion and positive return, not a volatility-minimizing portfolio. It is a known breakout family variant; no search miss is novelty proof.
+
+可推翻结果：If breakout increments do not occur, or incremental return is weaker than fixed exposure after costs and risk, the joint-state trigger lacks support.
+
+609 exposed official sessions 2021-07-01..2023-12-29;50000 CNY empty start. Actual deployed daily44-carrier Base in every normal/cost/delay cohort. Each candidate/control uses the same BaseGross each formation and its own down-only trailing63 full-universe covariance cap; no scale-up or ex-post volatility matching. Every formation is a T-close daily native decision because input statistics and the risk cap can change daily; T+1 native raw open normal5bps and cost20bps, T+2 delay5bps, 100-share lots and minimum5CNY commission. All44 return-library columns finite and all currently active Base plus four source carriers observed for full63 days, otherwise actual Base target fallback. No first-vintage or exact opening-capacity certification. Original12 target/effective interventions,42 active return days,1pp MDE at80% power, risk/net/stress/PIT/capacity and future confirmation unchanged. Actual event_blocks_v2 target count is independent from filled events and power. Descriptive9-account comparison continues after scientific gate failure if legal and implementable. No outcome-driven coefficient, window or carrier scan; five implemented candidates with complete reviews are the minimum stop.

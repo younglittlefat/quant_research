@@ -142,3 +142,147 @@ def test_campaign_cannot_disappear_from_completion_check(tmp_path):
     progress=session.task_progress(ledger)
     assert progress['unbound_results'][0]['campaign_item']=='not-reported'
     assert not progress['ready']
+
+
+@pytest.mark.parametrize('lane,layout', [
+    ('adaptive_etf_rotation','holding_ledger'), ('trend_following','holding_ledger'),
+    ('bank_fire_cashflow','positions'), ('equity_market_neutral','positions'),
+    ('financial_sector_tactical_allocation','holdings')])
+def test_native_summary_denominators_cash_costs_and_missing_classification(lane, layout):
+    from quant_research.continuity.account_summary import summarize_account, compare_summaries
+    days = pd.bdate_range('2024-01-02',periods=6)
+    daily = pd.DataFrame({'trade_date':days,'nav_cny':100.,'cash_cny':[100,50,100,100,100,70],
+                          'daily_return':0.,'commission_cny':1.,'withdrawal_cny':0.,'total_wealth_cny':100.})
+    holdings = pd.DataFrame({'trade_date':[days[1],days[5]],'ts_code':'A','market_value':[50.,30.],
+                             'weight':[.5,.3],'shares':100,'position_after':100})
+    if layout=='positions': holdings['pnl_contribution_cny']=[-2.,-1.]
+    tables={'daily_equity':daily,layout:holdings}
+    identity={'initial_cash':100.,'delay':1,'fire':lane=='bank_fire_cashflow'}
+    result=summarize_account(tables,identity,signal_start=days[3])
+    full, new=result['periods']['full_cohort'],result['periods']['new_rule']
+    assert full['sessions']==6 and new['sessions']==2
+    assert full['mean_asset_weights']['A']==pytest.approx(.8/6)
+    assert new['mean_asset_weights']['A']==pytest.approx(.3/2)
+    assert full['mean_cash_weight']==pytest.approx(5.2/6)
+    assert new['mean_cash_weight']==pytest.approx(.85)
+    assert full['mean_asset_class_weights']=={'unknown':pytest.approx(.8/6)}
+    assert full['native_flow_totals']['commission_cny']==6
+    assert compare_summaries(result,result)['new_rule']['mean_cash_weight_gap']==0
+    if layout=='positions':
+        assert full['asset_pnl_cny']=={'A':-3.}
+        assert full['largest_absolute_contribution_share']==1.
+    else: assert full['asset_pnl_cny'] is None
+    legacy=summarize_account(tables,identity)
+    assert 'new_rule' not in legacy['periods'] and 'missing' in legacy['new_rule_status']
+
+
+def test_fire_paid_distributions_are_not_ex_entitlements_or_withdrawals():
+    from quant_research.continuity.account_summary import summarize_account
+    days=pd.bdate_range('2024-01-02',periods=3)
+    tables={'daily_equity':pd.DataFrame({'trade_date':days,'nav_cny':100.,'cash_cny':100.,
+            'daily_return':0.,'withdrawal_cny':[0.,0.,4.],'total_wealth_cny':[100.,100.,104.]}),
+        'corporate_actions':pd.DataFrame({'trade_date':days,'phase':['ex_entitlement','pay_close','weekend_pay_open'],'cash':[10.,10.,3.]})}
+    summary=summarize_account(tables,{'initial_cash':100.,'fire':True})['periods']['full_cohort']
+    assert summary['native_separate_flows']['paid_distribution_cny']==13.
+    assert summary['native_flow_totals']['withdrawal_cny']==4.
+    assert summary['native_end_balances']['total_wealth_cny']==104.
+
+
+def test_summary_tampering_is_rejected_while_frozen_legacy_review_remains_readable(tmp_path):
+    from quant_research.continuity.delivery import inspect_accounts, verify_review
+    ledger, dates=native_round(tmp_path)
+    _, ref=run_candidate(ledger,dates,0)
+    body,_,_=session.load_session(ledger); spec=body['comparisons'][0]
+    observed=inspect_accounts(spec); original=read_json(ref['path'])
+    altered=deepcopy(original)
+    altered['account_summary']['roles']['candidate:normal']['periods']['full_cohort']['sessions']=999
+    fake=tmp_path/'summary-altered.json';write_json(fake,altered)
+    with pytest.raises(EvidenceError,match='summary differs'):
+        verify_review(session.reference(fake),spec,observed,tmp_path)
+    sealed=deepcopy(original)
+    sealed['summary_version']=1
+    sealed['account_summary']=inspect_accounts(spec,summary_version=1)['account_summary']
+    v1=tmp_path/'sealed-v1-review.json';write_json(v1,sealed)
+    assert verify_review(session.reference(v1),spec,observed,tmp_path)
+    sealed['account_summary']['roles']['candidate:normal']['periods']['full_cohort']['sessions']=999
+    bad_v1=tmp_path/'altered-v1-review.json';write_json(bad_v1,sealed)
+    with pytest.raises(EvidenceError,match='summary differs'):
+        verify_review(session.reference(bad_v1),spec,observed,tmp_path)
+    original.pop('summary_version');original.pop('account_summary')
+    legacy=tmp_path/'legacy-review.json';write_json(legacy,original)
+    assert verify_review(session.reference(legacy),spec,observed,tmp_path)
+
+
+def test_trend_native_summary_reconciles_real_book_layout():
+    from quant_research.continuity.account_summary import summarize_account
+    days=pd.bdate_range('2024-01-02',periods=3)
+    tables={
+        'daily_equity':pd.DataFrame({'trade_date':days,'equity':[100.,99.,102.],'daily_return':[0.,-.01,3/99]}),
+        'daily_account':pd.DataFrame({'trade_date':days,'reported_nav':[100.,99.,102.],
+            'cash_after':[100.,48.,48.],'market_value':[0.,51.,54.],'receivables':0.,
+            'cost':[0.,1.,0.],'settlement_cashflow':0.}),
+        'positions':pd.DataFrame({'trade_date':days[1:],'ts_code':'A','market_value':[51.,54.],'position_after':5.}),
+        'fills':pd.DataFrame({'trade_date':[days[1]],'ts_code':['A'],'fill_notional':[51.],
+            'cost':[1.],'slippage_cost':[1.],'fill_quantity':[5.]}),
+        'corporate_actions':pd.DataFrame(columns=['trade_date','ts_code','kind','receivable_delta','cash_paid']),
+        'execution_contract':pd.DataFrame({'initial_cash':[100.]})}
+    identity={'initial_cash':100.,'delay':1}
+    summary=summarize_account(tables,identity,signal_start=days[1])
+    full,new=summary['periods']['full_cohort'],summary['periods']['new_rule']
+    assert summary['version']==2 and full['sessions']==3 and new['sessions']==1
+    assert full['mean_invested_weight']==pytest.approx((51/99+54/102)/3)
+    assert full['mean_cash_weight']==pytest.approx((1+48/99+48/102)/3)
+    assert full['asset_pnl_cny']=={'A':2.} and new['asset_pnl_cny']=={'A':3.}
+    assert full['native_order_totals']=={'cost':1.,'slippage_cost':1.}
+    assert full['native_account_end_balances']['reported_nav']==102.
+    assert 'embedded' in full['fee_semantics']
+    # A sealed v1 receipt remains reproducible, without presenting it as the corrected summary.
+    old=summarize_account(tables,identity,version=1)['periods']['full_cohort']
+    assert old['mean_invested_weight']==0. and old['asset_pnl_cny'] is None
+
+
+def test_missing_nav_is_unavailable_instead_of_zero_exposure():
+    from quant_research.continuity.account_summary import summarize_account
+    days=pd.bdate_range('2024-01-02',periods=2)
+    tables={'daily_equity':pd.DataFrame({'trade_date':days,'daily_return':0.}),
+        'positions':pd.DataFrame({'trade_date':[days[1]],'ts_code':['A'],'market_value':[60.]})}
+    full=summarize_account(tables,{'initial_cash':100.})['periods']['full_cohort']
+    assert full['mean_invested_weight'] is None and full['mean_asset_weights'] is None
+    assert 'holding valuation/weights' in full['missing']
+
+
+def test_sealed_review_source_versions_use_verified_archive_without_weakening_live_refs(tmp_path,monkeypatch):
+    from quant_research.continuity.delivery import inspect_accounts, verify_review, _review_source_refs
+    from quant_research.continuity.contracts import verify_ref
+    import quant_research.adapters.central as central
+    ledger,dates=native_round(tmp_path)
+    _,ref=run_candidate(ledger,dates,0)
+    body,_,_=session.load_session(ledger);spec=body['comparisons'][0]
+    observed=inspect_accounts(spec)
+    source=tmp_path/'review_source.py';source.write_text('VALUE=1\n',encoding='utf-8')
+    source_ref=session.reference(source)
+    archived=tmp_path/'immutable-source';archived.write_bytes(source.read_bytes())
+    review=read_json(ref['path']);review['evidence_refs'].append(source_ref)
+    sealed=tmp_path/'sealed-source-review.json';write_json(sealed,review)
+    source.write_text('VALUE=2\n',encoding='utf-8')
+    with pytest.raises(EvidenceError,match='offline historical source'):
+        verify_review(session.reference(sealed),spec,observed,tmp_path)
+    monkeypatch.delenv('QR_STORAGE_BACKEND')
+    class Archive:
+        def resolve(self,digest):
+            assert digest==source_ref['sha256']
+            return archived
+    monkeypatch.setattr(central,'CentralStore',Archive)
+    checked=verify_review(session.reference(sealed),spec,observed,tmp_path)
+    assert session.reference(archived) in checked and source_ref not in checked
+    assert read_json(sealed)['evidence_refs'][-1]==source_ref
+    with pytest.raises(EvidenceError,match='local evidence missing or changed'):
+        verify_ref(source_ref,tmp_path)  # Live/provider checks remain strict.
+    account=tmp_path/'account.parquet';account.write_bytes(b'original')
+    account_ref=session.reference(account);account.write_bytes(b'changed')
+    assert _review_source_refs([account_ref],tmp_path)==[account_ref]
+    with pytest.raises(EvidenceError,match='local evidence missing or changed'):
+        verify_ref(account_ref,tmp_path)
+    archived.write_bytes(b'corrupt')
+    with pytest.raises(EvidenceError,match='historical source archive differs'):
+        verify_review(session.reference(sealed),spec,observed,tmp_path)

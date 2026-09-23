@@ -15,7 +15,7 @@ from quant_research.core.admission import allocation_feasibility
 from quant_research.core.evaluation import metrics, paired_metrics
 from quant_research.core.experiment import canonical_hash, EvidenceError
 from quant_research.runner import execute_account
-from aer_a12_decomposition import effectiveness
+from aer_a12_decomposition import effectiveness, target_events
 from closeout import account_pnl
 
 
@@ -26,6 +26,15 @@ def ref(path):
 
 def target_activity(a, b, criteria):
     active = a-b
+    if criteria.get('activity_definition', 'checkpoints_v1') == 'event_blocks_v2':
+        events = target_events(a, b, criteria)
+        count = len(set(events.values()))
+        return {'interventions':count, 'target_active_days':int(active.abs().sum(axis=1).gt(criteria['minimum_weight_gap']).sum()),
+                'maximum_l1_weight_gap':float(active.abs().sum(axis=1).max()),
+                'target_interventions_passed':count >= criteria['minimum_interventions'],
+                'activity_definition':'event_blocks_v2', 'event_dates':[str(day.date()) for day in events],
+                'scope':'At most one substantive target change per fixed 20-session block; fills and power remain separate.'}
+    require(criteria.get('activity_definition', 'checkpoints_v1') == 'checkpoints_v1', 'unknown activity definition')
     sampled = active.iloc[::20]
     changed = sampled.sub(sampled.shift().fillna(0.)).abs().sum(axis=1) > criteria['minimum_weight_gap']
     changed &= sampled.abs().sum(axis=1) > criteria['minimum_weight_gap']
@@ -36,7 +45,7 @@ def target_activity(a, b, criteria):
             'scope': 'Necessary target gate only; cannot certify different fills, realized active days or statistical power.'}
 
 
-def financial_review(tables, control, *, initial_cash=50000., scenarios=('normal', 'cost')):
+def financial_review(tables, control, *, initial_cash=50000., scenarios=('normal', 'cost'), identities=None):
     roles = {}
     for key, table in tables.items():
         pnl = account_pnl(table, initial_cash=initial_cash)
@@ -69,7 +78,15 @@ def financial_review(tables, control, *, initial_cash=50000., scenarios=('normal
             bad[other+':'+variant] = {'start': str(start.date()), 'end': str(end.date()),
                 'sum_daily_active_returns': float(rolling.loc[end]),
                 'scope': 'Development path attribution, not separate compound strategy performance.'}
-    return {'roles': roles, 'bad_windows': bad}
+    result = {'roles': roles, 'bad_windows': bad}
+    if identities is not None:
+        from quant_research.continuity.account_summary import summarize_account, compare_summaries
+        start = identities['information:normal'].get('implementation_check', {}).get('declaration', {}).get('signal_start')
+        summaries = {key:summarize_account(table, identities[key], signal_start=start) for key,table in tables.items()}
+        result['account_summary'] = {'version':2, 'roles':summaries,
+            'differences':{other+':'+variant:compare_summaries(summaries['information:'+variant], summaries[other+':'+variant])
+                for other in ['deployed', control] for variant in scenarios}}
+    return result
 
 
 def descriptive_request(ledger, root, mandate, providers, plan, control):
@@ -122,8 +139,13 @@ def required_sleeve_feasibility(targets, marks, initial_cash, required):
             'scope': 'First positive formation, observable close and declared initial capital with existing estimated fee buffer; necessary only. Actual future NAV, fills, stress costs and participation remain separate.'}
 
 
-def required_sleeve_participation(targets, tables, required):
+def required_sleeve_participation(targets, tables, required, *, check=None, delay=1):
     """Necessary implementation check; a target or a sell alone is not a sleeve."""
+    if check and check['declaration'].get('version') == 2:
+        from quant_research.continuity.implementation import inspect_participation
+        require(set(required) == set(check['declaration']['required_instruments']), 'required sleeve differs from frozen participation declaration')
+        observed = inspect_participation(tables, check, delay)
+        return {**observed, 'passed':observed['status'] == 'passed'}
     orders = tables['order_ledger']; holdings = tables['holding_ledger']; rows = []
     for code in required:
         intended = targets[code].gt(0) if code in targets else pd.Series(False, index=targets.index)
@@ -163,6 +185,11 @@ def evaluate(ledger, root, out, mandate, providers, plan, control):
                    'data_refs': plan['data_refs'], 'runtime': runtime_identity()}
         prepared = {role: prepare(p, request, root, role=role) for role, p in providers.items()}
         for role, p in prepared.items():
+            declaration = p['details'].get('implementation', {})
+            if role != 'deployed' and declaration.get('version') == 2:
+                from quant_research.continuity.implementation import prepare_check
+                require(set(required[role]) == set(declaration['required_instruments']), 'plan/provider participation differs')
+                p['details']['_implementation_check'] = prepare_check(p['adapter'], p['targets'], p['details'], p['sessions'], request['constraints'])
             assert p['adapter'].sources == prepared['deployed']['adapter'].sources
             if descriptive:
                 base = prepared['deployed']
@@ -219,7 +246,8 @@ def evaluate(ledger, root, out, mandate, providers, plan, control):
                         # completed so continuation cannot lose their review debt.
                         write_json(out/'accounts.json', refs)
                         write_json(out/'execution-scenarios.json', scenario_receipt)
-            implementation = {role+':'+variant: required_sleeve_participation(prepared[role]['targets'], tables[role+':'+variant], codes)
+            implementation = {role+':'+variant: required_sleeve_participation(prepared[role]['targets'], tables[role+':'+variant], codes,
+                check=prepared[role]['details'].get('_implementation_check'), delay=scenarios[variant]['delay_sessions'])
                 for role, codes in required.items() for variant in scenarios}
             implemented = all(row['passed'] for row in implementation.values())
             if implemented:
@@ -228,7 +256,7 @@ def evaluate(ledger, root, out, mandate, providers, plan, control):
                     for other in ['deployed', control] for variant in ['normal', 'cost']}
             if implemented or descriptive:
                 development = {key: metrics(t['daily_equity'].daily_return.to_numpy()) for key, t in tables.items()}
-                review = financial_review(tables, control, initial_cash=mandate['execution']['initial_cash'], scenarios=scenarios)
+                review = financial_review(tables, control, initial_cash=mandate['execution']['initial_cash'], scenarios=scenarios, identities=identities)
             else:
                 review = {'account_attribution': 'Native accounts retained; candidate statistics not summarized because a required sleeve was not implemented.',
                           'required_sleeve_participation': implementation}

@@ -1,0 +1,11 @@
+# 双权益方向一致性约束股债预算：收益前冻结计划
+
+AER221-04 amount-weighted up/down participation raised equity losses relative to unweighted breadth. The unresolved issue is whether cross-market agreement, rather than traded amount, can prevent equity exposure on divided advances. Primary claim is net signal increment versus the unweighted parent.
+
+For each159915 and159919, compute mean sign of 63 daily total returns b1,b2. Candidate159919 raw share max(0,min(b1,b2)); remainder511260. Direct parent control raw equity max(0,(b1+b2)/2); remainder511260. Update daily, BaseGross and independent down-only BaseCov63 cap.
+
+历史应用：AER221-04 normal1.667% versus unweighted parent2.170%, with extra equity loss and no cost/delay advantage. This definition removes amount weighting and tests a conjunctive two-market confirmation rule against that exact economic parent; it is not a repeat of signed-turnover ranking. Previous failure does not certify the breadth family.
+
+可推翻结果：If concordance adds no net gain versus the unweighted parent in normal/cost/delay or simply changes cash/risk without identifiable selective equity decisions, no signal increment is supported.
+
+609 exposed official sessions 2021-07-01..2023-12-29;50000 CNY empty start. Actual deployed daily44-carrier Base in every normal/cost/delay cohort. Each candidate/control uses the same BaseGross each formation and its own down-only trailing63 full-universe covariance cap; no scale-up or ex-post volatility matching. Every formation is a T-close daily native decision because input statistics and the risk cap can change daily; T+1 native raw open normal5bps and cost20bps, T+2 delay5bps, 100-share lots and minimum5CNY commission. All44 return-library columns finite and all currently active Base plus four source carriers observed for full63 days, otherwise actual Base target fallback. No first-vintage or exact opening-capacity certification. Original12 target/effective interventions,42 active return days,1pp MDE at80% power, risk/net/stress/PIT/capacity and future confirmation unchanged. Actual event_blocks_v2 target count is independent from filled events and power. Descriptive9-account comparison continues after scientific gate failure if legal and implementable. No outcome-driven coefficient, window or carrier scan; five implemented candidates with complete reviews are the minimum stop.

@@ -29,7 +29,7 @@ def validate_implementation_inventory(spec, body, state):
     roles = spec.get('candidate_accounts', [r for r in spec['accounts'] if r.startswith(spec['candidate_role']+':')])
     for role in roles:
         check = spec['accounts'][role]['identity'].get('implementation_check')
-        require(check and check.get('status') == 'passed' and check.get('schema') == 1,
+        require(check and check.get('status') == 'passed' and check.get('schema') in (1, 2),
                 'new candidate account inventory lacks actual implementation preflight', role=role)
         identity = spec['accounts'][role]['identity']
         require(check['constraints_sha256'] == canonical_hash(mandate['constraints']) and
@@ -83,13 +83,19 @@ def comparison_spec(state, trial_id, account_root, accounts, candidate_role):
             'window': trial['window'], 'initial_cash': mandate['execution']['initial_cash']}
 
 
-def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=None, restore_missing_root=True):
+def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=None, restore_missing_root=True, summary_version=2):
     """A saved candidate account enters the review denominator even after interruption."""
     declared_root = Path(spec['account_root']); actual_root = declared_root
     if not declared_root.exists() and frozen_refs and workspace is not None and restore_missing_root:
         actual_root = Path(recovery_root or Path(workspace)/'artifacts/research-sessions/readback')/canonical_hash({'root':str(declared_root)})
     store = RunStore(actual_root) if actual_root.exists() else None
-    daily = {}; refs = []; missing = []; errors = []
+    daily = {}; refs = []; missing = []; errors = []; summaries = {}
+    from .account_summary import summarize_account, compare_summaries
+    starts = {}
+    for candidate, reference in spec['pairs'].values():
+        start = spec['accounts'][candidate]['identity'].get('implementation_check', {}).get('declaration', {}).get('signal_start')
+        if start is not None:
+            starts[candidate] = start; starts[reference] = start
     candidate_roles = spec.get('candidate_accounts', [role for role in spec['accounts'] if role.startswith(spec['candidate_role']+':')])
     observed_candidate = any(role in (frozen_refs or {}) for role in candidate_roles)
     for role,row in spec['accounts'].items():
@@ -136,6 +142,7 @@ def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=No
                     'account leaves frozen cohort', role=role)
             if spec.get('sessions'):
                 require(values.index.equals(pd.DatetimeIndex(spec['sessions'])), 'account has an incomplete frozen calendar', role=role)
+            summaries[role] = summarize_account(tables, row['identity'], signal_start=starts.get(role), version=summary_version)
             daily[role] = values
             refs.append({'path': str(declared_manifest), 'sha256': file_hash(manifest_path)})
             refs.extend({'path':str(declared_manifest.parent/info['file']), 'sha256':info['sha256']}
@@ -163,7 +170,9 @@ def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=No
                         'sessions': len(a), 'initial_cash': spec['initial_cash']}
     complete = not missing and not errors and set(comparisons) == set(spec['pairs'])
     return {'backtested': observed_candidate, 'complete': complete, 'missing_roles': missing,
-            'errors': errors, 'comparisons': comparisons, 'cohorts': cohorts, 'account_refs': refs}
+            'errors': errors, 'comparisons': comparisons, 'cohorts': cohorts, 'account_refs': refs,
+            'account_summary': {'version':summary_version, 'roles':summaries, 'differences':{key:compare_summaries(summaries[a],summaries[b])
+                for key,(a,b) in spec['pairs'].items() if a in summaries and b in summaries}}}
 
 
 def build_review(spec, *, report_ref, analysis, evidence_refs, output, workspace, observed=None):
@@ -177,11 +186,33 @@ def build_review(spec, *, report_ref, analysis, evidence_refs, output, workspace
     for ref in evidence_refs: verify_ref(ref, workspace)
     observed = inspect_accounts(spec) if observed is None else observed
     require(observed['backtested'], 'no candidate accounts to review')
-    value = {'trial_id': spec.get('trial_id'), 'comparison_id': spec.get('comparison_id'), 'candidate_id': spec['candidate_id'],
+    value = {'summary_version':2, 'trial_id': spec.get('trial_id'), 'comparison_id': spec.get('comparison_id'), 'candidate_id': spec['candidate_id'],
              'comparison_sha256': canonical_hash(spec), 'report_ref': report_ref,
              'analysis': analysis, 'evidence_refs': evidence_refs, **observed}
     write_json(output, value)
     return {'path': str(Path(output).resolve()), 'sha256': file_hash(output)}
+
+
+def _review_source_refs(refs, workspace):
+    """A historical review names a sealed source version, not the current checkout.
+
+    Only source evidence may resolve a changed local path to an already registered
+    exact NAS object. Account books, reports and executable providers stay strict.
+    Frozen review bytes and their original provenance paths are never rewritten.
+    """
+    import os
+    from ..adapters.central import CentralStore
+    result = []
+    for ref in refs:
+        local = Path(workspace)/ref['path']
+        if local.suffix == '.py' and local.is_file() and file_hash(local) != ref['sha256']:
+            require(os.environ.get('QR_STORAGE_BACKEND') != 'offline', 'offline historical source is changed')
+            archived = CentralStore().resolve(ref['sha256'])
+            require(file_hash(archived) == ref['sha256'], 'historical source archive differs')
+            result.append({'path':str(archived), 'sha256':ref['sha256']})
+        else:
+            result.append(ref)
+    return result
 
 
 def verify_review(ref, spec, observed, workspace):
@@ -194,10 +225,24 @@ def verify_review(ref, spec, observed, workspace):
     report = verify_ref(review['report_ref'], workspace)
     require(Path(review['report_ref']['path']).suffix.lower() == '.md' and report.read_text(encoding='utf-8').strip(), 'missing readable economic review')
     require(review.get('evidence_refs'), 'economic review lacks detailed evidence')
-    for r in review['evidence_refs']: verify_ref(r, workspace)
+    sources = _review_source_refs(review['evidence_refs'], workspace)
+    for r in sources: verify_ref(r, workspace)
     for field in ('backtested','complete','missing_roles','errors','comparisons','cohorts','account_refs'):
         require(review.get(field) == observed[field], 'economic review differs from actual accounts', field=field)
-    return [ref, review['report_ref'], *review['evidence_refs'], *observed['account_refs']]
+    version = review.get('summary_version')
+    if version is not None:
+        require(version in (1, 2), 'unknown economic summary version')
+        expected = observed
+        if version != observed['account_summary']['version']:
+            refs = {r['path']:r['sha256'] for r in observed['account_refs']}
+            frozen = {}
+            for role, row in spec['accounts'].items():
+                path = str(Path(spec['account_root'])/'accounts'/row['account_id']/'manifest.json')
+                if path in refs: frozen[role] = {'account_id':row['account_id'],'manifest_sha256':refs[path]}
+            expected = inspect_accounts(spec, frozen_refs=frozen, workspace=workspace, summary_version=version)
+        require(review.get('account_summary') == expected['account_summary'],
+                'economic review summary differs from actual accounts')
+    return [ref, review['report_ref'], *sources, *observed['account_refs']]
 
 
 def inspect_comparison(spec, body, state, workspace):
@@ -245,7 +290,7 @@ def inspect_comparison(spec, body, state, workspace):
         review = read_json(verify_ref(row['economic_review_ref'], workspace))
         require(review['comparison_sha256'] == canonical_hash(spec), 'attempt review identity changed')
         evidence.extend([row['economic_review_ref'], review['report_ref'],
-                         *review['evidence_refs'], *review['account_refs']])
+                         *_review_source_refs(review['evidence_refs'], workspace), *review['account_refs']])
         hashes = {str(Path(r['path']).resolve()):r['sha256'] for r in review['account_refs']}
         attempt_refs = {role:{'account_id':account['account_id'], 'manifest_sha256':hashes[path]}
             for role,account in spec['accounts'].items()

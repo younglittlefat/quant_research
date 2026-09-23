@@ -30,6 +30,40 @@ def ref(path):
     return {'path':str(path.resolve()),'sha256':file_hash(path)}
 
 
+def target_events(a, b, criteria):
+    """V2: daily substantive changes, capped by fixed origin/20-session blocks.
+
+    No change in fixed exposure creates another event. Small daily scaling below
+    the original threshold is excluded. Exits to zero active exposure do not
+    create events. Accepted event starts are at least 20 sessions apart, including
+    across block boundaries. Blocks bound counts, not independent power evidence.
+    """
+    assert a.index.equals(b.index) and a.columns.equals(b.columns)
+    active = a-b
+    changed = active.sub(active.shift().fillna(0.)).abs().sum(axis=1) > criteria['minimum_weight_gap']
+    changed &= active.abs().sum(axis=1) > criteria['minimum_weight_gap']
+    events = {}; previous = -20
+    for i, day in enumerate(active.index):
+        if changed.loc[day] and i-previous >= 20:
+            events[day] = i//20; previous = i
+    return events
+
+
+def _event_effectiveness(a, b, ta, tb, criteria):
+    events = target_events(ta, tb, criteria)
+    def signed_fills(table):
+        orders = table['order_ledger']
+        if orders.empty:
+            return pd.Series(dtype=float, index=pd.MultiIndex.from_arrays([[],[],[]], names=['signal_date','trade_date','ts_code']))
+        # The formation identity links delayed execution across block boundaries.
+        valid = orders[pd.to_datetime(orders.trade_date) > pd.to_datetime(orders.signal_date)].copy()
+        valid['signal_date'] = pd.to_datetime(valid.signal_date)
+        return valid.groupby(['signal_date','trade_date','ts_code']).filled_shares.sum()
+    delta = signed_fills(a).sub(signed_fills(b), fill_value=0.)
+    realized = set(delta[delta.ne(0)].index.get_level_values(0)) if len(delta) else set()
+    return len(set(events.values())), len({block for day,block in events.items() if day in realized})
+
+
 def effectiveness(a,b,ta,tb,criteria):
     """At most one substantive changed allocation event per 20-session block.
 
@@ -50,9 +84,15 @@ def effectiveness(a,b,ta,tb,criteria):
     for i,day in enumerate(checkpoints):
         end=checkpoints[i+1] if i+1<len(checkpoints) else dates[-1]+pd.Timedelta(days=1)
         if meaningful.loc[day] and changed[(changed.index>day)&(changed.index<end)].any(): effective+=1
+    definition = criteria.get('activity_definition', 'checkpoints_v1')
+    if definition not in ('checkpoints_v1', 'event_blocks_v2'):
+        raise ValueError('unknown activity definition')
+    interventions = int(meaningful.sum())
+    if definition == 'event_blocks_v2':
+        interventions, effective = _event_effectiveness(a, b, ta, tb, criteria)
     da=a['daily_equity'].set_index('trade_date'); db=b['daily_equity'].set_index('trade_date')
     excess=da.daily_return-db.daily_return
-    evidence={'interventions':int(meaningful.sum()),'effective_interventions':effective,
+    evidence={'interventions':interventions,'effective_interventions':effective,
         'active_days':int(excess.abs().gt(criteria['minimum_active_return_gap']).sum()),
         'maximum_weight_gap':float(active.abs().sum(axis=1).max()),
         'maximum_equity_gap':float((da.nav_cny-db.nav_cny).abs().max()/50000.),

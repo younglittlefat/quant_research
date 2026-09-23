@@ -208,3 +208,46 @@ def test_new_workspace_uses_central_predecessor_even_without_reference_matrix(tm
     body=session.prepare_session(ledger,run_id='new-central')
     assert body['previous_completed_run_id']=='old-central'
     assert read_json(body['history_ref']['path'])['previous_completed_task']['run_id']=='old-central'
+
+
+@pytest.mark.parametrize('layout', [
+    ('holding_ledger','shares','order_ledger','filled_shares','signal_date'),
+    ('positions','position_after','orders','fill_quantity','formation'),
+    ('positions','position_after','fills','fill_quantity','formation_date'),
+    ('holdings','shares','trade_ledger','fill_quantity','formation_date')])
+def test_declared_holding_accepts_fixed_inventory_but_not_new_trade_or_exited_residual(layout):
+    adapter, targets, details, days, scope = targets_case()
+    targets['B'] = .3
+    details['implementation'] = {'version':2, 'signal_start':str(days[2].date()),
+        'required_instruments':['B'], 'participation':{'B':'holding'}}
+    check = prepare_check(adapter, targets, details, days, scope)
+    hn, qty, on, fill, signal = layout
+    tables = {'daily_equity':pd.DataFrame({'trade_date':days}),
+        hn:pd.DataFrame({'trade_date':days,'ts_code':'B',qty:100}),
+        on:pd.DataFrame({'trade_date':[days[1]],signal:[days[0]],'ts_code':'B',fill:100})}
+    held = inspect_participation(tables, check, 2)
+    assert held['status']=='passed' and held['required_instruments']['B']['holding_days']==4
+    details['implementation']['participation']['B']='new_trade'
+    check = prepare_check(adapter, targets, details, days, scope)
+    assert inspect_participation(tables,check,2)['status']=='failed'
+    tables[on] = pd.DataFrame({'trade_date':[days[4]],signal:[days[2]],'ts_code':'B',fill:100})
+    assert inspect_participation(tables,check,2)['status']=='passed'
+    details['implementation']['participation']['B']='holding'
+    targets.loc[days[3]:,'B']=0.
+    check = prepare_check(adapter,targets,details,days,scope)
+    tables[hn]=tables[hn][tables[hn].trade_date>=days[5]]
+    assert inspect_participation(tables,check,2)['status']=='failed'
+    legacy = {'declaration':{'signal_start':str(days[2].date()),'required_instruments':['B']}}
+    # Historical definition is deliberately unchanged, even where it accepted a residual.
+    assert inspect_participation(tables,legacy,2)['status']=='passed'
+
+
+def test_mixed_participation_modes_are_explicit_before_accounts():
+    adapter, targets, details, days, scope=targets_case()
+    details['implementation']={'version':2,'signal_start':str(days[2].date()),
+        'required_instruments':['A'],'participation':{}}
+    with pytest.raises(EvidenceError,match='participation modes'):
+        prepare_check(adapter,targets,details,days,scope)
+    details['implementation']['version']=99
+    with pytest.raises(EvidenceError,match='unknown implementation'):
+        prepare_check(adapter,targets,details,days,scope)

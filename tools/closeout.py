@@ -15,28 +15,8 @@ DETAIL=ROOT/'artifacts/review/initial-v1'
 
 
 def account_pnl(tables, initial_cash=50000.):
-    d=tables['daily_equity'].set_index('trade_date')
-    if 'positions' in tables:
-        return tables['positions'][['trade_date','ts_code','pnl_contribution_cny','position_after','market_value','weight']].rename(columns={'position_after':'shares','market_value':'market_value_cny'})
-    h=tables['holding_ledger'];o=tables['order_ledger'];a=tables['corporate_action_ledger']
-    codes=sorted((set(h.ts_code) if len(h) else set()) | (set(o.ts_code) if len(o) else set()))
-    def wide(frame,value):
-        if frame.empty: return pd.DataFrame(0.,index=d.index,columns=codes)
-        return frame.pivot_table(index='trade_date',columns='ts_code',values=value,aggfunc='sum').reindex(index=d.index,columns=codes).fillna(0)
-    mv=wide(h,'market_value_cny');shares=wide(h,'shares')
-    trades=o.assign(signed_notional=o.filled_shares*o.execution_price) if len(o) else o
-    n=wide(trades,'signed_notional');fee=wide(trades,'commission_cny')
-    ex=a[a.phase.eq('ex_receivable')] if len(a) else a
-    div=wide(ex,'entitlement_cny') if len(ex) else mv*0
-    pnl=mv.diff().fillna(mv.iloc[0])-n-fee+div
-    expected=d.nav_cny.diff();expected.iloc[0]=d.nav_cny.iloc[0]-initial_cash
-    if not np.allclose(pnl.sum(axis=1),expected,atol=1e-6,rtol=0):raise EvidenceError('attribution','independent ETF instrument PnL fails to reconcile')
-    frames=[]
-    for c in codes:
-        f=pd.DataFrame({'trade_date':d.index,'ts_code':c,'pnl_contribution_cny':pnl[c].to_numpy(),'shares':shares[c].to_numpy(),'market_value_cny':mv[c].to_numpy(),'weight':mv[c].to_numpy()/d.nav_cny.to_numpy()})
-        frames.append(f[(f.shares!=0)|(f.pnl_contribution_cny!=0)])
-    return pd.concat(frames,ignore_index=True) if frames else pd.DataFrame(columns=[
-        'trade_date','ts_code','pnl_contribution_cny','shares','market_value_cny','weight'])
+    from quant_research.continuity.account_summary import account_pnl as native_account_pnl
+    return native_account_pnl(tables, initial_cash=initial_cash)
 
 
 def exposure_review(tables,features=None):

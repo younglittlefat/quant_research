@@ -10,7 +10,7 @@
 
 ## 当前工程任务
 
-[Round11 优化需求（待审阅）](research-efficiency-round11-requirements.md)：在原有2个历史改进＋2个独立探索＋1个灵活候选内提高证据推进质量，明确组合价值与信号增量的比较口径，使实施检查符合持有/交易的经济含义；AER抽点适用性先核查。当前仅需求稿，尚未开发、回测或实机验收，现行Round10规则保持。
+[Round11 优化与研究验收](research-efficiency-round11-requirements.md)：三项工程及实账修复完成；gpt-6-sol / xhigh子代理串行完成趋势59→FIRE46→AER222，共15候选/全部复盘，零正式替代。历史问题的判断变化、原账双期摘要、holding/new_trade与AER事件定义的实际验收、真实错误更正及清理见[父汇总](../reports/research-efficiency-round11/README.md)、completion.json与housekeeping.json。长期模型规则已更新，生产与原科学门保持。
 
 [Round10 优化需求与结果](research-efficiency-round10-requirements.md)：公共改进及测试已合main，全新subagent串行完成趋势58→FIRE45→AER221，共15个新候选、全部复盘，正式替代0。逐策略收益风险、与57/44/220的客观比较、真实错误及归档清理证据集中在该文档；研究过程有改善，长期alpha尚未证明改善。
 

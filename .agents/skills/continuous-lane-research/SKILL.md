@@ -5,7 +5,17 @@ description: Start or continue one round or sustained research in any registered
 
 # 持续研究共同流程
 
-## Round10：跨轮学习与实际实现
+## Round11：证据推进与经济口径
+
+获用户授权的研究子agent统一使用 `model="gpt-6-sol"`、`reasoning_effort="xhigh"`；不再使用 `gpt-5.6-sol`。设置模型时使用最小必要上下文（`fork_turns="none"`），在任务中给出目标工作区和技能入口。普通研究仍单agent；获授权多lane委托一次最多一个，不嵌套、不与父并行回测。历史报告中的旧模型记录保持原事实。
+
+- 在原2个历史改进名额中，以已有 `history_application/hypothesis/historical_delta/falsifier` 串起“历史原件→具体未决问题→新候选的实质改变→什么结果会改变判断”。不能只写优化收益；纯旧策略补证、事后移除赢家诊断不计新候选，也不占两个独立探索名额。没有可改进线索可收益前说明并增加探索。
+- 冻结主张及取舍（净收益、风险、成本、提款或信号增量），保留真实Base，改进项选择直接父策略或强历史参照，独立项选择简单配置/去机制控制。复盘分别判断组合价值与机制增量；仓位、现金或资产池差未排除时限制归因，不抹去配置价值。
+- `economic-review`原件含只读 `account_summary`：全cohort与新规则执行期各自的日历/分母、持仓/现金/费用/贡献及差异。新规则期仅解释预热，不能宣称独立起账、新cohort或样本外；缺失分类/归因明确缺失。FIRE提款、分配、储备及财富分列；按原生字段解释费用，不重复扣费。
+- 新provider可冻结 `implementation={version:2, signal_start:日期, required_instruments:[代码], participation:{代码:"holding"或"new_trade"}}`。每个必要资产按经济角色声明；持有模式仍要有新规则正目标及对齐延迟后的实际持有，新交易模式还要有对应新信号买入。轮动必须在复盘核对真实切换，不能改持有模式规避。可选条件未触发如实描述。旧无version声明继续原严格新买语义；不事后改旧声明或翻案。必要控制使用同一公共检查，Base角色例外保持。
+- `review.md`的decision与中央reflection/history_application写明旧判断增强、削弱、否定或仍未知及新增依据。只有关键混淆影响下一决策且现有原账不能回答时，补一组事前固定控制；不能用全期实现收益/波动事后匹配。不增加表单、知识库或关键词评分器。
+
+## 跨轮学习与实际实现
 
 - 新task的history_ref同时索引上轮completed task的trial/campaign交付、经济复盘和closeout原件，异工作区也从中心接续。先读相关原文，在原history_application/memory_application说明采用或不沿用的理由；索引不是结论或新授权，不只读last-five-trials，旧控制不得改名凑新候选。continue保留原前驱。
 - 原selection/feasibility卡说明本候选怎样服务lane目标、最简单的相关强对照是什么。用户约束、数据能力和过去设计选择分开；FIRE75%股票等历史配比不自动成为新约束。独立探索不必复制Base配置，高风险完整负结果仍有价值，正式替代必须过原门。合同资产/频率与目标冲突时明确差异，未修订前不自行扩权。2/2/1允许收益前有依据调整，不设预测收益准入评分。
