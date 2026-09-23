@@ -1,6 +1,6 @@
 # Quant Research 工作契约
 
-2026-09-23用户已授权Round11开发、测试，随后趋势/FIRE/AER新一轮研究子agent严格串行验收、核验后合main提交及保全清理。研究子agent统一gpt-6-sol / xhigh，覆盖历史gpt-5.6-sol规定；不嵌套、不与父并行回测。每lane仍至少5个不同候选及全部经济复盘，生产及原科学门槛保持。当前进展见docs/research-efficiency-round11-requirements.md与reports/research-efficiency-round11/。
+2026-09-23 Round11工程、定向测试及三lane串行研究已完成：趋势59/FIRE46/AER222各5候选及全部经济复盘，共15/15，父原账、最新v2摘要、历史/轮号及NAS回读通过，正式替代和新增认证Base为0。研究子代理长期统一gpt-6-sol / xhigh；普通研究单agent，获授权委托仍一次最多一个、不嵌套、不与父并行回测。真实TrendAccount摘要与历史review源码依赖已修复，旧原件/失败及AER02/05更正保留。三task均completed，下一新task趋势60/FIRE47/AER223；股票56/FSTA9未另开，接手读中心，不continue已结案任务。本金、生产和原科学门保持。本轮开发与研究工作区按NAS回读后整目录移入D盘cleanup保全；此前临时脚本删除被自动审批拒绝，8份脚本已归档保留且未重试删除，R3历史依赖保持。工程/研究与主干清理收口见docs/research-efficiency-round11-requirements.md第10节及reports/research-efficiency-round11/{README.md,completion.json,housekeeping.json}；不能宣称零错误、长期alpha改善或AER缓存节省。
 
 2026-09-23 Round10开发、测试与三lane独立实机研究已完成并合main：公共实际实现检查、目标关联的独立探索、上一completed任务trial/campaign原文接续对全lane生效。122项相关测试最终通过；FIRE真实快照位置补丁另25项回归通过，五lane同经济合同runtime接续/预检通过。全新subagent严格串行完成趋势58/FIRE45/AER221，各5不同候选及全部复盘，共15/15，正式替代及认证Base新增0。三task均completed，无lease/pending，下一轮59/46/222须新建task；本金/权限/科学资格与生产不变。父原账核验、NAS异目录回读通过，三个研究worktree已保全撤销；父汇总时钟已封存，开发目录已保全撤销；四个临时worktree清理与最终五lane预检均完成，见docs/research-efficiency-round10-requirements.md第10节、reports/research-efficiency-round10/completion.json及housekeeping.json。收益前错误、AER01复盘口径更正及03固定控制严格新买审计失败均保留，不能宣称零错误或长期alpha改善。历史缺证和计时未知保持，R3依赖目录保留。本轮委托授权已履行，普通后续研究仍单agent；获授权多lane委托仍一次最多一个、不嵌套、不与父并行回测，除非用户另行明确调整。
 
