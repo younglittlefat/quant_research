@@ -249,3 +249,40 @@ def test_missing_nav_is_unavailable_instead_of_zero_exposure():
     full=summarize_account(tables,{'initial_cash':100.})['periods']['full_cohort']
     assert full['mean_invested_weight'] is None and full['mean_asset_weights'] is None
     assert 'holding valuation/weights' in full['missing']
+
+
+def test_sealed_review_source_versions_use_verified_archive_without_weakening_live_refs(tmp_path,monkeypatch):
+    from quant_research.continuity.delivery import inspect_accounts, verify_review, _review_source_refs
+    from quant_research.continuity.contracts import verify_ref
+    import quant_research.adapters.central as central
+    ledger,dates=native_round(tmp_path)
+    _,ref=run_candidate(ledger,dates,0)
+    body,_,_=session.load_session(ledger);spec=body['comparisons'][0]
+    observed=inspect_accounts(spec)
+    source=tmp_path/'review_source.py';source.write_text('VALUE=1\n',encoding='utf-8')
+    source_ref=session.reference(source)
+    archived=tmp_path/'immutable-source';archived.write_bytes(source.read_bytes())
+    review=read_json(ref['path']);review['evidence_refs'].append(source_ref)
+    sealed=tmp_path/'sealed-source-review.json';write_json(sealed,review)
+    source.write_text('VALUE=2\n',encoding='utf-8')
+    with pytest.raises(EvidenceError,match='offline historical source'):
+        verify_review(session.reference(sealed),spec,observed,tmp_path)
+    monkeypatch.delenv('QR_STORAGE_BACKEND')
+    class Archive:
+        def resolve(self,digest):
+            assert digest==source_ref['sha256']
+            return archived
+    monkeypatch.setattr(central,'CentralStore',Archive)
+    checked=verify_review(session.reference(sealed),spec,observed,tmp_path)
+    assert session.reference(archived) in checked and source_ref not in checked
+    assert read_json(sealed)['evidence_refs'][-1]==source_ref
+    with pytest.raises(EvidenceError,match='local evidence missing or changed'):
+        verify_ref(source_ref,tmp_path)  # Live/provider checks remain strict.
+    account=tmp_path/'account.parquet';account.write_bytes(b'original')
+    account_ref=session.reference(account);account.write_bytes(b'changed')
+    assert _review_source_refs([account_ref],tmp_path)==[account_ref]
+    with pytest.raises(EvidenceError,match='local evidence missing or changed'):
+        verify_ref(account_ref,tmp_path)
+    archived.write_bytes(b'corrupt')
+    with pytest.raises(EvidenceError,match='historical source archive differs'):
+        verify_review(session.reference(sealed),spec,observed,tmp_path)

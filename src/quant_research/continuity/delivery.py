@@ -193,6 +193,28 @@ def build_review(spec, *, report_ref, analysis, evidence_refs, output, workspace
     return {'path': str(Path(output).resolve()), 'sha256': file_hash(output)}
 
 
+def _review_source_refs(refs, workspace):
+    """A historical review names a sealed source version, not the current checkout.
+
+    Only source evidence may resolve a changed local path to an already registered
+    exact NAS object. Account books, reports and executable providers stay strict.
+    Frozen review bytes and their original provenance paths are never rewritten.
+    """
+    import os
+    from ..adapters.central import CentralStore
+    result = []
+    for ref in refs:
+        local = Path(workspace)/ref['path']
+        if local.suffix == '.py' and local.is_file() and file_hash(local) != ref['sha256']:
+            require(os.environ.get('QR_STORAGE_BACKEND') != 'offline', 'offline historical source is changed')
+            archived = CentralStore().resolve(ref['sha256'])
+            require(file_hash(archived) == ref['sha256'], 'historical source archive differs')
+            result.append({'path':str(archived), 'sha256':ref['sha256']})
+        else:
+            result.append(ref)
+    return result
+
+
 def verify_review(ref, spec, observed, workspace):
     review = read_json(verify_ref(ref, workspace))
     require(review.get('comparison_sha256') == canonical_hash(spec) and
@@ -203,7 +225,8 @@ def verify_review(ref, spec, observed, workspace):
     report = verify_ref(review['report_ref'], workspace)
     require(Path(review['report_ref']['path']).suffix.lower() == '.md' and report.read_text(encoding='utf-8').strip(), 'missing readable economic review')
     require(review.get('evidence_refs'), 'economic review lacks detailed evidence')
-    for r in review['evidence_refs']: verify_ref(r, workspace)
+    sources = _review_source_refs(review['evidence_refs'], workspace)
+    for r in sources: verify_ref(r, workspace)
     for field in ('backtested','complete','missing_roles','errors','comparisons','cohorts','account_refs'):
         require(review.get(field) == observed[field], 'economic review differs from actual accounts', field=field)
     version = review.get('summary_version')
@@ -219,7 +242,7 @@ def verify_review(ref, spec, observed, workspace):
             expected = inspect_accounts(spec, frozen_refs=frozen, workspace=workspace, summary_version=version)
         require(review.get('account_summary') == expected['account_summary'],
                 'economic review summary differs from actual accounts')
-    return [ref, review['report_ref'], *review['evidence_refs'], *observed['account_refs']]
+    return [ref, review['report_ref'], *sources, *observed['account_refs']]
 
 
 def inspect_comparison(spec, body, state, workspace):
@@ -267,7 +290,7 @@ def inspect_comparison(spec, body, state, workspace):
         review = read_json(verify_ref(row['economic_review_ref'], workspace))
         require(review['comparison_sha256'] == canonical_hash(spec), 'attempt review identity changed')
         evidence.extend([row['economic_review_ref'], review['report_ref'],
-                         *review['evidence_refs'], *review['account_refs']])
+                         *_review_source_refs(review['evidence_refs'], workspace), *review['account_refs']])
         hashes = {str(Path(r['path']).resolve()):r['sha256'] for r in review['account_refs']}
         attempt_refs = {role:{'account_id':account['account_id'], 'manifest_sha256':hashes[path]}
             for role,account in spec['accounts'].items()
