@@ -20,24 +20,8 @@ def ref(path):
 
 
 def attribute(tables):
-    nav = tables['daily_account'].set_index('trade_date').reported_nav
-    positions, fills, actions = [tables[k] for k in ['positions','fills','corporate_actions']]
-    symbols = sorted(set(positions.ts_code) | set(fills.ts_code))
-    def matrix(frame, value):
-        if not len(frame): return pd.DataFrame(0., index=nav.index, columns=symbols)
-        return frame.groupby(['trade_date','ts_code'])[value].sum().unstack().reindex(index=nav.index, columns=symbols).fillna(0.)
-    values = matrix(positions, 'market_value')
-    pnl = values.diff().fillna(values.iloc[0])-matrix(fills,'fill_notional')-matrix(fills,'cost')
-    pnl += matrix(actions[actions.kind.eq('dividend_ex')], 'receivable_delta')
-    initial_cash=float(tables['execution_contract'].iloc[0].initial_cash)
-    changes = nav.diff(); changes.iloc[0] = nav.iloc[0]-initial_cash
-    np.testing.assert_allclose(pnl.sum(axis=1), changes, rtol=0, atol=1e-6)
-    return {'pnl_cny': {k: float(v) for k,v in pnl.sum().items()},
-        'fees_cny': {k: float(v) for k,v in matrix(fills,'cost').sum().items()},
-        'average_nav_weight': {k: float(v) for k,v in values.div(nav,axis=0).mean().items()},
-        'max_nav_weight': {k: float(v) for k,v in values.div(nav,axis=0).max().items()},
-        'total_pnl_cny': float(pnl.to_numpy().sum()),
-        'max_daily_nav_attribution_error': float(abs(pnl.sum(axis=1)-changes).max())}, pnl
+    from quant_research.continuity.account_summary import trend_attribute
+    return trend_attribute(tables)
 
 
 def main(trial_id):

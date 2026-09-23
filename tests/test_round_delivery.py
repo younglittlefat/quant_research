@@ -199,6 +199,53 @@ def test_summary_tampering_is_rejected_while_frozen_legacy_review_remains_readab
     fake=tmp_path/'summary-altered.json';write_json(fake,altered)
     with pytest.raises(EvidenceError,match='summary differs'):
         verify_review(session.reference(fake),spec,observed,tmp_path)
+    sealed=deepcopy(original)
+    sealed['summary_version']=1
+    sealed['account_summary']=inspect_accounts(spec,summary_version=1)['account_summary']
+    v1=tmp_path/'sealed-v1-review.json';write_json(v1,sealed)
+    assert verify_review(session.reference(v1),spec,observed,tmp_path)
+    sealed['account_summary']['roles']['candidate:normal']['periods']['full_cohort']['sessions']=999
+    bad_v1=tmp_path/'altered-v1-review.json';write_json(bad_v1,sealed)
+    with pytest.raises(EvidenceError,match='summary differs'):
+        verify_review(session.reference(bad_v1),spec,observed,tmp_path)
     original.pop('summary_version');original.pop('account_summary')
     legacy=tmp_path/'legacy-review.json';write_json(legacy,original)
     assert verify_review(session.reference(legacy),spec,observed,tmp_path)
+
+
+def test_trend_native_summary_reconciles_real_book_layout():
+    from quant_research.continuity.account_summary import summarize_account
+    days=pd.bdate_range('2024-01-02',periods=3)
+    tables={
+        'daily_equity':pd.DataFrame({'trade_date':days,'equity':[100.,99.,102.],'daily_return':[0.,-.01,3/99]}),
+        'daily_account':pd.DataFrame({'trade_date':days,'reported_nav':[100.,99.,102.],
+            'cash_after':[100.,48.,48.],'market_value':[0.,51.,54.],'receivables':0.,
+            'cost':[0.,1.,0.],'settlement_cashflow':0.}),
+        'positions':pd.DataFrame({'trade_date':days[1:],'ts_code':'A','market_value':[51.,54.],'position_after':5.}),
+        'fills':pd.DataFrame({'trade_date':[days[1]],'ts_code':['A'],'fill_notional':[51.],
+            'cost':[1.],'slippage_cost':[1.],'fill_quantity':[5.]}),
+        'corporate_actions':pd.DataFrame(columns=['trade_date','ts_code','kind','receivable_delta','cash_paid']),
+        'execution_contract':pd.DataFrame({'initial_cash':[100.]})}
+    identity={'initial_cash':100.,'delay':1}
+    summary=summarize_account(tables,identity,signal_start=days[1])
+    full,new=summary['periods']['full_cohort'],summary['periods']['new_rule']
+    assert summary['version']==2 and full['sessions']==3 and new['sessions']==1
+    assert full['mean_invested_weight']==pytest.approx((51/99+54/102)/3)
+    assert full['mean_cash_weight']==pytest.approx((1+48/99+48/102)/3)
+    assert full['asset_pnl_cny']=={'A':2.} and new['asset_pnl_cny']=={'A':3.}
+    assert full['native_order_totals']=={'cost':1.,'slippage_cost':1.}
+    assert full['native_account_end_balances']['reported_nav']==102.
+    assert 'embedded' in full['fee_semantics']
+    # A sealed v1 receipt remains reproducible, without presenting it as the corrected summary.
+    old=summarize_account(tables,identity,version=1)['periods']['full_cohort']
+    assert old['mean_invested_weight']==0. and old['asset_pnl_cny'] is None
+
+
+def test_missing_nav_is_unavailable_instead_of_zero_exposure():
+    from quant_research.continuity.account_summary import summarize_account
+    days=pd.bdate_range('2024-01-02',periods=2)
+    tables={'daily_equity':pd.DataFrame({'trade_date':days,'daily_return':0.}),
+        'positions':pd.DataFrame({'trade_date':[days[1]],'ts_code':['A'],'market_value':[60.]})}
+    full=summarize_account(tables,{'initial_cash':100.})['periods']['full_cohort']
+    assert full['mean_invested_weight'] is None and full['mean_asset_weights'] is None
+    assert 'holding valuation/weights' in full['missing']
