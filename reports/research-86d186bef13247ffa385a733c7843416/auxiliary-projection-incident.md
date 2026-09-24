@@ -1,0 +1,5 @@
+# FIRE47 辅助投影误覆盖记录
+
+修复provider第一次`prepare`执行时，复制入口仍把当前已推进的中央会话body写入原`receipts/task-start.json`，并重写了`artifacts/.../actual-mandate.json`。这是执行错误，不影响冻结原`study.py`、计划、九套实际账户与经济复盘，但原`task-start.json`辅助投影的旧物理字节已丢失，不能声称零文件错误或独立SHA核验。误覆盖后的两份字节分别保存在`receipts/task-start-accidental-overwrite-preserved.json`和`artifacts/.../actual-mandate-correction-overwrite-preserved.json`；之后修正版入口统一使用新的`task-start-correction-continued.json`及`actual-mandate-correction-confirmed.json`，代表回执也写新目录。
+
+根据权威中央存储原`research_session`固定revision `109897916ef73822a2a702f14f3d9a2c18c2396a50dda8f7df9157f82acf9084`，恢复原始会话body为新命名[task-start-central-recovered.json](receipts/task-start-central-recovered.json)，其确定性投影SHA为`df6c309e3266843faccc46018989d345571624047a46d8a0e61c662900c37f05`。该中央revision的campaigns/comparisons为空、validation_ref=null，与原prepare发生在代表验证之前的时点相符；[来源回执](receipts/task-start-recovery-provenance.json)保留revision和误覆盖后SHA。由于没有先前原文件SHA，中央重建不能冒充原辅助文件的独立字节验证。`actual-mandate.json`取同一中央mandate，经济规范hash为`aa057565566b3c5fb1ee9ab4172424ea637b190642793d84c9927d75095e3f64`；旧物理投影SHA也无独立前值，当前文件SHA不作原字节证明。第一次修复准备的`corrected-*`冻结原件保留，因后续独立路径修复重新收益前冻结`corrected-v2-*`，后者才是正式修复campaign来源。整个过程中未重算或覆盖原账户。
