@@ -1,0 +1,11 @@
+# 双市场同向后离散权益配置：收益前冻结计划
+
+AER222-02 conjunctive breadth gave a small net increment but six target and two normal fill events. Question: do decisive joint-positive states avoid repeated small equity allocations? Primary claim is signal increment against a one-market breadth gate.
+
+Compute 63-session mean signs b1,b2 for 159915 and 159919. Candidate holds raw 50%159919/50%511260 iff both b1 and b2 are positive, otherwise 100%511260. Control holds raw 50%159919 iff b1+b2>0, otherwise bond. Daily BaseGross and independent BaseCov63 down-only cap.
+
+历史应用：AER222-02 normal+0.129pp versus unconfirmed mean breadth, only 6/2 control target/fill events; corrected net profits 2743.48/2583.30 CNY. This replaces continuous min-sign sizing with discrete cross-market agreement; it cannot promote the old result or use the same six events as independent evidence.
+
+可推翻结果：No distinct implemented equity switches or no net normal/cost/delay increment over the simple one-market gate after actual cash and risk differences.
+
+609 exposed official sessions 2021-07-01..2023-12-29;50000 CNY empty start. Actual deployed daily44-carrier Base in every normal/cost/delay cohort. Each candidate/control uses the same BaseGross each formation and its own down-only trailing63 full-universe covariance cap; no scale-up or ex-post volatility matching. Every formation is a T-close daily native decision because input statistics and the risk cap can change daily; T+1 native raw open normal5bps and cost20bps, T+2 delay5bps, 100-share lots and minimum5CNY commission. All44 return-library columns finite and all currently active Base plus four source carriers observed for full63 days, otherwise actual Base target fallback. No first-vintage or exact opening-capacity certification. Original12 target/effective interventions,42 active return days,1pp MDE at80% power, risk/net/stress/PIT/capacity and future confirmation unchanged. Actual event_blocks_v2 target count is independent from filled events and power. Descriptive9-account comparison continues after scientific gate failure if legal and implementable. No outcome-driven coefficient, window or carrier scan; five implemented candidates with complete reviews are the minimum stop.

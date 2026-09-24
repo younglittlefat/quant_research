@@ -1,0 +1,11 @@
+# 低波正趋势权益预算：收益前冻结计划
+
+AER222-05 high-vol positive breakout fired 42 raw days, but cap turned most nominal equity bonus into less bond and more cash. Question: can calm positive trend create implemented equity exposure without that cap conversion? Claim is portfolio value versus fixed sleeve, with equity signal increment a separate test.
+
+Raw 20%159915/80%511260. Add 20pp equity only when trailing20 return positive and trailing20 sample volatility no greater than trailing63 volatility. Control fixed20% equity. Daily BaseGross and separate down-only BaseCov63 cap.
+
+历史应用：AER222-05 corrected 42 raw triggers/42 target-vector changes, only two >1pp equity target increments; 2022-04-06 signal caused 04-07 native divergence. This changes the state from volatile breakout to quiet persistence and cuts nominal extra equity from30pp to20pp, then explicitly checks raw signals, post-cap target changes, fills and event blocks.
+
+可推翻结果：If actual added equity is scarce after cap or normal/cost/delay net result is weaker than fixed equity, the precise calm trend rule lacks support.
+
+609 exposed official sessions 2021-07-01..2023-12-29;50000 CNY empty start. Actual deployed daily44-carrier Base in every normal/cost/delay cohort. Each candidate/control uses the same BaseGross each formation and its own down-only trailing63 full-universe covariance cap; no scale-up or ex-post volatility matching. Every formation is a T-close daily native decision because input statistics and the risk cap can change daily; T+1 native raw open normal5bps and cost20bps, T+2 delay5bps, 100-share lots and minimum5CNY commission. All44 return-library columns finite and all currently active Base plus four source carriers observed for full63 days, otherwise actual Base target fallback. No first-vintage or exact opening-capacity certification. Original12 target/effective interventions,42 active return days,1pp MDE at80% power, risk/net/stress/PIT/capacity and future confirmation unchanged. Actual event_blocks_v2 target count is independent from filled events and power. Descriptive9-account comparison continues after scientific gate failure if legal and implementable. No outcome-driven coefficient, window or carrier scan; five implemented candidates with complete reviews are the minimum stop.
