@@ -253,3 +253,43 @@ def test_legacy_scope_keeps_calendar_roles_and_scenario_semantics():
         changed=deepcopy(plan); mutate(changed)
         with pytest.raises(EvidenceError):
             reference_delivery._legacy_scope(changed,legacy,calendar)
+
+
+def test_reference_review_allows_roundoff_but_rejects_material_changes(tmp_path):
+    ledger, dates = native_round(tmp_path)
+    run_candidate(ledger, dates, 0)
+    folder, _, result = make_matrix(ledger)
+    original = read_json(folder/'reviews.json')
+    manifests = {Path(row['manifest_ref']['path']): row['manifest_ref']['sha256'] for row in result['cells']}
+    for name, delta, ready in (('roundoff', 2.220446049250313e-16, True), ('changed', 1e-8, False)):
+        reviews = deepcopy(original)
+        reviews['cells']['normal']['metrics']['annual_return'] += delta
+        assert reviews['cells']['normal']['metrics']['annual_return'] != original['cells']['normal']['metrics']['annual_return']
+        path = folder/(name+'-reviews.json')
+        write_json(path, reviews)
+        update = deepcopy(result)
+        for row in update['cells']:
+            row['review_ref'] = session.reference(path)
+        register(ledger, folder, update, name)
+        observed = session.task_progress(ledger)['reference_matrix']
+        assert observed['ready'] is ready
+        assert observed['reviewed'] == (2 if ready else 1)
+    assert {p: file_hash(p) for p in manifests} == manifests
+
+
+@pytest.mark.parametrize('change', [
+    {'sessions': 1213}, {'sessions': 1212.0}, {'sessions': True},
+    {'annual_return': None}, {'annual_return': float('inf')},
+    {'annual_return': float('nan')}, {'annual_return': '0.13307003271560314'},
+    {'sharpe': 0.0}, {'extra': 0.0},
+])
+def test_reference_roundoff_does_not_relax_metric_structure(change):
+    actual = {'annual_return': 0.13307003271560292, 'sessions': 1212, 'sharpe': None}
+    assert not reference_delivery._same_review_metrics(actual, {**actual, **change})
+
+
+def test_reference_review_accepts_observed_annualization_roundoff():
+    actual = {'annual_return': 0.13307003271560292, 'sessions': 1212, 'sharpe': None}
+    frozen = {**actual, 'annual_return': 0.13307003271560314}
+    assert actual != frozen
+    assert reference_delivery._same_review_metrics(actual, frozen)

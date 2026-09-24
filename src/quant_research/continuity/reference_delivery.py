@@ -2,6 +2,7 @@
 from itertools import product
 from collections import Counter
 from pathlib import Path
+from sys import float_info
 import math
 
 import pandas as pd
@@ -16,6 +17,24 @@ from ..runner import frame_identity
 
 RESULT_SCHEMA = 'reference_matrix_result_v1'
 DELIVERY_PREFIX = 'reference-matrix:'
+
+
+def _same_review_metrics(actual, recorded):
+    """Allow only floating-point roundoff after account bytes and identity match."""
+    if not isinstance(recorded, dict) or actual.keys() != recorded.keys():
+        return False
+    for key, value in actual.items():
+        other = recorded[key]
+        if key == 'sessions':
+            if type(other) is not int or value != other:
+                return False
+        elif value is None:
+            if other is not None:
+                return False
+        elif (type(other) not in (int, float) or not math.isfinite(other)
+              or not math.isclose(value, other, rel_tol=8*float_info.epsilon, abs_tol=8*float_info.epsilon)):
+            return False
+    return True
 
 
 def inherit_completed(previous, state, workspace, *, store=None):
@@ -281,7 +300,8 @@ def progress(body, state, workspace, *, store=None):
                 review = document(row['review_ref'])['cells'][row['review_key']]
                 require(review['account_id'] == cell['account_id'] and review['manifest_sha256'] == ref['sha256'],
                         'reference review belongs to another account')
-                require(json_value(metrics(daily.daily_return)) == review['metrics'], 'reference review metrics differ')
+                require(_same_review_metrics(json_value(metrics(daily.daily_return)), review['metrics']),
+                        'reference review metrics differ')
                 require(set(review['analysis']) == set(ANALYSIS_FIELDS) and all(
                     isinstance(v, str) and v.strip() for v in review['analysis'].values()),
                     'reference economic analysis is incomplete')
