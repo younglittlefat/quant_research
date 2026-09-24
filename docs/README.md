@@ -10,6 +10,8 @@
 
 ## 当前工程任务
 
+[2026-09-25 三lane新研究结果](../reports/three-lane-research-20260925/README.md)：全新gpt-6-sol / xhigh代理串行完成AER223、FIRE47、趋势60，共15个有效机制、19次完整比较与全部复盘，父核验339角色摘要后合main，零正式替代。FIRE财报时效错误纠正后仅采用合法结果，原件与勘误完整保留；参考浮点舍入误报已最小修复并通过42项不同相关测试。三个worktree及本轮临时回读/父缓存已归档移至D盘供用户自行删除；[最终核验与清理回执](../reports/three-lane-research-20260925/completion.json)。下一新轮AER224/FIRE48/趋势61，接手仍读中央；这次是新研究轮，不是工程Round12。
+
 [Round11 优化与研究验收](research-efficiency-round11-requirements.md)：三项工程及实账修复完成；gpt-6-sol / xhigh子代理串行完成趋势59→FIRE46→AER222，共15候选/全部复盘，零正式替代。历史问题的判断变化、原账双期摘要、holding/new_trade与AER事件定义的实际验收、真实错误更正及清理见[父汇总](../reports/research-efficiency-round11/README.md)、completion.json与housekeeping.json。长期模型规则已更新，生产与原科学门保持。
 
 [Round10 优化需求与结果](research-efficiency-round10-requirements.md)：公共改进及测试已合main，全新subagent串行完成趋势58→FIRE45→AER221，共15个新候选、全部复盘，正式替代0。逐策略收益风险、与57/44/220的客观比较、真实错误及归档清理证据集中在该文档；研究过程有改善，长期alpha尚未证明改善。
