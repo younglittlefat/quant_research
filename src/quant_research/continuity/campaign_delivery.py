@@ -198,8 +198,33 @@ def validate_repair(row, body, state, workspace):
         s.get('campaign_id') == old_id for s in body.get('comparisons', [])),
         'campaign repair cannot discard a registered workload or trial')
     for key in ('lane', 'experiments', 'strategy_keys', 'initial_cash', 'roles', 'account_jobs',
-                'target_directions', 'statistical_plan', 'research_policy', 'comparison_protocol'):
+                'target_directions', 'statistical_plan', 'comparison_protocol'):
         require(old.get(key) == new.get(key), 'campaign repair changes frozen economic definition', field=key)
+    # Economic policy stays frozen. These two fields are source-code references,
+    # already permitted to change through code_files in a pre-account repair.
+    # Preserve and verify both source versions instead of comparing their hashes
+    # as though a hash were an economic rule. Unknown policy fields remain strict.
+    implementation_refs = []
+    old_policy, new_policy = old.get('research_policy'), new.get('research_policy')
+    if old_policy != new_policy:
+        require(isinstance(old_policy, dict) and isinstance(new_policy, dict),
+                'campaign repair changes frozen economic definition', field='research_policy')
+        code_keys = {'provider_ref', 'private_dependencies'}
+        require({k:v for k,v in old_policy.items() if k not in code_keys} ==
+                {k:v for k,v in new_policy.items() if k not in code_keys},
+                'campaign repair changes frozen economic definition', field='research_policy')
+        require({k for k in code_keys if k in old_policy} == {k for k in code_keys if k in new_policy},
+                'campaign repair changes code reference declarations')
+        for policy in (old_policy, new_policy):
+            dependencies = policy.get('private_dependencies', [])
+            require(isinstance(dependencies, list), 'campaign repair needs explicit code references')
+            source_refs = ([policy['provider_ref']] if 'provider_ref' in policy else []) + dependencies
+            for ref in source_refs:
+                require(isinstance(ref, dict) and set(ref) == {'path', 'sha256'} and
+                        isinstance(ref['path'], str) and Path(ref['path']).suffix == '.py',
+                        'campaign repair needs explicit Python source references')
+                verify_ref(ref, workspace)
+                if ref not in implementation_refs: implementation_refs.append(ref)
     require(old.get('comparison_protocol') == 'descriptive_comparison_v1', 'campaign repair needs native delivery protocol')
     old_m = verify_contract(state, old); new_m = verify_contract(state, new)
     for key in ('sessions', 'required_tables', 'base_role'):
@@ -223,7 +248,7 @@ def validate_repair(row, body, state, workspace):
     require(proof['files'].get(expected_plan) == old_ref and
             proof['files'].get(expected_failure) == row['failure_ref'],
             'campaign repair lacks original plan and failure evidence')
-    refs = [old_ref, new_ref, row['failure_ref'], row['unexecuted_ref']]
+    refs = [old_ref, new_ref, row['failure_ref'], row['unexecuted_ref']] + implementation_refs
     for name, ref in proof['files'].items():
         member = (root/name).resolve()
         require(member.is_relative_to(root) and str(member) == ref['path'] and
