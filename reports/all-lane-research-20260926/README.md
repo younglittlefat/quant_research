@@ -7,7 +7,7 @@
 | 自适应 ETF | 224 | 5万元 | 5/5/5，父核验45角色摘要，已合main并保全撤销工作区 |
 | FIRE | 48 | 100万元 | 5/5/5，父核验105角色摘要，已合main并保全撤销工作区 |
 | 趋势跟踪 | 61 | 10万元 | 5/5/5，父核验108角色摘要，已合main并保全撤销工作区 |
-| 股票市场中性 | 56 | 100万元 | 全新代理已启动，正在历史/来源准入 |
+| 股票市场中性 | 56 | 100万元 | 收益前零账户问题已保留并修复，v3五项完整目标通过；继续原task |
 | 金融板块战术配置 | 9 | 1亿元 | 待启动 |
 
 各lane有不同cohort和执行模型，下文收益不可跨lane直接排序。本轮不改生产策略、本金与原科学门。父初始五lane预检、前驱、运行时及生产配置SHA见 [setup.json](receipts/setup.json)。
@@ -87,3 +87,9 @@
 流程复盘：首项收益前receipt DataFrame误用标量update，原trial零账户infrastructure_failure/abandoned保留，REPAIR1仅修输出、不增加N；它重复58轮同类错误，不能宣称零错误。新增6项真实prepare回归覆盖旧错误与五分支。首项辅助轮动日期错配误报0，21角色只读重计后候选/精确父均42次，原账/逐资产买卖/公共v2摘要及收益判断不变；新增2日期回归，原件和[勘误](../research-c18881ebb6604d86b3753ae5305f2f46/candidates/coloss_budget/rotation-correction.md)保留。04原措辞“显著为负”仅有数值负差、未做对反向显著性检验，[另文更正](../research-c18881ebb6604d86b3753ae5305f2f46/candidates/gap_risk/wording-correction.md)。只读检索/PowerShell语法错误亦保留。最终时钟68.879分钟，阶段覆盖55.00%，未覆盖时间不补造，不能当成长期效率提升证据。
 
 已合main，工作区移至 `D:/quant-research-cleanup/20260926/all-lane-research/sep26-trend61`；搬移前后中央预检、NAS和文件SHA通过，见[保全回执](receipts/trend_following-retirement.json)。
+
+## 股票收益前发现的公共边界修复
+
+首形成日实际为账户起日前一交易日，原实现校验拒绝该合法信号；已为 v2 增加有市场日历/真实目标证明的严格相邻交易日路径，并正确保留 T+1/T+2 参与对齐。另将零账户 repair 的两个源码引用字段按代码处理，新旧引用逐 SHA 保全，其余经济政策仍严格相同；不允许丢弃已生成的 workload 或账户。股票私有小行业池修正另存 v3，17 个可比旧目标全部变化，必须以新冻结实现解释结论。
+
+77 项定向 fixture 测试通过；已封存 AER/FIRE/趋势共 15 比较、258 角色的参与与 v2 摘要不变，经济账户重算 0。五 lane 同经济合同续接运行时，累计消耗、历史曝光、确认、轮次保留；旧 completed task 未重写。详见 [修复范围和验证](implementation-calendar-fix.md)、[测试回执](receipts/implementation-calendar-tests.json)、[运行时续接](receipts/implementation-calendar-runtime.json)。原 setup 记录的旧运行时仍保留，最终按明确续接回执检查，不能声称本轮公共代码未变。
