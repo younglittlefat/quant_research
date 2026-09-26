@@ -26,9 +26,25 @@ def prepare_check(adapter, targets, details, sessions, constraints):
         require(isinstance(modes, dict) and set(modes) == set(codes) and
                 all(v in ('holding', 'new_trade') for v in modes.values()), 'invalid participation modes')
     calendar = pd.DatetimeIndex(sessions)
-    require(start in calendar, 'implementation start outside frozen calendar')
+    decision_calendar = calendar
+    prior_signal = None
+    if start not in calendar:
+        require(version == 2 and len(calendar) > 0 and start < calendar[0],
+                'implementation start outside frozen calendar')
+        market = pd.DatetimeIndex(getattr(getattr(adapter, 'market', None), 'calendar', []))
+        require(market.is_unique and market.is_monotonic_increasing and calendar[0] in market,
+                'pre-calendar signal needs admitted market calendar')
+        first = market.get_loc(calendar[0])
+        require(first > 0 and start == market[first-1] and
+                calendar.equals(market[first:first+len(calendar)]),
+                'implementation start is not the adjacent prior market session')
+        decision_calendar = pd.DatetimeIndex([start]).append(calendar)
+        prior_signal = {'date': str(start.date()),
+                        'market_calendar_sha256': canonical_hash([str(d.date()) for d in market])}
     wide = targets.pivot(index='formation_date', columns='ts_code', values='target_weight').fillna(0.) if 'formation_date' in targets else targets
     wide = wide.copy(); wide.index = pd.to_datetime(wide.index)
+    if prior_signal is not None:
+        require(start in wide.index, 'pre-calendar signal has no actual frozen target')
     values = wide.to_numpy(dtype=float)
     require(np.isfinite(values).all() and (values >= 0).all(), 'invalid actual candidate weights')
     require((wide.sum(axis=1) <= constraints['max_gross']+1e-9).all(), 'actual candidate gross exceeds mandate')
@@ -50,7 +66,7 @@ def prepare_check(adapter, targets, details, sessions, constraints):
     decisions = pd.DatetimeIndex(details['decisions'])
     require(decisions.is_unique and decisions.is_monotonic_increasing, 'invalid actual decision dates')
     decisions = decisions[decisions >= start]
-    indices = calendar.get_indexer(decisions)
+    indices = decision_calendar.get_indexer(decisions)
     require((indices >= 0).all(), 'actual decision outside execution calendar')
     lo, hi = constraints['holding_sessions']
     gaps = np.diff(indices)
@@ -64,7 +80,7 @@ def prepare_check(adapter, targets, details, sessions, constraints):
     for code in codes:
         require(wide.loc[wide.index >= start, code].gt(0).any(),
                 'required instrument has no positive new-rule target', instrument=code)
-    extra = {}
+    extra = {'pre_calendar_signal': prior_signal} if prior_signal is not None else {}
     if version == 2:
         require(start in decisions, 'version 2 signal_start must be an actual decision')
         selected = wide.reindex(wide.index.union(decisions)).sort_index().ffill().reindex(decisions)
@@ -137,7 +153,12 @@ def _inspect_declared_participation(tables, check, delay):
         schedule = check['required_target_schedule'][code]
         intended = pd.Series([row[1] for row in schedule], index=pd.to_datetime([row[0] for row in schedule]))
         # Only declared decisions change the active target. A zero exit must not be forward-filled as a holding.
-        effective = intended.reindex(calendar).ffill().shift(delay).fillna(0.)
+        alignment = calendar
+        if len(calendar) and start < calendar[0]:
+            require(check.get('pre_calendar_signal', {}).get('date') == str(start.date()),
+                    'pre-calendar participation lacks frozen signal evidence')
+            alignment = pd.DatetimeIndex([start]).append(calendar)
+        effective = intended.reindex(alignment).ffill().shift(delay).reindex(calendar).fillna(0.)
         active_dates = calendar[(calendar >= (execution if execution is not None else pd.Timestamp.max)) & effective.gt(0)]
         held = holdings[holdings.ts_code.eq(code) & holdings[qty].gt(0) & pd.to_datetime(holdings.trade_date).isin(active_dates)]
         for value in ('market_value_cny', 'market_value'):
