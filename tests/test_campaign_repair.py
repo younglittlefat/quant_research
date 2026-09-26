@@ -152,3 +152,40 @@ def test_missing_original_cannot_be_asserted_unexecuted(tmp_path, monkeypatch):
     with pytest.raises(EvidenceError, match='original run directory'):
         session.link_campaign_repair(ledger, old_plan_ref=old_ref, new_plan_ref=new_ref,
             failure_ref=failure_ref, reason='Cannot prove absence from a missing path.')
+
+
+def test_pre_account_private_code_repair_preserves_both_sources(tmp_path, monkeypatch):
+    ledger, adapter, root = campaign_case(tmp_path, monkeypatch, periods=40)
+    old_source = tmp_path/'provider_old.py'; old_source.write_text('SLOTS = 50\n', encoding='utf-8')
+    new_source = tmp_path/'provider_fixed.py'; new_source.write_text('SLOTS = 50  # fixed allocator\n', encoding='utf-8')
+    adapter.research_policy = {'slots': 50, 'provider_ref': session.reference(old_source), 'private_dependencies': []}
+    old_ref = failed_campaign(ledger, adapter, root, monkeypatch)
+    def mutate(plan): plan['research_policy']['provider_ref'] = session.reference(new_source)
+    new_ref = register_successor(ledger, adapter, tmp_path/'replacement', old_ref, change=mutate)
+    repair(ledger, old_ref, new_ref)
+    body, _, _ = session.load_session(ledger)
+    from quant_research.continuity.campaign_delivery import validate_repair
+    _, _, refs = validate_repair(body['campaign_repairs'][0], body, ledger.status()['state'], tmp_path)
+    assert session.reference(old_source) in refs and session.reference(new_source) in refs
+    assert not session.task_progress(ledger)['ready']  # Source repair does not deliver research.
+    new_source.write_text('SLOTS = 40\n', encoding='utf-8')
+    with pytest.raises(EvidenceError, match='missing or changed'):
+        session.task_progress(ledger)
+
+
+@pytest.mark.parametrize('change', ['economic_policy', 'hidden_policy', 'missing_source', 'not_source', 'removed_declaration'])
+def test_private_code_repair_keeps_economic_and_source_guards(tmp_path, monkeypatch, change):
+    ledger, adapter, root = campaign_case(tmp_path, monkeypatch, periods=40)
+    source = tmp_path/'provider.py'; source.write_text('SLOTS = 50\n', encoding='utf-8')
+    adapter.research_policy = {'slots': 50, 'provider_ref': session.reference(source), 'private_dependencies': []}
+    old_ref = failed_campaign(ledger, adapter, root, monkeypatch)
+    def mutate(plan):
+        policy = plan['research_policy']
+        if change == 'economic_policy': policy['slots'] = 40
+        if change == 'hidden_policy': policy['provider_ref']['slots'] = 40
+        if change == 'missing_source': policy['provider_ref']['sha256'] = '0'*64
+        if change == 'not_source': policy['provider_ref']['path'] = str(tmp_path/'data.csv')
+        if change == 'removed_declaration': del policy['provider_ref']
+    new_ref = register_successor(ledger, adapter, tmp_path/'replacement', old_ref, change=mutate)
+    with pytest.raises(EvidenceError): repair(ledger, old_ref, new_ref)
+    assert not session.load_session(ledger)[0].get('campaign_repairs')
