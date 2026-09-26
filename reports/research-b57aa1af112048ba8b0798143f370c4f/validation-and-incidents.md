@@ -1,0 +1,19 @@
+# FIRE48 验证与异常记录
+
+使用父任务指定的量化仓Python环境，PYTHONPATH显式绑定sep26-fire48/src；先执行mxd_yolo3的sys/cv2环境确认成功。全程没有修改公共src、AGENTS或长期docs，没有重置用户文件，没有实盘交易或生产信号改动。
+
+收益前代码控制字符扫描与编译通过；`tests/test_fire_complements.py tests/test_fire_reference.py tests/test_campaign_delivery.py`实际18项通过，另本轮`test_source_mask.py`2项通过，合计20项。后者使用超龄/未来极值反例，确认无效来源不能进入百分位，并核负债非正/营业利润不足100万元保持缺失。后续辅助代码在最终控制字符扫描后统一编译，不为文字修改重跑历史账户。
+
+代表为真实100万元2019年1月每日Base，公共validate_delivery完成prepare、replay、audit、comparison、report、archive、readback七步，中央task-validation已登记。首个完整21角色比较完成后立即登记01六项复盘，再做02；其后逐项同样先复盘。各review-order保存当时已完成项。首次task-progress显示1/1/1、长期参考ready；研究数量不足时overall=false，没有提前结案。
+
+实际历史读取失败：旧BFI38 research_item_contracts SHA `a03c16fac215f2cbddcebc74f95ef396b68f7cab3d46ef5cbdceb61c13b2d9dc`在当前NAS对象目录未登记，history_readback.py抛central_storage错误。原脚本保留，恢复脚本只读同run已登记机制卡与两份FIRE47修正版SHA原文，逐SHA通过；缺失合同仍未知，未用不完整检索宣称新颖。当前经济来源、账户与中央任务未受影响，没有因此放宽门或重置时钟。错误和已读SHA见session的history-original-readback-recovery.json。
+
+另有辅助只读rg路径查询未命中、两次PowerShell宽对象打印被截断，随后按已知文件和具体字段读取，未改冻结证据。02复盘的金额门槛简写歧义按[补注](clarifications.md)纠正，原已冻结review字节保持；实际代码始终是营业利润金额>100万元才计算CFO/营业利润。第一份代码编译后又执行完整控制字符→编译顺序，再通过定向测试。
+
+FIRE47旧错误不复用：本轮每项candidate/control/reverse/parent在任何新因子rank前施加统一年报available_at与0—550日掩码。独立source_acceptance.py从原生feature_frame重建全部423245行派生公式及百分位，并逐实际股票目标核年龄/时点与冻结目标一致；最终20角色3400条股票目标检查仅作来源和实现验证，不增加候选或独立样本。
+
+提款/储备/税费按原生字段判断。普通和提款情景的年化收益来自原生daily_return；含提款财富另为期末NAV加已付提款，两者不可互相替换。未运行独立功效评价器，来源发布数/17目标差异日不当功效或实成交干预数。少数贡献和旧窗统计不能升级资格。
+
+收尾辅助导出另有两次关联错误（均在收益与复盘完成后）：旧finish.py对所有role直接读取audit.implementation，而公共campaign只为candidate五情景持久化该字段，触发KeyError；随后未形成inventory的summary又触发FileNotFoundError。旧finish.py保留，未写出inventory/README，没有改账或重算。新finish_verified.py逐项读取原生账：25个candidate场景重新检查并与原回执逐项一致；其余55个control/reverse/parent场景用收益前冻结prepare_check和原延迟参数调用公共inspect_participation，全部passed。Base25角色沿合同原生Base例外另做完整账表审计/回读，不伪造候选声明。该补验是实际持仓/信号参与检查，不是只确认目标文件存在。原错误及范围见receipts/inventory-export-incident.json，全80个非Base角色回执在receipts/account-inventory.json；公共runtime未变。
+
+针对辅助补验所用公共participation规则又实际运行9项定向测试（holding/new_trade、退出残仓、预热与混合模式），9通过、17未选；与原18+2合计29项不同测试通过。修复后全部15个Python文件重新控制字符扫描和编译通过，代码原件与最终SHA见receipts/code-validation-repaired.json；源掩码2项重复通过不重复计数。
