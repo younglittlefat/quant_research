@@ -1,0 +1,5 @@
+# 收益前实现错误与修复
+
+首项目标预检中receipt为DataFrame，误用标量dict的update而失败。原trial正式记录infrastructure_failure，未生成比较账户/收益；原provider、plan、failure均保留。provider_v2只改逐列元数据赋值，TREND61-COLOSS-BUDGET-REPAIR1沿repair_of，同机制不增N。这个错误与58轮历史错误相同，说明执行者虽读历史仍未避免重复输出层错误，不能声称零错误或效率提升。
+
+收益前只读检索另有Windows通配路径报错和Python摘要一行式语法错误，改为限定目录与小脚本后完成。均未触及经济账户。父提醒simple分支可能退化；实际前两项没有注册simple，仅第三项以去金额的不同机制控制注册，无经济公式变化。
