@@ -1,0 +1,11 @@
+# AER224：五项收益前冻结机制
+
+609 exposed official sessions 2021-07-01..2023-12-29;50000 CNY empty start. Actual deployed daily44-carrier Base in every normal/cost/delay cohort. Each candidate/control uses the same BaseGross each formation and its own down-only trailing63 full-universe covariance cap; no scale-up or ex-post volatility matching. Every formation is a T-close daily native decision because input statistics and the risk cap can change daily; T+1 native raw open normal5bps and cost20bps, T+2 delay5bps, 100-share lots and minimum5CNY commission. All44 return-library columns finite and all currently active Base plus four mechanism source carriers observed for full63 days, otherwise actual Base target fallback. No first-vintage or exact opening-capacity certification. Original12 target/effective interventions,42 active return days,1pp MDE at80% power, risk/net/stress/PIT/capacity and future confirmation unchanged. Actual event_blocks_v2 target count is independent from filled events and power. Descriptive9-account comparison continues after scientific gate failure if legal and implementable. No outcome-driven coefficient, window or carrier scan; five implemented candidates with complete reviews are the minimum stop.
+
+## 平静趋势须胜过可投资国债机会成本
+
+AER223-06 quiet trend produced negative absolute return while bond profit subsidized equity losses. The untested economic question is whether a merely positive quiet equity return is inferior to the contemporaneously investible bond; impose that opportunity-cost comparison within the exact parent.
+
+For159915 last20 returns, parent equity iff compound return>0 and sd20<=sd63; otherwise511260. Candidate additionally requires that equity20 compound return strictly exceed51126020 compound return. Full raw single-carrier switches; BaseGross and independently down-only BaseCov63 risk cap; no altered window or fitted hurdle.
+
+AER224-01 downside-asymmetry guard generated targets exactly equal to its direct quiet parent in the return-blind probe, so no account and no candidate count. AER223-06 remains the direct parent. AER221-02 previously used a63-day bond hurdle within multiasset inverse-volatility allocation; this is a20-day opportunity-cost condition of the existing quiet binary parent, not an adjacent-window rescue of that old strategy. Slot remains historical improvement, original01 retained.
