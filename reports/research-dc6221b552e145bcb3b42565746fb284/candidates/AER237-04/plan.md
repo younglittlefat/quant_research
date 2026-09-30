@@ -1,0 +1,11 @@
+# 宽基短期波动加速时退出至十年国债：收益前冻结计划
+
+若宽基最近20日的收益波动高于此前43日，新增不确定性或先伤害权益风险承担；持十年国债可能保护资本。但波动上升也可伴随反弹，国债久期及频繁切换的机会成本可能更大。
+
+T收盘对159919总收益算最近20日与此前43日总体标准差；最近20日严格更高时全持511260，反之全持159919。必要简单强参照为固定511260，直接检验退出权益是否优于可投资国债；AER236-05原固定十年债同口径账户也可按SHA历史回读。两角色乘Base总目标并各自受44资产63日协方差向下封顶，候选须两腿真实new_trade。此为波动加速状态而非AER221-05月界配置或AER222-01债券自身回撤现金缓冲。
+
+历史应用：AER221-05按已知月界调股债、AER222-01按债券自身回撤减现金，二者不是宽基短长波动变化。AER236-05与固定十年债的对比说明债券静持机会成本高，故本次事前直接以固定长债matched，而不把波动状态日或债券选择日说成已赚收益。新信号只取既有已知ETF价格，不观测真实不确定性或资金流。
+
+可推翻结果：若波动加速与目标/成交无实质差、两腿无法一手新买，或普通/成本/延迟相对固定十年债和Base的净收益/回撤不支持，则本状态退出实现失败。
+
+609 exposed official sessions 2021-07-01..2023-12-29; 50000 CNY empty start. Actual deployed daily 44-carrier Base in every normal/cost/delay cohort. Candidate/control use same Base gross target each formation and independently apply down-only trailing 63-session covariance cap over all 44 original assets. No up-scaling or ex-post matching of cash, realised volatility or fees. T-close observed prefix daily decisions; T+1 raw-open normal 5bps and cost 20bps; T+2 delay 5bps, 100-share lots and 3bps commission minimum CNY5 plus 2/17bps adverse slippage. 20bps total comprises proportional 3bps commission or CNY5 minimum, plus 17bps adverse slippage; actual account fees respect order notional and lots. All 44 return-library columns must be finite in the actual 63-session risk window, with ten actually used mechanism source carriers and active Base instruments observed; otherwise Base fallback. Retained current-vintage daily ETF returns/quotes are available at T close, but first-publication PIT and exact opening order-book depth remain uncertified. ETF dispersion, return rank and volatility are observed proxies rather than independent sector cash flows, executable spreads or macro yields. Original 12 target/filled interventions, 42 active return days, 1pp MDE at 80% planning power and net/risk/stress/PIT/capacity/future-confirmation gates unchanged. event_blocks_v2 target counts differ from fills and independent power. Descriptive nine-account comparison continues after scientific gate failure if legal and implementable. Five different full comparisons with every backtested attempt economically reviewed are the minimum stop. The 609-day historical window is exposed development, not independent OOS.

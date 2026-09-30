@@ -1,0 +1,11 @@
+# 仅在下行风险分离时离散调整宽基与红利：收益前冻结计划
+
+AER236-04逐日逆下行RMS连续配权已实施，但普通/成本/延迟均输固定各半且交易费略高。若只有两腿下行损失显著分离才重新分配，而相近时保持各半，可减少噪声调整；阈值也可能遗漏真正风险变化。
+
+T收盘用159919和510880近63日日总收益求sqrt(mean(min(r,0)^2))。较大值/较小值严格超过1.5时，低下行腿75%、高下行腿25%；否则两腿各50%。精确直接父为AER236-04同63日下行RMS倒数连续归一权重。两者乘Base总目标、44资产近63日协方差仅向下封顶，分别按原整手与费用成交。此项改变决策动作从连续微调为风险差显著时的离散保护，不把阈值扫描作独立机制；事前固定1.5与75/25，不随后验调整。
+
+历史应用：AER236-04普通/成本/延迟比固定各半-0.229/-0.413/-0.041pp，普通候选92笔与949.83元、固定各半90笔与922.31元；宽基比红利实际权重稍高且贡献差不利。此项以直接父matched检验风险分离后行动，前轮固定各半原生三情景为已核强机会成本。只看规则触发、目标、订单、持有及费用，不能把状态日数当独立功效。
+
+可推翻结果：若风险分离不触发、目标被风险封顶/整手抹平，或三情景相对直接父与前轮固定各半无可解释净收益风险增益，则离散防御实现失败。
+
+609 exposed official sessions 2021-07-01..2023-12-29; 50000 CNY empty start. Actual deployed daily 44-carrier Base in every normal/cost/delay cohort. Candidate/control use same Base gross target each formation and independently apply down-only trailing 63-session covariance cap over all 44 original assets. No up-scaling or ex-post matching of cash, realised volatility or fees. T-close observed prefix daily decisions; T+1 raw-open normal 5bps and cost 20bps; T+2 delay 5bps, 100-share lots and 3bps commission minimum CNY5 plus 2/17bps adverse slippage. 20bps total comprises proportional 3bps commission or CNY5 minimum, plus 17bps adverse slippage; actual account fees respect order notional and lots. All 44 return-library columns must be finite in the actual 63-session risk window, with ten actually used mechanism source carriers and active Base instruments observed; otherwise Base fallback. Retained current-vintage daily ETF returns/quotes are available at T close, but first-publication PIT and exact opening order-book depth remain uncertified. ETF dispersion, return rank and volatility are observed proxies rather than independent sector cash flows, executable spreads or macro yields. Original 12 target/filled interventions, 42 active return days, 1pp MDE at 80% planning power and net/risk/stress/PIT/capacity/future-confirmation gates unchanged. event_blocks_v2 target counts differ from fills and independent power. Descriptive nine-account comparison continues after scientific gate failure if legal and implementable. Five different full comparisons with every backtested attempt economically reviewed are the minimum stop. The 609-day historical window is exposed development, not independent OOS.
