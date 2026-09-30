@@ -1,0 +1,5 @@
+# FIRE52-03 linked economic-review correction
+
+The original [FIRE52-03 review](review.md) and registered six-field economic review are preserved. In its `risk_and_regimes` explanatory sentence, “回撤约15.5%” was an inaccurate rounded value: the native candidate maximum drawdown is **15.940%**, as the review's own table and account-derived opening sentence already show. The same paragraph's control and Base conclusions remain unchanged.
+
+The original `controls_and_qualification` sentence also inferred that the unpriced three-year cash control might favor large-cap stocks. Its ranking variable is **cash paid per share**, not a company's aggregate cash dividend; a large-cap direction does not follow from that variable alone. The supported limitation is that nominal per-share units, share splits and raw-price scale can affect the relative rankings; any company-size relationship remains unmeasured. The frozen formula, targets, accounts, figures, comparison result and eligibility conclusion are unchanged. This correction is separately registered as a new linked review of the same comparison.
