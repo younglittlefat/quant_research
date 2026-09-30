@@ -7,3 +7,7 @@
 临时worktree和父产物在NAS归档、异目录回读及后续引用核验后保全到D:/quant-research-cleanup/20261001/aer-ten-rounds，供用户自行删除。主仓库、长期来源及Round3历史依赖保留。
 
 环境沿用已验证量化解释器，由mxd_yolo3 conda环境启动，显式绑定当前worktree/src。上批环境排查原文见[环境说明](../aer-ten-rounds-20260930/environment-note.md)。本批基线及父设置回执保存在receipts。
+
+## 本批进展
+
+第1/10轮AER235（research-1583e8987c014d4fa4baabee11314095）已交齐5个不同候选与逐项经济复盘，中央N/M/R=5/5/5、ready=true；当前正在归档、验证和结案，尚未完成父验收合入。其前驱为AER234，独立代理oct01_aer_round01。第二项原四账户参与声明失败、R1零账户目录失败及R2修订分开保留；买入/总成交笔数勘误和收益前费用校准亦保留。父基线11 passed、1 skipped；跳过项不计通过。
