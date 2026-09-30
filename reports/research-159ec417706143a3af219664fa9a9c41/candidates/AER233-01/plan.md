@@ -1,0 +1,11 @@
+# 成长红利连续最小方差风险预算：收益前冻结计划
+
+AER232-04低波二选一胜各半与Base，但新规则481日主导红利、64日主导成长，不能排除固定全红利。若两风格的协方差提供分散而非只押较低单体波动，连续风险预算可保留成长反弹并控制整体方差；股风格相关性失稳或成长拖累会反证。
+
+T收盘用159915成长及510880红利过去63个小数日收益估二元协方差。成长原始份额clip((var(红利)-cov)/(var(成长)+var(红利)-2cov),0.1,0.9)，分母近零则0.5，余量红利。必要控制固定全红利而非旧各半，直接排除上一轮最明显的机会成本混淆；另以AER232-04原文作历史父参照。双方以当日真实Base总目标乘原始份额，完整44资产同63日协方差分别向下封顶，逐日目标和原生整手核实。
+
+历史应用：AER232-04的优势主要来自多红利少成长，而最低波二选一并未证明比固定红利好。本项把赢家独占改成组合协方差下的连续风格风险分摊，风险与收益驱动是两腿共同方差，不是旧20日波动阈值邻值。若只复制固定红利配置，不应把结果归因于动态权重。
+
+可推翻结果：若成长一手无法执行、动态权重实质恒定，或相对固定全红利与真实Base三情景净收益/回撤不成立，连续风险预算不获支持；旧窗口不增加资格。
+
+609 exposed official sessions 2021-07-01..2023-12-29; 50000 CNY empty start. Actual deployed daily 44-carrier Base in every normal/cost/delay cohort. Candidate/control use the same Base gross target each formation and independently apply the down-only trailing 63-session covariance cap over all 44 original assets. No up-scaling or ex-post matching of cash, realised volatility or fees. T-close observed prefix daily decisions; T+1 native raw-open normal 5bps and cost 20bps; T+2 delay 5bps, 100-share lots and minimum 5 CNY commission. All 44 return-library columns must be finite in the actual 63-session risk window, with all five selected source carriers and active Base instruments observed; otherwise Base fallback. For item04, retained raw_amount is ETF secondary-market trading value (thousand CNY), not constituent volume, fund inflow or size-segment capital transfer; available at T close. Item05 raw open/pre-close and close/open are original quote-shape proxies, not independently adjusted overnight total returns; corporate-action adjustment, news and flow are not inferred. Original 12 substantive target/filled interventions, 42 active return days, 1pp MDE at 80% planning power and net/risk/stress/PIT/capacity/future-confirmation gates unchanged. event_blocks_v2 target counts are distinct from fills and independent power. Descriptive nine-account comparison continues after scientific gate failure if legal and implementable. No outcome-driven parameter or carrier scan; five different full comparisons with all backtested attempts economically reviewed are the minimum stop. The 609-day historical window was previously exposed and is development, not independent OOS.
