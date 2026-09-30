@@ -1,0 +1,11 @@
+# 行业收益分化时参与等权行业再平衡：收益前冻结计划
+
+六行业同涨共振不等于行业间相对价格分化。短期跨行业日收益离散升高可能让固定等权行业篮子通过定期回归获得不同于单一宽基的暴露，也可能只是持有输家且成本更高。
+
+每日对512480、512880、512800、512660、159928、512170六只ETF的日总收益算横截面总体标准差；近20日该值均值严格高于此前43日均值时，候选原始六行业各1/6，否则全持159919。必要简单强参照始终六行业各1/6。双方乘Base当日总目标，并按完整44资产63日协方差仅向下封顶。六行业篮子与宽基是真实T收盘动态决定、T+1/T+2开盘交易；ETF成分重叠，不把离散度称六条独立消息。
+
+历史应用：AER235-04观测六行业两段相关系数，并在红利与宽基间切换以防共振；本项用行业横截面日收益离散，且高分化时承接等权行业篮子，检验再平衡与风格暴露，不是改相关性阈值。AER231-05计上涨数并转债券，也不同于横截面离散。中央有界检索未找到此精确规则，不证明全历史首次。
+
+可推翻结果：若六行业来源/一手不齐、目标与静态行业篮子无差或真实新买不成立，或三情景净收益风险输静态行业篮子和Base且现金/费用无法解释优势，则本实现不获支持。
+
+609 exposed official sessions 2021-07-01..2023-12-29; 50000 CNY empty start. Actual deployed daily 44-carrier Base in every normal/cost/delay cohort. Candidate/control use same Base gross target each formation and independently apply down-only trailing 63-session covariance cap over all 44 original assets. No up-scaling or ex-post matching of cash, realised volatility or fees. T-close observed prefix daily decisions; T+1 raw-open normal 5bps and cost 20bps; T+2 delay 5bps, 100-share lots and 3bps commission minimum CNY5 plus 2/17bps adverse slippage. 20bps total comprises proportional 3bps commission or CNY5 minimum, plus 17bps adverse slippage; actual account fees respect order notional and lots. All 44 return-library columns must be finite in the actual 63-session risk window, with eleven actually used mechanism source carriers and active Base instruments observed; otherwise Base fallback. Retained current-vintage daily ETF returns/quotes are available at T close, but first-publication PIT and exact opening order-book depth remain uncertified. ETF correlation, dispersion and quote range are observed proxies rather than independent sector cash flows, executable spreads or macro yields. Original 12 target/filled interventions, 42 active return days, 1pp MDE at 80% planning power and net/risk/stress/PIT/capacity/future-confirmation gates unchanged. event_blocks_v2 target counts differ from fills and independent power. Descriptive nine-account comparison continues after scientific gate failure if legal and implementable. Five different full comparisons with every backtested attempt economically reviewed are the minimum stop. The 609-day historical window is exposed development, not independent OOS.

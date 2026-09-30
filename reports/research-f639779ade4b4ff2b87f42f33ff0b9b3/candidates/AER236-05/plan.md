@@ -1,0 +1,11 @@
+# 五年与十年国债相对价格趋势选择久期：收益前冻结计划
+
+AER235-02摩擦迟滞从十年债只切五年债一次，不能证明双向久期择时。已知63日债券总回报相对领先可能反映利率趋势继续而产生真实双向久期调整，也可能只追逐过去涨幅并输静态长债。
+
+T收盘分别计算511010五年与511260十年国债ETF最近63日日总收益累乘减1；十年严格大于五年时全持十年，否则全持五年。必要简单强参照始终全持十年债。两角色按Base当日总目标和44资产63日协方差只向下封顶，T+1/T+2原始开盘按100份整手/最低费执行；两债均声明动态new_trade，复盘核实际双向/单向切换。
+
+历史应用：AER235-02-R2对频繁AER232-02有正差但只单向切换，且三情景输固定十年债。本项从相对回撤差加摩擦门改为相对价格趋势方向，经济驱动是久期价格延续而非风险回撤容忍或费用门，仅以固定十年债与真实Base为正式必要对照，跨轮迟滞原账作已曝光强参照；不把ETF价格直接称可得国债收益率。
+
+可推翻结果：若两债任一不能一手新买、实际只有单向或零切换，或三情景收益风险不优于固定十年债和Base，则本价格趋势久期实现不能升级；单向路径尤其不能证明双向择时。
+
+609 exposed official sessions 2021-07-01..2023-12-29; 50000 CNY empty start. Actual deployed daily 44-carrier Base in every normal/cost/delay cohort. Candidate/control use same Base gross target each formation and independently apply down-only trailing 63-session covariance cap over all 44 original assets. No up-scaling or ex-post matching of cash, realised volatility or fees. T-close observed prefix daily decisions; T+1 raw-open normal 5bps and cost 20bps; T+2 delay 5bps, 100-share lots and 3bps commission minimum CNY5 plus 2/17bps adverse slippage. 20bps total comprises proportional 3bps commission or CNY5 minimum, plus 17bps adverse slippage; actual account fees respect order notional and lots. All 44 return-library columns must be finite in the actual 63-session risk window, with eleven actually used mechanism source carriers and active Base instruments observed; otherwise Base fallback. Retained current-vintage daily ETF returns/quotes are available at T close, but first-publication PIT and exact opening order-book depth remain uncertified. ETF correlation, dispersion and quote range are observed proxies rather than independent sector cash flows, executable spreads or macro yields. Original 12 target/filled interventions, 42 active return days, 1pp MDE at 80% planning power and net/risk/stress/PIT/capacity/future-confirmation gates unchanged. event_blocks_v2 target counts differ from fills and independent power. Descriptive nine-account comparison continues after scientific gate failure if legal and implementable. Five different full comparisons with every backtested attempt economically reviewed are the minimum stop. The 609-day historical window is exposed development, not independent OOS.

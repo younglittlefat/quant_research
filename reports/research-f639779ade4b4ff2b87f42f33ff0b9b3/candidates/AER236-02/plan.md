@@ -1,0 +1,11 @@
+# 振幅冲击时黄金对红利的防御资产选择：收益前冻结计划
+
+AER235-01振幅冲击时把撤出的半仓放红利，只使新规则现金下降0.474pp且红利贡献为负。若冲击同时打击股票现金流，黄金的不同价格驱动可能优于红利；黄金也可能跌且带来交易费用。
+
+沿AER235-01同一159919当日raw_high/raw_low-1严格高于前20日该比值中位数两倍的冲击定义；冲击时候选原始159919=0.5、518880黄金=0.5，否则全159919。直接父冲击时159919=0.5、510880红利=0.5，否则全159919。双方按真实Base总目标和44资产63日协方差仅向下封顶；黄金、红利、宽基均按真实动态new_trade。
+
+历史应用：AER235-01对精确现金父三情景均负，红利新规则平均权重仅1.059%，负贡献与较高费用削弱红利桥接假设。AER234-01已测试港股早警时黄金代现金，本项不是黄金桥接全新家族：它直接回答上轮同振幅事件里黄金能否比红利保存购买力，并另与固定黄金强参照核机会成本；不称全历史新颖。
+
+可推翻结果：若黄金未通过来源/一手/新买、目标实质等同红利父，或三情景相对父、固定黄金及Base净收益风险不支持，则该振幅冲击下黄金替代红利实现失败。
+
+609 exposed official sessions 2021-07-01..2023-12-29; 50000 CNY empty start. Actual deployed daily 44-carrier Base in every normal/cost/delay cohort. Candidate/control use same Base gross target each formation and independently apply down-only trailing 63-session covariance cap over all 44 original assets. No up-scaling or ex-post matching of cash, realised volatility or fees. T-close observed prefix daily decisions; T+1 raw-open normal 5bps and cost 20bps; T+2 delay 5bps, 100-share lots and 3bps commission minimum CNY5 plus 2/17bps adverse slippage. 20bps total comprises proportional 3bps commission or CNY5 minimum, plus 17bps adverse slippage; actual account fees respect order notional and lots. All 44 return-library columns must be finite in the actual 63-session risk window, with eleven actually used mechanism source carriers and active Base instruments observed; otherwise Base fallback. Retained current-vintage daily ETF returns/quotes are available at T close, but first-publication PIT and exact opening order-book depth remain uncertified. ETF correlation, dispersion and quote range are observed proxies rather than independent sector cash flows, executable spreads or macro yields. Original 12 target/filled interventions, 42 active return days, 1pp MDE at 80% planning power and net/risk/stress/PIT/capacity/future-confirmation gates unchanged. event_blocks_v2 target counts differ from fills and independent power. Descriptive nine-account comparison continues after scientific gate failure if legal and implementable. Five different full comparisons with every backtested attempt economically reviewed are the minimum stop. The 609-day historical window is exposed development, not independent OOS.
