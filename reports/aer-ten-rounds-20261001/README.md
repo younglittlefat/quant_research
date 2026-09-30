@@ -2,7 +2,7 @@
 
 用户要求继续再来十轮自适应ETF研究，沿用上批每轮全新 gpt-6-sol / xhigh 子代理、独立worktree、严格串行与父核验后逐轮合main的安排。每轮至少5个不同候选完整同cohort比较，全部已回测候选逐项复盘；真实Base、本金50000及原科学门以中央合同为准。
 
-中央接手显示上批AER234已completed，下一新轮从235领取，无lease或pending。上一run为research-83106ab18190477b91e5c172c35b33a3。本批已完成并验收合入第2/10轮，后续按串行顺序继续；进展以每轮中央回执为准。
+中央接手显示上批AER234已completed，下一新轮从235领取，无lease或pending。上一run为research-83106ab18190477b91e5c172c35b33a3。本批已完成并验收合入第3/10轮，后续按串行顺序继续；进展以每轮中央回执为准。
 
 临时worktree和父产物在NAS归档、异目录回读及后续引用核验后保全到D:/quant-research-cleanup/20261001/aer-ten-rounds，供用户自行删除。主仓库、长期来源及Round3历史依赖保留。
 
@@ -29,3 +29,16 @@
 父[正式原账验收](receipts/round-02/current-check.json)通过；[补充原账核验](receipts/round-02/supplement-native-check.json)从NAS异目录恢复六新账，核18条角色引用的manifest、身份、三情景指标、双期摘要及实际参与，未重算交易。子定向pytest 30 passed、7 skipped，76文本扫描与31脚本编译通过；父补充验收定向pytest 1 passed，见[QA证据](receipts/round-02/qa-evidence.json)。
 
 子提交f9f4a2212ef588b8df019aa68ca747b4f47782e2已合main，原工作区已整体保全至D:/quant-research-cleanup/20261001/aer-ten-rounds/quant-research-aer-ten-20261001-02，搬移后SHA、NAS及preflight通过。见[合并](receipts/round-02/merge.json)、[保全](receipts/round-02/retirement.json)。原候选/对照报告与失败证据保留，无正式替代、新认证Base或生产变更。
+
+
+### 第3/10轮 AER237：五项正式比较完成，改善连续父仍未胜简单配置
+
+[研究与逐项复盘](../research-dc6221b552e145bcb3b42565746fb284/README.md)，另读[行业组与历史强参照追加说明](../research-dc6221b552e145bcb3b42565746fb284/candidates/AER237-01/addendum.md)。中央completed、N/M/R=5/5/5、ready=true；全新代理oct01_aer_round03，前驱AER236。五项普通/20bps/T+2年化依次为：01行业领先两只−3.560/−6.829/−3.874%；02离散下行保护−0.560/−2.688/−2.415%；03相对价格回归−2.770/−6.009/−4.854%；04波动加速退出−0.013/−3.604/+0.138%；05长债双负缩久期+2.347/+0.181/+2.539%。全部未获原资格。
+
+01三情景均输精确行业分化父，普通风险及费用上升；六行业在三情景均有真实新买/持有，原始通用复盘保留，追加解释与中央反思明确削弱集中赢家命题。02比连续父三情景分别改善0.199/0.478/0.204个百分点，但普通费用略高，未持续胜旧固定各半，对Base只有高成本情景占优。03真实风格切换后仍三情景输固定红利；04股债切换33次，却收益、风险和费用均输固定十年债。05双负仅39日、两债各8次新买，仍三情景输固定十年债；普通设计功效94.056%不能替代只有5个目标/有效事件的缺口，成本功效12.627%，原12事件门保持。
+
+正式比较5次、45条原生角色路径，逐结果核实45次新计算/0计算复用；33个唯一账户ID只体现跨项Base身份重复，代表账户另新算1次。两直接父由旧冻结公式在同来源重放各26,796格，最大差0；原空检查数组保留并以独立回执补证，不宣称旧目标文件字节相同。复用复盘脚本的旧kind/资产映射在首项报告执行前校准；README对Base逐情景措辞与new/reused口径在封存前校准。没有新增修复候选或账户重算。
+
+父[验收](receipts/round-03/current-check.json)通过全部五比较的原账、v2全期/新规则双期摘要、复盘与NAS引用；另审阅三情景行业组原账审计及精确父重放。末次74文本扫描、33脚本编译通过，定向pytest 30 passed、7 skipped；重复跑相同用例不累加独立测试数，见[QA证据](receipts/round-03/qa-evidence.json)。支持包1544文件和五账户bundle均完成异目录回读。任务3478.578秒（57.976分钟），阶段覆盖64.239%，未覆盖1243.963秒继续保持未知；官方时钟46新算/0复用包含代表账户。
+
+子提交9fe997bf0325d76c745c8c0d01f9d5437a559626已合main。原工作区连同9份未提交临时编辑脚本整体保全至D:/quant-research-cleanup/20261001/aer-ten-rounds/quant-research-aer-ten-20261001-03；搬移后SHA、NAS及preflight通过，无lease/pending，见[合并](receipts/round-03/merge.json)、[保全](receipts/round-03/retirement.json)。没有正式替代、新认证Base或生产变更。
