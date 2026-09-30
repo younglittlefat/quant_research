@@ -1,0 +1,11 @@
+# 宽基ETF高开回落的日内价格拒绝：收益前冻结计划
+
+日内高开后收盘低于开盘可能代表开盘乐观需求未持续，次日减半沪深300权益或避开短期回吐；也可能只是噪声，频繁减仓错失正收益。原始开收盘价格是在T收盘后才用于T+1/T+2决策。
+
+T收盘159919原始open/raw_pre_close-1>0.5%且raw_close/raw_open-1<0时，次日原始权益半仓，否则全仓。必要控制同ETF当日raw_close/raw_pre_close-1>0.5%则减半，否则全仓，隔离高开失败形态相对普通上涨反转规则的增量。双方同Base目标总仓及44资产63日协方差下封顶；不用T开盘下单或未来价。原始开盘/前收与收盘/开盘只作报价形态代理；未独立排除除权分红及复权口径，不能解释为纯隔夜总收益、新闻冲击或资金流。
+
+历史应用：AER227-04检验20日跨地域价格领导，AER232-05检验20日价格加成交额状态；本项从同日高开与收盘反转识别未持续的短时需求，与慢速相对动量和成交参与问题不同。有界关键词未命中不证明全历史首创；原始日价不能证明首发PIT。
+
+可推翻结果：若日内价时点不合法、无目标/成交差，或三情景相对普通单日上涨控制与Base收益风险不支持，冻结的高开失败减仓规则不成立。
+
+609 exposed official sessions 2021-07-01..2023-12-29; 50000 CNY empty start. Actual deployed daily 44-carrier Base in every normal/cost/delay cohort. Candidate/control use the same Base gross target each formation and independently apply the down-only trailing 63-session covariance cap over all 44 original assets. No up-scaling or ex-post matching of cash, realised volatility or fees. T-close observed prefix daily decisions; T+1 native raw-open normal 5bps and cost 20bps; T+2 delay 5bps, 100-share lots and minimum 5 CNY commission. All 44 return-library columns must be finite in the actual 63-session risk window, with all five selected source carriers and active Base instruments observed; otherwise Base fallback. For item04, retained raw_amount is ETF secondary-market trading value (thousand CNY), not constituent volume, fund inflow or size-segment capital transfer; available at T close. Item05 raw open/pre-close and close/open are original quote-shape proxies, not independently adjusted overnight total returns; corporate-action adjustment, news and flow are not inferred. Original 12 substantive target/filled interventions, 42 active return days, 1pp MDE at 80% planning power and net/risk/stress/PIT/capacity/future-confirmation gates unchanged. event_blocks_v2 target counts are distinct from fills and independent power. Descriptive nine-account comparison continues after scientific gate failure if legal and implementable. No outcome-driven parameter or carrier scan; five different full comparisons with all backtested attempts economically reviewed are the minimum stop. The 609-day historical window was previously exposed and is development, not independent OOS.
