@@ -11,7 +11,7 @@
 | 3 | AER227 | [研究与复盘](../research-c2994209c37f41c9a99f1aba3e47c66f/README.md) | 5 / 5 / 5 | 已验收合 main，NAS与搬移后回读通过 |
 | 4 | AER228 | [研究与复盘](../research-d0cdf2d5405b44b0bc19731a2ddba6c7/README.md) | 5 / 5 / 5 | 已验收合 main，NAS与搬移后回读通过 |
 | 5 | AER229 | [研究与复盘](../research-a106f68803e04539a94e9e67f2021f95/README.md) | 5 / 5 / 5 | 已验收合 main，保留身份勘误与阶段计时缺口 |
-| 6 | 待领取 | 待启动 | — | 待开始 |
+| 6 | AER230 | research-0df4abb9548a4e4192b90a07c4f0f467 | 研究中 | 新代理及独立worktree已启动 |
 | 7 | 待领取 | 待启动 | — | 待开始 |
 | 8 | 待领取 | 待启动 | — | 待开始 |
 | 9 | 待领取 | 待启动 | — | 待开始 |
