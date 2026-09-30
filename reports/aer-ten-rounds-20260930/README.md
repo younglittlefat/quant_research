@@ -10,7 +10,7 @@
 | 2 | AER226 | [研究与复盘](../research-3ca2a28961a14363ab020bab0fbc892d/README.md) | 5 / 6 / 6 | 已验收合 main，7次尝试及失败/修复完整保留 |
 | 3 | AER227 | [研究与复盘](../research-c2994209c37f41c9a99f1aba3e47c66f/README.md) | 5 / 5 / 5 | 已验收合 main，NAS与搬移后回读通过 |
 | 4 | AER228 | [研究与复盘](../research-d0cdf2d5405b44b0bc19731a2ddba6c7/README.md) | 5 / 5 / 5 | 已验收合 main，NAS与搬移后回读通过 |
-| 5 | 待领取 | 待启动 | — | 待开始 |
+| 5 | AER229 | research-a106f68803e04539a94e9e67f2021f95 | 进行中 | 全新 agent/worktree 已领取，历史与来源准备中 |
 | 6 | 待领取 | 待启动 | — | 待开始 |
 | 7 | 待领取 | 待启动 | — | 待开始 |
 | 8 | 待领取 | 待启动 | — | 待开始 |
