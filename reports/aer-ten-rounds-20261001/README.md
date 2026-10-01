@@ -2,11 +2,38 @@
 
 用户要求继续再来十轮自适应ETF研究，沿用上批每轮全新 gpt-6-sol / xhigh 子代理、独立worktree、严格串行与父核验后逐轮合main的安排。每轮至少5个不同候选完整同cohort比较，全部已回测候选逐项复盘；真实Base、本金50000及原科学门以中央合同为准。
 
-中央接手显示上批AER234已completed，下一新轮从235领取，无lease或pending。上一run为research-83106ab18190477b91e5c172c35b33a3。本批已完成并验收合入第9/10轮，累计中央N/M/R=45/46/46，48次有账户正式比较尝试、425条正式角色路径；第2轮补充参照另列。第9轮已合main并保全，剩余第10轮按原串行安排继续。先前两次线程上限失败和本次恢复原件保留，见[恢复派发回执](receipts/round-05-dispatch-resumed.json)、[接续入口](continuation.md)及[历史失败回执](receipts/round-05-dispatch-limit.json)。尚未宣称十轮完成。
+中央接手显示上批AER234已completed，下一新轮从235领取，无lease或pending。上一run为research-83106ab18190477b91e5c172c35b33a3。本批十轮AER235—AER244均已完成、父验收合main并整体保全；累计中央N/M/R=50/51/51，53次有账户正式比较尝试、470条正式角色路径，正式替代及新认证Base为0；第2轮补充参照另列。先前两次线程上限失败和本次恢复原件保留，见[恢复派发回执](receipts/round-05-dispatch-resumed.json)、[接续入口](continuation.md)及[历史失败回执](receipts/round-05-dispatch-limit.json)。该阻塞已在恢复后解决，本批十轮研究现已完成。
 
 临时worktree和父产物在NAS归档、异目录回读及后续引用核验后保全到D:/quant-research-cleanup/20261001/aer-ten-rounds，供用户自行删除。主仓库、长期来源及Round3历史依赖保留。
 
 环境沿用已验证量化解释器，由mxd_yolo3 conda环境启动，显式绑定当前worktree/src。上批环境排查原文见[环境说明](../aer-ten-rounds-20260930/environment-note.md)。本批基线及父设置回执保存在receipts。
+
+## 十轮汇总结论
+
+十轮AER235—AER244已逐轮验收、合入main并保全，50个完整不同候选，51个已回测候选全部51项复盘；共53次有账户比较尝试、470条正式原生角色路径。关联修复不增候选数，第2轮补充参照另列。正式替代与新认证Base均为0，生产配置未变。
+
+原账齐备的比较尝试中，普通情景有10/51次净年化高于真实Base，三情景都高于Base的有4次，三情景都高于各自必要父/控制的有14次。此处按比较尝试描述，不以尝试数代替中央完整候选N；失败与修复如何归并以逐轮中央完成要求为准。强控制、事件、功效、PIT、容量和未来确认仍须分别判断。
+
+普通年化最高为[AER237-05](../research-dc6221b552e145bcb3b42565746fb284/candidates/AER237-05/review.md)，收益/波动/最大回撤为2.347%/2.038%/-3.161%；其普通必要控制为2.912%，高成本和T+2年化为0.181%/2.539%。最高历史收益不等于取得替代资格。
+
+[三情景逐项总表](comparison-overview.md)和[CSV](comparison-overview.csv)保留失败尝试、风险与必要控制；[补充参照CSV](supplementary-reference-overview.csv)单列第2轮收益后新增6参考账户、12旧账户引用，不计N/M/R。[完成回执](completion.json)核验十位全新代理、中央前驱链、研究串行时点、归档及生产配置；[保全说明](cleanup.md)和[最终清理回执](housekeeping.json)记录D盘位置。
+
+|序号|中央轮号|研究与复盘|N/M/R|父验收与保全|
+|---|---|---|---|---|
+|1|AER235|[本轮报告](../research-1583e8987c014d4fa4baabee11314095/README.md)|5/5/5|[原账](receipts/round-01/current-check.json)、[保全](receipts/round-01/retirement.json)|
+|2|AER236|[本轮报告](../research-f639779ade4b4ff2b87f42f33ff0b9b3/README.md)|5/5/5|[原账](receipts/round-02/current-check.json)、[保全](receipts/round-02/retirement.json)|
+|3|AER237|[本轮报告](../research-dc6221b552e145bcb3b42565746fb284/README.md)|5/5/5|[原账](receipts/round-03/current-check.json)、[保全](receipts/round-03/retirement.json)|
+|4|AER238|[本轮报告](../research-030dcc16d5c24af19113c098cff714ab/README.md)|5/5/5|[原账](receipts/round-04/current-check.json)、[保全](receipts/round-04/retirement.json)|
+|5|AER239|[本轮报告](../research-d7b0812e5f544f8b8b2f8082bfcf3264/README.md)|5/5/5|[原账](receipts/round-05/current-check.json)、[保全](receipts/round-05/retirement.json)|
+|6|AER240|[本轮报告](../research-e49bca5b589040df93b7605390b0ad6f/README.md)|5/5/5|[原账](receipts/round-06/current-check.json)、[保全](receipts/round-06/retirement.json)|
+|7|AER241|[本轮报告](../research-a0fb832845a44cfcad8f14e8856aaf9e/README.md)|5/5/5|[原账](receipts/round-07/current-check.json)、[保全](receipts/round-07/retirement.json)|
+|8|AER242|[本轮报告](../research-f6e78889d36b4f6d963e88e31f48b092/README.md)|5/5/5|[原账](receipts/round-08/current-check.json)、[保全](receipts/round-08/retirement.json)|
+|9|AER243|[本轮报告](../research-d3d9395c5cd140eb8cfba68941b49a0e/README.md)|5/6/6|[原账](receipts/round-09/current-check.json)、[保全](receipts/round-09/retirement.json)|
+|10|AER244|[本轮报告](../research-dbb40c97f2bd47c9bcc902bb4f8ed928/README.md)、[成本措辞勘误](../research-dbb40c97f2bd47c9bcc902bb4f8ed928/ERRATUM.md)|5/5/5|[原账](receipts/round-10/current-check.json)、[保全](receipts/round-10/retirement.json)|
+
+研究本金5万元、真实44 ETF Base、100份整手和最低5元佣金保持；普通5bps/T+1、高成本20bps/T+1、延迟5bps/T+2。2021-07-01至2023-12-29共609个会话均已曝光，不能称新样本外。来源44收益列、36有报价资产与逐轮预核/实际输入数分别记载，不暗示44只始终可交易。
+
+失败、收益后补证、冻结文字更正和阶段计时缺口均保留在逐轮复盘及父QA回执；本批未因完成十轮而放宽科学门，也没有重算账户修饰结论。下列各轮正文保留独立发现与当时的更正时点。
 
 ## 本批进展
 
@@ -173,3 +200,31 @@
 子QA扫描112份文本、编译55份脚本，定向pytest 30 passed/7 skipped；父另核119份受管文本。总时钟6114.771秒，阶段覆盖43.694%，未覆盖3442.981秒保持未知；279完成阶段、3失败阶段，无未闭合阶段。实际错误与测试命令见[QA回执](receipts/round-09/qa-evidence.json)。来源44收益列、36报价资产和本轮预核/直接使用载体数分别核对；原50000元、整手、风险、PIT/容量/未来确认及功效门均保持。
 
 子提交2367550f5afe8ee15fcb4814b4c48dd310f07212已合main，整个工作区保全至D:/quant-research-cleanup/20261001/aer-ten-rounds/quant-research-aer-ten-20261001-09；前后SHA、NAS回读和preflight通过，无lease/pending。见[合并](receipts/round-09/merge.json)、[保全](receipts/round-09/retirement.json)。本轮无正式替代、新认证Base或生产变更。
+
+### 第10/10轮 AER244：完成五项比较，保留成本与时点勘误
+
+[研究入口](../research-dbb40c97f2bd47c9bcc902bb4f8ed928/README.md)须同时读[成本措辞勘误](../research-dbb40c97f2bd47c9bcc902bb4f8ed928/ERRATUM.md)。中央completed、N/M/R=5/5/5、ready=true；全新代理oct01_aer_round10，严格前驱AER243。五次完整比较共45条正式路径，原生回执均new、reused=0，身份去重33个；另有1个新代表账户，合计46次新执行、34个唯一身份。
+
+|候选与必要控制|普通 / 20bps / T+2净年化%|相对必要控制差pp|
+|---|---:|---:|
+|[保留债核的金融注意力 / 精确AER243-02父](../research-dbb40c97f2bd47c9bcc902bb4f8ed928/candidates/AER244-01/review.md)|1.549/-2.757/0.556|+2.199/+0.055/+2.035|
+|[市场下跌日行业风险预算 / 精确AER243-05父](../research-dbb40c97f2bd47c9bcc902bb4f8ed928/candidates/AER244-02/review.md)|-3.492/-5.243/-2.282|-0.052/-0.025/+0.011|
+|[隔夜负跳空风险预算 / 固定5%权益+95%十年债](../research-dbb40c97f2bd47c9bcc902bb4f8ed928/candidates/AER244-03/review.md)|0.668/-0.053/1.055|-1.552/-1.032/-1.562|
+|[跨风格离散扩张风险预算 / 固定5%权益+95%十年债](../research-dbb40c97f2bd47c9bcc902bb4f8ed928/candidates/AER244-04/review.md)|1.307/0.168/1.203|-0.913/-0.811/-1.414|
+|[权益尾部条件债券选择 / 精确AER243-07父](../research-dbb40c97f2bd47c9bcc902bb4f8ed928/candidates/AER244-05/review.md)|-0.079/-2.358/0.157|-0.496/-1.689/-0.669|
+
+01保留债核后，三情景净收益均高于精确金融父策略；普通新规则现金70.198%降至5.261%，十年债净贡献1816.85元。全期费用普通1786.74对1179.63元、高成本6215.91对3706.58元；高成本回撤−15.892%也深于父策略−14.198%。因此不能把约+0.055个百分点的成本情景收益差写成成本改善，也不能把债核配置价值当金融注意力独立有效。原README已冻结，另立勘误，账户与资格保持。
+
+02普通/成本略差于旧父，T+2仅略高；普通新规则医疗净贡献−2677.77元、消费−1175.49元，较父医疗恶化−77.58元、消费改善+17.58元。对父有效事件仅6，普通功效100%仍不满足原事件门；三情景均低于Base，条件下行样本没有在本实现形成稳定增量。
+
+03和04三情景均输固定5/95股债控制。普通新规则现金分别23.314%和14.454%，控制为4.994%；03权益权重8.132%对4.510%，04为5.300%对4.510%，暴露与融资差异未排除。三情景持仓篮子变化分别各6次、各26次，十年债始终主导，两项主导切换均0；不能将篮子变化数当独立事件或主导轮动。03有效事件6，04普通/成本为11/10，均未过资格；后续若重开须在新收益前冻结足以分辨预算差的控制。
+
+05三情景均弱于旧协方差父；普通费用986.47对496.39元，高成本3799.23对1810.41元，普通回撤−4.498%对−3.779%。三情景真实期限主导切换各18次，父为3次；新增切换没有带来更高净收益或更浅回撤。普通对父功效85.998%而有效事件仍仅6，高成本功效12.139%；不能以单项功效值代替总体资格。
+
+历史核对在目标和收益前补读D12、I105、AER218-03、AER233-05、AER234-03及TREND61原文，03归于已知隔夜风险家族变体。最终分类为1个有界new、4个variant；本轮不同问题不等于全历史首创。01/02/05以旧冻结provider在同来源重放，各26796目标单元最大差0，区别于旧目标文件字节身份；三组旧父共9个账户按NAS恢复，未重算、不计候选。
+
+父[原账核验](receipts/round-10/current-check.json)覆盖45角色双期摘要；[QA回执](receipts/round-10/qa-evidence.json)记录70文本扫描、27脚本编译及最终46项测试通过。首次结案前和结案后复验各46项，不能合称92项独立测试；第二次可见QA原件更新、旧QA的NAS版本及独立ERRATUM归档时点均保留。支持包源复制722文件、实际成员718及100依赖；公共归档排除的5份嵌套manifest另行归档回读，不把722写成恢复成员数。
+
+冻结子时钟3922.932秒，阶段覆盖66.550%，未覆盖1312.206秒保持未知；210已完成记录阶段、0失败记录阶段、无未闭合阶段。成本文字勘误和第二次QA发生于结案后，不纳入旧时钟；0失败记录阶段不等于零错误。来源44收益列、36报价资产、14预核载体和8个直接机制输入分列；研究本金、风险、整手、成本及原科学门保持。
+
+子提交7ac561826b3e3ceeee809986f2d02e59cbf2abd5已合main，整个工作区保全至D:/quant-research-cleanup/20261001/aer-ten-rounds/quant-research-aer-ten-20261001-10；前后SHA、NAS回读和preflight通过，无lease/pending。见[合并](receipts/round-10/merge.json)、[保全](receipts/round-10/retirement.json)。本轮无正式替代、新认证Base或生产变更；本批十轮授权到此履行，不自动另开第11轮。
