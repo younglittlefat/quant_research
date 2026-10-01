@@ -1,0 +1,11 @@
+# 宽基与红利相对价格回归：收益前冻结计划
+
+宽基与红利代表不同权益风格，20日相对价格落后者可能在资金风格回归时补涨；持续基本面差异也可能令逆势持有继续落后。该价格回归命题不同于AER236-04的下行风险预算。
+
+T收盘分别计算159919与510880近20个已知交易日总回报累乘减1，全持较低者（同分持159919）；必要强控制固定全持510880红利，因历史红利优势是最大的可投资机会成本。候选和控制乘Base当日总目标，再按44资产63日协方差独立仅向下封顶；两风格候选需真实新买及主导切换，控制按holding审计。历史固定各半原生账户仅为补充暴露参照。
+
+历史应用：AER232-04成长/红利低波选择普通胜各半，却不能排除固定全红利；AER233-01已把全红利设为必要控制并未证明连续协方差配置胜它。此项换成159919宽基与红利的相对价格回归，不使用波动排序或下行RMS；固定红利直接进入本次matched，避免收益后才补强参照。已有成交和风格贡献不证明价格回归因果。
+
+可推翻结果：若相对回归没有真实双向风格切换、或普通/成本/T+2净收益风险不能越过固定红利与Base，则此价格回归定义不支持；固定各半历史差只作描述。
+
+609 exposed official sessions 2021-07-01..2023-12-29; 50000 CNY empty start. Actual deployed daily 44-carrier Base in every normal/cost/delay cohort. Candidate/control use same Base gross target each formation and independently apply down-only trailing 63-session covariance cap over all 44 original assets. No up-scaling or ex-post matching of cash, realised volatility or fees. T-close observed prefix daily decisions; T+1 raw-open normal 5bps and cost 20bps; T+2 delay 5bps, 100-share lots and 3bps commission minimum CNY5 plus 2/17bps adverse slippage. 20bps total comprises proportional 3bps commission or CNY5 minimum, plus 17bps adverse slippage; actual account fees respect order notional and lots. All 44 return-library columns must be finite in the actual 63-session risk window, with ten actually used mechanism source carriers and active Base instruments observed; otherwise Base fallback. Retained current-vintage daily ETF returns/quotes are available at T close, but first-publication PIT and exact opening order-book depth remain uncertified. ETF dispersion, return rank and volatility are observed proxies rather than independent sector cash flows, executable spreads or macro yields. Original 12 target/filled interventions, 42 active return days, 1pp MDE at 80% planning power and net/risk/stress/PIT/capacity/future-confirmation gates unchanged. event_blocks_v2 target counts differ from fills and independent power. Descriptive nine-account comparison continues after scientific gate failure if legal and implementable. Five different full comparisons with every backtested attempt economically reviewed are the minimum stop. The 609-day historical window is exposed development, not independent OOS.

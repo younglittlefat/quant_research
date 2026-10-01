@@ -1,0 +1,11 @@
+# 港股上涨而内地下跌时短期跨市场持有：收益前冻结计划
+
+若恒生ETF已经连续一段窗口上涨而沪深300同期下跌，境外中国权益可能暂时独立于内地压力；只在这种双向分歧出现时转持恒生，否则留沪深300。可能只是噪声/滞后，汇率与交易成本也可加重风险。
+
+T收盘计算159920恒生ETF与159919沪深300近20日累计总收益；前者严格为正且后者严格为负时全持159920，否则全持159919。matched固定159919；两角色乘真实Base总目标、完整44资产63日协方差各自仅向下封顶。只把两只ETF报价总回报当可见价格，不声称资金流或汇率因果。
+
+历史应用：AER227-04按港股与沪深300价格领先选择，三情景普通年化-3.885%；AER233-03把港股先跌当内地传染预警；AER234-01将该预警桥接黄金仍未晋级。本项改为双向分歧时持相对独立的港股而非按任意领先切换或以港股下跌减风险，故归灵活变体，不冒充全新家族。固定沪深300为必要控制，历史旧收益只是已暴露参考。
+
+可推翻结果：若双向分歧少到没有港股新买/持有、或相对固定沪深300与真实Base的净收益风险在普通/高成本/T+2不能支持，尤其汇率与费用机会成本不利，则此具体变体不支持。
+
+609 exposed official sessions 2021-07-01..2023-12-29; 50000 CNY empty start. Actual deployed daily 44-carrier Base in every normal/cost/delay cohort. Candidate/control use same Base gross target each formation and independently apply down-only trailing 63-session covariance cap over all 44 original assets. No up-scaling or ex-post matching of cash, realised volatility or fees. T-close observed prefix daily decisions; T+1 raw-open normal 5bps and cost 20bps; T+2 delay 5bps, 100-share lots and 3bps commission minimum CNY5 plus 2/17bps adverse slippage. 20bps total comprises proportional 3bps commission or CNY5 minimum, plus 17bps adverse slippage; actual account fees respect order notional and lots. All 44 return-library columns must be finite in the actual 63-session risk window, with twelve actually used mechanism source carriers and active Base instruments observed; otherwise Base fallback. Retained current-vintage daily ETF returns/quotes are available at T close, but first-publication PIT and exact opening order-book depth remain uncertified. ETF dispersion, return rank and volatility are observed proxies rather than independent sector cash flows, executable spreads or macro yields. Original 12 target/filled interventions, 42 active return days, 1pp MDE at 80% planning power and net/risk/stress/PIT/capacity/future-confirmation gates unchanged. event_blocks_v2 target counts differ from fills and independent power. Descriptive nine-account comparison continues after scientific gate failure if legal and implementable. Five different full comparisons with every backtested attempt economically reviewed are the minimum stop. The 609-day historical window is exposed development, not independent OOS.
