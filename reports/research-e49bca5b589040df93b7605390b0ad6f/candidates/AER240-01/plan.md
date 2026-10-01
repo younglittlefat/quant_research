@@ -1,0 +1,11 @@
+# 保留实际长债核心的股金负协方差黄金叠加：收益前冻结计划
+
+AER239-04仅在股金历史协方差为负时持黄金，普通相对固定70/30仅+0.092个百分点且新规则段现金逾64%。它把实际Base以长债为主的核心全部改为宽基/黄金，资金闲置与保护收益混杂。保留Base十年债目标，只从其余风险袖抽出30%叠加黄金，可能维持久期收益并使负协方差对风险袖真正发挥分散；也可能保留过多债券，黄金机会成本仍高。
+
+公式及必要控制：T收盘取已观察63日159919与518880总收益样本协方差。严格负时保留Base的511260原目标，对所有其他Base目标乘0.7，并将原其他目标总和的0.3加到518880；非负时原Base目标不变。整笔向量再以完整44列同63日协方差对原Base预测方差只向下封顶。必要matched精确重放AER239-04收益前最终provider：负协方差时总目标70%宽基/30%黄金，否则总目标全宽基，并各自封顶。
+
+历史原文应用：AER239-04黄金腿真实新买20次/持有342日，但新规则段候选/固定70/30现金64.422%/63.192%、三情景仅普通微胜；其检验的是全组合改成宽基与黄金。AER236-02半仓黄金胜红利父却输固定黄金。此处保留部署Base的长债核心，只改变剩余风险袖，新增问题是核心机会成本与分散叠加是否比直接父有净价值；同时改变实际仓位和现金，不能把差额单独归因黄金信号。
+
+可证伪与边界：若黄金没有真实新信号买入与持仓，或三情景相对精确AER239-04及真实Base的净收益风险无持续改善，或优势主要由保留长债/现金而非黄金净贡献支持，则只保留配置线索，不晋级。
+
+609 exposed official sessions 2021-07-01..2023-12-29; CNY50000 empty start. Actual deployed daily 44-carrier Base is independently replayed in each normal/cost/delay scenario. All target rules see only retained formation T-close prefix and a trailing 63-session 44-column risk window; candidate and necessary control independently obey a down-only actual-Base covariance ceiling, no ex-post matching of cash or realised risk. Native execution is T+1 raw open normal 5bps, T+1 raw open 20bps pressure, and T+2 raw open delay 5bps, 100-share lots, 3bps proportional commission with CNY5 minimum, and 2/17bps adverse slippage. 20bps is the quoted proportional commission-plus-slippage rate; minimum commission can raise actual costs. Twelve actually used mechanism carriers are source checked for all609 dates; 44 return columns include 36 quoted carriers, fourteen were prechecked, and full44 covariance columns remain required. Retained current-vintage source is not first-publication PIT certification or exact opening depth. Original12 target and effective filled interventions,42 active returns days,1pp/80% planning power, net return, risk, stress, PIT, capacity and future-confirmation gates are unchanged. Target states, event_blocks_v2 events, filled trades, active returns days and power have separate units. Descriptive full nine-account comparison continues after scientific-gate failure when legal and implementable. Five different complete candidates and economic review of every backtested attempt are the minimum delivery. The 609 days are fully exposed development evidence, never independent OOS.
