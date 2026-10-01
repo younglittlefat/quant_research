@@ -53,3 +53,5 @@ FIRE65的季节实付与纯价格低回撤联合筛选，普通年化8.534%，�
 第7轮[最初方向审读](round-07-direction-review.md)和[最终方案审读](round-07-final-plan-review.md)纠正会计含义、纯价格除权单位、强控制与四季选股的零值退化。目标后、任何候选收益前发现持续期与深度控制同名单，随后又发现整数年龄同分受代码主导，分别保留v1/v2并收窄为最终v3，见[目标改版审读](round-07-target-redesign-review.md)及[同分规则审读](round-07-final-tie-review.md)。这些是目标知情的收益前设计修改，不是额外完整候选，也不冒充从未看过目标。父先条件放行改法、子完成目标及代表验证，父最终哈希核对与首个campaign启动有时间重叠；31份冻结原件在结案后仍相符。
 
 父核第7轮130角色、105个不同campaign账户身份的原账、双期v2摘要、前驱及NAS通过，累计760角色；[第7轮验收](receipts/round-07/current-check.json)。另核三包1,358个恢复文件、32份原始运行日志快照及单独恢复的完整归档日志。首个close命令未预先保存完整终端输出，仅有注明来源的摘录，此缺口不补造；代表目录分类在真正归档前修正，没有虚构归档失败。原始提款NAV已扣提款，与NAV加提款财富及调整提款后的收益回撤分开；“显著”仅为金额差描述而非统计显著性，见[结案后补注](../research-38381bda386d486ba71bc6c91848bf38/postclose-evidence.md)。任务时钟有效、自建阶段均关闭，覆盖92.08%，471.93秒未覆盖时间仍未知，见[结案证据与计时核验](receipts/round-07/closeout-evidence-check.json)。1872参考继续继承、旧参考重算0，后续仍从中央新建task。
+
+第7轮整体工作区已保全至D盘cleanup。迁移后撤销Git登记时，父安全检查首次仅捕获stdout，漏接git在stderr给出的唯一候选，因而在实际prune前误停；核对目的目录后重新完整捕获dry-run并只撤销本轮登记，后续哈希、NAS及预检通过。未重复搬移或删除研究文件，见[迁移回执](receipts/round-07/retirement.json)及[保护检查更正](receipts/round-07/retirement-guard-note.json)。
