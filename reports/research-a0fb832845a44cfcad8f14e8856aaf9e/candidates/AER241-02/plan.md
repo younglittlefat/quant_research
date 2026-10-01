@@ -1,0 +1,11 @@
+# 成交扩张经日内振幅惩罚的同指数双载体配置：收益前冻结计划
+
+AER240-02以自身成交额扩张比连续分仓同指数ETF，三情景胜其二选一父但仅成本情景胜Base，普通与成本仍落后固定159919，T+2略高。若扩张伴随较窄已观察日内价格区间代表较稳定的二级市场参与，按扩张率除以平均日内振幅配置可能减少噪声暴露；振幅既非买卖价差也非开盘容量，错误代理会恶化收益。
+
+公式及必要控制：T收盘每只159919/510300取最近20日报价成交额均值与此前43日之比E；取最近20日(high-low)/close均值V，防零底线1e-6；候选按E/V相对和配两只，matched按精确AER240-02冻结E相对和配两只。均乘实际Base总目标并以完整44列63日协方差对Base预测方差只向下封顶。成交额单位千元人民币，振幅无量纲；账上费用保持原固定bps，不把代理当真实价差或深度。
+
+历史原文应用：精确AER240-02相比AER239-02二选一父三情景+0.379/+0.979/+0.298pp，但相对旧固定159919为-0.369/-0.410/+0.124pp。AER238-04用日振幅二选一并输固定宽基；这里检验振幅作为成交活跃质量的连续惩罚，不复用其赢家通吃或把低振幅解释为执行价差。固定159919已曝光强参照逐情景复核。
+
+可证伪与边界：若两个ETF目标/原生持仓没有差异，或加入振幅后相对精确AER240-02及固定159919/真实Base的三情景净收益与成本没有持续改善，则该价格形态质量代理不支持晋级。
+
+609 exposed official sessions 2021-07-01..2023-12-29; CNY50000 empty start. Actual deployed daily 44-carrier Base is independently replayed in each normal/cost/delay scenario. All target rules see only retained formation T-close prefix and a trailing 63-session 44-column risk window; candidate and necessary control independently obey a down-only actual-Base covariance ceiling, no ex-post matching of cash or realised risk. Native execution is T+1 raw open normal 5bps, T+1 raw open 20bps pressure, and T+2 raw open delay 5bps, 100-share lots, 3bps proportional commission with CNY5 minimum, and 2/17bps adverse slippage. 20bps is the quoted proportional commission-plus-slippage rate; minimum commission can raise actual costs. Eleven actually used mechanism carriers are source checked for all609 dates; 44 return columns include 36 quoted carriers, fourteen were prechecked, and full44 covariance columns remain required. Retained current-vintage source is not first-publication PIT certification or exact opening depth. Original12 target and effective filled interventions,42 active returns days,1pp/80% planning power, net return, risk, stress, PIT, capacity and future-confirmation gates are unchanged. Target states, event_blocks_v2 events, filled trades, active returns days and power have separate units. Descriptive full nine-account comparison continues after scientific-gate failure when legal and implementable. Five different complete candidates and economic review of every backtested attempt are the minimum delivery. The 609 days are fully exposed development evidence, never independent OOS.

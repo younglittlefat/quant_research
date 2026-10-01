@@ -1,0 +1,11 @@
+# 六行业下行共损风险配权：收益前冻结计划
+
+AER240-04在同一六行业风险袖上用对称协方差优化，三情景胜等权却均输真实Base。对称波动将上涨与下跌同权，可能削弱危机共损识别。保留其同一资产、债券核心和5%至35%边界，改最小化已观察下行收益的共同平方损失，检验下行共损信息能否改善净值和回撤；尾部样本噪声也可能造成追涨或额外交易。
+
+公式及必要控制：T收盘取六行业各自最近63日十进制总收益，对每个收益取min(r,0)，构造半二阶矩M=R负转置乘R负/63。按AER240-04相同初始各1/6、每只5%至35%、和1的SLSQP求min w'Mw，将实际Base十年债目标保留，其余风险袖按w投六行业。matched按AER240-04冻结的普通全协方差最小方差公式在同一保留来源重放目标，两角色均按完整44列预测方差只向下封顶；真实Base另列。
+
+历史原文应用：精确AER240-04相对同核心六行业等权三情景净年化+2.109/+1.927/+1.381pp，却相对真实Base均负且目标仅10事件。AER236-03的行业离散度二态择入与本项始终分配不同。本次改变风险函数的经济含义，不改窗口或边界；下行共同损失与无成本分散利益、现金/最低佣金必须分开解释。
+
+可证伪与边界：若下行矩阵与对称矩阵在形成目标上无真实差异，六行业无真实持仓，或三情景对精确父及真实Base净收益风险不持续支持，或优势来自整体现金而非行业贡献，则此实现不支持晋级。
+
+609 exposed official sessions 2021-07-01..2023-12-29; CNY50000 empty start. Actual deployed daily 44-carrier Base is independently replayed in each normal/cost/delay scenario. All target rules see only retained formation T-close prefix and a trailing 63-session 44-column risk window; candidate and necessary control independently obey a down-only actual-Base covariance ceiling, no ex-post matching of cash or realised risk. Native execution is T+1 raw open normal 5bps, T+1 raw open 20bps pressure, and T+2 raw open delay 5bps, 100-share lots, 3bps proportional commission with CNY5 minimum, and 2/17bps adverse slippage. 20bps is the quoted proportional commission-plus-slippage rate; minimum commission can raise actual costs. Eleven actually used mechanism carriers are source checked for all609 dates; 44 return columns include 36 quoted carriers, fourteen were prechecked, and full44 covariance columns remain required. Retained current-vintage source is not first-publication PIT certification or exact opening depth. Original12 target and effective filled interventions,42 active returns days,1pp/80% planning power, net return, risk, stress, PIT, capacity and future-confirmation gates are unchanged. Target states, event_blocks_v2 events, filled trades, active returns days and power have separate units. Descriptive full nine-account comparison continues after scientific-gate failure when legal and implementable. Five different complete candidates and economic review of every backtested attempt are the minimum delivery. The 609 days are fully exposed development evidence, never independent OOS.
