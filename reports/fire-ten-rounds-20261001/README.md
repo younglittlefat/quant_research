@@ -1,6 +1,6 @@
 # FIRE连续十轮研究（进行中）
 
-用户授权十轮，每轮全新gpt-6-sol / xhigh代理自行创建独立worktree；父逐轮核验原账、经济复盘、NAS及历史衔接后保全目录，再派下一位代理。当前已验收7/10轮，累计35个完整候选、35个已回测候选全部复盘，尚无正式替代或新认证Base。第7轮FIRE55已结案、父验收并保全；第8轮建议已归档，后续三轮尚未计入完成数。另一个自适应ETF任务独立运行，本任务只操作FIRE。
+用户授权十轮，每轮全新gpt-6-sol / xhigh代理自行创建独立worktree；父逐轮核验原账、经济复盘、NAS及历史衔接后保全目录，再派下一位代理。当前已验收7/10轮，累计35个完整候选、35个已回测候选全部复盘，尚无正式替代或新认证Base。第7轮FIRE55已结案、父验收并保全。第8位全新代理已自行建独立worktree，领取FIRE56任务research-c3171e3edafa4ca8afc1e0bb8ebac48b，正在核历史及输入，尚未计入完成数。另一个自适应ETF任务独立运行，本任务只操作FIRE。
 
 中央仍是正式状态与原件权威，本报告是本次授权的阅读入口。[范围与专业建议](plan.md)、[第2轮建议](round-02-guidance.md)、[第3轮建议](round-03-guidance.md)、[第4轮建议](round-04-guidance.md)、[第5轮建议](round-05-guidance.md)、[第6轮建议](round-06-guidance.md)、[储备原账补注](round-06-reserve-addendum.md)、[第7轮建议](round-07-guidance.md)、[第8轮建议](round-08-guidance.md)、[储备适用情景](withdrawal-reserve-scope.md)、[共同执行约定](../../tools/research/fire-ten-rounds-20261001/agent-brief.md)。本金100万元，真实每日Base、原提款/储备及科学资格保持；旧窗结果不称新样本外。
 
