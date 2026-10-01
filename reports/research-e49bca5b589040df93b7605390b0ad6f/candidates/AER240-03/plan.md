@@ -1,0 +1,11 @@
+# 实际长债核心的五年与十年债逆方差风险预算：收益前冻结计划
+
+实际Base长期重仓十年债，单一久期的价格波动可能使回撤集中。用两债各自已观察的63日日收益方差逆比拆分Base十年债目标，可在不择涨跌方向下分散久期风险；较短久期也可能丧失十年债收益且增加最低佣金。
+
+公式及必要控制：T收盘算511010与511260过去63日总收益样本方差v5、v10；将实际Base的511260目标按五年占比v10/(v5+v10)、十年占比v5/(v5+v10)分配，Base其余非两债列原目标保持，原有五年债目标若存在则叠加；完整44列同63日协方差只向下封顶。matched为同源同日完整实际Base目标，体现不改债核的最简单必要控制；旧固定全十年债只是已曝光强参照，资金与其他资产暴露不同。
+
+历史原文应用：AER236-05的两债63日相对总收益择久期发生58次切换，却三情景输固定十年债；AER237-05的十年债双负缩久期只5个目标事件并输固定十年债。它们问趋势/负收益是否择时，本项不用收益方向，而问在部署Base其他资产不变时，按风险预算分散久期是否值回费用与十年债机会成本。不能称ETF价格直接观测可得国债收益率。
+
+可证伪与边界：若五年债因约1.33万元最高一手与5万元资金、实际风险封顶后无法买入，或真实两债未持有/调整，或普通、成本、T+2净收益风险相对Base与历史全十年债均无支持，则本风险预算实现失败。
+
+609 exposed official sessions 2021-07-01..2023-12-29; CNY50000 empty start. Actual deployed daily 44-carrier Base is independently replayed in each normal/cost/delay scenario. All target rules see only retained formation T-close prefix and a trailing 63-session 44-column risk window; candidate and necessary control independently obey a down-only actual-Base covariance ceiling, no ex-post matching of cash or realised risk. Native execution is T+1 raw open normal 5bps, T+1 raw open 20bps pressure, and T+2 raw open delay 5bps, 100-share lots, 3bps proportional commission with CNY5 minimum, and 2/17bps adverse slippage. 20bps is the quoted proportional commission-plus-slippage rate; minimum commission can raise actual costs. Twelve actually used mechanism carriers are source checked for all609 dates; 44 return columns include 36 quoted carriers, fourteen were prechecked, and full44 covariance columns remain required. Retained current-vintage source is not first-publication PIT certification or exact opening depth. Original12 target and effective filled interventions,42 active returns days,1pp/80% planning power, net return, risk, stress, PIT, capacity and future-confirmation gates are unchanged. Target states, event_blocks_v2 events, filled trades, active returns days and power have separate units. Descriptive full nine-account comparison continues after scientific-gate failure when legal and implementable. Five different complete candidates and economic review of every backtested attempt are the minimum delivery. The 609 days are fully exposed development evidence, never independent OOS.
