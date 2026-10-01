@@ -1,0 +1,11 @@
+# 行业广度不足时按黄金与长债相对趋势选择防御腿：收益前冻结计划
+
+AER238-01的广度退出改善了集中行业父，但普通仍输真实Base且防御腿单用长债。行业离散、上涨面不足时，黄金若自身上涨且强于长债，可能承接与久期不同的风险；否则继续长债。黄金机会成本、趋势滞后和额外切换也可能抵消保护。
+
+沿用AER238-01完整六行业离散与20日上涨数：近20日横截面总体标准差均值高于此前43日为分化；分化且六行业至少四只20日正收益时六行业等权。分化而不足四只时，518880黄金近20日累计总收益严格为正且严格高于511260十年债同期收益，持黄金；否则持十年债。未分化持159919。matched精确重放冻结AER238-01；两角色乘真实Base总目标并在44列63日协方差约束下独立仅向下封顶。
+
+历史应用：AER238-01相对AER237-01集中父三情景有所改善，但仍普通输Base；其保护支路与行业暴露同时变化，不能归因为债券。AER233-02左尾黄金也未胜无条件黄金父。本次只改变AER238-01广度不足时防御腿，用精确父为必要控制，额外黄金条件检验有色金属/股债分散之外的避险代理，旧负结果只约束旧规则。
+
+可推翻结果：若黄金支路无可执行新买/持有，或相对精确AER238-01和真实Base三情景净收益风险没有持续改善，或改善主要由现金/费用与资产机会成本解释，则本实现不支持；旧609日不提供独立确认。
+
+609 exposed official sessions 2021-07-01..2023-12-29; 50000 CNY empty start. Actual deployed daily 44-carrier Base in every normal/cost/delay cohort. Candidate/control use same Base gross target each formation and independently apply down-only trailing 63-session covariance cap over all 44 original assets. No up-scaling or ex-post matching of cash, realised volatility or fees. T-close observed prefix daily decisions; T+1 raw-open normal 5bps and cost 20bps; T+2 delay 5bps, 100-share lots and 3bps commission minimum CNY5 plus 2/17bps adverse slippage. 20bps total comprises proportional 3bps commission or CNY5 minimum, plus 17bps adverse slippage; actual account fees respect order notional and lots. All 44 return-library columns must be finite in the actual 63-session risk window, with eleven actually used mechanism source carriers and active Base instruments observed; otherwise Base fallback. Retained current-vintage daily ETF returns/quotes are available at T close, but first-publication PIT and exact opening order-book depth remain uncertified. ETF turnover breadth, return rank and covariance are observed proxies rather than independent sector cash flows, executable spreads or macro yields. Original 12 target/filled interventions, 42 active return days, 1pp MDE at 80% planning power and net/risk/stress/PIT/capacity/future-confirmation gates unchanged. event_blocks_v2 target counts differ from fills and independent power. Descriptive nine-account comparison continues after scientific gate failure if legal and implementable. Five different full comparisons with every backtested attempt economically reviewed are the minimum stop. The 609-day historical window is exposed development, not independent OOS.

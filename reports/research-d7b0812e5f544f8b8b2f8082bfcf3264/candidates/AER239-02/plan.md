@@ -1,0 +1,11 @@
+# 同指数ETF按历史二级成交额选择载体：收益前冻结计划
+
+AER238-04用历史日内振幅选沪深300载体，未胜固定宽基；振幅不等于真实价差。两只同指数ETF过去成交额较高的一只可能有更活跃的二级市场，但固定bps账户不直接模拟价差改善，基金跟踪、换仓与现金会影响净值。
+
+T收盘观察159919与510300过去20个实际报价日raw_amount均值，单位千元人民币；选择严格较高者，同值选159919。matched精确重放AER238-04的20日(raw_high-raw_low)/raw_pre_close均值较窄者；两角色乘Base总目标，经44资产63日协方差各自仅向下封顶。raw_amount仅作历史二级成交活跃度代理，不称资金净流入、价差或未来开盘容量。
+
+历史应用：AER238-04历史振幅载体选择三情景均输固定159919；AER234-03同指数相对弱价改变整体风险仓位，亦未支持。此次在相同指数载体选择上将价格振幅条件替换为二级交易活跃度，必要控制精确旧振幅定义；保留固定159919旧强参照和真实Base。不能从成交额自动推断滑点变小。
+
+可推翻结果：若成交额排序不产生真实双载体新买和切换，或在固定原生费用下三情景相对精确振幅父及真实Base未持续改善，则该活跃度选载体实现不支持；来源首发和开盘深度仍缺。
+
+609 exposed official sessions 2021-07-01..2023-12-29; 50000 CNY empty start. Actual deployed daily 44-carrier Base in every normal/cost/delay cohort. Candidate/control use same Base gross target each formation and independently apply down-only trailing 63-session covariance cap over all 44 original assets. No up-scaling or ex-post matching of cash, realised volatility or fees. T-close observed prefix daily decisions; T+1 raw-open normal 5bps and cost 20bps; T+2 delay 5bps, 100-share lots and 3bps commission minimum CNY5 plus 2/17bps adverse slippage. 20bps total comprises proportional 3bps commission or CNY5 minimum, plus 17bps adverse slippage; actual account fees respect order notional and lots. All 44 return-library columns must be finite in the actual 63-session risk window, with eleven actually used mechanism source carriers and active Base instruments observed; otherwise Base fallback. Retained current-vintage daily ETF returns/quotes are available at T close, but first-publication PIT and exact opening order-book depth remain uncertified. ETF turnover breadth, return rank and covariance are observed proxies rather than independent sector cash flows, executable spreads or macro yields. Original 12 target/filled interventions, 42 active return days, 1pp MDE at 80% planning power and net/risk/stress/PIT/capacity/future-confirmation gates unchanged. event_blocks_v2 target counts differ from fills and independent power. Descriptive nine-account comparison continues after scientific gate failure if legal and implementable. Five different full comparisons with every backtested attempt economically reviewed are the minimum stop. The 609-day historical window is exposed development, not independent OOS.
