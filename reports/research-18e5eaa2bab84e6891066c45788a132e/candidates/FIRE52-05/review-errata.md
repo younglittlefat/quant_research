@@ -1,0 +1,3 @@
+# FIRE52-05 linked economic-review correction
+
+The original [FIRE52-05 review](review.md) and registered six-field economic review are preserved. Its `risk_and_regimes` explanatory sentence described candidate/control ordinary-account maximum drawdowns as “约19.5%/约26.7%.” The actual native account values, already printed in that review's table, are **20.322% / 27.308%**. This is a wording/number transcription error, not a rerun or change in comparison result. The candidate still has less drawdown than the same-pool CFO/assets control and substantially more than deployed Base; the original scientific and spending-aware eligibility conclusion remains false. This correction is separately registered as a new linked review of the same comparison.
