@@ -1,0 +1,11 @@
+# 行业ETF成交活跃度广泛收缩时退出宽基：收益前冻结计划
+
+六个行业ETF的二级成交活跃度若同时收缩，可能反映风险偏好广泛减弱，从而使下一期宽基更易承压；成交额同时受价格影响，且不能视为净资金流或真实融资状态。长债退出可能减少权益风险，也可能承担久期机会成本。
+
+T收盘对六个已核行业ETF各计算近20日raw_amount日均与此前43日日均；至少四只严格下降时全持511260十年债，否则持159919沪深300。matched固定159919。各自乘Base总目标后用完整44列63日协方差仅向下封顶，仍按原生100股整手/最低佣金执行。
+
+历史应用：AER233-04单只宽基ETF成交额收缩未持续胜价格波动控制；AER238-01观测六行业价格离散与上涨数。本项只用六只ETF自身成交额变化的跨行业广度，不把旧单只成交收缩或价格上涨数改名复算；固定宽基作为去信号控制。现有中央词法检索有界，不能证明全历史首创。
+
+可推翻结果：若多行业成交额收缩不产生可执行长债/宽基切换，或三情景净收益风险相对固定宽基及真实Base不支持，尤其费用/久期机会成本不利，则仅此实现失败。
+
+609 exposed official sessions 2021-07-01..2023-12-29; 50000 CNY empty start. Actual deployed daily 44-carrier Base in every normal/cost/delay cohort. Candidate/control use same Base gross target each formation and independently apply down-only trailing 63-session covariance cap over all 44 original assets. No up-scaling or ex-post matching of cash, realised volatility or fees. T-close observed prefix daily decisions; T+1 raw-open normal 5bps and cost 20bps; T+2 delay 5bps, 100-share lots and 3bps commission minimum CNY5 plus 2/17bps adverse slippage. 20bps total comprises proportional 3bps commission or CNY5 minimum, plus 17bps adverse slippage; actual account fees respect order notional and lots. All 44 return-library columns must be finite in the actual 63-session risk window, with eleven actually used mechanism source carriers and active Base instruments observed; otherwise Base fallback. Retained current-vintage daily ETF returns/quotes are available at T close, but first-publication PIT and exact opening order-book depth remain uncertified. ETF turnover breadth, return rank and covariance are observed proxies rather than independent sector cash flows, executable spreads or macro yields. Original 12 target/filled interventions, 42 active return days, 1pp MDE at 80% planning power and net/risk/stress/PIT/capacity/future-confirmation gates unchanged. event_blocks_v2 target counts differ from fills and independent power. Descriptive nine-account comparison continues after scientific gate failure if legal and implementable. Five different full comparisons with every backtested attempt economically reviewed are the minimum stop. The 609-day historical window is exposed development, not independent OOS.

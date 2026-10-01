@@ -1,0 +1,11 @@
+# 金融ETF二级成交额相对扩张分配券商与银行：收益前冻结计划
+
+银行与券商同属金融权益，但券商收入和风险偏好更受市场交易活动影响。券商ETF相对银行ETF的二级成交额扩张可能先反映投资者对券商弹性的需求，于是增加券商权重；ETF成交额只是资金交易活跃代理，不是券商业绩、基金申赎或真实订单簿，拥挤也可能带来回撤。
+
+公式及必要控制：形成日T收盘读取512880券商与512800银行每日raw_amount（千元），计算两基金最近20日成交额均值之比与此前43日均值之比，再将这两个比值相除。相对扩张严格>1时券商/银行原始袖权重70/30，否则30/70；matched固定两者各半。风险袖取实际Base目标总和，两角色独立按完整44列最近63日协方差对Base预测方差只向下封顶。二者均应达到100股真实新买和持有，不把成交额误作上市公司成交收入。
+
+历史原文应用：AER227-03用银行与券商自身价格领导切换，相对固定银行失利；AER241-02同指数双载体的成交扩张加振幅惩罚没有增益。本项使用银行/券商二级成交额相对加速，在两种不同金融盈利敏感度间调风险，而不是同指数选交易场所或用价格追涨；旧两项均限制代理可信度，固定各半是本次最小去信号控制。
+
+可证伪与边界：若券商和银行目标与真实整手持有无实质变化，或三情景相对固定各半、真实Base净收益风险不能持续改善，尤其费用及现金差解释大部收益，则金融注意力代理无支持。
+
+609 exposed official sessions 2021-07-01..2023-12-29; CNY50000 empty start. Actual deployed daily 44-carrier Base is independently replayed in each normal/cost/delay scenario. All target rules see only retained formation T-close prefix and a trailing 63-session 44-column risk window; candidate and necessary control independently obey a down-only actual-Base covariance ceiling, no ex-post matching of cash or realised risk. Native execution is T+1 raw open normal 5bps, T+1 raw open 20bps pressure, and T+2 raw open delay 5bps, 100-share lots, 3bps proportional commission with CNY5 minimum, and 2/17bps adverse slippage. 20bps is the quoted proportional commission-plus-slippage rate; minimum commission can raise actual costs. Nine actually used mechanism carriers are source checked for all609 dates; 44 return columns include 36 quoted carriers, fourteen were prechecked, and full44 covariance columns remain required. Retained current-vintage source is not first-publication PIT certification or exact opening depth. Original12 target and effective filled interventions,42 active returns days,1pp/80% planning power, net return, risk, stress, PIT, capacity and future-confirmation gates are unchanged. Target states, event_blocks_v2 events, filled trades, active returns days and power have separate units. Descriptive full nine-account comparison continues after scientific-gate failure when legal and implementable. Five different complete candidates and economic review of every backtested attempt are the minimum delivery. The 609 days are fully exposed development evidence, never independent OOS.
