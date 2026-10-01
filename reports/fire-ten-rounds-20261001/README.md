@@ -1,8 +1,8 @@
 # FIRE连续十轮研究（进行中）
 
-用户授权十轮，每轮全新gpt-6-sol / xhigh代理自行创建独立worktree；父逐轮核验原账、经济复盘、NAS及历史衔接后保全目录，再派下一位代理。当前已验收5/10轮，累计25个完整候选、25个已回测候选全部复盘，尚无正式替代或新认证Base。第5轮FIRE53已结案、父验收并保全。第6位全新代理已自行建立worktree，领取FIRE54任务research-72edbcb2e5f447c7aa50f53de44eb71e，正在研究，未计入完成数。另一个自适应ETF任务独立运行，本任务只操作FIRE。
+用户授权十轮，每轮全新gpt-6-sol / xhigh代理自行创建独立worktree；父逐轮核验原账、经济复盘、NAS及历史衔接后保全目录，再派下一位代理。当前已验收6/10轮，累计30个完整候选、30个已回测候选全部复盘，尚无正式替代或新认证Base。第6轮FIRE54已结案、父验收并保全。第7轮前置建议已归档，尚未计入完成数。另一个自适应ETF任务独立运行，本任务只操作FIRE。
 
-中央仍是正式状态与原件权威，本报告是本次授权的阅读入口。[范围与专业建议](plan.md)、[第2轮建议](round-02-guidance.md)、[第3轮建议](round-03-guidance.md)、[第4轮建议](round-04-guidance.md)、[第5轮建议](round-05-guidance.md)、[第6轮建议](round-06-guidance.md)、[储备原账补注](round-06-reserve-addendum.md)、[共同执行约定](../../tools/research/fire-ten-rounds-20261001/agent-brief.md)。本金100万元，真实每日Base、原提款/储备及科学资格保持；旧窗结果不称新样本外。
+中央仍是正式状态与原件权威，本报告是本次授权的阅读入口。[范围与专业建议](plan.md)、[第2轮建议](round-02-guidance.md)、[第3轮建议](round-03-guidance.md)、[第4轮建议](round-04-guidance.md)、[第5轮建议](round-05-guidance.md)、[第6轮建议](round-06-guidance.md)、[储备原账补注](round-06-reserve-addendum.md)、[第7轮建议](round-07-guidance.md)、[储备适用情景](withdrawal-reserve-scope.md)、[共同执行约定](../../tools/research/fire-ten-rounds-20261001/agent-brief.md)。本金100万元，真实每日Base、原提款/储备及科学资格保持；旧窗结果不称新样本外。
 
 | 用户轮次 | 中央研究轮 | 完整候选/已回测/已复盘 | 比较/角色 | 研究及复盘 | 父验收与保全 |
 |---|---|---|---|---|---|
@@ -11,6 +11,7 @@
 | 3 | FIRE51 | 5/5/5 | 5/105 | [完整报告](../research-7144178bc9e640c881c0cd5beac48f7d/README.md)；[流程复盘](../research-7144178bc9e640c881c0cd5beac48f7d/process-review.md)；[控制方向澄清](../research-7144178bc9e640c881c0cd5beac48f7d/candidates/FIRE51-04/review-direction-corrected.md) | [原账核验](receipts/round-03/bank_fire_cashflow-acceptance.json)、[105角色双期摘要](receipts/round-03/current-check.json)、[保全映射](receipts/round-03/retirement.json) |
 | 4 | FIRE52 | 5/5/5 | 5/105 | [完整报告](../research-18e5eaa2bab84e6891066c45788a132e/README.md)；[流程复盘](../research-18e5eaa2bab84e6891066c45788a132e/process-review.md)；[形成/执行日勘误](../research-18e5eaa2bab84e6891066c45788a132e/README-timing-errata.md) | [原账核验](receipts/round-04/bank_fire_cashflow-acceptance.json)、[105角色双期摘要](receipts/round-04/current-check.json)、[保全映射](receipts/round-04/retirement.json) |
 | 5 | FIRE53 | 5/5/5 | 5/105 | [完整报告](../research-41468a318fe14560a5a9fbc754ffa919/README.md)；[流程复盘](../research-41468a318fe14560a5a9fbc754ffa919/process-review.md)；[储备口径](../research-41468a318fe14560a5a9fbc754ffa919/candidates/FIRE53-05/reserve-breach-method.md) | [原账核验](receipts/round-05/bank_fire_cashflow-acceptance.json)、[105角色双期摘要](receipts/round-05/current-check.json)、[保全映射](receipts/round-05/retirement.json) |
+| 6 | FIRE54 | 5/5/5 | 5/105 | [完整报告](../research-72edbcb2e5f447c7aa50f53de44eb71e/README.md)；[流程复盘](../research-72edbcb2e5f447c7aa50f53de44eb71e/process-review.md)；[储备情景补注](../research-72edbcb2e5f447c7aa50f53de44eb71e/reserve-scope-supplement.md) | [原账核验](receipts/round-06/bank_fire_cashflow-acceptance.json)、[105角色双期摘要](receipts/round-06/current-check.json)、[保全映射](receipts/round-06/retirement.json) |
 
 FIRE49五候选年化净收益8.629%/9.575%/9.744%/8.482%/4.008%，均低于真实Base16.643%，风险更高；02/03/04相对父及必要控制有旧窗线索，05反向失败。普通与双费提款不同，不能只用普通情景的零强卖概括压力结果；资产池/仓位对风险差的具体因果贡献未识别。原文、提款补注和归因更正均保留。开始阶段的阅读/设计未单独计时、收益前缩进错误经修正，这些问题不抹去，也未重算已有效账户。
 
@@ -22,7 +23,9 @@ FIRE52五候选年化净收益7.143%/8.142%/2.564%/7.529%/4.205%，仍均低于B
 
 FIRE53五候选年化净收益6.679%/5.225%/6.808%/10.188%/7.442%，仍均低于Base且风险更高。部分均衡现金来源降低现金HHI却提高资本集中、减少实际分配；非应付负债扣减略胜总负债父，但现金覆盖未改善；共同增长池内双项排名普通败利润单项。最近付款月份互补带来22对21个实际支付月份和旧窗价格增益，未证明缓解提款压力；投入兑现候选虽有价格财富增益，普通/双费仍各6个原生储备不足日。成本差符号关联勘误、集中度方法和储备阈值口径均保留。根时钟有效、无未闭合span，阶段覆盖81.56%，521.59秒未归属阶段，不回填。
 
-五轮1872长期参考均继承完整、旧参考重算0；NAS原件、异目录SHA和累计525角色原生摘要回读均通过。五个子工作区已整体保全至`D:/quant-research-cleanup/20261001/fire-ten-rounds/`下原名`quant-research-fire-ten-20261001-01`至`-05`，仅撤销各自过期Git worktree登记，正式证据与历史依赖保留。AER worktree和共享来源未清理。
+FIRE54五候选年化净收益9.997%/7.413%/1.499%/2.839%/2.766%，仍均低于Base且风险更高。月度现金效用仅六期换股，时间与金额同时变化；普通提款财富略胜父、双费略败，强卖也不同。动态留现相对固定控制的年化差不到0.02个百分点，但普通提款出现22日储备不足，原账确认一手511260卖出门槛解释主要现金差，不能称双费更安全。较弱年付款下限败最近年，覆盖率代理166/170入选分数触顶，联合现金/动量败纯动量。零作用原版、截断解释及文字关联勘误全部保留。8万元原生储备仅适用提款/双费提款，920000比例分母是全情景设计常数，非普通账户原生留现。根时钟有效、incomplete为空，但阶段覆盖87.26%、443.69秒未归属，design延迟关闭原件保留。
+
+六轮1872长期参考均继承完整、旧参考重算0；NAS原件、异目录SHA和累计630角色原生摘要回读均通过。六个子工作区已整体保全至`D:/quant-research-cleanup/20261001/fire-ten-rounds/`下原名`quant-research-fire-ten-20261001-01`至`-06`，仅撤销各自过期Git worktree登记，正式证据与历史依赖保留。AER worktree和共享来源未清理。
 
 父已从上述20项v2复盘核对同窗真实Base，提款现金摘要完全一致。2022—2025累计已付提款164,864.32元；普通提款末NAV1,502,709.93元，含已付提款财富1,667,574.25元，净实付分配117,489.12元、覆盖71.264%；双费分别为1,480,930.79元、1,645,795.11元、116,425.74元与70.619%，两情景储备不足/强卖/未付提款均为0。已扣费用与股息税不重复扣除，历史覆盖不证明永续提款安全。前20候选普通净实付覆盖为13.207%—38.271%，与Base的差不能仅凭财务指标改善解释。原账摘要入口为各轮current-check所引用复盘的`base:candidate_withdrawal`及`base:candidate_withdrawal_cost`角色，例如[第4轮核验](receipts/round-04/current-check.json)。
 
