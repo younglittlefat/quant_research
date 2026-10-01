@@ -1,0 +1,11 @@
+# 长债亏损且黄金上涨时才从债核拨出黄金：收益前冻结计划
+
+AER241-05固定用黄金替换三成十年债目标，普通和高成本略胜Base但T+2反转，且风险封顶后的现金抬升显著。黄金若只在长债近期亏损而黄金同期为正时承担债核的部分风险，可避免其他日无必要的黄金与现金拖累；价格条件也可能滞后或错失黄金提前保护。
+
+公式及必要控制：形成日T收盘以保留的十进制总收益计算511260和518880各最近20日复利收益；仅当长债严格小于0且黄金严格大于0时，把当日实际Base的511260目标30%转为518880，其他Base资产原始目标保持。否则原始目标为完整Base。matched按AER241-05冻结公式每日固定替换30%长债目标；两角色各自用完整44列最近63日协方差对Base预测方差只向下封顶。该条件是事前价格防御状态，不是通胀观测。
+
+历史原文应用：AER241-05固定黄金由债核融资，普通/成本/T+2相对Base为+0.293/+1.321/-0.058pp，但新规则段现金44.331%且普通有效成交仅9；AER240-01条件黄金来自非债风险袖，不能当此债核规则的父账户。本次不改30%大小或载体，改为债券亏损与黄金上涨共同成立才承担替换，直接父AER241-05 information规则在同来源重放；旧窗口全曝光且低事件/功效风险保留。
+
+可证伪与边界：若条件无可执行黄金新买，或相对精确固定替换父及真实Base三情景净收益风险未持续改善、现金/债券机会成本仍占主导，则此状态化债核保护实现不支持晋级。
+
+609 exposed official sessions 2021-07-01..2023-12-29; CNY50000 empty start. Actual deployed daily 44-carrier Base is independently replayed in each normal/cost/delay scenario. All target rules see only retained formation T-close prefix and a trailing 63-session 44-column risk window; candidate and necessary control independently obey a down-only actual-Base covariance ceiling, no ex-post matching of cash or realised risk. Native execution is T+1 raw open normal 5bps, T+1 raw open 20bps pressure, and T+2 raw open delay 5bps, 100-share lots, 3bps proportional commission with CNY5 minimum, and 2/17bps adverse slippage. 20bps is the quoted proportional commission-plus-slippage rate; minimum commission can raise actual costs. Nine actually used mechanism carriers are source checked for all609 dates; 44 return columns include 36 quoted carriers, fourteen were prechecked, and full44 covariance columns remain required. Retained current-vintage source is not first-publication PIT certification or exact opening depth. Original12 target and effective filled interventions,42 active returns days,1pp/80% planning power, net return, risk, stress, PIT, capacity and future-confirmation gates are unchanged. Target states, event_blocks_v2 events, filled trades, active returns days and power have separate units. Descriptive full nine-account comparison continues after scientific-gate failure when legal and implementable. Five different complete candidates and economic review of every backtested attempt are the minimum delivery. The 609 days are fully exposed development evidence, never independent OOS.
