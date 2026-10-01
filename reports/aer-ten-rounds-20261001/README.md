@@ -2,7 +2,7 @@
 
 用户要求继续再来十轮自适应ETF研究，沿用上批每轮全新 gpt-6-sol / xhigh 子代理、独立worktree、严格串行与父核验后逐轮合main的安排。每轮至少5个不同候选完整同cohort比较，全部已回测候选逐项复盘；真实Base、本金50000及原科学门以中央合同为准。
 
-中央接手显示上批AER234已completed，下一新轮从235领取，无lease或pending。上一run为research-83106ab18190477b91e5c172c35b33a3。本批已完成并验收合入第4/10轮，后续按串行顺序继续；进展以每轮中央回执为准。
+中央接手显示上批AER234已completed，下一新轮从235领取，无lease或pending。上一run为research-83106ab18190477b91e5c172c35b33a3。本批已完成并验收合入第4/10轮；第5轮创建全新代理两次遇到线程数量上限，尚未领取新研究task。剩余6轮接续方式待用户选择，见[接续入口](continuation.md)及[派发失败回执](receipts/round-05-dispatch-limit.json)；未宣称十轮完成。
 
 临时worktree和父产物在NAS归档、异目录回读及后续引用核验后保全到D:/quant-research-cleanup/20261001/aer-ten-rounds，供用户自行删除。主仓库、长期来源及Round3历史依赖保留。
 
