@@ -1,0 +1,3 @@
+# 文书编辑守卫记录
+
+收尾源码检查时曾以错误的双反斜线锚点尝试查找finalize.py的换行写法，PowerShell守卫报finalize newline anchor missing并退出，未修改finalize.py、未执行任何候选目标或账户。随后直接读取真实字节，确认原源码三处各只有一个反斜线，Python字符串为正常换行，无需修复。新duration_transition.py已在此前写入，后续独立qa-duration-final扫描32文件及py_compile通过、duration-transition-07成功。工具原输出仍保留在会话，不虚构独立stderr文件或精确开始时钟。本记录只是后补事实说明，不新增经济尝试。
