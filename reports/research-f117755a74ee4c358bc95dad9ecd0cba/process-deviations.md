@@ -1,0 +1,21 @@
+# FIRE71 真实修订与过程限制
+
+收益前direction-draft-v1.md的04研发兑现与EMN54-05更正版核心重合，父和子按NAS原文核后撤回；零目标/账户，不计候选。替代为流通占比变化，使用实际原源/date/单位/精度端点核查，保留v1/v2原稿与source版本。
+
+首稿01持续性和03完全控制季节性的措辞撤回：01未去趋势金额顺序关联可能由趋势/水平状态产生，03同比仅减轻常规季节性。02扩张控制修为负三项同比扩张正部，与候选惩罚一致；同窄池/40%预算的旧公式控制不称原历史账户复建。04流通占比不叫自由流通，也不证明净融资或解禁卖出，送转/总股本/分类变化保留。它们均为目标和收益前纠正，旧原文不覆盖。
+
+source_audit_v1/v2与source-supplement/stdout保留空金额窗口的numpy标准差RuntimeWarning；空源不排名或填零，前两形成按冻结暖机规则实施。05新增实际配对方差条件，01拆开无需下行方差；源审计额外删除0。quarterly current-vintage最大日期/flag并列所需数值一致，但不构成首发PIT证明。
+
+收益前policy原3c3c07…方向审读版已由NAS逐SHA取回source-provenance/policy-before-metadata.py；最终6f171953…只补目标available_at与source_dates，冻结designs绑定，父只读核两版本。完整输入时点仍是形成日收盘，年度元数据不替代行情或季度/年度控制各自可用日。
+
+只读检索发生不存在路径/文件提示（包括误记旧backtesting目录和几份旧私有脚本名）；一次review补丁因整行匹配失败而未应用，随后仅加入明确的source-diagnostic证据引用。平台原工具输出保留在任务会话，未伪造为完整本地stderr回执。所有真正Python/CLI执行stdout/stderr使用本轮wrapper保留artifacts/stdout，候选计算错误或更正若发生须另登记原件，本说明不能代替实际失败账。
+
+原时钟接续不重置。stage按真实开始/结束，未覆盖的入口/命令间隔及CPU归属保持未知；stage包含时间不能相加为墙钟。成果NAS逐哈希回读后结案，归档/commit属于结束后的交付操作，不回填研究时间。不宣称零错误或长期效率/alpha改善。
+
+第三项只读book_checks曾在PowerShell误直接调用.py，命令无输出；随后查Win32_Process确认无对应Python worker，才经显式Python wrapper完成，实际核验回执为21通过。路径误读cash_account的kernel目录也保留工具原输出，实际代码在markets。未产生新账户、竞争恢复或计为额外候选。
+
+父原账审读指出第二项旧minimum_evidence将22日现金写成固定同一余额，且未区分原生提款日扣应付额阈值与固定8万元观察。原review/judgment不覆盖，reserve-v2以新身份关联；各22原生日对应23固定观察，现金随真实支付变化。只读复用原账户，关闭与原资格不变。第三项起生成器准确说明原生阈值，并列独立固定现金观察。
+
+review_inputs03初次错误从storage导入reference，ImportError使输入未生成；同一PowerShell顺序调用未检查前命令退出码，随后02更正/03登记各因缺judgment失败。三次stderr保留，未进入账户计算或生成中央复盘。改为study既有reference后逐步执行，每一步确认成功才继续。
+
+第四项登记后父指出raw close端点“逐值一致”容易误解为逐bit一致，按收益前源审计预定abs/rel 1e-6容差通过才是准确表述；close-tolerance-v2解释关联保留原review/judgment和审计SHA，经济结果/公式/目标/账户不变。同日两市值比的价格在代数上约掉，close用于总股数变化控制。

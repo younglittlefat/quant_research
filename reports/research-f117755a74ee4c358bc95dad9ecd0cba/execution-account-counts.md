@@ -1,0 +1,7 @@
+# FIRE71 实际账户与复用口径
+
+本轮130角色路径，110个campaign物理manifest与110个本campaign唯一identity。角色声明new/reused=110/20；105是五项非Base参与核验数，不能写成105个新算账户。
+
+原时钟account_result实际new事件111（110个campaign账户加1个代表验证），reused事件230（210个已完成条目checkpoint核验加20个本run复用）。checkpoint事件不能算节省计算或新增经济候选。首比较五Base标computed，此后四项各复用同五Base，identity集合与前驱FIRE70相同。本轮driver向OUT/campaign调用run_campaign，runner以该root/_accounts为RunStore；没有把前驱campaign目录作为本run cache导入。故报告为本run的五次Base新算事件，不是五个新认证Base，也不是1872参考重算。
+
+最新解释关联选择02 reserve-v2与04 close-tolerance-v2，130角色原生v2全期/新规则共260摘要通过，unknown资产分类和缺字段仍按原摘要保留，额外暴露映射只作研究解释；原解释、全部更正及其stdout均保全。前驱五Baseidentity核对及本轮详细计数见receipts/economic-summary-coverage.json、account-inventory.json，原账与长事件表在artifacts/NAS。
