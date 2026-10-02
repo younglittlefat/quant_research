@@ -1,0 +1,5 @@
+# closeout可变日志引用修复
+
+首个final-close退出1，尚未发表/completed。同一私有入口的诊断复现保存了真实requested refs，异常瞬间唯一变化ref为close-ref-diagnostic.stderr.txt：拟冻结空SHA e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855，当前53字节SHA 2019002b7ce722fd3f5376a8ab63cb917f7453a0648fe31a2048c9bc29c4ff1e，内容为closeout的第一条候选/对照检查进度日志。其余引用一致。原首次没有保存requestedrefs，诊断回执是对同入口的真实复现，不声称恢复原首次未保存的入参快照。
+
+最小私有修复排除本次仍写的close日志和session/timing/timing-links活流，保留全部旧失败日志及旧支持归档；没有修改公共内核、provider、参数、账户或session时钟。新增支持归档另目录/另SHA回读，完成后的close日志及操作链接以不可变快照单独归档/回读。原5项N/M/R与经济结论不变，未重新计算有效账户。

@@ -1,0 +1,7 @@
+# 02目标差异日及债输入精度说明
+
+原正式review/economic-review保留。对精确父只有5个target_active_days及5个event_blocks_v2目标事件，36次内部接受和36次实际主导切换并非36个新增有效事件；收益差来自少量延期配比日及其后费用/NAV传导，功效高不能支持广泛外推。526个活动收益日是完整账户的收益差日，费用/NAV延续会产生差异，不等于526个新增信号日。
+
+raw_formation.bond_core只描述继承Base当日输入。02在source-ready期将全部名义G分至MID/RED，未保留TEN核心；实际新规则段TEN −23.021元属同一起账的Base暖机遗留，其候选/父贡献差0，不称新债袖避险。
+
+原review SHA fb164e2fc49808ae4ffdb29ff43c1506be3cb91c50cdfd284b776fd615cbc8c4；target-probe SHA 5bd1774e2fdad733c8b05896b700c687b59a09c4432a81023603da3492fc7cef；机制审计 SHA cabdec2f9c2c53f4f7e3b5ee888a4b2b056a9e2c71e757a97cfe3f4ed7881b09。没有重算账户、没有修订冻结provider或原门。
