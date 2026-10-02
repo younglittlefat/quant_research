@@ -1,0 +1,9 @@
+# FIRE69 原生零账户条目关联
+
+父固定补丁fe549882cabff8b0ca7b4b9130e4283b52735090在本worktree cherry-pick为0cbe11f，仅三个公共交付/session文件与父fixture/说明；runner、金融账户引擎、经济公式/评价器/生产未改。父74个不同针对性测试及首个夹具误断失败原件保留，证据随固定提交；本子未重复账户或无关测试。
+
+FIRE唯一中央写者依父接续步骤核无lease/pending，以原mandate原样ledger.revise仅更新FIRE runtime，原/新mandate SHA完全相同；continue原69，started_at与原flow事实保持。原生replace_campaign_items关联旧02—05四个零workload项至已登记的新完整比较，封存旧目录全文件清单与NAS，不改旧01、计划、账号、失败或定义。实际中央关联回执见receipts/runtime-item-association.json与原stdout。
+
+关联不认证旧20股定义、不新增候选。局部Holm原家族5和新子集4声明原件保持，中央统计预算与已经观察的01收益/旧02—05目标不重置；不增加独立确认或改变任何正式资格。原ready=false诊断和失败stdout保留，关联后的ready仍须由新原生progress和closeout实测。
+
+等待补丁验证与接续的时间属于原task实际历时，没有回填或新启动时钟。全部自建阶段在最终closeout前按实际结束时刻关闭，原缺口保持未知。最终归档和结束stdout/计时另存，不能把父只读前检或本关联回执冒充最终结案。
