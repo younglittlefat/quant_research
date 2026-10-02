@@ -1,0 +1,68 @@
+# AER249 第5/10轮收益前最终方向草案v2
+
+五式采用1已有实施改进+4独立探索，均known-family variant。父已审读v1认可问题方向；本v2待最终审读后才生成候选目标或运行候选收益。AER247/248复杂规则多数胜Base仍输低换手强控制，增强固定机会成本必须保留的判断，削弱继续以窗口/阈值变体搜索的理由。
+
+硬约束：真实部署Base同609日/5万元空仓；44收益列Cov63风险封顶、maxgross1、100整手/最低5元；普通5bps/T+1、压力20bps/T+1、延迟5bps/T+2。原12目标/有效事件、42活动日、1pp80%功效、收益风险/Sharpe/PIT/开盘容量/未来252新观察保持。609日全已曝光。Base每日gross全1，未加资本或另设私有gross<=BaseG。
+
+来源层级为合同/收益44、报价42、交集36、全窗预核28，非资产许可缩至28或本式7直接代码。正式snapshot entries可用非价量来源，历史文档仅查证入口，精确source原合同和available_at继承。FX/shibor7天，treasury/valuation10天，shares至少20有效同日配对且10天；最新基础日期与发布时间分别查年龄，不用统一10天放宽。返回行数/不同底层日发布数/对齐状态日/形成目标日/原目标事件/有效成交/功效分母分列。
+
+共同ready：完整44收益63 finite、当日Base正权重及本式全部ETF observed63、本式ETF当日eligible，及本式上述源形成条件；不足所有机制控制回退同Base。首共同ready t0，之后每t0+20k相位；scheduled失败pending、下个ready补选且保持相位，回退保留内部状态。01首个估计权重不重估；matched保持旧rolling pending与参与声明。非价格来源截至23:59的保守可用时点合法，但供应商留存修订版并不证明首发PIT/完整历史修订，容量/未来确认仍缺。
+
+固定角色提前holding声明，动态需实际新买、持仓与轮选组核验；无序篮子变动与权重/主导变动分别计，不把排序交换当集合变化或独立事件。执行政策按最近3个实际成交日期反向小单冷却，非3连续会话；TEN正目标整手取零按实际openNAV/rawprice逐日核。90/10事前是合理可实现预算探索，仍不保证全部路径持有，不修改执行引擎/资本/门槛。
+
+1. 首个样本估计ERC权重固定（已有方向实施改进）。CN159919/TEN511260/GOLD518880，首个共同ready日以当时63Cov求原ERC正解x_i(Sx)_i=1/3、归一化为raw权重，只估一次并保持；每日完整44Cov63风险向下封顶仍变化，非固定份额买持，不预断言长期稳定、低换手或低费。matched精确重放AER248-01 information滚动ERC，每t0+20k或pending恢复重估：needed=这三ETF加当日Base正权重，63全44Cov、同共同ready/相位/pending/回退，与旧冻结provider同源重放目标逐值等价。matched保留CN/TEN/GOLD的new_trade要求，候选固定初始raw权重可holding；fixed原20CN/60TEN/20GOLD，ten全TEN，gold全GOLD，静态holding。AER248滚动ERC相对inversevol不稳且多输TEN，本式可证伪的是停止滚动估计是否在同风险约束下增加实现净收益而保持风险，不能只凭减少内部更新获支持。
+
+2. 同指数历史基准校准的大小盘估值配置（独立经济探索，known-family variant）。CN159919跟踪000300，MID159922跟踪000905；每指数取形成23:59 cutoff前已available的最后252个distinct underlying trade_date的positive finite PE_TTM（包含最新值），score=-log(最新PE/该252已知观测中位数)。最新基础日及发布年龄各<=10日，未使用2026全样本中位数。每t0+20k选择score较大者给10%，TEN90%，同分代码升序。matched固定CN10/TEN90，fixed CN5/MID5/TEN90，mid MID10/TEN90，ten全TEN。A19603 raw inversePE跨指数可比性弱且毛净均负，旧关闭只约束原精确定义；本式仍为已知估值variant。159922分拆后经济收益与单位沿现成总收益列及原生股数/现金分红处理，不将原价变化当投资收益；当前供应商修订版非完整首发PIT。动态CN/MID轮选有真实new_trade组检验，固定holding；不因事后较好的单资产、现金或整手效果宣称估值信息有效。
+
+3. 同沪深300双载体的已公布净值相对基差选择（独立经济探索，known-family variant）。载体159919和510300均沪深300经济敞口。每形成cutoff取两只NAV最新共同underlying trade_date，均available_at<=cutoff；至少20个已知有效同日配对观察，各nav与同日raw_close有限正数，最新基础日和两发布时间年龄各<=10日。premium=该underlying日raw_close/nav-1，每t0+20k选premium小者10%、TEN90%，同分代码升序。matched固定15991910/TEN90，other固定51030010/TEN90，fixed两载体各5/TEN90，ten全TEN，静态holding、候选真实新买和载体轮选检验。A19610原式已经按NAV底层日配价，普通+0.96pp、正毛主动但未过原科学门，本次不是修好旧错；经济区别是同一指数敞口内载体基差/费用/跟踪误差选择，不叠广泛趋势评分。迟报历史相对基差不等于当日折价或可执行套利，两只本窗无份额拆分，现金分红仍原生。若不能胜两个单腿/固定各半/TEN或换载体差额不足摩擦，则关闭本精确定义。
+
+4. 美国实际利率机会成本的黄金风险袖（独立经济探索，known-family variant）。treasury.y10_real是美国10年实际年利率百分数，可为负或零；cutoff前最近21个distinct underlying trade_date、available_at合法且有限的发布观测，最新基础日/发布<=10日。delta=最后值-倒数21值，单位百分点pp，不是百分比变化。每t0+20k仅delta<0时GOLD10/TEN90，否则TEN100。matched固定GOLD10/TEN90，gold全GOLD，ten全TEN；各自每日full44Cov风险封顶。GOLD动态new_trade、TEN核心holding，静态holding。A19604美国breakeven映射中国多实物族毛净负，本式特定黄金无息机会成本通道仍为known-family variant，黄金不是中国CPI代理；复制发布值到状态日不增加独立信息。若不胜无条件黄金预算/纯TEN或只靠现金与整手，则关闭实际利率条件实现。
+
+5. 人民币汇率代理剥离后的内地与港股相对趋势（独立经济探索，known-family variant）。CN159919/HK159920共同最后20个真实总收益会话（末端T、起点为这20收益之前的会话S），各sum(log1p(return))；在S自身23:59 cutoff取当时已知USDCNH最近positive mid_close，在T自身23:59 cutoff取当时已知最近值，每端点基础日及发布时间年龄各<=7日。FX=log(FX_T/FX_S)，比较CN20总收益log和与HK20和-FX；不拿T信息倒填S，长假两端仍固定为同ETF20收益区间。每t0+20k选高者10%、TEN90，同分代码升序。matched同端点未减FX的raw相对趋势，fixed CN5/HK5/TEN90，cn固定CN10/TEN90，hk固定HK10/TEN90，ten全TEN；静态holding，候选/matched真实new_trade组检验。单位CNH每USD，正log差为CNH贬值；仅HKD/CNY代理，非精确货币转换，异步报价仍存在，不称纯本币股票收益。A19607EURUSD/JPY地域映射与AER23805港股价量分歧是精确历史约束，本式是汇率/趋势known-family交叉variant，若不胜raw与两单腿/固定各半/TEN三情景则不归因汇率有效。
+
+当前来源能力v2：{"path": "D:\\git\\quant-research-aer-ten-20261002-05\\artifacts\\research-sessions\\research-41c5baf08bbc46178e128f78a08d5189\\selected-source-capability-v2.json", "sha256": "500bcc6f5546dc81b59a6c13922e47aa9de48ea4c723c9f33337227ee12cdd52"}
+历史原件：{"path": "D:\\git\\quant-research-aer-ten-20261002-05\\artifacts\\research-sessions\\research-41c5baf08bbc46178e128f78a08d5189\\history-readback.json", "sha256": "b24120bf94d2f6c8851a6bc656f2f3c6e3bcd4725fd54e57ca2853cdb2804d58"}；{"path": "D:\\git\\quant-research-aer-ten-20261002-05\\artifacts\\research-sessions\\research-41c5baf08bbc46178e128f78a08d5189\\legacy-history-readback.json", "sha256": "1936ce957c29ee90f1e30a02c9a0afcb9a32341105a2230eaa8d9740331ba1a3"}
+
+所有公式、来源、必要强控制、费用、停止与参与声明在目标/收益前冻结。第一项完整六项经济复盘交父阅读后再推进其余，至少5实质不同完整同cohort候选，所有有账100%经济复盘；零账户探针/修复/控制/情景不凑N。真实部署历史等价性缺口不冒称修复。
+
+## 精确历史SHA
+- reports\research-cb04ee0ae48d4e2ea13f89a3bfd4b04a\candidates\AER247-01\review.md SHA 8ce631d35d4abe4a19479d06bce0c7be1ef82fbc8b7af53f625b0e29f74e619f
+- reports\research-cb04ee0ae48d4e2ea13f89a3bfd4b04a\candidates\AER247-02\review.md SHA d71acee3c98e9b60446cd8f86f1c9fa1d6d468b0ce12a93e862f1aff38a6b6fe
+- reports\research-cb04ee0ae48d4e2ea13f89a3bfd4b04a\candidates\AER247-03\review.md SHA 49db9992eef2ae1e2652b89154c5b4cfa8be9c03efdcea8709dcc34873d9ac52
+- reports\research-cb04ee0ae48d4e2ea13f89a3bfd4b04a\candidates\AER247-06\review.md SHA a790a6664b4f60169ae00c3267445844a934fd0feb1fc765bb778194a13b0859
+- reports\research-cb04ee0ae48d4e2ea13f89a3bfd4b04a\candidates\AER247-07\review.md SHA 66c9150182ef33268fc0a4495ca663c1add1a379c76fdf67d0df1ecb7788b118
+- reports\research-cb04ee0ae48d4e2ea13f89a3bfd4b04a\README.md SHA b847b23ab8beb91faaa2a0e3e32015d877a2740b90336f5cd9db159ad8364d8b
+- reports\research-cb04ee0ae48d4e2ea13f89a3bfd4b04a\plan.md SHA 795314f5d96c327c0442f941697887a0a1c5964b609e15ae2448906365f8f907
+- tools\research\research-cb04ee0ae48d4e2ea13f89a3bfd4b04a\provider.py SHA 8e5832497ade53e975dbaa991944d8340fe6f1e393f10f457c2bd02525fa0aac
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\candidates\AER248-01\review.md SHA 21771d25be3eaa280849c055e9eb7b6546feaccd56cdc9671ce8b60b4440f3d4
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\candidates\AER248-02\review.md SHA 04cc2399c4d671d4f3e7671410e800bc1aa84dfdac277d4f0982b223177552d7
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\candidates\AER248-03\review.md SHA 9b6aaf2af1b922d4aa87408e84b28d49a422231271a9b36f37b024aa60ff27fd
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\candidates\AER248-04\review.md SHA 7517654553f6578817b5f66b9d54c537f7997150375b975efe3fc0f8deb97d71
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\candidates\AER248-05\review.md SHA b7b44fe2b0ea8b2440cc2ddf2c7bba2a65a32c8e727f32a6776507111fa1c6d2
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\candidates\AER248-01\erc-implementation-addendum.md SHA 9013e6783a5c6f587e3789aa7685cc9ec81b882d49b07721e7b0291e0ec51f24
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\candidates\AER248-01\hypothesis-addendum.md SHA b534017976bdedffa154ea4a1961d6a8028965cf49faa24c64f8667b049cb2a4
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\candidates\AER248-02\hypothesis-addendum.md SHA 245b138f1cf02150108a8744292a499fc18ae1d94924ad08c70978565d19cbe0
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\candidates\AER248-02\industry-implementation-addendum.md SHA 62e7426e7647f1144ff2a3dd93ba2da6c6b8c89862dac32799c5b570c0223f6d
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\candidates\AER248-02\selection-count-addendum-v2.md SHA 10f94dc5c327854dfb3dfd938731dc4a98690a2da9e34bfbd9817746492b54fb
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\candidates\AER248-03\hypothesis-addendum.md SHA e03e652631128116f9e60316b0b319aa8813e6dc9ec3904a9d1a0f1030e56bdd
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\candidates\AER248-03\industry-implementation-addendum.md SHA 7454336f179f3850486dacf452a45e1766af9f999b08ecc0c7c2ae632c556200
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\candidates\AER248-03\selection-count-addendum-v2.md SHA 98e36b52202b2997d7ef05763bc9f79688116551ff5317e5644e8a4ccb8f50f7
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\candidates\AER248-04\hypothesis-addendum.md SHA 6a33850371f0389fc47a10a6568af372b7abc1db9002ff3e5160d4551b6f1707
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\candidates\AER248-04\required-leg-zero-holding-addendum.md SHA a87f466747e4d0589e2f0fcaed501083a0e3aa5ebc6013fb47b0ffadc62939b5
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\candidates\AER248-05\hypothesis-addendum.md SHA 39dba3c4da1e48125acbde4e69be3ea1c0ee0ac45be1c73f6e98c750fdc3cfb9
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\candidates\AER248-05\required-leg-zero-holding-addendum.md SHA 3d32c8b5c4d295ce2fbdfdebf5aad7323f969ef7361112df5d84dfd66888d81d
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\README.md SHA f9412c80492fb2ccfab83cefb76179306de45a12b40485f815f8a406e018fc8c
+- reports\research-e87a2cf51dde4757a8f79d6aca273019\plan.md SHA 033a918ae3cbe41cd7a2377bedb53a2d46656641fc769af87349728ca2689e47
+- tools\research\research-e87a2cf51dde4757a8f79d6aca273019\provider.py SHA 87e66f1dfa3a60ac783573342cb5a4ac8bfc8b0a1eb1bb10d11625b7c60bb27f
+- tools\research\research-cb04ee0ae48d4e2ea13f89a3bfd4b04a\provider-extra.py SHA 1d4ae6665ebc9aaeaba8c54ec75b852f5a43f6688f86c59c51a9b04580a5d35d
+- tools\research\research-e87a2cf51dde4757a8f79d6aca273019\provider-v3.py SHA e93d3c1f0f6557d29ff5d15964b72c5ba54ceed145ddd951f6f266cef46d6ff5
+- reports\aer-ten-rounds-20261002\README.md SHA f5c37712842a55cef838eedfcaf04fb401e80407781f036db49132c764fea722
+- docs\adaptive-etf-funding-development.md SHA dc9c7c22e13711b9d4f4fd9b856d1a6adef52259a18355abcf6c9ee4533e8c74
+- docs\adaptive-etf-efficiency-new-round.md SHA 95e451bae453e2368802246cbb69ba7f929431b722eace2d48b47f896dc77d13
+- reports/second-pass-v1/items/A196-03.md SHA ca770636fc69dc596d66e5d61cff2062adf08964e96620ee6fab68df6e3640e1
+- reports/second-pass-v1/items/A196-04.md SHA 34d309a7ae48a004482b7947a65e7cb9e5aab3e730c3319130997afe819507af
+- reports/second-pass-v1/items/A196-07.md SHA f5b87d2153c319c538eeeb53068217a76dd39cb202b3639b835c0d19b9c38829
+- reports/second-pass-v1/items/A196-10.md SHA 388ce7f15fff8b243eaeecc4f84ce3d24b7092e967e08b8bdd50c3abd3cc49d6
+- src/quant_research/lanes/etf.py SHA 7e7f361ab9a7a22ed1fcda47032367749348fecd6be7b467bd7763d61afd19cf
+- src/quant_research/lanes/definitions.py SHA 894eb97bb73b844ec52648afbd4c2b06c26e6c18529fc6b98c9db47e716e4a55
+
