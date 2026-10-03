@@ -184,6 +184,114 @@ def unexecuted_campaign_files(root):
     return files
 
 
+def unexecuted_item_files(plan_ref, body, item_ids):
+    """Seal the original run while proving only the named items have no workload."""
+    path = Path(plan_ref['path']).resolve(); root = path.parent.parent
+    require(root.is_dir() and path.is_file(), 'item replacement needs the original run directory')
+    plan = read_json(path); plan_id = canonical_hash(plan)
+    selected = set(item_ids)
+    specs = {s['item_id']: s for s in body.get('comparisons', []) if s.get('campaign_id') == plan_id}
+    require(not selected.intersection(specs), 'item replacement cannot discard a registered workload')
+    accounts = {a['account_id'] for spec in specs.values() for a in spec['accounts'].values()}
+    files = {}
+    for member in sorted(root.rglob('*')):
+        require(member.resolve().is_relative_to(root), 'item replacement evidence escapes original run')
+        parts = member.relative_to(root).parts
+        require(not (len(parts) >= 3 and parts[:2] == (plan['lane'], 'items') and parts[2] in selected),
+                'item replacement cannot discard an original item directory')
+        if len(parts) >= 3 and parts[:2] == ('_accounts', 'accounts'):
+            require(parts[2] in accounts, 'item replacement cannot discard an unregistered account')
+        if member.is_dir() or member == root/'artifact_bundle.json': continue
+        if member.name == 'workload.json':
+            require(len(parts) == 4 and parts[:2] == (plan['lane'], 'items') and
+                    parts[2] in specs and specs[parts[2]]['workload_ref'] ==
+                    {'path': str(member.resolve()), 'sha256': file_hash(member)},
+                    'item replacement cannot discard an unregistered workload')
+        files[member.relative_to(root).as_posix()] = {'path': str(member.resolve()), 'sha256': file_hash(member)}
+    return files
+
+
+def validate_item_replacement(row, body, state, workspace):
+    """A zero-workload item may be replaced; this never certifies its old definition."""
+    registered = {r['plan_ref']['sha256']: r for r in body.get('campaigns', [])}
+    old_ref, new_ref, ids = row['old_plan_ref'], row['new_plan_ref'], row['item_ids']
+    require(isinstance(ids, list) and ids and all(isinstance(item, str) for item in ids) and
+            ids == sorted(set(ids)), 'item replacement needs distinct named items')
+    require(old_ref['sha256'] != new_ref['sha256'] and
+            registered.get(old_ref['sha256'], {}).get('plan_ref') == old_ref and
+            registered.get(new_ref['sha256'], {}).get('plan_ref') == new_ref,
+            'item replacement needs two distinct registered plans')
+    old = read_json(verify_ref(old_ref, workspace)); new = read_json(verify_ref(new_ref, workspace))
+    old_id, new_id = canonical_hash(old), canonical_hash(new)
+    old_items = {item['item_id']: item for item in old['experiments']}
+    new_items = {item['item_id']: item for item in new['experiments']}
+    require(set(ids) <= old_items.keys() and set(ids) <= new_items.keys(),
+            'replacement items must occur in both frozen plans')
+    require(not set(ids).intersection(registered[old_ref['sha256']].get('trial_ids', {})) and
+            not any(s.get('campaign_id') == old_id and s.get('item_id') in ids for s in body.get('comparisons', [])),
+            'item replacement cannot discard a registered workload or trial')
+    # A registered successor workload precludes cycles: it can never itself be
+    # the unexecuted side of this operation. Its completeness is checked by progress.
+    require(all(sum(s.get('campaign_id') == new_id and s.get('item_id') == item
+                    for s in body.get('comparisons', [])) == 1 for item in ids),
+            'item replacement needs each registered successor workload')
+    for key in ('lane', 'round_number', 'initial_cash', 'roles', 'account_jobs',
+                'target_directions', 'comparison_protocol', 'delivery_contract'):
+        require(old.get(key) == new.get(key), 'item replacement changes cohort, Base or execution terms', field=key)
+    require(old.get('comparison_protocol') == 'descriptive_comparison_v1', 'item replacement needs native delivery protocol')
+    verify_contract(state, old); verify_contract(state, new)
+    require(all(old['strategy_keys'][item] == new['strategy_keys'][item] for item in ids),
+            'item replacement changes candidate lineage')
+    # Native plans declare the local experiment count. A subset has a smaller
+    # count, but the original family and central statistical budget stay recorded.
+    require(all(plan['statistical_plan']['holm_family'] == len(plan['experiments']) for plan in (old, new)) and
+            {k:v for k,v in old['statistical_plan'].items() if k != 'holm_family'} ==
+            {k:v for k,v in new['statistical_plan'].items() if k != 'holm_family'},
+            'item replacement changes statistical rules')
+    proof = read_json(verify_ref(row['unexecuted_ref'], workspace)); root = Path(proof['root'])
+    require(proof.get('schema') == 1 and proof.get('item_ids') == ids and
+            root == Path(old_ref['path']).resolve().parent.parent,
+            'item replacement proof belongs to another run or items')
+    require(proof['files'].get(old['lane']+'/plan.json') == old_ref,
+            'item replacement lacks original plan evidence')
+    summary_ref = proof['files'].get(old['lane']+'/delivery-summary.json')
+    require(summary_ref, 'item replacement lacks original delivery summary')
+    refs = [old_ref, new_ref, row['reason_ref'], row['unexecuted_ref']]
+    accounts = {a['account_id'] for s in body.get('comparisons', []) if s.get('campaign_id') == old_id
+                for a in s['accounts'].values()}
+    for name, ref in proof['files'].items():
+        member = (root/name).resolve(); parts = Path(name).parts
+        require(member.is_relative_to(root) and str(member) == ref['path'],
+                'item replacement proof escapes original run')
+        require(not (len(parts) >= 3 and parts[:2] == (old['lane'], 'items') and parts[2] in ids),
+                'item replacement proof contains a replaced workload')
+        require(not (len(parts) >= 3 and parts[:2] == ('_accounts', 'accounts') and parts[2] not in accounts),
+                'item replacement proof contains an unregistered account')
+        refs.append(ref)
+    summary = read_json(verify_ref(summary_ref, workspace))
+    statuses = {item['item_id']: item for item in summary.get('items', [])}
+    require(summary.get('planned') == len(old_items) and statuses.keys() == old_items.keys() and
+            all(statuses[item].get('status') == 'not_delivered' and not statuses[item].get('result_path') for item in ids),
+            'item replacement lacks original not-delivered status')
+    # Economic definitions may be corrected before their accounts, so preserve
+    # every explicitly referenced old/new policy source rather than claiming equivalence.
+    def policy_refs(value):
+        if isinstance(value, dict):
+            if 'path' in value and 'sha256' in value:
+                refs.append(value)
+            else:
+                for child in value.values(): policy_refs(child)
+        elif isinstance(value, list):
+            for child in value: policy_refs(child)
+    for plan in (old, new): policy_refs(plan.get('research_policy'))
+    refs = list({(ref['path'], ref['sha256']): ref for ref in refs}.values())
+    for ref in refs: verify_ref(ref, workspace)
+    if root.exists():
+        require(unexecuted_item_files(old_ref, body, ids) == proof['files'],
+                'original campaign changed after item replacement evidence was frozen')
+    return old_id, new_id, ids, refs
+
+
 def validate_repair(row, body, state, workspace):
     """Revalidate a narrow pre-account repair using frozen originals, including CAS."""
     registered = {r['plan_ref']['sha256']: r for r in body.get('campaigns', [])}

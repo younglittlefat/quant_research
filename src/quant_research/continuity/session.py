@@ -477,6 +477,39 @@ def link_campaign_repair(ledger, *, old_plan_ref, new_plan_ref, failure_ref, rea
     return row
 
 
+def replace_campaign_items(ledger, *, old_plan_ref, new_plan_ref, item_ids, reason_ref, reason):
+    """Associate unstarted items with replacement workloads without deleting plans."""
+    from .campaign_delivery import unexecuted_item_files, validate_item_replacement
+    from ..adapters.storage import RunStore
+    state = ledger.status()['state']; body, path, revision = load_session(ledger, state=state)
+    require(body['status'] == 'active' and body['scope'] == 'research' and isinstance(reason, str) and reason.strip(),
+            'item replacement needs an active research task and explanation')
+    require(isinstance(item_ids, list) and item_ids and all(isinstance(item, str) for item in item_ids) and
+            len(set(item_ids)) == len(item_ids), 'item replacement needs distinct named items')
+    row = {'old_plan_ref': old_plan_ref, 'new_plan_ref': new_plan_ref, 'item_ids': sorted(item_ids),
+           'reason_ref': reason_ref, 'reason': reason}
+    for previous in body.get('campaign_item_replacements', []):
+        if previous['old_plan_ref'] == old_plan_ref and set(previous['item_ids']).intersection(item_ids):
+            require({k:v for k,v in previous.items() if k != 'unexecuted_ref'} == row,
+                    'campaign items already have a different replacement or evidence')
+            validate_item_replacement(previous, body, state, ledger.workspace)
+            return previous
+    require(not any(repair['old_plan_ref'] == old_plan_ref for repair in body.get('campaign_repairs', [])),
+            'campaign already has a whole-campaign repair')
+    proof = {'schema': 1, 'root': str(Path(old_plan_ref['path']).resolve().parent.parent),
+             'item_ids': row['item_ids'], 'files': unexecuted_item_files(old_plan_ref, body, item_ids)}
+    proof_path = path.parent/'campaign-item-replacements'/(canonical_hash(proof)+'.json')
+    RunStore(proof_path.parent).freeze(proof_path.name, proof)
+    row['unexecuted_ref'] = reference(proof_path)
+    _, _, _, refs = validate_item_replacement(row, body, state, ledger.workspace)
+    if getattr(ledger, 'store', None):
+        ledger.store.archive_evidence(refs, ledger.workspace)
+        ledger.store.resolve_many(ref['sha256'] for ref in refs)
+    body.setdefault('campaign_item_replacements', []).append(row)
+    _save(ledger, body, path, expected=revision)
+    return row
+
+
 def task_progress(ledger):
     from .delivery import progress
     state = ledger.status()['state']; body, _, _ = load_session(ledger, state=state)

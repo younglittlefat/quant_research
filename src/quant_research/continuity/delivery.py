@@ -380,6 +380,15 @@ def progress(body, state, workspace, *, store=None):
         require(old_id not in repair_successors, 'campaign repair has multiple successors')
         repair_successors[old_id] = new_id
         evidence.extend(refs)
+    item_successors = {}
+    for replacement in body.get('campaign_item_replacements', []):
+        from .campaign_delivery import validate_item_replacement
+        old_id, new_id, item_ids, refs = validate_item_replacement(replacement, body, state, workspace)
+        require(old_id not in repair_successors, 'campaign has both whole and item replacements')
+        for item_id in item_ids:
+            require((old_id, item_id) not in item_successors, 'campaign item has multiple replacements')
+            item_successors[old_id, item_id] = new_id
+        evidence.extend(refs)
     for registered in body.get('campaigns', []):
         plan = read_json(verify_ref(registered['plan_ref'], workspace))
         # Legacy trial links remain readable; new native items use their own
@@ -387,7 +396,8 @@ def progress(body, state, workspace, *, store=None):
         linked = registered.get('trial_ids', {})
         for item in plan['experiments']:
             native = any(row.get('campaign_id') == canonical_hash(plan) and row.get('item_id') == item['item_id'] for row in rows)
-            repaired = any(row.get('campaign_id') == repair_successors.get(canonical_hash(plan)) and
+            successor = item_successors.get((canonical_hash(plan), item['item_id']), repair_successors.get(canonical_hash(plan)))
+            repaired = any(row.get('campaign_id') == successor and
                            row.get('item_id') == item['item_id'] and row['comparable'] for row in rows)
             if not native and not repaired and linked.get(item['item_id']) not in known_trials:
                 incomplete_campaigns.append({'campaign_item':item['item_id'],
