@@ -1,0 +1,9 @@
+# FIRE78结案引用修复补充
+
+首轮原生closeout在候选与参考账户检查后失败：FIRE78-04的原经济复盘与更正版分别登记了同一`judgment.json`路径的两个SHA，本地文件已被更正版覆盖。最终进度5/5/5并不豁免结案对全部历史证据的严格校验。父最初提出可变progress投影的排查假设，经实际逐引用诊断发现冲突文件后撤回；不存在该假设已经被证实的主张。
+
+诊断扫描22544条引用，唯一内容冲突为该判断文件。旧版SHA为`e5a19a5e35bb535b6571e35c96d785f1d05a1f7c0250cf751e44cd094d738d42`，新版为`fbb15bca98906bbd29f777f8923180f81945c34fdd099ed2c8a2720dd681effa`。26条本地不存在的历史引用另由原生NAS路径按各自SHA回读，不能与内容冲突混称原件缺失。
+
+修复保全两版独立文件和NAS对象，把冲突的同名本地投影移出该路径；原登记的路径、SHA及两版public economic-review/delivery字节不改写。原生`verify_ref`对不存在的本地投影按精确NAS SHA取回，两个历史版本均实际通过同一严格校验。当前有效复盘仍是04的`review-v2.md`，不重登或改写其经济判断。私有后续writer/summary改读明确版本名，原helper和失败stdout/stderr保留；公共校验、策略源、目标和账户均未修改或重跑。
+
+子修复回执见[原件](../research-9e612f98ed274f5db0bd9bc6ecc9b501/receipts/closeout-projection-repair.json)，父独立回读见`receipts/round-10/closeout-repair-check.json`。诊断首次因误读已省略的`evidence_refs`键而失败，原stderr保留；实际新修复阶段从当时时刻记录，此前未覆盖时间不回填。最终是否结案、原时钟及稳定封存仍以本轮原生closeout与父acceptance回执为准，不能因修复完成而提前宣称整个交付完成。
