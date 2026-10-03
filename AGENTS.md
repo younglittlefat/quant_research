@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+2026-10-02 用户授权再开展自适应ETF10轮：每轮全新GPT-6.1-sol/xhigh子代理、独立D盘worktree、严格串行；父在目标/收益前审读方向，依据真实历史、来源、经济逻辑和强控制纠正，逐轮原账验收后合main及D盘保全。此模型选择覆盖较早skill默认值，仅本批新代理按新模型，历史记录保持。当前批次reports/aer-ten-rounds-20261002/README.md；从上一completed AER244接续，新task轮号从中央领取。每轮至少5不同完整候选、全部已回测候选复盘；不以修复/控制/预筛凑数。生产、原Base/本金/科学门及未来确认保持，父不与子并行回测。
+
 2026-10-02 FIRE续研十轮FIRE59—FIRE68已完成：十位全新gpt-6-sol / xhigh子代理各自新worktree严格串行，共50完整候选、50次完整比较、50已回测候选全部经济复盘；父核1150角色情景原账双期摘要与NAS，迁移后900非Base角色情景参与核验通过，正式替代和新认证Base为0。100万元、1872长期参考继承和旧参考重算0保持。最高普通年化10.728%仍低于真实Base16.643%；6候选净实付提款覆盖高于Base，但最高提款含已付财富仍低于Base，历史局部优势不构成独立确认。父在收益前纠正重复机制、来源单位/时点、提款储备、直接控制及同分规则；来源/收尾脚本失败、关联更正、Base角色模板残留和计时未知均保留，不称零错误。十task均completed，无lease/pending，下一获授权新研究从中央领取task69。十研究worktree已整体保全至D:/quant-research-cleanup/20261001/fire-ten-rounds-b；父汇总保全与最终main状态见reports/fire-ten-rounds-20261001-b/{README.md,comparison-overview.md,completion.json,housekeeping.json}。其他lane、共享历史依赖、生产和原科学门保持，不是工程Round12。
 
 2026-10-01 自适应ETF十轮AER235—AER244已完成：十位全新gpt-6-sol / xhigh子代理各自新worktree严格串行，共50完整候选、51已回测候选全部经济复盘，53次有账户比较尝试；父核470角色原账双期摘要及NAS通过，正式替代和新认证Base为0。5万元本金、真实44ETF Base和原科学门保持。51次完整比较中10次普通年化高于Base、4次三情景均高于Base；最高普通2.347%仍低于其固定十年债控制2.912%。失败、关联修复、更正、收益后补证及计时未知保留，不称零错误。十研究worktree均保全至D:/quant-research-cleanup/20261001/aer-ten-rounds，父产物归档与最终时钟见reports/aer-ten-rounds-20261001/{README.md,completion.json,housekeeping.json}。十task均completed、无lease/pending；本批授权已履行，未来新授权从中央领取新轮，不continue已结案任务。本次未移动并行FIRE工作区或共享历史依赖，生产与长期模型规则不变，不是工程Round12。

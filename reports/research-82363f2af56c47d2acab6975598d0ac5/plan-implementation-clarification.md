@@ -1,0 +1,1 @@
+父已收益前通过v2。旧草案N5/M=R6是错误预期：三个集合均按中央candidate/formula/provider去重，以真实回执为准；同05仅增必要比较不增N。公共原描述性evaluation严格三个角色，故使用两comparison，不改公共框架；05信息provider、公式、key不改。02六行业均动态new_trade，TEN holding；本次matched目标精确重放旧AER240-04，参与声明同新六行业new_trade，不把旧父全部holding当本轮动态资格。zero variance数值容忍为1e-28，score同inf直接同分。原v1/v2字节保留。
