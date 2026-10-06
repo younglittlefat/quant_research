@@ -206,6 +206,9 @@ def test_historical_admission_retains_closed_definition_and_rejects_retuning(tmp
           'period_plan_ref':reference(tmp_path/'supplement.json')}
     admitted=supplement_admission([design],body,tmp_path)
     assert admitted['definitions']=={'original':cid} and not admitted['deployment_allowed']
+    # Native Experiment.to_dict preserves tuples; JSON archives encode lists.
+    # The entire serialized definition, including source order, remains exact.
+    assert supplement_admission([{**design,'sources':tuple(design['sources'])}],body,tmp_path)==admitted
     assert read_json(inv)['strategies'][0]['decision']=='close_exact_design'
     with pytest.raises(EvidenceError,match='absent from complete frozen inventory'):
         supplement_admission([{**design,'formula':'new tuned formula'}],body,tmp_path)

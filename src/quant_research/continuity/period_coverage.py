@@ -102,7 +102,7 @@ def supplement_admission(designs, body, workspace):
         row = entries[cid]
         originals = [r['experiment'] for r in row.get('records', []) if r.get('experiment')]
         if row.get('experiment'): originals.append(row['experiment'])
-        require(any(design == original for original in originals),
+        require(any(canonical_hash(design) == canonical_hash(original) for original in originals),
                 'supplement must retain the entire original frozen experiment', item=design['item_id'])
         admitted[design['item_id']] = cid
     return {'schema':'archived_definition_supplement_v1','period_plan_ref':body['period_plan_ref'],
@@ -222,6 +222,12 @@ def analyze(tables, identity, plan):
             if c in part: row['flow_totals'][c] = float(part[c].sum())
         for c in ('nav_cny', 'nav', 'cash_cny', 'receivable_cny', 'reserve_cny', 'total_wealth_cny'):
             if c in part: row['ending_balances'][c] = float(part[c].iloc[-1])
+        # FSTA daily cost is a return fraction. Its signed-fill ledger carries
+        # the actual CNY cost; retain that unit instead of summing the fraction.
+        if 'trade_ledger' in tables and 'cost' in tables['trade_ledger']:
+            native_orders = tables['trade_ledger']
+            selected = native_orders.loc[pd.to_datetime(native_orders.trade_date).isin(ix)]
+            row['flow_totals']['native_order_cost_cny'] = float(selected.cost.sum())
         # FIRE paid cash is held separately from ex-date entitlements.
         actions = tables.get('corporate_actions')
         if actions is not None and {'trade_date','phase','cash'} <= set(actions):
