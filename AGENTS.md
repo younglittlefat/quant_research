@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+2026-10-06本批FIRE研究收益前最小范围修订已写中央sequence104：候选assets仅增加518880.SH。父依据用户十轮完整组合目标、旧Base贡献及真实原生行情/ADV/整手证据作研究实施决定；用户未指定黄金，不改生产。60会话、百万本金、1872原参考、统计曝光和原科学门保持。FIRE79沿用原run/时钟并原生复核已继承参考，旧参考不重算。具体授权依据与旧/新合同见reports/fire-ten-rounds-20261006/gold-scope-decision.md及receipts/gold-scope-revision.json。此条更新下方本批“未修订前”的入场状态。
+
 2026-10-06 用户授权FIRE再研究十轮：每轮全新GPT-6.1-sol/xhigh子代理、独立D盘worktree、严格串行；目标争取年化与风险优于当前每日部署Base，父在目标/收益前审读纠正方向，逐轮原账及全部经济复盘验收后合main，NAS归档异目录回读后D盘保全临时文件。每轮至少五不同完整候选，全部已回测复盘；不以控制/修复/预筛凑数。先解释Base资产与阶段贡献，改善研究范围与目标对应；原合同未正式修订前不扩资产/频率，百万本金、真实Base、1872参考、生产与原科学门保持。本批reports/fire-ten-rounds-20261006/README.md；从已completed FIRE78后中央领取新task，普通旧授权已完成状态不构成阻止本批。本批止于十轮。
 
 2026-10-03 自适应ETF再续十轮AER245—AER254已完成：十位全新GPT-6.1-sol/xhigh子代理各自新worktree严格串行，50不同完整候选、50次完整比较及100%经济复盘；父核858角色与情景原账、双期摘要及NAS，正式替代和新认证Base为0。普通年化15项胜真实Base，12项三情景均胜Base；最高普通3.408%（AER253-04），三情景3.408/2.837/3.704%，波动2.026/2.075/1.971%、回撤−3.133/−3.895/−2.495%。该项三景胜所有冻结参照，但对matched仅5有效事件、普通功效48.929%、2023反输且fixed回撤更小，保留有限线索。原5万元、44ETF Base、科学门、生产及未来确认保持。来源/窗口/直接控制/整手边界纠正、失败及计时未知均保留；第10轮01资本零账户不计候选，完成项为02—06。十task均completed、无lease/pending，十工作区已保全至D:/quant-research-cleanup/20261002/aer-ten-rounds；本批授权已履行，未来新授权从中央领取新task，不自动开第11轮。父汇总及最终保全见reports/aer-ten-rounds-20261002/{README.md,comparison-overview.md,completion.json,housekeeping.json}。保留其他lane与R3依赖，不是工程Round12。
