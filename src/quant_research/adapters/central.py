@@ -194,11 +194,27 @@ class CentralStore:
                 'uri':f'bt-archive://quant_research/sha256/{digest[:2]}/{digest[2:4]}/{digest}'}
 
     def register_objects(self, objects):
+        objects = list(objects)
+        identities = {}
+        for item in objects:
+            identity = (item['byte_size'], item['uri'])
+            check(item['sha256'] not in identities or identities[item['sha256']] == identity,
+                  'object catalog conflict')
+            identities[item['sha256']] = identity
+        if not identities:
+            return
         with self.connection() as con, con.cursor() as c:
+            entries = list(identities.items())
+            for offset in range(0, len(entries), 500):
+                chunk = entries[offset:offset+500]
+                values = tuple(value for digest, identity in chunk for value in (digest, *identity))
+                self.catalog_query(c, f'INSERT IGNORE INTO {self.prefix}object VALUES '+
+                                   ','.join(['(%s,%s,%s)']*len(chunk)), values)
+                self.catalog_query(c, f'SELECT sha256,byte_size,uri FROM {self.prefix}object WHERE sha256 IN ('+
+                                   ','.join(['%s']*len(chunk))+')', tuple(digest for digest, _ in chunk))
+                observed = {digest:(size,uri) for digest,size,uri in c.fetchall()}
+                check(observed == dict(chunk), 'object catalog conflict')
             for item in objects:
-                self.catalog_query(c, f'INSERT IGNORE INTO {self.prefix}object VALUES (%s,%s,%s)', (item['sha256'],item['byte_size'],item['uri']))
-                self.catalog_query(c, f'SELECT byte_size,uri FROM {self.prefix}object WHERE sha256=%s', (item['sha256'],))
-                check(c.fetchone() == (item['byte_size'],item['uri']), 'object catalog conflict')
                 for source in item.get('sources',[]):
                     key = hashlib.sha256(source.encode('utf-8')).hexdigest()
                     c.execute(f'INSERT IGNORE INTO {self.prefix}source VALUES (%s,%s,%s)',(key,item['sha256'],source))

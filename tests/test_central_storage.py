@@ -101,6 +101,23 @@ def test_mysql_round8_session_lookup_and_batch_archive(mysql_store, tmp_path):
         assert store.resolve(ref['sha256']).read_bytes() == Path(ref['path']).read_bytes()
 
 
+def test_mysql_large_object_batch_is_exact_idempotent_and_rolls_back_conflicts(mysql_store):
+    store=mysql_store
+    objects=[{'sha256':canonical_hash({'fixture_object':i}),'byte_size':i,'uri':'fixture:'+str(i)} for i in range(1003)]
+    before=store.measurements['catalog_queries'];store.register_objects(objects)
+    assert store.measurements['catalog_queries']-before==6
+    store.register_objects(objects)
+    with store.connection() as con,con.cursor() as cursor:
+        cursor.execute(f'SELECT sha256,byte_size,uri FROM {store.prefix}object')
+        assert set(cursor.fetchall())=={(r['sha256'],r['byte_size'],r['uri']) for r in objects}
+    new={'sha256':canonical_hash({'new_fixture':True}),'byte_size':2,'uri':'fixture:new'}
+    with pytest.raises(EvidenceError,match='object catalog conflict'):
+        store.register_objects([new,{**objects[0],'byte_size':-1}])
+    with store.connection() as con,con.cursor() as cursor:
+        cursor.execute(f'SELECT COUNT(*) FROM {store.prefix}object')
+        assert cursor.fetchone()[0]==len(objects)
+
+
 def test_task_document_search_keeps_failed_versions_and_literal_identifiers(mysql_store):
     store=mysql_store
     def doc(digest, status):
