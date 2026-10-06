@@ -568,6 +568,43 @@ def record_period_plan(ledger, *, plan_ref):
     return {'period_plan_ref':plan_ref, 'status':'frozen'}
 
 
+def record_definition_bindings(ledger, *, binding_ref):
+    """Append recovered legacy definitions before their economic registration."""
+    from .period_coverage import load_plan, definition_bindings
+    from .delivery import candidate_identity
+    state = ledger.status()['state']; body, path, revision = load_session(ledger, state=state)
+    require(body['status'] == 'active' and body['scope'] == 'historical_supplement' and
+            body.get('period_plan_ref'), 'active frozen historical supplement required')
+    require(not state.get('lease') and
+            not any(t['status'] in ('planned','retryable','running') for t in state['trials'].values()),
+            'resolve lane execution before binding recovered definitions')
+    plan, refs = load_plan(body['period_plan_ref'], ledger.workspace,
+                         lane=body['lane'], started_at=body['started_at'])
+    old_aliases, _ = definition_bindings(body, plan, ledger.workspace)
+    previous = body.get('historical_definition_bindings', [])
+    if any(row['binding_ref'] == binding_ref for row in previous):
+        return {'binding_ref':binding_ref, 'status':'frozen'}
+    row = {'binding_ref':binding_ref, 'recorded_at':datetime.now(timezone.utc).isoformat()}
+    proposed = {**body, 'historical_definition_bindings':[*previous, row]}
+    aliases, binding_refs = definition_bindings(proposed, plan, ledger.workspace)
+    new_ids = set(aliases)-set(old_aliases)
+    affected = new_ids | {aliases[cid]['inventory_candidate_id'] for cid in new_ids}
+    registered = {s['candidate_id'] for s in body['comparisons']}
+    for campaign in body['campaigns']:
+        frozen = read_json(verify_ref(campaign['plan_ref'], ledger.workspace))
+        registered.update(candidate_identity(e) for e in frozen['experiments'])
+    registered.update(candidate_identity(t['experiment']) for t in state['trials'].values()
+                      if t.get('experiment') and t.get('planned_at','') >= body['started_at'])
+    require(not affected & registered, 'bind recovered definitions before economic registration')
+    if getattr(ledger, 'store', None):
+        refs = [*refs, *binding_refs]
+        ledger.store.archive_evidence(refs, ledger.workspace)
+        ledger.store.resolve_many(r['sha256'] for r in refs)
+    body['historical_definition_bindings'] = proposed['historical_definition_bindings']
+    _save(ledger, body, path, expected=revision)
+    return {'binding_ref':binding_ref, 'status':'frozen'}
+
+
 def _comparison(body, *, trial_id=None, comparison_id=None):
     matches = [s for s in body.get('comparisons', []) if
                (s.get('comparison_id') == comparison_id if comparison_id else s.get('trial_id') == trial_id)]

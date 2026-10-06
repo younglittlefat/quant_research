@@ -87,6 +87,54 @@ def cohorts(plan):
     return result
 
 
+def definition_bindings(body, plan, workspace):
+    """Resolve immutable legacy provenance links without changing the inventory."""
+    from .delivery import candidate_identity
+    records = body.get('historical_definition_bindings', [])
+    if not records:
+        return {}, []
+    require(body.get('scope') == 'historical_supplement' and plan.get('historical_inventory_ref'),
+            'definition bindings belong only to a frozen historical supplement')
+    inventory = read_json(verify_ref(plan['historical_inventory_ref'], workspace))
+    entries = {r['candidate_id']:r for r in inventory['strategies']}
+    aliases = {}; originals = set(); refs = []
+    for record in records:
+        reference = record['binding_ref']; document = read_json(verify_ref(reference, workspace))
+        require(document.get('schema') == 'historical_definition_bindings_v1' and
+                document.get('lane') == body['lane'] and
+                document.get('period_plan_ref') == body['period_plan_ref'],
+                'definition binding belongs to another lane or frozen plan')
+        require(document.get('bindings') and isinstance(document['bindings'], list),
+                'definition binding must name recovered definitions')
+        refs.append(reference)
+        for binding in document['bindings']:
+            original_id = binding['inventory_candidate_id']; original = entries.get(original_id)
+            require(original is not None and original.get('kind') == 'legacy_provenance_instance',
+                    'definition binding must retain a legacy inventory identity')
+            require(canonical_hash(original) == binding.get('inventory_entry_sha256') and
+                    original.get('run_id') == binding.get('original_run_id') and
+                    original.get('original_id') == binding.get('original_item_id'),
+                    'definition binding differs from the original provenance entry')
+            require(not original.get('experiment') and
+                    not any(r.get('experiment') for r in original.get('records', [])),
+                    'an archived native experiment cannot be rebound')
+            experiment = binding['experiment']; cid = candidate_identity(experiment)
+            require(experiment.get('lane') == body['lane'] and
+                    experiment.get('item_id') == original['original_id'],
+                    'recovered experiment differs from the original lane or item')
+            require(cid not in entries and cid not in aliases and original_id not in originals,
+                    'definition binding collides or rebinds a frozen identity')
+            original_refs = [r['source_ref'] for r in original.get('definition_refs', []) if r.get('source_ref')]
+            evidence = binding.get('recovery_evidence_refs', [])
+            require(original_refs and evidence and binding.get('reason'),
+                    'definition binding lacks original and recovery evidence')
+            for item in [*original_refs, *evidence]:
+                verify_ref(item, workspace); refs.append(item)
+            aliases[cid] = {**binding, 'binding_ref':reference}
+            originals.add(original_id)
+    return aliases, refs
+
+
 def supplement_admission(designs, body, workspace):
     """Admit an exact archived definition for supplementation, never reopen its merits."""
     from .delivery import candidate_identity
@@ -95,18 +143,25 @@ def supplement_admission(designs, body, workspace):
     plan, _ = load_plan(body['period_plan_ref'], workspace, lane=body['lane'], started_at=body['started_at'])
     inventory = read_json(verify_ref(plan['historical_inventory_ref'], workspace))
     entries = {r['candidate_id']:r for r in inventory['strategies']}
-    admitted = {}
+    aliases, _ = definition_bindings(body, plan, workspace)
+    admitted = {}; linked = {}
     for design in designs:
         cid = candidate_identity(design)
-        require(cid in entries, 'supplement design absent from complete frozen inventory', item=design['item_id'])
-        row = entries[cid]
-        originals = [r['experiment'] for r in row.get('records', []) if r.get('experiment')]
-        if row.get('experiment'): originals.append(row['experiment'])
+        require(cid in entries or cid in aliases, 'supplement design absent from complete frozen inventory', item=design['item_id'])
+        if cid in aliases:
+            binding = aliases[cid]; originals = [binding['experiment']]
+            linked[design['item_id']] = {'inventory_candidate_id':binding['inventory_candidate_id'],
+                                       'binding_ref':binding['binding_ref']}
+        else:
+            row = entries[cid]
+            originals = [r['experiment'] for r in row.get('records', []) if r.get('experiment')]
+            if row.get('experiment'): originals.append(row['experiment'])
         require(any(canonical_hash(design) == canonical_hash(original) for original in originals),
                 'supplement must retain the entire original frozen experiment', item=design['item_id'])
         admitted[design['item_id']] = cid
     return {'schema':'archived_definition_supplement_v1','period_plan_ref':body['period_plan_ref'],
             'historical_inventory_ref':plan['historical_inventory_ref'],'definitions':admitted,
+            **({'definition_bindings':linked} if linked else {}),
             'status':'descriptive_supplement_only','deployment_allowed':False,
             'scope':'Original decisions, failures and exposure remain; this is no new hypothesis or reopening.'}
 
@@ -302,6 +357,8 @@ def progress(body, specs, rows, workspace, *, loaded_plan=None):
     try:
         plan, refs = loaded_plan if loaded_plan is not None else load_plan(
             body['period_plan_ref'], workspace, lane=body['lane'], started_at=body['started_at'])
+        aliases, binding_refs = definition_bindings(body, plan, workspace)
+        refs = [*refs, *binding_refs]
     except (EvidenceError, KeyError, ValueError, OSError) as exc:
         return {'required':True, 'ready':False, 'errors':[str(exc)]}, []
     expected = cohorts(plan); by_id = {s['comparison_id']:s for s in specs}
@@ -311,8 +368,10 @@ def progress(body, specs, rows, workspace, *, loaded_plan=None):
     covered = {}; errors = []; signatures = {}
     for row in rows:
         spec = by_id[row['comparison_id']]
-        # Native candidate IDs are preserved; names/parameters cannot fill another strategy.
-        original_id = spec['candidate_id']
+        # Only a frozen provenance binding can associate a recovered legacy
+        # experiment with its original denominator. Names alone never do this.
+        cid = spec['candidate_id']
+        original_id = aliases[cid]['inventory_candidate_id'] if cid in aliases else cid
         if original_id not in strategy_ids:
             errors.append({'candidate':original_id,'reason':'strategy absent from frozen period inventory'})
             continue

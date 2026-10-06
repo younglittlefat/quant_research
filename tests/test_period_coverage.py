@@ -266,8 +266,8 @@ def test_historical_execution_scope_is_bound_to_definition_and_never_new_researc
         implementation_constraints(mandate,body,cid,tmp_path)
 
 
-@pytest.mark.parametrize('scoped', [False, True])
-def test_native_supplement_uses_original_definition_and_keeps_missing_years_incomplete(tmp_path,monkeypatch,scoped):
+@pytest.mark.parametrize('scoped,legacy', [(False,False), (True,False), (True,True)])
+def test_native_supplement_uses_original_definition_and_keeps_missing_years_incomplete(tmp_path,monkeypatch,scoped,legacy):
     from test_campaign_delivery import campaign_case,review_all
     from quant_research.continuity import session
     from quant_research.continuity.delivery import candidate_identity,SUPPLEMENT_COMPLETION_CONTRACT
@@ -277,9 +277,12 @@ def test_native_supplement_uses_original_definition_and_keeps_missing_years_inco
     design=adapter.specs[0].to_dict();cid=candidate_identity(design)
     plan,_,_=fixture_plan(tmp_path,pd.Timestamp.now(tz='Asia/Shanghai').isoformat())
     inventory=tmp_path/'inventory.json'
-    write_json(inventory,{'schema':'historical_strategy_inventory_v1','lane':'trend_following',
-                          'strategies':[{'candidate_id':cid,'experiment':design}]})
-    plan['strategy_ids']=[cid];plan['historical_inventory_ref']=reference(inventory)
+    original_definition=tmp_path/'old-native-definition.json';write_json(original_definition,design)
+    entry=({'candidate_id':'legacy:native-fixture','kind':'legacy_provenance_instance','run_id':'old-run',
+            'original_id':design['item_id'],'definition_refs':[{'source_ref':reference(original_definition)}]}
+           if legacy else {'candidate_id':cid,'experiment':design})
+    write_json(inventory,{'schema':'historical_strategy_inventory_v1','lane':'trend_following','strategies':[entry]})
+    plan['strategy_ids']=[entry['candidate_id']];plan['historical_inventory_ref']=reference(inventory)
     write_json(tmp_path/'supplement.json',plan)
     if scoped:
         mandate=deepcopy(ledger.mandate(ledger.status()['state']))
@@ -304,6 +307,15 @@ def test_native_supplement_uses_original_definition_and_keeps_missing_years_inco
     body.update(scope='historical_supplement',period_coverage_policy=POLICY,
                 completion_contract=SUPPLEMENT_COMPLETION_CONTRACT,period_plan_ref=reference(tmp_path/'supplement.json'))
     session._save(ledger,body,path,expected=rev)
+    if legacy:
+        binding_path=tmp_path/'native-binding.json'
+        write_json(binding_path,{'schema':'historical_definition_bindings_v1','lane':'trend_following',
+            'period_plan_ref':body['period_plan_ref'],'bindings':[{'inventory_candidate_id':entry['candidate_id'],
+                'inventory_entry_sha256':canonical_hash(entry),'original_run_id':entry['run_id'],
+                'original_item_id':entry['original_id'],'experiment':design,
+                'recovery_evidence_refs':[reference(original_definition)],'reason':'Exact native engineering fixture.'}]})
+        session.record_definition_bindings(ledger,binding_ref=reference(binding_path))
+        body=session.load_session(ledger)[0]
     admission=supplement_admission([design],body,tmp_path)
     monkeypatch.setattr(runner,'admit_research',lambda *a,**k:pytest.fail('must not reopen a closed hypothesis'))
     results=runner.run_campaign(adapter,root,_ledger=ledger,comparison_protocol='descriptive_comparison_v1',
@@ -319,3 +331,146 @@ def test_native_supplement_uses_original_definition_and_keeps_missing_years_inco
     assert (result['N'],result['M'],result['R'])==(1,1,1)
     assert result['research_ready'] and not result['period_coverage_ready'] and not result['ready']
     assert len(result['period_coverage']['missing_cohorts'])==8
+    assert {r['candidate_id'] for r in result['period_coverage']['missing_cohorts']}=={entry['candidate_id']}
+
+
+def binding_case(tmp_path, design=None, native_design=None):
+    from test_continuity import setup_case
+    from quant_research.continuity import session
+    from quant_research.continuity.delivery import candidate_identity
+    ledger, mandate, _ = setup_case(tmp_path)
+    revise_with_period_policy(ledger, mandate, tmp_path)
+    task = session.prepare_session(ledger, run_id='legacy-bindings', scope='historical_supplement')
+    design = design or {'item_id':'legacy-original','lane':'trend_following','formula':'frozen target policy abc',
+        'sources':['original_source'],'holding_sessions':20,'hypothesis':'original claim'}
+    original = tmp_path/'original-definition.json'; write_json(original, {'item_id':design['item_id'],'formula':design['formula']})
+    proof = tmp_path/'recovery-proof.json'; write_json(proof, {'exact_original_targets_verified':True,'engineering_fixture':True})
+    entry = {'candidate_id':'legacy:original','kind':'legacy_provenance_instance', 'run_id':'original-run',
+        'original_id':design['item_id'],'definition_refs':[{'source_ref':reference(original)}],
+        'supplement_status':'pending_source_and_execution_admission'}
+    plan, _, _ = fixture_plan(tmp_path,pd.Timestamp.now(tz='Asia/Shanghai').isoformat())
+    inventory = tmp_path/'binding-inventory.json'
+    entries=[entry, {'candidate_id':'still-missing'}]
+    if native_design:entries.append({'candidate_id':candidate_identity(native_design),'experiment':native_design})
+    write_json(inventory, {'schema':'historical_strategy_inventory_v1','lane':'trend_following','strategies':entries})
+    plan.update(strategy_ids=[r['candidate_id'] for r in entries],historical_inventory_ref=reference(inventory))
+    path = tmp_path/'binding-plan.json'; write_json(path,plan); plan_ref=reference(path)
+    session.record_period_plan(ledger,plan_ref=plan_ref)
+    row = {'inventory_candidate_id':entry['candidate_id'],'inventory_entry_sha256':canonical_hash(entry),
+        'original_run_id':entry['run_id'],'original_item_id':entry['original_id'],'experiment':design,
+        'recovery_evidence_refs':[reference(proof)],'reason':'Exact original target-policy fixture recovery.'}
+    binding = {'schema':'historical_definition_bindings_v1','lane':'trend_following',
+        'period_plan_ref':plan_ref,'bindings':[row]}
+    file = tmp_path/'bindings.json'; write_json(file,binding)
+    return ledger, task, design, entry, binding, reference(file)
+
+
+def test_legacy_binding_maps_accounts_without_erasing_inventory_or_clock(tmp_path):
+    from quant_research.continuity import session
+    from quant_research.continuity.delivery import candidate_identity
+    from quant_research.continuity.period_coverage import supplement_admission
+    ledger, task, design, entry, binding, binding_ref = binding_case(tmp_path)
+    before, _, _ = session.load_session(ledger)
+    result = session.record_definition_bindings(ledger,binding_ref=binding_ref)
+    assert session.record_definition_bindings(ledger,binding_ref=binding_ref)==result
+    body, _, _ = session.load_session(ledger)
+    assert body['period_plan_ref']==before['period_plan_ref'] and body['started_at']==task['started_at']
+    assert body['comparisons']==before['comparisons'] and len(body['historical_definition_bindings'])==1
+    admission=supplement_admission([design],body,tmp_path)
+    assert admission['definitions'][design['item_id']]==candidate_identity(design)
+    assert admission['definition_bindings'][design['item_id']]['inventory_candidate_id']==entry['candidate_id']
+    assert not admission['deployment_allowed']
+    with pytest.raises(EvidenceError,match='entire original frozen experiment'):
+        supplement_admission([{**design,'hypothesis':'recast claim'}],body,tmp_path)
+    with pytest.raises(EvidenceError,match='absent from complete frozen inventory'):
+        supplement_admission([{**design,'formula':'tuned formula'}],body,tmp_path)
+    plan,_=load_plan(body['period_plan_ref'],tmp_path,lane=body['lane'],started_at=body['started_at'])
+    pairs=[fake_comparison(days,name) for name,days in cohorts(plan).items()]
+    specs,rows=map(list,zip(*pairs))
+    for spec in specs:spec['candidate_id']=candidate_identity(design)
+    result,_=progress(body,specs,rows,tmp_path)
+    assert not result['ready'] and result['completed']==len(cohorts(plan))
+    assert result['planned']==2*len(cohorts(plan))
+    assert {g['candidate_id'] for g in result['missing_cohorts']}=={'still-missing'}
+    rows[1]['period_accounts']['candidate']['opening_cash_start']=False
+    assert progress(body,specs,rows,tmp_path)[0]['completed']==len(cohorts(plan))-1
+
+
+@pytest.mark.parametrize('change,match', [
+    ('wrong_entry','original provenance entry'),('wrong_item','original lane or item'),
+    ('wrong_lane','another lane or frozen plan'),('wrong_plan','another lane or frozen plan'),
+    ('no_evidence','original and recovery evidence'),('duplicate','collides or rebinds')])
+def test_legacy_binding_rejects_invalid_associations(tmp_path,change,match):
+    from quant_research.continuity import session
+    ledger,_,_,_,binding,_=binding_case(tmp_path)
+    if change=='wrong_entry':binding['bindings'][0]['inventory_entry_sha256']='incorrect'
+    elif change=='wrong_item':binding['bindings'][0]['experiment']['item_id']='different'
+    elif change=='wrong_lane':binding['lane']='bank_fire_cashflow'
+    elif change=='wrong_plan':binding['period_plan_ref']={**binding['period_plan_ref'],'sha256':'incorrect'}
+    elif change=='no_evidence':binding['bindings'][0]['recovery_evidence_refs']=[]
+    elif change=='duplicate':binding['bindings'].append(deepcopy(binding['bindings'][0]))
+    path=tmp_path/'invalid-bindings.json';write_json(path,binding)
+    before=session.load_session(ledger)[0]
+    with pytest.raises(EvidenceError,match=match):session.record_definition_bindings(ledger,binding_ref=reference(path))
+    assert session.load_session(ledger)[0]==before
+
+
+@pytest.mark.parametrize('registered_as', ['canonical_comparison','legacy_comparison','campaign'])
+def test_legacy_binding_cannot_retrofit_registered_economic_work(tmp_path,registered_as):
+    from quant_research.continuity import session
+    from quant_research.continuity.delivery import candidate_identity
+    ledger,_,design,entry,_,binding_ref=binding_case(tmp_path)
+    body,path,revision=session.load_session(ledger)
+    if registered_as=='campaign':
+        campaign=tmp_path/'registered-campaign.json';write_json(campaign,{'experiments':[design]})
+        body['campaigns'].append({'plan_ref':reference(campaign)})
+    else:body['comparisons'].append({'candidate_id':entry['candidate_id'] if registered_as=='legacy_comparison' else candidate_identity(design)})
+    session._save(ledger,body,path,expected=revision)
+    with pytest.raises(EvidenceError,match='before economic registration'):
+        session.record_definition_bindings(ledger,binding_ref=binding_ref)
+    assert not session.load_session(ledger)[0].get('historical_definition_bindings')
+
+
+def test_legacy_binding_allows_unrelated_work_but_rejects_rebinding(tmp_path):
+    from quant_research.continuity import session
+    from quant_research.continuity.delivery import candidate_identity
+    from quant_research.continuity.period_coverage import supplement_admission
+    ledger,_,design,_,binding,binding_ref=binding_case(tmp_path)
+    # Unrelated existing comparisons do not prevent another missing definition
+    # from being recovered, and they are retained byte-for-byte in the task.
+    body,path,rev=session.load_session(ledger);body['comparisons'].append({'candidate_id':'unrelated-existing'})
+    session._save(ledger,body,path,expected=rev)
+    session.record_definition_bindings(ledger,binding_ref=binding_ref)
+    saved=session.load_session(ledger)[0]
+    altered=deepcopy(binding);altered['bindings'][0]['experiment']['formula']='another recovered version'
+    file=tmp_path/'changed-binding.json';write_json(file,altered)
+    with pytest.raises(EvidenceError,match='collides or rebinds'):
+        session.record_definition_bindings(ledger,binding_ref=reference(file))
+    assert session.load_session(ledger)[0]==saved
+    ordinary={**saved,'scope':'research'}
+    with pytest.raises(EvidenceError,match='frozen historical supplement'):
+        supplement_admission([design],ordinary,tmp_path)
+
+
+def test_legacy_binding_evidence_is_verified_on_admission_and_completion(tmp_path):
+    from quant_research.continuity import session
+    from quant_research.continuity.period_coverage import supplement_admission
+    ledger,_,design,_,binding,binding_ref=binding_case(tmp_path)
+    session.record_definition_bindings(ledger,binding_ref=binding_ref)
+    proof=binding['bindings'][0]['recovery_evidence_refs'][0]
+    write_json(proof['path'],{'changed':True})
+    body=session.load_session(ledger)[0]
+    with pytest.raises(EvidenceError):supplement_admission([design],body,tmp_path)
+    result,_=progress(body,[],[],tmp_path)
+    assert not result['ready'] and result['errors']
+
+
+def test_native_frozen_admission_does_not_change_when_an_unrelated_legacy_binding_is_added(tmp_path):
+    from quant_research.continuity import session
+    from quant_research.continuity.period_coverage import supplement_admission
+    native={'item_id':'native-original','lane':'trend_following','formula':'native formula',
+            'sources':['native_source'],'holding_sessions':20,'hypothesis':'native claim'}
+    ledger,_,_,_,_,binding_ref=binding_case(tmp_path,native_design=native)
+    before=supplement_admission([native],session.load_session(ledger)[0],tmp_path)
+    session.record_definition_bindings(ledger,binding_ref=binding_ref)
+    assert supplement_admission([native],session.load_session(ledger)[0],tmp_path)==before
