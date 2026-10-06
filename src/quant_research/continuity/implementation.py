@@ -11,6 +11,9 @@ def prepare_check(adapter, targets, details, sessions, constraints):
     from ..runner import frame_identity
     declaration = details.get('implementation')
     version = declaration.get('version', 1) if isinstance(declaration, dict) else 1
+    if version == 3:
+        from .stateful_implementation import prepare_stateful_check
+        return prepare_stateful_check(adapter, targets, details, sessions, constraints)
     fields = {'signal_start', 'required_instruments'}
     if version == 2:
         fields |= {'version', 'participation'}
@@ -123,6 +126,9 @@ def prepare_check(adapter, targets, details, sessions, constraints):
 
 def inspect_participation(tables, check, delay):
     """Use each engine's own tables and signed quantities; exclude Base warmup."""
+    if check['declaration'].get('version') == 3:
+        from .stateful_implementation import inspect_stateful_participation
+        return inspect_stateful_participation(tables, check, delay)
     if check['declaration'].get('version') == 2:
         return _inspect_declared_participation(tables, check, delay)
     start = pd.Timestamp(check['declaration']['signal_start'])
