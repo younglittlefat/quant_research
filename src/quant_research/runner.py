@@ -286,11 +286,23 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             details['_implementation_check'] = prepare_check(adapter, c, details,
                 adapter.evaluation_sessions, constraints)
         feasibility={name:adapter.preflight(t,d) for name,(t,d) in target_sets.items()}
-        if 'formation_date' in c:
+        stateful = details.get('implementation', {}).get('version') == 3
+        if stateful:
+            from .continuity.session import load_session
+            if _ledger is None or comparison_protocol != 'descriptive_comparison_v1':
+                raise EvidenceError('implementation', 'stateful input replay needs a descriptive historical task')
+            task, _, _ = load_session(_ledger)
+            if task.get('scope') != 'historical_supplement':
+                raise EvidenceError('implementation', 'stateful input replay cannot enter ordinary candidate research')
+            # These are source observations. Calling them realized target
+            # differences would confuse independent inputs with account state.
+            interventions = 0
+        elif 'formation_date' in c:
             cw=c.pivot(index='formation_date',columns='ts_code',values='target_weight').fillna(0)
             bw=b.pivot(index='formation_date',columns='ts_code',values='target_weight').fillna(0)
         else:cw,bw=c,b
-        interventions=int(cw.sub(bw,fill_value=0).abs().sum(axis=1).reindex(details['decisions']).gt(1e-8).sum())
+        if not stateful:
+            interventions=int(cw.sub(bw,fill_value=0).abs().sum(axis=1).reindex(details['decisions']).gt(1e-8).sum())
         if interventions<12 and comparison_protocol != 'descriptive_comparison_v1':
             raise EvidenceError('signal','fewer than 12 independent formation interventions',item=experiment.item_id,actual=interventions)
         write_json(item_dir/'admission.json',{'status':'passed','interventions':interventions,'source_identities':adapter.sources,'design_hash':experiment.design_hash,'source_min':int(details['receipt'].source_qualified.min()),'feasibility':feasibility,'return_observed':False})
@@ -365,6 +377,8 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
         result['qualification'] = {'target_interventions_passed': interventions >= 12,
                                   'minimum_interventions': 12, 'enough_inference_blocks': enough_blocks,
                                   'comparison_protocol': comparison_protocol}
+        if stateful:
+            result['qualification']['target_interventions_status'] = 'unavailable_for_stateful_source_inputs'
         if delivery_spec:
             result.update(delivery_comparison_id=delivery_spec['comparison_id'], base_accounts=base_refs,
                 base_equivalences=base_equivalences,

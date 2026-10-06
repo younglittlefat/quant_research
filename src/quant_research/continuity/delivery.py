@@ -33,8 +33,11 @@ def validate_implementation_inventory(spec, body, state, workspace='.'):
     roles = spec.get('candidate_accounts', [r for r in spec['accounts'] if r.startswith(spec['candidate_role']+':')])
     for role in roles:
         check = spec['accounts'][role]['identity'].get('implementation_check')
-        require(check and check.get('status') == 'passed' and check.get('schema') in (1, 2),
+        require(check and check.get('status') == 'passed' and check.get('schema') in (1, 2, 3),
                 'new candidate account inventory lacks actual implementation preflight', role=role)
+        if check['schema'] == 3:
+            require(body.get('scope') == 'historical_supplement',
+                    'stateful source-input replay is restricted to frozen historical supplements')
         identity = spec['accounts'][role]['identity']
         require(check['constraints_sha256'] == canonical_hash(constraints) and
                 check['targets_sha256'] == identity['targets'] and check['receipt_sha256'] == identity['formation_receipt'],
@@ -156,6 +159,12 @@ def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=No
                         for info in manifest['tables'].values())
             if row['identity'].get('implementation_check'):
                 from .implementation import inspect_participation
+                prepared = row['identity']['implementation_check']
+                if prepared.get('schema') == 3:
+                    native = manifest['audit'].get('stateful_policy', {})
+                    require(native.get('status') == 'passed' and native.get('initial_policy_state') == 'empty'
+                            and native.get('policy_source_sha256') == prepared['declaration']['policy_source_sha256'],
+                            'stateful account lacks exact native request/fill audit', role=role)
                 check = inspect_participation(tables, row['identity']['implementation_check'], row['identity']['delay'])
                 if manifest['audit'].get('implementation') != check or check['status'] != 'passed':
                     errors.append({'role':role, 'reason':'actual new-rule implementation failed or receipt differs',
