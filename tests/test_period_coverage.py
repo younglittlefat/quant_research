@@ -474,3 +474,23 @@ def test_native_frozen_admission_does_not_change_when_an_unrelated_legacy_bindin
     before=supplement_admission([native],session.load_session(ledger)[0],tmp_path)
     session.record_definition_bindings(ledger,binding_ref=binding_ref)
     assert supplement_admission([native],session.load_session(ledger)[0],tmp_path)==before
+
+
+def test_shared_binding_sources_are_read_once_per_call_and_changed_paths_still_fail(tmp_path,monkeypatch):
+    from quant_research.continuity import session,period_coverage
+    ledger,_,design,_,binding,_=binding_case(tmp_path)
+    proof=binding['bindings'][0]['recovery_evidence_refs'][0]
+    binding['bindings'][0]['recovery_evidence_refs']=[proof]*5
+    file=tmp_path/'shared-bindings.json';write_json(file,binding)
+    session.record_definition_bindings(ledger,binding_ref=reference(file))
+    body=session.load_session(ledger)[0];calls=[];original=period_coverage.verify_ref
+    def observed(ref,workspace):
+        calls.append((ref['path'],ref['sha256']))
+        return original(ref,workspace)
+    monkeypatch.setattr(period_coverage,'verify_ref',observed)
+    for _ in range(2):period_coverage.supplement_admission([design],body,tmp_path)
+    assert calls.count((proof['path'],proof['sha256']))==2
+    altered=tmp_path/'different-path.json';write_json(altered,{'changed':True})
+    binding['bindings'][0]['recovery_evidence_refs'].append({'path':str(altered),'sha256':proof['sha256']})
+    write_json(file,binding);body['historical_definition_bindings'][0]['binding_ref']=reference(file)
+    with pytest.raises(EvidenceError):period_coverage.supplement_admission([design],body,tmp_path)

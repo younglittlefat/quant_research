@@ -97,7 +97,7 @@ def definition_bindings(body, plan, workspace):
             'definition bindings belong only to a frozen historical supplement')
     inventory = read_json(verify_ref(plan['historical_inventory_ref'], workspace))
     entries = {r['candidate_id']:r for r in inventory['strategies']}
-    aliases = {}; originals = set(); refs = []
+    aliases = {}; originals = set(); refs = []; verified = set()
     for record in records:
         reference = record['binding_ref']; document = read_json(verify_ref(reference, workspace))
         require(document.get('schema') == 'historical_definition_bindings_v1' and
@@ -129,7 +129,13 @@ def definition_bindings(body, plan, workspace):
             require(original_refs and evidence and binding.get('reason'),
                     'definition binding lacks original and recovery evidence')
             for item in [*original_refs, *evidence]:
-                verify_ref(item, workspace); refs.append(item)
+                # Large collections bind the same immutable source catalog to
+                # many original definitions. Read each exact path/hash once in
+                # this check, retaining checks of different paths and rechecking
+                # every source on the next admission/completion call.
+                key = (item.get('path'), item.get('sha256'))
+                if key not in verified:
+                    verify_ref(item, workspace); refs.append(item); verified.add(key)
             aliases[cid] = {**binding, 'binding_ref':reference}
             originals.add(original_id)
     return aliases, refs
