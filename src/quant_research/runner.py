@@ -117,6 +117,12 @@ def run_campaign(adapter, root, **options):
             from .continuity.central_ledger import MySQLResearchLedger
             options['comparison_protocol'] = 'descriptive_comparison_v1'
             options['_ledger'] = MySQLResearchLedger(adapter.lane, workspace=Path.cwd())
+        if task.get('scope') == 'historical_supplement':
+            from .continuity.period_coverage import supplement_admission
+            if options.get('reopening'):
+                raise EvidenceError('design','a historical supplement cannot reopen or revise an archived definition')
+            options['_historical_admission'] = supplement_admission(
+                [e.to_dict() for e in adapter.specs], task, Path.cwd())
     error = None
     validated = set()
     try:
@@ -155,7 +161,7 @@ def run_campaign(adapter, root, **options):
                         status='blocked',result_ref=reference(item_root/name))
 
 
-def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,feasibility=None,_validated=None,comparison_protocol=None,_ledger=None):
+def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,feasibility=None,_validated=None,comparison_protocol=None,_ledger=None,_historical_admission=None):
     store=RunStore(Path(root)/adapter.lane)
     jobs=getattr(adapter,'account_jobs',None)
     if jobs is None:
@@ -175,6 +181,10 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
         if comparison_protocol != 'descriptive_comparison_v1':
             raise EvidenceError('design','unknown comparison protocol')
         plan['comparison_protocol'] = comparison_protocol
+    if _historical_admission is not None:
+        if _ledger is None or comparison_protocol != 'descriptive_comparison_v1':
+            raise EvidenceError('design','supplement requires its central task and descriptive delivery contract')
+        plan['historical_supplement'] = _historical_admission
     if _ledger is not None:
         from .continuity.campaign_delivery import contract_binding
         plan.update(account_jobs=jobs, target_directions=directions,
@@ -199,7 +209,8 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             raise EvidenceError('identity','resume differs from frozen campaign; historical versions require explicit replay',lane=adapter.lane)
         plan=previous
     else:
-        plan['admission']=admit_research(adapter.specs,adapter.sources,reopening,adapter=adapter)
+        plan['admission']=(_historical_admission if _historical_admission is not None else
+                           admit_research(adapter.specs,adapter.sources,reopening,adapter=adapter))
         plan['reopening']=reopening
     plan_id=store.freeze('plan.json',plan)
     if _ledger is not None:

@@ -1,0 +1,302 @@
+"""Frozen calendar coverage and descriptive slices of actual native accounts.
+
+Annual slices retain the original account. They never count as annual cash starts,
+new candidates, independent confirmation, or a substitute for missing source data.
+"""
+import math
+import numpy as np
+import pandas as pd
+
+from .contracts import require, verify_ref
+from ..adapters.storage import read_json
+from ..core.evaluation import metrics
+from ..core.experiment import canonical_hash, EvidenceError
+
+
+POLICY = {'version': 1, 'start': '2020-01-01', 'end': 'latest_completed_session',
+          'accounts': ['continuous', 'annual_cash_start'],
+          'analysis': ['calendar_year', 'rolling_12m', 'rolling_36m', 'regimes'],
+          'missing_coverage': 'incomplete', 'old_exposure': 'preserved'}
+
+
+def validate_policy(policy):
+    require(policy == POLICY, 'unknown or weakened period coverage policy')
+
+
+def load_plan(ref, workspace, *, lane, started_at):
+    """Use an official all-days calendar through the freeze date, not account dates."""
+    plan = read_json(verify_ref(ref, workspace))
+    require(plan.get('schema') == 'period_coverage_plan_v1' and plan.get('lane') == lane,
+            'period plan schema or lane differs')
+    asof = pd.Timestamp(plan['as_of'])
+    require(asof.tzinfo is not None, 'period plan as_of needs timezone')
+    asof = asof.tz_convert('Asia/Shanghai')
+    started = pd.Timestamp(started_at).tz_convert('Asia/Shanghai')
+    require(asof.date() >= started.date() and asof <= pd.Timestamp.now(tz='Asia/Shanghai'),
+            'period plan cutoff is stale or in the future')
+    calendar = read_json(verify_ref(plan['calendar_ref'], workspace))
+    require(calendar.get('schema') == 'trading_calendar_v1', 'official trading calendar required')
+    source = calendar['source_ref']; raw = read_json(verify_ref(source, workspace))
+    require(raw.get('code') == 0 and calendar.get('api_name') == 'trade_cal',
+            'official calendar provider reply is unavailable')
+    records = [dict(zip(raw['data']['fields'], r)) for r in raw['data']['items']]
+    require(records and all(r.get('exchange') == 'SSE' and r.get('is_open') in (0,1) for r in records),
+            'calendar exchange or flags differ')
+    normalized = sorted([{'date':str(pd.Timestamp(r['cal_date']).date()), 'is_open':bool(r['is_open'])}
+                         for r in records], key=lambda r:r['date'])
+    require(calendar['rows'] == normalized, 'normalized calendar differs from original provider bytes')
+    rows = calendar['rows']
+    days = pd.DatetimeIndex([r['date'] for r in rows])
+    require(days.equals(pd.date_range(POLICY['start'], asof.date(), freq='D')),
+            'calendar must contain every day from 2020 through as_of')
+    require(all(type(r['is_open']) is bool for r in rows), 'invalid calendar open flags')
+    # A same-day close is not available before 16:00 local time.
+    sessions = [r['date'] for r in rows if r['is_open'] and
+                (pd.Timestamp(r['date']).date() < asof.date() or asof.hour >= 16)]
+    require(sessions and plan['cutoff'] == sessions[-1], 'cutoff must equal latest completed official session')
+    require(plan.get('data_admission_refs') and plan.get('exposure_note'),
+            'period plan needs source admission and prior exposure evidence')
+    refs = [ref, plan['calendar_ref'], source, *plan['data_admission_refs']]
+    for r in plan['data_admission_refs']: verify_ref(r, workspace)
+    regimes = plan.get('regimes', [])
+    require(regimes and len({r['id'] for r in regimes}) == len(regimes), 'freeze distinct market regimes before returns')
+    for r in regimes:
+        require(r.get('reason') and POLICY['start'] <= r['start'] <= r['end'] <= plan['cutoff'],
+                'invalid frozen regime interval')
+    require(all(sum(r['start'] <= day <= r['end'] for r in regimes) == 1 for day in sessions),
+            'regime analysis must cover every session exactly once')
+    require(isinstance(plan.get('strategy_ids', []), list) and
+            len(set(plan.get('strategy_ids', []))) == len(plan.get('strategy_ids', [])),
+            'period strategy inventory must contain distinct identities')
+    if plan.get('historical_inventory_ref'):
+        inventory = read_json(verify_ref(plan['historical_inventory_ref'], workspace))
+        require(inventory.get('schema') == 'historical_strategy_inventory_v1' and inventory.get('lane') == lane,
+                'historical inventory scope differs')
+        ids = [r['candidate_id'] for r in inventory['strategies']]
+        require(ids and len(set(ids)) == len(ids) and set(ids) == set(plan.get('strategy_ids', [])),
+                'period denominator differs from complete historical inventory')
+        refs.append(plan['historical_inventory_ref'])
+    return {**plan, 'sessions': sessions, 'plan_sha256': ref['sha256']}, refs
+
+
+def cohorts(plan):
+    sessions = plan['sessions']
+    result = {'continuous': sessions}
+    for year in sorted({s[:4] for s in sessions}):
+        result['cash_start_'+year] = [s for s in sessions if s.startswith(year)]
+    return result
+
+
+def supplement_admission(designs, body, workspace):
+    """Admit an exact archived definition for supplementation, never reopen its merits."""
+    from .delivery import candidate_identity
+    require(body.get('scope') == 'historical_supplement' and body.get('period_plan_ref'),
+            'archived definition replay needs a frozen historical supplement task')
+    plan, _ = load_plan(body['period_plan_ref'], workspace, lane=body['lane'], started_at=body['started_at'])
+    inventory = read_json(verify_ref(plan['historical_inventory_ref'], workspace))
+    entries = {r['candidate_id']:r for r in inventory['strategies']}
+    admitted = {}
+    for design in designs:
+        cid = candidate_identity(design)
+        require(cid in entries, 'supplement design absent from complete frozen inventory', item=design['item_id'])
+        row = entries[cid]
+        originals = [r['experiment'] for r in row.get('records', []) if r.get('experiment')]
+        if row.get('experiment'): originals.append(row['experiment'])
+        require(any(design == original for original in originals),
+                'supplement must retain the entire original frozen experiment', item=design['item_id'])
+        admitted[design['item_id']] = cid
+    return {'schema':'archived_definition_supplement_v1','period_plan_ref':body['period_plan_ref'],
+            'historical_inventory_ref':plan['historical_inventory_ref'],'definitions':admitted,
+            'status':'descriptive_supplement_only','deployment_allowed':False,
+            'scope':'Original decisions, failures and exposure remain; this is no new hypothesis or reopening.'}
+
+
+def opening_cash_start(tables, identity):
+    """Check the original first book row, never a selected year's first row."""
+    d = tables['daily_equity'].copy()
+    first = pd.to_datetime(d.trade_date).min()
+    row = d.loc[pd.to_datetime(d.trade_date).eq(first)].iloc[0]
+    initial = float(identity['initial_cash'])
+    close = lambda a, b: math.isclose(float(a), float(b), rel_tol=0, abs_tol=1e-5)
+    book = tables.get('daily_account', tables.get('accounting'))
+    if book is not None and 'cash_before' in book:
+        first_book = book.loc[pd.to_datetime(book.trade_date).eq(first)]
+        positions = tables.get('positions')
+        if positions is None or not {'trade_date','position_before'} <= set(positions): return False
+        before = positions.loc[pd.to_datetime(positions.trade_date).eq(first), 'position_before']
+        return bool(len(first_book) == 1 and close(first_book.iloc[0].cash_before, initial) and before.eq(0).all())
+    if 'open_nav_cny' in row and 'cash_available_at_open_cny' in row:
+        return close(row.open_nav_cny, initial) and close(row.cash_available_at_open_cny, initial)
+    if {'holdings','trade_ledger'} <= set(tables) and {'nav','cash_weight'} <= set(row.index):
+        orders = tables['trade_ledger']
+        o = orders.loc[pd.to_datetime(orders.trade_date).eq(first)]
+        holdings = tables['holdings']
+        h = holdings.loc[pd.to_datetime(holdings.trade_date).eq(first)]
+        bought = o.groupby('ts_code').fill_quantity.sum()
+        held = h.groupby('ts_code').shares.sum()
+        codes = bought.index.union(held.index)
+        fresh = (held.reindex(codes,fill_value=0)-bought.reindex(codes,fill_value=0)).abs().le(1e-8).all()
+        cash = float(row.nav)*initial*float(row.cash_weight)
+        return bool(fresh and close(cash+float((o.fill_notional+o.cost).sum()), initial))
+    return False
+
+
+def analyze(tables, identity, plan):
+    """Derive all periods from daily returns/flows without executing a new account."""
+    d = tables['daily_equity'].copy()
+    d['trade_date'] = pd.to_datetime(d.trade_date)
+    d = d.set_index('trade_date')
+    dates = d.index
+    require(dates.is_unique and dates.is_monotonic_increasing, 'invalid period account calendar')
+    returns = d.daily_return
+    full_nav = (1+returns).cumprod()
+    full_peak = full_nav.cummax().clip(lower=1.)
+    underwater = full_nav < full_peak-1e-12
+    underwater_age = underwater.astype(int).groupby((~underwater).cumsum()).cumsum()
+    pnl = None
+    if 'positions' in tables and 'pnl_contribution_cny' in tables['positions']:
+        frame = tables['positions'].copy(); frame['trade_date'] = pd.to_datetime(frame.trade_date)
+        pnl = frame.pivot_table(index='trade_date',columns='ts_code',values='pnl_contribution_cny',aggfunc='sum').reindex(dates).fillna(0.)
+    elif {'holding_ledger','order_ledger','corporate_action_ledger'} <= set(tables):
+        from .account_summary import account_pnl
+        frame = account_pnl(tables, identity['initial_cash']); frame['trade_date'] = pd.to_datetime(frame.trade_date)
+        pnl = frame.pivot_table(index='trade_date',columns='ts_code',values='pnl_contribution_cny',aggfunc='sum').reindex(dates).fillna(0.)
+    elif {'daily_account','positions','fills','corporate_actions','execution_contract'} <= set(tables):
+        from .account_summary import trend_attribute
+        _, pnl = trend_attribute(tables); pnl.index = pd.to_datetime(pnl.index)
+    elif {'holdings','trade_ledger'} <= set(tables) and 'nav' in d:
+        holdings=tables['holdings'].copy(); orders=tables['trade_ledger'].copy()
+        codes=sorted(set(holdings.ts_code)|set(orders.ts_code))
+        def wide(frame, field):
+            frame=frame.copy();frame['trade_date']=pd.to_datetime(frame.trade_date)
+            return frame.pivot_table(index='trade_date',columns='ts_code',values=field,aggfunc='sum').reindex(
+                index=dates,columns=codes).fillna(0.)
+        values=wide(holdings,'market_value')
+        pnl=values.diff().fillna(values.iloc[0])-wide(orders,'fill_notional')-wide(orders,'cost')
+        nav=d.nav*identity['initial_cash'];changes=nav.diff();changes.iloc[0]=nav.iloc[0]-identity['initial_cash']
+        require(np.allclose(pnl.sum(axis=1),changes,rtol=0,atol=1e-5),
+                'weight-account period attribution fails original NAV reconciliation')
+    if 'cash_weight' in d: cash_weight = d.cash_weight
+    elif {'cash_cny','nav_cny'} <= set(d): cash_weight = d.cash_cny/d.nav_cny
+    elif 'daily_account' in tables and {'cash_after','reported_nav'} <= set(tables['daily_account']):
+        book = tables['daily_account'].copy(); book['trade_date'] = pd.to_datetime(book.trade_date)
+        book = book.set_index('trade_date').reindex(dates)
+        cash_weight = book.cash_after/book.reported_nav
+    else: cash_weight = None
+    spans = {'continuous': dates}
+    for year in sorted(set(dates.year)):
+        spans['year_'+str(year)] = dates[dates.year == year]
+    # Calendar months, evaluated at each actual month end and at the final cutoff.
+    ends = pd.Series(dates, index=dates).groupby(dates.to_period('M')).last()
+    for months in (12, 36):
+        for end in ends:
+            left = end-pd.DateOffset(months=months)
+            # Require a complete calendar duration, allowing the first holiday gap.
+            if left < pd.Timestamp(POLICY['start'])-pd.Timedelta(days=1):
+                continue
+            ix = dates[(dates > left) & (dates <= end)]
+            if len(ix) >= 2 and dates[0] <= pd.Timestamp(plan['sessions'][0]):
+                spans[f'rolling_{months}m_'+str(end.date())] = ix
+    for regime in plan['regimes']:
+        ix = dates[(dates >= regime['start']) & (dates <= regime['end'])]
+        if len(ix): spans['regime_'+regime['id']] = ix
+    result = {}
+    for key, ix in spans.items():
+        part = d.loc[ix]
+        row = {'start':str(ix[0].date()), 'end':str(ix[-1].date()), 'sessions':len(ix),
+               'calendar_sha256':canonical_hash([str(x.date()) for x in ix]),
+               'metrics':metrics(returns.loc[ix]) if len(ix) >= 2 else None,
+               'drawdown_from_original_account_peak':float((full_nav.loc[ix]/full_peak.loc[ix]-1).min()),
+               'underwater_sessions':int(underwater.loc[ix].sum()),
+               'max_underwater_sessions_from_original_peak':int(underwater_age.loc[ix].max()),
+               'unrecovered_at_period_end':bool(underwater.loc[ix[-1]]),
+               'partial_calendar_year': key.startswith('year_') and
+                    pd.Timestamp(plan['as_of']).date() < pd.Timestamp(f'{ix[-1].year}-12-31').date(),
+               'flow_totals':{}, 'ending_balances':{}}
+        row['mean_cash_weight'] = float(cash_weight.loc[ix].mean()) if cash_weight is not None else None
+        row['asset_pnl_cny'] = {str(k):float(v) for k,v in pnl.reindex(ix).sum().items()} if pnl is not None else None
+        row['missing_period_fields'] = (['native instrument attribution'] if pnl is None else [])+(
+            ['cash weight'] if cash_weight is None else [])
+        for c in ('withdrawal_cny', 'unmet_withdrawal_cny', 'distribution_cny', 'paid_distribution_cny',
+                  'forced_sale_count', 'reserve_breach', 'commission_cny', 'fee_cny', 'cost_cny', 'traded_cny','turnover'):
+            if c in part: row['flow_totals'][c] = float(part[c].sum())
+        for c in ('nav_cny', 'nav', 'cash_cny', 'receivable_cny', 'reserve_cny', 'total_wealth_cny'):
+            if c in part: row['ending_balances'][c] = float(part[c].iloc[-1])
+        # FIRE paid cash is held separately from ex-date entitlements.
+        actions = tables.get('corporate_actions')
+        if actions is not None and {'trade_date','phase','cash'} <= set(actions):
+            paid = actions[pd.to_datetime(actions.trade_date).isin(ix) &
+                           actions.phase.isin(['weekend_pay_open','pay_close'])]
+            row['flow_totals']['paid_distribution_cny'] = float(paid.cash.sum())
+        if identity.get('fire'):
+            requested = row['flow_totals'].get('withdrawal_cny', 0.)+row['flow_totals'].get('unmet_withdrawal_cny', 0.)
+            taxes = tables.get('tax_ledger')
+            if taxes is not None and {'trade_date','tax_cny'} <= set(taxes):
+                tax = float(taxes.loc[pd.to_datetime(taxes.trade_date).isin(ix),'tax_cny'].sum())
+                row['flow_totals']['dividend_tax_cny'] = tax
+                if 'paid_distribution_cny' in row['flow_totals']:
+                    row['flow_totals']['net_paid_distribution_cny'] = row['flow_totals']['paid_distribution_cny']-tax
+            net_paid = row['flow_totals'].get('net_paid_distribution_cny')
+            row['net_paid_distribution_to_requested_withdrawal'] = net_paid/requested if requested and net_paid is not None else None
+            row['missing_fire_fields'] = [c for c in ('reserve_cny','total_wealth_cny') if c not in part]
+        result[key] = row
+    return {'version':1, 'plan_sha256':plan['plan_sha256'], 'periods':result,
+            'opening_cash_start':opening_cash_start(tables, identity),
+            'scope':'Inherited account slices; historical descriptive evidence, not fresh funding or independent OOS.'}
+
+
+def progress(body, specs, rows, workspace, *, loaded_plan=None):
+    policy = body.get('period_coverage_policy')
+    if policy is None:
+        return {'required':False, 'ready':True, 'status':'frozen_legacy_task'}, []
+    validate_policy(policy)
+    if not body.get('period_plan_ref'):
+        return {'required':True, 'ready':False, 'errors':['missing frozen period plan']}, []
+    try:
+        plan, refs = loaded_plan if loaded_plan is not None else load_plan(
+            body['period_plan_ref'], workspace, lane=body['lane'], started_at=body['started_at'])
+    except (EvidenceError, KeyError, ValueError, OSError) as exc:
+        return {'required':True, 'ready':False, 'errors':[str(exc)]}, []
+    expected = cohorts(plan); by_id = {s['comparison_id']:s for s in specs}
+    strategy_ids = plan.get('strategy_ids') or sorted({s['candidate_id'] for s in specs})
+    if body.get('scope') == 'historical_supplement' and not plan.get('historical_inventory_ref'):
+        return {'required':True, 'ready':False, 'errors':['missing complete historical inventory']}, refs
+    covered = {}; errors = []; signatures = {}
+    for row in rows:
+        spec = by_id[row['comparison_id']]
+        # Native candidate IDs are preserved; names/parameters cannot fill another strategy.
+        original_id = spec['candidate_id']
+        if original_id not in strategy_ids:
+            errors.append({'candidate':original_id,'reason':'strategy absent from frozen period inventory'})
+            continue
+        if not row['comparable'] or not row['economic_review']: continue
+        for cohort, days in expected.items():
+            target = {'start':days[0], 'end':days[-1]}
+            if spec['window'] != target: continue
+            if not all(c['start'] == days[0] and c['end'] == days[-1] and c['sessions'] == len(days)
+                       for c in row['cohorts'].values()): continue
+            identities = [a['identity'] for a in spec['accounts'].values()]
+            period_accounts = row.get('period_accounts', {})
+            # Older identities may predate account_window. The original native
+            # first row and every actual calendar day must still prove funding.
+            if (not all(i.get('account_window', target) == target for i in identities) or
+                    set(period_accounts) != set(spec['accounts']) or
+                    not all(p['opening_cash_start'] and p['calendar_sha256'] == canonical_hash(days)
+                            for p in period_accounts.values())):
+                errors.append({'candidate':original_id,'cohort':cohort,'reason':'missing actual funded account window'})
+                continue
+            signature = canonical_hash({'pairs':spec['pairs'], 'capital':spec['initial_cash'],
+                'roles':{k:{f:v['identity'].get(f) for f in
+                    ('initial_cash','cost','delay','withdrawal','execution_units','slot_limit','engine')}
+                    for k,v in spec['accounts'].items()}})
+            if original_id in signatures and signatures[original_id] != signature:
+                errors.append({'candidate':original_id,'reason':'roles, funding or execution differ across cohorts'})
+                continue
+            signatures[original_id] = signature
+            covered.setdefault(original_id, set()).add(cohort)
+    gaps = [{'candidate_id':cid,'cohort':cohort} for cid in strategy_ids
+            for cohort in expected if cohort not in covered.get(cid,set())]
+    return {'required':True, 'ready':bool(strategy_ids) and not gaps and not errors, 'plan_sha256':plan['plan_sha256'],
+            'cutoff':plan['cutoff'], 'planned':len(strategy_ids)*len(expected),
+            'completed':sum(len(v) for v in covered.values()), 'missing_cohorts':gaps,
+            'errors':errors}, refs

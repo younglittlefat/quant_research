@@ -1,5 +1,9 @@
 # 研究效率记录与复用操作
 
+## 全周期覆盖与历史补证
+
+新研究及获授权历史补证遵守[全 lane 周期规则](research-period-coverage.md)。中央 mandate 绑定 `period_coverage_policy` 后，新 task 收益前用 `research task-period-plan --lane LANE --input plan-ref.json` 冻结官方日历、实际 cutoff、来源、阶段及历史清单。`task-progress` 的 `period_coverage_ready` 另检全期连续和每年独立现金账户，年度切片不能充独立起账。普通新研究仍五候选/全复盘；`task --scope historical_supplement` 只用于授权的旧策略补证，不领取新轮号且必须覆盖全清单。旧任务继续其原合同，缺口不算完成，详见规范。
+
 ## Round11的比较与参与声明
 
 按[公共研究skill](../.agents/skills/continuous-lane-research/SKILL.md)执行。历史发现收益依赖少数股票时，有经济依据的新配置规则可以成为改进候选；只删除事后赢家重算属于诊断，不计新候选。复盘明确判断变化，保护两个独立探索名额。

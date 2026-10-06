@@ -61,3 +61,15 @@ def test_other_lanes_do_not_inherit_fsta_calendar_semantics():
     adapter.lane='adaptive_etf_rotation'
     with pytest.raises(EvidenceError,match='cadence'):
         prepare_check(adapter,targets,details,calendar,constraints)
+
+
+def test_independent_cohort_uses_only_its_native_month_ends_from_full_history():
+    adapter,targets,details,calendar,constraints,source=case()
+    full=pd.concat([pd.DataFrame({'formation_date':pd.to_datetime(['2023-11-30','2023-12-29']),
+                                 'ts_code':'A','target_weight':1.}),source],ignore_index=True)
+    adapter.snapshot.table=lambda name:full.copy()
+    result=prepare_check(adapter,targets,details,calendar,constraints)
+    assert result['native_monthly_schedule']['formations']==5
+    full.loc[full.formation_date.eq(pd.Timestamp('2024-02-29')),'formation_date']=pd.Timestamp('2024-02-28')
+    with pytest.raises(EvidenceError,match='native FSTA source'):
+        prepare_check(adapter,targets,details,calendar,constraints)

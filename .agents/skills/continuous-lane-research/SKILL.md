@@ -5,6 +5,14 @@ description: Start or continue one round or sustained research in any registered
 
 # 持续研究共同流程
 
+## 全周期覆盖与获授权历史补证
+
+遵守 `docs/research-period-coverage.md`。新任务从中央 mandate 绑定周期规则，目标/收益前冻结 2020 年至最新已收盘且有实际来源证据的 cutoff、官方完整日历、原策略与对照、市场阶段。除全期连续账户，还必须有每年独立空仓现金起账；逐年切片、滚动12/36月和阶段统计来自连续原账，不能代替独立年度账户。费用、容量、时点、本金和全部科学门保持，2026注明实际截止日。
+
+获授权补全部历史策略时，清单包含成功、失败、淘汰、未完成及待恢复定义，按冻结身份和修复关系去重。使用 `historical_supplement` 保留旧定义与曝光，不领取新研究轮号、不凑五候选；先登记完整历史清单及 `task-period-plan`，复用有效旧账户，只补缺失账户。未上市、来源或定义缺失逐项留 gap，不缩短 cutoff 或删分母来成功结案。普通 research 的五候选和全部回测经济复盘要求不变。
+
+`task-progress.period_coverage_ready` 和原研究/参考矩阵门均通过后才成功closeout。旧冻结task continue保持原协议和时钟；其他会话活动任务由原所有者执行，不竞争恢复或修改其在途合同。统一规则的发布不等于旧账户已补测，实际状态读中央与本轮回执。
+
 ## Round11：证据推进与经济口径
 
 获用户授权的研究子agent统一使用 `model="gpt-6-sol"`、`reasoning_effort="xhigh"`；不再使用 `gpt-5.6-sol`。设置模型时使用最小必要上下文（`fork_turns="none"`），在任务中给出目标工作区和技能入口。普通研究仍单agent；获授权多lane委托一次最多一个，不嵌套、不与父并行回测。历史报告中的旧模型记录保持原事实。

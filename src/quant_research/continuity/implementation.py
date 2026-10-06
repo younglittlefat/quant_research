@@ -84,7 +84,7 @@ def prepare_check(adapter, targets, details, sessions, constraints):
         native = pd.DatetimeIndex(pd.to_datetime(snapshot.table('base_targets').formation_date).unique()).sort_values()
         require(native.notna().all(), 'invalid native FSTA formation dates')
         # Match the native exclusion of the last partial/non-executable month.
-        native = native[native < calendar[-2]]
+        native = native[(native >= calendar[0]) & (native < calendar[-2])]
         expected = pd.DatetimeIndex(calendar.to_series().groupby(calendar.to_period('M')).last())
         expected = expected[expected < calendar[-2]]
         require(native.equals(expected), 'native FSTA source differs from executable month ends')

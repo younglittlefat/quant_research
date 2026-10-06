@@ -4,6 +4,8 @@
 
 ## 当前规范与用法
 
+- [全lane周期覆盖与历史补证](research-period-coverage.md)：新任务收益前冻结2020年至最新可验证交易日，连续/独立年度账户及年度/滚动/阶段分析分列；全部历史策略清单含失败与未完成，旧合同和在途FIRE保护，缺口不算完成。[当前实施与验收](../reports/all-lane-period-coverage-20261006/README.md)。
+
 - [架构](architecture.md)、[数据准入](data-access.md)、[复现](reproducibility.md)。
 - [公共研究流程](../.agents/skills/continuous-lane-research/SKILL.md)、[研究任务与归档](research-efficiency-usage.md)、[持续研究操作](continuous-research-usage.md)、[存储检索](unified-storage-usage.md)、[计算复用](optimization-usage.md)。
 - [AER任务合同说明](adaptive-etf-continuous-requirement.md)、[趋势任务](trend-continuous-requirement.md)、[趋势资金](trend-capital-usage.md)、[取消内部资源硬上限](resource-limits-removed.md)。具体生效版本仍从中心取得。
