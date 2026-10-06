@@ -69,6 +69,23 @@ def test_shared_cache_is_audited_and_new_run_is_self_contained(tmp_path):
     assert second['manifest_sha256']==first['manifest_sha256']
 
 
+def test_schema_less_cash_control_table_survives_exact_readback(tmp_path):
+    class CashControl(Account):
+        def replay(self,targets,details,**kwargs):
+            tables,audit=super().replay(targets,details,**kwargs)
+            tables['empty_orders']=pd.DataFrame()
+            tables['empty_named_orders']=pd.DataFrame({'quantity':pd.Series(dtype='float64')})
+            return tables,audit
+    adapter=CashControl()
+    _,first=run_account(tmp_path,adapter)
+    _,second=run_account(tmp_path,adapter,'second')
+    tables,_=RunStore(tmp_path/'second').load_account(second['account_id'],second['identity'],required=True)
+    assert tables['empty_orders'].shape==(0,0)
+    pd.testing.assert_frame_equal(tables['empty_named_orders'],pd.DataFrame({'quantity':pd.Series(dtype='float64')}),check_exact=True)
+    assert adapter.replays==1 and adapter.audits==1
+    assert second['cache_origin']=='shared' and first['manifest_sha256']==second['manifest_sha256']
+
+
 @pytest.mark.parametrize('changed',['sources','targets','formation_receipt','cost','delay','initial_cash'])
 def test_identity_must_match_actual_call_before_shared_lookup(tmp_path,changed):
     adapter=Account();_,ref=run_account(tmp_path,adapter)

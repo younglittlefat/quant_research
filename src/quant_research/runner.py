@@ -90,7 +90,13 @@ def execute_account(adapter, cache, events, account_id, identity, targets, detai
             if set(readback)!=set(persisted):
                 raise EvidenceError('persistence','account readback table set differs')
             for name,frame in readback.items():
-                pd.testing.assert_frame_equal(frame,persisted[name],check_exact=True)
+                # Parquet may restore an entirely schema-less 0x0 table with
+                # an empty object Index instead of RangeIndex. There are no
+                # column labels or cells in that case; all other schema and
+                # value checks remain exact, including named zero-row tables.
+                empty_schema=frame.shape==persisted[name].shape==(0,0)
+                pd.testing.assert_frame_equal(frame,persisted[name],check_exact=True,
+                                               check_column_type=False if empty_schema else 'equiv')
             del readback,frame
     if shared is not None and origin!='shared':
         with events.timed('account_cache_publish',account_id=account_id):
