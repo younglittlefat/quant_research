@@ -269,8 +269,16 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             from .continuity.implementation import prepare_check
             from .continuity.campaign_delivery import verify_contract
             mandate = verify_contract(_ledger.status()['state'], plan)
+            constraints = mandate['constraints']
+            from .continuity.delivery import candidate_identity
+            if candidate_identity(experiment.to_dict()) in mandate.get('historical_execution_scopes', {}):
+                from .continuity.period_coverage import implementation_constraints
+                from .continuity.session import load_session
+                task, _, _ = load_session(_ledger)
+                constraints = implementation_constraints(mandate, task, candidate_identity(experiment.to_dict()),
+                    _ledger.workspace, experiment=experiment.to_dict())
             details['_implementation_check'] = prepare_check(adapter, c, details,
-                adapter.evaluation_sessions, mandate['constraints'])
+                adapter.evaluation_sessions, constraints)
         feasibility={name:adapter.preflight(t,d) for name,(t,d) in target_sets.items()}
         if 'formation_date' in c:
             cw=c.pivot(index='formation_date',columns='ts_code',values='target_weight').fillna(0)

@@ -218,7 +218,56 @@ def test_historical_admission_retains_closed_definition_and_rejects_retuning(tmp
         supplement_admission([design],{**body,'scope':'research'},tmp_path)
 
 
-def test_native_supplement_uses_original_definition_and_keeps_missing_years_incomplete(tmp_path,monkeypatch):
+def test_historical_execution_scope_is_bound_to_definition_and_never_new_research(tmp_path):
+    from quant_research.continuity.period_coverage import implementation_constraints,validate_historical_scopes
+    from quant_research.continuity.delivery import candidate_identity,validate_implementation_inventory
+    design={'item_id':'original','lane':'trend_following','formula':'original formula',
+            'sources':['archived_source'],'holding_sessions':20,'hypothesis':'original claim'}
+    cid=candidate_identity(design);plan,_,_=fixture_plan(tmp_path)
+    inv=tmp_path/'inventory.json'
+    write_json(inv,{'schema':'historical_strategy_inventory_v1','lane':'trend_following',
+                   'strategies':[{'candidate_id':cid,'experiment':design}]})
+    plan.update(strategy_ids=[cid],historical_inventory_ref=reference(inv))
+    write_json(tmp_path/'scoped-plan.json',plan)
+    body={'scope':'historical_supplement','lane':'trend_following','started_at':'2024-12-31T00:00:00Z',
+          'period_plan_ref':reference(tmp_path/'scoped-plan.json'),'completion_contract':{'implementation_checks':True}}
+    ordinary={'assets':['CURRENT'],'holding_sessions':[21,21],'max_gross':1.,'tushare_points':8000}
+    row={'scope':'historical_supplement','experiment':design,'constraints':{'assets':['OLD'],'holding_sessions':[20,20]},
+         'evidence_refs':[reference(inv)],'reason':'Exact original historical portfolio.'}
+    mandate={'lane':'trend_following','purpose':'research','constraints':ordinary,'historical_execution_scopes':{cid:row}}
+    effective=implementation_constraints(mandate,body,cid,tmp_path,experiment=design)
+    assert effective=={**ordinary,**row['constraints']} and mandate['constraints']==ordinary
+    assert implementation_constraints(mandate,{**body,'scope':'research'},cid,tmp_path)==ordinary
+    assert implementation_constraints(mandate,body,'another-definition',tmp_path)==ordinary
+    with pytest.raises(EvidenceError,match='modified experiment'):
+        implementation_constraints(mandate,body,cid,tmp_path,experiment={**design,'hypothesis':'new claim'})
+    altered=deepcopy(mandate);altered['historical_execution_scopes'][cid]['constraints']['max_gross']=2
+    with pytest.raises(EvidenceError,match='only original assets and cadence'):
+        validate_historical_scopes(altered,tmp_path)
+    altered=deepcopy(mandate);altered['historical_execution_scopes'][cid]['constraints']['holding_sessions']=[19,19]
+    with pytest.raises(EvidenceError,match='cadence differs'):
+        validate_historical_scopes(altered,tmp_path)
+    check={'status':'passed','schema':2,'constraints_sha256':canonical_hash(effective),
+           'targets_sha256':'targets','receipt_sha256':'receipt'}
+    spec={'candidate_id':cid,'candidate_role':'candidate','candidate_accounts':['candidate'],
+          'mandate_sha256':'original-mandate','accounts':{'candidate':{'identity':{
+              'implementation_check':check,'targets':'targets','formation_receipt':'receipt'}}}}
+    state={'active_version':1,'versions':[{'sha256':'original-mandate','mandate':mandate},
+        {'sha256':'later','mandate':{**mandate,'constraints':{**ordinary,'max_gross':.1}}}]}
+    validate_implementation_inventory(spec,body,state,tmp_path)
+    with pytest.raises(EvidenceError,match='differs from actual'):
+        validate_implementation_inventory(spec,{**body,'scope':'research'},state,tmp_path)
+    # A contract row alone cannot supply an unregistered historical definition.
+    changed=read_json(inv);changed['strategies'][0]['experiment']['hypothesis']='different archived claim'
+    write_json(inv,changed);plan['historical_inventory_ref']=reference(inv);write_json(tmp_path/'scoped-plan.json',plan)
+    body['period_plan_ref']=reference(tmp_path/'scoped-plan.json')
+    mandate['historical_execution_scopes'][cid]['evidence_refs']=[reference(inv)]
+    with pytest.raises(EvidenceError,match='entire original frozen experiment'):
+        implementation_constraints(mandate,body,cid,tmp_path)
+
+
+@pytest.mark.parametrize('scoped', [False, True])
+def test_native_supplement_uses_original_definition_and_keeps_missing_years_incomplete(tmp_path,monkeypatch,scoped):
     from test_campaign_delivery import campaign_case,review_all
     from quant_research.continuity import session
     from quant_research.continuity.delivery import candidate_identity,SUPPLEMENT_COMPLETION_CONTRACT
@@ -232,6 +281,24 @@ def test_native_supplement_uses_original_definition_and_keeps_missing_years_inco
                           'strategies':[{'candidate_id':cid,'experiment':design}]})
     plan['strategy_ids']=[cid];plan['historical_inventory_ref']=reference(inventory)
     write_json(tmp_path/'supplement.json',plan)
+    if scoped:
+        mandate=deepcopy(ledger.mandate(ledger.status()['state']))
+        mandate['constraints'].update(assets=['NEW_ONLY'],holding_sessions=[21,21])
+        mandate['historical_execution_scopes']={cid:{'scope':'historical_supplement','experiment':design,
+            'constraints':{'assets':['A0'],'holding_sessions':[20,20]},
+            'evidence_refs':[reference(inventory)],'reason':'Exact original fixture assets and cadence.'}}
+        ledger.revise({'mandate':mandate,'reason':'Fixture historical scope binding.',
+                       'authorization_ref':reference(inventory)})
+        session.prepare_session(ledger,resume=True)
+        import quant_research.continuity.campaign_delivery as binding
+        original_binding=binding.contract_binding
+        monkeypatch.setattr(binding,'contract_binding',lambda *a,**kw:{**original_binding(*a,**kw),'implementation_checks':True})
+        original_targets=adapter.targets
+        def targets(*args):
+            frame,details=original_targets(*args)
+            details['implementation']={'signal_start':str(frame.index[0].date()),'required_instruments':[]}
+            return frame,details
+        adapter.targets=targets
     # Explicit fixture context; production prepare_session is tested separately above.
     body,path,rev=session.load_session(ledger)
     body.update(scope='historical_supplement',period_coverage_policy=POLICY,
@@ -242,6 +309,12 @@ def test_native_supplement_uses_original_definition_and_keeps_missing_years_inco
     results=runner.run_campaign(adapter,root,_ledger=ledger,comparison_protocol='descriptive_comparison_v1',
                                 _historical_admission=admission)
     assert len(results)==1 and not results[0]['deployment_allowed']
+    if scoped:
+        task,_,_=session.load_session(ledger)
+        spec=task['comparisons'][0]
+        check=spec['accounts'][spec['candidate_accounts'][0]]['identity']['implementation_check']
+        from quant_research.continuity.period_coverage import implementation_constraints
+        assert check['constraints_sha256']==canonical_hash(implementation_constraints(mandate,body,cid,tmp_path))
     result=review_all(ledger)
     assert (result['N'],result['M'],result['R'])==(1,1,1)
     assert result['research_ready'] and not result['period_coverage_ready'] and not result['ready']

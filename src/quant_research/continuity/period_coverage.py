@@ -111,6 +111,47 @@ def supplement_admission(designs, body, workspace):
             'scope':'Original decisions, failures and exposure remain; this is no new hypothesis or reopening.'}
 
 
+def validate_historical_scopes(mandate, workspace):
+    """Only archived asset/cadence differences may be separately bound."""
+    from .delivery import candidate_identity
+    scopes = mandate.get('historical_execution_scopes', {})
+    require(isinstance(scopes, dict), 'historical execution scopes must be keyed by candidate identity')
+    for cid, row in scopes.items():
+        require(row.get('scope') == 'historical_supplement' and row.get('reason') and
+                row.get('evidence_refs'), 'historical execution scope lacks original evidence')
+        original = row.get('experiment', {})
+        require(original.get('lane') == mandate['lane'] and candidate_identity(original) == cid,
+                'historical execution scope differs from archived definition')
+        changes = row.get('constraints', {})
+        require(changes and set(changes) <= {'assets', 'holding_sessions'},
+                'historical scope may change only original assets and cadence')
+        if 'assets' in changes:
+            assets = changes['assets']
+            require(isinstance(assets, list) and assets and len(set(assets)) == len(assets) and
+                    all(isinstance(a, str) and a for a in assets), 'invalid historical assets')
+        if 'holding_sessions' in changes:
+            bounds = changes['holding_sessions']
+            require(isinstance(bounds, list) and len(bounds) == 2 and
+                    all(type(v) is int for v in bounds) and 1 <= bounds[0] <= bounds[1] and
+                    bounds[0] <= original.get('holding_sessions', 0) <= bounds[1],
+                    'historical cadence differs from the original experiment')
+        for ref in row['evidence_refs']: verify_ref(ref, workspace)
+
+
+def implementation_constraints(mandate, body, candidate_id, workspace, *, experiment=None):
+    """Ordinary research always uses the unchanged ordinary mandate."""
+    row = mandate.get('historical_execution_scopes', {}).get(candidate_id)
+    if row is None or body.get('scope') != 'historical_supplement':
+        return mandate['constraints']
+    validate_historical_scopes({**mandate, 'historical_execution_scopes':{candidate_id:row}}, workspace)
+    original = row['experiment']
+    if experiment is not None:
+        require(canonical_hash(experiment) == canonical_hash(original),
+                'historical scope cannot authorize a modified experiment')
+    supplement_admission([original], body, workspace)
+    return {**mandate['constraints'], **row['constraints']}
+
+
 def opening_cash_start(tables, identity):
     """Check the original first book row, never a selected year's first row."""
     d = tables['daily_equity'].copy()

@@ -19,7 +19,7 @@ ANALYSIS_FIELDS = ('hypothesis', 'pnl_drivers', 'risk_and_regimes', 'cost_and_ex
                    'controls_and_qualification', 'decision')
 
 
-def validate_implementation_inventory(spec, body, state):
+def validate_implementation_inventory(spec, body, state, workspace='.'):
     if not body.get('completion_contract', {}).get('implementation_checks'):
         return
     mandate_hash = spec.get('mandate_sha256')
@@ -28,13 +28,15 @@ def validate_implementation_inventory(spec, body, state):
     mandate = version['mandate']
     if mandate['purpose'] != 'research':
         return
+    from .period_coverage import implementation_constraints
+    constraints = implementation_constraints(mandate, body, spec.get('candidate_id'), workspace)
     roles = spec.get('candidate_accounts', [r for r in spec['accounts'] if r.startswith(spec['candidate_role']+':')])
     for role in roles:
         check = spec['accounts'][role]['identity'].get('implementation_check')
         require(check and check.get('status') == 'passed' and check.get('schema') in (1, 2),
                 'new candidate account inventory lacks actual implementation preflight', role=role)
         identity = spec['accounts'][role]['identity']
-        require(check['constraints_sha256'] == canonical_hash(mandate['constraints']) and
+        require(check['constraints_sha256'] == canonical_hash(constraints) and
                 check['targets_sha256'] == identity['targets'] and check['receipt_sha256'] == identity['formation_receipt'],
                 'implementation preflight differs from actual targets, receipt or mandate', role=role)
 
@@ -258,7 +260,7 @@ def inspect_comparison(spec, body, state, workspace, *, loaded_period_plan=None)
     """Use sealed evaluation identities when accounts need a new local projection."""
     final_refs = None; eligible = False; evidence = []; proof_error = None
     try:
-        validate_implementation_inventory(spec, body, state)
+        validate_implementation_inventory(spec, body, state, workspace)
         if spec.get('kind') == 'campaign':
             from .campaign_delivery import final_result
             deliveries = [row for row in body['deliveries'] if row.get('comparison_id') == spec['comparison_id'] and row['status'] == 'completed']

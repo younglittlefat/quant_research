@@ -387,7 +387,7 @@ def register_comparison(ledger, *, trial_id, account_root, accounts, candidate_r
     require(body['scope'] == 'historical_supplement' or trial.get('planned_at', '') >= body['started_at'], 'old trial cannot fill a new round quota')
     spec = comparison_spec(state, trial_id, account_root, accounts, candidate_role)
     from .delivery import validate_implementation_inventory
-    validate_implementation_inventory(spec, body, state)
+    validate_implementation_inventory(spec, body, state, ledger.workspace)
     attempts = [s for s in body.get('comparisons', []) if s.get('trial_id') == trial_id]
     old = next((s for s in attempts if s['account_root'] == spec['account_root']), None)
     require(old is None or old == spec, 'comparison inventory changed; preserve the frozen attempt')
@@ -451,7 +451,7 @@ def register_campaign_comparison(ledger, *, plan_ref, workload_ref, account_root
     require(any(row['plan_ref'] == plan_ref for row in body.get('campaigns', [])), 'campaign plan is not registered')
     spec = comparison_spec(state, plan_ref, workload_ref, account_root, ledger.workspace)
     from .delivery import validate_implementation_inventory
-    validate_implementation_inventory(spec, body, state)
+    validate_implementation_inventory(spec, body, state, ledger.workspace)
     old = next((row for row in body.get('comparisons', []) if row.get('comparison_id') == spec['comparison_id']), None)
     require(old is None or old == spec, 'native campaign workload changed')
     if old is None:
