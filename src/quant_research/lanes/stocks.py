@@ -47,7 +47,10 @@ def build(snapshot:Snapshot, calendar):
     f.formation_date=pd.to_datetime(f.formation_date)
     keep=['ts_code','formation_date','industry','industry_name','circ_mv','adv20','beta120','vol120','turnover_rate','pit_name','listed_date','payout','close_price']
     f=f[keep]
-    joined=pd.merge_asof(f.sort_values('formation_date'),reports.sort_values('available_at'),by='ts_code',left_on='formation_date',right_on='available_at',direction='backward')
+    # Backward asof takes the last same-day row. Keep the newest fiscal period
+    # last explicitly; sorting only availability can scramble these ties.
+    reports=reports.sort_values(['available_at','ts_code','end_date'],kind='stable')
+    joined=pd.merge_asof(f.sort_values('formation_date'),reports,by='ts_code',left_on='formation_date',right_on='available_at',direction='backward')
     if (joined.available_at>joined.formation_date).any(): raise EvidenceError('timing','financial report from future')
     # A missing fiscal year expires after 550 calendar days; missing inputs remain missing.
     valid=(joined.formation_date-joined.end_date).dt.days.le(550)
