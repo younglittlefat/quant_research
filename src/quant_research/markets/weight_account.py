@@ -213,7 +213,7 @@ def execute_pending_orders(
         # Division can round an all-cash buy upward by a few representable
         # quantities. Reduce that fill, rather than allowing extra borrowing.
         debit = fill_notional + cost
-        if (fill_quantity > 0 and debit > current_cash + policy.cash_tolerance
+        if (fill_quantity > 0 and debit - current_cash > policy.cash_tolerance
                 and debit - current_cash <= 4 * max(math.ulp(debit), math.ulp(current_cash))):
             for _ in range(4):
                 fill_quantity = math.nextafter(fill_quantity, 0.0)
