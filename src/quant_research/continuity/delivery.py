@@ -38,6 +38,21 @@ def validate_implementation_inventory(spec, body, state, workspace='.'):
         if check['schema'] == 3:
             require(body.get('scope') == 'historical_supplement',
                     'stateful source-input replay is restricted to frozen historical supplements')
+        absence = check.get('historical_absence')
+        if absence:
+            require(body.get('scope') == 'historical_supplement' and spec.get('kind') == 'campaign',
+                    'absent required participation is descriptive historical evidence only')
+            plan = read_json(verify_ref(spec['plan_ref'], workspace))
+            from .period_coverage import supplement_admission
+            original = next(e for e in plan['experiments'] if e['item_id'] == spec['item_id'])
+            admitted = supplement_admission([original], body, workspace)
+            require(plan.get('comparison_protocol') == 'descriptive_comparison_v1' and
+                    absence.get('admission') == plan.get('historical_supplement') and
+                    admitted['definitions'][spec['item_id']] == spec['candidate_id'] and
+                    absence.get('original_requirement_passed') is False and
+                    absence.get('required_instruments') and
+                    set(absence['required_instruments']) <= set(check['declaration']['required_instruments']),
+                    'historical absence differs from the exact archived-definition admission')
         identity = spec['accounts'][role]['identity']
         require(check['constraints_sha256'] == canonical_hash(constraints) and
                 check['targets_sha256'] == identity['targets'] and check['receipt_sha256'] == identity['formation_receipt'],
