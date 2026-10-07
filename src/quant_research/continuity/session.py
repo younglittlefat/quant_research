@@ -96,7 +96,9 @@ def _save(ledger, body, path, *, expected=None):
         revision = ledger.store.put('research_session', body['lane']+'/'+body['run_id'], body, expected=expected)
     else:
         revision = canonical_hash(body)
-    write_json(path, {'record': body, 'revision': revision})
+    # This mutable local projection is read as JSON; the central body/revision
+    # and frozen evidence keep their existing representation and identity.
+    write_json(path, {'record': body, 'revision': revision}, compact=True)
     return revision
 
 
@@ -130,7 +132,7 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
             path = ledger.workspace/'artifacts'/'research-sessions'/run_id/'session.json'
             require(restored['run_id'] == run_id and restored['lane'] == state['lane'], 'restored task differs')
             # Preserve original clock location, including a known gap if unavailable.
-            write_json(path, {'record': restored, 'revision': rev})
+            write_json(path, {'record': restored, 'revision': rev}, compact=True)
             write_json(_pointer(ledger, state['lane']), {'path': str(path.resolve()), 'run_id': run_id})
         body, path, revision = load_session(ledger, state=state)
         require(body['status'] == 'active', 'completed task cannot restart its clock; prepare a new task')
