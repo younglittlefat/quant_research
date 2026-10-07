@@ -364,6 +364,18 @@ class CentralStore:
         c.execute(f'SELECT seq,body,sha256 FROM {self.prefix}event WHERE stream_key=%s ORDER BY seq',(key,))
         return c.fetchall()
 
+    def stream_row_signatures(self, c, key):
+        """Read every current body fingerprint in the existing stream transaction.
+
+        The stored event digest alone cannot detect a body changed without its
+        digest. SHA2 is therefore evaluated against each body on every call;
+        this is neither a head-only check nor a separately persisted checksum.
+        Cold reads compare these bytes with the full fetched UTF-8 bodies.
+        """
+        c.execute(f'SELECT seq,sha256,SHA2(CAST(body AS BINARY),256) '
+                  f'FROM {self.prefix}event WHERE stream_key=%s ORDER BY seq',(key,))
+        return c.fetchall()
+
     def append_event(self, c, key, seq, body, digest):
         c.execute(f'INSERT INTO {self.prefix}event VALUES (%s,%s,%s,%s)',(key,seq,body,digest))
 
