@@ -36,15 +36,21 @@ def _diff(before, after, path=()):
 
 
 def _apply(state, changes):
+    """Consume the exclusively owned values decoded by ``_read``.
+
+    Each event is freshly decoded and its complete hash is checked before this
+    call. Neither the decoded event nor its changes escape ``_read``; adopting
+    these values cannot share state with another read or the persisted bytes.
+    """
     for change in changes:
         if not change['path']:
-            state = deepcopy(change['value']); continue
+            state = change['value']; continue
         parent = state
         for key in change['path'][:-1]: parent = parent[key]
         key = change['path'][-1]
         if change.get('delete'): del parent[key]
-        elif 'extend' in change: parent[key].extend(deepcopy(change['extend']))
-        else: parent[key] = deepcopy(change['value'])
+        elif 'extend' in change: parent[key].extend(change['extend'])
+        else: parent[key] = change['value']
     return state
 
 
