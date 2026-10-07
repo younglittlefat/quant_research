@@ -284,7 +284,7 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                 constraints = implementation_constraints(mandate, task, candidate_identity(experiment.to_dict()),
                     _ledger.workspace, experiment=experiment.to_dict())
             details['_implementation_check'] = prepare_check(adapter, c, details,
-                adapter.evaluation_sessions, constraints)
+                adapter.evaluation_sessions, constraints, historical_admission=_historical_admission)
         feasibility={name:adapter.preflight(t,d) for name,(t,d) in target_sets.items()}
         stateful = details.get('implementation', {}).get('version') == 3
         if stateful:
@@ -377,6 +377,11 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
         result['qualification'] = {'target_interventions_passed': interventions >= 12,
                                   'minimum_interventions': 12, 'enough_inference_blocks': enough_blocks,
                                   'comparison_protocol': comparison_protocol}
+        absence = details.get('_implementation_check', {}).get('historical_absence')
+        if absence:
+            result['qualification'].update(original_required_participation_passed=False,
+                historical_absent_required_instruments=absence['required_instruments'],
+                historical_observation='Original participation requirement unmet in this period; descriptive supplement only.')
         if stateful:
             result['qualification']['target_interventions_status'] = 'unavailable_for_stateful_source_inputs'
         if delivery_spec:

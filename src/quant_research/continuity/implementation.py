@@ -6,7 +6,7 @@ from .contracts import require
 from ..core.experiment import canonical_hash
 
 
-def prepare_check(adapter, targets, details, sessions, constraints):
+def prepare_check(adapter, targets, details, sessions, constraints, *, historical_admission=None):
     """Check the actual frozen targets; the provider declares its economic start."""
     from ..runner import frame_identity
     declaration = details.get('implementation')
@@ -106,10 +106,27 @@ def prepare_check(adapter, targets, details, sessions, constraints):
         dates = pd.DatetimeIndex(wide.index[wide.index >= start])
         require(dates.isin(decisions).all(), 'actual target dates are not declared decisions')
     require(set(codes) <= set(wide.columns), 'required instrument has no target column')
-    for code in codes:
-        require(wide.loc[wide.index >= start, code].gt(0).any(),
-                'required instrument has no positive new-rule target', instrument=code)
     extra = {'pre_calendar_signal': prior_signal} if prior_signal is not None else {}
+    absent = [code for code in codes if not wide.loc[wide.index >= start, code].gt(0).any()]
+    if absent:
+        # The original positive-participation requirement remains unmet. Only an
+        # admitted archived definition may record that absence descriptively in
+        # another period; ordinary new-candidate implementation still fails.
+        require(isinstance(historical_admission, dict) and
+                historical_admission.get('schema') == 'archived_definition_supplement_v1' and
+                historical_admission.get('status') == 'descriptive_supplement_only' and
+                historical_admission.get('deployment_allowed') is False and
+                historical_admission.get('definitions') and
+                historical_admission.get('period_plan_ref') and
+                historical_admission.get('historical_inventory_ref'),
+                'required instrument has no positive new-rule target', instrument=absent[0])
+        require(len(wide.loc[wide.index >= start]) > 0 and len(decisions) > 0,
+                'historical absence needs actual targets and decisions')
+        extra['historical_absence'] = {
+            'required_instruments': absent, 'original_requirement_passed': False,
+            'admission': historical_admission,
+            'observation': 'No positive frozen target in this period; original participation requirement is unmet.',
+            'scope': 'Descriptive archived-definition supplement only; no new candidate or scientific qualification.'}
     if monthly_schedule is not None: extra['native_monthly_schedule'] = monthly_schedule
     if version == 2:
         require(start in decisions, 'version 2 signal_start must be an actual decision')
@@ -155,6 +172,7 @@ def inspect_participation(tables, check, delay):
         buys = fills[fills.ts_code.eq(code) & fills[fill].gt(0)]
         rows[code] = {'holding_days':int(held.trade_date.nunique()), 'new_signal_buys':len(buys),
                       'passed':bool(len(held) and len(buys))}
+        _observe_historical_absence(rows[code], code, check, buys)
     return {'status':'passed' if all(r['passed'] for r in rows.values()) else 'failed',
             'check_sha256':canonical_hash(check), 'first_execution':str(execution.date()) if execution is not None else None,
             'required_instruments':rows, 'new_rule_fills':len(fills),
@@ -202,8 +220,19 @@ def _inspect_declared_participation(tables, check, delay):
         rows[code] = {'mode':mode, 'target_holding_sessions':len(active_dates),
                       'holding_days':int(held.trade_date.nunique()), 'new_signal_buys':len(buys),
                       'passed':bool(len(held) and (mode == 'holding' or len(buys)))}
+        all_buys = fills[fills.ts_code.eq(code) & fills[fill].gt(0)]
+        _observe_historical_absence(rows[code], code, check, all_buys)
     return {'status':'passed' if all(row['passed'] for row in rows.values()) else 'failed',
             'check_sha256':canonical_hash(check), 'first_execution':str(execution.date()) if execution is not None else None,
             'required_instruments':rows, 'new_rule_fills':len(fills),
             'observation':'no_new_rule_fills' if not len(fills) else 'new_rule_fills_observed',
             'scope':'Version 2 frozen holding/new_trade roles; target-aligned holdings exclude warmup and exited residuals. Qualification is separate.'}
+
+
+def _observe_historical_absence(row, code, check, new_buys):
+    absence = check.get('historical_absence')
+    if absence and code in absence['required_instruments']:
+        # Warmup holdings or unsold residuals do not demonstrate a new signal.
+        # Conversely, a new buy despite an identically zero target is an error.
+        row.update(passed=len(new_buys) == 0, original_requirement_passed=False,
+                   new_signal_buys=len(new_buys), observation='no_positive_target_in_this_period')

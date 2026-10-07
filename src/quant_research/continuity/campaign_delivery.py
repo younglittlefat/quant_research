@@ -161,6 +161,14 @@ def final_result(spec, workspace, *, result=None):
     require(result.get('status') == 'completed' and result.get('plan_id') == spec['campaign_id'] and
             result.get('item_id') == spec['item_id'] and result.get('delivery_comparison_id') == spec['comparison_id'],
             'campaign item has no matching completed result')
+    absence = spec['accounts'][spec['candidate_role']]['identity'].get('implementation_check', {}).get('historical_absence')
+    if absence:
+        qualification = result.get('qualification', {})
+        require(result.get('deployment_allowed') is False and
+                qualification.get('comparison_protocol') == 'descriptive_comparison_v1' and
+                qualification.get('original_required_participation_passed') is False and
+                qualification.get('historical_absent_required_instruments') == absence['required_instruments'],
+                'historical result cannot erase unmet original participation')
     return {**result['accounts'], **result['base_accounts']}
 
 
