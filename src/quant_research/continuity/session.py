@@ -87,18 +87,88 @@ def _pointer(ledger, lane):
     return ledger.workspace/'artifacts'/'research-sessions'/('active-'+lane+'.json')
 
 
+ACCOUNT_STORAGE = 'campaign_workload_accounts_v1'
+
+
+def _workload_accounts(spec, workspace):
+    workload = read_json(verify_ref(spec['workload_ref'], workspace))
+    require(workload.get('plan_id') == spec['campaign_id'] and
+            workload.get('item_id') == spec['item_id'], 'session account workload identity differs')
+    native, bases = workload['native_accounts'], workload['base_accounts']
+    require(not set(native).intersection(bases), 'session workload has overlapping account roles')
+    accounts = {**native, **bases}
+    require(all(canonical_hash(row['identity']) == row['account_id'] for row in accounts.values()),
+            'session workload account identity differs')
+    return accounts
+
+
+def stored_session_body(body, workspace):
+    """Opt-in storage factoring; the existing frozen workload owns account data.
+
+    The CAS revision identifies this stored body. load_session returns the full
+    comparison inventory for execution/review, using that same revision for CAS.
+    Default and old sessions retain their exact body representation.
+    """
+    policy = body.get('account_inventory_storage')
+    if policy is None:
+        return body
+    require(policy == ACCOUNT_STORAGE, 'unknown session account storage policy')
+    require(body.get('scope') == 'historical_supplement',
+            'account storage factoring currently requires a historical supplement')
+    specs = []
+    for spec in body.get('comparisons', []):
+        if spec.get('kind') != 'campaign':
+            require('accounts_digest' not in spec, 'non-campaign accounts cannot use workload storage')
+            specs.append(spec)
+            continue
+        accounts = _workload_accounts(spec, workspace)
+        ids = {role: {'account_id': row['account_id']} for role, row in accounts.items()}
+        digest = canonical_hash(accounts)
+        if 'accounts_digest' in spec:
+            require(spec['accounts'] == ids and spec['accounts_digest'] == digest,
+                    'stored session account inventory differs')
+        else:
+            require(spec['accounts'] == accounts, 'session accounts differ from frozen workload')
+        specs.append({**spec, 'accounts': ids, 'accounts_digest': digest})
+    return {**body, 'comparisons': specs}
+
+
+def materialize_session_body(body, workspace):
+    """Restore exact account inventories, verifying every frozen workload byte."""
+    policy = body.get('account_inventory_storage')
+    if policy is None:
+        require(not any('accounts_digest' in spec for spec in body.get('comparisons', [])),
+                'factored accounts lack a session storage policy')
+        return body
+    require(policy == ACCOUNT_STORAGE and body.get('scope') == 'historical_supplement',
+            'unknown or inapplicable session account storage policy')
+    specs = []
+    for spec in body.get('comparisons', []):
+        if spec.get('kind') != 'campaign':
+            require('accounts_digest' not in spec, 'non-campaign accounts cannot use workload storage')
+            specs.append(spec)
+            continue
+        accounts = _workload_accounts(spec, workspace)
+        require(spec.get('accounts_digest') == canonical_hash(accounts) and
+                spec['accounts'] == {role: {'account_id': row['account_id']} for role, row in accounts.items()},
+                'stored session account inventory differs')
+        specs.append({**{k: v for k, v in spec.items() if k != 'accounts_digest'}, 'accounts': accounts})
+    return {**body, 'comparisons': specs}
+
+
 def _save(ledger, body, path, *, expected=None):
+    stored = stored_session_body(body, ledger.workspace)
     if getattr(ledger, 'store', None):
         ref = body.get('history_ref')
         if ref:
             obj = ledger.store.stage_object(verify_ref(ref, ledger.workspace), ref['sha256'])
             ledger.store.register_objects([obj])
-        revision = ledger.store.put('research_session', body['lane']+'/'+body['run_id'], body, expected=expected)
+        revision = ledger.store.put('research_session', body['lane']+'/'+body['run_id'], stored, expected=expected)
     else:
-        revision = canonical_hash(body)
+        revision = canonical_hash(stored)
     # This mutable local projection is read as JSON; the central body/revision
     # and frozen evidence keep their existing representation and identity.
-    write_json(path, {'record': body, 'revision': revision}, compact=True)
+    write_json(path, {'record': stored, 'revision': revision}, compact=True)
     return revision
 
 
@@ -116,7 +186,39 @@ def load_session(ledger, path=None, *, state=None):
         body, revision = local['record'], local['revision']
     require(canonical_hash(body) == revision, 'task context identity changed')
     require(body['lane'] == state['lane'], 'task belongs to another lane')
+    body = materialize_session_body(body, ledger.workspace)
     return body, path, revision
+
+
+def factor_account_inventories(ledger, *, evidence_ref):
+    """Explicit same-task storage migration after the execution owner is idle.
+
+    No candidate, account, exposure, result, clock or completion contract is
+    changed. Old central revisions and original workloads remain recoverable.
+    """
+    state = ledger.status()['state']
+    require(not state['lease'] and
+            not any(t['status'] in ('planned', 'retryable', 'running') for t in state['trials'].values()),
+            'cannot change task storage during lane execution')
+    body, path, revision = load_session(ledger, state=state)
+    require(body['scope'] == 'historical_supplement' and body['status'] == 'active',
+            'task storage migration requires an active historical supplement')
+    require(getattr(ledger, 'store', None), 'task storage migration requires central authority')
+    verify_ref(evidence_ref, ledger.workspace)
+    selected = {**body, 'account_inventory_storage': ACCOUNT_STORAGE}
+    stored = stored_session_body(selected, ledger.workspace)
+    require(materialize_session_body(stored, ledger.workspace) == selected,
+            'task storage migration changed account data')
+    refs = [evidence_ref, *[s['workload_ref'] for s in body.get('comparisons', []) if s.get('kind') == 'campaign']]
+    archive = ledger.store.archive_evidence(refs, ledger.workspace)
+    new_revision = _save(ledger, selected, path, expected=revision)
+    readback, _, verified = load_session(ledger, path, state=state)
+    require(readback == selected and verified == new_revision, 'task storage migration readback differs')
+    return {'status': 'passed', 'run_id': body['run_id'], 'started_at': body['started_at'],
+            'before_revision': revision, 'after_revision': new_revision,
+            'account_inventory_storage': ACCOUNT_STORAGE, 'evidence_ref': evidence_ref,
+            'archive': archive, 'comparisons': len(body.get('comparisons', [])),
+            'semantic_body_sha256': canonical_hash(selected)}
 
 
 def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=False, round_scope=None):
