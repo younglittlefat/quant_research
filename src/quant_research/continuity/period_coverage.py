@@ -308,15 +308,26 @@ def analyze(tables, identity, plan):
     for year in sorted(set(dates.year)):
         spans['year_'+str(year)] = dates[dates.year == year]
     # Calendar months, evaluated at each actual month end and at the final cutoff.
-    ends = pd.Series(dates, index=dates).groupby(dates.to_period('M')).last()
+    calendar = pd.DatetimeIndex(pd.to_datetime(plan['sessions']))
+    ends = pd.Series(calendar, index=calendar).groupby(calendar.to_period('M')).last()
     for months in (12, 36):
         for end in ends:
+            if end not in dates:
+                continue
             left = end-pd.DateOffset(months=months)
             # Require a complete calendar duration, allowing the first holiday gap.
             if left < pd.Timestamp(POLICY['start'])-pd.Timedelta(days=1):
                 continue
             ix = dates[(dates > left) & (dates <= end)]
-            if len(ix) >= 2 and dates[0] <= pd.Timestamp(plan['sessions'][0]):
+            expected = calendar[(calendar > left) & (calendar <= end)]
+            anchors = calendar[calendar <= left]
+            # Daily returns need the preceding actual valuation session. A late
+            # start is valid once it covers that anchor and every required day;
+            # holidays do not stand in for missing observations. Keep the original
+            # global cash-start boundary where no prior plan session exists.
+            anchored = (len(anchors) and anchors[-1] in dates) or (
+                not len(anchors) and dates[0] == calendar[0])
+            if len(ix) >= 2 and anchored and ix.equals(expected):
                 spans[f'rolling_{months}m_'+str(end.date())] = ix
     for regime in plan['regimes']:
         ix = dates[(dates >= regime['start']) & (dates <= regime['end'])]
@@ -331,8 +342,9 @@ def analyze(tables, identity, plan):
                'underwater_sessions':int(underwater.loc[ix].sum()),
                'max_underwater_sessions_from_original_peak':int(underwater_age.loc[ix].max()),
                'unrecovered_at_period_end':bool(underwater.loc[ix[-1]]),
-               'partial_calendar_year': key.startswith('year_') and
-                    pd.Timestamp(plan['as_of']).date() < pd.Timestamp(f'{ix[-1].year}-12-31').date(),
+               'partial_calendar_year': key.startswith('year_') and (
+                    pd.Timestamp(plan['as_of']).date() < pd.Timestamp(f'{ix[-1].year}-12-31').date() or
+                    not ix.equals(calendar[calendar.year == ix[-1].year])),
                'flow_totals':{}, 'ending_balances':{}}
         row['mean_cash_weight'] = float(cash_weight.loc[ix].mean()) if cash_weight is not None else None
         row['asset_pnl_cny'] = {str(k):float(v) for k,v in pnl.reindex(ix).sum().items()} if pnl is not None else None
