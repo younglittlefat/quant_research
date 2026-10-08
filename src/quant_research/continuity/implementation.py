@@ -38,12 +38,28 @@ def prepare_check(adapter, targets, details, sessions, constraints, *, historica
         require(market.is_unique and market.is_monotonic_increasing and calendar[0] in market,
                 'pre-calendar signal needs admitted market calendar')
         first = market.get_loc(calendar[0])
-        require(first > 0 and start == market[first-1] and
-                calendar.equals(market[first:first+len(calendar)]),
-                'implementation start is not the adjacent prior market session')
-        decision_calendar = pd.DatetimeIndex([start]).append(calendar)
+        require(first > 0 and calendar.equals(market[first:first+len(calendar)]),
+                'implementation start needs the complete admitted market calendar')
+        two_prior = details.get('pre_calendar_execution_delay') == 2
+        if two_prior:
+            require(adapter.lane == 'bank_fire_cashflow' and first >= 2 and start == market[first-2] and
+                    any(job[3] == 2 for job in getattr(adapter, 'account_jobs', [])) and
+                    isinstance(historical_admission, dict) and
+                    historical_admission.get('schema') == 'archived_definition_supplement_v1' and
+                    historical_admission.get('status') == 'descriptive_supplement_only' and
+                    historical_admission.get('deployment_allowed') is False and
+                    historical_admission.get('definitions') and historical_admission.get('period_plan_ref') and
+                    historical_admission.get('historical_inventory_ref'),
+                    'two-prior signal needs explicit historical FIRE T+2 evidence')
+            decision_calendar = market[first-2:first].append(calendar)
+        else:
+            require(start == market[first-1], 'implementation start is not the adjacent prior market session')
+            decision_calendar = pd.DatetimeIndex([start]).append(calendar)
         prior_signal = {'date': str(start.date()),
                         'market_calendar_sha256': canonical_hash([str(d.date()) for d in market])}
+        if two_prior:
+            prior_signal['preceding_sessions'] = [str(d.date()) for d in market[first-2:first]]
+            prior_signal['historical_admission'] = historical_admission
     wide = targets.pivot(index='formation_date', columns='ts_code', values='target_weight').fillna(0.) if 'formation_date' in targets else targets
     wide = wide.copy(); wide.index = pd.to_datetime(wide.index)
     if prior_signal is not None:
@@ -186,7 +202,9 @@ def _inspect_declared_participation(tables, check, delay):
     require(check.get('schema') == 2 and isinstance(delay, int) and delay >= 1, 'invalid participation version/delay')
     start = pd.Timestamp(declaration['signal_start'])
     calendar = pd.DatetimeIndex(tables['daily_equity'].trade_date)
-    future = calendar[calendar > start]
+    preceding = check.get('pre_calendar_signal', {}).get('preceding_sessions')
+    alignment = pd.DatetimeIndex(preceding).append(calendar) if preceding else calendar
+    future = alignment[alignment > start]
     execution = future[delay-1] if len(future) >= delay else None
     layout = next((v for v in (
         ('holding_ledger','shares','order_ledger','filled_shares','signal_date'),
@@ -208,7 +226,7 @@ def _inspect_declared_participation(tables, check, delay):
         if len(calendar) and start < calendar[0]:
             require(check.get('pre_calendar_signal', {}).get('date') == str(start.date()),
                     'pre-calendar participation lacks frozen signal evidence')
-            alignment = pd.DatetimeIndex([start]).append(calendar)
+            alignment = pd.DatetimeIndex(preceding or [start]).append(calendar)
         effective = intended.reindex(alignment).ffill().shift(delay).reindex(calendar).fillna(0.)
         active_dates = calendar[(calendar >= (execution if execution is not None else pd.Timestamp.max)) & effective.gt(0)]
         held = holdings[holdings.ts_code.eq(code) & holdings[qty].gt(0) & pd.to_datetime(holdings.trade_date).isin(active_dates)]
