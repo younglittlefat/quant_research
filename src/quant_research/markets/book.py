@@ -1,12 +1,44 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 
 import numpy as np
 import pandas as pd
 
 from quant_research.core.experiment import EvidenceError
 from quant_research.core.admission import DecisionClock
+
+
+@dataclass(frozen=True)
+class NativeShareExchange:
+    """Explicit raw-share research model; tax inheritance is not tax certification.
+
+    Legal record/termination dates belong in the source contract. ``release_date``
+    is the model release at the evidenced first listing, not a registration fact.
+    """
+    event_id: str
+    old_code: str
+    new_code: str
+    lock_start: pd.Timestamp
+    release_date: pd.Timestamp
+    ratio: str
+    last_old_price: float
+    lock_known_at: pd.Timestamp
+    release_known_at: pd.Timestamp
+    source_sha256: str
+    tax_model: str
+
+    def __post_init__(self):
+        for name in ('lock_start', 'release_date', 'lock_known_at', 'release_known_at'):
+            object.__setattr__(self, name, pd.Timestamp(getattr(self, name)))
+        if (not self.event_id or self.old_code == self.new_code or
+                Fraction(self.ratio) <= 0 or not np.isfinite(self.last_old_price) or self.last_old_price <= 0 or
+                self.release_date < self.lock_start or self.lock_known_at > self.lock_start or
+                self.release_known_at > self.release_date or len(self.source_sha256) != 64 or
+                any(c not in '0123456789abcdef' for c in self.source_sha256) or
+                self.tax_model != 'explicit_inherit_acquired_and_total_taxable_v1'):
+            raise EvidenceError('corporate_action', 'invalid or undeclared native exchange model')
 
 
 @dataclass
@@ -21,6 +53,7 @@ class CashMarket:
     suspensions: set[tuple]
     delisted: dict
     pauses: dict
+    share_exchanges: tuple[NativeShareExchange, ...] = ()
 
     def __post_init__(self):
         if self.calendar.has_duplicates or not self.calendar.is_monotonic_increasing:
@@ -29,6 +62,17 @@ class CashMarket:
             raise EvidenceError("source", "duplicate instruments")
         self.day_index = {d: i for i, d in enumerate(self.calendar)}
         self.code_index = {c: i for i, c in enumerate(self.codes)}
+        seen_ids, seen_codes = set(), set()
+        for event in self.share_exchanges:
+            if (event.event_id in seen_ids or event.old_code in seen_codes or
+                    event.old_code not in self.stocks or event.new_code not in self.stocks or
+                    event.old_code not in self.code_index or event.new_code not in self.code_index or
+                    event.release_date not in self.day_index):
+                raise EvidenceError('corporate_action', 'duplicate or unsupported native exchange')
+            seen_ids.add(event.event_id)
+            seen_codes.add(event.old_code)
+        if seen_codes & {e.new_code for e in self.share_exchanges}:
+            raise EvidenceError('corporate_action', 'chained native exchanges require a separate contract')
         for name, values in self.arrays.items():
             if values.shape != (len(self.calendar), len(self.codes)):
                 raise EvidenceError("source", "misaligned quote matrix", field=name, shape=values.shape)
@@ -46,6 +90,8 @@ class CashMarket:
         return {name: values[i, j] for name, values in self.arrays.items()}
 
     def execution_block(self, day, code, quote):
+        if any(e.old_code == code and day >= e.lock_start for e in self.share_exchanges):
+            return 'share_exchange_old_right_locked'
         if (day, code) in self.suspensions:
             return "suspended"
         if not np.isfinite(quote["open"]) or quote["open"] <= 0:
@@ -70,6 +116,9 @@ class CashMarket:
         return not np.isfinite(self.arrays["close"][self.day_index[day], self.code_index[code]])
 
     def mark(self, day, code, last_marks):
+        for event in self.share_exchanges:
+            if event.old_code == code and day >= event.lock_start:
+                return event.last_old_price
         price = self.arrays["close"][self.day_index[day], self.code_index[code]]
         if np.isfinite(price) and price > 0:
             return price

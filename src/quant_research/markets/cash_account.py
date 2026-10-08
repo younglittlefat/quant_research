@@ -8,12 +8,14 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+from fractions import Fraction
 import math
 
 import numpy as np
 import pandas as pd
 from quant_research.markets.execution_policy import apply_daily_signal_execution_policy, build_execution_policy_history_entries, merge_execution_policy_history
 from quant_research.markets.trading_units import LEGACY, units, target_quantity, buy_quantity, sale_quantity
+from quant_research.core.experiment import EvidenceError
 
 
 def tax_rate(bought, sold):
@@ -43,6 +45,28 @@ class Lot:
     taxable_per_share: float = 0.
 
 
+def exchange_lots(lots, event, day):
+    """Atomic integer-only lot transfer under an explicitly selected tax model."""
+    if day != event.release_date:
+        raise EvidenceError('timing', 'native exchange release clock differs')
+    transfers = []
+    for index, lot in enumerate(lots[event.old_code]):
+        if not lot.quantity:
+            continue
+        exact = lot.quantity * Fraction(event.ratio)
+        if exact.denominator != 1:
+            raise EvidenceError('corporate_action', 'native exchange fractional lot requires allocation evidence', event=event.event_id)
+        quantity = int(exact)
+        taxable = lot.quantity * lot.taxable_per_share
+        new = Lot(event.new_code, quantity, lot.acquired, max(lot.available, day), taxable / quantity)
+        transfers.append((index, lot, new, lot.quantity, taxable))
+    # Validate all tails before touching any lot, including a later FIFO lot.
+    for _, old, new, _, _ in transfers:
+        old.quantity = 0
+        lots[event.new_code].append(new)
+    return transfers
+
+
 def replay(market, policy, *, initial_cash=50000., start="20190102", end="20251231",
            cost_multiple=1., withdrawal=False, delay=1, execution_units=LEGACY,
            liquidity_mode="adv20_1pct"):
@@ -57,6 +81,16 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
     reserve = initial_cash*.08 if withdrawal else 0.
     lots, last_marks = defaultdict(list), {}
     events = {row["event_id"]: dict(row, entitlement=0., recognized=False, paid=False, record_lots=[]) for row in market.actions}
+    exchanges = getattr(market, 'share_exchanges', ())
+    if set(events) & {e.event_id for e in exchanges}:
+        raise EvidenceError('corporate_action', 'exchange and dividend event identity collision')
+    by_release = {e.release_date: [] for e in exchanges}
+    for event in exchanges:
+        prior = market.arrays['close'][market.calendar < event.lock_start, market.code_index[event.old_code]]
+        prior = prior[np.isfinite(prior) & (prior > 0)]
+        if not len(prior) or abs(prior[-1] - event.last_old_price) > 1e-9:
+            raise EvidenceError('valuation', 'locked carry is not the last then-known raw old close', event=event.event_id)
+        by_release[event.release_date].append(event)
     by_record, by_ex, by_pay = defaultdict(list), defaultdict(list), defaultdict(list)
     for event in events.values():
         by_record[event["record_date"]].append(event)
@@ -105,6 +139,29 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
                 adjustments[code] += new_quantity
             if record_quantity:
                 actions.append({"trade_date": day, "event_id": event["event_id"], "ts_code": code, "phase": "ex_entitlement", "cash": event["entitlement"], "shares": new_quantity, "fractional_share_lower_bound_loss": max(0., new_exact-new_quantity)})
+        for exchange in by_release.get(day, ()):
+            if any(lot.quantity for lot in lots[exchange.old_code]):
+                release_close = market.quote(day, exchange.new_code)['close']
+                if not np.isfinite(release_close) or release_close <= 0:
+                    raise EvidenceError('valuation', 'native exchange requires actual new raw release-day close', event=exchange.event_id)
+            if any(not e['recognized'] and any(lot.code == exchange.old_code and qty for lot, qty in e['record_lots']) for e in events.values()):
+                raise EvidenceError('corporate_action', 'unrecognized cross-exchange entitlement requires explicit mapping', event=exchange.event_id)
+            for index, old, new, old_quantity, taxable in exchange_lots(lots, exchange, day):
+                value = old_quantity * exchange.last_old_price
+                adjustments[exchange.old_code] -= old_quantity
+                adjustments[exchange.new_code] += new.quantity
+                # Remove the internal book-value transfer from per-security PnL;
+                # only the release-day remark is a change in account wealth.
+                attribution[exchange.old_code] += value
+                attribution[exchange.new_code] -= value
+                for code, shares, sign, available in ((exchange.old_code, -old_quantity, -1, old.available),
+                                                       (exchange.new_code, new.quantity, 1, new.available)):
+                    actions.append({'trade_date': day, 'event_id': exchange.event_id, 'ts_code': code,
+                                    'phase': 'share_exchange_out' if sign < 0 else 'share_exchange_in',
+                                    'cash': 0., 'shares': shares, 'lot_index': index, 'acquired': old.acquired,
+                                    'available': available, 'transferred_book_value_cny': sign * value,
+                                    'taxable_total_cny': sign * taxable, 'tax_model': exchange.tax_model,
+                                    'source_sha256': exchange.source_sha256})
         quantities = {code: sum(lot.quantity for lot in book) for code, book in lots.items() if sum(lot.quantity for lot in book) > 0}
         formation = market.prior_session(day, delay)
         requests = policy.requests(formation, day, quantities)
@@ -158,6 +215,8 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
         for code, request, old, quote, delta in executable_requests:
             price = quote["open"]
             reason = market.execution_block(day, code, quote)
+            if request.get('target_weight', 0) > 0 and any(e.old_code == code and day >= e.lock_start for e in exchanges):
+                reason = 'retired_old_positive_target'
             if delta is None:
                 reason = reason or "missing_execution_quote"
             if not reason and delta:

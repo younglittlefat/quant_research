@@ -19,8 +19,13 @@ def cash_sources(result,market,cost_multiple=1., *, liquidity_mode='adv20_1pct')
     p=result['positions']
     positions=p.set_index(['trade_date','ts_code']).position_after if len(p) else pd.Series(dtype=float)
     events={e['event_id']:e for e in market.actions}
+    exchanges={e.event_id:e for e in getattr(market,'share_exchanges',())}
     rows=result['corporate_actions']
     for r in rows.itertuples():
+        if r.phase in ('share_exchange_out','share_exchange_in'):
+            if r.event_id not in exchanges:
+                raise EvidenceError('corporate_action','unknown native exchange ledger event')
+            continue
         event=events[r.event_id]
         q=positions.get((event['record_date'],event['ts_code']),0)
         if r.phase=='ex_entitlement':
@@ -30,6 +35,34 @@ def cash_sources(result,market,cost_multiple=1., *, liquidity_mode='adv20_1pct')
         elif r.phase in ['pay_close','weekend_pay_open']:
             checks.append(_equal(r.cash,q*event['cash_per_share'],layer='corporate_action',reason='cash payment differs from source',event=r.event_id))
             if r.trade_date!=event['pay_session']: raise EvidenceError('timing','payment clock differs',event=r.event_id)
+    if exchanges:
+        exchange_rows=rows[rows.phase.isin(['share_exchange_out','share_exchange_in'])] if len(rows) else rows
+        for (identity,index),pair in exchange_rows.groupby(['event_id','lot_index']) if len(exchange_rows) else []:
+            event=exchanges[identity]
+            if len(pair)!=2 or set(pair.phase)!={'share_exchange_out','share_exchange_in'}:
+                raise EvidenceError('corporate_action','native exchange must have one paired lot transfer')
+            out=pair[pair.phase.eq('share_exchange_out')].iloc[0]
+            incoming=pair[pair.phase.eq('share_exchange_in')].iloc[0]
+            if (out.ts_code!=event.old_code or incoming.ts_code!=event.new_code or out.shares>=0 or
+                    out.trade_date!=event.release_date or incoming.trade_date!=event.release_date or
+                    out.acquired!=incoming.acquired or incoming.available!=max(out.available,event.release_date) or
+                    set(pair.source_sha256)!={event.source_sha256} or set(pair.tax_model)!={event.tax_model}):
+                raise EvidenceError('corporate_action','native exchange source/clock/lot inheritance differs')
+            exact=-int(out.shares)*Fraction(event.ratio)
+            if exact.denominator!=1:
+                raise EvidenceError('corporate_action','native exchange undeclared fractional allocation')
+            checks.append(_equal(incoming.shares,int(exact),layer='corporate_action',reason='native exchange raw ratio differs',tolerance=0))
+            checks.append(_equal(pair.cash,np.zeros(len(pair)),layer='cash',reason='native exchange must not settle cash'))
+            checks.append(_equal(incoming.transferred_book_value_cny,-out.shares*event.last_old_price,layer='valuation',reason='native exchange transfer value differs'))
+            checks.append(_equal(pair.transferred_book_value_cny.sum(),0.,layer='attribution',reason='native exchange internal value not conserved'))
+            checks.append(_equal(pair.taxable_total_cny.sum(),0.,layer='tax',reason='native exchange total modeled taxable basis not conserved'))
+        if len(rows):
+            adjustments=rows[rows.phase.isin(['ex_entitlement','share_exchange_out','share_exchange_in'])].groupby(['trade_date','ts_code']).shares.sum()
+            expected=pd.Series([adjustments.get((r.trade_date,r.ts_code),0) for r in p.itertuples()])
+            checks.append(_equal(p.position_adjustment,expected,layer='corporate_action',reason='native adjustments differ from source ledger',tolerance=0))
+        for event in exchanges.values():
+            held=p[p.ts_code.eq(event.old_code)&p.trade_date.ge(event.release_date)]
+            checks.append(_equal(held.position_after,np.zeros(len(held)),layer='corporate_action',reason='native old rights survive model release',tolerance=0))
     for r in result['orders'].itertuples():
         if not r.fill_quantity: continue
         quote=market.quote(r.trade_date,r.ts_code)
@@ -48,9 +81,12 @@ def cash_sources(result,market,cost_multiple=1., *, liquidity_mode='adv20_1pct')
         checks.append(_equal(r.tax_cny,r.quantity*r.taxable_per_share*expected,layer='tax',reason='lot tax cash differs'))
     capacity_scope = ('ADV capacity verified' if liquidity_mode == 'adv20_1pct' else
                       'theoretical Treasury reference: ADV capacity not imposed or verified')
-    return {'status':'passed','checks':len(checks),'max_residual':max(checks,default=0.),
+    report={'status':'passed','checks':len(checks),'max_residual':max(checks,default=0.),
             'liquidity_mode':liquidity_mode,
             'scope':'native record entitlement, actual payment clocks, raw fills, fees, '+capacity_scope+' and lot tax arithmetic; FIFO boundary fixture separately verified'}
+    if exchanges:
+        report['share_exchange_tax_qualification']='explicit research inheritance model; tax-authority continuity and old-dividend treatment not certified'
+    return report
 
 
 def etf_sources(result,dividends,splits,basis):
