@@ -10,6 +10,8 @@
 
 ## 当前工程任务
 
+[全五 lane 历史策略周期扩展](all-lane-period-coverage-requirements.md)：进行中。覆盖 2020—2026-09-30 的连续、年度独立、年度切片、滚动及阶段分析；逐策略真实 agent 经济复盘、NAS 归档和全历史最终核验。本文维护需求、TODO、high 子代理分工及重要进展，分支实现尚未整体合 main。
+
 [2026-10-03 自适应ETF再续十轮](../reports/aer-ten-rounds-20261002/README.md)：AER245—AER254由十位全新GPT-6.1-sol/xhigh子代理严格串行完成，50完整候选/50次比较/全部经济复盘，父核858角色与情景原账，正式替代及新认证Base0。普通15项、三景12项净年化胜Base；最高AER253-04三景3.408/2.837/3.704%，但直接控制仅5有效事件、普通功效48.929%，保留历史线索，未获替代资格。[50项三情景总表](../reports/aer-ten-rounds-20261002/comparison-overview.md)列强控制与风险。5万元、44ETF Base、生产和原科学门保持；失败、更正及未知计时保留。十task completed、无lease/pending，临时工作区已D盘保全；见[完成回执](../reports/aer-ten-rounds-20261002/completion.json)和[保全记录](../reports/aer-ten-rounds-20261002/housekeeping.json)。本批授权已履行，不自动另开第11轮。
 
 [2026-10-03 FIRE再续十轮](../reports/fire-ten-rounds-20261002/README.md)：FIRE69—FIRE78由十位全新gpt-6.1-sol / xhigh子代理各自新worktree严格串行完成，50不同完整候选、50次完整比较及100%经济复盘；父核1335角色/2670双期摘要，迁移后1085非Base参与通过，正式替代及新认证Base0。最高普通净年化10.058%低于真实Base16.643%；普通净实付提款覆盖为13.205%—48.892%，0项高于Base的71.264%；最高提款含已付财富135.483万元（FIRE69-01），Base为166.757万元。[逐项五情景总表](../reports/fire-ten-rounds-20261002/comparison-overview.md)链接有效复盘及旧件更正。百万本金、1872参考继承、旧参考重算0、生产和原科学门保持；来源/公司行动/配置口径限制、失败和未知计时不抹去。公共关联修复最终74项相关测试通过。十task completed，无lease/pending，下一获授权新task79；主干、归档回读及11个工作区保全见[完成回执](../reports/fire-ten-rounds-20261002/completion.json)和[保全说明](../reports/fire-ten-rounds-20261002/cleanup.md)。本批授权已履行，不是工程Round12。
