@@ -32,7 +32,24 @@ def load_plan(ref, workspace, *, lane, started_at):
     require(asof.tzinfo is not None, 'period plan as_of needs timezone')
     asof = asof.tz_convert('Asia/Shanghai')
     started = pd.Timestamp(started_at).tz_convert('Asia/Shanghai')
-    require(asof.date() >= started.date() and asof <= pd.Timestamp.now(tz='Asia/Shanghai'),
+    inherited_refs = []
+    if plan.get('inherited_period_plan_ref') is not None:
+        # A separately started lane supplement can belong to an already frozen
+        # multi-lane goal. Keep its exact horizon; never backdate the task clock
+        # or silently move the user's cutoff to the later activation date.
+        prior_ref = plan['inherited_period_plan_ref']
+        authorization = plan.get('inheritance_authorization_ref')
+        require(authorization and plan.get('inheritance_reason'),
+                'inherited period scope needs explicit authorization and reason')
+        prior = read_json(verify_ref(prior_ref, workspace))
+        require(not prior.get('inherited_period_plan_ref'), 'nested period inheritance is unsupported')
+        require(all(plan.get(k) == prior.get(k) for k in
+                    ('as_of', 'cutoff', 'calendar_ref', 'regimes', 'exposure_note')),
+                'inherited period scope differs from the original frozen plan')
+        _, inherited_refs = load_plan(prior_ref, workspace, lane=prior['lane'], started_at=prior['as_of'])
+        verify_ref(authorization, workspace)
+        inherited_refs.append(authorization)
+    require((asof.date() >= started.date() or inherited_refs) and asof <= pd.Timestamp.now(tz='Asia/Shanghai'),
             'period plan cutoff is stale or in the future')
     calendar = read_json(verify_ref(plan['calendar_ref'], workspace))
     require(calendar.get('schema') == 'trading_calendar_v1', 'official trading calendar required')
@@ -56,7 +73,7 @@ def load_plan(ref, workspace, *, lane, started_at):
     require(sessions and plan['cutoff'] == sessions[-1], 'cutoff must equal latest completed official session')
     require(plan.get('data_admission_refs') and plan.get('exposure_note'),
             'period plan needs source admission and prior exposure evidence')
-    refs = [ref, plan['calendar_ref'], source, *plan['data_admission_refs']]
+    refs = [ref, plan['calendar_ref'], source, *plan['data_admission_refs'], *inherited_refs]
     for r in plan['data_admission_refs']: verify_ref(r, workspace)
     regimes = plan.get('regimes', [])
     require(regimes and len({r['id'] for r in regimes}) == len(regimes), 'freeze distinct market regimes before returns')
@@ -291,15 +308,26 @@ def analyze(tables, identity, plan):
     for year in sorted(set(dates.year)):
         spans['year_'+str(year)] = dates[dates.year == year]
     # Calendar months, evaluated at each actual month end and at the final cutoff.
-    ends = pd.Series(dates, index=dates).groupby(dates.to_period('M')).last()
+    calendar = pd.DatetimeIndex(pd.to_datetime(plan['sessions']))
+    ends = pd.Series(calendar, index=calendar).groupby(calendar.to_period('M')).last()
     for months in (12, 36):
         for end in ends:
+            if end not in dates:
+                continue
             left = end-pd.DateOffset(months=months)
             # Require a complete calendar duration, allowing the first holiday gap.
             if left < pd.Timestamp(POLICY['start'])-pd.Timedelta(days=1):
                 continue
             ix = dates[(dates > left) & (dates <= end)]
-            if len(ix) >= 2 and dates[0] <= pd.Timestamp(plan['sessions'][0]):
+            expected = calendar[(calendar > left) & (calendar <= end)]
+            anchors = calendar[calendar <= left]
+            # Daily returns need the preceding actual valuation session. A late
+            # start is valid once it covers that anchor and every required day;
+            # holidays do not stand in for missing observations. Keep the original
+            # global cash-start boundary where no prior plan session exists.
+            anchored = (len(anchors) and anchors[-1] in dates) or (
+                not len(anchors) and dates[0] == calendar[0])
+            if len(ix) >= 2 and anchored and ix.equals(expected):
                 spans[f'rolling_{months}m_'+str(end.date())] = ix
     for regime in plan['regimes']:
         ix = dates[(dates >= regime['start']) & (dates <= regime['end'])]
@@ -314,8 +342,9 @@ def analyze(tables, identity, plan):
                'underwater_sessions':int(underwater.loc[ix].sum()),
                'max_underwater_sessions_from_original_peak':int(underwater_age.loc[ix].max()),
                'unrecovered_at_period_end':bool(underwater.loc[ix[-1]]),
-               'partial_calendar_year': key.startswith('year_') and
-                    pd.Timestamp(plan['as_of']).date() < pd.Timestamp(f'{ix[-1].year}-12-31').date(),
+               'partial_calendar_year': key.startswith('year_') and (
+                    pd.Timestamp(plan['as_of']).date() < pd.Timestamp(f'{ix[-1].year}-12-31').date() or
+                    not ix.equals(calendar[calendar.year == ix[-1].year])),
                'flow_totals':{}, 'ending_balances':{}}
         row['mean_cash_weight'] = float(cash_weight.loc[ix].mean()) if cash_weight is not None else None
         row['asset_pnl_cny'] = {str(k):float(v) for k,v in pnl.reindex(ix).sum().items()} if pnl is not None else None
