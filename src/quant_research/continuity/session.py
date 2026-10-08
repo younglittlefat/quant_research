@@ -172,7 +172,13 @@ def _save(ledger, body, path, *, expected=None):
     return revision
 
 
-def load_session(ledger, path=None, *, state=None):
+def load_session(ledger, path=None, *, state=None, materialize_accounts=True):
+    """Read authoritative task state; clock-only callers need no account expansion.
+
+    The default still verifies and expands every frozen workload. A metadata
+    read authenticates the same central body and revision but does not certify
+    account data, and must not be used to execute or verify a comparison.
+    """
     verify_workspace_runtime(ledger.workspace)
     state = state if state is not None else ledger.status()['state']
     pointer_path = _pointer(ledger, state['lane'])
@@ -186,7 +192,8 @@ def load_session(ledger, path=None, *, state=None):
         body, revision = local['record'], local['revision']
     require(canonical_hash(body) == revision, 'task context identity changed')
     require(body['lane'] == state['lane'], 'task belongs to another lane')
-    body = materialize_session_body(body, ledger.workspace)
+    if materialize_accounts:
+        body = materialize_session_body(body, ledger.workspace)
     return body, path, revision
 
 
@@ -221,13 +228,31 @@ def factor_account_inventories(ledger, *, evidence_ref):
             'semantic_body_sha256': canonical_hash(selected)}
 
 
-def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=False, round_scope=None):
+def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=False, round_scope=None,
+                    linked_active_run_id=None, authorization_ref=None):
     runtime = verify_workspace_runtime(ledger.workspace)
     state = ledger.status()['state']
     require(scope in ('research', 'historical_supplement', 'historical_diagnostic', 'engineering_fixture'), 'unknown task scope')
     require(round_scope is None or (isinstance(round_scope, str) and round_scope.strip()),
             'round scope must describe the question and end conditions')
     require(not state['lease'], 'another execution holds the lane; inspect handoff before task preparation')
+    linked = None
+    if linked_active_run_id is not None or authorization_ref is not None:
+        require(not resume and scope == 'historical_supplement' and linked_active_run_id and authorization_ref
+                and goal and round_scope and run_id != linked_active_run_id,
+                'a linked active task requires a separately authorized historical supplement')
+        require(not any(t['status'] in ('planned', 'retryable', 'running') for t in state['trials'].values()),
+                'finish or recover pending trials before linking a historical supplement')
+        verify_ref(authorization_ref, ledger.workspace)
+        if getattr(ledger, 'store', None):
+            original, original_revision = ledger.store.get('research_session', state['lane']+'/'+linked_active_run_id)
+        else:
+            original, _, original_revision = load_session(ledger, state=state, materialize_accounts=False)
+        require(canonical_hash(original) == original_revision and original['lane'] == state['lane']
+                and original['run_id'] == linked_active_run_id and original['scope'] == 'research'
+                and original['status'] == 'active',
+                'linked predecessor must be the exact active research task in this lane')
+        linked = {'record': original, 'revision': original_revision}
     if resume:
         if run_id and getattr(ledger, 'store', None):
             restored, rev = ledger.store.get('research_session', state['lane']+'/'+run_id)
@@ -264,7 +289,10 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
     previous = None
     if pointer.exists():
         previous, _, _ = load_session(ledger)
-        require(previous['status'] != 'active', 'unfinished task exists; use research continue')
+        require(previous['status'] != 'active' or (linked and previous['run_id'] == linked_active_run_id),
+                'unfinished task exists; use research continue')
+        if previous['status'] == 'active':
+            previous = None
     if scope in ('research','historical_supplement') and getattr(ledger, 'store', None):
         completed = ledger.store.latest_completed_session(state['lane'])
         previous = completed[0] if completed else None
@@ -279,6 +307,15 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
     root = ledger.workspace/'artifacts'/'research-sessions'/run_id
     require(not root.exists(), 'task output already exists')
     root.mkdir(parents=True)
+    linked_ref = None
+    if linked:
+        # This distinct user goal does not convert, complete, or restart the old
+        # task. Preserve its exact contract, comparisons, clock and obligations.
+        linked_path = root/'linked-active-research.json'
+        write_json(linked_path, linked, compact=True)
+        linked_ref = reference(linked_path)
+        if getattr(ledger, 'store', None):
+            ledger.store.archive_evidence([linked_ref, authorization_ref], ledger.workspace)
     timer = ResearchTiming(root/'timing.jsonl', run_id=run_id, lane=state['lane'])
     timer.start_task()
     with timer.stage('history_prepare'):
@@ -300,6 +337,9 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
                                     dict(SUPPLEMENT_COMPLETION_CONTRACT) if scope == 'historical_supplement' else None),
             'comparisons': [], 'campaigns': [],
             'previous_completed_run_id': previous['run_id'] if previous else None}
+    if linked_ref:
+        body['linked_active_research'] = {'run_id': linked_active_run_id, 'session_ref': linked_ref,
+            'authorization_ref': authorization_ref, 'relation': 'distinct_authorized_historical_supplement'}
     if scope in ('research','historical_supplement') and ledger.mandate(state).get('period_coverage_policy'):
         body['period_coverage_policy'] = dict(ledger.mandate(state)['period_coverage_policy'])
     if scope == 'research' and (ledger.mandate(state)['purpose'] == 'research'
@@ -323,7 +363,7 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
 
 @contextmanager
 def session_scope(ledger):
-    body, path, _ = load_session(ledger)
+    body, path, _ = load_session(ledger, materialize_accounts=False)
     require(body['status'] == 'active', 'task already completed')
     timer = ResearchTiming(body['timing_path'], run_id=body['run_id'], lane=body['lane'],
                            root_run_id=body['run_id'], root_lane=body['lane'], session_path=str(path))
@@ -341,7 +381,7 @@ def stage_session(ledger, *, phase=None, span_id=None, status='completed'):
     with session_scope(ledger) as timer:
         if span_id:
             timer.finish_stage(span_id, status=status)
-            body, path, _ = load_session(ledger)
+            body, path, _ = load_session(ledger, materialize_accounts=False)
             return {'finished': span_id, 'alerts': efficiency_alerts(summarize(task_logs(body, path)))}
         require(phase, 'stage name required')
         return {'span_id': timer.start_stage(phase)}

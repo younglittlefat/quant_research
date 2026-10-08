@@ -1,6 +1,6 @@
 # 全 lane 周期覆盖规则
 
-2026-10-06 用户授权：全部注册 lane 的新研究统一覆盖 2020 年至最新可验证交易日，并对全部历史策略补证，包括成功、失败、淘汰及未完成策略。本次由一个 agent 执行，不使用子代理；保护并行 FIRE 工作区和已冻结研究。实施与验收状态见 `reports/all-lane-period-coverage-20261006/`，本规范本身不表示历史补测已完成。
+2026-10-06 用户授权：全部注册 lane 的新研究统一覆盖 2020 年至最新可验证交易日，并对全部历史策略补证，包括成功、失败、淘汰及未完成策略。2026-10-08 新授权使用 GPT-6.1-sol/high 子代理，复用工作区、及时 NAS 归档并继续完成原目标；FIRE 原聊天关闭后可接手，仍保留其原研究任务、义务及开始时间。实施与验收状态见 `reports/all-lane-period-coverage-20261006/`，本规范本身不表示历史补测已完成。
 
 ## 窗口与账户
 
@@ -22,6 +22,10 @@
 ## 接入与验收
 
 中央 mandate 的 `period_coverage_policy` 冻结统一规则。新 task 绑定该规则；旧 task 的 continue 保留原冻结交付合同和时钟。本次同时给旧策略建立独立补证清单，不能原地改写旧 task、账户或报告。其他会话仍拥有的任务、pending、lease 不能竞争恢复或在其运行中替换合同。
+
+当用户另行授权全历史补证、同 lane 仍有未完成的普通研究任务时，在确认原执行者已交回且无 lease/pending 后，可用 `task --scope historical_supplement --goal ... --input ...`；输入 JSON 显式提供 `linked_active_run_id`、`authorization_ref` 和 `round_scope`。入口冻结原中央任务完整快照及授权，建立关联补证任务；不修改旧任务状态、五候选义务、比较、开始时间或时钟，不领取新研究轮号。没有这一明确关联仍拒绝覆盖本地 active 指针。原研究以后按原 run-id continue，不用补证结果抵扣其候选。
+
+机器指标与模板说明只能作为复盘材料。agent 对真实结果逐策略审读后才登记 economic-review；一份跨周期报告可以对应该策略全部 cohort，但必须逐项映射、披露受影响账户和未完成项。过去的错误自动复盘登记保留并追加更正，不因原字段齐全或机器 R=M 自动成功结案。
 
 在来源准入后、目标或收益前，使用 `research task-period-plan --lane LANE --input plan-ref.json` 登记计划。输入为 `{"plan_ref":{"path":"...","sha256":"..."}}`；计划包含 `period_coverage_plan_v1`、官方完整日历及原始来源、`as_of/cutoff`、来源准入引用、互不重叠且覆盖全期的 `regimes`、历史曝光说明。历史补证另含 `historical_inventory_ref` 和完全一致的 `strategy_ids`。
 

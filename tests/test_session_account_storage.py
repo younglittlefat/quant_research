@@ -10,6 +10,39 @@ from quant_research.core.experiment import canonical_hash, EvidenceError
 from test_research_session import ArchiveFixture
 
 
+def test_clock_metadata_read_keeps_revision_and_default_still_verifies_workloads(tmp_path, monkeypatch):
+    body = case(tmp_path)
+    body['timing_path'] = str(tmp_path/'original-timing.jsonl')
+    state = {'lane': body['lane']}
+    ledger = SimpleNamespace(workspace=tmp_path, store=ArchiveFixture(tmp_path/'archive'),
+                             status=lambda: {'state': state})
+    path = tmp_path/'session.json'
+    revision = session._save(ledger, body, path)
+    write_json(session._pointer(ledger, body['lane']), {'path': str(path)})
+    original = session._workload_accounts
+    calls = []
+
+    def counted(spec, workspace):
+        calls.append(spec['comparison_id'])
+        return original(spec, workspace)
+
+    monkeypatch.setattr(session, '_workload_accounts', counted)
+    metadata, _, got_revision = session.load_session(ledger, materialize_accounts=False)
+    assert got_revision == revision and not calls
+    assert all(metadata[k] == body[k] for k in ('run_id', 'lane', 'started_at', 'timing_path'))
+    with session.session_scope(ledger) as timer:
+        assert timer.context['root_run_id'] == body['run_id']
+    assert not calls
+    expanded, _, got_revision = session.load_session(ledger)
+    assert expanded == body and got_revision == revision and len(calls) == 1
+    # A cheap clock read is not account validation: execution's default read
+    # must still reject a changed immutable workload, on the same revision.
+    (tmp_path/'workload.json').write_text('{}', encoding='utf-8')
+    with pytest.raises(EvidenceError):
+        session.load_session(ledger)
+    assert session.load_session(ledger, materialize_accounts=False)[2] == revision
+
+
 def case(root):
     native = {'candidate': {'identity': {'source': '原件', 'cash': 100000., 'weights': [0., .25, .75]}},
               'cost': {'identity': {'source': '原件', 'cash': 100000., 'cost': .002}}}
