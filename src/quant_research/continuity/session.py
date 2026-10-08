@@ -699,6 +699,8 @@ def record_period_plan(ledger, *, plan_ref):
         require(not any(t.get('planned_at','') >= body['started_at'] and t.get('experiment')
                         for t in state['trials'].values()), 'freeze period plan before candidate trials')
     plan, refs = load_plan(plan_ref, ledger.workspace, lane=body['lane'], started_at=body['started_at'])
+    require(not plan.get('inherited_period_plan_ref') or body['scope'] == 'historical_supplement',
+            'inherited period scope is limited to an explicitly authorized historical supplement')
     if body['scope'] == 'historical_supplement':
         require(plan.get('strategy_ids') and plan.get('historical_inventory_ref'),
                 'historical supplement needs the complete frozen inventory, including blocked entries')

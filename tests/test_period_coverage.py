@@ -54,6 +54,33 @@ def test_cutoff_cannot_hide_missing_market_data(tmp_path,change,match):
         load_plan(reference(tmp_path/'changed.json'),tmp_path,lane='trend_following',started_at='2024-12-31T00:00:00Z')
 
 
+def test_explicit_history_goal_can_keep_an_earlier_frozen_period(tmp_path):
+    plan, prior_ref, original = fixture_plan(tmp_path)
+    auth = tmp_path/'authorization.md'; auth.write_text('Continue the same frozen all-lane history goal.',encoding='utf8')
+    plan.update(lane='bank_fire_cashflow', inherited_period_plan_ref=prior_ref,
+                inheritance_authorization_ref=reference(auth), inheritance_reason='Same authorized frozen goal; later lane activation.')
+    path=tmp_path/'later-lane.json';write_json(path,plan)
+    loaded,refs=load_plan(reference(path),tmp_path,lane='bank_fire_cashflow',started_at='2025-01-03T00:00:00Z')
+    assert loaded['sessions']==original['sessions'] and cohorts(loaded)==cohorts(original)
+    assert prior_ref in refs and reference(auth) in refs
+    plan['cutoff']='2024-12-30';write_json(path,plan)
+    with pytest.raises(EvidenceError,match='differs from the original'):
+        load_plan(reference(path),tmp_path,lane='bank_fire_cashflow',started_at='2025-01-03T00:00:00Z')
+
+
+def test_history_period_inheritance_requires_authorization_and_original_bytes(tmp_path):
+    plan,prior_ref,_=fixture_plan(tmp_path)
+    plan.update(inherited_period_plan_ref=prior_ref,inheritance_reason='Same goal')
+    path=tmp_path/'later.json';write_json(path,plan)
+    with pytest.raises(EvidenceError,match='explicit authorization'):
+        load_plan(reference(path),tmp_path,lane='trend_following',started_at='2025-01-03T00:00:00Z')
+    plan['inheritance_authorization_ref']=plan['data_admission_refs'][0]
+    write_json(path,plan)
+    prior=read_json(prior_ref['path']);prior['exposure_note']='Changed after freezing';write_json(prior_ref['path'],prior)
+    with pytest.raises(EvidenceError):
+        load_plan(reference(path),tmp_path,lane='trend_following',started_at='2025-01-03T00:00:00Z')
+
+
 def fake_comparison(days, name, *, fresh=True):
     window={'start':days[0],'end':days[-1]}
     identity={'initial_cash':100000.,'cost':1.,'delay':1,'withdrawal':False,'engine':'fixture'}

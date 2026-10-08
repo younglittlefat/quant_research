@@ -32,7 +32,24 @@ def load_plan(ref, workspace, *, lane, started_at):
     require(asof.tzinfo is not None, 'period plan as_of needs timezone')
     asof = asof.tz_convert('Asia/Shanghai')
     started = pd.Timestamp(started_at).tz_convert('Asia/Shanghai')
-    require(asof.date() >= started.date() and asof <= pd.Timestamp.now(tz='Asia/Shanghai'),
+    inherited_refs = []
+    if plan.get('inherited_period_plan_ref') is not None:
+        # A separately started lane supplement can belong to an already frozen
+        # multi-lane goal. Keep its exact horizon; never backdate the task clock
+        # or silently move the user's cutoff to the later activation date.
+        prior_ref = plan['inherited_period_plan_ref']
+        authorization = plan.get('inheritance_authorization_ref')
+        require(authorization and plan.get('inheritance_reason'),
+                'inherited period scope needs explicit authorization and reason')
+        prior = read_json(verify_ref(prior_ref, workspace))
+        require(not prior.get('inherited_period_plan_ref'), 'nested period inheritance is unsupported')
+        require(all(plan.get(k) == prior.get(k) for k in
+                    ('as_of', 'cutoff', 'calendar_ref', 'regimes', 'exposure_note')),
+                'inherited period scope differs from the original frozen plan')
+        _, inherited_refs = load_plan(prior_ref, workspace, lane=prior['lane'], started_at=prior['as_of'])
+        verify_ref(authorization, workspace)
+        inherited_refs.append(authorization)
+    require((asof.date() >= started.date() or inherited_refs) and asof <= pd.Timestamp.now(tz='Asia/Shanghai'),
             'period plan cutoff is stale or in the future')
     calendar = read_json(verify_ref(plan['calendar_ref'], workspace))
     require(calendar.get('schema') == 'trading_calendar_v1', 'official trading calendar required')
@@ -56,7 +73,7 @@ def load_plan(ref, workspace, *, lane, started_at):
     require(sessions and plan['cutoff'] == sessions[-1], 'cutoff must equal latest completed official session')
     require(plan.get('data_admission_refs') and plan.get('exposure_note'),
             'period plan needs source admission and prior exposure evidence')
-    refs = [ref, plan['calendar_ref'], source, *plan['data_admission_refs']]
+    refs = [ref, plan['calendar_ref'], source, *plan['data_admission_refs'], *inherited_refs]
     for r in plan['data_admission_refs']: verify_ref(r, workspace)
     regimes = plan.get('regimes', [])
     require(regimes and len({r['id'] for r in regimes}) == len(regimes), 'freeze distinct market regimes before returns')
