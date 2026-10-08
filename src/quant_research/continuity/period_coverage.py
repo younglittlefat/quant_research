@@ -260,6 +260,38 @@ def opening_cash_start(tables, identity):
     return False
 
 
+def _fire_tax_projection(tables):
+    """Distinguish native no-tax records from missing or contradictory evidence."""
+    taxes = tables.get('tax_ledger')
+    if taxes is None:
+        return None, 'missing tax_ledger'
+    schema = {'trade_date', 'tax_cny'} <= set(taxes)
+    if not schema and taxes.shape != (0, 0):
+        return None, 'invalid tax_ledger schema'
+    if taxes.empty:
+        # The native cash engine builds DataFrame(tax_rows), with no columns
+        # when no taxable sale occurred. Confirm every actual order's tax is
+        # zero; a sum of zero could hide offsetting or non-finite amounts.
+        orders = tables.get('orders')
+        if orders is None:
+            return None, 'empty tax_ledger without orders'
+        if not orders.empty:
+            if 'dividend_tax_cny' not in orders:
+                return None, 'empty tax_ledger without order tax amounts'
+            order_tax = pd.to_numeric(orders.dividend_tax_cny, errors='coerce')
+            if order_tax.isna().any() or not np.isfinite(order_tax).all():
+                return None, 'empty tax_ledger with invalid order tax amounts'
+            if order_tax.ne(0.).any():
+                return None, 'empty tax_ledger conflicts with nonzero order taxes'
+        return pd.Series(dtype='float64', index=pd.DatetimeIndex([])), None
+    dates = pd.to_datetime(taxes.trade_date, errors='coerce')
+    amounts = pd.to_numeric(taxes.tax_cny, errors='coerce')
+    if dates.isna().any() or amounts.isna().any() or not np.isfinite(amounts).all():
+        return None, 'invalid tax_ledger dates or amounts'
+    # Keep original row order and summation, including multiple lots on a day.
+    return pd.Series(amounts.to_numpy(), index=dates), None
+
+
 def analyze(tables, identity, plan):
     """Derive all periods from daily returns/flows without executing a new account."""
     d = tables['daily_equity'].copy()
@@ -332,6 +364,7 @@ def analyze(tables, identity, plan):
     for regime in plan['regimes']:
         ix = dates[(dates >= regime['start']) & (dates <= regime['end'])]
         if len(ix): spans['regime_'+regime['id']] = ix
+    fire_tax, fire_tax_missing = _fire_tax_projection(tables) if identity.get('fire') else (None, None)
     result = {}
     for key, ix in spans.items():
         part = d.loc[ix]
@@ -369,15 +402,16 @@ def analyze(tables, identity, plan):
             row['flow_totals']['paid_distribution_cny'] = float(paid.cash.sum())
         if identity.get('fire'):
             requested = row['flow_totals'].get('withdrawal_cny', 0.)+row['flow_totals'].get('unmet_withdrawal_cny', 0.)
-            taxes = tables.get('tax_ledger')
-            if taxes is not None and {'trade_date','tax_cny'} <= set(taxes):
-                tax = float(taxes.loc[pd.to_datetime(taxes.trade_date).isin(ix),'tax_cny'].sum())
+            if fire_tax is not None:
+                tax = float(fire_tax.loc[fire_tax.index.isin(ix)].sum())
                 row['flow_totals']['dividend_tax_cny'] = tax
                 if 'paid_distribution_cny' in row['flow_totals']:
                     row['flow_totals']['net_paid_distribution_cny'] = row['flow_totals']['paid_distribution_cny']-tax
             net_paid = row['flow_totals'].get('net_paid_distribution_cny')
             row['net_paid_distribution_to_requested_withdrawal'] = net_paid/requested if requested and net_paid is not None else None
             row['missing_fire_fields'] = [c for c in ('reserve_cny','total_wealth_cny') if c not in part]
+            if fire_tax_missing:
+                row['missing_fire_fields'].append(fire_tax_missing)
         result[key] = row
     return {'version':1, 'plan_sha256':plan['plan_sha256'], 'periods':result,
             'opening_cash_start':opening_cash_start(tables, identity),
