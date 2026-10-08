@@ -275,6 +275,8 @@ def analyze(tables, identity, plan):
                 index=dates,columns=codes).fillna(0.)
         values=wide(holdings,'market_value')
         pnl=values.diff().fillna(values.iloc[0])-wide(orders,'fill_notional')-wide(orders,'cost')
+        if 'noncash_transfer_cny' in holdings:
+            pnl -= wide(holdings, 'noncash_transfer_cny')
         nav=d.nav*identity['initial_cash'];changes=nav.diff();changes.iloc[0]=nav.iloc[0]-identity['initial_cash']
         require(np.allclose(pnl.sum(axis=1),changes,rtol=0,atol=1e-5),
                 'weight-account period attribution fails original NAV reconciliation')

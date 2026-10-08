@@ -18,6 +18,7 @@ from quant_research.markets.weight_integrity import (
     require_position_price_coverage,
     validate_target_execution_coverage,
     validate_target_weight_contract,
+    validate_noncash_transfers,
 )
 
 
@@ -57,6 +58,8 @@ class FrozenOrder:
     requested_notional: float
     remaining_quantity: float
     cumulative_fill_quantity: float = 0.0
+    source_order_id: str | None = None
+    exchange_event_id: str | None = None
 
     def __post_init__(self) -> None:
         if self.side not in {"buy", "sell"}:
@@ -92,7 +95,7 @@ def _ledger_row(
     price = quote.execution_price if quote is not None else None
     fill_notional = fill_quantity * price if price is not None else 0.0
     remaining_notional = order.remaining_quantity * price if price is not None else None
-    return {
+    row = {
         "trade_date": pd.Timestamp(trade_date),
         "formation_id": order.formation_id,
         "formation_date": pd.Timestamp(order.formation_date),
@@ -118,6 +121,99 @@ def _ledger_row(
         "cost": cost,
         "adv20": quote.adv20 if quote is not None else None,
     }
+    if order.source_order_id is not None:
+        row['source_order_id'] = order.source_order_id
+        row['exchange_event_id'] = order.exchange_event_id
+    return row
+
+
+@dataclass(frozen=True)
+class ShareExchange:
+    """One explicitly admitted noncash exchange in adjusted continuous units."""
+    event_id: str
+    old_symbol: str
+    new_symbol: str
+    record_date: str
+    effective_date: str
+    release_date: str
+    old_factor: float
+    new_factor: float
+    ratio: float
+    source_sha256: str
+
+    def __post_init__(self):
+        if (not self.event_id or self.old_symbol == self.new_symbol or
+                not pd.Timestamp(self.record_date) < pd.Timestamp(self.effective_date) <= pd.Timestamp(self.release_date) or
+                any(not math.isfinite(x) or x <= 0 for x in (self.old_factor, self.new_factor, self.ratio)) or
+                len(self.source_sha256) != 64 or any(c not in '0123456789abcdef' for c in self.source_sha256)):
+            raise ExecutionIntegrityError('SHARE_EXCHANGE_INVALID', 'invalid or unbound exchange event')
+
+    @property
+    def unit_ratio(self):
+        return self.old_factor * self.ratio / self.new_factor
+
+
+def prepare_share_exchange_prices(prices, share_exchanges=()):
+    """Independent old-code rights marks; never suspend incumbent new shares."""
+    if not share_exchanges:
+        return prices
+    out = prices.copy(deep=True)
+    out.trade_date = pd.to_datetime(out.trade_date)
+    # Adding a rights row must not turn absent flags on unrelated symbols into
+    # truthy NaN values, or weaken their existing zero-price guard.
+    for flag in ('is_suspended', 'is_delisted'):
+        out[flag] = out[flag].fillna(False).astype(bool) if flag in out else False
+    if len({e.event_id for e in share_exchanges}) != len(share_exchanges) or len({e.old_symbol for e in share_exchanges}) != len(share_exchanges):
+        raise ExecutionIntegrityError('SHARE_EXCHANGE_DUPLICATE', 'duplicate exchange event or old symbol')
+    for e in share_exchanges:
+        dates = pd.DatetimeIndex(out.loc[out.trade_date.ge(e.effective_date), 'trade_date'].unique())
+        new = out.loc[out.trade_date.isin(dates) & out.ts_code.eq(e.new_symbol)].copy()
+        if new.trade_date.duplicated().any() or not dates.isin(new.trade_date).all() or any(
+                not pd.to_numeric(new[k], errors='coerce').map(lambda v: pd.notna(v) and math.isfinite(v) and v > 0).all() for k in ('open', 'close')):
+            raise ExecutionIntegrityError('SHARE_EXCHANGE_MARK_MISSING', 'same-day new share quote required', event_id=e.event_id)
+        old = out.trade_date.isin(dates) & out.ts_code.eq(e.old_symbol)
+        missing = new.loc[~new.trade_date.isin(out.loc[old, 'trade_date'])].copy()
+        missing['ts_code'] = e.old_symbol
+        if len(missing): out = pd.concat([out, missing], ignore_index=True)
+        old = out.trade_date.isin(dates) & out.ts_code.eq(e.old_symbol)
+        mapped = new.set_index('trade_date')
+        for field in ('open', 'close'):
+            out.loc[old, field] = out.loc[old, 'trade_date'].map(mapped[field]) * e.unit_ratio
+        out.loc[old, 'is_suspended'] = True
+        out.loc[old, 'is_delisted'] = False
+    return out
+
+
+def _release_share_exchange(e, positions, pending, day, quotes):
+    """Consume only currently held units and unfilled sells; no cash movement."""
+    if pd.Timestamp(day) < pd.Timestamp(e.release_date):
+        raise ExecutionIntegrityError('SHARE_EXCHANGE_NOT_RELEASED', 'incoming shares are still locked', event_id=e.event_id)
+    pending = tuple(pending)
+    requested = sum(-o.remaining_quantity for o in pending if o.symbol == e.old_symbol and o.side == 'sell')
+    if requested > positions.get(e.old_symbol, 0.0) + 1e-10:
+        raise ExecutionIntegrityError('SHARE_EXCHANGE_PENDING_EXCEEDS_RIGHTS',
+            'incumbent new shares cannot cover an unbacked old sell obligation', event_id=e.event_id)
+    quantity = positions.pop(e.old_symbol, 0.0)
+    converted = quantity * e.unit_ratio
+    positions[e.new_symbol] = positions.get(e.new_symbol, 0.0) + converted
+    if positions[e.new_symbol] == 0: positions.pop(e.new_symbol)
+    kept, rows = [], []
+    for order in pending:
+        if order.symbol != e.old_symbol:
+            kept.append(order); continue
+        remaining = order.remaining_quantity
+        rows.extend(_close_orders([order], trade_date=day, quotes=quotes,
+                                  status='cancelled', reason='noncash_exchange'))
+        rows[-1].update(exchange_event_id=e.event_id, source_order_id=order.order_id)
+        if order.side == 'sell' and remaining:
+            q = remaining * e.unit_ratio; price = quotes[e.new_symbol].execution_price
+            kept.append(FrozenOrder(order.order_id + ':exchange:' + e.event_id,
+                order.formation_id, order.formation_date, day, e.new_symbol, 'sell',
+                q, price, q * price, q, source_order_id=order.order_id, exchange_event_id=e.event_id))
+    transfers = {e.old_symbol: -converted * quotes[e.new_symbol].execution_price,
+                 e.new_symbol: converted * quotes[e.new_symbol].execution_price}
+    adjustments = {e.old_symbol: -quantity, e.new_symbol: converted}
+    return tuple(kept), rows, adjustments, transfers
 
 
 def _blocked_reason(order: FrozenOrder, quote: ExecutionQuote) -> str | None:
@@ -546,11 +642,16 @@ def simulate_weight_target_portfolio(
     allow_implicit_cash: bool = True,
     execution_lag: int = 1,
     prepared: PreparedWeightMarket | None = None,
+    share_exchanges: Iterable[ShareExchange] = (),
 ) -> (
     tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]
     | tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, Any]]
 ):
     """Simulate formation weights with fail-closed target and valuation coverage."""
+    share_exchanges = tuple(share_exchanges)
+    if share_exchanges:
+        prices = prepare_share_exchange_prices(prices, share_exchanges)
+        # An explicit prepared lookup must match these admitted rights marks.
     if prepared is None:
         prepared = PreparedWeightMarket(prices)
     else:
@@ -600,10 +701,33 @@ def simulate_weight_target_portfolio(
     requested_delta_count = 0
     created_order_count = 0
     valuation_coverage_min = 1.0
+    applied_exchanges = set()
+    noncash_rows = []
 
     for day_value in calendar:
         day = pd.Timestamp(day_value)
         rows, quotes, (open_marks, close_marks) = prepared.day(day)
+        positions_before_day = dict(positions)
+        adjustments, transfers = defaultdict(float), defaultdict(float)
+        for event in share_exchanges:
+            if day < pd.Timestamp(event.effective_date): continue
+            retained = []
+            for order in pending:
+                if order.symbol == event.old_symbol and order.side == 'buy':
+                    trade_rows.extend(_close_orders([order], trade_date=day, quotes=quotes,
+                                      status='expired', reason='old_share_exchange'))
+                else: retained.append(order)
+            pending = tuple(retained)
+            if day >= pd.Timestamp(event.release_date) and event.event_id not in applied_exchanges:
+                pending, exchange_orders, aq, tv = _release_share_exchange(event, positions, pending, day, quotes)
+                trade_rows.extend(exchange_orders)
+                applied_exchanges.add(event.event_id)
+                for symbol, quantity in aq.items(): adjustments[symbol] += quantity
+                for symbol, value in tv.items():
+                    transfers[symbol] += value
+                    noncash_rows.append({'trade_date': day, 'ts_code': symbol,
+                        'event_id': event.event_id, 'position_adjustment': aq[symbol],
+                        'noncash_transfer_cny': value, 'cash_delta': 0.0})
         open_coverage = require_position_price_coverage(
             rows,
             positions,
@@ -634,6 +758,8 @@ def simulate_weight_target_portfolio(
                 target_weights.setdefault(symbol, 0.0)
             raw_orders = []
             for symbol, target_weight in target_weights.items():
+                if any(symbol == e.old_symbol and day >= pd.Timestamp(e.effective_date) and formation_date >= pd.Timestamp(e.effective_date) for e in share_exchanges) and target_weight != 0:
+                    raise ExecutionIntegrityError('SHARE_EXCHANGE_OLD_TARGET', 'cannot buy old shares after record date', symbol=symbol)
                 if symbol not in rows.index:
                     raise ExecutionIntegrityError(
                         "TARGET_SYMBOL_MISSING_EXECUTION_PANEL",
@@ -700,10 +826,19 @@ def simulate_weight_target_portfolio(
             pending = tuple(created)
             created_order_count += len(created)
 
+        if share_exchanges:
+            kept = []
+            for order in pending:
+                if order.side == 'buy' and any(order.symbol == e.old_symbol and day >= pd.Timestamp(e.effective_date) for e in share_exchanges):
+                    trade_rows.extend(_close_orders([order], trade_date=day, quotes=quotes,
+                                      status='expired', reason='old_share_exchange'))
+                else: kept.append(order)
+            pending = tuple(kept)
+
         turnover = 0.0
         total_cost = 0.0
         cash_before_execution = cash
-        positions_before_execution = dict(positions)
+        positions_before_execution = positions_before_day if share_exchanges else dict(positions)
         signed_fill_notional = 0.0
         daily_fill_quantities: dict[str, float] = defaultdict(float)
         if pending:
@@ -753,6 +888,7 @@ def simulate_weight_target_portfolio(
                     "position_before": positions_before_execution.get(symbol, 0.0),
                     "fill_quantity": daily_fill_quantities.get(symbol, 0.0),
                     "position_after": positions.get(symbol, 0.0),
+                    **({'position_adjustment': adjustments[symbol]} if share_exchanges else {}),
                 }
             )
         reconciliation_rows.append(
@@ -777,15 +913,17 @@ def simulate_weight_target_portfolio(
             }
         )
         total_exposure = sum(close_values.values()) / nav if nav else 0.0
-        for symbol, value in close_values.items():
+        for symbol in (sorted(set(close_values) | set(transfers)) if share_exchanges else close_values):
+            value = close_values.get(symbol, 0.0)
             holding_rows.append(
                 {
                     "trade_date": day,
                     "ts_code": symbol,
-                    "shares": positions[symbol],
+                    "shares": positions.get(symbol, 0.0),
                     "market_value": value,
                     "weight": value / nav if nav else 0.0,
                     "total_exposure": total_exposure,
+                    **({'position_adjustment': adjustments[symbol], 'noncash_transfer_cny': transfers[symbol]} if share_exchanges else {}),
                 }
             )
         prior_nav = nav
@@ -798,7 +936,7 @@ def simulate_weight_target_portfolio(
 
     trades = pd.DataFrame(trade_rows)
     if not trades.empty:
-        trades = trades[_LEGACY_LEDGER_COLUMNS]
+        trades = trades[_LEGACY_LEDGER_COLUMNS + ([c for c in ('source_order_id', 'exchange_event_id') if c in trades] if share_exchanges else [])]
     daily = pd.DataFrame(daily_rows)
     holdings = pd.DataFrame(holding_rows)
     reconciliation, accounting_audit = reconcile_portfolio_accounting(
@@ -845,7 +983,8 @@ def simulate_weight_target_portfolio(
         missing_valuation_price_policy="fail",
         cash_policy="target_plus_cost_rounding_and_blocked_orders",
         lot_policy="fractional_compatibility",
-        corporate_action_policy="adjusted_total_return_units; documented suspension marks; formally delisted zero recovery",
+        corporate_action_policy=("adjusted_total_return_units; explicit noncash share exchanges; independent locked rights marks; other source lifecycle policies unchanged and unverified" if share_exchanges else "adjusted_total_return_units; documented suspension marks; formally delisted zero recovery"),
+        source_watermarks=({'share_exchanges': [e.__dict__ for e in share_exchanges]} if share_exchanges else None),
         cost_model={"cost_bps": int(cost_bps)},
         intended_symbols=target["ts_code"].astype(str).tolist(),
         execution_panel_fingerprint=frame_fingerprint(
@@ -868,6 +1007,9 @@ def simulate_weight_target_portfolio(
     integrity["execution_contract"] = execution_contract
     integrity["reconciliation_row_count"] = len(reconciliation)
     integrity["position_reconciliation_row_count"] = len(position_reconciliation)
+    if share_exchanges:
+        integrity['noncash_transfers'] = noncash_rows
+        integrity['noncash_transfer_audit'] = validate_noncash_transfers(pd.DataFrame(noncash_rows))
     if integrity["status"] != "passed":
         raise ExecutionIntegrityError(
             "EXECUTION_INTEGRITY_SUMMARY_FAILED",

@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 from quant_research.core.admission import DecisionClock
 from quant_research.core.experiment import EvidenceError
-from quant_research.markets.weight_account import simulate_weight_target_portfolio,validate_one_shot_ledger,PreparedWeightMarket
+from quant_research.markets.weight_account import simulate_weight_target_portfolio,validate_one_shot_ledger,PreparedWeightMarket,ShareExchange,prepare_share_exchange_prices
 from quant_research.markets.weight_integrity import validate_target_weight_contract,validate_target_execution_coverage
 from .fsta_definitions import DESIGNS,LANE,POLICY,experiments
 
@@ -217,6 +217,23 @@ class FSTAResearch:
         result=(target,details);self.frames[key,direction]=result
         return result
 
+    def admit_share_exchange_source(self, source_ref):
+        """Opt-in repair input; old snapshots and target formulas stay frozen."""
+        from pathlib import Path
+        from quant_research.continuity.contracts import require, verify_ref
+        from quant_research.adapters.storage import read_json
+        path = verify_ref(source_ref, Path.cwd())
+        body = read_json(path)
+        require(body.get('schema') == 'share_exchange_source_v1', 'wrong share exchange source schema')
+        require(body.get('valuation_policy') == 'same_day_new_quote_locked_right_v1' and body.get('evidence_refs'),
+                'share exchange valuation policy/evidence not admitted')
+        for evidence in body['evidence_refs']: verify_ref(evidence, Path.cwd())
+        self.share_exchanges = tuple(ShareExchange(**row, source_sha256=source_ref['sha256']) for row in body['events'])
+        require(len(self.share_exchanges) > 0, 'empty exchange source')
+        self.prices = prepare_share_exchange_prices(self.prices, self.share_exchanges)
+        self.prepared_market = PreparedWeightMarket(self.prices)
+        self.sources = {**self.sources, 'share_exchange_source': source_ref['sha256']}
+
     def preflight(self,targets,details):
         validate_target_weight_contract(targets)
         coverage=validate_target_execution_coverage(self.prices,targets,required_fields=('open',))
@@ -251,7 +268,8 @@ class FSTAResearch:
     def replay(self,targets,details,*,cost,delay,withdrawal,account_id):
         if withdrawal:raise EvidenceError('design','FSTA has no household withdrawal contract')
         daily,holdings,trades,integrity=simulate_weight_target_portfolio(self.prices,targets,cost_bps=int(round(20*cost)),
-            declared_aum=self.initial_cash,lane_id=self.lane,return_integrity=True,execution_lag=delay,prepared=self.prepared_market)
+            declared_aum=self.initial_cash,lane_id=self.lane,return_integrity=True,execution_lag=delay,prepared=self.prepared_market,
+            share_exchanges=getattr(self,'share_exchanges',()))
         result={'daily_equity':daily,'holdings':holdings,'trade_ledger':trades,'frozen_targets':targets,'formation_receipt':details['receipt']}
         audit=self.audit(result,targets,cost);audit['engine_integrity']=integrity
         return result,audit

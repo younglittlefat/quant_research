@@ -556,6 +556,22 @@ def reconcile_position_accounting(
         )
     return result, summary
 
+
+def validate_noncash_transfers(rows: pd.DataFrame) -> dict[str, Any]:
+    """An admitted exchange moves value between symbols, never cash or profit."""
+    if rows.empty:
+        return {'status': 'not_applicable', 'events': 0}
+    _require_columns(rows, ('trade_date', 'event_id', 'ts_code', 'position_adjustment',
+                            'noncash_transfer_cny', 'cash_delta'), frame_name='noncash_transfers')
+    values = rows[['position_adjustment', 'noncash_transfer_cny', 'cash_delta']].apply(pd.to_numeric, errors='coerce')
+    if values.isna().any().any() or not values.map(math.isfinite).all().all():
+        raise ExecutionIntegrityError('NONCASH_TRANSFER_INVALID', 'nonfinite exchange adjustment')
+    grouped = rows.groupby(['trade_date', 'event_id'])
+    if (values.cash_delta.ne(0).any() or grouped.ts_code.nunique().ne(2).any() or
+            grouped.noncash_transfer_cny.sum().abs().gt(.01).any()):
+        raise ExecutionIntegrityError('NONCASH_TRANSFER_UNBALANCED', 'exchange must conserve value and cash')
+    return {'status': 'passed', 'events': grouped.ngroups, 'max_value_residual': float(grouped.noncash_transfer_cny.sum().abs().max()), 'cash_delta': 0.0}
+
 def build_execution_integrity_summary(
     *,
     execution_contract: Mapping[str, Any],
