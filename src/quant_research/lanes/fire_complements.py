@@ -112,7 +112,7 @@ class FIRERound6(FIREReference):
         policy = DailyCarryPolicy(targets, clock=self.clock) if details.get('mode') == 'deployed_daily_carry' else TargetPolicy(targets, slot_limit=14, clock=self.clock)
         result = cash_account.replay(self.market, policy, initial_cash=self.initial_cash,
             start=self.start, end=self.end, cost_multiple=cost, delay=delay, withdrawal=withdrawal,
-            execution_units=self.execution_units)
+            execution_units=self.execution_units, share_exchange=self.share_exchange)
         audit = self.audit(result, targets, cost)
         for table in result.values():
             if isinstance(table, pd.DataFrame) and not len(table.columns):

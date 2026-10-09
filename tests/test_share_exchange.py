@@ -30,6 +30,34 @@ def test_imports_use_this_checkout():
     assert Path(cash_account.__file__).resolve() == ROOT/'src/quant_research/markets/cash_account.py'
 
 
+@pytest.mark.parametrize('daily_carry', [False, True])
+def test_fire_adapters_preserve_all_tables_and_run_complete_exchange_audit(daily_carry):
+    from quant_research.core.admission import DecisionClock
+    from quant_research.lanes.fire_reference import FIREReference
+    from quant_research.lanes.fire_complements import FIRERound6
+    cls = FIREReference if daily_carry else FIRERound6
+    adapter = object.__new__(cls)
+    adapter.market = fx.market()
+    adapter.initial_cash = 100000.
+    adapter.start, adapter.end = '2025-09-02', fx.END
+    adapter.execution_units = 'round_lot_100'
+    adapter.clock = DecisionClock()
+    adapter.required_instruments = ()
+    adapter.share_exchange = ShareExchange601989()
+    exit_signal = '2025-09-04' if daily_carry else '2025-09-18'
+    targets = pd.DataFrame([('2025-09-01', fx.OLD, .261), (exit_signal, fx.OLD, 0.)],
+                           columns=['formation_date', 'ts_code', 'target_weight'])
+    details = {'receipt': pd.DataFrame({'formation_date': pd.to_datetime(targets.formation_date)})}
+    result, audit = adapter.replay(targets, details, cost=1., delay=1, withdrawal=False, account_id='fixture')
+    assert set(result) == set(FIREReference.account_tables) | {'share_exchange_ledger'}
+    assert audit['share_exchange']['old_quantity'] == 2600
+    assert audit['share_exchange']['selected_units'] == 348
+    assert 'sources' in audit
+    exits = result['orders'].query('ts_code == @fx.NEW and fill_quantity < 0')
+    assert len(exits) == 1 and exits.fill_quantity.iloc[0] == -348
+    assert exits.trade_date.iloc[0] == pd.Timestamp('2025-09-16' if daily_carry else '2025-09-19')
+
+
 @pytest.mark.parametrize('cost,withdrawal,delay,execution_units', [
     (1., False, 1, 'round_lot_100'), (2., True, 1, 'round_lot_100'),
     (1., False, 2, 'a_share_board_v1'), (2., True, 2, 'a_share_board_v1')])

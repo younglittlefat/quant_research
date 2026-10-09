@@ -46,6 +46,7 @@ class FIREReference:
         self.initial_cash = context.capital_for(self.lane)
         self.start, self.end = str(start), str(end)
         self.clock = DecisionClock()
+        self.share_exchange = None
         self.snapshot = context.snapshot('fire')
         self.market = context.get('native_fire_market', lambda: load_fire_market(self.snapshot))
         self.sources = {'fire': self.snapshot.identity}
@@ -89,6 +90,9 @@ class FIREReference:
     def audit(self, result, targets, cost=1.):
         audit = audit_cash_account(result, initial_cash=self.initial_cash, execution_units=self.execution_units)
         audit['sources'] = cash_sources(result, self.market, cost_multiple=cost)
+        if self.share_exchange is not None:
+            from quant_research.core.share_exchange_audit import audit_share_exchange
+            audit['share_exchange'] = audit_share_exchange(result, self.market, self.share_exchange)
         held = set(result['positions'].loc[result['positions'].position_after.gt(0), 'ts_code'])
         missing = set(self.required_instruments) - held
         if missing:
@@ -99,7 +103,7 @@ class FIREReference:
         result = cash_account.replay(self.market, DailyCarryPolicy(targets, clock=self.clock),
                                     initial_cash=self.initial_cash, start=self.start, end=self.end,
                                     cost_multiple=cost, delay=delay, withdrawal=withdrawal,
-                                    execution_units=self.execution_units)
+                                    execution_units=self.execution_units, share_exchange=self.share_exchange)
         audit = self.audit(result, targets, cost)
         # Empty native event tables have no economic rows. Parquet preserves an
         # object column index; normalizing it keeps exact readback verifiable.
