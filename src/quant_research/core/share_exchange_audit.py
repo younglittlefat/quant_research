@@ -1,0 +1,150 @@
+"""Independent frozen event-to-book checks; never replaces cash/source audits."""
+import numpy as np
+import pandas as pd
+
+from .audit import _equal
+from .experiment import EvidenceError
+from ..markets.share_exchange import ShareExchange601989
+
+
+def audit_share_exchange(result, market, event):
+    if type(event) is not ShareExchange601989:
+        raise ValueError('EXCHANGE_EVENT_UNSUPPORTED')
+    event.validate()
+    residuals = []
+
+    def require(condition, reason):
+        if not condition:
+            raise EvidenceError('share_exchange', reason)
+
+    def eq(a, b, reason, tolerance=1e-6):
+        if np.ndim(a) > 0 and np.ndim(b) == 0:
+            b = np.full(np.shape(a), b)
+        residuals.append(_equal(a, b, layer='share_exchange', reason=reason, tolerance=tolerance))
+
+    p, orders = result['positions'], result['orders']
+    daily = result['daily_equity'].set_index('trade_date')
+    ledger = result['share_exchange_ledger']
+    key = 'RIGHTS:' + event.event_id
+    old = p[(p.trade_date == event.record_date) & p.ts_code.eq(event.old_code)]
+    raw_quantity = old.position_after.sum()
+    require(np.isfinite(raw_quantity) and raw_quantity >= 0 and int(raw_quantity) == raw_quantity,
+            'record quantity is not a nonnegative integer')
+    q = int(raw_quantity)
+    numerator = q * 1339
+    floor, remainder = divmod(numerator, 10000)
+    k = floor + int(event.endpoint == 'ceil' and remainder > 0)
+    require(not orders.ts_code.eq(key).any(), 'noncash rights traded')
+    require(not result['targets'].get('ts_code', pd.Series(dtype=str)).eq(key).any(),
+            'rights entered target universe')
+    require(not result['corporate_actions'].get('event_id', pd.Series(dtype=str)).eq(event.event_id).any(),
+            'exchange mixed into original dividend source ledger')
+    require(not orders[(orders.ts_code == event.old_code) &
+                       (orders.trade_date >= event.effective_date)].fill_quantity.ne(0).any(),
+            'old securities traded after effective date')
+    if q == 0:
+        require(ledger.empty and not p.ts_code.eq(key).any(), 'empty event created rights')
+        eq(daily.rights_market_value_cny, 0, 'empty event noncash value')
+        eq(daily.security_market_value_cny, daily.market_value_cny, 'empty event securities total')
+        eq(daily.security_exposure, daily.market_value_cny/daily.nav_cny, 'empty event security exposure', 1e-12)
+        eq(result['accounting'].noncash_transfer_net_cny, 0, 'empty event transfer')
+        return dict(status='passed', checks=len(residuals), old_quantity=0, selected_units=0,
+                    scope='no record exposure/rights; complete cash/source audits still required')
+    require(k > 0, 'zero integer endpoint unsupported')
+    require(len(old) == 1, 'ambiguous record position')
+    require(not ledger.empty, 'missing share exchange ledger')
+    require(set(ledger.event_id) == {event.event_id} and set(ledger.endpoint) == {event.endpoint},
+            'wrong event or endpoint')
+    require(set(ledger.old_code) == {event.old_code} and set(ledger.new_code) == {event.new_code}
+            and set(ledger.rights_code) == {key}, 'wrong exchange instrument identity')
+    require(set(ledger.protocol_sha) == {event.protocol_sha} and set(ledger.source_sha) == {event.source_sha},
+            'wrong protocol or source identity')
+    for column, expected in [('record_old_quantity', q), ('numerator', numerator),
+                             ('denominator', 10000), ('remainder', remainder),
+                             ('selected_integer_units', k), ('cash_delta', 0.),
+                             ('fee_cny', 0.), ('dividend_cny', 0.), ('taxable_per_share', 0.)]:
+        eq(ledger[column], expected, column, 0)
+    eq(ledger.noncash_transfer_net_cny, 0, 'transfer nets to zero')
+    # This narrow audit requires positive events to span all three frozen clocks.
+    for phase, day in [('capture', event.record_date), ('lock', event.effective_date),
+                       ('release', event.release_date)]:
+        rows = ledger[ledger.phase.eq(phase)]
+        require(len(rows) == 1 and rows.trade_date.iloc[0] == day, 'missing or wrong ' + phase + ' clock')
+    bought = orders[(orders.ts_code == event.old_code) &
+                    (orders.trade_date <= event.record_date) & orders.fill_quantity.gt(0)]
+    require(len(bought) == 1, 'historical old acquisition ancestry unsupported')
+    acquired = bought.trade_date.iloc[0]
+    available = market.next_session(acquired)
+    require(set(pd.to_datetime(ledger.acquired)) == {acquired}, 'acquired ancestry changed')
+    require(set(pd.to_datetime(ledger.original_available)) == {available}, 'original availability changed')
+    require(set(pd.to_datetime(ledger.released_available)) == {max(available, event.release_date)},
+            'released availability changed')
+    rights = p[p.ts_code.eq(key)].set_index('trade_date')
+    expected_days = market.calendar[(market.calendar >= event.effective_date) &
+                                    (market.calendar <= event.release_date)]
+    require(list(rights.index) == list(expected_days), 'rights missing/duplicated locked session')
+    expected_phases = [(event.record_date, 'capture')] + [
+        (day, 'lock' if day == event.effective_date else 'release' if day == event.release_date else 'locked_carry')
+        for day in expected_days]
+    require(list(zip(ledger.trade_date, ledger.phase)) == expected_phases, 'extra/missing/reordered ledger phase')
+    previous_price = None
+    for day in expected_days:
+        r = rights.loc[day]
+        lines = ledger[(ledger.trade_date == day) & ~ledger.phase.eq('capture')]
+        require(len(lines) == 1, 'missing/duplicate daily rights audit row')
+        line = lines.iloc[0]
+        raw = market.quote(day, event.new_code)['close']
+        require(np.isfinite(raw) and raw > 0, 'missing same-session successor raw close')
+        before = 0 if day == event.effective_date else k
+        after = 0 if day == event.release_date else k
+        transfer = k * raw if day == event.effective_date else -k * raw if day == event.release_date else 0.
+        for value, expected, reason in [
+                (r.position_before, before, 'rights opening quantity'),
+                (r.position_after, after, 'rights closing quantity'),
+                (r.fill_quantity, 0, 'rights fill'),
+                (r.position_adjustment, after-before, 'rights adjustment'),
+                (line.rights_before, before, 'ledger opening rights'),
+                (line.rights_after, after, 'ledger closing rights'),
+                (line.rights_adjustment, after-before, 'ledger quantity bridge')]:
+            eq(value, expected, reason, 0)
+        eq(r.valuation_price, raw, 'same-session actual raw mark')
+        eq(r.market_value, after * raw, 'rights value')
+        eq(r.noncash_transfer_cny, transfer, 'rights signed transfer')
+        eq(r.pnl_contribution_cny, 0. if previous_price is None else k * (raw-previous_price),
+           'rights mark-only contribution')
+        previous_price = raw
+        eq(line.raw_new_close, raw, 'ledger raw close')
+        eq(line.rights_market_value, after * raw, 'ledger marked value')
+        expected_transfers = ({event.old_code: -k * raw, key: k * raw} if day == event.effective_date
+                             else {key: -k * raw, event.new_code: k * raw} if day == event.release_date else {})
+        require(set(line.noncash_transfers) == set(expected_transfers), 'wrong transfer sides')
+        for code, value in expected_transfers.items():
+            eq(line.noncash_transfers[code], value, 'independent signed transfer')
+        eq(line.old_share_adjustment, -q if day == event.effective_date else 0, 'old removal', 0)
+        eq(line.new_share_adjustment, k if day == event.release_date else 0, 'new release', 0)
+        eq(daily.loc[day].rights_market_value_cny, after * raw, 'daily noncash asset')
+        eq(daily.loc[day].security_exposure,
+           daily.loc[day].security_market_value_cny / daily.loc[day].nav_cny, 'security-only exposure', 1e-12)
+    lock = p[(p.trade_date == event.effective_date) & p.ts_code.eq(event.old_code)]
+    require(len(lock) == 1, 'missing/duplicate old removal')
+    lock = lock.iloc[0]
+    lock_raw = market.quote(event.effective_date, event.new_code)['close']
+    eq(lock.position_adjustment, -q, 'old quantity removed', 0)
+    eq(lock.noncash_transfer_cny, -k * lock_raw, 'old signed transfer')
+    eq(lock.pnl_contribution_cny, k * lock_raw-q * float(old.valuation_price.iloc[0]),
+       'lock valuation step retained')
+    release = p[(p.trade_date == event.release_date) & p.ts_code.eq(event.new_code)]
+    require(len(release) == 1, 'missing/duplicate released security')
+    release = release.iloc[0]
+    eq(release.position_adjustment, k, 'released real quantity', 0)
+    eq(release.noncash_transfer_cny, k * market.quote(event.release_date, event.new_code)['close'],
+       'new signed transfer')
+    for day, rows in p.groupby('trade_date'):
+        eq(rows.noncash_transfer_cny.sum(), 0, 'positions signed transfer sum')
+        securities = rows[~rows.ts_code.eq(key)].market_value.sum()
+        eq(daily.loc[day].security_market_value_cny, securities, 'security-only asset total')
+        eq(daily.loc[day].market_value_cny, securities+rows[rows.ts_code.eq(key)].market_value.sum(),
+           'all assets retained')
+    return dict(status='passed', checks=len(residuals), max_residual=max(residuals, default=0.),
+                old_quantity=q, selected_units=k, endpoint=event.endpoint,
+                scope='independent fixed event/actual record fills/raw quotes/rights clocks/quantity/value/attribution; full cash/source audits separately required')
