@@ -29,7 +29,7 @@ def contract_binding(ledger, adapter, *, frozen=None):
             'required_tables': list(adapter.account_tables)}
     if mandate['purpose'] == 'research':
         from .session import load_session
-        task, _, _ = load_session(ledger, state=state)
+        task, _, _ = load_session(ledger, state=state, materialize_accounts=False)
         if task.get('completion_contract', {}).get('implementation_checks'):
             binding['implementation_checks'] = True
     if frozen is not None:
