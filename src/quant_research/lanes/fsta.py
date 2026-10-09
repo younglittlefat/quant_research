@@ -6,7 +6,7 @@ import pandas as pd
 from quant_research.core.admission import DecisionClock
 from quant_research.core.experiment import EvidenceError
 from quant_research.markets.weight_account import simulate_weight_target_portfolio,validate_one_shot_ledger,PreparedWeightMarket,ShareExchange,prepare_share_exchange_prices
-from quant_research.markets.weight_integrity import validate_target_weight_contract,validate_target_execution_coverage
+from quant_research.markets.weight_integrity import validate_target_weight_contract,validate_target_execution_coverage,validate_share_exchange_marks,validate_noncash_transfers
 from .fsta_definitions import DESIGNS,LANE,POLICY,experiments
 
 
@@ -263,7 +263,69 @@ class FSTAResearch:
             raise EvidenceError('execution','fill differs from admitted opening quote or suspension state')
         if orders_check['status']!='passed' or max(mark_error,nav_error,cash_error,fee_error)>1e-5:
             raise EvidenceError('accounting','FSTA independent book audit failed',marks=mark_error,nav=nav_error,cash=cash_error,fees=fee_error,orders=orders_check['status'])
-        return {'status':'passed','max_mark_error_cny':mark_error,'max_nav_error_cny':nav_error,'max_cash_error_cny':cash_error,'max_fee_error_cny':fee_error,'orders':orders_check}
+        audit={'status':'passed','max_mark_error_cny':mark_error,'max_nav_error_cny':nav_error,'max_cash_error_cny':cash_error,'max_fee_error_cny':fee_error,'orders':orders_check}
+        if any(getattr(e,'pre_release_old_adjusted_mark',None) is not None for e in getattr(self,'share_exchanges',())):
+            audit['share_exchange_marks']=validate_share_exchange_marks(self.prices,self.share_exchanges)
+            # Account manifests retain transfer columns; independently recheck
+            # those rows on reuse without relying on an old engine receipt.
+            transfer_columns={'position_adjustment','noncash_transfer_cny'}
+            present=transfer_columns & set(holdings.columns)
+            if present and present!=transfer_columns:
+                raise EvidenceError('accounting','incomplete noncash transfer schema')
+            if not present:
+                # A truly unexposed original account keeps its original schema.
+                # Missing adjustment columns cannot conceal positive locked
+                # units or a release funded by unconverted old net purchases.
+                if any(name in result for name in ('noncash_transfers','share_exchange_ledger','rights_ledger','locked_rights')):
+                    raise EvidenceError('accounting','rights data requires complete noncash transfer schema')
+                for e in self.share_exchanges:
+                    held=holdings.loc[holdings.ts_code.eq(e.old_symbol)]
+                    old_orders=orders.loc[orders.ts_code.eq(e.old_symbol)]
+                    # All signed fills must be zero, hence every reconstructed
+                    # position before/after is zero; offsetting buys and sells
+                    # cannot masquerade as an unexposed original book.
+                    fields=[k for k in ('fill_quantity','cumulative_fill_quantity','position_before','position_after') if k in old_orders]
+                    values=old_orders[fields].apply(pd.to_numeric,errors='coerce')
+                    active=old_orders.loc[pd.to_datetime(old_orders.trade_date).ge(e.effective_date)]
+                    if (held.shares.isna().any() or held.shares.abs().gt(1e-10).any() or
+                            values.isna().any().any() or values.abs().gt(1e-10).any().any() or
+                            active.remaining_quantity.abs().gt(1e-10).any()):
+                        raise EvidenceError('accounting','missing noncash transfer rows for held rights',event_id=e.event_id)
+                audit['noncash_transfers']={'status':'not_applicable','basis':'all old holdings/fills and before/after transitions independently q0; no rights data; original schema retained','events':0}
+                return audit
+            # Reconstruct each actual old/new position transition. A balanced
+            # value pair alone cannot hide a deleted or invented unit bridge.
+            if not np.isfinite(holdings[['shares','position_adjustment','noncash_transfer_cny']].apply(pd.to_numeric,errors='coerce')).all().all():
+                raise EvidenceError('accounting','nonfinite noncash position schema')
+            days=pd.DatetimeIndex(pd.to_datetime(daily.trade_date))
+            quantities=holdings.pivot(index='trade_date',columns='ts_code',values='shares').reindex(days,fill_value=0).fillna(0.)
+            fills_by_day=orders.groupby(['trade_date','ts_code']).fill_quantity.sum()
+            for e in self.share_exchanges:
+                previous=quantities.get(e.old_symbol,pd.Series(0.,index=days)).shift(1,fill_value=0.)
+                transferred=float(previous.loc[pd.Timestamp(e.release_date)]) if pd.Timestamp(e.release_date) in days else 0.
+                for symbol,units in ((e.old_symbol,-transferred),(e.new_symbol,transferred*e.unit_ratio)):
+                    h=holdings.loc[holdings.ts_code.eq(symbol)].set_index('trade_date').reindex(days)
+                    q=quantities.get(symbol,pd.Series(0.,index=days))
+                    filled=fills_by_day.xs(symbol,level='ts_code').reindex(days,fill_value=0.) if symbol in fills_by_day.index.get_level_values('ts_code') else pd.Series(0.,index=days)
+                    expected=pd.Series(0.,index=days)
+                    if pd.Timestamp(e.release_date) in days:expected.loc[pd.Timestamp(e.release_date)]=units
+                    adjustment=h.position_adjustment.fillna(0.)
+                    if (not np.isfinite(adjustment).all() or
+                            not np.allclose(adjustment,expected,rtol=1e-12,atol=1e-8) or
+                            not np.allclose(q-q.shift(1,fill_value=0.)-filled,expected,rtol=1e-12,atol=1e-8)):
+                        raise EvidenceError('accounting','noncash position transition differs',event_id=e.event_id,symbol=symbol)
+            rows=holdings.loc[holdings.noncash_transfer_cny.ne(0),['trade_date','ts_code','position_adjustment','noncash_transfer_cny']].copy()
+            ids={symbol:e.event_id for e in self.share_exchanges for symbol in (e.old_symbol,e.new_symbol)}
+            rows['event_id']=rows.ts_code.map(ids);rows['cash_delta']=0.
+            audit['noncash_transfers']=validate_noncash_transfers(rows)
+            for e in self.share_exchanges:
+                event_rows=rows.loc[rows.event_id.eq(e.event_id)]
+                for day,group in event_rows.groupby('trade_date'):
+                    units=group.set_index('ts_code').position_adjustment
+                    if (set(units.index)!={e.old_symbol,e.new_symbol} or
+                            not np.isclose(units[e.new_symbol],-units[e.old_symbol]*e.unit_ratio,rtol=1e-12,atol=1e-10)):
+                        raise EvidenceError('accounting','noncash quantity bridge differs',event_id=e.event_id,date=str(day))
+        return audit
 
     def replay(self,targets,details,*,cost,delay,withdrawal,account_id):
         if withdrawal:raise EvidenceError('design','FSTA has no household withdrawal contract')
