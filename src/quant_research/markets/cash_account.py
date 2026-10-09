@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 from quant_research.markets.execution_policy import apply_daily_signal_execution_policy, build_execution_policy_history_entries, merge_execution_policy_history
 from quant_research.markets.trading_units import LEGACY, units, target_quantity, buy_quantity, sale_quantity
-from quant_research.markets.share_exchange import ShareExchangeState, LEDGER_COLUMNS
+from quant_research.markets.share_exchange import ShareExchangeState, StockShareExchange601989, LEDGER_COLUMNS
 
 
 def tax_rate(bought, sold):
@@ -50,6 +50,10 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
     """Policy reads prior-session information; all order requests receive a ledger row."""
     if liquidity_mode not in ("adv20_1pct", "theoretical_treasury"):
         raise ValueError("unknown liquidity mode")
+    if type(share_exchange) is StockShareExchange601989 and (
+            initial_cash != 1_000_000. or execution_units != 'a_share_board_v1' or
+            withdrawal or cost_multiple not in (1., 2.) or delay not in (1, 2)):
+        raise ValueError('EXCHANGE_STOCK_ACCOUNT_CONTRACT_REQUIRED')
     exchange = ShareExchangeState(share_exchange, market) if share_exchange is not None else None
     if exchange is not None and liquidity_mode != "adv20_1pct":
         raise ValueError("share exchange requires original real liquidity mode")
