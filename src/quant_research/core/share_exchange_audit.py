@@ -1,4 +1,5 @@
 """Independent frozen event-to-book checks; never replaces cash/source audits."""
+import json
 import numpy as np
 import pandas as pd
 
@@ -87,6 +88,34 @@ def audit_share_exchange(result, market, event):
         (day, 'lock' if day == event.effective_date else 'release' if day == event.release_date else 'locked_carry')
         for day in expected_days]
     require(list(zip(ledger.trade_date, ledger.phase)) == expected_phases, 'extra/missing/reordered ledger phase')
+    parsed_transfers = {}
+    for index, line in ledger.iterrows():
+        # Decode independently; legacy dict/Arrow null-expanded objects are not
+        # accepted as current format. No values or unknown sides may be dropped.
+        require(isinstance(line.noncash_transfers, str), 'transfer must be canonical JSON string')
+        def pairs(items):
+            value = {}
+            for code, amount in items:
+                if code in value:
+                    raise ValueError('duplicate transfer key')
+                value[code] = amount
+            return value
+        try:
+            transfers = json.loads(line.noncash_transfers, object_pairs_hook=pairs)
+            require(isinstance(transfers, dict), 'transfer JSON must be an object')
+            require(all(code in (event.old_code, event.new_code, key) for code in transfers),
+                    'unknown transfer key')
+            require(all(type(amount) in (int, float) and np.isfinite(amount)
+                        for amount in transfers.values()), 'invalid transfer value')
+            require(line.noncash_transfers == json.dumps(transfers, sort_keys=True,
+                    separators=(',', ':'), allow_nan=False), 'noncanonical transfer JSON')
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise EvidenceError('share_exchange', 'invalid transfer JSON') from exc
+        expected_sides = ({event.old_code, key} if line.phase == 'lock' else
+                          {event.new_code, key} if line.phase == 'release' else set())
+        require(set(transfers) == expected_sides, 'wrong transfer sides')
+        eq(sum(transfers.values()), line.noncash_transfer_net_cny, 'JSON transfer net')
+        parsed_transfers[index] = transfers
     previous_price = None
     for day in expected_days:
         r = rights.loc[day]
@@ -117,9 +146,10 @@ def audit_share_exchange(result, market, event):
         eq(line.rights_market_value, after * raw, 'ledger marked value')
         expected_transfers = ({event.old_code: -k * raw, key: k * raw} if day == event.effective_date
                              else {key: -k * raw, event.new_code: k * raw} if day == event.release_date else {})
-        require(set(line.noncash_transfers) == set(expected_transfers), 'wrong transfer sides')
+        transfers = parsed_transfers[lines.index[0]]
+        require(set(transfers) == set(expected_transfers), 'wrong transfer sides')
         for code, value in expected_transfers.items():
-            eq(line.noncash_transfers[code], value, 'independent signed transfer')
+            eq(transfers[code], value, 'independent signed transfer')
         eq(line.old_share_adjustment, -q if day == event.effective_date else 0, 'old removal', 0)
         eq(line.new_share_adjustment, k if day == event.release_date else 0, 'new release', 0)
         eq(daily.loc[day].rights_market_value_cny, after * raw, 'daily noncash asset')
