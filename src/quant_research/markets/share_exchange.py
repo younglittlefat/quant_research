@@ -36,6 +36,28 @@ class ShareExchange601989:
             raise ValueError('EXCHANGE_FROZEN_SOURCE_IDENTITY_REQUIRED')
 
 
+@dataclass(frozen=True)
+class StockShareExchange601989(ShareExchange601989):
+    """Same official event, independently frozen integer Stock contract.
+
+    Only the endpoint is selectable. This is not permission to apply FIRE's
+    mandate or to support another security, tax lot model or corporate event.
+    """
+    protocol_sha: ClassVar[str] = 'c8125ae5e3695dfcce65448becdd930ebbaf2bbfedaae0f2b236e7fbf0208908'
+
+    def validate(self):
+        if self.endpoint not in ('floor', 'ceil'):
+            raise ValueError('EXCHANGE_ENDPOINT_UNSUPPORTED')
+        if (self.record_date, self.effective_date, self.release_date) != (
+                pd.Timestamp('2025-09-04'), pd.Timestamp('2025-09-05'), pd.Timestamp('2025-09-16')):
+            raise ValueError('EXCHANGE_FROZEN_CLOCK_REQUIRED')
+        if (self.event_id, self.old_code, self.new_code, self.protocol_sha, self.source_sha) != (
+                '601989_20250904', '601989.SH', '600150.SH',
+                'c8125ae5e3695dfcce65448becdd930ebbaf2bbfedaae0f2b236e7fbf0208908',
+                '90d0b5ff7fab215833288a4bd0498071f85e2dc363eeddddc58cca777d11590c'):
+            raise ValueError('EXCHANGE_FROZEN_SOURCE_IDENTITY_REQUIRED')
+
+
 LEDGER_COLUMNS = (
     'trade_date event_id phase old_code new_code rights_code endpoint record_old_quantity '
     'selected_integer_units numerator denominator remainder acquired original_available '
@@ -47,7 +69,7 @@ LEDGER_COLUMNS = (
 
 class ShareExchangeState:
     def __init__(self, event, market):
-        if type(event) is not ShareExchange601989:
+        if type(event) not in (ShareExchange601989, StockShareExchange601989):
             raise ValueError('EXCHANGE_EVENT_UNSUPPORTED')
         event.validate()
         self.event, self.market = event, market

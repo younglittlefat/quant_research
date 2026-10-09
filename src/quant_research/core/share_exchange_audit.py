@@ -5,11 +5,52 @@ import pandas as pd
 
 from .audit import _equal
 from .experiment import EvidenceError
-from ..markets.share_exchange import ShareExchange601989
+from ..markets.share_exchange import ShareExchange601989, StockShareExchange601989
+
+
+def _stock_record_acquired(result, market, event, q, require):
+    """Independent residual FIFO for the six frozen Stock accounts only.
+
+    Fully closed historical lots are not record-date entitlements. Bonus-share
+    history, a nonzero live basis or overlapping outstanding old dividends are
+    unsupported here; this does not generalize tax allocation or action lots.
+    """
+    positions = result['positions']
+    before = positions[(positions.ts_code == event.old_code) &
+                       (positions.trade_date <= event.record_date)]
+    require(before.position_adjustment.eq(0).all(), 'stock old action-lot history unsupported')
+    orders = result['orders']
+    fills = orders[(orders.ts_code == event.old_code) &
+                   (orders.trade_date <= event.record_date) & orders.fill_quantity.ne(0)]
+    require(fills.trade_date.is_monotonic_increasing, 'stock old fills reordered')
+    lots = []
+    for row in fills.itertuples():
+        amount = row.fill_quantity
+        require(np.isfinite(amount) and int(amount) == amount, 'stock old noninteger fill')
+        if amount > 0:
+            lots.append([pd.Timestamp(row.trade_date), int(amount)])
+        else:
+            remaining = -int(amount)
+            for lot in lots:
+                taken = min(remaining, lot[1])
+                lot[1] -= taken
+                remaining -= taken
+            require(remaining == 0, 'stock old sale exceeds acquired FIFO inventory')
+    lots = [lot for lot in lots if lot[1] > 0]
+    require(len(lots) == 1 and lots[0][1] == q, 'stock record residual lot or quantity differs')
+    acquired = lots[0][0]
+    for action in market.actions:
+        if (action['ts_code'] == event.old_code and
+                acquired <= action['record_date'] <= event.record_date and
+                any(action[name] for name in ('cash_per_share', 'share_ratio', 'taxable_bonus_per_share'))):
+            # This narrow protocol only admits the evidenced zero-basis/no
+            # payable residual. Do not infer that payment cancels its tax basis.
+            require(False, 'stock live old dividend/tax entitlement unsupported')
+    return acquired
 
 
 def audit_share_exchange(result, market, event):
-    if type(event) is not ShareExchange601989:
+    if type(event) not in (ShareExchange601989, StockShareExchange601989):
         raise ValueError('EXCHANGE_EVENT_UNSUPPORTED')
     event.validate()
     residuals = []
@@ -71,10 +112,13 @@ def audit_share_exchange(result, market, event):
                        ('release', event.release_date)]:
         rows = ledger[ledger.phase.eq(phase)]
         require(len(rows) == 1 and rows.trade_date.iloc[0] == day, 'missing or wrong ' + phase + ' clock')
-    bought = orders[(orders.ts_code == event.old_code) &
-                    (orders.trade_date <= event.record_date) & orders.fill_quantity.gt(0)]
-    require(len(bought) == 1, 'historical old acquisition ancestry unsupported')
-    acquired = bought.trade_date.iloc[0]
+    if type(event) is StockShareExchange601989:
+        acquired = _stock_record_acquired(result, market, event, q, require)
+    else:
+        bought = orders[(orders.ts_code == event.old_code) &
+                        (orders.trade_date <= event.record_date) & orders.fill_quantity.gt(0)]
+        require(len(bought) == 1, 'historical old acquisition ancestry unsupported')
+        acquired = bought.trade_date.iloc[0]
     available = market.next_session(acquired)
     require(set(pd.to_datetime(ledger.acquired)) == {acquired}, 'acquired ancestry changed')
     require(set(pd.to_datetime(ledger.original_available)) == {available}, 'original availability changed')
