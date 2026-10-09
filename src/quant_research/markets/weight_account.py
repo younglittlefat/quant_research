@@ -140,12 +140,15 @@ class ShareExchange:
     new_factor: float
     ratio: float
     source_sha256: str
+    pre_release_old_adjusted_mark: float | None = None
 
     def __post_init__(self):
         if (not self.event_id or self.old_symbol == self.new_symbol or
                 not pd.Timestamp(self.record_date) < pd.Timestamp(self.effective_date) <= pd.Timestamp(self.release_date) or
                 any(not math.isfinite(x) or x <= 0 for x in (self.old_factor, self.new_factor, self.ratio)) or
-                len(self.source_sha256) != 64 or any(c not in '0123456789abcdef' for c in self.source_sha256)):
+                len(self.source_sha256) != 64 or any(c not in '0123456789abcdef' for c in self.source_sha256) or
+                (self.pre_release_old_adjusted_mark is not None and
+                 (not math.isfinite(self.pre_release_old_adjusted_mark) or self.pre_release_old_adjusted_mark <= 0))):
             raise ExecutionIntegrityError('SHARE_EXCHANGE_INVALID', 'invalid or unbound exchange event')
 
     @property
@@ -167,6 +170,19 @@ def prepare_share_exchange_prices(prices, share_exchanges=()):
         raise ExecutionIntegrityError('SHARE_EXCHANGE_DUPLICATE', 'duplicate exchange event or old symbol')
     for e in share_exchanges:
         dates = pd.DatetimeIndex(out.loc[out.trade_date.ge(e.effective_date), 'trade_date'].unique())
+        # Explicit source-bound old rights marks do not manufacture successor
+        # quotes or postpone the date at which old buys expire. Default C4
+        # continues to require same-day successor quotes from effective_date.
+        if e.pre_release_old_adjusted_mark is not None:
+            locked_dates = dates[dates < pd.Timestamp(e.release_date)]
+            locked = out.trade_date.isin(locked_dates) & out.ts_code.eq(e.old_symbol)
+            if (out.loc[locked, 'trade_date'].duplicated().any() or
+                    not locked_dates.isin(out.loc[locked, 'trade_date']).all()):
+                raise ExecutionIntegrityError('SHARE_EXCHANGE_OLD_MARK_MISSING', 'independent locked rights row required', event_id=e.event_id)
+            out.loc[locked, ['open', 'close']] = e.pre_release_old_adjusted_mark
+            out.loc[locked, 'is_suspended'] = True
+            out.loc[locked, 'is_delisted'] = False
+            dates = dates[dates >= pd.Timestamp(e.release_date)]
         new = out.loc[out.trade_date.isin(dates) & out.ts_code.eq(e.new_symbol)].copy()
         if new.trade_date.duplicated().any() or not dates.isin(new.trade_date).all() or any(
                 not pd.to_numeric(new[k], errors='coerce').map(lambda v: pd.notna(v) and math.isfinite(v) and v > 0).all() for k in ('open', 'close')):
@@ -984,7 +1000,8 @@ def simulate_weight_target_portfolio(
         cash_policy="target_plus_cost_rounding_and_blocked_orders",
         lot_policy="fractional_compatibility",
         corporate_action_policy=("adjusted_total_return_units; explicit noncash share exchanges; independent locked rights marks; other source lifecycle policies unchanged and unverified" if share_exchanges else "adjusted_total_return_units; documented suspension marks; formally delisted zero recovery"),
-        source_watermarks=({'share_exchanges': [e.__dict__ for e in share_exchanges]} if share_exchanges else None),
+        source_watermarks=({'share_exchanges': [{k:v for k,v in e.__dict__.items()
+            if k != 'pre_release_old_adjusted_mark' or v is not None} for e in share_exchanges]} if share_exchanges else None),
         cost_model={"cost_bps": int(cost_bps)},
         intended_symbols=target["ts_code"].astype(str).tolist(),
         execution_panel_fingerprint=frame_fingerprint(
