@@ -5,6 +5,7 @@ raw close as research NAV; neither that valuation nor rounding is broker fact.
 """
 from dataclasses import dataclass
 from typing import ClassVar
+import json
 
 import numpy as np
 import pandas as pd
@@ -151,7 +152,10 @@ class ShareExchangeState:
                     rights_market_value=after * mark,
                     old_share_adjustment=-c.get('quantity', 0) if phase == 'lock' else 0,
                     new_share_adjustment=c.get('selected_units', 0) if phase == 'release' else 0,
-                    noncash_transfers=transfers, noncash_transfer_net_cny=sum(transfers.values()),
+                    # Sparse dicts become Arrow structs with union keys and nulls.
+                    # A stable string preserves each phase's actual transfer sides.
+                    noncash_transfers=json.dumps(transfers, sort_keys=True, separators=(',', ':'), allow_nan=False),
+                    noncash_transfer_net_cny=sum(transfers.values()),
                     cash_delta=0., fee_cny=0., dividend_cny=0.,
                     protocol_sha=event.protocol_sha, source_sha=event.source_sha)
 
