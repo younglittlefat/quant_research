@@ -408,6 +408,18 @@ def task_logs(body, path):
     return sorted(paths)
 
 
+def _require_selection_history(ledger, state, payload):
+    selection = payload.get('selection_card', payload)
+    require(selection.get('classification') in ('new','inherited','variant','reopening','duplicate','unknown'), 'mechanism classification required')
+    refs = selection.get('history_refs') or payload.get('feasibility', {}).get('history_refs')
+    require(refs, 'exact history evidence required before proposing a mechanism')
+    for ref in refs: verify_ref(ref, ledger.workspace)
+    if selection['classification'] == 'reopening':
+        reopen = payload.get('reopening', selection.get('reopening', {}))
+        require(reopen.get('parent_mechanism') in state['directions'] and reopen.get('evidence_refs') and reopen.get('reason'), 'reopening needs an existing parent and new evidence')
+        for ref in reopen['evidence_refs']: verify_ref(ref, ledger.workspace)
+
+
 def require_session(ledger, state, *, payload=None, batch=False, publication=False):
     mandate = ledger.mandate(state)
     if mandate['purpose'] != 'research' and not mandate.get('efficiency_policy', {}).get('require_session'):
@@ -443,15 +455,7 @@ def require_session(ledger, state, *, payload=None, batch=False, publication=Fal
         require(body.get('validation_ref'), 'representative delivery validation required before batch')
         validate_representative(body['validation_ref'], ledger.workspace)
     if payload is not None:
-        selection = payload.get('selection_card', payload)
-        require(selection.get('classification') in ('new','inherited','variant','reopening','duplicate','unknown'), 'mechanism classification required')
-        refs = selection.get('history_refs') or payload.get('feasibility', {}).get('history_refs')
-        require(refs, 'exact history evidence required before proposing a mechanism')
-        for ref in refs: verify_ref(ref, ledger.workspace)
-        if selection['classification'] == 'reopening':
-            reopen = payload.get('reopening', selection.get('reopening', {}))
-            require(reopen.get('parent_mechanism') in state['directions'] and reopen.get('evidence_refs') and reopen.get('reason'), 'reopening needs an existing parent and new evidence')
-            for ref in reopen['evidence_refs']: verify_ref(ref, ledger.workspace)
+        _require_selection_history(ledger, state, payload)
     return body
 
 
@@ -474,7 +478,9 @@ def guard_campaign(adapter, feasibility):
                 'campaign round must match research task', expected=body['round_number'])
     require(feasibility and set(feasibility) == {e.item_id for e in adapter.specs}, 'every campaign item needs exact history and readiness evidence')
     for card in feasibility.values():
-        require_session(ledger, state, payload=card)
+        # This operation already checked the full task, inventory and alerts.
+        # Each item still verifies its own history and reopening evidence.
+        _require_selection_history(ledger, state, card)
         if body['scope'] == 'historical_supplement':
             require(card.get('classification') in ('inherited','duplicate'), 'supplement replays original definitions only')
         else:
