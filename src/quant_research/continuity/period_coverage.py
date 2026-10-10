@@ -292,6 +292,35 @@ def _fire_tax_projection(tables):
     return pd.Series(amounts.to_numpy(), index=dates), None
 
 
+def _weight_claim_pnl(tables, dates):
+    """Attribute saved segregated CNY rights by original symbol, not spendable cash."""
+    daily = tables['daily_equity'].copy()
+    claims = tables.get('segregated_cash_rights')
+    if 'segregated_claim_cny' not in daily and claims is None:
+        return pd.DataFrame(index=dates)
+    require(claims is not None and 'segregated_claim_cny' in daily,
+            'weight-account segregated claim bridge missing')
+    require({'trade_date', 'event_id', 'old_symbol', 'amount_cny'} <= set(claims),
+            'weight-account segregated claim schema invalid')
+    claims = claims.copy()
+    claims['trade_date'] = pd.to_datetime(claims.trade_date, errors='coerce')
+    require(claims.trade_date.notna().all() and claims.trade_date.isin(dates).all()
+            and claims.old_symbol.notna().all() and claims.event_id.notna().all()
+            and not claims.duplicated(['trade_date', 'event_id']).any(),
+            'weight-account segregated claim keys invalid')
+    amounts = pd.to_numeric(claims.amount_cny, errors='coerce')
+    observed = pd.to_numeric(daily.segregated_claim_cny, errors='coerce')
+    require(np.isfinite(amounts).all() and np.isfinite(observed).all(),
+            'weight-account segregated claim amounts invalid')
+    claims['amount_cny'] = amounts
+    values = claims.pivot_table(index='trade_date', columns='old_symbol',
+                                values='amount_cny', aggfunc='sum').reindex(dates).fillna(0.)
+    require(np.allclose(values.sum(axis=1), observed.to_numpy(), rtol=0, atol=1e-5),
+            'weight-account segregated claim ledger differs from original daily NAV bridge')
+    values = values.loc[:, values.ne(0.).any(axis=0)]
+    return values.diff().fillna(values.iloc[0])
+
+
 def analyze(tables, identity, plan):
     """Derive all periods from daily returns/flows without executing a new account."""
     d = tables['daily_equity'].copy()
@@ -326,6 +355,9 @@ def analyze(tables, identity, plan):
         pnl=values.diff().fillna(values.iloc[0])-wide(orders,'fill_notional')-wide(orders,'cost')
         if 'noncash_transfer_cny' in holdings:
             pnl -= wide(holdings, 'noncash_transfer_cny')
+        claim_pnl = _weight_claim_pnl(tables, dates)
+        if len(claim_pnl.columns):
+            pnl = pnl.add(claim_pnl, fill_value=0.)
         nav=d.nav*identity['initial_cash'];changes=nav.diff();changes.iloc[0]=nav.iloc[0]-identity['initial_cash']
         require(np.allclose(pnl.sum(axis=1),changes,rtol=0,atol=1e-5),
                 'weight-account period attribution fails original NAV reconciliation')

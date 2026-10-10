@@ -230,9 +230,17 @@ def prepare_locked_valuation(prices, rights=(), raw_quotes=None, cash_rights=())
         if history.trade_date.lt(pd.Timestamp(e.lock_date)).any():
             raise ExecutionIntegrityError('LOCKED_RAW_SOURCE_CLOCK', 'successor quote predates model lock')
         active = calendar[calendar >= pd.Timestamp(e.lock_date)]
-        rows = out.loc[out.ts_code.eq(e.old_symbol)].set_index('trade_date')
+        old_mask = out.ts_code.eq(e.old_symbol)
+        rows = out.loc[old_mask].set_index('trade_date')
         if rows.index.has_duplicates or not active.isin(rows.index).all():
             raise ExecutionIntegrityError('LOCKED_VALUATION_ROW_MISSING', 'old valuation row missing')
+        # Locate original positions once. Positional writes also preserve a
+        # nonunique external index without touching unrelated symbols.
+        old_positions = [i for i, present in enumerate(old_mask) if present]
+        by_date = dict(zip(out.trade_date.iloc[old_positions], old_positions))
+        positions = []
+        updates = {name: [] for name in ('open', 'close', 'valuation_open_source_date',
+                   'valuation_close_source_date', 'valuation_stale_days', 'is_delisted')}
         for day in active:
             before = history.loc[history.trade_date.lt(day)]
             known = history.loc[history.trade_date.le(day)]
@@ -241,14 +249,16 @@ def prepare_locked_valuation(prices, rights=(), raw_quotes=None, cash_rights=())
             cl = float(known.close.iloc[-1]) if len(known) else e.anchor_raw_close
             od = day if len(same) else (before.trade_date.iloc[-1] if len(before) else pd.Timestamp(e.anchor_date))
             cd = known.trade_date.iloc[-1] if len(known) else pd.Timestamp(e.anchor_date)
-            mask = out.ts_code.eq(e.old_symbol) & out.trade_date.eq(day)
-            out.loc[mask,'open'] = e.fixed_factor * op
-            out.loc[mask,'close'] = e.fixed_factor * cl
-            out.loc[mask,'valuation_open_source_date'] = od
-            out.loc[mask,'valuation_close_source_date'] = cd
-            out.loc[mask,'valuation_stale_days'] = (day-cd).days
-            # These are valuation-only flags. Execution rows are untouched.
-            out.loc[mask,'is_delisted'] = False
+            positions.append(by_date[day])
+            for name, value in zip(updates, (e.fixed_factor * op, e.fixed_factor * cl,
+                    od, cd, (day-cd).days, False)):
+                updates[name].append(value)
+        # Same independent daily mark calculation, six writes per right rather
+        # than six full-frame boolean writes per right/session. Execution rows
+        # and original index/order are otherwise unchanged.
+        if positions:
+            for name, values in updates.items():
+                out.iloc[positions, out.columns.get_loc(name)] = values
     for e in cash_rights:
         for date in (e.record_date,e.ex_date):
             d = pd.Timestamp(date)

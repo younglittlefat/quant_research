@@ -252,8 +252,10 @@ class FSTAResearch:
         require(body.get('price_basis')=='unadjusted_raw_cny_share' and body.get('cash_policy')=='segregated_pretax_record_units_no_release',
                 'wrong unit/cash policy')
         policy_path=verify_ref(body['parent_policy_ref'],Path.cwd())
-        require(body['parent_policy_ref']['sha256']=='82397cae0726a988d78ea62089de9f386e035847ae8335352d12fe33f4d9ba6b',
-                'parent model policy differs from reviewed C356')
+        require(body['parent_policy_ref']['sha256'] in {
+                '82397cae0726a988d78ea62089de9f386e035847ae8335352d12fe33f4d9ba6b',
+                'afb28e902ac6485145f30d3d9c8f3145d3930961ce455a32271f8f6dcd19584c'},
+                'parent model policy differs from reviewed C356/C523 scope association')
         policy=read_json(policy_path)
         require(policy.get('schema')=='c356_fsta_legacy_valuation_engineering_policy_v1' and policy.get('ordinary_holder_research_premise') is True,
                 'wrong parent policy')
