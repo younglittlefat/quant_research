@@ -34,6 +34,8 @@ def store(tmp_path):
     with sqlite3.connect(path) as db:
         db.executescript('''
             CREATE TABLE qr_object (sha256 TEXT PRIMARY KEY, byte_size INTEGER, uri TEXT);
+            CREATE TABLE qr_source (source_key TEXT,sha256 TEXT,source_path TEXT,
+                PRIMARY KEY(source_key,sha256));
             CREATE TABLE qr_record (kind TEXT,record_key TEXT,revision TEXT,body TEXT,
                 PRIMARY KEY(kind,record_key,revision));
             CREATE TABLE qr_head (kind TEXT,record_key TEXT,revision TEXT,PRIMARY KEY(kind,record_key));
@@ -56,11 +58,38 @@ def test_archive_batches_and_deduplicates_content_after_path_validation(store, t
     assert result == {'refs': 4, 'distinct_paths': 3, 'unique_objects': 2, 'restored_paths': 0}
     assert store.measurements['connections'] == 2
     assert store.measurements['stage_files'] == 2
-    assert store.measurements['catalog_queries'] == 5
+    assert store.measurements['catalog_queries'] == 3
     assert [phase for phase, _ in updates] == ['verify','verify','stage','stage','register','register','readback','readback']
     assert updates[-1][1]['completed'] == 2
     assert store.archive_evidence([], tmp_path)['unique_objects'] == 0
     assert store.measurements['connections'] == 2
+
+
+def test_large_object_registration_batches_exact_metadata_and_preserves_source_aliases(store):
+    objects=[{'sha256':canonical_hash({'i':i}),'byte_size':i,'uri':'fixture:'+str(i)} for i in range(1003)]
+    duplicate={**objects[0],'sources':['original/source','another/source']}
+    store.register_objects([*objects,duplicate])
+    assert store.measurements['connections']==1 and store.measurements['catalog_queries']==6
+    with store.connection() as con,con.cursor() as cursor:
+        cursor.execute('SELECT sha256,byte_size,uri FROM qr_object')
+        assert set(cursor.fetchall())=={(r['sha256'],r['byte_size'],r['uri']) for r in objects}
+        cursor.execute('SELECT sha256,source_path FROM qr_source')
+        assert set(cursor.fetchall())=={(objects[0]['sha256'],p) for p in duplicate['sources']}
+    store.register_objects(objects)
+    assert store.measurements['catalog_queries']==12
+
+
+@pytest.mark.parametrize('conflict', ['incoming','registered'])
+def test_object_batch_conflicts_leave_no_partial_catalog_writes(store,conflict):
+    first={'sha256':'a'*64,'byte_size':1,'uri':'fixture:a'}
+    extra={'sha256':'b'*64,'byte_size':2,'uri':'fixture:b'}
+    changed={**first,'byte_size':99}
+    if conflict=='registered':store.register_objects([first]);batch=[extra,changed]
+    else:batch=[extra,first,changed]
+    with pytest.raises(EvidenceError,match='object catalog conflict'):store.register_objects(batch)
+    with store.connection() as con,con.cursor() as cursor:
+        cursor.execute('SELECT sha256,byte_size,uri FROM qr_object')
+        assert cursor.fetchall()==([(first['sha256'],1,'fixture:a')] if conflict=='registered' else [])
 
 
 @pytest.mark.parametrize('conflict', ['corrupt_alias', 'conflicting_digest'])

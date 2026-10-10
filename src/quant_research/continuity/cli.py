@@ -10,7 +10,7 @@ def configure(sub):
     p = sub.add_parser('research', help='Persistent single-lane research decisions and fixed evaluation')
     p.add_argument('action', choices=['init','revise','direction','decide','converge','plan','claim','heartbeat',
         'finish','fail','abandon','reflect','expose','seal-data','recover','import-history','run','status','handoff','learn','preflight','resume-publish','source-preflight','run-sources','annotate-work',
-        'task','continue','task-stage','task-review','task-validation','task-delivery','task-evidence','task-progress','economic-review','target-check','closeout'])
+        'task','continue','task-stage','task-review','task-validation','task-delivery','task-evidence','task-progress','task-period-plan','task-definition-bindings','economic-review','target-check','closeout'])
     target = p.add_mutually_exclusive_group(required=True)
     target.add_argument('--ledger', type=Path, help='SQLite engineering fixture only')
     target.add_argument('--lane', help='Shared MySQL research lane')
@@ -18,7 +18,7 @@ def configure(sub):
     p.add_argument('--input', type=Path)
     p.add_argument('--goal')
     p.add_argument('--run-id')
-    p.add_argument('--scope', choices=['research','historical_diagnostic','engineering_fixture'], default='research')
+    p.add_argument('--scope', choices=['research','historical_supplement','historical_diagnostic','engineering_fixture'], default='research')
     p.add_argument('--phase')
     p.add_argument('--span-id')
     p.add_argument('--status', default='completed')
@@ -56,7 +56,8 @@ def dispatch(args):
         target = pd.read_parquet(verify_ref(data['target'], ledger.workspace))
         result = verify_activity(base, target, data['expected']) if 'expected' in data else activity(base, target)
         return result
-    actions = {'task-review': session.record_review, 'task-validation': session.record_validation,
+    actions = {'task-period-plan':session.record_period_plan, 'task-definition-bindings':session.record_definition_bindings,
+               'task-review': session.record_review, 'task-validation': session.record_validation,
                'task-delivery': session.record_delivery, 'task-evidence': session.record_evidence,
                'closeout': session.close_session, 'economic-review': session.economic_review}
     if args.action in actions: return actions[args.action](ledger, **data)

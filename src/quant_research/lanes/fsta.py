@@ -5,8 +5,8 @@ import numpy as np
 import pandas as pd
 from quant_research.core.admission import DecisionClock
 from quant_research.core.experiment import EvidenceError
-from quant_research.markets.weight_account import simulate_weight_target_portfolio,validate_one_shot_ledger,PreparedWeightMarket
-from quant_research.markets.weight_integrity import validate_target_weight_contract,validate_target_execution_coverage
+from quant_research.markets.weight_account import simulate_weight_target_portfolio,validate_one_shot_ledger,PreparedWeightMarket,ShareExchange,prepare_share_exchange_prices,LockedValuationRight,SegregatedCashRight,prepare_locked_valuation,audit_locked_valuation,locked_target_coverage
+from quant_research.markets.weight_integrity import validate_target_weight_contract,validate_target_execution_coverage,validate_share_exchange_marks,validate_noncash_transfers
 from .fsta_definitions import DESIGNS,LANE,POLICY,experiments
 
 
@@ -132,7 +132,13 @@ class FSTAResearch:
 
     def source_projection(self,key):
         from .source_projection import fsta_projection
-        return fsta_projection(self,key)
+        values,dates=fsta_projection(self,key)
+        if getattr(self,"valuation_rights",()):
+            values["valuation/raw_quotes"] = self.valuation_quotes
+            values["valuation/view"] = self.valuation_prices
+            values["valuation/rights"] = pd.DataFrame([e.__dict__ for e in self.valuation_rights])
+            values["valuation/cash_rights"] = pd.DataFrame([e.__dict__ for e in self.segregated_cash_rights])
+        return values,dates
     computation_dependencies=('lanes/fsta.py','markets/weight_account.py','markets/weight_integrity.py','core/admission.py')
     target_directions={'candidate':1,'control':0,'reverse':-1,'random':2,'financial':3,'bank':4}
     account_jobs=[('candidate','candidate',1.,1,False),('control','control',1.,1,False),('reverse','reverse',1.,1,False),
@@ -217,9 +223,90 @@ class FSTAResearch:
         result=(target,details);self.frames[key,direction]=result
         return result
 
+    def admit_share_exchange_source(self, source_ref):
+        """Opt-in repair input; old snapshots and target formulas stay frozen."""
+        from pathlib import Path
+        from quant_research.continuity.contracts import require, verify_ref
+        from quant_research.adapters.storage import read_json
+        path = verify_ref(source_ref, Path.cwd())
+        body = read_json(path)
+        require(body.get('schema') == 'share_exchange_source_v1', 'wrong share exchange source schema')
+        require(body.get('valuation_policy') == 'same_day_new_quote_locked_right_v1' and body.get('evidence_refs'),
+                'share exchange valuation policy/evidence not admitted')
+        for evidence in body['evidence_refs']: verify_ref(evidence, Path.cwd())
+        self.share_exchanges = tuple(ShareExchange(**row, source_sha256=source_ref['sha256']) for row in body['events'])
+        require(len(self.share_exchanges) > 0, 'empty exchange source')
+        self.prices = prepare_share_exchange_prices(self.prices, self.share_exchanges)
+        self.prepared_market = PreparedWeightMarket(self.prices)
+        self.sources = {**self.sources, 'share_exchange_source': source_ref['sha256']}
+
+    def admit_locked_valuation_source(self, source_ref, *, definition_id, cohort):
+        """Parent-frozen research view only; never overwrite original execution prices."""
+        from pathlib import Path
+        from quant_research.continuity.contracts import require, verify_ref
+        from quant_research.adapters.storage import read_json
+        from quant_research.runner import frame_identity
+        body=read_json(verify_ref(source_ref,Path.cwd()))
+        require(body.get('schema')=='fsta_locked_valuation_source_v1' and body.get('ordinary_holder_research_premise') is True,
+                'unadmitted locked valuation policy')
+        require(body.get('price_basis')=='unadjusted_raw_cny_share' and body.get('cash_policy')=='segregated_pretax_record_units_no_release',
+                'wrong unit/cash policy')
+        policy_path=verify_ref(body['parent_policy_ref'],Path.cwd())
+        require(body['parent_policy_ref']['sha256'] in {
+                '82397cae0726a988d78ea62089de9f386e035847ae8335352d12fe33f4d9ba6b',
+                'afb28e902ac6485145f30d3d9c8f3145d3930961ce455a32271f8f6dcd19584c'},
+                'parent model policy differs from reviewed C356/C523 scope association')
+        policy=read_json(policy_path)
+        require(policy.get('schema')=='c356_fsta_legacy_valuation_engineering_policy_v1' and policy.get('ordinary_holder_research_premise') is True,
+                'wrong parent policy')
+        require(body.get('scope')==policy['scope'] and definition_id==policy['scope']['definition'] and cohort in policy['scope']['cohorts'],
+                'locked valuation source leaves original finite definition/cohort')
+        require(body.get('evidence_refs'), 'missing source evidence')
+        for evidence in body['evidence_refs']: verify_ref(evidence,Path.cwd())
+        raw=pd.read_parquet(verify_ref(body['raw_quotes_ref'],Path.cwd()))
+        # The finite seven primary vendor originals bind actual raw units/rows;
+        # merely naming a parquet column "raw" is insufficient.
+        expected=[]
+        for a in policy['anchors']:
+            factor_path=verify_ref(a['factor_ref'],Path.cwd())
+            factor=read_json(factor_path)
+            same=[x for x in factor['rows'] if pd.Timestamp(x['trade_date'])==pd.Timestamp(a['fixed_model_unit_anchor_date'])]
+            require(len(same)==1 and float(same[0]['adj_factor'])==float(a['factor']), 'factor primary witness differs')
+            primary=verify_ref(a['price_ref'],Path.cwd()).read_text(encoding='utf-8')
+            values=json.loads(primary.split('=',1)[1].strip().rstrip(';'))['data']['nq'+a['successor']]['day']
+            expected.extend({'trade_date':pd.Timestamp(x[0]),'ts_code':a['successor'],'open':float(x[1]),'close':float(x[2])}
+                            for x in values if pd.Timestamp(x[0])<=pd.Timestamp(policy['cutoff']))
+        expected=pd.DataFrame(expected).sort_values(['trade_date','ts_code']).reset_index(drop=True)
+        observed=raw[['trade_date','ts_code','open','close']].copy()
+        observed.trade_date=pd.to_datetime(observed.trade_date)
+        observed=observed.sort_values(['trade_date','ts_code']).reset_index(drop=True)
+        try: pd.testing.assert_frame_equal(observed,expected,check_dtype=False,check_exact=True)
+        except AssertionError as exc: raise EvidenceError('source','raw projection differs from seven primary witnesses') from exc
+        require(body.get('execution_panel_identity')==frame_identity(self.prices), 'execution panel differs')
+        rights=tuple(LockedValuationRight(**row,source_sha256=source_ref['sha256']) for row in body['rights'])
+        cash_rights=tuple(SegregatedCashRight(**row,source_sha256=source_ref['sha256']) for row in body['cash_rights'])
+        anchors={x['old_code']:x for x in policy['anchors']}
+        require({e.old_symbol for e in rights}==set(policy['scope']['old_codes']), 'valuation scope differs')
+        for e in rights:
+            a=anchors[e.old_symbol]
+            require(e.successor_symbol==a['successor'] and e.anchor_date==a['fixed_model_unit_anchor_date'] and
+                    e.fixed_factor==float(a['factor']) and e.anchor_raw_close==a['raw_old_close'] and
+                    pd.Timestamp(e.lock_date)==pd.Timestamp(a['original_saved_delist_date']), 'frozen unit/lock differs')
+        require([(e.event_id,e.old_symbol,e.published,e.record_date,e.ex_date,e.gross_per_raw_share) for e in cash_rights]==
+                [(x['event_id'],'000616.SZ',x['published'],x['record_date'],x['ex_date'],float(x['gross_per_raw_share'])) for x in policy['cash_rights']],
+                'frozen cash event differs')
+        valuation=prepare_locked_valuation(self.prices,rights,raw,cash_rights)
+        self.valuation_rights,self.segregated_cash_rights=rights,cash_rights
+        self.valuation_quotes,self.valuation_prices=raw,valuation
+        self.account_tables=(*type(self).account_tables,'segregated_cash_rights')
+        self.sources={**self.sources,'locked_valuation_source':source_ref['sha256'],'locked_valuation_policy':body['parent_policy_ref']['sha256'],
+                      'locked_valuation_raw':body['raw_quotes_ref']['sha256'],'execution_panel':frame_identity(self.prices),
+                      'valuation_panel':frame_identity(self.valuation_prices),
+                      'locked_valuation_scope':hashlib.sha256(json.dumps({'definition':definition_id,'cohort':cohort},sort_keys=True).encode()).hexdigest()}
+
     def preflight(self,targets,details):
         validate_target_weight_contract(targets)
-        coverage=validate_target_execution_coverage(self.prices,targets,required_fields=('open',))
+        coverage=locked_target_coverage(self.prices,targets,getattr(self,'valuation_prices',self.prices),getattr(self,'valuation_rights',()))
         count=int(details['receipt'].source_qualified.gt(0).sum())
         if count<12 or count/len(details['receipt'])<POLICY['minimum_qualified_fraction']:
             raise EvidenceError('source','insufficient observed formation support',qualified=count,total=len(details['receipt']))
@@ -230,13 +317,57 @@ class FSTAResearch:
     def audit(self,result,targets,cost=1.):
         daily=result['daily_equity'];holdings=result['holdings'];orders=result['trade_ledger']
         orders_check=validate_one_shot_ledger(orders,cash_values=daily.cash_weight)
-        marked=holdings.merge(self.prices[['trade_date','ts_code','close']],on=['trade_date','ts_code'],validate='many_to_one')
+        marked=holdings.merge(getattr(self,'valuation_prices',self.prices)[['trade_date','ts_code','close']],on=['trade_date','ts_code'],validate='many_to_one')
         if len(marked)!=len(holdings):raise EvidenceError('valuation','held quote row disappeared')
         mark_error=float((marked.shares*marked.close-marked.market_value).abs().max())
         nav=daily.nav.to_numpy()*self.initial_cash
         cash=daily.cash_weight.to_numpy()*nav
         value=holdings.groupby('trade_date').market_value.sum().reindex(daily.trade_date,fill_value=0).to_numpy()
-        nav_error=float(np.max(np.abs(cash+value-nav)))
+        rights=getattr(self,"valuation_rights",())
+        exchanges=getattr(self,"share_exchanges",())
+        days=pd.DatetimeIndex(pd.to_datetime(daily.trade_date))
+        end=days.max()
+        # A future source descriptor does not make ordinary pre-event units rights.
+        # Compatibility is absent-schema only; never invent a zero claim column.
+        future_locked=bool(rights) and all(pd.Timestamp(e.lock_date)>end for e in rights)
+        future_claims=all(pd.Timestamp(e.record_date)>end and pd.Timestamp(e.ex_date)>end
+                          for e in getattr(self,"segregated_cash_rights",()))
+        future_exchanges=bool(exchanges) and all(pd.Timestamp(e.effective_date)>end for e in exchanges)
+        inactive_locked=bool(rights) and 'segregated_claim_cny' not in daily
+        if inactive_locked and not (future_locked and future_claims and
+                                    (not exchanges or future_exchanges)):
+            raise EvidenceError('accounting','active rights require complete claim schema')
+        inactive_exchange=(future_exchanges and
+            any(getattr(e,'pre_release_old_adjusted_mark',None) is not None for e in exchanges) and
+            not {'position_adjustment','noncash_transfer_cny'} & set(holdings))
+        ordinary_legacy=inactive_locked or inactive_exchange
+        if ordinary_legacy:
+            rights_fields={'position_adjustment','noncash_transfer_cny','valuation_open_source_date',
+                           'valuation_close_source_date','valuation_stale_days'}
+            if ('segregated_claim_cny' in daily or rights_fields & set(holdings) or
+                    any(name in result for name in ('segregated_cash_rights','noncash_transfers',
+                            'share_exchange_ledger','rights_ledger','locked_rights'))):
+                raise EvidenceError('accounting','partial rights data requires complete original schema')
+            if (days.empty or days.hasnans or days.has_duplicates or not days.is_monotonic_increasing or
+                    not days.equals(pd.DatetimeIndex(self.calendar)) or
+                    not pd.to_datetime(holdings.trade_date).isin(days).all() or
+                    not pd.to_datetime(orders.trade_date).isin(days).all()):
+                raise EvidenceError('accounting','inactive rights account calendar differs')
+            for frame,fields in ((daily,['nav','cash_weight']),
+                    (holdings,['shares','market_value']),
+                    (orders,['fill_quantity','fill_notional','cost','remaining_quantity','price'])):
+                if not np.isfinite(frame[fields].apply(pd.to_numeric,errors='coerce')).all().all():
+                    raise EvidenceError('accounting','nonfinite ordinary inactive-event book')
+            if not np.isfinite(pd.to_numeric(marked.close,errors='coerce')).all():
+                raise EvidenceError('valuation','nonfinite ordinary inactive-event mark')
+            quantities=holdings.pivot(index='trade_date',columns='ts_code',values='shares').reindex(days,fill_value=0).fillna(0.)
+            for symbol in set(holdings.ts_code) | set(orders.ts_code):
+                q=quantities.get(symbol,pd.Series(0.,index=days))
+                filled=orders.loc[orders.ts_code.eq(symbol)].groupby('trade_date').fill_quantity.sum().reindex(days,fill_value=0.)
+                if not (q-q.shift(1,fill_value=0.)-filled).abs().le(1e-8).all():
+                    raise EvidenceError('accounting','ordinary inactive-event quantity bridge differs',symbol=symbol)
+        claim=daily.segregated_claim_cny.to_numpy() if rights and not inactive_locked else 0.
+        nav_error=float(np.max(np.abs(cash+value+claim-nav)))
         flow=orders.groupby('trade_date')[['fill_notional','cost']].sum().reindex(daily.trade_date,fill_value=0)
         reconstructed=self.initial_cash-(flow.fill_notional+flow.cost).cumsum().to_numpy()
         cash_error=float(np.max(np.abs(cash-reconstructed)))
@@ -246,12 +377,85 @@ class FSTAResearch:
             raise EvidenceError('execution','fill differs from admitted opening quote or suspension state')
         if orders_check['status']!='passed' or max(mark_error,nav_error,cash_error,fee_error)>1e-5:
             raise EvidenceError('accounting','FSTA independent book audit failed',marks=mark_error,nav=nav_error,cash=cash_error,fees=fee_error,orders=orders_check['status'])
-        return {'status':'passed','max_mark_error_cny':mark_error,'max_nav_error_cny':nav_error,'max_cash_error_cny':cash_error,'max_fee_error_cny':fee_error,'orders':orders_check}
+        audit={'status':'passed','max_mark_error_cny':mark_error,'max_nav_error_cny':nav_error,'max_cash_error_cny':cash_error,'max_fee_error_cny':fee_error,'orders':orders_check}
+        if rights:
+            if inactive_locked:
+                audit["locked_valuation"]={'status':'not_applicable','basis':'all lock, record/ex and exchange effective dates strictly after complete account window; no rights schema; ordinary quantity, price, cash and NAV bridges checked','rights':len(rights),'cash_events':len(getattr(self,'segregated_cash_rights',())),'window_end':str(end.date())}
+            else:
+                audit["locked_valuation"]=audit_locked_valuation(result,self.prices,self.valuation_rights,self.valuation_quotes,self.segregated_cash_rights)
+        if any(getattr(e,'pre_release_old_adjusted_mark',None) is not None for e in getattr(self,'share_exchanges',())):
+            audit['share_exchange_marks']=validate_share_exchange_marks(self.prices,self.share_exchanges)
+            # Account manifests retain transfer columns; independently recheck
+            # those rows on reuse without relying on an old engine receipt.
+            transfer_columns={'position_adjustment','noncash_transfer_cny'}
+            present=transfer_columns & set(holdings.columns)
+            if present and present!=transfer_columns:
+                raise EvidenceError('accounting','incomplete noncash transfer schema')
+            if not present:
+                # A truly unexposed original account keeps its original schema.
+                # Missing adjustment columns cannot conceal positive locked
+                # units or a release funded by unconverted old net purchases.
+                if any(name in result for name in ('noncash_transfers','share_exchange_ledger','rights_ledger','locked_rights')):
+                    raise EvidenceError('accounting','rights data requires complete noncash transfer schema')
+                for e in self.share_exchanges:
+                    if ordinary_legacy and pd.Timestamp(e.effective_date)>end:
+                        continue  # Complete ordinary bridge above; event never activates here.
+                    held=holdings.loc[holdings.ts_code.eq(e.old_symbol)]
+                    old_orders=orders.loc[orders.ts_code.eq(e.old_symbol)]
+                    # All signed fills must be zero, hence every reconstructed
+                    # position before/after is zero; offsetting buys and sells
+                    # cannot masquerade as an unexposed original book.
+                    fields=[k for k in ('fill_quantity','cumulative_fill_quantity','position_before','position_after') if k in old_orders]
+                    values=old_orders[fields].apply(pd.to_numeric,errors='coerce')
+                    active=old_orders.loc[pd.to_datetime(old_orders.trade_date).ge(e.effective_date)]
+                    if (held.shares.isna().any() or held.shares.abs().gt(1e-10).any() or
+                            values.isna().any().any() or values.abs().gt(1e-10).any().any() or
+                            active.remaining_quantity.abs().gt(1e-10).any()):
+                        raise EvidenceError('accounting','missing noncash transfer rows for held rights',event_id=e.event_id)
+                audit['noncash_transfers']={'status':'not_applicable','basis':('all exchanges strictly after complete window; ordinary quantity/price/cash/NAV checked; no rights data' if ordinary_legacy else 'all old holdings/fills and before/after transitions independently q0; no rights data; original schema retained'),'events':0}
+                return audit
+            # Reconstruct each actual old/new position transition. A balanced
+            # value pair alone cannot hide a deleted or invented unit bridge.
+            if not np.isfinite(holdings[['shares','position_adjustment','noncash_transfer_cny']].apply(pd.to_numeric,errors='coerce')).all().all():
+                raise EvidenceError('accounting','nonfinite noncash position schema')
+            days=pd.DatetimeIndex(pd.to_datetime(daily.trade_date))
+            quantities=holdings.pivot(index='trade_date',columns='ts_code',values='shares').reindex(days,fill_value=0).fillna(0.)
+            fills_by_day=orders.groupby(['trade_date','ts_code']).fill_quantity.sum()
+            for e in self.share_exchanges:
+                previous=quantities.get(e.old_symbol,pd.Series(0.,index=days)).shift(1,fill_value=0.)
+                transferred=float(previous.loc[pd.Timestamp(e.release_date)]) if pd.Timestamp(e.release_date) in days else 0.
+                for symbol,units in ((e.old_symbol,-transferred),(e.new_symbol,transferred*e.unit_ratio)):
+                    h=holdings.loc[holdings.ts_code.eq(symbol)].set_index('trade_date').reindex(days)
+                    q=quantities.get(symbol,pd.Series(0.,index=days))
+                    filled=fills_by_day.xs(symbol,level='ts_code').reindex(days,fill_value=0.) if symbol in fills_by_day.index.get_level_values('ts_code') else pd.Series(0.,index=days)
+                    expected=pd.Series(0.,index=days)
+                    if pd.Timestamp(e.release_date) in days:expected.loc[pd.Timestamp(e.release_date)]=units
+                    adjustment=h.position_adjustment.fillna(0.)
+                    if (not np.isfinite(adjustment).all() or
+                            not np.allclose(adjustment,expected,rtol=1e-12,atol=1e-8) or
+                            not np.allclose(q-q.shift(1,fill_value=0.)-filled,expected,rtol=1e-12,atol=1e-8)):
+                        raise EvidenceError('accounting','noncash position transition differs',event_id=e.event_id,symbol=symbol)
+            rows=holdings.loc[holdings.noncash_transfer_cny.ne(0),['trade_date','ts_code','position_adjustment','noncash_transfer_cny']].copy()
+            ids={symbol:e.event_id for e in self.share_exchanges for symbol in (e.old_symbol,e.new_symbol)}
+            rows['event_id']=rows.ts_code.map(ids);rows['cash_delta']=0.
+            audit['noncash_transfers']=validate_noncash_transfers(rows)
+            for e in self.share_exchanges:
+                event_rows=rows.loc[rows.event_id.eq(e.event_id)]
+                for day,group in event_rows.groupby('trade_date'):
+                    units=group.set_index('ts_code').position_adjustment
+                    if (set(units.index)!={e.old_symbol,e.new_symbol} or
+                            not np.isclose(units[e.new_symbol],-units[e.old_symbol]*e.unit_ratio,rtol=1e-12,atol=1e-10)):
+                        raise EvidenceError('accounting','noncash quantity bridge differs',event_id=e.event_id,date=str(day))
+        return audit
 
     def replay(self,targets,details,*,cost,delay,withdrawal,account_id):
         if withdrawal:raise EvidenceError('design','FSTA has no household withdrawal contract')
         daily,holdings,trades,integrity=simulate_weight_target_portfolio(self.prices,targets,cost_bps=int(round(20*cost)),
-            declared_aum=self.initial_cash,lane_id=self.lane,return_integrity=True,execution_lag=delay,prepared=self.prepared_market)
+            declared_aum=self.initial_cash,lane_id=self.lane,return_integrity=True,execution_lag=delay,prepared=self.prepared_market,
+            share_exchanges=getattr(self,'share_exchanges',()),valuation_rights=getattr(self,'valuation_rights',()),
+            valuation_quotes=getattr(self,'valuation_quotes',None),segregated_cash_rights=getattr(self,'segregated_cash_rights',()))
         result={'daily_equity':daily,'holdings':holdings,'trade_ledger':trades,'frozen_targets':targets,'formation_receipt':details['receipt']}
+        if getattr(self,"valuation_rights",()):
+            result["segregated_cash_rights"]=integrity.pop("segregated_cash_rights")
         audit=self.audit(result,targets,cost);audit['engine_integrity']=integrity
         return result,audit

@@ -13,11 +13,13 @@ from ..core.experiment import canonical_hash, EvidenceError
 
 COMPLETION_CONTRACT = {'version': 2, 'minimum_candidates': 5, 'economic_review': 'all_backtested',
                        'implementation_checks': True}
+SUPPLEMENT_COMPLETION_CONTRACT = {**COMPLETION_CONTRACT, 'minimum_candidates': 0,
+                                  'historical_supplement': True}
 ANALYSIS_FIELDS = ('hypothesis', 'pnl_drivers', 'risk_and_regimes', 'cost_and_exposure',
                    'controls_and_qualification', 'decision')
 
 
-def validate_implementation_inventory(spec, body, state):
+def validate_implementation_inventory(spec, body, state, workspace='.'):
     if not body.get('completion_contract', {}).get('implementation_checks'):
         return
     mandate_hash = spec.get('mandate_sha256')
@@ -26,13 +28,33 @@ def validate_implementation_inventory(spec, body, state):
     mandate = version['mandate']
     if mandate['purpose'] != 'research':
         return
+    from .period_coverage import implementation_constraints
+    constraints = implementation_constraints(mandate, body, spec.get('candidate_id'), workspace)
     roles = spec.get('candidate_accounts', [r for r in spec['accounts'] if r.startswith(spec['candidate_role']+':')])
     for role in roles:
         check = spec['accounts'][role]['identity'].get('implementation_check')
-        require(check and check.get('status') == 'passed' and check.get('schema') in (1, 2),
+        require(check and check.get('status') == 'passed' and check.get('schema') in (1, 2, 3),
                 'new candidate account inventory lacks actual implementation preflight', role=role)
+        if check['schema'] == 3:
+            require(body.get('scope') == 'historical_supplement',
+                    'stateful source-input replay is restricted to frozen historical supplements')
+        absence = check.get('historical_absence')
+        if absence:
+            require(body.get('scope') == 'historical_supplement' and spec.get('kind') == 'campaign',
+                    'absent required participation is descriptive historical evidence only')
+            plan = read_json(verify_ref(spec['plan_ref'], workspace))
+            from .period_coverage import supplement_admission
+            original = next(e for e in plan['experiments'] if e['item_id'] == spec['item_id'])
+            admitted = supplement_admission([original], body, workspace)
+            require(plan.get('comparison_protocol') == 'descriptive_comparison_v1' and
+                    absence.get('admission') == plan.get('historical_supplement') and
+                    admitted['definitions'][spec['item_id']] == spec['candidate_id'] and
+                    absence.get('original_requirement_passed') is False and
+                    absence.get('required_instruments') and
+                    set(absence['required_instruments']) <= set(check['declaration']['required_instruments']),
+                    'historical absence differs from the exact archived-definition admission')
         identity = spec['accounts'][role]['identity']
-        require(check['constraints_sha256'] == canonical_hash(mandate['constraints']) and
+        require(check['constraints_sha256'] == canonical_hash(constraints) and
                 check['targets_sha256'] == identity['targets'] and check['receipt_sha256'] == identity['formation_receipt'],
                 'implementation preflight differs from actual targets, receipt or mandate', role=role)
 
@@ -83,13 +105,13 @@ def comparison_spec(state, trial_id, account_root, accounts, candidate_role):
             'window': trial['window'], 'initial_cash': mandate['execution']['initial_cash']}
 
 
-def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=None, restore_missing_root=True, summary_version=2):
+def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=None, restore_missing_root=True, summary_version=2, period_plan=None):
     """A saved candidate account enters the review denominator even after interruption."""
     declared_root = Path(spec['account_root']); actual_root = declared_root
     if not declared_root.exists() and frozen_refs and workspace is not None and restore_missing_root:
         actual_root = Path(recovery_root or Path(workspace)/'artifacts/research-sessions/readback')/canonical_hash({'root':str(declared_root)})
     store = RunStore(actual_root) if actual_root.exists() else None
-    daily = {}; refs = []; missing = []; errors = []; summaries = {}
+    daily = {}; refs = []; missing = []; errors = []; summaries = {}; period_analysis = {}
     from .account_summary import summarize_account, compare_summaries
     starts = {}
     for candidate, reference in spec['pairs'].values():
@@ -143,12 +165,21 @@ def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=No
             if spec.get('sessions'):
                 require(values.index.equals(pd.DatetimeIndex(spec['sessions'])), 'account has an incomplete frozen calendar', role=role)
             summaries[role] = summarize_account(tables, row['identity'], signal_start=starts.get(role), version=summary_version)
+            if period_plan is not None:
+                from .period_coverage import analyze
+                period_analysis[role] = analyze(tables, row['identity'], period_plan)
             daily[role] = values
             refs.append({'path': str(declared_manifest), 'sha256': file_hash(manifest_path)})
             refs.extend({'path':str(declared_manifest.parent/info['file']), 'sha256':info['sha256']}
                         for info in manifest['tables'].values())
             if row['identity'].get('implementation_check'):
                 from .implementation import inspect_participation
+                prepared = row['identity']['implementation_check']
+                if prepared.get('schema') == 3:
+                    native = manifest['audit'].get('stateful_policy', {})
+                    require(native.get('status') == 'passed' and native.get('initial_policy_state') == 'empty'
+                            and native.get('policy_source_sha256') == prepared['declaration']['policy_source_sha256'],
+                            'stateful account lacks exact native request/fill audit', role=role)
                 check = inspect_participation(tables, row['identity']['implementation_check'], row['identity']['delay'])
                 if manifest['audit'].get('implementation') != check or check['status'] != 'passed':
                     errors.append({'role':role, 'reason':'actual new-rule implementation failed or receipt differs',
@@ -169,7 +200,8 @@ def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=No
         cohorts[key] = {'start': str(a.index[0].date()), 'end': str(a.index[-1].date()),
                         'sessions': len(a), 'initial_cash': spec['initial_cash']}
     complete = not missing and not errors and set(comparisons) == set(spec['pairs'])
-    return {'backtested': observed_candidate, 'complete': complete, 'missing_roles': missing,
+    return {**({'period_analysis':period_analysis} if period_plan is not None else {}),
+            'backtested': observed_candidate, 'complete': complete, 'missing_roles': missing,
             'errors': errors, 'comparisons': comparisons, 'cohorts': cohorts, 'account_refs': refs,
             'account_summary': {'version':summary_version, 'roles':summaries, 'differences':{key:compare_summaries(summaries[a],summaries[b])
                 for key,(a,b) in spec['pairs'].items() if a in summaries and b in summaries}}}
@@ -229,6 +261,9 @@ def verify_review(ref, spec, observed, workspace):
     for r in sources: verify_ref(r, workspace)
     for field in ('backtested','complete','missing_roles','errors','comparisons','cohorts','account_refs'):
         require(review.get(field) == observed[field], 'economic review differs from actual accounts', field=field)
+    if 'period_analysis' in observed:
+        require(review.get('period_analysis') == observed['period_analysis'],
+                'economic review lacks or differs from actual period analysis')
     version = review.get('summary_version')
     if version is not None:
         require(version in (1, 2), 'unknown economic summary version')
@@ -245,11 +280,11 @@ def verify_review(ref, spec, observed, workspace):
     return [ref, review['report_ref'], *sources, *observed['account_refs']]
 
 
-def inspect_comparison(spec, body, state, workspace):
+def inspect_comparison(spec, body, state, workspace, *, loaded_period_plan=None):
     """Use sealed evaluation identities when accounts need a new local projection."""
     final_refs = None; eligible = False; evidence = []; proof_error = None
     try:
-        validate_implementation_inventory(spec, body, state)
+        validate_implementation_inventory(spec, body, state, workspace)
         if spec.get('kind') == 'campaign':
             from .campaign_delivery import final_result
             deliveries = [row for row in body['deliveries'] if row.get('comparison_id') == spec['comparison_id'] and row['status'] == 'completed']
@@ -300,7 +335,13 @@ def inspect_comparison(spec, body, state, workspace):
             reviewed_refs[role] = ref
     if final_refs is None:
         final_refs = reviewed_refs or None
-    observed = inspect_accounts(spec, frozen_refs=final_refs, workspace=workspace,
+    period_plan = None
+    if body.get('period_coverage_policy') and body.get('period_plan_ref'):
+        from .period_coverage import load_plan
+        period_plan, plan_refs = loaded_period_plan if loaded_period_plan is not None else load_plan(
+            body['period_plan_ref'], workspace, lane=body['lane'], started_at=body['started_at'])
+        evidence.extend(plan_refs)
+    observed = inspect_accounts(spec, frozen_refs=final_refs, workspace=workspace, period_plan=period_plan,
         recovery_root=Path(workspace)/'artifacts/research-sessions'/body['run_id']/'readback',
         restore_missing_root=not Path(body.get('origin_workspace',body.get('runtime_location',{}).get('workspace',workspace))).exists())
     if proof_error: observed['errors'].append({'reason':proof_error}); observed['complete'] = False
@@ -310,6 +351,11 @@ def inspect_comparison(spec, body, state, workspace):
 def progress(body, state, workspace, *, store=None):
     rows = []; evidence = []; backtested = set(); completed = set(); reviewed = set()
     formula_owners = {}; provider_owners = {}; incomplete_campaigns = []
+    loaded_period_plan = None
+    if body.get('period_coverage_policy') and body.get('period_plan_ref'):
+        from .period_coverage import load_plan
+        loaded_period_plan = load_plan(body['period_plan_ref'], workspace,
+                                      lane=body['lane'], started_at=body['started_at'])
     for spec in body.get('comparisons', []):
         if spec.get('kind') == 'campaign':
             from .campaign_delivery import comparison_spec as campaign_spec
@@ -329,7 +375,8 @@ def progress(body, state, workspace, *, store=None):
                 'candidate identities conflict; reconcile formula and provider ownership')
         cid = formula_owner or provider_owner or cid
         formula_owners[spec['formula_key']] = provider_owners[spec['provider_id']] = cid
-        observed, valid, proof_refs = inspect_comparison(spec, body, state, workspace)
+        observed, valid, proof_refs = inspect_comparison(spec, body, state, workspace,
+                                                       loaded_period_plan=loaded_period_plan)
         evidence.extend(proof_refs)
         review_refs = [d['economic_review_ref'] for d in body['deliveries']
                        if d.get(selector[0]) == selector[1] and d.get('economic_review_ref')]
@@ -358,6 +405,10 @@ def progress(body, state, workspace, *, store=None):
                      'candidate_id': cid, 'name': spec['name'],
                      'backtested': observed['backtested'], 'comparable': valid,
                      'economic_review': is_reviewed, 'missing_roles': observed['missing_roles'],
+                     **({'period_accounts':{role:{'opening_cash_start':a['opening_cash_start'],
+                            'calendar_sha256':a['periods']['continuous']['calendar_sha256']}
+                         for role,a in observed['period_analysis'].items()}}
+                        if 'period_analysis' in observed else {}),
                      'errors': observed['errors']+review_errors, 'cohorts': observed['cohorts'],
                      'comparisons': observed['comparisons']})
     # All backtested attempts of a repeated candidate must be explained, not only its best attempt.
@@ -402,15 +453,21 @@ def progress(body, state, workspace, *, store=None):
             if not native and not repaired and linked.get(item['item_id']) not in known_trials:
                 incomplete_campaigns.append({'campaign_item':item['item_id'],
                     'reason':'campaign item lacks a frozen native workload and actual Base comparison'})
-    contract = body.get('completion_contract', COMPLETION_CONTRACT)
+    contract = body.get('completion_contract') or COMPLETION_CONTRACT
     ready = (len(completed) >= contract['minimum_candidates'] and bool(backtested) and
              reviewed == backtested and not incomplete_campaigns)
     from .reference_delivery import progress as reference_progress
     matrix, matrix_refs = reference_progress(body, state, workspace, store=store)
     evidence.extend(matrix_refs)
+    from .period_coverage import progress as period_progress
+    periods, period_refs = period_progress(body, body.get('comparisons', []), rows, workspace,
+                                          loaded_plan=loaded_period_plan)
+    evidence.extend(period_refs)
     return {'N':len(completed),'M':len(backtested),'R':len(reviewed),
             'minimum_candidates':contract['minimum_candidates'],
             'economic_review_rate':len(reviewed)/len(backtested) if backtested and not incomplete_campaigns else None,
             'research_ready':ready, 'reference_matrix_ready':matrix['ready'], 'reference_matrix':matrix,
-            'ready':ready and matrix['ready'], 'candidates':rows, 'unbound_results':incomplete_campaigns,
+            'ready':ready and matrix['ready'] and periods['ready'],
+            'period_coverage_ready':periods['ready'], 'period_coverage':periods,
+            'candidates':rows, 'unbound_results':incomplete_campaigns,
             'evidence_refs':evidence}

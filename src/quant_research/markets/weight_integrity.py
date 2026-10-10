@@ -5,6 +5,7 @@ import hashlib
 import json
 
 import math
+import numpy as np
 
 from collections.abc import Iterable, Mapping, Sequence
 
@@ -555,6 +556,60 @@ def reconcile_position_accounting(
             residual=float(first["position_residual"]),
         )
     return result, summary
+
+
+def validate_share_exchange_marks(prices: pd.DataFrame, events) -> dict[str, Any]:
+    """Independently check source-bound locked marks and release-unit mapping."""
+    _require_columns(prices, ('trade_date', 'ts_code', 'open', 'close', 'is_suspended', 'is_delisted'), frame_name='exchange_prices')
+    dates = pd.to_datetime(prices.trade_date)
+    calendar = pd.DatetimeIndex(sorted(dates.unique()))
+    checked = 0
+    for e in events:
+        old = prices.loc[prices.ts_code.eq(e.old_symbol)].copy()
+        old['trade_date'] = pd.to_datetime(old.trade_date)
+        old = old.set_index('trade_date')
+        active = calendar[calendar >= pd.Timestamp(e.effective_date)]
+        if old.index.has_duplicates or not active.isin(old.index).all():
+            raise ExecutionIntegrityError('SHARE_EXCHANGE_MARK_AUDIT', 'old rights coverage differs', event_id=e.event_id)
+        if not active.empty and (not old.loc[active, 'is_suspended'].eq(True).all() or not old.loc[active, 'is_delisted'].eq(False).all()):
+            raise ExecutionIntegrityError('SHARE_EXCHANGE_MARK_AUDIT', 'old rights must remain nontradable positive marks', event_id=e.event_id)
+        locked_mark = getattr(e, 'pre_release_old_adjusted_mark', None)
+        locked = active[active < pd.Timestamp(e.release_date)] if locked_mark is not None else pd.DatetimeIndex([])
+        if len(locked):
+            for field in ('open', 'close'):
+                values = pd.to_numeric(old.loc[locked, field], errors='coerce')
+                if not np.isfinite(values).all() or not np.allclose(values, locked_mark, rtol=0, atol=1e-12):
+                    raise ExecutionIntegrityError('SHARE_EXCHANGE_MARK_AUDIT', 'independent locked mark differs from explicit source', event_id=e.event_id)
+        mapped_dates = active[active >= pd.Timestamp(e.release_date)] if locked_mark is not None else active
+        new = prices.loc[prices.ts_code.eq(e.new_symbol)].copy()
+        new['trade_date'] = pd.to_datetime(new.trade_date)
+        new = new.set_index('trade_date')
+        if new.index.has_duplicates or not mapped_dates.isin(new.index).all():
+            raise ExecutionIntegrityError('SHARE_EXCHANGE_MARK_AUDIT', 'successor mark coverage differs', event_id=e.event_id)
+        for field in ('open', 'close'):
+            incoming = pd.to_numeric(new.loc[mapped_dates, field], errors='coerce')
+            actual = pd.to_numeric(old.loc[mapped_dates, field], errors='coerce')
+            if (not np.isfinite(incoming).all() or not incoming.gt(0).all() or not np.isfinite(actual).all() or
+                    not np.allclose(actual, incoming * e.unit_ratio, rtol=1e-12, atol=1e-10)):
+                raise ExecutionIntegrityError('SHARE_EXCHANGE_MARK_AUDIT', 'release mark/unit mapping differs', event_id=e.event_id)
+        checked += len(active)
+    return {'status': 'passed', 'events': len(events), 'checked_event_sessions': checked}
+
+
+def validate_noncash_transfers(rows: pd.DataFrame) -> dict[str, Any]:
+    """An admitted exchange moves value between symbols, never cash or profit."""
+    if rows.empty:
+        return {'status': 'not_applicable', 'events': 0}
+    _require_columns(rows, ('trade_date', 'event_id', 'ts_code', 'position_adjustment',
+                            'noncash_transfer_cny', 'cash_delta'), frame_name='noncash_transfers')
+    values = rows[['position_adjustment', 'noncash_transfer_cny', 'cash_delta']].apply(pd.to_numeric, errors='coerce')
+    if values.isna().any().any() or not values.map(math.isfinite).all().all():
+        raise ExecutionIntegrityError('NONCASH_TRANSFER_INVALID', 'nonfinite exchange adjustment')
+    grouped = rows.groupby(['trade_date', 'event_id'])
+    if (values.cash_delta.ne(0).any() or grouped.ts_code.nunique().ne(2).any() or
+            grouped.noncash_transfer_cny.sum().abs().gt(.01).any()):
+        raise ExecutionIntegrityError('NONCASH_TRANSFER_UNBALANCED', 'exchange must conserve value and cash')
+    return {'status': 'passed', 'events': grouped.ngroups, 'max_value_residual': float(grouped.noncash_transfer_cny.sum().abs().max()), 'cash_delta': 0.0}
 
 def build_execution_integrity_summary(
     *,

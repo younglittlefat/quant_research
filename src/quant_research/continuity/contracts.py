@@ -118,6 +118,12 @@ def validate_mandate(mandate, workspace):
     require(all(mandate['budget'][k] is None or mandate['budget'][k] >= 1 for k in ['trials','attempts']), 'empty research budget')
     from .workflow import validate_allocation
     validate_allocation(mandate)
+    if mandate.get('period_coverage_policy') is not None:
+        from .period_coverage import validate_policy
+        validate_policy(mandate['period_coverage_policy'])
+    if mandate.get('historical_execution_scopes') is not None:
+        from .period_coverage import validate_historical_scopes
+        validate_historical_scopes(mandate, workspace)
     canonical_hash(mandate)
 
 

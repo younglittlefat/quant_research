@@ -35,11 +35,13 @@ def json_value(value: Any):
     return value
 
 
-def write_json(path: Path, value: Any):
+def write_json(path: Path, value: Any, *, compact=False):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix+".writing")
-    temporary.write_text(json.dumps(json_value(value), ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False), encoding="utf-8")
+    temporary.write_text(json.dumps(json_value(value), ensure_ascii=False, sort_keys=True,
+        indent=None if compact else 2, separators=(",", ":") if compact else None,
+        allow_nan=False), encoding="utf-8")
     # A Windows reader/virus scanner may briefly deny an otherwise atomic rename.
     # Retry only that failed operation; never regenerate the research output.
     for attempt in range(4):

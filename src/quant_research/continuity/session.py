@@ -30,7 +30,8 @@ def flow_identity():
              'continuity/session.py', 'continuity/ledger.py', 'continuity/delivery.py', 'continuity/campaign_delivery.py', 'continuity/documents.py', 'adapters/storage.py', 'core/audit.py',
              'continuity/representative.py', 'continuity/reference_delivery.py', 'adapters/central.py',
              'adapters/research_efficiency.py', 'continuity/contracts.py', 'lanes/aer_target_checks.py',
-             'markets/etf_account.py', 'markets/cash_account.py', 'continuity/implementation.py']
+             'markets/etf_account.py', 'markets/cash_account.py', 'continuity/implementation.py',
+             'continuity/period_coverage.py']
     return {name: file_hash(root/name) for name in names}
 
 
@@ -86,20 +87,98 @@ def _pointer(ledger, lane):
     return ledger.workspace/'artifacts'/'research-sessions'/('active-'+lane+'.json')
 
 
+ACCOUNT_STORAGE = 'campaign_workload_accounts_v1'
+
+
+def _workload_accounts(spec, workspace):
+    workload = read_json(verify_ref(spec['workload_ref'], workspace))
+    require(workload.get('plan_id') == spec['campaign_id'] and
+            workload.get('item_id') == spec['item_id'], 'session account workload identity differs')
+    native, bases = workload['native_accounts'], workload['base_accounts']
+    require(not set(native).intersection(bases), 'session workload has overlapping account roles')
+    accounts = {**native, **bases}
+    require(all(canonical_hash(row['identity']) == row['account_id'] for row in accounts.values()),
+            'session workload account identity differs')
+    return accounts
+
+
+def stored_session_body(body, workspace):
+    """Opt-in storage factoring; the existing frozen workload owns account data.
+
+    The CAS revision identifies this stored body. load_session returns the full
+    comparison inventory for execution/review, using that same revision for CAS.
+    Default and old sessions retain their exact body representation.
+    """
+    policy = body.get('account_inventory_storage')
+    if policy is None:
+        return body
+    require(policy == ACCOUNT_STORAGE, 'unknown session account storage policy')
+    require(body.get('scope') == 'historical_supplement',
+            'account storage factoring currently requires a historical supplement')
+    specs = []
+    for spec in body.get('comparisons', []):
+        if spec.get('kind') != 'campaign':
+            require('accounts_digest' not in spec, 'non-campaign accounts cannot use workload storage')
+            specs.append(spec)
+            continue
+        accounts = _workload_accounts(spec, workspace)
+        ids = {role: {'account_id': row['account_id']} for role, row in accounts.items()}
+        digest = canonical_hash(accounts)
+        if 'accounts_digest' in spec:
+            require(spec['accounts'] == ids and spec['accounts_digest'] == digest,
+                    'stored session account inventory differs')
+        else:
+            require(spec['accounts'] == accounts, 'session accounts differ from frozen workload')
+        specs.append({**spec, 'accounts': ids, 'accounts_digest': digest})
+    return {**body, 'comparisons': specs}
+
+
+def materialize_session_body(body, workspace):
+    """Restore exact account inventories, verifying every frozen workload byte."""
+    policy = body.get('account_inventory_storage')
+    if policy is None:
+        require(not any('accounts_digest' in spec for spec in body.get('comparisons', [])),
+                'factored accounts lack a session storage policy')
+        return body
+    require(policy == ACCOUNT_STORAGE and body.get('scope') == 'historical_supplement',
+            'unknown or inapplicable session account storage policy')
+    specs = []
+    for spec in body.get('comparisons', []):
+        if spec.get('kind') != 'campaign':
+            require('accounts_digest' not in spec, 'non-campaign accounts cannot use workload storage')
+            specs.append(spec)
+            continue
+        accounts = _workload_accounts(spec, workspace)
+        require(spec.get('accounts_digest') == canonical_hash(accounts) and
+                spec['accounts'] == {role: {'account_id': row['account_id']} for role, row in accounts.items()},
+                'stored session account inventory differs')
+        specs.append({**{k: v for k, v in spec.items() if k != 'accounts_digest'}, 'accounts': accounts})
+    return {**body, 'comparisons': specs}
+
+
 def _save(ledger, body, path, *, expected=None):
+    stored = stored_session_body(body, ledger.workspace)
     if getattr(ledger, 'store', None):
         ref = body.get('history_ref')
         if ref:
             obj = ledger.store.stage_object(verify_ref(ref, ledger.workspace), ref['sha256'])
             ledger.store.register_objects([obj])
-        revision = ledger.store.put('research_session', body['lane']+'/'+body['run_id'], body, expected=expected)
+        revision = ledger.store.put('research_session', body['lane']+'/'+body['run_id'], stored, expected=expected)
     else:
-        revision = canonical_hash(body)
-    write_json(path, {'record': body, 'revision': revision})
+        revision = canonical_hash(stored)
+    # This mutable local projection is read as JSON; the central body/revision
+    # and frozen evidence keep their existing representation and identity.
+    write_json(path, {'record': stored, 'revision': revision}, compact=True)
     return revision
 
 
-def load_session(ledger, path=None, *, state=None):
+def load_session(ledger, path=None, *, state=None, materialize_accounts=True):
+    """Read authoritative task state; clock-only callers need no account expansion.
+
+    The default still verifies and expands every frozen workload. A metadata
+    read authenticates the same central body and revision but does not certify
+    account data, and must not be used to execute or verify a comparison.
+    """
     verify_workspace_runtime(ledger.workspace)
     state = state if state is not None else ledger.status()['state']
     pointer_path = _pointer(ledger, state['lane'])
@@ -113,23 +192,74 @@ def load_session(ledger, path=None, *, state=None):
         body, revision = local['record'], local['revision']
     require(canonical_hash(body) == revision, 'task context identity changed')
     require(body['lane'] == state['lane'], 'task belongs to another lane')
+    if materialize_accounts:
+        body = materialize_session_body(body, ledger.workspace)
     return body, path, revision
 
 
-def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=False, round_scope=None):
+def factor_account_inventories(ledger, *, evidence_ref):
+    """Explicit same-task storage migration after the execution owner is idle.
+
+    No candidate, account, exposure, result, clock or completion contract is
+    changed. Old central revisions and original workloads remain recoverable.
+    """
+    state = ledger.status()['state']
+    require(not state['lease'] and
+            not any(t['status'] in ('planned', 'retryable', 'running') for t in state['trials'].values()),
+            'cannot change task storage during lane execution')
+    body, path, revision = load_session(ledger, state=state)
+    require(body['scope'] == 'historical_supplement' and body['status'] == 'active',
+            'task storage migration requires an active historical supplement')
+    require(getattr(ledger, 'store', None), 'task storage migration requires central authority')
+    verify_ref(evidence_ref, ledger.workspace)
+    selected = {**body, 'account_inventory_storage': ACCOUNT_STORAGE}
+    stored = stored_session_body(selected, ledger.workspace)
+    require(materialize_session_body(stored, ledger.workspace) == selected,
+            'task storage migration changed account data')
+    refs = [evidence_ref, *[s['workload_ref'] for s in body.get('comparisons', []) if s.get('kind') == 'campaign']]
+    archive = ledger.store.archive_evidence(refs, ledger.workspace)
+    new_revision = _save(ledger, selected, path, expected=revision)
+    readback, _, verified = load_session(ledger, path, state=state)
+    require(readback == selected and verified == new_revision, 'task storage migration readback differs')
+    return {'status': 'passed', 'run_id': body['run_id'], 'started_at': body['started_at'],
+            'before_revision': revision, 'after_revision': new_revision,
+            'account_inventory_storage': ACCOUNT_STORAGE, 'evidence_ref': evidence_ref,
+            'archive': archive, 'comparisons': len(body.get('comparisons', [])),
+            'semantic_body_sha256': canonical_hash(selected)}
+
+
+def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=False, round_scope=None,
+                    linked_active_run_id=None, authorization_ref=None):
     runtime = verify_workspace_runtime(ledger.workspace)
     state = ledger.status()['state']
-    require(scope in ('research', 'historical_diagnostic', 'engineering_fixture'), 'unknown task scope')
+    require(scope in ('research', 'historical_supplement', 'historical_diagnostic', 'engineering_fixture'), 'unknown task scope')
     require(round_scope is None or (isinstance(round_scope, str) and round_scope.strip()),
             'round scope must describe the question and end conditions')
     require(not state['lease'], 'another execution holds the lane; inspect handoff before task preparation')
+    linked = None
+    if linked_active_run_id is not None or authorization_ref is not None:
+        require(not resume and scope == 'historical_supplement' and linked_active_run_id and authorization_ref
+                and goal and round_scope and run_id != linked_active_run_id,
+                'a linked active task requires a separately authorized historical supplement')
+        require(not any(t['status'] in ('planned', 'retryable', 'running') for t in state['trials'].values()),
+                'finish or recover pending trials before linking a historical supplement')
+        verify_ref(authorization_ref, ledger.workspace)
+        if getattr(ledger, 'store', None):
+            original, original_revision = ledger.store.get('research_session', state['lane']+'/'+linked_active_run_id)
+        else:
+            original, _, original_revision = load_session(ledger, state=state, materialize_accounts=False)
+        require(canonical_hash(original) == original_revision and original['lane'] == state['lane']
+                and original['run_id'] == linked_active_run_id and original['scope'] == 'research'
+                and original['status'] == 'active',
+                'linked predecessor must be the exact active research task in this lane')
+        linked = {'record': original, 'revision': original_revision}
     if resume:
         if run_id and getattr(ledger, 'store', None):
             restored, rev = ledger.store.get('research_session', state['lane']+'/'+run_id)
             path = ledger.workspace/'artifacts'/'research-sessions'/run_id/'session.json'
             require(restored['run_id'] == run_id and restored['lane'] == state['lane'], 'restored task differs')
             # Preserve original clock location, including a known gap if unavailable.
-            write_json(path, {'record': restored, 'revision': rev})
+            write_json(path, {'record': restored, 'revision': rev}, compact=True)
             write_json(_pointer(ledger, state['lane']), {'path': str(path.resolve()), 'run_id': run_id})
         body, path, revision = load_session(ledger, state=state)
         require(body['status'] == 'active', 'completed task cannot restart its clock; prepare a new task')
@@ -159,13 +289,16 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
     previous = None
     if pointer.exists():
         previous, _, _ = load_session(ledger)
-        require(previous['status'] != 'active', 'unfinished task exists; use research continue')
-    if scope == 'research' and getattr(ledger, 'store', None):
+        require(previous['status'] != 'active' or (linked and previous['run_id'] == linked_active_run_id),
+                'unfinished task exists; use research continue')
+        if previous['status'] == 'active':
+            previous = None
+    if scope in ('research','historical_supplement') and getattr(ledger, 'store', None):
         completed = ledger.store.latest_completed_session(state['lane'])
         previous = completed[0] if completed else None
     inherited = None
     inheritance = None
-    if scope == 'research' and ledger.mandate(state).get('reference_matrix_ref'):
+    if scope in ('research','historical_supplement') and ledger.mandate(state).get('reference_matrix_ref'):
         from .reference_delivery import inherit_completed
         inherited, inheritance = inherit_completed(previous, state, ledger.workspace,
                                                     store=getattr(ledger, 'store', None))
@@ -174,12 +307,23 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
     root = ledger.workspace/'artifacts'/'research-sessions'/run_id
     require(not root.exists(), 'task output already exists')
     root.mkdir(parents=True)
+    linked_ref = None
+    if linked:
+        # This distinct user goal does not convert, complete, or restart the old
+        # task. Preserve its exact contract, comparisons, clock and obligations.
+        linked_path = root/'linked-active-research.json'
+        write_json(linked_path, linked, compact=True)
+        linked_ref = reference(linked_path)
+        if getattr(ledger, 'store', None):
+            ledger.store.archive_evidence([linked_ref, authorization_ref], ledger.workspace)
     timer = ResearchTiming(root/'timing.jsonl', run_id=run_id, lane=state['lane'])
     timer.start_task()
     with timer.stage('history_prepare'):
         view = history_view(state, previous)
         history_path = root/'history.json'; write_json(history_path, view)
-    from .delivery import COMPLETION_CONTRACT
+    from .delivery import COMPLETION_CONTRACT, SUPPLEMENT_COMPLETION_CONTRACT
+    if scope == 'historical_supplement':
+        require(ledger.mandate(state).get('period_coverage_policy'), 'historical supplement requires period coverage mandate')
     body = {'schema': 2, 'run_id': run_id, 'lane': state['lane'], 'scope': scope,
             'status': 'active', 'goal': goal or ledger.mandate(state)['objective'],
             'mandate_sha256': state['versions'][state['active_version']]['sha256'],
@@ -189,9 +333,15 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
             'round_scope': round_scope, 'document_baseline': git_documents(ledger.workspace),
             'report_directory': 'reports/'+run_id,
             'report_owner': 'task_primary_agent', 'reviews': [], 'deliveries': [], 'validation_ref': None,
-            'completion_contract': dict(COMPLETION_CONTRACT) if scope == 'research' else None,
+            'completion_contract': (dict(COMPLETION_CONTRACT) if scope == 'research' else
+                                    dict(SUPPLEMENT_COMPLETION_CONTRACT) if scope == 'historical_supplement' else None),
             'comparisons': [], 'campaigns': [],
             'previous_completed_run_id': previous['run_id'] if previous else None}
+    if linked_ref:
+        body['linked_active_research'] = {'run_id': linked_active_run_id, 'session_ref': linked_ref,
+            'authorization_ref': authorization_ref, 'relation': 'distinct_authorized_historical_supplement'}
+    if scope in ('research','historical_supplement') and ledger.mandate(state).get('period_coverage_policy'):
+        body['period_coverage_policy'] = dict(ledger.mandate(state)['period_coverage_policy'])
     if scope == 'research' and (ledger.mandate(state)['purpose'] == 'research'
                                or ledger.mandate(state).get('efficiency_policy', {}).get('require_session')):
         body.update(round_key='task:'+run_id, round_number=None)
@@ -213,7 +363,14 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
 
 @contextmanager
 def session_scope(ledger):
-    body, path, _ = load_session(ledger)
+    body, path, _ = load_session(ledger, materialize_accounts=False)
+    with _session_timing_scope(body, path) as timer:
+        yield timer
+
+
+@contextmanager
+def _session_timing_scope(body, path):
+    """Use an already authenticated task read within this operation only."""
     require(body['status'] == 'active', 'task already completed')
     timer = ResearchTiming(body['timing_path'], run_id=body['run_id'], lane=body['lane'],
                            root_run_id=body['run_id'], root_lane=body['lane'], session_path=str(path))
@@ -231,7 +388,7 @@ def stage_session(ledger, *, phase=None, span_id=None, status='completed'):
     with session_scope(ledger) as timer:
         if span_id:
             timer.finish_stage(span_id, status=status)
-            body, path, _ = load_session(ledger)
+            body, path, _ = load_session(ledger, materialize_accounts=False)
             return {'finished': span_id, 'alerts': efficiency_alerts(summarize(task_logs(body, path)))}
         require(phase, 'stage name required')
         return {'span_id': timer.start_stage(phase)}
@@ -251,13 +408,27 @@ def task_logs(body, path):
     return sorted(paths)
 
 
+def _require_selection_history(ledger, state, payload):
+    selection = payload.get('selection_card', payload)
+    require(selection.get('classification') in ('new','inherited','variant','reopening','duplicate','unknown'), 'mechanism classification required')
+    refs = selection.get('history_refs') or payload.get('feasibility', {}).get('history_refs')
+    require(refs, 'exact history evidence required before proposing a mechanism')
+    for ref in refs: verify_ref(ref, ledger.workspace)
+    if selection['classification'] == 'reopening':
+        reopen = payload.get('reopening', selection.get('reopening', {}))
+        require(reopen.get('parent_mechanism') in state['directions'] and reopen.get('evidence_refs') and reopen.get('reason'), 'reopening needs an existing parent and new evidence')
+        for ref in reopen['evidence_refs']: verify_ref(ref, ledger.workspace)
+
+
 def require_session(ledger, state, *, payload=None, batch=False, publication=False):
     mandate = ledger.mandate(state)
     if mandate['purpose'] != 'research' and not mandate.get('efficiency_policy', {}).get('require_session'):
         return None
     body, path, _ = load_session(ledger, state=state)
-    require(body['status'] == 'active' and body['scope'] == 'research', 'active research task required for economic registration')
+    require(body['status'] == 'active' and body['scope'] in ('research','historical_supplement'), 'active research task required for economic registration')
     require(body['mandate_sha256'] == state['versions'][state['active_version']]['sha256'], 'task contract changed; research continue refreshes context')
+    if body.get('period_coverage_policy') and batch and not publication:
+        require(body.get('period_plan_ref'), 'freeze the complete period plan before targets or returns')
     require(body.get('round_scope'), 'record the round question and end conditions with research continue --input before registration')
     if body.get('round_key'):
         require(body.get('round_number') is not None
@@ -284,15 +455,7 @@ def require_session(ledger, state, *, payload=None, batch=False, publication=Fal
         require(body.get('validation_ref'), 'representative delivery validation required before batch')
         validate_representative(body['validation_ref'], ledger.workspace)
     if payload is not None:
-        selection = payload.get('selection_card', payload)
-        require(selection.get('classification') in ('new','inherited','variant','reopening','duplicate','unknown'), 'mechanism classification required')
-        refs = selection.get('history_refs') or payload.get('feasibility', {}).get('history_refs')
-        require(refs, 'exact history evidence required before proposing a mechanism')
-        for ref in refs: verify_ref(ref, ledger.workspace)
-        if selection['classification'] == 'reopening':
-            reopen = payload.get('reopening', selection.get('reopening', {}))
-            require(reopen.get('parent_mechanism') in state['directions'] and reopen.get('evidence_refs') and reopen.get('reason'), 'reopening needs an existing parent and new evidence')
-            for ref in reopen['evidence_refs']: verify_ref(ref, ledger.workspace)
+        _require_selection_history(ledger, state, payload)
     return body
 
 
@@ -315,9 +478,17 @@ def guard_campaign(adapter, feasibility):
                 'campaign round must match research task', expected=body['round_number'])
     require(feasibility and set(feasibility) == {e.item_id for e in adapter.specs}, 'every campaign item needs exact history and readiness evidence')
     for card in feasibility.values():
-        require_session(ledger, state, payload=card)
-        require(card.get('classification') not in ('duplicate','unknown'), 'unresolved novelty cannot enter a new campaign')
+        # This operation already checked the full task, inventory and alerts.
+        # Each item still verifies its own history and reopening evidence.
+        _require_selection_history(ledger, state, card)
+        if body['scope'] == 'historical_supplement':
+            require(card.get('classification') in ('inherited','duplicate'), 'supplement replays original definitions only')
+        else:
+            require(card.get('classification') not in ('duplicate','unknown'), 'unresolved novelty cannot enter a new campaign')
         require(assess_feasibility(card, workspace=ledger.workspace)['decision'] == 'proceed_historical', 'campaign inputs not ready')
+    if body['scope'] == 'historical_supplement':
+        from .period_coverage import supplement_admission
+        supplement_admission([e.to_dict() for e in adapter.specs], body, ledger.workspace)
     return body
 
 
@@ -366,12 +537,14 @@ def register_comparison(ledger, *, trial_id, account_root, accounts, candidate_r
     from .delivery import comparison_spec
     state = ledger.status()['state']
     body, path, revision = load_session(ledger, state=state)
-    require(body['status'] == 'active' and body['scope'] == 'research', 'active research task required')
+    require(body['status'] == 'active' and body['scope'] in ('research','historical_supplement'), 'active research task required')
+    require(not body.get('period_coverage_policy') or body.get('period_plan_ref'),
+            'freeze period plan before registering economic accounts')
     trial = state['trials'][trial_id]
-    require(trial.get('planned_at', '') >= body['started_at'], 'old trial cannot fill a new round quota')
+    require(body['scope'] == 'historical_supplement' or trial.get('planned_at', '') >= body['started_at'], 'old trial cannot fill a new round quota')
     spec = comparison_spec(state, trial_id, account_root, accounts, candidate_role)
     from .delivery import validate_implementation_inventory
-    validate_implementation_inventory(spec, body, state)
+    validate_implementation_inventory(spec, body, state, ledger.workspace)
     attempts = [s for s in body.get('comparisons', []) if s.get('trial_id') == trial_id]
     old = next((s for s in attempts if s['account_root'] == spec['account_root']), None)
     require(old is None or old == spec, 'comparison inventory changed; preserve the frozen attempt')
@@ -383,7 +556,8 @@ def register_comparison(ledger, *, trial_id, account_root, accounts, candidate_r
             require(all(s['accounts'] == accounts and s['candidate_role'] == candidate_role for s in attempts),
                     'retry changed frozen account inventory')
         root = Path(account_root)
-        require(not any((root/'accounts'/r['account_id']/'manifest.json').exists()
+        require(body['scope'] == 'historical_supplement' or
+                not any((root/'accounts'/r['account_id']/'manifest.json').exists()
                         for r in accounts.values()), 'register comparison before creating its accounts')
         body.setdefault('comparisons', []).append(spec)
         _save(ledger, body, path, expected=revision)
@@ -394,8 +568,14 @@ def register_campaign(ledger, *, plan_ref, trial_ids=None):
     """Register the existing campaign denominator, not a second economic ledger."""
     plan = read_json(verify_ref(plan_ref, ledger.workspace))
     body, path, revision = load_session(ledger)
-    require(body['status'] == 'active' and body['scope'] == 'research', 'active research task required')
+    require(body['status'] == 'active' and body['scope'] in ('research','historical_supplement'), 'active research task required')
+    require(not body.get('period_coverage_policy') or body.get('period_plan_ref'),
+            'freeze period plan before registering economic campaign')
     require(plan['lane'] == body['lane'] and plan.get('experiments'), 'campaign belongs to another lane')
+    if body['scope'] == 'historical_supplement':
+        from .period_coverage import supplement_admission
+        require(plan.get('historical_supplement') == supplement_admission(plan['experiments'], body, ledger.workspace),
+                'campaign does not bind the original supplemental definitions')
     if body.get('round_key'):
         state = ledger.status()['state']
         require(body.get('round_number') is not None
@@ -410,7 +590,8 @@ def register_campaign(ledger, *, plan_ref, trial_ids=None):
         if plan.get('delivery_contract'):
             from .campaign_delivery import verify_contract
             verify_contract(ledger.status()['state'], plan)
-            require(not list((Path(plan_ref['path']).parent/'items').glob('*/workload.json')),
+            require(body['scope'] == 'historical_supplement' or
+                    not list((Path(plan_ref['path']).parent/'items').glob('*/workload.json')),
                     'register native campaign before its first account workload')
         if getattr(ledger, 'store', None):
             obj = ledger.store.stage_object(verify_ref(plan_ref, ledger.workspace), plan_ref['sha256'])
@@ -423,15 +604,15 @@ def register_campaign(ledger, *, plan_ref, trial_ids=None):
 def register_campaign_comparison(ledger, *, plan_ref, workload_ref, account_root):
     from .campaign_delivery import comparison_spec
     state = ledger.status()['state']; body, path, revision = load_session(ledger, state=state)
-    require(body['status'] == 'active' and body['scope'] == 'research', 'active research task required')
+    require(body['status'] == 'active' and body['scope'] in ('research','historical_supplement'), 'active research task required')
     require(any(row['plan_ref'] == plan_ref for row in body.get('campaigns', [])), 'campaign plan is not registered')
     spec = comparison_spec(state, plan_ref, workload_ref, account_root, ledger.workspace)
     from .delivery import validate_implementation_inventory
-    validate_implementation_inventory(spec, body, state)
+    validate_implementation_inventory(spec, body, state, ledger.workspace)
     old = next((row for row in body.get('comparisons', []) if row.get('comparison_id') == spec['comparison_id']), None)
     require(old is None or old == spec, 'native campaign workload changed')
     if old is None:
-        require(not Path(spec['result_path']).exists(), 'old campaign result cannot fill a new round quota')
+        require(body['scope'] == 'historical_supplement' or not Path(spec['result_path']).exists(), 'old campaign result cannot fill a new round quota')
         if getattr(ledger, 'store', None):
             obj = ledger.store.stage_object(verify_ref(workload_ref, ledger.workspace), workload_ref['sha256'])
             ledger.store.register_objects([obj])
@@ -445,7 +626,7 @@ def link_campaign_repair(ledger, *, old_plan_ref, new_plan_ref, failure_ref, rea
     from .campaign_delivery import unexecuted_campaign_files, validate_repair
     from ..adapters.storage import RunStore
     state = ledger.status()['state']; body, path, revision = load_session(ledger, state=state)
-    require(body['status'] == 'active' and body['scope'] == 'research' and reason,
+    require(body['status'] == 'active' and body['scope'] in ('research','historical_supplement') and reason,
             'campaign repair needs an active research task and explanation')
     links = body.get('campaign_repairs', [])
     old = next((r for r in links if r['old_plan_ref'] == old_plan_ref), None)
@@ -482,7 +663,7 @@ def replace_campaign_items(ledger, *, old_plan_ref, new_plan_ref, item_ids, reas
     from .campaign_delivery import unexecuted_item_files, validate_item_replacement
     from ..adapters.storage import RunStore
     state = ledger.status()['state']; body, path, revision = load_session(ledger, state=state)
-    require(body['status'] == 'active' and body['scope'] == 'research' and isinstance(reason, str) and reason.strip(),
+    require(body['status'] == 'active' and body['scope'] in ('research','historical_supplement') and isinstance(reason, str) and reason.strip(),
             'item replacement needs an active research task and explanation')
     require(isinstance(item_ids, list) and item_ids and all(isinstance(item, str) for item in item_ids) and
             len(set(item_ids)) == len(item_ids), 'item replacement needs distinct named items')
@@ -513,8 +694,74 @@ def replace_campaign_items(ledger, *, old_plan_ref, new_plan_ref, item_ids, reas
 def task_progress(ledger):
     from .delivery import progress
     state = ledger.status()['state']; body, _, _ = load_session(ledger, state=state)
-    require(body['scope'] == 'research', 'economic progress belongs to a research task')
+    require(body['scope'] in ('research','historical_supplement'), 'economic progress belongs to a research task')
     return {k:v for k,v in progress(body,state,ledger.workspace,store=getattr(ledger,'store',None)).items() if k != 'evidence_refs'}
+
+
+def record_period_plan(ledger, *, plan_ref):
+    """Freeze coverage before this task observes any candidate targets or returns."""
+    from .period_coverage import load_plan
+    state = ledger.status()['state']; body, path, revision = load_session(ledger, state=state)
+    require(body['status'] == 'active' and body.get('period_coverage_policy'), 'active period-governed task required')
+    previous = body.get('period_plan_ref')
+    require(previous is None or previous == plan_ref, 'period plan is frozen; do not move endpoints after results')
+    if previous is None:
+        require(not body['comparisons'] and not body['campaigns'] and
+                not any(not d.get('item_id','').startswith('reference-matrix:') for d in body['deliveries']),
+                'freeze period plan before economic registration')
+        require(not any(t.get('planned_at','') >= body['started_at'] and t.get('experiment')
+                        for t in state['trials'].values()), 'freeze period plan before candidate trials')
+    plan, refs = load_plan(plan_ref, ledger.workspace, lane=body['lane'], started_at=body['started_at'])
+    require(not plan.get('inherited_period_plan_ref') or body['scope'] == 'historical_supplement',
+            'inherited period scope is limited to an explicitly authorized historical supplement')
+    if body['scope'] == 'historical_supplement':
+        require(plan.get('strategy_ids') and plan.get('historical_inventory_ref'),
+                'historical supplement needs the complete frozen inventory, including blocked entries')
+        refs.append(plan['historical_inventory_ref']); verify_ref(plan['historical_inventory_ref'], ledger.workspace)
+    if getattr(ledger, 'store', None):
+        ledger.store.archive_evidence(refs, ledger.workspace)
+        ledger.store.resolve_many(r['sha256'] for r in refs)
+    if previous is None:
+        body['period_plan_ref'] = plan_ref
+        _save(ledger, body, path, expected=revision)
+    return {'period_plan_ref':plan_ref, 'status':'frozen'}
+
+
+def record_definition_bindings(ledger, *, binding_ref):
+    """Append recovered legacy definitions before their economic registration."""
+    from .period_coverage import load_plan, definition_bindings
+    from .delivery import candidate_identity
+    state = ledger.status()['state']; body, path, revision = load_session(ledger, state=state)
+    require(body['status'] == 'active' and body['scope'] == 'historical_supplement' and
+            body.get('period_plan_ref'), 'active frozen historical supplement required')
+    require(not state.get('lease') and
+            not any(t['status'] in ('planned','retryable','running') for t in state['trials'].values()),
+            'resolve lane execution before binding recovered definitions')
+    plan, refs = load_plan(body['period_plan_ref'], ledger.workspace,
+                         lane=body['lane'], started_at=body['started_at'])
+    old_aliases, _ = definition_bindings(body, plan, ledger.workspace)
+    previous = body.get('historical_definition_bindings', [])
+    if any(row['binding_ref'] == binding_ref for row in previous):
+        return {'binding_ref':binding_ref, 'status':'frozen'}
+    row = {'binding_ref':binding_ref, 'recorded_at':datetime.now(timezone.utc).isoformat()}
+    proposed = {**body, 'historical_definition_bindings':[*previous, row]}
+    aliases, binding_refs = definition_bindings(proposed, plan, ledger.workspace)
+    new_ids = set(aliases)-set(old_aliases)
+    affected = new_ids | {aliases[cid]['inventory_candidate_id'] for cid in new_ids}
+    registered = {s['candidate_id'] for s in body['comparisons']}
+    for campaign in body['campaigns']:
+        frozen = read_json(verify_ref(campaign['plan_ref'], ledger.workspace))
+        registered.update(candidate_identity(e) for e in frozen['experiments'])
+    registered.update(candidate_identity(t['experiment']) for t in state['trials'].values()
+                      if t.get('experiment') and t.get('planned_at','') >= body['started_at'])
+    require(not affected & registered, 'bind recovered definitions before economic registration')
+    if getattr(ledger, 'store', None):
+        refs = [*refs, *binding_refs]
+        ledger.store.archive_evidence(refs, ledger.workspace)
+        ledger.store.resolve_many(r['sha256'] for r in refs)
+    body['historical_definition_bindings'] = proposed['historical_definition_bindings']
+    _save(ledger, body, path, expected=revision)
+    return {'binding_ref':binding_ref, 'status':'frozen'}
 
 
 def _comparison(body, *, trial_id=None, comparison_id=None):
@@ -537,50 +784,95 @@ def economic_review(ledger, *, trial_id=None, comparison_id=None, report_ref, an
 
 
 def record_delivery(ledger, *, item_id, classification, status, result_ref, trial_id=None, comparison_id=None, economic_review_ref=None):
-    require(classification in ('new','inherited','variant','reopening','duplicate','unknown'), 'invalid delivery classification')
-    require(status in ('completed', 'blocked'), 'invalid delivery status')
-    verify_ref(result_ref, ledger.workspace)
-    body, path, revision = load_session(ledger)
+    """Compatibility entry point; one item has the same identity and audit rules."""
+    return record_deliveries(ledger, deliveries=[dict(item_id=item_id, classification=classification,
+        status=status, result_ref=result_ref, trial_id=trial_id, comparison_id=comparison_id,
+        economic_review_ref=economic_review_ref)])[0]
+
+
+def record_deliveries(ledger, *, deliveries):
+    """Validate a finite batch, then CAS the existing task once.
+
+    Every review is checked against real accounts. Task/state/period-plan reads
+    are operation-local, never reused across calls. Failed later items and CAS
+    conflicts emit no delivery or return-availability events and save no rows.
+    """
+    require(isinstance(deliveries, (list, tuple)) and deliveries,
+            'delivery batch must be a nonempty finite list or tuple')
+    verify_workspace_runtime(ledger.workspace)
+    state = ledger.status()['state']
+    body, path, revision = load_session(ledger, state=state)
     require(body['status'] == 'active', 'completed task cannot accept deliveries')
-    result_path = verify_ref(result_ref, ledger.workspace)
-    result = read_json(result_path) if Path(result_ref['path']).suffix.lower() == '.json' else {}
-    spec = _comparison(body, trial_id=trial_id, comparison_id=comparison_id) if comparison_id else None
-    trial_id = trial_id or (spec or {}).get('trial_id')
-    if isinstance(result, dict):
-        require(trial_id is None or result.get('trial_id', trial_id) == trial_id, 'delivery trial identity differs from result')
-        trial_id = trial_id or result.get('trial_id')
-    from .reference_delivery import DELIVERY_PREFIX, RESULT_SCHEMA
-    matrix_delivery = item_id.startswith(DELIVERY_PREFIX)
-    if matrix_delivery:
-        require(result.get('schema') == RESULT_SCHEMA and not trial_id and not comparison_id and not economic_review_ref,
-                'reference matrix delivery cannot count as a research candidate')
-    if trial_id:
-        trial = ledger.status()['state']['trials'].get(trial_id)
-        require(trial is not None, 'delivery references an unknown trial')
-        require(trial['status'] not in ('planned', 'retryable', 'running'), 'trial has no terminal result')
+    # Keep the authenticated input untouched until every item passes.
+    body = {**body, 'deliveries': list(body['deliveries'])}
+    period_plan = None
+    loaded_plan = False
+    def inspect(spec):
+        nonlocal period_plan, loaded_plan
+        from .delivery import inspect_comparison
+        if not loaded_plan and body.get('period_coverage_policy') and body.get('period_plan_ref'):
+            from .period_coverage import load_plan
+            period_plan = load_plan(body['period_plan_ref'], ledger.workspace,
+                                    lane=body['lane'], started_at=body['started_at'])
+            loaded_plan = True
+        return inspect_comparison(spec, body, state, ledger.workspace, loaded_period_plan=period_plan)
+
+    rows, pending = [], []
+    allowed = {'item_id', 'classification', 'status', 'result_ref', 'trial_id',
+               'comparison_id', 'economic_review_ref'}
+    for entry in deliveries:
+        require(isinstance(entry, dict) and not set(entry).difference(allowed)
+                and {'item_id', 'classification', 'status', 'result_ref'} <= set(entry),
+                'invalid delivery batch item fields')
+        item_id, classification, status, result_ref = (entry[k] for k in
+            ('item_id', 'classification', 'status', 'result_ref'))
+        trial_id, comparison_id, economic_review_ref = (entry.get(k) for k in
+            ('trial_id', 'comparison_id', 'economic_review_ref'))
+        require(isinstance(item_id, str) and item_id, 'delivery item identity required')
+        require(classification in ('new','inherited','variant','reopening','duplicate','unknown'), 'invalid delivery classification')
+        require(status in ('completed', 'blocked'), 'invalid delivery status')
+        result_path = verify_ref(result_ref, ledger.workspace)
+        result = read_json(result_path) if Path(result_ref['path']).suffix.lower() == '.json' else {}
+        spec = _comparison(body, trial_id=trial_id, comparison_id=comparison_id) if comparison_id else None
+        trial_id = trial_id or (spec or {}).get('trial_id')
         if isinstance(result, dict):
-            require(result.get('parent_mechanism', trial['direction_id']) == trial['direction_id'], 'delivery parent differs from trial')
-    row = {'item_id': item_id, 'classification': classification, 'status': status, 'result_ref': result_ref}
-    if trial_id:
-        row['trial_id'] = trial_id
-    if comparison_id:
-        if spec.get('kind') == 'campaign':
-            from .campaign_delivery import final_result
-            require(result.get('delivery_comparison_id') == comparison_id, 'delivery campaign identity differs from result')
-            if status == 'completed': final_result(spec, ledger.workspace, result=result)
-        row['comparison_id'] = comparison_id
-    if economic_review_ref:
-        require(trial_id is not None or comparison_id is not None, 'economic review must name its registered comparison')
-        from .delivery import inspect_comparison, verify_review
-        spec = spec or _comparison(body, trial_id=trial_id)
-        observed, _, _ = inspect_comparison(spec, body, ledger.status()['state'], ledger.workspace)
-        verify_review(economic_review_ref, spec, observed, ledger.workspace)
-        row['economic_review_ref'] = economic_review_ref
-        row['comparison_id'] = spec['comparison_id']
-    old = next((r for r in body['deliveries'] if r['item_id'] == item_id), None)
-    require(old is None or old == row, 'delivery changed; use a new explicitly linked result identity')
-    if old is None:
-        body['deliveries'].append(row); _save(ledger, body, path, expected=revision)
+            require(trial_id is None or result.get('trial_id', trial_id) == trial_id, 'delivery trial identity differs from result')
+            trial_id = trial_id or result.get('trial_id')
+        from .reference_delivery import DELIVERY_PREFIX, RESULT_SCHEMA
+        matrix_delivery = item_id.startswith(DELIVERY_PREFIX)
+        if matrix_delivery:
+            require(result.get('schema') == RESULT_SCHEMA and not trial_id and not comparison_id and not economic_review_ref,
+                    'reference matrix delivery cannot count as a research candidate')
+        if trial_id:
+            trial = state['trials'].get(trial_id)
+            require(trial is not None, 'delivery references an unknown trial')
+            require(trial['status'] not in ('planned', 'retryable', 'running'), 'trial has no terminal result')
+            if isinstance(result, dict):
+                require(result.get('parent_mechanism', trial['direction_id']) == trial['direction_id'], 'delivery parent differs from trial')
+        row = {'item_id': item_id, 'classification': classification, 'status': status, 'result_ref': result_ref}
+        if trial_id:
+            row['trial_id'] = trial_id
+        if comparison_id:
+            if spec.get('kind') == 'campaign':
+                from .campaign_delivery import final_result
+                require(result.get('delivery_comparison_id') == comparison_id, 'delivery campaign identity differs from result')
+                if status == 'completed': final_result(spec, ledger.workspace, result=result)
+            row['comparison_id'] = comparison_id
+        observed = eligible = None
+        if economic_review_ref:
+            require(trial_id is not None or comparison_id is not None, 'economic review must name its registered comparison')
+            from .delivery import verify_review
+            spec = spec or _comparison(body, trial_id=trial_id)
+            observed, eligible, _ = inspect(spec)
+            verify_review(economic_review_ref, spec, observed, ledger.workspace)
+            row['economic_review_ref'] = economic_review_ref
+            row['comparison_id'] = spec['comparison_id']
+        old = next((r for r in body['deliveries'] if r['item_id'] == item_id), None)
+        require(old is None or old == row, 'delivery changed; use a new explicitly linked result identity')
+        rows.append(row)
+        if old is not None:
+            continue
+        body['deliveries'].append(row)
         timing_identity = {}
         if spec is None and trial_id:
             specs = [s for s in body.get('comparisons', []) if s.get('trial_id') == trial_id]
@@ -592,16 +884,27 @@ def record_delivery(ledger, *, item_id, classification, status, result_ref, tria
             timing_identity.update(candidate_id=spec['candidate_id'], comparison_id=spec['comparison_id'])
         if matrix_delivery:
             timing_identity['reference_matrix'] = True
-        with session_scope(ledger) as timer:
-            timer.event('research_delivery', **{**row, **timing_identity})
+        exposure = None
         if spec and status == 'completed' and not any(r is not row and r.get('status') == 'completed' and
                 (r.get('comparison_id') == spec['comparison_id'] or
                  (trial_id and r.get('trial_id') == trial_id)) for r in body['deliveries']):
-            from .delivery import inspect_comparison
-            observed, eligible, _ = inspect_comparison(spec, body, ledger.status()['state'], ledger.workspace)
+            # Campaign sealing can change eligibility after the row is added;
+            # keep the original pre-review/post-completion distinction.
+            if observed is None or spec.get('kind') == 'campaign':
+                observed, eligible, _ = inspect(spec)
             if eligible and observed['complete']:
-                record_evidence(ledger, evidence_kind='returns', evidence_refs=[result_ref, *observed['account_refs']])
-    return row
+                refs = [result_ref, *observed['account_refs']]
+                for ref in refs: verify_ref(ref, ledger.workspace)
+                exposure = refs
+        pending.append((row, timing_identity, exposure))
+    if pending:
+        _save(ledger, body, path, expected=revision)
+        with _session_timing_scope(body, path) as timer:
+            for row, timing_identity, exposure in pending:
+                timer.event('research_delivery', **{**row, **timing_identity})
+                if exposure:
+                    timer.event('evidence_available', evidence_kind='returns', evidence_refs=exposure)
+    return rows
 
 
 def record_evidence(ledger, *, evidence_kind, evidence_refs):
@@ -638,16 +941,17 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
     require(not any(t['status'] in ('planned','retryable','running') for t in state['trials'].values()), 'resolve pending trials before closeout')
     from .workflow import reflection_pending
     require(not any(reflection_pending(t) for t in state['trials'].values()), 'record pending trial reflections before closeout')
-    if body['scope'] == 'research':
+    if body['scope'] in ('research','historical_supplement'):
         require(body.get('round_scope') and body['deliveries'], 'research closeout needs round scope and completed/blocked deliveries')
         delivered = {r.get('trial_id') for r in body['deliveries']}
         missing = [key for key, trial in state['trials'].items()
                    if trial.get('planned_at', '') >= body['started_at'] and key not in delivered]
         require(not missing, 'new trials missing task deliveries', trials=missing)
         if body.get('completion_contract') and body['status'] != 'completed':
-            from .delivery import COMPLETION_CONTRACT, progress
+            from .delivery import COMPLETION_CONTRACT, SUPPLEMENT_COMPLETION_CONTRACT, progress
             legacy = {'version': 1, 'minimum_candidates': 5, 'economic_review': 'all_backtested'}
-            require(body['completion_contract'] in (COMPLETION_CONTRACT, legacy), 'research completion contract changed')
+            accepted = (SUPPLEMENT_COMPLETION_CONTRACT,) if body['scope'] == 'historical_supplement' else (COMPLETION_CONTRACT, legacy)
+            require(body['completion_contract'] in accepted, 'research completion contract changed')
             print('closeout: checking candidate and reference accounts', file=sys.stderr, flush=True)
             delivery_progress = progress(body, state, ledger.workspace, store=getattr(ledger,'store',None))
             require(delivery_progress['ready'], 'research delivery incomplete; continue candidates or economic reviews',
@@ -655,6 +959,7 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
                     minimum=delivery_progress['minimum_candidates'],
                     unbound_results=delivery_progress['unbound_results'],
                     reference_matrix=delivery_progress['reference_matrix'],
+                    period_coverage=delivery_progress['period_coverage'],
                     candidate_gaps=[{k:r[k] for k in ('trial_id','comparable','economic_review','missing_roles','errors')}
                                     for r in delivery_progress['candidates'] if not r['comparable'] or not r['economic_review']])
             evidence_refs = [*evidence_refs, *delivery_progress['evidence_refs']]

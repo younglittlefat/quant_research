@@ -90,7 +90,13 @@ def execute_account(adapter, cache, events, account_id, identity, targets, detai
             if set(readback)!=set(persisted):
                 raise EvidenceError('persistence','account readback table set differs')
             for name,frame in readback.items():
-                pd.testing.assert_frame_equal(frame,persisted[name],check_exact=True)
+                # Parquet may restore an entirely schema-less 0x0 table with
+                # an empty object Index instead of RangeIndex. There are no
+                # column labels or cells in that case; all other schema and
+                # value checks remain exact, including named zero-row tables.
+                empty_schema=frame.shape==persisted[name].shape==(0,0)
+                pd.testing.assert_frame_equal(frame,persisted[name],check_exact=True,
+                                               check_column_type=False if empty_schema else 'equiv')
             del readback,frame
     if shared is not None and origin!='shared':
         with events.timed('account_cache_publish',account_id=account_id):
@@ -117,6 +123,12 @@ def run_campaign(adapter, root, **options):
             from .continuity.central_ledger import MySQLResearchLedger
             options['comparison_protocol'] = 'descriptive_comparison_v1'
             options['_ledger'] = MySQLResearchLedger(adapter.lane, workspace=Path.cwd())
+        if task.get('scope') == 'historical_supplement':
+            from .continuity.period_coverage import supplement_admission
+            if options.get('reopening'):
+                raise EvidenceError('design','a historical supplement cannot reopen or revise an archived definition')
+            options['_historical_admission'] = supplement_admission(
+                [e.to_dict() for e in adapter.specs], task, Path.cwd())
     error = None
     validated = set()
     try:
@@ -155,7 +167,7 @@ def run_campaign(adapter, root, **options):
                         status='blocked',result_ref=reference(item_root/name))
 
 
-def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,feasibility=None,_validated=None,comparison_protocol=None,_ledger=None):
+def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,feasibility=None,_validated=None,comparison_protocol=None,_ledger=None,_historical_admission=None):
     store=RunStore(Path(root)/adapter.lane)
     jobs=getattr(adapter,'account_jobs',None)
     if jobs is None:
@@ -175,6 +187,10 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
         if comparison_protocol != 'descriptive_comparison_v1':
             raise EvidenceError('design','unknown comparison protocol')
         plan['comparison_protocol'] = comparison_protocol
+    if _historical_admission is not None:
+        if _ledger is None or comparison_protocol != 'descriptive_comparison_v1':
+            raise EvidenceError('design','supplement requires its central task and descriptive delivery contract')
+        plan['historical_supplement'] = _historical_admission
     if _ledger is not None:
         from .continuity.campaign_delivery import contract_binding
         plan.update(account_jobs=jobs, target_directions=directions,
@@ -199,7 +215,8 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             raise EvidenceError('identity','resume differs from frozen campaign; historical versions require explicit replay',lane=adapter.lane)
         plan=previous
     else:
-        plan['admission']=admit_research(adapter.specs,adapter.sources,reopening,adapter=adapter)
+        plan['admission']=(_historical_admission if _historical_admission is not None else
+                           admit_research(adapter.specs,adapter.sources,reopening,adapter=adapter))
         plan['reopening']=reopening
     plan_id=store.freeze('plan.json',plan)
     if _ledger is not None:
@@ -258,14 +275,34 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             from .continuity.implementation import prepare_check
             from .continuity.campaign_delivery import verify_contract
             mandate = verify_contract(_ledger.status()['state'], plan)
+            constraints = mandate['constraints']
+            from .continuity.delivery import candidate_identity
+            if candidate_identity(experiment.to_dict()) in mandate.get('historical_execution_scopes', {}):
+                from .continuity.period_coverage import implementation_constraints
+                from .continuity.session import load_session
+                task, _, _ = load_session(_ledger)
+                constraints = implementation_constraints(mandate, task, candidate_identity(experiment.to_dict()),
+                    _ledger.workspace, experiment=experiment.to_dict())
             details['_implementation_check'] = prepare_check(adapter, c, details,
-                adapter.evaluation_sessions, mandate['constraints'])
+                adapter.evaluation_sessions, constraints, historical_admission=_historical_admission)
         feasibility={name:adapter.preflight(t,d) for name,(t,d) in target_sets.items()}
-        if 'formation_date' in c:
+        stateful = details.get('implementation', {}).get('version') == 3
+        if stateful:
+            from .continuity.session import load_session
+            if _ledger is None or comparison_protocol != 'descriptive_comparison_v1':
+                raise EvidenceError('implementation', 'stateful input replay needs a descriptive historical task')
+            task, _, _ = load_session(_ledger)
+            if task.get('scope') != 'historical_supplement':
+                raise EvidenceError('implementation', 'stateful input replay cannot enter ordinary candidate research')
+            # These are source observations. Calling them realized target
+            # differences would confuse independent inputs with account state.
+            interventions = 0
+        elif 'formation_date' in c:
             cw=c.pivot(index='formation_date',columns='ts_code',values='target_weight').fillna(0)
             bw=b.pivot(index='formation_date',columns='ts_code',values='target_weight').fillna(0)
         else:cw,bw=c,b
-        interventions=int(cw.sub(bw,fill_value=0).abs().sum(axis=1).reindex(details['decisions']).gt(1e-8).sum())
+        if not stateful:
+            interventions=int(cw.sub(bw,fill_value=0).abs().sum(axis=1).reindex(details['decisions']).gt(1e-8).sum())
         if interventions<12 and comparison_protocol != 'descriptive_comparison_v1':
             raise EvidenceError('signal','fewer than 12 independent formation interventions',item=experiment.item_id,actual=interventions)
         write_json(item_dir/'admission.json',{'status':'passed','interventions':interventions,'source_identities':adapter.sources,'design_hash':experiment.design_hash,'source_min':int(details['receipt'].source_qualified.min()),'feasibility':feasibility,'return_observed':False})
@@ -340,6 +377,13 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
         result['qualification'] = {'target_interventions_passed': interventions >= 12,
                                   'minimum_interventions': 12, 'enough_inference_blocks': enough_blocks,
                                   'comparison_protocol': comparison_protocol}
+        absence = details.get('_implementation_check', {}).get('historical_absence')
+        if absence:
+            result['qualification'].update(original_required_participation_passed=False,
+                historical_absent_required_instruments=absence['required_instruments'],
+                historical_observation='Original participation requirement unmet in this period; descriptive supplement only.')
+        if stateful:
+            result['qualification']['target_interventions_status'] = 'unavailable_for_stateful_source_inputs'
         if delivery_spec:
             result.update(delivery_comparison_id=delivery_spec['comparison_id'], base_accounts=base_refs,
                 base_equivalences=base_equivalences,

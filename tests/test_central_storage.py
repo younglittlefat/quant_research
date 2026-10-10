@@ -78,6 +78,42 @@ def test_mysql_idempotent_records_and_exact_restore(mysql_store):
             for name in ['event','stream','source','object','head','record']:c.execute(f'DROP TABLE {prefix}{name}')
 
 
+def test_mysql_factored_session_preserves_cas_history_and_archive_recovery(mysql_store, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from quant_research.continuity import session
+    from quant_research.adapters.storage import read_json, write_json
+    from test_session_account_storage import case
+    body = case(tmp_path)
+    del body['account_inventory_storage']
+    state = {'lane': body['lane'], 'lease': None, 'trials': {}}
+    ledger = SimpleNamespace(workspace=tmp_path, store=mysql_store, status=lambda: {'state': state})
+    path = tmp_path/'session.json'
+    key = body['lane']+'/'+body['run_id']
+    old_revision = session._save(ledger, body, path)
+    write_json(session._pointer(ledger, body['lane']), {'path': str(path)})
+    proof = tmp_path/'storage-plan.json'
+    write_json(proof, {'scope': 'isolated MySQL storage fixture; no economic accounts'})
+    result = session.factor_account_inventories(ledger, evidence_ref=session.reference(proof))
+    raw, revision = mysql_store.get('research_session', key)
+    assert revision == result['after_revision'] and revision != old_revision
+    assert mysql_store.get('research_session', key, old_revision) == (body, old_revision)
+    expanded = {**body, 'account_inventory_storage': session.ACCOUNT_STORAGE}
+    assert session.load_session(ledger)[0] == expanded
+    assert all(set(v) == {'account_id'} for v in raw['comparisons'][0]['accounts'].values())
+    projection = path.read_bytes()
+    with pytest.raises(EvidenceError, match='head changed'):
+        session._save(ledger, {**expanded, 'status': 'completed'}, path, expected=old_revision)
+    assert mysql_store.get('research_session', key) == (raw, revision)
+    assert path.read_bytes() == projection
+    original = Path(body['comparisons'][0]['workload_ref']['path'])
+    original.unlink()
+    from quant_research.adapters import central
+    monkeypatch.delenv('QR_STORAGE_BACKEND', raising=False)
+    monkeypatch.setattr(central, 'CentralStore', lambda: mysql_store)
+    assert session.load_session(ledger)[0] == expanded
+    assert read_json(path)['revision'] == revision
+
+
 def test_mysql_round8_session_lookup_and_batch_archive(mysql_store, tmp_path):
     store = mysql_store
     assert store.latest_completed_session('fixture_lane') is None
@@ -99,6 +135,23 @@ def test_mysql_round8_session_lookup_and_batch_archive(mysql_store, tmp_path):
     assert store.measurements['connections']-before == 2
     for ref in refs:
         assert store.resolve(ref['sha256']).read_bytes() == Path(ref['path']).read_bytes()
+
+
+def test_mysql_large_object_batch_is_exact_idempotent_and_rolls_back_conflicts(mysql_store):
+    store=mysql_store
+    objects=[{'sha256':canonical_hash({'fixture_object':i}),'byte_size':i,'uri':'fixture:'+str(i)} for i in range(1003)]
+    before=store.measurements['catalog_queries'];store.register_objects(objects)
+    assert store.measurements['catalog_queries']-before==6
+    store.register_objects(objects)
+    with store.connection() as con,con.cursor() as cursor:
+        cursor.execute(f'SELECT sha256,byte_size,uri FROM {store.prefix}object')
+        assert set(cursor.fetchall())=={(r['sha256'],r['byte_size'],r['uri']) for r in objects}
+    new={'sha256':canonical_hash({'new_fixture':True}),'byte_size':2,'uri':'fixture:new'}
+    with pytest.raises(EvidenceError,match='object catalog conflict'):
+        store.register_objects([new,{**objects[0],'byte_size':-1}])
+    with store.connection() as con,con.cursor() as cursor:
+        cursor.execute(f'SELECT COUNT(*) FROM {store.prefix}object')
+        assert cursor.fetchone()[0]==len(objects)
 
 
 def test_task_document_search_keeps_failed_versions_and_literal_identifiers(mysql_store):

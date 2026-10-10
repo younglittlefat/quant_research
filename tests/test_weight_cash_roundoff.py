@@ -42,3 +42,24 @@ def test_cash_buffer_fill_keeps_existing_quantity_and_cost():
     assert row['fill_quantity'] == requested
     assert row['cost'] == abs(requested * price) * .001
     assert result.cash == cash - (requested * price + row['cost'])
+
+
+def test_cash_tolerance_addition_cannot_hide_one_ulp_overspend():
+    cash, price = 10_000_000., 7.3
+    affordable = cash / (price * 1.002)
+    debit = affordable * price * 1.002
+    # cash + tolerance rounds up to the debit, even though the subtraction
+    # still violates that same tolerance. The fill must move toward zero.
+    notional = affordable * price
+    debit = notional + notional * .002
+    assert debit - cash > 1e-9 and debit <= cash + 1e-9
+    day = pd.Timestamp('2020-02-03')
+    quantity = cash / price
+    order = FrozenOrder('ulp', 'formation', day - pd.Timedelta(days=1), day,
+                        'A0', 'buy', quantity, price, quantity * price, quantity)
+    result = execute_pending_orders([order], {'A0': ExecutionQuote(price, price)},
+        positions={}, cash=cash, trade_date=day, policy=ExecutionPolicy(cost_bps=20))
+    row = result.ledger_rows[0]
+    assert row['fill_notional'] + row['cost'] <= cash
+    assert result.cash >= 0
+    assert 0 < affordable - row['fill_quantity'] <= 4 * math.ulp(affordable)

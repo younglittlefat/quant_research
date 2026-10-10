@@ -164,8 +164,11 @@ def summarize(paths, *, lanes=(), task_links=None):
                          'new_mechanisms': starts[0].get('new_mechanisms') if len(starts) == 1 else None,
                          'inherited_mechanisms': starts[0].get('inherited_mechanisms') if len(starts) == 1 else None,
                          'task_clock_valid': elapsed is not None})
-        for stage in sorted({r['stage'] for r in rows}):
-            subset = [r for r in rows if r['stage'] == stage]
+        stage_rows = defaultdict(list)
+        for row in rows:
+            stage_rows[row['stage']].append(row)
+        for stage in sorted(stage_rows):
+            subset = stage_rows[stage]
             cpu = [r['cpu_seconds'] for r in subset if r['cpu_seconds'] is not None]
             durations = [r['wall_seconds'] for r in subset if r['wall_seconds'] is not None]
             phases.append({'lane': lane, 'run_id': run, 'stage': stage, 'calls': len(subset),

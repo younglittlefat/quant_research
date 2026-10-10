@@ -102,7 +102,9 @@ def summarize_account(tables, identity, *, signal_start=None, asset_classes=None
     start = signal_start if signal_start is not None else check.get('declaration', {}).get('signal_start')
     execution = None
     if start is not None:
-        future = dates[dates > pd.Timestamp(start)]; delay = identity.get('delay', 1)
+        preceding = check.get('pre_calendar_signal', {}).get('preceding_sessions') if signal_start is None else None
+        alignment = pd.DatetimeIndex(preceding).append(dates) if preceding else dates
+        future = alignment[alignment > pd.Timestamp(start)]; delay = identity.get('delay', 1)
         execution = future[delay-1] if len(future) >= delay else None
     spans = {'full_cohort':dates}
     if start is not None: spans['new_rule'] = dates[dates >= execution] if execution is not None else dates[:0]

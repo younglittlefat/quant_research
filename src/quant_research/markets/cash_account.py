@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 from quant_research.markets.execution_policy import apply_daily_signal_execution_policy, build_execution_policy_history_entries, merge_execution_policy_history
 from quant_research.markets.trading_units import LEGACY, units, target_quantity, buy_quantity, sale_quantity
+from quant_research.markets.share_exchange import ShareExchangeState, StockShareExchange601989, LEDGER_COLUMNS
 
 
 def tax_rate(bought, sold):
@@ -45,10 +46,17 @@ class Lot:
 
 def replay(market, policy, *, initial_cash=50000., start="20190102", end="20251231",
            cost_multiple=1., withdrawal=False, delay=1, execution_units=LEGACY,
-           liquidity_mode="adv20_1pct"):
+           liquidity_mode="adv20_1pct", share_exchange=None):
     """Policy reads prior-session information; all order requests receive a ledger row."""
     if liquidity_mode not in ("adv20_1pct", "theoretical_treasury"):
         raise ValueError("unknown liquidity mode")
+    if type(share_exchange) is StockShareExchange601989 and (
+            initial_cash != 1_000_000. or execution_units != 'a_share_board_v1' or
+            withdrawal or cost_multiple not in (1., 2.) or delay not in (1, 2)):
+        raise ValueError('EXCHANGE_STOCK_ACCOUNT_CONTRACT_REQUIRED')
+    exchange = ShareExchangeState(share_exchange, market) if share_exchange is not None else None
+    if exchange is not None and liquidity_mode != "adv20_1pct":
+        raise ValueError("share exchange requires original real liquidity mode")
     days = market.calendar[(market.calendar >= pd.Timestamp(start)) & (market.calendar <= pd.Timestamp(end))]
     if len(days) < 2:
         raise ValueError("Insufficient account calendar")
@@ -78,6 +86,7 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
         cash_before = cash
         settlement = costs = signed_notional = posted = forced_sales = 0.
         adjustments, fills, attribution = defaultdict(int), defaultdict(int), defaultdict(float)
+        transfers = exchange.open(day, lots, events, adjustments) if exchange is not None else {}
         # Non-session payments become available at the next opening. Session
         # payments are deliberately posted at close, after the day's purchases.
         for event in by_pay[day]:
@@ -158,6 +167,9 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
         for code, request, old, quote, delta in executable_requests:
             price = quote["open"]
             reason = market.execution_block(day, code, quote)
+            if (exchange is not None and code == exchange.event.old_code
+                    and day >= exchange.event.effective_date and request.get("target_weight", 0) > 0):
+                reason = "old_share_exchange"
             if delta is None:
                 reason = reason or "missing_execution_quote"
             if not reason and delta:
@@ -237,6 +249,7 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
             unmet += monthly_due-posted
             all_withdrawals += posted
         market_value = 0.
+        security_market_value = 0.
         current = {code: sum(lot.quantity for lot in book) for code, book in lots.items() if sum(lot.quantity for lot in book) > 0}
         valuation_codes = set(before)|set(current)|set(fills)|set(adjustments)
         # Preserve frozen legacy behavior. New board-aware accounts must have
@@ -245,30 +258,59 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
             valuation_codes = sorted(valuation_codes)
         for code in valuation_codes:
             quantity = current.get(code, 0)
-            close = market.mark(day, code, last_marks) if quantity or before.get(code, 0) else 0.
+            if exchange is not None and code == exchange.event.old_code and day >= exchange.event.effective_date:
+                close = 0.
+            else:
+                close = market.mark(day, code, last_marks) if quantity or before.get(code, 0) else 0.
             price_before = last_marks.get(code, close)
             op = market.quote(day, code)["open"]
             price_pnl = before.get(code, 0)*(close-price_before)
             if fills[code]:
                 price_pnl += fills[code]*(close-op)
             price_pnl += adjustments[code]*close
-            attribution[code] += price_pnl
+            if exchange is None:
+                attribution[code] += price_pnl
+            else:
+                attribution[code] += price_pnl-transfers.get(code, 0.)
             value = quantity*close
             market_value += value
+            security_market_value += value
             positions.append({"trade_date": day, "ts_code": code, "position_before": before.get(code, 0), "fill_quantity": fills[code], "position_adjustment": adjustments[code], "position_after": quantity, "valuation_price": close, "market_value": value, "pnl_contribution_cny": attribution[code], "weight": value/last_nav if last_nav else 0., "stale_valuation": market.stale(day, code) if quantity else False})
+            if exchange is not None:
+                positions[-1].update(instrument_type="security", exchange_event_id=exchange.event.event_id
+                                     if code in (exchange.event.old_code, exchange.event.new_code) else None,
+                                     noncash_transfer_cny=transfers.get(code, 0.))
             if quantity:
                 last_marks[code] = close
+        if exchange is not None:
+            rights_row = exchange.close(day, exchange.units_before, transfers)
+            if rights_row is not None:
+                rights_row["weight"] = rights_row["market_value"]/last_nav if last_nav else 0.
+                positions.append(rights_row)
+                market_value += rights_row["market_value"]
         nav = cash+market_value+receivable
         if cash < -1e-6 or nav <= 0:
             raise RuntimeError("Account cash or NAV invalid")
         change = (nav+posted)/last_nav-1
         for event in by_record[day]:
             event["record_lots"] = [(lot, lot.quantity) for lot in lots[event["ts_code"]] if lot.quantity]
+        if exchange is not None:
+            exchange.capture(day, lots, events)
         reconciliation = {"trade_date": day, "cash_before": cash_before, "signed_fill_notional": signed_notional, "cost": costs, "cash_after": cash, "market_value": market_value, "reported_nav": nav, "external_cashflow": -posted, "settlement_cashflow": settlement, "receivables": receivable}
         reconciliations.append(reconciliation)
         daily.append({"trade_date": day, "daily_return": change, "nav_cny": nav, "cash_cny": cash, "receivable_cny": receivable, "market_value_cny": market_value, "exposure": market_value/nav, "cost_cny": costs, "traded_cny": sum(abs(fills[c])*market.quote(day, c)["open"] for c in fills if fills[c]), "withdrawal_cny": posted, "unmet_withdrawal_cny": monthly_due-posted, "forced_sale_count": forced_sales, "reserve_breach": bool(withdrawal and cash < max(0., reserve-monthly_due)-1e-6), "positions": len(current), "total_wealth_cny": nav+all_withdrawals})
+        if exchange is not None:
+            rights_market_value = market_value-security_market_value
+            reconciliation.update(security_market_value=security_market_value,
+                                  rights_market_value=rights_market_value,
+                                  noncash_transfer_net_cny=sum(transfers.values()))
+            daily[-1].update(security_market_value_cny=security_market_value,
+                             rights_market_value_cny=rights_market_value,
+                             security_exposure=security_market_value/nav)
         last_nav, previous_month = nav, month
     result = {"daily_equity": pd.DataFrame(daily), "orders": pd.DataFrame(orders), "positions": pd.DataFrame(positions), "corporate_actions": pd.DataFrame(actions), "tax_ledger": pd.DataFrame(tax_rows), "accounting": pd.DataFrame(reconciliations), "targets": pd.DataFrame(target_rows)}
+    if exchange is not None:
+        result["share_exchange_ledger"] = pd.DataFrame(exchange.ledger, columns=LEDGER_COLUMNS)
     empty_schemas = {
         "positions": "trade_date ts_code position_before fill_quantity position_adjustment position_after valuation_price market_value pnl_contribution_cny weight stale_valuation",
         "orders": "trade_date target_id ts_code fill_quantity execution_price cash_after adv20_cny requested_quantity status formation",
