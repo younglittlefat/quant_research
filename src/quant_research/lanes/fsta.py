@@ -323,7 +323,50 @@ class FSTAResearch:
         nav=daily.nav.to_numpy()*self.initial_cash
         cash=daily.cash_weight.to_numpy()*nav
         value=holdings.groupby('trade_date').market_value.sum().reindex(daily.trade_date,fill_value=0).to_numpy()
-        claim=daily.segregated_claim_cny.to_numpy() if getattr(self,"valuation_rights",()) else 0.
+        rights=getattr(self,"valuation_rights",())
+        exchanges=getattr(self,"share_exchanges",())
+        days=pd.DatetimeIndex(pd.to_datetime(daily.trade_date))
+        end=days.max()
+        # A future source descriptor does not make ordinary pre-event units rights.
+        # Compatibility is absent-schema only; never invent a zero claim column.
+        future_locked=bool(rights) and all(pd.Timestamp(e.lock_date)>end for e in rights)
+        future_claims=all(pd.Timestamp(e.record_date)>end and pd.Timestamp(e.ex_date)>end
+                          for e in getattr(self,"segregated_cash_rights",()))
+        future_exchanges=bool(exchanges) and all(pd.Timestamp(e.effective_date)>end for e in exchanges)
+        inactive_locked=bool(rights) and 'segregated_claim_cny' not in daily
+        if inactive_locked and not (future_locked and future_claims and
+                                    (not exchanges or future_exchanges)):
+            raise EvidenceError('accounting','active rights require complete claim schema')
+        inactive_exchange=(future_exchanges and
+            any(getattr(e,'pre_release_old_adjusted_mark',None) is not None for e in exchanges) and
+            not {'position_adjustment','noncash_transfer_cny'} & set(holdings))
+        ordinary_legacy=inactive_locked or inactive_exchange
+        if ordinary_legacy:
+            rights_fields={'position_adjustment','noncash_transfer_cny','valuation_open_source_date',
+                           'valuation_close_source_date','valuation_stale_days'}
+            if ('segregated_claim_cny' in daily or rights_fields & set(holdings) or
+                    any(name in result for name in ('segregated_cash_rights','noncash_transfers',
+                            'share_exchange_ledger','rights_ledger','locked_rights'))):
+                raise EvidenceError('accounting','partial rights data requires complete original schema')
+            if (days.empty or days.hasnans or days.has_duplicates or not days.is_monotonic_increasing or
+                    not days.equals(pd.DatetimeIndex(self.calendar)) or
+                    not pd.to_datetime(holdings.trade_date).isin(days).all() or
+                    not pd.to_datetime(orders.trade_date).isin(days).all()):
+                raise EvidenceError('accounting','inactive rights account calendar differs')
+            for frame,fields in ((daily,['nav','cash_weight']),
+                    (holdings,['shares','market_value']),
+                    (orders,['fill_quantity','fill_notional','cost','remaining_quantity','price'])):
+                if not np.isfinite(frame[fields].apply(pd.to_numeric,errors='coerce')).all().all():
+                    raise EvidenceError('accounting','nonfinite ordinary inactive-event book')
+            if not np.isfinite(pd.to_numeric(marked.close,errors='coerce')).all():
+                raise EvidenceError('valuation','nonfinite ordinary inactive-event mark')
+            quantities=holdings.pivot(index='trade_date',columns='ts_code',values='shares').reindex(days,fill_value=0).fillna(0.)
+            for symbol in set(holdings.ts_code) | set(orders.ts_code):
+                q=quantities.get(symbol,pd.Series(0.,index=days))
+                filled=orders.loc[orders.ts_code.eq(symbol)].groupby('trade_date').fill_quantity.sum().reindex(days,fill_value=0.)
+                if not (q-q.shift(1,fill_value=0.)-filled).abs().le(1e-8).all():
+                    raise EvidenceError('accounting','ordinary inactive-event quantity bridge differs',symbol=symbol)
+        claim=daily.segregated_claim_cny.to_numpy() if rights and not inactive_locked else 0.
         nav_error=float(np.max(np.abs(cash+value+claim-nav)))
         flow=orders.groupby('trade_date')[['fill_notional','cost']].sum().reindex(daily.trade_date,fill_value=0)
         reconstructed=self.initial_cash-(flow.fill_notional+flow.cost).cumsum().to_numpy()
@@ -335,8 +378,11 @@ class FSTAResearch:
         if orders_check['status']!='passed' or max(mark_error,nav_error,cash_error,fee_error)>1e-5:
             raise EvidenceError('accounting','FSTA independent book audit failed',marks=mark_error,nav=nav_error,cash=cash_error,fees=fee_error,orders=orders_check['status'])
         audit={'status':'passed','max_mark_error_cny':mark_error,'max_nav_error_cny':nav_error,'max_cash_error_cny':cash_error,'max_fee_error_cny':fee_error,'orders':orders_check}
-        if getattr(self,"valuation_rights",()):
-            audit["locked_valuation"]=audit_locked_valuation(result,self.prices,self.valuation_rights,self.valuation_quotes,self.segregated_cash_rights)
+        if rights:
+            if inactive_locked:
+                audit["locked_valuation"]={'status':'not_applicable','basis':'all lock, record/ex and exchange effective dates strictly after complete account window; no rights schema; ordinary quantity, price, cash and NAV bridges checked','rights':len(rights),'cash_events':len(getattr(self,'segregated_cash_rights',())),'window_end':str(end.date())}
+            else:
+                audit["locked_valuation"]=audit_locked_valuation(result,self.prices,self.valuation_rights,self.valuation_quotes,self.segregated_cash_rights)
         if any(getattr(e,'pre_release_old_adjusted_mark',None) is not None for e in getattr(self,'share_exchanges',())):
             audit['share_exchange_marks']=validate_share_exchange_marks(self.prices,self.share_exchanges)
             # Account manifests retain transfer columns; independently recheck
@@ -352,6 +398,8 @@ class FSTAResearch:
                 if any(name in result for name in ('noncash_transfers','share_exchange_ledger','rights_ledger','locked_rights')):
                     raise EvidenceError('accounting','rights data requires complete noncash transfer schema')
                 for e in self.share_exchanges:
+                    if ordinary_legacy and pd.Timestamp(e.effective_date)>end:
+                        continue  # Complete ordinary bridge above; event never activates here.
                     held=holdings.loc[holdings.ts_code.eq(e.old_symbol)]
                     old_orders=orders.loc[orders.ts_code.eq(e.old_symbol)]
                     # All signed fills must be zero, hence every reconstructed
@@ -364,7 +412,7 @@ class FSTAResearch:
                             values.isna().any().any() or values.abs().gt(1e-10).any().any() or
                             active.remaining_quantity.abs().gt(1e-10).any()):
                         raise EvidenceError('accounting','missing noncash transfer rows for held rights',event_id=e.event_id)
-                audit['noncash_transfers']={'status':'not_applicable','basis':'all old holdings/fills and before/after transitions independently q0; no rights data; original schema retained','events':0}
+                audit['noncash_transfers']={'status':'not_applicable','basis':('all exchanges strictly after complete window; ordinary quantity/price/cash/NAV checked; no rights data' if ordinary_legacy else 'all old holdings/fills and before/after transitions independently q0; no rights data; original schema retained'),'events':0}
                 return audit
             # Reconstruct each actual old/new position transition. A balanced
             # value pair alone cannot hide a deleted or invented unit bridge.
