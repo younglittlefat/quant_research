@@ -156,6 +156,172 @@ class ShareExchange:
         return self.old_factor * self.ratio / self.new_factor
 
 
+
+@dataclass(frozen=True)
+class LockedValuationRight:
+    """Frozen research unit mapping; no share release or statutory registration claim."""
+    event_id: str
+    old_symbol: str
+    successor_symbol: str
+    lock_date: str
+    anchor_date: str
+    fixed_factor: float
+    anchor_raw_close: float
+    source_sha256: str
+
+    def __post_init__(self):
+        if (not self.event_id or self.old_symbol == self.successor_symbol or
+                pd.Timestamp(self.anchor_date) > pd.Timestamp(self.lock_date) or
+                any(not math.isfinite(x) or x <= 0 for x in (self.fixed_factor, self.anchor_raw_close)) or
+                len(self.source_sha256) != 64 or any(c not in '0123456789abcdef' for c in self.source_sha256)):
+            raise ExecutionIntegrityError('LOCKED_VALUATION_INVALID', 'invalid frozen research right')
+
+
+@dataclass(frozen=True)
+class SegregatedCashRight:
+    event_id: str
+    old_symbol: str
+    published: str
+    record_date: str
+    ex_date: str
+    gross_per_raw_share: float
+    source_sha256: str
+
+    def __post_init__(self):
+        if (not self.event_id or not pd.Timestamp(self.published) <= pd.Timestamp(self.record_date) < pd.Timestamp(self.ex_date) or
+                not math.isfinite(self.gross_per_raw_share) or self.gross_per_raw_share < 0 or
+                len(self.source_sha256) != 64 or any(c not in '0123456789abcdef' for c in self.source_sha256)):
+            raise ExecutionIntegrityError('SEGREGATED_RIGHT_INVALID', 'invalid frozen cash right')
+
+
+def prepare_locked_valuation(prices, rights=(), raw_quotes=None, cash_rights=()):
+    """Derive valuation view only. Keep execution bytes, q coordinate and default exact."""
+    rights, cash_rights = tuple(rights), tuple(cash_rights)
+    if not rights:
+        if raw_quotes is not None or cash_rights:
+            raise ExecutionIntegrityError('LOCKED_VALUATION_MISSING', 'cash/quotes require admitted unit mapping')
+        return prices
+    if (len({e.event_id for e in rights}) != len(rights) or
+            len({e.old_symbol for e in rights}) != len(rights) or
+            len({e.successor_symbol for e in rights}) != len(rights) or
+            {e.old_symbol for e in rights} & {e.successor_symbol for e in rights} or
+            len({e.event_id for e in cash_rights}) != len(cash_rights)):
+        raise ExecutionIntegrityError('LOCKED_VALUATION_DUPLICATE', 'duplicate or overlapping right')
+    mapping = {e.old_symbol:e for e in rights}
+    if any(e.old_symbol not in mapping or pd.Timestamp(e.record_date) < pd.Timestamp(mapping[e.old_symbol].lock_date) for e in cash_rights):
+        raise ExecutionIntegrityError('SEGREGATED_RIGHT_UNIT_MISSING', 'cash event leaves fixed post-exit units')
+    required = {'trade_date','ts_code','open','close'}
+    if raw_quotes is None or not required <= set(raw_quotes):
+        raise ExecutionIntegrityError('LOCKED_RAW_SOURCE_MISSING', 'explicit unadjusted quote view required')
+    raw = raw_quotes.copy(deep=True)
+    raw.trade_date = pd.to_datetime(raw.trade_date)
+    if (raw.duplicated(['trade_date','ts_code']).any() or
+            set(raw.ts_code) != {e.successor_symbol for e in rights} or
+            any(not pd.to_numeric(raw[k],errors='coerce').map(lambda x: pd.notna(x) and math.isfinite(x) and x > 0).all() for k in ('open','close'))):
+        raise ExecutionIntegrityError('LOCKED_RAW_SOURCE_INVALID', 'missing, duplicate or nonraw positive quote')
+    out = prices.copy(deep=True)
+    out.trade_date = pd.to_datetime(out.trade_date)
+    calendar = pd.DatetimeIndex(sorted(out.trade_date.unique()))
+    for name in ('valuation_open_source_date','valuation_close_source_date'):
+        out[name] = out.trade_date
+    out['valuation_stale_days'] = 0
+    for e in rights:
+        history = raw.loc[raw.ts_code.eq(e.successor_symbol)].sort_values('trade_date')
+        if history.trade_date.lt(pd.Timestamp(e.lock_date)).any():
+            raise ExecutionIntegrityError('LOCKED_RAW_SOURCE_CLOCK', 'successor quote predates model lock')
+        active = calendar[calendar >= pd.Timestamp(e.lock_date)]
+        rows = out.loc[out.ts_code.eq(e.old_symbol)].set_index('trade_date')
+        if rows.index.has_duplicates or not active.isin(rows.index).all():
+            raise ExecutionIntegrityError('LOCKED_VALUATION_ROW_MISSING', 'old valuation row missing')
+        for day in active:
+            before = history.loc[history.trade_date.lt(day)]
+            known = history.loc[history.trade_date.le(day)]
+            same = history.loc[history.trade_date.eq(day)]
+            op = float(same.open.iloc[0]) if len(same) else (float(before.close.iloc[-1]) if len(before) else e.anchor_raw_close)
+            cl = float(known.close.iloc[-1]) if len(known) else e.anchor_raw_close
+            od = day if len(same) else (before.trade_date.iloc[-1] if len(before) else pd.Timestamp(e.anchor_date))
+            cd = known.trade_date.iloc[-1] if len(known) else pd.Timestamp(e.anchor_date)
+            mask = out.ts_code.eq(e.old_symbol) & out.trade_date.eq(day)
+            out.loc[mask,'open'] = e.fixed_factor * op
+            out.loc[mask,'close'] = e.fixed_factor * cl
+            out.loc[mask,'valuation_open_source_date'] = od
+            out.loc[mask,'valuation_close_source_date'] = cd
+            out.loc[mask,'valuation_stale_days'] = (day-cd).days
+            # These are valuation-only flags. Execution rows are untouched.
+            out.loc[mask,'is_delisted'] = False
+    for e in cash_rights:
+        for date in (e.record_date,e.ex_date):
+            d = pd.Timestamp(date)
+            if len(calendar) and calendar[0] <= d <= calendar[-1] and d not in calendar:
+                raise ExecutionIntegrityError('SEGREGATED_RIGHT_CLOCK_MISSING', 'record/ex session missing', event_id=e.event_id)
+    return out
+
+
+def audit_locked_valuation(result, prices, rights, raw_quotes, cash_rights):
+    """Independent saved-table audit: recompute marks, record units, claims and no fills."""
+    valuation = prepare_locked_valuation(prices, rights, raw_quotes, cash_rights)
+    h, daily, orders = result['holdings'],result['daily_equity'],result['trade_ledger']
+    if h.empty: h=h.reindex(columns=['trade_date','ts_code','shares','market_value','valuation_open_source_date','valuation_close_source_date','valuation_stale_days'])
+    if orders.empty: orders=orders.reindex(columns=['trade_date','ts_code','fill_quantity'])
+    marked = h.merge(valuation[['trade_date','ts_code','close']],on=['trade_date','ts_code'],validate='many_to_one')
+    if len(marked) != len(h) or not (marked.shares*marked.close-marked.market_value).abs().le(1e-5).all():
+        raise ExecutionIntegrityError('LOCKED_VALUATION_AUDIT', 'saved stock marks differ')
+    fields=['valuation_open_source_date','valuation_close_source_date','valuation_stale_days']
+    if not set(fields) <= set(h):
+        raise ExecutionIntegrityError('LOCKED_STALE_FLAG_AUDIT', 'saved mark provenance missing')
+    expected_flags=h[['trade_date','ts_code']].merge(valuation[['trade_date','ts_code',*fields]],on=['trade_date','ts_code'],validate='many_to_one')
+    try: pd.testing.assert_frame_equal(h[fields].reset_index(drop=True),expected_flags[fields].reset_index(drop=True),check_dtype=False)
+    except AssertionError as exc: raise ExecutionIntegrityError('LOCKED_STALE_FLAG_AUDIT','saved mark provenance differs') from exc
+    by_symbol = {e.old_symbol:e for e in rights}
+    for e in rights:
+        invalid = orders.ts_code.isin([e.old_symbol,e.successor_symbol]) & pd.to_datetime(orders.trade_date).ge(e.lock_date) & orders.fill_quantity.ne(0)
+        if invalid.any():
+            raise ExecutionIntegrityError('LOCKED_EXECUTION_AUDIT', 'locked asset traded')
+        if 'position_adjustment' in h and h.loc[h.ts_code.isin([e.old_symbol,e.successor_symbol]) & pd.to_datetime(h.trade_date).ge(e.lock_date),'position_adjustment'].fillna(0.).ne(0).any():
+            raise ExecutionIntegrityError('LOCKED_QUANTITY_AUDIT', 'locked units cannot be released or adjusted')
+    calendar = pd.DatetimeIndex(pd.to_datetime(daily.trade_date))
+    expected=[]
+    for e in cash_rights:
+        if pd.Timestamp(e.ex_date) not in calendar:
+            continue  # Engine activates only on an actual current-calendar ex session.
+        record = h.loc[h.ts_code.eq(e.old_symbol) & pd.to_datetime(h.trade_date).eq(e.record_date)]
+        q = float(record.shares.sum())
+        units = q * by_symbol[e.old_symbol].fixed_factor
+        for day in calendar[calendar >= pd.Timestamp(e.ex_date)]:
+            expected.append({'trade_date':day,'event_id':e.event_id,'old_symbol':e.old_symbol,
+                'record_date':pd.Timestamp(e.record_date),'equivalent_units':units,
+                'gross_per_raw_share':e.gross_per_raw_share,'amount_cny':units*e.gross_per_raw_share,
+                'source_sha256':e.source_sha256})
+    columns=['trade_date','event_id','old_symbol','record_date','equivalent_units','gross_per_raw_share','amount_cny','source_sha256']
+    claims = result.get('segregated_cash_rights')
+    if claims is None: raise ExecutionIntegrityError('SEGREGATED_RIGHT_TABLE_MISSING', 'cash rights table required')
+    expected = pd.DataFrame(expected,columns=columns).sort_values('trade_date',kind='mergesort').reset_index(drop=True)
+    try:
+        pd.testing.assert_frame_equal(claims.reset_index(drop=True),expected,check_dtype=False,rtol=1e-12,atol=1e-8)
+    except AssertionError as exc:
+        raise ExecutionIntegrityError('SEGREGATED_RIGHT_AUDIT', 'record-date frozen claim differs') from exc
+    values = claims.groupby('trade_date').amount_cny.sum().reindex(calendar,fill_value=0.).to_numpy()
+    if not pd.Series(daily.segregated_claim_cny.to_numpy()-values).abs().le(1e-5).all():
+        raise ExecutionIntegrityError('SEGREGATED_RIGHT_AUDIT', 'daily claim differs')
+    # Independently check q conservation, not only marks or the engine receipt.
+    for symbol,g in h.groupby('ts_code'):
+        q = g.set_index('trade_date').shares.reindex(calendar,fill_value=0.)
+        fills = orders.loc[orders.ts_code.eq(symbol)].groupby('trade_date').fill_quantity.sum().reindex(calendar,fill_value=0.)
+        adjustment = g.set_index('trade_date').position_adjustment.reindex(calendar,fill_value=0.) if 'position_adjustment' in g else 0.
+        if not (q-q.shift(fill_value=0.)-fills-adjustment).abs().le(1e-8).all():
+            raise ExecutionIntegrityError('LOCKED_QUANTITY_AUDIT','quantity differs from signed fills')
+    return {'status':'passed','rights':len(rights),'cash_events':len(cash_rights),'cash_released':0.,
+            'valuation_fingerprint':PreparedWeightMarket.identity(valuation)}
+
+
+def locked_target_coverage(prices, targets, valuation, rights):
+    """Retain missing-source guard, but label blocked delisted requests explicitly."""
+    result=validate_target_execution_coverage(valuation if rights else prices,targets,required_fields=('open',))
+    if rights:
+        result['locked_request_policy']='valuation_quote_for_sizing_only; explicitly_expired; never_execution_authorization'
+        result['execution_forbidden_rights']=[e.__dict__ for e in rights]
+    return result
+
 def prepare_share_exchange_prices(prices, share_exchanges=()):
     """Independent old-code rights marks; never suspend incumbent new shares."""
     if not share_exchanges:
@@ -659,12 +825,18 @@ def simulate_weight_target_portfolio(
     execution_lag: int = 1,
     prepared: PreparedWeightMarket | None = None,
     share_exchanges: Iterable[ShareExchange] = (),
+    valuation_rights: Iterable[LockedValuationRight] = (),
+    valuation_quotes: pd.DataFrame | None = None,
+    segregated_cash_rights: Iterable[SegregatedCashRight] = (),
 ) -> (
     tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]
     | tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, Any]]
 ):
     """Simulate formation weights with fail-closed target and valuation coverage."""
     share_exchanges = tuple(share_exchanges)
+    valuation_rights, segregated_cash_rights = tuple(valuation_rights), tuple(segregated_cash_rights)
+    if {s for e in share_exchanges for s in (e.old_symbol,e.new_symbol)} & {s for e in valuation_rights for s in (e.old_symbol,e.successor_symbol)}:
+        raise ExecutionIntegrityError("RIGHTS_POLICY_OVERLAP", "cannot release locked valuation units")
     if share_exchanges:
         prices = prepare_share_exchange_prices(prices, share_exchanges)
         # An explicit prepared lookup must match these admitted rights marks.
@@ -673,6 +845,8 @@ def simulate_weight_target_portfolio(
     else:
         prepared.check(prices)
     price = prepared._price
+    valuation = prepare_locked_valuation(price, valuation_rights, valuation_quotes, segregated_cash_rights)
+    valuation_market = PreparedWeightMarket(valuation) if valuation_rights else prepared
     target = targets.copy()
     target["formation_date"] = pd.to_datetime(target["formation_date"])
     if not isinstance(execution_lag, int) or execution_lag < 1:
@@ -689,11 +863,7 @@ def simulate_weight_target_portfolio(
         allow_leverage=False,
         allow_implicit_cash=allow_implicit_cash,
     )
-    target_coverage = validate_target_execution_coverage(
-        price,
-        target,
-        required_fields=("open",),
-    )
+    target_coverage = locked_target_coverage(price,target,valuation,valuation_rights)
     calendar = prepared.calendar
     target_by_execution = {}
     for formation, group in target.groupby("formation_date"):
@@ -719,10 +889,26 @@ def simulate_weight_target_portfolio(
     valuation_coverage_min = 1.0
     applied_exchanges = set()
     noncash_rows = []
+    frozen_record_units, active_claims, cash_right_rows = {}, {}, []
+    rights_map = {e.old_symbol:e for e in valuation_rights}
+    def locked(symbol, day):
+        return any(symbol in (e.old_symbol,e.successor_symbol) and day >= pd.Timestamp(e.lock_date) for e in valuation_rights)
 
     for day_value in calendar:
         day = pd.Timestamp(day_value)
-        rows, quotes, (open_marks, close_marks) = prepared.day(day)
+        rows, quotes, _ = prepared.day(day)
+        valuation_rows, _, (open_marks, close_marks) = valuation_market.day(day)
+        claim_accrual = 0.0
+        for e in segregated_cash_rights:
+            if day == pd.Timestamp(e.ex_date):
+                if e.event_id not in frozen_record_units:
+                    if pd.Timestamp(e.record_date) >= calendar[0]:
+                        raise ExecutionIntegrityError("SEGREGATED_RECORD_MISSING", "record quantity not frozen")
+                    frozen_record_units[e.event_id] = 0.0  # Explicit independent cash-start, no prior holder.
+                amount = frozen_record_units[e.event_id] * e.gross_per_raw_share
+                active_claims[e.event_id] = amount
+                claim_accrual += amount
+        segregated_value = sum(active_claims.values())
         positions_before_day = dict(positions)
         adjustments, transfers = defaultdict(float), defaultdict(float)
         for event in share_exchanges:
@@ -745,7 +931,7 @@ def simulate_weight_target_portfolio(
                         'event_id': event.event_id, 'position_adjustment': aq[symbol],
                         'noncash_transfer_cny': value, 'cash_delta': 0.0})
         open_coverage = require_position_price_coverage(
-            rows,
+            valuation_rows,
             positions,
             price_field="open",
             trade_date=day,
@@ -754,7 +940,7 @@ def simulate_weight_target_portfolio(
             valuation_coverage_min,
             float(open_coverage["coverage"]),
         )
-        open_nav = cash + sum(
+        open_nav = cash + segregated_value + sum(
             quantity * float(open_marks[symbol])
             for symbol, quantity in positions.items()
         )
@@ -799,8 +985,8 @@ def simulate_weight_target_portfolio(
             requested_delta_count += len(raw_orders)
             expected_sell_cash = sum(
                 -quantity * open_price * (1.0 - policy.cost_rate)
-                for _, quantity, open_price in raw_orders
-                if quantity < 0
+                for symbol, quantity, open_price in raw_orders
+                if quantity < 0 and not locked(symbol, day)
             )
             buy_cash_required = sum(
                 quantity * open_price * (1.0 + policy.cost_rate)
@@ -815,6 +1001,8 @@ def simulate_weight_target_portfolio(
             created = []
             for symbol, raw_quantity, open_price in raw_orders:
                 quantity = raw_quantity * buy_scale if raw_quantity > 0 else raw_quantity
+                if valuation_rights and (locked(symbol,day) or (raw_quantity > 0 and buy_scale == 0)):
+                    quantity = raw_quantity  # Keep an explicit request; no fictitious sell funding.
                 if abs(quantity) <= 1e-14:
                     raise ExecutionIntegrityError(
                         "ORPHAN_TARGET_DELTA",
@@ -851,6 +1039,14 @@ def simulate_weight_target_portfolio(
                 else: kept.append(order)
             pending = tuple(kept)
 
+        if valuation_rights:
+            retained=[]
+            for order in pending:
+                if locked(order.symbol,day):
+                    trade_rows.extend(_close_orders([order],trade_date=day,quotes=quotes,status="expired",reason="locked_valuation_right"))
+                else: retained.append(order)
+            pending=tuple(retained)
+
         turnover = 0.0
         total_cost = 0.0
         cash_before_execution = cash
@@ -879,7 +1075,7 @@ def simulate_weight_target_portfolio(
             total_cost = result.cost
 
         close_coverage = require_position_price_coverage(
-            rows,
+            valuation_rows,
             positions,
             price_field="close",
             trade_date=day,
@@ -893,7 +1089,14 @@ def simulate_weight_target_portfolio(
             for symbol, quantity in positions.items()
             if abs(quantity) > 1e-14
         }
-        nav = cash + sum(close_values.values())
+        nav = cash + sum(close_values.values()) + segregated_value
+        for e in segregated_cash_rights:
+            if day == pd.Timestamp(e.record_date):
+                frozen_record_units[e.event_id] = positions.get(e.old_symbol,0.) * rights_map[e.old_symbol].fixed_factor
+            if e.event_id in active_claims:
+                cash_right_rows.append({"trade_date":day,"event_id":e.event_id,"old_symbol":e.old_symbol,
+                    "record_date":pd.Timestamp(e.record_date),"equivalent_units":frozen_record_units[e.event_id],
+                    "gross_per_raw_share":e.gross_per_raw_share,"amount_cny":active_claims[e.event_id],"source_sha256":e.source_sha256})
         for symbol in sorted(
             set(positions_before_execution) | set(positions) | set(daily_fill_quantities)
         ):
@@ -916,6 +1119,7 @@ def simulate_weight_target_portfolio(
                 "cash_after": cash,
                 "market_value": sum(close_values.values()),
                 "reported_nav": nav,
+                **({"receivables":segregated_value} if valuation_rights else {}),
             }
         )
         daily_rows.append(
@@ -926,6 +1130,7 @@ def simulate_weight_target_portfolio(
                 "turnover": turnover,
                 "cost": total_cost,
                 "cash_weight": cash / nav if nav else 0.0,
+                **({"segregated_claim_cny":segregated_value,"segregated_claim_accrual_cny":claim_accrual} if valuation_rights else {}),
             }
         )
         total_exposure = sum(close_values.values()) / nav if nav else 0.0
@@ -939,6 +1144,7 @@ def simulate_weight_target_portfolio(
                     "market_value": value,
                     "weight": value / nav if nav else 0.0,
                     "total_exposure": total_exposure,
+                    **({name:valuation_rows.loc[symbol,name] for name in ("valuation_open_source_date","valuation_close_source_date","valuation_stale_days")} if valuation_rights else {}),
                     **({'position_adjustment': adjustments[symbol], 'noncash_transfer_cny': transfers[symbol]} if share_exchanges else {}),
                 }
             )
@@ -1013,6 +1219,15 @@ def simulate_weight_target_portfolio(
             columns=("trade_date", "ts_code", "close"),
         ),
     )
+    if valuation_rights:
+        from quant_research.markets.weight_integrity import canonical_payload_hash
+        execution_contract["source_watermarks"]["locked_valuation"] = {"rights":[e.__dict__ for e in valuation_rights],
+            "cash_rights":[e.__dict__ for e in segregated_cash_rights],"raw_quote_fingerprint":PreparedWeightMarket.identity(valuation_quotes),
+            "valuation_view_fingerprint":PreparedWeightMarket.identity(valuation),"execution_view_fingerprint":PreparedWeightMarket.identity(price),
+            "cash_policy":"segregated_pretax_record_units_no_release"}
+        execution_contract["valuation_panel_fingerprint"] = frame_fingerprint(valuation,columns=("trade_date","ts_code","close"))
+        execution_contract["corporate_action_policy"] += "; frozen research units; independent locked valuation; segregated pretax rights"
+        execution_contract["contract_hash"] = canonical_payload_hash({k:v for k,v in execution_contract.items() if k != "contract_hash"})
     integrity = build_execution_integrity_summary(
         execution_contract=execution_contract,
         target_coverage=compact_target_coverage,
@@ -1027,6 +1242,11 @@ def simulate_weight_target_portfolio(
     if share_exchanges:
         integrity['noncash_transfers'] = noncash_rows
         integrity['noncash_transfer_audit'] = validate_noncash_transfers(pd.DataFrame(noncash_rows))
+    if valuation_rights:
+        columns=["trade_date","event_id","old_symbol","record_date","equivalent_units","gross_per_raw_share","amount_cny","source_sha256"]
+        claims=pd.DataFrame(cash_right_rows,columns=columns)
+        integrity["locked_valuation_audit"] = audit_locked_valuation({"daily_equity":daily,"holdings":holdings,"trade_ledger":trades,"segregated_cash_rights":claims},price,valuation_rights,valuation_quotes,segregated_cash_rights)
+        integrity["segregated_cash_rights"] = claims
     if integrity["status"] != "passed":
         raise ExecutionIntegrityError(
             "EXECUTION_INTEGRITY_SUMMARY_FAILED",

@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 from quant_research.core.admission import DecisionClock
 from quant_research.core.experiment import EvidenceError
-from quant_research.markets.weight_account import simulate_weight_target_portfolio,validate_one_shot_ledger,PreparedWeightMarket,ShareExchange,prepare_share_exchange_prices
+from quant_research.markets.weight_account import simulate_weight_target_portfolio,validate_one_shot_ledger,PreparedWeightMarket,ShareExchange,prepare_share_exchange_prices,LockedValuationRight,SegregatedCashRight,prepare_locked_valuation,audit_locked_valuation,locked_target_coverage
 from quant_research.markets.weight_integrity import validate_target_weight_contract,validate_target_execution_coverage,validate_share_exchange_marks,validate_noncash_transfers
 from .fsta_definitions import DESIGNS,LANE,POLICY,experiments
 
@@ -132,7 +132,13 @@ class FSTAResearch:
 
     def source_projection(self,key):
         from .source_projection import fsta_projection
-        return fsta_projection(self,key)
+        values,dates=fsta_projection(self,key)
+        if getattr(self,"valuation_rights",()):
+            values["valuation/raw_quotes"] = self.valuation_quotes
+            values["valuation/view"] = self.valuation_prices
+            values["valuation/rights"] = pd.DataFrame([e.__dict__ for e in self.valuation_rights])
+            values["valuation/cash_rights"] = pd.DataFrame([e.__dict__ for e in self.segregated_cash_rights])
+        return values,dates
     computation_dependencies=('lanes/fsta.py','markets/weight_account.py','markets/weight_integrity.py','core/admission.py')
     target_directions={'candidate':1,'control':0,'reverse':-1,'random':2,'financial':3,'bank':4}
     account_jobs=[('candidate','candidate',1.,1,False),('control','control',1.,1,False),('reverse','reverse',1.,1,False),
@@ -234,9 +240,71 @@ class FSTAResearch:
         self.prepared_market = PreparedWeightMarket(self.prices)
         self.sources = {**self.sources, 'share_exchange_source': source_ref['sha256']}
 
+    def admit_locked_valuation_source(self, source_ref, *, definition_id, cohort):
+        """Parent-frozen research view only; never overwrite original execution prices."""
+        from pathlib import Path
+        from quant_research.continuity.contracts import require, verify_ref
+        from quant_research.adapters.storage import read_json
+        from quant_research.runner import frame_identity
+        body=read_json(verify_ref(source_ref,Path.cwd()))
+        require(body.get('schema')=='fsta_locked_valuation_source_v1' and body.get('ordinary_holder_research_premise') is True,
+                'unadmitted locked valuation policy')
+        require(body.get('price_basis')=='unadjusted_raw_cny_share' and body.get('cash_policy')=='segregated_pretax_record_units_no_release',
+                'wrong unit/cash policy')
+        policy_path=verify_ref(body['parent_policy_ref'],Path.cwd())
+        require(body['parent_policy_ref']['sha256']=='82397cae0726a988d78ea62089de9f386e035847ae8335352d12fe33f4d9ba6b',
+                'parent model policy differs from reviewed C356')
+        policy=read_json(policy_path)
+        require(policy.get('schema')=='c356_fsta_legacy_valuation_engineering_policy_v1' and policy.get('ordinary_holder_research_premise') is True,
+                'wrong parent policy')
+        require(body.get('scope')==policy['scope'] and definition_id==policy['scope']['definition'] and cohort in policy['scope']['cohorts'],
+                'locked valuation source leaves original finite definition/cohort')
+        require(body.get('evidence_refs'), 'missing source evidence')
+        for evidence in body['evidence_refs']: verify_ref(evidence,Path.cwd())
+        raw=pd.read_parquet(verify_ref(body['raw_quotes_ref'],Path.cwd()))
+        # The finite seven primary vendor originals bind actual raw units/rows;
+        # merely naming a parquet column "raw" is insufficient.
+        expected=[]
+        for a in policy['anchors']:
+            factor_path=verify_ref(a['factor_ref'],Path.cwd())
+            factor=read_json(factor_path)
+            same=[x for x in factor['rows'] if pd.Timestamp(x['trade_date'])==pd.Timestamp(a['fixed_model_unit_anchor_date'])]
+            require(len(same)==1 and float(same[0]['adj_factor'])==float(a['factor']), 'factor primary witness differs')
+            primary=verify_ref(a['price_ref'],Path.cwd()).read_text(encoding='utf-8')
+            values=json.loads(primary.split('=',1)[1].strip().rstrip(';'))['data']['nq'+a['successor']]['day']
+            expected.extend({'trade_date':pd.Timestamp(x[0]),'ts_code':a['successor'],'open':float(x[1]),'close':float(x[2])}
+                            for x in values if pd.Timestamp(x[0])<=pd.Timestamp(policy['cutoff']))
+        expected=pd.DataFrame(expected).sort_values(['trade_date','ts_code']).reset_index(drop=True)
+        observed=raw[['trade_date','ts_code','open','close']].copy()
+        observed.trade_date=pd.to_datetime(observed.trade_date)
+        observed=observed.sort_values(['trade_date','ts_code']).reset_index(drop=True)
+        try: pd.testing.assert_frame_equal(observed,expected,check_dtype=False,check_exact=True)
+        except AssertionError as exc: raise EvidenceError('source','raw projection differs from seven primary witnesses') from exc
+        require(body.get('execution_panel_identity')==frame_identity(self.prices), 'execution panel differs')
+        rights=tuple(LockedValuationRight(**row,source_sha256=source_ref['sha256']) for row in body['rights'])
+        cash_rights=tuple(SegregatedCashRight(**row,source_sha256=source_ref['sha256']) for row in body['cash_rights'])
+        anchors={x['old_code']:x for x in policy['anchors']}
+        require({e.old_symbol for e in rights}==set(policy['scope']['old_codes']), 'valuation scope differs')
+        for e in rights:
+            a=anchors[e.old_symbol]
+            require(e.successor_symbol==a['successor'] and e.anchor_date==a['fixed_model_unit_anchor_date'] and
+                    e.fixed_factor==float(a['factor']) and e.anchor_raw_close==a['raw_old_close'] and
+                    pd.Timestamp(e.lock_date)==pd.Timestamp(a['original_saved_delist_date']), 'frozen unit/lock differs')
+        require([(e.event_id,e.old_symbol,e.published,e.record_date,e.ex_date,e.gross_per_raw_share) for e in cash_rights]==
+                [(x['event_id'],'000616.SZ',x['published'],x['record_date'],x['ex_date'],float(x['gross_per_raw_share'])) for x in policy['cash_rights']],
+                'frozen cash event differs')
+        valuation=prepare_locked_valuation(self.prices,rights,raw,cash_rights)
+        self.valuation_rights,self.segregated_cash_rights=rights,cash_rights
+        self.valuation_quotes,self.valuation_prices=raw,valuation
+        self.account_tables=(*type(self).account_tables,'segregated_cash_rights')
+        self.sources={**self.sources,'locked_valuation_source':source_ref['sha256'],'locked_valuation_policy':body['parent_policy_ref']['sha256'],
+                      'locked_valuation_raw':body['raw_quotes_ref']['sha256'],'execution_panel':frame_identity(self.prices),
+                      'valuation_panel':frame_identity(self.valuation_prices),
+                      'locked_valuation_scope':hashlib.sha256(json.dumps({'definition':definition_id,'cohort':cohort},sort_keys=True).encode()).hexdigest()}
+
     def preflight(self,targets,details):
         validate_target_weight_contract(targets)
-        coverage=validate_target_execution_coverage(self.prices,targets,required_fields=('open',))
+        coverage=locked_target_coverage(self.prices,targets,getattr(self,'valuation_prices',self.prices),getattr(self,'valuation_rights',()))
         count=int(details['receipt'].source_qualified.gt(0).sum())
         if count<12 or count/len(details['receipt'])<POLICY['minimum_qualified_fraction']:
             raise EvidenceError('source','insufficient observed formation support',qualified=count,total=len(details['receipt']))
@@ -247,13 +315,14 @@ class FSTAResearch:
     def audit(self,result,targets,cost=1.):
         daily=result['daily_equity'];holdings=result['holdings'];orders=result['trade_ledger']
         orders_check=validate_one_shot_ledger(orders,cash_values=daily.cash_weight)
-        marked=holdings.merge(self.prices[['trade_date','ts_code','close']],on=['trade_date','ts_code'],validate='many_to_one')
+        marked=holdings.merge(getattr(self,'valuation_prices',self.prices)[['trade_date','ts_code','close']],on=['trade_date','ts_code'],validate='many_to_one')
         if len(marked)!=len(holdings):raise EvidenceError('valuation','held quote row disappeared')
         mark_error=float((marked.shares*marked.close-marked.market_value).abs().max())
         nav=daily.nav.to_numpy()*self.initial_cash
         cash=daily.cash_weight.to_numpy()*nav
         value=holdings.groupby('trade_date').market_value.sum().reindex(daily.trade_date,fill_value=0).to_numpy()
-        nav_error=float(np.max(np.abs(cash+value-nav)))
+        claim=daily.segregated_claim_cny.to_numpy() if getattr(self,"valuation_rights",()) else 0.
+        nav_error=float(np.max(np.abs(cash+value+claim-nav)))
         flow=orders.groupby('trade_date')[['fill_notional','cost']].sum().reindex(daily.trade_date,fill_value=0)
         reconstructed=self.initial_cash-(flow.fill_notional+flow.cost).cumsum().to_numpy()
         cash_error=float(np.max(np.abs(cash-reconstructed)))
@@ -264,6 +333,8 @@ class FSTAResearch:
         if orders_check['status']!='passed' or max(mark_error,nav_error,cash_error,fee_error)>1e-5:
             raise EvidenceError('accounting','FSTA independent book audit failed',marks=mark_error,nav=nav_error,cash=cash_error,fees=fee_error,orders=orders_check['status'])
         audit={'status':'passed','max_mark_error_cny':mark_error,'max_nav_error_cny':nav_error,'max_cash_error_cny':cash_error,'max_fee_error_cny':fee_error,'orders':orders_check}
+        if getattr(self,"valuation_rights",()):
+            audit["locked_valuation"]=audit_locked_valuation(result,self.prices,self.valuation_rights,self.valuation_quotes,self.segregated_cash_rights)
         if any(getattr(e,'pre_release_old_adjusted_mark',None) is not None for e in getattr(self,'share_exchanges',())):
             audit['share_exchange_marks']=validate_share_exchange_marks(self.prices,self.share_exchanges)
             # Account manifests retain transfer columns; independently recheck
@@ -331,7 +402,10 @@ class FSTAResearch:
         if withdrawal:raise EvidenceError('design','FSTA has no household withdrawal contract')
         daily,holdings,trades,integrity=simulate_weight_target_portfolio(self.prices,targets,cost_bps=int(round(20*cost)),
             declared_aum=self.initial_cash,lane_id=self.lane,return_integrity=True,execution_lag=delay,prepared=self.prepared_market,
-            share_exchanges=getattr(self,'share_exchanges',()))
+            share_exchanges=getattr(self,'share_exchanges',()),valuation_rights=getattr(self,'valuation_rights',()),
+            valuation_quotes=getattr(self,'valuation_quotes',None),segregated_cash_rights=getattr(self,'segregated_cash_rights',()))
         result={'daily_equity':daily,'holdings':holdings,'trade_ledger':trades,'frozen_targets':targets,'formation_receipt':details['receipt']}
+        if getattr(self,"valuation_rights",()):
+            result["segregated_cash_rights"]=integrity.pop("segregated_cash_rights")
         audit=self.audit(result,targets,cost);audit['engine_integrity']=integrity
         return result,audit
