@@ -361,7 +361,11 @@ class RunStore:
                 continue
             target = folder/(key+".parquet")
             temporary = target.with_suffix(".parquet.writing")
-            frame.to_parquet(temporary, index=False)
+            default_index = (isinstance(frame.index, pd.RangeIndex)
+                             and frame.index.name is None
+                             and frame.index.start == 0 and frame.index.stop == len(frame)
+                             and frame.index.step == 1)
+            frame.to_parquet(temporary, index=not default_index)
             temporary.replace(target)
             manifest["tables"][key] = {"file": target.name, "sha256": file_hash(target), "rows": len(frame), "columns": list(frame.columns)}
         write_json(folder/"manifest.json", manifest)
