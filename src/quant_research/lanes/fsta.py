@@ -254,7 +254,11 @@ class FSTAResearch:
         policy_path=verify_ref(body['parent_policy_ref'],Path.cwd())
         require(body['parent_policy_ref']['sha256'] in {
                 '82397cae0726a988d78ea62089de9f386e035847ae8335352d12fe33f4d9ba6b',
-                'afb28e902ac6485145f30d3d9c8f3145d3930961ce455a32271f8f6dcd19584c'},
+                'afb28e902ac6485145f30d3d9c8f3145d3930961ce455a32271f8f6dcd19584c',
+                '7a9490fa4cfd7257c140f598656a62f652fb18047e774c15369d56c692f1253d',
+                '21b00b3b66d014671b5b2d068033135c79d6285e51f0a28e04a3747d3d94a75e',
+                '92c5579796bd4898f5616ad6c6bbd09161355195109ae255bf9c5e289b00fee1',
+                'da0bb4187df070622e3fd3b78e6a286e40238f347d30e684d95ebd6d14b32651'},
                 'parent model policy differs from reviewed C356/C523 scope association')
         policy=read_json(policy_path)
         require(policy.get('schema')=='c356_fsta_legacy_valuation_engineering_policy_v1' and policy.get('ordinary_holder_research_premise') is True,
