@@ -283,8 +283,20 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                 task, _, _ = load_session(_ledger)
                 constraints = implementation_constraints(mandate, task, candidate_identity(experiment.to_dict()),
                     _ledger.workspace, experiment=experiment.to_dict())
-            details['_implementation_check'] = prepare_check(adapter, c, details,
-                adapter.evaluation_sessions, constraints, historical_admission=_historical_admission)
+            inactive = details.get('implementation', {}).get('signal_start', 'absent') is None
+            if inactive:
+                if comparison_protocol != 'descriptive_comparison_v1' or _historical_admission is None:
+                    raise EvidenceError('implementation', 'inactive archived rule needs exact descriptive admission')
+                # Only the verified finite carrier can supply full real Base/source evidence.
+                for target_key, (target_frame, target_details) in target_sets.items():
+                    if target_details.get('implementation', {}).get('signal_start', 'absent') is None:
+                        evidence = adapter.historical_inactive_evidence(target_key, mandate)
+                        target_details['_implementation_check'] = prepare_check(adapter, target_frame,
+                            target_details, adapter.evaluation_sessions, constraints,
+                            historical_admission=_historical_admission, historical_inactive_rule=evidence)
+            else:
+                details['_implementation_check'] = prepare_check(adapter, c, details,
+                    adapter.evaluation_sessions, constraints, historical_admission=_historical_admission)
         feasibility={name:adapter.preflight(t,d) for name,(t,d) in target_sets.items()}
         stateful = details.get('implementation', {}).get('version') == 3
         if stateful:
@@ -305,7 +317,7 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             interventions=int(cw.sub(bw,fill_value=0).abs().sum(axis=1).reindex(details['decisions']).gt(1e-8).sum())
         if interventions<12 and comparison_protocol != 'descriptive_comparison_v1':
             raise EvidenceError('signal','fewer than 12 independent formation interventions',item=experiment.item_id,actual=interventions)
-        write_json(item_dir/'admission.json',{'status':'passed','interventions':interventions,'source_identities':adapter.sources,'design_hash':experiment.design_hash,'source_min':int(details['receipt'].source_qualified.min()),'feasibility':feasibility,'return_observed':False})
+        write_json(item_dir/'admission.json',{'status':('descriptive_not_activated' if details.get('_implementation_check', {}).get('historical_inactive_rule') else 'passed'),'interventions':interventions,'source_identities':adapter.sources,'design_hash':experiment.design_hash,'source_min':int(details['receipt'].source_qualified.min()),'feasibility':feasibility,'return_observed':False,**({'original_rule_implementation_passed':False,'actual_rule_formations':0,'scientific_qualification':False} if details.get('_implementation_check', {}).get('historical_inactive_rule') else {})})
         store.event('evidence_available', item_id=experiment.item_id, evidence_kind='targets',
                     evidence_path=str(item_dir/'admission.json'))
         accounts={};refs={}
@@ -384,6 +396,14 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                 historical_observation='Original participation requirement unmet in this period; descriptive supplement only.')
         if stateful:
             result['qualification']['target_interventions_status'] = 'unavailable_for_stateful_source_inputs'
+        inactive_rule = details.get('_implementation_check', {}).get('historical_inactive_rule')
+        if inactive_rule:
+            if interventions != 0:
+                raise EvidenceError('implementation', 'inactive rule unexpectedly has target interventions')
+            result['qualification'].update(implementation_status='descriptive_not_activated',
+                original_rule_implementation_passed=False, original_required_participation_passed=False,
+                actual_rule_formations=0, ordinary_new_candidate_admission=False,
+                scientific_qualification=False)
         if delivery_spec:
             result.update(delivery_comparison_id=delivery_spec['comparison_id'], base_accounts=base_refs,
                 base_equivalences=base_equivalences,

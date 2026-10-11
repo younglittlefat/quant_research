@@ -18,6 +18,8 @@ from quant_research.lanes.etf import actions
 
 
 def load_prefixes(config, workspace):
+    if 'finite_c889_representation' in config:
+        return _load_c889_prefixes(config, workspace)
     path = verify_ref(config['decisions_ref'],workspace)
     result = read_json(verify_ref(config['batch_result_ref'],workspace))
     require(result['complete'] is True,'daily-prefix batch is incomplete')
@@ -164,3 +166,113 @@ def qualify(request):
     return {'checks':checks,'limitations':['Exact current-rule physical-prefix replay uses current vendor vintages; original historical publications are not certified.',
         'Native source-price/fees/positions are audited; daily ADV is distinct from executable opening capacity.',
         'No candidate risk-matched controls, shadow transition or rollback evidence is implied by Base reconstruction.']}
+
+
+def _c889_input_calls(calls, day):
+    """Only the frozen prelisting empty fund_daily has an absent maximum."""
+    require(len(calls) == 25, 'C889 requires all 25 original input calls')
+    require(len({(c['name'], c['code']) for c in calls}) == 25, 'duplicate C889 input call')
+    for call in calls:
+        maximum = call['max_date'] if 'max_date' in call else call['max']
+        empty = (call['name'] == 'fetch_daily' and call['code'] == '588000.SH' and
+                 call['rows'] == 0 and maximum is None and day < pd.Timestamp('2020-11-16'))
+        require(empty or (call['rows'] > 0 and maximum is not None and
+                         pd.notna(pd.Timestamp(maximum)) and pd.Timestamp(maximum) <= day),
+                'missing or future C889 input maximum')
+
+
+def _load_c889_prefixes(config, workspace):
+    """Verify saved real assembly; never turn a failed prediction into a signal."""
+    finite = config['finite_c889_representation']
+    allowed = {'cash_start_2020': '34dbe2482ce588c41983b1659eb8eee688322e8fdecc6b2bf49f9fe247cc6e13',
+               'continuous': 'f27a82bd463c37c46ac18d3fdd5a40a95029e40bc171d94545d777377ec11756'}
+    cohort = finite['cohort']
+    require(cohort in allowed and finite['base_preparation_ref']['sha256'] == allowed[cohort],
+            'C889 Base assembly is outside exact two scopes')
+    proof = read_json(verify_ref(finite['base_preparation_ref'], workspace))
+    policy = read_json(verify_ref(proof['policy_ref'], workspace))
+    require(proof['policy_ref']['sha256'] == '7bf4b1d65c7c821ae7d558d9981ab18902954ce0e98a81e0b78e9a6102d078bc'
+            and proof['cohort'] == cohort and proof['initial_cash'] == 50000 and
+            proof['initial_positions'] == {}, 'C889 policy or empty original capital differs')
+    parts = proof['source_parts']
+    require(finite['original_prefix_config_ref']['sha256'] ==
+            'a3ce293fce627cf665ff625b7eee5a4800555231f7a585fb5b21aee73fc0cb3a',
+            'original suffix prefix config differs')
+    original_config = read_json(verify_ref(finite['original_prefix_config_ref'], workspace))
+    require(original_config['decisions_ref']['sha256'] == parts['suffix_ref']['sha256'] and
+            verify_ref(original_config['decisions_ref'], workspace).resolve() ==
+            verify_ref(parts['suffix_ref'], workspace).resolve(), 'original suffix source differs')
+    batch = read_json(verify_ref(original_config['batch_result_ref'], workspace))
+    require(batch['complete'] is True and batch['worker']['completed_dates'] == 1427,
+            'original suffix batch receipt is incomplete')
+    early = [json.loads(s) for s in verify_ref(parts['early_ref'], workspace).read_text(encoding='utf-8').splitlines()]
+    suffix = [json.loads(s) for s in verify_ref(parts['suffix_ref'], workspace).read_text(encoding='utf-8').splitlines()]
+    obs = read_json(verify_ref(proof['no_new_instruction_observations_ref'], workspace))
+    require(len(early) == 200 and len(suffix) == 1427 and len(obs['rows']) == 9,
+            'C889 200/1427/9 representation differs')
+    old = [json.loads(s) for s in verify_ref(obs['rows'][0]['original_observation_ref'], workspace)
+           .read_text(encoding='utf-8').splitlines()]
+    dates, weights, receipts = [], [], []
+    for row in obs['rows']:
+        day = pd.Timestamp(row['date'])
+        original = [r for r in old if r['date'] == row['date']]
+        require(len(original) == 1, 'C889 failed observation is not uniquely preserved')
+        original = original[0]
+        train = next(t for t in original['training'] if t['year'] == 2020)
+        require(original['status'] == 'failed' and original['error'] == row['original_error'] and
+                original['input_calls'] == row['original_input_calls'] and
+                train == row['original_training_record'] and train['required_rows'] == 504 and
+                train['complete_rows'] < 504 and train['minimum_gate_passed'] is False and
+                row['actual_target_event'] is False and row['new_prediction_or_target'] is None,
+                'C889 no-new-instruction loses original failed training evidence')
+        _c889_input_calls(original['input_calls'], day)
+        dates.append(day); weights.append({})
+        receipts.append({'formation_date': day, 'basis_date': pd.NaT, 'model_score': np.nan,
+            'synthetic_decision_date': None, 'original_decision_sha256': None,
+            'input_rows': sum(c['rows'] for c in original['input_calls']),
+            'evidence_class': 'original_failed_no_prediction_policy_empty_initial_execution_placeholder',
+            'gross': 0., 'instruction_status': 'NO_NEW_INSTRUCTION', 'actual_target_event': False})
+    require([str(d.date()) for d in dates] == policy['no_new_instruction_dates'],
+            'C889 failed dates differ from frozen policy')
+    for row in early + suffix:
+        require('error' not in row, 'failed row cannot supply an actual target')
+        day = pd.Timestamp(row['as_of_date']); decision = row['decision']; meta = decision['metadata']
+        require(meta['contract_id'] == 'score_gt_neg0p0025_cap25' and
+                meta['source_model'] == 'wf_external_plus_endogenous_excess20_cap25', 'original model differs')
+        require(pd.Timestamp(meta['model_score_date']) <= day and
+                pd.Timestamp(meta['latest_decision_basis_date']) <= day, 'future model score or basis')
+        _c889_input_calls(row['input_max_dates'], day)
+        if 'training_audit' in row:
+            train = next(t for t in row['training_audit'] if t['year'] == day.year)
+            require(train['required_rows'] == 504 and train['complete_rows'] >= 504 and
+                    train['minimum_gate_passed'] is True, 'original successful training gate differs')
+        value = decision['target_weights']
+        require(value and all(np.isfinite(v) and v >= 0 for v in value.values()) and
+                sum(value.values()) <= 1+1e-9, 'invalid original target')
+        dates.append(day); weights.append(value)
+        receipts.append({'formation_date': day, 'basis_date': pd.Timestamp(meta['latest_decision_basis_date']),
+            'model_score': meta['model_score'], 'synthetic_decision_date': meta['decision_trade_date'],
+            'original_decision_sha256': canonical_hash(decision),
+            'input_rows': sum(c['rows'] for c in row['input_max_dates']), 'evidence_class': row['evidence_class'],
+            'gross': sum(value.values()), 'instruction_status': 'RETURNED_ORIGINAL_TARGET', 'actual_target_event': True})
+    index = pd.DatetimeIndex(dates)
+    require(index.is_unique and index.is_monotonic_increasing, 'C889 full prefix order differs')
+    calendar_rows = read_json(verify_ref(proof['official_calendar_ref'], workspace))['rows']
+    calendar = pd.DatetimeIndex(sorted({pd.Timestamp(r['cal_date']) for r in calendar_rows if r['is_open'] and
+        pd.Timestamp(proof['window']['start']) <= pd.Timestamp(r['cal_date']) <= pd.Timestamp(proof['window']['end'])}))
+    whole = pd.DataFrame(weights, index=index).fillna(0.).reindex(columns=proof['original_math_execution_codes'], fill_value=0.)
+    whole_receipt = pd.DataFrame(receipts)
+    target = pd.read_parquet(verify_ref(proof['base_targets_ref'], workspace)).set_index('formation_date')
+    receipt = pd.read_parquet(verify_ref(proof['base_receipt_ref'], workspace))
+    pd.testing.assert_frame_equal(target, whole.loc[calendar].rename_axis('formation_date'), check_exact=True)
+    selected = whole_receipt[whole_receipt.formation_date.isin(calendar)].reset_index(drop=True)
+    pd.testing.assert_frame_equal(receipt, selected, check_exact=True)
+    # The original suffix retains its own original narrower column schema.
+    old_target = pd.read_parquet(verify_ref(parts['suffix_target_ref'], workspace)).set_index('formation_date')
+    old_receipt = pd.read_parquet(verify_ref(parts['suffix_receipt_ref'], workspace))
+    pd.testing.assert_frame_equal(whole.loc[old_target.index, old_target.columns].rename_axis('formation_date'),
+                                  old_target, check_exact=True)
+    pd.testing.assert_frame_equal(whole_receipt.iloc[209:][list(old_receipt)].reset_index(drop=True),
+                                  old_receipt, check_exact=True)
+    require(target.index.equals(calendar), 'C889 cohort is not complete official calendar')
+    return target, receipt

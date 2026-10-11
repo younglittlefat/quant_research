@@ -33,7 +33,12 @@ def validate_implementation_inventory(spec, body, state, workspace='.'):
     roles = spec.get('candidate_accounts', [r for r in spec['accounts'] if r.startswith(spec['candidate_role']+':')])
     for role in roles:
         check = spec['accounts'][role]['identity'].get('implementation_check')
-        require(check and check.get('status') == 'passed' and check.get('schema') in (1, 2, 3),
+        inactive = bool(check and check.get('historical_inactive_rule'))
+        if inactive:
+            from .implementation import validate_inactive_inventory
+            validate_inactive_inventory(check, spec, body, mandate, workspace)
+        require(check and (check.get('status') == 'passed' or
+                (inactive and check.get('status') == 'descriptive_not_activated')) and check.get('schema') in (1, 2, 3),
                 'new candidate account inventory lacks actual implementation preflight', role=role)
         if check['schema'] == 3:
             require(body.get('scope') == 'historical_supplement',
@@ -181,7 +186,9 @@ def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=No
                             and native.get('policy_source_sha256') == prepared['declaration']['policy_source_sha256'],
                             'stateful account lacks exact native request/fill audit', role=role)
                 check = inspect_participation(tables, row['identity']['implementation_check'], row['identity']['delay'])
-                if manifest['audit'].get('implementation') != check or check['status'] != 'passed':
+                from .implementation import inactive_observation_matches
+                status_ok = check['status'] == 'passed' or inactive_observation_matches(prepared, check)
+                if manifest['audit'].get('implementation') != check or not status_ok:
                     errors.append({'role':role, 'reason':'actual new-rule implementation failed or receipt differs',
                                    'implementation':check})
         except (EvidenceError, KeyError, ValueError, OSError) as exc:
@@ -203,6 +210,10 @@ def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=No
     return {**({'period_analysis':period_analysis} if period_plan is not None else {}),
             'backtested': observed_candidate, 'complete': complete, 'missing_roles': missing,
             'errors': errors, 'comparisons': comparisons, 'cohorts': cohorts, 'account_refs': refs,
+            'implementation_status': {role: {'status': row['identity']['implementation_check']['status'],
+                'original_rule_implementation_passed': False, 'actual_rule_formations': 0}
+                for role, row in spec['accounts'].items()
+                if row['identity'].get('implementation_check', {}).get('historical_inactive_rule')},
             'account_summary': {'version':summary_version, 'roles':summaries, 'differences':{key:compare_summaries(summaries[a],summaries[b])
                 for key,(a,b) in spec['pairs'].items() if a in summaries and b in summaries}}}
 
