@@ -459,6 +459,48 @@ class RunStore:
             if file_hash(target) != ref['sha256']:
                 raise EvidenceError('persistence', 'account table corrupted', table=key)
             metadata = parquet.read_metadata(target)
-            if metadata.num_rows != ref['rows'] or metadata.schema.to_arrow_schema().names != ref['columns']:
+            schema = metadata.schema.to_arrow_schema()
+            columns = schema.names
+            try:
+                pandas_metadata = schema.pandas_metadata
+            except (ValueError, TypeError, UnicodeError) as exc:
+                raise EvidenceError('persistence', 'invalid pandas schema metadata', table=key) from exc
+            if pandas_metadata is not None:
+                if not isinstance(pandas_metadata, dict):
+                    raise EvidenceError('persistence', 'invalid pandas schema metadata', table=key)
+                indexes = pandas_metadata.get('index_columns')
+                fields = pandas_metadata.get('columns')
+                if (not isinstance(indexes, list) or not isinstance(fields, list)
+                        or any(not isinstance(field, dict) or 'name' not in field for field in fields)):
+                    raise EvidenceError('persistence', 'invalid pandas schema metadata', table=key)
+                field_names = [field.get('field_name') for field in fields]
+                if (field_names != columns or any(not isinstance(name, str) for name in field_names)
+                        or len(set(field_names)) != len(field_names)):
+                    raise EvidenceError('persistence', 'pandas fields differ from physical schema', table=key)
+                physical_indexes = []
+                for index in indexes:
+                    if isinstance(index, str):
+                        if index not in columns or index in physical_indexes:
+                            raise EvidenceError('persistence', 'invalid physical index metadata', table=key)
+                        physical_indexes.append(index)
+                    elif isinstance(index, dict):
+                        limits = [index.get(name) for name in ('start', 'stop', 'step')]
+                        if (len(indexes) != 1 or index.get('kind') != 'range' or 'name' not in index
+                                or any(type(value) is not int for value in limits) or limits[2] == 0):
+                            raise EvidenceError('persistence', 'invalid range index metadata', table=key)
+                        try:
+                            length = len(range(*limits))
+                        except (ValueError, OverflowError) as exc:
+                            raise EvidenceError('persistence', 'invalid range index metadata', table=key) from exc
+                        if length != metadata.num_rows:
+                            raise EvidenceError('persistence', 'range index row count differs', table=key)
+                    else:
+                        raise EvidenceError('persistence', 'invalid index metadata', table=key)
+                columns = [name for name in columns if name not in physical_indexes]
+                logical_names = [field.get('name') for field in fields
+                                 if field['field_name'] not in physical_indexes]
+                if logical_names != columns:
+                    raise EvidenceError('persistence', 'pandas data columns differ from physical schema', table=key)
+            if metadata.num_rows != ref['rows'] or columns != ref['columns']:
                 raise EvidenceError('persistence', 'account schema or row count differs', table=key)
         return manifest
