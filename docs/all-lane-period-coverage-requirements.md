@@ -94,9 +94,9 @@ C1058当前补充：股票2024五原定义当前pure及正式target-only Source6
 | 自适应ETF | 224 | 1792 | 1045 | 747 |
 | FIRE | 219 | 1752 | 327 | 1425 |
 | 趋势 | 574 | 4592 | 673 | 3919 |
-| 股票 | 437 | 3496 | 119 | 3377 |
+| 股票 | 437 | 3496 | 123 | 3373 |
 | 金融行业配置 | 51 | 408 | 120 | 288 |
-| 合计（现有目录原周期格） | 1505 | 12040 | 2284 | 9756 |
+| 合计（现有目录原周期格） | 1505 | 12040 | 2288 | 9752 |
 
 目录尚未全库经济去重，不能由本表报告全库完成率、独立样本数或结束日期。AER另14971、FIRE另2585旧provenance实例、趋势4495及股票3358旧库存ID仍须关联原冻结定义；FIRE三对同式不同载体和FSTA abandoned/后继同名身份保持。控制、情景、切片、重试及角色别名不多计原周期格。
 
@@ -112,7 +112,7 @@ FSTA仍120格；一亿元复权分数单位/修后六表不冒充十万元原股
 
 FIRE46五原定义×八期的有限目标/Source文件准备已归档，未正式新经济Source或资金；002309缺送转上市日原issue及实际登记暴露未知保持。五lane当前实际prepare角色、FIRE方向一及显式historical prepare_check已关联原consumer。趋势、FIRE、股票及FSTA按完整身份exact、当前Sources/native审计和独立参考整表比对后完成当前七步，replay被禁止、实际新资金0；AER当前新身份则通过独立真计算。所有代表均真实NAS归档/异目录回读，不把静态准备当通过。
 
-C1058时点五lane已实际同经济runtime续接，当时中央观察Source177/49/88/63/33，五次行政修订但经济合同/范围变更0。逐lane完整前后state/body、全部旧版本、比较/复盘、linked任务、原run/start、历史和科学门exact保留，真实preflight/require_session及NAS全快照异目录回读通过；无lease/pending/retryable。公共74/runtime71中四文件精确应用，其余70 unchanged，29个既有金融/复盘调用AST参数及顺序保持。没有重验五lane全部旧账户，生产、百万资金和1872旧参考保持，旧参考重算0。全历史身份、资金恢复、全部实际复盘、载体集成、归档迁移及最终清理仍未完成，活动依赖不能清理。
+C1040记录的C1038五lane同经济runtime续接已实际完成，当时中央观察Source177/49/88/63/33，五次行政修订但经济合同/范围变更0。逐lane完整前后state/body、全部旧版本、比较/复盘、linked任务、原run/start、历史和科学门exact保留，真实preflight/require_session及NAS全快照异目录回读通过；无lease/pending/retryable。公共74/runtime71中四文件精确应用，其余70 unchanged，29个既有金融/复盘调用AST参数及顺序保持。没有重验五lane全部旧账户，生产、百万资金和1872旧参考保持，旧参考重算0。全历史身份、资金恢复、全部实际复盘、载体集成、归档迁移及最终清理仍未完成，活动依赖不能清理。
 
 
 C1068股票首个EMN42-B1/cash_start_2024已正式交付：15角色/12配对、12完整唯一账户、108唯一九表、421882行、1112公司行动和570 FIFO税行；父C1065全部原账/Source桥独立核验及NAS回读，逐字审读子最终六字段和报告，现有API鲜核原CID后绑定1格。普通/成本/T2年化15.7404/13.9488/15.5135%，高于真实每日Base−2.5291/−10.2135/+1.8954%，但均低于来源对照17.5579/15.6654/17.9150%；reverse与来源三景为同完整ID别名，不多计独立证据。共同形成后的T2候选累计14.8543%低于Base17.7780%，全年优势含避开年初亏损及9月集中反弹；11<12、区间跨零、p=.2753623、deployment=false和科学晋升0保持。该格2024独立现金起账不冒充连续七年或新样本外，单年材料无完整12/36月窗口。
@@ -121,10 +121,18 @@ C1068股票首个EMN42-B1/cash_start_2024已正式交付：15角色/12配对、1
 
 PUBLIC复制footer已在P/main真实应用storage.py SHA34bdd21879412356e028ca3329f9ce4021285088cf87a9045c7762f0921e4800：仅按pandas metadata明确物理索引恢复逻辑列校验，默认index保存字节不变、全文件SHA/行数/列序/完整identity保持。P与main各85项定向测试（旧59+新26）通过；三原Base72九表字节exact、复制阶段不解码/不重放，18件preimage及49件final回读。旧24项shadow结果与两个新增name缺失反例、旧PUBLIC和prospective原件保留；QA不认证未来研究资格。绑定PUBLIC record_deliveries为42.4160346秒、整次119.659秒，22件归档原receipt2.0790518秒、父外层2.285秒，范围不同不相加；人工仍未知。本次正式覆盖增量1、新资金由原金融入口真实记录，不把绑定new_funds=0误写为原账户没计算。
 
-股票已实际完成复制修复后的同经济runtime续接，Source65→66、sequence70，完整前后state/body和717比较/1656交付、全部旧版本及原run/start均exact保留，preflight通过；gate17件及final23件NAS异目录回读。当前Source66纯准备、缓存代表七步和批资金准入仍未完成。其它四lane Source177/49/88/33仅引用C1058已有依据，本次没有当前fresh核验或新资金完成声明。PUBLIC/Source/资金执行及最终采用归父；全部旧run/start、失败、曝光及原科学门保持。全历史经济身份关联、尚缺9756原周期格及最后验收/归档清理仍未完成。
+股票Source66当前纯准备、缓存代表七步及其余四项2024资金与人工复盘已实际完成。中央sequence70及完整state保持，比较721、交付1664；只去掉本次四条human-reviewed交付后的完整body与C1085绑定前逐字段exact。原run/start、B1及全部此前比较/交付保持。其它四lane Source177/49/88/33仅引用C1040记录的C1038续接依据，本次没有重新确认当前ready。全五lane累计2288/12040，尚缺9752原周期格；全库经济身份、载体集成、归档迁移及最终清理仍未完成。
 
-C1068精确本地原件：[人工采用link](D:/git/quant-research-period-coverage-20261006/artifacts/all-lane-period-coverage-20261006/c1068-stock2024-B1-actual-human-adoption-link.json)、[正式绑定result](D:/git/quant-research-period-coverage-20261006/artifacts/all-lane-period-coverage-20261006/c1068stock2024B1-complete-actual-binding/result.json)、[绑定归档](D:/git/quant-research-period-coverage-20261006/artifacts/all-lane-period-coverage-20261006/c1068stock2024B1-complete-binding-archive.json)、[footer QA link](D:/git/quant-research-period-coverage-20261006/artifacts/all-lane-period-coverage-20261006/c1068-storage-copy-footer-repair-QA-v2-link.json)。Source66实际回执：[同经济续接link](D:/git/quant-research-period-coverage-20261006/artifacts/all-lane-period-coverage-20261006/c1068-stock2024-same-economic-runtime-link.json)；454.086833秒/CPU375.953125秒为final归档前整个范围（内含gate35.895474秒），final归档88.036480秒另列，不相加内含计时。当前pure/代表和其余四项资金须按真实后续回执更新。
-[最新状态及精确原件](../reports/all-lane-period-coverage-20261006/receipts/status-20261012-c1068.json) · [截至C1058原文](../reports/all-lane-period-coverage-20261006/progress-history-through-c1058.md)。
+C1068精确本地原件：[人工采用link](D:/git/quant-research-period-coverage-20261006/artifacts/all-lane-period-coverage-20261006/c1068-stock2024-B1-actual-human-adoption-link.json)、[正式绑定result](D:/git/quant-research-period-coverage-20261006/artifacts/all-lane-period-coverage-20261006/c1068stock2024B1-complete-actual-binding/result.json)、[绑定归档](D:/git/quant-research-period-coverage-20261006/artifacts/all-lane-period-coverage-20261006/c1068stock2024B1-complete-binding-archive.json)、[footer QA link](D:/git/quant-research-period-coverage-20261006/artifacts/all-lane-period-coverage-20261006/c1068-storage-copy-footer-repair-QA-v2-link.json)。Source66实际回执：[同经济续接link](D:/git/quant-research-period-coverage-20261006/artifacts/all-lane-period-coverage-20261006/c1068-stock2024-same-economic-runtime-link.json)；454.086833秒/CPU375.953125秒为final归档前整个范围（内含gate35.895474秒），final归档88.036480秒另列，不相加内含计时。C1069当前pure/缓存七步、C1072实际四项资金及C1086正式四格绑定另见下方当前回执；上述C1068原时钟不改写。
+[最新状态及精确原件](../reports/all-lane-period-coverage-20261006/receipts/status-20261012-c1086-v2.json) · [截至C1068原文](../reports/all-lane-period-coverage-20261006/progress-history-through-c1068.md)。
+
+C1086实际新增股票EMN42-B2—B5/2024四格，60角色/48配对、33完整唯一账户及297九表（245不同内容SHA）、722789行、2878行动、1488 FIFO税行全部原账与独立NAS回读通过。27完整身份实际新计算、6完整原生身份复用；60物理manifest/540物理表及金融归档660literal引用/332SHA分列。B2原v7已完成，不重算；后续只串行计算B3—B5。父C1083独立原账核验、C1084数字读取、四份实际手写六字段与60角色/48配对全文审读、C1085采用及PUBLIC单批鲜核中央绑定均已实际结束。
+
+四项三景净年化3.9134%—17.6280%，均胜每日Base且波动/初始财富回撤较小；但三景收益及回撤全输原20会话来源版本控制。B4三景收益胜反向同时回撤更深，B2/B5三景收益输反向，B3普通/成本略输、T2略胜。共同形成后全部T2切片输每日Base，B2普通也输；全年优势含避开年初亏损与9月底集中反弹。11<12、四区间跨零、deployment=false、正式晋升0。净NAV已含费用、已付税及股息，期末税基及应收不重复加；原signed_log/current-vintage/首PIT、母池/未来退出筛选、2021权益等限制保持，2024单年不称新样本外或七年连续确认。
+
+旧路径别名、清单顺序、UNC大小写与carrier bootstrap失败均保留，只关联受影响路径。父实际采用v2/v3分别因PS全零纳秒后缀和支付阶段分数股null列聚合停止；v4有限读取修正仅核173记录/275字符串及原1439个null，原表、JSON、Source和数值不改。子B3成本最大ADV百分数笔误v1及v2更正保留。金融入口Root墙钟2571.225647秒/CPU2191.1875秒包含资金执行与归档；内部2277.400843秒及75.798501秒归档不得再相加。人工采用192.352220秒/CPU181.03125秒为归档前读取范围；PUBLIC绑定68.944529秒及整次146.951489秒、Root全范围另由clock链接分列，人工时长未知。
+
+C1086当前正式报告：[四项经济复盘和精确原件](../reports/all-lane-period-coverage-20261006/stock-2024-four-c1086/README.md)；[正式绑定](D:/git/quant-research-period-coverage-20261006/artifacts/all-lane-period-coverage-20261006/c1086stock2024OriginalFour-complete-actual-binding/result.json)与[NAS回读](D:/git/quant-research-period-coverage-20261006/artifacts/all-lane-period-coverage-20261006/c1086stock2024OriginalFour-complete-binding-archive.json)。EMN42原25缺格现15；11生命周期格仍未准入。本次是原周期补齐，新研究候选0、生产变更0、1872旧参考重算0。
 
 ### 4.2 建立本文时的历史基线
 
