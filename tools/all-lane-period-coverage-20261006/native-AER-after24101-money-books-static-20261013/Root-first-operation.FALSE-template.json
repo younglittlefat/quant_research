@@ -1,0 +1,115 @@
+{
+  "started_at": "2026-10-07T01:12:05.456614+00:00",
+  "selection_ref": {
+    "bytes": 572807,
+    "sha256": "f49fa0302b8acbec99660928c857378e511e5c9755733c37884e9845fd6dc195",
+    "path": "D:\\git\\quant-research-period-history-scopes-20261006\\reports\\all-lane-period-coverage-20261006\\native-AER-after24101-PURE-static-20261013\\selection.json"
+  },
+  "status": "default_STOP_pending_actual_Root_full_source_and_guard_read",
+  "authorized_operation_modes": [],
+  "operation_authorized": false,
+  "operation_process_receipt_ref": {
+    "bytes": 8969,
+    "sha256": "326cd0f60960f671f298741ece90e9efdcc2dfb1dcb70ce757b92eec517226ec",
+    "path": "D:\\git\\quant-research-period-coverage-20261006\\artifacts\\all-lane-period-coverage-20261006\\c1170-inspected-external-processes-v12.json"
+  },
+  "original_financial_authorization_ref": null,
+  "financial_calls_authorized": false,
+  "phase": "first_only",
+  "Source_changes_authorized": false,
+  "Source_version": 180,
+  "run_id": "research-period-aer-20261006",
+  "author": null,
+  "actual_Root_full_source_and_guard_receipt_read": false,
+  "operation_process_guard_ref": {
+    "bytes": 1961,
+    "sha256": "3a146565861ca729def582c2c6b3d198d2323715367e56098d1253033b54b440",
+    "path": "D:\\git\\quant-research-period-coverage-20261006\\tools\\research\\all-lane-period-coverage-20261006\\c1170_inspected_process_guard_v12.py"
+  },
+  "schema": "Root_AER_after24101_explicit_original14_operation_v1",
+  "original_case_order": [
+    [
+      "AER241-02",
+      "cash_start_2025"
+    ],
+    [
+      "AER241-02",
+      "cash_start_2026"
+    ],
+    [
+      "AER241-03",
+      "cash_start_2025"
+    ],
+    [
+      "AER241-03",
+      "cash_start_2026"
+    ],
+    [
+      "AER241-04",
+      "cash_start_2025"
+    ],
+    [
+      "AER241-04",
+      "cash_start_2026"
+    ],
+    [
+      "AER241-05",
+      "cash_start_2025"
+    ],
+    [
+      "AER241-05",
+      "cash_start_2026"
+    ],
+    [
+      "AER242-01",
+      "cash_start_2025"
+    ],
+    [
+      "AER242-01",
+      "cash_start_2026"
+    ],
+    [
+      "AER242-02",
+      "cash_start_2025"
+    ],
+    [
+      "AER242-02",
+      "cash_start_2026"
+    ],
+    [
+      "AER242-03",
+      "cash_start_2025"
+    ],
+    [
+      "AER242-03",
+      "cash_start_2026"
+    ]
+  ],
+  "v3_tool_refs": [
+    {
+      "bytes": 26083,
+      "sha256": "989cd3e78913ab7d20cc41b902b3c395e5bb0be78d13bbe84568e4266064a98c",
+      "path": "D:\\git\\quant-research-period-history-scopes-20261006\\tools\\all-lane-period-coverage-20261006\\native-AER-after24101-money-books-static-20261013\\native_after24101_money_context.py"
+    },
+    {
+      "bytes": 10119,
+      "sha256": "9db4f407409c5a9150909174632c06c073131fd441c16f1e9352f593b8963903",
+      "path": "D:\\git\\quant-research-period-history-scopes-20261006\\tools\\all-lane-period-coverage-20261006\\native-AER-after24101-money-books-static-20261013\\freeze_native_AER_after24101_one_money.py"
+    },
+    {
+      "bytes": 18199,
+      "sha256": "074a4e79aacdc9faef6ca357659ab183c5545d46281862c6765c4cb8cc2e3140",
+      "path": "D:\\git\\quant-research-period-history-scopes-20261006\\tools\\all-lane-period-coverage-20261006\\native-AER-after24101-money-books-static-20261013\\execute_native_AER_after24101_Source180.py"
+    },
+    {
+      "bytes": 10508,
+      "sha256": "bdd489238263661d4e71f59b77270986baf8247cb0f5890aa68a3f9f0ba6ad22",
+      "path": "D:\\git\\quant-research-period-history-scopes-20261006\\tools\\all-lane-period-coverage-20261006\\native-AER-after24101-money-books-static-20261013\\read_native_AER_after24101_Source180_original_books.py"
+    },
+    {
+      "bytes": 10795,
+      "sha256": "8bb537aeb45d5840c8f43084582e469f80c5e4f539bf0995709d015e6d8d1e91",
+      "path": "D:\\git\\quant-research-period-history-scopes-20261006\\tools\\all-lane-period-coverage-20261006\\native-AER-after24101-money-books-static-20261013\\run_native_AER_after24101_remaining13_money_numeric.py"
+    }
+  ]
+}
