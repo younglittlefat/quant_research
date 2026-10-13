@@ -148,13 +148,21 @@ def test_registration_after_results_is_separate_frozen_CAS_and_archival(scoped,m
     with pytest.raises(EvidenceError,match='resolve lane execution'):
         session.record_period_scope(Ledger(),scope_ref=scope_ref)
     state['lease']=None
-    body['pending']={'item':'body-owned-inflight-publication'}
-    with pytest.raises(EvidenceError,match='resolve lane execution'):
-        session.record_period_scope(Ledger(),scope_ref=scope_ref)
-    body.pop('pending')
     monkeypatch.setattr(Store,'archive_evidence',lambda *a:(_ for _ in ()).throw(OSError('archive unavailable')))
     with pytest.raises(OSError,match='archive unavailable'):session.record_period_scope(Ledger(),scope_ref=scope_ref)
     assert len(saves)==1 and 'period_scope_ref' not in body
+
+
+def test_registration_rejects_body_pending_even_without_state_pending(scoped,monkeypatch):
+    body, _, _, _, root=scoped
+    body['pending']={'item':'body-owned-inflight-publication'}
+    class Ledger:
+        workspace=root
+        def status(self):return {'state':{'trials':{},'lease':None,'pending':None}}
+    monkeypatch.setattr(session,'load_session',lambda *a,**k:(deepcopy(body),root/'session.json','current-CAS-revision'))
+    monkeypatch.setattr(session,'_save',lambda *a,**k:pytest.fail('body pending must fail before CAS'))
+    with pytest.raises(EvidenceError,match='resolve lane execution'):
+        session.record_period_scope(Ledger(),scope_ref=body['period_scope_ref'])
 
 
 def test_all_comparisons_audited_old_errors_visible_but_current_gate_scoped(scoped,monkeypatch):
