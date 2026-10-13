@@ -10,7 +10,7 @@
 
 ## 当前工程任务
 
-[全五 lane 历史策略周期扩展](all-lane-period-coverage-requirements.md)：进行中。覆盖 2020—2026-09-30 的连续、年度独立、年度切片、滚动及阶段分析；逐策略真实 agent 经济复盘、NAS 归档和全历史最终核验。周期公共实现已于C705合main，主仓库338项通过、13项实时MySQL检查跳过；历史策略载体、冻结路径迁移与全库验收仍待完成。本文维护需求、TODO、high 子代理分工及重要进展。
+[全五 lane 原生策略周期扩展](all-lane-period-coverage-requirements.md)：进行中。2026-10-13用户将本阶段范围改为仅quant_research原生定义，先完成后再考虑backtesting恢复定义；当前485身份为待核基线，75迁入旧定义及旧库恢复排除。2020—2026-09-30的连续、年度独立、年度切片、滚动/阶段、资金、Base、科学门、实际agent复盘和NAS要求保持。周期公共实现已于C705合main；原生载体、精确周期交付及最终引用迁移仍待验收。本文维护需求、TODO、GPT-6.1-sol/high并行分工和D盘cleanup保全。
 
 [2026-10-03 自适应ETF再续十轮](../reports/aer-ten-rounds-20261002/README.md)：AER245—AER254由十位全新GPT-6.1-sol/xhigh子代理严格串行完成，50完整候选/50次比较/全部经济复盘，父核858角色与情景原账，正式替代及新认证Base0。普通15项、三景12项净年化胜Base；最高AER253-04三景3.408/2.837/3.704%，但直接控制仅5有效事件、普通功效48.929%，保留历史线索，未获替代资格。[50项三情景总表](../reports/aer-ten-rounds-20261002/comparison-overview.md)列强控制与风险。5万元、44ETF Base、生产和原科学门保持；失败、更正及未知计时保留。十task completed、无lease/pending，临时工作区已D盘保全；见[完成回执](../reports/aer-ten-rounds-20261002/completion.json)和[保全记录](../reports/aer-ten-rounds-20261002/housekeeping.json)。本批授权已履行，不自动另开第11轮。
 

@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+2026-10-13 用户修订历史周期覆盖目标：本阶段只做quant_research原生定义研究，完成后再考虑backtesting恢复定义，不自动启动后者。原生成功、失败、弃选及未执行路径保留；旧imported 75和旧库恢复不纳入本阶段候选分母。484中央冻结身份加另一个原FSTA09弃选CID共485为待核基线，不遗漏有原件的新原生身份，不把原1505×8混合格进度挪作原生分子。2020—2026-09-30连续/独立年度/切片/滚动/阶段、资金、真实Base、必要控制、1872参考、科学门、生产、旧时钟与失败保持。用户明确授权善用子代理，沿本任务GPT-6.1-sol/high、父加三位独立工作流、复用已有工作区、父统一中央/资金/最终验收，不嵌套竞争。已归档回读且无后续引用的临时副本移至D:/quant-research-cleanup/20261013/native-period-coverage，移动不称释放容量。当前需求及修订前原件见docs/all-lane-period-coverage-requirements.md和reports/all-lane-period-coverage-20261006/native-scope-20261013/。
+
 2026-10-06本批FIRE研究收益前最小范围修订已写中央sequence104：候选assets仅增加518880.SH。父依据用户十轮完整组合目标、旧Base贡献及真实原生行情/ADV/整手证据作研究实施决定；用户未指定黄金，不改生产。60会话、百万本金、1872原参考、统计曝光和原科学门保持。FIRE79沿用原run/时钟并原生复核已继承参考，旧参考不重算。具体授权依据与旧/新合同见reports/fire-ten-rounds-20261006/gold-scope-decision.md及receipts/gold-scope-revision.json。此条更新下方本批“未修订前”的入场状态。
 
 2026-10-06 用户授权FIRE再研究十轮：每轮全新GPT-6.1-sol/xhigh子代理、独立D盘worktree、严格串行；目标争取年化与风险优于当前每日部署Base，父在目标/收益前审读纠正方向，逐轮原账及全部经济复盘验收后合main，NAS归档异目录回读后D盘保全临时文件。每轮至少五不同完整候选，全部已回测复盘；不以控制/修复/预筛凑数。先解释Base资产与阶段贡献，改善研究范围与目标对应；原合同未正式修订前不扩资产/频率，百万本金、真实Base、1872参考、生产与原科学门保持。本批reports/fire-ten-rounds-20261006/README.md；从已completed FIRE78后中央领取新task，普通旧授权已完成状态不构成阻止本批。本批止于十轮。
