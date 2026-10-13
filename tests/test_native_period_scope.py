@@ -148,6 +148,10 @@ def test_registration_after_results_is_separate_frozen_CAS_and_archival(scoped,m
     with pytest.raises(EvidenceError,match='resolve lane execution'):
         session.record_period_scope(Ledger(),scope_ref=scope_ref)
     state['lease']=None
+    body['pending']={'item':'body-owned-inflight-publication'}
+    with pytest.raises(EvidenceError,match='resolve lane execution'):
+        session.record_period_scope(Ledger(),scope_ref=scope_ref)
+    body.pop('pending')
     monkeypatch.setattr(Store,'archive_evidence',lambda *a:(_ for _ in ()).throw(OSError('archive unavailable')))
     with pytest.raises(OSError,match='archive unavailable'):session.record_period_scope(Ledger(),scope_ref=scope_ref)
     assert len(saves)==1 and 'period_scope_ref' not in body

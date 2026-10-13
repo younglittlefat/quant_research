@@ -748,7 +748,7 @@ def record_period_scope(ledger, *, scope_ref):
             'active frozen historical supplement required for native period scope')
     previous = body.get('period_scope_ref')
     require(previous is None or previous == scope_ref, 'native period scope is frozen')
-    require(not state.get('lease') and not state.get('pending') and
+    require(not state.get('lease') and not state.get('pending') and not body.get('pending') and
             not any(t['status'] in ('planned', 'retryable', 'running') for t in state['trials'].values()),
             'resolve lane execution before freezing native period scope')
     plan, refs = load_plan(body['period_plan_ref'], ledger.workspace,
