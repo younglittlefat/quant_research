@@ -185,10 +185,16 @@ def _load_c889_prefixes(config, workspace):
     """Verify saved real assembly; never turn a failed prediction into a signal."""
     finite = config['finite_c889_representation']
     allowed = {'cash_start_2020': '34dbe2482ce588c41983b1659eb8eee688322e8fdecc6b2bf49f9fe247cc6e13',
-               'continuous': 'f27a82bd463c37c46ac18d3fdd5a40a95029e40bc171d94545d777377ec11756'}
+               'continuous': 'f27a82bd463c37c46ac18d3fdd5a40a95029e40bc171d94545d777377ec11756',
+               'cash_start_2021': 'c7bd9ad93a7fbe25d140f3b512f4e219c2a86cd268d569cd7b26fa48ca2c50c3',
+               'cash_start_2022': '8921f020ac56a6021b8249be80b96a2409997b225841d768bf9f7cc21718f36f',
+               'cash_start_2023': '485fd89658df0d2295d80a77bf176e91d671bdff5ab55607771eeccea9730492',
+               'cash_start_2024': 'fe247b3c9d891ab83372c7b92fa5afd7e4a738eba63b0ab9089b1fb9d7d2c54e',
+               'cash_start_2025': '654bf50e8a5e92111da080b1cda7fe7e1f92229cb5b483388bbb91d6189400e5',
+               'cash_start_2026': '6a1248818ad64e239973c772877f01b3d439e763eeafda2e1fe0819339bc7b64'}
     cohort = finite['cohort']
     require(cohort in allowed and finite['base_preparation_ref']['sha256'] == allowed[cohort],
-            'C889 Base assembly is outside exact two scopes')
+            'C889 Base assembly is outside exact admitted scopes')
     proof = read_json(verify_ref(finite['base_preparation_ref'], workspace))
     policy = read_json(verify_ref(proof['policy_ref'], workspace))
     require(proof['policy_ref']['sha256'] == '7bf4b1d65c7c821ae7d558d9981ab18902954ce0e98a81e0b78e9a6102d078bc'
