@@ -33,7 +33,12 @@ def validate_implementation_inventory(spec, body, state, workspace='.'):
     roles = spec.get('candidate_accounts', [r for r in spec['accounts'] if r.startswith(spec['candidate_role']+':')])
     for role in roles:
         check = spec['accounts'][role]['identity'].get('implementation_check')
-        require(check and check.get('status') == 'passed' and check.get('schema') in (1, 2, 3),
+        inactive = bool(check and check.get('historical_inactive_rule'))
+        if inactive:
+            from .implementation import validate_inactive_inventory
+            validate_inactive_inventory(check, spec, body, mandate, workspace)
+        require(check and (check.get('status') == 'passed' or
+                (inactive and check.get('status') == 'descriptive_not_activated')) and check.get('schema') in (1, 2, 3),
                 'new candidate account inventory lacks actual implementation preflight', role=role)
         if check['schema'] == 3:
             require(body.get('scope') == 'historical_supplement',
@@ -45,7 +50,7 @@ def validate_implementation_inventory(spec, body, state, workspace='.'):
             plan = read_json(verify_ref(spec['plan_ref'], workspace))
             from .period_coverage import supplement_admission
             original = next(e for e in plan['experiments'] if e['item_id'] == spec['item_id'])
-            admitted = supplement_admission([original], body, workspace)
+            admitted = supplement_admission([original], body, workspace, execution=False)
             require(plan.get('comparison_protocol') == 'descriptive_comparison_v1' and
                     absence.get('admission') == plan.get('historical_supplement') and
                     admitted['definitions'][spec['item_id']] == spec['candidate_id'] and
@@ -181,7 +186,9 @@ def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=No
                             and native.get('policy_source_sha256') == prepared['declaration']['policy_source_sha256'],
                             'stateful account lacks exact native request/fill audit', role=role)
                 check = inspect_participation(tables, row['identity']['implementation_check'], row['identity']['delay'])
-                if manifest['audit'].get('implementation') != check or check['status'] != 'passed':
+                from .implementation import inactive_observation_matches
+                status_ok = check['status'] == 'passed' or inactive_observation_matches(prepared, check)
+                if manifest['audit'].get('implementation') != check or not status_ok:
                     errors.append({'role':role, 'reason':'actual new-rule implementation failed or receipt differs',
                                    'implementation':check})
         except (EvidenceError, KeyError, ValueError, OSError) as exc:
@@ -203,6 +210,10 @@ def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=No
     return {**({'period_analysis':period_analysis} if period_plan is not None else {}),
             'backtested': observed_candidate, 'complete': complete, 'missing_roles': missing,
             'errors': errors, 'comparisons': comparisons, 'cohorts': cohorts, 'account_refs': refs,
+            'implementation_status': {role: {'status': row['identity']['implementation_check']['status'],
+                'original_rule_implementation_passed': False, 'actual_rule_formations': 0}
+                for role, row in spec['accounts'].items()
+                if row['identity'].get('implementation_check', {}).get('historical_inactive_rule')},
             'account_summary': {'version':summary_version, 'roles':summaries, 'differences':{key:compare_summaries(summaries[a],summaries[b])
                 for key,(a,b) in spec['pairs'].items() if a in summaries and b in summaries}}}
 
@@ -356,61 +367,82 @@ def progress(body, state, workspace, *, store=None):
         from .period_coverage import load_plan
         loaded_period_plan = load_plan(body['period_plan_ref'], workspace,
                                       lane=body['lane'], started_at=body['started_at'])
+    scope_ids = None
+    if body.get('period_scope_ref'):
+        from .period_coverage import load_scope
+        scope_ids, _ = load_scope(body, loaded_period_plan[0], workspace)
     for spec in body.get('comparisons', []):
-        if spec.get('kind') == 'campaign':
-            from .campaign_delivery import comparison_spec as campaign_spec
-            current = campaign_spec(state, spec['plan_ref'], spec['workload_ref'], spec['account_root'], workspace)
-            selector = ('comparison_id', spec['comparison_id'])
-        else:
-            trial = state['trials'].get(spec.get('trial_id'))
-            require(trial and trial['plan_hash'] == spec['plan_hash'], 'registered comparison plan changed')
-            current = comparison_spec(state, spec['trial_id'], spec['account_root'], spec['accounts'], spec['candidate_role'])
-            selector = ('comparison_id', spec['comparison_id'])
-        require(current == spec, 'registered comparison differs from frozen trial')
-        cid = spec['candidate_id']
-        # Exact formula keys also deduplicate variations in descriptive whitespace or names.
-        formula_owner = formula_owners.get(spec['formula_key'])
-        provider_owner = provider_owners.get(spec['provider_id'])
-        require(not formula_owner or not provider_owner or formula_owner == provider_owner,
-                'candidate identities conflict; reconcile formula and provider ownership')
-        cid = formula_owner or provider_owner or cid
-        formula_owners[spec['formula_key']] = provider_owners[spec['provider_id']] = cid
-        observed, valid, proof_refs = inspect_comparison(spec, body, state, workspace,
-                                                       loaded_period_plan=loaded_period_plan)
-        evidence.extend(proof_refs)
-        review_refs = [d['economic_review_ref'] for d in body['deliveries']
-                       if d.get(selector[0]) == selector[1] and d.get('economic_review_ref')]
-        is_reviewed = False; review_errors = []
-        for ref in review_refs:
-            try:
-                evidence.extend(verify_review(ref,spec,observed,workspace)); is_reviewed = True
-            except (EvidenceError,KeyError,ValueError,OSError) as exc:
-                review_errors.append(str(exc))
-        if observed['backtested']: backtested.add(cid)
-        requirement_id = spec.get('trial_id') or spec['comparison_id']
-        if spec.get('trial_id'):
-            current_trial = state['trials'][spec['trial_id']]
-            while current_trial.get('repair_of'):
-                parent = state['trials'][current_trial['repair_of']]
-                current_mandate = state['versions'][current_trial['version']]['mandate']
-                parent_mandate = state['versions'][parent['version']]['mandate']
-                if (candidate_identity(current_trial['experiment']) != candidate_identity(parent['experiment']) or
-                        current_trial['window'] != parent['window'] or current_trial.get('controls') != parent.get('controls') or
-                        any(current_mandate[k] != parent_mandate[k] for k in ('benchmarks','execution','constraints'))):
-                    break
-                requirement_id = parent['trial_id']; current_trial = parent
-        rows.append({'trial_id': spec.get('trial_id'), 'comparison_id': spec.get('comparison_id'),
-                     'requirement_id': requirement_id,
-                     'campaign_id': spec.get('campaign_id'), 'item_id': spec.get('item_id'),
-                     'candidate_id': cid, 'name': spec['name'],
-                     'backtested': observed['backtested'], 'comparable': valid,
-                     'economic_review': is_reviewed, 'missing_roles': observed['missing_roles'],
-                     **({'period_accounts':{role:{'opening_cash_start':a['opening_cash_start'],
-                            'calendar_sha256':a['periods']['continuous']['calendar_sha256']}
-                         for role,a in observed['period_analysis'].items()}}
-                        if 'period_analysis' in observed else {}),
-                     'errors': observed['errors']+review_errors, 'cohorts': observed['cohorts'],
-                     'comparisons': observed['comparisons']})
+        try:
+            if spec.get('kind') == 'campaign':
+                from .campaign_delivery import comparison_spec as campaign_spec
+                current = campaign_spec(state, spec['plan_ref'], spec['workload_ref'], spec['account_root'], workspace)
+                selector = ('comparison_id', spec['comparison_id'])
+            else:
+                trial = state['trials'].get(spec.get('trial_id'))
+                require(trial and trial['plan_hash'] == spec['plan_hash'], 'registered comparison plan changed')
+                current = comparison_spec(state, spec['trial_id'], spec['account_root'], spec['accounts'], spec['candidate_role'])
+                selector = ('comparison_id', spec['comparison_id'])
+            require(current == spec, 'registered comparison differs from frozen trial')
+            cid = spec['candidate_id']
+            # Exact formula keys also deduplicate variations in descriptive whitespace or names.
+            formula_owner = formula_owners.get(spec['formula_key'])
+            provider_owner = provider_owners.get(spec['provider_id'])
+            require(not formula_owner or not provider_owner or formula_owner == provider_owner,
+                    'candidate identities conflict; reconcile formula and provider ownership')
+            cid = formula_owner or provider_owner or cid
+            formula_owners[spec['formula_key']] = provider_owners[spec['provider_id']] = cid
+            observed, valid, proof_refs = inspect_comparison(spec, body, state, workspace,
+                                                           loaded_period_plan=loaded_period_plan)
+            evidence.extend(proof_refs)
+            review_refs = [d['economic_review_ref'] for d in body['deliveries']
+                           if d.get(selector[0]) == selector[1] and d.get('economic_review_ref')]
+            is_reviewed = False; review_errors = []
+            for ref in review_refs:
+                try:
+                    evidence.extend(verify_review(ref,spec,observed,workspace)); is_reviewed = True
+                except (EvidenceError,KeyError,ValueError,OSError) as exc:
+                    review_errors.append(str(exc))
+            if observed['backtested']: backtested.add(cid)
+            requirement_id = spec.get('trial_id') or spec['comparison_id']
+            if spec.get('trial_id'):
+                current_trial = state['trials'][spec['trial_id']]
+                while current_trial.get('repair_of'):
+                    parent = state['trials'][current_trial['repair_of']]
+                    current_mandate = state['versions'][current_trial['version']]['mandate']
+                    parent_mandate = state['versions'][parent['version']]['mandate']
+                    if (candidate_identity(current_trial['experiment']) != candidate_identity(parent['experiment']) or
+                            current_trial['window'] != parent['window'] or current_trial.get('controls') != parent.get('controls') or
+                            any(current_mandate[k] != parent_mandate[k] for k in ('benchmarks','execution','constraints'))):
+                        break
+                    requirement_id = parent['trial_id']; current_trial = parent
+            rows.append({'trial_id': spec.get('trial_id'), 'comparison_id': spec.get('comparison_id'),
+                         'requirement_id': requirement_id,
+                         'campaign_id': spec.get('campaign_id'), 'item_id': spec.get('item_id'),
+                         'candidate_id': cid, 'name': spec['name'],
+                         'backtested': observed['backtested'], 'comparable': valid,
+                         'economic_review': is_reviewed, 'missing_roles': observed['missing_roles'],
+                         **({'period_accounts':{role:{'opening_cash_start':a['opening_cash_start'],
+                                'calendar_sha256':a['periods']['continuous']['calendar_sha256']}
+                             for role,a in observed['period_analysis'].items()}}
+                            if 'period_analysis' in observed else {}),
+                         'errors': observed['errors']+review_errors, 'cohorts': observed['cohorts'],
+                         'comparisons': observed['comparisons']})
+        except (EvidenceError, KeyError, ValueError, OSError) as exc:
+            if scope_ids is None or spec.get('candidate_id') in scope_ids:
+                raise
+            # Failed historical inspection remains visible; a later goal does
+            # not certify it or silently drop its original account inventory.
+            known_result = any(d.get('comparison_id') == spec['comparison_id'] and d.get('result_ref')
+                               for d in body['deliveries'])
+            if known_result:
+                backtested.add(spec['candidate_id'])
+            rows.append({'trial_id':spec.get('trial_id'), 'comparison_id':spec['comparison_id'],
+                         'requirement_id':spec.get('trial_id') or spec['comparison_id'],
+                         'campaign_id':spec.get('campaign_id'), 'item_id':spec.get('item_id'),
+                         'candidate_id':spec['candidate_id'], 'name':spec['name'],
+                         'backtested':bool(known_result), 'comparable':False, 'economic_review':False,
+                         'missing_roles':list(spec['accounts']), 'cohorts':{}, 'comparisons':{},
+                         'errors':[{'reason':str(exc), 'status':'deferred_scope_history_inspection_failed'}]})
     # All backtested attempts of a repeated candidate must be explained, not only its best attempt.
     # A successful fenced retry repairs its original comparison. Separate
     # cohorts still each need a complete result; every attempt needs a review.
@@ -423,7 +455,8 @@ def progress(body, state, workspace, *, store=None):
     for key,t in state['trials'].items():
         if t.get('planned_at','') >= body['started_at'] and t.get('experiment') and key not in known_trials:
             if t.get('evaluation_ref') or t.get('outcome',{}).get('finding',{}).get('development_accounts',0):
-                incomplete_campaigns.append({'trial_id':key,'reason':'economic result has no registered comparison'})
+                incomplete_campaigns.append({'trial_id':key,'reason':'economic result has no registered comparison',
+                    **({'candidate_id':candidate_identity(t['experiment'])} if scope_ids is not None else {})})
     repair_successors = {}
     for repair in body.get('campaign_repairs', []):
         from .campaign_delivery import validate_repair
@@ -452,10 +485,33 @@ def progress(body, state, workspace, *, store=None):
                            row.get('item_id') == item['item_id'] and row['comparable'] for row in rows)
             if not native and not repaired and linked.get(item['item_id']) not in known_trials:
                 incomplete_campaigns.append({'campaign_item':item['item_id'],
-                    'reason':'campaign item lacks a frozen native workload and actual Base comparison'})
+                    'reason':'campaign item lacks a frozen native workload and actual Base comparison',
+                    **({'candidate_id':candidate_identity(item)} if scope_ids is not None else {})})
     contract = body.get('completion_contract') or COMPLETION_CONTRACT
     ready = (len(completed) >= contract['minimum_candidates'] and bool(backtested) and
              reviewed == backtested and not incomplete_campaigns)
+    full_task_history = None
+    if scope_ids is not None:
+        full_task_history = {'N':len(completed), 'M':len(backtested), 'R':len(reviewed),
+                             'research_ready':ready and not any(
+                                 isinstance(e,dict) and e.get('status') == 'deferred_scope_history_inspection_failed'
+                                 for r in rows for e in r['errors']),
+                             'unbound_results':incomplete_campaigns,
+                             'candidate_errors':[{'comparison_id':r['comparison_id'], 'errors':r['errors']}
+                                                 for r in rows if r['errors']]}
+        selected = set(scope_ids)
+        original_ids = {s['comparison_id']:s['candidate_id'] for s in body.get('comparisons', [])}
+        current_rows = [{**r, 'candidate_id':original_ids[r['comparison_id']]} for r in rows
+                        if original_ids[r['comparison_id']] in selected]
+        backtested = {r['candidate_id'] for r in current_rows if r['backtested']}
+        completed = {cid for cid in backtested if all(
+            any(r['comparable'] for r in current_rows if r['candidate_id'] == cid and r['requirement_id'] == requirement)
+            for requirement in {r['requirement_id'] for r in current_rows if r['candidate_id'] == cid})}
+        reviewed = {cid for cid in backtested if all(r['economic_review'] for r in current_rows
+                                                    if r['candidate_id'] == cid and r['backtested'])}
+        incomplete_campaigns = [r for r in incomplete_campaigns if r['candidate_id'] in selected]
+        ready = (len(completed) >= contract['minimum_candidates'] and bool(backtested) and
+                 reviewed == backtested and not incomplete_campaigns)
     from .reference_delivery import progress as reference_progress
     matrix, matrix_refs = reference_progress(body, state, workspace, store=store)
     evidence.extend(matrix_refs)
@@ -470,4 +526,6 @@ def progress(body, state, workspace, *, store=None):
             'ready':ready and matrix['ready'] and periods['ready'],
             'period_coverage_ready':periods['ready'], 'period_coverage':periods,
             'candidates':rows, 'unbound_results':incomplete_campaigns,
+            **({'full_task_history':full_task_history, 'period_scope_ref':body['period_scope_ref']}
+               if full_task_history is not None else {}),
             'evidence_refs':evidence}

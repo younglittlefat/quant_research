@@ -158,12 +158,64 @@ def definition_bindings(body, plan, workspace):
     return aliases, refs
 
 
-def supplement_admission(designs, body, workspace):
+def load_scope(body, plan, workspace):
+    """A separately authorized subset never changes the original frozen plan."""
+    ref = body.get('period_scope_ref')
+    if not ref:
+        return None, []
+    scope = read_json(verify_ref(ref, workspace))
+    require(set(scope) == {'schema', 'lane', 'run_id', 'started_at', 'period_plan_ref',
+                          'authorization_ref', 'native_manifest_ref', 'reason'} and
+            scope['schema'] == 'native_period_scope_v1' and scope['reason'],
+            'native period scope has unknown overrides or missing evidence')
+    require(all(scope[k] == body[k] for k in ('lane', 'run_id', 'started_at', 'period_plan_ref')),
+            'native period scope belongs to another task or frozen plan')
+    authorization = read_json(verify_ref(scope['authorization_ref'], workspace))
+    require(authorization.get('schema') == 'native_period_scope_authorization_v1' and
+            authorization.get('native_manifest_ref') == scope['native_manifest_ref'] and
+            authorization.get('reason') and authorization.get('evidence_refs'),
+            'native period scope requires exact manifest authorization')
+    manifest = read_json(verify_ref(scope['native_manifest_ref'], workspace))
+    require(manifest.get('schema') == 'read_only_native_scope_mapping_v1' and
+            manifest.get('checks_mismatched') == 0 and manifest.get('entry_snapshot_scope'),
+            'native period scope requires the complete original identity manifest')
+    members = manifest.get('members', [])
+    identities = {(m['lane'], m['candidate_id']) for m in members}
+    counts = {lane:sum(m['lane'] == lane for m in members) for lane in
+              ('adaptive_etf_rotation', 'bank_fire_cashflow', 'trend_following',
+               'equity_market_neutral', 'financial_sector_tactical_allocation')}
+    require(len(identities) == len(members) == manifest.get('definition_count') ==
+            authorization.get('definition_count') and sum(counts.values()) == len(members) and
+            counts == authorization.get('lane_counts') and all(counts.values()) and
+            manifest.get('period_cells') == len(members)*8 and
+            all(m.get('kind') in ('frozen_central_identity', 'source_rejected_native_definition')
+                for m in members), 'native period scope manifest is incomplete or contains foreign definitions')
+    ids = [m['candidate_id'] for m in members if m['lane'] == body['lane']]
+    require(ids and set(ids) <= set(plan['strategy_ids']) and len(cohorts(plan)) == 8,
+            'native period scope differs from original identities or eight cohorts')
+    refs = [ref, scope['authorization_ref'], scope['native_manifest_ref'], *authorization['evidence_refs']]
+    for item in authorization['evidence_refs']:
+        verify_ref(item, workspace)
+    return ids, refs
+
+
+def scope_admission(candidate_ids, body, workspace, *, loaded_plan=None):
+    if not body.get('period_scope_ref'):
+        return
+    plan = loaded_plan if loaded_plan is not None else load_plan(
+        body['period_plan_ref'], workspace, lane=body['lane'], started_at=body['started_at'])[0]
+    ids, _ = load_scope(body, plan, workspace)
+    require(set(candidate_ids) <= set(ids), 'economic attempt outside the current native period scope')
+
+
+def supplement_admission(designs, body, workspace, *, execution=True):
     """Admit an exact archived definition for supplementation, never reopen its merits."""
     from .delivery import candidate_identity
     require(body.get('scope') == 'historical_supplement' and body.get('period_plan_ref'),
             'archived definition replay needs a frozen historical supplement task')
     plan, _ = load_plan(body['period_plan_ref'], workspace, lane=body['lane'], started_at=body['started_at'])
+    if execution:
+        scope_admission([candidate_identity(design) for design in designs], body, workspace, loaded_plan=plan)
     inventory = read_json(verify_ref(plan['historical_inventory_ref'], workspace))
     entries = {r['candidate_id']:r for r in inventory['strategies']}
     aliases, _ = definition_bindings(body, plan, workspace)
@@ -226,7 +278,7 @@ def implementation_constraints(mandate, body, candidate_id, workspace, *, experi
     if experiment is not None:
         require(canonical_hash(experiment) == canonical_hash(original),
                 'historical scope cannot authorize a modified experiment')
-    supplement_admission([original], body, workspace)
+    supplement_admission([original], body, workspace, execution=False)
     return {**mandate['constraints'], **row['constraints']}
 
 
@@ -292,6 +344,35 @@ def _fire_tax_projection(tables):
     return pd.Series(amounts.to_numpy(), index=dates), None
 
 
+def _weight_claim_pnl(tables, dates):
+    """Attribute saved segregated CNY rights by original symbol, not spendable cash."""
+    daily = tables['daily_equity'].copy()
+    claims = tables.get('segregated_cash_rights')
+    if 'segregated_claim_cny' not in daily and claims is None:
+        return pd.DataFrame(index=dates)
+    require(claims is not None and 'segregated_claim_cny' in daily,
+            'weight-account segregated claim bridge missing')
+    require({'trade_date', 'event_id', 'old_symbol', 'amount_cny'} <= set(claims),
+            'weight-account segregated claim schema invalid')
+    claims = claims.copy()
+    claims['trade_date'] = pd.to_datetime(claims.trade_date, errors='coerce')
+    require(claims.trade_date.notna().all() and claims.trade_date.isin(dates).all()
+            and claims.old_symbol.notna().all() and claims.event_id.notna().all()
+            and not claims.duplicated(['trade_date', 'event_id']).any(),
+            'weight-account segregated claim keys invalid')
+    amounts = pd.to_numeric(claims.amount_cny, errors='coerce')
+    observed = pd.to_numeric(daily.segregated_claim_cny, errors='coerce')
+    require(np.isfinite(amounts).all() and np.isfinite(observed).all(),
+            'weight-account segregated claim amounts invalid')
+    claims['amount_cny'] = amounts
+    values = claims.pivot_table(index='trade_date', columns='old_symbol',
+                                values='amount_cny', aggfunc='sum').reindex(dates).fillna(0.)
+    require(np.allclose(values.sum(axis=1), observed.to_numpy(), rtol=0, atol=1e-5),
+            'weight-account segregated claim ledger differs from original daily NAV bridge')
+    values = values.loc[:, values.ne(0.).any(axis=0)]
+    return values.diff().fillna(values.iloc[0])
+
+
 def analyze(tables, identity, plan):
     """Derive all periods from daily returns/flows without executing a new account."""
     d = tables['daily_equity'].copy()
@@ -326,6 +407,9 @@ def analyze(tables, identity, plan):
         pnl=values.diff().fillna(values.iloc[0])-wide(orders,'fill_notional')-wide(orders,'cost')
         if 'noncash_transfer_cny' in holdings:
             pnl -= wide(holdings, 'noncash_transfer_cny')
+        claim_pnl = _weight_claim_pnl(tables, dates)
+        if len(claim_pnl.columns):
+            pnl = pnl.add(claim_pnl, fill_value=0.)
         nav=d.nav*identity['initial_cash'];changes=nav.diff();changes.iloc[0]=nav.iloc[0]-identity['initial_cash']
         require(np.allclose(pnl.sum(axis=1),changes,rtol=0,atol=1e-5),
                 'weight-account period attribution fails original NAV reconciliation')
@@ -419,6 +503,21 @@ def analyze(tables, identity, plan):
 
 
 def progress(body, specs, rows, workspace, *, loaded_plan=None):
+    if not body.get('period_scope_ref'):
+        return _progress(body, specs, rows, workspace, loaded_plan=loaded_plan)
+    full, refs = _progress(body, specs, rows, workspace, loaded_plan=loaded_plan)
+    try:
+        loaded = loaded_plan if loaded_plan is not None else load_plan(
+            body['period_plan_ref'], workspace, lane=body['lane'], started_at=body['started_at'])
+        ids, scope_refs = load_scope(body, loaded[0], workspace)
+        current, _ = _progress(body, specs, rows, workspace, loaded_plan=loaded, selected_ids=ids)
+    except (EvidenceError, KeyError, ValueError, OSError) as exc:
+        return {'required':True, 'ready':False, 'errors':[str(exc)], 'full_plan_coverage':full}, refs
+    return {**current, 'period_scope_ref':body['period_scope_ref'],
+            'full_plan_coverage':full}, [*refs, *scope_refs]
+
+
+def _progress(body, specs, rows, workspace, *, loaded_plan=None, selected_ids=None):
     policy = body.get('period_coverage_policy')
     if policy is None:
         return {'required':False, 'ready':True, 'status':'frozen_legacy_task'}, []
@@ -433,7 +532,8 @@ def progress(body, specs, rows, workspace, *, loaded_plan=None):
     except (EvidenceError, KeyError, ValueError, OSError) as exc:
         return {'required':True, 'ready':False, 'errors':[str(exc)]}, []
     expected = cohorts(plan); by_id = {s['comparison_id']:s for s in specs}
-    strategy_ids = plan.get('strategy_ids') or sorted({s['candidate_id'] for s in specs})
+    strategy_ids = (selected_ids if selected_ids is not None else
+                    plan.get('strategy_ids') or sorted({s['candidate_id'] for s in specs}))
     if body.get('scope') == 'historical_supplement' and not plan.get('historical_inventory_ref'):
         return {'required':True, 'ready':False, 'errors':['missing complete historical inventory']}, refs
     covered = {}; errors = []; signatures = {}
@@ -444,6 +544,8 @@ def progress(body, specs, rows, workspace, *, loaded_plan=None):
         cid = spec['candidate_id']
         original_id = aliases[cid]['inventory_candidate_id'] if cid in aliases else cid
         if original_id not in strategy_ids:
+            if selected_ids is not None:
+                continue
             errors.append({'candidate':original_id,'reason':'strategy absent from frozen period inventory'})
             continue
         if not row['comparable'] or not row['economic_review']: continue

@@ -6,7 +6,7 @@ from .contracts import require
 from ..core.experiment import canonical_hash
 
 
-def prepare_check(adapter, targets, details, sessions, constraints, *, historical_admission=None):
+def prepare_check(adapter, targets, details, sessions, constraints, *, historical_admission=None, historical_inactive_rule=None):
     """Check the actual frozen targets; the provider declares its economic start."""
     from ..runner import frame_identity
     declaration = details.get('implementation')
@@ -28,6 +28,11 @@ def prepare_check(adapter, targets, details, sessions, constraints, *, historica
         modes = declaration['participation']
         require(isinstance(modes, dict) and set(modes) == set(codes) and
                 all(v in ('holding', 'new_trade') for v in modes.values()), 'invalid participation modes')
+    if historical_inactive_rule is not None:
+        require(declaration['signal_start'] is None, 'inactive evidence requires null rule start')
+        return _prepare_inactive_supplement(adapter, targets, details, sessions, constraints,
+                                            historical_admission, historical_inactive_rule)
+    require(declaration['signal_start'] is not None, 'ordinary candidate cannot have null rule start')
     calendar = pd.DatetimeIndex(sessions)
     decision_calendar = calendar
     prior_signal = None
@@ -38,12 +43,28 @@ def prepare_check(adapter, targets, details, sessions, constraints, *, historica
         require(market.is_unique and market.is_monotonic_increasing and calendar[0] in market,
                 'pre-calendar signal needs admitted market calendar')
         first = market.get_loc(calendar[0])
-        require(first > 0 and start == market[first-1] and
-                calendar.equals(market[first:first+len(calendar)]),
-                'implementation start is not the adjacent prior market session')
-        decision_calendar = pd.DatetimeIndex([start]).append(calendar)
+        require(first > 0 and calendar.equals(market[first:first+len(calendar)]),
+                'implementation start needs the complete admitted market calendar')
+        two_prior = details.get('pre_calendar_execution_delay') == 2
+        if two_prior:
+            require(adapter.lane == 'bank_fire_cashflow' and first >= 2 and start == market[first-2] and
+                    any(job[3] == 2 for job in getattr(adapter, 'account_jobs', [])) and
+                    isinstance(historical_admission, dict) and
+                    historical_admission.get('schema') == 'archived_definition_supplement_v1' and
+                    historical_admission.get('status') == 'descriptive_supplement_only' and
+                    historical_admission.get('deployment_allowed') is False and
+                    historical_admission.get('definitions') and historical_admission.get('period_plan_ref') and
+                    historical_admission.get('historical_inventory_ref'),
+                    'two-prior signal needs explicit historical FIRE T+2 evidence')
+            decision_calendar = market[first-2:first].append(calendar)
+        else:
+            require(start == market[first-1], 'implementation start is not the adjacent prior market session')
+            decision_calendar = pd.DatetimeIndex([start]).append(calendar)
         prior_signal = {'date': str(start.date()),
                         'market_calendar_sha256': canonical_hash([str(d.date()) for d in market])}
+        if two_prior:
+            prior_signal['preceding_sessions'] = [str(d.date()) for d in market[first-2:first]]
+            prior_signal['historical_admission'] = historical_admission
     wide = targets.pivot(index='formation_date', columns='ts_code', values='target_weight').fillna(0.) if 'formation_date' in targets else targets
     wide = wide.copy(); wide.index = pd.to_datetime(wide.index)
     if prior_signal is not None:
@@ -143,6 +164,8 @@ def prepare_check(adapter, targets, details, sessions, constraints, *, historica
 
 def inspect_participation(tables, check, delay):
     """Use each engine's own tables and signed quantities; exclude Base warmup."""
+    if check.get('historical_inactive_rule') is not None:
+        return _inspect_inactive_supplement(tables, check, delay)
     if check['declaration'].get('version') == 3:
         from .stateful_implementation import inspect_stateful_participation
         return inspect_stateful_participation(tables, check, delay)
@@ -186,7 +209,9 @@ def _inspect_declared_participation(tables, check, delay):
     require(check.get('schema') == 2 and isinstance(delay, int) and delay >= 1, 'invalid participation version/delay')
     start = pd.Timestamp(declaration['signal_start'])
     calendar = pd.DatetimeIndex(tables['daily_equity'].trade_date)
-    future = calendar[calendar > start]
+    preceding = check.get('pre_calendar_signal', {}).get('preceding_sessions')
+    alignment = pd.DatetimeIndex(preceding).append(calendar) if preceding else calendar
+    future = alignment[alignment > start]
     execution = future[delay-1] if len(future) >= delay else None
     layout = next((v for v in (
         ('holding_ledger','shares','order_ledger','filled_shares','signal_date'),
@@ -208,7 +233,7 @@ def _inspect_declared_participation(tables, check, delay):
         if len(calendar) and start < calendar[0]:
             require(check.get('pre_calendar_signal', {}).get('date') == str(start.date()),
                     'pre-calendar participation lacks frozen signal evidence')
-            alignment = pd.DatetimeIndex([start]).append(calendar)
+            alignment = pd.DatetimeIndex(preceding or [start]).append(calendar)
         effective = intended.reindex(alignment).ffill().shift(delay).reindex(calendar).fillna(0.)
         active_dates = calendar[(calendar >= (execution if execution is not None else pd.Timestamp.max)) & effective.gt(0)]
         held = holdings[holdings.ts_code.eq(code) & holdings[qty].gt(0) & pd.to_datetime(holdings.trade_date).isin(active_dates)]
@@ -236,3 +261,240 @@ def _observe_historical_absence(row, code, check, new_buys):
         # Conversely, a new buy despite an identically zero target is an error.
         row.update(passed=len(new_buys) == 0, original_requirement_passed=False,
                    new_signal_buys=len(new_buys), observation='no_positive_target_in_this_period')
+
+
+def _prepare_inactive_supplement(adapter, targets, details, sessions, constraints,
+                                 admission, evidence):
+    """Finite C889 representation; never an ordinary implementation pass."""
+    import json
+    from .contracts import verify_ref
+    from ..runner import frame_identity
+    require(isinstance(evidence, dict) and isinstance(admission, dict),
+            'inactive rule needs explicit historical evidence')
+    require(admission.get('schema') == 'archived_definition_supplement_v1' and
+            admission.get('status') == 'descriptive_supplement_only' and
+            admission.get('deployment_allowed') is False and admission.get('period_plan_ref') and
+            admission.get('historical_inventory_ref'), 'inactive rule needs archived-definition admission')
+    for name, sha in (
+        ('policy_ref', '7bf4b1d65c7c821ae7d558d9981ab18902954ce0e98a81e0b78e9a6102d078bc'),
+        ('source_map_ref', '85d235b2566f54bd60a5f1bc659b513178a28b1cb1a58f5781c80836348e33a4')):
+        require(evidence.get(name, {}).get('sha256') == sha, 'inactive rule frozen reference differs')
+    workspace = evidence['workspace']
+    policy = json.loads(verify_ref(evidence['policy_ref'], workspace).read_text(encoding='utf-8'))
+    source_map = json.loads(verify_ref(evidence['source_map_ref'], workspace).read_text(encoding='utf-8'))
+    item, cid, role = evidence['item_id'], evidence['candidate_id'], evidence['role']
+    require(adapter.lane == 'adaptive_etf_rotation' and item in policy['items'] and
+            evidence.get('cohort') == 'cash_start_2020' and role in ('candidate', 'matched') and
+            admission.get('definitions', {}).get(item) == cid,
+            'inactive rule leaves exact five-definition 2020 scope')
+    cell = next((r for r in source_map['cells'] if r['item_id'] == item and
+                 r['cohort'] == 'cash_start_2020' and r['candidate_id'] == cid), None)
+    require(cell is not None, 'inactive definition lacks frozen source mapping')
+    original = cell['roles'][role]['required_original_declaration_context_NOT_new_scope_admission']
+    declaration = details['implementation']
+    require(declaration == {**original, 'signal_start': None},
+            'inactive rule changes required instruments or participation')
+    require(evidence.get('initial_cash') == policy['initial_cash'] == 50000 and
+            evidence.get('initial_positions') == policy['initial_positions'] == {},
+            'inactive rule must start with original empty 50000-CNY account')
+    calendar = pd.DatetimeIndex(sessions)
+    require(calendar.is_unique and calendar.is_monotonic_increasing and calendar.notna().all() and
+            len(calendar) > 200 and str(calendar[0].date()) == '2020-01-02' and
+            str(calendar[-1].date()) == '2020-12-31', 'inactive rule lacks full 2020 calendar')
+    base = evidence['base_prepared']
+    require(base['provider'] == evidence['mandate']['benchmarks'][evidence['mandate']['target']] and
+            pd.DatetimeIndex(base['sessions']).equals(calendar) and
+            base['initial_cash'] == 50000 and base['initial_positions'] == {},
+            'inactive fallback is not the actual same-cohort true Base')
+    try:
+        pd.testing.assert_frame_equal(targets, base['targets'], check_exact=True)
+    except AssertionError as exc:
+        require(False, 'inactive candidate differs from complete true Base targets', difference=str(exc))
+    require(pd.DatetimeIndex(details['decisions']).equals(calendar),
+            'inactive execution decisions differ from preserved Base calendar')
+    receipt = details['receipt']
+    require(isinstance(receipt, pd.DataFrame) and {'formation_date', 'risk_ready'} <= set(receipt) and
+            pd.DatetimeIndex(receipt.formation_date).equals(calendar),
+            'inactive rule lacks entire original risk receipt')
+    flags = receipt.risk_ready
+    require(flags.dtype == bool and flags.notna().all() and not flags.any(),
+            'inactive rule has missing or active original risk receipt')
+    values = targets.to_numpy(dtype=float)
+    require(pd.DatetimeIndex(targets.index).equals(calendar) and np.isfinite(values).all() and
+            (values >= 0).all() and (targets.sum(axis=1) <= constraints['max_gross']+1e-9).all() and
+            set(targets.columns) <= set(constraints['assets']) and
+            set(declaration['required_instruments']) <= set(targets.columns),
+            'inactive targets leave actual calendar, assets or gross constraint')
+    binding = _c889_generated_binding(targets, details, evidence)
+    refs = {k: evidence[k] for k in ('policy_ref', 'source_map_ref')}
+    return {'schema': 2, 'status': 'descriptive_not_activated', 'declaration': declaration,
+            'constraints_sha256': canonical_hash(constraints), 'targets_sha256': frame_identity(targets),
+            'receipt_sha256': frame_identity(receipt),
+            'decision_dates': [str(d.date()) for d in calendar],
+            'calendar_sha256': canonical_hash([str(d.date()) for d in calendar]),
+            'historical_inactive_rule': {'admission': admission, **refs, **binding, 'item_id': item,
+                'candidate_id': cid, 'cohort': 'cash_start_2020', 'role': role,
+                'actual_rule_formations': int(flags.sum()), 'rule_formation_dates': [],
+                'first_rule_signal_date': None, 'original_requirement_passed': False,
+                'original_rule_implementation_passed': False,
+                'ordinary_new_candidate_admission': False, 'scientific_qualification': False,
+                'initial_cash': 50000, 'initial_positions': {},
+                'declaration_sha256': canonical_hash(declaration),
+                'base_provider_sha256': canonical_hash(base['provider']),
+                'base_targets_sha256': frame_identity(base['targets']),
+                'original_source_inputs': cell['roles'][role]['original_source_inputs']},
+            'scope': 'Descriptive inactive archived rule; Base decisions/fills are not rule formations.'}
+
+
+def _inspect_inactive_supplement(tables, check, delay):
+    """Observe empty start separately; native financial audit remains mandatory."""
+    proof = check['historical_inactive_rule']
+    require(check.get('schema') == 2 and check.get('status') == 'descriptive_not_activated' and
+            check['declaration']['signal_start'] is None and
+            proof['actual_rule_formations'] == 0 and proof['rule_formation_dates'] == [] and
+            proof['original_requirement_passed'] is False and
+            proof['ordinary_new_candidate_admission'] is False and
+            proof['scientific_qualification'] is False and isinstance(delay, int) and delay >= 1,
+            'invalid inactive implementation observation')
+    require(canonical_hash(check['declaration']) == proof['declaration_sha256'],
+            'inactive required declaration changed')
+    daily, holdings, orders = (tables[k] for k in ('daily_equity', 'holding_ledger', 'order_ledger'))
+    calendar = pd.DatetimeIndex(daily.trade_date)
+    require(calendar.is_unique and calendar.is_monotonic_increasing and
+            canonical_hash([str(d.date()) for d in calendar]) == check['calendar_sha256'],
+            'inactive account calendar differs')
+    first = daily.iloc[0]
+    require(first.open_nav_cny == proof['initial_cash'] and
+            first.cash_available_at_open_cny == proof['initial_cash'] and first.receivable_cny == 0,
+            'inactive account does not start with empty cash-only wealth')
+    if len(holdings):
+        require({'trade_date', 'shares'} <= set(holdings) and
+                not holdings.loc[pd.to_datetime(holdings.trade_date).eq(calendar[0]), 'shares'].ne(0).any(),
+                'inactive account has first-session shares')
+    if len(orders):
+        require({'trade_date', 'filled_shares'} <= set(orders) and
+                not orders.loc[pd.to_datetime(orders.trade_date).eq(calendar[0]), 'filled_shares'].ne(0).any(),
+                'inactive account has first-session fills')
+    return {'status': 'descriptive_not_activated', 'check_sha256': canonical_hash(check),
+            'first_execution': None, 'new_rule_fills': 0, 'actual_rule_formations': 0,
+            'base_execution_fills': int(orders.filled_shares.ne(0).sum()) if len(orders) else 0,
+            'required_instruments': {c: {'mode': check['declaration']['participation'][c],
+                'original_requirement_passed': False} for c in check['declaration']['required_instruments']},
+            'ordinary_new_candidate_admission': False, 'scientific_qualification': False,
+            'scope': 'Inactive archived rule only; full native financial audit is separate and unchanged.'}
+
+
+def _c889_same_ref(left, right, workspace):
+    from .contracts import verify_ref
+    a, b = verify_ref(left, workspace), verify_ref(right, workspace)
+    for value, path in ((left, a), (right, b)):
+        require('bytes' not in value or value['bytes'] == path.stat().st_size, 'reference optional bytes differ')
+    return left['sha256'] == right['sha256'] and a.resolve() == b.resolve()
+
+
+def _c889_generated_binding(targets, details, evidence):
+    """Bind the actual twenty saved generate products, not fixture flags."""
+    from .contracts import verify_ref
+    import json
+    workspace = evidence['workspace']
+    require(evidence['base_preparation_ref']['sha256'] ==
+            '34dbe2482ce588c41983b1659eb8eee688322e8fdecc6b2bf49f9fe247cc6e13' and
+            evidence['generated_inputs_ref']['sha256'] ==
+            'e62ba98ab9305a0537b47919e2c7087138dc0ed3a87c027da35dfb7f0bf3460e',
+            'inactive representation is not actual C966/C967 2020 input')
+    generated = json.loads(verify_ref(evidence['generated_inputs_ref'], workspace).read_text(encoding='utf-8'))
+    require(_c889_same_ref(generated['base_preparation_ref'], evidence['base_preparation_ref'], workspace) and
+            generated['cohort'] == 'cash_start_2020', 'generated Base association differs')
+    rows = [r for r in generated['providers'] if r['item_id'] == evidence['item_id'] and
+            r['role'] == evidence['role'] and r['cohort'] == 'cash_start_2020']
+    require(len(rows) == 1, 'generated role association is not exact')
+    row = rows[0]
+    saved = pd.read_parquet(verify_ref(row['target_ref'], workspace)).set_index('formation_date')
+    require(set(saved) <= set(targets), 'saved generated asset is missing')
+    pd.testing.assert_frame_equal(targets, saved.reindex(columns=targets.columns, fill_value=0.), check_exact=True)
+    receipt = pd.read_parquet(verify_ref(row['receipt_ref'], workspace))
+    require('source_qualified' not in receipt, 'unexpected saved source flag')
+    receipt['source_qualified'] = 1  # Existing PeriodAER carrier annotation; not a scientific pass.
+    pd.testing.assert_frame_equal(details['receipt'], receipt, check_exact=True)
+    saved_details = json.loads(verify_ref(row['details_ref'], workspace).read_text(encoding='utf-8'))
+    require(details['implementation'] == saved_details['implementation'] and
+            pd.DatetimeIndex(details['decisions']).equals(pd.DatetimeIndex(saved_details['decisions'])) and
+            details['original_entrypoint_ref'] == saved_details['original_entrypoint_ref'] and
+            details['original_source_inputs'] == saved_details['original_source_inputs'],
+            'generated original declaration, decisions or sources differ')
+    return {'base_preparation_ref': evidence['base_preparation_ref'],
+            'generated_inputs_ref': evidence['generated_inputs_ref'], 'generated_role_refs': row,
+            'execution_columns': list(targets.columns)}
+
+
+def inactive_observation_matches(prepared, observed):
+    """A distinct observation, never generic permission for status != passed."""
+    proof = prepared.get('historical_inactive_rule', {})
+    return (prepared.get('schema') == 2 and prepared.get('status') == 'descriptive_not_activated' and
+        prepared.get('declaration', {}).get('signal_start', 'absent') is None and
+        proof.get('cohort') == 'cash_start_2020' and proof.get('actual_rule_formations') == 0 and
+        proof.get('original_requirement_passed') is False and
+        proof.get('original_rule_implementation_passed') is False and
+        proof.get('ordinary_new_candidate_admission') is False and proof.get('scientific_qualification') is False and
+        bool(proof.get('generated_role_refs')) and observed.get('status') == 'descriptive_not_activated' and
+        observed.get('check_sha256') == canonical_hash(prepared) and
+        observed.get('actual_rule_formations') == observed.get('new_rule_fills') == 0 and
+        observed.get('ordinary_new_candidate_admission') is False and observed.get('scientific_qualification') is False)
+
+
+def validate_inactive_inventory(check, spec, body, mandate, workspace):
+    """Retain the original archived-definition contract and exact Source target."""
+    import json
+    from .contracts import verify_ref
+    from .period_coverage import supplement_admission
+    require(body.get('scope') == 'historical_supplement' and spec.get('kind') == 'campaign',
+            'inactive rule cannot enter ordinary research')
+    require(check.get('status') == 'descriptive_not_activated' and check.get('schema') == 2,
+            'inactive evidence is not an ordinary implementation pass')
+    proof = check['historical_inactive_rule']
+    plan = json.loads(verify_ref(spec['plan_ref'], workspace).read_text(encoding='utf-8'))
+    original = next(e for e in plan['experiments'] if e['item_id'] == spec['item_id'])
+    admission = supplement_admission([original], body, workspace)
+    require(plan.get('comparison_protocol') == 'descriptive_comparison_v1' and
+            proof['admission'] == plan.get('historical_supplement') == admission and
+            admission['definitions'][spec['item_id']] == spec['candidate_id'] == proof['candidate_id'] and
+            proof['item_id'] == spec['item_id'] and proof['cohort'] == 'cash_start_2020' and
+            spec['window'] == {'start': '2020-01-02', 'end': '2020-12-31'} and
+            proof['base_provider_sha256'] == canonical_hash(mandate['benchmarks'][mandate['target']]),
+            'inactive rule differs from frozen admission or actual true Base provider')
+    require(proof['policy_ref']['sha256'] == '7bf4b1d65c7c821ae7d558d9981ab18902954ce0e98a81e0b78e9a6102d078bc' and
+            proof['source_map_ref']['sha256'] == '85d235b2566f54bd60a5f1bc659b513178a28b1cb1a58f5781c80836348e33a4',
+            'inactive frozen policy/source map differs')
+    policy = json.loads(verify_ref(proof['policy_ref'], workspace).read_text(encoding='utf-8'))
+    source_map = json.loads(verify_ref(proof['source_map_ref'], workspace).read_text(encoding='utf-8'))
+    require(spec['item_id'] in policy['items'] and proof['role'] in ('candidate', 'matched') and
+            proof['initial_cash'] == spec['initial_cash'] == 50000 and proof['initial_positions'] == {} and
+            proof['actual_rule_formations'] == 0 and proof['rule_formation_dates'] == [] and
+            proof['first_rule_signal_date'] is None and proof['original_requirement_passed'] is False and
+            proof['original_rule_implementation_passed'] is False and
+            proof['ordinary_new_candidate_admission'] is False and proof['scientific_qualification'] is False,
+            'inactive scope/empty capital/zero event distinction differs')
+    cell = next(r for r in source_map['cells'] if r['item_id'] == spec['item_id'] and r['cohort'] == 'cash_start_2020')
+    original_decl = cell['roles'][proof['role']]['required_original_declaration_context_NOT_new_scope_admission']
+    require(check['declaration'] == {**original_decl, 'signal_start': None} and
+            proof['declaration_sha256'] == canonical_hash(check['declaration']) and
+            check['targets_sha256'] == proof['base_targets_sha256'], 'required declaration or full Base equality differs')
+    # Re-read the exact saved target/receipt binding, retaining complete input fields.
+    from ..runner import frame_identity
+    generated = json.loads(verify_ref(proof['generated_inputs_ref'], workspace).read_text(encoding='utf-8'))
+    require(proof['generated_inputs_ref']['sha256'] == 'e62ba98ab9305a0537b47919e2c7087138dc0ed3a87c027da35dfb7f0bf3460e' and
+            proof['base_preparation_ref']['sha256'] == '34dbe2482ce588c41983b1659eb8eee688322e8fdecc6b2bf49f9fe247cc6e13' and
+            _c889_same_ref(generated['base_preparation_ref'], proof['base_preparation_ref'], workspace) and
+            proof['generated_role_refs'] in generated['providers'], 'actual generated source binding differs')
+    verify_ref(proof['base_preparation_ref'], workspace)
+    row = proof['generated_role_refs']
+    require(row['item_id'] == spec['item_id'] and row['role'] == proof['role'] and row['cohort'] == 'cash_start_2020',
+            'generated role leaves admitted scope')
+    target = pd.read_parquet(verify_ref(row['target_ref'], workspace)).set_index('formation_date')
+    receipt = pd.read_parquet(verify_ref(row['receipt_ref'], workspace)); receipt['source_qualified'] = 1
+    require(receipt.risk_ready.dtype == bool and not receipt.risk_ready.any() and
+            frame_identity(target.reindex(columns=proof['execution_columns'], fill_value=0.)) == check['targets_sha256'] and
+            frame_identity(receipt) == check['receipt_sha256'], 'saved generated target/receipt differs from account identity')
+    details = json.loads(verify_ref(row['details_ref'], workspace).read_text(encoding='utf-8'))
+    require(details['implementation'] == check['declaration'] and
+            details['original_source_inputs'] == proof['original_source_inputs'], 'saved original details differ')
