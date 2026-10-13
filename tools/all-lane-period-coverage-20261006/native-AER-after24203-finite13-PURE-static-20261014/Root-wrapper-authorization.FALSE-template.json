@@ -1,0 +1,27 @@
+{
+  "new_Source_or_money_authorized": false,
+  "actual_Root_source_value_review_and_adoption": false,
+  "financial_calls_authorized": false,
+  "actual_source_value_archive_ref": null,
+  "actual_source_value_result_ref": null,
+  "selection_ref": {
+    "path": "D:\\git\\quant-research-period-history-scopes-20261006\\reports\\all-lane-period-coverage-20261006\\native-AER-after24203-finite13-PURE-static-20261014\\selection.json",
+    "sha256": "ac0b15273b6f195f1404be80682ab5e6d2c2061d29bc130ef94c556af2364626",
+    "bytes": 375684
+  },
+  "actual_Root_wrapper_review_and_authorization": false,
+  "status": "default_STOP_pending_actual_Root_wrapper_read",
+  "Root_PURE_authorization_ref": null,
+  "Source_changes_authorized": false,
+  "source_output_directory": null,
+  "authorized_stages": [],
+  "schema": "Root_AER_after24203_associated_source_and_PURE_wrapper_v1",
+  "actual_fresh_input_link_ref": null,
+  "wrapper_ref": {
+    "path": "D:\\git\\quant-research-period-history-scopes-20261006\\tools\\all-lane-period-coverage-20261006\\native-AER-after24203-finite13-PURE-static-20261014\\parent_after24203_source_and_PURE_wrapper.py",
+    "sha256": "a8f841ebf768988ec9addd59fc9da19d27b02d6191a40baf1a4be8d5602d178a",
+    "bytes": 18083
+  },
+  "parent_unique_Python_window_verified": false,
+  "author": null
+}
