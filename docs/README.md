@@ -4,13 +4,13 @@
 
 ## 当前规范与用法
 
-- [全lane周期覆盖与历史补证](research-period-coverage.md)：新任务收益前冻结2020年至最新可验证交易日，连续/独立年度账户及年度/滚动/阶段分析分列；全部历史策略清单含失败与未完成，旧合同和在途FIRE保护，缺口不算完成。[当前实施与验收](../reports/all-lane-period-coverage-20261006/README.md)。
-
 - [架构](architecture.md)、[数据准入](data-access.md)、[复现](reproducibility.md)。
 - [公共研究流程](../.agents/skills/continuous-lane-research/SKILL.md)、[研究任务与归档](research-efficiency-usage.md)、[持续研究操作](continuous-research-usage.md)、[存储检索](unified-storage-usage.md)、[计算复用](optimization-usage.md)。
 - [AER任务合同说明](adaptive-etf-continuous-requirement.md)、[趋势任务](trend-continuous-requirement.md)、[趋势资金](trend-capital-usage.md)、[取消内部资源硬上限](resource-limits-removed.md)。具体生效版本仍从中心取得。
 
 ## 当前工程任务
+
+[全五 lane 原生策略周期扩展](all-lane-period-coverage-requirements.md)：进行中。本阶段仅quant_research原生定义480/3840格，2026-10-14当前1780、历史bound1781，余2060。趋势Gap2024旧签名未currentaccepted及股票18rights未闭合保持，实际可验收上限1762，至少2078格尚不可验收；20趋势数据例外不计成功。75迁入定义及Backtesting恢复延后、不自动开始，原周期切片/滚动/阶段、资金、Base、科学门与全部经济复盘要求保持。AER after24101已完成首1+后6真实复盘/PUBLIC/NAS绑定；24105/2026债券144正目标受5万元/100股floor均0，参与失败保留，不计数据例外，AER242-01/2025已真实经济审读、Root采用及PUBLIC/NAS绑定再+1；242-01/2026九账已执行但材料恢复/复盘未complete不加分，其余未完成不提前计数。FIRE51独立工程reference已由Root经济采用且七步passed，N增量0、26角色完整比较未执行；FSTA128仍active，最后close尚未执行，中断重复readonly检查保留。三处临时回读18063文件/约1.46GiB已全SHA/当前依赖闭合后实际移D盘cleanup，删除0、同盘释放0；旧清理及未知缺失保持。[实际1780进度和新增单格原件](../reports/all-lane-period-coverage-20261006/native-progress-1780-20261014/README.md)；既有失败与清理沿[1779回执](../reports/all-lane-period-coverage-20261006/native-progress-1779-20261014/README.md)保持，不新称释放容量。
 
 [2026-10-03 自适应ETF再续十轮](../reports/aer-ten-rounds-20261002/README.md)：AER245—AER254由十位全新GPT-6.1-sol/xhigh子代理严格串行完成，50完整候选/50次比较/全部经济复盘，父核858角色与情景原账，正式替代及新认证Base0。普通15项、三景12项净年化胜Base；最高AER253-04三景3.408/2.837/3.704%，但直接控制仅5有效事件、普通功效48.929%，保留历史线索，未获替代资格。[50项三情景总表](../reports/aer-ten-rounds-20261002/comparison-overview.md)列强控制与风险。5万元、44ETF Base、生产和原科学门保持；失败、更正及未知计时保留。十task completed、无lease/pending，临时工作区已D盘保全；见[完成回执](../reports/aer-ten-rounds-20261002/completion.json)和[保全记录](../reports/aer-ten-rounds-20261002/housekeeping.json)。本批授权已履行，不自动另开第11轮。
 
