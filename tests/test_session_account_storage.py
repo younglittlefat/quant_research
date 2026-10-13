@@ -19,14 +19,14 @@ def test_clock_metadata_read_keeps_revision_and_default_still_verifies_workloads
     path = tmp_path/'session.json'
     revision = session._save(ledger, body, path)
     write_json(session._pointer(ledger, body['lane']), {'path': str(path)})
-    original = session._workload_accounts
+    original = session._workload_inventory
     calls = []
 
     def counted(spec, workspace):
         calls.append(spec['comparison_id'])
         return original(spec, workspace)
 
-    monkeypatch.setattr(session, '_workload_accounts', counted)
+    monkeypatch.setattr(session, '_workload_inventory', counted)
     metadata, _, got_revision = session.load_session(ledger, materialize_accounts=False)
     assert got_revision == revision and not calls
     assert all(metadata[k] == body[k] for k in ('run_id', 'lane', 'started_at', 'timing_path'))

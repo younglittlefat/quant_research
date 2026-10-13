@@ -4,6 +4,9 @@ This stores task identity and evidence references, not a second research state
 machine. It cannot select a strategy or authorize a lane transition.
 """
 from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
+from functools import wraps
 from datetime import datetime, timezone
 from pathlib import Path
 import json
@@ -90,8 +93,52 @@ def _pointer(ledger, lane):
 ACCOUNT_STORAGE = 'campaign_workload_accounts_v1'
 
 
-def _workload_accounts(spec, workspace):
-    workload = read_json(verify_ref(spec['workload_ref'], workspace))
+_operation_workloads = ContextVar('session_operation_workloads', default=None)
+
+
+def _workload_operation(function):
+    @wraps(function)
+    def operation(*args, **kwargs):
+        # Every PUBLIC mutation has its own verification lifetime. An outer
+        # campaign/Snapshot context never lends this operation a workload cache.
+        verified = {}
+        token = _operation_workloads.set(verified)
+        try:
+            return function(*args, **kwargs)
+        finally:
+            verified.clear()
+            _operation_workloads.reset(token)
+    return operation
+
+
+def _workload_signature(path):
+    stat = path.stat()
+    return (str(path.resolve()), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns,
+            stat.st_dev, stat.st_ino)
+
+
+def _workload_inventory(spec, workspace):
+    ref = spec['workload_ref']
+    requested = (Path(workspace)/ref['path']).resolve()
+    key = (canonical_hash(ref), str(requested), spec['campaign_id'], spec['item_id'])
+    verified = _operation_workloads.get()
+    cached = verified.get(key) if verified is not None else None
+    if cached is not None:
+        require(requested.exists() == cached['local_exists'] and
+                _workload_signature(cached['path']) == cached['signature'],
+                'immutable workload changed during session operation')
+        # load materialization and dirty callers cannot alter the frozen copy
+        # used by the later _save account/digest checks.
+        return deepcopy(cached['inventory'])
+    local_exists = requested.exists()
+    local_signature = _workload_signature(requested) if local_exists else None
+    path = verify_ref(ref, workspace)
+    before = _workload_signature(path)
+    require(not local_exists or local_signature == before,
+            'immutable workload changed during initial verification')
+    workload = read_json(path)
+    require(_workload_signature(path) == before,
+            'immutable workload changed during decoding')
     require(workload.get('plan_id') == spec['campaign_id'] and
             workload.get('item_id') == spec['item_id'], 'session account workload identity differs')
     native, bases = workload['native_accounts'], workload['base_accounts']
@@ -99,7 +146,16 @@ def _workload_accounts(spec, workspace):
     accounts = {**native, **bases}
     require(all(canonical_hash(row['identity']) == row['account_id'] for row in accounts.values()),
             'session workload account identity differs')
-    return accounts
+    inventory = (accounts, canonical_hash(accounts),
+                 {role: {'account_id': row['account_id']} for role, row in accounts.items()})
+    if verified is None:
+        return inventory
+    verified[key] = {'path':path, 'signature':before, 'local_exists':local_exists, 'inventory':inventory}
+    return deepcopy(inventory)
+
+
+def _workload_accounts(spec, workspace):
+    return _workload_inventory(spec, workspace)[0]
 
 
 def stored_session_body(body, workspace):
@@ -121,9 +177,7 @@ def stored_session_body(body, workspace):
             require('accounts_digest' not in spec, 'non-campaign accounts cannot use workload storage')
             specs.append(spec)
             continue
-        accounts = _workload_accounts(spec, workspace)
-        ids = {role: {'account_id': row['account_id']} for role, row in accounts.items()}
-        digest = canonical_hash(accounts)
+        accounts, digest, ids = _workload_inventory(spec, workspace)
         if 'accounts_digest' in spec:
             require(spec['accounts'] == ids and spec['accounts_digest'] == digest,
                     'stored session account inventory differs')
@@ -148,9 +202,8 @@ def materialize_session_body(body, workspace):
             require('accounts_digest' not in spec, 'non-campaign accounts cannot use workload storage')
             specs.append(spec)
             continue
-        accounts = _workload_accounts(spec, workspace)
-        require(spec.get('accounts_digest') == canonical_hash(accounts) and
-                spec['accounts'] == {role: {'account_id': row['account_id']} for role, row in accounts.items()},
+        accounts, digest, ids = _workload_inventory(spec, workspace)
+        require(spec.get('accounts_digest') == digest and spec['accounts'] == ids,
                 'stored session account inventory differs')
         specs.append({**{k: v for k, v in spec.items() if k != 'accounts_digest'}, 'accounts': accounts})
     return {**body, 'comparisons': specs}
@@ -429,6 +482,14 @@ def require_session(ledger, state, *, payload=None, batch=False, publication=Fal
     require(body['mandate_sha256'] == state['versions'][state['active_version']]['sha256'], 'task contract changed; research continue refreshes context')
     if body.get('period_coverage_policy') and batch and not publication:
         require(body.get('period_plan_ref'), 'freeze the complete period plan before targets or returns')
+    if body.get('period_scope_ref') and batch and not publication:
+        from .period_coverage import scope_admission
+        from .delivery import candidate_identity
+        designs = [payload['experiment']] if payload and payload.get('experiment') else []
+        lease = state.get('lease')
+        if lease and state['trials'][lease['trial_id']].get('experiment'):
+            designs.append(state['trials'][lease['trial_id']]['experiment'])
+        scope_admission([candidate_identity(e) for e in designs], body, ledger.workspace)
     require(body.get('round_scope'), 'record the round question and end conditions with research continue --input before registration')
     if body.get('round_key'):
         require(body.get('round_number') is not None
@@ -549,6 +610,8 @@ def register_comparison(ledger, *, trial_id, account_root, accounts, candidate_r
     old = next((s for s in attempts if s['account_root'] == spec['account_root']), None)
     require(old is None or old == spec, 'comparison inventory changed; preserve the frozen attempt')
     if old is None:
+        from .period_coverage import scope_admission
+        scope_admission([spec['candidate_id']], body, ledger.workspace)
         if attempts:
             lease = state.get('lease')
             require(lease and lease['trial_id'] == trial_id and trial['status'] == 'running' and
@@ -564,6 +627,7 @@ def register_comparison(ledger, *, trial_id, account_root, accounts, candidate_r
     return spec
 
 
+@_workload_operation
 def register_campaign(ledger, *, plan_ref, trial_ids=None):
     """Register the existing campaign denominator, not a second economic ledger."""
     plan = read_json(verify_ref(plan_ref, ledger.workspace))
@@ -601,6 +665,7 @@ def register_campaign(ledger, *, plan_ref, trial_ids=None):
     return row
 
 
+@_workload_operation
 def register_campaign_comparison(ledger, *, plan_ref, workload_ref, account_root):
     from .campaign_delivery import comparison_spec
     state = ledger.status()['state']; body, path, revision = load_session(ledger, state=state)
@@ -613,6 +678,8 @@ def register_campaign_comparison(ledger, *, plan_ref, workload_ref, account_root
     require(old is None or old == spec, 'native campaign workload changed')
     if old is None:
         require(body['scope'] == 'historical_supplement' or not Path(spec['result_path']).exists(), 'old campaign result cannot fill a new round quota')
+        from .period_coverage import scope_admission
+        scope_admission([spec['candidate_id']], body, ledger.workspace)
         if getattr(ledger, 'store', None):
             obj = ledger.store.stage_object(verify_ref(workload_ref, ledger.workspace), workload_ref['sha256'])
             ledger.store.register_objects([obj])
@@ -727,6 +794,32 @@ def record_period_plan(ledger, *, plan_ref):
     return {'period_plan_ref':plan_ref, 'status':'frozen'}
 
 
+def record_period_scope(ledger, *, scope_ref):
+    """Freeze an authorized current goal subset without replacing the original plan."""
+    from .period_coverage import load_plan, load_scope
+    state = ledger.status()['state']; body, path, revision = load_session(ledger, state=state)
+    require(body['status'] == 'active' and body.get('period_coverage_policy') and
+            body.get('period_plan_ref') and body['scope'] == 'historical_supplement',
+            'active frozen historical supplement required for native period scope')
+    previous = body.get('period_scope_ref')
+    require(previous is None or previous == scope_ref, 'native period scope is frozen')
+    require(not state.get('lease') and not state.get('pending') and not body.get('pending') and
+            not any(t['status'] in ('planned', 'retryable', 'running') for t in state['trials'].values()),
+            'resolve lane execution before freezing native period scope')
+    plan, refs = load_plan(body['period_plan_ref'], ledger.workspace,
+                           lane=body['lane'], started_at=body['started_at'])
+    ids, scope_refs = load_scope({**body, 'period_scope_ref':scope_ref}, plan, ledger.workspace)
+    if getattr(ledger, 'store', None):
+        refs = [*refs, *scope_refs]
+        ledger.store.archive_evidence(refs, ledger.workspace)
+        ledger.store.resolve_many(r['sha256'] for r in refs)
+    if previous is None:
+        body['period_scope_ref'] = scope_ref
+        _save(ledger, body, path, expected=revision)
+    return {'period_scope_ref':scope_ref, 'period_plan_ref':body['period_plan_ref'],
+            'strategy_count':len(ids), 'status':'frozen'}
+
+
 def record_definition_bindings(ledger, *, binding_ref):
     """Append recovered legacy definitions before their economic registration."""
     from .period_coverage import load_plan, definition_bindings
@@ -790,6 +883,7 @@ def record_delivery(ledger, *, item_id, classification, status, result_ref, tria
         economic_review_ref=economic_review_ref)])[0]
 
 
+@_workload_operation
 def record_deliveries(ledger, *, deliveries):
     """Validate a finite batch, then CAS the existing task once.
 
@@ -944,8 +1038,17 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
     if body['scope'] in ('research','historical_supplement'):
         require(body.get('round_scope') and body['deliveries'], 'research closeout needs round scope and completed/blocked deliveries')
         delivered = {r.get('trial_id') for r in body['deliveries']}
+        scope_ids = None
+        if body.get('period_scope_ref'):
+            from .period_coverage import load_plan, load_scope
+            from .delivery import candidate_identity
+            plan, _ = load_plan(body['period_plan_ref'], ledger.workspace,
+                                lane=body['lane'], started_at=body['started_at'])
+            scope_ids, _ = load_scope(body, plan, ledger.workspace)
         missing = [key for key, trial in state['trials'].items()
-                   if trial.get('planned_at', '') >= body['started_at'] and key not in delivered]
+                   if trial.get('planned_at', '') >= body['started_at'] and key not in delivered and
+                   (scope_ids is None or not trial.get('experiment') or
+                    candidate_identity(trial['experiment']) in scope_ids)]
         require(not missing, 'new trials missing task deliveries', trials=missing)
         if body.get('completion_contract') and body['status'] != 'completed':
             from .delivery import COMPLETION_CONTRACT, SUPPLEMENT_COMPLETION_CONTRACT, progress
@@ -967,7 +1070,8 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
     evidence_refs, documents = collect_documents(body, ledger.workspace, evidence_refs, report_dirs, document_metadata)
     for ref in evidence_refs: verify_ref(ref, ledger.workspace)
     identity = canonical_hash({'evidence_refs': evidence_refs, 'conclusion': conclusion, 'deliveries': body['deliveries'],
-                               'documents': documents, 'round_scope': body.get('round_scope')})
+                               'documents': documents, 'round_scope': body.get('round_scope'),
+                               **({'period_scope_ref':body['period_scope_ref']} if body.get('period_scope_ref') else {})})
     root = path.parent/'deliveries'/identity
     root.mkdir(parents=True, exist_ok=True)
     receipt_path = path.parent/('closeout-'+identity+'.json')
@@ -999,6 +1103,7 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
     if not (root/'result.json').exists():
         write_json(root/'result.json', {'schema': 1, 'run_id': body['run_id'], 'lane': body['lane'],
                'scope': body['scope'], 'round_scope': body.get('round_scope'),
+               **({'period_scope_ref':body['period_scope_ref']} if body.get('period_scope_ref') else {}),
                'round_key': body.get('round_key'), 'round_number': body.get('round_number'),
                'mandate_sha256': body['mandate_sha256'], 'conclusion': conclusion, 'deliveries': body['deliveries'],
                'documents': documents,

@@ -158,12 +158,64 @@ def definition_bindings(body, plan, workspace):
     return aliases, refs
 
 
-def supplement_admission(designs, body, workspace):
+def load_scope(body, plan, workspace):
+    """A separately authorized subset never changes the original frozen plan."""
+    ref = body.get('period_scope_ref')
+    if not ref:
+        return None, []
+    scope = read_json(verify_ref(ref, workspace))
+    require(set(scope) == {'schema', 'lane', 'run_id', 'started_at', 'period_plan_ref',
+                          'authorization_ref', 'native_manifest_ref', 'reason'} and
+            scope['schema'] == 'native_period_scope_v1' and scope['reason'],
+            'native period scope has unknown overrides or missing evidence')
+    require(all(scope[k] == body[k] for k in ('lane', 'run_id', 'started_at', 'period_plan_ref')),
+            'native period scope belongs to another task or frozen plan')
+    authorization = read_json(verify_ref(scope['authorization_ref'], workspace))
+    require(authorization.get('schema') == 'native_period_scope_authorization_v1' and
+            authorization.get('native_manifest_ref') == scope['native_manifest_ref'] and
+            authorization.get('reason') and authorization.get('evidence_refs'),
+            'native period scope requires exact manifest authorization')
+    manifest = read_json(verify_ref(scope['native_manifest_ref'], workspace))
+    require(manifest.get('schema') == 'read_only_native_scope_mapping_v1' and
+            manifest.get('checks_mismatched') == 0 and manifest.get('entry_snapshot_scope'),
+            'native period scope requires the complete original identity manifest')
+    members = manifest.get('members', [])
+    identities = {(m['lane'], m['candidate_id']) for m in members}
+    counts = {lane:sum(m['lane'] == lane for m in members) for lane in
+              ('adaptive_etf_rotation', 'bank_fire_cashflow', 'trend_following',
+               'equity_market_neutral', 'financial_sector_tactical_allocation')}
+    require(len(identities) == len(members) == manifest.get('definition_count') ==
+            authorization.get('definition_count') and sum(counts.values()) == len(members) and
+            counts == authorization.get('lane_counts') and all(counts.values()) and
+            manifest.get('period_cells') == len(members)*8 and
+            all(m.get('kind') in ('frozen_central_identity', 'source_rejected_native_definition')
+                for m in members), 'native period scope manifest is incomplete or contains foreign definitions')
+    ids = [m['candidate_id'] for m in members if m['lane'] == body['lane']]
+    require(ids and set(ids) <= set(plan['strategy_ids']) and len(cohorts(plan)) == 8,
+            'native period scope differs from original identities or eight cohorts')
+    refs = [ref, scope['authorization_ref'], scope['native_manifest_ref'], *authorization['evidence_refs']]
+    for item in authorization['evidence_refs']:
+        verify_ref(item, workspace)
+    return ids, refs
+
+
+def scope_admission(candidate_ids, body, workspace, *, loaded_plan=None):
+    if not body.get('period_scope_ref'):
+        return
+    plan = loaded_plan if loaded_plan is not None else load_plan(
+        body['period_plan_ref'], workspace, lane=body['lane'], started_at=body['started_at'])[0]
+    ids, _ = load_scope(body, plan, workspace)
+    require(set(candidate_ids) <= set(ids), 'economic attempt outside the current native period scope')
+
+
+def supplement_admission(designs, body, workspace, *, execution=True):
     """Admit an exact archived definition for supplementation, never reopen its merits."""
     from .delivery import candidate_identity
     require(body.get('scope') == 'historical_supplement' and body.get('period_plan_ref'),
             'archived definition replay needs a frozen historical supplement task')
     plan, _ = load_plan(body['period_plan_ref'], workspace, lane=body['lane'], started_at=body['started_at'])
+    if execution:
+        scope_admission([candidate_identity(design) for design in designs], body, workspace, loaded_plan=plan)
     inventory = read_json(verify_ref(plan['historical_inventory_ref'], workspace))
     entries = {r['candidate_id']:r for r in inventory['strategies']}
     aliases, _ = definition_bindings(body, plan, workspace)
@@ -226,7 +278,7 @@ def implementation_constraints(mandate, body, candidate_id, workspace, *, experi
     if experiment is not None:
         require(canonical_hash(experiment) == canonical_hash(original),
                 'historical scope cannot authorize a modified experiment')
-    supplement_admission([original], body, workspace)
+    supplement_admission([original], body, workspace, execution=False)
     return {**mandate['constraints'], **row['constraints']}
 
 
@@ -450,7 +502,152 @@ def analyze(tables, identity, plan):
             'scope':'Inherited account slices; historical descriptive evidence, not fresh funding or independent OOS.'}
 
 
+_TREND_DATA_EXCEPTION_PREFIX = 'native-period-data-exception:'
+_TREND20_HISTORY_CIDS = {
+    '038ebc8254a484c8b59235f085a47bb2aefdc9d94bee604a37d92b042e8c2c5f': 'correlation window unavailable',
+    '3a22d1f1381a55e6ce7865906e136319642335f5f7edd0b8f4a203cb644a24cd': 'correlation window unavailable',
+    '60e92437aa3cd8c776c681ee8f45fbe800fc4f05ba74c6edc907dde9cf0cbfaa': 'correlation window unavailable',
+    '62a7bfcce15325b260f39b3f59434169194fa313f01e3ab36d8b6a21b9c9f45a': 'correlation window unavailable',
+    'e49f867e5bbaaeefbe7b044ef4848707bd8d418dff514de617318a1bb2e6f3c0': 'correlation window unavailable',
+    '17e108c4b8e723878a05ed3e2d8c90e6940e12b70a6c5b09d49443ed13ca5fb3': 'full return history unavailable',
+    '2f12cb3a7b58f8e7ba9c09ff33e5d2fb68483b431e94591612108f79ca19ecb4': 'full return history unavailable',
+    '960413824316903ee2c9d5c127937c3f9a1f16a71e4b4a2ba6b02a0077d2ba43': 'full return history unavailable',
+    'a94b78643980771955116810a59ce19b24c4eff9f8cf02a03f1f3150891d1c72': 'full return history unavailable',
+    'b4841bde2bdf39ab7116c934f138f14180b167d33e10b7352df1b6a8992281db': 'full return history unavailable',
+}
+
+
+def _trend20_data_exceptions(body, plan, selected_ids, current, specs, rows, workspace):
+    """Read only the twenty Parent-approved original history gaps from task delivery."""
+    deliveries = [r for r in body.get('deliveries', [])
+                  if str(r.get('item_id', '')).startswith(_TREND_DATA_EXCEPTION_PREFIX)]
+    if not deliveries:
+        return [], []
+    require(body['lane'] == 'trend_following' and all(
+        r.get('classification') == 'inherited' and r.get('status') == 'blocked' and
+        not any(r.get(k) for k in ('comparison_id', 'trial_id', 'economic_review_ref'))
+        for r in deliveries), 'data exception requires original blocked inherited deliveries')
+    refs, verified = [], {}
+    def evidence(ref):
+        require(isinstance(ref, dict) and isinstance(ref.get('path'), str) and ref['path'] and
+                isinstance(ref.get('sha256'), str) and len(ref['sha256']) == 64 and
+                all(c in '0123456789abcdef' for c in ref['sha256']),
+                'data exception requires a complete immutable evidence reference')
+        key = canonical_hash(ref)
+        if key not in verified:
+            verified[key] = verify_ref(ref, workspace); refs.append(ref)
+        return verified[key]
+    result_refs = {canonical_hash(r['result_ref']):r['result_ref'] for r in deliveries}
+    require(len(result_refs) == 1, 'twenty data exceptions must bind one exact Parent decision')
+    result_ref = next(iter(result_refs.values()))
+    document = read_json(evidence(result_ref))
+    require(document.get('schema') == 'native_period_data_exception_v1' and
+            document.get('status') == 'passed_exact_unrecoverable_original_input_history' and
+            document.get('parent') == '/root' and document.get('actual_parent_review') is True and
+            document.get('reason'), 'data exception lacks explicit Parent approval')
+    require(all(document.get(k) == body[k] for k in
+                ('lane', 'run_id', 'started_at', 'period_plan_ref', 'period_scope_ref')),
+            'data exception belongs to another task, clock, frozen plan or native scope')
+    scope = read_json(evidence(body['period_scope_ref']))
+    require(document.get('authorization_ref') == scope['authorization_ref'] and
+            document.get('native_manifest_ref') == scope['native_manifest_ref'],
+            'data exception differs from exact native scope authorization')
+    manifest = read_json(evidence(scope['native_manifest_ref']))
+    require(manifest.get('definition_count') == 480 and
+            all(document.get(k) == 0 for k in
+                ('Source_changes', 'financial_calls', 'completed_added', 'economic_reviews_added')) and
+            document.get('scientific_promotion') is False and
+            document.get('whole_native_stage_complete') is False,
+            'data exception cannot change native membership or count as success')
+    evidence_refs = document.get('evidence_refs', [])
+    require(isinstance(evidence_refs, list) and evidence_refs and document.get('decision_ref') in evidence_refs,
+            'data exception lacks the original readable Parent decision')
+    for ref in evidence_refs:
+        evidence(ref)
+    # These are the actual archived attempts, not a new failed precheck being
+    # promoted to an exception. Every row below must match its provider original.
+    attempts = {}
+    for cohort in ('continuous', 'cash_start_2020'):
+        matches = [ref for ref in evidence_refs if ref['path'].replace('\\', '/').endswith(
+            '/'+cohort+'-v2/manifest.json')]
+        require(len(matches) == 1, 'data exception lacks original recovery attempt manifest')
+        attempts[cohort] = read_json(evidence(matches[0]))['providers']
+        require(isinstance(attempts[cohort], dict), 'data exception original provider manifest differs')
+    for symbol in ('159980.SZ', '159981.SZ', '159985.SZ'):
+        for suffix in ('/official/'+symbol+'.html', '/fund_daily-'+symbol+'-0.json',
+                       '/fund_adj-'+symbol+'-0.json'):
+            require(any(ref['path'].replace('\\', '/').endswith(suffix) for ref in evidence_refs),
+                    'data exception lacks original official listing or API evidence')
+    expected = {(cid, cohort) for cid in _TREND20_HISTORY_CIDS
+                for cohort in ('continuous', 'cash_start_2020')}
+    cells = document.get('cells', [])
+    require(isinstance(cells, list) and all(isinstance(c, dict) for c in cells),
+            'data exception must list exact original cells')
+    keys = [(c['candidate_id'], c['cohort']) for c in cells]
+    require(len(keys) == len(set(keys)) == 20 and set(keys) == expected and
+            set(_TREND20_HISTORY_CIDS) <= set(selected_ids) and
+            {r['item_id'] for r in deliveries} == {
+                _TREND_DATA_EXCEPTION_PREFIX+cid+':'+cohort for cid, cohort in expected} and
+            len(deliveries) == 20, 'data exception differs from the exact twenty approved original cells')
+    missing = {(r['candidate_id'], r['cohort']) for r in current['missing_cohorts']}
+    require(expected <= missing, 'data exception overlaps completed original coverage')
+    by_id = {s['comparison_id']:s for s in specs}
+    successful = [by_id[r['comparison_id']] for r in rows if r['comparable']]
+    windows = cohorts(plan); accepted = []
+    short = [{'symbol':'159980.SZ', 'listed_date':'2019-12-24', 'finite_returns':6},
+             {'symbol':'159981.SZ', 'listed_date':'2020-01-17', 'finite_returns':0},
+             {'symbol':'159985.SZ', 'listed_date':'2019-12-05', 'finite_returns':19}]
+    for cell in cells:
+        cid, cohort = cell['candidate_id'], cell['cohort']
+        days = windows[cohort]; target = {'start':days[0], 'end':days[-1]}
+        require(cell['window'] == target and cell.get('first_formation') == days[0] == '2020-01-02' and
+                cell.get('required_finite_returns') == 63 and
+                isinstance(cell.get('missing_fields'), str) and cell['missing_fields'] and cell.get('reason') and
+                sorted(cell.get('observed_short_histories', []), key=lambda r:r['symbol']) == short,
+                'data exception changes original window, formation or missing history')
+        require(not any(s['candidate_id'] == cid and s['window'] == target for s in successful),
+                'data exception overlaps an actual successful comparison')
+        attempt = cell['actual_prepare_attempt']; original = attempts[cohort].get(cell['frozen_provider_key'])
+        error = 'continuity: '+_TREND20_HISTORY_CIDS[cid]+'; {}'
+        require(attempt.get('tag') == cohort+'-v2' and
+                {k:v for k,v in attempt.items() if k != 'tag'} == original and
+                attempt.get('status') == 'source_or_definition_gap' and attempt.get('error_type') == 'EvidenceError' and
+                attempt.get('error') == error and _TREND20_HISTORY_CIDS[cid] in attempt.get('traceback', '') and
+                any(u.get('candidate_id') == cid and u.get('role') == 'candidate' for u in attempt.get('uses', [])),
+                'data exception differs from the actual original restore failure')
+        evidence(attempt['warning_ref'])
+        accepted.append({**{k:cell[k] for k in ('candidate_id', 'cohort', 'window', 'first_formation',
+                        'required_finite_returns', 'missing_fields', 'observed_short_histories', 'reason')},
+                         'result_ref':result_ref, 'decision_ref':document['decision_ref']})
+    return accepted, refs
+
+
 def progress(body, specs, rows, workspace, *, loaded_plan=None):
+    if not body.get('period_scope_ref'):
+        return _progress(body, specs, rows, workspace, loaded_plan=loaded_plan)
+    full, refs = _progress(body, specs, rows, workspace, loaded_plan=loaded_plan)
+    current = None
+    try:
+        loaded = loaded_plan if loaded_plan is not None else load_plan(
+            body['period_plan_ref'], workspace, lane=body['lane'], started_at=body['started_at'])
+        ids, scope_refs = load_scope(body, loaded[0], workspace)
+        current, _ = _progress(body, specs, rows, workspace, loaded_plan=loaded, selected_ids=ids)
+        accepted, exception_refs = _trend20_data_exceptions(body, loaded[0], ids, current, specs, rows, workspace)
+        excepted = {(r['candidate_id'], r['cohort']) for r in accepted}
+        unresolved = [r for r in current.get('missing_cohorts', []) if (r['candidate_id'], r['cohort']) not in excepted]
+        current = {**current, 'accepted_data_exceptions':accepted, 'unresolved_missing_cohorts':unresolved,
+                   'ready':bool(ids) and not unresolved and not current.get('errors')}
+    except (EvidenceError, KeyError, ValueError, OSError) as exc:
+        if current is not None:
+            return {**current, 'ready':False, 'errors':[*current.get('errors', []), str(exc)],
+                    'accepted_data_exceptions':[], 'unresolved_missing_cohorts':current.get('missing_cohorts', []),
+                    'period_scope_ref':body['period_scope_ref'], 'full_plan_coverage':full}, [*refs, *scope_refs]
+        return {'required':True, 'ready':False, 'errors':[str(exc)], 'full_plan_coverage':full}, refs
+    return {**current, 'period_scope_ref':body['period_scope_ref'],
+            'full_plan_coverage':full}, [*refs, *scope_refs, *exception_refs]
+
+
+def _progress(body, specs, rows, workspace, *, loaded_plan=None, selected_ids=None):
     policy = body.get('period_coverage_policy')
     if policy is None:
         return {'required':False, 'ready':True, 'status':'frozen_legacy_task'}, []
@@ -465,7 +662,8 @@ def progress(body, specs, rows, workspace, *, loaded_plan=None):
     except (EvidenceError, KeyError, ValueError, OSError) as exc:
         return {'required':True, 'ready':False, 'errors':[str(exc)]}, []
     expected = cohorts(plan); by_id = {s['comparison_id']:s for s in specs}
-    strategy_ids = plan.get('strategy_ids') or sorted({s['candidate_id'] for s in specs})
+    strategy_ids = (selected_ids if selected_ids is not None else
+                    plan.get('strategy_ids') or sorted({s['candidate_id'] for s in specs}))
     if body.get('scope') == 'historical_supplement' and not plan.get('historical_inventory_ref'):
         return {'required':True, 'ready':False, 'errors':['missing complete historical inventory']}, refs
     covered = {}; errors = []; signatures = {}
@@ -476,6 +674,8 @@ def progress(body, specs, rows, workspace, *, loaded_plan=None):
         cid = spec['candidate_id']
         original_id = aliases[cid]['inventory_candidate_id'] if cid in aliases else cid
         if original_id not in strategy_ids:
+            if selected_ids is not None:
+                continue
             errors.append({'candidate':original_id,'reason':'strategy absent from frozen period inventory'})
             continue
         if not row['comparable'] or not row['economic_review']: continue

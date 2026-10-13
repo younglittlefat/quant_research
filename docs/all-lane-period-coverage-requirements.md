@@ -100,7 +100,7 @@
 | 金融行业配置 | 16 | 128 |
 | 合计 | 480 | 3840 |
 
-来源为原`catalog-v2/complete-inventory-summary.json`的484标记，扣除原session明确为`engineering rehearsal only`、使用ASSET0—4合成价格的五项趋势fixture，再加原FSTA09-05弃选CID `24018f83c19955ff5f0116df4c655d384b08c827ae1e343cdb8dd4e80715773e`；它与有效后继不同且已有八格独立绑定。75项imported和旧库恢复定义排除。完整CID加原首末交易日逐格关联，当前中央completed与actual-review引用覆盖1710格（AER971、FIRE211、趋势316、股票84、FSTA128），余2130格。股票其中18格仍有已知经济实施权益未决，不能将中央completed等同可验收；可验收覆盖上限1692格、尚不可验收至少2148格，均不是本次重新审计全部原账的认证。另有5格中央真实blocked，2125格无原窗registered比较，尚待当前实际来源和准入检查。原件、分类及实际恢复入口见[本次修订](../reports/all-lane-period-coverage-20261006/native-scope-20261013/README.md)。
+来源为原`catalog-v2/complete-inventory-summary.json`的484标记，扣除原session明确为`engineering rehearsal only`、使用ASSET0—4合成价格的五项趋势fixture，再加原FSTA09-05弃选CID `24018f83c19955ff5f0116df4c655d384b08c827ae1e343cdb8dd4e80715773e`；它与有效后继不同且已有八格独立绑定。75项imported和旧库恢复定义排除。2026-10-13最新实际中央completed与actual-review引用覆盖 **1724/3840** 格（AER985、FIRE211、趋势316、股票84、FSTA128），余2116格。相对范围基线新增14个AER年度格，七份跨周期实际agent复盘及父逐项原账审读已完成；先登记的一格和本次追加13格不重复计数。股票其中18格仍有已知经济实施权益未决，不能将中央completed等同可验收；可验收覆盖上限1706格，尚不可验收至少2134格，均不是对其余全部原账的新认证。另有5格原中央真实blocked。20个趋势历史输入例外已备实际恢复证据和父判断，中央例外登记仍待完成，不计账户完成或复盘数。[本次范围修订](../reports/all-lane-period-coverage-20261006/native-scope-20261013/README.md)保留1710/1692的入口快照；[最新14格原账和复盘](../reports/all-lane-period-coverage-20261006/native-AER-next14-20261013/README.md)提供新增对应。
 
 ### 4.1.1 修订前混合范围快照（不再是当前验收分母）
 
