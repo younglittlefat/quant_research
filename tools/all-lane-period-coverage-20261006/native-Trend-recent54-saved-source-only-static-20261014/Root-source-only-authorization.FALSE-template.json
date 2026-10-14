@@ -1,0 +1,28 @@
+{
+  "schema": "Root_recent54_saved_source_only_authorization_v1",
+  "status": "DEFAULT_STOP_pending_actual_Root_read",
+  "author": null,
+  "actual_Root_original_definition_and_checker_read": false,
+  "actual_Root_unique_Python_window_verified": false,
+  "source_only_authorized": false,
+  "target_generation_authorized": false,
+  "PUBLIC_prepare_authorized": false,
+  "financial_calls_authorized": false,
+  "Source_changes_authorized": false,
+  "central_research_writes_authorized": false,
+  "helper_ref": {
+    "path": "D:\\git\\quant-research-period-history-scopes-20261006\\tools\\all-lane-period-coverage-20261006\\native-Trend-recent54-saved-source-only-static-20261014\\read_recent54_saved_sources_Root_only.py",
+    "sha256": "e7586e0a888d5123c192f4cf6917682ff020cd50a04e8b0339aa8a31c7184bbc",
+    "bytes": 12979
+  },
+  "input_ref": {
+    "path": "D:\\git\\quant-research-period-history-scopes-20261006\\reports\\all-lane-period-coverage-20261006\\native-Trend-recent54-saved-source-only-static-20261014\\frozen-original-source-inputs.json",
+    "sha256": "376f8c14e837bfbcc1bf11d99fa96e872bbe3b2166c0536ce378a17a3f7c43b2",
+    "bytes": 104755
+  },
+  "output_directory": null,
+  "actual_Root_source_adoption": false,
+  "Source88_saved_descriptor_is_not_current_admission": true,
+  "current_live_missing_verified": false,
+  "Root_original_scope_and_judgment": null
+}
