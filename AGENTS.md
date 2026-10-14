@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+2026-10-15 原生周期当前关联进度1838/3840、余2002（AER1060/FIRE251/趋势315/股票84/FSTA128）：AER244五定义2025/2026十格已实际Agent/Root经济复盘、PUBLIC及NAS闭合，1829后九格复用原账绑定；Source180/run/start/科学门保持，科学及生产0。股票18权益未闭合，可验收覆盖上限1820，Gap2024旧绑定仍未currentaccepted，不把准备/源恢复计完成。原480定义和Backtesting延后范围不变；原05/2025必要FIVE未触发及5%口头纠正保留，删除0、同D移动释放0。详细事实/更新前字节见reports/all-lane-period-coverage-20261006/native-progress-AER244-closeout-20261015/，后续执行仍读中央。
+
 2026-10-13 用户修订历史周期覆盖目标：本阶段只做quant_research原生定义研究，完成后再考虑backtesting恢复定义，不自动启动后者。原生成功、失败、弃选及未执行路径保留；旧imported 75和旧库恢复不纳入本阶段候选分母。原484标记扣除5个原趋势工程fixture、加原FSTA09弃选CID，实际480定义/3840格；中央完成及actual-review引用覆盖1710，但其中股票18格权益实施未决，不能冒称全部可验收，不把原1505×8混合格进度挪作原生分子。2020—2026-09-30连续/独立年度/切片/滚动/阶段、资金、真实Base、必要控制、1872参考、科学门、生产、旧时钟与失败保持。用户明确授权善用子代理，沿本任务GPT-6.1-sol/high、父加三位独立工作流、复用已有工作区、父统一中央/资金/最终验收，不嵌套竞争。已归档回读且无后续引用的临时副本移至D:/quant-research-cleanup/20261013/native-period-coverage，移动不称释放容量。当前需求及修订前原件见docs/all-lane-period-coverage-requirements.md和reports/all-lane-period-coverage-20261006/native-scope-20261013/。
 
 2026-10-06本批FIRE研究收益前最小范围修订已写中央sequence104：候选assets仅增加518880.SH。父依据用户十轮完整组合目标、旧Base贡献及真实原生行情/ADV/整手证据作研究实施决定；用户未指定黄金，不改生产。60会话、百万本金、1872原参考、统计曝光和原科学门保持。FIRE79沿用原run/时钟并原生复核已继承参考，旧参考不重算。具体授权依据与旧/新合同见reports/fire-ten-rounds-20261006/gold-scope-decision.md及receipts/gold-scope-revision.json。此条更新下方本批“未修订前”的入场状态。
