@@ -622,6 +622,137 @@ def _trend20_data_exceptions(body, plan, selected_ids, current, specs, rows, wor
     return accepted, refs
 
 
+# This is an immutable, case-specific execution equivalence, not a Source or
+# science exception. A separately adopted evidence delivery is required.
+_EXECUTION_FIELDS = ('initial_cash', 'cost', 'delay', 'withdrawal',
+                     'execution_units', 'slot_limit', 'engine')
+_TREND_GAP_CID = '960413824316903ee2c9d5c127937c3f9a1f16a71e4b4a2ba6b02a0077d2ba43'
+_TREND_GAP_COMPARISON = 'campaign:fa5fc8ceada95d368b5f6eab8e0c794db8440e58bc7458e475ff96c0e34306d0:TREND61-GAP-RISK'
+_EXECUTION_CONTINUITY_PREFIX = 'period-execution-continuity:'
+_TREND_GAP_CODE_SHAS = {
+    'period_provider': '20e5cc2b3a27ca27fffd8481c594524c05fabc0d2a9c2d4d4ca5c59d326bfdab',
+    'original_bridge': 'e25e276f99d39e3483b38af9a9834b93339430896088722e96ad7bfa820cb4ce',
+    'original_account': '89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86',
+    'c315_carrier': '57803f6c1f041a834d1d894985683b5c07e0ca7c1704f882d61cd1fbd2ab46ad',
+    'c336_router': '06a8652272ac1f327fe6a7b08ee635b10e26b517638eeadd077eece6f91f794c',
+}
+_TREND_GAP_EVIDENCE_SHAS = {
+    'comparison': '2fa0ecec9ac7dcaac997da35692299f0480d8dacdc47a3295495c95a97f2e47c',
+    'source_adoption': 'd481b1fec807635a35b544518bddb126ed7fbac6ac54130f44a64713e8fd1519',
+    'campaign_archive': '2ea5b870d9b6b650a19e131a722415036bdd83a1ae7d70e4042d62eaa5921567',
+    'campaign_summary': 'ba8451268f2687b2900bd5733d59399afbdd5846108746582fd23479003b1e67',
+    'economic_review': '40a0046a1d6f35d10a5dc6c2c8194a71ebde0d228b927b2bf54162cece930bd7',
+}
+
+
+def _period_execution_signature(body, spec, days, workspace):
+    """Project one proven wrapper; never rewrite saved NI or execute old code."""
+    payload = {'pairs': spec['pairs'], 'capital': spec['initial_cash'],
+               'roles': {role: {field: account['identity'].get(field)
+                                for field in _EXECUTION_FIELDS}
+                         for role, account in spec['accounts'].items()}}
+    deliveries = [d for d in body.get('deliveries', [])
+                  if d.get('item_id') == _EXECUTION_CONTINUITY_PREFIX+spec['comparison_id']
+                  and d.get('status') == 'completed']
+    if not deliveries:
+        return canonical_hash(payload), []
+    require(len(deliveries) == 1 and deliveries[0].get('classification') == 'inherited'
+            and not any(deliveries[0].get(k) for k in
+                        ('trial_id', 'comparison_id', 'economic_review_ref')),
+            'execution continuity requires one auxiliary inherited evidence delivery')
+    reference = deliveries[0]['result_ref']
+    document = read_json(verify_ref(reference, workspace))
+    require(document.get('schema') == 'period_execution_continuity_v1'
+            and document.get('status') == 'passed_actual_root_execution_continuity_adoption'
+            and document.get('author') == '/root'
+            and all(document.get(k) is True for k in
+                    ('actual_parent_source_and_method_review',
+                     'actual_full_NI_and_original_books_review',
+                     'same_execution_contract_only'))
+            and document.get('scientific_promotion') is False,
+            'execution continuity lacks actual Root adoption')
+    window = {'start': '2024-01-02', 'end': '2024-12-31'}
+    require(body.get('lane') == 'trend_following' and body.get('scope') == 'historical_supplement'
+            and body.get('run_id') == 'research-period-trend-20261006'
+            and body.get('started_at') == '2026-10-06T08:46:12.677661+00:00'
+            and spec['candidate_id'] == document.get('candidate_id') == _TREND_GAP_CID
+            and spec['comparison_id'] == document.get('comparison_id') == _TREND_GAP_COMPARISON
+            and spec['window'] == document.get('window') == window
+            and document.get('cohort') == 'cash_start_2024'
+            and document.get('period_plan_ref') == body['period_plan_ref']
+            and document.get('comparison_sha256') == canonical_hash(spec)
+            and document.get('calendar_sha256') == canonical_hash(days)
+            and document.get('from_engine') == 'Gap2024'
+            and document.get('to_engine') == 'PeriodTrend',
+            'execution continuity scope, identity or original calendar differs')
+    refs = [reference]
+    originals = {}
+    for field, pins in (('source_code_refs', _TREND_GAP_CODE_SHAS),
+                        ('original_evidence_refs', _TREND_GAP_EVIDENCE_SHAS)):
+        items = document.get(field, {})
+        require(set(items) == set(pins), 'execution continuity source evidence is incomplete')
+        for name, digest in pins.items():
+            ref = items[name]
+            require(ref.get('sha256') == digest, 'execution continuity original code/evidence SHA differs')
+            path = verify_ref(ref, workspace)
+            if 'bytes' in ref:
+                require(path.stat().st_size == ref['bytes'], 'execution continuity reference bytes differ')
+            refs.append(ref)
+            if field == 'original_evidence_refs':
+                originals[name] = read_json(path)
+    saved = originals['comparison']
+    require(all(saved[k] == spec[k] for k in
+                ('candidate_id', 'comparison_id', 'accounts', 'pairs', 'initial_cash', 'window', 'sessions'))
+            and saved['sessions'] == days,
+            'execution continuity differs from original full NI or calendar')
+    base_names = ('candidate', 'control', 'reverse', 'original_parent7',
+                  'original_parent_corr', 'original_reverse')
+    expected = {}
+    pairs = {}
+    for name in (*base_names, 'base:candidate'):
+        for suffix, cost, delay in (('', 1., 1), ('_cost', 2., 1), ('_delay', 1., 2)):
+            role = name+suffix
+            expected[role] = dict(initial_cash=100000., cost=cost, delay=delay,
+                                  withdrawal=False, execution_units=None,
+                                  slot_limit=None, engine='Gap2024')
+            if name != 'candidate':
+                pairs[role] = ['candidate'+suffix, role]
+    require(payload == {'pairs': pairs, 'capital': 100000., 'roles': expected},
+            'execution continuity original roles, pairs or seven execution fields differ')
+    source = originals['source_adoption']
+    require(source.get('status') == 'passed_source_only' and source.get('task') == 'C315'
+            and source.get('manual_formula_vendor_review') is True
+            and source.get('scope') == {'item': 'TREND61-GAP-RISK',
+                                       'cohort': 'cash_start_2024', 'window': window},
+            'execution continuity original Source admission differs')
+    source_hashes = {**_TREND_GAP_CODE_SHAS,
+                     'quotes': source['execution_quote_ref']['sha256'],
+                     'prediction_quotes': source['prediction_quote_ref']['sha256']}
+    for account in spec['accounts'].values():
+        identity = account['identity']
+        require(canonical_hash(identity) == account['account_id']
+                and identity.get('account_window') == window
+                and all(identity['sources'].get(k) == v for k, v in source_hashes.items()),
+                'execution continuity account address, execution window or source differs')
+    summary, archive, review = (originals[k] for k in
+                                ('campaign_summary', 'campaign_archive', 'economic_review'))
+    require(archive.get('status') == 'passed'
+            and archive['summary_ref']['sha256'] == _TREND_GAP_EVIDENCE_SHAS['campaign_summary']
+            and summary.get('comparison_id') == _TREND_GAP_COMPARISON
+            and summary.get('native_replay_roles') == 9
+            and summary.get('technical_association_roles') == 12
+            and summary.get('pairs') == 18 and summary.get('table_slots') == 168
+            and summary.get('complete') is True and summary.get('errors') == []
+            and summary['spec_ref']['sha256'] == _TREND_GAP_EVIDENCE_SHAS['comparison']
+            and review.get('comparison_id') == _TREND_GAP_COMPARISON
+            and review.get('candidate_id') == _TREND_GAP_CID
+            and review.get('comparison_sha256') == canonical_hash(spec)
+            and review.get('complete') is True,
+            'execution continuity original actual replay, associations or review differs')
+    for identity in payload['roles'].values():
+        identity['engine'] = 'PeriodTrend'
+    return canonical_hash(payload), refs
+
 def progress(body, specs, rows, workspace, *, loaded_plan=None):
     if not body.get('period_scope_ref'):
         return _progress(body, specs, rows, workspace, loaded_plan=loaded_plan)
@@ -694,10 +825,13 @@ def _progress(body, specs, rows, workspace, *, loaded_plan=None, selected_ids=No
                             for p in period_accounts.values())):
                 errors.append({'candidate':original_id,'cohort':cohort,'reason':'missing actual funded account window'})
                 continue
-            signature = canonical_hash({'pairs':spec['pairs'], 'capital':spec['initial_cash'],
-                'roles':{k:{f:v['identity'].get(f) for f in
-                    ('initial_cash','cost','delay','withdrawal','execution_units','slot_limit','engine')}
-                    for k,v in spec['accounts'].items()}})
+            try:
+                signature, continuity_refs = _period_execution_signature(body, spec, days, workspace)
+                refs.extend(continuity_refs)
+            except (EvidenceError, KeyError, ValueError, TypeError, OSError) as exc:
+                errors.append({'candidate': original_id, 'cohort': cohort,
+                               'reason': 'invalid execution continuity evidence: '+str(exc)})
+                continue
             if original_id in signatures and signatures[original_id] != signature:
                 errors.append({'candidate':original_id,'reason':'roles, funding or execution differ across cohorts'})
                 continue
