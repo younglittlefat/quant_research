@@ -1,5 +1,7 @@
 # Quant Research
 
+2026-10-15T09:26:27.662720+08:00 本阶段仍为原生480定义/3840格，当前关联1848、余1992；股票84格均缺真实每日Base，已知可验收账户上限1764，Gap2024未currentaccepted。185项定向QA后四lane已实际完成缓存代表七步和同经济runtime接续：AER181/FIRE52/趋势89/股票68，FSTA36完成保持；原run/start/经济定义/资金/历史/失败/曝光不变，新增资金及覆盖0。AER89scope/444角色保存源值读完，1240条诊断false为读器漏原缺整列补列，待定点补核；股票四码46必要报价已由原SQL19条和保存尾部27条恢复，仍待单位/ADV及权益与真实Base准入。全历史PUBLIC复核已保留中断并移批次收尾，未取得新PUBLIC进度或给Gap加数；当前趋势89元数据相等仅为轻量实际读。157份证据及Main前图已NAS异目录回读；四处pytest缓存119521B移D盘cleanup，同D释放0、永久删除0。仅做quant_research原生阶段，Backtesting恢复及imported75延后不自动开始，其余周期、资本、真实Base、控制、1872、科学门和生产保持。 [实际接续、源恢复及更新前原文](reports/all-lane-period-coverage-20261006/native-progress-actual-runtimes-and-source-recovery-20261015/README.md)。以下旧段保留其原时点。
+
 独立的量化研究框架：以较少的公共概念，把研究假设转成可复现、可比较、可追溯的证据。
 
 版本0.6.0。已发布的五lane快照包括自适应ETF iter196、FIRE40、趋势42、中大盘EMN53及非银金融FSTA第2轮，共75项深度机制卡和375个双账户代表窗口；3项观察、2项待修执行合同、70项关闭，部署晋级0。后续真实持续研究状态集中在NAS MySQL，证据进入NAS哈希归档；通过中心 handoff 与 storage search 查询。本 worktree 的趋势跟踪标准回测本金已按用户要求统一为人民币100,000元；独立17窗口比较见下方入口。旧数据采集桥接位于tools，安装包与冻结回放不依赖旧工程。
