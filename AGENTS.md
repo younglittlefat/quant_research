@@ -1,5 +1,7 @@
 # Quant Research 工作契约
 
+2026-10-15T15:37:22.6574213+08:00 原生480定义/3840格保持；新增FIRE72-01/2024一格和AER248-01/02两年四格，Agent/Root本人复盘、既有PUBLIC及NAS回读齐，累计1872、余1968（AER1093/FIRE252/趋势315/股票84/FSTA128）。股票84仍缺真实每日Base、18权益为子集，可验收上限1788；Gap2024未currentaccepted。295份来源/失败/清理后证明已NAS回读，但来源补读不算Source/权益采用或完成格。598缓存目录/4848文件/62670379字节移D:/quant-research-cleanup/20261015/native-period-coverage，同D释放0、删除0；19被引用/冻结目录排除。股票跨财政期重复权益及旧六边界ref失败、趋势零block覆盖未知保留。原run/start、资本、控制、1872参考、科学门和生产保持；仅原生，Backtesting/imported75延后不自动开始。 [实际闭合/来源/清理及更新前字节](reports/all-lane-period-coverage-20261006/native-progress-five-closures-and-source-recovery-20261015/README.md)。以下保留旧时点快照。
+
 2026-10-15T14:02:06.0314214+08:00 原生480定义/3840格保持；现关联1867、余1973（AER1089/FIRE251/趋势315/股票84/FSTA128）。AER246—247又14个原年度格完成实际账户/数值、独立Agent与Root本人六字段复盘、既有PUBLIC和NAS回读：141新算+6个旧Base唯一账户、183角色、141配对；不重复前5格。股票84仍缺真实每日Base，18权益为子集，可验收上限1783；Gap2024未currentaccepted。首次绑定缺summary_ref的实现失败和原时钟保留，关联补齐字段后fresh原CP一致、正式新增14；没有重跑资金或放宽科学门。240份实际来源/文档已NAS回读，原始读取不是Source/权益采用；FIRE首个2024年度回测继续中，尚不加数。原run/start、资本、控制、1872、生产与科学门保持。仅原生，Backtesting/imported75延后不自动开始；同D移动释放0、永久删除0。 [本次实际闭合及更新前原文](reports/all-lane-period-coverage-20261006/native-progress-AER246-247-fourteen-closures-and-actual-source-reads-20261015/README.md)。以下保留原时点快照。
 
 2026-10-15T12:11:23.996760+08:00 原生范围480定义/3840格保持；当前关联1853、余1987（AER1075/FIRE251/趋势315/股票84/FSTA128）。AER246新增5个原年度格已实际数字读取、Agent独立经济复盘、Root有限原值亲读及本人六字段判断、现有PUBLIC绑定和NAS异目录回读；首格加后四格不重计。股票84格仍全部缺真实每日Base，18权益为子集，已知可验收上限1769，Gap2024未currentaccepted；本次是1848基准加5实际闭合，不冒称重跑全局进度。六个真实Base/42表按完整NI和SHA独立复制NAS缓存，资金重算0，未来NI不同即STOP；后续14格仅已授权执行，不先加完成数。股票154保存值、两缺码原SQL、趋势41形成NN/NP及FIRE五2024 Pure已有实际读取，尚不等于共同Source/科学/账户准入。四处pytest缓存119521B此前已移cleanup，同D释放0、永久删除0。旧run/start/时钟/失败/资金/控制/1872/科学门与生产保持；仅原生，Backtesting及imported75仍延后且不自动开始。 [实际闭合与更新前原文](reports/all-lane-period-coverage-20261006/native-progress-AER246-five-closures-and-NAS-cache-20261015/README.md)。以下为原时点快照。
@@ -92,3 +94,4 @@
 第三轮首次独立科学验收未通过，补验六账户仍无替代；原错误及216B/REPAIR1保留。见 `reports/research-efficiency-round3/README.md`。第三轮worktree仍因当时合同引用保留，实际当前状态先查中心。趋势整合见 `reports/trend-mainline-merge-v1/README.md`，10万元结果见 `reports/trend-capital-v1/README.md`。
 
 完整旧AGENTS原件见 `reports/research-efficiency-round4/AGENTS.before.md`，NAS/MySQL回执见同目录 `entry-archive.json`；需要具体历史时按lane/机制检索，不默认加载全部过程日志。旧 `docs/agent-handoff.md`、`docs/development-plan.md`及带日期的持续任务文档仅保留原适用范围；长期架构见 `docs/architecture.md`。
+
