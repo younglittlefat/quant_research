@@ -333,3 +333,32 @@ def test_exception_discards_certificate_before_next_independent_operation(task):
     deliver(task, 'after-exception')
     assert len(task.counts['verify']) == len(task.counts['decode']) == 2
     assert task.counts['get'] == task.counts['status'] == len(task.counts['cas']) == 1
+
+
+def test_stored_ids_nested_mutation_cannot_poison_operation_inventory(task):
+    original = deepcopy(task.body)
+
+    @session._workload_operation
+    def check_same_operation():
+        first = session.stored_session_body(task.body, task.ledger.workspace)
+        second = session.stored_session_body(task.body, task.ledger.workspace)
+        assert first == second
+        left = first['comparisons'][0]['accounts']
+        right = second['comparisons'][0]['accounts']
+        assert left is not right
+        assert all(left[role] is not right[role] for role in left)
+        left['candidate']['account_id'] = 'dirty-returned-id'
+        with pytest.raises(EvidenceError, match='stored session account inventory differs'):
+            session.materialize_session_body(first, task.ledger.workspace)
+        with pytest.raises(EvidenceError, match='stored session account inventory differs'):
+            session.stored_session_body(first, task.ledger.workspace)
+        clean = session.stored_session_body(task.body, task.ledger.workspace)
+        assert clean == second
+        assert session._workload_accounts(task.spec, task.ledger.workspace) == original['comparisons'][0]['accounts']
+        assert session.materialize_session_body(second, task.ledger.workspace) == original
+        assert task.body == original
+
+    check_same_operation()
+    assert len(task.counts['verify']) == len(task.counts['decode']) == 1
+    assert not task.counts['cas'] and not task.counts['events']
+    assert session._operation_workloads.get() is None

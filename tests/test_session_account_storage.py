@@ -177,3 +177,27 @@ def test_explicit_migration_archives_and_keeps_original_task_clock(tmp_path):
     state['lease'] = {'owner': 'other'}
     with pytest.raises(EvidenceError, match='during lane execution'):
         session.factor_account_inventories(ledger, evidence_ref=session.reference(evidence))
+
+
+@pytest.mark.parametrize('change', ['nested-id', 'digest'])
+def test_factored_account_mutation_rejected_on_storage_cache_hit(tmp_path, change):
+    body = case(tmp_path)
+    original = deepcopy(body)
+
+    @session._workload_operation
+    def check_same_operation():
+        stored = session.stored_session_body(body, tmp_path)
+        broken = deepcopy(stored)
+        spec = broken['comparisons'][0]
+        if change == 'nested-id':
+            spec['accounts']['candidate']['account_id'] = '0'*64
+        else:
+            spec['accounts_digest'] = '0'*64
+        with pytest.raises(EvidenceError, match='stored session account inventory differs'):
+            session.stored_session_body(broken, tmp_path)
+        assert session.stored_session_body(stored, tmp_path) == stored
+        assert session.materialize_session_body(stored, tmp_path) == original
+        assert body == original
+
+    check_same_operation()
+    assert session._operation_workloads.get() is None

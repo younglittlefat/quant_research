@@ -117,7 +117,7 @@ def _workload_signature(path):
             stat.st_dev, stat.st_ino)
 
 
-def _workload_inventory(spec, workspace):
+def _workload_inventory(spec, workspace, *, _storage_only=False):
     ref = spec['workload_ref']
     requested = (Path(workspace)/ref['path']).resolve()
     key = (canonical_hash(ref), str(requested), spec['campaign_id'], spec['item_id'])
@@ -127,31 +127,40 @@ def _workload_inventory(spec, workspace):
         require(requested.exists() == cached['local_exists'] and
                 _workload_signature(cached['path']) == cached['signature'],
                 'immutable workload changed during session operation')
-        # load materialization and dirty callers cannot alter the frozen copy
-        # used by the later _save account/digest checks.
-        return deepcopy(cached['inventory'])
-    local_exists = requested.exists()
-    local_signature = _workload_signature(requested) if local_exists else None
-    path = verify_ref(ref, workspace)
-    before = _workload_signature(path)
-    require(not local_exists or local_signature == before,
-            'immutable workload changed during initial verification')
-    workload = read_json(path)
-    require(_workload_signature(path) == before,
-            'immutable workload changed during decoding')
-    require(workload.get('plan_id') == spec['campaign_id'] and
-            workload.get('item_id') == spec['item_id'], 'session account workload identity differs')
-    native, bases = workload['native_accounts'], workload['base_accounts']
-    require(not set(native).intersection(bases), 'session workload has overlapping account roles')
-    accounts = {**native, **bases}
-    require(all(canonical_hash(row['identity']) == row['account_id'] for row in accounts.values()),
-            'session workload account identity differs')
-    inventory = (accounts, canonical_hash(accounts),
-                 {role: {'account_id': row['account_id']} for role, row in accounts.items()})
-    if verified is None:
-        return inventory
-    verified[key] = {'path':path, 'signature':before, 'local_exists':local_exists, 'inventory':inventory}
-    return deepcopy(inventory)
+        inventory = cached['inventory']
+    else:
+        local_exists = requested.exists()
+        local_signature = _workload_signature(requested) if local_exists else None
+        path = verify_ref(ref, workspace)
+        before = _workload_signature(path)
+        require(not local_exists or local_signature == before,
+                'immutable workload changed during initial verification')
+        workload = read_json(path)
+        require(_workload_signature(path) == before,
+                'immutable workload changed during decoding')
+        require(workload.get('plan_id') == spec['campaign_id'] and
+                workload.get('item_id') == spec['item_id'], 'session account workload identity differs')
+        native, bases = workload['native_accounts'], workload['base_accounts']
+        require(not set(native).intersection(bases), 'session workload has overlapping account roles')
+        accounts = {**native, **bases}
+        require(all(canonical_hash(row['identity']) == row['account_id'] for row in accounts.values()),
+                'session workload account identity differs')
+        inventory = (accounts, canonical_hash(accounts),
+                     {role: {'account_id': row['account_id']} for role, row in accounts.items()})
+        if verified is not None:
+            verified[key] = {'path':path, 'signature':before, 'local_exists':local_exists, 'inventory':inventory}
+    if _storage_only:
+        # Only stored_session_body uses this read-only comparison. Never return
+        # borrowed accounts or ids from the operation's verified inventory.
+        accounts, digest, ids = inventory
+        if 'accounts_digest' in spec:
+            require(spec['accounts'] == ids and spec['accounts_digest'] == digest,
+                    'stored session account inventory differs')
+        else:
+            require(spec['accounts'] == accounts, 'session accounts differ from frozen workload')
+        return digest, deepcopy(ids)
+    # Materialization and dirty callers keep their original independent copy.
+    return deepcopy(inventory) if verified is not None else inventory
 
 
 def _workload_accounts(spec, workspace):
@@ -177,12 +186,7 @@ def stored_session_body(body, workspace):
             require('accounts_digest' not in spec, 'non-campaign accounts cannot use workload storage')
             specs.append(spec)
             continue
-        accounts, digest, ids = _workload_inventory(spec, workspace)
-        if 'accounts_digest' in spec:
-            require(spec['accounts'] == ids and spec['accounts_digest'] == digest,
-                    'stored session account inventory differs')
-        else:
-            require(spec['accounts'] == accounts, 'session accounts differ from frozen workload')
+        digest, ids = _workload_inventory(spec, workspace, _storage_only=True)
         specs.append({**spec, 'accounts': ids, 'accounts_digest': digest})
     return {**body, 'comparisons': specs}
 
