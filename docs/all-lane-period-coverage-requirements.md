@@ -1,3 +1,5 @@
+2026-10-18 用户优先NAS-first存储：默认1MiB，大材料直既有NAS CAS/不先落D/无回退，仅本地小摘要及payload引用；writer4实测、Source最终normalcompile/23项inverse/真实13MB footer及3边界、原PUBLIC双输出global通过。115份重复大快照15164344728B实际NAS及移前移后SHA齐，移D:/quant-research-cleanup/20261018/native-period-coverage/large-verified-snapshots/；另五lane现有active pointer改NAS，全量session/原clock/links15件354301233B保全cleanup，原load_session实际回读/透传追加探针齐，中央body/revision/run/start/时钟及Source/NI/函数不变，FSTA未resume。原PS symlink Length误判STOP保留；不显式prepare/resume把路径改回D。研究永久删除0/同D释放0，不冒释放容量。当前2035/3840余1805保持，FIRE7805两年已M/N及独立Agent/Root采纳NAS齐待新owner PUBLIC，不先加格。仅原生，Backtesting/imported75延后不自动开始，原资本/真实Base/控制/1872/周期/科学门/生产保持。详见reports/all-lane-period-coverage-20261006/native-storage-NAS-first-GB-cleanup-and-resume-20261018/。
+
 2026-10-18 实际四格修订快照：原生480定义/3840格保持，2035已关联、1805剩余（AER1193/FIRE314/趋势316/股票84/FSTA128；余479/1262/28/36/0）。本次2031基准+FIRE7803/04各2025/2026四格Root先六字段、独立Agent/本人采用、原PUBLIC/NAS，不称fresh全局period_progress；PUBLIC新资金/科学晋升0。股票84 whole true daily Base整体验收仍未完，18子集，非股票1951仅关联上限；趋势20、Gap及AER25301例外/失败保持。05/2025虽M1/N1及Root判断齐仍待Agent/PUBLIC，05/2026仅31NI来源手单/NAS准备，不计完成。只quant research原生，Backtesting恢复/imported75延后不自动启动，其他原资本/真实Base/控制/1872/周期/时钟/科学门/生产不变。实际原件和更新前全文：reports/all-lane-period-coverage-20261006/native-progress-FIRE78-03-04-four-actual-closures-and-saved-05-20261018/。以下旧快照保留原时点。
 
 2026-10-18 实际三格修订快照：原生480定义/3840格不变，2031已关联、1809剩余（AER1193/FIRE310/趋势316/股票84/FSTA128；余479/1266/28/36/0）。本次2028基准+FIRE78三原格实际独立Agent/Root先六字段与采用、原PUBLIC/NAS，不称fresh全局period_progress；PUBLIC新资金0/科学晋升0。股票84 whole true daily Base仍未整体验收、18为子集，非股票1947仅关联上限；趋势20、Gap及AER25301例外/失败保持。03/2025虽M1/N1及Root先行判断齐，仍待独立采用/PUBLIC不计完成；04/05准备不计。范围仅quant research原生；Backtesting恢复/imported75延后不自动启动，其他原资本/真实Base/控制/1872/周期/时钟/科学门/生产不变。实际原件与更新前全文：reports/all-lane-period-coverage-20261006/native-progress-FIRE78-three-actual-closures-and-conditional-carry-20261018/。以下旧快照保留原时点。
@@ -200,11 +202,15 @@
 
 ### 3.4 NAS 与磁盘
 
-有用来源、代码、原账、失败和报告及时写入 NAS 内容哈希及中央目录；使用已有批量归档和异目录回读回执。数据归档成功并验证后，减少继续堆积重复下载和回读副本。
+2026-10-18 用户要求先纠正持续占用 D 盘的存储流程，再继续原生研究。本节替代此前“归档后仍长期保留本地全量副本”的操作方式；经济定义、原账、旧失败、时钟、来源身份、完整 NI、资金及科学门保持。
 
-后续不用的临时目录移到 D 盘待删除目录，保留路径映射，由用户自行删除。移动前验证目标绝对路径、NAS 可恢复性、未提交改动和后续引用；未合 main 或仍被合同引用的 worktree 不因占盘而贸然移除。不得删除共享长期来源、原账户或其他任务依赖。
-
-本次优先将已经NAS归档、异目录回读成功且无后续执行引用的临时副本移至`D:/quant-research-cleanup/20261013/native-period-coverage/`，逐项记录源/目标、归档回执和可回收容量。D盘同盘移动不释放容量，不称已释放空间；实际可用空间按磁盘实测报告。
+- **大材料直接写 NAS。** 完整 ledger/session 状态、来源与账簿数值投影、机器复盘材料、行情及账户表、批量回读和大日志以 NAS 为持久存储位置。普通材料默认以 **1 MiB** 为本地单文件上限；超限序列化内容不得先写入 D 盘临时文件再搬运。小输入、代码、可读复盘、必要摘要及实际 NAS `path/sha256/bytes` 引用可留本地；子代理遵守相同规则，大数值材料不再加入本地报告或 Git。
+- Python 研究工具沿用[材料写入器](../tools/research/all-lane-period-coverage-20261006/native-research-material-NAS-first-20261018/research_material_output.py)，调用方必须使用其返回的真实 payload 引用，不能把本地 `.ref.json` 指针当成原材料。PowerShell 投影须显式核验已有 NAS 根并直接输出到 NAS，仅在本地保存小摘要和引用。NAS 不可达、写入或实际回读校验失败时停止当前材料步骤，不静默回退 D 盘，也不因此重跑资金。
+- 同内容按既有 NAS 内容哈希对象复用；稳定来源、Base、完整状态和原账不因逐格复盘重复生成全量副本。新的内容直接在 NAS 原子写入并核验，继续使用现有归档目录、中央登记及回读机制，不另建材料账本。鲜读 CP、完整身份校验、两次状态检查及 CAS 仍按原执行要求进行，不能用旧快照冒充鲜读。
+- **会话与持续日志也接 NAS。** 现有五 lane 的小 active 指针指向 NAS 可变 session 投影；原计时日志及索引先逐字节归档，再以本地文件引用接到 NAS。中央 body/revision、原 run/start、时钟事件及 NI 保持。正常 load/save 使用现有 NAS 指针；不得调用显式 run_id 的 prepare/resume 把全量投影重新建回 D。未来新 task 在生成全量状态和日志前须完成同样的存储安排，不以重启任务时钟或改经济身份实现搬迁。
+- **优先处理 GB 级本地冗余。** 对已关闭的状态快照、下载、诊断及回读副本，逐项核验实际 NAS 文件的 SHA 和字节数，区分当前执行依赖与历史溯源引用。历史报告提及旧路径本身，不构成永久保留大副本在 D 盘的理由；保留可恢复的原路径映射与 NAS 引用，不修改历史字节或伪造旧路径仍可读。当前 Source、NI、原账户或后续执行仍必需的文件，在调用方完成明确的 NAS 引用接续前保留。
+- 核验后不再需要本地保留的大副本移至 `D:/quant-research-cleanup/20261018/native-period-coverage/`，记录原路径、目标路径、实际 NAS 原件及校验结果。移动前验证解析后的绝对路径、源内容稳定、目标不存在以及 Git/当前消费者边界；不以占盘为由移动未合入或仍必需的 worktree。只归拢，不擅自永久删除。
+- 分别报告活动目录减少的逻辑字节、移入 cleanup 的数量、NAS 核验范围及实测磁盘余量。**同 D 盘移动释放容量为 0**；新增材料直接写 NAS 与整理本地副本是两项不同验收。不能只搬小缓存就声称存储问题已解决。
 
 ## 4. 已完成及当前基线
 
