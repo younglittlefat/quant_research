@@ -14,11 +14,19 @@ from quant_research.markets.etf_account import replay_account, DIVIDEND_COLUMNS
 
 
 class FixtureETF:
+    computation_dependencies = ('markets/etf_account.py', 'markets/execution_policy.py',
+                                'core/admission.py', 'core/audit.py')
+
     def __init__(self, request, frame):
         self.lane = request['lane']; self.initial_cash = request['execution']['initial_cash']; self.is_fire = False
         self.sources = {'fixture':file_hash(Path(request['workspace'])/request['data_refs'][0]['path'])}
+        self.sources['fixture_engine'] = file_hash(__file__)
         self.quotes = {name:frame.copy() for name in ['open','close','pre_close']}
         self.quotes['volume'] = frame*0+1e8
+        self.execution_rules = {'schema': 'fixture_etf_execution_rules_v1',
+                                'cost_bps_per_multiple': 5, 'lot_size': 100,
+                                'dividend_model': 'explicit_empty_fixture',
+                                'target_clock': 'declared_decisions_next_session'}
 
     def preflight(self, targets, details):
         if not details['receipt'].source_qualified.eq(1).all(): raise EvidenceError('source','fixture receipt invalid')

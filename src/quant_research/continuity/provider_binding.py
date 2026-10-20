@@ -1,0 +1,313 @@
+"""Bind the process transport and a separate delivery clock to an existing task.
+
+These are dispatch brakes, not owner/CP/publication authority.  Nothing here
+creates a research session or changes a financial definition.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+import platform
+import time
+
+from ..adapters.performance_gate import PerformanceGate
+from ..adapters.storage import RunStore, file_hash, read_json, write_json
+from ..core.experiment import canonical_hash
+from ..core.nas_paths import resolved_nas_unc
+from .contracts import require, verify_ref
+
+
+def reference(path):
+    path = Path(path).resolve()
+    return {'path': str(path), 'sha256': file_hash(path), 'bytes': path.stat().st_size}
+
+
+def require_native_pool_account_storage(parent_root, cache_root, shared_cache):
+    """Reject local controller/account destinations before native research copies."""
+    for name, original in (('parent output root', parent_root),
+                           ('parent account root', cache_root),
+                           ('shared account cache', shared_cache)):
+        if original is None:
+            require(name == 'shared account cache', 'native parent/account root is required')
+            continue
+        require(isinstance(original, (str, Path)) and Path(original).is_absolute(),
+                'native account destination needs an absolute path', destination=name)
+        resolved = resolved_nas_unc(original)
+        require(resolved is not None,
+                'native research output/account destination must resolve to NAS',
+                destination=name, path=str(original), resolved=str(resolved))
+
+
+def _read(ref, workspace):
+    require(isinstance(ref, dict) and set(ref) == {'path', 'sha256', 'bytes'},
+            'provider execution evidence needs path/sha256/bytes')
+    path = verify_ref(ref, workspace)
+    require(path.stat().st_size == ref['bytes'], 'provider execution evidence length changed')
+    return read_json(path)
+
+
+def load_binding(ref, workspace, *, lane):
+    binding = _read(ref, workspace)
+    require(set(binding) == {'schema', 'profile_ref', 'jobs_ref', 'closure_group', 'pilot'} and
+            binding['schema'] == 'native_provider_execution_binding_v1' and
+            type(binding['pilot']) is bool, 'unknown provider execution binding')
+    from .provider_pool import ProviderPool, _comparison_models
+    pool = ProviderPool(binding['profile_ref'], workspace)
+    group = binding['closure_group']
+    require(isinstance(group, dict) and set(group) == {
+        'lane', 'model_key', 'comparable_key', 'entry_version', 'acceptance_ref',
+        'baseline_ref', 'max_inflight', 'output_root'} and group['lane'] == lane and
+        group['entry_version'] == pool.entry_version and
+        group['model_key'] in pool.core['approved_models'] and
+        pool.core['approved_models'][group['model_key']]['lane'] == lane,
+        'delivery clock must bind this exact native model and entry version')
+    require(group['comparable_key'] not in {g['comparable_key'] for g in pool.envelope['groups'].values()} and
+            type(group['max_inflight']) is int and 1 <= group['max_inflight'] <= 3,
+            'delivery and compute require separate comparable clocks')
+    require(resolved_nas_unc(group['output_root']) is not None,
+            'delivery observations must go directly to NAS')
+    jobs = _read(binding['jobs_ref'], workspace)
+    require(set(jobs) == {'schema', 'comparisons'} and
+            jobs['schema'] in ('native_provider_execution_jobs_v1',
+                               'native_provider_execution_jobs_v2') and
+            isinstance(jobs['comparisons'], dict) and jobs['comparisons'],
+            'provider execution needs a finite comparison/job inventory')
+    for value in jobs['comparisons'].values():
+        role_models = _comparison_models(value, jobs['schema'])
+        require(value['model_key'] == group['model_key'] and
+                all(model in pool.core['approved_models'] and
+                    pool.core['approved_models'][model]['lane'] == lane
+                    for model in role_models.values()),
+                'cohort primary and every finite Base compute model must be approved in one lane')
+        # Role refs are checked for exact shape above. Selected job bytes are
+        # checked by Pool immediately before prepare, not for every future cell.
+    return binding, pool, jobs
+
+
+def extend_binding(previous_ref, next_ref, body, state, workspace):
+    """Append frozen cells without changing their fixed execution baseline.
+
+    Existing reservations retain their original binding reference. Therefore an
+    extension is possible only between closed comparisons, never during work.
+    """
+    next_binding, next_pool, next_jobs = load_binding(next_ref, workspace, lane=state['lane'])
+    require(not state.get('lease') and not state.get('pending') and not body.get('pending') and
+            not any(t['status'] in ('retryable', 'running') for t in state['trials'].values()),
+            'finish or recover active work before extending provider authorization')
+    delivered = {d.get('comparison_id') for d in body.get('deliveries', [])}
+    require(all(s['comparison_id'] in delivered for s in body.get('comparisons', [])),
+            'finish existing comparison observations before extending provider authorization')
+    require(all(key in next_jobs['comparisons'] for key, trial in state['trials'].items()
+                if trial['status'] == 'planned'),
+            'planned trials must already have frozen provider jobs')
+    if previous_ref is None or previous_ref == next_ref:
+        return
+    previous, old_pool, old_jobs = load_binding(previous_ref, workspace, lane=state['lane'])
+    old_group = previous['closure_group']
+    old_delivery = old_pool.gate.check(old_group['lane'], old_group['comparable_key'], old_pool.entry_version)
+    require(old_delivery['pending_count'] == 0,
+            'close original provider delivery reservations before appending authorization')
+    require(old_pool.entry_version == next_pool.entry_version and old_pool.core == next_pool.core and
+            previous['closure_group'] == next_binding['closure_group'],
+            'execution rules, concurrency and fixed compute/delivery baselines cannot change on append')
+    require(not (previous['pilot'] is False and next_binding['pilot'] is True),
+            'a completed pilot cannot be restarted by appending authorization')
+    for name in ('gate_root', 'output_root', 'parent_writer_authority_ref', 'groups'):
+        require(old_pool.envelope[name] == next_pool.envelope[name],
+                'append cannot change provider execution locations, authority or gate evidence', field=name)
+    for model, authorization in old_pool.envelope['authorizations'].items():
+        target = next_pool.envelope['authorizations'][model]
+        require(all(set(values) <= set(target[name]) for name, values in authorization.items()),
+                'append cannot remove previous cell authorization')
+    require(all(next_jobs['comparisons'].get(key) == value for key, value in old_jobs['comparisons'].items()),
+            'append cannot alter or remove a previously frozen comparison/job')
+
+
+def require_binding(body, mandate, workspace, *, dispatch=False):
+    ref = body.get('provider_execution_ref')
+    required = (mandate.get('efficiency_policy', {}).get('require_provider_pool', False) or
+                (mandate.get('purpose') == 'research' and bool(mandate.get('period_coverage_policy'))))
+    require(not required or ref is not None, 'native provider pool binding is required before dispatch')
+    if ref is None:
+        return None
+    binding, pool, jobs = load_binding(ref, workspace, lane=body['lane'])
+    # Publication and already-running work can close even after a stop.  A
+    # recorded review never substitutes for a positive new-dispatch decision.
+    if dispatch:
+        from .provider_pool import _comparison_models
+        used_models = {model for comparison in jobs['comparisons'].values()
+                       for model in _comparison_models(comparison, jobs['schema']).values()}
+        for model_key in sorted(used_models):
+            group = pool.envelope['groups'][model_key]
+            decision = pool.gate.register(group['lane'], group['comparable_key'], pool.entry_version,
+                group['acceptance_ref'], stage='compute', max_inflight=pool.core['max_workers'],
+                baseline_ref=group['baseline_ref'])
+            require(decision['allowed'], 'provider compute dispatch is blocked', model=model_key,
+                    decision=decision)
+        group = binding['closure_group']
+        gate = PerformanceGate(pool.envelope['gate_root'])
+        decision = gate.register(group['lane'], group['comparable_key'], group['entry_version'],
+            group['acceptance_ref'], stage='research_delivery', max_inflight=group['max_inflight'],
+            baseline_ref=group['baseline_ref'])
+        require(decision['allowed'], 'native delivery dispatch is blocked', decision=decision)
+    return binding, pool, jobs
+
+
+def campaign_accounts(body, mandate, workspace, comparison_id, work, cache, output_root, *, account_cache):
+    """Run exact original native campaign accounts through the bound transport.
+
+    ``work`` is constructed by the original runner after native/true-Base
+    admission. Only complete original NIs cross this boundary; bundle test NIs
+    cannot stand in for those accounts. Existing aliases stay aliases.
+    """
+    context = require_binding(body, mandate, workspace, dispatch=True)
+    if context is None:
+        return None
+    if mandate.get('purpose') == 'research':
+        require_native_pool_account_storage(output_root, cache.root, account_cache)
+    binding, pool, inventory = context
+    require(comparison_id in inventory['comparisons'], 'native comparison lacks frozen provider jobs')
+    job_refs = list(inventory['comparisons'][comparison_id]['jobs'].values())
+    original = {}
+    for row in work.values():
+        identity = row['identity']
+        key = canonical_hash(identity)
+        if key in original:
+            require(original[key]['identity'] == identity, 'native alias changed its complete NI')
+        else:
+            original[key] = row
+    # Original runner adds base: roles only after prepare_base. A Base alias
+    # shares its native NI; only a genuinely separate Base uses continuity NI.
+    require(all(isinstance(role, str) for role in work), 'invalid native/Base role inventory')
+    native_keys = {canonical_hash(row['identity']) for role, row in work.items()
+                   if not role.startswith('base:')}
+    true_base_keys = {canonical_hash(row['identity']) for role, row in work.items()
+                      if role.startswith('base:')} - native_keys
+    expected = {}
+    for job_ref in job_refs:
+        job = _read(job_ref, workspace)
+        mode = job['computation_mode']
+        require(mode in ('native', 'continuity') and
+                job['request'].get('account_cache') == account_cache,
+                'campaign job changed original identity mode or cache rules')
+        if mode == 'continuity':
+            require(isinstance(job['request'].get('runtime'), dict),
+                    'separate Base needs its frozen complete runtime identity')
+        for scenario in job['scenarios']:
+            identity = scenario['expected_identity']
+            key = canonical_hash(identity)
+            require(key in original and original[key]['identity'] == identity and
+                    key not in expected, 'native job omits, duplicates or replaces an original account')
+            if mode == 'continuity':
+                require(key in true_base_keys and identity.get('computation_files') ==
+                        {**job['request']['runtime'], 'provider': canonical_hash(job['provider'])},
+                        'continuity identity is reserved for an exact non-alias true Base')
+            else:
+                require(key in native_keys, 'native mode cannot replace a separate true Base')
+            expected[key] = identity
+    require(set(expected) == set(original), 'native provider inventory must include all original controls and true Base')
+    references = {}
+
+    def validate(outcome):
+        result = _read(outcome['result_ref'], workspace)
+        source = RunStore(Path(outcome['result_ref']['path']).parent)
+        checked = {}
+        for saved in result['accounts'].values():
+            key = saved['account_id']
+            require(key in expected and expected[key] == saved['identity'] and
+                    canonical_hash(saved['identity']) == key, 'native provider returned another complete NI')
+            tables, manifest = source.load_account(key, saved['identity'], required=True)
+            require(file_hash(source.root/'accounts'/key/'manifest.json') == saved['manifest_sha256'],
+                    'native provider physical manifest changed')
+            row = original[key]
+            audit = row['adapter'].audit(tables, row['targets'], saved['identity']['cost'])
+            require(audit.get('status') == 'passed' and saved['audit'].get('status') == 'passed',
+                    'original native parent audit did not pass')
+            cache.copy_account_from(source, key, saved['identity'])
+            references[key] = saved
+            checked[key] = {'identity': saved['identity'], 'audit': audit, 'tables': manifest['tables']}
+        proof = Path(output_root)/('native-pool-validation-'+result['job_id']+'.json')
+        write_json(proof, {'status': 'passed', 'accounts': checked,
+                          'scope': 'original native NIs, original parent audit, copied books and readback'})
+        return {'correctness_passed': True, 'observation_complete': True, 'validation_ref': reference(proof)}
+
+    result = pool.run(job_refs, validate=validate, pilot=binding['pilot'])
+    write_json(Path(output_root)/'provider-pool-run.json', result)
+    require(result['submitted'] == result['requested'] and not result.get('dispatch_stopped_reason') and
+            all(r['status'] == 'completed' and r['gate_decision']['allowed'] for r in result['results']) and
+            set(references) == set(expected), 'native pool stopped; preserve accounts and inspect the gate')
+    daily, refs, consumed = {}, {}, set()
+    for role, row in work.items():
+        key = canonical_hash(row['identity'])
+        tables, _ = cache.load_account(key, row['identity'], required=True)
+        saved = references[key]
+        if key in consumed:
+            saved = {**saved, 'reused': True, 'cache_origin': 'run'}
+        daily[role], refs[role] = {'daily_equity': tables['daily_equity']}, saved
+        consumed.add(key)
+    return daily, refs
+
+
+def start_delivery(body, mandate, workspace, spec):
+    context = require_binding(body, mandate, workspace, dispatch=True)
+    if context is None:
+        return
+    binding, pool, jobs = context
+    key = spec.get('trial_id') or spec['comparison_id']
+    require(key in jobs['comparisons'], 'comparison absent from frozen provider job inventory')
+    group = binding['closure_group']
+    folder = Path(group['output_root']) / canonical_hash(spec['comparison_id'])
+    # No automatic orphan recovery: a failed Central CAS leaves its saved
+    # reservation visible until a separately evidenced recovery.
+    require(not (folder / 'started.json').exists(), 'delivery attempt already reserved')
+    started = {'at_utc': datetime.now(timezone.utc).isoformat(),
+               'monotonic_seconds': time.perf_counter(), 'host': platform.node()}
+    decision = pool.gate.check(group['lane'], group['comparable_key'], group['entry_version'])
+    pilot = binding['pilot'] and decision['pilot_only']
+    reservation = pool.gate.reserve(group['lane'], group['comparable_key'],
+        spec['comparison_id'], group['entry_version'], cell_id=spec['candidate_id'] + ':' + key,
+        pilot=pilot, max_inflight=1 if pilot else group['max_inflight'])
+    RunStore(folder).freeze('started.json', {'schema': 'native_delivery_started_v1',
+        'reservation': reservation, 'started': started, 'binding_ref': body['provider_execution_ref'],
+        'comparison_id': spec['comparison_id']})
+
+
+def finish_delivery(body, mandate, workspace, spec, *, correct, evidence_refs):
+    context = require_binding(body, mandate, workspace)
+    if context is None:
+        return
+    binding, pool, _ = context
+    group = binding['closure_group']
+    folder = Path(group['output_root']) / canonical_hash(spec['comparison_id'])
+    original = read_json(folder / 'started.json')
+    require(original['binding_ref'] == body['provider_execution_ref'] and
+            original['comparison_id'] == spec['comparison_id'], 'delivery reservation changed')
+    if (folder / 'observation.json').exists():
+        # Reuse only the original closed observation. This also finishes the
+        # safe crash gap after its write but before the gate save; no account
+        # replay, new clock, or successful-cell increment is involved.
+        old = read_json(folder / 'observation.json')
+        decision = pool.gate.observe(original['reservation'], status=old['status'],
+            wall_seconds=old['wall_seconds'], correctness_passed=old['correctness_passed'],
+            observation_complete=old['observation_complete'],
+            evidence_ref=reference(folder / 'observation.json'), failure_code=old['failure_code'])
+        write_json(folder / 'gate-receipt.json', decision)
+        return
+    for ref in evidence_refs:
+        verify_ref(ref, workspace)
+    known_clock = original['started']['host'] == platform.node()
+    elapsed = time.perf_counter() - original['started']['monotonic_seconds'] if known_clock else None
+    complete = known_clock and bool(evidence_refs) and elapsed is not None and elapsed > 0
+    status = 'completed' if correct and complete else 'unknown'
+    require(correct is None or type(correct) is bool, 'delivery correctness must be explicit or unknown')
+    observation = {'schema': 'performance_gate_observation_v1', **original['reservation'],
+        'stage': 'research_delivery', 'entry_version': group['entry_version'],
+        'status': status, 'wall_seconds': elapsed, 'correctness_passed': correct,
+        'observation_complete': complete, 'failure_code': None if status == 'completed' else 'delivery_incomplete',
+        'evidence_refs': evidence_refs, 'finished_at_utc': datetime.now(timezone.utc).isoformat(),
+        'boundary': 'comparison reservation through accepted delivery and evidence readback; includes Root waiting'}
+    write_json(folder / 'observation.json', observation)
+    decision = pool.gate.observe(original['reservation'], status=status, wall_seconds=elapsed,
+        correctness_passed=correct, observation_complete=complete,
+        evidence_ref=reference(folder / 'observation.json'), failure_code=observation['failure_code'])
+    write_json(folder / 'gate-receipt.json', decision)

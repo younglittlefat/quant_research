@@ -17,7 +17,7 @@ from quant_research.runner import run_campaign
 def test_completed_checkpoint_never_succeeds_with_missing_evidence(tmp_path, damage):
     design=replace(experiments('adaptive_etf_rotation')[0],lane='fixture',item_id='fixture-1',formula_key='fixture',formula='fixture')
     adapter=SimpleNamespace(lane='fixture',specs=[design],keys=['x'],sources={'fixture':'source'},is_fire=False,initial_cash=50000.)
-    run_campaign(adapter,tmp_path,limit=0)
+    run_campaign(adapter,tmp_path,limit=0,engineering_fixture=True)
     plan=read_json(tmp_path/'fixture/plan.json')
     cache=RunStore(tmp_path/'_accounts');identity={'fixture':1};aid=canonical_hash(identity)
     cache.save_account(aid,{'daily_equity':pd.DataFrame({'nav':[50000.]})},identity,{'status':'passed'})
@@ -32,14 +32,14 @@ def test_completed_checkpoint_never_succeeds_with_missing_evidence(tmp_path, dam
         manifest=read_json(folder/'manifest.json');manifest['tables']['daily_equity']['rows']=2
         write_json(folder/'manifest.json',manifest)
     write_json(tmp_path/'fixture/items/fixture-1/result.json',{'plan_id':canonical_hash(plan),'accounts':refs,'status':'completed'})
-    with pytest.raises(EvidenceError):run_campaign(adapter,tmp_path)
+    with pytest.raises(EvidenceError):run_campaign(adapter,tmp_path,engineering_fixture=True)
     delivery = read_json(tmp_path/'fixture/delivery-summary.json')
     assert delivery['planned'] == 1 and delivery['completed'] == 0
 
 
 def test_new_campaign_direct_call_cannot_bypass_memory(tmp_path):
     adapter=SimpleNamespace(lane='adaptive_etf_rotation',specs=experiments('adaptive_etf_rotation'),keys=[],sources={},is_fire=False,initial_cash=50000.)
-    with pytest.raises(EvidenceError,match='requires new evidence'):run_campaign(adapter,tmp_path,limit=0)
+    with pytest.raises(EvidenceError,match='requires new evidence'):run_campaign(adapter,tmp_path,limit=0,engineering_fixture=True)
     assert not (tmp_path/'adaptive_etf_rotation/plan.json').exists()
 
 

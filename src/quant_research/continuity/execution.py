@@ -12,6 +12,8 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
+from collections import OrderedDict
 
 import numpy as np
 import pandas as pd
@@ -31,6 +33,24 @@ ECONOMIC_MODULES = {
     'aer_correlation.py': 'quant_research.lanes.aer_correlation',
     'aer_funding_provider.py': 'aer_funding_provider',
 }
+
+_provider_modules = ContextVar('verified_provider_modules', default=None)
+
+
+@contextmanager
+def provider_scope():
+    """Reuse pinned provider modules within one bounded worker lifetime.
+
+    This caches neither prepared results, account books nor authority. The pool
+    verifies the full frozen input graph before each call; provider/dependency
+    byte verification below still runs on every invocation.
+    """
+    current = _provider_modules.get()
+    token = _provider_modules.set(current if current is not None else OrderedDict())
+    try:
+        yield
+    finally:
+        _provider_modules.reset(token)
 
 
 @contextmanager
@@ -94,13 +114,28 @@ def provider_call(provider, request, workspace):
     path = verify_ref(provider['entrypoint'], workspace)
     name = '_research_provider_'+provider['entrypoint']['sha256']
     # Content-addressed archive paths intentionally have no .py extension.
-    spec = importlib.util.spec_from_file_location(name, path, loader=SourceFileLoader(name,str(path)))
-    module = importlib.util.module_from_spec(spec)
     # Compile exact verified source bytes: stale timestamp-based pyc must not
     # bypass a frozen provider. Dependencies remain declared trusted code.
     strict = request.get('mandate', {}).get('purpose') == 'research' or request.get('require_dependency_modules', False)
     with provider_dependencies(provider, workspace, strict=strict) as receipt:
-        exec(compile(path.read_bytes(), str(path), 'exec'), module.__dict__)
+        cache = _provider_modules.get()
+        cache_key = canonical_hash({key: provider.get(key) for key in
+            ('entrypoint', 'dependencies', 'dependency_modules', 'dependency_mode')})
+        module = cache.get(cache_key) if cache is not None else None
+        if module is None:
+            spec = importlib.util.spec_from_file_location(name, path, loader=SourceFileLoader(name,str(path)))
+            module = importlib.util.module_from_spec(spec)
+            exec(compile(path.read_bytes(), str(path), 'exec'), module.__dict__)
+            if cache is not None:
+                cache[cache_key] = module
+                # Only a bounded set of factories is retained; evicting a module
+                # cannot change a frozen account or its financial identity.
+                if len(cache) > 32:
+                    cache.popitem(last=False)
+        elif cache is not None:
+            cache.move_to_end(cache_key)
+        from .native_execution_rules import bind_native_prepare_module
+        bind_native_prepare_module(module, provider, request)
         result = getattr(module, provider['function'])({**request, 'config': provider['config'], 'workspace': str(workspace)})
     if isinstance(result, dict):
         result['_dependency_receipt'] = {'economic_modules': receipt, 'shared_runtime': runtime_identity()}
@@ -175,16 +210,74 @@ def request_for(state, trial_id, workspace):
     for provider in m['benchmarks'].values():
         for ref in provider.get('reference_refs', []): verify_ref(ref, workspace)
     checks = False
+    provider_execution_ref = None
     if m['purpose'] == 'research':
         from .session import load_session
         from .central_ledger import MySQLResearchLedger
         task, _, _ = load_session(MySQLResearchLedger(state['lane'], workspace=workspace), state=state)
         checks = task.get('completion_contract', {}).get('implementation_checks', False)
+        provider_execution_ref = task.get('provider_execution_ref')
     return {'trial': t, 'mandate': m, 'mandate_sha256': version['sha256'], 'runtime': version['runtime'], 'environment':version['environment'],
             'implementation_checks': checks,
             'lane': state['lane'], 'window': t['window'], 'execution': m['execution'], 'constraints': m['constraints'],
             'experiment': t['experiment'], 'data_refs': data_refs,
+            **({'provider_execution_ref': provider_execution_ref} if provider_execution_ref else {}),
             **({'account_cache': m['account_cache']} if m.get('account_cache') else {})}
+
+
+def _compute_with_pool(request, root, workspace, prepared, work, store):
+    """Use the bound native factory jobs, retaining the original account layout."""
+    from .provider_binding import load_binding
+    binding, pool, inventory = load_binding(request['provider_execution_ref'], workspace, lane=request['lane'])
+    key = request['trial']['trial_id']
+    require(key in inventory['comparisons'], 'trial absent from the frozen provider execution inventory')
+    job_refs = inventory['comparisons'][key]['jobs']
+    require(set(job_refs) == set(prepared), 'provider pool must include every original Base and control')
+    frozen_request = {k: v for k, v in request.items() if k != 'provider_execution_ref'}
+    expected_by_role = {}
+    for role in prepared:
+        job = read_json(verify_ref(job_refs[role], workspace))
+        expected = {variant: identity for r, variant, _, _, identity, _ in work if r == role}
+        require(job['request'] == frozen_request and job['provider'] == definitions(request)[role] and
+                job['selection'] is None and job['computation_mode'] == 'continuity',
+                'pool job changed the frozen provider request or NI mode')
+        require({s['name']: s['expected_identity'] for s in job['scenarios']} == expected,
+                'pool scenarios omit or change original complete account identities')
+        expected_by_role[job['job_id']] = (role, expected)
+    refs = {}
+
+    def validate(outcome):
+        result = read_json(verify_ref(outcome['result_ref'], workspace))
+        role, expected = expected_by_role[result['job_id']]
+        require(set(result['accounts']) == set(expected), 'pool account scenario inventory changed')
+        source = RunStore(Path(outcome['result_ref']['path']).parent)
+        proof = {}
+        for variant, identity in expected.items():
+            ref = result['accounts'][variant]
+            require(ref['identity'] == identity and ref['account_id'] == canonical_hash(identity),
+                    'pool output full NI changed')
+            tables, manifest = source.load_account(ref['account_id'], identity, required=True)
+            require(file_hash(source.root/'accounts'/ref['account_id']/'manifest.json') == ref['manifest_sha256'],
+                    'pool account manifest changed')
+            audit = prepared[role]['adapter'].audit(tables, prepared[role]['targets'], identity['cost'])
+            require(audit.get('status') == 'passed', 'parent original provider audit failed')
+            store.copy_account_from(source, ref['account_id'], identity)
+            refs[role+':'+variant] = ref
+            proof[variant] = {'account_id': ref['account_id'], 'manifest_sha256': ref['manifest_sha256'],
+                              'audit': audit, 'tables': manifest['tables']}
+        path = Path(root)/('pool-validation-'+result['job_id']+'.json')
+        write_json(path, {'status': 'passed', 'role': role, 'accounts': proof,
+                          'validation': 'complete NI, original parent audit, NAS account byte copy/readback'})
+        return {'correctness_passed': True, 'observation_complete': True,
+                'validation_ref': {'path': str(path.resolve()), 'sha256': file_hash(path), 'bytes': path.stat().st_size}}
+
+    result = pool.run(list(job_refs.values()), validate=validate, pilot=binding['pilot'])
+    write_json(Path(root)/'provider-pool-run.json', result)
+    require(result['submitted'] == result['requested'] and
+            not result.get('dispatch_stopped_reason') and
+            all(row['status'] == 'completed' and row['gate_decision']['allowed'] for row in result['results']),
+            'provider pool stopped; preserve completed accounts and inspect the saved gate decision')
+    return refs
 
 
 def compute(request, root, workspace):
@@ -192,6 +285,13 @@ def compute(request, root, workspace):
     require(runtime_identity() == request['runtime'], 'worker runtime differs from frozen evaluator')
     require(environment_identity() == request['environment'], 'worker environment differs from frozen environment')
     require(canonical_hash(request['mandate']) == request['mandate_sha256'], 'frozen mandate changed')
+    if request['mandate']['purpose'] == 'research':
+        from .provider_binding import require_native_pool_account_storage
+        require_native_pool_account_storage(root, root, request.get('account_cache'))
+        required_pool = (request['mandate'].get('efficiency_policy', {}).get('require_provider_pool', False) or
+                         bool(request['mandate'].get('period_coverage_policy')))
+        require(not required_pool or request.get('provider_execution_ref') is not None,
+                'native provider pool binding is required before dispatch')
     require(request['trial']['resources']['data_calls'] == 0, 'automatic replay is offline; record backfill separately as a diagnostic')
     for ref in request['data_refs']: verify_ref(ref, workspace)
     store = RunStore(root); prepared = {}; refs = {}
@@ -237,14 +337,19 @@ def compute(request, root, workspace):
     require(shared_cache == request['mandate'].get('account_cache'), 'shared cache differs from frozen mandate')
     if shared_cache is not None:
         require(isinstance(shared_cache, str) and Path(shared_cache).is_absolute(), 'shared cache needs an explicit absolute path')
-    for role, variant, cost, delay, identity, account_id in work:
-        p = prepared[role]
-        with store.timed('account', role=role+':'+variant, account_id=account_id,
-                         parent_mechanism=request['trial'].get('direction_id')) as counters:
-            _, refs[role+':'+variant] = execute_account(p['adapter'], store, store, account_id, identity,
-                p['targets'], p['details'], cost=cost, delay=delay, withdrawal=False, shared_cache=shared_cache)
-            counters.update(new_accounts=int(not refs[role+':'+variant]['reused']),
-                            reused_accounts=int(refs[role+':'+variant]['reused']))
+    if request.get('provider_execution_ref'):
+        refs = _compute_with_pool(request, root, workspace, prepared, work, store)
+    else:
+        require(not request['mandate'].get('efficiency_policy', {}).get('require_provider_pool'),
+                'native provider pool binding is required before account dispatch')
+        for role, variant, cost, delay, identity, account_id in work:
+            p = prepared[role]
+            with store.timed('account', role=role+':'+variant, account_id=account_id,
+                             parent_mechanism=request['trial'].get('direction_id')) as counters:
+                _, refs[role+':'+variant] = execute_account(p['adapter'], store, store, account_id, identity,
+                    p['targets'], p['details'], cost=cost, delay=delay, withdrawal=False, shared_cache=shared_cache)
+                counters.update(new_accounts=int(not refs[role+':'+variant]['reused']),
+                                reused_accounts=int(refs[role+':'+variant]['reused']))
     write_json(Path(root)/'accounts.json', {'plan_hash': request['trial']['plan_hash'],
         'mandate_sha256': request['mandate_sha256'], 'accounts': refs})
 

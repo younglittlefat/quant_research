@@ -286,13 +286,16 @@ def factor_account_inventories(ledger, *, evidence_ref):
 
 
 def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=False, round_scope=None,
-                    linked_active_run_id=None, authorization_ref=None):
+                    linked_active_run_id=None, authorization_ref=None, provider_execution_ref=None):
     runtime = verify_workspace_runtime(ledger.workspace)
     state = ledger.status()['state']
     require(scope in ('research', 'historical_supplement', 'historical_diagnostic', 'engineering_fixture'), 'unknown task scope')
     require(round_scope is None or (isinstance(round_scope, str) and round_scope.strip()),
             'round scope must describe the question and end conditions')
     require(not state['lease'], 'another execution holds the lane; inspect handoff before task preparation')
+    if provider_execution_ref is not None:
+        from .provider_binding import load_binding
+        load_binding(provider_execution_ref, ledger.workspace, lane=state['lane'])
     linked = None
     if linked_active_run_id is not None or authorization_ref is not None:
         require(not resume and scope == 'historical_supplement' and linked_active_run_id and authorization_ref
@@ -338,6 +341,13 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
         if round_scope is not None:
             require(isinstance(round_scope, str) and round_scope.strip(), 'round scope must describe the question and end conditions')
             body['round_scope'] = round_scope
+        if provider_execution_ref is not None:
+            from .provider_binding import extend_binding
+            previous_ref = body.get('provider_execution_ref')
+            extend_binding(previous_ref, provider_execution_ref, body, state, ledger.workspace)
+            if previous_ref is not None and previous_ref != provider_execution_ref:
+                body.setdefault('provider_execution_history', []).append(previous_ref)
+            body['provider_execution_ref'] = provider_execution_ref
         if body.get('round_key') and body.get('round_number') is None:
             body.update(ledger.reserve_round(body['round_key']))
         _save(ledger, body, path, expected=revision)
@@ -394,6 +404,10 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
                                     dict(SUPPLEMENT_COMPLETION_CONTRACT) if scope == 'historical_supplement' else None),
             'comparisons': [], 'campaigns': [],
             'previous_completed_run_id': previous['run_id'] if previous else None}
+    if provider_execution_ref is not None:
+        from .provider_binding import extend_binding
+        extend_binding(None, provider_execution_ref, body, state, ledger.workspace)
+        body['provider_execution_ref'] = provider_execution_ref
     if linked_ref:
         body['linked_active_research'] = {'run_id': linked_active_run_id, 'session_ref': linked_ref,
             'authorization_ref': authorization_ref, 'relation': 'distinct_authorized_historical_supplement'}
@@ -519,6 +533,9 @@ def require_session(ledger, state, *, payload=None, batch=False, publication=Fal
     if batch:
         require(body.get('validation_ref'), 'representative delivery validation required before batch')
         validate_representative(body['validation_ref'], ledger.workspace)
+        if not publication:
+            from .provider_binding import require_binding
+            require_binding(body, mandate, ledger.workspace, dispatch=True)
     if payload is not None:
         _require_selection_history(ledger, state, payload)
     return body
@@ -626,6 +643,8 @@ def register_comparison(ledger, *, trial_id, account_root, accounts, candidate_r
         require(body['scope'] == 'historical_supplement' or
                 not any((root/'accounts'/r['account_id']/'manifest.json').exists()
                         for r in accounts.values()), 'register comparison before creating its accounts')
+        from .provider_binding import start_delivery
+        start_delivery(body, ledger.mandate(state), ledger.workspace, spec)
         body.setdefault('comparisons', []).append(spec)
         _save(ledger, body, path, expected=revision)
     return spec
@@ -687,6 +706,8 @@ def register_campaign_comparison(ledger, *, plan_ref, workload_ref, account_root
         if getattr(ledger, 'store', None):
             obj = ledger.store.stage_object(verify_ref(workload_ref, ledger.workspace), workload_ref['sha256'])
             ledger.store.register_objects([obj])
+        from .provider_binding import start_delivery
+        start_delivery(body, ledger.mandate(state), ledger.workspace, spec)
         body.setdefault('comparisons', []).append(spec)
         _save(ledger, body, path, expected=revision)
     return spec
@@ -1002,6 +1023,18 @@ def record_deliveries(ledger, *, deliveries):
                 timer.event('research_delivery', **{**row, **timing_identity})
                 if exposure:
                     timer.event('evidence_available', evidence_kind='returns', evidence_refs=exposure)
+        if body.get('provider_execution_ref'):
+            from .provider_binding import finish_delivery
+            terminal = {}
+            for row, identity, exposure in pending:
+                comparison_id = identity.get('comparison_id')
+                if comparison_id and (comparison_id not in terminal or exposure):
+                    terminal[comparison_id] = (row, exposure)
+            for comparison_id, (row, exposure) in terminal.items():
+                spec = _comparison(body, comparison_id=comparison_id)
+                finish_delivery(body, ledger.mandate(state), ledger.workspace, spec,
+                    correct=True if exposure and row['status'] == 'completed' else None,
+                    evidence_refs=exposure or [row['result_ref']])
     return rows
 
 

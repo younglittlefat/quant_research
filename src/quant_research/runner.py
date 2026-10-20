@@ -1,6 +1,7 @@
 from __future__ import annotations
 from pathlib import Path
 from datetime import datetime,timezone
+from contextlib import nullcontext
 import hashlib,json,time
 import numpy as np
 import pandas as pd
@@ -116,23 +117,41 @@ def execute_account(adapter, cache, events, account_id, identity, targets, detai
 
 def run_campaign(adapter, root, **options):
     """Always retain the original delivery denominator, including interrupted items."""
+    engineering_fixture = options.pop('engineering_fixture', False)
+    if type(engineering_fixture) is not bool:
+        raise EvidenceError('continuity', 'engineering fixture scope must be explicit boolean')
+    if not hasattr(adapter, 'context') and options.get('_ledger') is None and not engineering_fixture:
+        raise EvidenceError('continuity', 'native campaign requires its task ledger; standalone calls must declare engineering_fixture')
+    if engineering_fixture and (hasattr(adapter, 'context') or options.get('_ledger') is not None):
+        raise EvidenceError('continuity', 'standalone fixture cannot inherit a research context or task ledger')
     if hasattr(adapter, 'context'):
         from .continuity.session import guard_campaign
         task = guard_campaign(adapter, options.get('feasibility'))
         if task.get('completion_contract'):
-            from .continuity.central_ledger import MySQLResearchLedger
             options['comparison_protocol'] = 'descriptive_comparison_v1'
-            options['_ledger'] = MySQLResearchLedger(adapter.lane, workspace=Path.cwd())
+        from .continuity.central_ledger import MySQLResearchLedger
+        options['_ledger'] = MySQLResearchLedger(adapter.lane, workspace=Path.cwd())
         if task.get('scope') == 'historical_supplement':
             from .continuity.period_coverage import supplement_admission
             if options.get('reopening'):
                 raise EvidenceError('design','a historical supplement cannot reopen or revise an archived definition')
             options['_historical_admission'] = supplement_admission(
                 [e.to_dict() for e in adapter.specs], task, Path.cwd())
+    if options.get('_ledger') is not None:
+        state = options['_ledger'].status()['state']
+        mandate = state['versions'][state['active_version']]['mandate']
+        if mandate['purpose'] == 'research':
+            from .continuity.provider_binding import require_native_pool_account_storage
+            parent_root = Path(root)
+            require_native_pool_account_storage(
+                parent_root, parent_root/'_accounts', options.get('account_cache'))
+
     error = None
     validated = set()
     try:
-        return _run_campaign(adapter, root, _validated=validated, **options)
+        from .continuity.provider_pool import _engineering_offline
+        with _engineering_offline() if engineering_fixture else nullcontext():
+            return _run_campaign(adapter, root, _validated=validated, **options)
     except BaseException as exc:
         error = type(exc).__name__+': '+str(exc)
         raise
@@ -349,13 +368,32 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
         if _ledger is not None:
             delivery_spec = register_campaign_comparison(_ledger, plan_ref=reference(store.root/'plan.json'),
                 workload_ref=reference(item_dir/'workload.json'), account_root=cache.root)
+        pooled = None
+        if _ledger is not None:
+            from .continuity.provider_binding import campaign_accounts
+            from .continuity.session import load_session
+            pool_state = _ledger.status()['state']
+            task, _, _ = load_session(_ledger, state=pool_state, materialize_accounts=False)
+            native_work = {role: {'adapter': adapter, 'targets': target_sets[target_key][0],
+                'details': target_sets[target_key][1], 'identity': native_inventory[role]['identity']}
+                for role,target_key,*_ in jobs}
+            for role, row in base_inventory.items():
+                if role in base_equivalences:
+                    native_work[role] = native_work[base_equivalences[role]['native_role']]
+                else:
+                    native_work[role] = {**base_work[role]['prepared'], 'identity': row['identity']}
+            pooled = campaign_accounts(task, _ledger.mandate(pool_state), _ledger.workspace,
+                delivery_spec['comparison_id'], native_work, cache, item_dir, account_cache=account_cache)
         for role,target_key,cost,delay,withdrawal in jobs:
             targets,target_details=target_sets[target_key]
             identity=account_identity(adapter,targets,target_details,cost=cost,delay=delay,withdrawal=withdrawal,computation_files=computation_files)
             account_id=canonical_hash(identity)
             with store.timed('account',item=experiment.item_id,role=role,account_id=account_id) as counters:
-                accounts[role],refs[role]=execute_account(adapter,cache,store,account_id,identity,targets,target_details,
-                    cost=cost,delay=delay,withdrawal=withdrawal,shared_cache=account_cache)
+                if pooled is not None:
+                    accounts[role], refs[role] = pooled[0][role], pooled[1][role]
+                else:
+                    accounts[role],refs[role]=execute_account(adapter,cache,store,account_id,identity,targets,target_details,
+                        cost=cost,delay=delay,withdrawal=withdrawal,shared_cache=account_cache)
                 if delivery_spec:
                     _validate_campaign_account(cache, refs[role], accounts[role], delivery_spec)
                 counters.update(new_accounts=int(not refs[role]['reused']), reused_accounts=int(refs[role]['reused']))
@@ -367,8 +405,11 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                 base_refs[role], base_daily[role] = refs[alias], accounts[alias]
             else:
                 job = base_work[role]; p = job['prepared']
-                base_daily[role], base_refs[role] = execute_account(p['adapter'],cache,store,row['account_id'],row['identity'],
-                    p['targets'],p['details'],cost=job['cost'],delay=job['delay'],withdrawal=job['withdrawal'],shared_cache=account_cache)
+                if pooled is not None:
+                    base_daily[role], base_refs[role] = pooled[0][role], pooled[1][role]
+                else:
+                    base_daily[role], base_refs[role] = execute_account(p['adapter'],cache,store,row['account_id'],row['identity'],
+                        p['targets'],p['details'],cost=job['cost'],delay=job['delay'],withdrawal=job['withdrawal'],shared_cache=account_cache)
                 _validate_campaign_account(cache, base_refs[role], base_daily[role], delivery_spec)
         comparison=paired_metrics(daily(accounts['candidate']),daily(accounts['control']))
         cost_comparison=paired_metrics(daily(accounts['candidate_cost']),daily(accounts['control_cost']))

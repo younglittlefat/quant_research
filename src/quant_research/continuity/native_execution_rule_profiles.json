@@ -1,0 +1,930 @@
+{
+  "schema": "reviewed_native_execution_rule_profiles_v1",
+  "status": "PINNED_CAPABILITIES_ONLY_NO_RESEARCH_ADMISSION",
+  "profiles": [
+    {
+      "model": "PeriodAER",
+      "lane": "adaptive_etf_rotation",
+      "class_anchors": [
+        {
+          "source_ref": {
+            "path": "D:\\git\\quant-research\\tools\\research\\all-lane-period-coverage-20261006\\aer_period_provider.py",
+            "sha256": "724f805c0d60539010fa3b58a8648c08c92175f619803073d7e96d2d482b7112",
+            "bytes": 7387
+          },
+          "class_name": "PeriodAER"
+        }
+      ],
+      "method_source_sha256": {
+        "audit": [
+          "724f805c0d60539010fa3b58a8648c08c92175f619803073d7e96d2d482b7112",
+          "480420575064464618d78d58068680aaecf513d9294533f2851a7292ca1d7dba",
+          "cd17fd7920410146a1a1035744deedbb7f4c8a92c0cfd5ab0b1610256b55b3dd"
+        ],
+        "preflight": [
+          "724f805c0d60539010fa3b58a8648c08c92175f619803073d7e96d2d482b7112",
+          "480420575064464618d78d58068680aaecf513d9294533f2851a7292ca1d7dba",
+          "cd17fd7920410146a1a1035744deedbb7f4c8a92c0cfd5ab0b1610256b55b3dd"
+        ],
+        "replay": [
+          "724f805c0d60539010fa3b58a8648c08c92175f619803073d7e96d2d482b7112",
+          "480420575064464618d78d58068680aaecf513d9294533f2851a7292ca1d7dba",
+          "cd17fd7920410146a1a1035744deedbb7f4c8a92c0cfd5ab0b1610256b55b3dd"
+        ]
+      },
+      "shared_execution_sha256": [
+        "a14c11e4153cf177e01ba27b485619fc501150fe923349d3abaca1ec224c73f6",
+        "d2726fab1b8602be20280af2775d280d03c7987ee4cdaca57a9f378ed738f7b2",
+        "b1de176b30acf20e0b2e8ed6c75d4865af0eabefbda5ae988f6dd56b7aada994",
+        "ea2955d795088ce89ed13dfd733d54c56157a3932cd201b051e37745a0bb3896",
+        "14ba1f08f0f166dd153e54070fcef03cbbf8b62050069aae8885730d8aa724cf",
+        "7847409d62a4215c58d57c31d95a74ebbc989c69fc35b15060bf9cd940be2560",
+        "7670299f0c3bace2410e291ece5a95637e27773173311b5504d8b6f0a367c047",
+        "fbce1665bb3825d2378beebe59bae942f524fe751d9e587170d2c1a37665552b",
+        "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86"
+      ],
+      "mechanics": [
+        "native ETF integer cash accounting",
+        "original 5bps normal/20bps stress multipliers and exact audit",
+        "original daily source/liquidity and held-mark gates"
+      ],
+      "shared_execution_refs": [
+        {
+          "path": "D:\\git\\quant-research\\tools\\trend_account.py",
+          "sha256": "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86",
+          "bytes": 24217
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\cash_account.py",
+          "sha256": "a14c11e4153cf177e01ba27b485619fc501150fe923349d3abaca1ec224c73f6",
+          "bytes": 21688
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\etf_account.py",
+          "sha256": "d2726fab1b8602be20280af2775d280d03c7987ee4cdaca57a9f378ed738f7b2",
+          "bytes": 24700
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\book.py",
+          "sha256": "b1de176b30acf20e0b2e8ed6c75d4865af0eabefbda5ae988f6dd56b7aada994",
+          "bytes": 5246
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\execution_policy.py",
+          "sha256": "ea2955d795088ce89ed13dfd733d54c56157a3932cd201b051e37745a0bb3896",
+          "bytes": 23641
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\trading_units.py",
+          "sha256": "14ba1f08f0f166dd153e54070fcef03cbbf8b62050069aae8885730d8aa724cf",
+          "bytes": 1797
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\share_exchange.py",
+          "sha256": "7847409d62a4215c58d57c31d95a74ebbc989c69fc35b15060bf9cd940be2560",
+          "bytes": 10932
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\core\\audit.py",
+          "sha256": "7670299f0c3bace2410e291ece5a95637e27773173311b5504d8b6f0a367c047",
+          "bytes": 8688
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\core\\source_audit.py",
+          "sha256": "fbce1665bb3825d2378beebe59bae942f524fe751d9e587170d2c1a37665552b",
+          "bytes": 5608
+        }
+      ]
+    },
+    {
+      "model": "PeriodFIRE",
+      "lane": "bank_fire_cashflow",
+      "class_anchors": [
+        {
+          "source_ref": {
+            "path": "D:\\git\\quant-research\\tools\\research\\all-lane-period-coverage-20261006\\fire_period_provider_v6.py",
+            "sha256": "fe75ff984624fa9d319dbc2945ba204e83d68e365c67baf727534a0db5223813",
+            "bytes": 4035
+          },
+          "class_name": "PeriodFIRE"
+        },
+        {
+          "class_name": "PeriodFIRE",
+          "source_ref": {
+            "path": "D:\\git\\quant-research-period-history-scopes-20261006\\tools\\all-lane-period-coverage-20261006\\native-FIRE-native197-route-static-20261013\\source_carrier_native197_proposed_v3.py",
+            "sha256": "58fc3bf73811db0fb4bae39cf42ea69f2063bcc8fb95e2d489afbd5f181ba062",
+            "bytes": 10642
+          }
+        }
+      ],
+      "method_source_sha256": {
+        "audit": [
+          "fe75ff984624fa9d319dbc2945ba204e83d68e365c67baf727534a0db5223813",
+          "92036242f2dcb19220d7071fd901b8e06c73bec4169fbbc26a6e4f2023e66e5a",
+          "723cebe6ace30c3f7a79382b485d10a6cf9fca7c5cf13e139d78f263cd5f4750"
+        ],
+        "preflight": [
+          "fe75ff984624fa9d319dbc2945ba204e83d68e365c67baf727534a0db5223813",
+          "92036242f2dcb19220d7071fd901b8e06c73bec4169fbbc26a6e4f2023e66e5a",
+          "723cebe6ace30c3f7a79382b485d10a6cf9fca7c5cf13e139d78f263cd5f4750"
+        ],
+        "replay": [
+          "fe75ff984624fa9d319dbc2945ba204e83d68e365c67baf727534a0db5223813",
+          "92036242f2dcb19220d7071fd901b8e06c73bec4169fbbc26a6e4f2023e66e5a",
+          "723cebe6ace30c3f7a79382b485d10a6cf9fca7c5cf13e139d78f263cd5f4750"
+        ]
+      },
+      "shared_execution_sha256": [
+        "a14c11e4153cf177e01ba27b485619fc501150fe923349d3abaca1ec224c73f6",
+        "d2726fab1b8602be20280af2775d280d03c7987ee4cdaca57a9f378ed738f7b2",
+        "b1de176b30acf20e0b2e8ed6c75d4865af0eabefbda5ae988f6dd56b7aada994",
+        "ea2955d795088ce89ed13dfd733d54c56157a3932cd201b051e37745a0bb3896",
+        "14ba1f08f0f166dd153e54070fcef03cbbf8b62050069aae8885730d8aa724cf",
+        "7847409d62a4215c58d57c31d95a74ebbc989c69fc35b15060bf9cd940be2560",
+        "7670299f0c3bace2410e291ece5a95637e27773173311b5504d8b6f0a367c047",
+        "fbce1665bb3825d2378beebe59bae942f524fe751d9e587170d2c1a37665552b",
+        "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86"
+      ],
+      "mechanics": [
+        "BOARD share units; true daily carry vs formation60 are separate selected modes",
+        "original withdrawals/FIFO dividend tax and entitlement clocks",
+        "exact frozen share exchange protocol only if actual adapter carries it"
+      ],
+      "shared_execution_refs": [
+        {
+          "path": "D:\\git\\quant-research\\tools\\trend_account.py",
+          "sha256": "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86",
+          "bytes": 24217
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\cash_account.py",
+          "sha256": "a14c11e4153cf177e01ba27b485619fc501150fe923349d3abaca1ec224c73f6",
+          "bytes": 21688
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\etf_account.py",
+          "sha256": "d2726fab1b8602be20280af2775d280d03c7987ee4cdaca57a9f378ed738f7b2",
+          "bytes": 24700
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\book.py",
+          "sha256": "b1de176b30acf20e0b2e8ed6c75d4865af0eabefbda5ae988f6dd56b7aada994",
+          "bytes": 5246
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\execution_policy.py",
+          "sha256": "ea2955d795088ce89ed13dfd733d54c56157a3932cd201b051e37745a0bb3896",
+          "bytes": 23641
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\trading_units.py",
+          "sha256": "14ba1f08f0f166dd153e54070fcef03cbbf8b62050069aae8885730d8aa724cf",
+          "bytes": 1797
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\share_exchange.py",
+          "sha256": "7847409d62a4215c58d57c31d95a74ebbc989c69fc35b15060bf9cd940be2560",
+          "bytes": 10932
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\core\\audit.py",
+          "sha256": "7670299f0c3bace2410e291ece5a95637e27773173311b5504d8b6f0a367c047",
+          "bytes": 8688
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\core\\source_audit.py",
+          "sha256": "fbce1665bb3825d2378beebe59bae942f524fe751d9e587170d2c1a37665552b",
+          "bytes": 5608
+        }
+      ]
+    },
+    {
+      "model": "StockCommon15",
+      "lane": "equity_market_neutral",
+      "class_anchors": [
+        {
+          "source_ref": {
+            "path": "D:\\git\\quant-research-period-coverage-20261006\\tools\\research\\all-lane-period-coverage-20261006\\emn_period_provider_common19_partial84_Source_associated_Root_only.py",
+            "sha256": "30a08af275ba8491bd12826470739c1605da95fa2c9307f6c05c905f3340039b",
+            "bytes": 17867
+          },
+          "class_name": "CommonNative15PeriodEMN"
+        }
+      ],
+      "method_source_sha256": {
+        "audit": [
+          "30a08af275ba8491bd12826470739c1605da95fa2c9307f6c05c905f3340039b",
+          "d83cb8b453c154496f7df397a0b5d6b4e637d099bf205dff940272f4c426a1c0",
+          "1136284c08a6b8759d5dd8b7da153a3787e03fbf7011f0184330ecd15cea4a34"
+        ],
+        "preflight": [
+          "30a08af275ba8491bd12826470739c1605da95fa2c9307f6c05c905f3340039b",
+          "d83cb8b453c154496f7df397a0b5d6b4e637d099bf205dff940272f4c426a1c0",
+          "1136284c08a6b8759d5dd8b7da153a3787e03fbf7011f0184330ecd15cea4a34"
+        ],
+        "replay": [
+          "30a08af275ba8491bd12826470739c1605da95fa2c9307f6c05c905f3340039b",
+          "d83cb8b453c154496f7df397a0b5d6b4e637d099bf205dff940272f4c426a1c0",
+          "1136284c08a6b8759d5dd8b7da153a3787e03fbf7011f0184330ecd15cea4a34"
+        ]
+      },
+      "shared_execution_sha256": [
+        "a14c11e4153cf177e01ba27b485619fc501150fe923349d3abaca1ec224c73f6",
+        "d2726fab1b8602be20280af2775d280d03c7987ee4cdaca57a9f378ed738f7b2",
+        "b1de176b30acf20e0b2e8ed6c75d4865af0eabefbda5ae988f6dd56b7aada994",
+        "ea2955d795088ce89ed13dfd733d54c56157a3932cd201b051e37745a0bb3896",
+        "14ba1f08f0f166dd153e54070fcef03cbbf8b62050069aae8885730d8aa724cf",
+        "7847409d62a4215c58d57c31d95a74ebbc989c69fc35b15060bf9cd940be2560",
+        "7670299f0c3bace2410e291ece5a95637e27773173311b5504d8b6f0a367c047",
+        "fbce1665bb3825d2378beebe59bae942f524fe751d9e587170d2c1a37665552b",
+        "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86"
+      ],
+      "mechanics": [
+        "BOARD 1000000CNY; original cash_account and full sources audit",
+        "candidate/all original controls and genuine daily Base remain separate original NI roles",
+        "no automatic Stock rights18 injection"
+      ],
+      "shared_execution_refs": [
+        {
+          "path": "D:\\git\\quant-research\\tools\\trend_account.py",
+          "sha256": "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86",
+          "bytes": 24217
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\cash_account.py",
+          "sha256": "a14c11e4153cf177e01ba27b485619fc501150fe923349d3abaca1ec224c73f6",
+          "bytes": 21688
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\etf_account.py",
+          "sha256": "d2726fab1b8602be20280af2775d280d03c7987ee4cdaca57a9f378ed738f7b2",
+          "bytes": 24700
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\book.py",
+          "sha256": "b1de176b30acf20e0b2e8ed6c75d4865af0eabefbda5ae988f6dd56b7aada994",
+          "bytes": 5246
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\execution_policy.py",
+          "sha256": "ea2955d795088ce89ed13dfd733d54c56157a3932cd201b051e37745a0bb3896",
+          "bytes": 23641
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\trading_units.py",
+          "sha256": "14ba1f08f0f166dd153e54070fcef03cbbf8b62050069aae8885730d8aa724cf",
+          "bytes": 1797
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\share_exchange.py",
+          "sha256": "7847409d62a4215c58d57c31d95a74ebbc989c69fc35b15060bf9cd940be2560",
+          "bytes": 10932
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\core\\audit.py",
+          "sha256": "7670299f0c3bace2410e291ece5a95637e27773173311b5504d8b6f0a367c047",
+          "bytes": 8688
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\core\\source_audit.py",
+          "sha256": "fbce1665bb3825d2378beebe59bae942f524fe751d9e587170d2c1a37665552b",
+          "bytes": 5608
+        }
+      ]
+    },
+    {
+      "model": "StockPeriod",
+      "lane": "equity_market_neutral",
+      "class_anchors": [
+        {
+          "source_ref": {
+            "path": "D:\\git\\quant-research\\tools\\research\\all-lane-period-coverage-20261006\\emn_period_provider.py",
+            "sha256": "d83cb8b453c154496f7df397a0b5d6b4e637d099bf205dff940272f4c426a1c0",
+            "bytes": 9990
+          },
+          "class_name": "PeriodEMN"
+        }
+      ],
+      "method_source_sha256": {
+        "audit": [
+          "30a08af275ba8491bd12826470739c1605da95fa2c9307f6c05c905f3340039b",
+          "d83cb8b453c154496f7df397a0b5d6b4e637d099bf205dff940272f4c426a1c0",
+          "1136284c08a6b8759d5dd8b7da153a3787e03fbf7011f0184330ecd15cea4a34"
+        ],
+        "preflight": [
+          "30a08af275ba8491bd12826470739c1605da95fa2c9307f6c05c905f3340039b",
+          "d83cb8b453c154496f7df397a0b5d6b4e637d099bf205dff940272f4c426a1c0",
+          "1136284c08a6b8759d5dd8b7da153a3787e03fbf7011f0184330ecd15cea4a34"
+        ],
+        "replay": [
+          "30a08af275ba8491bd12826470739c1605da95fa2c9307f6c05c905f3340039b",
+          "d83cb8b453c154496f7df397a0b5d6b4e637d099bf205dff940272f4c426a1c0",
+          "1136284c08a6b8759d5dd8b7da153a3787e03fbf7011f0184330ecd15cea4a34"
+        ]
+      },
+      "shared_execution_sha256": [
+        "a14c11e4153cf177e01ba27b485619fc501150fe923349d3abaca1ec224c73f6",
+        "d2726fab1b8602be20280af2775d280d03c7987ee4cdaca57a9f378ed738f7b2",
+        "b1de176b30acf20e0b2e8ed6c75d4865af0eabefbda5ae988f6dd56b7aada994",
+        "ea2955d795088ce89ed13dfd733d54c56157a3932cd201b051e37745a0bb3896",
+        "14ba1f08f0f166dd153e54070fcef03cbbf8b62050069aae8885730d8aa724cf",
+        "7847409d62a4215c58d57c31d95a74ebbc989c69fc35b15060bf9cd940be2560",
+        "7670299f0c3bace2410e291ece5a95637e27773173311b5504d8b6f0a367c047",
+        "fbce1665bb3825d2378beebe59bae942f524fe751d9e587170d2c1a37665552b",
+        "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86"
+      ],
+      "mechanics": [
+        "original EMNResearch BOARD cash replay and source audit"
+      ],
+      "shared_execution_refs": [
+        {
+          "path": "D:\\git\\quant-research\\tools\\trend_account.py",
+          "sha256": "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86",
+          "bytes": 24217
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\cash_account.py",
+          "sha256": "a14c11e4153cf177e01ba27b485619fc501150fe923349d3abaca1ec224c73f6",
+          "bytes": 21688
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\etf_account.py",
+          "sha256": "d2726fab1b8602be20280af2775d280d03c7987ee4cdaca57a9f378ed738f7b2",
+          "bytes": 24700
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\book.py",
+          "sha256": "b1de176b30acf20e0b2e8ed6c75d4865af0eabefbda5ae988f6dd56b7aada994",
+          "bytes": 5246
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\execution_policy.py",
+          "sha256": "ea2955d795088ce89ed13dfd733d54c56157a3932cd201b051e37745a0bb3896",
+          "bytes": 23641
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\trading_units.py",
+          "sha256": "14ba1f08f0f166dd153e54070fcef03cbbf8b62050069aae8885730d8aa724cf",
+          "bytes": 1797
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\share_exchange.py",
+          "sha256": "7847409d62a4215c58d57c31d95a74ebbc989c69fc35b15060bf9cd940be2560",
+          "bytes": 10932
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\core\\audit.py",
+          "sha256": "7670299f0c3bace2410e291ece5a95637e27773173311b5504d8b6f0a367c047",
+          "bytes": 8688
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\core\\source_audit.py",
+          "sha256": "fbce1665bb3825d2378beebe59bae942f524fe751d9e587170d2c1a37665552b",
+          "bytes": 5608
+        }
+      ]
+    },
+    {
+      "model": "PeriodTrend",
+      "lane": "trend_following",
+      "class_anchors": [
+        {
+          "source_ref": {
+            "path": "D:\\git\\quant-research\\tools\\research\\all-lane-period-coverage-20261006\\trend_period_provider.py",
+            "sha256": "20e5cc2b3a27ca27fffd8481c594524c05fabc0d2a9c2d4d4ca5c59d326bfdab",
+            "bytes": 6823
+          },
+          "class_name": "PeriodTrend"
+        }
+      ],
+      "method_source_sha256": {
+        "audit": [
+          "20e5cc2b3a27ca27fffd8481c594524c05fabc0d2a9c2d4d4ca5c59d326bfdab",
+          "e25e276f99d39e3483b38af9a9834b93339430896088722e96ad7bfa820cb4ce"
+        ],
+        "preflight": [
+          "20e5cc2b3a27ca27fffd8481c594524c05fabc0d2a9c2d4d4ca5c59d326bfdab",
+          "e25e276f99d39e3483b38af9a9834b93339430896088722e96ad7bfa820cb4ce"
+        ],
+        "replay": [
+          "20e5cc2b3a27ca27fffd8481c594524c05fabc0d2a9c2d4d4ca5c59d326bfdab",
+          "e25e276f99d39e3483b38af9a9834b93339430896088722e96ad7bfa820cb4ce"
+        ]
+      },
+      "shared_execution_sha256": [
+        "a14c11e4153cf177e01ba27b485619fc501150fe923349d3abaca1ec224c73f6",
+        "d2726fab1b8602be20280af2775d280d03c7987ee4cdaca57a9f378ed738f7b2",
+        "b1de176b30acf20e0b2e8ed6c75d4865af0eabefbda5ae988f6dd56b7aada994",
+        "ea2955d795088ce89ed13dfd733d54c56157a3932cd201b051e37745a0bb3896",
+        "14ba1f08f0f166dd153e54070fcef03cbbf8b62050069aae8885730d8aa724cf",
+        "7847409d62a4215c58d57c31d95a74ebbc989c69fc35b15060bf9cd940be2560",
+        "7670299f0c3bace2410e291ece5a95637e27773173311b5504d8b6f0a367c047",
+        "fbce1665bb3825d2378beebe59bae942f524fe751d9e587170d2c1a37665552b",
+        "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86"
+      ],
+      "mechanics": [
+        "native weights use original formation-close share-order sizing",
+        "stateful_native Base materializes saved8 tables with original complete audit",
+        "original minimum fees/order floor/odd shares and original events"
+      ],
+      "shared_execution_refs": [
+        {
+          "path": "D:\\git\\quant-research\\tools\\trend_account.py",
+          "sha256": "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86",
+          "bytes": 24217
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\cash_account.py",
+          "sha256": "a14c11e4153cf177e01ba27b485619fc501150fe923349d3abaca1ec224c73f6",
+          "bytes": 21688
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\etf_account.py",
+          "sha256": "d2726fab1b8602be20280af2775d280d03c7987ee4cdaca57a9f378ed738f7b2",
+          "bytes": 24700
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\book.py",
+          "sha256": "b1de176b30acf20e0b2e8ed6c75d4865af0eabefbda5ae988f6dd56b7aada994",
+          "bytes": 5246
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\execution_policy.py",
+          "sha256": "ea2955d795088ce89ed13dfd733d54c56157a3932cd201b051e37745a0bb3896",
+          "bytes": 23641
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\trading_units.py",
+          "sha256": "14ba1f08f0f166dd153e54070fcef03cbbf8b62050069aae8885730d8aa724cf",
+          "bytes": 1797
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\share_exchange.py",
+          "sha256": "7847409d62a4215c58d57c31d95a74ebbc989c69fc35b15060bf9cd940be2560",
+          "bytes": 10932
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\core\\audit.py",
+          "sha256": "7670299f0c3bace2410e291ece5a95637e27773173311b5504d8b6f0a367c047",
+          "bytes": 8688
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\core\\source_audit.py",
+          "sha256": "fbce1665bb3825d2378beebe59bae942f524fe751d9e587170d2c1a37665552b",
+          "bytes": 5608
+        }
+      ]
+    },
+    {
+      "model": "TrendAccount",
+      "lane": "trend_following",
+      "class_anchors": [
+        {
+          "source_ref": {
+            "path": "D:\\git\\quant-research\\tools\\trend_provider.py",
+            "sha256": "e25e276f99d39e3483b38af9a9834b93339430896088722e96ad7bfa820cb4ce",
+            "bytes": 9503
+          },
+          "class_name": "TrendAccount"
+        }
+      ],
+      "method_source_sha256": {
+        "audit": [
+          "e25e276f99d39e3483b38af9a9834b93339430896088722e96ad7bfa820cb4ce"
+        ],
+        "preflight": [
+          "e25e276f99d39e3483b38af9a9834b93339430896088722e96ad7bfa820cb4ce"
+        ],
+        "replay": [
+          "e25e276f99d39e3483b38af9a9834b93339430896088722e96ad7bfa820cb4ce"
+        ]
+      },
+      "shared_execution_sha256": [
+        "a14c11e4153cf177e01ba27b485619fc501150fe923349d3abaca1ec224c73f6",
+        "d2726fab1b8602be20280af2775d280d03c7987ee4cdaca57a9f378ed738f7b2",
+        "b1de176b30acf20e0b2e8ed6c75d4865af0eabefbda5ae988f6dd56b7aada994",
+        "ea2955d795088ce89ed13dfd733d54c56157a3932cd201b051e37745a0bb3896",
+        "14ba1f08f0f166dd153e54070fcef03cbbf8b62050069aae8885730d8aa724cf",
+        "7847409d62a4215c58d57c31d95a74ebbc989c69fc35b15060bf9cd940be2560",
+        "7670299f0c3bace2410e291ece5a95637e27773173311b5504d8b6f0a367c047",
+        "fbce1665bb3825d2378beebe59bae942f524fe751d9e587170d2c1a37665552b",
+        "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86"
+      ],
+      "mechanics": [
+        "original bridge native weights and full cash/share audit; formula source production remains separate"
+      ],
+      "shared_execution_refs": [
+        {
+          "path": "D:\\git\\quant-research\\tools\\trend_account.py",
+          "sha256": "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86",
+          "bytes": 24217
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\cash_account.py",
+          "sha256": "a14c11e4153cf177e01ba27b485619fc501150fe923349d3abaca1ec224c73f6",
+          "bytes": 21688
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\etf_account.py",
+          "sha256": "d2726fab1b8602be20280af2775d280d03c7987ee4cdaca57a9f378ed738f7b2",
+          "bytes": 24700
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\book.py",
+          "sha256": "b1de176b30acf20e0b2e8ed6c75d4865af0eabefbda5ae988f6dd56b7aada994",
+          "bytes": 5246
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\execution_policy.py",
+          "sha256": "ea2955d795088ce89ed13dfd733d54c56157a3932cd201b051e37745a0bb3896",
+          "bytes": 23641
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\trading_units.py",
+          "sha256": "14ba1f08f0f166dd153e54070fcef03cbbf8b62050069aae8885730d8aa724cf",
+          "bytes": 1797
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\share_exchange.py",
+          "sha256": "7847409d62a4215c58d57c31d95a74ebbc989c69fc35b15060bf9cd940be2560",
+          "bytes": 10932
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\core\\audit.py",
+          "sha256": "7670299f0c3bace2410e291ece5a95637e27773173311b5504d8b6f0a367c047",
+          "bytes": 8688
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\core\\source_audit.py",
+          "sha256": "fbce1665bb3825d2378beebe59bae942f524fe751d9e587170d2c1a37665552b",
+          "bytes": 5608
+        }
+      ]
+    },
+    {
+      "model": "LegacyTrend",
+      "lane": "trend_following",
+      "class_anchors": [
+        {
+          "source_ref": {
+            "path": "D:\\git\\quant-research\\tools\\research\\all-lane-period-coverage-20261006\\legacy_trend_period_provider_v3.py",
+            "sha256": "c84c94ca0bbfaa2c03bb589829ed5991e05d80bf66d7452296a96cea65916f16",
+            "bytes": 5221
+          },
+          "class_name": "LegacyPeriodTrendV3"
+        }
+      ],
+      "method_source_sha256": {
+        "audit": [
+          "c84c94ca0bbfaa2c03bb589829ed5991e05d80bf66d7452296a96cea65916f16",
+          "049f67f902c86075d62d87ffec67a378ba43df94d5846bff3eb7f764687be388",
+          "a3552ac75ad374c5620a4e5e5bfd1ae7349d76fe417ba139852adfc7f56acfac",
+          "e25e276f99d39e3483b38af9a9834b93339430896088722e96ad7bfa820cb4ce"
+        ],
+        "preflight": [
+          "c84c94ca0bbfaa2c03bb589829ed5991e05d80bf66d7452296a96cea65916f16",
+          "049f67f902c86075d62d87ffec67a378ba43df94d5846bff3eb7f764687be388",
+          "a3552ac75ad374c5620a4e5e5bfd1ae7349d76fe417ba139852adfc7f56acfac",
+          "e25e276f99d39e3483b38af9a9834b93339430896088722e96ad7bfa820cb4ce"
+        ],
+        "replay": [
+          "c84c94ca0bbfaa2c03bb589829ed5991e05d80bf66d7452296a96cea65916f16",
+          "049f67f902c86075d62d87ffec67a378ba43df94d5846bff3eb7f764687be388",
+          "a3552ac75ad374c5620a4e5e5bfd1ae7349d76fe417ba139852adfc7f56acfac",
+          "e25e276f99d39e3483b38af9a9834b93339430896088722e96ad7bfa820cb4ce"
+        ]
+      },
+      "shared_execution_sha256": [
+        "a14c11e4153cf177e01ba27b485619fc501150fe923349d3abaca1ec224c73f6",
+        "d2726fab1b8602be20280af2775d280d03c7987ee4cdaca57a9f378ed738f7b2",
+        "b1de176b30acf20e0b2e8ed6c75d4865af0eabefbda5ae988f6dd56b7aada994",
+        "ea2955d795088ce89ed13dfd733d54c56157a3932cd201b051e37745a0bb3896",
+        "14ba1f08f0f166dd153e54070fcef03cbbf8b62050069aae8885730d8aa724cf",
+        "7847409d62a4215c58d57c31d95a74ebbc989c69fc35b15060bf9cd940be2560",
+        "7670299f0c3bace2410e291ece5a95637e27773173311b5504d8b6f0a367c047",
+        "fbce1665bb3825d2378beebe59bae942f524fe751d9e587170d2c1a37665552b",
+        "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86"
+      ],
+      "mechanics": [
+        "original execution-open sizing and original policy",
+        "unchanged full original NI and pure replay cache key; audit every hit",
+        "cache requires explicit NAS I/O in frozen request"
+      ],
+      "shared_execution_refs": [
+        {
+          "path": "D:\\git\\quant-research\\tools\\trend_account.py",
+          "sha256": "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86",
+          "bytes": 24217
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\cash_account.py",
+          "sha256": "a14c11e4153cf177e01ba27b485619fc501150fe923349d3abaca1ec224c73f6",
+          "bytes": 21688
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\etf_account.py",
+          "sha256": "d2726fab1b8602be20280af2775d280d03c7987ee4cdaca57a9f378ed738f7b2",
+          "bytes": 24700
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\book.py",
+          "sha256": "b1de176b30acf20e0b2e8ed6c75d4865af0eabefbda5ae988f6dd56b7aada994",
+          "bytes": 5246
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\execution_policy.py",
+          "sha256": "ea2955d795088ce89ed13dfd733d54c56157a3932cd201b051e37745a0bb3896",
+          "bytes": 23641
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\trading_units.py",
+          "sha256": "14ba1f08f0f166dd153e54070fcef03cbbf8b62050069aae8885730d8aa724cf",
+          "bytes": 1797
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\share_exchange.py",
+          "sha256": "7847409d62a4215c58d57c31d95a74ebbc989c69fc35b15060bf9cd940be2560",
+          "bytes": 10932
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\core\\audit.py",
+          "sha256": "7670299f0c3bace2410e291ece5a95637e27773173311b5504d8b6f0a367c047",
+          "bytes": 8688
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\core\\source_audit.py",
+          "sha256": "fbce1665bb3825d2378beebe59bae942f524fe751d9e587170d2c1a37665552b",
+          "bytes": 5608
+        }
+      ]
+    },
+    {
+      "model": "HistoricalRecent54",
+      "lane": "trend_following",
+      "class_anchors": [
+        {
+          "source_ref": {
+            "path": "D:\\git\\quant-research\\tools\\research\\all-lane-period-coverage-20261006\\native-Trend54-original-2021-2025-saved-source-Pure-associated-static-20261015\\recent54_public_adapter.py",
+            "sha256": "3140a9ae2fcbbcb65ee6790cfa1fa893aee689433cd88dc7acde7cdb02f551b5",
+            "bytes": 19256
+          },
+          "class_name": "HistoricalPublicAccount"
+        }
+      ],
+      "method_source_sha256": {
+        "audit": [
+          "3140a9ae2fcbbcb65ee6790cfa1fa893aee689433cd88dc7acde7cdb02f551b5",
+          "e406533be63ec304aedf866883a22bf46ce807724e811b7a6cb9a63bd121589b",
+          "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86"
+        ],
+        "preflight": [
+          "3140a9ae2fcbbcb65ee6790cfa1fa893aee689433cd88dc7acde7cdb02f551b5",
+          "e406533be63ec304aedf866883a22bf46ce807724e811b7a6cb9a63bd121589b",
+          "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86"
+        ],
+        "replay": [
+          "3140a9ae2fcbbcb65ee6790cfa1fa893aee689433cd88dc7acde7cdb02f551b5",
+          "e406533be63ec304aedf866883a22bf46ce807724e811b7a6cb9a63bd121589b",
+          "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86"
+        ]
+      },
+      "shared_execution_sha256": [
+        "a14c11e4153cf177e01ba27b485619fc501150fe923349d3abaca1ec224c73f6",
+        "d2726fab1b8602be20280af2775d280d03c7987ee4cdaca57a9f378ed738f7b2",
+        "b1de176b30acf20e0b2e8ed6c75d4865af0eabefbda5ae988f6dd56b7aada994",
+        "ea2955d795088ce89ed13dfd733d54c56157a3932cd201b051e37745a0bb3896",
+        "14ba1f08f0f166dd153e54070fcef03cbbf8b62050069aae8885730d8aa724cf",
+        "7847409d62a4215c58d57c31d95a74ebbc989c69fc35b15060bf9cd940be2560",
+        "7670299f0c3bace2410e291ece5a95637e27773173311b5504d8b6f0a367c047",
+        "fbce1665bb3825d2378beebe59bae942f524fe751d9e587170d2c1a37665552b",
+        "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86"
+      ],
+      "mechanics": [
+        "original HistoricalWeightAccount execution-open/shared-cash/minimum-order/odd residue contract",
+        "all original source/Pure/full cohort and original implementation gates remain",
+        "heterogeneous true PeriodTrend Base separately profiled; no bundle NI"
+      ],
+      "shared_execution_refs": [
+        {
+          "path": "D:\\git\\quant-research\\tools\\trend_account.py",
+          "sha256": "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86",
+          "bytes": 24217
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\cash_account.py",
+          "sha256": "a14c11e4153cf177e01ba27b485619fc501150fe923349d3abaca1ec224c73f6",
+          "bytes": 21688
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\etf_account.py",
+          "sha256": "d2726fab1b8602be20280af2775d280d03c7987ee4cdaca57a9f378ed738f7b2",
+          "bytes": 24700
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\book.py",
+          "sha256": "b1de176b30acf20e0b2e8ed6c75d4865af0eabefbda5ae988f6dd56b7aada994",
+          "bytes": 5246
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\execution_policy.py",
+          "sha256": "ea2955d795088ce89ed13dfd733d54c56157a3932cd201b051e37745a0bb3896",
+          "bytes": 23641
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\trading_units.py",
+          "sha256": "14ba1f08f0f166dd153e54070fcef03cbbf8b62050069aae8885730d8aa724cf",
+          "bytes": 1797
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\share_exchange.py",
+          "sha256": "7847409d62a4215c58d57c31d95a74ebbc989c69fc35b15060bf9cd940be2560",
+          "bytes": 10932
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\core\\audit.py",
+          "sha256": "7670299f0c3bace2410e291ece5a95637e27773173311b5504d8b6f0a367c047",
+          "bytes": 8688
+        },
+        {
+          "path": "D:\\git\\quant-research\\src\\quant_research\\core\\source_audit.py",
+          "sha256": "fbce1665bb3825d2378beebe59bae942f524fe751d9e587170d2c1a37665552b",
+          "bytes": 5608
+        }
+      ],
+      "inner_method_source_refs": {
+        "replay": {
+          "path": "\\\\fnos\\backtesting_archive\\quant_research\\objects\\sha256\\15\\dc\\15dca0681fd8855fea59f7be1d6fd306e6d62e0a96dfb7d090edaf297e872d3c",
+          "sha256": "15dca0681fd8855fea59f7be1d6fd306e6d62e0a96dfb7d090edaf297e872d3c",
+          "bytes": 10584
+        },
+        "audit": {
+          "path": "\\\\fnos\\backtesting_archive\\quant_research\\objects\\sha256\\15\\dc\\15dca0681fd8855fea59f7be1d6fd306e6d62e0a96dfb7d090edaf297e872d3c",
+          "sha256": "15dca0681fd8855fea59f7be1d6fd306e6d62e0a96dfb7d090edaf297e872d3c",
+          "bytes": 10584
+        }
+      }
+    }
+  ],
+  "engineering_classes_rejected": [
+    "NativeRoleBundleBenchmarkBridge",
+    "FrozenFrameworkBenchmarkBridge",
+    "FrozenSpecialBenchmarkBridge",
+    "Recent54EngineeringBundle",
+    "NativePeriodRoleBundle",
+    "PositiveExecutionFixture"
+  ],
+  "source_refs": [
+    {
+      "path": "D:\\git\\quant-research\\tools\\research\\all-lane-period-coverage-20261006\\aer_period_provider.py",
+      "sha256": "724f805c0d60539010fa3b58a8648c08c92175f619803073d7e96d2d482b7112",
+      "bytes": 7387
+    },
+    {
+      "path": "D:\\git\\quant-research\\src\\quant_research\\lanes\\aer_actual.py",
+      "sha256": "480420575064464618d78d58068680aaecf513d9294533f2851a7292ca1d7dba",
+      "bytes": 20140
+    },
+    {
+      "path": "D:\\git\\quant-research\\src\\quant_research\\lanes\\aer_deployed.py",
+      "sha256": "cd17fd7920410146a1a1035744deedbb7f4c8a92c0cfd5ab0b1610256b55b3dd",
+      "bytes": 6161
+    },
+    {
+      "path": "D:\\git\\quant-research\\tools\\research\\all-lane-period-coverage-20261006\\fire_period_provider_v6.py",
+      "sha256": "fe75ff984624fa9d319dbc2945ba204e83d68e365c67baf727534a0db5223813",
+      "bytes": 4035
+    },
+    {
+      "path": "D:\\git\\quant-research\\src\\quant_research\\lanes\\fire_complements.py",
+      "sha256": "92036242f2dcb19220d7071fd901b8e06c73bec4169fbbc26a6e4f2023e66e5a",
+      "bytes": 8736
+    },
+    {
+      "path": "D:\\git\\quant-research\\src\\quant_research\\lanes\\fire_reference.py",
+      "sha256": "723cebe6ace30c3f7a79382b485d10a6cf9fca7c5cf13e139d78f263cd5f4750",
+      "bytes": 6817
+    },
+    {
+      "path": "D:\\git\\quant-research-period-coverage-20261006\\tools\\research\\all-lane-period-coverage-20261006\\emn_period_provider_common19_partial84_Source_associated_Root_only.py",
+      "sha256": "30a08af275ba8491bd12826470739c1605da95fa2c9307f6c05c905f3340039b",
+      "bytes": 17867
+    },
+    {
+      "path": "D:\\git\\quant-research\\tools\\research\\all-lane-period-coverage-20261006\\emn_period_provider.py",
+      "sha256": "d83cb8b453c154496f7df397a0b5d6b4e637d099bf205dff940272f4c426a1c0",
+      "bytes": 9990
+    },
+    {
+      "path": "D:\\git\\quant-research\\tools\\research\\round6-emn\\provider.py",
+      "sha256": "1136284c08a6b8759d5dd8b7da153a3787e03fbf7011f0184330ecd15cea4a34",
+      "bytes": 6096
+    },
+    {
+      "path": "D:\\git\\quant-research\\tools\\research\\all-lane-period-coverage-20261006\\trend_period_provider.py",
+      "sha256": "20e5cc2b3a27ca27fffd8481c594524c05fabc0d2a9c2d4d4ca5c59d326bfdab",
+      "bytes": 6823
+    },
+    {
+      "path": "D:\\git\\quant-research\\tools\\trend_provider.py",
+      "sha256": "e25e276f99d39e3483b38af9a9834b93339430896088722e96ad7bfa820cb4ce",
+      "bytes": 9503
+    },
+    {
+      "path": "D:\\git\\quant-research\\tools\\research\\all-lane-period-coverage-20261006\\legacy_trend_period_provider_v3.py",
+      "sha256": "c84c94ca0bbfaa2c03bb589829ed5991e05d80bf66d7452296a96cea65916f16",
+      "bytes": 5221
+    },
+    {
+      "path": "D:\\git\\quant-research\\tools\\research\\all-lane-period-coverage-20261006\\legacy_trend_period_provider_v2.py",
+      "sha256": "049f67f902c86075d62d87ffec67a378ba43df94d5846bff3eb7f764687be388",
+      "bytes": 2478
+    },
+    {
+      "path": "D:\\git\\quant-research\\tools\\research\\all-lane-period-coverage-20261006\\legacy_trend_period_provider.py",
+      "sha256": "a3552ac75ad374c5620a4e5e5bfd1ae7349d76fe417ba139852adfc7f56acfac",
+      "bytes": 3921
+    },
+    {
+      "path": "D:\\git\\quant-research\\tools\\research\\all-lane-period-coverage-20261006\\native-Trend54-original-2021-2025-saved-source-Pure-associated-static-20261015\\recent54_public_adapter.py",
+      "sha256": "3140a9ae2fcbbcb65ee6790cfa1fa893aee689433cd88dc7acde7cdb02f551b5",
+      "bytes": 19256
+    },
+    {
+      "path": "D:\\git\\quant-research\\tools\\trend_history_worker.py",
+      "sha256": "e406533be63ec304aedf866883a22bf46ce807724e811b7a6cb9a63bd121589b",
+      "bytes": 11280
+    },
+    {
+      "path": "D:\\git\\quant-research\\tools\\trend_account.py",
+      "sha256": "89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86",
+      "bytes": 24217
+    },
+    {
+      "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\cash_account.py",
+      "sha256": "a14c11e4153cf177e01ba27b485619fc501150fe923349d3abaca1ec224c73f6",
+      "bytes": 21688
+    },
+    {
+      "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\etf_account.py",
+      "sha256": "d2726fab1b8602be20280af2775d280d03c7987ee4cdaca57a9f378ed738f7b2",
+      "bytes": 24700
+    },
+    {
+      "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\book.py",
+      "sha256": "b1de176b30acf20e0b2e8ed6c75d4865af0eabefbda5ae988f6dd56b7aada994",
+      "bytes": 5246
+    },
+    {
+      "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\execution_policy.py",
+      "sha256": "ea2955d795088ce89ed13dfd733d54c56157a3932cd201b051e37745a0bb3896",
+      "bytes": 23641
+    },
+    {
+      "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\trading_units.py",
+      "sha256": "14ba1f08f0f166dd153e54070fcef03cbbf8b62050069aae8885730d8aa724cf",
+      "bytes": 1797
+    },
+    {
+      "path": "D:\\git\\quant-research\\src\\quant_research\\markets\\share_exchange.py",
+      "sha256": "7847409d62a4215c58d57c31d95a74ebbc989c69fc35b15060bf9cd940be2560",
+      "bytes": 10932
+    },
+    {
+      "path": "D:\\git\\quant-research\\src\\quant_research\\core\\audit.py",
+      "sha256": "7670299f0c3bace2410e291ece5a95637e27773173311b5504d8b6f0a367c047",
+      "bytes": 8688
+    },
+    {
+      "path": "D:\\git\\quant-research\\src\\quant_research\\core\\source_audit.py",
+      "sha256": "fbce1665bb3825d2378beebe59bae942f524fe751d9e587170d2c1a37665552b",
+      "bytes": 5608
+    }
+  ],
+  "nonremaining_functional_models": {
+    "routing": {
+      "production_adapter_proposed": false,
+      "source_ref": {
+        "path": "D:\\git\\quant-research\\tools\\trend_routed_account.py",
+        "sha256": "015b7a2eadd3983dc5dcfefac8099607ced54a1f3d02df0719be6afd63f24098",
+        "bytes": 18899
+      },
+      "dependency": "candidate-normal before route_permutation, same job; existing source gate unchanged"
+    },
+    "framework": {
+      "source_ref": {
+        "path": "D:\\git\\quant-research\\tools\\trend_framework_account.py",
+        "sha256": "ab0a269549b0e46e8065cee957d9d704b38955c772d94a3a0c7222eb83ae7520",
+        "bytes": 16786
+      },
+      "production_adapter_proposed": false
+    },
+    "option": {
+      "source_ref": {
+        "path": "D:\\git\\quant-research\\tools\\trend_option_account.py",
+        "sha256": "9f4de53eed5dbd9d3af0ecd5c95fb7d6f1de952216805280fb9bf2313b3de091",
+        "bytes": 24607
+      },
+      "production_adapter_proposed": false
+    }
+  }
+}

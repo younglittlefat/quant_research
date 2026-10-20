@@ -1,0 +1,100 @@
+# 原生 provider 统一派发、实际 A/B 与退化阻断
+
+本轮完成工程适配和有限实测，全量研究仍暂停。保存的有限关联为 **2095/3840，剩1745**（AER435、FIRE1246、趋势28、股票36、FSTA0），不是全局 fresh 验收。本轮工程复本不给原生研究加格，不登记新 Source/Pure/M/N/PUBLIC；Backtesting/imported75继续延后。恢复全量研究由用户另行决定，并仍须原 owner/CP 等准入。
+
+量化结果分两份冻结源码证据：13个真实/合成工程代表样例的配对汇总 **2.4226×**，以及包含最终控制代码的 Original42 完整方向组 **2.4077×**。后者保留14个独立方向任务，每任务原三景，并在整臂内重建原36 pairs/18 gates。两份协议分别报告，不混合成一个“所有剩余策略”的倍率；完整 Root 研究交付速度和1745格完成时间没有实测。
+
+## 实际代码与下一轮执行规则
+
+- [provider_pool.py](../../src/quant_research/continuity/provider_pool.py)供 `continuity.compute` 与原生 `runner.run_campaign` 共用。实际 provider/引擎、完整窗口、全部控制、三景及真 Base 保持。模块缓存有界且逐次核代码；目标、权限和外层账户结果不作跨任务缓存。Legacy 自身 Pure 暖/冷缓存另列。
+- [native_execution_rules.py](../../src/quant_research/continuity/native_execution_rules.py)和相邻 registry 从实际类、原方法及金融代码 SHA 投影规则；不修改原类、方法、sessions或原 NI。FIRE额外精确绑定原Source51顶类58fc，Historical内层15dc独立绑定，未知类/方法/执行参数停止。已有手写规则原样保留。
+- [provider_binding.py](../../src/quant_research/continuity/provider_binding.py)把稳定执行 core 与逐格授权分开。追加不能改旧格、代码/环境/并发/缓存/资本/工作量口径或重置基准；未闭合的原交付 reservation 必须沿原引用恢复。v2 inventory 精确绑定角色、模型、完整 job ref，拒绝任意子集、跨模型假别名；真实别名须同签名引用且三景完整 NI 全同。
+- [performance_gate.py](../../src/quant_research/adapters/performance_gate.py)每模型、每阶段固定首5个成功观测为基准。之后使用不重叠的5样本窗；连续两窗中位耗时大于基准1.20倍即阻止新派发。未知正确性/时钟、代码漂移立即停止，重复程序失败另行停止；已运行任务允许保存和退出，不自动重试。普通复盘理由不能消除阻断。
+- 计算和研究交付分开计时。交付从比较登记前 reservation 开始，包含 Root 等待，至接受交付并读回证据。它不冒充后续所有归档闭流总钟。默认 pilot 串行；只有明确签署的 `parallel_pilot` 可在已接受并发上限内校准，首5后自动转普通门，不重置。
+- [nas_paths.py](../../src/quant_research/core/nas_paths.py)要求正常服务器/共享 UNC，拒绝本地盘和Windows设备命名空间。父 campaign、compute 的研究写入前先检查 NAS；需要 Pool 而缺绑定时在 store/prepare 前停止。普通UNC和物理指向NAS的D链接均实测。全部情景 NI 在首笔回放前完成比较并核 canonical hash，等值 int/float、False/0不能混过 typed 门。
+- 任务通过 `prepare_session(provider_execution_ref=原签名ref)` 绑定实际Pool；尚未绑定的旧任务会停止，须先按追加规则接入。任务元数据读取不物化历史大账。新大账、状态、原Source、数值、缓存、完整stdio和临时大产物直接NAS，无D回退。Legacy replay CACHE须绑定显式NAS目录，scope结束后恢复；原父prepare只读路径不被篡改。
+
+下一轮采用单一 Root writer 负责原账本和派发，subagent协作准备/独立复核。计算上限采用本次实测的3；代码中的3是每次Pool上限，未实测三条lane各开3 worker，也未增加全机共享许可服务。每条lane仍按实际模型/工作量/缓存分组，不能拿AER基准替代股票或特殊模型。未知或变化的模型需另做有限准入与校准，不能静默退回旧流程。
+
+## 真实 provider 能力与剩余 STOP
+
+| 实际模型 | 已核边界 |
+|---|---|
+| PeriodAER | 原对象prepare/preflight、全NI投影；原2024/242交易日回放A/B |
+| PeriodFIRE | 原Source51顶类与FIRERound6/FIREReference实际方法；股息/税/零股正例单列 |
+| StockCommon15 | 原候选和真实dailyBase完整2020窗口A/B；不代表全部84已通过来源与Base门 |
+| StockPeriod / 原PeriodEMN | 原NULL Source/Pure/真Base引用门与4类原Source负例；当前36格仍STOP，未冒8个正例 |
+| LegacyTrend | 原完整2021窗口暖/冷缓存分别A/B；实际NAS CACHE scope及原NI保持 |
+| HistoricalRecent54 | 原HistoricalPublicAccount及实际HistoricalWeightAccount内层；最终完整Original42/2025组另测 |
+| PeriodTrend | 原真实部署Base，同完整NI与原保存完整账表物化；不当新资金重算 |
+| TrendAccount | 原Base prepare路径、原代码/完整窗口/原Base记录和完整账表、全NI投影 |
+
+实际Main准备检查为 **7个真实正例 + Stock原NULL门/4个原Source负例**。四负例使用原表和原配置，错误文本与保存原件逐字符串一致；归档表缺席曾先STOP，随后只恢复到已核同NAS原件的4个文件链接，未制造数据、补新Source或抹掉原错误。
+
+股票 BOARD 另用原支持的单lot换股支线做三景正例及全表A/B，不能由FIRE正例代证。canonical多lot/非零税基仍不支持并停止；Stock18旧权益接线和whole dailyBase整体未接受的限制保持。Stock36四原来源类别、Trend20/prelisting、其余Recent54原来源/权限缺口及原Gap/25301等失败仍保留。当前480定义索引是历史导航，不能当作1745格已逐一准入。原资本、真实Base、完整控制、周期、minimum events、CI/Holm、Root先六字段—独立审阅—本人采用、PUBLIC等原科学和生产门均保持。
+
+## 13个代表样例的冻结工程 A/B
+
+每样例6对交替AB/BA，每臂3个完整复本；A为串行且每job新spawn，B最多3个持久进程。总78 pairs/156 arms/468 jobs，1476外层账户情景槽；**52128表比较槽、39032460行比较槽，差异0**。这里是比较槽，不能当不同原生账户或新增研究格。独立agent复核已关闭小JSON、SHA/bytes、原回执、固定基准和配对统计，没有声称再次解码全部Pq。
+
+| 原模型/样例 | A/B整臂median秒 | paired median | bootstrap95区间 | A/B p90秒 |
+|---|---:|---:|---|---:|
+| 1. 股票 CommonNative15 候选，完整2020 | 115.811 / 46.305 | 2.4997× | [2.4540, 2.5256] | 116.234 / 47.357 |
+| 2. 同实际类的真实 dailyBase | 133.050 / 50.990 | 2.6122× | [2.6041, 2.6188] | 133.382 / 51.080 |
+| 3. 趋势 framework T42 | 53.165 / 25.023 | 2.0873× | [2.0764, 2.1645] | 53.490 / 25.494 |
+| 4. 趋势 option I11 | 54.747 / 23.753 | 2.2936× | [2.2793, 2.3229] | 55.100 / 24.159 |
+| 5. 趋势 routing I29 | 41.716 / 18.918 | 2.2293× | [2.1575, 2.2587] | 42.393 / 19.324 |
+| 6. 原 Source51 FIRE/换股工厂（不含正权益事件） | 116.289 / 54.036 | 2.1568× | [2.1433, 2.1645] | 117.034 / 54.075 |
+| 7. 原 AER24201/2024 | 39.939 / 18.926 | 2.1066× | [2.0768, 2.1399] | 40.798 / 19.470 |
+| 8. Legacy V3 完整2021暖缓存 | 231.511 / 100.777 | 2.3021× | [2.2541, 2.3610] | 232.547 / 102.252 |
+| 9. Legacy V3 完整2021独立冷缓存 | 446.773 / 169.685 | 2.6306× | [2.5868, 2.6661] | 448.311 / 172.326 |
+| 10. FIRERound6 股息/零股/FIFO税合成正例 | 13.111 / 6.362 | 2.0597× | [1.9564, 2.1198] | 13.373 / 6.650 |
+| 11. FIREReference daily carry合成正例 | 13.267 / 6.592 | 2.0378× | [1.9197, 2.0916] | 13.503 / 6.830 |
+| 12. 股票 BOARD 原支持的单lot换股合成正例 | 13.106 / 6.449 | 2.0709× | [1.9225, 2.1179] | 13.585 / 6.511 |
+| 13. Historical I28 raw/equal/真Base完整2025子集 | 93.514 / 37.116 | 2.5234× | [2.4954, 2.5679] | 94.083 / 37.450 |
+| 同编号跨13样例求和的6块 | 1366.041 / 564.748 | **2.4226×** | [2.3979, 2.4321] | 1369.128 / 567.441 |
+
+13个样例各自通过：paired median≥1.20、固定种子10000次经验bootstrap95下界>1、B p90≤1.05×A p90及正确性0差异。总计先将同编号跨13样例的A/B墙钟分别求和形成6块，没有混池78倍率，也不是实际整周交付墙钟。
+
+整臂边界包括输入全文SHA、gate、startup、原回放/审计、NAS保存/读回、独立完整NI/manifest/全部表及dtype/顺序/NA/整数/浮点exact比较、进程退出。共同准备、oracle和小JSON组装另计。三job批次不能证明每个B child都处理多个job；跨job复用在实际spawn测试及下面14job实验另核。
+
+该13样例实验对应冻结快照 `frozen13-preintegration-source-snapshot-v1`，其Pool/gate尚未包含后续父写前/精确native registry/typed NI等控制修正，不能冒充最终release耗时。原金融kernel字节保持；当前release由106项聚焦回归、实际原生准备及下一份A/B验证。
+
+13样例resume阶段内外钟分别11603.9785944/11604.4366222秒，156臂合计11580.188536秒。原字段名 `wall_seconds_including_common_preparation_baseline_and_summary` 保留；本次是resume，实际不含此前oracle/准备，不能按字段字面追称全含。原准备/失败/组装均保留独立时钟，人工时间未知为NULL。
+
+## 最终release：Original42按实际方向派发
+
+使用已安装Main的实际Historical/真实PeriodTrend原对象，正常import并核 `__file__`、module object、8个代码文件的安装manifest；不用NAS候选runtime overlay，也不运行旧42账bundle×3方案。原完整2025窗口243 marks/242 returns、14方向×3情景、36 pairs/18 gates保持。父NI投影及全部非computation字段与同原构造对象核同；旧Pure IDs未知，不编造与旧ID相同。
+
+6对交替AB/BA，共12完整cohorts、168独立方向jobs、504逻辑角色情景槽。oracle当前完整NI共42不同；实际规则派生为2模型组（Historical13方向、真Base1方向），不凭方案预填组数。真实Base物化原保存完整账表与新原生复本分列。 168份全表exact证明共4032表比较槽、4597488行比较槽，差异0；各臂原36 pairs/18 gates重建共432/216槽，与oracle全部原成功/失败条件typed/canonical一致，不因此宣称科学晋升。
+
+| 整cohort统计 | 结果 |
+|---|---:|
+| A/B median秒 | 245.261 / 101.694 |
+| paired median倍率 | **2.4077×** |
+| paired bootstrap95 | [2.3664, 2.4643] |
+| A/B p90秒 | 249.807 / 104.042 |
+| 完整正确性差异 | 0 |
+
+整臂同时包含全部有限输入SHA、gate/启动、实际方向prepare/replay或显式已存Base物化、原审计、NAS保存/回读、独立全表exact、所有executor退出，以及重载42账后原36 pairs/18 gates（含原bootstrap）重建与oracle exact比较。parent audit构造、oracle阶段外钟165.1621709秒（内部164.940637秒）及模板冻结准备分列，不能藏进倍率。run阶段内钟2111.1020759秒、PS启动到退出外钟2111.6118172秒和12臂合计2090.4161597秒分别报告；父进程CPU664.171875秒不包括全部spawn，人工时间及spawn总CPU未知为NULL。
+
+按A/B执行条件分别固定各模型首5成功校准，没有额外未披露的基准重放。每种条件下Historical为78成功=5基准+14个完整监控窗+3pending；Base仅6个job观测=5基准+1pending、0完整窗，不能声称Base经历两慢窗。四组均无failed/unknown/block。实际events.pid核出：A每cohort14个独立进程各处理1个job，B六cohorts均3个实际进程，job数分配均为4/5/5，确证跨job复用。这是并发与进程复用的组合优化，未独立隔离两者各自贡献。小样本区间只描述本机这些冻结任务，未外推所有剩余lane、源缺口工作或Root人工交付。
+
+## 自动退化停止的真实验证
+
+最终Main单persistent worker实际运行Stock BOARD三景同账样例，首5正常固定基准2.9870184999890625秒；随后10次在完整exact校验后分别真实等待3秒，计入被观察墙钟。两个连续5样本窗median为6.3929921998642385/6.548552799969912秒，触发 `two_slow_windows`。
+
+18个请求只提交并完成15个，16–18输出目录缺席；后续第19个请求submitted=0。固定首5基准未变，failed/unknown/pending/recovery均0，45账户比较槽/450表槽/4680行槽exact且差异0；只有重复3个原NI，不冒45个不同NI。完整启动外钟91.1642887秒。此为主动延迟功能证明，不作为普通A/B倍率。
+
+## 回归、存储与可复核证据
+
+正式解释器为 `D:/miniconda3/envs/backtesting/python.exe` 3.10.19，`-B`、hash seed20261020、4个数值线程环境均1；numpy2.2.6/pandas2.3.3/pyarrow25.0.1/scipy1.15.3。
+
+- 最终6模块84项通过，pytest67.66秒/完整启动68.1940339秒，13个相关源码/测试pin前后无漂移；CPU6.640625秒仅pytest父进程，不是全部spawn总CPU。
+- 最终binding22项通过，pytest27.22秒/外钟27.6171857秒，全部Src前后SHA无漂移；含真实UNC与D→UNC链接检查，原skip已覆盖。
+- 另111项财务/原流程测试在整合版本通过，原金融代码未改变；完整133项初次运行的6个mock schema失败与1个未配置链接skip保留，后以真实schema/compute group/strictref补正测试fixture并定向重验。没有把旧Python3.11.5的74通过充作正式3.10结果。
+- 旧集成51通过/399.2067229秒、早期164财务回归以及gate1745规模增长实验均留各自版本界限；不拿测试耗时、主动延迟或并行准备墙钟冒充A/B。
+
+全部大产物位于NAS维护目录；D仅必要代码、摘要、引用/链接。5个无活动引用草稿30928B在核同NAS后移至D cleanup，同D释放0；必要旧HS小literal按同SHA恢复，旧reader不因恢复文件获得Source/资金权限。D仍约242.7GiB可用，仅main一个Git worktree。原186件旧cleanup、失败、旧账和原文档历史不重计、不覆盖。
+
+详见同目录[evidence.refs.json](evidence.refs.json)：记录协议/结果/时钟、两份源码快照、独立QA、回归、原生准备、实际阻断、路径保全和失败原件的严格path/sha256/bytes引用。源码/性能边界与原需求文档的旧全文按原字节保留。

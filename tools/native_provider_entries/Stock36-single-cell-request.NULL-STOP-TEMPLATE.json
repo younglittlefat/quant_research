@@ -1,0 +1,79 @@
+{
+  "schema": "original_Stock36_transport_request_NULL_TEMPLATE_v4_no_authority",
+  "workspace": "D:/git/quant-research",
+  "mandate": {
+    "purpose": "research"
+  },
+  "lane": "equity_market_neutral",
+  "window": {
+    "end": "2023-12-29",
+    "start": "2023-01-03"
+  },
+  "experiment": {
+    "comparison": "501 same sessions, one million CNY independent empty accounts, native board-aware units/50slots/10bps commission plus tax/min5/ADV1%; normal,cost2x,T+2,matched and reverse plus exact EMN42 Base.",
+    "decision_time": "23:59",
+    "evidence_stage": "exploratory",
+    "execution_time": "09:30",
+    "falsifier": "Fails +1pp CAGR/+0.1 Sharpe without higher vol/drawdown, cost/T+2/control, exposure or capacity gates; historical window cannot confirm deployment.",
+    "formula": "-delta_annual((accounts_receiv+inventories-payables-customer_funding)/total_assets)",
+    "formula_key": "equity_market_neutral:r6_working_capital_release:v1",
+    "historical_delta": "EMN51-C1/C2/C3 and E53 supplier/customer/inventory level factors; Combines the actual net operating funding requirement and its annual change; not an isolated receivables/inventory-days veto or static supplier/customer level.",
+    "holding_sessions": 20,
+    "hypothesis": "应收、存货扣除经营融资后的资产占用下降，表示经营现金循环改善，可能优于只看某一项资产比例。",
+    "item_id": "EMN54-01",
+    "lane": "equity_market_neutral",
+    "max_drawdown_increment": 0,
+    "max_volatility_increment": 0,
+    "mechanism": "经营周转资金释放",
+    "minimum_effect": 0.01,
+    "round_number": 54,
+    "sources": [
+      "balance_detail",
+      "income_detail",
+      "income",
+      "formation_features"
+    ],
+    "timezone": "Asia/Shanghai",
+    "timing": "Both annual reports max announcement date plus one exchange session, formation 23:59; next raw open 09:30.",
+    "universe": "Retained PIT mainboard formation membership, prior available five-session feature snapshot, fifty names max seven per industry; original full-board frontier is a distinct research Base."
+  },
+  "execution": {
+    "initial_cash": 1000000
+  },
+  "constraints": {
+    "max_gross": 1
+  },
+  "config": {
+    "scope_ref": {
+      "bytes": 946398,
+      "sha256": "d9459264ab70713b94e8bfa0bf68811e775fb438b098a1e1a58aa266b23259cd",
+      "path": "D:/git/quant-research/reports/all-lane-period-coverage-20261006/native-Stock36-Source67-original-saved-source-Pure-static-20261015/missing36-exact-current-static-map.json"
+    },
+    "case_index": 0,
+    "group": "54",
+    "item_id": "EMN54-01",
+    "cohort": "cash_start_2023",
+    "target_role": "candidate",
+    "original_period_module_ref": {
+      "path": "D:\\git\\quant-research-period-coverage-20261006\\tools\\research\\all-lane-period-coverage-20261006\\emn_period_provider.py",
+      "sha256": "d83cb8b453c154496f7df397a0b5d6b4e637d099bf205dff940272f4c426a1c0",
+      "bytes": 9990
+    },
+    "original_cash_module_ref": {
+      "path": "D:\\git\\quant-research-period-coverage-20261006\\tools\\research\\round6-emn\\provider.py",
+      "sha256": "1136284c08a6b8759d5dd8b7da153a3787e03fbf7011f0184330ecd15cea4a34",
+      "bytes": 6096
+    },
+    "original_config_ref": {
+      "path": "D:\\git\\quant-research-period-coverage-20261006\\artifacts\\all-lane-period-coverage-20261006\\emn-asof-correction-delivery\\provider-config.json",
+      "sha256": "bf593da313305490f192bbaaa1179d710b1a1dc7c1fb5bced732b3044c4821c0",
+      "bytes": 976
+    },
+    "actual_Pure_result_ref": null,
+    "actual_Source_ref": null,
+    "actual_true_Base_ref": null
+  },
+  "financial_authorized": false,
+  "PUBLIC_authorized": false,
+  "scientific_promotion": false
+}

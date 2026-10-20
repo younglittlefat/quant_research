@@ -4,6 +4,7 @@ from importlib.resources import files
 from importlib.metadata import version
 import json
 import math
+import os
 import platform
 from pathlib import Path
 
@@ -50,7 +51,14 @@ def runtime_identity():
 
 def environment_identity():
     return {'python':platform.python_version(), 'system':platform.system(), 'machine':platform.machine(),
-            'packages':{name:version(name) for name in ['numpy','pandas','pyarrow','scipy']}}
+            'packages':{name:version(name) for name in ['numpy','pandas','pyarrow','scipy']},
+            # The legacy cash engine retains Python set iteration order. A
+            # variable set after interpreter startup is not proof of its actual
+            # hash seed, so bind a probe as well as the declared environment.
+            'process': {'python_hash_seed': os.environ.get('PYTHONHASHSEED'),
+                        'hash_probe': hash('quant-research-native-execution-v1'),
+                        'numeric_threads': {name: os.environ.get(name) for name in
+                            ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS')}}}
 
 
 def verify_ref(ref, workspace):

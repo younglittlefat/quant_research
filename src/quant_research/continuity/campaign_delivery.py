@@ -99,7 +99,11 @@ def prepare_base(ledger, adapter, plan, experiment, native_accounts):
 
 def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
     from .delivery import candidate_identity
-    plan = read_json(verify_ref(plan_ref, workspace)); mandate = verify_contract(state, plan)
+    plan = read_json(verify_ref(plan_ref, workspace))
+    if 'trend54_original42_ref' in plan:
+        from .trend54_original42_contract import comparison_spec as original42_spec
+        return original42_spec(state, plan_ref, workload_ref, account_root, workspace)
+    mandate = verify_contract(state, plan)
     workload = read_json(verify_ref(workload_ref, workspace))
     require(plan.get('comparison_protocol') == 'descriptive_comparison_v1', 'campaign lacks its frozen delivery protocol')
     item = next((e for e in plan['experiments'] if e['item_id'] == workload['item_id']), None)
@@ -161,6 +165,9 @@ def final_result(spec, workspace, *, result=None):
     require(result.get('status') == 'completed' and result.get('plan_id') == spec['campaign_id'] and
             result.get('item_id') == spec['item_id'] and result.get('delivery_comparison_id') == spec['comparison_id'],
             'campaign item has no matching completed result')
+    if 'trend54_original42_ref' in spec:
+        from .trend54_original42_contract import validate_final
+        validate_final(spec, result, workspace)
     absence = spec['accounts'][spec['candidate_role']]['identity'].get('implementation_check', {}).get('historical_absence')
     if absence:
         qualification = result.get('qualification', {})

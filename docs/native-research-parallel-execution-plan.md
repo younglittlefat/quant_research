@@ -1,3 +1,15 @@
+2026-10-20 最终工程验收：本方案已有实际代码和有限实测，研究尚未恢复。
+
+后续所有剩余lane走实际provider/真实NI/原控制和真Base的统一Pool。规则registry只接受原类及方法SHA；unknown、缺来源/权限或unsupported模型保持STOP，不能换弱Base、删控制或转旧串行路绕过。单一Root writer、当前实测上限3；3是每次Pool上限，未实测3lane×3/9 worker。代理协助准备与独立复核，不能取得Root资金/CP/先署/科学/PUBLIC权限。
+
+固定执行core与逐格授权分离；合法append不改旧格、不改基准或重启pilot，未闭交付先沿原ref恢复。每模型/每阶段首5成功固定，之后不重叠5样本窗，连续两窗>基准20%停止新派发；正确性/时钟未知、代码漂移等立即停止，不自动重试。compute与campaign在store/prepare前拒本地研究输出及所需绑定缺失，正常UNC/D物理NAS链接经实测，device namespace拒绝；全部情景canonical typed NI在首次回放前exact。计算与含Root等待的研究交付双钟分列。
+
+量化：13个旧冻结代表样例组合6对/样例、A1/B3，468jobs，paired汇总2.4226x，CI[2.3979,2.4321]；最终Main Original42完整2025十四独立方向×原三景、6对168jobs，2.4077x，CI[2.3664,2.4643]，两份均完整NI/原审计/全部表exact0差异。Base小组6样本不冒两窗；真实主动延迟功能验证15/18后阻断及later19零提交，基准未变。样本不代表所有剩余格/其他窗口或Root人工交付。7真实prepare正例+Stock NULL/四原来源负例、正式3.10的84+22当前聚焦回归通过；旧财务回归和失败另留版本界限。
+
+原生有限关联2095/3840余1745不增，Stock36/wholeBase/18权益、Trend20/prelisting及其他Recent源/权限等原STOP保持，Backtesting/imported75不自动开始。全部大产物直NAS，D只必要小件/引用；5草稿30928B移D cleanup释放0、1主worktree。用户决定恢复后仍须原owner/CP/全部原准入；不能把本报告当研究或资金授权。详细方法/逐模型median/p90/CI、代码/原件/失败时钟见reports/native-provider-execution-20261020/README.md及evidence.refs.json。
+
+以下旧方案全文原字节保留。
+
 # 原生研究提速：受控 A/B 与并行方案
 
 2026-10-20 用户已授权有限效率 A/B，要求用执行耗时和正确性证据决定是否采用；全量回测继续暂停，之后由用户决定是否恢复。以下三 lane writer 设计仍未启用。工程实验不注册策略/账户，不调用 Source/Pure/M/N/PUBLIC 或中央写入，不把离线实验结果计作原生覆盖或科学晋升。

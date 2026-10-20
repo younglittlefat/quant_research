@@ -371,3 +371,86 @@ def test_two_partial_reviews_restore_all_observed_books_after_retirement(tmp_pat
     assert (after['N'],after['M'],after['R'])==(0,1,1)
     assert after['candidates']==before['candidates']
     assert len(list((fresh/'artifacts/research-sessions/campaign-round/readback').rglob('manifest.json')))==2
+
+
+def test_real_nonalias_base_identity_reaches_bound_pool_only_in_continuity_mode(tmp_path, monkeypatch):
+    """Use prepare_base's actual nonalias NI, then test the parent transport brake."""
+    import quant_research.continuity.provider_binding as transport
+    from quant_research.continuity.campaign_delivery import prepare_base
+    from quant_research.core.experiment import canonical_hash
+
+    ledger, adapter, root = campaign_case(tmp_path, monkeypatch, base='ACTUAL_BASE')
+    serial = run(ledger, adapter, root)[0]
+    plan = read_json(root/adapter.lane/'plan.json')
+    native = {role: {'identity': row['identity'], 'account_id': row['account_id']}
+              for role, row in serial['accounts'].items()}
+    bases, base_work, aliases = prepare_base(ledger, adapter, plan, adapter.specs[0], native)
+    assert bases and not aliases
+    work = {role: {'identity': row['identity']} for role, row in native.items()}
+    work.update({role: {**base_work[role]['prepared'], 'identity': row['identity']}
+                 for role, row in bases.items()})
+    base_provider = plan['delivery_contract']['base_provider']
+    base_role = next(iter(bases))
+    native_role = next(iter(native))
+    base_identity = bases[base_role]['identity']
+    runtime = {key: value for key, value in base_identity['computation_files'].items()
+               if key != 'provider'}
+    assert base_identity['computation_files'] == {
+        **runtime, 'provider': canonical_hash(base_provider)}
+    assert all(canonical_hash(row['identity']) not in
+               {canonical_hash(n['identity']) for n in native.values()} for row in bases.values())
+
+    class ReachedPool(Exception):
+        pass
+
+    class Pool:
+        calls = 0
+        def run(self, job_refs, *, validate, pilot):
+            self.calls += 1
+            assert not pilot and len(job_refs) == len({canonical_hash(row['identity'])
+                                                       for row in work.values()})
+            raise ReachedPool
+
+    provider_pool = Pool()
+    job_refs = {}
+    for index, (role, row) in enumerate(work.items()):
+        is_base = role.startswith('base:')
+        job = {'computation_mode': 'continuity' if is_base else 'native',
+               'request': {'account_cache': None, 'runtime': runtime},
+               'provider': base_provider,
+               'scenarios': [{'expected_identity': row['identity']}]}
+        path = tmp_path/f'parent-job-{index}.json'
+        write_json(path, job)
+        job_refs[role] = transport.reference(path)
+
+    def attempt(refs):
+        inventory = {'comparisons': {'original-comparison': {'jobs': refs}}}
+        monkeypatch.setattr(transport, 'require_binding',
+                            lambda *_args, **_kwargs: ({'pilot': False}, provider_pool, inventory))
+        return transport.campaign_accounts({}, {'purpose': 'engineering_fixture'}, tmp_path,
+            'original-comparison', work, RunStore(tmp_path/'bound-cache'),
+            tmp_path/'bound-output', account_cache=None)
+
+    with pytest.raises(ReachedPool):
+        attempt(job_refs)
+    assert provider_pool.calls == 1
+
+    def changed(role, update):
+        value = read_json(job_refs[role]['path'])
+        update(value)
+        path = tmp_path/f'bad-parent-job-{role.replace(":", "-")}-{len(list(tmp_path.glob("bad-parent-job-*")))}.json'
+        write_json(path, value)
+        refs = dict(job_refs)
+        refs[role] = transport.reference(path)
+        return refs
+
+    with pytest.raises(EvidenceError, match='continuity identity'):
+        attempt(changed(native_role, lambda value: value.update(computation_mode='continuity')))
+    with pytest.raises(EvidenceError, match='native mode cannot replace'):
+        attempt(changed(base_role, lambda value: value.update(computation_mode='native')))
+    with pytest.raises(EvidenceError, match='continuity identity'):
+        attempt(changed(base_role, lambda value: value['provider'].update(config={'different': True})))
+    missing = dict(job_refs); missing.pop(base_role)
+    with pytest.raises(EvidenceError, match='controls and true Base'):
+        attempt(missing)
+    assert provider_pool.calls == 1

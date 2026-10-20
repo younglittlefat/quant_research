@@ -23,6 +23,10 @@ ANALYSIS_FIELDS = ('hypothesis', 'pnl_drivers', 'risk_and_regimes', 'cost_and_ex
 
 
 def validate_implementation_inventory(spec, body, state, workspace='.'):
+    if 'trend54_original42_ref' in spec:
+        from .trend54_original42_contract import validate_inventory
+        validate_inventory(spec, body, state, workspace)
+        return
     if not body.get('completion_contract', {}).get('implementation_checks'):
         return
     mandate_hash = spec.get('mandate_sha256')
@@ -140,6 +144,9 @@ def _projection_key(row, declared_root, actual_root, manifest_sha, spec, start, 
 
 def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=None, restore_missing_root=True, summary_version=2, period_plan=None):
     """A saved candidate account enters the review denominator even after interruption."""
+    if 'trend54_original42_ref' in spec:
+        from .trend54_original42_contract import validate_spec
+        validate_spec(spec, workspace or '.')
     declared_root = Path(spec['account_root']); actual_root = declared_root
     if not declared_root.exists() and frozen_refs and workspace is not None and restore_missing_root:
         actual_root = Path(recovery_root or Path(workspace)/'artifacts/research-sessions/readback')/canonical_hash({'root':str(declared_root)})
@@ -262,10 +269,14 @@ def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=No
             continue
         a,b = daily[candidate],daily[base]
         ia,ib = spec['accounts'][candidate]['identity'],spec['accounts'][base]['identity']
-        if not a.index.equals(b.index) or any(ia.get(k) != ib.get(k)
-                for k in ('sources','engine','initial_cash','cost','delay','withdrawal','execution_session',
-                          'execution_units','slot_limit','account_window')):
-            errors.append({'role': key, 'reason': 'candidate and comparison conditions differ'}); continue
+        if 'trend54_original42_ref' in spec:
+            from .trend54_original42_contract import pair_inputs
+            a, b = pair_inputs(spec, key, a, b, workspace or '.')
+        else:
+            if not a.index.equals(b.index) or any(ia.get(k) != ib.get(k)
+                    for k in ('sources','engine','initial_cash','cost','delay','withdrawal','execution_session',
+                              'execution_units','slot_limit','account_window')):
+                errors.append({'role': key, 'reason': 'candidate and comparison conditions differ'}); continue
         comparisons[key] = paired_metrics(a,b)
         cohorts[key] = {'start': str(a.index[0].date()), 'end': str(a.index[-1].date()),
                         'sessions': len(a), 'initial_cash': spec['initial_cash']}

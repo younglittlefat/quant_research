@@ -60,7 +60,7 @@ def compare_account_tables(current, previous, *, account_id, identity,
 
 
 def validate_delivery(prepare, *, root, reference_root, reference_account,
-                      cost, delay, store, bindings):
+                      cost, delay, store, bindings, computation_files=None):
     """prepare returns already-admitted adapter/targets/details, or raises.
 
     This is a historical engineering validation, never a way to qualify a
@@ -79,7 +79,8 @@ def validate_delivery(prepare, *, root, reference_root, reference_account,
         prepared = prepare()
         adapter, targets, details = (prepared[k] for k in ('adapter','targets','details'))
         adapter.preflight(targets, details)
-    identity = account_identity(adapter, targets, details, cost=cost, delay=delay, withdrawal=False)
+    identity = account_identity(adapter, targets, details, cost=cost, delay=delay, withdrawal=False,
+                                computation_files=computation_files)
     account_id = canonical_hash(identity)
     cache = RunStore(root/'accounts')
     _, account = execute_account(adapter, cache, output, account_id, identity, targets, details,
