@@ -1,0 +1,22 @@
+{
+  "actual_Root_complete_wrapper_diff_read": false,
+  "source_link_ref": null,
+  "Source_changes": 0,
+  "selection_ref": {
+    "bytes": 572807,
+    "sha256": "f49fa0302b8acbec99660928c857378e511e5c9755733c37884e9845fd6dc195",
+    "path": "D:\\git\\quant-research-period-history-scopes-20261006\\reports\\all-lane-period-coverage-20261006\\native-AER-after24101-PURE-static-20261013\\selection.json"
+  },
+  "author": null,
+  "schema": "Root_AER_after24101_actual_source_adoption_v1",
+  "actual_Root_original44_Base_and_source_formula_read": false,
+  "case_count": 14,
+  "source_archive_ref": null,
+  "Source_version": 180,
+  "source_result_ref": null,
+  "status": "default_STOP_pending_actual_Root_source_values_read",
+  "definition_count": 7,
+  "actual_Root_all28_source_roles_and_ready_ranges_read": false,
+  "financial_calls": 0,
+  "Source_or_financial_authorization": false
+}

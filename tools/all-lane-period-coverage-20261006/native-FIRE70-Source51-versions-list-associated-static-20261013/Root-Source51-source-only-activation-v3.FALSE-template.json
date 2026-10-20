@@ -1,0 +1,29 @@
+{
+  "schema": "fire70_Source51_source_only_activation_request_v1",
+  "author": null,
+  "Parentactualread": false,
+  "Root_source_activation_authorized": false,
+  "Root_actual_full_entry_dependency_read": false,
+  "Root_unique_Python_window_verified": false,
+  "admittedSource51": false,
+  "funds": false,
+  "expected_old_Source": 50,
+  "expected_new_Source": 51,
+  "helper_ref": {
+    "path": "D:\\git\\quant-research-period-history-scopes-20261006\\tools\\all-lane-period-coverage-20261006\\native-FIRE70-Source51-versions-list-associated-static-20261013\\activate_FIRE70_Source51_parent_only_v3.py",
+    "sha256": "cafefa77bde85d9693882f78c45782a7f16c7db60f8a18920332b4669bcde544",
+    "bytes": 13550
+  },
+  "archive_helper_ref": {
+    "path": "D:\\git\\quant-research-period-coverage-20261006\\tools\\research\\all-lane-period-coverage-20261006\\archive_c112_and_adopt_c113.py",
+    "sha256": "1a848350555b6711ec86187524771a0cec7e3fb4486fc17690f81355bdad8926",
+    "bytes": 4045
+  },
+  "actual_process_guard_ref": null,
+  "actual_process_guard_receipt_ref": null,
+  "freshCP": null,
+  "entry_proposal_result_ref": null,
+  "entry_proposal_archive_ref": null,
+  "entry_proposal_request_ref": null,
+  "destination_leaf": null
+}

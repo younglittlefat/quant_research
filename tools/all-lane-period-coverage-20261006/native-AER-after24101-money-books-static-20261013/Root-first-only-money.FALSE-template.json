@@ -1,0 +1,269 @@
+{
+  "authorized_modes": [],
+  "Source180_runtime_link_ref": null,
+  "pure_archive_ref": null,
+  "tool_refs": [
+    {
+      "bytes": 26083,
+      "sha256": "989cd3e78913ab7d20cc41b902b3c395e5bb0be78d13bbe84568e4266064a98c",
+      "path": "D:\\git\\quant-research-period-history-scopes-20261006\\tools\\all-lane-period-coverage-20261006\\native-AER-after24101-money-books-static-20261013\\native_after24101_money_context.py"
+    },
+    {
+      "bytes": 10119,
+      "sha256": "9db4f407409c5a9150909174632c06c073131fd441c16f1e9352f593b8963903",
+      "path": "D:\\git\\quant-research-period-history-scopes-20261006\\tools\\all-lane-period-coverage-20261006\\native-AER-after24101-money-books-static-20261013\\freeze_native_AER_after24101_one_money.py"
+    },
+    {
+      "bytes": 18199,
+      "sha256": "074a4e79aacdc9faef6ca357659ab183c5545d46281862c6765c4cb8cc2e3140",
+      "path": "D:\\git\\quant-research-period-history-scopes-20261006\\tools\\all-lane-period-coverage-20261006\\native-AER-after24101-money-books-static-20261013\\execute_native_AER_after24101_Source180.py"
+    },
+    {
+      "bytes": 10508,
+      "sha256": "bdd489238263661d4e71f59b77270986baf8247cb0f5890aa68a3f9f0ba6ad22",
+      "path": "D:\\git\\quant-research-period-history-scopes-20261006\\tools\\all-lane-period-coverage-20261006\\native-AER-after24101-money-books-static-20261013\\read_native_AER_after24101_Source180_original_books.py"
+    }
+  ],
+  "status": "default_STOP_pending_actual_Source_Pure_and_Root_read",
+  "financial_calls_authorized": false,
+  "remaining13_batch_caller_ref": {
+    "bytes": 10795,
+    "sha256": "8bb537aeb45d5840c8f43084582e469f80c5e4f539bf0995709d015e6d8d1e91",
+    "path": "D:\\git\\quant-research-period-history-scopes-20261006\\tools\\all-lane-period-coverage-20261006\\native-AER-after24101-money-books-static-20261013\\run_native_AER_after24101_remaining13_money_numeric.py"
+  },
+  "stage": "first_only",
+  "first_actual_agent_report_ref": null,
+  "pure_result_ref": null,
+  "actual_Pure_archive_file_count": null,
+  "schema": "Root_AER_after24101_exact14_money_authorization_v1",
+  "actual_Root_full_helper_and_PURE_review": false,
+  "first_actual_economic_binding_archive_ref": null,
+  "actual_Root_first_agent_report_and_PUBLIC_binding_read": false,
+  "actual_Root_after24101_source_value_chain_read": false,
+  "accepted_cases": [
+    {
+      "cohort": "cash_start_2025",
+      "window": {
+        "end": "2025-12-31",
+        "start": "2025-01-02"
+      },
+      "item_id": "AER241-02",
+      "candidate_id": "fc865ca5feae77de2ea55c003f2ec3402d38ed0bf98396779a3d9ed0f1e3d6b1"
+    },
+    {
+      "cohort": "cash_start_2026",
+      "window": {
+        "end": "2026-09-30",
+        "start": "2026-01-05"
+      },
+      "item_id": "AER241-02",
+      "candidate_id": "fc865ca5feae77de2ea55c003f2ec3402d38ed0bf98396779a3d9ed0f1e3d6b1"
+    },
+    {
+      "cohort": "cash_start_2025",
+      "window": {
+        "end": "2025-12-31",
+        "start": "2025-01-02"
+      },
+      "item_id": "AER241-03",
+      "candidate_id": "497c4b75061c519ae91f3a349fdba881209d92cbdfcefe111706f17cae64f837"
+    },
+    {
+      "cohort": "cash_start_2026",
+      "window": {
+        "end": "2026-09-30",
+        "start": "2026-01-05"
+      },
+      "item_id": "AER241-03",
+      "candidate_id": "497c4b75061c519ae91f3a349fdba881209d92cbdfcefe111706f17cae64f837"
+    },
+    {
+      "cohort": "cash_start_2025",
+      "window": {
+        "end": "2025-12-31",
+        "start": "2025-01-02"
+      },
+      "item_id": "AER241-04",
+      "candidate_id": "c677b4289457f66bd88b655926035f8a7b774137a0a73dd2a3f766525b01b34d"
+    },
+    {
+      "cohort": "cash_start_2026",
+      "window": {
+        "end": "2026-09-30",
+        "start": "2026-01-05"
+      },
+      "item_id": "AER241-04",
+      "candidate_id": "c677b4289457f66bd88b655926035f8a7b774137a0a73dd2a3f766525b01b34d"
+    },
+    {
+      "cohort": "cash_start_2025",
+      "window": {
+        "end": "2025-12-31",
+        "start": "2025-01-02"
+      },
+      "item_id": "AER241-05",
+      "candidate_id": "82d67b8d88c89508a38af6c62f8e63895590744948389454c31c2c94e32a013f"
+    },
+    {
+      "cohort": "cash_start_2026",
+      "window": {
+        "end": "2026-09-30",
+        "start": "2026-01-05"
+      },
+      "item_id": "AER241-05",
+      "candidate_id": "82d67b8d88c89508a38af6c62f8e63895590744948389454c31c2c94e32a013f"
+    },
+    {
+      "cohort": "cash_start_2025",
+      "window": {
+        "end": "2025-12-31",
+        "start": "2025-01-02"
+      },
+      "item_id": "AER242-01",
+      "candidate_id": "a57228e38768b23b61f316f4f06f07d83bbd557c90c6184e02a3c8ac3da3650f"
+    },
+    {
+      "cohort": "cash_start_2026",
+      "window": {
+        "end": "2026-09-30",
+        "start": "2026-01-05"
+      },
+      "item_id": "AER242-01",
+      "candidate_id": "a57228e38768b23b61f316f4f06f07d83bbd557c90c6184e02a3c8ac3da3650f"
+    },
+    {
+      "cohort": "cash_start_2025",
+      "window": {
+        "end": "2025-12-31",
+        "start": "2025-01-02"
+      },
+      "item_id": "AER242-02",
+      "candidate_id": "f4758d366df72390bb2d1d55603453f20f8a69743e95004825ccc7a3af1340ad"
+    },
+    {
+      "cohort": "cash_start_2026",
+      "window": {
+        "end": "2026-09-30",
+        "start": "2026-01-05"
+      },
+      "item_id": "AER242-02",
+      "candidate_id": "f4758d366df72390bb2d1d55603453f20f8a69743e95004825ccc7a3af1340ad"
+    },
+    {
+      "cohort": "cash_start_2025",
+      "window": {
+        "end": "2025-12-31",
+        "start": "2025-01-02"
+      },
+      "item_id": "AER242-03",
+      "candidate_id": "2178c1aa3821ba6aa66bfd86a7fd64bebe75e33514a1df6fd334949000b7f4ee"
+    },
+    {
+      "cohort": "cash_start_2026",
+      "window": {
+        "end": "2026-09-30",
+        "start": "2026-01-05"
+      },
+      "item_id": "AER242-03",
+      "candidate_id": "2178c1aa3821ba6aa66bfd86a7fd64bebe75e33514a1df6fd334949000b7f4ee"
+    }
+  ],
+  "selection_ref": {
+    "bytes": 572807,
+    "sha256": "f49fa0302b8acbec99660928c857378e511e5c9755733c37884e9845fd6dc195",
+    "path": "D:\\git\\quant-research-period-history-scopes-20261006\\reports\\all-lane-period-coverage-20261006\\native-AER-after24101-PURE-static-20261013\\selection.json"
+  },
+  "run_id": "research-period-aer-20261006",
+  "first_original_books_actual_agent_read_and_Root_bound": false,
+  "source_values_adoption_ref": null,
+  "actual_Root_remaining13_money_numeric_batch_read": false,
+  "author": null,
+  "Source_changes_authorized": false,
+  "Source_version": 180,
+  "remaining13_actual_case_order": [
+    [
+      "AER241-02",
+      "cash_start_2026"
+    ],
+    [
+      "AER241-03",
+      "cash_start_2025"
+    ],
+    [
+      "AER241-03",
+      "cash_start_2026"
+    ],
+    [
+      "AER241-04",
+      "cash_start_2025"
+    ],
+    [
+      "AER241-04",
+      "cash_start_2026"
+    ],
+    [
+      "AER241-05",
+      "cash_start_2025"
+    ],
+    [
+      "AER241-05",
+      "cash_start_2026"
+    ],
+    [
+      "AER242-01",
+      "cash_start_2025"
+    ],
+    [
+      "AER242-01",
+      "cash_start_2026"
+    ],
+    [
+      "AER242-02",
+      "cash_start_2025"
+    ],
+    [
+      "AER242-02",
+      "cash_start_2026"
+    ],
+    [
+      "AER242-03",
+      "cash_start_2025"
+    ],
+    [
+      "AER242-03",
+      "cash_start_2026"
+    ]
+  ],
+  "existing_helper_dependency_refs": [
+    {
+      "bytes": 3994,
+      "sha256": "88f3251be81735c3660f8810bd4c641ec560a3bd6470823972981d84c503c1f7",
+      "path": "D:\\git\\quant-research-period-coverage-20261006\\tools\\research\\all-lane-period-coverage-20261006\\verify_native_AER_json_checkpoint_20261013.py"
+    },
+    {
+      "bytes": 13508,
+      "sha256": "13531c2bdcf0550c5ce92a54f6955049b0d98e16cb369b12f38a9691b0018d90",
+      "path": "D:\\git\\quant-research-period-coverage-20261006\\tools\\research\\all-lane-period-coverage-20261006\\run_aer_period_supplement_v4.py"
+    },
+    {
+      "bytes": 16448,
+      "sha256": "c565901ece4375165b71f75cddff7b11b17f8168bb47dec33df75b7d56cc6757",
+      "path": "D:\\git\\quant-research-period-coverage-20261006\\tools\\research\\all-lane-period-coverage-20261006\\read_c1095_AER_finite_original_books_v4.py"
+    },
+    {
+      "bytes": 1961,
+      "sha256": "3a146565861ca729def582c2c6b3d198d2323715367e56098d1253033b54b440",
+      "path": "D:\\git\\quant-research-period-coverage-20261006\\tools\\research\\all-lane-period-coverage-20261006\\c1170_inspected_process_guard_v12.py"
+    },
+    {
+      "bytes": 4045,
+      "sha256": "1a848350555b6711ec86187524771a0cec7e3fb4486fc17690f81355bdad8926",
+      "path": "D:\\git\\quant-research-period-coverage-20261006\\tools\\research\\all-lane-period-coverage-20261006\\archive_c112_and_adopt_c113.py"
+    }
+  ],
+  "source_values_adoption_archive_ref": null,
+  "started_at": "2026-10-07T01:12:05.456614+00:00",
+  "first_actual_agent_review_proof_ref": null,
+  "first_actual_economic_binding_ref": null,
+  "representative_ref": null
+}

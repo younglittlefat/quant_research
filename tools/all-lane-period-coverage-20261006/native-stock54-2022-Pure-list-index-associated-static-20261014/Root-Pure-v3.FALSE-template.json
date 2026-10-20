@@ -1,0 +1,53 @@
+{
+  "schema": "native54_01_2022_Root_PUBLIC_Pure_request_v1",
+  "author": null,
+  "Root_Pure_only_authorized": false,
+  "Root_full_packet_read": false,
+  "Root_unique_Python_window_verified": false,
+  "Root_exact_same_SHA_CAS_read_allowed": false,
+  "fresh_full_state_and_materialized_body_actual": false,
+  "no_lease_or_pending_actual": false,
+  "financial_authorized": false,
+  "Source_change_authorized": false,
+  "Central_ledger_write_authorized": false,
+  "NAS_write_authorized": false,
+  "actual_process_window_proof_ref": null,
+  "fresh_CP_proof_ref": null,
+  "fresh_state_ref": null,
+  "fresh_state_sha256": null,
+  "fresh_materialized_body_ref": null,
+  "fresh_body_sha256": null,
+  "fresh_Source_version": null,
+  "fresh_revision": null,
+  "original_started_at": "2026-10-06T16:00:13.106776+08:00",
+  "current_mandate_sha256": null,
+  "current_public_code_identity": null,
+  "current_runtime_identity": null,
+  "actual_implementation_constraints_sha256": null,
+  "exact_new_output": null,
+  "helper_ref": {
+    "path": "D:\\git\\quant-research-period-history-scopes-20261006\\tools\\all-lane-period-coverage-20261006\\native-stock54-2022-Pure-list-index-associated-static-20261014\\check_saved_native54_2022_PUBLIC_Pure_Root_only_v3.py",
+    "sha256": "43eb4c894b70c756169e03052f0c3147288b3320756c9dc4b501f2913af49991",
+    "bytes": 12640
+  },
+  "carrier_ref": {
+    "path": "D:\\git\\quant-research-period-pilot-stock-20261008\\tools\\research\\all-lane-period-coverage-20261006\\native-stock54-01-2022-Pure-static-20261013\\v2\\native54_01_2022.py",
+    "sha256": "facd93ab5d153be6269b46643b7517dbfbb3e0b72889062c3efc58ac3d883134",
+    "bytes": 11170
+  },
+  "common_binding_ref": {
+    "path": "D:\\git\\quant-research-period-pilot-stock-20261008\\reports\\all-lane-period-coverage-20261006\\native-stock54-01-2022-Pure-static-20261013\\v2\\common-input-binding-draft.json",
+    "sha256": "82b935b26ccf1b994da6994e404bdc3ca0b8b0df52125dafd181f51b880eee64",
+    "bytes": 16330
+  },
+  "descriptor_draft_ref": {
+    "path": "D:\\git\\quant-research-period-pilot-stock-20261008\\reports\\all-lane-period-coverage-20261006\\native-stock54-01-2022-Pure-static-20261013\\v2\\provider.DEFAULT_STOP-draft.json",
+    "sha256": "41e4b4a87a11253916f1d3ef80bab6e735813e2f56257866389da3c613b85cc7",
+    "bytes": 5435
+  },
+  "six_literal_transport_requests_ref": {
+    "path": "D:\\git\\quant-research-period-pilot-stock-20261008\\reports\\all-lane-period-coverage-20261006\\native-stock54-01-2022-Pure-static-20261013\\six-original-literal-transport-requests.json",
+    "sha256": "99be7946db412b5ac5ab6a4f86dd3e7bc8e8d269f08206d1b64da67735945cc5",
+    "bytes": 5073
+  }
+}

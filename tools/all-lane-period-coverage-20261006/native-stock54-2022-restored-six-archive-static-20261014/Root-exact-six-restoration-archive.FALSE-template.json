@@ -1,0 +1,70 @@
+{
+  "schema": "Root_native_stock54_2022_restored_six_archive_request_v1",
+  "author": null,
+  "Root_actual_helper_and_all_restore_receipt_refs_read": false,
+  "Root_archive_only_authorized": false,
+  "Root_unique_Python_window_verified": false,
+  "NAS_archive_write_authorized": false,
+  "restore_copy_authorized": false,
+  "Pure_authorized": false,
+  "financial_authorized": false,
+  "Source_change_authorized": false,
+  "Central_research_status_write_authorized": false,
+  "actual_process_window_proof_ref": null,
+  "destination_leaf": null,
+  "helper_ref": {
+    "path": "D:\\git\\quant-research-period-history-scopes-20261006\\tools\\all-lane-period-coverage-20261006\\native-stock54-2022-restored-six-archive-static-20261014\\archive_stock54_2022_exact_six_restoration_Root_only.py",
+    "sha256": "89dd7b37129bf2e9875f5b5a7a9461faf1760d3cf0fe29bde43ae227c6947fe2",
+    "bytes": 12615
+  },
+  "scope": {
+    "initial_cash": 1000000,
+    "fullCID": "b9dba62b3f0036504d6d3b96b3612bd3c712a5ca275df8d3d3fc6e28445063aa",
+    "item": "EMN54-01",
+    "cohort": "cash_start_2022",
+    "window": {
+      "start": "2022-01-04",
+      "end": "2022-12-30"
+    }
+  },
+  "Root_actual_restore_receipt_ref": {
+    "path": "D:\\git\\quant-research-period-coverage-20261006\\artifacts\\all-lane-period-coverage-20261006\\Root-native-stock54-2022-exact-six-literal-restoration-20261013\\result.json",
+    "sha256": "bc867ed9bda604379f4498f60eca4a9bf17c78a6e0124c4ac9eb1444cc6cfcb5",
+    "bytes": 11069
+  },
+  "Root_actual_restore_authorization_ref": {
+    "path": "D:\\git\\quant-research-period-coverage-20261006\\artifacts\\all-lane-period-coverage-20261006\\Root-native-stock54-2022-exact-six-literal-restoration-20261013\\Root-actual-restore-authorization.json",
+    "sha256": "72a2e7ef890cd015b878dbdf67ff2b6d40ccb2224fe4812f4e21a3d3bb918233",
+    "bytes": 9199
+  },
+  "Root_PS_restore_driver_ref": {
+    "path": "D:\\git\\quant-research-period-coverage-20261006\\tools\\research\\all-lane-period-coverage-20261006\\restore_native_stock54_2022_six_literal_refs_Root_20261013.ps1",
+    "sha256": "d00faa3e778a81da9a86b2885f44f38b723b768ce353cda079b0700c64aee25b",
+    "bytes": 6375
+  },
+  "original_FALSE_restore_request_ref": {
+    "path": "D:\\git\\quant-research-period-history-scopes-20261006\\reports\\all-lane-period-coverage-20261006\\native-stock54-01-2022-six-ref-CAS-transport-read-20261013\\Root-exact-six-literal-restore.FALSE-request.json",
+    "sha256": "b7e646fa148c87e10407956619df57945a4ff1e2b64001865342a83e6be0d781",
+    "bytes": 9181
+  },
+  "original_transport_observation_ref": {
+    "path": "D:\\git\\quant-research-period-history-scopes-20261006\\reports\\all-lane-period-coverage-20261006\\native-stock54-01-2022-six-ref-CAS-transport-read-20261013\\transport-observation.json",
+    "sha256": "b108de12b17a396a30ef1b696e51b6f167c503baaf4a4e3e0d7f4af436e6d112",
+    "bytes": 10548
+  },
+  "original_catalog_ref": {
+    "path": "D:\\git\\quant-research-period-coverage-20261006\\artifacts\\all-lane-period-coverage-20261006\\emn-asof-effects\\corrected-preserved-catalog.json",
+    "sha256": "cfe8148613935e237083622d71c64668aa6b0aeaa85c2ffbbf88c0d8dced1e81",
+    "bytes": 334775
+  },
+  "original_six_literal_requests_ref": {
+    "path": "D:\\git\\quant-research-period-pilot-stock-20261008\\reports\\all-lane-period-coverage-20261006\\native-stock54-01-2022-Pure-static-20261013\\six-original-literal-transport-requests.json",
+    "sha256": "99be7946db412b5ac5ab6a4f86dd3e7bc8e8d269f08206d1b64da67735945cc5",
+    "bytes": 5073
+  },
+  "existing_archive_helper_ref": {
+    "path": "D:\\git\\quant-research-period-coverage-20261006\\tools\\research\\all-lane-period-coverage-20261006\\archive_c112_and_adopt_c113.py",
+    "sha256": "1a848350555b6711ec86187524771a0cec7e3fb4486fc17690f81355bdad8926",
+    "bytes": 4045
+  }
+}
