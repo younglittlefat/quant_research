@@ -453,6 +453,27 @@ def progress(body, state, workspace, *, store=None):
 def _progress(body, state, workspace, *, store=None):
     rows = []; evidence = []; backtested = set(); completed = set(); reviewed = set()
     formula_owners = {}; provider_owners = {}; incomplete_campaigns = []
+    zero_successors = {}
+    for repair in body.get('provider_execution_repairs', []):
+        if repair.get('schema') != 'native_provider_execution_repair_v2':
+            continue
+        from .campaign_zero_account_repair import validate_zero_account_successor
+        for successor, ref in repair['zero_account_repair_refs'].items():
+            row = read_json(verify_ref(ref, workspace))
+            selected = [spec for spec in body.get('comparisons', []) if spec['comparison_id'] == successor]
+            require(len(selected) <= 1, 'zero-account successor comparison is duplicated')
+            old_id, new_id, proof_ref = validate_zero_account_successor(
+                row, body, workspace, new_spec=selected[0] if selected else None)
+            require(new_id == successor and row['old_binding_ref'] == repair['previous_binding_ref'] and
+                    row['new_binding_ref'] == repair['next_binding_ref'] and old_id not in zero_successors,
+                    'zero-account repair has conflicting provider history or successors')
+            zero_successors[old_id] = new_id
+            evidence.extend([ref, proof_ref])
+    for old_id in zero_successors:
+        seen = {old_id}; cursor = zero_successors[old_id]
+        while cursor in zero_successors:
+            require(cursor not in seen, 'zero-account successor cycle is forbidden')
+            seen.add(cursor); cursor = zero_successors[cursor]
     loaded_period_plan = None
     if body.get('period_coverage_policy') and body.get('period_plan_ref'):
         from .period_coverage import load_plan
@@ -495,6 +516,10 @@ def _progress(body, state, workspace, *, store=None):
                     review_errors.append(str(exc))
             if observed['backtested']: backtested.add(cid)
             requirement_id = spec.get('trial_id') or spec['comparison_id']
+            if spec['comparison_id'] in zero_successors:
+                require(not observed['backtested'], 'zero-account predecessor acquired actual accounts')
+                while requirement_id in zero_successors:
+                    requirement_id = zero_successors[requirement_id]
             if spec.get('trial_id'):
                 current_trial = state['trials'][spec['trial_id']]
                 while current_trial.get('repair_of'):

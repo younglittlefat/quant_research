@@ -162,12 +162,18 @@ def repair_binding(previous_ref, next_ref, body, state, workspace, repair_ref):
     """
     from .provider_pool import _resume_financial_projection
     repair = _read(repair_ref, workspace)
-    require(set(repair) == {'schema', 'author', 'previous_binding_ref', 'next_binding_ref',
-            'reason', 'change_ref', 'gate_transitions', 'comparison_links', 'resume_refs'} and
-            repair['schema'] == 'native_provider_execution_repair_v1' and
+    fields = {'schema', 'author', 'previous_binding_ref', 'next_binding_ref',
+              'reason', 'change_ref', 'gate_transitions', 'comparison_links', 'resume_refs'}
+    zero_repair = repair.get('schema') == 'native_provider_execution_repair_v2'
+    require(set(repair) == fields | ({'zero_account_repair_refs'} if zero_repair else set()) and
+            repair['schema'] in ('native_provider_execution_repair_v1', 'native_provider_execution_repair_v2') and
             repair['author'] == '/root' and isinstance(repair['reason'], str) and repair['reason'].strip() and
             repair['previous_binding_ref'] == previous_ref and repair['next_binding_ref'] == next_ref and
             previous_ref != next_ref, 'provider repair needs an explicit original and repaired binding')
+    zero_refs = repair.get('zero_account_repair_refs', {})
+    require(isinstance(zero_refs, dict) and (not zero_repair or zero_refs) and
+            not set(zero_refs).intersection(repair['resume_refs']),
+            'zero-account successor cannot borrow a partial saved resume')
     _read(repair['change_ref'], workspace)
     require(not state.get('lease') and not state.get('pending') and not body.get('pending') and
             not any(t['status'] in ('planned', 'running', 'retryable') for t in state['trials'].values()),
@@ -240,6 +246,7 @@ def repair_binding(previous_ref, next_ref, body, state, workspace, repair_ref):
             {l['new_comparison_id'] for l in links} == set(jobs['comparisons']),
             'provider repair needs the complete original and repaired comparison mapping')
     original_specs = {s['comparison_id']:s for s in body.get('comparisons', [])}
+    validated_zero = set()
     for link in links:
         require(set(link) == {'old_comparison_id', 'new_comparison_id', 'old_plan_ref', 'new_plan_ref',
                              'failure_ref'}, 'unknown partial comparison link')
@@ -265,21 +272,35 @@ def repair_binding(previous_ref, next_ref, body, state, workspace, repair_ref):
                     canonical_hash(_resume_financial_projection(_read(b['jobs'][role], workspace))),
                     'repair changed an original financial job', role=role)
         if link['old_comparison_id'] in original_specs:
-            require(link['failure_ref'] is not None and link['new_comparison_id'] in repair['resume_refs'],
+            require(link['failure_ref'] is not None and
+                    (link['new_comparison_id'] in repair['resume_refs'] or link['new_comparison_id'] in zero_refs),
                     'partially executed comparison must bind failure and exact saved resume')
             failure = _read(link['failure_ref'], workspace)
             require(failure.get('status') == 'blocked' and
                     failure.get('delivery_comparison_id') == link['old_comparison_id'] and
                     failure.get('workload_ref') == original_specs[link['old_comparison_id']]['workload_ref'],
                     'partial recovery lacks this exact closed original workload failure')
-            saved = _read(repair['resume_refs'][link['new_comparison_id']], workspace)
-            require(saved['original_comparison_id'] == link['old_comparison_id'] and
-                    saved['comparison_id'] == link['new_comparison_id'] and
-                    saved['original_binding_ref'] == previous_ref and saved['repaired_binding_ref'] == next_ref,
-                    'partial comparison resume linkage changed')
+            if link['new_comparison_id'] in zero_refs:
+                from .campaign_zero_account_repair import validate_zero_account_successor
+                row = _read(zero_refs[link['new_comparison_id']], workspace)
+                old_id, new_id, _ = validate_zero_account_successor(row, body, workspace)
+                require((old_id, new_id) == (link['old_comparison_id'], link['new_comparison_id']) and
+                        row['old_binding_ref'] == previous_ref and row['new_binding_ref'] == next_ref and
+                        row['old_failure_ref'] == link['failure_ref'] and
+                        row['old_plan_ref'] == link['old_plan_ref'] and row['new_plan_ref'] == link['new_plan_ref'],
+                        'zero-account repair differs from its exact provider comparison link')
+                validated_zero.add(new_id)
+            else:
+                saved = _read(repair['resume_refs'][link['new_comparison_id']], workspace)
+                require(saved['original_comparison_id'] == link['old_comparison_id'] and
+                        saved['comparison_id'] == link['new_comparison_id'] and
+                        saved['original_binding_ref'] == previous_ref and saved['repaired_binding_ref'] == next_ref,
+                        'partial comparison resume linkage changed')
         else:
-            require(link['failure_ref'] is None and link['new_comparison_id'] not in repair['resume_refs'],
+            require(link['failure_ref'] is None and link['new_comparison_id'] not in repair['resume_refs'] and
+                    link['new_comparison_id'] not in zero_refs,
                     'unstarted comparison cannot borrow a saved result')
+    require(validated_zero == set(zero_refs), 'zero-account repair contains an unrelated successor')
     return repair
 
 
