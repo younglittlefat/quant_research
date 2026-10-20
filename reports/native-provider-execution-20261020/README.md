@@ -1,3 +1,11 @@
+2026-10-21 AER243 首次统一Pool绑定与45件NAS归档实际通过，Source183/seq3005/head121bad…/fullstateaf807…/1373comparisons/1375campaigns/3614deliveries及原run/start保持；仅metadata provider_execution_ref变，revision9c765832…。外钟533.9465128001757秒/CPU162.625含Root等待；准备绑定阶段384.1508395001292秒/CPU140.46875、归档132.05248480010778秒为其子集，不计算倍率。6薄入口正常compile/DEFAULT、原numeric AST及真实旧plan-CAS/catalog链接正例、错SHA和Root新strict缺路径反例0.8958383998833597秒通过。N最终af7c38ac…在首次实际样本前补官方旧引用支持，旧46e…与未运行profile原件保留；同形固定key不按家族重置。资金/M/N/PUBLIC及新闭合格仍0，有限关联2098/3840余1742。详见reports/native-research-resume-20261020/，以下原时点保留。
+# 2026-10-21：AER243 原 Source/Pure 实际闭合，Pool 绑定准备
+
+2026-10-21 AER243 原五2024 Source/Pure已实际成功、Root完整NI-only采用；有限关联仍2098/3840、余1742（AER435/FIRE1243/趋势28/股票36/FSTA0），非全局fresh。实际Pure60角色45pairs/33不同完整NI=30潜在新原生+3真Base，尚无243资金/格/PUBLIC；72声明与实际8分列。原Pure外钟854.8107247999869秒/CPU309.75含Root等待，失败72880/22560及其钟保留。52编号与52CAS独立核同、仅44原逻辑路径存在、8缺失明确列出。Pool依赖旧factory映射、装载顺序/物理receipt路径、独立Base导入分别在绑定/资金前STOP；各失败保留。最小外层适配后实际五格45原生NI+15原Base别名及74输入引用核同，15.24863089993596秒；旧1.83秒标题含Base但实际只核9native，已追加勘误。Root52164正在首次冻结Pool绑定，尚不冒已通过；固定3worker、计算/交付/N分别门控，后续不得按CID/家族重置基准。N只用原numeric AST，旧非py引用按官方原SHA/CAS回读，Root新输入仍strict三键。大状态/账/数值/日志直NAS；旧186/31805893377B保全不重计，新大移动/删除/同D释放0。首01须Root先六字段/独立Agent/本人typed采用/原PUBLIC与NAS六件闭合才准后四。股票whole dailyBase/18权益/36来源、趋势20/prelisting及原科学/周期/资金/Base/控制/1872等STOP保持；仅原生480，Backtesting/imported75延后。详见reports/native-research-resume-20261020/，以下原时点全文保留。
+详见 [实际阶段时钟与正确性边界](../native-research-resume-20261020/README.md)。
+
+---
+
 # 2026-10-21：AER243 原2024 Source 已实际核验，Pure 接续中
 
 有限关联保持 **2098/3840，余1742**（435/1243/28/36/0），非全局fresh；Source/Pure准备不增加闭合格。Backtesting/imported75继续延后。

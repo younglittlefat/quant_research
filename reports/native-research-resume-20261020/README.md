@@ -1,3 +1,35 @@
+2026-10-21 AER243 首次统一Pool绑定与45件NAS归档实际通过，Source183/seq3005/head121bad…/fullstateaf807…/1373comparisons/1375campaigns/3614deliveries及原run/start保持；仅metadata provider_execution_ref变，revision9c765832…。外钟533.9465128001757秒/CPU162.625含Root等待；准备绑定阶段384.1508395001292秒/CPU140.46875、归档132.05248480010778秒为其子集，不计算倍率。6薄入口正常compile/DEFAULT、原numeric AST及真实旧plan-CAS/catalog链接正例、错SHA和Root新strict缺路径反例0.8958383998833597秒通过。N最终af7c38ac…在首次实际样本前补官方旧引用支持，旧46e…与未运行profile原件保留；同形固定key不按家族重置。资金/M/N/PUBLIC及新闭合格仍0，有限关联2098/3840余1742。详见reports/native-research-resume-20261020/，以下原时点保留。
+# 2026-10-21：AER243 Source/Pure 完成，原五格 Pool 绑定准备
+
+有限关联保持 **2098/3840，余1742**：AER435/FIRE1243/趋势28/股票36/FSTA0；非全局fresh。原生480定义范围保持，Backtesting/imported75延后。AER243 尚未 M/N/经济PUBLIC，不把准备身份计为资金或闭合格。
+
+实际 Pure owner84708 正常完成，60角色、45pairs、15方向；完整 NI 实际33种=30潜在新原生+3全NI真Base。原prepare_base以完整非computation字段判定三个reverse别名，72声明/prepared与实际8模块分列。Root已完整NI-only采用；候选/控制实施预检通过，实际成交检查仍须M。Source原函数10方向2420回执/1210候选signals，不重Source。
+
+| 阶段 | 实际外钟秒 | CPU秒 | 状态和计数边界 |
+| --- | ---: | ---: | --- |
+| Source79744 | 474.3842 | 134.1875 | 先前实际成功，函数局部20.6435572002另列 |
+| Pure72880 | 46.9050539001 | 0.03125 | 漏guard字段，CP/Pure前STOP |
+| Pure22560 | 552.7994262999855 | 72.671875 | Root本地行政路径不符，实际Pure前STOP |
+| Pure84708 | 854.8107247999869 | 309.75 | 正常成功，含Root输入等待及归档 |
+| Pool准备54036 | 48.38285339996219 | 0.015625 | receipt不在原guard根，绑定/资金前STOP |
+| Pool准备87804 | 123.59603059990332 | 22.796875 | strict旧自身factory未映射，绑定/资金前STOP |
+| Pool准备71436 | 160.25486789969727 | 23.640625 | 原inner receipt物理路径差，拒绝归一化，绑定/资金前STOP |
+| Pool准备76268 | 121.5802432000637 | 33.921875 | 原独立Base导入缺搜索路径，绑定/资金前STOP |
+| 五格原生+独立Base诊断 | 15.24863089993596 | NULL | 实际45native NI+15Base别名/74输入图核同，无账户/新Source/中央状态操作 |
+
+这些边界不同，不计算整流程提速倍率，人工耗时未知保持NULL。Pure的owner局部before-archive 797.0563897秒与整程外钟分列。所有旧失败/输入/完整日志不覆盖。
+
+独立Agent实际核Pure52个编号回读和52个CAS的SHA/流字节精确；44个原逻辑路径也存在且精确，8个原逻辑路径缺失明确列出。不能把CAS存在冒称原路径已恢复。原小链接的Get-Item.Length=0误读40/52投影保留，最终按File.OpenRead.Length核实44/52。Root后续原非py历史引用用公共verify_ref/CAS按原SHA及可选bytes回读；不修改原账引用。Python仍须真实.py物理路径，Root新q/ref仍严格path/SHA/bytes三键。
+
+稳定selector只选原Scope中完整CID/定义/窗口，调用原PeriodAER构造/targets/preflight，原benchmark完整保留。依赖修复仅outer精确Main同SHA挂载、原Pure同工具搜索路径；原Base/provider/内层receipt的路径/SHA/顺序/完整NI不删改。旧1.8303765999153256秒诊断标题写含Base，实际只核九native方向NI且没有独立prepare_base；原件保留，15.24863秒五格诊断实际补齐独立Base。
+
+首次Pool当前owner52164仅冻结5×3 finite jobs/完整输入/三个计算角色模型及交付组；实际result/绑定后CP/NAS归档未出现前不称通过。只准Root一个中央/资金写入者、Pool最多3个worker、一个PS-only委托stream。后续延伸须公共extend_binding保持execution core与既有基准，不能以换CID/家族重置first5或绕性能阻断。M首格另鲜CP/Root签名、600秒/末fresh/hour/原资金门，随后先Root读M才saved N；首六字段先于独立Agent，Root本人typed采用后原PUBLIC/NAS六件齐才加格、才准后四。
+
+保存账N采用原源c565901…中numeric唯一FunctionDef/20–114行，完整七表、原metrics、NULL/费用含滑点/partial/原峰DD/末target与实际仓位保持。N计算与Root等待分开记录，固定同形组独立门控，不与计算倍率混用。原源码src未变；旧d30实际102通过/1skip/1deselected不重复跑，最新薄外壳变更正常compile/DEFAULT与引用QA须在资金/读取前完成。
+
+全部大状态/账/数值/Agent正文/完整日志直NAS，无D回退；D仅代码、小摘要/引用。旧cleanup186件31805893377B保全不重计，新大移动/永久删除/同D释放0。股票whole dailyBase未整体验收/18权益子集/36来源、趋势20/prelisting、Gap等旧失败及原资本/真实Base/全部控制/周期/时钟/1872/科学生产门保持。更新前455c0d732原Git字节与工作文档已直NAS完整保留；旧段全文为后缀。
+
+---
 # 2026-10-21：AER243 原2024 Source 已实际核验，Pure 接续中
 
 有限关联保持 **2098/3840，余1742**（435/1243/28/36/0），非全局fresh；Source/Pure准备不增加闭合格。Backtesting/imported75继续延后。
