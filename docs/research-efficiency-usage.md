@@ -1,5 +1,11 @@
 # 研究效率记录与复用操作
 
+## 全周期覆盖与历史补证
+
+新研究及获授权历史补证遵守[全 lane 周期规则](research-period-coverage.md)。中央 mandate 绑定 `period_coverage_policy` 后，新 task 收益前用 `research task-period-plan --lane LANE --input plan-ref.json` 冻结官方日历、实际 cutoff、来源、阶段及历史清单。`task-progress` 的 `period_coverage_ready` 另检全期连续和每年独立现金账户，年度切片不能充独立起账。普通新研究仍五候选/全复盘；`task --scope historical_supplement` 只用于授权的旧策略补证，不领取新轮号且必须覆盖全清单。旧任务继续其原合同，缺口不算完成，详见规范。
+
+旧清单仅有 `legacy_provenance_instance` 时，恢复原定义后使用 `research task-definition-bindings --lane LANE --input binding-ref.json` 追加关联；输入为 `{"binding_ref":{"path":"…","sha256":"…"}}`。绑定文件 schema 为 `historical_definition_bindings_v1`，指定 lane、原 `period_plan_ref` 及 bindings：每项含 `inventory_candidate_id`、原条目规范哈希 `inventory_entry_sha256`、`original_run_id`、`original_item_id`、完整 `experiment`、`recovery_evidence_refs` 和 `reason`。原条目来源与恢复证据均须逐哈希核验。只允许在对应资金比较、campaign或本任务trial登记前追加；原清单、周期分母和时钟保持。重复、冲突和原生实验重绑被拒绝。该关联仅解决旧来源身份与执行实验身份的对应，不证明定义语义、来源、原生执行或科学资格已通过。
+
 ## Round11的比较与参与声明
 
 按[公共研究skill](../.agents/skills/continuous-lane-research/SKILL.md)执行。历史发现收益依赖少数股票时，有经济依据的新配置规则可以成为改进候选；只删除事后赢家重算属于诊断，不计新候选。复盘明确判断变化，保护两个独立探索名额。
