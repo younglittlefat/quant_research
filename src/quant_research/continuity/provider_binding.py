@@ -153,6 +153,136 @@ def require_binding(body, mandate, workspace, *, dispatch=False):
     return binding, pool, jobs
 
 
+def repair_binding(previous_ref, next_ref, body, state, workspace, repair_ref):
+    """Explicit runtime-only repair after a closed partial failure.
+
+    Ordinary append stays immutable. This route preserves every original job,
+    comparison and gate byte prefix and verifies the finite old/new economic
+    mapping before replacing the task's transport reference.
+    """
+    from .provider_pool import _resume_financial_projection
+    repair = _read(repair_ref, workspace)
+    require(set(repair) == {'schema', 'author', 'previous_binding_ref', 'next_binding_ref',
+            'reason', 'change_ref', 'gate_transitions', 'comparison_links', 'resume_refs'} and
+            repair['schema'] == 'native_provider_execution_repair_v1' and
+            repair['author'] == '/root' and isinstance(repair['reason'], str) and repair['reason'].strip() and
+            repair['previous_binding_ref'] == previous_ref and repair['next_binding_ref'] == next_ref and
+            previous_ref != next_ref, 'provider repair needs an explicit original and repaired binding')
+    _read(repair['change_ref'], workspace)
+    require(not state.get('lease') and not state.get('pending') and not body.get('pending') and
+            not any(t['status'] in ('planned', 'running', 'retryable') for t in state['trials'].values()),
+            'provider repair requires idle original execution')
+    delivered = {d.get('comparison_id') for d in body.get('deliveries', [])}
+    require(all(s['comparison_id'] in delivered for s in body.get('comparisons', [])),
+            'close original delivery observations before provider repair')
+    old, old_pool, old_jobs = load_binding(previous_ref, workspace, lane=state['lane'])
+    new, pool, jobs = load_binding(next_ref, workspace, lane=state['lane'])
+    require(old_pool.entry_version != pool.entry_version and
+            canonical_hash({k:v for k,v in old_pool.core.items() if k != 'runtime'}) ==
+            canonical_hash({k:v for k,v in pool.core.items() if k != 'runtime'}) and old['pilot'] == new['pilot'],
+            'provider repair may only change runtime, not economics, models, environment or worker count')
+    require(old_pool.envelope['gate_root'] == pool.envelope['gate_root'] and
+            old_pool.envelope['output_root'] != pool.envelope['output_root'] and
+            old['closure_group']['output_root'] != new['closure_group']['output_root'],
+            'provider repair must preserve the gate and retain distinct old attempt outputs')
+    require(old_pool.envelope['parent_writer_authority_ref'] == pool.envelope['parent_writer_authority_ref'],
+            'provider repair cannot replace Root authority')
+    require(set(old_pool.envelope['groups']) == set(pool.envelope['groups']), 'provider repair changed models')
+    pairs = []
+    for model, group in old_pool.envelope['groups'].items():
+        target = pool.envelope['groups'][model]
+        require({k:v for k,v in group.items() if k != 'acceptance_ref'} ==
+                {k:v for k,v in target.items() if k != 'acceptance_ref'},
+                'repair changed compute comparability, concurrency or baseline')
+        pairs.append((group, target, pool.core['max_workers']))
+    a, b = old['closure_group'], new['closure_group']
+    excluded = {'entry_version', 'acceptance_ref', 'output_root'}
+    require({k:v for k,v in a.items() if k not in excluded} ==
+            {k:v for k,v in b.items() if k not in excluded}, 'repair changed delivery comparability or baseline')
+    pairs.append(({**a, 'stage':'research_delivery'}, {**b, 'stage':'research_delivery'}, b['max_inflight']))
+    transitions = repair['gate_transitions']
+    require(isinstance(transitions, list) and len(transitions) == len(pairs) and
+            len({t['comparable_key'] for t in transitions}) == len(pairs), 'every original gate needs one transition')
+    for original, target, limit in pairs:
+        selected = [t for t in transitions if t['comparable_key'] == original['comparable_key']]
+        require(len(selected) == 1, 'missing original gate transition')
+        t = selected[0]
+        require(set(t) == {'comparable_key', 'before_state_ref', 'before_events_ref',
+                           'before_index_ref', 'transition_ref'}, 'unknown gate transition evidence')
+        before = _read(t['before_state_ref'], workspace)['state']
+        _read(t['transition_ref'], workspace)
+        folder = pool.gate._folder(original['lane'], original['comparable_key'])
+        decision = pool.gate.check(original['lane'], original['comparable_key'], pool.entry_version)
+        require(decision['allowed'] and decision['pending_count'] == 0,
+                'provider repair requires actual recovered or unused-upgraded original gates')
+        current = read_json(folder/'state.json')['state']
+        require(before['entry_version'] == old_pool.entry_version and
+                before['acceptance_ref'] == original['acceptance_ref'] and
+                current['entry_version'] == pool.entry_version and
+                current['acceptance_ref'] == target['acceptance_ref'] and
+                current['max_inflight'] == limit, 'gate entry/acceptance linkage changed')
+        for key in ('lane', 'comparable_key', 'stage', 'max_inflight', 'parallel_pilot',
+                    'baseline_source_ref', 'baseline', 'baseline_pending', 'successful_cells',
+                    'failed_attempts', 'unknown_attempts', 'window_count'):
+            require(canonical_hash(before[key]) == canonical_hash(current[key]),
+                    'repair reset original gate history or samples', field=key)
+        require(not before['pending'] and current['recovery_count'] ==
+                before['recovery_count'] + int(before['block'] is not None), 'repair lost original recovery count')
+        for name, key in (('events.jsonl','before_events_ref'), ('completed.jsonl','before_index_ref')):
+            evidence = t[key]
+            old_path = verify_ref(evidence, workspace)
+            require(old_path.stat().st_size == evidence['bytes'] and
+                    (folder/name).read_bytes().startswith(old_path.read_bytes()),
+                    'provider repair changed an original append-only gate prefix')
+    links = repair['comparison_links']
+    require(isinstance(links, list) and len(links) == len(old_jobs['comparisons']) and
+            {l['old_comparison_id'] for l in links} == set(old_jobs['comparisons']) and
+            {l['new_comparison_id'] for l in links} == set(jobs['comparisons']),
+            'provider repair needs the complete original and repaired comparison mapping')
+    original_specs = {s['comparison_id']:s for s in body.get('comparisons', [])}
+    for link in links:
+        require(set(link) == {'old_comparison_id', 'new_comparison_id', 'old_plan_ref', 'new_plan_ref',
+                             'failure_ref'}, 'unknown partial comparison link')
+        old_plan, new_plan = _read(link['old_plan_ref'], workspace), _read(link['new_plan_ref'], workspace)
+        for plan, cid in ((old_plan, link['old_comparison_id']), (new_plan, link['new_comparison_id'])):
+            require(len(plan['experiments']) == 1 and cid ==
+                    'campaign:'+canonical_hash(plan)+':'+plan['experiments'][0]['item_id'],
+                    'comparison repair does not bind its exact frozen plan')
+        excluded = {'code_files', 'delivery_contract', 'feasibility'}
+        require(canonical_hash({k:v for k,v in old_plan.items() if k not in excluded}) ==
+                canonical_hash({k:v for k,v in new_plan.items() if k not in excluded}),
+                'partial campaign repair changed an original definition or source')
+        require(canonical_hash({k:v for k,v in old_plan['delivery_contract'].items() if k != 'version'}) ==
+                canonical_hash({k:v for k,v in new_plan['delivery_contract'].items() if k != 'version'}) and
+                canonical_hash(old_plan['feasibility']) == canonical_hash(new_plan['feasibility']),
+                'partial campaign repair changed original cohort, Base, mandate or admission')
+        a = old_jobs['comparisons'][link['old_comparison_id']]
+        b = jobs['comparisons'][link['new_comparison_id']]
+        require(a['model_key'] == b['model_key'] and a['job_models'] == b['job_models'] and
+                set(a['jobs']) == set(b['jobs']), 'repair changed complete role/model inventory')
+        for role in a['jobs']:
+            require(canonical_hash(_resume_financial_projection(_read(a['jobs'][role], workspace))) ==
+                    canonical_hash(_resume_financial_projection(_read(b['jobs'][role], workspace))),
+                    'repair changed an original financial job', role=role)
+        if link['old_comparison_id'] in original_specs:
+            require(link['failure_ref'] is not None and link['new_comparison_id'] in repair['resume_refs'],
+                    'partially executed comparison must bind failure and exact saved resume')
+            failure = _read(link['failure_ref'], workspace)
+            require(failure.get('status') == 'blocked' and
+                    failure.get('delivery_comparison_id') == link['old_comparison_id'] and
+                    failure.get('workload_ref') == original_specs[link['old_comparison_id']]['workload_ref'],
+                    'partial recovery lacks this exact closed original workload failure')
+            saved = _read(repair['resume_refs'][link['new_comparison_id']], workspace)
+            require(saved['original_comparison_id'] == link['old_comparison_id'] and
+                    saved['comparison_id'] == link['new_comparison_id'] and
+                    saved['original_binding_ref'] == previous_ref and saved['repaired_binding_ref'] == next_ref,
+                    'partial comparison resume linkage changed')
+        else:
+            require(link['failure_ref'] is None and link['new_comparison_id'] not in repair['resume_refs'],
+                    'unstarted comparison cannot borrow a saved result')
+    return repair
+
+
 def campaign_accounts(body, mandate, workspace, comparison_id, work, cache, output_root, *, account_cache):
     """Run exact original native campaign accounts through the bound transport.
 
@@ -231,7 +361,11 @@ def campaign_accounts(body, mandate, workspace, comparison_id, work, cache, outp
                           'scope': 'original native NIs, original parent audit, copied books and readback'})
         return {'correctness_passed': True, 'observation_complete': True, 'validation_ref': reference(proof)}
 
-    result = pool.run(job_refs, validate=validate, pilot=binding['pilot'])
+    resumes = [r['resume_refs'][comparison_id] for r in body.get('provider_execution_repairs', [])
+               if r['next_binding_ref'] == body['provider_execution_ref'] and comparison_id in r['resume_refs']]
+    require(len(resumes) <= 1, 'comparison has multiple saved recovery instructions')
+    result = pool.run(job_refs, validate=validate, pilot=binding['pilot'],
+                      resume_ref=resumes[0] if resumes else None)
     write_json(Path(output_root)/'provider-pool-run.json', result)
     require(result['submitted'] == result['requested'] and not result.get('dispatch_stopped_reason') and
             all(r['status'] == 'completed' and r['gate_decision']['allowed'] for r in result['results']) and

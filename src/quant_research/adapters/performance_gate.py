@@ -376,6 +376,70 @@ class PerformanceGate:
                                        'failure_code': failure_code if not usable and _text(failure_code) else None}])
             return self._decision(state)
 
+    def upgrade_unused_entry(self, lane, comparable_key, *, change_ref, acceptance_ref):
+        """Move an unstarted sibling group with an explicitly validated repair.
+
+        A blocked or previously observed group must use recover instead. No
+        sample, clock, counter, baseline or journal prefix can be discarded.
+        """
+        change, accepted = _evidence(change_ref), _evidence(acceptance_ref)
+        with self._locked(lane, comparable_key) as folder:
+            snapshot = self._load(folder)
+            state = snapshot['state']
+            _require(state['block'] is None and not state['pending'] and
+                     not snapshot['_finished'] and not snapshot['_accepted'] and
+                     not snapshot['_recoveries'] and state['successful_cells'] == 0 and
+                     state['failed_attempts'] == state['unknown_attempts'] == state['recovery_count'] == 0 and
+                     state['baseline'] is None and not state['baseline_pending'] and
+                     not state['window_pending'] and not state['recent_windows'] and
+                     state['window_count'] == 0 and state['baseline_source_ref'] is None,
+                     'entry upgrade requires a wholly unstarted, unblocked group')
+            _require(change.get('schema') == 'performance_gate_unused_entry_upgrade_v1' and
+                     change.get('author') == '/root' and
+                     all(change.get(k) == state[k] for k in ('lane', 'comparable_key', 'stage')) and
+                     change.get('old_entry_version') == state['entry_version'] and
+                     change.get('new_acceptance_ref') == acceptance_ref,
+                     'unused entry change does not bind this original group')
+            new_version = change.get('new_entry_version')
+            _version(new_version)
+            _require(new_version != state['entry_version'], 'unused upgrade requires a new entry')
+            repair, validation = _evidence(change.get('repair_ref')), _evidence(change.get('validation_ref'))
+            _require(repair.get('schema') == 'performance_gate_repair_v1' and
+                     validation.get('schema') == 'performance_gate_validation_v1' and
+                     validation.get('repair_ref') == change['repair_ref'] and
+                     repair.get('old_entry_version') == state['entry_version'] and
+                     repair.get('new_entry_version') == validation.get('new_entry_version') == new_version and
+                     validation.get('correctness_passed') is True and
+                     validation.get('observation_complete') is True and
+                     validation.get('limited_validation') is True and
+                     validation.get('performance_recovered') is True,
+                     'unused sibling upgrade needs the same finite validated repair')
+            _require(repair.get('lane') == lane and repair.get('comparable_key') != comparable_key,
+                     'unused upgrade requires a distinct repaired sibling in this lane')
+            with self._locked(lane, repair['comparable_key']) as repaired_folder:
+                repaired = self._load(repaired_folder)
+                _require(repaired['state']['entry_version'] == new_version and
+                         repaired['state']['block'] is None and not repaired['state']['pending'] and
+                         repair.get('repair_id') in repaired['_recoveries'] and
+                         any(row.get('operation') == 'recovered' and
+                             row['payload'].get('repair_ref') == change['repair_ref'] and
+                             row['payload'].get('validation_ref') == change['validation_ref']
+                             for row in map(json.loads, repaired['_journal_raw'].splitlines())),
+                         'repaired sibling must actually recover before an unused upgrade')
+            expected = {'schema': 'performance_gate_acceptance_v1', 'lane': lane,
+                'comparable_key': comparable_key, 'stage': state['stage'], 'entry_version': new_version,
+                'max_inflight': state['max_inflight'], 'status': 'passed', 'correctness_passed': True,
+                'parallel_pilot': state.get('parallel_pilot', False)}
+            _require(all(type(accepted.get(k, False if k == 'parallel_pilot' else None)) is type(v) and
+                         accepted.get(k, False if k == 'parallel_pilot' else None) == v
+                         for k, v in expected.items()), 'unused entry acceptance changed its group rules')
+            old_acceptance = state['acceptance_ref']
+            state.update(entry_version=new_version, acceptance_ref=acceptance_ref)
+            self._save(folder, snapshot, state, 'unused_entry_upgraded', {
+                'change_ref': change_ref, 'old_acceptance_ref': old_acceptance,
+                'new_acceptance_ref': acceptance_ref})
+            return self._decision(state)
+
     def recover(self, lane, comparable_key, *, repair_ref, validation_ref):
         """Evidence-bound limited recovery, never a reason-only override or reset."""
         repair, validation = _evidence(repair_ref), _evidence(validation_ref)

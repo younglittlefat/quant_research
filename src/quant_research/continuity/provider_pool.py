@@ -93,6 +93,33 @@ def _contract(job):
             ("provider", "request", "selection", "scenarios", "computation_mode")}
 
 
+def _resume_financial_projection(job):
+    """Compare old/new work without treating a code-only runtime as economics."""
+    request = dict(job["request"])
+    request.pop("runtime", None)
+    scenarios = []
+    for row in job["scenarios"]:
+        scenario = dict(row)
+        if job["computation_mode"] == "continuity":
+            identity = dict(scenario["expected_identity"])
+            identity.pop("computation_files", None)
+            scenario["expected_identity"] = identity
+        scenarios.append(scenario)
+    return {"cell_id": job["cell_id"], "lane": job["lane"],
+            "provider": job["provider"], "provider_sha256": job["provider_sha256"],
+            "request": request, "selection": job["selection"],
+            "scenarios": scenarios, "computation_mode": job["computation_mode"]}
+
+
+def _typed_equal(left, right):
+    return canonical_hash(json_value(left)) == canonical_hash(json_value(right))
+
+
+def _contained(path, root):
+    _require(Path(path).resolve().is_relative_to(Path(root).resolve()),
+             "saved result leaves its original frozen output root")
+
+
 def _validate_job(job, core, authorization, *, rehash_inputs):
     required = {"schema", "job_id", "cell_id", "model_key", "lane", "provider",
                 "provider_sha256", "request", "selection", "scenarios",
@@ -457,6 +484,41 @@ def _validate_binding(binding, profile_ref, job_refs, jobs, pilot, core, groups,
     return matches[0]
 
 
+def _selected_original_implementation_check(prepared, job, targets, details):
+    """Recreate the original runner's check on the selected native target.
+
+    Expected NI is only a required-field guard here; the check itself comes
+    from the actual selected target, receipt, sessions and frozen admission.
+    """
+    if job["computation_mode"] != "native" or not job["request"].get("implementation_checks"):
+        return details
+    choice = job["selection"]
+    if choice is None:
+        return details
+    adapter = prepared["adapter"]
+    directions = getattr(adapter, "target_directions", {})
+    candidate = (isinstance(directions, dict) and
+                 choice["direction"] == directions.get("candidate") and
+                 choice["key"] == adapter.keys[0])
+    declaration = details.get("implementation")
+    inactive = isinstance(declaration, dict) and declaration.get("signal_start", "absent") is None
+    if not candidate and not inactive:
+        return details
+    _require(all("implementation_check" in row["expected_identity"] for row in job["scenarios"]),
+             "selected original implementation check absent from frozen expected NI")
+    historical = job["request"].get("historical_admission")
+    inactive_evidence = None
+    if inactive:
+        _require(historical is not None and callable(getattr(adapter, "historical_inactive_evidence", None)),
+                 "inactive historical target lacks its original admission and evidence method")
+        inactive_evidence = adapter.historical_inactive_evidence(choice["key"], job["request"]["mandate"])
+    from .implementation import prepare_check
+    details["_implementation_check"] = prepare_check(
+        adapter, targets, details, prepared["sessions"], job["request"]["constraints"],
+        historical_admission=historical, historical_inactive_rule=inactive_evidence)
+    return details
+
+
 def _execute_job(job_ref, profile_ref, workspace):
     """Same child entry for fresh A and persistent B; no account data crosses IPC."""
     started_at = datetime.now(timezone.utc).isoformat()
@@ -497,6 +559,7 @@ def _execute_job(job_ref, profile_ref, workspace):
                                      "selection direction differs from native adapter")
                         targets, details = adapter.targets(choice["key"], choice["direction"])
                         adapter.preflight(targets, details)
+                    details = _selected_original_implementation_check(prepared, job, targets, details)
                     expected_contract = core["approved_models"][job["model_key"]]["execution_contract"]
                     _validate_execution_contract({**prepared, "targets": targets, "details": details}, job, expected_contract)
                     computation = (computation_identity(adapter) if job["computation_mode"] == "native"
@@ -624,18 +687,291 @@ class ProviderPool:
         task = require_session(ledger, state, batch=True)
         _require(timing_context().get("root_run_id") == task["run_id"],
                  "parent task timing context differs from active research session")
-        binding = _json_ref(_strict_ref(task["provider_execution_ref"]))
-        return _validate_binding(binding, self.profile_ref, job_refs, jobs, pilot,
-                                 self.core, self.envelope["groups"], self.entry_version)
+        binding_ref = _strict_ref(task["provider_execution_ref"])
+        binding = _json_ref(binding_ref)
+        comparison_id = _validate_binding(binding, self.profile_ref, job_refs, jobs, pilot,
+                                          self.core, self.envelope["groups"], self.entry_version)
+        return comparison_id, binding_ref
 
-    def run(self, job_refs, validate=None, pilot=False):
+    def _saved_resume(self, resume_ref, job_refs, job_pairs, comparison_id,
+                      live_binding_ref, pilot, validate):
+        """Revalidate old completed books; never reserve or observe their cells."""
+        jobs = [job for _, job in job_pairs]
+        _require(self.core["purpose"] == "research" and not self.fresh and
+                 comparison_id is not None, "saved resume requires the full live research batch")
+        resume = _json_ref(resume_ref)
+        fields = {"schema", "author", "comparison_id", "original_comparison_id",
+                  "original_profile_ref",
+                  "original_binding_ref", "original_pool_run_ref", "repaired_profile_ref",
+                  "repaired_binding_ref", "repair_ref", "validation_ref",
+                  "base_technical_link_ref", "saved"}
+        _require(set(resume) == fields and resume["schema"] == "provider_pool_saved_resume_v1" and
+                 resume["author"] == "Root" and resume["comparison_id"] == comparison_id and
+                 isinstance(resume["original_comparison_id"], str) and
+                 resume["original_comparison_id"] and
+                 resume["repaired_profile_ref"] == self.profile_ref and
+                 resume["repaired_binding_ref"] == live_binding_ref,
+                 "unknown or unbound Root saved-resume evidence")
+        old_profile_ref = _strict_ref(resume["original_profile_ref"])
+        old_profile = _json_ref(old_profile_ref)
+        _require(old_profile.get("schema") == "provider_pool_profile_v2" and
+                 old_profile["output_root"] != self.envelope["output_root"],
+                 "saved attempt must retain a distinct original output root")
+        _nas(old_profile["output_root"], "original saved output must be NAS UNC")
+        old_core_ref = _strict_ref(old_profile["execution_ref"])
+        old_core = _json_ref(old_core_ref)
+        old_binding = _json_ref(resume["original_binding_ref"])
+        new_binding = _json_ref(resume["repaired_binding_ref"])
+        _require(_validate_binding(new_binding, self.profile_ref, job_refs, jobs, pilot,
+                                   self.core, self.envelope["groups"], self.entry_version) == comparison_id,
+                 "repair binding differs from the live full batch")
+        old_inventory = _json_ref(old_binding["jobs_ref"])
+        old_comparison = old_inventory["comparisons"].get(resume["original_comparison_id"])
+        _require(isinstance(old_comparison, dict), "old comparison absent from frozen inventory")
+        old_refs = list(old_comparison["jobs"].values())
+        old_jobs = [_json_ref(ref) for ref in old_refs]
+        for original in old_jobs:
+            _validate_job(original, old_core,
+                          old_profile["authorizations"].get(original["model_key"]),
+                          rehash_inputs=False)
+        _require(_validate_binding(old_binding, old_profile_ref, old_refs, old_jobs, pilot,
+                                   old_core, old_profile["groups"], old_core_ref["sha256"]) ==
+                 resume["original_comparison_id"],
+                 "old comparison/profile/binding linkage differs")
+        by_cell = {job["cell_id"]: (ref, job) for ref, job in zip(old_refs, old_jobs)}
+        _require(len(by_cell) == len(old_jobs) == len(jobs),
+                 "old and new full batches need unique equal cell inventories")
+        _require(set(by_cell) == {job["cell_id"] for job in jobs},
+                 "repair changed the economic cell inventory")
+        old_ids = {job["job_id"] for job in old_jobs}
+        _require(len(old_ids) == len(old_jobs), "old job IDs repeat")
+        base_changed = False
+        for job in jobs:
+            _, original = by_cell[job["cell_id"]]
+            _require(_typed_equal(_resume_financial_projection(original),
+                                  _resume_financial_projection(job)),
+                     "repaired batch changed a job's financial projection")
+            if job["computation_mode"] == "native":
+                _require(all(_typed_equal(a["expected_identity"], b["expected_identity"]) for a, b in
+                             zip(original["scenarios"], job["scenarios"])),
+                         "repaired native job changed its complete NI")
+            else:
+                base_changed |= not _typed_equal(original["scenarios"], job["scenarios"])
+        if base_changed:
+            link = _json_ref(resume["base_technical_link_ref"])
+            _require(link.get("author") == "/root" and link.get("status") == "passed" and
+                     link.get("all_ten_tables_typed_exact") is True and
+                     isinstance(link.get("records"), list) and link["records"],
+                     "changed Base technical NI lacks the Root's full typed link")
+            pairs = {(canonical_hash(row["original_identity"]),
+                      canonical_hash(row["current_identity"])) for row in link["records"]}
+            for job in jobs:
+                if job["computation_mode"] != "continuity":
+                    continue
+                old = by_cell[job["cell_id"]][1]
+                for a, b in zip(old["scenarios"], job["scenarios"]):
+                    _require((canonical_hash(a["expected_identity"]),
+                              canonical_hash(b["expected_identity"])) in pairs,
+                             "Base NI pair absent from Root's complete technical link")
+        else:
+            _require(resume["base_technical_link_ref"] is None or
+                     _strict_ref(resume["base_technical_link_ref"]),
+                     "invalid optional Base technical link")
+        repair, validation = _json_ref(resume["repair_ref"]), _json_ref(resume["validation_ref"])
+        _require(repair.get("schema") == "performance_gate_repair_v1" and
+                 validation.get("schema") == "performance_gate_validation_v1" and
+                 validation.get("repair_ref") == resume["repair_ref"] and
+                 repair.get("new_entry_version") == self.entry_version and
+                 validation.get("new_entry_version") == self.entry_version and
+                 validation.get("correctness_passed") is True and
+                 validation.get("observation_complete") is True and
+                 validation.get("limited_validation") is True and
+                 validation.get("performance_recovered") is True,
+                 "Root repair and finite validation do not bind this recovered entry")
+        recovered = [(key, group) for key, group in self.envelope["groups"].items()
+                     if group["lane"] == repair.get("lane") and
+                     group["comparable_key"] == repair.get("comparable_key") and
+                     group["stage"] == repair.get("stage")]
+        _require(len(recovered) == 1 and
+                 all(validation.get(name) == repair.get(name) for name in
+                     ("lane", "comparable_key", "stage")) and
+                 repair.get("old_entry_version") == old_core_ref["sha256"] and
+                 validation.get("old_entry_version") == old_core_ref["sha256"] and
+                 repair.get("block_id") == validation.get("block_id") and
+                 repair.get("new_acceptance_ref") == recovered[0][1]["acceptance_ref"],
+                 "repair changed its blocked compute group or old/new entry")
+        old_run = _json_ref(resume["original_pool_run_ref"])
+        _require(old_run.get("schema") == "provider_pool_run_result_v1" and
+                 old_run.get("entry_version") == old_core_ref["sha256"] and
+                 old_run.get("parent_comparison_id") == resume["original_comparison_id"] and
+                 isinstance(old_run.get("results"), list),
+                 "old pool run is not the frozen partial comparison")
+        old_results = {row.get("job_id"): row for row in old_run["results"]}
+        _require(len(old_results) == len(old_run["results"]), "old run repeated a job result")
+        _require(isinstance(resume["saved"], list) and resume["saved"],
+                 "saved resume needs an explicit completed subset")
+        new_by_ref = {canonical_hash(ref): job for ref, job in job_pairs}
+        declared_saved_ids = set()
+        for row in resume["saved"]:
+            _require(isinstance(row, dict) and isinstance(row.get("new_job_ref"), dict),
+                     "invalid saved job reference")
+            job = new_by_ref.get(canonical_hash(row["new_job_ref"]))
+            _require(job is not None, "saved result is absent from the new full batch")
+            declared_saved_ids.add(job["job_id"])
+        _require(declared_saved_ids == {job_id for job_id, row in old_results.items()
+                                       if row.get("status") == "completed"} and
+                 set(old_results) <= old_ids,
+                 "resume omitted or replaced an old completed cell")
+        gate_decisions = {}
+        expected_successes = {}
+        for row in resume["saved"]:
+            job = new_by_ref.get(canonical_hash(row["new_job_ref"]))
+            group = self.envelope["groups"][job["model_key"]]
+            key = (group["lane"], group["comparable_key"])
+            expected_successes[key] = expected_successes.get(key, 0) + 1
+        for lane, comparable_key in expected_successes:
+            decision = self.gate.check(lane, comparable_key, self.entry_version)
+            _require(decision["allowed"] and decision["pending_count"] == 0 and
+                     decision["successful_cells"] >= expected_successes[(lane, comparable_key)],
+                     "saved success cannot be reused while its original gate is blocked, reset or pending")
+            gate_decisions[(lane, comparable_key)] = decision
+        saved_rows, saved_keys = [], set()
+        for row in resume["saved"]:
+            _require(isinstance(row, dict) and set(row) ==
+                     {"new_job_ref", "old_job_ref", "old_result_ref",
+                      "old_observation_ref", "old_validation_ref"},
+                     "unknown saved-job resume row")
+            new_ref, old_ref = _strict_ref(row["new_job_ref"]), _strict_ref(row["old_job_ref"])
+            key = canonical_hash(new_ref)
+            _require(key in new_by_ref and key not in saved_keys,
+                     "saved result is absent from or repeated in the new full batch")
+            job = new_by_ref[key]
+            expected_old_ref, original = by_cell[job["cell_id"]]
+            _require(old_ref == expected_old_ref and job["computation_mode"] == "native" and
+                     job["job_id"] == original["job_id"],
+                     "saved job must retain its exact old native identity and job ID")
+            previous = old_results.get(original["job_id"])
+            _require(isinstance(previous, dict) and previous.get("status") == "completed" and
+                     previous.get("result_ref") == row["old_result_ref"] and
+                     previous.get("observation_ref") == row["old_observation_ref"] and
+                     previous.get("validation_ref") == row["old_validation_ref"] and
+                     type(previous.get("gate_decision", {}).get("allowed")) is bool,
+                     "saved job is not a completed old result with a gate decision")
+            result = _json_ref(row["old_result_ref"])
+            _require(result.get("schema") == "provider_pool_job_result_v1" and
+                     result.get("status") == "completed_compute_only" and
+                     result.get("job_id") == original["job_id"] and
+                     result.get("cell_id") == original["cell_id"] and
+                     result.get("job_ref") == old_ref and
+                     result.get("research_closure") is False and
+                     isinstance(result.get("accounts"), dict) and
+                     set(result["accounts"]) == {s["name"] for s in original["scenarios"]},
+                     "old completed worker result changed")
+            _contained(row["old_result_ref"]["path"],
+                       Path(old_profile["output_root"]) / original["job_id"])
+            _contained(row["old_observation_ref"]["path"],
+                       Path(old_profile["output_root"]) / original["job_id"])
+            observed = _json_ref(row["old_observation_ref"])
+            group = old_profile["groups"][original["model_key"]]
+            current_group = self.envelope["groups"][job["model_key"]]
+            _require(all(group[name] == current_group[name] for name in
+                         ("lane", "comparable_key", "stage")),
+                     "saved success moved to another compute gate group")
+            _require(all(_typed_equal(observed.get(k), v) for k, v in
+                         {"schema": "performance_gate_observation_v1",
+                          "lane": group["lane"], "comparable_key": group["comparable_key"],
+                          "stage": group["stage"], "entry_version": old_core_ref["sha256"],
+                          "cell_id": original["cell_id"], "status": "completed",
+                          "correctness_passed": True, "observation_complete": True,
+                          "job_result_ref": row["old_result_ref"],
+                          "validation_ref": row["old_validation_ref"]}.items()),
+                     "old successful gate observation differs from the frozen result")
+            prior_validation = _json_ref(row["old_validation_ref"])
+            _require(prior_validation.get("status") == "passed" and
+                     isinstance(prior_validation.get("accounts"), dict),
+                     "saved result lacks its old parent validation")
+            old_store = RunStore(Path(row["old_result_ref"]["path"]).parent)
+            validated = set()
+            for scenario in original["scenarios"]:
+                account = result["accounts"][scenario["name"]]
+                identity = scenario["expected_identity"]
+                account_id = canonical_hash(identity)
+                _require(account.get("account_id") == account_id and
+                         _typed_equal(account.get("identity"), identity) and
+                         account.get("audit", {}).get("status") == "passed",
+                         "saved account differs from its complete frozen NI or audit")
+                manifest = old_store.verify_account_files(account_id, identity)
+                _require(file_hash(old_store.root / "accounts" / account_id / "manifest.json") ==
+                         account.get("manifest_sha256") and
+                         _typed_equal(manifest.get("identity"), identity) and
+                         len(manifest["tables"]) == 10 and
+                         account_id in prior_validation["accounts"] and
+                         _typed_equal(prior_validation["accounts"][account_id].get("identity"), identity) and
+                         prior_validation["accounts"][account_id].get("audit", {}).get("status") == "passed" and
+                         _typed_equal(prior_validation["accounts"][account_id].get("tables"),
+                                      manifest["tables"]),
+                         "saved ten-table account differs from the old parent proof")
+                validated.add(account_id)
+            _require(set(prior_validation["accounts"]) == validated,
+                     "old parent proof contains another account")
+            # The unmodified parent callback reloads books, audits current
+            # targets, publishes the shared cache and saves a new proof.
+            outcome = {"status": "completed", "job_id": job["job_id"],
+                       "cell_id": job["cell_id"], "model_key": job["model_key"],
+                       "result_ref": row["old_result_ref"]}
+            current_validation = validate(outcome)
+            _require(isinstance(current_validation, dict) and
+                     set(current_validation) == {"correctness_passed", "observation_complete",
+                                                 "validation_ref"} and
+                     current_validation["correctness_passed"] is True and
+                     current_validation["observation_complete"] is True,
+                     "saved result failed current parent validation")
+            current_proof_ref = _strict_ref(current_validation["validation_ref"])
+            _require(current_proof_ref != row["old_validation_ref"],
+                     "current parent validation must save a fresh proof")
+            _nas(current_proof_ref["path"], "current parent validation must be NAS UNC")
+            current_proof = _json_ref(current_proof_ref)
+            _require(current_proof.get("status") == "passed" and
+                     set(current_proof.get("accounts", {})) == validated,
+                     "current parent validation did not preserve the saved accounts")
+            for account_id in validated:
+                current_account = current_proof["accounts"][account_id]
+                old_account = prior_validation["accounts"][account_id]
+                _require(_typed_equal(current_account.get("identity"), old_account["identity"]) and
+                         _typed_equal(current_account.get("audit"), old_account["audit"]) and
+                         _typed_equal(current_account.get("tables"), old_account["tables"]),
+                         "current parent validation changed a saved account")
+            decision = gate_decisions[(current_group["lane"], current_group["comparable_key"])]
+            saved_rows.append({"job_id": job["job_id"], "status": "completed",
+                               "saved_completed": True, "result_ref": row["old_result_ref"],
+                               "observation_ref": row["old_observation_ref"],
+                               "old_validation_ref": row["old_validation_ref"],
+                               "validation_ref": current_proof_ref,
+                               "validation_failure_ref": None, "gate_decision": decision})
+            saved_keys.add(key)
+        pending = []
+        saved_ids = {row["job_id"] for row in saved_rows}
+        for ref, job in job_pairs:
+            if canonical_hash(ref) in saved_keys:
+                continue
+            old = by_cell[job["cell_id"]][1]
+            _require(job["job_id"] != old["job_id"] and job["job_id"] not in old_ids and
+                     old_results.get(old["job_id"], {}).get("status") != "completed" and
+                     job["job_id"] not in saved_ids,
+                     "unfinished cell needs a new attempt ID; completed cell cannot dispatch")
+            pending.append((ref, job))
+        _require(len(saved_rows) + len(pending) == len(jobs),
+                 "resume must account for every authorized job exactly once")
+        return saved_rows, pending
+
+    def run(self, job_refs, validate=None, pilot=False, resume_ref=None):
         """Return compute-only records and an outer clock through executor shutdown."""
         started_at = datetime.now(timezone.utc).isoformat()
         started = time.perf_counter()
         clock_path = Path(self.envelope["output_root"]) / ("pool-run-" + uuid.uuid4().hex + ".clock.json")
         status = "failed"
         try:
-            result = self._run(job_refs, validate=validate, pilot=pilot)
+            result = self._run(job_refs, validate=validate, pilot=pilot, resume_ref=resume_ref)
             status = ("dispatch_stopped" if result["submitted"] < result["requested"] or
                       result.get("dispatch_stopped_reason") or
                       any(not row["gate_decision"]["allowed"] for row in result["results"])
@@ -651,7 +987,7 @@ class ProviderPool:
         result["outer_clock_ref"] = _file_ref(clock_path)
         return result
 
-    def _run(self, job_refs, validate=None, pilot=False):
+    def _run(self, job_refs, validate=None, pilot=False, resume_ref=None):
         _require(callable(validate), "a saved independent validation callback is required before dispatch")
         _require(type(pilot) is bool and isinstance(job_refs, (list, tuple)) and job_refs,
                  "run needs explicit job refs and pilot flag")
@@ -671,14 +1007,22 @@ class ProviderPool:
         _require(len({j["job_id"] for _, j in jobs}) == len(jobs) and
                  len({j["cell_id"] for _, j in jobs}) == len(jobs),
                  "batch repeats a task or cell")
-        comparison_id = self._authorize_parent(job_refs, [job for _, job in jobs], pilot)
+        parent = self._authorize_parent(job_refs, [job for _, job in jobs], pilot)
+        comparison_id, live_binding_ref = parent if parent is not None else (None, None)
         for model_key in {j["model_key"] for _, j in jobs}:
             group = self.envelope["groups"][model_key]
             self.gate.register(group["lane"], group["comparable_key"], self.entry_version,
                                group["acceptance_ref"], stage=group["stage"],
                                max_inflight=self.core["max_workers"], baseline_ref=group["baseline_ref"])
 
-        results, pending = [], {}
+        if resume_ref is None:
+            results, dispatch_jobs = [], jobs
+        else:
+            results, dispatch_jobs = self._saved_resume(
+                _strict_ref(resume_ref), job_refs, jobs, comparison_id,
+                live_binding_ref, pilot, validate)
+        saved_count = len(results)
+        pending = {}
         stopped_reason = None
         # The gate itself admits parallel baseline pilots only when its saved
         # acceptance explicitly permits them.  A pilot flag never silently
@@ -733,7 +1077,7 @@ class ProviderPool:
                 results.append(self._observe(reservation, job, outcome, started, validate))
 
         if self.fresh:
-            for reference, job in jobs:
+            for reference, job in dispatch_jobs:
                 try:
                     with ProcessPoolExecutor(max_workers=1, mp_context=context,
                                              initializer=_worker_initialize) as executor:
@@ -748,7 +1092,7 @@ class ProviderPool:
         else:
             with ProcessPoolExecutor(max_workers=limit, mp_context=context,
                                      initializer=_worker_initialize) as executor:
-                iterator = iter(jobs)
+                iterator = iter(dispatch_jobs)
                 blocked = False
                 dispatch_error = None
                 while True:
@@ -777,8 +1121,12 @@ class ProviderPool:
                                               if not row["gate_decision"]["allowed"])
                 if dispatch_error is not None:
                     raise dispatch_error
-        return {"schema": "provider_pool_run_result_v1", "entry_version": self.entry_version,
+        result = {"schema": "provider_pool_run_result_v1", "entry_version": self.entry_version,
                 "submitted": len(results), "requested": len(jobs), "results": results,
                 "dispatch_stopped_reason": stopped_reason,
                 "parent_comparison_id": comparison_id, "research_closure": False,
                 "automatic_retry": False}
+        if resume_ref is not None:
+            result["saved_completed"] = saved_count
+            result["new_dispatch_count"] = len(results) - saved_count
+        return result

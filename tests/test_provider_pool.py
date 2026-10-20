@@ -606,3 +606,462 @@ def test_worker_typed_NI_mismatch_precedes_every_execute(
     assert result["error"]["type"] == "ValueError"
     assert "actual complete NI differs" in result["error"]["message"]
     assert len(identities) == 3 and entered == []
+
+
+def test_selected_native_candidate_recomputes_original_historical_check(monkeypatch):
+    from quant_research.continuity import implementation
+
+    class Adapter:
+        keys = ["original_key"]
+        target_directions = {"candidate": 1, "control": 0}
+
+    adapter = Adapter()
+    target = {"source": "actual_original_asset"}
+    details = {"implementation": {"signal_start": "2024-03-28"}}
+    sessions = ["2024-01-02", "2024-12-31"]
+    constraints = {"max_gross": 1.0}
+    admission = {"original": "frozen"}
+    expected = {"implementation_check": {"source": "actual_original_asset"}}
+    job = {"computation_mode": "native", "selection": {"key": "original_key", "direction": 1},
+           "request": {"implementation_checks": True, "constraints": constraints,
+                       "historical_admission": admission},
+           "scenarios": [{"expected_identity": expected}]}
+    calls = []
+
+    def original_check(actual_adapter, actual_target, actual_details, actual_sessions,
+                       actual_constraints, *, historical_admission, historical_inactive_rule):
+        calls.append((actual_adapter, actual_target, actual_details, actual_sessions,
+                      actual_constraints, historical_admission, historical_inactive_rule))
+        return {"source": actual_target["source"]}
+
+    monkeypatch.setattr(implementation, "prepare_check", original_check)
+    actual = pool._selected_original_implementation_check(
+        {"adapter": adapter, "sessions": sessions}, job, target, details)
+    assert actual["_implementation_check"] == expected["implementation_check"]
+    assert calls == [(adapter, target, details, sessions, constraints, admission, None)]
+
+
+def test_selected_control_and_true_base_do_not_gain_candidate_check(monkeypatch):
+    from quant_research.continuity import implementation
+
+    class Adapter:
+        keys = ["original_key"]
+        target_directions = {"candidate": 1, "control": 0}
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("unselected control/Base must not call prepare_check")
+
+    monkeypatch.setattr(implementation, "prepare_check", forbidden)
+    prepared = {"adapter": Adapter(), "sessions": [1, 2]}
+    for mode in ("native", "continuity"):
+        job = {"computation_mode": mode,
+               "selection": {"key": "original_key", "direction": 0 if mode == "native" else 1},
+               "request": {"implementation_checks": True},
+               "scenarios": [{"expected_identity": {"source": "frozen"}}]}
+        details = {"implementation": {"signal_start": "2024-03-28"}}
+        assert pool._selected_original_implementation_check(prepared, job, object(), details) is details
+        assert "_implementation_check" not in details
+
+
+def test_selected_candidate_never_copies_fake_expected_check_or_missing_field(monkeypatch):
+    from quant_research.continuity import implementation
+
+    class Adapter:
+        keys = ["original_key"]
+        target_directions = {"candidate": 1}
+
+    monkeypatch.setattr(implementation, "prepare_check", lambda *_args, **_kwargs: {"source": "actual"})
+    prepared = {"adapter": Adapter(), "sessions": [1, 2]}
+    job = {"computation_mode": "native", "selection": {"key": "original_key", "direction": 1},
+           "request": {"implementation_checks": True, "constraints": {}, "historical_admission": {}},
+           "scenarios": [{"expected_identity": {"implementation_check": {"source": "fake"}}}]}
+    details = {"implementation": {"signal_start": "2024-03-28"}}
+    actual = pool._selected_original_implementation_check(prepared, job, object(), details)
+    assert actual["_implementation_check"] == {"source": "actual"}
+    assert actual["_implementation_check"] != job["scenarios"][0]["expected_identity"]["implementation_check"]
+    job["scenarios"][0]["expected_identity"] = {}
+    with pytest.raises(ValueError, match="absent from frozen expected NI"):
+        pool._selected_original_implementation_check(prepared, job, object(),
+                                                      {"implementation": {"signal_start": "2024-03-28"}})
+
+
+def test_selected_candidate_source_or_required_asset_failure_still_stops(monkeypatch):
+    from quant_research.continuity import implementation
+
+    class Adapter:
+        keys = ["original_key"]
+        target_directions = {"candidate": 1}
+
+    def source_and_asset_guard(_adapter, target, *_args, **_kwargs):
+        if target["source"] != "frozen":
+            raise ValueError("source fingerprint changed")
+        if not target["required_asset"]:
+            raise ValueError("required asset absent")
+        return {"status": "passed"}
+
+    monkeypatch.setattr(implementation, "prepare_check", source_and_asset_guard)
+    job = {"computation_mode": "native", "selection": {"key": "original_key", "direction": 1},
+           "request": {"implementation_checks": True, "constraints": {}, "historical_admission": {}},
+           "scenarios": [{"expected_identity": {"implementation_check": {"status": "passed"}}}]}
+    for target, message in (({"source": "changed", "required_asset": True}, "source fingerprint changed"),
+                            ({"source": "frozen", "required_asset": False}, "required asset absent")):
+        details = {"implementation": {"signal_start": "2024-03-28"}}
+        with pytest.raises(ValueError, match=message):
+            pool._selected_original_implementation_check(
+                {"adapter": Adapter(), "sessions": [1, 2]}, job, target, details)
+        assert "_implementation_check" not in details
+
+
+def test_selected_candidate_uses_real_asset_and_participation_guard():
+    import pandas as pd
+
+    class Adapter:
+        lane = "adaptive_etf_rotation"
+        keys = ["original_key"]
+        target_directions = {"candidate": 1, "control": 0}
+
+    sessions = pd.bdate_range("2024-03-28", periods=3)
+    dates = [sessions[0], sessions[-1]]
+    targets = pd.DataFrame({"formation_date": dates, "ts_code": ["BOND", "BOND"],
+                            "target_weight": [0.5, 0.5]})
+    receipt = pd.DataFrame({"source": ["frozen"]})
+    constraints = {"max_gross": 1.0, "assets": ["BOND"], "holding_sessions": [1, 3]}
+    declaration = {"version": 2, "signal_start": "2024-03-28",
+                   "required_instruments": ["BOND"], "participation": {"BOND": "holding"}}
+    job = {"computation_mode": "native", "selection": {"key": "original_key", "direction": 1},
+           "request": {"implementation_checks": True, "constraints": constraints,
+                       "historical_admission": {"original": "frozen"}},
+           "scenarios": [{"expected_identity": {"implementation_check": {"status": "passed"}}}]}
+
+    def details():
+        return {"implementation": declaration, "decisions": dates, "receipt": receipt}
+
+    actual = pool._selected_original_implementation_check(
+        {"adapter": Adapter(), "sessions": sessions}, job, targets, details())
+    assert actual["_implementation_check"]["status"] == "passed"
+    assert actual["_implementation_check"]["decision_dates"] == ["2024-03-28", "2024-04-01"]
+    outside = targets.assign(ts_code="UNADMITTED")
+    with pytest.raises(ValueError, match="actual candidate assets leave mandate"):
+        pool._selected_original_implementation_check(
+            {"adapter": Adapter(), "sessions": sessions}, job, outside, details())
+    missing = {**declaration, "required_instruments": ["MISSING"],
+               "participation": {"MISSING": "holding"}}
+    with pytest.raises(ValueError, match="required instrument has no target column"):
+        pool._selected_original_implementation_check(
+            {"adapter": Adapter(), "sessions": sessions}, job, targets,
+            {"implementation": missing, "decisions": dates, "receipt": receipt})
+
+
+def test_worker_fake_expected_implementation_check_stops_before_account(tmp_path, monkeypatch):
+    from quant_research.continuity import implementation
+
+    class SelectedAdapter(FixtureAdapter):
+        keys = ["original_key"]
+        target_directions = {"candidate": 1, "control": 0}
+
+        def targets(self, key, direction):
+            assert (key, direction) == ("original_key", 1)
+            return object(), {"implementation": {"signal_start": "2024-03-28"}}
+
+    job, core, envelope = fixture_job(tmp_path)
+    job["selection"] = {"key": "original_key", "direction": 1}
+    job["computation_mode"] = "native"
+    job["request"].update(implementation_checks=True, historical_admission={}, constraints={})
+    job["scenarios"][0]["expected_identity"] = {"implementation_check": {"source": "fake"}}
+    job["financial_contract_sha256"] = canonical_hash(pool._contract(job))
+    core["approved_models"][job["model_key"]]["execution_contract"] = pool.derive_execution_contract(
+        {"adapter": SelectedAdapter(), "sessions": [1, 2]}, job, ["execution_rules"])
+    envelope["authorizations"][job["model_key"]]["financial_contract_sha256"] = [
+        job["financial_contract_sha256"]]
+    Path(envelope["output_root"]).mkdir()
+    envelope["execution_ref"] = saved(tmp_path / "core.json", core)
+    envelope["groups"][job["model_key"]]["acceptance_ref"] = saved(
+        tmp_path / "acceptance.json", {"fixture": True})
+    profile_ref = saved(tmp_path / "profile.json", envelope)
+    job_ref = saved(tmp_path / "job.json", job)
+    monkeypatch.setattr(pool, "runtime_identity", lambda: core["runtime"])
+    monkeypatch.setattr(pool, "environment_identity", lambda: core["environment"])
+    monkeypatch.setattr(pool, "verify_provider", lambda *a: None)
+    monkeypatch.setattr(pool, "computation_identity", lambda *_a: {"fixture": "native"})
+    monkeypatch.setattr(execution, "prepare", lambda *_a: {
+        "adapter": SelectedAdapter(), "targets": object(), "details": {}, "sessions": [1, 2]})
+    monkeypatch.setattr(implementation, "prepare_check", lambda *_a, **_k: {"source": "actual"})
+    monkeypatch.setattr(pool, "account_identity", lambda _a, _t, details, **_k: {
+        "implementation_check": details["_implementation_check"]})
+    executed = []
+    monkeypatch.setattr(pool, "execute_account", lambda *_a, **_k: executed.append(True))
+    result = pool._execute_job(job_ref, profile_ref, str(tmp_path))
+    assert result["status"] == "failed" and result["error"]["type"] == "ValueError"
+    assert "actual complete NI differs" in result["error"]["message"]
+    assert executed == []
+
+
+def resume_fixture(tmp_path, monkeypatch):
+    """Two old cells: one complete ten-table account and one failed attempt."""
+    import pandas as pd
+
+    old, old_core, old_profile = fixture_job(tmp_path)
+    old["job_id"], old["cell_id"] = "saved1", "economic1"
+    old["computation_mode"] = "native"
+    old["scenarios"][0]["expected_identity"] = {"original": "complete NI"}
+    old["request"]["mandate"]["purpose"] = "research"
+    old["request"]["account_cache"] = str(tmp_path / "cache")
+    old["request"]["mandate"]["account_cache"] = old["request"]["account_cache"]
+    old["financial_contract_sha256"] = canonical_hash(pool._contract(old))
+    old_core["purpose"] = "research"
+    old_profile["authorizations"][old["model_key"]]["financial_contract_sha256"] = [
+        old["financial_contract_sha256"]]
+    old_profile["groups"][old["model_key"]]["stage"] = "compute"
+    old_profile["groups"][old["model_key"]]["acceptance_ref"] = saved(
+        tmp_path / "old-acceptance.json", {"status": "passed"})
+    old_failed = json.loads(json.dumps(old))
+    old_failed["job_id"], old_failed["cell_id"] = "failed1", "economic2"
+    old_refs = [saved(tmp_path / "old-saved-job.json", old),
+                saved(tmp_path / "old-failed-job.json", old_failed)]
+    old_core_ref = saved(tmp_path / "old-core.json", old_core)
+    old_profile["execution_ref"] = old_core_ref
+    old_profile["output_root"] = str(tmp_path / "old-output")
+    old_profile_ref = saved(tmp_path / "old-profile.json", old_profile)
+    new_core = json.loads(json.dumps(old_core))
+    new_core["runtime"] = {"fixture": "repaired code"}
+    new = json.loads(json.dumps(old))
+    new["request"]["runtime"] = new_core["runtime"]
+    new["financial_contract_sha256"] = canonical_hash(pool._contract(new))
+    new_failed = json.loads(json.dumps(new))
+    new_failed["job_id"], new_failed["cell_id"] = "new-failed1", "economic2"
+    new_refs = [saved(tmp_path / "new-saved-job.json", new),
+                saved(tmp_path / "new-failed-job.json", new_failed)]
+    new_profile = json.loads(json.dumps(old_profile))
+    new_profile["execution_ref"] = saved(tmp_path / "new-core.json", new_core)
+    new_profile["output_root"] = str(tmp_path / "new-output")
+    new_profile["groups"][new["model_key"]]["acceptance_ref"] = saved(
+        tmp_path / "new-acceptance.json", {"status": "passed"})
+    new_profile["authorizations"][new["model_key"]]["financial_contract_sha256"] = [
+        new["financial_contract_sha256"]]
+    new_profile_ref = saved(tmp_path / "new-profile.json", new_profile)
+    old_inventory = saved(tmp_path / "old-inventory.json", {
+        "schema": "native_provider_execution_jobs_v1",
+        "comparisons": {"original-comparison": {"model_key": old["model_key"],
+                                                "jobs": {"control": old_refs[0],
+                                                         "candidate": old_refs[1]}}}})
+    new_inventory = saved(tmp_path / "new-inventory.json", {
+        "schema": "native_provider_execution_jobs_v1",
+        "comparisons": {"current-comparison": {"model_key": new["model_key"],
+                                                "jobs": {"control": new_refs[0],
+                                                         "candidate": new_refs[1]}}}})
+    def binding(profile_ref, inventory_ref):
+        return {"schema": "native_provider_execution_binding_v1", "profile_ref": profile_ref,
+                "jobs_ref": inventory_ref, "pilot": True,
+                "closure_group": {"lane": old["lane"], "model_key": old["model_key"],
+                                  "comparable_key": "delivery", "entry_version": "frozen",
+                                  "acceptance_ref": old_profile["groups"][old["model_key"]]["acceptance_ref"],
+                                  "baseline_ref": None, "max_inflight": 1,
+                                  "output_root": str(tmp_path / "closure")}}
+    old_binding_ref = saved(tmp_path / "old-binding.json", binding(old_profile_ref, old_inventory))
+    new_binding_ref = saved(tmp_path / "new-binding.json", binding(new_profile_ref, new_inventory))
+    monkeypatch.setattr(pool, "_validate_binding",
+                        lambda _binding, profile_ref, *_args:
+                        "original-comparison" if profile_ref == old_profile_ref else "current-comparison")
+
+    old_dir = Path(old_profile["output_root"]) / old["job_id"]
+    old_dir.mkdir(parents=True)
+    store = pool.RunStore(old_dir)
+    identity = old["scenarios"][0]["expected_identity"]
+    account_id = canonical_hash(identity)
+    manifest = store.save_account(account_id,
+        {f"table{index}": pd.DataFrame({"value": [index]}) for index in range(10)},
+        identity, {"status": "passed"})
+    account = {"account_id": account_id, "identity": identity,
+               "audit": {"status": "passed"},
+               "manifest_sha256": pool.file_hash(old_dir / "accounts" / account_id / "manifest.json")}
+    result_ref = saved(old_dir / "result.json", {
+        "schema": "provider_pool_job_result_v1", "job_id": old["job_id"],
+        "cell_id": old["cell_id"], "model_key": old["model_key"],
+        "status": "completed_compute_only", "job_ref": old_refs[0],
+        "accounts": {"normal": account}, "research_closure": False})
+    old_proof_ref = saved(tmp_path / "old-parent-validation.json", {
+        "status": "passed", "accounts": {account_id: {"identity": identity,
+        "audit": {"status": "passed"}, "tables": manifest["tables"]}}})
+    observed_ref = saved(old_dir / "gate-observation.json", {
+        "schema": "performance_gate_observation_v1", "lane": old["lane"],
+        "comparable_key": "fixture-compute", "stage": "compute",
+        "entry_version": old_core_ref["sha256"], "cell_id": old["cell_id"],
+        "status": "completed", "correctness_passed": True, "observation_complete": True,
+        "job_result_ref": result_ref, "validation_ref": old_proof_ref})
+    old_run_ref = saved(tmp_path / "old-partial-pool-run.json", {
+        "schema": "provider_pool_run_result_v1", "entry_version": old_core_ref["sha256"],
+        "parent_comparison_id": "original-comparison", "results": [
+            {"job_id": old["job_id"], "status": "completed", "result_ref": result_ref,
+             "observation_ref": observed_ref, "validation_ref": old_proof_ref,
+             "gate_decision": {"allowed": False, "reason": "peer_correctness_failed"}},
+            {"job_id": old_failed["job_id"], "status": "failed"}]})
+    block_id = "original-block"
+    repair_ref = saved(tmp_path / "repair.json", {
+        "schema": "performance_gate_repair_v1", "lane": old["lane"],
+        "comparable_key": "fixture-compute", "stage": "compute", "block_id": block_id,
+        "old_entry_version": old_core_ref["sha256"],
+        "new_entry_version": new_profile["execution_ref"]["sha256"],
+        "new_acceptance_ref": new_profile["groups"][new["model_key"]]["acceptance_ref"]})
+    validation_ref = saved(tmp_path / "repair-validation.json", {
+        "schema": "performance_gate_validation_v1", "repair_ref": repair_ref,
+        "lane": old["lane"], "comparable_key": "fixture-compute", "stage": "compute",
+        "block_id": block_id, "old_entry_version": old_core_ref["sha256"],
+        "new_entry_version": new_profile["execution_ref"]["sha256"],
+        "correctness_passed": True, "observation_complete": True,
+        "limited_validation": True, "performance_recovered": True})
+    resume = {"schema": "provider_pool_saved_resume_v1", "author": "Root",
+              "comparison_id": "current-comparison", "original_comparison_id": "original-comparison",
+              "original_profile_ref": old_profile_ref,
+              "original_binding_ref": old_binding_ref, "original_pool_run_ref": old_run_ref,
+              "repaired_profile_ref": new_profile_ref, "repaired_binding_ref": new_binding_ref,
+              "repair_ref": repair_ref, "validation_ref": validation_ref,
+              "base_technical_link_ref": None,
+              "saved": [{"new_job_ref": new_refs[0], "old_job_ref": old_refs[0],
+                         "old_result_ref": result_ref, "old_observation_ref": observed_ref,
+                         "old_validation_ref": old_proof_ref}]}
+    gate_calls = []
+    class Gate:
+        def check(self, *_args):
+            gate_calls.append("check")
+            return {"allowed": True, "reason": None, "pilot_only": True,
+                    "pending_count": 0, "successful_cells": 1}
+        def reserve(self, *_args, **_kwargs):
+            raise AssertionError("saved result must never reserve")
+        def observe(self, *_args, **_kwargs):
+            raise AssertionError("saved result must never observe")
+    instance = pool.ProviderPool.__new__(pool.ProviderPool)
+    instance.core, instance.envelope, instance.profile_ref = new_core, new_profile, new_profile_ref
+    instance.entry_version = new_profile["execution_ref"]["sha256"]
+    instance.fresh, instance.gate, instance.workspace = False, Gate(), tmp_path
+    validated = []
+    def parent_validate(outcome):
+        validated.append(outcome["job_id"])
+        loaded, checked = store.load_account(account_id, identity, required=True)
+        assert len(loaded) == 10 and checked["tables"] == manifest["tables"]
+        proof = saved(tmp_path / "new-parent-validation.json", {
+            "status": "passed", "accounts": {account_id: {"identity": identity,
+            "audit": {"status": "passed"}, "tables": checked["tables"]}}})
+        return {"correctness_passed": True, "observation_complete": True,
+                "validation_ref": proof}
+    return instance, resume, new_refs, list(zip(new_refs, [new, new_failed])), parent_validate, validated, gate_calls
+
+
+def test_saved_resume_revalidates_original_ten_tables_without_reserve_or_observe(tmp_path, monkeypatch):
+    instance, resume, refs, jobs, validate, validated, gate_calls = resume_fixture(tmp_path, monkeypatch)
+    resume_ref = saved(tmp_path / "resume.json", resume)
+    rows, pending = instance._saved_resume(resume_ref, refs, jobs,
+                                           "current-comparison", resume["repaired_binding_ref"], True, validate)
+    assert [row["job_id"] for row in rows] == ["saved1"]
+    assert rows[0]["saved_completed"] is True and rows[0]["status"] == "completed"
+    assert [(job["job_id"], job["cell_id"]) for _, job in pending] == [
+        ("new-failed1", "economic2")]
+    assert validated == ["saved1"] and gate_calls == ["check"]
+
+
+def test_saved_resume_rejects_changed_financial_projection_and_old_observation(tmp_path, monkeypatch):
+    instance, resume, refs, jobs, validate, validated, _calls = resume_fixture(tmp_path, monkeypatch)
+    changed = json.loads(json.dumps(jobs))
+    changed[1][1]["scenarios"][0]["cost"] = 2.0
+    with pytest.raises(ValueError, match="financial projection"):
+        instance._saved_resume(saved(tmp_path / "changed-resume.json", resume),
+                               refs, changed, "current-comparison", resume["repaired_binding_ref"],
+                               True, validate)
+    assert validated == []
+    observed = Path(resume["saved"][0]["old_observation_ref"]["path"])
+    observed.write_text('{"status":"failed"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="saved input bytes changed"):
+        instance._saved_resume(saved(tmp_path / "tampered-resume.json", resume),
+                               refs, jobs, "current-comparison", resume["repaired_binding_ref"],
+                               True, validate)
+    assert validated == []
+
+
+def test_saved_resume_cannot_redispatch_old_success_or_reuse_failed_job_id(tmp_path, monkeypatch):
+    instance, resume, refs, jobs, validate, _validated, _calls = resume_fixture(tmp_path, monkeypatch)
+    resume["saved"] = []
+    with pytest.raises(ValueError, match="explicit completed subset"):
+        instance._saved_resume(saved(tmp_path / "missing-saved.json", resume),
+                               refs, jobs, "current-comparison", resume["repaired_binding_ref"],
+                               True, validate)
+    resume["saved"] = [{"new_job_ref": refs[0], "old_job_ref":
+        pool._json_ref(resume["original_binding_ref"])["jobs_ref"]}]
+    with pytest.raises(ValueError, match="unknown saved-job resume row"):
+        instance._saved_resume(saved(tmp_path / "bad-row.json", resume),
+                               refs, jobs, "current-comparison", resume["repaired_binding_ref"],
+                               True, validate)
+
+
+def test_saved_resume_gate_blocks_before_current_parent_validation(tmp_path, monkeypatch):
+    instance, resume, refs, jobs, validate, validated, _calls = resume_fixture(tmp_path, monkeypatch)
+    class Blocked:
+        def check(self, *_args):
+            return {"allowed": False, "pending_count": 0, "successful_cells": 1}
+    instance.gate = Blocked()
+    with pytest.raises(ValueError, match="blocked, reset or pending"):
+        instance._saved_resume(saved(tmp_path / "blocked-resume.json", resume), refs, jobs,
+                               "current-comparison", resume["repaired_binding_ref"], True, validate)
+    assert validated == []
+
+
+def test_run_resumed_dispatches_only_unfinished_attempt(tmp_path, monkeypatch):
+    job, core, envelope = fixture_job(tmp_path)
+    second = json.loads(json.dumps(job))
+    second["job_id"], second["cell_id"] = "fresh-attempt", "unfinished-cell"
+    job["job_id"], job["cell_id"] = "saved-attempt", "saved-cell"
+    refs = [saved(tmp_path / "saved-job.json", job),
+            saved(tmp_path / "unfinished-job.json", second)]
+    envelope["execution_ref"] = saved(tmp_path / "core.json", core)
+    envelope["groups"][job["model_key"]]["acceptance_ref"] = saved(
+        tmp_path / "acceptance.json", {"status": "passed"})
+    Path(envelope["output_root"]).mkdir()
+    profile_ref = saved(tmp_path / "profile.json", envelope)
+    resume_ref = saved(tmp_path / "resume.json", {"fixture": "signed"})
+    dispatched, reserved, observed = [], [], []
+    class Executor:
+        def __init__(self, **_kwargs):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *_args):
+            return False
+        def submit(self, _fn, reference, _profile_ref, _workspace):
+            actual = pool._json_ref(reference)
+            dispatched.append(actual["job_id"])
+            root = Path(envelope["output_root"]) / actual["job_id"]
+            root.mkdir()
+            result = saved(root / "result.json", {"status": "completed_compute_only"})
+            future = Future()
+            future.set_result({"status": "completed", "result_ref": result})
+            return future
+    class Gate:
+        def register(self, *_args, **_kwargs):
+            return {"allowed": True}
+        def check(self, *_args):
+            return {"allowed": True, "pilot_only": True}
+        def reserve(self, _lane, _key, task_id, _entry, *, cell_id, **_kwargs):
+            reserved.append(task_id)
+            return {"lane": job["lane"], "comparable_key": "fixture-compute",
+                    "task_id": task_id, "cell_id": cell_id, "token": "fixture"}
+        def observe(self, *_args, **_kwargs):
+            observed.append(True)
+            return {"allowed": True}
+    instance = pool.ProviderPool.__new__(pool.ProviderPool)
+    instance.core, instance.envelope, instance.profile_ref = core, envelope, profile_ref
+    instance.entry_version = envelope["execution_ref"]["sha256"]
+    instance.fresh, instance.gate, instance.workspace = False, Gate(), tmp_path
+    monkeypatch.setattr(pool, "runtime_identity", lambda: core["runtime"])
+    monkeypatch.setattr(pool, "environment_identity", lambda: core["environment"])
+    monkeypatch.setattr(pool, "ProcessPoolExecutor", Executor)
+    def saved_subset(reference, all_refs, pairs, _comparison, _binding, _pilot, _validate):
+        assert reference == resume_ref and all_refs == refs
+        return ([{"job_id": job["job_id"], "status": "completed", "saved_completed": True,
+                  "gate_decision": {"allowed": True}}], [pairs[1]])
+    monkeypatch.setattr(instance, "_saved_resume", saved_subset)
+    def validate(outcome):
+        proof = saved(tmp_path / "new-validation.json", {"status": "passed"})
+        return {"correctness_passed": True, "observation_complete": True,
+                "validation_ref": proof}
+    result = instance.run(refs, validate=validate, pilot=False, resume_ref=resume_ref)
+    assert result["requested"] == result["submitted"] == 2
+    assert result["saved_completed"] == result["new_dispatch_count"] == 1
+    assert dispatched == reserved == ["fresh-attempt"] and observed == [True]

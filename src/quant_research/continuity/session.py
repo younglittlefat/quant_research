@@ -286,13 +286,16 @@ def factor_account_inventories(ledger, *, evidence_ref):
 
 
 def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=False, round_scope=None,
-                    linked_active_run_id=None, authorization_ref=None, provider_execution_ref=None):
+                    linked_active_run_id=None, authorization_ref=None, provider_execution_ref=None,
+                    provider_execution_repair_ref=None):
     runtime = verify_workspace_runtime(ledger.workspace)
     state = ledger.status()['state']
     require(scope in ('research', 'historical_supplement', 'historical_diagnostic', 'engineering_fixture'), 'unknown task scope')
     require(round_scope is None or (isinstance(round_scope, str) and round_scope.strip()),
             'round scope must describe the question and end conditions')
     require(not state['lease'], 'another execution holds the lane; inspect handoff before task preparation')
+    require(provider_execution_repair_ref is None or (resume and provider_execution_ref is not None),
+            'provider repair requires an explicit same-task resume and repaired binding')
     if provider_execution_ref is not None:
         from .provider_binding import load_binding
         load_binding(provider_execution_ref, ledger.workspace, lane=state['lane'])
@@ -342,9 +345,18 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
             require(isinstance(round_scope, str) and round_scope.strip(), 'round scope must describe the question and end conditions')
             body['round_scope'] = round_scope
         if provider_execution_ref is not None:
-            from .provider_binding import extend_binding
+            from .provider_binding import extend_binding, repair_binding
             previous_ref = body.get('provider_execution_ref')
-            extend_binding(previous_ref, provider_execution_ref, body, state, ledger.workspace)
+            if provider_execution_repair_ref is None:
+                extend_binding(previous_ref, provider_execution_ref, body, state, ledger.workspace)
+            else:
+                repaired = repair_binding(previous_ref, provider_execution_ref, body, state,
+                                          ledger.workspace, provider_execution_repair_ref)
+                require(not any(r['previous_binding_ref'] == previous_ref for r in
+                                body.get('provider_execution_repairs', [])),
+                        'provider binding already has a repaired successor')
+                body.setdefault('provider_execution_repairs', []).append(
+                    {**repaired, 'repair_evidence_ref': provider_execution_repair_ref})
             if previous_ref is not None and previous_ref != provider_execution_ref:
                 body.setdefault('provider_execution_history', []).append(previous_ref)
             body['provider_execution_ref'] = provider_execution_ref

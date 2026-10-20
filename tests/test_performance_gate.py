@@ -93,6 +93,60 @@ def recovery(root, gate, *, version=NEW_VERSION, seconds=100.0, bounded=False):
     return repair, validation
 
 
+def test_unused_sibling_entry_upgrade_preserves_prefix_and_cannot_reset_observed_group(tmp_path):
+    gate = group(tmp_path)
+    sibling = 'unused-sibling'
+    group(tmp_path, key=sibling)
+    finish(tmp_path, gate, start(gate, 'bad'), status='failed', correct=False, code='correctness')
+    repair, validation = recovery(tmp_path, gate, bounded=True)
+    validation_ref = evidence(tmp_path, 'finite-validation', validation)
+    acceptance = evidence(tmp_path, 'new-unused-acceptance', {
+        'schema':'performance_gate_acceptance_v1', 'lane':LANE, 'comparable_key':sibling,
+        'stage':STAGE, 'entry_version':NEW_VERSION, 'max_inflight':1,
+        'status':'passed', 'correctness_passed':True})
+    change = evidence(tmp_path, 'unused-change', {
+        'schema':'performance_gate_unused_entry_upgrade_v1', 'author':'/root',
+        'lane':LANE, 'comparable_key':sibling, 'stage':STAGE,
+        'old_entry_version':VERSION, 'new_entry_version':NEW_VERSION,
+        'new_acceptance_ref':acceptance, 'repair_ref':repair, 'validation_ref':validation_ref})
+    before = state(gate, sibling)
+    folder = gate._folder(LANE, sibling)
+    journal, index = (folder/'events.jsonl').read_bytes(), (folder/'completed.jsonl').read_bytes()
+    with pytest.raises(PerformanceGateError, match='actually recover'):
+        gate.upgrade_unused_entry(LANE, sibling, change_ref=change, acceptance_ref=acceptance)
+    assert state(gate, sibling) == before
+    gate.recover(LANE, KEY, repair_ref=repair, validation_ref=validation_ref)
+    gate.upgrade_unused_entry(LANE, sibling, change_ref=change, acceptance_ref=acceptance)
+    after = state(gate, sibling)
+    assert after == {**before, 'entry_version':NEW_VERSION, 'acceptance_ref':acceptance}
+    assert (folder/'events.jsonl').read_bytes().startswith(journal)
+    assert (folder/'completed.jsonl').read_bytes() == index
+    assert gate.check(LANE, KEY)['failed_attempts'] == 1
+    finish(tmp_path, gate, start(gate, 'observed', key=sibling, version=NEW_VERSION))
+    with pytest.raises(PerformanceGateError, match='wholly unstarted'):
+        gate.upgrade_unused_entry(LANE, sibling, change_ref=change, acceptance_ref=acceptance)
+
+
+def test_recovery_preserves_partial_first_five_and_failure_history(tmp_path):
+    gate = group(tmp_path)
+    for i in range(2):
+        finish(tmp_path, gate, start(gate, 'good-'+str(i)), 10.+i)
+    finish(tmp_path, gate, start(gate, 'failed'), status='failed', correct=False, code='NI')
+    before = state(gate)
+    repair, validation = recovery(tmp_path, gate, bounded=True)
+    gate.recover(LANE, KEY, repair_ref=repair,
+                 validation_ref=evidence(tmp_path, 'finite-result', validation))
+    after = state(gate)
+    assert after['baseline'] is None
+    for key in ('baseline_pending','successful_cells','failed_attempts','unknown_attempts'):
+        assert after[key] == before[key]
+    assert after['recovery_count'] == before['recovery_count'] + 1
+    assert after['block'] is None
+    # A repaired entry cannot re-observe the two original successful cells.
+    with pytest.raises(PerformanceGateError, match='successful'):
+        start(gate, 'new-id', cell='good-0', version=NEW_VERSION)
+
+
 def test_default_requires_NAS_and_has_no_local_fallback(tmp_path):
     # --basetemp intentionally lives on NAS. Test an explicit local path;
     # constructor rejection must happen before this path could be created.
