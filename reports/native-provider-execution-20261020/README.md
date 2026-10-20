@@ -1,3 +1,24 @@
+# 2026-10-21：AER243 原2024 Source 已实际核验，Pure 接续中
+
+有限关联保持 **2098/3840，余1742**（435/1243/28/36/0），非全局fresh；Source/Pure准备不增加闭合格。Backtesting/imported75继续延后。
+
+唯一Source owner79744正常退出。10个原方向逐帧核原函数目标/2420回执/details exact，1210候选日信号；每方向242日risk_ready、0fallback。Root逐式阅读五个原定义、真实控制、实际首末信号/目标和费用/时点边界后署来源采用，未把selected标签当真实持仓/成交。Source JSON面板保持原展示精度，后续Pure/M只能用原Parquet全精度。原12事件/42活动日/1pp/80%、PIT/OOS/原开盘深度/前瞻门未据来源核验放行。
+
+Source函数局部 **20.6435572002秒**；从Root启动、两次实际输入/等待、鲜CP冻结到原归档闭合的外钟 **474.3842187999秒**、CPU134.1875、人工NULL。32份NAS归档已另独立核全原件/编号回读/CAS的SHA和字节，0失败，独立核验17.6626893秒。Root采用和外钟是在原Source输出后形成，单独引用，不冒原32份已含后置文件。
+
+Root说明原结果 `Central_calls=0` 是保留的旧输出字段。本次28处missing-non-py通过官方verify_ref查询registered CAS；外层ledger.status有同值head INSERT/FOR UPDATE/COMMIT，不能声称SQL0、SELECT-only或全局回滚。完整前后状态/原Source183、seq3005及1373comparisons/1375campaigns/3614deliveries核同；新经济Source版本、Pure、M/N、PUBLIC、账户和进度均0。实际Source值读取1次与版本变化0分别列。
+
+原五请求完整输入图70 refs中41个逻辑路径缺失、其原CAS全齐。Root逐原SHA/可选bytes恢复41个D小文件链接，含额外r3历史Python路径接到已保全的NAS .py；72,072,404B原材料全部仍在NAS，D regular payload0，不重建Git worktree。此为完整job输入存在门的必要恢复，独立于未达提速门而撤回的1152旧workload实验链接；未启动Backtesting/imported策略。
+
+Pure采用已实证AER242三角色分支，保留原候选/唯一matched/原deployed_base、9native/3Base槽及45pairs的逐帧/完整NI/实施检查代码；实际不同账数和Base aliases仍由运行结果判定。13,110B原金融NI主块SHA `badd37fd…`不变。当前Main/NAS两件代码及Root日志外壳已正常compile/DEFAULT；原Scope `original_controls`为list的事实在执行前修正了草稿错误，不改原Scope。
+
+首Pure owner72880因Root bootstrap漏填guard_ref，在鲜CP/Source读取/Pure/金融业务前按原门STOP，完整外钟46.9050539001秒、CPU.03125；原错误输入/失败/全部日志/时钟保持。新owner22560重新观察完整CIM及父命令、核六个exact引用并拒绝任何未填bootstrap字段后，只冻结新CP/完整materialized body/compact metadata和五请求；实际Pure须Root读后另署，不自动推进到M。两个进程不并行，不重Source。
+
+为防后续每批换CID导致entrypoint和基准漂移，Root准备稳定原PeriodAER选择器：只调用原benchmark、原类构造、targets/preflight；每格定义/窗口/来源和权限在原Scope及finite job/financial hash中冻结。独立Agent指出内层dependency receipt会被外层框架覆写，已显式保留内层receipt供有限准入核验；尚未实际prepare/完整NI验收，不作为运行授权。M仍须实际Pure与Root采用、完整NI/真实Base/全部控制、当前Pool/profile/binding、鲜owner/CP10/600秒/hour和原科学门。
+
+大状态、来源数值、账及完整日志直NAS，无D回退。旧cleanup186件31805893377B保全不重计，新移动/永久删除/同D释放0，D约242.7GiB。股票whole dailyBase/18权益/36来源、趋势20/prelisting等原STOP保持。
+
+---
 # 2026-10-21：AER 当前运行时与 NAS 缓存续接通过，路径提速实验未采用
 
 有限关联仍为 **2098/3840，余1742**：AER435、FIRE1243、趋势28、股票36、FSTA0；非全局fresh。仅原生480定义，Backtesting/imported75延后。
