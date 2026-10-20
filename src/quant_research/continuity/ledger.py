@@ -4,8 +4,10 @@ SQLite is local coordination, not a security boundary against its file owner.
 Events contain recoverable state deltas; the database is the only authority.
 """
 from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from datetime import timedelta, datetime
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -20,6 +22,31 @@ from ..core.knowledge import search_memory
 from .workflow import (STAGES, classify, counts, evidence_status, persistent_value,
                        reflection_pending, validate_selection, validate_reflection)
 from .workflow import validate_historical_validation, validate_legacy_capital_validation
+
+
+_verified_read_scope = ContextVar('verified_ledger_read_scope', default=None)
+
+
+@contextmanager
+def reuse_verified_ledger_reads():
+    """Reuse one decoded chain only after reading every identical raw row again.
+
+    This opt-in scope retains at most one chain. Reads still enter their normal
+    backing-store transaction. A supporting store freshly fingerprints every
+    event body, sequence and digest in the database; other stores fetch all raw
+    rows. Any changed fingerprint or raw row triggers original full validation.
+    Every returned state has independent ownership.
+    The snapshot contains only JSON values already decoded from that chain;
+    parsing its private JSON copy preserves independent ownership without the
+    costly recursive Python deepcopy of the complete historical state.
+    No account, audit receipt, authorization decision or database head is cached.
+    """
+    current = _verified_read_scope.get()
+    token = _verified_read_scope.set(current if current is not None else [None])
+    try:
+        yield
+    finally:
+        _verified_read_scope.reset(token)
 
 
 def _diff(before, after, path=()):
@@ -78,6 +105,10 @@ class ResearchLedger:
     def _rows(self, con):
         return con.execute('SELECT seq,body,sha256 FROM events ORDER BY seq')
 
+    def _row_signatures(self, con):
+        # SQLite fixtures and other stores retain full fresh row comparisons.
+        return None
+
     def _insert(self, con, seq, body, digest):
         con.execute('INSERT INTO events VALUES (?,?,?)', (seq, body, digest))
 
@@ -86,12 +117,37 @@ class ResearchLedger:
         return published_memory(offline=True)
 
     def _read(self, con):
+        scope = _verified_read_scope.get()
+        signatures = self._row_signatures(con) if scope is not None else None
+        key = None
+        if signatures is not None:
+            signatures = tuple(tuple(row) for row in signatures)
+            key = ('fresh_body_sha256', signatures)
+            cached = scope[0]
+            if cached is not None and key == cached[0]:
+                return json.loads(cached[1]), cached[2], cached[3]
+        rows = self._rows(con)
+        if scope is not None:
+            rows = tuple(tuple(row) for row in rows)
+            key = key if key is not None else ('fresh_raw_rows', rows)
+            cached = scope[0]
+            if cached is not None and key == cached[0]:
+                return json.loads(cached[1]), cached[2], cached[3]
+            # Release an obsolete projection before rebuilding or raising.
+            scope[0] = None
         previous = None; state = None; seq = 0
-        for seq, body, digest in self._rows(con):
+        for seq, body, digest in rows:
             event = json.loads(body)
             require(canonical_hash(event) == digest and event['previous'] == previous, 'ledger chain changed', sequence=seq)
             require(event['sequence'] == seq, 'ledger sequence changed')
             previous, state = digest, _apply(state, event['changes'])
+        if scope is not None:
+            if signatures is not None:
+                actual = tuple((number, digest, hashlib.sha256(body.encode('utf-8')).hexdigest())
+                               for number, body, digest in rows)
+                require(actual == signatures, 'ledger row fingerprint differs from fetched body')
+            scope[0] = (key, json.dumps(state, ensure_ascii=False, allow_nan=False,
+                                         separators=(',', ':')), previous, seq)
         return state, previous, seq
 
     def _save(self, con, state, operation, payload, previous, seq, before=None):

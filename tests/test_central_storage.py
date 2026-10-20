@@ -78,6 +78,38 @@ def test_mysql_idempotent_records_and_exact_restore(mysql_store):
             for name in ['event','stream','source','object','head','record']:c.execute(f'DROP TABLE {prefix}{name}')
 
 
+def test_mysql_scoped_reads_fingerprint_every_body_and_observe_other_writer(mysql_store, tmp_path, monkeypatch):
+    import hashlib
+    from quant_research.continuity.ledger import reuse_verified_ledger_reads, _diff
+    a=MySQLResearchLedger('trend_following',workspace=tmp_path,store=mysql_store,fixture_id='read-scope')
+    b=MySQLResearchLedger('trend_following',workspace=tmp_path,store=mysql_store,fixture_id='read-scope')
+    first={'lane':'trend_following','text':'中文 🌱','values':[1.0,-0.0,2**90]}
+    event={'sequence':1,'previous':None,'changes':_diff(None,first)}
+    raw=json.dumps(event,ensure_ascii=False);digest=canonical_hash(event)
+    with mysql_store.stream(a.stream_key) as cursor:
+        mysql_store.append_event(cursor,a.stream_key,1,raw,digest)
+        assert mysql_store.stream_row_signatures(cursor,a.stream_key)==((1,digest,hashlib.sha256(raw.encode('utf-8')).hexdigest()),)
+    calls=[];full=mysql_store.stream_rows
+    monkeypatch.setattr(mysql_store,'stream_rows',lambda c,key:(calls.append(key),full(c,key))[1])
+    with reuse_verified_ledger_reads():
+        state=a.status()['state'];state['values'].append('caller mutation')
+        assert b.status()['state']==first and len(calls)==1
+        second={**first,'values':['new event']}
+        event2={'sequence':2,'previous':digest,'changes':_diff(first,second)}
+        with mysql_store.stream(a.stream_key) as cursor:
+            mysql_store.append_event(cursor,a.stream_key,2,json.dumps(event2),canonical_hash(event2))
+        assert a.status()['state']==second and len(calls)==2
+        assert b.status()['state']==second and len(calls)==2
+        # Change an older raw body while retaining both its digest and latest
+        # event/head: a head-only optimization would wrongly return cached data.
+        event['changes'][0]['value']['text']='tampered'
+        with mysql_store.stream(a.stream_key) as cursor:
+            cursor.execute(f'UPDATE {mysql_store.prefix}event SET body=%s WHERE stream_key=%s AND seq=1',
+                           (json.dumps(event),a.stream_key))
+        with pytest.raises(EvidenceError,match='ledger chain changed'):a.status()
+        assert len(calls)==3
+
+
 def test_mysql_factored_session_preserves_cas_history_and_archive_recovery(mysql_store, tmp_path, monkeypatch):
     from types import SimpleNamespace
     from quant_research.continuity import session

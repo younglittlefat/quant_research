@@ -26,6 +26,9 @@ class MySQLResearchLedger(ResearchLedger):
     def _rows(self, c):
         return self.store.stream_rows(c,self.stream_key)
 
+    def _row_signatures(self, c):
+        return self.store.stream_row_signatures(c,self.stream_key)
+
     def _insert(self, c, seq, body, digest):
         self.store.append_event(c,self.stream_key,seq,body,digest)
 

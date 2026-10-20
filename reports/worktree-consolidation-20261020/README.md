@@ -1,0 +1,15 @@
+# Seven worktree histories and NAS source consolidation
+
+The user authorized consolidation into main, preservation of uncommitted material, validation, and retirement of the seven old checkouts. Native research remains paused. No Source, Pure, M, N, PUBLIC or research database operation is part of this maintenance task. The original FIRE68-02 M is retained; N remains unstarted. Finite native association stays 2095/3840, remaining 1745; whole-stock dailyBase acceptance is still unresolved.
+
+All seven original branch tips are ancestors of main. The fire-ten branch was already an ancestor; equivalent round3 history and the other five divergent histories have explicit merge commits. Conflicts preserve the newer main runtime and current AGENTS/requirements. Original alternatives remain recoverable through merge parents and the verified original-ref Git bundle.
+
+Runtime integration is limited to three existing ledger-read additions and their tests: opt-in decoded-chain reuse with fresh fingerprints of every raw event body, original chain validation on any change, and independently owned returned states. There are no new production callers. Existing main storage, source, accounting, share-exchange, identity, qualification and workload protections remain. The incompatible historical NativeShareExchange interface stays in its original branch history rather than replacing the active financial model.
+
+[NAS source archive](../../tools/research/frozen_nas_20261020/README.md) contains 578 unique syntax-valid source objects and 30 final static definitions/templates, 8,019,200 bytes in total. All 608 object filenames match their actual SHA256. The index retains all 680 original NAS paths, including 12 syntax-failing historical drafts retained only by original NAS reference. Twenty core sources have role-specific provenance; other imported code remains frozen historical/diagnostic material. These copies are not newly authorized runnable entries. The FIRE68 three-positive PUBLIC raw/published-prefix mismatch is still blocked; no account replay or gate relaxation was performed.
+
+Full worktree preservation includes ignored and untracked data, ordinary nested-Git fixture files, root .git pointers, original indexes and all original Git refs. Content-addressed zstd/tar packages store each byte payload once, with one source path/SHA/size/time mapping per original file. Reparse targets are recorded without following links, including the NAS live-timing links. Restoration uses the original source path mapping; historical frozen refs are not rewritten. The previous cleanup archive of 186 files/31,805,893,377 bytes is outside all removal targets.
+
+Preservation, final validation and retirement results are recorded in results.json once completed. Large packages, logs and detailed manifests remain on NAS under the worktree-consolidation-20261020 maintenance directory; main stores compact summaries and references.
+
+The next-stage [parallel execution proposal](../../docs/native-research-parallel-execution-plan.md) is a design only. It requires separate authorization and a verified per-lane ownership/CP contract before any resumed research.
