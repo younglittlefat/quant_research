@@ -1,3 +1,31 @@
+2026-10-21 AER24301 原2024统一Pool M正常完成1次，12角色/9pairs/9完整NI=6新原生+3真Base别名、63表10081行；Source184/seq3006/head8909fd2a…/fullstate3b70fcbd…、原run/start保持，当前1375comparisons/1377campaigns/3616deliveries，PUBLIC0。Pool3实际80.0385694秒，M阶段518.6781955秒、含Root等待外911.2586818秒，边界分列不冒倍率。N旧80292未定义W在Gate/数值前STOP；15696原回执路径STOP被Gate记录。实际有界准备证实唯一差异为同SHA aer_actual物理路径；修订reader0ee54…严格复用成功M三job完整provider/request/逐role完整NI、selector内层全非runtime回执及原numeric AST，不放宽来源。9账63表有限验证139.3906423秒/外177.7433997秒、101paths/81CAS独立齐；v3 acceptance旧reader_ref不一致原件保留，v4 profile/acceptance/entry统一新reader，公开recover同原block。正式69176九数值全部通过，30.8295505秒为归档前钟；原archive缺NAS父目录在36.4151169秒STOP、完整外143.6631073秒。22028只补原computed NAS父目录和原archive/小指针，10.236504秒/外49.9204527秒、原N阶段至尾闭合275.895509秒含Root修复等待，不重M/不重数字；108paths/88CAS另实SHA核同。第二次同entry公开recover后N failed2/recovery2/success0/baselineNULL及原journal/index前缀保持，两有限样本均非normal首5。Root22:41:59Z先六字段早于Agent22:42:33Z首读，独立经济复核进行中；尚无PUBLIC/新增格，有限关联仍2098/3840余1742（435/1243/28/36/0），非全局fresh。三景胜matched，普通/T+2输Base、成本仅少亏，CI跨0不晋升；末target/实仓、费用含滑点、partial、单日NULL及原峰DD保持。大件直NAS无D回退，Main单worktree/一委托流/Pool≤3；旧cleanup186/31805893377B不重计，新大移动/删除/同D释放0，D约242.7GiB。股票whole dailyBase/18权益/36来源、趋势20/Gap及原资本/真Base/完整控制/周期/科学生产STOP保持；仅原生480/3840，Backtesting/imported75延后。详见reports/native-research-resume-20261020/；以下原时点全文保留。
+# 2026-10-21：首格Pool M与保存N原账已齐，经济PUBLIC待闭合
+
+有限关联2098/3840、余1742，不加准备格；Source184/seq3006、原head/fullstate/run/start保持。M2856正常1次：12角色9pairs、9不同NI=6新原生+3真Base；63表10081行。
+
+| 实际范围 | wall秒 | CPU秒 | 计数边界 |
+| --- | ---: | ---: | --- |
+| M Pool三job | 80.038569400087 | NULL | 原3worker调度及退出校验，不是整研究 |
+| M资金阶段 | 518.678195499815 | 179.5625 | 含原检查和归档 |
+| M完整启动 | 911.2586818002164 | 257.328125 | 含Root等待，human=NULL |
+| N80292外钟 | 114.94263039994985 | 21.40625 | 未定义W在Gate和数字前STOP |
+| N15696失败阶段 | 1.243826599791646 | 0.640625 | 回执物理路径STOP，外132.3000448秒另列 |
+| 有界验证48756 | 139.39064230024815 | 39.734375 | 全9账63表和归档；外177.7433997秒 |
+| 其中九账数值 | 20.563446800224483 | NULL | 子阶段，不相加、不冒全N |
+| 正式N69176归档前 | 30.829550500027835 | 15.796875 | 数值全exact，未闭合 |
+| 正式N69176失败 | 36.41511690011248 | 16.5625 | 缺NAS readback父目录，外143.6631073秒 |
+| 保存N归档尾22028 | 10.23650399968028 | 1.734375 | 不重M/数字；外49.9204527秒 |
+| 原N阶段至尾段完成 | 275.895509 | NULL | 含Root修复等待，非正常基准样本 |
+
+旧direct prepare 1.0877171秒与M context prepare .5601647秒仅定位差异，范围不同，不是提速A/B。实际差异只有同SHA aer_actual的物理路径；修订reader0ee54严格用实际M三job全文provider/request、逐scenario.name同role完整NI、原scope/benchmark、环境/NAScache/实施检查及selector inner全非runtime回执，原numeric AST20..114不变。101paths/81CAS有限验证独立核同，正式N108paths/88CAS原件/编号/CAS另实核同；九份正式numeric与有界numeric原字节一致。
+
+原N的archive缺少的仅是其computed back.parent。Root独占检查及NAS containment后补原父目录，由原archive创建原leaf；原reader、archive正文、N result/数值/失败/时钟均不改。恢复尾段与有限样本都不冒normal首5。v3 acceptance旧reader_ref与entry不一致原件保留；v4 profile、acceptance、entry精确同一新reader，公开recover同原固定key，不按CID/家族重置。当前failed2/recovery2/success0/baselineNULL、原journal与completed index前缀完整。
+
+Root22:41:59.8601064Z先署六字段，Agent22:42:33.7739638Z首读，待Root完整typed采用及原PUBLIC/NAS六件。候选三景胜matched，普通/T+2输真Base、成本仅少亏；原CI跨0/p .42028985507246375不晋升。费用含滑点、2partial、0正权益/split、原42行动记录、单日NULL/原峰DD、末target和实际仓位分列。63表10081行、108去重月/99固定阶段、18full-new与逻辑槽不混。
+
+大产物和所有完整日志/失败/Git字节直NAS，无D fallback。单Main worktree、一委托流、Pool≤3；D实读260650827776B空余，旧cleanup186件31805893377B不重计，新大移动/删除/同D释放0。股票whole dailyBase/18权益/36来源、趋势20/Gap、1872与原资本/真Base/全控制/周期/科学生产STOP保持，仅原生480/3840，Backtesting/imported75延后。
+
+---
 2026-10-21 原AER同mandate技术Source183→184实际通过，原2021代表完整NI及七原表exact、回放0；seq3006/head8909fd2a…/fullstate3b70fcbd…、原run/start/1374comparisons/1376campaigns/3615deliveries保持。完整外529.9245872秒/CPU124.359375，局部462.636779秒含归档，人工NULL无倍率。首零账户repair42444在Base准备态runtime元数据处STOP，实际12执行NI已exact；局部16.9228247/外125.9819643秒原件保留，Gate/绑定/资金0。薄工具仅完整旧runtime+同provider→完整184runtime+同provider，其他准备字段typed exact及9native/3真Base执行NI原断言保持；11测试0.39秒/命令0.795595秒、2正常compile/2DEFAULT外0.209435秒、独立PS五格复核通过，无新增Src/Source185。另owner83376五格15job完整身份/原输入与有限旧AER24201保存账验证通过，原delivery failed1/unknown1/success0/baselineNULL保留，仅bounded pilot；三个未执行compute组原0样本升级，5→5绑定v2仅01精确零账户后继，四未注册格不冒saved resume。实际repair外416.9420263秒/CPU160.71875，局部372.4171069秒/CPU152.734375，NAS106原paths/75CAS归档34.8198581秒通过；仅provider_ref/history/repairs变，revision410a7194…。本轮新M/N/PUBLIC及闭合格0，有限关联仍2098/3840余1742（435/1243/28/36/0），非全局fresh。下一M仍另鲜owner/CP10/600秒/hour及当前N/PUBLIC Gates；首格六字段先署、独立Agent和本人typed采用、原PUBLIC/NAS六件后才加数/准后四。大件直NAS无D回退；Main单worktree/一委托流/Pool≤3，旧cleanup186/31805893377B不重计，新大移动/删除/同D释放0，D约242.7GiB。股票whole dailyBase/18权益/36来源、趋势20/Gap及原资金/真Base/控制/周期/科学生产STOP保持；仅原生480/3840，Backtesting/imported75延后。详见reports/native-research-resume-20261020/；以下原时点全文保留。
 2026-10-21 AER24301 首次统一Pool M实际调用1、worker/账户0：原缓存Path与冻结str不等，原一致性门在Pool.run前STOP；1374comparisons/1376campaigns/3615deliveries，技术Source183/seq3005/head121bad…/fullstateaf807…保持，失败与原block全部保留。M局部373.1567811秒/CPU149.828125，完整外756.7662801秒/CPU227.578125含Root等待；有限关联仍2098/3840余1742（435/1243/28/36/0），不加格/非全局fresh。当前delivery failed1/unknown1/baselineNULL，三个compute组0样本。调用方改str，不改原NI/缓存一致性门；真实原Parent全12NI/3job负Path拒绝、正str到transport哨兵通过，0.1403158秒不冒全M性能。独立Agent新限定proof10测试25.69秒、Root进度/旧partial-repair/原campaign拒门/晚期N-PUBLIC阻断34测试226.50秒均过；14正常compile/7DEFAULT/原numeric及8经济Src exact通过。v2仅原已注册且本地0账/Pool0的精确后继关联，非空saved-resume与zero互斥，旧API及失败行/时钟/基准不改；下一格M先检查N/PUBLIC当前Gate而非只读首seal。实际Src三处技术变化待原代表七步与同mandate Source183→184正式验收，当前仅CODEPREP，不冒已续接/已recover/新M。原Pure183/历史180保留，Backtesting/imported75延后；所有大件直NAS无D回退，旧186/31805893377B不重计，新移动/删除/同D释放0，D约242.7GiB。详见reports/native-research-resume-20261020/；以下原时点全文保留。
 2026-10-21 AER243 首次统一Pool绑定与45件NAS归档实际通过，Source183/seq3005/head121bad…/fullstateaf807…/1373comparisons/1375campaigns/3614deliveries及原run/start保持；仅metadata provider_execution_ref变，revision9c765832…。外钟533.9465128001757秒/CPU162.625含Root等待；准备绑定阶段384.1508395001292秒/CPU140.46875、归档132.05248480010778秒为其子集，不计算倍率。6薄入口正常compile/DEFAULT、原numeric AST及真实旧plan-CAS/catalog链接正例、错SHA和Root新strict缺路径反例0.8958383998833597秒通过。N最终af7c38ac…在首次实际样本前补官方旧引用支持，旧46e…与未运行profile原件保留；同形固定key不按家族重置。资金/M/N/PUBLIC及新闭合格仍0，有限关联2098/3840余1742。详见reports/native-research-resume-20261020/，以下原时点保留。
