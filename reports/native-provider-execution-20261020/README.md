@@ -1,3 +1,37 @@
+# 2026-10-21：AER 当前运行时与 NAS 缓存续接通过，路径提速实验未采用
+
+有限关联仍为 **2098/3840，余1742**：AER435、FIRE1243、趋势28、股票36、FSTA0；非全局fresh。仅原生480定义，Backtesting/imported75延后。
+
+AER 原 run `research-period-aer-20261006`、原 started_at `2026-10-07T01:12:05.456614+00:00` 保持。原2021真Base代表完整NI `8c12c629…`、七张原表、审计和当前代表七步实际核同，金融回放0。唯一mandate字段变化为缺失旧D缓存改为NAS缓存；运行时17个实际源码差异明确采用，经济provider原字节保持。实际技术Source183/seq3005、head `121bad8d…`、1373comparisons/1375campaigns/3614deliveries；历史Source180另列，两个原失败campaign保留。AER Pool绑定仍待Source/Pure及专用profile，不将技术续接写成新增研究格。
+
+| 实际尝试 | 外钟秒 | 结果 |
+|---|---:|---|
+| 原provider sibling导入路径缺失 | 74.4368640 | 账户前STOP，全部日志/原钟保留 |
+| 原nested importlib遇到无后缀CAS文件 | 66.2909306 | 账户前STOP；按原SHA恢复NAS .py与小逻辑链接 |
+| 当前运行时/缓存七步续接 | 463.3441374 | 正常通过；CPU130.59375秒，局部钟不替代整程 |
+| 首尝试启动至成功退出 | **1041.915552** | 含Root诊断、路径恢复和等待；人工NULL，无倍率 |
+
+原时钟、timing-links、旧session先保全原件后恢复NAS整目录别名。新增prepare时钟866B接在63940016B原前缀后，不重置任务。原逻辑Python引用使用原SHA的NAS .py文件及D小链接，保留nested loader后缀；Snapshot使用完整NAS目录及目录别名，内部文件不越根。Source原30表/catalog及额外依赖也按原SHA恢复，未改变Source计算块、原定义或信息时点。Root修复前两次失败不是账户失败，重算/新M/N/PUBLIC均0。
+
+## 三对完整历史读取 A/B：负结果保留
+
+同一冻结Source183任务，每臂都执行原核心的1373个workload完整NI验证及完整body materialization/hash。A原1152个逻辑路径缺失并走官方registered CAS；B只加精确NAS文件链接。AB/BA/AB六臂语义SHA均为 `630806f3bbc9a2fdd1e5318b0ab462cf16313169e0458e6f1202c17ae4489130`，没有Parquet账表重放、Central/任务/原钟变更。
+
+| 顺序 | A秒 | B秒 | A/B |
+|---|---:|---:|---:|
+| AB | 54.7924473 | 58.4984709 | 0.9366475 |
+| BA | 89.5058415 | 55.6207855 | 1.6092157 |
+| AB | 59.3432356 | 56.9874136 | 1.0413393 |
+
+A/B中位59.3432356/56.9874136秒，配对中位1.0413393倍；未达到事前1.10倍且三对全快门。结果为 **correctness_passed_speed_not_accepted**，自动按实验设计撤回1152个本实验创建的小文件链接、NAS payload删除0；必要Source/冻结代码/原钟恢复单独保留。循环含切换及最终状态核验496.0535125秒、整个启动含Root输入等待581.4175126秒，人工NULL。不会选择最快单次或冒充回测/交付提速。
+
+此前FIRE保存读取链的操作内缓存A/B仍仅只读证据、production_adopted=false，未静默用于写入。当前继续已验证Pool，并按各模型固定首5及原连续慢窗>20%自动阻断；不改基准、不复用其他lane profile。
+
+AER243五2024具体Source入口已由独立Agent做Main/NAS最小迁移，Root全读差异并核原保护计算块4717B exact，三文件正常compile/DEFAULT及嵌入carrier compile通过；Root外启动器compile/DEFAULT通过。所有模板默认false/null，无自动下一作业、重试或资金权。实际owner另取鲜CP10和五个冻结请求，Source→Root来源采用→Pure→完整NI/真Base/控制→AER专用Pool/profile/绑定→M/N/Root先六字段/独立复盘/typed采用/原PUBLIC/NAS依次推进；此CODEPREP本身不增加Source值或研究格。
+
+大状态、原账、数值和完整日志直NAS；D只必要代码/摘要/引用。旧cleanup186件31805893377B不重计，新移动/永久删除/同D释放0。股票whole dailyBase/18权益/36来源、Trend20/prelisting等原STOP及原科学、资本、时点、周期、600秒/hour门保持。
+
+---
 2026-10-21 FIRE6804原2024正常M1/N1、Root先六字段/独立Agent/本人47922+1064项typed采用、原PUBLIC和NAS四包104槽独立核同闭合；有限关联2098/3840余1742（AER1237/FIRE333/趋势316/股票84/FSTA128；余435/1243/28/36/0），非全局fresh。26角色21pairs/26完整NI=21新原生+5真Base缓存、260表103367行；五景输current控制及Base、胜mean/prior、CI跨0/4<12不晋升。3partial/16odd/21正股权/15原停牌carry是角色行数非独立事件，000421原3日6.48/NULL仅存事实；FIFO/原峰DD/末target与末NAV仓位/分类及reserve unknown保持。Pool67.6461838秒、M外396.5725779、正常N109.8654368/外159.6986955、PUBLIC原81.1579444/外229.1938721；M启动至PUBLIC退出1852.406674秒含Root等待/复盘/并行行政A/B，人工NULL，不作整程倍率。Native5首5固定基准16.2943087秒，8成功/1旧失败；delivery2成功/failed1/unknown1、正常N成功1/failed1/unknown1/基准NULL均保持。Source56/seq141/ledger/fullstate/run/start不变，466比较939交付，PUBLIC新钱0。三对全历史双读取A/B同完整NI/workload全核，A/B中位55.7840/36.2642秒、配对中位2.0033x、范围1.2454..2.4643；仅行政链/未生产采用，不是回测或交付倍率。05零事件STOP；AER182旧D cache缺失/当前runtime未续、243仍仅Source v3 CODEPREP，先新owner/CP/明确NAS cache/原代表七步/完整Pool再资金，不套FIRE硬pin。大产物直NAS，旧186/31805893377B保全不重计，新移动/删除/同D释放0，D约242.7GiB。股票wholeBase/18权益/36来源、趋势20等原STOP、原生480/3840及Backtesting/imported75延后保持。详见reports/native-research-resume-20261020/。以下历史全文原字节保留。
 
 2026-10-21 FIRE6803原2024已闭合：原M后置ref断言失败保留，仅saved尾部补齐，旧10成功native复用/新10仅一次/Base5缓存；26角色21pairs/25完整NI、250去重表/260槽105372行。Root先六字段/独立Agent/本人52675项typed采用、原PUBLIC及NAS四包104槽原件/编号/CAS独立齐。有限关联2097/3840余1743（AER1237/FIRE332/趋势316/股票84/FSTA128；余435/1244/28/36/0），非全局fresh。五景输固定50%control与真Base、候选与40%父控制数值同但NI不同，CI跨0/4<12不晋升；税/提款/NULL/原峰DD/末target与实仓保持。N原版本/协议STOP保留，精确原协议边界修复后一完整有限N133.6846556秒；原同block实recover，failed1/unknown1/success0/baselineNULL保持，不计普通性能样本。PUBLIC原generic79.6668391秒/record38.4398960秒、含Root等待外269.3048507秒；从原M启动至PUBLIC退出3336.209608秒含全部中间失败/等待，无整程倍率。Source56/seq141/ledger/fullstate/run/start不变，465比较/937交付，PUBLIC新钱0。04须新owner/CP/hour及原门，05零事件STOP不动；大产物直NAS无D回退，旧186/31805893377B保全不重计，新移动/删除/同D释放0，D约242.7GiB。股票wholeBase/18权益/36来源、趋势20等原STOP保持。仅原生480/3840，Backtesting/imported75延后。详见reports/native-research-resume-20261020/。以下历史全文原字节保留。
