@@ -1,3 +1,43 @@
+# 2026-10-21：FIRE68-04 正常原账闭合，有限关联2098/3840
+
+剩余1742：AER435、FIRE1243、趋势28、股票36、FSTA0。非全局fresh；Backtesting/imported75延后。原05/2024零事件STOP保持，本格不补五式Holm或晋升。
+
+本次正常M1/N1，21新原生账户各只计算一次，5真Base账户缓存复用。26角色/21pairs/26不同完整NI，260表103367行；M原件/完整树回读/CAS共312成员核同。Root先署UTC18:05:47.364431早于Agent18:06:15.2344620首读；Root47922项全typed及1064派生数值/选股检查通过，321357有限数字/1189原NULL，520原表及回读引用SHA/长度同，0非有限。Agent首读记录的seal_metadata.sealed_at_UTC=NULL是实际字段created_utc的别名差异，本人按原件核明时序并追加说明，旧NULL/六字段/封印不改。
+
+| 实际阶段 | 秒 | 范围 |
+|---|---:|---|
+| 六任务Pool外钟 | 67.6461838004 | 四个Native5、一个reverse Native1、Base5缓存；最多3 worker |
+| M含Root等待外钟 | 396.5725778998 | 原campaign登记、计算、核对及交付，正常退出 |
+| Root M完整NI/260表metadata | 2.9312791000 | 全SHA、行/列/Arrow类型、完整NI同型 |
+| M全树NAS归档核验 | 41.5570967002 | 312成员原件/回读/CAS |
+| 正常N完整观测 | 109.8654367998 | 唯一当前正常样本，旧有限N不重跑/不计基准 |
+| N含Root等待外钟 | 159.6986955004 | 260表/FIFO/行情/权益/订单，正常退出 |
+| PUBLIC原generic | 81.1579443999 | record_deliveries=34.9434941998，单次原账绑定 |
+| PUBLIC含Root等待外钟 | 229.1938720997 | 包含当前CP/原守卫/全部原API/归档 |
+| M启动至PUBLIC退出 | **1852.406674** | 含全部Root等待、独立复盘、并行进行的行政A/B；约30.87分钟，不是同形A/B倍率 |
+
+原FIRE68-04比较两年自由现金流/资产的较小值与current、两年mean、prior，均同池原残差排序，十股各5%+两债35%/15%；reverse仅普通反向且NI独立。普通候选13.69767581%，control16.422897162%，Base27.680918872%；五景均输current/Base但胜mean/prior。候选波动14.2862%/原DD-8.2576%，Base8.1958%/-4.6309%。原CI[-0.1334839738884097,0.07117668365596547]跨0、p=.6841579210394803、4<12，PIT/OOS/1pp及全部科学生产门不变。
+
+普通费用3282.5719/FIFO税1061.67/cost4344.2419已在NAV中；不另加独立滑点。提款4万元完成但税后股息9063.13仅覆盖22.657825%。3 partial/16 odd/21正股份权益/15正carry均为26角色行数，不冒独立事件；control五景000421在12-27/30/31原停牌code/6.48旧mark与raw_close NULL保留，只作历史事实不授权未知Gap。Root和Agent都保留单日NULL、原峰谷/恢复、分类unknown/reserve未持久化unknown、末target与末实际NAV仓位，position.weight原前NAV另列。
+
+Native5首次固定原5成功样本基准16.2943087001秒，现8成功/1旧失败；Native1成功1、Base5成功2。原delivery2成功/failed1/unknown1、正常saved-N成功1/failed1/unknown1；后两组基准仍NULL，首5/原事件前缀不重置。技术Source56/seq141及ledger/fullstate/run/start不变，466比较/466campaigns、938→939交付。采用外22/Root内部24/generic28/final30共104编号槽及4receipt全部原件/回读/CAS独立核同，0失败；关闭13件与之前118件另包，大数据全NAS直存，无D回退。旧cleanup186件31805893377B不重计，新移动/永久删除/同D释放0。
+
+## 行政读取的实际耗时A/B
+
+等待独立复盘时，对保存的同一FIRE任务466比较/938交付做3对AB/BA/AB。两臂每次均两遍完整load_session、验证全部原workload/完整NI；B仅把完全相同读取链放入现有操作内缓存，Src未改，非只读compact替代金融验证。六臂完整语义SHA全部为30d05b7520fa2460eaaeb5bfc39b6c21e64809dc6071bfaa5cf215559649a9f0，Central/ledger/任务字节均不变，无回测/资金/Gate调用。
+
+| 配对 | A秒 | B秒 | A/B |
+|---|---:|---:|---:|
+| AB | 55.7840024 | 44.7908835 | 1.2454321 |
+| BA | 89.3676170 | 36.2642448 | 2.4643452 |
+| AB | 50.5935536 | 25.2547843 | 2.0033255 |
+
+各臂中位55.7840024/36.2642448秒（两中位之比约1.538倍），配对倍率中位2.0033255倍、范围1.2454..2.4643，离散明显，第二A的单次读取71.09秒而CPU总9.16秒，证明外层有显著I/O等待，不能只用计算Pool倍率解释总耗时。此实验只验证保存状态的完整读取链，**production_adopted=false**；没有验证整个写入链或把Root/Agent等待计入该倍率，不对整格/所有lane外推。若采用到执行入口，还需相应写入边界和原STOP负例验证及显式签署；当前继续沿已验证Pool和原门，无静默切换或Src漂移。
+
+下一步AER243五2024仍仅Source v3 CODEPREP。静态证据表明旧Source182 mandate D cache已缺失、任务尚无Pool绑定；现NAS AER cache不含原2021代表AID，旧三处manifest及七表/CAS保存齐，但这不冒当前运行时已验收。须Root新owner/fresh CP、明确NAS cache合同、原成功账完整NI技术关联与当前七步零回放验收，再实际Source/Pure/完整AER Pool授权。复用已验证的原helper模式，不套FIRE特有硬pin。股票wholeBase/18权益/36来源、趋势20/prelisting等原STOP保持。
+
+---
+
 # 2026-10-21：FIRE68-03 原2024实际闭合，有限关联2097/3840
 
 剩余1743：AER435、FIRE1244、趋势28、股票36、FSTA0；非全局fresh。仅原生480定义，Backtesting/imported75延后。04尚未开始，05原零事件STOP保留。
