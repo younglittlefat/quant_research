@@ -1,6 +1,6 @@
 # Quant Research 工作契约
 
-本文件只存稳定约束，不追加进度前缀。用户已授权按 [Round12](docs/research-efficiency-round12-requirements.md) 优化流程继续全部剩余原生任务：先完成当前版本必要接入与中断核查，再按通过的模型扩量；工程测试不构成正式PUBLIC或完成格。当前进度只读 [状态投影](reports/native-period-status.json)，历史见 [归档索引](docs/history/pre-round12.references.json)。
+本文件只存稳定约束，不追加进度前缀。当前按 [Round13](docs/research-efficiency-round13-requirements.md) 执行 R13-1、R13-2、R13-3，第7节全部不做；用户允许仅前置必要的技术续接与 spec 准备迁移，再完成两个正常格归因。工程测试不构成正式PUBLIC或完成格。当前进度只读 [状态投影](reports/native-period-status.json)，历史见 [归档索引](docs/history/pre-round12.references.json)。
 
 用户明确：不开subagent；Root执行、经济分析及对账，最多3个Python worker，一个main工作区。不要伪造独立审阅，历史Agent材料按原事实保留。Backtesting/imported75延后；原生480定义/3840格及全部原STOP不缩范围。
 
@@ -36,6 +36,7 @@
 
 ## 本轮执行边界
 
+- 从 Round13 基线开始，不新增、复制或修改 `tools/research` 下的 Python/PowerShell，不新建 `_vN` 文件。需要改阶段时先迁入 src，依赖经 spec 注入；不能满足时先问用户。首次全量保全提交中的旧修改在机器差异中如实列出。
 - 先读Round12当前实施/验收节；已冻结输入、原NI、审计、账表、NULL及PUBLIC财务内容必须保持exact。机器全量typed核对留证，Root审读经济摘要与异常；每格六字段和科学结论仍各自保留。批签署不得借用过期CP或允许未知进程。
 - 原Source、资本、真实Base、全部控制、PIT、周期、功效、统计/科学及生产门保持。股票whole dailyBase、趋势Gap/prelisting及原零事件STOP仍待办，不用普通ETF代表。
 - 性能门：原同组首五正常样本固定median，连续两个不重叠五样本窗median>1.2倍阻断。失败/未知/恢复不凑正常样本，不新建key清零；新代码需原版本漂移/有限验证/recover及必要技术续接。

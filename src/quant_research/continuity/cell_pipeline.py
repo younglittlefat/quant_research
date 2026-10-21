@@ -6,7 +6,7 @@ This wrapper cannot turn an incomplete stage into success or replay it itself.
 from argparse import Namespace
 from datetime import datetime, timezone
 from pathlib import Path
-from contextlib import redirect_stdout, redirect_stderr
+from contextlib import redirect_stdout, redirect_stderr, nullcontext
 import importlib.util
 import json
 import os
@@ -59,14 +59,30 @@ def run_cells(spec_ref, root, *, resume=False):
                     started_marker = cell_root / (stage['name'] + '.started.json')
                     need(not started_marker.exists(),
                          'started stage has no accepted completion; STOP without replay: ' + stage['name'])
-                    path = pinned(stage['entrypoint_ref'])
+                    context = None
+                    if spec['schema'] == 'research_cell_batch_v2':
+                        from .stage_context import StageContext
+                        context = StageContext(spec, cell, stage)
+                        path = pinned(stage['module_ref'])
+                    else:
+                        path = pinned(stage['entrypoint_ref'])
                     pinned(stage['request_ref'])
                     write_json(started_marker, {'spec_ref': spec_ref, 'stage': stage,
                                                'Root_owner_PID': os.getpid(), 'started_UTC': utc_now(),
                                                'automatic_retry': False})
-                    name = '_frozen_cell_' + stage['entrypoint_ref']['sha256'][:16]
-                    module_spec = importlib.util.spec_from_file_location(name, path)
-                    module = importlib.util.module_from_spec(module_spec)
+                    name = '_frozen_cell_' + (stage['module_ref'] if context else stage['entrypoint_ref'])['sha256'][:16]
+                    module_spec = None if context else importlib.util.spec_from_file_location(name, path)
+                    module = None if context else importlib.util.module_from_spec(module_spec)
+                    # Observation is explicitly frozen in the spec. No legacy
+                    # function, financial source, Gate or return is replaced.
+                    timing = stage.get('timing')
+                    timer = None
+                    if timing is not None:
+                        from .cell_clock import CellClock
+                        timer = CellClock(timing['cell_id'], timing['root'])
+                        for rule in timing['rules']:
+                            pinned(rule['module_ref'])
+                        rules = [{**rule, 'path': rule['module_ref']['path']} for rule in timing['rules']]
                     with (cell_root / (stage['name'] + '.stdout.log')).open('x', encoding='utf-8') as stdout, \
                          (cell_root / (stage['name'] + '.stderr.log')).open('x', encoding='utf-8') as stderr, \
                          redirect_stdout(stdout), redirect_stderr(stderr):
@@ -75,11 +91,21 @@ def run_cells(spec_ref, root, *, resume=False):
                         try:
                             sys.modules[name] = module
                             sys.path[:0] = [str(path.parent), *stage.get('python_paths', [])]
-                            module_spec.loader.exec_module(module)
-                            request = stage['request_ref']
-                            pinned(request)
-                            argument = request if stage['call_style'] == 'reference' else Namespace(**read_json(request['path']))
-                            getattr(module, stage.get('function', 'main'))(argument)
+                            with timer.span(timing['outer_span']) if timer else nullcontext():
+                                with timer.observe(rules, collect_calls=True) if timer else nullcontext():
+                                    request = stage['request_ref']
+                                    pinned(request)
+                                    if context:
+                                        returned = context.callable()(context, read_json(request['path']))
+                                        need(type(returned) is dict, 'src stage must return a result dictionary')
+                                        if Path(stage['result_path']).exists():
+                                            need(read_json(stage['result_path']) == returned, 'saved and returned stage result differ')
+                                        else:
+                                            write_json(stage['result_path'], returned)
+                                    else:
+                                        module_spec.loader.exec_module(module)
+                                        argument = request if stage['call_style'] == 'reference' else Namespace(**read_json(request['path']))
+                                        getattr(module, stage.get('function', 'main'))(argument)
                         finally:
                             sys.path[:] = old_path
                             if previous is None:

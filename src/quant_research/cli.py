@@ -18,9 +18,17 @@ def main():
     from .adapters.storage_cli import configure as configure_storage
     configure_storage(sub)
     cells = sub.add_parser('cells', help='Run frozen legacy stages; no implicit financial authority')
-    cells.add_argument('action', choices=['preflight', 'run', 'resume'])
-    cells.add_argument('--spec', type=Path, required=True, help='JSON containing strict path/sha256/bytes of the batch spec')
-    cells.add_argument('--out', type=Path)
+    cell_actions = cells.add_subparsers(dest='action', required=True)
+    for action in ('preflight', 'run', 'resume'):
+        command = cell_actions.add_parser(action)
+        command.add_argument('--spec', type=Path, required=True, help='JSON containing strict path/sha256/bytes of the batch spec')
+        command.add_argument('--out', type=Path)
+    from .continuity.cell_clock import configure as configure_clock
+    configure_clock(cell_actions.add_parser('clock', help='Append a NAS timing observation; no financial authority'))
+    cell_spec_command = cell_actions.add_parser('spec', help='Freeze a model request through a pinned src stage')
+    cell_spec_command.add_argument('--model', choices=['period_aer'], required=True)
+    cell_spec_command.add_argument('--cell', required=True)
+    cell_spec_command.add_argument('--spec', type=Path, required=True)
     design=sub.add_parser('design');design.add_argument('--out',type=Path,required=True)
     run=sub.add_parser('run');run.add_argument('--lane',choices=['all',*REGISTRY],default='all');run.add_argument('--snapshots',type=Path,required=True);run.add_argument('--out',type=Path,required=True);run.add_argument('--limit',type=int)
     run.add_argument('--initial-cash',type=float,default=None,
@@ -53,6 +61,25 @@ def main():
     import os
     if args.offline: os.environ['QR_STORAGE_BACKEND']='offline'
     if args.command == 'cells':
+        if args.action == 'clock':
+            from .continuity.cell_clock import dispatch as dispatch_clock
+            print(json.dumps(dispatch_clock(args), ensure_ascii=False))
+            return
+        if args.action == 'spec':
+            from .continuity.cell_spec import load_spec, pinned
+            from .continuity.stage_context import StageContext
+            config = load_spec(read_json(args.spec))
+            if config['schema'] != 'research_cell_batch_v2' or len(config['cells']) != 1:
+                p.error('one pinned src preparation cell required')
+            cell = config['cells'][0]
+            if cell['cell_id'] != args.cell or len(cell['stages']) != 1:
+                p.error('one matching preparation stage required')
+            stage = cell['stages'][0]
+            if stage['function_ref']['module'] != 'quant_research.continuity.models.'+args.model or stage['function_ref']['function'] != 'prepare_spec':
+                p.error('model spec preparation function required')
+            context = StageContext(config, cell, stage)
+            print(json.dumps(context.callable()(context, read_json(pinned(stage['request_ref']))), ensure_ascii=False))
+            return
         from .continuity.cell_spec import load_spec
         from .continuity.cell_pipeline import run_cells
         reference = read_json(args.spec)
