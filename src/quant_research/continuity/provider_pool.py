@@ -596,6 +596,7 @@ def _execute_job(job_ref, profile_ref, workspace):
                        "job_ref": job_ref, "error": error, "automatic_retry": False})
             result_ref = _file_ref(root / "failure.json")
     clock = {"started_at_utc": started_at, "finished_at_utc": datetime.now(timezone.utc).isoformat(),
+             "worker_PID": os.getpid(), "worker_parent_PID": os.getppid(),
              "worker_wall_seconds": time.perf_counter() - started, "status": status}
     write_json(root / "clock.json", clock)
     return {"job_id": job["job_id"], "cell_id": job["cell_id"], "model_key": job["model_key"],
@@ -628,6 +629,31 @@ class ProviderPool:
         self.entry_version = envelope["execution_ref"]["sha256"]
         Path(envelope["output_root"]).mkdir(parents=True, exist_ok=True)
         self.gate = PerformanceGate(envelope["gate_root"], require_nas=require_nas)
+        self._batch_executor = None
+        self._batch_id = None
+
+    @contextmanager
+    def batch(self):
+        """Reuse at most three workers; each run still authorizes and gates its jobs."""
+        _require(not self.fresh and self._batch_executor is None, "nested/fresh worker batches are forbidden")
+        batch_id = uuid.uuid4().hex
+        tick = time.perf_counter()
+        started = datetime.now(timezone.utc).isoformat()
+        status = "failed"
+        try:
+            with ProcessPoolExecutor(max_workers=self.core["max_workers"],
+                    mp_context=multiprocessing.get_context("spawn"), initializer=_worker_initialize) as executor:
+                self._batch_executor, self._batch_id = executor, batch_id
+                yield self
+                status = "completed"
+        finally:
+            self._batch_executor = self._batch_id = None
+            write_json(Path(self.envelope["output_root"]) / ("batch-" + batch_id + ".clock.json"),
+                {"schema": "provider_pool_batch_clock_v1", "batch_id": batch_id,
+                 "started_at_utc": started, "finished_at_utc": datetime.now(timezone.utc).isoformat(),
+                 "outer_wall_seconds": time.perf_counter() - tick, "status": status,
+                 "includes_executor_shutdown": True, "max_workers": self.core["max_workers"],
+                 "research_closure": False, "automatic_retry": False})
 
     def _observe(self, reservation, job, outcome, started, validate):
         status, correctness, complete, failure_code, validation_ref = "failed", False, True, None, None
@@ -970,6 +996,7 @@ class ProviderPool:
         started = time.perf_counter()
         clock_path = Path(self.envelope["output_root"]) / ("pool-run-" + uuid.uuid4().hex + ".clock.json")
         status = "failed"
+        batch_id = getattr(self, "_batch_id", None)
         try:
             result = self._run(job_refs, validate=validate, pilot=pilot, resume_ref=resume_ref)
             status = ("dispatch_stopped" if result["submitted"] < result["requested"] or
@@ -982,7 +1009,8 @@ class ProviderPool:
                        "started_at_utc": started_at,
                        "finished_at_utc": datetime.now(timezone.utc).isoformat(),
                        "outer_wall_seconds": max(time.perf_counter() - started, 1e-9),
-                       "status": status, "includes_executor_shutdown": True,
+                       "status": status, "includes_executor_shutdown": batch_id is None,
+                       "batch_id": batch_id,
                        "includes_validation": True, "research_closure": False})
         result["outer_clock_ref"] = _file_ref(clock_path)
         return result
@@ -1090,8 +1118,10 @@ class ProviderPool:
                     stopped_reason = results[-1]["gate_decision"]["reason"]
                     break
         else:
-            with ProcessPoolExecutor(max_workers=limit, mp_context=context,
-                                     initializer=_worker_initialize) as executor:
+            active = getattr(self, "_batch_executor", None)
+            with (nullcontext(active) if active is not None else
+                  ProcessPoolExecutor(max_workers=limit, mp_context=context,
+                                      initializer=_worker_initialize)) as executor:
                 iterator = iter(dispatch_jobs)
                 blocked = False
                 dispatch_error = None

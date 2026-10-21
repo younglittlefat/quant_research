@@ -9,6 +9,7 @@ import re
 import shutil
 import uuid
 import time
+import threading
 
 from ..core.experiment import canonical_hash, EvidenceError
 from .storage import file_hash
@@ -28,6 +29,9 @@ class CentralStore:
         check(bool(re.fullmatch(r'qr_[a-z0-9_]*', prefix)), 'invalid table namespace')
         self.prefix = prefix
         self._connect = connect
+        self._batch_connection = None
+        self._batch_owner = None
+        self._connection_depth = 0
         self.measurements = {'connections': 0, 'connection_seconds': 0., 'catalog_queries': 0,
                              'catalog_seconds': 0., 'stage_files': 0, 'stage_seconds': 0.,
                              'restore_files': 0, 'restore_copy_seconds': 0.}
@@ -35,7 +39,20 @@ class CentralStore:
         check(bool(archive_root or os.environ.get('BT_ARCHIVE_ROOT')), 'BT_ARCHIVE_ROOT is required')
 
     @contextmanager
-    def connection(self):
+    def batch_connections(self):
+        """Reuse a connection, preserving each original method's transaction."""
+        check(self._batch_owner is None, 'nested connection batches are forbidden')
+        self._batch_owner = (os.getpid(), threading.get_ident())
+        try:
+            yield self
+        finally:
+            try:
+                if self._batch_connection is not None:
+                    self._batch_connection.close()
+            finally:
+                self._batch_connection = self._batch_owner = None
+
+    def _open_connection(self):
         started = time.perf_counter()
         if self._connect:
             con = self._connect()
@@ -49,6 +66,21 @@ class CentralStore:
                 connect_timeout=10, read_timeout=90, write_timeout=90)
         self.measurements['connections'] += 1
         self.measurements['connection_seconds'] += time.perf_counter()-started
+        return con
+
+    @contextmanager
+    def connection(self):
+        reusable = self._batch_owner is not None and self._connection_depth == 0
+        if self._batch_owner is not None:
+            check(self._batch_owner == (os.getpid(), threading.get_ident()),
+                  'connection batch cannot cross threads or processes')
+        if reusable:
+            if self._batch_connection is None:
+                self._batch_connection = self._open_connection()
+            con = self._batch_connection
+        else:
+            con = self._open_connection()
+        self._connection_depth += 1
         try:
             yield con
             con.commit()
@@ -56,7 +88,9 @@ class CentralStore:
             con.rollback()
             raise
         finally:
-            con.close()
+            self._connection_depth -= 1
+            if not reusable:
+                con.close()
 
     def initialize(self):
         statements = {

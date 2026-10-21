@@ -1,0 +1,76 @@
+{
+  "schema": "Round12_preserved_document_history_v1",
+  "git_commit": "10b4fc6f3f0cd9b1baa89c347ccd0dc62a8c6cf3",
+  "source_snapshot_ref": {
+    "path": "\\\\fnos\\backtesting_archive\\quant_research\\maintenance\\round12-flow-optimization-20261021\\attempt01\\before\\index.json",
+    "sha256": "641c1dd8719c210a8d2861c48f858d536c297f6bc0daea0744555bddc08ba703",
+    "bytes": 53769
+  },
+  "documents": [
+    {
+      "logical_path": "AGENTS.md",
+      "before": {
+        "path": "D:\\git\\quant-research\\AGENTS.md",
+        "sha256": "0d41e3267a4ddda06d75dcac06ca62a44ef4ff16d307650eb14c1a12408e2ee4",
+        "bytes": 188673
+      },
+      "archived": {
+        "path": "\\\\fnos\\backtesting_archive\\quant_research\\maintenance\\round12-flow-optimization-20261021\\attempt01\\before\\AGENTS.md",
+        "sha256": "0d41e3267a4ddda06d75dcac06ca62a44ef4ff16d307650eb14c1a12408e2ee4",
+        "bytes": 188673
+      }
+    },
+    {
+      "logical_path": "docs/README.md",
+      "before": {
+        "path": "D:\\git\\quant-research\\docs\\README.md",
+        "sha256": "832b2a9f130f2c07d791a0ba7316c7cab01a971de332d8c70a88207d144e586b",
+        "bytes": 30602
+      },
+      "archived": {
+        "path": "\\\\fnos\\backtesting_archive\\quant_research\\maintenance\\round12-flow-optimization-20261021\\attempt01\\before\\docs\\README.md",
+        "sha256": "832b2a9f130f2c07d791a0ba7316c7cab01a971de332d8c70a88207d144e586b",
+        "bytes": 30602
+      }
+    },
+    {
+      "logical_path": "docs/all-lane-period-coverage-requirements.md",
+      "before": {
+        "path": "D:\\git\\quant-research\\docs\\all-lane-period-coverage-requirements.md",
+        "sha256": "4c3d389e1dd5e9596410bcbce658faf4b2dc43247ec5d77f82758c0c581f8526",
+        "bytes": 226116
+      },
+      "archived": {
+        "path": "\\\\fnos\\backtesting_archive\\quant_research\\maintenance\\round12-flow-optimization-20261021\\attempt01\\before\\docs\\all-lane-period-coverage-requirements.md",
+        "sha256": "4c3d389e1dd5e9596410bcbce658faf4b2dc43247ec5d77f82758c0c581f8526",
+        "bytes": 226116
+      }
+    },
+    {
+      "logical_path": "docs/native-research-parallel-execution-plan.md",
+      "before": {
+        "path": "D:\\git\\quant-research\\docs\\native-research-parallel-execution-plan.md",
+        "sha256": "c13e1139802769974b1b09489be5d041f1d9f9fc9c379c181f3473808712d776",
+        "bytes": 70881
+      },
+      "archived": {
+        "path": "\\\\fnos\\backtesting_archive\\quant_research\\maintenance\\round12-flow-optimization-20261021\\attempt01\\before\\docs\\native-research-parallel-execution-plan.md",
+        "sha256": "c13e1139802769974b1b09489be5d041f1d9f9fc9c379c181f3473808712d776",
+        "bytes": 70881
+      }
+    },
+    {
+      "logical_path": "docs/agent-handoff.md",
+      "before": {
+        "path": "D:\\git\\quant-research\\docs\\agent-handoff.md",
+        "sha256": "a321104a2d9efd3f999db455916ac791c567d95d4b19e3c4f36af96b5bd79716",
+        "bytes": 104913
+      },
+      "archived": {
+        "path": "\\\\fnos\\backtesting_archive\\quant_research\\maintenance\\round12-flow-optimization-20261021\\attempt01\\before\\docs\\agent-handoff.md",
+        "sha256": "a321104a2d9efd3f999db455916ac791c567d95d4b19e3c4f36af96b5bd79716",
+        "bytes": 104913
+      }
+    }
+  ]
+}

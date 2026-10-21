@@ -1,3 +1,5 @@
+当前工程入口：[Round12优化及A/B](research-efficiency-round12-requirements.md)；[稳定工作契约](../AGENTS.md)；[唯一状态投影](../reports/native-period-status.json)。正式原生回测暂停，不读取历史状态前缀猜进度。
+
 # 文档入口
 
 2026-10-16 原生480定义/3840格保持；1904后实际AER4、FIRE1本人/Agent六字段、原PUBLIC与NAS回读齐，关联1909、余1931（AER1121/FIRE261/趋势315/股票84/FSTA128；余551/1315/29/36/0），非全局fresh进度。Stock69首2020已有格修复PUBLIC新增0，旧84真实daily Base整体仍未验收、18权益为子集；非股票1825上限不冒认证，Gap2024及趋势20例外保持。AER失败14后仅saved15收口，重钱/N/audit0，后继38待实际新请求；FIRE五2026真实Pure/155潜在NI资金0。Trend两报价29字段有限exact及2事件只诊断，PIT/实现不升级。现有单fresh工作负载缓存窄候选18定向测试通过、未真实benchmark/未改publicruntime。旧错误/时钟/资金/真实Base控制/1872/周期/科学门/生产保持；仅原生，Backtesting/imported75延后且不自动启动。新移动/删除/同D释放0。 [本次实际原件与更新前字节](../reports/all-lane-period-coverage-20261006/native-progress-five-closures-Stock-repair-and-Pure-next-20261016/README.md)。以下保留旧时点快照。

@@ -62,3 +62,7 @@ description: Start or continue one round or sustained research in any registered
 恢复先刷新handoff、lease、session与原publication状态，复用`resume-publish`或已有交付尾部恢复。不要同时启动第二个恢复进程，不重算已核验账户或重复扣账。重复closeout复用内容身份；已冻结报告不能覆盖更新。继续同一任务不重开时钟；结案后的新工作另建关联任务，未知且不能恢复的故障如实受阻。
 
 一轮研究可以得到“无合格替代，保留Base”的完整结论；持续研究不因写完一页报告自动终止，也不自动创建后台调度。不把历史收益较好说成已获准替代，不更改生产信号、原失败、曝光、预算和未来确认条件。记录研究结果和计时完整性分别是否通过。检索先用`storage search --lane LANE --run RUN_ID`或主题查询，再按SHA取原文；本地用限定docs/reports的rg补查。未命中及覆盖截断不证明新颖性。
+
+## 当前状态读取
+
+先读 reports/native-period-status.json 与当前需求链接；旧时点全文从 docs/history/pre-round12.references.json 按SHA取得。不要把历史前缀当最新授权。用户明确不开subagent时由Root承担全部复核，independent_reviewer=false。

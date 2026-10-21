@@ -365,9 +365,20 @@ class RunStore:
                              and frame.index.name is None
                              and frame.index.start == 0 and frame.index.stop == len(frame)
                              and frame.index.step == 1)
-            frame.to_parquet(temporary, index=not default_index)
+            # Serialize once and hash the exact bytes written. The ordinary
+            # load_account readback still rehashes and compares all tables.
+            from io import BytesIO
+            with BytesIO() as encoded:
+                frame.to_parquet(encoded, index=not default_index)
+                payload = encoded.getbuffer()
+                try:
+                    digest = sha256(payload).hexdigest()
+                    with temporary.open('wb') as output:
+                        output.write(payload)
+                finally:
+                    payload.release()
             temporary.replace(target)
-            manifest["tables"][key] = {"file": target.name, "sha256": file_hash(target), "rows": len(frame), "columns": list(frame.columns)}
+            manifest["tables"][key] = {"file": target.name, "sha256": digest, "rows": len(frame), "columns": list(frame.columns)}
         write_json(folder/"manifest.json", manifest)
         return manifest
 

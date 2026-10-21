@@ -17,6 +17,10 @@ def main():
     configure(sub)
     from .adapters.storage_cli import configure as configure_storage
     configure_storage(sub)
+    cells = sub.add_parser('cells', help='Run frozen legacy stages; no implicit financial authority')
+    cells.add_argument('action', choices=['preflight', 'run', 'resume'])
+    cells.add_argument('--spec', type=Path, required=True, help='JSON containing strict path/sha256/bytes of the batch spec')
+    cells.add_argument('--out', type=Path)
     design=sub.add_parser('design');design.add_argument('--out',type=Path,required=True)
     run=sub.add_parser('run');run.add_argument('--lane',choices=['all',*REGISTRY],default='all');run.add_argument('--snapshots',type=Path,required=True);run.add_argument('--out',type=Path,required=True);run.add_argument('--limit',type=int)
     run.add_argument('--initial-cash',type=float,default=None,
@@ -48,7 +52,18 @@ def main():
     args=p.parse_args()
     import os
     if args.offline: os.environ['QR_STORAGE_BACKEND']='offline'
-    if args.command == 'timing':
+    if args.command == 'cells':
+        from .continuity.cell_spec import load_spec
+        from .continuity.cell_pipeline import run_cells
+        reference = read_json(args.spec)
+        if args.action == 'preflight':
+            spec = load_spec(reference)
+            print(json.dumps({'status': 'passed', 'cells': len(spec['cells']), 'financial_calls': 0}))
+        else:
+            if args.out is None: p.error('cells run/resume requires --out on NAS')
+            print(json.dumps({'Root_owner_PID': os.getpid(), 'spec_reference': reference}), flush=True)
+            print(json.dumps(run_cells(reference, args.out, resume=args.action == 'resume'), ensure_ascii=False))
+    elif args.command == 'timing':
         from .adapters.storage import ResearchTiming
         timer = ResearchTiming(args.path, run_id=args.run_id, lane=args.lane)
         timer.start_task() if args.action == 'start' else timer.finish_task(args.status)
