@@ -1,0 +1,148 @@
+# Round13：把 Round12 真正落到生产（分段计时、阶段函数收进 src、单格内去重）
+
+状态：2026-10-21 需求稿，由 Claude 在只读复核 Round12 生产接续（截至 `7490844fc`）后整理，用户已要求按本文执行并做效率 A/B。本文件只描述 R13-1、R13-2、R13-3 三项；其余事项见第 7 节，未经用户另行决定不做。前置背景见 [Round12](research-efficiency-round12-requirements.md)。
+
+## 0. 为什么要有 Round13
+
+Round12 的工程部分做了，A/B 也测出了提升，但三处没有进入生产：
+
+| 现象 | 证据 |
+|---|---|
+| 仍在逐阶段写脚本、整文件复制 `_vN` | `10b4fc6f3..7490844fc` 期间只闭合 3 格，`tools/research` 新增 40 个脚本、8,785 行，`src` 只增 475 行。`read_original_AER_current_runtime_saved_books` 到 v5，`execute_original_AER_current_runtime_solo` 到 v4，`bind_original_AER_current_runtime_solo_review` 到 v3，三个 `prepare_*_spec*.ps1` 到 v2/v3。v4→v5 只把 `archive_..._parallel_io_v1` 换成 `_v2`（2 行），却复制了 539 行。根因是脚本里硬编码了其他代码文件的路径和 SHA，底层一改就要连锁复制上层 |
+| `cell_pipeline` 只是外壳 | `cell_pipeline.run_cells` 按 spec 依次 `exec_module` 冻结的 `tools/research` 脚本，阶段逻辑仍在脚本里，不在 `src` |
+| 整格 42% 时间无人知道花在哪 | AER244-01 正常整格 2454.63 秒：Pool 76.38（3.1%），M 调用 519.00（含 Pool），N 至归档 153.10，PUBLIC 全外钟 751.58（含 Root 等待 81.03），其余 1030.95 秒（42.0%）没有分段计时。`tools/measure_native_fullflow.py` 只记开始和结束 |
+| 已验证的去重没用在生产 | 机器链 A/B 里"完整 session 物化"一项 174.80→23.89 秒（5 格），写入回读 111.17→78.42 秒；生产 PUBLIC 阶段仍为 589.92（AER244-01）、487.29（AER244-02）、621.88 秒（AER243-05），与固定基准 584.56 秒持平。已知单格 PUBLIC 至少 9 次全任务物化（AER24303：wrapper 6 次 `require_session`＋binder 2 次＋API 1 次）；同一 operation 内复用的组件 A/B 已有 133.86→103.92 秒（−22.37%）的证据 |
+
+## 1. 不变的约束（任何一项需要改变都先 STOP 问用户）
+
+- Round12 实施节记录的 38 个金融源码（runner/markets/lanes/core）SHA 不变；经济规则、资本、费用、真实 Base、必要控制、PIT、周期、功效、科学与生产门不变。
+- 原 Gate、首五基准、失败/恢复计数、journal/index 前缀和全部历史原件不重置、不改写；版本变化走原技术续接、代表七步、版本漂移 STOP 与 recover。
+- 全部大产物直存 NAS，无本地 scratch 或回退；Root 单人、无 subagent；单 Pool、最多 3 个 Python worker；一个 main 工作区；Backtesting/imported75 延后。
+- 每格仍逐格闭合：Root 逐格签署、逐格 PUBLIC。跨格批签署、流水化、守卫作用域和专用环境都不在本轮（第 7 节）。
+
+## 2. R13-1 整格分段计时
+
+**目标：** 每个正常整格都有完整的阶段时间表，能回答"时间花在哪"。
+
+**做法：**
+
+1. 在 `src/quant_research/continuity/` 新增 `cell_clock.py`，提供 `span(cell_id, name, **counters)` 上下文管理器和对应 CLI：`quant-research cells clock --cell ID --span NAME --start|--end`，供 PowerShell 侧的 Root 步骤调用。所有 span 追加写入该格现有整格时钟目录（NAS），只追加、不改写。`tools/measure_native_fullflow.py` 的开始/结束语义保持，改为调用同一模块。
+2. 顶层 span 依次为：
+   - `prep`：spec 冻结、M 前完整 NI 读取、M 前归档；
+   - `root_m_sign`：鲜 CP、本人读取与签名；
+   - `m`：其下嵌套 `m.pool`、`m.ni_read`、`m.audit`、`m.archive`；
+   - `n`：其下嵌套 `n.numeric`、`n.archive`；
+   - `root_review`：读复盘包、写六字段、typed 采用；
+   - `public`：其下嵌套 `public.context`（鲜 CP/hour/guard）、`public.session_materialize`（每次一个子 span，并计数）、`public.binder_read`、`public.record_deliveries`、`public.archive`、`public.readback`；
+   - `final_closure`：六包、编号与 CAS 回读、本人最终采用；
+   - `bookkeeping`：状态 JSON、文档、Git 提交。
+3. 相邻顶层 span 之间没有被任何 span 覆盖的时间，自动记为 `root_turn`，即 agent 思考和往返时间，单独列出，不并入任何阶段。
+4. 每个 span 记录墙钟、CPU、可用的计数（物化次数、读写文件数和字节数、SQL 调用数）。span 写入本身计时，总开销必须低于整格墙钟的 1%。
+5. 闭合时生成该格的阶段表，摘要写入 `reports/native-period-status.json` 的 `last_completed_cell.stage_table`。
+
+**验收：**
+
+- 之后 2 个正常整格：顶层 span＋`root_turn` 之和等于整格墙钟（误差 <1 秒）；`root_turn` 单独报告；PUBLIC 至少拆出上述 6 个子项，并给出物化次数。
+- 计时开销 <1%；38 个金融源码 SHA 不变。
+- 不改变任何 Gate 判定，只增加观测。
+
+## 3. R13-2 阶段函数收进 src，依赖经 spec 注入
+
+**目标：** 跑新格、改实现都不再新增或复制 `tools/research` 脚本。
+
+**第 0 步：导出实际调用链。** 从 AER244-03 的 M/N/PUBLIC spec（`entrypoint_ref`、`request_ref`）和各脚本的 import、`load()`、硬编码 `GUARD`/`archive_path` 出发，列出当前生产一格实际调用的全部文件及版本，提交到 `reports/round13-*/call-graph.json`。以下仅为预期，实际以清单为准：`prepare_current_original_AER.py`、`execute_original_AER_current_runtime_solo_v4.py`、`read_original_AER_current_runtime_saved_books_v5.py`、`bind_original_AER_current_runtime_solo_review_v3.py`、`close_saved_AER_solo_financial_cell.py`、`close_current_AER_native_append_tail.py`、`adopt_*`、`validate_*`、`admit_current_AER_archive_transport_v2.py`、`prepare_current_AER_*_spec*.ps1`、`Root_sign_*.ps1`、`archive_exact_batch_catalog_parallel_io_v2.py`、guard31。
+
+**做法：**
+
+1. 新增 `src/quant_research/continuity/models/period_aer.py`。每个阶段一个函数，签名统一为 `stage(ctx, request) -> result`：`prepare`、`execute_m`、`read_saved_books`、`run_n`、`build_review`、`bind_public`、`close`。逻辑从上面清单的最新版本迁移，行为逐项不变。
+2. 新增 `continuity/stage_context.py`。`ctx` 由 `cell_pipeline` 按 spec 构造，持有已校验 SHA 的依赖：`archive`、`guard`、`validator`、`numeric`、`clock` 等。阶段函数**禁止**写死其他代码文件的路径或 SHA，只能通过 `ctx` 取依赖。
+3. spec 升级为 `research_cell_batch_v2`：
+   - 每个阶段用 `function_ref = {module, function, stage_version}` 指向 `src` 中的函数，由 pipeline 校验该模块文件 SHA；
+   - 新增 `dependencies = {name: {module_ref: 三键引用, function}}`；
+   - v1 spec 继续可读，旧格可原样复现。
+4. **版本演进规则：** 阶段逻辑修改时，改 `src` 里的函数，并提高该模块的 `STAGE_VERSION`，由 Git 提交与模块 SHA 共同标识；不复制文件、不新增 `_vN`。只更换依赖实现时（例如归档 v2→v3）只改 spec，不改任何阶段文件。
+5. 现有 PowerShell 步骤改为 Python CLI：`quant-research cells spec --model period_aer --cell ID`、`cells sign --cell ID --stage NAME`。引用一律以工具原返回的 JSON 三键对象传递，不手工改写路径或斜杠。
+6. **预检补齐 Round12 之后出现的失败类别，并为每类加真实失败 fixture：**
+   - profile 副本路径与首格原路径不同；
+   - 引用被手工转成斜杠路径；
+   - spawn 缺固定 hashseed 等环境字段；
+   - N 接受证书的 `reader_ref` 指向旧读取器；
+   - 严格读取器收到两字段引用；
+   - 阶段名配置错误；
+   - 写入后的比较不对称。
+7. 旧 `tools/research` 脚本保持原字节作为历史，不修改、不删除，但不再新增。
+8. 迁移按原技术续接进行：对至少 2 个已闭合格（AER244-01、AER244-02）用 saved-result 模式，以新 `src` 函数复现原输出——完整 NI、全部 63 表的 dtype/值/NULL、复盘与 PUBLIC 财务载荷 SHA 必须 exact，新增资金重放为 0。然后才用于新格。
+9. AER 完成后，FIRE 先按同样结构写 `models/period_fire.py`，再开始 FIRE 标定。
+
+**过渡期规则：** 迁移完成前可以继续用现有冻结脚本跑格，但**不得**新增或复制任何 `tools/research` 脚本。若某阶段需要修改，先把该阶段迁入 `src` 再改；做不到就 STOP 问用户。
+
+**验收：**
+
+- 迁移完成后，同一模型连续 ≥5 个正常格，`git diff --name-status <round13_base>..HEAD -- tools/research` 不出现新增或修改的 `.py`/`.ps1`。
+- 依赖替换测试：用 fixture 把 `archive` 换成另一实现，只改 spec 即可运行，阶段文件 SHA 不变。
+- `src/quant_research/continuity/models/` 中不出现用于断言其他代码文件的 64 位十六进制 SHA 字面量（测试 fixture 除外）。
+- 2 个已闭合格 exact 复现；速度 A/B（第 5 节）配对中位 B/A ≤1.05，即不得明显变慢。
+
+## 4. R13-3 单格内去重（以 R13-1 的数据为准）
+
+**范围：** 只在单格之内去掉重复工作，不跨格合批，不改变逐格签署和逐格 PUBLIC。
+
+**做法：**
+
+1. 先用 R13-1 在 2 个正常格上测出 PUBLIC 与 M 各子项的时间和物化次数，在 `reports/round13-*/attribution.md` 写明耗时最多的两个非 Root 子项。只优化有数据支撑的子项。
+2. **session 物化去重：** 把已验证的 operation 内复用从 `_workload_operation` 扩到一个阶段的 wrapper＋binder 读取（同一 operation 边界，保留 stat 签名和 deepcopy 保护）。
+   - 不跨 Root 等待、不跨归档、不跨 API 事务；
+   - 写入 API 前最后一次检查仍为鲜读；
+   - 目标：单格 PUBLIC 物化从 ≥9 次降到 ≤3 次（前置读取 1、写入前鲜读 1、API 自身 1）。
+3. **内存算 SHA：** 核实当前生产 runtime（Source185）的 M/N 账户写入是否已走 Round12 的 BytesIO 内存 SHA 路径；没有则按原技术续接接入。每账户全表回读保持不变。
+4. 其他候选优化（例如 `record_deliveries` 内部）必须先有 R13-1 的归因数据，再另开 A/B。
+
+**验收：** 第 5 节 A/B 通过；物化次数按 R13-1 计数确实下降；财务载荷 exact。
+
+## 5. A/B 协议（R13-2、R13-3 共用）
+
+1. **同输入：** 用已闭合格的保存结果（至少 AER244-01、AER244-02），在工程 fixture 的中央账本或只读模式下运行，不向正式中央重复写 PUBLIC，不新增完成格。
+2. **A 是当前生产入口，B 是新实现。** 每臂新进程，Python 环境、hashseed、数值线程固定；顺序 AB/BA/AB 至少三对，方差大时增至五对；只报告实际运行，不挑样本。
+3. **记录：** 每臂墙钟、CPU、R13-1 全部 span、物化次数；报告各臂原始秒数、配对比值、中位数和各子项中位数。
+4. **正确性：** 完整 NI、原审计字段、全部表 dtype/值/NULL、复盘与 PUBLIC 财务载荷 SHA 全部 exact；任何差异即 STOP，不采用。
+5. **事前门槛：**
+   - R13-3 目标子项：配对中位 ≥1.10 倍且每对 B 都更快；
+   - R13-2：配对中位 B/A ≤1.05；
+   - 不通过就保留失败记录，不采用。
+6. **生产观察：** 采用后，同模型前 5 个正常整格各附阶段表，报告整格中位数与 AER244-01（2454.63 秒）的差异。这只是观察，不称 A/B 倍率；不外推剩余工期。
+7. **成本单列：** 开发、准备、失败和返工耗时单独记录，不藏进倍率。
+
+## 6. 合规检查（验收依据，Claude 会只读复核）
+
+`round13_base` 为本文件所在提交；`round13_migration_commit` 为 R13-2 迁移完成的提交，写入状态 JSON。
+
+| 编号 | 检查 | 通过条件 |
+|---|---|---|
+| C1 | `git diff --name-status <round13_base>..HEAD -- tools/research` | 不出现新增的 `.py`/`.ps1`（A）。`round13_migration_commit` 之后连修改（M）也不得出现 |
+| C2 | 全仓新增文件名 | 不出现 `_v[0-9]+\.(py\|ps1)$` |
+| C3 | `src/quant_research/continuity/models/` | 无用于断言其他代码文件的 64 位 SHA 字面量 |
+| C4 | `reports/native-period-status.json` | R13-1 之后每个正常格都有 `stage_table`，各项之和等于整格墙钟，`root_turn` 单列 |
+| C5 | 38 个金融源码 | SHA 与 Round12 实施节记录相同 |
+| C6 | `reports/round13-*/` | 每个 A/B 有至少三对原始秒数、exact 校验结果和事前门槛判定 |
+| C7 | `AGENTS.md` | ≤16 KiB，无进度前缀 |
+
+## 7. 本轮不做（需要用户另行决定）
+
+- 跨格流水化：审阅第 k 格时后台计算第 k+1 格。
+- 跨格批签署和批量 PUBLIC。
+- 守卫作用域收窄到本任务进程树、专用运行环境、生产跨格常驻 worker。
+- "路径属于冻结身份"规则的调整。
+- 近似探索层和统一信号层（Round12 R12-7）。
+
+## 8. 执行顺序与汇报
+
+1. **R13-1：** 实现并在接下来 2 个正常格上产出阶段表，提交 `attribution.md`。
+2. **R13-2（AER）：** 调用链清单 → 迁移 → 2 个已闭合格 exact → A/B → 技术续接 → 用新入口跑格。
+3. **R13-3：** 按归因数据去重 → A/B → 技术续接。
+4. **R13-2（FIRE）：** 完成后开始 FIRE 标定。
+
+每个里程碑单独提交，并在 `reports/round13-*/README.md` 追加一张表：做了什么、A/B 原始数字与门槛判定、exact 结果、`tools/research` 新增脚本数、已闭合格的阶段表、失败。只报告实测范围，不外推。
+
+## 9. 本稿交付记录
+
+2026-10-21 新增本文件；未修改其他文件，未运行回测或任何计算进程。
