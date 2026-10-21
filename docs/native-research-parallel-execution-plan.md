@@ -8,4 +8,4 @@ R12优先测PeriodFIRE，其次PeriodAER；股票、趋势和特殊执行模型�
 
 新流程按相同冻结输入做AB/BA/AB，完整NI/审计/所有账表/异常及PUBLIC财务载荷exact；工程闭合不得冒正式PUBLIC或新增完成格。正常首五固定基准和两个五样本窗口1.2倍阻断仍在原组执行。新版本不借换组重置计数。
 
-本轮工程验收后先汇报实测方法、秒数、收益与局限；不能把组件提速宣称正式完整研究提速。大产物直NAS，scratch边界待用户本次选择，Backtesting/imported75延后。旧方案完整原件见 [Git/NAS历史](history/pre-round12.references.json)。
+本轮工程验收后先汇报实测方法、秒数、收益与局限；不能把组件提速宣称正式完整研究提速。用户已明确选择大产物全部直存NAS、仅优化NAS读写，不启用C/D盘磁盘scratch；Backtesting/imported75延后。旧方案完整原件见 [Git/NAS历史](history/pre-round12.references.json)。

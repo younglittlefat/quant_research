@@ -42,7 +42,7 @@ worker实验使用同一冻结FIRE6803候选五情景，5组×每组3任务，A/
 | --- | --- | --- |
 | R12-1 固定入口 | src新增cell_spec/cell_pipeline，CLI cells preflight/run/resume；严格三键输入、阶段成功才落盘、显式接续、Python六位UTC，原handler仍作原授权/Gate检查 | 已用5个真实保存归档回执作CLI实机preflight/run/resume，只新增一份spec；保存证据模式通过。**新资金Source/Pure→M→N→正式PUBLIC整链与5个新正常格尚未验收**，不冒称生产完成 |
 | R12-2 跨格复用 | ProviderPool.batch，逐run原授权、逐job Gate不改；记录实际PID及batch关闭时钟 | 上述三对实测通过；未拿旧14任务2.4倍套本轮 |
-| R12-3 I/O | 仍直NAS；BytesIO序列化时计算实际待写字节SHA，消除写后算SHA的一次读；每账户全表回读仍保留 | 1240表/452824行每臂exact；本机scratch未获本次明确选择，未启用C/D大暂存、未延后单账户核验 |
+| R12-3 I/O | 仍直NAS；BytesIO序列化时计算实际待写字节SHA，消除写后算SHA的一次读；每账户全表回读仍保留 | 1240表/452824行每臂exact；用户已明确选择全部直存NAS、仅优化NAS读写；不启用C/D磁盘scratch、不延后单账户核验 |
 | R12-4 批治理/复盘包 | 完整numeric和manifest财务包、NULL/partial/税/未知/目标与实仓异常；同批一次原operation验证和一次归档；PUBLIC财务载荷按原build_review/verify_review | 六臂财务载荷exact；**没有**向中央重复写正式PUBLIC来制造A/B，正式多格批签署/写入仍待原模型验收 |
 | R12-5 环境/连接 | 精确当前process tuple校验模块，未知子进程/回收PID反例；CentralStore.batch_connections保留每次原commit/rollback，嵌套事务不借同连接 | 单元故障例及实际归档1连接通过；未改旧guard31/未知进程STOP，未擅自创建VM/专用用户或忽略其他项目 |
 | R12-6 上下文 | AGENTS及当前需求/计划/接手精简，状态唯一JSON，旧全文Git/NAS按SHA可取 | AGENTS188673→6675B、需求226116→3630B、计划70881→1580B、接手104913→1102B；工作契约在文件开头且≤16KiB。只报告文本量，不宣称LLM时间倍率 |

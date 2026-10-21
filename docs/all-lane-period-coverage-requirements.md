@@ -22,6 +22,6 @@ Root唯一writer，一个main，最多3个Python计算worker。固定spec/公共
 
 ## 存储与历史
 
-大状态、原账、数字、完整日志和全文复盘直NAS，无D回退；scratch仅按用户本次明确选择，NAS归档及回读通过仍是闭合条件。本地仅必要代码/摘要/三键引用，NAS不可达STOP。旧大文件先校验NAS原件及SHA，再将确无运行/历史引用依赖的重复件移D盘cleanup；同D移动不算释放空间，永久删除须有授权。
+用户已明确选择全部直存NAS，仅优化NAS读写：大状态、原账、数字、完整日志和全文复盘直NAS，不启用C/D盘磁盘scratch，无本地回退；NAS归档及回读通过仍是闭合条件。本地仅必要代码/摘要/三键引用，NAS不可达STOP。旧大文件先校验NAS原件及SHA，再将确无运行/历史引用依赖的重复件移D盘cleanup；同D移动不算释放空间，永久删除须有授权。
 
 当前提速方法和A/B结论统一维护在 [Round12](research-efficiency-round12-requirements.md)；暂停前试点记录在 [试点报告](../reports/native-solo-fullflow-pilot-20261021/README.md)。本次精简前完整原文、旧时点和所有更早要求均可由 [历史引用](history/pre-round12.references.json) 的Git提交/NAS原字节核回；没有删除或覆盖中央历史证据。
