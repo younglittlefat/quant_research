@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+import json
 import platform
 import time
 
@@ -153,6 +154,92 @@ def require_binding(body, mandate, workspace, *, dispatch=False):
     return binding, pool, jobs
 
 
+def _completed_carry(ref, link, spec, body, workspace, previous_ref, next_ref, old_jobs, new_jobs):
+    """Carry a closed comparison unchanged; it never becomes dispatchable again."""
+    from .session import _workload_inventory
+    row = _read(ref, workspace)
+    require(set(row) == {'schema', 'author', 'old_binding_ref', 'new_binding_ref',
+                        'comparison_id', 'workload_ref', 'delivery'} and
+            row['schema'] == 'native_completed_binding_carry_v1' and row['author'] == '/root' and
+            row['old_binding_ref'] == previous_ref and row['new_binding_ref'] == next_ref and
+            row['comparison_id'] == link['old_comparison_id'] == link['new_comparison_id'] and
+            link['old_plan_ref'] == link['new_plan_ref'] and link['failure_ref'] is None and
+            canonical_hash(old_jobs) == canonical_hash(new_jobs) and
+            row['workload_ref'] == spec['workload_ref'], 'completed carry changed an original plan or job')
+    delivery = row['delivery']
+    require(delivery in body['deliveries'] and delivery.get('comparison_id') == row['comparison_id'] and
+            delivery.get('status') == 'completed' and delivery.get('economic_review_ref'),
+            'completed carry needs the original complete economic delivery')
+    verify_ref(delivery['result_ref'], workspace)
+    review = read_json(verify_ref(delivery['economic_review_ref'], workspace))
+    require(review.get('complete') is True, 'completed carry review is incomplete')
+    original_manifests = {r['sha256'] for r in review.get('account_refs', [])
+                          if Path(r['path']).name == 'manifest.json'}
+    require(original_manifests, 'completed carry lacks original reviewed manifest hashes')
+    accounts, _, _ = _workload_inventory(spec, workspace)
+    store, seen = RunStore(spec['account_root']), set()
+    for account in accounts.values():
+        aid, identity = account['account_id'], account['identity']
+        require(canonical_hash(identity) == aid, 'completed carry full NI changed')
+        if aid in seen:
+            continue
+        tables, manifest = store.load_account(aid, identity, required=True)
+        require(canonical_hash(manifest['identity']) == aid and
+                file_hash(store.root/'accounts'/aid/'manifest.json') in original_manifests and
+                manifest['audit'].get('status') == 'passed' and tables and
+                (not spec.get('required_tables') or set(tables) == set(spec['required_tables'])),
+                'completed carry original books or audit missing')
+        seen.add(aid)
+
+
+def _unsubmitted_repair(ref, link, spec, body, workspace, previous_ref, next_ref, old_pool, old_jobs):
+    """Recover a user-interrupted parent only when no worker was ever submitted."""
+    row = _read(ref, workspace)
+    require(set(row) == {'schema', 'author', 'old_binding_ref', 'new_binding_ref',
+                        'old_comparison_id', 'new_comparison_id', 'failure_ref'} and
+            row['schema'] == 'native_unsubmitted_interruption_successor_v1' and row['author'] == '/root' and
+            row['old_binding_ref'] == previous_ref and row['new_binding_ref'] == next_ref and
+            row['old_comparison_id'] == link['old_comparison_id'] and
+            row['new_comparison_id'] == link['new_comparison_id'] and row['failure_ref'] == link['failure_ref'],
+            'unsubmitted repair is not linked to the original interrupted comparison')
+    failure = _read(row['failure_ref'], workspace)
+    require(failure.get('schema') == 'Root_original_user_interruption_recovery_fact_v1' and
+            failure.get('author') == '/root' and failure.get('status') == 'blocked' and
+            failure.get('delivery_comparison_id') == row['old_comparison_id'] and
+            failure.get('workload_ref') == spec['workload_ref'] and
+            failure.get('original_binding_ref') == previous_ref and
+            all(type(failure.get(k)) is int and failure[k] == 0
+                for k in ('new_account_manifests_found', 'new_financial_calls')) and
+            failure.get('automatic_retry') is False and
+            any(d.get('comparison_id') == row['old_comparison_id'] and d.get('status') == 'blocked' and
+                d.get('result_ref') == row['failure_ref'] for d in body['deliveries']),
+            'unsubmitted interruption lacks its original closed failure')
+    original_root = Path(spec['account_root'])
+    if original_root.exists():
+        require(all(p.name == 'accounts' and p.is_dir() and not any(p.iterdir())
+                    for p in original_root.iterdir()), 'unsubmitted interruption contains saved accounts')
+    require(not Path(spec['result_path']).exists(), 'interrupted comparison already has a result')
+    declared = failure.get('original_worker_roots')
+    require(isinstance(declared, list) and len(declared) == len(old_jobs['jobs']),
+            'unsubmitted interruption lacks every original worker')
+    for job_ref in old_jobs['jobs'].values():
+        job = _read(job_ref, workspace)
+        root = Path(old_pool.envelope['output_root']) / job['job_id']
+        require(not root.exists() and any(d.get('job_ref') == job_ref and d.get('job_id') == job['job_id'] and
+                d.get('original_worker_root') == str(root) and d.get('exists') is False for d in declared),
+                'unsubmitted interruption has worker output; use exact saved resume instead')
+        group = old_pool.envelope['groups'][job['model_key']]
+        journal = old_pool.gate._folder(group['lane'], group['comparable_key']) / 'events.jsonl'
+        require(json.dumps(job['job_id'], ensure_ascii=False) not in journal.read_text(encoding='utf-8'),
+                'original Gate records this job; unsubmitted recovery is forbidden')
+
+
+def _carried_comparison(body, comparison_id):
+    return any(comparison_id in r.get('completed_carry_refs', {}) and
+               r['next_binding_ref'] == body.get('provider_execution_ref')
+               for r in body.get('provider_execution_repairs', []))
+
+
 def repair_binding(previous_ref, next_ref, body, state, workspace, repair_ref):
     """Explicit runtime-only repair after a closed partial failure.
 
@@ -165,12 +252,21 @@ def repair_binding(previous_ref, next_ref, body, state, workspace, repair_ref):
     fields = {'schema', 'author', 'previous_binding_ref', 'next_binding_ref',
               'reason', 'change_ref', 'gate_transitions', 'comparison_links', 'resume_refs'}
     zero_repair = repair.get('schema') == 'native_provider_execution_repair_v2'
-    require(set(repair) == fields | ({'zero_account_repair_refs'} if zero_repair else set()) and
-            repair['schema'] in ('native_provider_execution_repair_v1', 'native_provider_execution_repair_v2') and
+    carry_repair = repair.get('schema') == 'native_provider_execution_repair_v3'
+    extra = ({'zero_account_repair_refs'} if zero_repair else
+             {'completed_carry_refs', 'unsubmitted_repair_refs'} if carry_repair else set())
+    require(set(repair) == fields | extra and
+            repair['schema'] in ('native_provider_execution_repair_v1', 'native_provider_execution_repair_v2',
+                                 'native_provider_execution_repair_v3') and
             repair['author'] == '/root' and isinstance(repair['reason'], str) and repair['reason'].strip() and
             repair['previous_binding_ref'] == previous_ref and repair['next_binding_ref'] == next_ref and
             previous_ref != next_ref, 'provider repair needs an explicit original and repaired binding')
     zero_refs = repair.get('zero_account_repair_refs', {})
+    carry_refs, unsubmitted_refs = (repair.get(k, {}) for k in ('completed_carry_refs', 'unsubmitted_repair_refs'))
+    require(isinstance(carry_refs, dict) and isinstance(unsubmitted_refs, dict) and
+            not set(carry_refs).intersection(unsubmitted_refs) and
+            not (set(carry_refs) | set(unsubmitted_refs)).intersection(set(zero_refs) | set(repair['resume_refs'])),
+            'completed, unsubmitted and saved recovery modes must be disjoint')
     require(isinstance(zero_refs, dict) and (not zero_repair or zero_refs) and
             not set(zero_refs).intersection(repair['resume_refs']),
             'zero-account successor cannot borrow a partial saved resume')
@@ -247,6 +343,7 @@ def repair_binding(previous_ref, next_ref, body, state, workspace, repair_ref):
             'provider repair needs the complete original and repaired comparison mapping')
     original_specs = {s['comparison_id']:s for s in body.get('comparisons', [])}
     validated_zero = set()
+    validated_carry, validated_unsubmitted = set(), set()
     for link in links:
         require(set(link) == {'old_comparison_id', 'new_comparison_id', 'old_plan_ref', 'new_plan_ref',
                              'failure_ref'}, 'unknown partial comparison link')
@@ -272,15 +369,26 @@ def repair_binding(previous_ref, next_ref, body, state, workspace, repair_ref):
                     canonical_hash(_resume_financial_projection(_read(b['jobs'][role], workspace))),
                     'repair changed an original financial job', role=role)
         if link['old_comparison_id'] in original_specs:
+            spec = original_specs[link['old_comparison_id']]
+            if link['new_comparison_id'] in carry_refs:
+                _completed_carry(carry_refs[link['new_comparison_id']], link, spec, body, workspace,
+                                 previous_ref, next_ref, a, b)
+                validated_carry.add(link['new_comparison_id'])
+                continue
             require(link['failure_ref'] is not None and
-                    (link['new_comparison_id'] in repair['resume_refs'] or link['new_comparison_id'] in zero_refs),
+                    (link['new_comparison_id'] in repair['resume_refs'] or link['new_comparison_id'] in zero_refs or
+                     link['new_comparison_id'] in unsubmitted_refs),
                     'partially executed comparison must bind failure and exact saved resume')
             failure = _read(link['failure_ref'], workspace)
             require(failure.get('status') == 'blocked' and
                     failure.get('delivery_comparison_id') == link['old_comparison_id'] and
                     failure.get('workload_ref') == original_specs[link['old_comparison_id']]['workload_ref'],
                     'partial recovery lacks this exact closed original workload failure')
-            if link['new_comparison_id'] in zero_refs:
+            if link['new_comparison_id'] in unsubmitted_refs:
+                _unsubmitted_repair(unsubmitted_refs[link['new_comparison_id']], link, spec, body, workspace,
+                                    previous_ref, next_ref, old_pool, a)
+                validated_unsubmitted.add(link['new_comparison_id'])
+            elif link['new_comparison_id'] in zero_refs:
                 from .campaign_zero_account_repair import validate_zero_account_successor
                 row = _read(zero_refs[link['new_comparison_id']], workspace)
                 old_id, new_id, _ = validate_zero_account_successor(row, body, workspace)
@@ -301,6 +409,8 @@ def repair_binding(previous_ref, next_ref, body, state, workspace, repair_ref):
                     link['new_comparison_id'] not in zero_refs,
                     'unstarted comparison cannot borrow a saved result')
     require(validated_zero == set(zero_refs), 'zero-account repair contains an unrelated successor')
+    require(validated_carry == set(carry_refs) and validated_unsubmitted == set(unsubmitted_refs),
+            'carry or unsubmitted repair contains an unrelated comparison')
     return repair
 
 
@@ -311,6 +421,7 @@ def campaign_accounts(body, mandate, workspace, comparison_id, work, cache, outp
     admission. Only complete original NIs cross this boundary; bundle test NIs
     cannot stand in for those accounts. Existing aliases stay aliases.
     """
+    require(not _carried_comparison(body, comparison_id), 'completed carry cannot dispatch accounts again')
     context = require_binding(body, mandate, workspace, dispatch=True)
     if context is None:
         return None
@@ -404,6 +515,7 @@ def campaign_accounts(body, mandate, workspace, comparison_id, work, cache, outp
 
 
 def start_delivery(body, mandate, workspace, spec):
+    require(not _carried_comparison(body, spec['comparison_id']), 'completed carry cannot open another delivery')
     context = require_binding(body, mandate, workspace, dispatch=True)
     if context is None:
         return

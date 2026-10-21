@@ -1,6 +1,6 @@
 # 原生历史周期覆盖：当前需求
 
-当前用户要求先暂停正式回测，实施 [Round12流程优化与同输入A/B](research-efficiency-round12-requirements.md)，完成后汇报。未通过验收的模型不扩量。进度唯一可检索投影为 [native-period-status.json](../reports/native-period-status.json)；中央合同、原账户和实际PUBLIC仍为权威，投影不证明全局fresh。
+用户已授权按 [Round12流程优化与同输入A/B](research-efficiency-round12-requirements.md) 继续全部剩余原生任务。先完成当前版本必要技术续接、原Gate接入与中断核查；未通过验收的模型不扩量。进度唯一可检索投影为 [native-period-status.json](../reports/native-period-status.json)；中央合同、原账户和实际PUBLIC仍为权威，投影不证明全局fresh。
 
 ## 范围与正确性
 

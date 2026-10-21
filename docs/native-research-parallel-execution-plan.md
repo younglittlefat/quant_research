@@ -1,6 +1,6 @@
 # 原生执行与Round12优化方案
 
-当前执行 [Round12](research-efficiency-round12-requirements.md)，正式回测暂停。状态读 [唯一进度投影](../reports/native-period-status.json)，原范围与全部金融/科学门见 [覆盖需求](all-lane-period-coverage-requirements.md)。本文件不复制进度数字或历史状态前缀。
+用户已授权用 [Round12](research-efficiency-round12-requirements.md) 优化流程继续剩余原生回测；当前先核查AER24305中断及完成原技术/性能门接入。状态读 [唯一进度投影](../reports/native-period-status.json)，原范围与全部金融/科学门见 [覆盖需求](all-lane-period-coverage-requirements.md)。本文件不复制进度数字或历史状态前缀。
 
 Root本人执行、经济复核和typed对账；不开subagent，一个main，最多3个Python计算worker。固定spec/同一批入口复用worker，逐job原Gate和单writer不变。批处理必须保留每格六字段、角色/情景、完整NI、真Base及原科学判断；预检、复盘包和归档采用公共函数，避免逐格造脚本。
 

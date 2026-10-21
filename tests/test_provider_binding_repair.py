@@ -184,3 +184,111 @@ def test_same_task_explicit_repair_retains_original_binding_and_clock(tmp_path,m
         assert repaired[key] == original[key]
     assert repaired['provider_execution_history'] == ['old']
     assert repaired['provider_execution_repairs'] == [{**packet,'repair_evidence_ref':{'original':'exact evidence'}}]
+
+
+def completed_carry_case(root, monkeypatch):
+    from copy import deepcopy
+    import pandas as pd
+    from quant_research.adapters.storage import RunStore
+    packet, body, state, contexts, gate = repair_case(root, monkeypatch)
+    link = packet['comparison_links'][0]
+    cid = link['old_comparison_id']
+    link.update(new_comparison_id=cid, new_plan_ref=link['old_plan_ref'], failure_ref=None)
+    contexts['new'][2]['comparisons'] = deepcopy(contexts['old'][2]['comparisons'])
+    identity = {'capital': 50000}; aid = canonical_hash(identity)
+    account = {'account_id': aid, 'identity': identity}
+    account_root = root/'original-books'
+    store = RunStore(account_root)
+    store.save_account(aid, {'daily_equity': pd.DataFrame({'nav': [50000., 50100.]})}, identity, {'status': 'passed'})
+    plan = read_json(link['old_plan_ref']['path']); plan_id = canonical_hash(plan)
+    workload = saved(root, 'carry-workload', {'plan_id': plan_id, 'item_id': 'strategy-03',
+        'native_accounts': {'candidate': account}, 'base_accounts': {}})
+    spec = {'comparison_id': cid, 'campaign_id': plan_id, 'item_id': 'strategy-03',
+            'workload_ref': workload, 'account_root': str(account_root), 'required_tables': ['daily_equity']}
+    delivery = {'comparison_id': cid, 'status': 'completed',
+                'result_ref': saved(root, 'old-success', {'status': 'completed'}),
+                'economic_review_ref': saved(root, 'old-economic-review', {'complete': True,
+                    'account_refs': [b.reference(store.root/'accounts'/aid/'manifest.json')]})}
+    body.update(comparisons=[spec], deliveries=[delivery])
+    carry = saved(root, 'completed-carry', {'schema': 'native_completed_binding_carry_v1', 'author': '/root',
+        'old_binding_ref': 'old', 'new_binding_ref': 'new', 'comparison_id': cid,
+        'workload_ref': workload, 'delivery': delivery})
+    packet.update(schema='native_provider_execution_repair_v3', resume_refs={},
+                  completed_carry_refs={cid: carry}, unsubmitted_repair_refs={})
+    return packet, body, state, contexts, gate, store, aid
+
+
+def test_completed_binding_carry_reads_all_original_books_and_never_replays(tmp_path, monkeypatch):
+    packet, body, state, contexts, gate, store, aid = completed_carry_case(tmp_path, monkeypatch)
+    before = (store.root/'accounts'/aid/'manifest.json').read_bytes()
+    b.repair_binding('old', 'new', body, state, tmp_path, saved(tmp_path, 'carry-packet', packet))
+    assert (store.root/'accounts'/aid/'manifest.json').read_bytes() == before
+    assert gate.check(state['lane'], 'compute')['successful_cells'] == 2
+    body.update(provider_execution_ref='new', provider_execution_repairs=[packet])
+    with pytest.raises(EvidenceError, match='cannot open another delivery'):
+        b.start_delivery(body, {}, tmp_path, body['comparisons'][0])
+    with pytest.raises(EvidenceError, match='cannot dispatch accounts'):
+        b.campaign_accounts(body, {}, tmp_path, body['comparisons'][0]['comparison_id'], {}, None, tmp_path, account_cache=None)
+
+
+@pytest.mark.parametrize('fault', ['review', 'books', 'job', 'mode_overlap'])
+def test_completed_carry_rejects_missing_review_corruption_or_rewrite(tmp_path, monkeypatch, fault):
+    packet, body, state, contexts, gate, store, aid = completed_carry_case(tmp_path, monkeypatch)
+    if fault == 'review':
+        body['deliveries'][0]['economic_review_ref'] = None
+    elif fault == 'books':
+        path = store.root/'accounts'/aid/'daily_equity.parquet'
+        path.write_bytes(path.read_bytes()+b'corrupted')
+    elif fault == 'job':
+        inventory = next(iter(contexts['new'][2]['comparisons'].values()))
+        job = read_json(inventory['jobs']['candidate']['path']); job['job_id'] = 'would-replay'
+        inventory['jobs']['candidate'] = saved(tmp_path, 'rewritten-job', job)
+    else:
+        packet['resume_refs'] = dict(packet['completed_carry_refs'])
+    with pytest.raises(EvidenceError):
+        b.repair_binding('old', 'new', body, state, tmp_path, saved(tmp_path, 'bad-carry-packet', packet))
+
+
+def unsubmitted_case(root, monkeypatch):
+    packet, body, state, contexts, gate = repair_case(root, monkeypatch)
+    link = packet['comparison_links'][0]; old_id, new_id = link['old_comparison_id'], link['new_comparison_id']
+    for which in ('old', 'new'):
+        inventory = next(iter(contexts[which][2]['comparisons'].values()))
+        job = read_json(inventory['jobs']['candidate']['path']); job['model_key'] = 'native'
+        inventory['jobs']['candidate'] = saved(root, which+'-unsubmitted-job', job)
+    old_jobs = contexts['old'][2]['comparisons'][old_id]
+    job_ref = old_jobs['jobs']['candidate']; job = read_json(job_ref['path'])
+    spec = body['comparisons'][0]
+    spec.update(account_root=str(root/'never-created-accounts'), result_path=str(root/'never-created-result.json'))
+    worker = Path(contexts['old'][1].envelope['output_root'])/job['job_id']
+    failure = saved(root, 'user-interruption', {'schema': 'Root_original_user_interruption_recovery_fact_v1',
+        'author': '/root', 'status': 'blocked', 'delivery_comparison_id': old_id,
+        'workload_ref': spec['workload_ref'], 'original_binding_ref': 'old',
+        'new_account_manifests_found': 0, 'new_financial_calls': 0, 'automatic_retry': False,
+        'original_worker_roots': [{'job_ref': job_ref, 'job_id': job['job_id'],
+                                   'original_worker_root': str(worker), 'exists': False}]})
+    link['failure_ref'] = failure; body['deliveries'][0]['result_ref'] = failure
+    proof = saved(root, 'unsubmitted-successor', {'schema': 'native_unsubmitted_interruption_successor_v1',
+        'author': '/root', 'old_binding_ref': 'old', 'new_binding_ref': 'new',
+        'old_comparison_id': old_id, 'new_comparison_id': new_id, 'failure_ref': failure})
+    packet.update(schema='native_provider_execution_repair_v3', resume_refs={},
+                  completed_carry_refs={}, unsubmitted_repair_refs={new_id: proof})
+    return packet, body, state, contexts, gate, worker
+
+
+def test_closed_user_interruption_can_resume_only_with_no_original_submission(tmp_path, monkeypatch):
+    packet, body, state, contexts, gate, worker = unsubmitted_case(tmp_path, monkeypatch)
+    b.repair_binding('old', 'new', body, state, tmp_path, saved(tmp_path, 'unsubmitted-packet', packet))
+    worker.mkdir(parents=True)
+    with pytest.raises(EvidenceError, match='worker output'):
+        b.repair_binding('old', 'new', body, state, tmp_path, saved(tmp_path, 'worker-exists-packet', packet))
+
+
+def test_unsubmitted_repair_rejects_a_reserved_job_even_without_output(tmp_path, monkeypatch):
+    packet, body, state, contexts, gate, worker = unsubmitted_case(tmp_path, monkeypatch)
+    link = packet['comparison_links'][0]; original = contexts['old'][2]['comparisons'][link['old_comparison_id']]
+    job = read_json(original['jobs']['candidate']['path'])
+    gate.reserve(state['lane'], 'compute', job['job_id'], 'b'*64, cell_id='new-observed-reservation', pilot=True)
+    with pytest.raises(EvidenceError, match='Gate records this job'):
+        b._unsubmitted_repair(packet['unsubmitted_repair_refs'][link['new_comparison_id']], link,
+            body['comparisons'][0], body, tmp_path, 'old', 'new', contexts['old'][1], original)

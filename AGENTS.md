@@ -1,6 +1,6 @@
 # Quant Research 工作契约
 
-本文件只存稳定约束，不追加进度前缀。最新工程任务是 [Round12](docs/research-efficiency-round12-requirements.md)：正式原生回测暂停，先实现流程优化和同输入A/B；测试不构成正式PUBLIC或完成格。当前进度只读 [状态投影](reports/native-period-status.json)，历史见 [归档索引](docs/history/pre-round12.references.json)。
+本文件只存稳定约束，不追加进度前缀。用户已授权按 [Round12](docs/research-efficiency-round12-requirements.md) 优化流程继续全部剩余原生任务：先完成当前版本必要接入与中断核查，再按通过的模型扩量；工程测试不构成正式PUBLIC或完成格。当前进度只读 [状态投影](reports/native-period-status.json)，历史见 [归档索引](docs/history/pre-round12.references.json)。
 
 用户明确：不开subagent；Root执行、经济分析及对账，最多3个Python worker，一个main工作区。不要伪造独立审阅，历史Agent材料按原事实保留。Backtesting/imported75延后；原生480定义/3840格及全部原STOP不缩范围。
 
