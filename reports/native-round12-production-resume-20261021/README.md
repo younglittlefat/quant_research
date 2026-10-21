@@ -1,5 +1,13 @@
 # Round12优化流程生产接续
 
+2026-10-21 后续实际接续：AER244 五定义的只读完整 NI 准备 85.755295 秒；原来源继承及当前185实际 Pure 重准备 141.163775 秒（阶段142.578844秒、含Root等待外174.640529秒），资金及覆盖新增0。三来源身份及八个必要载体与原已采用2024来源相同，只继承保留输入及覆盖；新派生信号来自原函数，不继承旧信号、不增加PIT或开盘容量资格。AER244-05已闭合，本批只追加01至04，禁止重复派发05。
+
+四格绑定复用原Core、性能组和基准，旧job逐引用保留。第一次管道阶段名配置错误在业务前STOP；第二次已由原API写入绑定，在Root新代码不对称的后置dict比较处STOP。原失败和501.848643秒外钟保留。Root随后只读核验：剥离此次API唯一新增的provider绑定与历史末项后，整个原metadata body SHA exact；Source、ledger、run/start、比较/交付不变。仅封保存尾28.854399秒，不重调prepare_session、不重发账户。94件NAS归档169.403018秒、封尾5件10.261671秒，原件、编号和CAS均保留；共享准备偏长，未声称提速。
+
+新版N与PUBLIC只适配原183或同运行时185 Pure及真实Root单人首格seal，拒绝伪造Agent字段；新依赖的validator SHA由原acceptance绑定。原numeric、M准备和七账函数AST exact，旧实际05的9 NI/12角色/63表全部数值及schema exact；四个错误元数据反例被拒绝，有限N21.320091秒、PUBLIC元数据1.017496秒（全验证24.447261秒），未重绑PUBLIC或重算Base。两原stage均经真实版本漂移STOP、证据recover，旧正常/失败/基准及journal/index前缀保持；仅重开有限试点，非整PUBLIC或全流程提速证明。
+
+AER244-01已启动原正常整格钟及实际owner66980的M前准备；累计仍2103/3840、余1737，正常整格完成仍0/5。M冻结入口、Root完整NI读取签名、N请求和PUBLIC请求已参数化；后续必须先闭合01及完整经济复盘，再派发后格。全程无新subagent，worker最多3；股票wholeBase、趋势Gap/prelisting、资本/来源/统计及原STOP继续保留。当前原件见下方索引的`current_AER244_shared_preparation`，上面的共享准备与失败不冒作普通格或独立经济采用。
+
 用户已授权继续全部剩余原生格；Root执行、经济分析及typed对账，不启动subagent，最多3个Python worker，一个main工作区。全部大产物直NAS，无C/D磁盘scratch或本地回退，Backtesting/imported75延后。进度唯一投影见 [状态](../native-period-status.json)，不是全局fresh。
 
 AER24305原owner62456中断已实际核查：原运行目录无账户、三个原worker输出目录均未创建、compute三组各4成功且无新reserve，缓存仅3个既有真Base。原正式record_deliveries补记blocked/unknown，PUBLIC完成格0；两个原悬挂时钟已关闭为失败并保留原STOP/计数/基准。原M API已开始、原退出时间未知，未冒称成功或重放。该纯恢复外钟85.800155秒、CPU31.828125秒。
