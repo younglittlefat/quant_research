@@ -129,6 +129,7 @@ def run(args):
     observation = {"schema": "performance_gate_observation_v1", **reservation, "stage": STAGE,
         "entry_version": version, "status": status, "wall_seconds": elapsed,
         "correctness_passed": status == "completed", "observation_complete": True,
+        "failure_code": None if status == "completed" else "original_stage_or_workflow_failure",
         "result_ref": proof_ref, "started_UTC": begin["started_UTC"], "finished_UTC": datetime.now(timezone.utc).isoformat(),
         "all_preparation_wait_failures_and_repairs_included": True, "CPU_seconds": None, "human_seconds": None}
     observation_ref = save(root / "observation.json", observation)

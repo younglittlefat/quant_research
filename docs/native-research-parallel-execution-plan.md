@@ -1,3 +1,5 @@
+2026-10-21 主Agent solo真实试点更新：AER24304原M1/N1/PUBLIC1及Root本人完整typed/六字段/最终采用、原NAS齐；24303旧尾部已采用且不重账。有限关联2102/3840、余1738（AER1241/FIRE333/趋势316/股票84/FSTA128；余431/1243/28/36/0），非全局fresh。用户明确不开subagent；Root执行/对账/经济复核，Python worker最多3。首格原pre-M hour STOP、私有状态枚举及整格计时器缺failure_code原件保留，资金正确；全部准备/等待/修复整钟3178.311070秒，正常整格基准0/5，尚未扩量或证明提速。计时器仅补原Gate要求字段，完整逆差分及正常/失败原API有限验证通过，原同组失败1/基准NULL/旧事件前缀保持，recover仅重开有限试点，不绕原STOP。原计算/N/PUBLIC性能门独立保持，Source184/ledger3006/fullstate/run-start不变，AER1378comparisons/3623deliveries，PUBLIC新钱0。所有大材料直NAS无D fallback；股票whole dailyBase/趋势Gap等未闭门保持，仅原生480定义3840格，Backtesting/imported75延后。动态记录见reports/native-solo-fullflow-pilot-20261021/。下文均为原时点记录保留。
+
 # 2026-10-21 最新执行授权：全程主Agent，真实闭合试点后按组扩量
 
 用户已明确要求全程不启动subagent，包括新增经济复核。由Root本人先读完整原账/NI/数值，再作完整经济分析、typed对账和最终采用；如实标记root_solo_user_authorized、independent_reviewer=false。旧已产生的独立材料按历史事实保存，不能把Root材料命名或声明为新独立Agent审阅。本节取代下文保留独立Agent的计划；原金融/来源/资格/科学/进程/性能STOP保持。
