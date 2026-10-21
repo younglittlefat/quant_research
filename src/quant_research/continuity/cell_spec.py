@@ -79,6 +79,11 @@ def load_spec(ref):
                     need(rule['span'].split('.')[0] in TOP_LEVEL, 'invalid observer span')
                     if 'begin_phase' in rule:
                         need(rule['begin_phase'] in TOP_LEVEL, 'invalid observer phase')
+                    if 'returned_function' in rule:
+                        target = rule['returned_function']
+                        pinned(target['module_ref'])
+                        need(type(target['function']) is str and target['function'].isidentifier(), 'invalid observed factory function')
+                        need(target['span'].split('.')[0] in TOP_LEVEL, 'invalid observed factory span')
             need(type(stage.get('accepted_status')) is str, 'original success status must be explicit')
     # Reject numpy/time/path serialization errors before any legacy callable.
     json.dumps(json_value(value), allow_nan=False)

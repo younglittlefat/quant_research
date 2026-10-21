@@ -59,22 +59,27 @@ def test_open_or_duplicate_event_cannot_close_cell(directory):
 
 def test_observer_keeps_original_return_failure_and_profiler(directory):
     timer = clock.CellClock('fixture', directory)
-
-    def function(fail=False):
-        if fail:
-            raise LookupError('original failure')
-        return {'unchanged': [1, None]}
-
-    rule = {'path': __file__, 'function': 'function', 'span': 'public.session_materialize',
+    import importlib.util
+    fixture = directory/'observe_fixture.py'
+    fixture.write_text("O = 'before'\ndef function(fail=False):\n"
+                       "    if fail: raise LookupError('original failure')\n"
+                       "    return {'unchanged': [1, None], 'O': O}\n", 'utf-8')
+    module_spec = importlib.util.spec_from_file_location('clock_boundary_fixture', fixture)
+    module = importlib.util.module_from_spec(module_spec)
+    rule = {'path': str(fixture), 'function': 'function', 'span': 'public.session_materialize',
             'counter': 'session_materializations'}
     with timer.observe([rule], collect_calls=True):
-        assert function() == {'unchanged': [1, None]}
+        module_spec.loader.exec_module(module)
+        assert module.function.__globals__ is vars(module)
+        module.O = 'after'
+        assert module.function() == {'unchanged': [1, None], 'O': 'after'}
         with pytest.raises(LookupError, match='original failure'):
-            function(True)
+            module.function(True)
     assert sys.getprofile() is None
     starts = [row for row in clock.events(directory) if row['event'] == 'start']
     assert len(starts) == 2
     assert all(row['counters']['session_materializations'] == 1 for row in starts)
+    assert not hasattr(module.function, '__wrapped__')
     existing = lambda *args: None
     try:
         sys.setprofile(existing)
@@ -98,3 +103,31 @@ def test_cli_explicit_end_and_unknown_span(directory):
         clock.dispatch(args)
     with pytest.raises(Exception, match='unknown observation span'):
         clock.CellClock('fixture', directory).start('invalid')
+
+
+def test_observed_factory_and_method_keep_globals_descriptors_and_restore(directory):
+    import importlib.util
+    fixture = directory/'factory_fixture.py'
+    fixture.write_text("O = 7\ndef numeric(value): return value + O\n"
+                       "def factory(): return numeric\n"
+                       "class Reader:\n"
+                       "    def read(self, value): return value + O\n"
+                       "    @staticmethod\n"
+                       "    def static(value): return value + O\n", 'utf-8')
+    description = importlib.util.spec_from_file_location('clock_factory_fixture', fixture)
+    module = importlib.util.module_from_spec(description)
+    timer = clock.CellClock('fixture', directory)
+    rules = [{'path': str(fixture), 'function': 'factory', 'span': 'n.factory',
+              'returned_function': {'path': str(fixture), 'function': 'numeric', 'span': 'n.numeric'}},
+             {'path': str(fixture), 'function': 'read', 'span': 'n.readback'},
+             {'path': str(fixture), 'function': 'static', 'span': 'n.readback'}]
+    with timer.observe(rules):
+        description.loader.exec_module(module)
+        numeric = module.factory()
+        assert numeric.__globals__ is module.Reader.read.__globals__ is vars(module)
+        assert numeric(2) == module.Reader().read(2) == module.Reader.static(2) == 9
+        assert sys.getprofile() is None and sys.gettrace() is None
+    assert not hasattr(module.factory, '__wrapped__')
+    assert not hasattr(module.Reader.read, '__wrapped__')
+    starts = [row for row in clock.events(directory) if row['event'] == 'start']
+    assert sorted(row['name'] for row in starts) == ['n.factory', 'n.numeric', 'n.readback', 'n.readback']

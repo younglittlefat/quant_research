@@ -224,6 +224,8 @@ def clock_arm(protocol, arm, output):
     rules = [{**row, 'path': row['module_ref']['path']} for row in protocol['rules']]
     for row in protocol['rules']:
         read_path(row['module_ref'])
+        if row.get('returned_function'):
+            read_path(row['returned_function']['module_ref'])
     clock_root = output/'clock'
     clock_root.mkdir()
     clock = CellClock('fixture', clock_root)
@@ -233,7 +235,11 @@ def clock_arm(protocol, arm, output):
     no_funds = AssertionError('engineering saved-clock arm cannot replay funds or PUBLIC')
     with patch.object(runner, 'execute_account', side_effect=no_funds), \
          patch.object(runner, 'run_campaign', side_effect=no_funds), \
-         patch.object(session, 'record_deliveries', side_effect=no_funds), observe:
+         patch.object(session, 'record_deliveries', side_effect=no_funds), observe as instrument:
+        if arm == 'B':
+            instrument(reader)
+            instrument(guard_module)
+            guard = guard_module.no_financial_process
         for case, numeric, spec, observed, adapter in inputs:
             numeric_root = output/case['item']
             numeric_root.mkdir()
