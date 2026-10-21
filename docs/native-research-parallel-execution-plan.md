@@ -1,3 +1,65 @@
+# 2026-10-21 实测后的剩余原生研究执行方案
+
+本节是当前方案；以下历史中“三 lane 各一个 writer／三个新 worktree”仍是旧候选，不是采用的派发方式。此次正式回测暂停，完成有限工程 A/B 后先向用户报告。当前 main 单工作区，附属 worktree 0，没有需要合并或删除的活动分支工作区；历史非祖先分支保留。
+
+## 用实测决定分工
+
+本次相同计算池／真实四 provider／相同全表正确性合同下，Root 单独执行与对账的三对交付耗时均低于委托，配对耗时少37.0993%。原14任务的2.40775倍只证明持久计算 worker 优于串行新进程，不能证明 subagent 提速。原始秒数、失败及共同准备成本见 [本次A/B](../reports/native-research-resume-20261020/agent-vs-solo-AB-20261021.md)。
+
+默认由 Root 使用稳定脚本执行、生成结果包与机械对账；不再委托 agent 仅转发命令或重做已冻结的相同汇总。保留原来必须的独立经济复核：Root 本人先读原件并写六字段／MD，独立 Agent 后读证据给完整判断，Root 再读原件 typed 采用；不能拿本次工程 solo 通过取消此要求。最多一个独立委托流，无嵌套；来源研究或代码问题可以交给 agent，但不得与 Root 同时运行回测、不得自审其经济判断。
+
+独立复核只交付稳定的输入 refs、角色／完整NI清单、实际结果／时钟和审阅合同；Agent 先独立形成判断，再核 Root 已先署的结论。指明原件路径、SHA、bytes、首读／完成时间、失败与不确定项。Root 应在通知后直接按合同验收，避免来回转述同一摘要；正文和完整证据直NAS。若改输入／版本／经济范围，停止并重新限定合同，不能复用旧授权。
+
+## 剩余全部 lane 与处理顺序
+
+确认关联2100/3840，剩余1740，非全局fresh。以下是原分母内的有限关联待办，不把来源阻断或无事件剔出分母。
+
+| Lane | 已确认 | 剩余 | 执行方式与首要缺口 |
+| --- | ---: | ---: | --- |
+| AER | 1239 | 433 | 首先只闭合AER24303已成功M/N/PUBLIC的本人最终采用尾部，禁止重算；其余按PeriodAER原完整角色、matched/control/reverse/真实Base接统一Pool。 |
+| FIRE | 333 | 1243 | 占剩余71.44%，作为就绪资金格的主要吞吐队列；保持提款、现金、税、权益和全部控制，原零事件STOP仍待办。 |
+| 趋势 | 316 | 28 | 按原Legacy、HistoricalRecent54、framework／路由／期权模型逐类处理；原趋势20、prelisting／Gap等缺口先补真实证据，不以普通ETF样例代证。 |
+| 股票 | 84 | 36 | StockCommon与StockPeriod／PeriodEMN、whole dailyBase及权益模型分别验收；84关联仍不等于whole dailyBase整体通过，原18子集也不能代表整体。36格来源缺口先解。 |
+| FSTA | 128 | 0 | 无原生待办，不为凑并行度重跑；未来新增定义须单独检验权重及权利模型。 |
+
+AER433中含1格保存结果的行政尾部；若完成其原规则下最终闭合，余下可能需新执行的格为1739，此处不先计完成。先处理已成功结果尾部，随后按原研究优先级选择就绪FIRE／AER格；来源受阻的股票和趋势可安排只读准备。不能把来源未齐、真实Base未通过、原无事件scope改成已完成，也不自动开始Backtesting/imported75。
+
+## 固定执行流程，避免逐格造脚本
+
+1. **资金前准备一次。** 读取当前待办／源文件和真实provider，校验路径、三键ref、角色映射、完整NI、成本／延迟／权益／会话与原Base lineage。用共享的原M/N/PUBLIC入口和每格typed输入配置，不为每格复制一套helper、版本号和八份重复说明。静态预检不能代替临近实际执行的鲜CP／进程／时效门。
+2. **统一Pool，Root唯一writer。** 全机该研究最多一个活动Pool、总worker≤3，使用各模型实际验收的并发数；不设三个lane各自三个worker，不建立三个常驻writer/worktree。一个已准入候选的全部必要方向可复用同一Pool；FIRE多方向有原14任务粒度证据，AER只有三job时不冒称观察到14job的复用收益。跨候选持久池／预跑下一候选资金仍待原合同与耗时验证。
+3. **成功M→完整结果→保存N。** 先读全NI、审计、全部表／metadata，再按原门进入N；缓存和已有Base只能按原完整NI／SHA合同读回。若M/N已成功而导出、引用或计数失败，从原manifest／原审计／全部表恢复，不重放成功账修行政错误，不用新建Python对象假装具备旧运行时临时audit状态。
+4. **Root先署→独立复核→Root采用。** 每格保留原先后顺序和完整字段。脚本生成可读的typed财务包和ref索引供本人读，不替本人决策／署名；只核指定包，不反复导出整个全局metadata。新来源准备可以在只读审阅等待时进行，但不并行资金执行。
+5. **原PUBLIC→NAS闭合→记进度。** 原绑定函数、fresh CP/hour／该lane原有时效与末状态检查保持。PUBLIC已成功但末态失败，只按原保存恢复合同补尾，不二次绑定。必要时先查保存journal／index确认结果。Root最终采用、原公开与NAS回读齐后才增格。
+6. **一次归档核验复用明确receipt。** 不可变成员按精确原path/SHA/bytes归档、回读并记录 receipt；同一冻结包后续引用该receipt，避免无变更重复扫上百文件。成员变更、后置stdio、范围变化或原合同要求鲜读时另核，不能复用过期receipt；所有大账、Source、数值、正文、日志直NAS，无D回退。
+7. **简化日常记录。** 每格只追加一行状态／时钟及NAS refs；协议变化才更新需求／入口文档，按已验证批次commit。保留原六字段／独立审阅／本人采用及全部历史，不把所有前文再复制到每个文件。小配置留Git，大正文和原证据留NAS。
+
+## 各执行模型的正确性边界
+
+PeriodAER保持普通／成本／T+2、原匹配控制、反向、真实Base、现金与实际仓位。PeriodFIRE、FIRERound6、FIREReference分别保留税、净股息、提款、rights／split／odd lot／carry和原现金基准。StockCommon工程样例通过仅代表该原模型，不能冒StockPeriod、PeriodEMN的whole dailyBase通过；BOARD只按原支持的单lot模型，多lot或不支持税基继续STOP。趋势warm/cold、HistoricalRecent54、framework、期权／路由与deployed-policy Base必须用各自原实现，不用普通ETF替代。
+
+原资本、币种、费用含滑点、partial、权益、缺价持仓、NULL／unknown、原峰DD、末target与实仓分列；事件数不能冒独立样本。周期、功效、CI、多重检验及生产晋升门均保持。性能改动只在受影响的真实模型和必要场景做同输入完整NI／原审计／全部账表exact与保存回读验证，已有未受影响证据按SHA引用，不反复重跑。
+
+## 时间口径与自动阻断
+
+**当前已落地的是原分组性能Gate和本次工程实验门；整格完整闭合速度仍未完成生产验收。** 本次83源码／36生产Gate文件前后同，12组中只有FIRE Native5已有基准，其余11组NULL；无报警不能解释为不退化。限定修复、工程回放或失败恢复不冒正常样本。原三任务1.90354倍、session-local复用22.37%均是组件证据，后者仍未生产采用；不跨Root等待／归档／API缓存live session，不弱化fresh门。
+
+每次真实执行须记录从准备开始到最终采用／NAS闭合的完整外钟，另外列Source/Pure、M/Pool、N、Root初读／先署、Agent、Root采用、PUBLIC、归档、文档Git阶段。派发等待、失败、修复、Guard停等和Root空档都纳入外钟；区间重叠不得简单相加当总时长，CPU／人工未知填NULL，失败不能另开起钟消失。按lane＋执行模型＋角色／场景数量＋period／会话＋实际版本固定可比组，报告正常完整闭合median/p90、失败率和阶段占比，不能按某一个AER推所有lane工期。
+
+原自动Gate保持：同一准入组前五个不同正常成功样本形成固定中位基准；其后每五个正常样本构成互不重叠窗口，连续两窗中位大于原基准1.2倍即阻断。正确性失败或未知结果照原规则即时阻断。禁止新建key/profile、重置首五、丢失败或滚动抬高基准逃门；修复按原recover、完整当前证明和旧历史保全执行。CP10、原hour与AER适用600秒门保持，不新增或偷移FIRE600秒门。
+
+完整研究闭合的对应指标须由上述外钟验证；未收满同组正常样本时只允许原合同授权的有界试点，不承诺全流程倍率或全量吞吐。将整格门扩大到全部外部准备／人工等待尚需接入实际闭合边界并验证，本次不声称已实现。恢复前还须核当前生产Gate真实状态与全部live准入，不能把本文当作recover凭证。
+
+## 已固化的入口、待验项与后续验收顺序
+
+已固化 tools/benchmark_agent_vs_solo.py：同Pool／同输入／同验收、固定AB/BA/AB、原钟及失败保留、源码／生产Gate保护、机器统计；默认STOP。tools/benchmark_agent_vs_solo.ps1统一NAS路径、Python／数值线程和hash seed，支持无执行打印，杜绝此次UNC转义返工，不自动新建attempt／重试。沿用现有Root_protocol_utc.ps1生成六位UTC供协议字段使用，CIM原birth不改；JSON先走原storage.json_value再开文件。正式provider／M/N/PUBLIC主体本次未改，工程入口不获得资金派发权。
+
+待用户决定恢复后，先做AER24303已存尾部闭合并复用原成功证据；再对实际就绪模型执行有界正常试点，计完整外钟，用原Gate积累正常基准。每个新增或变更模型的完整正确性与耗时验证通过才扩大该组；原来源／Base／Gap阻断先修证据，不能靠更多并发解决。若接入共享helper、不可变解码复用或归档receipt复用，先在相同保存输入的工程对照证明全表exact及实际省时，再正式技术续接，原成功账不重放。
+
+当前结论支持先消除重复委托、命令／schema返工和重复归档扫描，保留有证据的计算池；未证明需要独立回测服务。服务化不能缩短Root必需金融判断或原PUBLIC门，另建服务会增加状态、传输和恢复验证成本，当前不实施。剩余各lane的完成时间只在获得各模型完整外钟后按就绪数量×实测耗时估算；受阻数量单列，不许从一次60秒工程任务推算1740格完成日期。
+
+以下是历史时点全文，字节保持；其中旧进度、未完成PUBLIC描述与三writer方案，以本节当前边界为准。
+
 2026-10-21 后续AER24303原PUBLIC owner52504已于04:08:52.998973Z确认exit1：原hour/session通过后，在helper第313行原guard31因新出现且未由Root本人检查的其他项目mxd进程6756/30656/15112等到30秒仍未退出而正确STOP；CP上下文、输出目录、性能register/reserve及原PUBLIC API均未开始，M/N/Source/新钱0。owner外钟191.99736430030316秒、CPU33.65625秒原件保留；不是新增金融失败、正常PUBLIC或性能Gate失败。此前同cefb块有限UTC恢复的Gate时点仍failed3/normal1/recovery3/基准NULL及旧584.556532099843秒pending，原快照前后证明独立保留；本格仍无成功PUBLIC，有限关联2100/3840余1740。Root只会在新owner前本人鲜读CIM及父进程按实际tuple另签新receipt，不热换旧receipt、不改guard、不预先放行未来PID；此段不预授重试或新资金。以下上一WIP时点与全部旧正文原字节保留。
 
 2026-10-21 AER24303原2024仅已存M/N与经济独立复盘继续闭合，当前尚无成功PUBLIC或新增格：Root旧采用缺role_account_ids在原PUBLIC前STOP后，v2只补原12角色→9真实ID，原build_review/verify_review通过并以19件NAS归档，Agent逐原件/编号/CAS核验、Root本人采用；该纯构建外钟274.9526645秒含等待，归档1.7942538秒，业务PUBLIC0。76044原hour/session与CP通过后，Root CP observed_UTC用PowerShell通用o格式输出七位小数，Python3.10原datetime.fromisoformat在原PUBLIC API前ValueError，API0；旧失败外钟230.1024765秒、PUBLIC阶段61.8881174秒含Root等待61.7341303秒，Source184/seq3006及原CP1377比较/3620交付未变。原Gate cefb块保failed3/正常1/恢复2/基准NULL及旧584.556532099843秒pending；Root_protocol_utc.ps1现只给后续Root fresh observed_UTC生成六位UTC，不改CIM进程birth字符串、原解析器或600秒门。39884仅做旧七位阴性/六位阳性及0、600、越界的有限metadata验证，样本0.0035004997625947秒/driver1.2167646秒，三Gate文件原字节同，不算正常样本或完整PUBLIC速度恢复；Root独立采用后83932经原Gate.recover同cefb块、同35f3入口与acceptance只恢复一次，helper1.7070098秒/recover0.2552805秒、外38.2978823秒，post failed3/正常1/恢复3/基准NULL及旧pending保留。新正式PUBLIC须另鲜CP/guard/Root签、原hour及全部绑定/财务/科学门；截至本前缀52504结果尚未形成，仍2100/3840余1740，三任务工程AB中位1.903543577仅有限计算、normal0/未生产采用，新资金暂缓。资本/真Base/全部控制、股票wholeBase、趋势Gap等STOP与Backtesting/imported75延后不变；大材料直NAS、人工时间NULL。以下原WIP及更早全文原字节保留。
