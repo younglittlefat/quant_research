@@ -39,6 +39,11 @@ def _sample():
             "utc": datetime.now(timezone.utc).isoformat(timespec="microseconds")}
 
 
+def whole_boundary():
+    """The whole-workflow driver and spans share the same monotonic sample."""
+    return _sample()
+
+
 class CellClock:
     def __init__(self, cell_id, root):
         self.cell_id = cell_id

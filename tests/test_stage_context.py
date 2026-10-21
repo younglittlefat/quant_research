@@ -79,3 +79,29 @@ def test_frozen_dependency_cannot_change_after_context_construction(tmp_path):
     script.write_text('def archive(): return 2\n', 'utf-8')
     with pytest.raises(Exception, match='changed'):
         ctx.function('archive')
+
+
+def test_stage_scoped_sibling_imports_are_explicit_and_restored(tmp_path, monkeypatch):
+    import sys
+    from quant_research.continuity.models import period_aer
+    (tmp_path/'round13_sibling_fixture.py').write_text('VALUE = 19\n', 'utf-8')
+    spec = context_spec(tmp_path)
+    stage = spec['cells'][0]['stages'][0]
+    stage['python_paths'] = [str(tmp_path)]
+    ctx = StageContext(spec, spec['cells'][0], stage)
+    def imported(context, request):
+        import round13_sibling_fixture
+        assert context is ctx
+        if request.get('fail'):
+            raise LookupError('original error')
+        return {'value': round13_sibling_fixture.VALUE}
+    monkeypatch.setattr(period_aer, 'technical_continue', imported)
+    before = list(sys.path)
+    try:
+        assert ctx.callable()(ctx, {}) == {'value': 19}
+        assert sys.path == before
+        with pytest.raises(LookupError, match='original error'):
+            ctx.callable()(ctx, {'fail': True})
+        assert sys.path == before
+    finally:
+        sys.modules.pop('round13_sibling_fixture', None)

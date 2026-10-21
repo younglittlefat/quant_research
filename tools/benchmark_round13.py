@@ -271,6 +271,137 @@ def clock_arm(protocol, arm, output):
             'boundary': 'Two original saved-N read_original_books calls plus one original full-session materialization; no M, audit, Gate reserve, Central PUBLIC, Root wait or full cell'}
 
 
+def technical_arm(protocol, arm, output):
+    """Real cached seven-step path, ending at a read-only revision barrier.
+
+    Both arms use the original guards, SQL reads, complete representative,
+    archives and NI checks. Only the final ledger write is forbidden. This
+    measures the migrated preparation path, not a completed Source revision.
+    """
+    from contextlib import contextmanager
+    from unittest.mock import patch
+    import importlib.util
+    from quant_research.continuity import session
+    from quant_research.continuity.central_ledger import MySQLResearchLedger
+    from quant_research.continuity.stage_context import StageContext
+    from quant_research.continuity.cell_clock import CellClock
+    from quant_research.continuity.cell_spec import load_spec
+    q = deepcopy(read(protocol['request_template_ref']))
+    q.update(actual_owner_PID=os.getpid(),
+             output_root=str(Path(protocol['working_root'])/(output.parent.name+'-'+output.name)))
+    helper = protocol['legacy_technical_ref'] if arm == 'A' else protocol['model_ref']
+    q['helper_ref'] = helper
+    qref = save(output/'request.json', q)
+    original_scope = session._session_timing_scope
+    reached = []
+
+    class RevisionBarrier(Exception):
+        pass
+
+    def readonly_revision(ledger, payload):
+        assert payload['mandate'] == read(protocol['old_runtime_request_ref'])['mandate']
+        reached.append(payload)
+        raise RevisionBarrier('Engineering barrier: no formal Source revision')
+
+    @contextmanager
+    def fixture_timing(body, path):
+        # Preserve the formal task timer; identical timing-only redirection in
+        # both arms delegates to the unchanged original scope.
+        with original_scope({**body, 'timing_path': str(output/'engineering-task-clock.jsonl')}, path) as timer:
+            yield timer
+
+    clock_root = output/'clock'
+    clock_root.mkdir()
+    clock = CellClock('technical-fixture', clock_root)
+    tick, cpu = time.perf_counter(), time.process_time()
+    with patch.object(MySQLResearchLedger, 'revise', readonly_revision), \
+         patch.object(session, '_session_timing_scope', fixture_timing), clock.span('prep'):
+        try:
+            if arm == 'A':
+                definition = importlib.util.spec_from_file_location('_round13_original_technical', helper['path'])
+                module = importlib.util.module_from_spec(definition)
+                definition.loader.exec_module(module)
+                module.run(qref['path'], qref['sha256'], qref['bytes'])
+            else:
+                spec = deepcopy(read(protocol['context_spec_ref']))
+                stage = spec['cells'][0]['stages'][0]
+                stage.update(module_ref=helper, request_ref=qref)
+                stage['function_ref'].update(function='technical_continue', stage_version=protocol['stage_version'])
+                accepted = load_spec(save(output/'context.json', spec))
+                ctx = StageContext(accepted, accepted['cells'][0], accepted['cells'][0]['stages'][0])
+                ctx.callable()(ctx, q)
+        except RevisionBarrier:
+            pass
+        else:
+            raise AssertionError('Technical arm did not reach the original revision boundary')
+    elapsed, process_cpu = time.perf_counter()-tick, time.process_time()-cpu
+    assert len(reached) == 1
+    generated = Path(q['output_root'])
+    seven = json.loads((generated/'seven-steps-before-revision.json').read_bytes())
+    assert seven['full_original_NI_exact'] and seven['seven_tables_exact'] and seven['financial_replays'] == 0
+    representative = json.loads(Path(seven['representative_ref']['path']).read_bytes())
+    assert representative['account_refs'][0]['reused'] is True and representative['account_refs'][0]['cache_origin'] == 'run'
+    return dict(wall_seconds=elapsed, process_CPU_seconds=process_cpu, original_seven_steps_passed=True,
+        original_NI_and_seven_tables_exact=True, original_manifest=seven['original_manifest'],
+        independent_manifest=seven['independent_manifest'],
+        proposed_mandate_sha256=digest(reached[0]['mandate']),
+        output_root=str(generated), journal_write_seconds=clock.write_seconds,
+        Source_changes=0, financial_calls=0, PUBLIC_calls=0, clock_root=str(clock_root),
+        boundary='Original cached seven-step technical path through the pre-revise barrier; post-revision SQL tail not measured')
+
+
+def whole_clock_arm(protocol, arm, output):
+    """Original closure verification, isolated Gate recorder, no normal credit."""
+    import importlib.util
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from quant_research.adapters import performance_gate
+    helper = protocol['original_clock_ref'] if arm == 'A' else protocol['new_clock_ref']
+    description = importlib.util.spec_from_file_location('_round13_clock_driver', helper['path'])
+    module = importlib.util.module_from_spec(description)
+    description.loader.exec_module(module)
+    q = deepcopy(read(protocol['whole_request_ref']))
+    # The only Gate used here is an in-memory engineering recorder. The real
+    # original closure validator still verifies its immutable saved evidence.
+    acceptance = save(output/'fixture-acceptance.json', dict(entry_version=helper['sha256'], stage='whole_workflow'))
+    q['acceptance_ref'] = acceptance
+    qref = save(output/'fixture-request.json', q)
+    calls = []
+
+    class GateRecorder:
+        def __init__(self, root):
+            assert root == q['gate_root']
+        def register(self, *args, **kwargs):
+            calls.append(dict(operation='register', args=args, kwargs=kwargs))
+            return dict(allowed=True, pilot_only=True)
+        def reserve(self, *args, **kwargs):
+            calls.append(dict(operation='reserve', args=args, kwargs=kwargs))
+            return dict(reservation_id='engineering-only-never-production')
+        def observe(self, reservation, **kwargs):
+            calls.append(dict(operation='observe', reservation=reservation, kwargs=kwargs))
+            return dict(allowed=True, reason=None, block=None)
+
+    clockroot = output/'whole-clock'
+    tick, cpu = time.perf_counter(), time.process_time()
+    with patch.object(performance_gate, 'PerformanceGate', GateRecorder):
+        module.run(SimpleNamespace(phase='begin', root=clockroot, request=Path(qref['path']), proof=None))
+        module.run(SimpleNamespace(phase='finish', root=clockroot, request=None,
+                                   proof=Path(protocol['closure_ref']['path'])))
+    elapsed, process_cpu = time.perf_counter()-tick, time.process_time()-cpu
+    assert [row['operation'] for row in calls] == ['register', 'reserve', 'observe']
+    registration, reservation, observation = calls
+    assert registration['args'][:2] == (q['lane'], q['comparable_key'])
+    assert reservation['args'] == (q['lane'], q['comparable_key'], q['item'], helper['sha256'])
+    assert reservation['kwargs'] == dict(cell_id=q['item'], pilot=True, max_inflight=1)
+    assert observation['kwargs']['status'] == 'completed' and observation['kwargs']['failure_code'] is None
+    assert observation['kwargs']['correctness_passed'] and observation['kwargs']['observation_complete']
+    save(output/'original-Gate-call-protocol.json', calls)
+    return dict(wall_seconds=elapsed, process_CPU_seconds=process_cpu, original_closure_checks_passed=True,
+        original_Gate_protocol_exact=True, formal_Gate_mutations=0, financial_calls=0, PUBLIC_calls=0,
+        observed_fixture_interval_seconds=observation['kwargs']['wall_seconds'],
+        boundary='Driver begin/finish plus original saved normal closure verification; isolated Gate recorder, no financial execution or production sample')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--protocol-ref', type=Path, required=True)
@@ -280,18 +411,22 @@ def main():
     from quant_research.continuity.cell_spec import nas_output
     protocol_ref = json.loads(args.protocol_ref.read_bytes())
     protocol = read(protocol_ref)
-    assert protocol['kind'] in ('spec_preparation', 'clock_observation')
+    assert protocol['kind'] in ('spec_preparation', 'clock_observation', 'technical_preparation', 'whole_clock_driver')
     assert os.environ['PYTHONHASHSEED'] == '20261020'
     assert all(os.environ[key] == '1' for key in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'))
     assert sys.flags.dont_write_bytecode and not sys.flags.optimize
-    required = ('legacy_preparer_ref', 'template_spec_ref', 'binding_result_ref', 'identity_ref') if protocol['kind'] == 'spec_preparation' else ('reader_ref', 'guard_ref', 'compact_body_ref')
+    required = {'spec_preparation': ('legacy_preparer_ref', 'template_spec_ref', 'binding_result_ref', 'identity_ref'),
+                'clock_observation': ('reader_ref', 'guard_ref', 'compact_body_ref'),
+                'technical_preparation': ('legacy_technical_ref', 'model_ref', 'request_template_ref', 'context_spec_ref'),
+                'whole_clock_driver': ('original_clock_ref', 'new_clock_ref', 'whole_request_ref', 'closure_ref')}[protocol['kind']]
     for name in required:
         read_path(protocol[name])
     output = nas_output(args.out)
     output.mkdir(exist_ok=False)
     started = time.perf_counter()
     try:
-        result = (spec_arm if protocol['kind'] == 'spec_preparation' else clock_arm)(protocol, args.arm, output)
+        result = {'spec_preparation': spec_arm, 'clock_observation': clock_arm,
+                  'technical_preparation': technical_arm, 'whole_clock_driver': whole_clock_arm}[protocol['kind']](protocol, args.arm, output)
         validation_tick = time.perf_counter()
         exact = verify_cases(protocol['cases'])
         result.update(status='passed', arm=args.arm, protocol_ref=protocol_ref,

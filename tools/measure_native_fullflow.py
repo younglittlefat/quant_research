@@ -87,6 +87,7 @@ def validate_closure(begin, proof):
 
 def run(args):
     from quant_research.adapters.performance_gate import PerformanceGate
+    from quant_research.continuity.cell_clock import whole_boundary, stage_table
     root = args.root.resolve()
     need(str(root).lower().startswith(str(NAS).lower() + "\\"), "NAS root required; no D fallback")
     version = ref(__file__)["sha256"]
@@ -101,8 +102,10 @@ def run(args):
         acceptance = pinned(q["acceptance_ref"])
         need(acceptance["entry_version"] == version and acceptance["stage"] == STAGE, "Unaccepted workflow clock")
         root.mkdir(parents=True)
+        boundary = whole_boundary()
         begin = {"schema": "native_whole_workflow_begin_v1", "request": q, "request_ref": ref(args.request),
-                 "started_UTC": datetime.now(timezone.utc).isoformat(), "perf_counter": time.perf_counter(),
+                 "started_UTC": boundary["utc"], "perf_counter": boundary["qpc_ns"] / 1e9,
+                 "stage_clock_start_ns": boundary["qpc_ns"],
                  "uptime_seconds": uptime_seconds(),
                  "host": platform.node(), "entry_version": version, "human_seconds": None}
         save(root / "begin.json", begin)
@@ -115,7 +118,8 @@ def run(args):
         return save(root / "reservation.json", reservation)
     begin = read(root / "begin.json")
     need(begin["entry_version"] == version and begin["host"] == platform.node(), "Clock code or host changed")
-    elapsed = time.perf_counter() - begin["perf_counter"]
+    boundary = whole_boundary()
+    elapsed = boundary["qpc_ns"] / 1e9 - begin["perf_counter"]
     uptime = uptime_seconds() - begin["uptime_seconds"]
     need(elapsed > 0 and abs(uptime - elapsed) < 2, "Host reboot or monotonic clock mismatch")
     need(not (root / "observation.json").exists(), "Already closed; preserve original clock")
@@ -123,6 +127,12 @@ def run(args):
     proof_ref = ref(args.proof)
     if args.phase == "finish":
         validate_closure(begin, read(args.proof))
+    table_ref = None
+    if args.phase == "finish" and "stage_clock_start_ns" in begin:
+        table = stage_table(root, start_ns=begin["stage_clock_start_ns"],
+                            end_ns=boundary["qpc_ns"], cell_id=begin["request"]["item"])
+        need(table["absolute_error_seconds"] < 1, "Whole-cell stage table differs")
+        table_ref = save(root / "stage-table.json", table)
     q = begin["request"]
     status = "completed" if args.phase == "finish" else "failed"
     reservation = read(root / "reservation.json")
@@ -132,6 +142,9 @@ def run(args):
         "failure_code": None if status == "completed" else "original_stage_or_workflow_failure",
         "result_ref": proof_ref, "started_UTC": begin["started_UTC"], "finished_UTC": datetime.now(timezone.utc).isoformat(),
         "all_preparation_wait_failures_and_repairs_included": True, "CPU_seconds": None, "human_seconds": None}
+    if table_ref is not None:
+        observation["stage_table_ref"] = table_ref
+        observation["stage_clock_end_ns"] = boundary["qpc_ns"]
     observation_ref = save(root / "observation.json", observation)
     decision = PerformanceGate(q["gate_root"]).observe(reservation, status=status, wall_seconds=elapsed,
         correctness_passed=status == "completed", observation_complete=True, evidence_ref=observation_ref,

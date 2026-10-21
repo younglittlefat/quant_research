@@ -55,6 +55,7 @@ def run_cells(spec_ref, root, *, resume=False):
                     continue
                 result_ref = stage.get('saved_result_ref')
                 started = time.perf_counter()
+                timer = None
                 if result_ref is None:
                     started_marker = cell_root / (stage['name'] + '.started.json')
                     need(not started_marker.exists(),
@@ -118,6 +119,13 @@ def run_cells(spec_ref, root, *, resume=False):
                 record = {'cell_id': cell['cell_id'], 'stage': stage, 'spec_ref': spec_ref,
                           'result_ref': result_ref, 'status': 'passed', 'wall_seconds': time.perf_counter() - started,
                           'observed_UTC': utc_now(), 'restored_saved_result': 'saved_result_ref' in stage}
+                if timer is not None:
+                    # Includes the observer footer and outer span's final write;
+                    # those costs cannot be reported inside their own journal.
+                    record['clock_io'] = {'journal_write_seconds': timer.write_seconds,
+                                          'journal_writes': timer.writes,
+                                          'journal_bytes': timer.bytes_written,
+                                          'Root_owner_PID': os.getpid(), 'clock_root': str(timer.root)}
                 write_json(marker, record)
                 completed.append(record)
         status = 'completed'

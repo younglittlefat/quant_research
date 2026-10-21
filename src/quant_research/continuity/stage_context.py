@@ -77,4 +77,10 @@ class StageContext:
         need(module.STAGE_VERSION == function['stage_version'], 'stage version drift')
         result = getattr(module, function['function'])
         need(callable(result), 'stage function absent')
-        return result
+        # Legacy factories can import a sibling only during the stage call.
+        # The directories are explicit spec data; restore them even on STOP.
+        def invoke(context, request):
+            need(context is self, 'stage context replaced')
+            with self.import_paths(self.stage.get('python_paths', ())):
+                return result(context, request)
+        return invoke
