@@ -11,7 +11,137 @@ import os
 import sys
 import time
 import traceback
-STAGE_VERSION = 1
+STAGE_VERSION = 2
+
+def prepare_runtime_binding(ctx, request):
+    """Reprepare unchanged saved Pure identities and unstarted finite jobs.
+
+    This prepares evidence only. It cannot revise Source, recover a Gate,
+    install a binding, register a comparison, or execute an account.
+    """
+    from quant_research.adapters.storage import Snapshot, write_json
+    from quant_research.continuity.central_ledger import MySQLResearchLedger
+    from quant_research.continuity.contracts import runtime_identity
+    from quant_research.continuity.provider_binding import load_binding
+    from quant_research.continuity import provider_pool
+    from quant_research.core.experiment import canonical_hash
+    from ..cell_spec import nas_output
+    u = ctx.module('utility')
+    read, ref, point = u.read, u.ref, u.point
+    guard = ctx.module('guard')
+    assert ctx.ref('guard')['sha256'] == u.GUARD_SHA
+    guard.configure_inspected_receipt(request['guard_receipt_ref'])
+    guard.no_financial_process()
+    assert request['author'] == '/root' and request['actual_owner_PID'] == os.getpid()
+    assert request['financial_calls_authorized'] is request['automatic_retry'] is False
+    old = read(request['old_binding_result_ref'])
+    technical = read(request['technical_result_ref'])
+    assert technical['status'] == 'passed_original_AER_same_mandate_cached_runtime_only'
+    assert technical['financial_replays'] == technical['new_M_N_PUBLIC'] == 0
+    assert technical['changed_mandate_fields'] == [] and technical['all_seven_original_tables_exact'] is True
+    ledger = MySQLResearchLedger(u.LANE, workspace=ctx.workspace)
+    status, body, before = point(ledger)
+    assert before == technical['after_checkpoint']
+    assert body['provider_execution_ref'] == old['binding_ref']
+    old_binding, old_pool, old_inventory = load_binding(old['binding_ref'], ctx.workspace, lane=u.LANE)
+    pure = read(old['Pure_ref'])
+    authority = read(pure['authority_ref'])
+    original_request = read(authority['requests'][0]['request_ref'])
+    runtime = runtime_identity()
+    assert runtime == technical['current_runtime'] and technical['old_runtime'] == old_pool.core['runtime']
+    assert original_request['runtime'] == technical['old_runtime']
+    output = nas_output(request['output_root'])
+    output.mkdir(exist_ok=False)
+    tick = time.perf_counter()
+
+    def save(name, value):
+        path = output/name
+        assert not path.exists()
+        write_json(path, value)
+        return ref(path)
+
+    bridge = dict(schema='Root_original_AER_runtime_chain_v1', author='/root',
+        status='passed_original_AER_runtime_chain', Source_version=before['Source_version'],
+        before_checkpoint=technical['before_checkpoint'], after_checkpoint=before,
+        old_runtime=original_request['runtime'], current_runtime=runtime,
+        technical_result_ref=request['technical_result_ref'], changed_mandate_fields=[],
+        all_seven_original_tables_exact=True, financial_replays=0, new_research_Source_values=0,
+        new_Pure=0, new_M_N_PUBLIC=0, future_financial_authorized=False, automatic_retry=False)
+    bridge_ref = save('runtime-chain.json', bridge)
+    prepare_cell = ctx.function('prepare_current_cell')
+    remaining = set(request['remaining_items'])
+    assert remaining and remaining <= {c['item'] for c in old['cells']}
+    registered = {c['comparison_id']: c for c in body['comparisons']}
+    assert all(c['comparison_id'] not in registered for c in old['cells'] if c['item'] in remaining)
+    prepared_cells = {}
+    with Snapshot.reuse_scope():
+        for row in pure['rows']:
+            prepared = prepare_cell(ledger, status, body, pure, row['item'], ctx.ref('selector'), runtime_bridge_ref=bridge_ref)
+            assert prepared['native'] == row['execution_native_full_NI']
+            assert prepared['base'] == {v['role']: v['actual_execution_Base'] for v in row['true_Base']}
+            if row['item'] in remaining:
+                prepared_cells[row['item']] = prepared
+    same_pure = deepcopy(pure)
+    same_pure.update(Source_version=before['Source_version'], UTC=datetime.now(timezone.utc).isoformat(),
+                     same_current_runtime_full_NI_repreparation_exact=True,
+                     technical_runtime_repreparation_ref=bridge_ref)
+    # Complete financial rows, source definitions, original authorizations and
+    # receipts remain byte-for-byte JSON values; only technical metadata moves.
+    assert same_pure['rows'] == pure['rows']
+    pure_ref = save('same-financial-Pure-current-runtime.json', same_pure)
+    inventory = deepcopy(old_inventory)
+    authorizations = deepcopy(old_pool.envelope['authorizations'])
+    cells, links = deepcopy(old['cells']), []
+    for cell in cells:
+        old_id, old_plan_ref = cell['comparison_id'], cell['plan_ref']
+        if cell['item'] in remaining:
+            prepared = prepared_cells[cell['item']]
+            plan, new_id = u.plan_preview(ledger, prepared, read(cell['feasibility_ref']))
+            old_plan = read(old_plan_ref)
+            for excluded, left, right in [({'code_files', 'delivery_contract'}, plan, old_plan),
+                    ({'version'}, plan['delivery_contract'], old_plan['delivery_contract'])]:
+                assert canonical_hash({k:v for k,v in left.items() if k not in excluded}) == canonical_hash({k:v for k,v in right.items() if k not in excluded})
+            cell['comparison_id'] = new_id
+            cell['plan_ref'] = save(cell['item']+'-plan.json', plan)
+            entry = inventory['comparisons'].pop(old_id)
+            for role, job_ref in entry['jobs'].items():
+                original_job = read(job_ref)
+                job = deepcopy(original_job)
+                job['request']['runtime'] = runtime
+                job['job_id'] += 'Round13Source'+str(before['Source_version'])
+                job['financial_contract_sha256'] = canonical_hash(provider_pool._contract(job))
+                graph = {}
+                for path, sha in provider_pool._nested_refs(provider_pool._contract(job)):
+                    actual = ref(path)
+                    assert actual['sha256'] == sha
+                    graph[(str(Path(path).absolute()).casefold(), sha)] = dict(path=path, sha256=sha, bytes=actual['bytes'])
+                job['input_refs'] = list(graph.values())
+                assert canonical_hash(provider_pool._resume_financial_projection(original_job)) == canonical_hash(provider_pool._resume_financial_projection(job))
+                entry['jobs'][role] = save(job['job_id']+'.json', job)
+                auth = authorizations[job['model_key']]
+                for key in auth:
+                    if job[key] not in auth[key]:
+                        auth[key].append(job[key])
+            inventory['comparisons'][new_id] = entry
+            cell.update(aliases=prepared['aliases'], native=prepared['native'], true_Base=prepared['base'])
+        links.append(dict(old_comparison_id=old_id, new_comparison_id=cell['comparison_id'],
+                          old_plan_ref=old_plan_ref, new_plan_ref=cell['plan_ref'], failure_ref=None))
+    core = {**deepcopy(old_pool.core), 'runtime': runtime}
+    assert {k:v for k,v in core.items() if k != 'runtime'} == {k:v for k,v in old_pool.core.items() if k != 'runtime'}
+    result = dict(status='passed_original_full_NI_and_plan_runtime_only_preparation',
+        author='/root', before_checkpoint=before, old_binding_result_ref=request['old_binding_result_ref'],
+        original_binding_ref=old['binding_ref'], old_inventory_ref=old['jobs_ref'],
+        Pure_ref=pure_ref, previous_Pure_ref=old['Pure_ref'], runtime_chain_ref=bridge_ref,
+        new_inventory_ref=save('jobs-inventory.json', inventory),
+        new_execution_ref=save('execution-core.json', core), authorizations=authorizations,
+        original_cells=old['cells'], cells=cells, comparison_links=links,
+        complete_Pure_financial_rows_exact=True, remaining_items=sorted(remaining),
+        financial_calls=0, normal_samples=0, new_subagents=0,
+        wall_seconds=time.perf_counter()-tick)
+    guard.no_financial_process()
+    assert point(ledger) == (status, body, before)
+    save('preparation.json', result)
+    return result
 
 def prepare_spec(ctx, request):
     """Freeze one M request with current injected identities; never signs it."""

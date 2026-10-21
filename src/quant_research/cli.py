@@ -3,13 +3,19 @@ from pathlib import Path
 import json
 import sys
 import uuid
-from .adapters.storage import write_json,read_json
-from .lanes.adapters import REGISTRY,Context,designs_for
-from .runner import run_campaign
 
 
 def main():
     if hasattr(sys.stdout,'reconfigure'):sys.stdout.reconfigure(encoding='utf-8')
+    if sys.argv[1:3] == ['cells', 'clock']:
+        from .continuity.cell_clock import configure as configure_clock, dispatch as dispatch_clock
+        clock_parser = argparse.ArgumentParser(description='Append a NAS cell timing observation')
+        configure_clock(clock_parser)
+        print(json.dumps(dispatch_clock(clock_parser.parse_args(sys.argv[3:])), ensure_ascii=False))
+        return
+    from .adapters.storage import write_json,read_json
+    from .lanes.adapters import REGISTRY,Context,designs_for
+    from .runner import run_campaign
     p=argparse.ArgumentParser(description='Frozen, native-account quantitative research')
     p.add_argument('--offline',action='store_true',help='Explicit frozen projection; never a formal shared research authority')
     sub=p.add_subparsers(dest='command',required=True)

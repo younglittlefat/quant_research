@@ -14,7 +14,18 @@ import sys
 import time
 import uuid
 
-from .cell_spec import nas_output, need
+
+def need(ok, message):
+    if not ok:
+        raise ValueError('cell_clock: ' + message)
+
+
+def nas_output(root):
+    # Clock CLI must not import the financial stack merely to append an event.
+    from ..core.nas_paths import resolved_nas_unc
+    root = Path(root)
+    need(resolved_nas_unc(root) is not None, 'clock must reside on NAS; no local fallback')
+    return root
 
 TOP_LEVEL = ("prep", "root_m_sign", "m", "n", "root_review", "public",
              "final_closure", "bookkeeping")
@@ -79,99 +90,118 @@ class CellClock:
 
     @contextmanager
     def observe(self, rules, *, collect_calls=False):
-        """Observe pinned functions without replacing them or touching their code.
+        """Trace only selected Python call/return boundaries, with no line events.
 
-        Rules are explicit {path, function, span, counter?} supplied by spec.
-        Events are buffered during the stage and durably appended on exit.
-        This hook does not read arguments, change returns, or suppress failures.
+        Unselected calls return immediately; native C calls are not profiled.
+        The only wrapped builtin is input, to time the unchanged Root wait.
+        All original arguments, return values, exceptions and code objects stay
+        intact. Dispatch overhead is measured by same-input engineering A/B.
         """
-        need(sys.getprofile() is None, "existing profiler must not be replaced")
-        lookup = {(os.path.normcase(os.path.abspath(r["path"])), r["function"]): r for r in rules}
-        input_rules = {os.path.normcase(os.path.abspath(r['path'])): r for r in rules
-                       if r.get('c_function') == 'input'}
-        resolved, pending, records, calls = {}, {}, [], {}
+        import builtins
+        need(sys.getprofile() is None and sys.gettrace() is None,
+             'existing profiler or tracer must not be replaced')
+        lookup = {(os.path.normcase(os.path.abspath(r['path'])), r['function']): r
+                  for r in rules if not r.get('c_function')}
+        input_rules = {os.path.normcase(os.path.abspath(r['path'])): r
+                       for r in rules if r.get('c_function') == 'input'}
+        resolved, code_references, pending, records, calls = {}, {}, {}, [], {}
         phases = []
         current_phase = None
         hook_ns = 0
+        missing = object()
+        original_input = builtins.input
 
-        def hook(frame, event, arg):
-            nonlocal hook_ns, current_phase
+        def end_record(first):
+            return {'event': 'end', 'id': first['id'], 'name': first['name'],
+                    'status': 'returned_or_unwound', 'counters': {}, **_sample()}
+
+        def returned(frame, event, arg):
+            nonlocal hook_ns
+            if event == 'return':
+                tick = time.perf_counter_ns()
+                first = pending.pop(id(frame), None)
+                if first is not None:
+                    records.append(end_record(first))
+                hook_ns += time.perf_counter_ns()-tick
+            return returned
+
+        def entered(frame, event, arg):
+            nonlocal current_phase, hook_ns
+            if event != 'call':
+                return None
+            code = frame.f_code
+            key = id(code)
+            if collect_calls:
+                calls[key] = calls.get(key, 0) + 1
+            rule = resolved.get(key, missing)
+            if rule is missing:
+                rule = lookup.get((os.path.normcase(os.path.abspath(code.co_filename)), code.co_name))
+                # Keep a reference so a dynamically compiled code object's id
+                # cannot be reused while this observation is active.
+                code_references[key] = code
+                resolved[key] = rule
+            if rule is None:
+                return None
             tick = time.perf_counter_ns()
+            if rule.get('begin_phase'):
+                current_phase = rule['begin_phase']
+                phases.append({'event': 'start', 'id': uuid.uuid4().hex,
+                               'name': current_phase, 'counters': {}, **_sample()})
+            name = rule['span']
+            if rule.get('phase_relative') and current_phase:
+                name = current_phase + '.' + name.split('.', 1)[1]
+            first = {'event': 'start', 'id': uuid.uuid4().hex, 'name': name,
+                     'counters': {rule['counter']: 1} if rule.get('counter') else {}, **_sample()}
+            if rule.get('count_comparisons'):
+                body = frame.f_locals.get('body')
+                if isinstance(body, dict) and isinstance(body.get('comparisons'), list):
+                    first['counters'].update(materialized_comparisons=len(body['comparisons']),
+                                             whole_task_materializations=int(len(body['comparisons']) > 1))
+            records.append(first)
+            pending[id(frame)] = first
+            frame.f_trace_lines = False
+            frame.f_trace_opcodes = False
+            hook_ns += time.perf_counter_ns()-tick
+            return returned
+
+        def observed_input(*args, **kwargs):
+            caller = sys._getframe(1)
+            rule = input_rules.get(os.path.normcase(os.path.abspath(caller.f_code.co_filename)))
+            if rule is None:
+                return original_input(*args, **kwargs)
+            first = {'event': 'start', 'id': uuid.uuid4().hex, 'name': rule['span'],
+                     'counters': {}, **_sample()}
+            records.append(first)
             try:
-                if event in ('c_call', 'c_return', 'c_exception'):
-                    if getattr(arg, '__name__', None) != 'input':
-                        return
-                    rule = input_rules.get(os.path.normcase(os.path.abspath(frame.f_code.co_filename)))
-                    if rule is None:
-                        return
-                    key = ('input', id(frame))
-                    if event == 'c_call':
-                        row = {"event": "start", "id": uuid.uuid4().hex, "name": rule['span'],
-                               "counters": {}, **_sample()}
-                        pending[key] = row
-                        records.append(row)
-                    elif key in pending:
-                        row = pending.pop(key)
-                        records.append({"event": "end", "id": row['id'], "name": row['name'],
-                                        "status": 'returned_or_unwound', "counters": {}, **_sample()})
-                    return
-                if event not in ("call", "return"):
-                    return
-                code = frame.f_code
-                if code not in resolved:
-                    key = (os.path.normcase(os.path.abspath(code.co_filename)), code.co_name)
-                    resolved[code] = lookup.get(key)
-                rule = resolved[code]
-                if event == "call":
-                    if collect_calls:
-                        key = (code.co_filename, code.co_name, code.co_firstlineno)
-                        calls[key] = calls.get(key, 0) + 1
-                    if rule is not None:
-                        if rule.get("begin_phase"):
-                            current_phase = rule['begin_phase']
-                            phases.append({"event": "start", "id": uuid.uuid4().hex,
-                                           "name": rule["begin_phase"], "counters": {}, **_sample()})
-                        row = {"event": "start", "id": uuid.uuid4().hex,
-                               "name": rule["span"], "counters": {rule["counter"]: 1} if rule.get("counter") else {},
-                               **_sample()}
-                        if rule.get('phase_relative') and current_phase:
-                            row['name'] = current_phase + '.' + rule['span'].split('.', 1)[1]
-                        if rule.get("count_comparisons"):
-                            body = frame.f_locals.get("body")
-                            if isinstance(body, dict) and isinstance(body.get("comparisons"), list):
-                                row["counters"]["materialized_comparisons"] = len(body["comparisons"])
-                                row["counters"]["whole_task_materializations"] = int(len(body["comparisons"]) > 1)
-                        records.append(row)
-                        pending[id(frame)] = row
-                elif id(frame) in pending:
-                    start = pending.pop(id(frame))
-                    records.append({"event": "end", "id": start["id"], "name": start["name"],
-                                    "status": "returned_or_unwound", "counters": {}, **_sample()})
+                return original_input(*args, **kwargs)
             finally:
-                hook_ns += time.perf_counter_ns() - tick
+                records.append(end_record(first))
 
         body_ns = time.perf_counter_ns()
         try:
-            sys.setprofile(hook)
+            if input_rules:
+                builtins.input = observed_input
+            sys.settrace(entered)
             yield
         finally:
-            sys.setprofile(None)
-            body_ns = time.perf_counter_ns() - body_ns
+            sys.settrace(None)
+            builtins.input = original_input
+            body_ns = time.perf_counter_ns()-body_ns
             for phase in phases:
-                records.append(phase)
-                records.append({"event": "end", "id": phase["id"], "name": phase["name"],
-                                "status": "observation_scope_exit", "counters": {}, **_sample()})
+                records.extend([phase, end_record(phase)])
             if records:
                 self.append(records)
-            metric = {"event": "observer_metrics", "hook_body_seconds": hook_ns / 1e9,
-                      "profiled_interval_seconds": body_ns / 1e9,
-                      "journal_write_seconds": self.write_seconds, "journal_writes": self.writes,
-                      "journal_bytes": self.bytes_written, "unclosed_observed_frames": len(pending),
-                      "profile_dispatch_overhead_included_in_hook_body": False,
-                      "overhead_acceptance_requires_same_input_AB": True,
-                      "calls": [{"path": k[0], "function": k[1], "line": k[2], "count": n}
-                                for k, n in sorted(calls.items())]}
-            self.append([metric])
+            self.append([{'event': 'observer_metrics', 'implementation': 'selected_call_return_trace',
+                          'selected_hook_body_seconds': hook_ns/1e9,
+                          'observed_interval_seconds': body_ns/1e9,
+                          'journal_write_seconds': self.write_seconds, 'journal_writes': self.writes,
+                          'journal_bytes': self.bytes_written, 'unclosed_observed_frames': len(pending),
+                          'trace_dispatch_overhead_included_in_hook_body': False,
+                          'overhead_acceptance_requires_same_input_AB': True,
+                          'calls': [{'path': code.co_filename, 'function': code.co_name,
+                                     'line': code.co_firstlineno, 'count': count}
+                                    for code, count in sorted(((code_references[k], v) for k, v in calls.items()), key=lambda row:
+                                        (row[0].co_filename, row[0].co_name, row[0].co_firstlineno))]}])
 
 
 @contextmanager
