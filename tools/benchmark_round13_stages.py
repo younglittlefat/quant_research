@@ -806,9 +806,9 @@ def saved_chain_arm(protocol, arm, output, canonical_root, guard_ref, current_pr
         archive_root = Path(CentralStore().archive_root)
         readbacks = archive_root/'quant_research/period_readbacks/all-lane-period-coverage-20261006'
         roots.append(Path(read(reference(nout/'archive.json'))['readback']))
-        roots.extend(readbacks/(publicout.name+suffix)
-                     for suffix in ('-adoption', '-PUBLIC-six', '-PUBLIC'))
-        roots.append(readbacks/('R13fixture'+item.replace('-', '')+'-complete-binding'))
+        roots.append(Path(read(reference(publicout/'adoption-archive.json'))['readback']))
+        roots.append(Path(read(reference(publicout/'archive.json'))['readback']))
+        roots.append(Path(read(read(public['result_ref'])['PUBLIC_archive_ref'])['readback']))
         # Every stage-produced file, including all technical/nonfinancial fields.
         producer_roots = [*nroots, *proots, cell/'N/N-request.json',
             cell/'N/N-fixture-profile.json', cell/'N/N-fixture-acceptance.json',
@@ -994,6 +994,55 @@ def repair_fixture_projection(output):
         mechanism='All loaded quant_research write_json aliases now intercepted; future imports use patched storage')
 
 
+def preserve_smoke_outputs(producer_fixture, output):
+    """Move only named engineering trees after CAS archive and full readback."""
+    from quant_research.adapters.central import CentralStore
+    import shutil
+    q = read(reference(producer_fixture/'PUBLIC-request.json'))
+    assert q['item'] == 'AER244-01'
+    old = import_file('_R13_fixture_preservation_contract', q['helper_ref'])
+    public_root = Path(old.W)/q['output_leaf']
+    public = read(reference(public_root/'result.json'))
+    nroot = Path(public['N_ref']['path']).parent
+    roots = [nroot, public_root, Path(public['PUBLIC_result_ref']['path']).parent.parent]
+    roots += [Path(read(reference(nroot/'archive.json'))['readback'])]
+    readbacks = Path(CentralStore().archive_root)/'quant_research/period_readbacks/all-lane-period-coverage-20261006'
+    roots += [Path(read(reference(public_root/'adoption-archive.json'))['readback'])]
+    roots += [Path(read(reference(public_root/'archive.json'))['readback'])]
+    roots += [Path(read(public['PUBLIC_archive_ref'])['readback'])]
+    local = Path.cwd()/'artifacts/round13-stage-fixture'/('fixture-'+q['item']+'-N.ref.json')
+    roots.append(local)
+    rows = producer_manifest(roots)
+    archive = CentralStore().archive_evidence(rows, Path.cwd())
+    mapping = []
+    destination = output/'preserved'
+    destination.mkdir()
+    for index, root in enumerate(roots):
+        root = root.resolve(strict=True)
+        if root == local.resolve(strict=True):
+            target = Path('D:/clean up/quant-research-round13-fixture-pointers')/output.name/root.name
+            assert target.parent.parent == Path('D:/clean up/quant-research-round13-fixture-pointers')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            assert not target.exists() and root.is_file()
+            shutil.move(str(root), str(target))
+        else:
+            assert str(root).lower().startswith('\\\\fnos\\backtesting_archive\\quant_research\\')
+            assert ('R13completefixture-AER24401' in root.name or root.name == 'R13fixtureAER24401-complete-binding')
+            target = (destination/(str(index)+'-'+root.name)).resolve()
+            assert target.parent == destination.resolve() and not target.exists()
+            root.rename(target)
+        mapping.append(dict(original_path=str(root), preserved_path=str(target)))
+    for row in rows:
+        original = Path(row['path'])
+        selected = [m for m in mapping if original == Path(m['original_path']) or Path(m['original_path']) in original.parents]
+        assert len(selected) == 1
+        actual = reference(Path(selected[0]['preserved_path'])/original.relative_to(Path(selected[0]['original_path'])))
+        assert actual['sha256'] == row['sha256'] and actual['bytes'] == row['bytes']
+    return dict(status='passed_engineering_smoke_CAS_and_relocated_full_bytes', files=len(rows),
+        original_refs=rows, archive=archive, path_mapping=mapping, deleted_files=0,
+        formal_PUBLIC_calls=0, financial_replays=0)
+
+
 def compare_chain_arms(paths, output):
     """All producer fields are checked; no path/time/evidence field is removed."""
     from statistics import median
@@ -1004,6 +1053,10 @@ def compare_chain_arms(paths, output):
         expected += ['B', 'A', 'A', 'B']
     assert [row['arm'] for row in arms] == expected
     assert all(row['model_ref'] == arms[0]['model_ref'] for row in arms)
+    assert all(row['benchmark_ref'] == arms[0]['benchmark_ref'] for row in arms)
+    executed_code = arms[0]['cases'][0]['N']['actual_executed_code_identity']
+    assert all(case['N']['actual_executed_code_identity'] == executed_code
+               for row in arms for case in row['cases']), 'Executing src changed between arms'
     pairs, ratios = [], {}
     for offset in range(0, len(arms), 2):
         pair = {row['arm']: row for row in arms[offset:offset+2]}
@@ -1039,6 +1092,11 @@ def compare_chain_arms(paths, output):
                 ratios.setdefault(acase['item']+'/'+stage, []).append(ratio)
                 stages[stage] = dict(A_seconds=astage['wall_seconds'], B_seconds=bstage['wall_seconds'],
                     B_over_A=ratio, A_CPU_seconds=astage['CPU_seconds'], B_CPU_seconds=bstage['CPU_seconds'])
+            astage, bstage = acase['PUBLIC']['closure_validation'], bcase['PUBLIC']['closure_validation']
+            ratio = bstage['wall_seconds']/astage['wall_seconds']
+            ratios.setdefault(acase['item']+'/closure', []).append(ratio)
+            stages['closure'] = dict(A_seconds=astage['wall_seconds'], B_seconds=bstage['wall_seconds'],
+                B_over_A=ratio, A_CPU_seconds=astage['CPU_seconds'], B_CPU_seconds=bstage['CPU_seconds'])
             comparisons.append(dict(item=acase['item'], stages=stages, all_producer_files=len(left),
                 typed_counts=typed, all_fields_including_nonfinancial_exact=True,
                 complete_downstream_prewrite_barriers=acase['all_downstream_prewrite_barrier']
@@ -1056,8 +1114,12 @@ def compare_chain_arms(paths, output):
     for key, decision in decisions.items():
         item, stage = key.split('/')
         for label in ('A', 'B'):
-            selected = [next(c for c in row['cases'] if c['item'] == item)[stage]['wall_seconds']
-                        for row in arms if row['arm'] == label]
+            selected = []
+            for row in arms:
+                if row['arm'] == label:
+                    case = next(c for c in row['cases'] if c['item'] == item)
+                    selected.append((case['PUBLIC']['closure_validation'] if stage == 'closure'
+                                     else case[stage])['wall_seconds'])
             decision[label+'_median_seconds'] = median(selected)
             decision[label+'_p90_seconds'] = p90(selected)
     return dict(schema='round13_full_stage_migration_AB_v1',
@@ -1093,13 +1155,17 @@ def main():
     parser.add_argument('--repair-fixture-projection', action='store_true')
     parser.add_argument('--closure-arm', choices=['A', 'B'])
     parser.add_argument('--PUBLIC-fixture-output', type=Path)
+    parser.add_argument('--preserve-smoke-output', type=Path)
     args = parser.parse_args()
-    if not args.collect and args.N_arm is None and args.PUBLIC_arm is None and args.chain_arm is None and not args.compare_chain and not args.verify_PUBLIC_output and not args.repair_fixture_projection and args.closure_arm is None:
+    if not args.collect and args.N_arm is None and args.PUBLIC_arm is None and args.chain_arm is None and not args.compare_chain and not args.verify_PUBLIC_output and not args.repair_fixture_projection and args.closure_arm is None and args.preserve_smoke_output is None:
         print('DEFAULT STOP: no stage, funds, formal session write or PUBLIC')
         return
     assert not sys.flags.optimize and sys.flags.dont_write_bytecode
     assert str(args.output).lower().startswith('\\\\fnos\\backtesting_archive\\quant_research\\')
-    if args.closure_arm is not None:
+    if args.preserve_smoke_output is not None:
+        args.output.mkdir(exist_ok=False)
+        print(json.dumps(save(args.output/'result.json', preserve_smoke_outputs(args.preserve_smoke_output, args.output))), flush=True)
+    elif args.closure_arm is not None:
         args.output.mkdir(exist_ok=False)
         protocol = read(reference(args.protocol))
         q = read(reference(args.PUBLIC_fixture_output/'PUBLIC-request.json'))
@@ -1123,6 +1189,7 @@ def main():
                                 args.historical_status, args.source_cells)), flush=True)
     else:
         tick = time.perf_counter()
+        benchmark_ref = reference(__file__)
         protocol = read(reference(args.protocol))
         if args.chain_arm is not None:
             result = saved_chain_arm(protocol, args.chain_arm, args.output, args.canonical_root,
@@ -1135,6 +1202,8 @@ def main():
                 reference(args.guard_receipt), args.current_profiles, reference(args.N_arm_result),
                 reference(args.review_handoff) if args.review_handoff else None)
         result['command_wall_seconds_including_preparation'] = time.perf_counter()-tick
+        assert reference(__file__) == benchmark_ref, 'Benchmark changed during its arm'
+        result['benchmark_ref'] = benchmark_ref
         print(json.dumps(save(args.output/'result.json', result)), flush=True)
 
 
