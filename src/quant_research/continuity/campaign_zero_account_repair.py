@@ -68,7 +68,7 @@ def _same_ref(a, b, workspace):
 
 def _corrected_plan_ref(row, body, spec, workspace):
     """Recognize only the immutable, explicitly authorized AER243-01 link."""
-    links = [entry for entry in body.get('provider_execution_repairs', [])
+    links = [entry for entry in body.get('logical_reference_corrections', [])
              if entry.get('schema') == PLAN_CORRECTION_LINK_SCHEMA]
     require(len(links) == 1, 'original logical reference changed; no unique authorized correction')
     link = links[0]
@@ -104,8 +104,8 @@ def _corrected_plan_ref(row, body, spec, workspace):
     technical = _read(link['technical_result_ref'], workspace)
     require(technical['status'] == 'passed_original_AER_same_mandate_cached_runtime_only' and
             technical['same_run_id'] == body['run_id'] and
-            technical['before_checkpoint']['Source_version'] == 187 and
-            technical['after_checkpoint']['Source_version'] == 188 and
+            technical['before_checkpoint']['Source_version'] == 188 and
+            technical['after_checkpoint']['Source_version'] == 189 and
             technical['changed_mandate_fields'] == [] and
             technical['all_seven_original_tables_exact'] is True and
             technical['financial_replays'] == technical['new_M_N_PUBLIC'] == 0,
@@ -137,15 +137,16 @@ def record_authorized_plan_correction(ledger, correction_ref, technical_result_r
     body, path, revision = session.load_session(ledger, materialize_accounts=False)
     link = dict(schema=PLAN_CORRECTION_LINK_SCHEMA, correction_ref=correction_ref,
                 technical_result_ref=technical_result_ref)
-    existing = [entry for entry in body.get('provider_execution_repairs', [])
+    existing = [entry for entry in body.get('logical_reference_corrections', [])
                 if entry.get('schema') == PLAN_CORRECTION_LINK_SCHEMA]
     require(not existing or existing == [link], 'another plan correction is already registered')
     state = ledger.status()['state']
     technical = _read(technical_result_ref, ledger.workspace)
-    require(state['active_version'] == 188 and
-            state['versions'][188]['runtime'] == technical['current_runtime'] and
+    require(state['active_version'] == 189 and
+            state['versions'][189]['runtime'] == technical['current_runtime'] and
             not state.get('pending') and not state.get('lease') and not body.get('pending'),
-            'correction registration requires the original idle Source188 continuation')
+            'correction registration requires the original idle Source189 continuation')
+    require(not technical.get('engineering_fixture', False), 'engineering correction chain cannot register in production')
     correction = _read(correction_ref, ledger.workspace)
     row = _read(correction['original_successor_row_ref'], ledger.workspace)
     selected = [spec for spec in body['comparisons']
@@ -153,10 +154,10 @@ def record_authorized_plan_correction(ledger, correction_ref, technical_result_r
     require(len(selected) == 1, 'authorized successor is absent or duplicated')
     amended = deepcopy(body)
     if not existing:
-        amended.setdefault('provider_execution_repairs', []).append(link)
+        amended.setdefault('logical_reference_corrections', []).append(link)
     validate_zero_account_successor(row, amended, ledger.workspace, new_spec=selected[0])
     require({key for key in set(body) | set(amended) if body.get(key) != amended.get(key)}
-            <= {'provider_execution_repairs'}, 'correction changed another session field')
+            <= {'logical_reference_corrections'}, 'correction changed another session field')
     if not existing:
         session._save(ledger, amended, path, expected=revision)
     return link

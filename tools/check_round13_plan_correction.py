@@ -84,12 +84,14 @@ def main():
             bindings=dict(gate_ref=gate_ref)))
         tech_ref = save('fixture-technical-result.json', dict(engineering_fixture=True,
             status='passed_original_AER_same_mandate_cached_runtime_only',
-            same_run_id=body['run_id'], before_checkpoint=dict(Source_version=187),
-            after_checkpoint=dict(Source_version=188), changed_mandate_fields=[],
+            same_run_id=body['run_id'],
+            before_checkpoint=dict(Source_version=protocol.get('expected_Source_before', 187)),
+            after_checkpoint=dict(Source_version=protocol.get('expected_Source_after', 188)),
+            changed_mandate_fields=[],
             all_seven_original_tables_exact=True, financial_replays=0,
             new_M_N_PUBLIC=0, representative_ref=rep_ref))
         amended = deepcopy(body)
-        amended['provider_execution_repairs'].append(dict(schema=candidate.PLAN_CORRECTION_LINK_SCHEMA,
+        amended.setdefault('logical_reference_corrections', []).append(dict(schema=candidate.PLAN_CORRECTION_LINK_SCHEMA,
             correction_ref=protocol['correction_ref'], technical_result_ref=tech_ref))
         amended_hash = canonical_hash(amended)
         with read_evidence_operation():
@@ -106,7 +108,7 @@ def main():
             rejects(label, lambda changed=changed:
                 candidate.validate_zero_account_successor(row, amended, Path.cwd(), new_spec=changed))
         changed_body = deepcopy(amended)
-        changed_body['provider_execution_repairs'][-1]['correction_ref']['sha256'] = '0'*64
+        changed_body['logical_reference_corrections'][-1]['correction_ref']['sha256'] = '0'*64
         rejects('unapproved_correction_receipt', lambda:
             candidate.validate_zero_account_successor(row, changed_body, Path.cwd(), new_spec=spec))
     report = dict(status='passed', arm=args.arm, wall_seconds=seconds, cpu_seconds=cpu_seconds,

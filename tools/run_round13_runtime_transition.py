@@ -42,7 +42,7 @@ def main():
     authority_ref = json.loads(args.input.read_bytes())
     authority = read(authority_ref)
     assert authority['schema'] == 'Root_Round13_runtime_transition_dispatch_v1'
-    assert authority['author'] == '/root' and authority['expected_Source_before'] in (186, 187)
+    assert authority['author'] == '/root' and authority['expected_Source_before'] in (186, 187, 188)
     assert authority['financial_replay_authorized'] is authority['automatic_retry'] is False
     assert authority['Root_same_mandate_technical_revision_authorized'] is True
     source_ref = reference(model.__file__)
@@ -102,7 +102,7 @@ def main():
     cli_proof_ref = None
     correction_refs = authority.get('logical_reference_correction_refs', [])
     correction_proof_ref = authority.get('logical_reference_compatibility_proof_ref')
-    correction_only = authority['expected_Source_before'] == 187
+    correction_only = authority['expected_Source_before'] in (187, 188)
     if correction_only:
         from quant_research.continuity import campaign_zero_account_repair as correction_module
         assert delta == ['continuity/campaign_zero_account_repair.py'] and len(correction_refs) == 1
@@ -111,6 +111,9 @@ def main():
         assert proof['status'] == 'passed' and proof['all_fields_exact'] is True
         assert proof['timing_passed'] is True and proof['B_over_A'] <= 1.10
         assert proof['candidate_ref'] == reference(correction_module.__file__)
+        assert proof['baseline_ref']['sha256'] == old_runtime['continuity/campaign_zero_account_repair.py']
+        assert proof['correction_storage_field'] == 'logical_reference_corrections'
+        assert proof['provider_binding_repair_consumers_unchanged'] is True
         assert proof['financial_source38_unchanged'] is True
         assert proof['production_state_writes'] == proof['financial_replays'] == proof['formal_PUBLIC_calls'] == 0
         read(correction_refs[0])
