@@ -37,13 +37,15 @@ def fixture_session_loader(original, store):
     return load
 
 
-def readonly_pool_factory(module, gate_type, root):
+def readonly_pool_factory(module, gate_type, root, *, output_namespace=None):
     """Validate frozen pool metadata without constructing any dispatch capability.
 
     All constructor input checks and the original _validate_core still execute.
     The production constructor's mkdir and worker/gate write methods are absent.
     """
     root = fixture_output_root(root)
+    namespace = fixture_output_root(output_namespace) if output_namespace is not None else root
+    check(root.is_relative_to(namespace), 'fixture pool namespace differs')
     def load(profile_ref, workspace, *, fresh=False, require_nas=True):
         profile_ref = module._strict_ref(profile_ref)
         check(type(fresh) is bool and type(require_nas) is bool, 'invalid pool switches')
@@ -58,7 +60,13 @@ def readonly_pool_factory(module, gate_type, root):
         if require_nas:
             module._nas(envelope['gate_root'], 'performance gate must be NAS UNC')
             module._nas(envelope['output_root'], 'pool outputs must be NAS UNC')
-        rebound = {**deepcopy(envelope), 'output_root': str(root/'pool'),
+        requested = Path(envelope['output_root']).resolve()
+        # Preserve distinct attempt roots and make rebinding idempotent. A
+        # constant root merged old/new attempts and the original repair gate
+        # correctly rejected that fixture before any production installation.
+        selected = requested if requested.is_relative_to(namespace) else (
+            root/'pool'/canonical_hash(dict(original_output_root=str(requested).casefold())))
+        rebound = {**deepcopy(envelope), 'output_root': str(selected),
                    'gate_root': str(root/'gates')}
         return SimpleNamespace(profile_ref=profile_ref, workspace=Path(workspace).resolve(),
             fresh=fresh, require_nas=require_nas, core=core, envelope=rebound,

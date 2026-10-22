@@ -109,12 +109,25 @@ def test_actual_frozen_binding_validates_without_production_mkdir_or_pool_dispat
     binding, pool, jobs = provider_binding.load_binding(money['binding_ref'],
         Path(__file__).resolve().parents[1], lane='adaptive_etf_rotation')
     assert binding == original_binding and jobs['comparisons']
-    assert pool.envelope['output_root'] == str(tmp_path/'pool')
+    assert Path(pool.envelope['output_root']).is_relative_to(tmp_path/'pool')
     assert pool.gate.root == tmp_path/'gates'
     assert {k: v for k, v in pool.envelope.items() if k not in ('output_root', 'gate_root')} == {
         k: v for k, v in original_profile.items() if k not in ('output_root', 'gate_root')}
     assert not hasattr(pool, 'run') and not hasattr(pool, 'batch')
     assert not (tmp_path/'pool').exists() and not (tmp_path/'gates').exists()
+    # A runtime repair retains distinct attempt outputs, while a plain append
+    # preserves the same mapped output root. Check both against real profiles.
+    from quant_research.continuity.cell_pipeline import reference
+    alternate = {**original_profile, 'output_root': original_profile['output_root']+'-another-attempt'}
+    path = tmp_path/'another-profile.json'
+    path.write_text(json.dumps(alternate), encoding='utf-8')
+    factory = fixture.readonly_pool_factory(provider_pool, gate, tmp_path)
+    another = factory(reference(path), Path(__file__).resolve().parents[1])
+    assert another.envelope['output_root'] != pool.envelope['output_root']
+    rebound_path = tmp_path/'already-rebound-profile.json'
+    rebound_path.write_text(json.dumps(pool.envelope), encoding='utf-8')
+    repeated = factory(reference(rebound_path), Path(__file__).resolve().parents[1])
+    assert repeated.envelope['output_root'] == pool.envelope['output_root']
 
 
 def test_original_ledger_save_and_downstream_reads_use_only_seeded_NAS_fixture(tmp_path):
