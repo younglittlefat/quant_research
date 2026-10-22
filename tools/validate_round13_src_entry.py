@@ -181,8 +181,9 @@ def main():
         def run(ctx, request):
             original_pointer = request.get('local_result_ref_path')
             ctx, request = prepared_stage(ctx, request)
+            stage_function = original_callable(ctx) if ctx is not self else function
             if ctx.stage['name'] == 'N':
-                result = function(ctx, request)
+                result = stage_function(ctx, request)
                 if args.prepare_saved_spec:
                     # Keep the unchanged harness's tiny output pointer usable.
                     # The prepared request retains its genuine pointer path.
@@ -212,7 +213,7 @@ def main():
                                           Root_sign_request_ref=incoming['Root_sign_request_ref']))
                 return line
             with patch('builtins.input', root_input):
-                return function(ctx, request)
+                return stage_function(ctx, request)
         return run
 
     with ExitStack() as stack:
