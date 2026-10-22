@@ -14,6 +14,9 @@ from quant_research.adapters.central import CentralStore, check
 from quant_research.adapters.storage import file_hash
 from quant_research.core.experiment import canonical_hash
 from quant_research.core.nas_paths import resolved_nas_unc
+from quant_research.core.experiment import EvidenceError
+from quant_research.continuity.central_ledger import MySQLResearchLedger
+from quant_research.continuity.ledger import ResearchLedger
 
 
 def fixture_output_root(value):
@@ -160,3 +163,118 @@ class NASFixtureStore(CentralStore):
         result = self._production.resolve_many(missing) if missing else {}
         result.update((digest, self.resolve(digest)) for digest in digests if digest in self._objects)
         return {digest: result[digest] for digest in digests}
+
+
+class _FixtureLedgerCursor:
+    """Route only the original catalog existence query to read-only evidence.
+
+    Event SQL remains SQLite inside the independent NAS fixture. The original
+    MySQLResearchLedger._save still stages and registers missing referenced
+    bytes through NASFixtureStore; no production write connection is available.
+    """
+    def __init__(self, connection, store):
+        self.connection, self.store = connection, store
+        self.catalog_row = None
+
+    def execute(self, sql, parameters=()):
+        if sql == f'SELECT sha256 FROM {self.store.prefix}object WHERE sha256=%s':
+            check(len(parameters) == 1, 'fixture catalog query changed')
+            digest = parameters[0]
+            try:
+                self.store.resolve(digest)
+            except EvidenceError as error:
+                if error.layer != 'central_storage' or error.reason != 'object is not registered':
+                    raise
+                self.catalog_row = None
+            else:
+                self.catalog_row = (digest,)
+            return self
+        check('%s' not in sql, 'fixture cannot execute other MySQL SQL')
+        return self.connection.execute(sql, parameters)
+
+    def fetchone(self):
+        return self.catalog_row
+
+
+class NASFixtureLedger(MySQLResearchLedger):
+    """Run the original complete ledger write chain against a NAS SQLite copy.
+
+    Seed rows retain their original bytes, sequence and digest. This is only an
+    engineering fixture; it cannot open a production transaction or publish a
+    production session. Supply the corresponding isolated session loader too.
+    """
+    def __init__(self, lane, *, workspace, store, seed_rows):
+        check(isinstance(store, NASFixtureStore), 'isolated fixture store required')
+        check(lane == store.body['lane'], 'fixture lane changed')
+        root = fixture_output_root(store.fixture_output_root/'ledger')
+        path = root/'events.sqlite'
+        check(not path.exists(), 'fixture ledger already exists; never overwrite seed')
+        self.store, self.central_lane = store, lane
+        self.fixture_id = store.fixture_output_root.name
+        self.stream_key = 'fixture:'+self.fixture_id
+        ResearchLedger.__init__(self, path, workspace=workspace)
+        rows = list(seed_rows)
+        check(rows, 'complete original ledger seed required')
+        with self._transaction() as connection:
+            for sequence, body, digest in rows:
+                self._insert(connection, sequence, body, digest)
+            state, head, sequence = self._read(connection)
+            check(state['lane'] == lane and sequence == len(rows) and head == rows[-1][2],
+                  'fixture original ledger seed changed')
+        self.original_head, self.original_sequence = head, sequence
+
+    @contextmanager
+    def _transaction(self):
+        with ResearchLedger._transaction(self) as connection:
+            yield _FixtureLedgerCursor(connection, self.store)
+
+    _rows = ResearchLedger._rows
+    _row_signatures = ResearchLedger._row_signatures
+    _insert = ResearchLedger._insert
+
+
+def capture_fixture_ledger(root, *, lane, run_id, workspace):
+    """Read a complete real chain and session once into an independent fixture.
+
+    Production uses a SQL READ ONLY connection and SELECTs, including a fresh
+    fingerprint of every event at the end. The returned ledger can execute its
+    real write APIs only against the NAS copy. Capturing is not chain acceptance.
+    """
+    root = fixture_output_root(root)
+    check(not root.exists(), 'fixture capture destination exists')
+    root.mkdir(parents=True)
+    production = ReadOnlyProduction()
+    key = lane+'/'+run_id
+    with production.batch_connections():
+        body, revision = production.get('research_session', key)
+        check(body['lane'] == lane and body['run_id'] == run_id, 'fixture source session changed')
+        with production.connection() as connection, connection.cursor() as cursor:
+            rows = list(production.stream_rows(cursor, 'lane:'+lane))
+        snapshot = root/'original-seed.json'
+        snapshot.write_text(json.dumps(dict(session=body, revision=revision, rows=rows),
+            ensure_ascii=False, allow_nan=False), encoding='utf-8')
+        saved = json.loads(snapshot.read_bytes())
+        check(saved['session'] == body and saved['revision'] == revision and
+              saved['rows'] == [list(row) for row in rows], 'fixture seed readback differs')
+        isolated = NASFixtureStore(root/'central', body, revision, production=production)
+        ledger = NASFixtureLedger(lane, workspace=workspace, store=isolated, seed_rows=rows)
+        status = ledger.status()
+        with production.connection() as connection, connection.cursor() as cursor:
+            signatures = production.stream_row_signatures(cursor, 'lane:'+lane)
+        import hashlib
+        expected = [(sequence, digest, hashlib.sha256(raw.encode('utf-8')).hexdigest())
+                    for sequence, raw, digest in rows]
+        check([tuple(row) for row in signatures] == expected, 'production chain changed during capture')
+        check(production.get('research_session', key) == (body, revision),
+              'production session changed during capture')
+    proof = dict(status='passed_complete_seed_and_independent_readback',
+        scope='capture only; not acceptance of a production write chain',
+        original_head=status['sha256'], original_sequence=status['sequence'],
+        full_state_sha256=canonical_hash(status['state']),
+        Source_version=status['state']['active_version'], session_revision=revision,
+        seed_ref=dict(path=str(snapshot), sha256=file_hash(snapshot), bytes=snapshot.stat().st_size),
+        fixture_ledger=str(ledger.path), fixture_projection=str(isolated.projection_path),
+        production_SQL_read_only=True, production_writes=0, financial_calls=0,
+        complete_write_chain_passed=False)
+    (root/'capture-proof.json').write_text(json.dumps(proof, ensure_ascii=False, indent=2), encoding='utf-8')
+    return ledger, isolated, proof

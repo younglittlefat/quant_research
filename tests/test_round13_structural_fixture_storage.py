@@ -115,3 +115,56 @@ def test_actual_frozen_binding_validates_without_production_mkdir_or_pool_dispat
         k: v for k, v in original_profile.items() if k not in ('output_root', 'gate_root')}
     assert not hasattr(pool, 'run') and not hasattr(pool, 'batch')
     assert not (tmp_path/'pool').exists() and not (tmp_path/'gates').exists()
+
+
+def test_original_ledger_save_and_downstream_reads_use_only_seeded_NAS_fixture(tmp_path):
+    class Production(ReadOnlyInput):
+        def resolve(self, digest):
+            raise EvidenceError('central_storage', 'object is not registered')
+
+    body = dict(lane='adaptive_etf_rotation', run_id='saved-fixture', comparisons=[], deliveries=[])
+    isolated = fixture.NASFixtureStore(tmp_path/'catalog', body, canonical_hash(body),
+                                       production=Production())
+    state = dict(lane=body['lane'], counter=0)
+    event = dict(sequence=1, previous=None, changes=[dict(path=[], value=state)])
+    raw = json.dumps(event, ensure_ascii=False)
+    rows = [(1, raw, canonical_hash(event))]
+    ledger = fixture.NASFixtureLedger(body['lane'], workspace=Path(__file__).resolve().parents[1],
+                                      store=isolated, seed_rows=rows)
+    assert ledger.path.is_relative_to(isolated.fixture_output_root)
+    source = tmp_path/'new-reference.json'
+    source.write_text('{"exact":true,"missing":null}', encoding='utf-8')
+    from quant_research.continuity.session import reference
+    ref = reference(source)
+    with ledger._transaction() as connection:
+        before, head, sequence = ledger._read(connection)
+        assert list(ledger._rows(connection)) == rows
+        result = ledger._save(connection, {**before, 'counter': 1, 'evidence': ref},
+                              'fixture-test', {}, head, sequence, before=before)
+    with ledger._transaction() as connection:
+        restored, head, sequence = ledger._read(connection)
+        assert list(ledger._rows(connection))[0] == rows[0]
+    assert sequence == 2 and restored == result['state'] and head == result['sha256']
+    assert isolated.resolve(ref['sha256']).read_bytes() == source.read_bytes()
+    assert isolated.resolve(ref['sha256']).is_relative_to(isolated.fixture_output_root)
+    revision = isolated.put('research_session', body['lane']+'/'+body['run_id'],
+                            {**body, 'deliveries': [{'fixture_ledger_head': head}]},
+                            expected=isolated.revision)
+    assert isolated.get('research_session', body['lane']+'/'+body['run_id'])[1] == revision
+    with pytest.raises(AssertionError, match='unavailable to fixtures'):
+        isolated.stream('lane:'+body['lane'])
+    with pytest.raises(EvidenceError, match='other MySQL SQL'):
+        with ledger._transaction() as connection:
+            connection.execute('INSERT INTO qr_event VALUES (%s)', ('production',))
+
+
+def test_fixture_ledger_rejects_altered_original_seed_and_replacement(tmp_path):
+    isolated = store(tmp_path/'catalog')
+    lane = isolated.body['lane']
+    state = dict(lane=lane)
+    event = dict(sequence=1, previous=None, changes=[dict(path=[], value=state)])
+    rows = [(1, json.dumps(event), '0'*64)]
+    with pytest.raises(EvidenceError, match='ledger chain changed'):
+        fixture.NASFixtureLedger(lane, workspace=tmp_path, store=isolated, seed_rows=rows)
+    with pytest.raises(EvidenceError, match='never overwrite seed'):
+        fixture.NASFixtureLedger(lane, workspace=tmp_path, store=isolated, seed_rows=rows)
