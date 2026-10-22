@@ -1,0 +1,28 @@
+{
+  "financial_replays": 0,
+  "schema": "round13_original_saved_N_bridge_failure_fixture_v1",
+  "expected_missing": [
+    "after_head",
+    "after_sequence"
+  ],
+  "bridge_ref": {
+    "bytes": 19055,
+    "path": "\\\\fnos\\backtesting_archive\\quant_research\\maintenance\\round13-production-integration-20261021\\attempt01\\runtime-binding-preparation-current186-attempt01\\runtime-chain.json",
+    "sha256": "5e047a7c336210b8fe80edbb5c39a4df15e886db62cb3cdc7954e96c8cee8d47"
+  },
+  "legacy_n_ref": {
+    "bytes": 32204,
+    "path": "D:\\git\\quant-research\\tools\\research\\native-resume-20261020\\read_original_AER_current_runtime_saved_books_v5.py",
+    "sha256": "1dda3391e7956b941d762c980a10146672046016cafc7660c316a418f1cdc3f5"
+  },
+  "numeric_ref": {
+    "path": "\\\\fnos\\backtesting_archive\\quant_research\\period_readbacks\\all-lane-period-coverage-20261006\\native-AER242-five2024-saved-books-Source182-serial31-20261019\\AER242-02\\cash_start_2024\\4-read_c1095_AER_finite_original_books_v4.py",
+    "sha256": "c565901ece4375165b71f75cddff7b11b17f8168bb47dec33df75b7d56cc6757",
+    "bytes": 16448
+  },
+  "failure_ref": {
+    "path": "\\\\fnos\\backtesting_archive\\quant_research\\maintenance\\round13-production-integration-20261021\\attempt01\\cells\\AER244-04\\N-owner\\failure.json",
+    "sha256": "511617b4c5cb04949f4347458fec6890d43680c6f037f0a96ce41d95ef90c1fe",
+    "bytes": 689
+  }
+}

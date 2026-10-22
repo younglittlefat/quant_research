@@ -25,9 +25,25 @@ def main():
                       'waiting_for_frozen_spec': True, 'financial_calls': 0}), flush=True)
     try:
         incoming = json.loads(input())
-        if set(incoming) != {'spec_ref'}:
-            raise ValueError('Only a frozen spec reference is accepted')
         write_json(root/'Root-input.json', incoming)
+        if set(incoming) == {'preparation_spec_ref'}:
+            # Preparation runs in this same PID. No extra Python process runs
+            # beside a guarded owner, and preparation never dispatches a stage.
+            from quant_research.continuity.cell_spec import pinned
+            preparation = run_cells(incoming['preparation_spec_ref'], root/'preparation-pipeline')
+            if len(preparation['stage_records']) != 1:
+                raise ValueError('Exactly one saved-stage preparation required')
+            prepared = json.loads(pinned(preparation['stage_records'][0]['result_ref']).read_bytes())
+            if prepared['status'] != 'prepared_original_saved_stage_spec' or prepared['actual_owner_PID'] != os.getpid():
+                raise ValueError('Wrong prepared owner or stage')
+            print(json.dumps({'Root_owner_PID': os.getpid(), 'prepared_spec_ref': prepared['spec_ref'],
+                              'waiting_for_Root_prepared_spec_read': True, 'financial_calls': 0}), flush=True)
+            incoming = json.loads(input())
+            if incoming != {'spec_ref': prepared['spec_ref']}:
+                raise ValueError('Root must read and return the exact prepared spec')
+            write_json(root/'Root-prepared-stage-input.json', incoming)
+        if set(incoming) != {'spec_ref'}:
+            raise ValueError('Only a frozen spec or preparation reference is accepted')
         result = run_cells(incoming['spec_ref'], root/'pipeline')
         write_json(root/'result.json', result)
         print(json.dumps({'status': result['status'], 'stage_count': len(result['stage_records']),

@@ -35,6 +35,11 @@ def main():
     cell_spec_command.add_argument('--model', choices=['period_aer'], required=True)
     cell_spec_command.add_argument('--cell', required=True)
     cell_spec_command.add_argument('--spec', type=Path, required=True)
+    cell_sign_command = cell_actions.add_parser('sign', help='Sign in the actual Root owner process; never launch beside a guarded owner')
+    cell_sign_command.add_argument('--model', choices=['period_aer'], required=True)
+    cell_sign_command.add_argument('--cell', required=True)
+    cell_sign_command.add_argument('--stage', choices=['PUBLIC'], required=True)
+    cell_sign_command.add_argument('--spec', type=Path, required=True)
     design=sub.add_parser('design');design.add_argument('--out',type=Path,required=True)
     run=sub.add_parser('run');run.add_argument('--lane',choices=['all',*REGISTRY],default='all');run.add_argument('--snapshots',type=Path,required=True);run.add_argument('--out',type=Path,required=True);run.add_argument('--limit',type=int)
     run.add_argument('--initial-cash',type=float,default=None,
@@ -71,7 +76,7 @@ def main():
             from .continuity.cell_clock import dispatch as dispatch_clock
             print(json.dumps(dispatch_clock(args), ensure_ascii=False))
             return
-        if args.action == 'spec':
+        if args.action in ('spec', 'sign'):
             from .continuity.cell_spec import load_spec, pinned
             from .continuity.stage_context import StageContext
             config = load_spec(read_json(args.spec))
@@ -81,8 +86,11 @@ def main():
             if cell['cell_id'] != args.cell or len(cell['stages']) != 1:
                 p.error('one matching preparation stage required')
             stage = cell['stages'][0]
-            if stage['function_ref']['module'] != 'quant_research.continuity.models.'+args.model or stage['function_ref']['function'] != 'prepare_spec':
-                p.error('model spec preparation function required')
+            expected_function = 'prepare_spec' if args.action == 'spec' else 'sign'
+            if stage['function_ref']['module'] != 'quant_research.continuity.models.'+args.model or stage['function_ref']['function'] != expected_function:
+                p.error('matching model preparation/signature function required')
+            if args.action == 'sign' and stage['name'] != args.stage:
+                p.error('signature stage differs from the frozen cell')
             context = StageContext(config, cell, stage)
             print(json.dumps(context.callable()(context, read_json(pinned(stage['request_ref']))), ensure_ascii=False))
             return
