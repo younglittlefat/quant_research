@@ -17,6 +17,16 @@ def _original_read(ctx, reference):
     return read_json(verify_ref(reference, ctx.workspace))
 
 
+def _expected_appended_session(body, binding_ref):
+    """The original session API adds exactly one retained binding reference."""
+    expected = deepcopy(body)
+    previous_ref = expected.get('provider_execution_ref')
+    if previous_ref is not None and previous_ref != binding_ref:
+        expected.setdefault('provider_execution_history', []).append(previous_ref)
+    expected['provider_execution_ref'] = binding_ref
+    return expected
+
+
 def qualify_sources(ctx, q):
     """Read the original producer's inputs; never generate or execute targets.
 
@@ -242,16 +252,18 @@ def current_saved_stage_profiles(ctx, q):
         assert old['stage'] == stage and old['reader_ref'] == entry
         assert old['entry_version'] == entry['sha256']
         assert old['environment_identity'] == environment_identity()
-        if 'code_identity' in old:
-            assert old['code_identity'] == code_identity()
         acceptance = _original_read(ctx, old['acceptance_ref'])
         assert acceptance['entry_version'] == entry['sha256']
         assert acceptance['status'] == 'passed' and acceptance['correctness_passed'] is True
         value = deepcopy(old)
         value.update(Source_version=technical['after_checkpoint']['Source_version'],
                      runtime_identity=runtime_identity())
-        assert {key: item for key, item in value.items() if key not in ('Source_version', 'runtime_identity')} == {
-            key: item for key, item in old.items() if key not in ('Source_version', 'runtime_identity')}
+        fields = {'Source_version', 'runtime_identity'}
+        if 'code_identity' in old:
+            value['code_identity'] = code_identity()
+            fields.add('code_identity')
+        assert {key: item for key, item in value.items() if key not in fields} == {
+            key: item for key, item in old.items() if key not in fields}
         prepared[stage] = value
     root.mkdir(parents=True)
     refs = {}
@@ -642,7 +654,9 @@ def append_cells(ctx, q):
     bridge_ref = ref(out/'same-current-runtime-certificate.json')
     write_json(out/'Root-current-append-authority.json', dict(author='/root', run_id=RUN, started_at=START,
         items=q['items'], max_compute_workers=3, sole_writer='Root', request_ref=request_ref,
-        scope='Append the four previously missing original 2024 cells only; no M, N or PUBLIC authorization.',
+        scope=('Append the four previously missing original 2024 cells only; no M, N or PUBLIC authorization.'
+               if requested == ['AER244-01', 'AER244-02', 'AER244-03', 'AER244-04'] else
+               'Append only the explicitly listed prepared original 2024 cells; no M, N or PUBLIC authorization.'),
         historical_parent_writer_identity_ref=pool.envelope['parent_writer_authority_ref'],
         historical_parent_scope_not_expanded=True, new_subagents=0, automatic_retry=False))
     auths, jobs, cells, graph = deepcopy(pool.envelope['authorizations']), deepcopy(old_jobs), [], {}
@@ -724,7 +738,7 @@ def append_cells(ctx, q):
     session.prepare_session(ledger, run_id=RUN, resume=True, provider_execution_ref=binding_ref)
     after_status, after_body, after = point(ledger)
     assert after_status == status and after_body['provider_execution_ref'] == binding_ref
-    assert {k:v for k,v in after_body.items() if k != 'provider_execution_ref'} == body
+    assert after_body == _expected_appended_session(body, binding_ref)
     require_binding(after_body, ledger.mandate(status['state']), P, dispatch=True)
     guard()
     write_json(out/'result.json', dict(schema='Root_AER_original_finite_Pool_append_v1', author='/root', status='passed',

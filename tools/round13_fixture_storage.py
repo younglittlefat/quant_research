@@ -75,6 +75,27 @@ def readonly_pool_factory(module, gate_type, root, *, output_namespace=None):
     return load
 
 
+def register_fixture_binding_groups(binding, pool):
+    """Prepare empty saved-regression groups with their original acceptances.
+
+    Current-state integration copies the actual Gate prefix instead. This
+    helper never clears, reconstructs or mutates a production Gate or baseline.
+    """
+    fixture_output_root(pool.envelope['gate_root'])
+    decisions = []
+    for group in pool.envelope['groups'].values():
+        decisions.append(pool.gate.register(group['lane'], group['comparable_key'],
+            pool.entry_version, group['acceptance_ref'], stage='compute',
+            max_inflight=pool.core['max_workers'], baseline_ref=group['baseline_ref']))
+    group = binding['closure_group']
+    decisions.append(pool.gate.register(group['lane'], group['comparable_key'],
+        group['entry_version'], group['acceptance_ref'], stage='research_delivery',
+        max_inflight=group['max_inflight'], baseline_ref=group['baseline_ref']))
+    check(all(row['allowed'] and row['pending_count'] == 0 for row in decisions),
+          'fixture binding group is not ready')
+    return decisions
+
+
 class ReadOnlyProduction(CentralStore):
     def object_registered(self, digest):
         # Match the original MySQLResearchLedger._save existence query. File

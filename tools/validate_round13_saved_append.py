@@ -19,7 +19,7 @@ from validate_round13_dispatch_chain import context
 from validate_round13_aer_preparation import reference, read, save, load
 from round13_fixture_storage import (NASFixtureStore, NASFixtureLedger,
     fixture_output_root, fixture_session_loader, readonly_pool_factory,
-    ReadOnlyProduction)
+    register_fixture_binding_groups, ReadOnlyProduction)
 
 
 def main():
@@ -33,7 +33,7 @@ def main():
     from quant_research import runner
     from quant_research.adapters import central
     from quant_research.adapters.performance_gate import PerformanceGate
-    from quant_research.continuity import session, central_ledger, contracts, execution, provider_pool, ledger as ledger_module
+    from quant_research.continuity import session, central_ledger, contracts, execution, provider_pool, provider_binding, ledger as ledger_module
     from quant_research.continuity.models import period_aer_source as candidate
     from quant_research.core.experiment import canonical_hash
     from benchmark_round13_stages import exact
@@ -120,6 +120,13 @@ def main():
                 # Prepare the explicit NAS fixture projection before either
                 # measured arm; the original saved financial inventory remains.
                 session.prepare_session(ledger, run_id=body['run_id'], resume=True)
+                previous = read(original_request['previous_binding_result_ref'])
+                binding, pool, _ = provider_binding.load_binding(previous['binding_ref'], Path.cwd(), lane=body['lane'])
+                decisions = register_fixture_binding_groups(binding, pool)
+                provider_binding.require_binding(store.body, ledger.mandate(ledger.status()['state']), Path.cwd(), dispatch=True)
+                save(canonical/'registered-fixture-groups.json', dict(
+                    status='passed', decisions=decisions, production_gate_mutations=0,
+                    boundary='Empty historical characterization fixture only; actual current integration preserves copied original Gate prefixes.'))
                 preparation_seconds = time.perf_counter()-preparation_tick
                 request = deepcopy(original_request)
                 request.update(actual_owner_PID=os.getpid(), guard_receipt_ref=q['guard_receipt_ref'],
