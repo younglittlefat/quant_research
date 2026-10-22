@@ -1,5 +1,6 @@
 """Shared research authority. SQL and archive I/O stay outside the core."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -13,6 +14,46 @@ import threading
 
 from ..core.experiment import canonical_hash, EvidenceError
 from .storage import file_hash
+
+
+_EVIDENCE_READ = ContextVar('quant_research_evidence_read_operation', default=None)
+
+
+@contextmanager
+def read_evidence_operation():
+    """Reuse only a lazy read store in this synchronous operation.
+
+    Original resolve calls still query, verify every byte, and commit/rollback
+    separately. No objects are cached, and no connection crosses this scope.
+    """
+    owner = (os.getpid(), threading.get_ident())
+    current = _EVIDENCE_READ.get()
+    if current is not None:
+        check(current['owner'] == owner, 'evidence read scope cannot cross threads or processes')
+        yield
+        return
+    with ExitStack() as stack:
+        state = dict(owner=owner, store=None, stack=stack)
+        token = _EVIDENCE_READ.set(state)
+        try:
+            yield
+        finally:
+            _EVIDENCE_READ.reset(token)
+
+
+def _evidence_read_store():
+    state = _EVIDENCE_READ.get()
+    if state is None:
+        return CentralStore()
+    check(state['owner'] == (os.getpid(), threading.get_ident()),
+          'evidence read scope cannot cross threads or processes')
+    if state['store'] is None:
+        store = CentralStore()
+        batch = getattr(store, 'batch_connections', None)
+        if batch is not None and not getattr(store, 'batch_connections_active', False):
+            state['stack'].enter_context(batch())
+        state['store'] = store
+    return state['store']
 
 
 def encoded(value):
@@ -37,6 +78,13 @@ class CentralStore:
                              'restore_files': 0, 'restore_copy_seconds': 0.}
         self.archive_root = Path(archive_root or os.environ.get('BT_ARCHIVE_ROOT', ''))
         check(bool(archive_root or os.environ.get('BT_ARCHIVE_ROOT')), 'BT_ARCHIVE_ROOT is required')
+
+    @property
+    def batch_connections_active(self):
+        if self._batch_owner is not None:
+            check(self._batch_owner == (os.getpid(), threading.get_ident()),
+                  'connection batch cannot cross threads or processes')
+        return self._batch_owner is not None
 
     @contextmanager
     def batch_connections(self):
@@ -560,4 +608,4 @@ def resolve_evidence(ref, workspace):
         check(file_hash(local) == ref['sha256'], 'local evidence missing or changed')
         return local.resolve()
     check(os.environ.get('QR_STORAGE_BACKEND') != 'offline','offline evidence is missing')
-    return CentralStore().resolve(ref['sha256'])
+    return _evidence_read_store().resolve(ref['sha256'])

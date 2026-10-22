@@ -18,6 +18,7 @@ import uuid
 from .contracts import require, verify_ref
 from .documents import collect_documents, git_documents
 from ..adapters.storage import ResearchTiming, read_json, write_json, file_hash, timing_context
+from ..adapters.central import read_evidence_operation
 from ..adapters.research_efficiency import summarize, export, efficiency_alerts
 from ..core.experiment import canonical_hash, EvidenceError
 
@@ -193,24 +194,25 @@ def stored_session_body(body, workspace):
 
 def materialize_session_body(body, workspace):
     """Restore exact account inventories, verifying every frozen workload byte."""
-    policy = body.get('account_inventory_storage')
-    if policy is None:
-        require(not any('accounts_digest' in spec for spec in body.get('comparisons', [])),
-                'factored accounts lack a session storage policy')
-        return body
-    require(policy == ACCOUNT_STORAGE and body.get('scope') == 'historical_supplement',
-            'unknown or inapplicable session account storage policy')
-    specs = []
-    for spec in body.get('comparisons', []):
-        if spec.get('kind') != 'campaign':
-            require('accounts_digest' not in spec, 'non-campaign accounts cannot use workload storage')
-            specs.append(spec)
-            continue
-        accounts, digest, ids = _workload_inventory(spec, workspace)
-        require(spec.get('accounts_digest') == digest and spec['accounts'] == ids,
-                'stored session account inventory differs')
-        specs.append({**{k: v for k, v in spec.items() if k != 'accounts_digest'}, 'accounts': accounts})
-    return {**body, 'comparisons': specs}
+    with read_evidence_operation():
+        policy = body.get('account_inventory_storage')
+        if policy is None:
+            require(not any('accounts_digest' in spec for spec in body.get('comparisons', [])),
+                    'factored accounts lack a session storage policy')
+            return body
+        require(policy == ACCOUNT_STORAGE and body.get('scope') == 'historical_supplement',
+                'unknown or inapplicable session account storage policy')
+        specs = []
+        for spec in body.get('comparisons', []):
+            if spec.get('kind') != 'campaign':
+                require('accounts_digest' not in spec, 'non-campaign accounts cannot use workload storage')
+                specs.append(spec)
+                continue
+            accounts, digest, ids = _workload_inventory(spec, workspace)
+            require(spec.get('accounts_digest') == digest and spec['accounts'] == ids,
+                    'stored session account inventory differs')
+            specs.append({**{k: v for k, v in spec.items() if k != 'accounts_digest'}, 'accounts': accounts})
+        return {**body, 'comparisons': specs}
 
 
 def _save(ledger, body, path, *, expected=None):

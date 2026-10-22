@@ -596,6 +596,7 @@ def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n
     stage_output = working/leaf
     material_output = working/'storage-nas-first-20261018'/material_leaf
     assert not stage_output.exists() and not material_output.exists()
+    material_output.parent.mkdir(parents=True, exist_ok=True)
     fixture_root = output/'fixture'
     review_root = fixture_root/'cells'/item/'Root-review'
     review_root.mkdir(parents=True)
@@ -735,6 +736,11 @@ def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n
         stack.enter_context(patch.object(FixtureGate, 'observe', observe))
         intercepted_writer_modules = []
         stack.enter_context(patch.object(session, 'load_session', fixture_session))
+        # Historical flow identity is a frozen input, just like the historical
+        # runtime above. Actual executing library identities remain separately
+        # recorded; this does not create a current production validation.
+        frozen_flow = saved_read(body['validation_ref'])['flow_identity']
+        stack.enter_context(patch.object(session, 'flow_identity', lambda: deepcopy(frozen_flow)))
         stack.enter_context(patch.object(provider_binding, 'require_binding', fixture_binding))
         stack.enter_context(patch.object(session, '_session_timing_scope', fixture_scope))
         stack.enter_context(patch.object(session, 'task_logs', lambda *args, **kwargs: log_paths))

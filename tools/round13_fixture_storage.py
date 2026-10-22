@@ -103,6 +103,10 @@ class NASFixtureStore(CentralStore):
     def connection(self):
         raise AssertionError('Fixture catalog cannot open a write SQL connection')
 
+    @property
+    def batch_connections_active(self):
+        return self._production.batch_connections_active
+
     def _forbidden(self, *args, **kwargs):
         raise AssertionError('Formal Central streams and mutations are unavailable to fixtures')
 

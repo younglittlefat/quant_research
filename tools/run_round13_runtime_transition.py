@@ -89,7 +89,27 @@ def main():
     code, runtime, environment = runner.code_identity(), runtime_identity(), environment_identity()
     old_runtime = status['state']['versions'][checkpoint['Source_version']]['runtime']
     delta = sorted(key for key in set(old_runtime) | set(runtime) if old_runtime.get(key) != runtime.get(key))
-    assert delta == ['continuity/models/period_aer.py'], delta
+    transport_ref = None
+    if delta != ['continuity/models/period_aer.py']:
+        assert delta == ['adapters/central.py', 'continuity/models/period_aer.py',
+                         'continuity/session.py'], delta
+        transport_ref = authority['read_transport_AB_ref']
+        transport = read(transport_ref)
+        assert transport['schema'] == 'round13_production_read_transport_AB_v1'
+        assert transport['status'] == 'passed' and transport['pair_count_per_case'] == 3
+        assert transport['all_returned_path_bytes_SHA_exact'] is True
+        assert transport['full_financial_source38_unchanged'] is True
+        assert transport['data_or_session_cache_added'] is False
+        assert {case['item'] for case in transport['cases']} == {'AER244-01', 'AER244-02'}
+        for case in transport['cases']:
+            assert case['passed'] is True and case['every_B_faster'] is True
+            assert case['paired_median_A_over_B'] >= 1.10 and len(case['pairs']) == 3
+        for ref in transport['source_refs']:
+            pinned(ref)
+        proof = read(transport['source_identity_proof_ref'])
+        assert proof['status'] == 'passed' and proof['financial38_unchanged'] is True
+        for value in proof['files'].values():
+            pinned(value['candidate_ref'])
     old_request = read(authority['old_runtime_request_ref'])
     assert old_request['runtime'] == old_runtime and old_request['mandate'] == ledger.mandate(status['state'])
     preparation = read(authority['preparation_ref'])
@@ -113,11 +133,12 @@ def main():
         status='passed_frozen_original_failure_clocks_Git_and_QA',
         references=[authority_ref, authority['old_failure_ref'], authority['migration_admission_ref'],
             authority['financial_source_check_ref'], *validations.values(),
-            *authority['preserved_before_Source_refs']]))
+            *authority['preserved_before_Source_refs'], *([transport_ref] if transport_ref else [])]))
     qa_ref = save('QA.json', dict(status='passed', code_identity=code, runtime_identity=runtime,
         changed_runtime_files=delta, economic_code_identity=economic, all_38_financial_sources_exact=True,
         new_financial_calls=0, before_Source_closeout_manifest_ref=closeout_ref,
         migration_admission_ref=authority['migration_admission_ref'], actual_src_validation_refs=validations,
+        production_read_transport_AB_ref=transport_ref,
         timing_policy='Round13 section10; existing evidence sufficient; no additional pairs'))
     request = deepcopy(read(authority['original_request_ref']))
     request.update(actual_owner_PID=os.getpid(), helper_ref=source_ref,
