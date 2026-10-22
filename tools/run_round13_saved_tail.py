@@ -38,6 +38,10 @@ def main():
     assert authority['author'] == '/root' and authority['phase'] in ('N', 'PUBLIC')
     assert authority['funding_authorized'] is authority['automatic_retry'] is False
     assert authority['one_existing_saved_stage_authorized'] is True
+    if authority['phase'] == 'PUBLIC':
+        assert sys.stdin.isatty(), (
+            'PUBLIC requires a verified live terminal for its original stdin signature barrier; '
+            'stop before preparation or gate reservation')
     source_ref = reference(model.__file__)
     assert __debug__ and sys.flags.dont_write_bytecode and not sys.flags.optimize
     workspace = Path(model.__file__).resolve().parents[4]
@@ -63,6 +67,15 @@ def main():
     guard.no_financial_process()
     profile = read(authority['performance_profile_ref'])
     assert profile['reader_ref'] == source_ref and profile['entry_version'] == source_ref['sha256']
+    # A legacy reader acceptance lacks migrated-src admission fields. Check
+    # before any owner/preparation output or dispatch, for N and PUBLIC alike.
+    model._require_migration_admission(ctx, read(profile['acceptance_ref']))
+    if authority['phase'] == 'PUBLIC':
+        assert set(profile) == {
+            'schema', 'lane', 'stage', 'comparable_key', 'entry_version',
+            'max_inflight', 'parallel_pilot', 'baseline_ref', 'reader_ref',
+            'Source_version', 'code_identity', 'runtime_identity',
+            'environment_identity', 'gate_root', 'acceptance_ref'}
     assert Path(profile['gate_root']).resolve() == Path(parameters['gate_root']).resolve()
     decision = PerformanceGate(profile['gate_root']).check(
         profile['lane'], profile['comparable_key'], profile['entry_version'])
