@@ -119,6 +119,9 @@ def test_actual_frozen_binding_validates_without_production_mkdir_or_pool_dispat
 
 def test_original_ledger_save_and_downstream_reads_use_only_seeded_NAS_fixture(tmp_path):
     class Production(ReadOnlyInput):
+        def object_registered(self, digest):
+            return False
+
         def resolve(self, digest):
             raise EvidenceError('central_storage', 'object is not registered')
 
@@ -132,6 +135,8 @@ def test_original_ledger_save_and_downstream_reads_use_only_seeded_NAS_fixture(t
     ledger = fixture.NASFixtureLedger(body['lane'], workspace=Path(__file__).resolve().parents[1],
                                       store=isolated, seed_rows=rows)
     assert ledger.path.is_relative_to(isolated.fixture_output_root)
+    assert ledger.workspace.is_relative_to(isolated.fixture_output_root)
+    assert not (ledger.workspace/'src').exists()
     source = tmp_path/'new-reference.json'
     source.write_text('{"exact":true,"missing":null}', encoding='utf-8')
     from quant_research.continuity.session import reference
@@ -168,3 +173,35 @@ def test_fixture_ledger_rejects_altered_original_seed_and_replacement(tmp_path):
         fixture.NASFixtureLedger(lane, workspace=tmp_path, store=isolated, seed_rows=rows)
     with pytest.raises(EvidenceError, match='never overwrite seed'):
         fixture.NASFixtureLedger(lane, workspace=tmp_path, store=isolated, seed_rows=rows)
+
+
+def test_previous_completed_session_is_readonly_and_fixture_resume_preserves_rows(tmp_path):
+    reads = []
+    class Production(ReadOnlyInput):
+        def get(self, kind, key, revision=None):
+            reads.append((kind, key, revision))
+            return {'status': 'completed'}, 'historical-revision'
+    production = Production()
+    body = dict(lane='adaptive_etf_rotation', run_id='active', comparisons=[], deliveries=[])
+    isolated = fixture.NASFixtureStore(tmp_path/'catalog', body, canonical_hash(body), production=production)
+    state = dict(lane=body['lane'])
+    event = dict(sequence=1, previous=None, changes=[dict(path=[], value=state)])
+    head = canonical_hash(event)
+    rows = [(1, json.dumps(event), head)]
+    ledger = fixture.NASFixtureLedger(body['lane'], workspace=tmp_path, store=isolated, seed_rows=rows)
+    projection_bytes = isolated.projection_path.read_bytes()
+    resumed_store = fixture.NASFixtureStore.resume(isolated.fixture_output_root, production=production)
+    resumed = fixture.NASFixtureLedger.resume(workspace=tmp_path, store=resumed_store,
+                                             expected_head=head, expected_sequence=1)
+    assert resumed.workspace.is_relative_to(isolated.fixture_output_root)
+    with resumed._transaction() as connection:
+        assert list(resumed._rows(connection)) == rows
+    assert resumed_store.projection_path.read_bytes() == projection_bytes
+    assert resumed_store.get('research_session', body['lane']+'/previous') == (
+        {'status': 'completed'}, 'historical-revision')
+    assert reads == [('research_session', body['lane']+'/previous', None)]
+    with pytest.raises(EvidenceError, match='fixture task changed'):
+        resumed_store.put('research_session', body['lane']+'/previous', {}, expected=isolated.revision)
+    with pytest.raises(EvidenceError, match='ledger differs'):
+        fixture.NASFixtureLedger.resume(workspace=tmp_path, store=resumed_store,
+                                        expected_head='0'*64, expected_sequence=1)

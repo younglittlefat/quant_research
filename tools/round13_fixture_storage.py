@@ -68,6 +68,13 @@ def readonly_pool_factory(module, gate_type, root):
 
 
 class ReadOnlyProduction(CentralStore):
+    def object_registered(self, digest):
+        # Match the original MySQLResearchLedger._save existence query. File
+        # bytes are verified by the original consumers and archive readbacks.
+        with self.connection() as connection, connection.cursor() as cursor:
+            self.catalog_query(cursor, f'SELECT sha256 FROM {self.prefix}object WHERE sha256=%s', (digest,))
+            return cursor.fetchone() is not None
+
     def _open_connection(self):
         connection = super()._open_connection()
         try:
@@ -121,11 +128,38 @@ class NASFixtureStore(CentralStore):
             yield self
 
     def get(self, kind, key, revision=None):
-        if kind == 'research_session':
-            check(key == self.body['lane']+'/'+self.body['run_id'], 'fixture task changed')
+        if kind == 'research_session' and key == self.body['lane']+'/'+self.body['run_id']:
             check(revision is None or revision == self.revision, 'fixture revision changed')
             return deepcopy(self.body), self.revision
+        # History rebuild reads the previous completed session. That original
+        # state remains read-only; only this fixture's active task can be put.
         return self._production.get(kind, key, revision=revision)
+
+    @classmethod
+    def resume(cls, root, *, production=None):
+        """Reopen a stopped isolated store without replacing its projection."""
+        root = fixture_output_root(root)
+        projection = root/'session/session.json'
+        saved = json.loads(projection.read_bytes())
+        check(canonical_hash(saved['record']) == saved['revision'], 'fixture resume projection changed')
+        self = cls.__new__(cls)
+        CentralStore.__init__(self, archive_root=root)
+        self.fixture_output_root, self.projection_path = root, projection
+        self._production = production or ReadOnlyProduction()
+        self.measurements = self._production.measurements
+        self.body, self.revision = saved['record'], saved['revision']
+        self.business_write_barriers, self._objects = [], {}
+        catalog = root/'catalog.jsonl'
+        if catalog.exists():
+            for line in catalog.read_text(encoding='utf-8').splitlines():
+                for row in json.loads(line):
+                    target = self.object_path(row['sha256'])
+                    check(target.is_file() and target.stat().st_size == row['byte_size'] and
+                          file_hash(target) == row['sha256'], 'fixture resume CAS bytes changed')
+                    previous = self._objects.get(row['sha256'])
+                    check(previous is None or previous == row, 'fixture resume catalog conflict')
+                    self._objects[row['sha256']] = row
+        return self
 
     def put(self, kind, key, body, *, expected=None):
         check(kind == 'research_session' and expected == self.revision,
@@ -164,6 +198,9 @@ class NASFixtureStore(CentralStore):
         result.update((digest, self.resolve(digest)) for digest in digests if digest in self._objects)
         return {digest: result[digest] for digest in digests}
 
+    def object_registered(self, digest):
+        return digest in self._objects or self._production.object_registered(digest)
+
 
 class _FixtureLedgerCursor:
     """Route only the original catalog existence query to read-only evidence.
@@ -180,14 +217,7 @@ class _FixtureLedgerCursor:
         if sql == f'SELECT sha256 FROM {self.store.prefix}object WHERE sha256=%s':
             check(len(parameters) == 1, 'fixture catalog query changed')
             digest = parameters[0]
-            try:
-                self.store.resolve(digest)
-            except EvidenceError as error:
-                if error.layer != 'central_storage' or error.reason != 'object is not registered':
-                    raise
-                self.catalog_row = None
-            else:
-                self.catalog_row = (digest,)
+            self.catalog_row = (digest,) if self.store.object_registered(digest) else None
             return self
         check('%s' not in sql, 'fixture cannot execute other MySQL SQL')
         return self.connection.execute(sql, parameters)
@@ -212,7 +242,13 @@ class NASFixtureLedger(MySQLResearchLedger):
         self.store, self.central_lane = store, lane
         self.fixture_id = store.fixture_output_root.name
         self.stream_key = 'fixture:'+self.fixture_id
-        ResearchLedger.__init__(self, path, workspace=workspace)
+        # Session preparation eagerly restores its projection under
+        # ledger.workspace before load_session. A source-less fixture output
+        # directory is already supported by verify_workspace_runtime; keep the
+        # executing StageContext in main and every ledger output here.
+        self.source_workspace = Path(workspace).resolve()
+        output_workspace = store.fixture_output_root/'output-workspace'
+        ResearchLedger.__init__(self, path, workspace=output_workspace)
         rows = list(seed_rows)
         check(rows, 'complete original ledger seed required')
         with self._transaction() as connection:
@@ -222,6 +258,26 @@ class NASFixtureLedger(MySQLResearchLedger):
             check(state['lane'] == lane and sequence == len(rows) and head == rows[-1][2],
                   'fixture original ledger seed changed')
         self.original_head, self.original_sequence = head, sequence
+
+    @classmethod
+    def resume(cls, *, workspace, store, expected_head, expected_sequence):
+        """Reopen only an authenticated existing NAS fixture ledger."""
+        check(isinstance(store, NASFixtureStore), 'isolated fixture store required')
+        root = fixture_output_root(store.fixture_output_root/'ledger')
+        path = root/'events.sqlite'
+        check(path.is_file(), 'fixture resume ledger missing')
+        self = cls.__new__(cls)
+        self.store, self.central_lane = store, store.body['lane']
+        self.fixture_id = store.fixture_output_root.name
+        self.stream_key = 'fixture:'+self.fixture_id
+        self.source_workspace = Path(workspace).resolve()
+        ResearchLedger.__init__(self, path, workspace=store.fixture_output_root/'output-workspace')
+        with self._transaction() as connection:
+            state, head, sequence = self._read(connection)
+            check(state['lane'] == self.central_lane and head == expected_head and
+                  sequence == expected_sequence, 'fixture resume ledger differs')
+        self.original_head, self.original_sequence = head, sequence
+        return self
 
     @contextmanager
     def _transaction(self):
