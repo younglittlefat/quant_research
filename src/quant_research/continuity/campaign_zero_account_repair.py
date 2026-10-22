@@ -21,6 +21,10 @@ PROOF_SCHEMA = 'registered_campaign_zero_account_proof_v1'
 FAILURE_REASON = ('EvidenceError: continuity: campaign job changed original '
                   'identity mode or cache rules; {}')
 MAX_PROOF_FILE_BYTES = 8 * 1024 * 1024
+# One human-authorized historical relation, not a hash-only identity policy.
+AUTHORIZED_PLAN_CORRECTION_SHA = '8b24448ab66e2cd376d581fd01c8cdce713109ecc243326fc6d77d07ba52aa56'
+PLAN_CORRECTION_SCHEMA = 'registered_AER24301_plan_reference_correction_v1'
+PLAN_CORRECTION_LINK_SCHEMA = 'registered_AER24301_plan_reference_correction_link_v1'
 
 
 def _strict(ref, workspace):
@@ -60,6 +64,102 @@ def _same_ref(a, b, workspace):
         path = verify_ref(ref, workspace)
         if 'bytes' in ref:
             require(path.stat().st_size == ref['bytes'], 'logical reference length changed')
+
+
+def _corrected_plan_ref(row, body, spec, workspace):
+    """Recognize only the immutable, explicitly authorized AER243-01 link."""
+    links = [entry for entry in body.get('provider_execution_repairs', [])
+             if entry.get('schema') == PLAN_CORRECTION_LINK_SCHEMA]
+    require(len(links) == 1, 'original logical reference changed; no unique authorized correction')
+    link = links[0]
+    require(set(link) == {'schema', 'correction_ref', 'technical_result_ref'},
+            'unknown plan reference correction link')
+    correction_ref = link['correction_ref']
+    require(correction_ref.get('sha256') == AUTHORIZED_PLAN_CORRECTION_SHA,
+            'plan reference relation lacks its specific user authorization')
+    correction = _read(correction_ref, workspace)
+    require(correction['schema'] == PLAN_CORRECTION_SCHEMA and correction['author'] == '/root' and
+            correction['item_id'] == spec['item_id'] == 'AER243-01' and
+            correction['comparison_id'] == row['new_comparison_id'] == spec['comparison_id'] and
+            correction['field'] == 'plan_ref' and correction['bytes_equal'] is True and
+            correction['financial_replays'] == correction['formal_PUBLIC_calls'] == 0 and
+            correction['originals_modified'] is correction['generic_path_identity_rule_changed'] is False,
+            'authorized correction scope changed')
+    require(_read(correction['original_successor_row_ref'], workspace) == row and
+            correction['zero_account_proof_ref'] == row['zero_account_proof_ref'] and
+            correction['registered_spec_without_plan_ref_sha256'] ==
+            canonical_hash({key:value for key,value in spec.items() if key != 'plan_ref'}),
+            'correction changed the original successor, proof or registered fields')
+    authorization = _read(correction['user_authorization_ref'], workspace)
+    require(authorization['received_answer'] == '授权这一项定点引用更正' and
+            authorization['comparison_id'] == spec['comparison_id'] and
+            authorization['section7_exception'] == 'this_single_reference_relation_only' and
+            authorization['financial_or_scientific_change_authorized'] is False,
+            'specific human authorization changed')
+    _same_ref(spec['plan_ref'], correction['registered_plan_ref'], workspace)
+    _same_ref(row['new_plan_ref'], correction['original_repair_plan_ref'], workspace)
+    registered = _strict(correction['registered_plan_ref'], workspace)
+    original = _strict(correction['original_repair_plan_ref'], workspace)
+    require(registered.read_bytes() == original.read_bytes(), 'authorized plan copies differ')
+    technical = _read(link['technical_result_ref'], workspace)
+    require(technical['status'] == 'passed_original_AER_same_mandate_cached_runtime_only' and
+            technical['same_run_id'] == body['run_id'] and
+            technical['before_checkpoint']['Source_version'] == 187 and
+            technical['after_checkpoint']['Source_version'] == 188 and
+            technical['changed_mandate_fields'] == [] and
+            technical['all_seven_original_tables_exact'] is True and
+            technical['financial_replays'] == technical['new_M_N_PUBLIC'] == 0,
+            'correction lacks its original successful technical continuation')
+    representative = _read_strict_or_original(technical['representative_ref'], workspace)
+    gate = _read(representative['bindings']['gate_ref'], workspace)
+    request = _read(gate['request_ref'], workspace)
+    qa = _read(request['QA_ref'], workspace)
+    require(qa['status'] == 'passed' and qa['all_38_financial_sources_exact'] is True and
+            qa['logical_reference_correction_refs'] == [correction_ref] and
+            qa['changed_runtime_files'] == ['continuity/campaign_zero_account_repair.py'],
+            'technical continuation did not adopt this exact correction')
+
+
+def _read_strict_or_original(ref, workspace):
+    """Read an immutable historical two-key reference without rewriting it."""
+    path = verify_ref(ref, workspace)
+    return _read(reference(path), workspace)
+
+
+def record_authorized_plan_correction(ledger, correction_ref, technical_result_ref):
+    """Append one correction through the existing central session CAS owner.
+
+    Existing repair receipts, comparisons, deliveries and all counts remain
+    untouched. Repeating the identical registration is an idempotent read.
+    """
+    from copy import deepcopy
+    from . import session
+    body, path, revision = session.load_session(ledger, materialize_accounts=False)
+    link = dict(schema=PLAN_CORRECTION_LINK_SCHEMA, correction_ref=correction_ref,
+                technical_result_ref=technical_result_ref)
+    existing = [entry for entry in body.get('provider_execution_repairs', [])
+                if entry.get('schema') == PLAN_CORRECTION_LINK_SCHEMA]
+    require(not existing or existing == [link], 'another plan correction is already registered')
+    state = ledger.status()['state']
+    technical = _read(technical_result_ref, ledger.workspace)
+    require(state['active_version'] == 188 and
+            state['versions'][188]['runtime'] == technical['current_runtime'] and
+            not state.get('pending') and not state.get('lease') and not body.get('pending'),
+            'correction registration requires the original idle Source188 continuation')
+    correction = _read(correction_ref, ledger.workspace)
+    row = _read(correction['original_successor_row_ref'], ledger.workspace)
+    selected = [spec for spec in body['comparisons']
+                if spec['comparison_id'] == row['new_comparison_id']]
+    require(len(selected) == 1, 'authorized successor is absent or duplicated')
+    amended = deepcopy(body)
+    if not existing:
+        amended.setdefault('provider_execution_repairs', []).append(link)
+    validate_zero_account_successor(row, amended, ledger.workspace, new_spec=selected[0])
+    require({key for key in set(body) | set(amended) if body.get(key) != amended.get(key)}
+            <= {'provider_execution_repairs'}, 'correction changed another session field')
+    if not existing:
+        session._save(ledger, amended, path, expected=revision)
+    return link
 
 
 def _empty_local_account_root(path):
@@ -304,5 +404,9 @@ def validate_zero_account_successor(row, body, workspace, *, new_spec=None):
                      'sessions', 'required_tables', 'initial_cash', 'pairs', 'accounts',
                      'candidate_role', 'base_role', 'candidate_accounts')),
                 'registered successor changed original candidate/window/12 full NIs or nine pairs')
-        _same_ref(new_spec['plan_ref'], row['new_plan_ref'], workspace)
+        if all(new_spec['plan_ref'].get(key) == row['new_plan_ref'].get(key)
+               for key in ('path', 'sha256')):
+            _same_ref(new_spec['plan_ref'], row['new_plan_ref'], workspace)
+        else:
+            _corrected_plan_ref(row, body, new_spec, workspace)
     return row['old_comparison_id'], row['new_comparison_id'], row['zero_account_proof_ref']

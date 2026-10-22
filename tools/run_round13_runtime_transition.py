@@ -42,7 +42,7 @@ def main():
     authority_ref = json.loads(args.input.read_bytes())
     authority = read(authority_ref)
     assert authority['schema'] == 'Root_Round13_runtime_transition_dispatch_v1'
-    assert authority['author'] == '/root' and authority['expected_Source_before'] == 186
+    assert authority['author'] == '/root' and authority['expected_Source_before'] in (186, 187)
     assert authority['financial_replay_authorized'] is authority['automatic_retry'] is False
     assert authority['Root_same_mandate_technical_revision_authorized'] is True
     source_ref = reference(model.__file__)
@@ -100,6 +100,22 @@ def main():
     delta = sorted(key for key in set(old_runtime) | set(runtime) if old_runtime.get(key) != runtime.get(key))
     transport_ref = None
     cli_proof_ref = None
+    correction_refs = authority.get('logical_reference_correction_refs', [])
+    correction_proof_ref = authority.get('logical_reference_compatibility_proof_ref')
+    correction_only = authority['expected_Source_before'] == 187
+    if correction_only:
+        from quant_research.continuity import campaign_zero_account_repair as correction_module
+        assert delta == ['continuity/campaign_zero_account_repair.py'] and len(correction_refs) == 1
+        assert correction_refs[0]['sha256'] == correction_module.AUTHORIZED_PLAN_CORRECTION_SHA
+        proof = read(correction_proof_ref)
+        assert proof['status'] == 'passed' and proof['all_fields_exact'] is True
+        assert proof['timing_passed'] is True and proof['B_over_A'] <= 1.10
+        assert proof['candidate_ref'] == reference(correction_module.__file__)
+        assert proof['financial_source38_unchanged'] is True
+        assert proof['production_state_writes'] == proof['financial_replays'] == proof['formal_PUBLIC_calls'] == 0
+        read(correction_refs[0])
+    else:
+        assert not correction_refs and correction_proof_ref is None
     if 'cli.py' in delta:
         cli_proof_ref = authority['CLI_signature_dispatch_proof_ref']
         cli_proof = read(cli_proof_ref)
@@ -112,7 +128,7 @@ def main():
         assert cli_proof['guard_scope_or_environment_changed'] is False
         assert cli_proof['batch_signature_or_PUBLIC_added'] is False
         assert cli_proof['financial_or_economic_rule_changed'] is False
-    if delta != ['continuity/models/period_aer.py']:
+    if not correction_only and delta != ['continuity/models/period_aer.py']:
         permitted = ['adapters/central.py', 'continuity/models/period_aer.py',
                      'continuity/session.py']
         if cli_proof_ref is not None:
@@ -159,13 +175,16 @@ def main():
         references=[authority_ref, authority['old_failure_ref'], authority['migration_admission_ref'],
             authority['financial_source_check_ref'], *validations.values(),
             *authority['preserved_before_Source_refs'], *([transport_ref] if transport_ref else []),
-            *([cli_proof_ref] if cli_proof_ref else [])]))
+            *([cli_proof_ref] if cli_proof_ref else []), *correction_refs,
+            *([correction_proof_ref] if correction_proof_ref else [])]))
     qa_ref = save('QA.json', dict(status='passed', code_identity=code, runtime_identity=runtime,
         changed_runtime_files=delta, economic_code_identity=economic, all_38_financial_sources_exact=True,
         new_financial_calls=0, before_Source_closeout_manifest_ref=closeout_ref,
         migration_admission_ref=authority['migration_admission_ref'], actual_src_validation_refs=validations,
         production_read_transport_AB_ref=transport_ref,
         CLI_signature_dispatch_proof_ref=cli_proof_ref,
+        logical_reference_correction_refs=correction_refs,
+        logical_reference_compatibility_proof_ref=correction_proof_ref,
         timing_policy='Round13 section10; existing evidence sufficient; no additional pairs'))
     request = deepcopy(read(authority['original_request_ref']))
     request.update(actual_owner_PID=os.getpid(), helper_ref=source_ref,
@@ -174,12 +193,20 @@ def main():
         old_runtime_request_ref=authority['old_runtime_request_ref'], identity_ref=identity_ref,
         QA_ref=qa_ref, output_root=authority['stage_output_root'], reason=authority['reason'])
     request_ref = save('request.json', request)
-    spec['cells'][0]['cell_id'] = 'Root_AER_Round13_technical_Source186_to_187'
+    source_before = authority['expected_Source_before']
+    spec['cells'][0]['cell_id'] = f'Root_AER_Round13_technical_Source{source_before}_to_{source_before+1}'
     stage.update(request_ref=request_ref, result_path=str(Path(request['output_root'])/'result.json'))
     spec_ref = save('spec.json', spec)
     guard.no_financial_process()
     result = run_cells(spec_ref, output/'pipeline')
     save('result.json', result)
+    if correction_only:
+        guard.no_financial_process()
+        technical_result_ref = reference(Path(request['output_root'])/'result.json')
+        link = correction_module.record_authorized_plan_correction(
+            ledger, correction_refs[0], technical_result_ref)
+        save('reference-correction-registration.json', dict(status='passed_append_only', link=link,
+            financial_replays=0, formal_PUBLIC_calls=0, comparisons_or_deliveries_changed=False))
     print(json.dumps(reference(output/'result.json')), flush=True)
 
 
