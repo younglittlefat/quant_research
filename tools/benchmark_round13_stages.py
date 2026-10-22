@@ -753,6 +753,7 @@ def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n
     return dict(status='passed_complete_saved_PUBLIC_and_isolated_write_barrier', item=item, arm=arm,
         wall_seconds=elapsed, CPU_seconds=cpu_seconds, original_adopter_preparation_seconds=adoption_seconds,
         result_ref=result_ref, generated_N_ref=numeric_ref, model_ref=model_ref,
+        actual_executed_code_identity=actual_code,
         original_public_ref=q['helper_ref'],
         formal_PUBLIC_calls=0, engineering_session_CAS_calls=1, financial_replays=0,
         financial_review_typed_counts=comparison, historical_provenance_comparison=provenance,
@@ -1043,6 +1044,149 @@ def preserve_smoke_outputs(producer_fixture, output):
         formal_PUBLIC_calls=0, financial_replays=0)
 
 
+def seal_phase(phase, fixture_root, measurement_path, output):
+    """Seal a finished fresh-process stage, then free its canonical NAS paths."""
+    from quant_research.adapters.central import CentralStore
+    import shutil
+    measurement_ref = reference(measurement_path)
+    measurement = read(measurement_ref)
+    item = measurement['item']
+    assert item in ('AER244-01', 'AER244-02') and phase in ('N', 'PUBLIC')
+    canonical = fixture_root.resolve(strict=True)
+    assert canonical.parts[-3:] == ('combined-paired-canonical', item, phase)
+    assert output.resolve().parent == canonical.parents[2]
+    store = CentralStore()
+    producers = [Path(name) for name in measurement['producer_roots']]
+    roots = [canonical, *[root for root in producers if canonical not in root.resolve().parents]]
+    if phase == 'N':
+        for name in ('N-request.json', 'N-fixture-profile.json', 'N-fixture-acceptance.json'):
+            producers.append(canonical/name)
+        result_root = Path(measurement['result_ref']['path']).parent
+        roots.append(Path(read(reference(result_root/'archive.json'))['readback']))
+    else:
+        for name in ('PUBLIC-request.json', 'PUBLIC-fixture-profile.json',
+                     'PUBLIC-fixture-acceptance.json', 'policy', 'isolated-session-projection.json'):
+            producers.append(canonical/name)
+        result_root = Path(measurement['result_ref']['path']).parent
+        roots.extend(Path(read(reference(result_root/name))['readback'])
+                     for name in ('adoption-archive.json', 'archive.json'))
+        public = read(measurement['result_ref'])
+        roots.append(Path(read(public['PUBLIC_archive_ref'])['readback']))
+        q = read(reference(canonical/'PUBLIC-request.json'))
+        review = Path(q['Root_review_ref']['path']).parent
+        if (review.parent/'final-closure').exists():
+            producers.append(review.parent/'final-closure')
+            producers += [canonical/'closure-request.json', review.parent/'clock/begin.json']
+    manifest = producer_manifest(producers)
+    manifest_ref = save(output/'all-producer-bytes.json', manifest)
+    all_refs = producer_manifest(roots)
+    archive = store.archive_evidence(all_refs, Path.cwd())
+    preserved = output/'preserved'
+    preserved.mkdir()
+    mapping = []
+    for index, original in enumerate(roots):
+        original = original.resolve(strict=True)
+        target = (preserved/(str(index)+'-'+original.name)).resolve()
+        assert target.parent == preserved.resolve() and not target.exists()
+        if original == canonical:
+            assert original.parents[2] == output.resolve().parent
+        elif original.is_file():
+            assert original.parent == (Path.cwd()/'artifacts/round13-stage-fixture').resolve()
+            assert original.name == 'fixture-'+item+'-N.ref.json'
+        else:
+            assert str(original).lower().startswith('\\\\fnos\\backtesting_archive\\quant_research\\')
+            assert ('R13completefixture-'+item.replace('-', '') in original.name or
+                    original.name == 'R13fixture'+item.replace('-', '')+'-complete-binding')
+        if original.is_file():
+            target = Path('D:/clean up/quant-research-round13-fixture-pointers')/output.name/original.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            assert not target.exists()
+            shutil.move(str(original), str(target))
+        else:
+            original.rename(target)
+        mapping.append(dict(original_path=str(original), preserved_path=str(target)))
+    for row in all_refs:
+        original = Path(row['path'])
+        selected = [m for m in mapping if original == Path(m['original_path']) or Path(m['original_path']) in original.parents]
+        assert len(selected) == 1
+        m = selected[0]
+        actual = reference(Path(m['preserved_path'])/original.relative_to(Path(m['original_path'])))
+        assert actual['sha256'] == row['sha256'] and actual['bytes'] == row['bytes']
+    return dict(schema='round13_saved_fresh_stage_arm_v1', phase=phase, item=item,
+        arm=measurement['arm'], measurement=measurement, producer_manifest_ref=manifest_ref,
+        preservation_archive=archive, preserved_file_count=len(all_refs), path_mapping=mapping,
+        formal_PUBLIC_calls=0, financial_replays=0, status='passed_full_bytes_and_relocation')
+
+
+def compare_phase(paths):
+    from statistics import median
+    arms = [read(reference(path)) for path in paths]
+    assert len(arms) in (2, 4, 6, 8, 10)
+    expected = ['A', 'B', 'B', 'A', 'A', 'B', 'B', 'A', 'A', 'B'][:len(arms)]
+    # A single pair is also checked immediately, including a standalone BA pair.
+    if len(arms) == 2:
+        assert {a['arm'] for a in arms} == {'A', 'B'}
+    else:
+        assert [a['arm'] for a in arms] == expected
+    assert all((a['phase'], a['item']) == (arms[0]['phase'], arms[0]['item']) for a in arms)
+    measurements = [a['measurement'] for a in arms]
+    assert all(m['model_ref'] == measurements[0]['model_ref'] for m in measurements)
+    assert all(m['benchmark_ref'] == measurements[0]['benchmark_ref'] for m in measurements)
+    assert all(m['actual_executed_code_identity'] == measurements[0]['actual_executed_code_identity']
+               for m in measurements)
+    pairs, ratios, closure_ratios = [], [], []
+    for offset in range(0, len(arms), 2):
+        pair = {a['arm']: a for a in arms[offset:offset+2]}
+        a, b = pair['A'], pair['B']
+        left, right = read(a['producer_manifest_ref']), read(b['producer_manifest_ref'])
+        if left != right:
+            different = next(((x, y) for x, y in zip(left, right) if x != y), None)
+            print(json.dumps(dict(first_producer_difference=different,
+                                  A_files=len(left), B_files=len(right))), flush=True)
+        exact(left, right, '$.all_producer_bytes')
+        counts = {'nodes': 0, 'leaves': 0}
+        for row in left:
+            if Path(row['path']).suffix.lower() != '.json':
+                continue
+            values = []
+            for arm in (a, b):
+                original = Path(row['path'])
+                matches = [m for m in arm['path_mapping'] if original == Path(m['original_path']) or Path(m['original_path']) in original.parents]
+                assert len(matches) == 1
+                m = matches[0]
+                target = Path(m['preserved_path'])/original.relative_to(Path(m['original_path']))
+                actual = reference(target)
+                assert actual['sha256'] == row['sha256'] and actual['bytes'] == row['bytes']
+                values.append(read(actual))
+            exact(*values, path=row['path'], counts=counts)
+        am, bm = a['measurement'], b['measurement']
+        exact(am['gate_protocol'], bm['gate_protocol'])
+        ratio = bm['wall_seconds']/am['wall_seconds']
+        ratios.append(ratio)
+        row = dict(pair=offset//2+1, order=''.join(x['arm'] for x in arms[offset:offset+2]),
+            A_seconds=am['wall_seconds'], B_seconds=bm['wall_seconds'], B_over_A=ratio,
+            A_CPU_seconds=am['CPU_seconds'], B_CPU_seconds=bm['CPU_seconds'],
+            all_producer_files=len(left), typed_counts=counts,
+            all_fields_including_nonfinancial_exact=True)
+        if 'closure_validation' in am:
+            ac, bc = am['closure_validation'], bm['closure_validation']
+            cratio = bc['wall_seconds']/ac['wall_seconds']
+            closure_ratios.append(cratio)
+            row['closure'] = dict(A_seconds=ac['wall_seconds'], B_seconds=bc['wall_seconds'],
+                B_over_A=cratio, A_CPU_seconds=ac['CPU_seconds'], B_CPU_seconds=bc['CPU_seconds'])
+        pairs.append(row)
+    worst = max(median(ratios), median(closure_ratios)) if closure_ratios else median(ratios)
+    return dict(schema='round13_saved_stage_AB_v1', phase=arms[0]['phase'], item=arms[0]['item'],
+        model_ref=measurements[0]['model_ref'], benchmark_ref=measurements[0]['benchmark_ref'],
+        pair_count=len(pairs), pairs=pairs, paired_median_B_over_A=worst,
+        stage_paired_median_B_over_A=median(ratios),
+        closure_paired_median_B_over_A=median(closure_ratios) if closure_ratios else None,
+        passed=len(pairs)>=3 and worst<=1.05, limit=1.05,
+        performance_passed_for_observed_pairs=worst<=1.05,
+        minimum_three_pairs_completed=len(pairs)>=3, all_fields_including_nonfinancial_exact=True,
+        formal_PUBLIC_calls=0, financial_replays=0)
+
+
 def compare_chain_arms(paths, output):
     """All producer fields are checked; no path/time/evidence field is removed."""
     from statistics import median
@@ -1156,13 +1300,27 @@ def main():
     parser.add_argument('--closure-arm', choices=['A', 'B'])
     parser.add_argument('--PUBLIC-fixture-output', type=Path)
     parser.add_argument('--preserve-smoke-output', type=Path)
+    parser.add_argument('--seal-phase', choices=['N', 'PUBLIC'])
+    parser.add_argument('--phase-input', type=Path)
+    parser.add_argument('--phase-measurement', type=Path)
+    parser.add_argument('--compare-phase', type=Path, nargs='+')
+    parser.add_argument('--include-closure', action='store_true')
     args = parser.parse_args()
-    if not args.collect and args.N_arm is None and args.PUBLIC_arm is None and args.chain_arm is None and not args.compare_chain and not args.verify_PUBLIC_output and not args.repair_fixture_projection and args.closure_arm is None and args.preserve_smoke_output is None:
+    if not any((args.collect, args.N_arm, args.PUBLIC_arm, args.chain_arm, args.compare_chain,
+                args.verify_PUBLIC_output, args.repair_fixture_projection, args.closure_arm,
+                args.preserve_smoke_output, args.seal_phase, args.compare_phase)):
         print('DEFAULT STOP: no stage, funds, formal session write or PUBLIC')
         return
     assert not sys.flags.optimize and sys.flags.dont_write_bytecode
     assert str(args.output).lower().startswith('\\\\fnos\\backtesting_archive\\quant_research\\')
-    if args.preserve_smoke_output is not None:
+    if args.seal_phase:
+        args.output.mkdir(exist_ok=False)
+        print(json.dumps(save(args.output/'result.json', seal_phase(args.seal_phase, args.phase_input,
+            args.phase_measurement, args.output))), flush=True)
+    elif args.compare_phase:
+        args.output.mkdir(exist_ok=False)
+        print(json.dumps(save(args.output/'result.json', compare_phase(args.compare_phase))), flush=True)
+    elif args.preserve_smoke_output is not None:
         args.output.mkdir(exist_ok=False)
         print(json.dumps(save(args.output/'result.json', preserve_smoke_outputs(args.preserve_smoke_output, args.output))), flush=True)
     elif args.closure_arm is not None:
@@ -1201,6 +1359,9 @@ def main():
             result = saved_public_arm(protocol, args.PUBLIC_arm, args.output, args.case,
                 reference(args.guard_receipt), args.current_profiles, reference(args.N_arm_result),
                 reference(args.review_handoff) if args.review_handoff else None)
+            if args.include_closure:
+                result['closure_validation'] = saved_closure_arm(args.PUBLIC_arm, args.output,
+                    args.case, result, protocol)
         result['command_wall_seconds_including_preparation'] = time.perf_counter()-tick
         assert reference(__file__) == benchmark_ref, 'Benchmark changed during its arm'
         result['benchmark_ref'] = benchmark_ref
