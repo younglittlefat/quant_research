@@ -56,7 +56,7 @@ def main():
     assert admission['all_fields_including_nonfinancial_exact'] is True
     assert admission['all_downstream_prewrite_barriers_passed'] is True
     assert admission['financial_replays'] == admission['formal_PUBLIC_calls'] == 0
-    benchmark_path = pinned(admission['benchmark_ref'])
+    benchmark_path = pinned(admission.get('validation_benchmark_ref', admission['benchmark_ref']))
     loader = importlib.util.spec_from_file_location('_round13_pinned_saved_fixture', benchmark_path)
     harness = importlib.util.module_from_spec(loader)
     loader.loader.exec_module(harness)
@@ -227,7 +227,8 @@ def main():
             measurement = harness.saved_public_arm(protocol, 'B', output, args.item,
                 reference(args.guard_receipt), args.current_profiles, reference(args.N_measurement))
             measurement['closure_validation'] = harness.saved_closure_arm(
-                'B', output, args.item, measurement, protocol)
+                'B', output, args.item, measurement, protocol,
+                original_closure_ref=admission['legacy_closure_ref'], closure_io_workers=3)
     result = dict(measurement, validation_schema='round13_actual_src_entry_validation_v1',
         admission_ref=admission_ref, validator_ref=reference(__file__),
         actual_src_entry_identity=True, historical_output_identity_override=False,

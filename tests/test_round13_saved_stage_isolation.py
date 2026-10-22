@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import sys
 import time
 import types
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Lock
 from unittest.mock import patch
 
 import pytest
@@ -13,12 +15,54 @@ import pytest
 from quant_research.adapters import storage
 from quant_research.adapters.central import CentralStore
 from quant_research.continuity import session, provider_binding
+from quant_research.continuity.models import period_aer
 
 
 spec = importlib.util.spec_from_file_location(
     '_round13_fixture_test', Path(__file__).resolve().parents[1]/'tools/benchmark_round13_stages.py')
 fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
+
+
+def test_closure_readback_keeps_order_and_every_member_when_reads_finish_out_of_order():
+    second_started = Event()
+    lock = Lock()
+    calls = []
+    members = [Path('0-book'), Path('1-book'), Path('2-book')]
+    sha_by_name = {'0-book': 'a'*64, '1-book': 'b'*64, '2-book': 'a'*64}
+
+    def read(path):
+        with lock:
+            calls.append(path.name)
+        if path.name == '0-book':
+            assert second_started.wait(2), 'numbered reads were unexpectedly serialized'
+        elif path.name == '1-book':
+            second_started.set()
+        return dict(path=str(path), sha256=sha_by_name.get(path.name, path.name), bytes=12)
+
+    seen = {}
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        rows = period_aer._closure_members(read, members, seen, Path('CAS'), executor)
+    assert [row['numbered_ref']['path'] for row in rows] == [str(p) for p in members]
+    assert calls.count('a'*64) == calls.count('b'*64) == 1
+    assert all(calls.count(path.name) == 1 for path in members)
+    assert list(seen) == ['a'*64, 'b'*64]
+    assert rows[0]['CAS_ref'] == rows[2]['CAS_ref']
+
+
+@pytest.mark.parametrize('failure', ['SHA', 'bytes', 'read'])
+def test_closure_readback_rejects_corrupt_or_unreadable_CAS(failure):
+    sha = 'a'*64
+
+    def read(path):
+        if path.name == sha and failure == 'read':
+            raise OSError('real readback failure')
+        return dict(path=str(path), sha256=('b'*64 if path.name == sha and failure == 'SHA' else sha),
+                    bytes=(13 if path.name == sha and failure == 'bytes' else 12))
+
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        with pytest.raises((AssertionError, OSError)):
+            period_aer._closure_members(read, [Path('0-book')], {}, Path('CAS'), executor)
 
 
 def test_preimported_session_and_provider_writers_cannot_escape_isolation():

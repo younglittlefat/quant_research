@@ -11,7 +11,7 @@ import os
 import sys
 import time
 import traceback
-STAGE_VERSION = 7
+STAGE_VERSION = 8
 
 
 def _stage_reference(path):
@@ -2307,12 +2307,34 @@ def sign(ctx, request):
                 financial_calls=0, new_subagents=0)
 
 
+def _closure_members(ref, members, cas_seen, object_root, executor):
+    """Read every numbered member and distinct CAS; retain original order."""
+    numbered_refs = list(executor.map(ref, members))
+    missing = {}
+    for numbered in numbered_refs:
+        sha = numbered['sha256']
+        if sha not in cas_seen and sha not in missing:
+            missing[sha] = Path(object_root)/sha[:2]/sha[2:4]/sha
+    resolved = executor.map(ref, missing.values())
+    for sha, cas_ref in zip(missing, resolved):
+        cas_seen[sha] = cas_ref
+    checked = []
+    for numbered in numbered_refs:
+        sha = numbered['sha256']
+        assert cas_seen[sha]['sha256'] == sha and cas_seen[sha]['bytes'] == numbered['bytes']
+        checked.append({'numbered_ref': numbered, 'CAS_ref': cas_seen[sha]})
+    return checked
+
+
 def close(ctx, request):
     """Original full closure, with an explicit saved-M technical continuation."""
     import hashlib
+    from concurrent.futures import ThreadPoolExecutor
     from ..cell_spec import nas_output
     assert request == _stage_read(ctx.stage['request_ref'])
     nas_output(request['root'])
+    io_workers = ctx.parameters.get('closure_io_workers', 1)
+    assert type(io_workers) is int and 1 <= io_workers <= 3
     def ref(path):
         path = Path(path).resolve(strict=True)
         digest = hashlib.sha256()
@@ -2391,24 +2413,17 @@ def close(ctx, request):
         archive_refs = [q['M_archive_ref'], q['N_archive_ref'], q['adoption_archive_ref'],
                         ref(public_root/'adoption-archive.json'), public['PUBLIC_archive_ref'], six_ref]
         physical, cas_seen = [], {}
-        for archive_ref in archive_refs:
-            archive = pin(archive_ref)
-            assert archive['status'] == 'passed'
-            back = Path(archive['readback'])
-            assert ref(back/'receipt.json')['sha256'] == archive_ref['sha256']
-            members = sorted((p for p in back.iterdir() if p.is_file() and p.name.split('-', 1)[0].isdigit()),
-                             key=lambda p: int(p.name.split('-', 1)[0]))
-            assert len(members) == archive['files'] and [int(p.name.split('-', 1)[0]) for p in members] == list(range(len(members)))
-            checked = []
-            for path in members:
-                numbered = ref(path)
-                sha = numbered['sha256']
-                cas = Path(ctx.parameters['object_root'])/sha[:2]/sha[2:4]/sha
-                if sha not in cas_seen:
-                    cas_seen[sha] = ref(cas)
-                assert cas_seen[sha]['sha256'] == sha and cas_seen[sha]['bytes'] == numbered['bytes']
-                checked.append({'numbered_ref': numbered, 'CAS_ref': cas_seen[sha]})
-            physical.append({'archive_ref': archive_ref, 'files': len(checked), 'members': checked})
+        with ThreadPoolExecutor(max_workers=io_workers) as executor:
+            for archive_ref in archive_refs:
+                archive = pin(archive_ref)
+                assert archive['status'] == 'passed'
+                back = Path(archive['readback'])
+                assert ref(back/'receipt.json')['sha256'] == archive_ref['sha256']
+                members = sorted((p for p in back.iterdir() if p.is_file() and p.name.split('-', 1)[0].isdigit()),
+                                 key=lambda p: int(p.name.split('-', 1)[0]))
+                assert len(members) == archive['files'] and [int(p.name.split('-', 1)[0]) for p in members] == list(range(len(members)))
+                checked = _closure_members(ref, members, cas_seen, ctx.parameters['object_root'], executor)
+                physical.append({'archive_ref': archive_ref, 'files': len(checked), 'members': checked})
         out = cell/'final-closure'
         out.mkdir(exist_ok=False)
 

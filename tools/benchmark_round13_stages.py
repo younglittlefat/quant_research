@@ -932,7 +932,8 @@ def saved_chain_arm(protocol, arm, output, canonical_root, guard_ref, current_pr
         status='passed_complete_saved_chain_with_all_originals_preserved')
 
 
-def saved_closure_arm(arm, public_fixture, item, public, protocol):
+def saved_closure_arm(arm, public_fixture, item, public, protocol, *,
+                      original_closure_ref=None, closure_io_workers=1):
     """Exercise the unchanged/new six-archive closure in the isolated fixture."""
     import runpy
     import types
@@ -949,12 +950,16 @@ def saved_closure_arm(arm, public_fixture, item, public, protocol):
     clock_root = cell/'clock'
     clock_root.mkdir()
     save(clock_root/'begin.json', dict(request=dict(item=item), engineering_fixture=True))
-    original_ref = reference(Path(q['helper_ref']['path']).parent/'close_saved_AER_solo_financial_cell.py')
+    original_ref = (original_closure_ref if original_closure_ref is not None else
+                    reference(Path(q['helper_ref']['path']).parent/'close_saved_AER_solo_financial_cell.py'))
+    assert set(original_ref) == {'path', 'sha256', 'bytes'} and reference(original_ref['path']) == original_ref
+    assert type(closure_io_workers) is int and 1 <= closure_io_workers <= 3
     request = dict(root=str(root), item=item, PUBLIC_request_ref=qref, mode='normal')
     request_ref = save(public_fixture/'closure-request.json', request)
     config = dict(schema='research_cell_batch_v2', purpose='engineering_fixture', dependencies={},
         parameters=dict(working_root=str(Path(public['result_ref']['path']).parent.parent),
-            object_root=str(Path(CentralStore().archive_root)/'quant_research/objects/sha256')))
+            object_root=str(Path(CentralStore().archive_root)/'quant_research/objects/sha256'),
+            closure_io_workers=closure_io_workers))
     stage = dict(name='final_closure', module_ref=reference(model.__file__), request_ref=request_ref,
         function_ref=dict(module=model.__name__, function='close', stage_version=model.STAGE_VERSION))
     ctx = StageContext(config, dict(lane='adaptive_etf_rotation'), stage)
