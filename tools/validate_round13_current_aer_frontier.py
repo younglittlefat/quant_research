@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 from validate_round13_dispatch_chain import context
 from validate_round13_aer_preparation import reference, read, save, load
+from validate_round13_saved_append import parse_utc_deadline
 from round13_fixture_storage import (NASFixtureStore, NASFixtureLedger,
     fixture_output_root, fixture_session_loader, readonly_pool_factory)
 
@@ -45,7 +46,16 @@ def main():
     assert accepted['status'] == 'passed_current_technical_binding_chain_only'
     append_proof = read(q['saved_append_migration_proof_ref'])
     assert append_proof['status'] == 'passed' and append_proof['B_over_A'] <= 1.10
-    assert append_proof['all_fields_including_nonfinancial_exact'] is True
+    if append_proof['all_fields_including_nonfinancial_exact'] is not True:
+        from validate_round13_saved_append import RECEIPT_EXCEPTION_FIELDS
+        assert append_proof['all_non_exception_fields_exact'] is True
+        assert append_proof['complete_post_state_exact'] is True
+        assert set(append_proof['allowed_receipt_fields']) == RECEIPT_EXCEPTION_FIELDS
+        assert append_proof['exception_authorization_ref'] == q['exception_authorization_ref']
+        authority = read(q['exception_authorization_ref'])
+        assert authority['user_answer'] == '好，授权你例外，继续你的目标'
+        assert set(authority['allowed_receipt_fields']) == RECEIPT_EXCEPTION_FIELDS
+        assert authority['all_other_fields_including_NI_books_financial_and_business_exact'] is True
     assert append_proof['model_ref'] == reference(candidate.__file__)
     template = read(q['context_template_ref'])
     template['dependencies']['legacy_append'] = dict(module_ref=q['legacy_append_ref'], function='main')
@@ -65,7 +75,7 @@ def main():
     legacy_path = Path(q['legacy_readonly_ref']['path']).parent
 
     def invoke(name, function, request):
-        deadline = datetime.fromisoformat(q['deadline_UTC'])
+        deadline = parse_utc_deadline(q['deadline_UTC'])
         assert datetime.now(timezone.utc) < deadline, 'Frozen engineering timebox expired; preserve stage and diagnose'
         request.update(actual_owner_PID=os.getpid())
         request_ref = save(out/(name+'-request.json'), request)

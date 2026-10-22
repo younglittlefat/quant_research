@@ -121,10 +121,24 @@ class ReadOnlyProduction(CentralStore):
     archive_evidence = freeze_tree = restore_tree = append_event = stream = _forbidden
 
 
+def prepare_parquet_runtime():
+    """Load Arrow's process registry before fixture module-map snapshots.
+
+    unittest.patch.dict restores sys.modules but cannot undo Arrow's C-level
+    extension registry. Loading the ordinary engine before that scope keeps
+    both arms on the same original module; no registry entry is removed.
+    """
+    import sys
+    from pandas.io.parquet import get_engine
+    get_engine('pyarrow')
+    return sys.modules['pandas.core.arrays.arrow.extension_types']
+
+
 class NASFixtureStore(CentralStore):
     formal_writes_forbidden = True
 
     def __init__(self, root, body, revision, *, production=None):
+        prepare_parquet_runtime()
         root = fixture_output_root(root)
         check(canonical_hash(body) == revision, 'fixture session revision changed')
         super().__init__(archive_root=root)
@@ -167,6 +181,7 @@ class NASFixtureStore(CentralStore):
     @classmethod
     def resume(cls, root, *, production=None):
         """Reopen a stopped isolated store without replacing its projection."""
+        prepare_parquet_runtime()
         root = fixture_output_root(root)
         projection = root/'session/session.json'
         saved = json.loads(projection.read_bytes())
