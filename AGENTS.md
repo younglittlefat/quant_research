@@ -33,6 +33,8 @@
 
 冻结历史字节/路径不改写。修改当前文档前保全被引用的旧版本；中文显式UTF-8。验证绑定实际代码、配置及输入快照，复用有效账户，不为报告改动重跑全部历史。
 
+Owner 的 stdin 请求从冻结 JSON 解析、重新序列化后发送，先比对路径/SHA/bytes，禁止手工拼接 UNC 转义。归档回读复用既有 archive/restore_tree API并先检 schema；严格引用的 bytes 与注册对象的 byte_size 不混用。Base 的 preparation work 列表不代表必须新算；先按完整 NI 检查当前缓存和中央归档，全部账表核验后复用。
+
 
 ## 本轮执行边界
 
