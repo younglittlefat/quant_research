@@ -1,0 +1,139 @@
+"""Freeze one actual-owner request, then call the existing src technical stage.
+
+No implicit dispatch, financial replay, retries or gate repair. The four saved
+src validations must already exist. Stage logic remains in period_aer.py.
+"""
+import argparse
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--input', type=Path, help='Strict reference to Root dispatch JSON')
+    args = parser.parse_args()
+    if args.input is None:
+        print('DEFAULT STOP: no Source revision, accounts, gate repair or PUBLIC')
+        return
+    from quant_research import runner
+    from quant_research.adapters.central import CentralStore
+    from quant_research.adapters.storage import write_json
+    from quant_research.continuity.cell_pipeline import reference, run_cells
+    from quant_research.continuity.cell_spec import nas_output, pinned
+    from quant_research.continuity.contracts import runtime_identity, environment_identity
+    from quant_research.continuity.central_ledger import MySQLResearchLedger
+    from quant_research.continuity.models import period_aer as model
+    from quant_research.continuity.stage_context import StageContext
+
+    def read(ref):
+        return json.loads(pinned(ref).read_bytes())
+    authority_ref = json.loads(args.input.read_bytes())
+    authority = read(authority_ref)
+    assert authority['schema'] == 'Root_Round13_runtime_transition_dispatch_v1'
+    assert authority['author'] == '/root' and authority['expected_Source_before'] == 186
+    assert authority['financial_replay_authorized'] is authority['automatic_retry'] is False
+    assert authority['Root_same_mandate_technical_revision_authorized'] is True
+    source_ref = reference(model.__file__)
+    assert __debug__ and sys.flags.dont_write_bytecode and not sys.flags.optimize
+    assert Path.cwd().resolve() == Path(model.__file__).resolve().parents[4]
+    assert Path(os.environ['PYTHONPATH']).resolve() == Path.cwd()/'src'
+    assert os.environ['PYTHONHASHSEED'] == '20261020'
+    assert all(os.environ[key] == '1' for key in
+        ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'))
+    spec = deepcopy(read(authority['original_context_spec_ref']))
+    stage = spec['cells'][0]['stages'][0]
+    stage.update(module_ref=source_ref)
+    stage['function_ref'].update(stage_version=model.STAGE_VERSION)
+    preliminary = StageContext(spec, spec['cells'][0], stage)
+    guard = preliminary.module('guard')
+    guard.configure_inspected_receipt(authority['guard_receipt_ref'])
+    guard.no_financial_process()
+    financial = read(authority['financial_source_check_ref'])
+    assert len(financial['files']) == 38
+    for row in financial['files']:
+        assert reference(row['path'])['sha256'] == row['baseline_sha256']
+    admission = read(authority['migration_admission_ref'])
+    assert admission['status'] == 'passed' and admission['model_ref'] == source_ref
+    assert admission['all_fields_including_nonfinancial_exact'] is True
+    assert admission['all_downstream_prewrite_barriers_passed'] is True
+    assert admission['financial_replays'] == admission['formal_PUBLIC_calls'] == 0
+    validations = authority['actual_src_validation_refs']
+    assert set(validations) == {'AER244-01/N', 'AER244-01/PUBLIC', 'AER244-02/N', 'AER244-02/PUBLIC'}
+    for name, ref in validations.items():
+        value = read(ref)
+        assert value['item'] == name.split('/')[0] and value['arm'] == 'B'
+        assert value['model_ref'] == source_ref and value['actual_src_entry_identity'] is True
+        assert value['historical_output_identity_override'] is False
+        assert value['saved_spec_preparation_exercised'] is True
+        assert value['financial_replays'] == value['formal_PUBLIC_calls'] == 0
+        assert any(row['branch'] == 'same_owner_prepare_saved_spec' for row in value['signed_branch_events'])
+        if name.endswith('/PUBLIC'):
+            assert value['status'] == 'passed_complete_saved_PUBLIC_and_isolated_write_barrier'
+            assert value['all_downstream_reached_formal_prewrite_barrier'] is True
+            assert any(row['branch'] == 'same_owner_src_sign' for row in value['signed_branch_events'])
+            closed = read(value['closure_validation']['result_ref'])
+            assert closed['status'] == 'passed' and closed['financial_differences'] == []
+        else:
+            assert value['status'] == 'passed_complete_saved_N_entry'
+    assert read(validations['AER244-02/PUBLIC'])['production_SQL_read_only'] is True
+    assert read(validations['AER244-02/PUBLIC'])['production_write_methods_delegated'] is False
+
+    utility = preliminary.module('utility')
+    ledger = MySQLResearchLedger(utility.LANE, workspace=preliminary.workspace, store=CentralStore())
+    status, body, checkpoint = utility.point(ledger)
+    assert checkpoint['Source_version'] == authority['expected_Source_before']
+    assert not status['state'].get('pending') and not status['state'].get('lease') and not body.get('pending')
+    code, runtime, environment = runner.code_identity(), runtime_identity(), environment_identity()
+    old_runtime = status['state']['versions'][checkpoint['Source_version']]['runtime']
+    delta = sorted(key for key in set(old_runtime) | set(runtime) if old_runtime.get(key) != runtime.get(key))
+    assert delta == ['continuity/models/period_aer.py'], delta
+    old_request = read(authority['old_runtime_request_ref'])
+    assert old_request['runtime'] == old_runtime and old_request['mandate'] == ledger.mandate(status['state'])
+    preparation = read(authority['preparation_ref'])
+    economic = read(preparation['identity_ref'])['computation_files']
+    assert all(code[key] == sha for key, sha in economic.items())
+    output = nas_output(authority['output_root'])
+    assert not output.exists()
+    output.mkdir()
+    def save(name, value):
+        path = output/name
+        assert not path.exists()
+        write_json(path, value)
+        return reference(path)
+    saved_body = save('before-compact-body.json', body)
+    snapshot_ref = save('before-snapshot.json', dict(checkpoint=checkpoint,
+        expected_active_Source=checkpoint['Source_version'], compact_body_ref=saved_body,
+        old_failure_ref=authority['old_failure_ref']))
+    identity_ref = save('identity.json', dict(code_identity=code, runtime_identity=runtime,
+                                             environment_identity=environment))
+    closeout_ref = save('before-Source-closeout-manifest.json', dict(
+        status='passed_frozen_original_failure_clocks_Git_and_QA',
+        references=[authority_ref, authority['old_failure_ref'], authority['migration_admission_ref'],
+            authority['financial_source_check_ref'], *validations.values(),
+            *authority['preserved_before_Source_refs']]))
+    qa_ref = save('QA.json', dict(status='passed', code_identity=code, runtime_identity=runtime,
+        changed_runtime_files=delta, economic_code_identity=economic, all_38_financial_sources_exact=True,
+        new_financial_calls=0, before_Source_closeout_manifest_ref=closeout_ref,
+        migration_admission_ref=authority['migration_admission_ref'], actual_src_validation_refs=validations,
+        timing_policy='Round13 section10; existing evidence sufficient; no additional pairs'))
+    request = deepcopy(read(authority['original_request_ref']))
+    request.update(actual_owner_PID=os.getpid(), helper_ref=source_ref,
+        guard_receipt_ref=authority['guard_receipt_ref'], before_snapshot_ref=snapshot_ref,
+        preparation_ref=authority['preparation_ref'],
+        old_runtime_request_ref=authority['old_runtime_request_ref'], identity_ref=identity_ref,
+        QA_ref=qa_ref, output_root=authority['stage_output_root'], reason=authority['reason'])
+    request_ref = save('request.json', request)
+    spec['cells'][0]['cell_id'] = 'Root_AER_Round13_technical_Source186_to_187'
+    stage.update(request_ref=request_ref, result_path=str(Path(request['output_root'])/'result.json'))
+    spec_ref = save('spec.json', spec)
+    guard.no_financial_process()
+    result = run_cells(spec_ref, output/'pipeline')
+    save('result.json', result)
+    print(json.dumps(reference(output/'result.json')), flush=True)
+
+
+if __name__ == '__main__':
+    main()

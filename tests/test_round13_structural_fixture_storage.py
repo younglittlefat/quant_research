@@ -1,6 +1,7 @@
 """No SQL writes or production filesystem targets are available to the fixture."""
 from contextlib import contextmanager
 import importlib.util
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -93,3 +94,24 @@ def test_production_connection_is_read_only_and_fixture_cannot_inherit_writes(tm
     for name in ('put', 'seed', 'stage_object', 'register_objects', 'archive_evidence', 'stream'):
         with pytest.raises(AssertionError, match='read-only production'):
             getattr(production, name)()
+
+
+def test_actual_frozen_binding_validates_without_production_mkdir_or_pool_dispatch(tmp_path, monkeypatch):
+    from quant_research.continuity import provider_binding, provider_pool
+    root = Path(r'\\fnos\backtesting_archive\quant_research\working\all-lane-period-coverage-20261006')
+    money = json.loads((root/'Root-AER24404-original2024-Pool-M-current186-solo-Round13-owner72924-attempt01/result.json').read_bytes())
+    original_binding = json.loads(Path(money['binding_ref']['path']).read_bytes())
+    original_profile = json.loads(Path(original_binding['profile_ref']['path']).read_bytes())
+    def gate(root, **kwargs):
+        return SimpleNamespace(root=Path(root))
+    monkeypatch.setattr(provider_pool, 'ProviderPool',
+        fixture.readonly_pool_factory(provider_pool, gate, tmp_path))
+    binding, pool, jobs = provider_binding.load_binding(money['binding_ref'],
+        Path(__file__).resolve().parents[1], lane='adaptive_etf_rotation')
+    assert binding == original_binding and jobs['comparisons']
+    assert pool.envelope['output_root'] == str(tmp_path/'pool')
+    assert pool.gate.root == tmp_path/'gates'
+    assert {k: v for k, v in pool.envelope.items() if k not in ('output_root', 'gate_root')} == {
+        k: v for k, v in original_profile.items() if k not in ('output_root', 'gate_root')}
+    assert not hasattr(pool, 'run') and not hasattr(pool, 'batch')
+    assert not (tmp_path/'pool').exists() and not (tmp_path/'gates').exists()

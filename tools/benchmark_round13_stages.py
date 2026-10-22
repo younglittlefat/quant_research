@@ -560,7 +560,8 @@ def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n
     from quant_research.continuity.cell_clock import CellClock
     output.mkdir(exist_ok=False)
     assert structural_root is not None, 'New fixtures require independent NAS output roots'
-    from round13_fixture_storage import NASFixtureStore, fixture_output_root, fixture_session_loader
+    from round13_fixture_storage import (NASFixtureStore, fixture_output_root,
+                                        fixture_session_loader, readonly_pool_factory)
     structural_root = fixture_output_root(structural_root)
     assert output.resolve().is_relative_to(structural_root)
     case = next(row for row in protocol['cases'] if row['item'] == item)
@@ -729,6 +730,8 @@ def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n
         stack.enter_context(patch.object(central_ledger, 'MySQLResearchLedger', HistoricalLedger))
         for module in (performance_gate, provider_binding, provider_pool):
             stack.enter_context(patch.object(module, 'PerformanceGate', FixtureGate))
+        stack.enter_context(patch.object(provider_pool, 'ProviderPool',
+            readonly_pool_factory(provider_pool, FixtureGate, structural_root)))
         stack.enter_context(patch.object(FixtureGate, 'observe', observe))
         intercepted_writer_modules = []
         stack.enter_context(patch.object(session, 'load_session', fixture_session))

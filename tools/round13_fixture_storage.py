@@ -8,6 +8,7 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 from quant_research.adapters.central import CentralStore, check
 from quant_research.adapters.storage import file_hash
@@ -30,6 +31,36 @@ def fixture_session_loader(original, store):
         check(path is None or Path(path).resolve() == store.projection_path,
               'fixture cannot select a production session projection')
         return original(ledger, path=store.projection_path, **kwargs)
+    return load
+
+
+def readonly_pool_factory(module, gate_type, root):
+    """Validate frozen pool metadata without constructing any dispatch capability.
+
+    All constructor input checks and the original _validate_core still execute.
+    The production constructor's mkdir and worker/gate write methods are absent.
+    """
+    root = fixture_output_root(root)
+    def load(profile_ref, workspace, *, fresh=False, require_nas=True):
+        profile_ref = module._strict_ref(profile_ref)
+        check(type(fresh) is bool and type(require_nas) is bool, 'invalid pool switches')
+        envelope = module._json_ref(profile_ref)
+        check(set(envelope) == {'schema', 'execution_ref', 'gate_root', 'groups',
+              'output_root', 'parent_writer_authority_ref', 'authorizations'} and
+              envelope['schema'] == 'provider_pool_profile_v2', 'unknown pool profile envelope')
+        core = module._json_ref(envelope['execution_ref'])
+        module._validate_core(core, envelope, require_nas=require_nas)
+        check(not (core['purpose'] == 'research' and fresh),
+              'research pool requires persistent spawned workers; fresh is fixture-only')
+        if require_nas:
+            module._nas(envelope['gate_root'], 'performance gate must be NAS UNC')
+            module._nas(envelope['output_root'], 'pool outputs must be NAS UNC')
+        rebound = {**deepcopy(envelope), 'output_root': str(root/'pool'),
+                   'gate_root': str(root/'gates')}
+        return SimpleNamespace(profile_ref=profile_ref, workspace=Path(workspace).resolve(),
+            fresh=fresh, require_nas=require_nas, core=core, envelope=rebound,
+            entry_version=envelope['execution_ref']['sha256'],
+            gate=gate_type(rebound['gate_root'], require_nas=require_nas))
     return load
 
 
