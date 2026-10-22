@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import threading
 import uuid
 
 from .contracts import require, verify_ref
@@ -95,6 +96,32 @@ ACCOUNT_STORAGE = 'campaign_workload_accounts_v1'
 
 
 _operation_workloads = ContextVar('session_operation_workloads', default=None)
+_operation_materializations = ContextVar('session_operation_materializations', default=None)
+
+
+@contextmanager
+def readonly_session_reads():
+    """One synchronous read boundary; callers end it before wait/archive/API."""
+    owner = (os.getpid(), threading.get_ident())
+    current = _operation_materializations.get()
+    if current is not None and not current.get('closed'):
+        require(current['owner'] == owner, 'session read operation changed owner')
+        yield
+        return
+    verified, memo = {}, {'owner': owner, 'kind': 'readonly', 'values': {}, 'closed': False}
+    workload_token = _operation_workloads.set(verified)
+    materialization_token = _operation_materializations.set(memo)
+    try:
+        # Only immutable evidence uses this store. Its connection ends at this
+        # read boundary, before the caller waits, archives, or invokes an API.
+        from ..adapters.central import _evidence_read_store
+        with read_evidence_operation():
+            _evidence_read_store()
+            yield
+    finally:
+        verified.clear(); memo['values'].clear(); memo['closed'] = True
+        _operation_materializations.reset(materialization_token)
+        _operation_workloads.reset(workload_token)
 
 
 def _workload_operation(function):
@@ -102,12 +129,23 @@ def _workload_operation(function):
     def operation(*args, **kwargs):
         # Every PUBLIC mutation has its own verification lifetime. An outer
         # campaign/Snapshot context never lends this operation a workload cache.
+        parent = _operation_materializations.get()
+        if parent is not None:
+            parent['values'].clear()
+            if parent.get('kind') == 'readonly':
+                parent['closed'] = True
+                inherited = _operation_workloads.get()
+                if inherited is not None:
+                    inherited.clear()
         verified = {}
         token = _operation_workloads.set(verified)
+        memo = {'owner': (os.getpid(), threading.get_ident()), 'kind': 'mutation', 'values': {}, 'closed': False}
+        materialization_token = _operation_materializations.set(memo)
         try:
             return function(*args, **kwargs)
         finally:
-            verified.clear()
+            verified.clear(); memo['values'].clear(); memo['closed'] = True
+            _operation_materializations.reset(materialization_token)
             _operation_workloads.reset(token)
     return operation
 
@@ -194,6 +232,34 @@ def stored_session_body(body, workspace):
 
 def materialize_session_body(body, workspace):
     """Restore exact account inventories, verifying every frozen workload byte."""
+    memo = _operation_materializations.get()
+    if memo is None or memo.get('closed') or body.get('account_inventory_storage') != ACCOUNT_STORAGE:
+        return _materialize_session_body_uncached(body, workspace)
+    require(memo['owner'] == (os.getpid(), threading.get_ident()),
+            'session materialization cannot cross threads or processes')
+    key = (str(Path(workspace).resolve()), canonical_hash(body))
+    cached = memo['values'].get(key)
+    if cached is not None:
+        for requested, entry in cached['workloads']:
+            require(requested.exists() == entry['local_exists'] and
+                    _workload_signature(entry['path']) == entry['signature'],
+                    'immutable workload changed during session operation')
+        return deepcopy(cached['body'])
+    result = _materialize_session_body_uncached(body, workspace)
+    verified = _operation_workloads.get()
+    workloads = []
+    for spec in body.get('comparisons', []):
+        if spec.get('kind') == 'campaign':
+            ref = spec['workload_ref']
+            requested = (Path(workspace)/ref['path']).resolve()
+            workload_key = (canonical_hash(ref), str(requested), spec['campaign_id'], spec['item_id'])
+            workloads.append((requested, verified[workload_key]))
+    memo['values'][key] = {'body': deepcopy(result), 'workloads': workloads}
+    return result
+
+
+def _materialize_session_body_uncached(body, workspace):
+    """The original complete materialization; actual work is counted here."""
     with read_evidence_operation():
         policy = body.get('account_inventory_storage')
         if policy is None:
@@ -505,11 +571,17 @@ def _require_selection_history(ledger, state, payload):
         for ref in reopen['evidence_refs']: verify_ref(ref, ledger.workspace)
 
 
-def require_session(ledger, state, *, payload=None, batch=False, publication=False):
+def require_session(ledger, state, *, payload=None, batch=False, publication=False,
+                    materialize_accounts=True):
     mandate = ledger.mandate(state)
     if mandate['purpose'] != 'research' and not mandate.get('efficiency_policy', {}).get('require_session'):
         return None
-    body, path, _ = load_session(ledger, state=state)
+    if not materialize_accounts:
+        memo = _operation_materializations.get()
+        require(memo is not None and memo['kind'] == 'readonly' and not memo['closed']
+                and payload is None and (not batch or publication),
+                'compact session checks require a readonly publication boundary')
+    body, path, _ = load_session(ledger, state=state, materialize_accounts=materialize_accounts)
     require(body['status'] == 'active' and body['scope'] in ('research','historical_supplement'), 'active research task required for economic registration')
     require(body['mandate_sha256'] == state['versions'][state['active_version']]['sha256'], 'task contract changed; research continue refreshes context')
     if body.get('period_coverage_policy') and batch and not publication:

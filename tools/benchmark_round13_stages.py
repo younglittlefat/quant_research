@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 import sys
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -97,7 +97,7 @@ def bind_fixture_catalog_operation(stack, session_module, backend):
         tick = time.perf_counter()
         status = 'failed'
         try:
-            with backend.batch_connections():
+            with (nullcontext(backend) if backend.batch_connections_active else backend.batch_connections()):
                 result = original(*args, **kwargs)
             status = 'completed'
             return result
@@ -347,8 +347,14 @@ def timing_rules(phase, model, original, dependencies):
         add(storage.__file__, 'load_account', 'n.readback', counter='account_reads')
         add(dependencies['archive']['module_ref']['path'], 'archive', 'n.archive', counter='archives')
     else:
-        add(session.__file__, 'materialize_session_body', 'public.session_materialize',
-            counter='session_materializations', count_comparisons=True)
+        if hasattr(session, '_materialize_session_body_uncached'):
+            add(session.__file__, 'materialize_session_body', 'public.session_materialize_request',
+                counter='session_materialization_requests', count_comparisons=True)
+            add(session.__file__, '_materialize_session_body_uncached', 'public.session_materialize',
+                counter='session_materializations', count_comparisons=True)
+        else:
+            add(session.__file__, 'materialize_session_body', 'public.session_materialize',
+                counter='session_materializations', count_comparisons=True)
         add(session.__file__, 'require_session', 'public.context', counter='session_checks')
         add(dependencies['binder']['module_ref']['path'], 'bind', 'public.binder_read', counter='binder_calls')
         add(session.__file__, 'record_deliveries', 'public.record_deliveries', counter='PUBLIC_validation_calls')
@@ -630,10 +636,16 @@ def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n
         'metadata_validator': dict(module_ref=n_acceptance['metadata_validator_ref'], function='validate'),
         'binder': dict(module_ref=reference(old_public.BINDER), function='bind'),
         'public_archive': dict(module_ref=reference(old_public.ARCHIVER), function='archive')}
+    migrated_binder_ref = protocol.get('R13_3_migrated_binder_ref') if arm == 'B' else None
+    if migrated_binder_ref is not None:
+        assert protocol.get('src_PUBLIC_for_both_arms') is True
+        dependencies['binder'] = dict(module_ref=migrated_binder_ref, function='bind')
     parameters = dict(working_root=str(working), gate_root=current_profile['gate_root'],
         run_id=old_public.RUN, started_at=old_public.START,
         python_executable=str(Path(sys.executable)), public_comparable_key=old_public.PUBLIC_KEY,
         saved_output_identity_refs={'PUBLIC': q['helper_ref']})
+    if migrated_binder_ref is not None:
+        parameters['saved_binder_output_identity_ref'] = reference(old_public.BINDER)
     fake_time = fixture_time_module()
     fake_os = SimpleNamespace(getpid=lambda: q['actual_owner_PID'], environ=os.environ)
     frozen_datetime = frozen_time(case['frozen_PUBLIC_UTC'])
@@ -821,11 +833,11 @@ def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n
         stack.enter_context(patch.object(builtins, 'input', signature_input))
         tick, cpu = time.perf_counter(), time.process_time()
         with clock.span('public'), ctx.import_paths(stage['python_paths']), clock.observe(
-                timing_rules('PUBLIC', model, old_public if arm == 'A' else model, dependencies),
+                timing_rules('PUBLIC', model, old_public if arm == 'A' and not protocol.get('src_PUBLIC_for_both_arms') else model, dependencies),
                 collect_calls=True) as instrument:
             instrument(old_public)
             instrument(common_archive)
-            if arm == 'A':
+            if arm == 'A' and not protocol.get('src_PUBLIC_for_both_arms'):
                 old_public.main(qref)
             else:
                 ctx.callable()(ctx, q)
@@ -1429,15 +1441,19 @@ def main():
     parser.add_argument('--phase-measurement', type=Path)
     parser.add_argument('--compare-phase', type=Path, nargs='+')
     parser.add_argument('--include-closure', action='store_true')
+    parser.add_argument('--read-reuse-arm', choices=['A', 'B'])
     args = parser.parse_args()
     if not any((args.collect, args.N_arm, args.PUBLIC_arm, args.chain_arm, args.compare_chain,
                 args.verify_PUBLIC_output, args.repair_fixture_projection, args.closure_arm,
-                args.preserve_smoke_output, args.seal_phase, args.compare_phase)):
+                args.preserve_smoke_output, args.seal_phase, args.compare_phase, args.read_reuse_arm)):
         print('DEFAULT STOP: no stage, funds, formal session write or PUBLIC')
         return
     assert not sys.flags.optimize and sys.flags.dont_write_bytecode
     assert str(args.output).lower().startswith('\\\\fnos\\backtesting_archive\\quant_research\\')
-    if args.seal_phase:
+    if args.read_reuse_arm:
+        from benchmark_period_read_reuse import run_arm
+        run_arm(args)
+    elif args.seal_phase:
         args.output.mkdir(exist_ok=False)
         print(json.dumps(save(args.output/'result.json', seal_phase(args.seal_phase, args.phase_input,
             args.phase_measurement, args.output))), flush=True)
