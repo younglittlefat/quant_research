@@ -79,6 +79,37 @@ def bind_imported_fixture_clock(stack, module_name, module_ref, producer_clock):
     stack.enter_context(patch.object(builtins, '__import__', imported))
 
 
+def bind_fixture_catalog_operation(stack, session_module, backend):
+    """Scope existing connection reuse to one read-only materialization.
+
+    No object or session is cached. Each original SQL method still commits or
+    rolls back. The connection closes before the next call, Root wait, archive
+    or API transaction. This is common engineering-fixture transport, not a
+    production optimization or a change to the original entrypoint.
+    """
+    import functools
+    original = session_module.materialize_session_body
+    records = []
+
+    @functools.wraps(original)
+    def materialize(*args, **kwargs):
+        before = dict(backend.measurements)
+        tick = time.perf_counter()
+        status = 'failed'
+        try:
+            with backend.batch_connections():
+                result = original(*args, **kwargs)
+            status = 'completed'
+            return result
+        finally:
+            records.append(dict(status=status, wall_seconds=time.perf_counter()-tick,
+                connections=backend.measurements['connections']-before['connections'],
+                catalog_queries=backend.measurements['catalog_queries']-before['catalog_queries']))
+
+    stack.enter_context(patch.object(session_module, 'materialize_session_body', materialize))
+    return records
+
+
 def exact(left, right, path='$', counts=None):
     if counts is None:
         counts = {'nodes': 0, 'leaves': 0}
@@ -666,6 +697,11 @@ def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n
 
     no_funds = AssertionError('Saved-stage fixture cannot replay funds')
     with ExitStack() as stack:
+        catalog_operations = bind_fixture_catalog_operation(stack, session, backend)
+        stack.callback(lambda: original_write(output/'fixture-catalog-operations.json', dict(
+            scope='Actual fixture measurements; not producer metadata or a production change',
+            operations=catalog_operations, backend_measurements=dict(backend.measurements),
+            data_cached=False, cross_call_connection=False, formal_PUBLIC_calls=0)))
         for module in (contracts, execution, ledger_module):
             stack.enter_context(patch.object(module, 'runtime_identity', lambda: runtime))
         stack.enter_context(patch.object(runner, 'code_identity', lambda: historical_code))
@@ -785,6 +821,8 @@ def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n
         intercepted_writer_modules=intercepted_writer_modules,
         actual_live_projection_before_and_after_ref=live_projection_before,
         actual_timing_clock_root=str(clock_root), all_downstream_reached_formal_prewrite_barrier=True,
+        fixture_catalog_operations=catalog_operations,
+        fixture_catalog_scope='One materialize call, original per-method transactions; no data cache or cross-call connection',
         producer_roots=[str(stage_output), str(material_output),
                         str(Path(handoff['Root_review_ref']['path']).parent)],
         scope='Original/new PUBLIC consumes generated N and original adopter; formal CAS intercepted into isolated session store; actual gates/clock/history not written')

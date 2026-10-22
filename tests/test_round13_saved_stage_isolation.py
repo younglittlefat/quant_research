@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from quant_research.adapters import storage
+from quant_research.adapters.central import CentralStore
 from quant_research.continuity import session, provider_binding
 
 
@@ -81,3 +82,53 @@ def test_ordinary_binder_import_rejects_wrong_code_identity(tmp_path):
                                             fixture.fixture_time_module())
         with pytest.raises(AssertionError):
             __import__(module.__name__)
+
+
+def test_catalog_scope_reuses_only_within_call_and_keeps_each_transaction(tmp_path):
+    events = []
+    class Connection:
+        def commit(self): events.append('commit')
+        def rollback(self): events.append('rollback')
+        def close(self): events.append('close')
+    def connect():
+        events.append('open')
+        return Connection()
+    backend = CentralStore(connect=connect, archive_root=tmp_path)
+    calls = []
+    def materialize(body, workspace):
+        calls.append((body, workspace))
+        with backend.connection(): pass
+        with backend.connection(): pass
+        return body
+    module = SimpleNamespace(materialize_session_body=materialize)
+    value = {'roles': 12, 'NI': 9, 'tables': 63, 'null': None}
+    with ExitStack() as stack:
+        records = fixture.bind_fixture_catalog_operation(stack, module, backend)
+        assert module.materialize_session_body(value, tmp_path) is value
+        assert module.materialize_session_body(value, tmp_path) is value
+    assert events == ['open', 'commit', 'commit', 'close'] * 2
+    assert len(calls) == 2  # No cross-call body or object cache.
+    assert [r['connections'] for r in records] == [1, 1]
+    assert all(r['status'] == 'completed' for r in records)
+    assert backend._batch_owner is None
+    assert module.materialize_session_body is materialize
+
+
+def test_catalog_scope_rolls_back_closes_and_preserves_exception(tmp_path):
+    events = []
+    class Connection:
+        def commit(self): events.append('commit')
+        def rollback(self): events.append('rollback')
+        def close(self): events.append('close')
+    backend = CentralStore(connect=Connection, archive_root=tmp_path)
+    def failed(*args):
+        with backend.connection():
+            raise ValueError('original read failure')
+    module = SimpleNamespace(materialize_session_body=failed)
+    with ExitStack() as stack:
+        records = fixture.bind_fixture_catalog_operation(stack, module, backend)
+        with pytest.raises(ValueError, match='original read failure'):
+            module.materialize_session_body({}, tmp_path)
+    assert events == ['rollback', 'close']
+    assert records[0]['status'] == 'failed'
+    assert backend._batch_owner is None
