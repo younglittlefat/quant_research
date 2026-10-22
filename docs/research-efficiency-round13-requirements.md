@@ -198,3 +198,9 @@ src 改动攒批；除非阻塞主线，不为单项改动做技术续接。待�
 用户答复“保持全部字段 exact，保留当前阻塞”。不批准“原追加＋原恢复尾部”与 src 修复之间8个非金融回执字段的比较例外；NI、账表、财务、业务字段及非金融字段全部 exact 的硬门继续有效。原提案、失败原件和已验证的状态效果完整保留，不以状态效果 exact 代替成功回执及全链验收。
 
 当前追加 A/B 未准入，src 修复仍未上线；生产保持 Source189，未登记生产 Source190，不恢复工程、回测或生产中央写入。目标保持 blocked，原生480定义/3840格分母及已核验闭合数不变；阻塞不算完成，也不将所有剩余格笼统归为阻塞。决定及改前文档已归档 NAS，引用见 `reports/native-period-status.json` 的 `goal_execution_block.decision_ref` 和 `reports/round13-production-integration-20261021/append-blocker-diagnosis.json`。
+
+## 14. 2026-10-22 用户定点授权：追加链回执兼容例外
+
+用户随后答复“好，授权你例外，继续你的目标”。本节仅替代第13节对此项例外的拒绝，旧决定及原件保留。A 为冻结的原追加脚本加原恢复尾部，B 为 src 追加修复；限于保存 AER244 四格迁移比较及同一修复的后续准入。仅成功回执顶层的 schema、original_request_ref、original_postwrite_failure_ref、same_original_append_only_verified、original_postwrite_failure_preserved、original_nonprovider_body_hash_exact、wall_seconds、human_seconds 共8项允许逐项记录差异，不删除原件或省略相应核验义务。其他全部字段，包括 NI、账表、财务及业务载荷，仍须 exact；不是通用非金融字段豁免。
+
+按兼容修复规则先做同输入1对，B/A ≤1.10；超限才补原 AB/BA/AB。所有真实中央写入先在结构隔离的 NAS 夹具跑通完整同链和下游，验收后合并一次原技术续接，回到连续正常格。不得以本授权放宽金融38 SHA、门、基准、计数、历史或第7节边界；无 subagent。工程项限时2小时，未通过则保存诊断，不自动重试错误或直接上线。授权原件、事前协议及后续结果见 `reports/round13-production-integration-20261021/append-receipt-exception.json`。
