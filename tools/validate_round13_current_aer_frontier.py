@@ -21,6 +21,42 @@ from round13_fixture_storage import (NASFixtureStore, NASFixtureLedger,
     fixture_output_root, fixture_session_loader, readonly_pool_factory)
 
 
+def compare_reprepared_bases(current, previous, old_runtime, new_runtime, *, counts):
+    """Authenticate the existing full-runtime NI rule for unfunded Bases.
+
+    An old Source189 preparation is not a saved account. A new technical
+    runtime must be reflected in a full-runtime Base NI, then hashed by the
+    original rule. Financial-only aliases remain literally exact. No account
+    ID is substituted and no old preparation or book is rewritten.
+    """
+    from benchmark_round13_stages import exact
+    from quant_research.core.experiment import canonical_hash
+    assert current.keys() == previous.keys()
+    changes = []
+    for role in previous:
+        old, actual = previous[role], current[role]
+        if old == actual:
+            exact(actual, old, counts=counts)
+            continue
+        files = old['identity']['computation_files']
+        assert set(old_runtime) <= files.keys()
+        assert all(files[key] == sha for key, sha in old_runtime.items())
+        assert len(set(files)-set(old_runtime)) == 1, 'Only the original provider accompanies runtime files'
+        delta = sorted(key for key in set(old_runtime)|set(new_runtime)
+                       if old_runtime.get(key) != new_runtime.get(key))
+        assert delta == ['continuity/models/period_aer_source.py'], delta
+        assert canonical_hash(old['identity']) == old['account_id']
+        expected = deepcopy(old)
+        expected['identity']['computation_files'] = {
+            **{key:sha for key,sha in files.items() if key not in old_runtime}, **new_runtime}
+        expected['account_id'] = canonical_hash(expected['identity'])
+        exact(actual, expected, counts=counts)
+        changes.append(dict(role=role, old_prepared_unfunded_NI=old['account_id'],
+            current_original_rule_NI=actual['account_id'], runtime_delta=delta,
+            all_other_identity_fields_exact=True, old_account_reused_under_new_id=False))
+    return changes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input', required=True, type=Path)
@@ -41,7 +77,8 @@ def main():
 
     root = fixture_output_root(q['fixture_root'])
     out = fixture_output_root(q['output_root'])
-    assert out.is_relative_to(root) and not out.exists()
+    resume = q.get('resume_prepared_frontier', False)
+    assert out.is_relative_to(root) and out.exists() is resume
     accepted = read(q['current_binding_chain_proof_ref'])
     assert accepted['status'] == 'passed_current_technical_binding_chain_only'
     append_proof = read(q['saved_append_migration_proof_ref'])
@@ -70,7 +107,8 @@ def main():
     store = NASFixtureStore.resume(root/'central')
     ledger = NASFixtureLedger.resume(workspace=Path.cwd(), store=store,
         expected_head=technical['after_head'], expected_sequence=technical['after_sequence'])
-    out.mkdir()
+    if not resume:
+        out.mkdir()
     old_load = session.load_session
     legacy_path = Path(q['legacy_readonly_ref']['path']).parent
 
@@ -78,11 +116,13 @@ def main():
         deadline = parse_utc_deadline(q['deadline_UTC'])
         assert datetime.now(timezone.utc) < deadline, 'Frozen engineering timebox expired; preserve stage and diagnose'
         request.update(actual_owner_PID=os.getpid())
-        request_ref = save(out/(name+'-request.json'), request)
-        ctx = context(template, candidate, function, request_ref, store, out/(name+'-context.json'))
+        suffix = q.get('request_suffix', '')
+        leaf = name+('-'+suffix if suffix else '')
+        request_ref = save(out/(leaf+'-request.json'), request)
+        ctx = context(template, candidate, function, request_ref, store, out/(leaf+'-context.json'))
         tick = time.perf_counter()
         result = ctx.callable()(ctx, read(request_ref))
-        save(out/(name+'-clock.json'), dict(wall_seconds=time.perf_counter()-tick,
+        save(out/(leaf+'-clock.json'), dict(wall_seconds=time.perf_counter()-tick,
             request_ref=request_ref, actual_src_ref=reference(candidate.__file__),
             production_writes=0, financial_calls=0))
         return result
@@ -99,9 +139,10 @@ def main():
         stack.enter_context(patch.object(runner, 'execute_account',
             side_effect=AssertionError('frontier fixture is preparation only; no financial accounts')))
         with store.batch_connections():
-            identity_ref = save(out/'actual-current-identity.json', dict(
-                code_identity=runner.code_identity(), runtime_identity=runtime_identity(),
-                environment_identity=environment_identity()))
+            identity = dict(code_identity=runner.code_identity(), runtime_identity=runtime_identity(),
+                            environment_identity=environment_identity())
+            identity_ref = reference(out/'actual-current-identity.json') if resume else save(out/'actual-current-identity.json', identity)
+            assert read(identity_ref) == identity
             before = ledger.status(), deepcopy(store.body), store.revision
             assert before[0]['state']['active_version'] == 190
             binding_result_ref = accepted['installed_binding_result_ref']
@@ -111,37 +152,68 @@ def main():
                 expected_body_revision=store.revision, identity_ref=identity_ref,
                 guard_receipt_ref=q['guard_receipt_ref'], items=q['items'],
                 output_root=str(out/'readonly-contract'))
-            readonly_ref = save(out/'readonly-request.json', readonly)
-            legacy = load('_r13_current_frontier_original_readonly', q['legacy_readonly_ref']['path'])
-            tick = time.perf_counter()
-            legacy.main(readonly_ref)
-            probe_ref = reference(out/'readonly-contract/result.json')
-            save(out/'readonly-clock.json', dict(wall_seconds=time.perf_counter()-tick,
-                financial_calls=0, production_writes=0))
+            probe_ref = reference(out/'readonly-contract/result.json') if resume else None
+            if resume:
+                completed = read(probe_ref)
+                original = read(completed['request_ref'])
+                assert original['Source_version'] == 190 and original['items'] == q['items']
+                assert original['expected_body_revision'] == store.revision
+                assert read(original['identity_ref']) == identity
+            else:
+                readonly_ref = save(out/'readonly-request.json', readonly)
+                legacy = load('_r13_current_frontier_original_readonly', q['legacy_readonly_ref']['path'])
+                tick = time.perf_counter()
+                legacy.main(readonly_ref)
+                probe_ref = reference(out/'readonly-contract/result.json')
+                save(out/'readonly-clock.json', dict(wall_seconds=time.perf_counter()-tick,
+                    financial_calls=0, production_writes=0))
             probe, previous = read(probe_ref), read(q['previous_readonly_probe_ref'])
             previous_identity = read(read(previous['request_ref'])['identity_ref'])
             utility = load('_r13_frontier_original_alias_validator', template['dependencies']['utility']['module_ref']['path'])
             benchmark = ledger.mandate(ledger.status()['state'])['benchmarks'][ledger.mandate(ledger.status()['state'])['target']]
             assert [r['item'] for r in probe['rows']] == [r['item'] for r in previous['rows']]
             counts = dict(nodes=0, leaves=0)
+            base_repreparation = []
             for row, old in zip(probe['rows'], previous['rows']):
                 for field in ('candidate_id', 'sources', 'sessions', 'native_full_NI',
-                              'actual_Base_full_NI', 'Base_compute_work_required'):
+                              'Base_compute_work_required'):
                     exact(row[field], old[field], counts=counts)
+                base_repreparation.extend(dict(item=row['item'], **change) for change in compare_reprepared_bases(
+                    row['actual_Base_full_NI'], old['actual_Base_full_NI'],
+                    previous_identity['runtime_identity'], runtime_identity(), counts=counts))
                 utility.check_base_alias_metadata(row['actual_Base_alias_metadata'], old['actual_Base_alias_metadata'],
                     old_runtime=previous_identity['runtime_identity'], new_runtime=runtime_identity(),
                     provider_sha=canonical_hash(benchmark))
                 for value, original in zip(row['directions'], old['directions']):
                     for field in ('targets_identity', 'receipt_identity', 'implementation_check', 'preflight'):
                         exact(value[field], original[field], counts=counts)
-            save(out/'previous-actual-NI-and-frame-comparison.json', dict(status='passed',
+            comparison = dict(status='passed',
                 old_ref=q['previous_readonly_probe_ref'], new_ref=probe_ref, comparison_counts=counts,
-                all_financial_NI_and_frames_exact=True, runtime_metadata_changed_only=True))
+                all_native_NI_and_frames_exact=True, runtime_metadata_changed_only=True,
+                unfunded_Base_NI_reprepared_by_original_rule=base_repreparation,
+                new_money_or_old_account_relabeling=False)
+            comparison_path = out/'previous-actual-NI-and-frame-comparison.json'
+            if resume:
+                assert read(reference(comparison_path)) == comparison
+            else:
+                save(comparison_path, comparison)
             old_adoption = read(q['old_inheritance_adoption_ref'])
+            qualification_catalog = q.get('source_qualification_catalog_ref', readonly['ordinary_catalog_ref'])
+            if qualification_catalog != readonly['ordinary_catalog_ref']:
+                alignment = read(q['source_input_preflight_ref'])
+                assert alignment['status'] == 'passed_original_producer_input_alignment_only'
+                assert alignment['original_catalog_ref'] == readonly['ordinary_catalog_ref']
+                assert alignment['auxiliary_catalog_ref'] == qualification_catalog
+                assert alignment['original_code_rule'] == '.reindex(columns=codes,fill_value=0.)'
+                assert alignment['all_original_values_index_and_dtypes_exact'] is True
+                assert alignment['all_added_values_exact_zero'] is True
+                assert alignment['real_financial_catalog_unchanged'] is True
+                assert alignment['old_files_rewritten'] is False
+                assert alignment['financial_calls'] == alignment['source_code_changes'] == alignment['NI_changes_from_alignment'] == 0
             source_request = dict(author='/root', source_only_authorized=True,
                 financial_calls_authorized=False, automatic_retry=False,
                 guard_receipt_ref=q['guard_receipt_ref'], Source_version=190,
-                readonly_contract_ref=probe_ref, catalog_ref=readonly['ordinary_catalog_ref'],
+                readonly_contract_ref=probe_ref, catalog_ref=qualification_catalog,
                 original_Source_values_ref=old_adoption['original_Source_values_ref'],
                 cohort=readonly['cohort'], output_root=str(out/'source-qualification'))
             qualification = invoke('source-qualification', 'qualify_sources', source_request)

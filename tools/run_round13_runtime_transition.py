@@ -11,6 +11,67 @@ from pathlib import Path
 import sys
 
 
+def validate_source_preparation_adoption(admission, *, read, reference, runtime, stage_ref):
+    """Require the exact saved proofs and complete current fixture before deploy.
+
+    This is the deployment dispatcher's Source189 case. The original src
+    technical stage, financial checks, counters and version API stay intact.
+    """
+    from validate_round13_saved_append import RECEIPT_EXCEPTION_FIELDS
+    assert admission['schema'] == 'round13_current_AER_source_preparation_admission'
+    assert admission['status'] == 'passed_complete_current_fixture_not_production_adopted'
+    model_ref = admission['model_ref']
+    assert reference(model_ref['path']) == model_ref
+    assert set(admission['saved_proof_refs']) == {'Source_Pure', 'binding', 'append'}
+    for name, proof_ref in admission['saved_proof_refs'].items():
+        proof = read(proof_ref)
+        assert proof['status'] == 'passed' and proof['B_over_A'] <= 1.10
+        assert len(proof['records']) == 2
+        a, b = (record['wall_seconds'] for record in proof['records'])
+        assert a > 0 and b > 0 and proof['B_over_A'] == b/a
+        if name == 'append':
+            assert proof['model_ref'] == model_ref
+            assert proof['all_non_exception_fields_exact'] is True
+            assert proof['complete_post_state_exact'] is True
+            assert set(proof['allowed_receipt_fields']) == RECEIPT_EXCEPTION_FIELDS
+            assert proof['exception_authorization_ref'] == admission['exception_authorization_ref']
+        else:
+            assert proof['records'][1]['module_ref'] == model_ref
+            assert proof['all_fields_including_nonfinancial_exact'] is True
+    authority = read(admission['exception_authorization_ref'])
+    assert authority['user_answer'] == '好，授权你例外，继续你的目标'
+    assert set(authority['allowed_receipt_fields']) == RECEIPT_EXCEPTION_FIELDS
+    assert authority['all_other_fields_including_NI_books_financial_and_business_exact'] is True
+    chain = read(admission['current_binding_chain_proof_ref'])
+    assert chain['status'] == 'passed_current_technical_binding_chain_only'
+    assert chain['final_checkpoint']['Source_version'] == 190
+    assert chain['original_comparison_and_delivery_counts_unchanged'] is True
+    assert chain['original_logical_reference_corrections_unchanged'] is True
+    assert chain['production_Central_writes'] == chain['production_Gate_mutations'] == 0
+    technical = read(chain['technical_result_ref'])
+    assert technical['current_runtime'] == runtime
+    assert technical['financial_replays'] == 0 and technical['changed_mandate_fields'] == []
+    assert technical['all_seven_original_tables_exact'] is True
+    frontier = read(admission['current_frontier_proof_ref'])
+    assert frontier['status'] == 'passed_current_AER245_Source_Pure_finite_append_only'
+    assert frontier['actual_src_ref'] == model_ref
+    assert frontier['original_current_binding_chain_ref'] == admission['current_binding_chain_proof_ref']
+    assert frontier['production_writes'] == frontier['financial_calls'] == 0
+    readers = read(admission['current_profile_reader_proof_ref'])
+    assert readers['status'] == 'passed_current_profiles_and_downstream_readers'
+    assert readers['stage_model_ref'] == stage_ref and readers['source_model_ref'] == model_ref
+    assert readers['current_runtime'] == runtime and readers['Source_version'] == 190
+    assert readers['all_original_gate_keys_baselines_and_counters_exact'] is True
+    assert readers['M_N_PUBLIC_and_closure_readers_passed'] is True
+    # Current profile/preflight checks plus an earlier unchanged-stage proof
+    # are useful evidence, but cannot substitute for the user's full same-chain
+    # fixture requirement. Leave production admission closed until that runs.
+    assert readers['full_current_M_N_PUBLIC_case_executed'] is True
+    assert readers['all_downstream_reached_formal_prewrite_barrier'] is True
+    assert readers['production_writes'] == readers['financial_replays'] == readers['formal_PUBLIC_calls'] == 0
+    return model_ref
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input', type=Path, help='Strict reference to Root dispatch JSON')
@@ -42,7 +103,7 @@ def main():
     authority_ref = json.loads(args.input.read_bytes())
     authority = read(authority_ref)
     assert authority['schema'] == 'Root_Round13_runtime_transition_dispatch_v1'
-    assert authority['author'] == '/root' and authority['expected_Source_before'] in (186, 187, 188)
+    assert authority['author'] == '/root' and authority['expected_Source_before'] in (186, 187, 188, 189)
     assert authority['financial_replay_authorized'] is authority['automatic_retry'] is False
     assert authority['Root_same_mandate_technical_revision_authorized'] is True
     source_ref = reference(model.__file__)
@@ -103,6 +164,8 @@ def main():
     correction_refs = authority.get('logical_reference_correction_refs', [])
     correction_proof_ref = authority.get('logical_reference_compatibility_proof_ref')
     correction_only = authority['expected_Source_before'] in (187, 188)
+    source_preparation_only = authority['expected_Source_before'] == 189
+    source_preparation_ref = None
     if correction_only:
         from quant_research.continuity import campaign_zero_account_repair as correction_module
         assert delta == ['continuity/campaign_zero_account_repair.py'] and len(correction_refs) == 1
@@ -131,7 +194,12 @@ def main():
         assert cli_proof['guard_scope_or_environment_changed'] is False
         assert cli_proof['batch_signature_or_PUBLIC_added'] is False
         assert cli_proof['financial_or_economic_rule_changed'] is False
-    if not correction_only and delta != ['continuity/models/period_aer.py']:
+    if source_preparation_only:
+        assert delta == ['continuity/models/period_aer_source.py'], delta
+        source_preparation_ref = authority['source_preparation_admission_ref']
+        validate_source_preparation_adoption(read(source_preparation_ref), read=read,
+            reference=reference, runtime=runtime, stage_ref=source_ref)
+    if not correction_only and not source_preparation_only and delta != ['continuity/models/period_aer.py']:
         permitted = ['adapters/central.py', 'continuity/models/period_aer.py',
                      'continuity/session.py']
         if cli_proof_ref is not None:
@@ -179,7 +247,8 @@ def main():
             authority['financial_source_check_ref'], *validations.values(),
             *authority['preserved_before_Source_refs'], *([transport_ref] if transport_ref else []),
             *([cli_proof_ref] if cli_proof_ref else []), *correction_refs,
-            *([correction_proof_ref] if correction_proof_ref else [])]))
+            *([correction_proof_ref] if correction_proof_ref else []),
+            *([source_preparation_ref] if source_preparation_ref else [])]))
     qa_ref = save('QA.json', dict(status='passed', code_identity=code, runtime_identity=runtime,
         changed_runtime_files=delta, economic_code_identity=economic, all_38_financial_sources_exact=True,
         new_financial_calls=0, before_Source_closeout_manifest_ref=closeout_ref,
@@ -188,6 +257,7 @@ def main():
         CLI_signature_dispatch_proof_ref=cli_proof_ref,
         logical_reference_correction_refs=correction_refs,
         logical_reference_compatibility_proof_ref=correction_proof_ref,
+        source_preparation_admission_ref=source_preparation_ref,
         timing_policy='Round13 section10; existing evidence sufficient; no additional pairs'))
     request = deepcopy(read(authority['original_request_ref']))
     request.update(actual_owner_PID=os.getpid(), helper_ref=source_ref,
