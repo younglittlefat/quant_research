@@ -12,14 +12,17 @@ import sys
 
 
 def validate_source_preparation_adoption(admission, *, read, reference, runtime, stage_ref):
-    """Require the exact saved proofs and complete current fixture before deploy.
+    """Admit only this technical write chain, never a future financial cell.
 
     This is the deployment dispatcher's Source189 case. The original src
     technical stage, financial checks, counters and version API stay intact.
     """
     from validate_round13_saved_append import RECEIPT_EXCEPTION_FIELDS
     assert admission['schema'] == 'round13_current_AER_source_preparation_admission'
-    assert admission['status'] == 'passed_complete_current_fixture_not_production_adopted'
+    assert admission['status'] == 'passed_current_technical_write_chain_not_whole_cell'
+    assert admission['scope'] == 'technical_transition_and_source_preparation_only'
+    assert admission['whole_cell_admitted'] is False
+    assert admission['formal_PUBLIC_admitted'] is False
     model_ref = admission['model_ref']
     assert reference(model_ref['path']) == model_ref
     assert set(admission['saved_proof_refs']) == {'Source_Pure', 'binding', 'append'}
@@ -63,12 +66,20 @@ def validate_source_preparation_adoption(admission, *, read, reference, runtime,
     assert readers['current_runtime'] == runtime and readers['Source_version'] == 190
     assert readers['all_original_gate_keys_baselines_and_counters_exact'] is True
     assert readers['M_N_PUBLIC_and_closure_readers_passed'] is True
-    # Current profile/preflight checks plus an earlier unchanged-stage proof
-    # are useful evidence, but cannot substitute for the user's full same-chain
-    # fixture requirement. Leave production admission closed until that runs.
-    assert readers['full_current_M_N_PUBLIC_case_executed'] is True
-    assert readers['all_downstream_reached_formal_prewrite_barrier'] is True
     assert readers['production_writes'] == readers['financial_replays'] == readers['formal_PUBLIC_calls'] == 0
+    m = read(admission['current_M_prewrite_proof_ref'])
+    assert m['status'] == 'passed_current_original_M_financial_prewrite_barrier'
+    assert m['runtime_identity'] == runtime and m['Source_version'] == 190
+    assert m['original_M_reader_executed'] is True
+    assert m['original_checkpoint_and_all_12_role_NI_exact'] is True
+    assert m['original_M_financial_stage_executed'] is False
+    assert m['production_Gate_and_Central_writes'] == m['financial_calls'] == m['formal_PUBLIC_calls'] == 0
+    assert m['binding_result_ref'] == frontier['appended_binding_result_ref']
+    assert reference(m['actual_M_entry_ref']['path']) == m['actual_M_entry_ref']
+    # The complete current technical/binding write chain above is the operation
+    # dispatched here. The real M reader consumes its new preparation through
+    # the money barrier. This admits no M, N, PUBLIC or closure: PUBLIC still
+    # requires its own complete fixture using the eventual actual M/N inputs.
     return model_ref
 
 

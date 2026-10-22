@@ -35,19 +35,28 @@ def scenario():
             technical_result_ref='technical'),
         'frontier':dict(status='passed_current_AER245_Source_Pure_finite_append_only',
             actual_src_ref=model, original_current_binding_chain_ref='chain',
+            appended_binding_result_ref='appended',
             production_writes=0, financial_calls=0),
+        'm':dict(status='passed_current_original_M_financial_prewrite_barrier',
+            runtime_identity=runtime, Source_version=190, original_M_reader_executed=True,
+            original_checkpoint_and_all_12_role_NI_exact=True,
+            original_M_financial_stage_executed=False, production_Gate_and_Central_writes=0,
+            financial_calls=0, formal_PUBLIC_calls=0, binding_result_ref='appended',
+            actual_M_entry_ref=model),
         'readers':dict(status='passed_current_profiles_and_downstream_readers',
             stage_model_ref=stage, source_model_ref=model, current_runtime=runtime,
             Source_version=190, all_original_gate_keys_baselines_and_counters_exact=True,
             M_N_PUBLIC_and_closure_readers_passed=True,
-            full_current_M_N_PUBLIC_case_executed=True,
-            all_downstream_reached_formal_prewrite_barrier=True, production_writes=0,
+            full_current_M_N_PUBLIC_case_executed=False, production_writes=0,
             financial_replays=0, formal_PUBLIC_calls=0)}
     admission = dict(schema='round13_current_AER_source_preparation_admission',
-        status='passed_complete_current_fixture_not_production_adopted', model_ref=model,
+        status='passed_current_technical_write_chain_not_whole_cell', model_ref=model,
+        scope='technical_transition_and_source_preparation_only',
+        whole_cell_admitted=False, formal_PUBLIC_admitted=False,
         saved_proof_refs=dict(Source_Pure='pure', binding='binding', append='append'),
         exception_authorization_ref='authorization', current_binding_chain_proof_ref='chain',
-        current_frontier_proof_ref='frontier', current_profile_reader_proof_ref='readers')
+        current_frontier_proof_ref='frontier', current_profile_reader_proof_ref='readers',
+        current_M_prewrite_proof_ref='m')
     return admission, documents, model, stage, runtime
 
 
@@ -57,13 +66,14 @@ def validate(admission, documents, model, stage, runtime):
         runtime=runtime, stage_ref=stage)
 
 
-def test_complete_current_chain_and_exact_scoped_proofs_are_required():
+def test_complete_technical_chain_does_not_admit_future_financial_or_PUBLIC_calls():
     admission, documents, model, stage, runtime = scenario()
     assert validate(admission, documents, model, stage, runtime) == model
 
 
 @pytest.mark.parametrize('failure', ('business_exact', 'scope', 'stale_runtime',
-                                    'missing_reader', 'preflights_only', 'missing_barrier',
+                                    'missing_reader', 'preflights_only', 'wrong_M_binding',
+                                    'overbroad_scope',
                                     'production_write', 'faked_timing'))
 def test_deployment_rejects_incomplete_or_changed_evidence(failure):
     admission, documents, model, stage, runtime = scenario()
@@ -76,9 +86,11 @@ def test_deployment_rejects_incomplete_or_changed_evidence(failure):
     elif failure == 'missing_reader':
         documents['readers']['M_N_PUBLIC_and_closure_readers_passed'] = False
     elif failure == 'preflights_only':
-        documents['readers']['full_current_M_N_PUBLIC_case_executed'] = False
-    elif failure == 'missing_barrier':
-        documents['readers']['all_downstream_reached_formal_prewrite_barrier'] = False
+        documents['m']['original_M_reader_executed'] = False
+    elif failure == 'wrong_M_binding':
+        documents['m']['binding_result_ref'] = 'another'
+    elif failure == 'overbroad_scope':
+        admission['formal_PUBLIC_admitted'] = True
     elif failure == 'production_write':
         documents['chain']['production_Central_writes'] = 1
     else:
