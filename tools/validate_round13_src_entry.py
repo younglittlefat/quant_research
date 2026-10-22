@@ -27,6 +27,7 @@ def main():
     parser.add_argument('--current-profiles', type=Path)
     parser.add_argument('--N-measurement', type=Path)
     parser.add_argument('--prepare-saved-spec', action='store_true')
+    parser.add_argument('--structural-fixture-root', type=Path)
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     if args.phase is None:
@@ -57,6 +58,15 @@ def main():
     assert admission['all_downstream_prewrite_barriers_passed'] is True
     assert admission['financial_replays'] == admission['formal_PUBLIC_calls'] == 0
     benchmark_path = pinned(admission.get('validation_benchmark_ref', admission['benchmark_ref']))
+    if args.phase == 'PUBLIC':
+        assert args.structural_fixture_root is not None
+        from round13_fixture_storage import fixture_output_root
+        fixture_root = fixture_output_root(nas_output(args.structural_fixture_root))
+        assert output.resolve().is_relative_to(fixture_root)
+        fixture_root.mkdir(parents=True, exist_ok=False)
+        # Historical A/B stays pinned and unchanged. Only fixture transport and
+        # explicit output locations differ for this untimed correctness check.
+        benchmark_path = Path(__file__).with_name('benchmark_round13_stages.py')
     loader = importlib.util.spec_from_file_location('_round13_pinned_saved_fixture', benchmark_path)
     harness = importlib.util.module_from_spec(loader)
     loader.loader.exec_module(harness)
@@ -226,12 +236,15 @@ def main():
         else:
             assert args.N_measurement is not None
             measurement = harness.saved_public_arm(protocol, 'B', output, args.item,
-                reference(args.guard_receipt), args.current_profiles, reference(args.N_measurement))
+                reference(args.guard_receipt), args.current_profiles, reference(args.N_measurement),
+                structural_root=fixture_root)
             measurement['closure_validation'] = harness.saved_closure_arm(
                 'B', output, args.item, measurement, protocol,
-                original_closure_ref=admission['legacy_closure_ref'], closure_io_workers=3)
+                original_closure_ref=admission['legacy_closure_ref'], closure_io_workers=3,
+                fixture_archive_root=measurement['fixture_archive_root'])
     result = dict(measurement, validation_schema='round13_actual_src_entry_validation_v1',
         admission_ref=admission_ref, validator_ref=reference(__file__),
+        correctness_fixture_harness_ref=reference(benchmark_path),
         actual_src_entry_identity=True, historical_output_identity_override=False,
         actual_owner_PID=os.getpid(), signed_branch_events=branch_events,
         saved_spec_preparation_exercised=args.prepare_saved_spec,

@@ -541,7 +541,7 @@ def saved_n_arm(protocol, arm, output, item, guard_ref, current_profiles):
 
 
 def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n_arm_result_ref,
-                     previous_review_handoff_ref=None):
+                     previous_review_handoff_ref=None, *, structural_root=None):
     """Consume the generated N, then exercise original review and full PUBLIC.
 
     The original record_deliveries runs all validation. Its CAS is intercepted
@@ -559,6 +559,10 @@ def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n
     from quant_research.continuity.stage_context import StageContext
     from quant_research.continuity.cell_clock import CellClock
     output.mkdir(exist_ok=False)
+    assert structural_root is not None, 'New fixtures require independent NAS output roots'
+    from round13_fixture_storage import NASFixtureStore, fixture_output_root, fixture_session_loader
+    structural_root = fixture_output_root(structural_root)
+    assert output.resolve().is_relative_to(structural_root)
     case = next(row for row in protocol['cases'] if row['item'] == item)
     n_arm = read(n_arm_result_ref)
     numeric_ref = n_arm['result_ref']
@@ -575,16 +579,17 @@ def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n
     actual_code = runner.code_identity()
     runtime = status['state']['versions'][status['state']['active_version']]['runtime']
     model_ref = reference(model.__file__)
-    backend = central.CentralStore()
     pointer = json.loads((Path.cwd()/'artifacts/research-sessions/active-adaptive_etf_rotation.json').read_bytes())
     live_projection_before = reference(pointer['path'])
-    isolated = IsolatedSessionStore(backend, body, runner.canonical_hash(body))
+    isolated = NASFixtureStore(structural_root/'catalog', body, runner.canonical_hash(body))
+    backend = isolated
     helper = Path(q['helper_ref']['path']).parent
     common = Path(old_public.BINDER).parent
     n_request = read(numeric['seven_table_original_refs'][0])
     n_profile = read(numeric['performance_profile_ref'])
     n_acceptance = read(n_profile['acceptance_ref'])
-    working = Path(old_public.W)
+    working = structural_root/'working'
+    working.mkdir()
     leaf = 'Root-AER-R13completefixture-'+item.replace('-', '')+'-PUBLIC'
     material_leaf = 'Root-AER-R13completefixture-'+item.replace('-', '')+'-material'
     stage_output = working/leaf
@@ -612,6 +617,7 @@ def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n
     save(review_root/'complete-financial-packet.json', packet)
     current_profile = bind_historical_identity(current_profile, status, runtime, historical_code)
     acceptance = bind_historical_identity(read(current_profile['acceptance_ref']), status, runtime, historical_code)
+    current_profile['gate_root'] = str(structural_root/'gates')
     current_profile['acceptance_ref'] = save(output/'PUBLIC-fixture-acceptance.json', acceptance)
     profile_ref = save(output/'PUBLIC-fixture-profile.json', current_profile)
     dependencies = {
@@ -622,7 +628,7 @@ def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n
         'metadata_validator': dict(module_ref=n_acceptance['metadata_validator_ref'], function='validate'),
         'binder': dict(module_ref=reference(old_public.BINDER), function='bind'),
         'public_archive': dict(module_ref=reference(old_public.ARCHIVER), function='archive')}
-    parameters = dict(working_root=str(working), gate_root=str(old_public.GATE_ROOT),
+    parameters = dict(working_root=str(working), gate_root=current_profile['gate_root'],
         run_id=old_public.RUN, started_at=old_public.START,
         python_executable=str(Path(sys.executable)), public_comparable_key=old_public.PUBLIC_KEY,
         saved_output_identity_refs={'PUBLIC': q['helper_ref']})
@@ -641,6 +647,7 @@ def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n
     class HistoricalLedger(real_class):
         def __init__(self, lane, *, workspace='.', store=None, **kwargs):
             super().__init__(lane, workspace=workspace, store=isolated)
+            self.path = structural_root/'ledger'/lane/'central'
 
         def status(self):
             return status
@@ -664,18 +671,31 @@ def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n
                 (public_back/(leaf+'-PUBLIC')).resolve(),
                 (public_back/('R13fixture'+item.replace('-', '')+'-complete-binding')).resolve())
 
-    def guarded_write(path, value, *args, **kwargs):
-        target = Path(path).resolve()
-        if any(target == root or root in target.parents for root in allowed):
-            return original_write(path, value, *args, **kwargs)
-        if target.name == 'session.json':
-            protected_writes.append(dict(path=str(target), kind='isolated_session_projection'))
-            return original_write(output/'isolated-session-projection.json', value, *args, **kwargs)
-        if target.name == 'gate-receipt.json' and target.is_file():
-            exact(value, json.loads(target.read_bytes()))
-            protected_writes.append(dict(path=str(target), kind='verified_idempotent_historical_receipt_not_written'))
-            return
-        raise AssertionError('Historical write blocked: '+str(target))
+    # Supply actual fixture input/output locations. No write_json aliases are
+    # intercepted: even the original session _save receives a test-only path.
+    fixture_session = fixture_session_loader(session.load_session, isolated)
+
+    original_binding = provider_binding.require_binding
+    delivery_root = structural_root/'delivery-observations'
+    def fixture_binding(*args, **kwargs):
+        result = original_binding(*args, **kwargs)
+        if result is None:
+            return None
+        binding, pool, inventory = result
+        group = binding['closure_group']
+        comparison_id = numeric['comparison_id']
+        folder_name = runner.canonical_hash(comparison_id)
+        source, destination = Path(group['output_root'])/folder_name, delivery_root/folder_name
+        if not destination.exists():
+            destination.mkdir(parents=True)
+            for name in ('started.json', 'observation.json', 'gate-receipt.json'):
+                original = source/name
+                assert original.is_file(), 'Saved delivery must already be closed'
+                (destination/name).write_bytes(original.read_bytes())
+                assert reference(destination/name)['sha256'] == reference(original)['sha256']
+        rebound = deepcopy(binding)
+        rebound['closure_group']['output_root'] = str(delivery_root)
+        return rebound, pool, inventory
 
     real_scope = session._session_timing_scope
     @contextmanager
@@ -710,7 +730,9 @@ def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n
         for module in (performance_gate, provider_binding, provider_pool):
             stack.enter_context(patch.object(module, 'PerformanceGate', FixtureGate))
         stack.enter_context(patch.object(FixtureGate, 'observe', observe))
-        intercepted_writer_modules = isolate_json_writers(stack, original_write, guarded_write)
+        intercepted_writer_modules = []
+        stack.enter_context(patch.object(session, 'load_session', fixture_session))
+        stack.enter_context(patch.object(provider_binding, 'require_binding', fixture_binding))
         stack.enter_context(patch.object(session, '_session_timing_scope', fixture_scope))
         stack.enter_context(patch.object(session, 'task_logs', lambda *args, **kwargs: log_paths))
         stack.enter_context(patch.object(runner, 'execute_account', side_effect=no_funds))
@@ -821,6 +843,9 @@ def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n
         intercepted_writer_modules=intercepted_writer_modules,
         actual_live_projection_before_and_after_ref=live_projection_before,
         actual_timing_clock_root=str(clock_root), all_downstream_reached_formal_prewrite_barrier=True,
+        structural_fixture_root=str(structural_root), fixture_archive_root=str(isolated.archive_root),
+        fixture_projection_path=str(isolated.projection_path),
+        production_SQL_read_only=True, production_write_methods_delegated=False,
         fixture_catalog_operations=catalog_operations,
         fixture_catalog_scope='One materialize call, original per-method transactions; no data cache or cross-call connection',
         producer_roots=[str(stage_output), str(material_output),
@@ -933,7 +958,7 @@ def saved_chain_arm(protocol, arm, output, canonical_root, guard_ref, current_pr
 
 
 def saved_closure_arm(arm, public_fixture, item, public, protocol, *,
-                      original_closure_ref=None, closure_io_workers=1):
+                      original_closure_ref=None, closure_io_workers=1, fixture_archive_root=None):
     """Exercise the unchanged/new six-archive closure in the isolated fixture."""
     import runpy
     import types
@@ -956,9 +981,33 @@ def saved_closure_arm(arm, public_fixture, item, public, protocol, *,
     assert type(closure_io_workers) is int and 1 <= closure_io_workers <= 3
     request = dict(root=str(root), item=item, PUBLIC_request_ref=qref, mode='normal')
     request_ref = save(public_fixture/'closure-request.json', request)
+    if fixture_archive_root is not None:
+        # Original M/N archives are immutable read-only inputs. Copy their CAS
+        # bytes into the independent test catalog so closure needs no SQL and
+        # verifies all six archives against a single isolated object root.
+        fixture_archive_root = Path(fixture_archive_root).resolve()
+        assert 'tests' in fixture_archive_root.parts and 'round13' in fixture_archive_root.parts
+        snapshot = CentralStore(archive_root=fixture_archive_root,
+            connect=lambda: (_ for _ in ()).throw(AssertionError('No fixture SQL')))
+        public_root = Path(public['result_ref']['path']).parent
+        archives = [q['M_archive_ref'], q['N_archive_ref'], q['adoption_archive_ref'],
+            reference(public_root/'adoption-archive.json'),
+            read(public['result_ref'])['PUBLIC_archive_ref'], reference(public_root/'archive.json')]
+        copied = set()
+        for archive_ref in archives:
+            receipt = read(archive_ref)
+            for member in Path(receipt['readback']).iterdir():
+                if member.is_file() and member.name.split('-', 1)[0].isdigit():
+                    value = reference(member)
+                    if value['sha256'] not in copied:
+                        snapshot.stage_object(member, value['sha256'])
+                        copied.add(value['sha256'])
+        object_root = fixture_archive_root/'quant_research/objects/sha256'
+    else:
+        object_root = Path(CentralStore().archive_root)/'quant_research/objects/sha256'
     config = dict(schema='research_cell_batch_v2', purpose='engineering_fixture', dependencies={},
         parameters=dict(working_root=str(Path(public['result_ref']['path']).parent.parent),
-            object_root=str(Path(CentralStore().archive_root)/'quant_research/objects/sha256'),
+            object_root=str(object_root),
             closure_io_workers=closure_io_workers))
     stage = dict(name='final_closure', module_ref=reference(model.__file__), request_ref=request_ref,
         function_ref=dict(module=model.__name__, function='close', stage_version=model.STAGE_VERSION))

@@ -1,0 +1,95 @@
+"""No SQL writes or production filesystem targets are available to the fixture."""
+from contextlib import contextmanager
+import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from quant_research.adapters.central import CentralStore
+from quant_research.core.experiment import EvidenceError, canonical_hash
+
+
+spec = importlib.util.spec_from_file_location('_r13_structural_fixture_storage',
+    Path(__file__).resolve().parents[1]/'tools/round13_fixture_storage.py')
+fixture = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fixture)
+
+
+class ReadOnlyInput:
+    def __init__(self):
+        self.measurements = dict(connections=0, connection_seconds=0., catalog_queries=0,
+            catalog_seconds=0., stage_files=0, stage_seconds=0., restore_files=0,
+            restore_copy_seconds=0.)
+    def __getattr__(self, name):
+        raise AssertionError('Unexpected production capability: '+name)
+    @contextmanager
+    def batch_connections(self):
+        yield self
+
+
+def store(root):
+    body = dict(lane='adaptive_etf_rotation', run_id='saved-fixture', comparisons=[], deliveries=[])
+    return fixture.NASFixtureStore(root, body, canonical_hash(body), production=ReadOnlyInput())
+
+
+def test_CAS_archive_and_projection_only_touch_independent_NAS_fixture(tmp_path):
+    isolated = store(tmp_path/'catalog')
+    source = tmp_path/'source.json'
+    source.write_text('{"funds":0,"missing":null}', encoding='utf-8')
+    from quant_research.continuity.session import reference
+    ref = reference(source)
+    result = isolated.archive_evidence([ref], tmp_path)
+    assert result['unique_objects'] == 1
+    restored = isolated.resolve(ref['sha256'])
+    assert restored.is_relative_to(isolated.fixture_output_root)
+    assert restored.read_bytes() == source.read_bytes()
+    expected = isolated.revision
+    revision = isolated.put('research_session', 'adaptive_etf_rotation/saved-fixture',
+        {**isolated.body, 'deliveries': [{'status': 'completed'}]}, expected=expected)
+    assert revision != expected and len(isolated.business_write_barriers) == 1
+    with pytest.raises(AssertionError, match='cannot open'):
+        isolated.connection()
+    with pytest.raises(EvidenceError):
+        isolated.put('memory', 'published', {}, expected=revision)
+    with pytest.raises(AssertionError, match='unavailable to fixtures'):
+        isolated.stream_rows(None, 'lane:adaptive_etf_rotation')
+
+
+@pytest.mark.parametrize('target', ['D:/git/quant-research',
+    r'\\fnos\backtesting_archive\quant_research\working\tests\round13\escape'])
+def test_fixture_rejects_local_and_production_roots(target):
+    with pytest.raises(EvidenceError, match='independent NAS'):
+        fixture.fixture_output_root(target)
+
+
+def test_projection_path_is_injected_before_original_save_without_writer_patching(tmp_path):
+    isolated = store(tmp_path/'catalog')
+    writes = []
+    def original(ledger, path=None, **kwargs):
+        writes.append(path)
+        Path(path).write_text('fixture-only', encoding='utf-8')
+        return path
+    load = fixture.fixture_session_loader(original, isolated)
+    assert load(SimpleNamespace(store=isolated)) == isolated.projection_path
+    with pytest.raises(EvidenceError, match='production session'):
+        load(SimpleNamespace(store=isolated), path=Path('D:/git/quant-research/session.json'))
+    assert writes == [isolated.projection_path]
+
+
+def test_production_connection_is_read_only_and_fixture_cannot_inherit_writes(tmp_path):
+    events = []
+    class Cursor:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def execute(self, command): events.append(command)
+    class Connection:
+        def cursor(self): return Cursor()
+        def close(self): events.append('close')
+    production = fixture.ReadOnlyProduction(connect=Connection, archive_root=tmp_path)
+    connection = production._open_connection()
+    assert events == ['SET SESSION TRANSACTION READ ONLY']
+    connection.close()
+    for name in ('put', 'seed', 'stage_object', 'register_objects', 'archive_evidence', 'stream'):
+        with pytest.raises(AssertionError, match='read-only production'):
+            getattr(production, name)()
