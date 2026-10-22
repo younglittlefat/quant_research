@@ -12,6 +12,33 @@ import time
 import traceback
 
 
+def check_saved_profile(phase, profile):
+    if phase == 'PUBLIC' and set(profile) != {
+            'schema', 'lane', 'stage', 'comparable_key', 'entry_version',
+            'max_inflight', 'parallel_pilot', 'baseline_ref', 'reader_ref',
+            'Source_version', 'code_identity', 'runtime_identity',
+            'environment_identity', 'gate_root', 'acceptance_ref'}:
+        raise ValueError('PUBLIC profile must match its original strict schema')
+
+
+def check_saved_preparation(spec, owner, *, read_request):
+    """Reject mislabeled saved-stage inputs before any provider or Central read."""
+    for cell in spec['cells']:
+        for stage in cell['stages']:
+            if stage.get('function_ref', {}).get('function') != 'prepare_saved_spec':
+                continue
+            request = read_request(stage['request_ref'])
+            if (len(spec['cells']) != 1 or len(cell['stages']) != 1 or
+                    request.get('phase') not in ('N', 'PUBLIC') or
+                    stage['name'] != request['phase'] or
+                    request.get('actual_owner_PID') != owner or
+                    request.get('funding_authorized') is not False or
+                    request.get('automatic_retry') is not False or
+                    stage['accepted_status'] != 'prepared_original_saved_stage_spec'):
+                raise ValueError('Saved preparation phase, owner or authority mismatch')
+            check_saved_profile(request['phase'], read_request(request['performance_profile_ref']))
+
+
 def check_prepared_owner(prepared, owner, *, read_spec, read_request):
     if prepared['status'] == 'prepared_original_saved_stage_spec':
         if prepared['actual_owner_PID'] != owner:
@@ -55,6 +82,8 @@ def main():
             # Preparation runs in this same PID. No extra Python process runs
             # beside a guarded owner, and preparation never dispatches a stage.
             from quant_research.continuity.cell_spec import pinned, load_spec
+            check_saved_preparation(json.loads(pinned(incoming['preparation_spec_ref']).read_bytes()),
+                os.getpid(), read_request=lambda ref: json.loads(pinned(ref).read_bytes()))
             preparation = run_cells(incoming['preparation_spec_ref'], root/'preparation-pipeline')
             if len(preparation['stage_records']) != 1:
                 raise ValueError('Exactly one saved-stage preparation required')

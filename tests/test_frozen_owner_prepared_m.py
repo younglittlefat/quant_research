@@ -5,7 +5,7 @@ import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
-from run_frozen_cells_owner import check_prepared_owner
+from run_frozen_cells_owner import check_prepared_owner, check_saved_preparation, check_saved_profile
 
 
 def setup():
@@ -43,3 +43,25 @@ def test_existing_saved_stage_owner_contract_is_unchanged():
     check_prepared_owner(p, 17, read_spec=None, read_request=None)
     with pytest.raises(ValueError):
         check_prepared_owner(p, 18, read_spec=None, read_request=None)
+
+
+@pytest.mark.parametrize('phase', ('N', 'PUBLIC'))
+def test_saved_preparation_phase_is_checked_before_dispatch(phase):
+    stage = dict(name=phase, function_ref=dict(function='prepare_saved_spec'),
+                 request_ref='request', accepted_status='prepared_original_saved_stage_spec')
+    spec = dict(cells=[dict(stages=[stage])])
+    request = dict(phase=phase, actual_owner_PID=17, funding_authorized=False,
+                   automatic_retry=False, performance_profile_ref='profile')
+    profile = dict.fromkeys(('schema', 'lane', 'stage', 'comparable_key', 'entry_version',
+        'max_inflight', 'parallel_pilot', 'baseline_ref', 'reader_ref', 'Source_version',
+        'code_identity', 'runtime_identity', 'environment_identity', 'gate_root', 'acceptance_ref'))
+    reader = lambda ref: request if ref == 'request' else profile
+    check_saved_preparation(spec, 17, read_request=reader)
+    stage['name'] = 'Source'
+    with pytest.raises(ValueError, match='phase, owner or authority'):
+        check_saved_preparation(spec, 17, read_request=reader)
+
+
+def test_rejects_annotated_profile_before_saved_PUBLIC_preparation():
+    with pytest.raises(ValueError, match='original strict schema'):
+        check_saved_profile('PUBLIC', {'prior_profile_ref': 'noncanonical'})
