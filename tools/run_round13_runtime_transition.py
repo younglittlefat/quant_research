@@ -30,6 +30,15 @@ def main():
 
     def read(ref):
         return json.loads(pinned(ref).read_bytes())
+
+    def read_original_nested(ref):
+        # Frozen pre-Round13 preparation receipts used two-field references.
+        # Verify their original SHA, then use a strict reference for this read;
+        # never add fields to or rewrite the historical receipt.
+        assert type(ref) is dict and set(ref) in ({'path', 'sha256'}, {'path', 'sha256', 'bytes'})
+        actual = reference(ref['path'])
+        assert all(actual[key] == value for key, value in ref.items())
+        return read(actual)
     authority_ref = json.loads(args.input.read_bytes())
     authority = read(authority_ref)
     assert authority['schema'] == 'Root_Round13_runtime_transition_dispatch_v1'
@@ -90,9 +99,25 @@ def main():
     old_runtime = status['state']['versions'][checkpoint['Source_version']]['runtime']
     delta = sorted(key for key in set(old_runtime) | set(runtime) if old_runtime.get(key) != runtime.get(key))
     transport_ref = None
+    cli_proof_ref = None
+    if 'cli.py' in delta:
+        cli_proof_ref = authority['CLI_signature_dispatch_proof_ref']
+        cli_proof = read(cli_proof_ref)
+        assert cli_proof['status'] == 'passed_Root_read_existing_per_cell_src_signature_dispatch'
+        assert cli_proof['baseline_ref']['sha256'] == old_runtime['cli.py']
+        assert cli_proof['candidate_ref']['sha256'] == runtime['cli.py']
+        pinned(cli_proof['baseline_ref'])
+        pinned(cli_proof['candidate_ref'])
+        assert cli_proof['only_existing_src_per_cell_signature_dispatch'] is True
+        assert cli_proof['guard_scope_or_environment_changed'] is False
+        assert cli_proof['batch_signature_or_PUBLIC_added'] is False
+        assert cli_proof['financial_or_economic_rule_changed'] is False
     if delta != ['continuity/models/period_aer.py']:
-        assert delta == ['adapters/central.py', 'continuity/models/period_aer.py',
-                         'continuity/session.py'], delta
+        permitted = ['adapters/central.py', 'continuity/models/period_aer.py',
+                     'continuity/session.py']
+        if cli_proof_ref is not None:
+            permitted.append('cli.py')
+        assert delta == sorted(permitted), delta
         transport_ref = authority['read_transport_AB_ref']
         transport = read(transport_ref)
         assert transport['schema'] == 'round13_production_read_transport_AB_v1'
@@ -113,7 +138,7 @@ def main():
     old_request = read(authority['old_runtime_request_ref'])
     assert old_request['runtime'] == old_runtime and old_request['mandate'] == ledger.mandate(status['state'])
     preparation = read(authority['preparation_ref'])
-    economic = read(preparation['identity_ref'])['computation_files']
+    economic = read_original_nested(preparation['identity_ref'])['computation_files']
     assert all(code[key] == sha for key, sha in economic.items())
     output = nas_output(authority['output_root'])
     assert not output.exists()
@@ -133,12 +158,14 @@ def main():
         status='passed_frozen_original_failure_clocks_Git_and_QA',
         references=[authority_ref, authority['old_failure_ref'], authority['migration_admission_ref'],
             authority['financial_source_check_ref'], *validations.values(),
-            *authority['preserved_before_Source_refs'], *([transport_ref] if transport_ref else [])]))
+            *authority['preserved_before_Source_refs'], *([transport_ref] if transport_ref else []),
+            *([cli_proof_ref] if cli_proof_ref else [])]))
     qa_ref = save('QA.json', dict(status='passed', code_identity=code, runtime_identity=runtime,
         changed_runtime_files=delta, economic_code_identity=economic, all_38_financial_sources_exact=True,
         new_financial_calls=0, before_Source_closeout_manifest_ref=closeout_ref,
         migration_admission_ref=authority['migration_admission_ref'], actual_src_validation_refs=validations,
         production_read_transport_AB_ref=transport_ref,
+        CLI_signature_dispatch_proof_ref=cli_proof_ref,
         timing_policy='Round13 section10; existing evidence sufficient; no additional pairs'))
     request = deepcopy(read(authority['original_request_ref']))
     request.update(actual_owner_PID=os.getpid(), helper_ref=source_ref,
