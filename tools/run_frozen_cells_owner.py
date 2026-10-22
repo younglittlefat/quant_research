@@ -12,6 +12,31 @@ import time
 import traceback
 
 
+def check_prepared_owner(prepared, owner, *, read_spec, read_request):
+    if prepared['status'] == 'prepared_original_saved_stage_spec':
+        if prepared['actual_owner_PID'] != owner:
+            raise ValueError('Wrong prepared owner or stage')
+        return
+    # Existing src prepare_spec returns this distinct M-preparation shape.
+    # Accepting its spec grants no funds: the unchanged M still stops for a
+    # separately read fresh context and a separate Root money signature.
+    if (prepared['status'] != 'passed' or
+            prepared.get('migrated_scope') != 'spec preparation only' or
+            prepared.get('funds_authorized') is not False):
+        raise ValueError('Wrong prepared owner or stage')
+    spec = read_spec(prepared['spec_ref'])
+    if len(spec['cells']) != 1 or len(spec['cells'][0]['stages']) != 1:
+        raise ValueError('One prepared M required')
+    stage = spec['cells'][0]['stages'][0]
+    request = read_request(stage['request_ref'])
+    if (stage['name'] != 'M' or request['actual_owner_PID'] != owner or
+            request['helper_ref'] != stage['entrypoint_ref'] or
+            request['schema'] != 'Root_AER_original_one_M_read_only_bootstrap_v1' or
+            any(request[key] is not False for key in
+                ('financial_calls_authorized', 'N_PUBLIC_authorized', 'automatic_retry'))):
+        raise ValueError('Prepared M cannot supply financial authority or another owner')
+
+
 def main():
     from quant_research.adapters.storage import write_json
     from quant_research.continuity.cell_pipeline import run_cells
@@ -29,13 +54,13 @@ def main():
         if set(incoming) == {'preparation_spec_ref'}:
             # Preparation runs in this same PID. No extra Python process runs
             # beside a guarded owner, and preparation never dispatches a stage.
-            from quant_research.continuity.cell_spec import pinned
+            from quant_research.continuity.cell_spec import pinned, load_spec
             preparation = run_cells(incoming['preparation_spec_ref'], root/'preparation-pipeline')
             if len(preparation['stage_records']) != 1:
                 raise ValueError('Exactly one saved-stage preparation required')
             prepared = json.loads(pinned(preparation['stage_records'][0]['result_ref']).read_bytes())
-            if prepared['status'] != 'prepared_original_saved_stage_spec' or prepared['actual_owner_PID'] != os.getpid():
-                raise ValueError('Wrong prepared owner or stage')
+            check_prepared_owner(prepared, os.getpid(), read_spec=load_spec,
+                read_request=lambda ref: json.loads(pinned(ref).read_bytes()))
             print(json.dumps({'Root_owner_PID': os.getpid(), 'prepared_spec_ref': prepared['spec_ref'],
                               'waiting_for_Root_prepared_spec_read': True, 'financial_calls': 0}), flush=True)
             incoming = json.loads(input())
@@ -44,6 +69,14 @@ def main():
             write_json(root/'Root-prepared-stage-input.json', incoming)
         if set(incoming) != {'spec_ref'}:
             raise ValueError('Only a frozen spec or preparation reference is accepted')
+        from quant_research.continuity.cell_spec import load_spec
+        description = load_spec(incoming['spec_ref'])
+        if description['purpose'] == 'engineering_fixture':
+            # Provider scopes restore Python modules, while Arrow's native
+            # extension registry persists. Reuse the already validated fixture
+            # initialization before entering any such scope.
+            from round13_fixture_storage import prepare_parquet_runtime
+            prepare_parquet_runtime()
         result = run_cells(incoming['spec_ref'], root/'pipeline')
         write_json(root/'result.json', result)
         print(json.dumps({'status': result['status'], 'stage_count': len(result['stage_records']),
