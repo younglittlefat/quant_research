@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string]$Tag,
     [Parameter(Mandatory)][string]$Root,
     [Parameter(Mandatory)][string]$GuardReceipt,
-    [string]$NMeasurement
+    [string]$NMeasurement,
+    [string]$Harness='tools/benchmark_round13_stages.py'
 )
 $ErrorActionPreference='Stop'
 if($Tag -notmatch '^[a-zA-Z0-9-]+$'){throw 'A simple immutable tag is required'}
@@ -13,7 +14,14 @@ $rootPath=[IO.Path]::GetFullPath($Root)
 if(-not $rootPath.StartsWith('\\fnos\backtesting_archive\quant_research\',[StringComparison]::OrdinalIgnoreCase)){throw 'NAS only'}
 if((Get-Location).Path -cne 'D:\git\quant-research'){throw 'One main workspace required'}
 $python='D:\miniconda3\envs\backtesting\python.exe'
-$harness='tools/benchmark_round13_stages.py'
+$harness=$Harness
+if($Harness -cne 'tools/benchmark_round13_stages.py'){
+    $harness=[IO.Path]::GetFullPath($Harness)
+    if(-not $harness.StartsWith('\\fnos\backtesting_archive\quant_research\',[StringComparison]::OrdinalIgnoreCase) -or
+       [IO.Path]::GetExtension($harness) -cne '.py' -or -not (Test-Path -LiteralPath $harness -PathType Leaf)){
+        throw 'Explicit engineering harness must be a saved NAS Python input'
+    }
+}
 $env:PYTHONPATH='D:\git\quant-research\src'
 $env:PYTHONDONTWRITEBYTECODE='1'
 $env:PYTHONHASHSEED='20261020'

@@ -58,6 +58,27 @@ def isolate_json_writers(stack, original, replacement):
     return patched
 
 
+def bind_imported_fixture_clock(stack, module_name, module_ref, producer_clock):
+    """Bind deterministic producer metadata for an ordinary Python import.
+
+    The original PUBLIC imports its binder instead of using its load helper.
+    Patch that module's clock, never the interpreter's real measurement clock.
+    All code references and all producer fields remain strictly checked.
+    """
+    import builtins
+    original_import = builtins.__import__
+
+    def imported(name, globals=None, locals=None, fromlist=(), level=0):
+        result = original_import(name, globals, locals, fromlist, level)
+        if name == module_name:
+            module = sys.modules[module_name]
+            assert reference(module.__file__) == module_ref
+            stack.enter_context(patch.object(module, 'time', producer_clock))
+        return result
+
+    stack.enter_context(patch.object(builtins, '__import__', imported))
+
+
 def exact(left, right, path='$', counts=None):
     if counts is None:
         counts = {'nodes': 0, 'leaves': 0}
@@ -666,6 +687,8 @@ def saved_public_arm(protocol, arm, output, item, guard_ref, current_profiles, n
                 module.time = fake_time
             return module
         stack.enter_context(patch.object(old_public, 'load', load_deterministic_metadata))
+        bind_imported_fixture_clock(stack, Path(old_public.BINDER).stem,
+                                    dependencies['binder']['module_ref'], fake_time)
         # The original adopter is unchanged. Only its clocks are deterministic
         # fixture inputs; real elapsed time is captured separately below.
         original_datetime_module = sys.modules['datetime']
