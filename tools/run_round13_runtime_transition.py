@@ -11,6 +11,84 @@ from pathlib import Path
 import sys
 
 
+def validate_unchanged_N_proof(proof, *, reference, stage_ref, previous_stage_ref):
+    import ast
+    assert proof['status'] == 'passed' and proof['N_entry_function_AST_exact']
+    assert proof['candidate_ref'] == stage_ref
+    assert proof['baseline_ref']['sha256'] == previous_stage_ref['sha256']
+    trees = []
+    for ref in (proof['baseline_ref'], proof['candidate_ref']):
+        assert reference(ref['path']) == ref
+        trees.append({node.name: ast.dump(node, include_attributes=False)
+            for node in ast.parse(Path(ref['path']).read_bytes()).body
+            if isinstance(node, ast.FunctionDef)})
+    required = {'run_n', 'prepare_saved_M_context', 'read_saved_books',
+                'prepare_saved_spec', 'preflight_saved_stage', '_require_migration_admission'}
+    assert required <= set(proof['unchanged_functions'])
+    assert all(trees[0][name] == trees[1][name] for name in required)
+
+
+def validate_read_reuse_adoption(admission, *, read, reference, runtime, old_runtime, stage_ref):
+    """Authenticate the measured three-file change plus its separate compatibility repair."""
+    assert admission['schema'] == 'round13_read_reuse_and_account_mirror_technical_admission'
+    assert admission['scope'] == 'technical_transition_and_binding_only'
+    assert admission['whole_cell_admitted'] is admission['formal_PUBLIC_admitted'] is False
+    assert admission['model_ref'] == stage_ref
+    changed = ('continuity/delivery.py', 'continuity/models/period_aer.py',
+               'continuity/models/period_aer_binder.py', 'continuity/session.py')
+    sources = admission['candidate_source_refs']
+    assert set(sources) == set(changed)
+    for name, ref in sources.items():
+        assert reference(ref['path']) == ref and runtime[name] == ref['sha256']
+    perf = [read(ref) for ref in admission['saved_PUBLIC_performance_refs']]
+    compat = [read(ref) for ref in admission['saved_PUBLIC_compatibility_refs']]
+    assert {p['item'] for p in perf} == {p['item'] for p in compat} == {'AER244-01', 'AER244-02'}
+    assert len(perf) == len(compat) == 2
+    compat_names = set(changed)
+    perf_names = compat_names-{'continuity/delivery.py'}
+    for proof in perf+compat:
+        assert proof['passed'] is proof['all_fields_exact'] is True
+        assert proof['formal_PUBLIC_calls'] == proof['new_financial_replays'] == 0
+        performance = proof in perf
+        assert proof['pair_count'] == (3 if performance else 1)
+        if performance:
+            assert proof['paired_median_A_over_B'] >= 1.10
+        for pair in proof['pairs']:
+            assert pair['all_fields_exact'] is True and pair['B_materializations'] <= 3
+            assert pair['B_model_ref'] == stage_ref
+            a, b = pair['executed_implementation_refs']
+            expected = perf_names if performance else compat_names
+            assert set(b) == expected
+            assert all(b[name] == runtime[name] for name in b)
+            assert all(a[name] == old_runtime[name] for name in a)
+            assert pair['B_faster'] if performance else pair['B_over_A'] <= 1.10
+    historical = read(admission['historical_original_consumer_ref'])
+    assert historical['production_business_writes'] == historical['financial_replays'] == 0
+    assert historical['actual_runtime'] == runtime
+    assert historical['delivery_source_ref'] == sources['continuity/delivery.py']
+    consumer = historical['restoration']['current_caller']
+    assert consumer['eligible'] and consumer['no_prepared_file_writes']
+    assert consumer['automatic_recovery_allowed'] is False and consumer['retained_origin_exists']
+    assert consumer['existing_original_logical_root_unchanged']
+    assert consumer['all_current_fields_exact']['nodes'] > 0
+    gates = read(admission['compatibility_gate_proof_ref'])
+    assert gates['automatic_recovery_predicate_unchanged'] is True
+    assert gates['existing_original_corruption_not_hidden'] is True
+    assert gates['financial_source38_unchanged'] is True
+    assert gates['section7_implemented'] is False
+    chain = read(admission['current_binding_chain_proof_ref'])
+    assert chain['status'] == 'passed_current_technical_binding_chain_only'
+    assert chain['final_checkpoint']['Source_version'] == 191
+    assert chain['original_comparison_and_delivery_counts_unchanged']
+    assert chain['original_logical_reference_corrections_unchanged']
+    assert chain['production_Central_writes'] == chain['production_Gate_mutations'] == 0
+    technical = read(chain['technical_result_ref'])
+    assert technical['current_runtime'] == runtime
+    assert technical['financial_replays'] == 0 and technical['changed_mandate_fields'] == []
+    assert technical['all_seven_original_tables_exact']
+    return admission
+
+
 def validate_source_preparation_adoption(admission, *, read, reference, runtime, stage_ref):
     """Admit only this technical write chain, never a future financial cell.
 
@@ -114,7 +192,7 @@ def main():
     authority_ref = json.loads(args.input.read_bytes())
     authority = read(authority_ref)
     assert authority['schema'] == 'Root_Round13_runtime_transition_dispatch_v1'
-    assert authority['author'] == '/root' and authority['expected_Source_before'] in (186, 187, 188, 189)
+    assert authority['author'] == '/root' and authority['expected_Source_before'] in (186, 187, 188, 189, 190)
     assert authority['financial_replay_authorized'] is authority['automatic_retry'] is False
     assert authority['Root_same_mandate_technical_revision_authorized'] is True
     source_ref = reference(model.__file__)
@@ -146,7 +224,17 @@ def main():
     for name, ref in validations.items():
         value = read(ref)
         assert value['item'] == name.split('/')[0] and value['arm'] == 'B'
-        assert value['model_ref'] == source_ref and value['actual_src_entry_identity'] is True
+        if (authority['expected_Source_before'] == 190 and name.endswith('/N') and
+                value['model_ref'] != source_ref):
+            # N was already migrated and used in production. This release
+            # changes PUBLIC only. Reuse its real src8 entry/preparation proof
+            # only when every N-stage function remains exactly the same AST.
+            unchanged = read(authority['unchanged_N_source_proof_ref'])
+            validate_unchanged_N_proof(unchanged, reference=reference, stage_ref=source_ref,
+                                       previous_stage_ref=value['model_ref'])
+        else:
+            assert value['model_ref'] == source_ref
+        assert value['actual_src_entry_identity'] is True
         assert value['historical_output_identity_override'] is False
         assert value['saved_spec_preparation_exercised'] is True
         assert value['financial_replays'] == value['formal_PUBLIC_calls'] == 0
@@ -176,7 +264,9 @@ def main():
     correction_proof_ref = authority.get('logical_reference_compatibility_proof_ref')
     correction_only = authority['expected_Source_before'] in (187, 188)
     source_preparation_only = authority['expected_Source_before'] == 189
+    read_reuse_only = authority['expected_Source_before'] == 190
     source_preparation_ref = None
+    read_reuse_ref = None
     if correction_only:
         from quant_research.continuity import campaign_zero_account_repair as correction_module
         assert delta == ['continuity/campaign_zero_account_repair.py'] and len(correction_refs) == 1
@@ -210,7 +300,13 @@ def main():
         source_preparation_ref = authority['source_preparation_admission_ref']
         validate_source_preparation_adoption(read(source_preparation_ref), read=read,
             reference=reference, runtime=runtime, stage_ref=source_ref)
-    if not correction_only and not source_preparation_only and delta != ['continuity/models/period_aer.py']:
+    if read_reuse_only:
+        assert delta == ['continuity/delivery.py', 'continuity/models/period_aer.py',
+                         'continuity/models/period_aer_binder.py', 'continuity/session.py'], delta
+        read_reuse_ref = authority['read_reuse_admission_ref']
+        validate_read_reuse_adoption(read(read_reuse_ref), read=read, reference=reference,
+            runtime=runtime, old_runtime=old_runtime, stage_ref=source_ref)
+    if not correction_only and not source_preparation_only and not read_reuse_only and delta != ['continuity/models/period_aer.py']:
         permitted = ['adapters/central.py', 'continuity/models/period_aer.py',
                      'continuity/session.py']
         if cli_proof_ref is not None:
@@ -259,7 +355,8 @@ def main():
             *authority['preserved_before_Source_refs'], *([transport_ref] if transport_ref else []),
             *([cli_proof_ref] if cli_proof_ref else []), *correction_refs,
             *([correction_proof_ref] if correction_proof_ref else []),
-            *([source_preparation_ref] if source_preparation_ref else [])]))
+            *([source_preparation_ref] if source_preparation_ref else []),
+            *([read_reuse_ref] if read_reuse_ref else [])]))
     qa_ref = save('QA.json', dict(status='passed', code_identity=code, runtime_identity=runtime,
         changed_runtime_files=delta, economic_code_identity=economic, all_38_financial_sources_exact=True,
         new_financial_calls=0, before_Source_closeout_manifest_ref=closeout_ref,
@@ -269,6 +366,7 @@ def main():
         logical_reference_correction_refs=correction_refs,
         logical_reference_compatibility_proof_ref=correction_proof_ref,
         source_preparation_admission_ref=source_preparation_ref,
+        read_reuse_admission_ref=read_reuse_ref,
         timing_policy='Round13 section10; existing evidence sufficient; no additional pairs'))
     request = deepcopy(read(authority['original_request_ref']))
     request.update(actual_owner_PID=os.getpid(), helper_ref=source_ref,

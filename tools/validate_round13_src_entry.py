@@ -27,12 +27,16 @@ def main():
     parser.add_argument('--current-profiles', type=Path)
     parser.add_argument('--N-measurement', type=Path)
     parser.add_argument('--prepare-saved-spec', action='store_true')
+    parser.add_argument('--real-N-validation-clock', action='store_true')
+    parser.add_argument('--local-reference-authorization', type=Path)
     parser.add_argument('--structural-fixture-root', type=Path)
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     if args.phase is None:
         print('DEFAULT STOP: no funds, formal PUBLIC, stage or recovery')
         return
+    if args.phase == 'PUBLIC':
+        assert sys.stdin.isatty(), 'PUBLIC fixture requires live stdin before any preparation'
     assert all(getattr(args, name) is not None for name in
                ('item', 'admission', 'protocol', 'guard_receipt', 'current_profiles', 'output'))
     assert sys.flags.dont_write_bytecode and not sys.flags.optimize
@@ -47,6 +51,19 @@ def main():
     from quant_research.continuity.stage_context import StageContext
     from quant_research.continuity.models import period_aer as model
 
+    if args.phase == 'N':
+        assert args.local_reference_authorization is not None, (
+            'N fixture STOP: original src writes a tiny local reference; '
+            'explicit storage-exception authorization is required before preparation')
+        local_authority_ref = reference(args.local_reference_authorization)
+        local_authority = json.loads(pinned(local_authority_ref).read_bytes())
+        assert local_authority['schema'] == 'round13_two_saved_N_local_reference_authorization'
+        assert local_authority['user_authorized'] is True
+        assert set(local_authority['cases']) == {'AER244-01', 'AER244-02'}
+        assert local_authority['local_files_max'] == 2
+        assert local_authority['local_bytes_max_per_file'] == 2048
+        assert local_authority['financial_replays_authorized'] is False
+
     output = nas_output(args.output)
     admission_ref = reference(args.admission)
     admission = json.loads(pinned(admission_ref).read_bytes())
@@ -58,7 +75,7 @@ def main():
     assert admission['all_downstream_prewrite_barriers_passed'] is True
     assert admission['financial_replays'] == admission['formal_PUBLIC_calls'] == 0
     benchmark_path = pinned(admission.get('validation_benchmark_ref', admission['benchmark_ref']))
-    if args.phase == 'PUBLIC':
+    if args.phase in ('N', 'PUBLIC'):
         assert args.structural_fixture_root is not None
         from round13_fixture_storage import fixture_output_root
         fixture_root = fixture_output_root(nas_output(args.structural_fixture_root))
@@ -232,7 +249,8 @@ def main():
         stack.enter_context(patch.object(StageContext, 'callable', src_callable))
         if args.phase == 'N':
             measurement = harness.saved_n_arm(protocol, 'B', output, args.item,
-                reference(args.guard_receipt), args.current_profiles)
+                reference(args.guard_receipt), args.current_profiles,
+                structural_root=fixture_root, real_producer_clocks=args.real_N_validation_clock)
         else:
             assert args.N_measurement is not None
             measurement = harness.saved_public_arm(protocol, 'B', output, args.item,

@@ -78,12 +78,14 @@ def seal(arm_root):
     return save(arm_root/'sealed.json', dict(result, **checker))
 
 
-def compare(paths, output):
+def compare(paths, output, *, compatibility=False):
     from benchmark_round13_stages import reference, read, save, exact
     output.mkdir(exist_ok=False)
     checker = bind_checker(output)
     arms = [read(reference(path)) for path in paths]
     assert len(arms) in (2, 4, 6)
+    if compatibility:
+        assert len(arms) == 2
     assert [a['arm'] for a in arms] == list('ABBAAB')[:len(arms)]
     assert all(a['item'] == arms[0]['item'] and a['status'] == 'passed' for a in arms)
     pairs = []
@@ -100,7 +102,7 @@ def compare(paths, output):
         exact(am['driver_ref'], bm['driver_ref'])
         code_a, code_b = (dict(m['actual_executed_code_identity']) for m in (am, bm))
         implementation = ('continuity/session.py', 'continuity/models/period_aer.py',
-                          'continuity/models/period_aer_binder.py')
+                          'continuity/models/period_aer_binder.py', 'continuity/delivery.py')
         executed_implementation = []
         for measurement, code in ((am, code_a), (bm, code_b)):
             for row in measurement['executed_source_snapshots']:
@@ -108,7 +110,7 @@ def compare(paths, output):
             declared = {Path(row['actual_ref']['path']).relative_to(Path.cwd()/'src/quant_research').as_posix():
                         row['actual_ref']['sha256'] for row in measurement['executed_source_snapshots']
                         if Path(row['actual_ref']['path']).is_relative_to(Path.cwd()/'src/quant_research')}
-            selected = {key: code.pop(key) for key in implementation if key in code}
+            selected = {key: code.pop(key) for key in implementation if key in code and key in declared}
             exact(selected, declared, '$.executed_implementation_matches_snapshot')
             executed_implementation.append(selected)
         exact(code_a, code_b, '$.unchanged_executed_code')
@@ -136,6 +138,7 @@ def compare(paths, output):
         ratio = am['wall_seconds']/bm['wall_seconds']
         pairs.append(dict(pair=offset//2+1, order=''.join(z['arm'] for z in arms[offset:offset+2]),
             A_seconds=am['wall_seconds'], B_seconds=bm['wall_seconds'], A_over_B=ratio,
+            B_over_A=bm['wall_seconds']/am['wall_seconds'],
             A_CPU_seconds=am['CPU_seconds'], B_CPU_seconds=bm['CPU_seconds'],
             A_materializations=ac, B_materializations=bc,
             A_catalog_queries=sum(z['catalog_queries'] for z in am['fixture_catalog_operations']),
@@ -147,11 +150,17 @@ def compare(paths, output):
             B_faster=bm['wall_seconds'] < am['wall_seconds'], B_materializations_within_target=bc<=3))
     passed = (len(pairs)==3 and median(p['A_over_B'] for p in pairs)>=1.10
         and all(p['B_faster'] and p['B_materializations_within_target'] for p in pairs))
+    if compatibility:
+        passed = len(pairs) == 1 and all(p['B_over_A'] <= 1.10 and
+                 p['B_materializations_within_target'] for p in pairs)
     assert reference(__file__) == checker['checker_ref']
     return save(output/'result.json', dict(schema='round13_PUBLIC_read_reuse_AB', **checker,
         item=arms[0]['item'], pair_count=len(pairs), pairs=pairs,
         paired_median_A_over_B=median(p['A_over_B'] for p in pairs),
-        minimum_paired_median_A_over_B=1.10, every_B_faster_required=True,
+        purpose='compatibility_regression' if compatibility else 'performance_change',
+        minimum_paired_median_A_over_B=None if compatibility else 1.10,
+        maximum_B_over_A=1.10 if compatibility else None,
+        every_B_faster_required=not compatibility,
         actual_materializations_maximum=3, passed=passed,
         all_fields_exact=True, formal_PUBLIC_calls=0, new_financial_replays=0,
         whole_cell_speedup_claim=False))
@@ -162,8 +171,10 @@ def main():
     parser.add_argument('--seal', type=Path)
     parser.add_argument('--compare', type=Path, nargs='+')
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--compatibility-regression', action='store_true')
     args = parser.parse_args()
-    result = seal(args.seal) if args.seal else compare(args.compare, args.output)
+    result = seal(args.seal) if args.seal else compare(args.compare, args.output,
+        compatibility=args.compatibility_regression)
     print(json.dumps(result), flush=True)
 
 

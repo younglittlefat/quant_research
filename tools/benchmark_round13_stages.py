@@ -379,7 +379,8 @@ def bind_historical_identity(value, status, runtime, code):
     return result
 
 
-def saved_n_arm(protocol, arm, output, item, guard_ref, current_profiles):
+def saved_n_arm(protocol, arm, output, item, guard_ref, current_profiles, *, structural_root=None,
+                real_producer_clocks=False):
     """Run the complete original/new saved-N entry against exact old Central data."""
     from quant_research.adapters import central, performance_gate, storage
     from quant_research.continuity import contracts, execution, ledger as ledger_module, session
@@ -388,6 +389,10 @@ def saved_n_arm(protocol, arm, output, item, guard_ref, current_profiles):
     from quant_research.continuity.stage_context import StageContext
     from quant_research.continuity.cell_clock import CellClock
     from quant_research import runner
+    from round13_fixture_storage import NASFixtureStore, fixture_output_root, fixture_session_loader
+    if structural_root is not None:
+        structural_root = fixture_output_root(structural_root)
+        assert output.resolve().is_relative_to(structural_root)
     output.mkdir(exist_ok=False)
     case = next(row for row in protocol['cases'] if row['item'] == item)
     numeric = read(case['N_ref'])
@@ -412,6 +417,8 @@ def saved_n_arm(protocol, arm, output, item, guard_ref, current_profiles):
     common = Path(q['guard31_ref']['path']).parent.parent
     runtime = status['state']['versions'][status['state']['active_version']]['runtime']
     profile = bind_historical_identity(current_profile, status, runtime, historical_code)
+    if structural_root is not None:
+        profile['gate_root'] = str(structural_root/'gates')
     acceptance = bind_historical_identity(read(profile['acceptance_ref']), status, runtime, historical_code)
     profile['acceptance_ref'] = save(output/'N-fixture-acceptance.json', acceptance)
     q['reader_ref'] = current_reader_ref
@@ -428,15 +435,27 @@ def saved_n_arm(protocol, arm, output, item, guard_ref, current_profiles):
         'selector': dict(module_ref=reference(helper/'prepare_original_PeriodAER_native_adapter.py'), function='prepare')}
     working = Path(old_n.WORK)
     stage_output = working/('Root-AER-R13completefixture-'+item.replace('-', '')+'-N')
+    auxiliary_root = None
+    if structural_root is not None:
+        # The immutable request fixes account_cache below the original WORK.
+        # Keep that read-only input exactly; only the N result writer needs an
+        # empty dedicated NAS test directory there. Central, gate, projection,
+        # clock, pointer and archive writers stay in the standard test root.
+        auxiliary_root = working/'round13-engineering-fixtures'/structural_root.name
+        assert not auxiliary_root.exists()
+        stage_output = auxiliary_root/'saved-N'
     assert not stage_output.exists(), 'Preserve the previous fixture before another arm'
-    local_pointer = Path.cwd()/'artifacts/round13-stage-fixture'/('fixture-'+item+'-N.ref.json')
+    local_pointer = ((structural_root/'pointers') if structural_root is not None else
+                     Path.cwd()/'artifacts/round13-stage-fixture')/('fixture-'+item+'-N.ref.json')
     local_pointer.parent.mkdir(parents=True, exist_ok=True)
     assert not local_pointer.exists()
     q.update(output_root=str(stage_output), local_result_ref_path=str(local_pointer),
              guard31_receipt_ref=guard_ref)
     qref = save(output/'N-request.json', q)
     backend = central.CentralStore()
-    isolated = IsolatedSessionStore(backend, body, runner.canonical_hash(body))
+    isolated = (NASFixtureStore(structural_root/'catalog', body, runner.canonical_hash(body))
+                if structural_root is not None else
+                IsolatedSessionStore(backend, body, runner.canonical_hash(body)))
     real_class = central_ledger.MySQLResearchLedger
 
     class HistoricalLedger(real_class):
@@ -451,7 +470,7 @@ def saved_n_arm(protocol, arm, output, item, guard_ref, current_profiles):
             raise AssertionError('A saved-stage fixture cannot mutate the formal ledger')
             yield
 
-    fake_time = fixture_time_module()
+    fake_time = time if real_producer_clocks else fixture_time_module()
     fake_os = SimpleNamespace(getpid=lambda: q['Root_actual_single_research_PID'],
                               environ=os.environ)
     model_ref = reference(model.__file__)
@@ -459,6 +478,12 @@ def saved_n_arm(protocol, arm, output, item, guard_ref, current_profiles):
         gate_root=str(old_n.GATE_ROOT), run_id=old_n.RUN, started_at=old_n.START,
         numeric_function_bounds=[20, 114], account_tables=list(old_n.TABLES),
         saved_output_identity_refs={'N': q['reader_ref']})
+    if structural_root is not None:
+        parameters.update(readback_root=str(structural_root/'readback'),
+                          gate_root=str(structural_root/'gates'))
+        assert stage_output.is_relative_to(auxiliary_root) and not auxiliary_root.exists()
+        assert all(Path(value).resolve().is_relative_to(structural_root) for value in
+            (str(local_pointer), profile['gate_root'], parameters['readback_root'], parameters['gate_root']))
     stage = dict(name='N', module_ref=model_ref, request_ref=qref,
         function_ref=dict(module=model.__name__, function='run_n', stage_version=model.STAGE_VERSION),
         python_paths=[str(helper), str(common)])
@@ -487,6 +512,16 @@ def saved_n_arm(protocol, arm, output, item, guard_ref, current_profiles):
     no_funds = AssertionError('Engineering saved stage cannot replay funds')
     tick, cpu = time.perf_counter(), time.process_time()
     with ExitStack() as stack:
+        if structural_root is not None:
+            stack.enter_context(patch.object(session, 'load_session',
+                fixture_session_loader(session.load_session, isolated)))
+            real_scope = session._session_timing_scope
+            @contextmanager
+            def fixture_scope(current_body, path):
+                with real_scope({**current_body, 'timing_path': str(output/'engineering-task-clock.jsonl')},
+                                output/'isolated-session-projection.json') as timer:
+                    yield timer
+            stack.enter_context(patch.object(session, '_session_timing_scope', fixture_scope))
         for module in (contracts, execution, ledger_module):
             stack.enter_context(patch.object(module, 'runtime_identity', lambda: runtime))
         stack.enter_context(patch.object(central, 'CentralStore', lambda **kwargs: isolated))
@@ -506,7 +541,8 @@ def saved_n_arm(protocol, arm, output, item, guard_ref, current_profiles):
             {'archive_exact_batch_catalog_parallel_io_v2': original_archive}))
         for module in (old_n, model):
             stack.enter_context(patch.object(module, 'time', fake_time))
-            stack.enter_context(patch.object(module, 'datetime', frozen_time(case['frozen_N_UTC'])))
+            if not real_producer_clocks:
+                stack.enter_context(patch.object(module, 'datetime', frozen_time(case['frozen_N_UTC'])))
             stack.enter_context(patch.object(module, 'os', fake_os))
         with clock.span('n'), ctx.import_paths(stage['python_paths']), clock.observe(
                 timing_rules('N', model, old_n if arm == 'A' else model, dependencies),
@@ -539,9 +575,12 @@ def saved_n_arm(protocol, arm, output, item, guard_ref, current_profiles):
         model_ref=model_ref, original_n_ref=q['reader_ref'],
         actual_executed_code_identity=actual_code, financial_source_files_checked=38,
         historical_technical_identity_is_fixture_input=True,
-        historical_metadata_PID_is_fixture_only=True, producer_clocks_are_deterministic_fixture_data=True,
+        historical_metadata_PID_is_fixture_only=True,
+        producer_clocks_are_deterministic_fixture_data=not real_producer_clocks,
         actual_timing_clock_root=str(clock_root), local_pointer_ref=reference(local_pointer),
         producer_roots=[str(stage_output), str(local_pointer)],
+        structural_test_root=str(structural_root) if structural_root is not None else None,
+        dedicated_auxiliary_N_test_root=str(auxiliary_root) if auxiliary_root is not None else None,
         formal_PUBLIC_calls=0, financial_replays=0, historical_Gate_writes=0,
         scope='Complete original/new N entry with exact historical Central state and logs; isolated Gate recorder; excludes fixture preparation and real SQL state latency')
 

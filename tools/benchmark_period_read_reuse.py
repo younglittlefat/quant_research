@@ -30,6 +30,7 @@ def run_arm(args):
     snapshots.mkdir()
     code = []
     for relative in ('src/quant_research/continuity/session.py',
+                     'src/quant_research/continuity/delivery.py',
                      'src/quant_research/continuity/models/period_aer.py',
                      'src/quant_research/continuity/models/period_aer_binder.py',
                      'tools/benchmark_round13_stages.py',

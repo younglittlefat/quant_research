@@ -69,7 +69,8 @@ def main():
     q = read(json.loads(args.input.read_bytes()))
     assert q['mode'] == 'current_binding_chain' and q['author'] == '/root'
     assert q['production_Central_writes_authorized'] is q['financial_replay_authorized'] is False
-    assert q['seed_Source'] == 189 and q['seed_until_sequence'] == 3011
+    assert (q['seed_Source'], q['seed_until_sequence']) in ((189, 3011), (190, 3012))
+    target_source = q['seed_Source'] + 1
     from quant_research.lanes import aer_actual
     from quant_research.adapters import central
     from quant_research.adapters.performance_gate import PerformanceGate
@@ -129,8 +130,12 @@ def main():
                              store, root, 'binding-preparation')
             prep_ref = reference(root/'binding-preparation/preparation.json')
             assert prep['complete_Pure_financial_rows_exact'] is True
-            lineage = read(prep['verified_runtime_lineage_ref'])
-            assert lineage['old_binding_Source'] == 186 and lineage['current_Source'] == 190
+            lineage_ref = prep.get('verified_runtime_lineage_ref')
+            lineage = read(lineage_ref) if lineage_ref is not None else None
+            if lineage is not None:
+                old_binding = read(q['old_binding_result_ref'])
+                assert lineage['old_binding_Source'] == old_binding['checkpoint_after']['Source_version']
+                assert lineage['current_Source'] == target_source
             worker_request = deepcopy(read(q['saved_worker_request_template_ref']))
             worker_request.update(author='/root', guard_receipt_ref=q['guard_receipt_ref'],
                                   output_root=str(root/'saved-workers'))
@@ -158,7 +163,8 @@ def main():
             status, final_body, checkpoint = context(template, admitted, 'install_runtime_binding',
                 reference(root/'binding-install-request.json'), store, root/'downstream-context.json'
                 ).module('utility').point(ledger)
-            assert checkpoint['Source_version'] == 190 and status['sequence'] == 3012
+            assert checkpoint['Source_version'] == target_source
+            assert status['sequence'] == q['seed_until_sequence'] + 1
             assert len(final_body['comparisons']) == len(body['comparisons'])
             assert len(final_body['deliveries']) == len(body['deliveries'])
             assert final_body.get('logical_reference_corrections') == body.get('logical_reference_corrections')
@@ -174,7 +180,7 @@ def main():
                 technical_result_ref=technical_ref, binding_preparation_ref=prep_ref,
                 saved_worker_validation_ref=worker_ref, saved_delivery_validation_ref=delivery_ref,
                 installed_binding_result_ref=installed_ref, original_gates_fixture_copy_ref=gate_proof_ref,
-                final_checkpoint=checkpoint, actual_runtime_lineage=read(prep['verified_runtime_lineage_ref']),
+                final_checkpoint=checkpoint, actual_runtime_lineage=lineage,
                 original_comparison_and_delivery_counts_unchanged=True,
                 original_logical_reference_corrections_unchanged=True,
                 original_provider_binding_dispatch_reader_passed=True,

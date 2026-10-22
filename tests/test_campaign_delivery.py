@@ -405,8 +405,9 @@ def test_real_nonalias_base_identity_reaches_bound_pool_only_in_continuity_mode(
 
     class Pool:
         calls = 0
-        def run(self, job_refs, *, validate, pilot):
+        def run(self, job_refs, *, validate, pilot, resume_ref=None):
             self.calls += 1
+            assert resume_ref is None
             assert not pilot and len(job_refs) == len({canonical_hash(row['identity'])
                                                        for row in work.values()})
             raise ReachedPool

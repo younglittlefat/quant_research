@@ -4,6 +4,7 @@ from collections import Counter
 from contextvars import ContextVar
 from copy import deepcopy
 import math
+import os
 import re
 
 import pandas as pd
@@ -142,14 +143,43 @@ def _projection_key(row, declared_root, actual_root, manifest_sha, spec, start, 
     except (TypeError, ValueError):
         return None  # Non-JSON caller inputs retain the existing uncached behavior.
 
+def _account_readback_root(workspace, run_id=None):
+    """Physical recovery only; frozen account roots and references stay intact."""
+    from ..core.nas_paths import resolved_nas_unc
+    workspace = Path(workspace)
+    if resolved_nas_unc(workspace) is not None or os.environ.get('QR_STORAGE_BACKEND') == 'offline':
+        # Existing offline engineering fixtures keep their own isolated root.
+        root = workspace/'artifacts/research-sessions'
+    else:
+        from ..adapters.central import _evidence_read_store
+        root = Path(_evidence_read_store().archive_root)/'quant_research/working/research-session-readbacks'
+        require(resolved_nas_unc(root) is not None, 'account recovery requires NAS; no local fallback')
+    return root/(run_id or '')/'readback'
+
+
 def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=None, restore_missing_root=True, summary_version=2, period_plan=None):
+    # Reuse a read connection only while inspecting immutable evidence. Every
+    # original hash/schema/financial check below still runs; no data is cached.
+    from ..adapters.central import read_evidence_operation
+    with read_evidence_operation():
+        return _inspect_accounts(spec, frozen_refs=frozen_refs, workspace=workspace,
+            recovery_root=recovery_root, restore_missing_root=restore_missing_root,
+            summary_version=summary_version, period_plan=period_plan)
+
+
+def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=None, restore_missing_root=True, summary_version=2, period_plan=None):
     """A saved candidate account enters the review denominator even after interruption."""
     if 'trend54_original42_ref' in spec:
         from .trend54_original42_contract import validate_spec
         validate_spec(spec, workspace or '.')
     declared_root = Path(spec['account_root']); actual_root = declared_root
-    if not declared_root.exists() and frozen_refs and workspace is not None and restore_missing_root:
-        actual_root = Path(recovery_root or Path(workspace)/'artifacts/research-sessions/readback')/canonical_hash({'root':str(declared_root)})
+    if not declared_root.exists() and frozen_refs and workspace is not None:
+        mirror = Path(recovery_root or _account_readback_root(workspace))/canonical_hash({'root':str(declared_root)})
+        # The original automatic-recovery gate stays in force. Reading a NAS
+        # mirror already prepared by an explicit original-reader operation has
+        # no copy capability; every original hash/NI/schema check still runs.
+        if restore_missing_root or mirror.is_dir():
+            actual_root = mirror
     store = RunStore(actual_root) if actual_root.exists() else None
     daily = {}; refs = []; missing = []; errors = []; summaries = {}; period_analysis = {}
     from .account_summary import summarize_account, compare_summaries
@@ -167,7 +197,7 @@ def inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=No
     for role,row in spec['accounts'].items():
         manifest_path = actual_root/'accounts'/row['account_id']/'manifest.json'
         declared_manifest = declared_root/'accounts'/row['account_id']/'manifest.json'
-        if actual_root != declared_root and role in frozen_refs:
+        if actual_root != declared_root and role in frozen_refs and restore_missing_root:
             try:
                 manifest_ref = {'path': str(declared_manifest), 'sha256': frozen_refs[role]['manifest_sha256']}
                 manifest = read_json(verify_ref(manifest_ref, workspace))
@@ -426,8 +456,10 @@ def inspect_comparison(spec, body, state, workspace, *, loaded_period_plan=None)
         period_plan, plan_refs = loaded_period_plan if loaded_period_plan is not None else load_plan(
             body['period_plan_ref'], workspace, lane=body['lane'], started_at=body['started_at'])
         evidence.extend(plan_refs)
+    recovery_root = (_account_readback_root(workspace, body['run_id'])
+                     if not Path(spec['account_root']).exists() else None)
     observed = inspect_accounts(spec, frozen_refs=final_refs, workspace=workspace, period_plan=period_plan,
-        recovery_root=Path(workspace)/'artifacts/research-sessions'/body['run_id']/'readback',
+        recovery_root=recovery_root,
         restore_missing_root=not Path(body.get('origin_workspace',body.get('runtime_location',{}).get('workspace',workspace))).exists())
     if proof_error: observed['errors'].append({'reason':proof_error}); observed['complete'] = False
     return observed, eligible and observed['complete'], evidence
