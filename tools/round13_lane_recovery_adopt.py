@@ -29,6 +29,8 @@ def adopt(root, review_path, full_paths):
     state = read(state_ref)
     m_ref = reference(root/'milestone.json')
     m = read(m_ref)
+    assert not read(m['queue_ref']).get('do_not_adopt_probe_as_completed_batch', False), (
+        'Saved-reader probe is proof only; reuse it in an authorized full batch')
     assert m['schema']=='round13_original_lane_NAS_fifty_cell_milestone'
     assert m['status']=='passed_original_readers_and_delta_period_checker'
     assert all(m[k]==0 for k in ('production_SQL_writes', 'financial_calls', 'new_PUBLIC', 'normal_samples_added'))
