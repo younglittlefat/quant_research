@@ -461,9 +461,12 @@ def full_check(root, batch, milestone):
             if cid not in compact or not row['comparable'] or not row['economic_review']: continue
             sid=compact[cid]['candidate_id'];native=aliases.get(sid,{}).get('inventory_candidate_id',sid)
             if native in ids: rows[cid]=deepcopy(row);spec(cid)
-        for entry in entries:
+        for position, entry in enumerate(entries, 1):
             s,row,_=proof_row(entry,body,compact,state)
             specs[s['comparison_id']]=s;rows[s['comparison_id']]=row
+            if position % 50 == 0:
+                print(json.dumps(dict(full_original_proof_receipts_verified=position,
+                    total=len(entries), elapsed_seconds=time.perf_counter()-started)), flush=True)
         for entry in old['round13']['normal_cells']:
             closure=read(entry['closure_ref']);cid=closure['comparison_id'];s=spec(cid)
             assert closure['all_original_accounts_and_financial_fields_verified'] and not closure['financial_differences']

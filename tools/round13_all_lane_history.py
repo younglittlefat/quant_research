@@ -67,7 +67,21 @@ def audit(root, label):
                               native_definitions=len(ids), denominator=denominator), ensure_ascii=False), flush=True)
         materialized = session.materialize_session_body(body, workspace)
         progress_started = time.perf_counter()
-        result = delivery.progress(materialized, status['state'], workspace, store=production)
+        original_inspect = delivery.inspect_comparison
+        returned = 0
+
+        def observed_inspect(*args, **kwargs):
+            nonlocal returned
+            result = original_inspect(*args, **kwargs)
+            returned += 1
+            if returned % 10 == 0:
+                print(json.dumps(dict(lane=label, original_inspections_returned=returned,
+                    registered_comparisons=len(materialized['comparisons']),
+                    elapsed_progress_seconds=time.perf_counter()-progress_started)), flush=True)
+            return result  # The original tuple and every field are unchanged.
+
+        with patch.object(delivery, 'inspect_comparison', observed_inspect):
+            result = delivery.progress(materialized, status['state'], workspace, store=production)
         progress_seconds = time.perf_counter() - progress_started
         raw_ref = save(root / 'original-task-progress.json', result)
         after, after_revision = production.get('research_session', lane + '/' + run_id)
