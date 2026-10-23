@@ -2,7 +2,7 @@
 
 本文件只存稳定约束，不追加进度前缀。持续完成原生480定义/3840格；有证据的阻塞格保留分母且不算完成。当前按 [Round13](docs/research-efficiency-round13-requirements.md) 执行 R13-1、R13-2、R13-3，第7节仅允许第11节用户定点授权的 AER243-01 原计划与零账户续接预览计划引用更正，其余不做。通用路径＋SHA检查不变，原件保留、原技术续接后追加更正。用户2026-10-22常设授权允许先合并桥修复、N/PUBLIC迁移并一次技术续接，保留成功M；该恢复格不计正常样本。工程测试不构成正式PUBLIC或完成格。当前进度只读 [状态投影](reports/native-period-status.json)，历史见 [归档索引](docs/history/pre-round12.references.json)。
 
-用户明确：不开subagent；Root执行、经济分析及对账，最多3个Python worker，一个main工作区。不要伪造独立审阅，历史Agent材料按原事实保留。Backtesting/imported75延后；原生480定义/3840格及全部原STOP不缩范围。最新执行纠偏以Round13第10节为准：闭合格优先，工程先定实测目标和时间上限，连续2小时无闭合或提速则停止该项、诊断后回到主线；README每里程碑一两行及原件引用。
+用户明确：不开subagent；Root执行、经济分析及对账，最多3个Python worker，一个main工作区。不要伪造独立审阅，历史Agent材料按原事实保留。Backtesting/imported75延后；原生480定义/3840格及全部原STOP不缩范围。最新执行纠偏以Round13第17节及无冲突的第10—16节为准：闭合格优先，工程先定实测目标和时间上限，连续2小时无闭合或提速则停止该项、诊断后回到主线；README每里程碑一两行及原件引用。
 
 本工程的当前规则在此维护；中心合同与账本决定实际状态，历史报告不构成新授权。收到一轮或持续lane研究目标时，自动读取 `.agents/skills/continuous-lane-research/SKILL.md`，使用现有research task/continue，无需用户提供命令或候选。
 
@@ -26,6 +26,8 @@
 ## 存储与交付
 
 正式状态和记忆使用NAS MySQL，原件/账户/代码/失败使用NAS内容哈希。Git及本地JSON是可检索投影，SQLite仅限工程fixture；中心不可达不能降级为本地权威。操作见 `docs/unified-storage-usage.md`。
+
+唯一状态JSON只保留当前摘要及不可变引用，UTF-8小于10,000字节；confirmed/remaining/lanes只投影machine_verified_closure，未核验lane保持未知，旧关联数归入历史引用。历史恢复按每批50格（末批可不足），原NI全部账表和有效原复盘仍逐格机器核验；Root每批抽1—2格完整核对，不能声称本人完整复核全批。批末只核新增格，每10批或AER结束全量核验。闭合与科学合格分列，描述性限制单列、不算策略通过。
 
 新单轮报告放 `reports/<run_id>/`，大文件和日志放artifacts/NAS，长期规范才放docs。沿用trial/publication及task-delivery/closeout，不另造账本。计划事项与交付对应，真实归档及回读失败不能结案；计时缺口保持未知。单agent自己整合授权报告；有子任务时父任务核验后合入。清理worktree前确认产物已归档、可异目录取回且后续执行引用有效；临时目录移至D盘cleanup保留，记录路径映射。
 
