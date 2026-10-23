@@ -476,7 +476,7 @@ def adopt(root,number,review_path):
     s['AER_remaining_classification'].pop('baseline_remaining',None)
     s['AER_remaining_classification']['as_of_AER_closed']=m['AER_closed']
     s['AER_remaining_classification']['estimate_limits']='NAS scenario uses current remaining count and last five 9NI batch medians, excluding Root/checks. New M 335.62h assumes all420 equal three old annual9NI cells;204 continuous cells and other models uncalibrated,3 blocked unknown.'
-    s['round13']['next_action']=(f"Continue {s['AER_remaining_classification']['NAS_recoverable']} native NAS recoverable cells in batches of50; then one combined R13-3/N/new-entry continuation, new normal cells, period_fire and FIRE original-progress audit")
+    s['round13']['next_action']=(f"Recover AER NAS {s['AER_remaining_classification']['NAS_recoverable']}; then original FIRE/trend/stocks audits and four-way classification, recover their NAS first; combined continuation, normal first5/prep attribution, five-cell closeout and authorized five-cell pipeline pilot (Round13 section18)")
     classification=read(reference(root/'AER-770-classification.json'))
     s['AER_remaining_classification']['NAS_readback_machine_seconds_scenario']=(
         s['AER_remaining_classification']['NAS_recoverable']*classification['estimate']['historical_readback_seconds_per_cell'])
