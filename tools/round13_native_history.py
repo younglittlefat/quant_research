@@ -176,7 +176,13 @@ def original_source_preflight(batch,body,comparison_ids):
 
 def proof_row(entry, body, compact, ledger_state):
     from quant_research.continuity import delivery, session
-    proof = read(entry['readback_ref'])
+    proof_ref = entry.get('readback_ref')
+    if proof_ref is None:
+        # The first accepted cell predates the index's explicit readback_ref.
+        # Use the frozen full certifier's existing sibling-result resolution;
+        # do not rewrite that historical index entry or its original reference.
+        proof_ref = reference(Path(entry['closure_ref']['path']).with_name('result.json'))
+    proof = read(proof_ref)
     spec = read(proof['original_spec_ref'])
     obs = read(proof['observed_ref'])
     current = deepcopy(compact[spec['comparison_id']])
