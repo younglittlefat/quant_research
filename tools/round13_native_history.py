@@ -199,7 +199,10 @@ def run_batch(root, number):
     ready = {r['cell_key'] for r in classification['rows'] if r['classification']=='NAS_recoverable'} - credited
     batch = root / f'batch-{number:02}'
     batch.mkdir(exist_ok=False)
-    save(batch/'status-before.json', state)
+    # A versioned projection's logical path changes every batch; freeze its
+    # exact bytes and bind that immutable snapshot as the later read input.
+    (batch/'status-before.json').write_bytes(STATUS.read_bytes())
+    assert reference(batch/'status-before.json')['sha256']==state_ref['sha256']
     code_path = batch/'executed-history-reconciliation.py'
     code_path.write_bytes(Path(__file__).read_bytes())
     hard_rules(base)
@@ -298,8 +301,11 @@ def certify_batch(root,batch,state_ref,selected,started):
         after,after_revision=production.get('research_session','adaptive_etf_rotation/research-period-aer-20261006')
         assert after==body and after_revision==revision and reference(STATUS)==state_ref
     final_NAS=len(selected)==len(initial_missing-credited-{r['cell_key'] for r in read(reference(root/'AER-770-classification.json'))['rows'] if r['classification']!='NAS_recoverable'})
+    snapshot=reference(batch/'status-before.json') if (batch/'status-before.json').exists() else state_ref
+    assert snapshot['sha256']==state_ref['sha256'] and snapshot['bytes']==state_ref['bytes']
     milestone=dict(schema='native_history_fifty_cell_incremental_milestone',status='passed_original_public_checker_new_cells_only',
-        previous_status_ref=state_ref,previous_index_ref=state['closure_index_ref'],production_session_revision=revision,
+        previous_status_ref=snapshot,current_projection_before_ref=state_ref,
+        previous_index_ref=state['closure_index_ref'],production_session_revision=revision,
         cells=selected,old_closed=state['machine_verified_closure']['AER']['closed'],new_closed=len(selected),
         AER_closed=state['machine_verified_closure']['AER']['closed']+len(selected),
         AER_remaining=state['machine_verified_closure']['AER']['remaining']-len(selected),
@@ -378,6 +384,10 @@ def full_check(root, batch, milestone):
 
 def adopt(root,number,review_path):
     batch=root/f'batch-{number:02}'
+    adoption_code=batch/'executed-projection-adoption.py'
+    if not adoption_code.exists():
+        adoption_code.write_bytes(Path(__file__).read_bytes())
+    assert reference(adoption_code)['sha256']==reference(__file__)['sha256']
     m_ref=reference(batch/'milestone.json');m=read(m_ref)
     review=read(reference(review_path));samples=read(m['Root_samples_ref'])['rows']
     assert review['author']=='/root' and review['milestone_ref']==m_ref
@@ -385,13 +395,14 @@ def adopt(root,number,review_path):
     assert len(review['samples']) in (1,2)
     fields={'cohort_capital','mechanism_execution','Base_and_controls','PnL_risk_cost','scientific_limits','decision'}
     assert all(set(r['analysis'])==fields and all(isinstance(v,str) and v.strip() for v in r['analysis'].values()) for r in review['samples'])
-    assert reference(STATUS)==m['previous_status_ref']
+    expected_projection=m.get('current_projection_before_ref',m['previous_status_ref'])
+    assert reference(STATUS)==expected_projection
     s=read(m['previous_status_ref']);index=read(m['previous_index_ref'])
     old_keys={r['cell_key'] for r in index['historical_native_closures']}
     assert not old_keys & {r['cell_key'] for r in m['cells']}
     checks=hard_rules(root.parent)
     full_ref=full_check(root,batch,m) if m['full_recheck_due'] else None
-    assert reference(STATUS)==m['previous_status_ref']
+    assert reference(STATUS)==expected_projection
     (batch/'status-before-adoption.json').write_bytes(STATUS.read_bytes())
     details=read(m['all_new_original_reviews_ref'])['rows']
     restricted={d['cell_key'] for d in details if d['historical_absence']}
@@ -413,6 +424,11 @@ def adopt(root,number,review_path):
     if full_ref: s['execution']['last_full_check_ref']=full_ref
     s['qualification']['descriptive_limited_closed']+=len(restricted)
     s['AER_remaining_classification']['NAS_recoverable']-=m['new_closed']
+    s['AER_remaining_classification'].pop('baseline_closed',None)
+    s['AER_remaining_classification'].pop('baseline_remaining',None)
+    s['AER_remaining_classification']['as_of_AER_closed']=m['AER_closed']
+    s['AER_remaining_classification']['estimate_limits']='NAS scenario uses current remaining count and last five 9NI batch medians, excluding Root/checks. New M 335.62h assumes all420 equal three old annual9NI cells;204 continuous cells and other models uncalibrated,3 blocked unknown.'
+    s['round13']['next_action']=(f"Continue {s['AER_remaining_classification']['NAS_recoverable']} native NAS recoverable cells in batches of50; then one combined R13-3/N/new-entry continuation, new normal cells, period_fire and FIRE original-progress audit")
     classification=read(reference(root/'AER-770-classification.json'))
     s['AER_remaining_classification']['NAS_readback_machine_seconds_scenario']=(
         s['AER_remaining_classification']['NAS_recoverable']*classification['estimate']['historical_readback_seconds_per_cell'])
@@ -421,6 +437,23 @@ def adopt(root,number,review_path):
     assert s['remaining']==s['machine_verified_closure']['global_remaining'] is None
     s['last_updated_at']=datetime.now().astimezone().isoformat()
     s['last_milestone']=f"History 50-cell batch{number:02}: AER{m['AER_closed']}/1672; Root fully sampled {len(samples)}; no new finance or qualification"
+    dispatch=read(reference(batch/'dispatch.json'))
+    closed_at=datetime.now().astimezone()
+    batch_wall=(closed_at-datetime.fromisoformat(dispatch['started_at'])).total_seconds()
+    timing_ref=save(batch/'batch-elapsed-through-projection.json',dict(
+        dispatch_started_at=dispatch['started_at'],closed_at=closed_at.isoformat(),
+        elapsed_wall_seconds=batch_wall,machine_through_Root_ready_seconds=m['elapsed_to_Root_review_seconds'],
+        Root_wait_and_adoption_residual_seconds=batch_wall-m['elapsed_to_Root_review_seconds'],
+        residual_scope='Wall clock across processes; dispatch timestamp follows input preparation; not a financial whole-cell clock',
+        fresh_original_readbacks=len(dispatch['new_queue']),reused_successful_readbacks=len(dispatch['reused']),
+        original_backtest_whole_cell_time=None))
+    s['latest_history_batch_metrics']=dict(closed=m['new_closed'],fresh_readbacks=len(dispatch['new_queue']),
+        reused=len(dispatch['reused']),readback_median_seconds=m['readback_median_seconds'],
+        incremental_check_seconds=m['original_incremental_check_seconds'],machine_seconds=m['elapsed_to_Root_review_seconds'],
+        through_projection_seconds=batch_wall,normal_sample=False)
+    failure=root/'batch-01/dispatch-layout-diagnosis.json'
+    if failure.exists():
+        s['execution']['history_dispatch_layout_failures']=1
     payload=(json.dumps(s,ensure_ascii=False,indent=1,allow_nan=False)+'\n').encode('utf-8')
     assert len(payload)<10000
     report=dict(schema='native_history_fifty_cell_closure_summary',milestone_ref=m_ref,Root_review_ref=reference(review_path),
@@ -431,6 +464,9 @@ def adopt(root,number,review_path):
         scientifically_qualified_total=None,new_scientific_promotions=0,new_normal_samples=0,
         readback_median_seconds=m['readback_median_seconds'],incremental_check_seconds=m['original_incremental_check_seconds'],
         elapsed_to_Root_review_seconds=m['elapsed_to_Root_review_seconds'],status_bytes=len(payload),
+        batch_timing_ref=timing_ref,elapsed_dispatch_through_projection_seconds=batch_wall,
+        fresh_original_readbacks=len(dispatch['new_queue']),reused_successful_readbacks=len(dispatch['reused']),
+        adoption_code_ref=reference(adoption_code),prior_dispatch_failure_ref=reference(failure) if failure.exists() else None,
         new_execution_failures=0,hard_rules=checks,new_AB=False,financial_stage_changes=False)
     local=WORKSPACE/f'reports/round13-production-integration-20261021/native-history-fifty-batch{number:02}.json'
     save(local,report)
