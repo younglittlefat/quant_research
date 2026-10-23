@@ -174,6 +174,52 @@ def original_source_preflight(batch,body,comparison_ids):
     return proof
 
 
+def original_execution_preflight(batch, body, comparison_ids, classification):
+    """Apply the unchanged cross-cohort signature check before restoration."""
+    baseline_ref = classification.get('execution_signature_preflight_ref')
+    if baseline_ref is None:
+        return None
+    started = time.perf_counter()
+    baseline = read(baseline_ref)
+    assert baseline['original_signature_function_ref'] == reference(pc.__file__)
+    assert baseline['production_session_revision'] == canonical_hash(body)
+    plan = pc.load_plan(body['period_plan_ref'], WORKSPACE,
+                        lane=body['lane'], started_at=body['started_at'])
+    aliases, _ = pc.definition_bindings(body, plan[0], WORKSPACE)
+    windows = pc.cohorts(plan[0])
+    expected = {r['candidate_id']: r for r in baseline['native_signatures']}
+    rows, failures = [], []
+    from quant_research.continuity import session
+    from quant_research.adapters import central
+    from round13_fixture_storage import ReadOnlyProduction
+    production = ReadOnlyProduction()
+    with patch.object(central, 'CentralStore', lambda *a, **k: production), central.read_evidence_operation():
+        for compact in body['comparisons']:
+            if compact['comparison_id'] not in comparison_ids:
+                continue
+            spec = deepcopy(compact)
+            if 'accounts_digest' in spec:
+                spec = {**{k:v for k,v in spec.items() if k!='accounts_digest'},
+                        'accounts': session._workload_accounts(spec, WORKSPACE)}
+            cid = aliases.get(spec['candidate_id'], {}).get('inventory_candidate_id', spec['candidate_id'])
+            matched = [c for c,d in windows.items() if spec['window']==dict(start=d[0],end=d[-1])]
+            assert len(matched) == 1
+            signature, _ = pc._period_execution_signature(body, spec, windows[matched[0]], WORKSPACE)
+            row = dict(candidate_id=cid, comparison_id=spec['comparison_id'],
+                       item=spec['item_id'], cohort=matched[0], signature=signature)
+            prior = expected.setdefault(cid, row)
+            rows.append(row)
+            if signature != prior['signature']:
+                failures.append(dict(previous=prior, current=row))
+    assert {r['comparison_id'] for r in rows} == comparison_ids
+    proof = save(batch/'original-cross-cohort-execution-preflight.json', dict(
+        baseline_ref=baseline_ref, original_signature_function_ref=reference(pc.__file__),
+        rows=rows, failures=failures, financial_calls=0, production_SQL_writes=0,
+        wall_seconds=time.perf_counter()-started))
+    assert not failures, ('Original execution identity STOP before account restoration', proof)
+    return proof
+
+
 def proof_row(entry, body, compact, ledger_state):
     from quant_research.continuity import delivery, session
     proof_ref = entry.get('readback_ref')
@@ -233,7 +279,7 @@ def run_batch(root, number):
     index = read(state['closure_index_ref'])
     credited = {r['cell_key'] for r in index['historical_native_closures']}
     assert len(credited) == len(index['historical_native_closures'])
-    classification = read(reference(root/'AER-770-classification.json'))
+    classification = read(state['AER_remaining_classification']['classified_ref'])
     ready = {r['cell_key'] for r in classification['rows'] if r['classification']=='NAS_recoverable'} - credited
     batch = root / f'batch-{number:02}'
     batch.mkdir(exist_ok=False)
@@ -253,6 +299,12 @@ def run_batch(root, number):
         assert receipt['schema']=='verified_uncredited_original_readback_receipts'
         assert receipt['production_SQL_writes']==receipt['new_financial_calls']==0
         reusable+=receipt['cells']
+    pending_ref = state['execution'].get('pending_raw_batch_ref')
+    if pending_ref:
+        receipt = read(pending_ref)
+        assert receipt['schema'] == 'verified_uncredited_original_readback_receipts'
+        assert receipt['production_SQL_writes'] == receipt['new_financial_calls'] == 0
+        reusable += receipt['cells']
     reused = [deepcopy(e) for e in reusable if e['cell_key'] in ready]
     selected, seen = [], set()
     for e in reused:
@@ -269,9 +321,11 @@ def run_batch(root, number):
     assert len(fresh)+len(selected) == min(50,len(ready)) > 0
     body=read(queue['source_body_ref'])
     preflight=original_source_preflight(batch,body,{r['comparison_id'] for r in fresh+selected})
+    execution_preflight = original_execution_preflight(
+        batch, body, {r['comparison_id'] for r in fresh+selected}, classification)
     save(batch/'dispatch.json',dict(status_before_ref=state_ref,closure_index_before_ref=state['closure_index_ref'],
         code_ref=reference(code_path),new_queue=fresh,reused=reused,
-        source_preflight_ref=preflight,
+        source_preflight_ref=preflight, execution_preflight_ref=execution_preflight,
         selected_count=len(fresh)+len(reused),production_writes=0,financial_calls=0,
         started_at=datetime.now().astimezone().isoformat(),python=sys.executable,
         python_version=sys.version,environment={k:os.environ.get(k) for k in
@@ -348,7 +402,10 @@ def certify_batch(root,batch,state_ref,selected,started):
         sample_ref=save(batch/'Root-full-samples.json',dict(selection='Original restriction if present else highest NI, plus last distinct cell',rows=samples))
         after,after_revision=production.get('research_session','adaptive_etf_rotation/research-period-aer-20261006')
         assert after==body and after_revision==revision and reference(STATUS)==state_ref
-    final_NAS=len(selected)==len(initial_missing-credited-{r['cell_key'] for r in read(reference(root/'AER-770-classification.json'))['rows'] if r['classification']!='NAS_recoverable'})
+    classification = read(state['AER_remaining_classification']['classified_ref'])
+    ready = {r['cell_key'] for r in classification['rows'] if r['classification']=='NAS_recoverable'}-credited
+    assert {r['cell_key'] for r in selected} <= ready
+    final_NAS = {r['cell_key'] for r in selected} == ready
     snapshot=reference(batch/'status-before.json') if (batch/'status-before.json').exists() else state_ref
     assert snapshot['sha256']==state_ref['sha256'] and snapshot['bytes']==state_ref['bytes']
     milestone=dict(schema='native_history_fifty_cell_incremental_milestone',status='passed_original_public_checker_new_cells_only',
@@ -475,9 +532,9 @@ def adopt(root,number,review_path):
     s['AER_remaining_classification'].pop('baseline_closed',None)
     s['AER_remaining_classification'].pop('baseline_remaining',None)
     s['AER_remaining_classification']['as_of_AER_closed']=m['AER_closed']
-    s['AER_remaining_classification']['estimate_limits']='NAS scenario uses current remaining count and last five 9NI batch medians, excluding Root/checks. New M 335.62h assumes all420 equal three old annual9NI cells;204 continuous cells and other models uncalibrated,3 blocked unknown.'
-    s['round13']['next_action']=(f"Recover AER NAS {s['AER_remaining_classification']['NAS_recoverable']}; then original FIRE/trend/stocks audits and four-way classification, recover their NAS first; combined continuation, normal first5/prep attribution, five-cell closeout and authorized five-cell pipeline pilot (Round13 section18)")
-    classification=read(reference(root/'AER-770-classification.json'))
+    s['AER_remaining_classification']['estimate_limits']='NAS scenario excludes Root/checks and reused receipts. New M 335.62h assumes all420 equal three old annual9NI cells;204 continuous and other models uncalibrated; blocked ETA unknown.'
+    s['round13']['next_action']='Round13 section18: finish AER NAS; FIRE/trend/stocks original audits and NAS first; merged continuation, first5/prep, five-cell closeout and bounded pipeline trial'
+    classification=read(s['AER_remaining_classification']['classified_ref'])
     s['AER_remaining_classification']['NAS_readback_machine_seconds_scenario']=(
         s['AER_remaining_classification']['NAS_recoverable']*classification['estimate']['historical_readback_seconds_per_cell'])
     assert sum(s['AER_remaining_classification'][k] for k in ('NAS_recoverable','requires_new_M','outside_native_scope','evidence_blocked'))==m['AER_remaining']
@@ -504,7 +561,7 @@ def adopt(root,number,review_path):
         s['execution']['history_dispatch_layout_failures']=1
     recovery=root/'batch-04/original-source-archive-recovery.json'
     if recovery.exists():
-        s['execution']['this_rollout_observed_recovery_failures']=dict(
+        s['execution'].setdefault('this_rollout_observed_recovery_failures', {}).update(
             dispatch_layout=1,review_source_archive_missing=1,diagnostic_path_preflight=1,fixture_namespace_preflight=1)
         s['execution']['latest_recovery_report']='reports/round13-production-integration-20261021/history-source-archive-recovery.json'
     # The old full status remains linked by the immutable index and historical
