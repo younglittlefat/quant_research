@@ -15,7 +15,7 @@ from unittest.mock import patch
 from benchmark_round13_stages import exact
 from round13_all_lane_history import ReadOnlyLedger, TASKS
 from round13_fixture_storage import ReadOnlyProduction
-from round13_native_history import hard_rules
+from round13_native_history import hard_rules, original_source_preflight
 from round13_original_account_recovery import materialized_spec, original_json, restore_one
 from validate_round13_aer_preparation import read, reference, save
 from quant_research.adapters import central
@@ -31,6 +31,31 @@ def ordered_comparison_choices(classification):
     return {(row['cell_key'],check['comparison_id'])
             for row in details['rows'] for check in row['original_review_checks']
             if check['passed']}
+
+
+def original_review_prerequisites(root,body,comparison_ids):
+    """Use the original verifier for reports and every detailed evidence ref."""
+    started=time.perf_counter();production=ReadOnlyProduction();sources={};reviews=[];failures=[]
+    with patch.object(central,'CentralStore',lambda *a,**k:production), central.read_evidence_operation():
+        for row in body['deliveries']:
+            ref=row.get('economic_review_ref')
+            if row.get('comparison_id') not in comparison_ids or not ref:
+                continue
+            review=original_json(ref,Path.cwd());reviews.append(ref)
+            for source in [review['report_ref'],*review['evidence_refs']]:
+                sources[(source['path'],source['sha256'])]=source
+        for source in sources.values():
+            try:
+                for resolved in delivery._review_source_refs([source],Path.cwd()):
+                    delivery.verify_ref(resolved,Path.cwd())
+            except Exception as exc:
+                failures.append(dict(original_ref=source,error=str(exc)))
+    ref=save(root/'original-batch-full-review-prerequisites.json',dict(
+        original_review_refs=reviews,unique_sources=len(sources),failures=failures,
+        original_refs_rewritten=0,production_SQL_writes=0,financial_calls=0,
+        wall_seconds=time.perf_counter()-started))
+    assert not failures, ('Original report/evidence prerequisite STOP before accounts',ref)
+    return ref
 
 
 def proof_row(entry, body, workspace):
@@ -109,6 +134,13 @@ def run(queue_ref):
     save(root/'dispatch.json', dict(started_at=datetime.now().astimezone().isoformat(),
         queue_ref=queue_ref, expected=len(wanted), author='/root', financial_calls=0,
         production_SQL_writes=0, normal_samples_added=0))
+    # The per-cell original check still runs. Check the whole selected source
+    # inventory first so another cell cannot repeat a known archive STOP after
+    # successful account copies have already accumulated.
+    source_preflight = original_source_preflight(root,read(audit['body_ref']),
+        {item['comparison_id'] for item in wanted})
+    evidence_preflight = original_review_prerequisites(root,read(audit['body_ref']),
+        {item['comparison_id'] for item in wanted})
     for number, item in enumerate(wanted, 1):
         proof_ref = item.get('reuse_proof_ref')
         reused = proof_ref is not None
@@ -178,6 +210,8 @@ def run(queue_ref):
         status='passed_original_readers_and_delta_period_checker', lane=queue['lane'],
         audit_ref=queue['audit_ref'], classification_ref=queue['classification_ref'],
         ordered_inventory_classification_ref=queue['ordered_inventory_classification_ref'],
+        original_batch_source_preflight_ref=source_preflight,
+        original_full_review_prerequisites_ref=evidence_preflight,
         queue_ref=queue_ref, before_closed=queue['before_closed'], new_closed=len(selected),
         denominator=denominator, cells=selected, original_period_check_ref=coverage_ref,
         original_incremental_check_seconds=check_seconds, all_new_original_reviews_ref=details_ref,
