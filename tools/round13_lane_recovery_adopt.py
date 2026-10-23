@@ -98,6 +98,12 @@ def adopt(root, review_path, full_paths):
     global_closed = sum(state['machine_verified_closure'][lane]['closed'] for lane in LANES) if known else None
     state['confirmed'] = state['machine_verified_closure']['global_closed'] = global_closed
     state['remaining'] = state['machine_verified_closure']['global_remaining'] = 3840-global_closed if known else None
+    if known:
+        workloads = [state['AER_remaining_classification'],
+                     *[state['lane_workloads'][lane] for lane in LANES if lane!='AER']]
+        state['remaining_workload'] = {key:sum(item[key] for item in workloads) for key in COUNTS}
+        assert all(type(value) is int for value in state['remaining_workload'].values())
+        assert sum(state['remaining_workload'].values())==state['remaining']
     state['qualification']['descriptive_limited_closed'] += m['new_descriptive_limited']
     state['execution']['batches_since_full_check'] = 0 if global_due else state['execution']['batches_since_full_check']+1
     state['execution']['fifty_cell_batches_completed'] += 1
@@ -119,6 +125,9 @@ def adopt(root, review_path, full_paths):
     state['research_state'] = 'Source191_all_lane_original_NAS_recovery_active_new_M_STOP'
     dispatch = read(reference(root/'dispatch.json'))
     queue = read(m['queue_ref'])
+    preparation_path = Path(queue['ordered_inventory_classification_ref']['path']).parent/'summary.json'
+    preparation_ref = reference(preparation_path)
+    preparation = read(preparation_ref)
     origin = read(queue['previous_dispatch_ref']) if queue.get('previous_dispatch_ref') else dispatch
     now = datetime.now().astimezone()
     latest_wall = (now-datetime.fromisoformat(dispatch['started_at'])).total_seconds()
@@ -149,6 +158,9 @@ def adopt(root, review_path, full_paths):
         lane=label, closed=closed, remaining=current['remaining'], new_closed=m['new_closed'],
         NAS_remaining=nas_after, Root_full_sample_count=len(samples), Root_full_review_all=False,
         full_check_refs=full_refs, global_full_check_due=global_due, lane_NAS_phase_complete=phase_due,
+        ordered_inventory_preparation_ref=preparation_ref,
+        ordered_inventory_preparation_seconds=preparation['elapsed_seconds'],
+        preparation_scope='Separate read-only classification before this attempt; not a financial normal sample',
         batch_timing_ref=timing_ref, status_bytes=len(payload), hard_rules=checks,
         new_financial_calls=0, new_PUBLIC=0, normal_samples_added=0, new_scientific_promotions=0,
         new_descriptive_limited=m['new_descriptive_limited'], scientifically_qualified_total=None,
