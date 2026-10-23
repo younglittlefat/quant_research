@@ -33,6 +33,16 @@ def ordered_comparison_choices(classification):
             if check['passed']}
 
 
+def execution_comparison_choices(classification):
+    details = read(classification['execution_signature_diagnosis_ref'])
+    assert details['audit_ref']==classification['audit_summary_ref']
+    assert details['original_ordered_classifier_ref']==classification['execution_preflight_previous_classification_ref']
+    assert details['original_function_ref']==reference(pc.__file__)
+    assert details['original_identity_fields_rewritten']==details['financial_calls']==details['production_SQL_writes']==0
+    return {(row['cell_key'], cid) for row in details['rows'] if row['passed']
+            for cid in row['comparison_ids']}
+
+
 def original_review_prerequisites(root,body,comparison_ids):
     """Use the original verifier for reports and every detailed evidence ref."""
     started=time.perf_counter();production=ReadOnlyProduction();sources={};reviews=[];failures=[]
@@ -116,10 +126,13 @@ def run(queue_ref):
     ready = {r['cell_key']:r for r in classification['rows'] if r['classification']=='NAS_recoverable'}
     assert all(r['cell_key'] in ready for r in wanted)
     ordered_ready = {r['cell_key'] for r in ordered['rows'] if r['classification']=='NAS_recoverable'}
-    assert all(r['cell_key'] in ordered_ready for r in wanted), 'Original ordered review inventory STOP before books'
+    assert all(r['cell_key'] in ordered_ready for r in wanted), 'Original classified reader/identity STOP before books'
     choices = ordered_comparison_choices(ordered)
     assert all((r['cell_key'],r['comparison_id']) in choices for r in wanted), (
         'Selected comparison has no original ordered-review proof; a passing sibling comparison does not admit it')
+    execution_choices = execution_comparison_choices(ordered)
+    assert all((r['cell_key'],r['comparison_id']) in execution_choices for r in wanted), (
+        'Original cross-cohort execution identity STOP before books; no identity normalization is available')
     completed = {(r['cell_key'],d.get('comparison_id'))
                  for r in classification['rows'] for d in r['deliveries']
                  if d.get('status')=='completed' and d.get('result_ref') and d.get('economic_review_ref')}
@@ -137,10 +150,17 @@ def run(queue_ref):
     # The per-cell original check still runs. Check the whole selected source
     # inventory first so another cell cannot repeat a known archive STOP after
     # successful account copies have already accumulated.
-    source_preflight = original_source_preflight(root,read(audit['body_ref']),
-        {item['comparison_id'] for item in wanted})
-    evidence_preflight = original_review_prerequisites(root,read(audit['body_ref']),
-        {item['comparison_id'] for item in wanted})
+    try:
+        source_preflight = original_source_preflight(root,read(audit['body_ref']),
+            {item['comparison_id'] for item in wanted})
+        evidence_preflight = original_review_prerequisites(root,read(audit['body_ref']),
+            {item['comparison_id'] for item in wanted})
+    except BaseException as exc:
+        save(root/'STOP-preflight.json', dict(error=str(exc), traceback=traceback.format_exc(),
+            recorded_at=datetime.now().astimezone().isoformat(),
+            elapsed_since_dispatch_seconds=time.perf_counter()-started,
+            account_copies=0, automatic_retry=False, production_SQL_writes=0, financial_calls=0))
+        raise
     for number, item in enumerate(wanted, 1):
         proof_ref = item.get('reuse_proof_ref')
         reused = proof_ref is not None

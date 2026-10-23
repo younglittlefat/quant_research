@@ -129,9 +129,18 @@ def adopt(root, review_path, full_paths):
     state['research_state'] = 'Source191_all_lane_original_NAS_recovery_active_new_M_STOP'
     dispatch = read(reference(root/'dispatch.json'))
     queue = read(m['queue_ref'])
-    preparation_path = Path(queue['ordered_inventory_classification_ref']['path']).parent/'summary.json'
+    qualified_classification = read(queue['ordered_inventory_classification_ref'])
+    ordered_classification_ref = qualified_classification.get(
+        'execution_preflight_previous_classification_ref', queue['ordered_inventory_classification_ref'])
+    preparation_path = Path(ordered_classification_ref['path']).parent/'summary.json'
     preparation_ref = reference(preparation_path)
     preparation = read(preparation_ref)
+    execution_preparation_ref = None
+    execution_preparation_seconds = None
+    if 'execution_signature_diagnosis_ref' in qualified_classification:
+        execution_preparation_ref = reference(
+            Path(queue['ordered_inventory_classification_ref']['path']).parent/'summary.json')
+        execution_preparation_seconds = read(execution_preparation_ref)['wall_seconds']
     origin = read(queue['previous_dispatch_ref']) if queue.get('previous_dispatch_ref') else dispatch
     now = datetime.now().astimezone()
     latest_wall = (now-datetime.fromisoformat(dispatch['started_at'])).total_seconds()
@@ -164,6 +173,8 @@ def adopt(root, review_path, full_paths):
         full_check_refs=full_refs, global_full_check_due=global_due, lane_NAS_phase_complete=phase_due,
         ordered_inventory_preparation_ref=preparation_ref,
         ordered_inventory_preparation_seconds=preparation['elapsed_seconds'],
+        execution_identity_preparation_ref=execution_preparation_ref,
+        execution_identity_preparation_seconds=execution_preparation_seconds,
         preparation_scope='Separate read-only classification before this attempt; not a financial normal sample',
         batch_timing_ref=timing_ref, status_bytes=len(payload), hard_rules=checks,
         new_financial_calls=0, new_PUBLIC=0, normal_samples_added=0, new_scientific_promotions=0,
