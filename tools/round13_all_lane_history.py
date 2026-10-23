@@ -127,6 +127,8 @@ def classify(root, label):
                 registered.setdefault(cid+'/'+cohort, []).append(spec)
         rows = []
         observed = {r['comparison_id']: r for r in progress['candidates']}
+        exceptions = {r['candidate_id']+'/'+r['cohort']: r
+                      for r in coverage.get('accepted_data_exceptions', [])}
         for missing in coverage['missing_cohorts']:
             key = missing['candidate_id']+'/'+missing['cohort']
             specs = registered.get(key, [])
@@ -134,7 +136,10 @@ def classify(root, label):
                           if d.get('comparison_id') in {s['comparison_id'] for s in specs}]
             completed = [d for d in deliveries
                          if d['status'] == 'completed' and d.get('result_ref') and d.get('economic_review_ref')]
-            if completed:
+            if key in exceptions:
+                kind = 'evidence_blocked'
+                reason = 'Original source/data exception is retained in the denominator, not an executed or closed cell'
+            elif completed:
                 kind = 'NAS_recoverable'
                 reason = 'Original completed delivery is only a retrieval lead; full original account and review readback required'
             elif not specs:
@@ -145,6 +150,7 @@ def classify(root, label):
                 reason = 'Registered exact-cohort attempt is incomplete; original attempt and progress errors retained, not a permanent impossibility claim'
             rows.append(dict(**missing, cell_key=key, classification=kind, reason=reason,
                 registered_comparisons=specs, deliveries=deliveries,
+                original_source_exception=exceptions.get(key),
                 original_progress_rows=[observed[s['comparison_id']] for s in specs if s['comparison_id'] in observed]))
     counts = {k: 0 for k in ('NAS_recoverable', 'requires_new_M', 'outside_native_scope', 'evidence_blocked')}
     counts.update(Counter(r['classification'] for r in rows))
