@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import statistics
 import time
+import traceback
 from unittest.mock import patch
 
 from benchmark_round13_stages import exact
@@ -21,6 +22,15 @@ from quant_research.adapters import central
 from quant_research.continuity import delivery, period_coverage as pc
 from quant_research.core.experiment import canonical_hash
 from quant_research.core.nas_paths import resolved_nas_unc
+
+
+def ordered_comparison_choices(classification):
+    details = read(classification['ordered_inventory_diagnosis_ref'])
+    assert details['original_classifier_ref']==classification['previous_classification_ref']
+    assert details['audit_ref']==classification['audit_summary_ref']
+    return {(row['cell_key'],check['comparison_id'])
+            for row in details['rows'] for check in row['original_review_checks']
+            if check['passed']}
 
 
 def proof_row(entry, body, workspace):
@@ -69,10 +79,6 @@ def run(queue_ref):
     assert reference(__file__)==queue['orchestration_ref']
     root = Path(queue['output_root'])
     assert resolved_nas_unc(root) is not None and not root.exists()
-    root.mkdir(parents=True)
-    (root/'cells').mkdir()
-    save(root/'frozen-queue-reference.json', queue_ref)
-    (root/'executed-batch-orchestration.py').write_bytes(Path(__file__).read_bytes())
     audit_root = Path(queue['audit_root'])
     audit = read(queue['audit_ref']); classification = read(queue['classification_ref'])
     assert reference(audit_root/'audit-summary.json')==queue['audit_ref']
@@ -86,7 +92,19 @@ def run(queue_ref):
     assert all(r['cell_key'] in ready for r in wanted)
     ordered_ready = {r['cell_key'] for r in ordered['rows'] if r['classification']=='NAS_recoverable'}
     assert all(r['cell_key'] in ordered_ready for r in wanted), 'Original ordered review inventory STOP before books'
+    choices = ordered_comparison_choices(ordered)
+    assert all((r['cell_key'],r['comparison_id']) in choices for r in wanted), (
+        'Selected comparison has no original ordered-review proof; a passing sibling comparison does not admit it')
+    completed = {(r['cell_key'],d.get('comparison_id'))
+                 for r in classification['rows'] for d in r['deliveries']
+                 if d.get('status')=='completed' and d.get('result_ref') and d.get('economic_review_ref')}
+    assert all((r['cell_key'],r['comparison_id']) in completed for r in wanted), (
+        'Selected comparison has no original completed economic delivery; a sibling cannot admit a blocked review')
     hard_rules(audit_root.parents[2])
+    root.mkdir(parents=True)
+    (root/'cells').mkdir()
+    save(root/'frozen-queue-reference.json', queue_ref)
+    (root/'executed-batch-orchestration.py').write_bytes(Path(__file__).read_bytes())
     started = time.perf_counter(); selected = []
     save(root/'dispatch.json', dict(started_at=datetime.now().astimezone().isoformat(),
         queue_ref=queue_ref, expected=len(wanted), author='/root', financial_calls=0,
@@ -96,7 +114,30 @@ def run(queue_ref):
         reused = proof_ref is not None
         if proof_ref is None:
             directory = root/'cells'/f'{number:02}'
-            restore_one(audit_root, queue['lane'], item['comparison_id'], directory)
+            outcomes = []
+            original_review_check = delivery.verify_review
+
+            def observed_review_check(ref, *args, **kwargs):
+                try:
+                    result = original_review_check(ref, *args, **kwargs)
+                except Exception as exc:
+                    outcomes.append(dict(ref=ref,passed=False,error=str(exc)))
+                    raise
+                outcomes.append(dict(ref=ref,passed=True))
+                return result
+
+            try:
+                with patch.object(delivery,'verify_review',observed_review_check):
+                    restore_one(audit_root, queue['lane'], item['comparison_id'], directory)
+            except BaseException as exc:
+                save(root/'STOP.json',dict(failed_item=item,successful_prefix=selected,
+                    observed_original_review_checks=outcomes,error=str(exc),traceback=traceback.format_exc(),
+                    recorded_at=datetime.now().astimezone().isoformat(),
+                    elapsed_since_dispatch_seconds=time.perf_counter()-started,
+                    automatic_retry=False,production_SQL_writes=0,financial_calls=0))
+                raise
+            save(directory/'observed-original-review-checks.json',dict(rows=outcomes,
+                original_function_ref=reference(delivery.__file__),results_or_exceptions_changed=False))
             proof_ref = reference(directory/'result.json')
         proof = read(proof_ref)
         assert proof['status']=='passed_original_account_review_and_period_readers'

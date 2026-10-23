@@ -81,7 +81,7 @@ def adopt(root, review_path, full_paths):
             assert result['production_SQL_writes']==0 and result['financial_calls']==0
     checks = hard_rules(Path(read(m['queue_ref'])['audit_root']).parents[2])
     assert reference(status_path)==state_ref
-    save(root/'projection-before-adoption.json', state)
+    (root/'projection-before-adoption.json').write_bytes(status_path.read_bytes())
     readme = workspace/'reports/round13-production-integration-20261021/README.md'
     (root/'README-before-adoption.md').write_bytes(readme.read_bytes())
     adoption_code = root/'executed-projection-adoption.py'
