@@ -1,0 +1,160 @@
+"""Fifty-cell Root orchestration around the qualified original NAS reader.
+
+Every cell retains the unchanged original account/review/period checks. This
+does not execute M/N or PUBLIC, and does not adopt a performance modification.
+"""
+import argparse
+from datetime import datetime
+import json
+from pathlib import Path
+import statistics
+import time
+from unittest.mock import patch
+
+from benchmark_round13_stages import exact
+from round13_all_lane_history import ReadOnlyLedger, TASKS
+from round13_fixture_storage import ReadOnlyProduction
+from round13_native_history import hard_rules
+from round13_original_account_recovery import materialized_spec, original_json, restore_one
+from validate_round13_aer_preparation import read, reference, save
+from quant_research.adapters import central
+from quant_research.continuity import delivery, period_coverage as pc
+from quant_research.core.experiment import canonical_hash
+from quant_research.core.nas_paths import resolved_nas_unc
+
+
+def proof_row(entry, body, workspace):
+    proof = read(entry['proof_ref'])
+    assert proof['status']=='passed_original_account_review_and_period_readers'
+    assert proof['cell_key']==entry['cell_key'] and proof['comparison_id']==entry['comparison_id']
+    assert all(proof[k]==0 for k in ('production_SQL_writes','financial_calls','new_PUBLIC','normal_samples_added'))
+    assert proof['production_session_revision']==canonical_hash(body)
+    spec = read(proof['original_spec_ref'])
+    current = materialized_spec(next(s for s in body['comparisons']
+                                    if s['comparison_id']==entry['comparison_id']), workspace)
+    exact(spec, current)
+    observed = read(proof['observed_ref'])
+    assert observed['complete'] and not observed['errors'] and not observed['missing_roles']
+    for ref in read(proof['all_original_file_refs']).values():
+        assert reference(ref['path'])==ref
+    originals = []
+    for ref in proof['valid_original_review_refs']:
+        delivery.verify_review(ref, spec, observed, workspace)
+        originals.append(dict(ref=ref, analysis=original_json(ref, workspace)['analysis']))
+    assert originals
+    row = dict(comparison_id=spec['comparison_id'], candidate_id=spec['candidate_id'],
+        backtested=observed['backtested'], comparable=True, economic_review=True,
+        cohorts=observed['cohorts'], period_accounts={role:dict(
+            opening_cash_start=a['opening_cash_start'], calendar_sha256=a['periods']['continuous']['calendar_sha256'])
+            for role,a in observed['period_analysis'].items()})
+    restriction = spec['accounts'][spec['candidate_role']]['identity'].get(
+        'implementation_check', {}).get('historical_absence')
+    if restriction:
+        assert restriction['original_requirement_passed'] is False
+        assert restriction['admission']['deployment_allowed'] is False
+    detail = dict(cell_key=entry['cell_key'], item=proof['item'], cohort=proof['cohort'],
+        NI=proof['original_NI'], roles=proof['roles'], original_spec_ref=proof['original_spec_ref'],
+        observed_ref=proof['observed_ref'], original_reviews=originals,
+        comparisons=observed['comparisons'], historical_absence=restriction)
+    return spec, row, detail
+
+
+def run(queue_ref):
+    queue = read(queue_ref)
+    assert queue['author']=='/root' and queue['financial_calls_authorized'] is False
+    assert queue['production_mutations_authorized'] is False and queue['automatic_retry'] is False
+    workspace = Path.cwd()
+    assert workspace==Path(queue['workspace'])
+    assert reference(Path(restore_one.__code__.co_filename))==queue['qualified_reader_ref']
+    assert reference(__file__)==queue['orchestration_ref']
+    root = Path(queue['output_root'])
+    assert resolved_nas_unc(root) is not None and not root.exists()
+    root.mkdir(parents=True)
+    (root/'cells').mkdir()
+    save(root/'frozen-queue-reference.json', queue_ref)
+    (root/'executed-batch-orchestration.py').write_bytes(Path(__file__).read_bytes())
+    audit_root = Path(queue['audit_root'])
+    audit = read(queue['audit_ref']); classification = read(queue['classification_ref'])
+    assert reference(audit_root/'audit-summary.json')==queue['audit_ref']
+    assert reference(audit_root/'four-way-classification.json')==queue['classification_ref']
+    ordered = read(queue['ordered_inventory_classification_ref'])
+    assert ordered['previous_classification_ref']==queue['classification_ref']
+    assert ordered['audit_summary_ref']==queue['audit_ref']
+    wanted = queue['items']
+    assert 0<len(wanted)<=50 and len({r['cell_key'] for r in wanted})==len(wanted)
+    ready = {r['cell_key']:r for r in classification['rows'] if r['classification']=='NAS_recoverable'}
+    assert all(r['cell_key'] in ready for r in wanted)
+    ordered_ready = {r['cell_key'] for r in ordered['rows'] if r['classification']=='NAS_recoverable'}
+    assert all(r['cell_key'] in ordered_ready for r in wanted), 'Original ordered review inventory STOP before books'
+    hard_rules(audit_root.parents[2])
+    started = time.perf_counter(); selected = []
+    save(root/'dispatch.json', dict(started_at=datetime.now().astimezone().isoformat(),
+        queue_ref=queue_ref, expected=len(wanted), author='/root', financial_calls=0,
+        production_SQL_writes=0, normal_samples_added=0))
+    for number, item in enumerate(wanted, 1):
+        proof_ref = item.get('reuse_proof_ref')
+        reused = proof_ref is not None
+        if proof_ref is None:
+            directory = root/'cells'/f'{number:02}'
+            restore_one(audit_root, queue['lane'], item['comparison_id'], directory)
+            proof_ref = reference(directory/'result.json')
+        proof = read(proof_ref)
+        assert proof['status']=='passed_original_account_review_and_period_readers'
+        assert proof['cell_key']==item['cell_key'] and proof['comparison_id']==item['comparison_id']
+        selected.append(dict(cell_key=item['cell_key'], comparison_id=item['comparison_id'],
+            candidate_id=proof['candidate_id'], item=proof['item'], cohort=proof['cohort'],
+            proof_ref=proof_ref, reused=reused, seconds=proof['elapsed_seconds'], NI=proof['original_NI']))
+        save(root/f'verified-prefix-{number:02}.json', dict(cells=selected, adopted_to_status=False))
+        print(json.dumps(dict(lane=queue['lane'], ready=number, expected=len(wanted),
+            item=proof['item'], cohort=proof['cohort'], reused=reused)), flush=True)
+    lane, run_id, denominator = TASKS[queue['lane']]
+    production = ReadOnlyProduction()
+    with patch.object(central,'CentralStore',lambda *a,**k:production), central.read_evidence_operation():
+        body, revision = production.get('research_session', lane+'/'+run_id)
+        assert body==read(audit['body_ref']) and revision==audit['production_session_revision']
+        ledger = ReadOnlyLedger(lane, workspace=workspace, store=production)
+        assert ledger.status()==read(audit['ledger_ref'])
+        specs, rows, details = [], [], []
+        for entry in selected:
+            spec, row, detail = proof_row(entry, body, workspace)
+            specs.append(spec); rows.append(row); details.append(detail)
+        t = time.perf_counter()
+        coverage, refs = pc.progress(body, specs, rows, workspace)
+        check_seconds = time.perf_counter()-t
+        coverage_ref = save(root/'original-period-check-new-cells.json',
+                            dict(coverage=coverage, source_refs=refs, wall_seconds=check_seconds))
+        assert coverage['planned']==denominator and coverage['completed']==len(selected) and not coverage['errors']
+        missing = {r['candidate_id']+'/'+r['cohort'] for r in coverage['missing_cohorts']}
+        assert all(r['cell_key'] not in missing for r in selected)
+        after, after_revision = production.get('research_session', lane+'/'+run_id)
+        assert after==body and after_revision==revision and ledger.status()==read(audit['ledger_ref'])
+    details_ref = save(root/'all-new-original-review-checks.json', dict(rows=details, Root_full_review_all=False))
+    restricted = [r for r in details if r['historical_absence']]
+    one = restricted[0] if restricted else max(details, key=lambda r:r['NI'])
+    two = next((r for r in reversed(details) if r['cell_key']!=one['cell_key']), None)
+    samples_ref = save(root/'Root-full-samples.json', dict(rows=[one]+([two] if two else [])))
+    milestone = dict(schema='round13_original_lane_NAS_fifty_cell_milestone',
+        status='passed_original_readers_and_delta_period_checker', lane=queue['lane'],
+        audit_ref=queue['audit_ref'], classification_ref=queue['classification_ref'],
+        ordered_inventory_classification_ref=queue['ordered_inventory_classification_ref'],
+        queue_ref=queue_ref, before_closed=queue['before_closed'], new_closed=len(selected),
+        denominator=denominator, cells=selected, original_period_check_ref=coverage_ref,
+        original_incremental_check_seconds=check_seconds, all_new_original_reviews_ref=details_ref,
+        Root_samples_ref=samples_ref, new_descriptive_limited=len(restricted),
+        readback_median_seconds=statistics.median(r['seconds'] for r in selected),
+        elapsed_to_Root_review_seconds=time.perf_counter()-started,
+        production_SQL_writes=0, financial_calls=0, new_PUBLIC=0, normal_samples_added=0,
+        adopted_to_status=False)
+    save(root/'milestone.json', milestone)
+    print(json.dumps({k:v for k,v in milestone.items() if k!='cells'},ensure_ascii=False),flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--queue',type=Path,required=True)
+    args = parser.parse_args()
+    run(reference(args.queue))
+
+
+if __name__=='__main__':
+    main()
