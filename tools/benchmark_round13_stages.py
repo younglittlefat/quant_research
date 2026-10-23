@@ -380,7 +380,7 @@ def bind_historical_identity(value, status, runtime, code):
 
 
 def saved_n_arm(protocol, arm, output, item, guard_ref, current_profiles, *, structural_root=None,
-                real_producer_clocks=False):
+                real_producer_clocks=False, producer_attempt=None):
     """Run the complete original/new saved-N entry against exact old Central data."""
     from quant_research.adapters import central, performance_gate, storage
     from quant_research.continuity import contracts, execution, ledger as ledger_module, session
@@ -442,8 +442,19 @@ def saved_n_arm(protocol, arm, output, item, guard_ref, current_profiles, *, str
         # empty dedicated NAS test directory there. Central, gate, projection,
         # clock, pointer and archive writers stay in the standard test root.
         auxiliary_root = working/'round13-engineering-fixtures'/structural_root.name
-        assert not auxiliary_root.exists()
-        stage_output = auxiliary_root/'saved-N'
+        if producer_attempt is None:
+            assert not auxiliary_root.exists()
+            stage_output = auxiliary_root/'saved-N'
+        else:
+            assert producer_attempt == 'readback-parent-recovery'
+            prior_failure = read(reference(auxiliary_root/'saved-N/failure.json'))
+            assert prior_failure['financial_calls'] == prior_failure['new_audit_calls'] == 0
+            assert prior_failure['automatic_retry'] is False
+            assert 'FileNotFoundError' in prior_failure['traceback']
+            assert 'archive_exact_batch_catalog_parallel_io_v2.py' in prior_failure['traceback']
+            stage_output = auxiliary_root/producer_attempt/'saved-N'
+    else:
+        assert producer_attempt is None
     assert not stage_output.exists(), 'Preserve the previous fixture before another arm'
     local_pointer = ((structural_root/'pointers') if structural_root is not None else
                      Path.cwd()/'artifacts/round13-stage-fixture')/('fixture-'+item+'-N.ref.json')
@@ -481,7 +492,7 @@ def saved_n_arm(protocol, arm, output, item, guard_ref, current_profiles, *, str
     if structural_root is not None:
         parameters.update(readback_root=str(structural_root/'readback'),
                           gate_root=str(structural_root/'gates'))
-        assert stage_output.is_relative_to(auxiliary_root) and not auxiliary_root.exists()
+        assert stage_output.is_relative_to(auxiliary_root) and not stage_output.exists()
         assert all(Path(value).resolve().is_relative_to(structural_root) for value in
             (str(local_pointer), profile['gate_root'], parameters['readback_root'], parameters['gate_root']))
     stage = dict(name='N', module_ref=model_ref, request_ref=qref,

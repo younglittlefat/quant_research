@@ -28,6 +28,7 @@ def main():
     parser.add_argument('--N-measurement', type=Path)
     parser.add_argument('--prepare-saved-spec', action='store_true')
     parser.add_argument('--real-N-validation-clock', action='store_true')
+    parser.add_argument('--N-producer-attempt', choices=('readback-parent-recovery',))
     parser.add_argument('--local-reference-authorization', type=Path)
     parser.add_argument('--structural-fixture-root', type=Path)
     parser.add_argument('--output', type=Path)
@@ -210,6 +211,14 @@ def main():
             ctx, request = prepared_stage(ctx, request)
             stage_function = original_callable(ctx) if ctx is not self else function
             if ctx.stage['name'] == 'N':
+                # The original archive creates its leaf exclusively, not its
+                # parents. Prepare only the independent fixture parents.
+                produced = Path(request['output_root']).resolve()
+                readback = (Path(ctx.parameters['readback_root']) /
+                            produced.parent.parent.name / produced.parent.name / produced.name)
+                assert readback.resolve().is_relative_to(fixture_root/'readback')
+                assert not readback.exists()
+                readback.parent.mkdir(parents=True, exist_ok=True)
                 result = stage_function(ctx, request)
                 if args.prepare_saved_spec:
                     # Keep the unchanged harness's tiny output pointer usable.
@@ -250,7 +259,8 @@ def main():
         if args.phase == 'N':
             measurement = harness.saved_n_arm(protocol, 'B', output, args.item,
                 reference(args.guard_receipt), args.current_profiles,
-                structural_root=fixture_root, real_producer_clocks=args.real_N_validation_clock)
+                structural_root=fixture_root, real_producer_clocks=args.real_N_validation_clock,
+                producer_attempt=args.N_producer_attempt)
         else:
             assert args.N_measurement is not None
             measurement = harness.saved_public_arm(protocol, 'B', output, args.item,
