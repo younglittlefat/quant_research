@@ -186,6 +186,10 @@ def run_batch(root, number):
     assert not subprocess.check_output(['git','status','--porcelain'], text=True).strip()
     started = time.perf_counter()
     base = root.parent
+    # The unchanged frozen reader resolves this prerequisite via root.parent.
+    # Keep its cell output directories directly below the original NAS base.
+    scope_summary=read(reference(base/'review-mainline-steering-20261022/global-AER-progress-machine-summary.json'))
+    read(scope_summary['original_cli_result_ref'])
     state_ref = reference(STATUS)
     state = read(state_ref)
     index = read(state['closure_index_ref'])
@@ -228,7 +232,7 @@ def run_batch(root, number):
     assert len(literal)==1 and template.count(literal[0])==1
     for row in fresh:
         cohort=row['cohorts'][0]; cell_key=row['candidate_id']+'/'+cohort
-        directory=batch/(row['item']+'-'+cohort)
+        directory=base/(f"source191-native-{row['item']}-{cohort.replace('_','-')}-history-fifty-batch{number:02}")
         directory.mkdir(exist_ok=False)
         owner=directory/'executed-native-original-readback-owner.py'
         owner.write_text(template.replace(literal[0],row['comparison_id']),encoding='utf-8')
@@ -405,7 +409,7 @@ def adopt(root,number,review_path):
     s['execution']['pending_verified_not_credited']=0
     s['execution'].pop('pending_raw_batch_ref',None)
     s['execution']['batches_since_full_check']=0 if full_ref else s['execution']['batches_since_full_check']+1
-    s['execution']['fifty_cell_batches_completed']=number
+    s['execution']['fifty_cell_batches_completed']=s['execution'].get('fifty_cell_batches_completed',0)+1
     if full_ref: s['execution']['last_full_check_ref']=full_ref
     s['qualification']['descriptive_limited_closed']+=len(restricted)
     s['AER_remaining_classification']['NAS_recoverable']-=m['new_closed']
