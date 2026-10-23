@@ -107,8 +107,10 @@ def adopt(root, review_path, full_paths):
     state['qualification']['descriptive_limited_closed'] += m['new_descriptive_limited']
     state['execution']['batches_since_full_check'] = 0 if global_due else state['execution']['batches_since_full_check']+1
     state['execution']['fifty_cell_batches_completed'] += 1
-    if label=='trend':
-        state['execution']['trend_verified_pending'] = 0
+    # Per-cell pending details live in immutable NAS batch prefixes, rather
+    # than becoming stale mutable counters in the compact progress projection.
+    state['execution'].pop('trend_verified_pending', None)
+    state['execution'].pop('pending_verified_not_credited', None)
     index['machine_verified_closure'] = deepcopy(state['machine_verified_closure'])
     index['machine_verified_closure'][label]['delta_proof_ref'] = m_ref
     index['latest_batch_ref'] = m_ref
