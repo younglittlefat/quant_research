@@ -142,6 +142,38 @@ def hard_rules(base):
                 tools_research_new_scripts=0, AGENTS_bytes=(WORKSPACE/'AGENTS.md').stat().st_size)
 
 
+def original_source_preflight(batch,body,comparison_ids):
+    """Check original source prerequisites before any account restoration.
+
+    This never substitutes a path or registers an object. Missing old evidence
+    stops here for an explicit original-byte archive repair.
+    """
+    from quant_research.adapters import central
+    from quant_research.continuity import delivery
+    from round13_fixture_storage import ReadOnlyProduction
+    started=time.perf_counter();production=ReadOnlyProduction();refs={};reviews=[];failures=[]
+    with patch.object(central,'CentralStore',lambda *a,**k:production),central.read_evidence_operation():
+        for d in body['deliveries']:
+            ref=d.get('economic_review_ref')
+            if d.get('comparison_id') not in comparison_ids or not ref: continue
+            review=resolved(ref);reviews.append(ref)
+            for source in review['evidence_refs']:
+                if Path(source['path']).suffix.lower()=='.py':
+                    refs[(source['path'],source['sha256'])]=source
+        for source in refs.values():
+            try:
+                for actual in delivery._review_source_refs([source],WORKSPACE):
+                    verify_ref(actual,WORKSPACE)
+            except Exception as exc:
+                failures.append(dict(original_ref=source,error=str(exc)))
+    proof=save(batch/'original-review-source-preflight.json',dict(
+        schema='original_review_python_source_preflight',original_review_refs=reviews,
+        unique_path_SHA_sources=len(refs),failures=failures,original_refs_rewritten=0,
+        production_SQL_writes=0,financial_calls=0,wall_seconds=time.perf_counter()-started))
+    assert not failures, ('Original source archive prerequisite STOP before accounts',proof)
+    return proof
+
+
 def proof_row(entry, body, compact, ledger_state):
     from quant_research.continuity import delivery, session
     proof = read(entry['readback_ref'])
@@ -208,7 +240,14 @@ def run_batch(root, number):
     hard_rules(base)
     queue = read(reference(base/'source191-active-native-queue-readonly-attempt01/result.json'))
     old_pending = read(reference(base/'source191-native-history-batch68-coverage/milestone.json'))
-    reused = [deepcopy(e) for e in old_pending['cells'] if e['cell_key'] in ready]
+    reusable=list(old_pending['cells'])
+    reuse_manifest=root/'verified-uncredited-receipts.json'
+    if reuse_manifest.exists():
+        receipt=read(reference(reuse_manifest))
+        assert receipt['schema']=='verified_uncredited_original_readback_receipts'
+        assert receipt['production_SQL_writes']==receipt['new_financial_calls']==0
+        reusable+=receipt['cells']
+    reused = [deepcopy(e) for e in reusable if e['cell_key'] in ready]
     selected, seen = [], set()
     for e in reused:
         assert e['cell_key'] not in seen
@@ -222,8 +261,11 @@ def run_batch(root, number):
         if len(fresh)+len(selected) == min(50,len(ready)):
             break
     assert len(fresh)+len(selected) == min(50,len(ready)) > 0
+    body=read(queue['source_body_ref'])
+    preflight=original_source_preflight(batch,body,{r['comparison_id'] for r in fresh+selected})
     save(batch/'dispatch.json',dict(status_before_ref=state_ref,closure_index_before_ref=state['closure_index_ref'],
         code_ref=reference(code_path),new_queue=fresh,reused=reused,
+        source_preflight_ref=preflight,
         selected_count=len(fresh)+len(reused),production_writes=0,financial_calls=0,
         started_at=datetime.now().astimezone().isoformat(),python=sys.executable,
         python_version=sys.version,environment={k:os.environ.get(k) for k in
@@ -454,6 +496,14 @@ def adopt(root,number,review_path):
     failure=root/'batch-01/dispatch-layout-diagnosis.json'
     if failure.exists():
         s['execution']['history_dispatch_layout_failures']=1
+    recovery=root/'batch-04/original-source-archive-recovery.json'
+    if recovery.exists():
+        s['execution']['this_rollout_observed_recovery_failures']=dict(
+            dispatch_layout=1,review_source_archive_missing=1,diagnostic_path_preflight=1,fixture_namespace_preflight=1)
+        s['execution']['latest_recovery_report']='reports/round13-production-integration-20261021/history-source-archive-recovery.json'
+    # The old full status remains linked by the immutable index and historical
+    # association reference; do not keep a redundant historical pointer here.
+    s.pop('previous_projection_ref',None)
     payload=(json.dumps(s,ensure_ascii=False,indent=1,allow_nan=False)+'\n').encode('utf-8')
     assert len(payload)<10000
     report=dict(schema='native_history_fifty_cell_closure_summary',milestone_ref=m_ref,Root_review_ref=reference(review_path),
