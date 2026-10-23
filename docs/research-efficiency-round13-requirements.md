@@ -204,3 +204,9 @@ src 改动攒批；除非阻塞主线，不为单项改动做技术续接。待�
 用户随后答复“好，授权你例外，继续你的目标”。本节仅替代第13节对此项例外的拒绝，旧决定及原件保留。A 为冻结的原追加脚本加原恢复尾部，B 为 src 追加修复；限于保存 AER244 四格迁移比较及同一修复的后续准入。仅成功回执顶层的 schema、original_request_ref、original_postwrite_failure_ref、same_original_append_only_verified、original_postwrite_failure_preserved、original_nonprovider_body_hash_exact、wall_seconds、human_seconds 共8项允许逐项记录差异，不删除原件或省略相应核验义务。其他全部字段，包括 NI、账表、财务及业务载荷，仍须 exact；不是通用非金融字段豁免。
 
 按兼容修复规则先做同输入1对，B/A ≤1.10；超限才补原 AB/BA/AB。所有真实中央写入先在结构隔离的 NAS 夹具跑通完整同链和下游，验收后合并一次原技术续接，回到连续正常格。不得以本授权放宽金融38 SHA、门、基准、计数、历史或第7节边界；无 subagent。工程项限时2小时，未通过则保存诊断，不自动重试错误或直接上线。授权原件、事前协议及后续结果见 `reports/round13-production-integration-20261021/append-receipt-exception.json`。
+
+## 15. 2026-10-23 用户定点授权：两格 N 工程引用的极小存储例外
+
+用户答复“允许这两格的极小存储例外（推荐）”。仅限保存格 AER244-01、AER244-02 的真实 src N 有限验证：每格各新增一份不超过 2 KiB 的本地 JSON，仅含 NAS 结果、归档和时钟引用；并允许原 NAS 工作目录下对应的专用测试子目录。其他工程产物仍直存独立 NAS 测试目录，生产中央只读；不授权资金重放、正式 PUBLIC、改路径身份、改守卫范围或其他第7节事项，金融38 SHA、门、基准、计数和历史原件保持。
+
+首格验证启动时原守卫发现新出现的未授权 Python 进程；之后 owner 已不在进程清单且工具句柄丢失，准确退出时间和退出码未知。没有阶段结果或新增本地引用文件，不计验证成功、正常样本或完成格。不自动重试同错；保持原 STOP，待核实外部进程状态变化后再续，期间推进独立原生历史 NAS 回读对账。授权、原日志、进程证据和改前文档见 reports/round13-production-integration-20261021/N-authorized-storage-and-guard-STOP.json。
