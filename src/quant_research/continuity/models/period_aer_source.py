@@ -8,7 +8,7 @@ import os
 import sys
 import time
 
-STAGE_VERSION = 1
+STAGE_VERSION = 2
 
 
 def _original_read(ctx, reference):
@@ -856,9 +856,18 @@ def prepare_runtime_binding(ctx, request):
     assert remaining <= {c['item'] for c in old['cells']}
     registered = {c['comparison_id']: c for c in body['comparisons']}
     assert all(c['comparison_id'] not in registered for c in old['cells'] if c['item'] in remaining)
+    bound_items = {cell['item'] for cell in old['cells']}
+    assert bound_items <= {row['item'] for row in pure['rows']}
     prepared_cells = {}
     with Snapshot.reuse_scope():
         for row in pure['rows']:
+            # A Pure may retain definitions that have never been admitted to
+            # this binding. Their full-runtime Base identities belong to their
+            # later admission, not to a repair of the existing finite jobs.
+            # Keep every frozen Pure row below; do not dispatch or re-identify
+            # an unbound definition as a side effect of technical continuation.
+            if row['item'] not in bound_items:
+                continue
             prepared = prepare_cell(ledger, status, body, pure, row['item'], ctx.ref('selector'), runtime_bridge_ref=bridge_ref)
             assert prepared['native'] == row['execution_native_full_NI']
             assert prepared['base'] == {v['role']: v['actual_execution_Base'] for v in row['true_Base']}
