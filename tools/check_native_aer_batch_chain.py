@@ -26,6 +26,37 @@ def account_input(root):
     return source
 
 
+def precheck_original_lot_predicate(cell, campaign, folder, numeric_ref):
+    """Evaluate the unchanged current N assertion before reserving its stage."""
+    import pandas as pd
+    from quant_research.adapters.storage import json_value
+    from quant_research.core.experiment import EvidenceError
+    evidence = []
+    unique = {r['account_id']:r for r in {**cell['native'], **cell['true_Base']}.values()}
+    for aid, row in unique.items():
+        base = campaign/'_accounts/accounts'/aid
+        manifest = read_json(base/'manifest.json')
+        assert manifest['identity'] == json_value(row['identity'])
+        table = manifest['tables']['order_ledger']
+        path = base/table['file']
+        assert path.resolve().is_relative_to(base.resolve())
+        raw = reference(path)
+        assert raw['sha256'] == table['sha256']
+        orders = pd.read_parquet(path)
+        invalid = (orders.requested_shares % 100 != 0) | (orders.filled_shares % 100 != 0)
+        if invalid.any():
+            evidence.append(dict(account_id=aid, manifest_ref=reference(base/'manifest.json'),
+                order_ledger_ref=raw, non_round_rows=int(invalid.sum()),
+                examples=json_value(orders.loc[invalid].head(6).to_dict('records'))))
+    if evidence:
+        target = folder/'original-lot-predicate-preflight-STOP.json'
+        assert not target.exists()
+        write_json(target, dict(status='STOP', item=cell['item'], delivery_comparison_id=cell['comparison_id'],
+            original_numeric_ref=numeric_ref, unchanged_predicate='requested_shares%100 == filled_shares%100 == 0',
+            evidence=evidence, M_success_preserved=True, N_executed=False, gate_waiver=False))
+        raise EvidenceError('original_N_lot_predicate', 'current numeric rejects these saved orders; retain STOP, no retry', evidence_ref=reference(target))
+
+
 def main(path):
     from quant_research import runner
     from quant_research.adapters import central
@@ -225,40 +256,58 @@ def main(path):
             item = cell['item']
             folder = mn/item
             folder.mkdir(exist_ok=resume)
-            check_guard()
-            with Snapshot.reuse_scope():
-                status, body, checkpoint = utility.point(ledger)
-                assert body['provider_execution_ref'] == frozen['binding_ref']
-                session.require_session(ledger, status['state'], batch=True)
-                prepared = period_aer_source.prepare_cell(ctx, ledger, status, body, pure, item, q['selector_ref'])
-                assert prepared['native'] == cell['native'] and prepared['base'] == cell['true_Base']
-                plan, cid = utility.plan_preview(ledger, prepared, read(cell['feasibility_ref']))
-                assert plan == read(cell['plan_ref']) and cid == cell['comparison_id']
-                campaign = folder/'campaign'
-                result_path = campaign/'adaptive_etf_rotation/items'/item/'result.json'
-                if result_path.exists():
-                    assert reference(result_path) == q['retained_successful_M_refs'][item]
-                    store_for_books = RunStore(campaign/'_accounts')
-                    saved = read_json(result_path)
-                    for role, account in {**saved['accounts'], **saved['base_accounts']}.items():
-                        books, manifest = store_for_books.load_account(account['account_id'], account['identity'], required=True)
-                        assert account['manifest_sha256'] == reference(store_for_books.root/'accounts'/account['account_id']/'manifest.json')['sha256']
-                        assert manifest['audit']['status'] == 'passed' and set(books) == set(q['account_tables'])
-                else:
-                    tick = time.perf_counter()
-                    with session.session_scope(ledger):
-                        assert first_job['request']['account_cache'] == str(cache_root)
-                        runner.run_campaign(prepared['adapter'], campaign, feasibility=read(cell['feasibility_ref']), account_cache=str(cache_root))
-                    assert not (folder/'M-clock.json').exists()
-                    write_json(folder/'M-clock.json', dict(wall_seconds=time.perf_counter()-tick, clock='M_machine', includes_Root_wait=False))
-                result = read_json(result_path)
-                assert result['status'] == 'completed' and result['delivery_comparison_id'] == cid
-                new = {row['account_id'] for row in {**result['accounts'], **result['base_accounts']}.values() if not row['reused']}
-                assert new <= {row['account_id'] for row in missing if row['item'] == item}
-                calculated.update(new)
-                records.append(read_saved_one(ctx, dict(policy_ref=q['policy_ref'], compute_observation_root=str(flow_root)),
-                    ledger=ledger, frozen=frozen, cell=cell, prepared=prepared, folder=folder, result_path=result_path,
-                    check_guard=check_guard, numeric=numeric))
+            if item in q.get('retained_N_STOP_refs', {}):
+                retained = q['retained_N_STOP_refs'][item]
+                assert read(retained)['delivery_comparison_id'] == cell['comparison_id']
+                failures.append(dict(item=item, failure_ref=retained))
+                write_json(mn/'progress.json', dict(records=records, failures=failures, closed_cells=0,
+                    formal_PUBLIC=0, wall_seconds=time.perf_counter()-began))
+                continue
+            try:
+                check_guard()
+                with Snapshot.reuse_scope():
+                    status, body, checkpoint = utility.point(ledger)
+                    assert body['provider_execution_ref'] == frozen['binding_ref']
+                    session.require_session(ledger, status['state'], batch=True)
+                    prepared = period_aer_source.prepare_cell(ctx, ledger, status, body, pure, item, q['selector_ref'])
+                    assert prepared['native'] == cell['native'] and prepared['base'] == cell['true_Base']
+                    plan, cid = utility.plan_preview(ledger, prepared, read(cell['feasibility_ref']))
+                    assert plan == read(cell['plan_ref']) and cid == cell['comparison_id']
+                    campaign = folder/'campaign'
+                    result_path = campaign/'adaptive_etf_rotation/items'/item/'result.json'
+                    if result_path.exists():
+                        assert reference(result_path) == q['retained_successful_M_refs'][item]
+                        store_for_books = RunStore(campaign/'_accounts')
+                        saved = read_json(result_path)
+                        for role, account in {**saved['accounts'], **saved['base_accounts']}.items():
+                            books, manifest = store_for_books.load_account(account['account_id'], account['identity'], required=True)
+                            assert account['manifest_sha256'] == reference(store_for_books.root/'accounts'/account['account_id']/'manifest.json')['sha256']
+                            assert manifest['audit']['status'] == 'passed' and set(books) == set(q['account_tables'])
+                    else:
+                        tick = time.perf_counter()
+                        with session.session_scope(ledger):
+                            assert first_job['request']['account_cache'] == str(cache_root)
+                            runner.run_campaign(prepared['adapter'], campaign, feasibility=read(cell['feasibility_ref']), account_cache=str(cache_root))
+                        assert not (folder/'M-clock.json').exists()
+                        write_json(folder/'M-clock.json', dict(wall_seconds=time.perf_counter()-tick, clock='M_machine', includes_Root_wait=False))
+                    result = read_json(result_path)
+                    assert result['status'] == 'completed' and result['delivery_comparison_id'] == cid
+                    new = {row['account_id'] for row in {**result['accounts'], **result['base_accounts']}.values() if not row['reused']}
+                    assert new <= {row['account_id'] for row in missing if row['item'] == item}
+                    calculated.update(new)
+                    if q.get('use_original_round_lot_precheck') is True:
+                        precheck_original_lot_predicate(cell, campaign, folder, q['numeric_ref'])
+                    records.append(read_saved_one(ctx, dict(policy_ref=q['policy_ref'], compute_observation_root=str(flow_root)),
+                        ledger=ledger, frozen=frozen, cell=cell, prepared=prepared, folder=folder, result_path=result_path,
+                        check_guard=check_guard, numeric=numeric))
+            except Exception as error:
+                import traceback
+                stop = folder/('STOP-'+execution_tag+'.json')
+                assert not stop.exists()
+                write_json(stop, dict(status='STOP', item=item, delivery_comparison_id=cell['comparison_id'],
+                    error_type=type(error).__name__, error=str(error), traceback=traceback.format_exc(),
+                    automatic_retry=False, completed_accounts_preserved=True, stage='fixture_M_N'))
+                failures.append(dict(item=item, failure_ref=reference(stop)))
             write_json(mn/'progress.json', dict(records=records, failures=failures, closed_cells=0,
                 formal_PUBLIC=0, wall_seconds=time.perf_counter()-began))
         write_json(mn/'result.json', dict(schema='native_AER_batch_M_N_v1', status='awaiting_Root_review',
