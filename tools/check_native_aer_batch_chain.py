@@ -19,11 +19,211 @@ from run_native_aer_batch import read
 from read_native_aer_saved_n import read_saved_one
 
 
+def restore_current_binding(q):
+    """The common owner's original APIs against structurally private outputs."""
+    from quant_research.adapters import central
+    from quant_research.adapters.performance_gate import PerformanceGate
+    from quant_research.continuity import session,central_ledger,provider_pool
+    from round13_fixture_storage import fixture_stage_gate_boundary
+    from run_native_aer_batch import restore_binding_input
+    from quant_research.core.experiment import canonical_hash
+    root=fixture_output_root(q['fixture_root'])
+    output=fixture_output_root(q['output_root'])
+    assert q['production_writes_authorized'] is False and output.is_relative_to(root) and not output.exists()
+    output.mkdir()
+    (output/'executed-Root-common-binding-fixture.py').write_bytes(Path(__file__).read_bytes())
+    (output/'executed-common-owner.py').write_bytes(Path(__import__('run_native_aer_batch').__file__).read_bytes())
+    store=NASFixtureStore.resume(root/'central')
+    technical=read(q['technical_result_ref'])
+    cp=technical['after_checkpoint']
+    ledger=NASFixtureLedger.resume(workspace=Path.cwd(),store=store,
+        expected_head=cp['ledger_sha256'],expected_sequence=cp['ledger_sequence'])
+    config=read(q['context_template_ref'])
+    from quant_research.continuity.models import period_aer
+    config=deepcopy(config)
+    config['cells'][0]['stages'][0].update(module_ref=reference(period_aer.__file__),
+        function_ref=dict(module=period_aer.__name__,function='validate_saved_delivery',stage_version=period_aer.STAGE_VERSION))
+    ctx=StageContext(config,config['cells'][0],config['cells'][0]['stages'][0])
+    guard=ctx.module('guard')
+    guard.configure_inspected_receipt(q['guard_receipt_ref'])
+    check_guard=lambda:wait_for_original_guard(guard,output/'external-guard-STOPs')
+    check_guard()
+    frozen=read(q['preparation_ref'])
+    binding=read(frozen['binding_ref'])
+    profile=read(binding['profile_ref'])
+    gate_root=output/'binding-reader/gates'
+    proofs=[]
+    for group in [*profile['groups'].values(),binding['closure_group']]:
+        key=canonical_hash([group['lane'],group['comparable_key']])
+        source=Path(profile['gate_root'])/key
+        target=gate_root/key
+        assert not (source/'dispatch.lock').exists()
+        target.mkdir(parents=True,exist_ok=False)
+        for name in ('state.json','events.jsonl','completed.jsonl'):
+            evidence=reference(source/name)
+            shutil.copyfile(source/name,target/name)
+            assert reference(target/name)['sha256']==evidence['sha256']
+            proofs.append(evidence)
+    write_json(output/'original-gate-prefixes.json',proofs)
+    original_pool=provider_pool.ProviderPool
+    reader=readonly_pool_factory(provider_pool,PerformanceGate,output/'binding-reader',output_namespace=root)
+    def choose_pool(ref,workspace,**kwargs):
+        return original_pool(ref,workspace,**kwargs) if Path(ref['path']).resolve().is_relative_to(root) else reader(ref,workspace,**kwargs)
+    original_load=session.load_session
+    with ExitStack() as stack:
+        stack.enter_context(ctx.import_paths(ctx.stage.get('python_paths',())))
+        stack.enter_context(fixture_stage_gate_boundary(root))
+        stack.enter_context(patch.object(central,'CentralStore',lambda *a,**k:store))
+        stack.enter_context(patch.object(central_ledger,'MySQLResearchLedger',lambda *a,**k:ledger))
+        stack.enter_context(patch.object(session,'load_session',fixture_session_loader(original_load,store)))
+        stack.enter_context(patch.object(provider_pool,'ProviderPool',choose_pool))
+        stack.enter_context(authorized_batch(q['policy_ref'],output/'flow',defer_M_deliveries=True,lane=store.body['lane']))
+        stack.enter_context(store.batch_connections())
+        result=restore_binding_input(q,ledger,output,check_guard)
+    for evidence in proofs:
+        assert reference(evidence['path'])==evidence
+    result.update(production_writes=0,original_runner_guard_reached=False,
+        saved_N_PUBLIC_downstream_passed=False,production_gate_prefixes_unchanged=True,
+        remaining='Actual next-batch preparation and original runner barrier; saved downstream after restored binding.')
+    write_json(output/'binding-readers-ready.json',result)
+    print('original v3 binding and readers passed privately; new-M barrier remains pending',flush=True)
+
+
 def account_input(root):
     """A source has read methods only; RunStore.__init__ would create it."""
     source = SimpleNamespace(root=Path(root))
     source.verify_account_files = lambda name, identity:RunStore.verify_account_files(source, name, identity)
     return source
+
+
+def qualify_current_binding_runtime(q):
+    """Exercise the existing saved-worker stage; no binding or financial write."""
+    from quant_research.continuity.models import period_aer
+    from round13_fixture_storage import fixture_stage_gate_boundary
+    from quant_research.adapters import central
+    from quant_research.continuity.execution import prepare
+    from quant_research.continuity.contracts import runtime_identity,environment_identity
+    from quant_research.adapters.storage import Snapshot
+    import os
+    root = fixture_output_root(q['output_root'])
+    assert q['author'] == '/root' and q['production_writes_authorized'] is False
+    assert not root.exists()
+    root.mkdir(parents=True)
+    (root/'executed-original-worker-qualification.py').write_bytes(Path(__file__).read_bytes())
+    computed = read(q['M_N_result_ref'])
+    frozen = read(q['preparation_ref'])
+    records = {row['item']:row for row in computed['records']}
+    assert 2 <= len(q['items']) <= 10
+    cases = []
+    for item in q['items']:
+        record = records[item]
+        summary = read(record['summary_ref'])
+        spec = read(summary['comparison_spec_ref'])
+        numeric = read(record['N_ref'])
+        assert summary['complete'] and not summary['errors'] and numeric['financial_calls'] == 0
+        assert Path(spec['account_root']).is_dir()
+        context_path = root/(item+'-saved-M-context.json')
+        write_json(context_path, dict(schema='Root_verified_saved_original_M_context_v1',author='/root',
+            summary_ref=record['summary_ref'], binding_ref=frozen['binding_ref'],
+            comparison_id=record['comparison_id'], original_N_ref=record['N_ref'],
+            context_only=True, new_financial_calls=0))
+        cases.append(dict(item=item,M_ref=reference(context_path),N_ref=record['N_ref']))
+    request = dict(author='/root',actual_owner_PID=__import__('os').getpid(),
+        financial_replay_authorized=False,PUBLIC_authorized=False,
+        guard_receipt_ref=q['guard_receipt_ref'],cases=cases,output_root=str(root/'original-worker-stage'))
+    request_path = root/'request.json'
+    write_json(request_path,request)
+    config = deepcopy(read(q['context_template_ref']))
+    config['purpose']='engineering_fixture'
+    config['parameters'].update(fixture_root=str(root), account_cache=str(root/'account-cache'))
+    stage=config['cells'][0]['stages'][0]
+    stage.update(module_ref=reference(period_aer.__file__),request_ref=reference(request_path),
+        function_ref=dict(module=period_aer.__name__,function='validate_saved_worker_runtime',stage_version=period_aer.STAGE_VERSION))
+    write_json(root/'spec.json',config)
+    context=StageContext(config,config['cells'][0],stage)
+    original_module=StageContext.module
+    def guarded_module(ctx,name):
+        module=original_module(ctx,name)
+        if name!='guard':
+            return module
+        return SimpleNamespace(configure_inspected_receipt=module.configure_inspected_receipt,
+            no_financial_process=lambda:wait_for_original_guard(module,root/'external-guard-STOPs'),
+            UnexpectedPythonProcessError=module.UnexpectedPythonProcessError)
+    # The frozen source catalog retains original addresses; production's
+    # verified CAS resolver reads the corresponding immutable NAS bytes.
+    # Resolve those actual provider reads before entering the original offline
+    # worker. This is a read-only transport, never an output redirection.
+    original_resolver=central.resolve_evidence
+    resolved={}
+    def key(ref,workspace):
+        return str((Path(workspace)/ref['path']).absolute()).casefold(),ref['sha256']
+    def capture(ref,workspace):
+        path=original_resolver(ref,workspace)
+        actual=reference(path)
+        assert actual['sha256']==ref['sha256']
+        if 'bytes' in ref:
+            assert actual['bytes']==ref['bytes']
+        resolved[key(ref,workspace)]=actual
+        return path
+    def frozen_reader(ref,workspace):
+        if os.environ.get('QR_STORAGE_BACKEND')!='offline':
+            return capture(ref,workspace)
+        value=resolved.get(key(ref,workspace))
+        assert value is not None,'offline provider requested an undeclared immutable input'
+        assert reference(value['path'])==value
+        return Path(value['path'])
+    with patch.object(StageContext,'module',guarded_module),fixture_stage_gate_boundary(root), \
+         context.import_paths(stage.get('python_paths',())),central.read_evidence_operation(),Snapshot.reuse_scope():
+        guard=context.module('guard')
+        guard.configure_inspected_receipt(q['guard_receipt_ref'])
+        guard.no_financial_process()
+        with patch.object(central,'resolve_evidence',capture):
+            for item in q['items']:
+                cell=next(row for row in frozen['cells'] if row['item']==item)
+                for job_ref in cell['pool_inventory']['jobs'].values():
+                    job=read(job_ref)
+                    warm=deepcopy(job['request'])
+                    warm.update(runtime=runtime_identity(),environment=environment_identity(),account_cache=None)
+                    warm['mandate'].update(purpose='engineering_fixture',account_cache=None)
+                    prepared=prepare(job['provider'],warm,Path.cwd())
+                    choice=job['selection']
+                    if choice is not None:
+                        frame,details=prepared['adapter'].targets(choice['key'],choice['direction'])
+                        prepared['adapter'].preflight(frame,details)
+                        from quant_research.continuity.provider_pool import _selected_original_implementation_check
+                        details=_selected_original_implementation_check(prepared,job,frame,details)
+                        from quant_research.runner import account_identity
+                        from quant_research.adapters.storage import json_value
+                        for scenario in job['scenarios']:
+                            actual=json_value(account_identity(prepared['adapter'],frame,details,
+                                cost=scenario['cost'],delay=scenario['delay'],withdrawal=scenario['withdrawal']))
+                            assert actual==scenario['expected_identity']
+        write_json(root/'verified-immutable-offline-inputs.json',dict(
+            schema='Root_verified_original_address_to_NAS_bytes_v1',author='/root',
+            inputs=[dict(original_path=k[0],sha256=k[1],resolved_ref=v) for k,v in resolved.items()],
+            financial_source_identity_changed=False,production_writes=0))
+        with patch.object(central,'resolve_evidence',frozen_reader):
+            result=context.callable()(context,request)
+    assert result['financial_replays'] == result['PUBLIC_calls'] == result['production_Gate_mutations'] == 0
+    delivery_request=dict(author='/root',actual_owner_PID=__import__('os').getpid(),
+        guard_receipt_ref=q['guard_receipt_ref'],cases=cases,output_root=str(root/'original-delivery-stage'))
+    write_json(root/'delivery-request.json',delivery_request)
+    delivery_config=deepcopy(config)
+    delivery_stage=delivery_config['cells'][0]['stages'][0]
+    delivery_stage.update(request_ref=reference(root/'delivery-request.json'),
+        function_ref=dict(module=period_aer.__name__,function='validate_saved_delivery',stage_version=period_aer.STAGE_VERSION))
+    write_json(root/'delivery-spec.json',delivery_config)
+    delivery_context=StageContext(delivery_config,delivery_config['cells'][0],delivery_stage)
+    with patch.object(StageContext,'module',guarded_module),fixture_stage_gate_boundary(root), \
+         delivery_context.import_paths(delivery_stage.get('python_paths',())),central.read_evidence_operation():
+        delivery_result=delivery_context.callable()(delivery_context,delivery_request)
+    assert delivery_result['status']=='passed' and delivery_result['full_NI_audit_and_financial_review_exact']
+    write_json(root/'result.json',dict(status='passed_existing_original_saved_worker_stage',
+        original_result_ref=reference(root/'original-worker-stage/result.json'),
+        saved_delivery_result_ref=reference(root/'original-delivery-stage/result.json'),
+        candidate_groups=sorted({row['model_key'] for row in result['results']}),
+        cases=q['items'],production_writes=0,financial_replays=0,binding_installed=False))
+    print('existing original cached-worker stage passed; no production binding installed',flush=True)
 
 
 def precheck_original_lot_predicate(cell, campaign, folder, numeric_ref):
@@ -307,6 +507,10 @@ def main(path):
     from quant_research.continuity.models import period_aer, period_aer_batch, period_aer_source
     from quant_research.continuity.provider_binding import require_binding
     q = read_json(path)
+    if q.get('mode') == 'restore_current_binding':
+        return restore_current_binding(q)
+    if q.get('mode') == 'qualify_current_binding_runtime':
+        return qualify_current_binding_runtime(q)
     if q.get('mode') == 'qualify_repair':
         return qualify_repair(q)
     assert q['author'] == '/root' and q['mode'] in ('compute', 'publish')

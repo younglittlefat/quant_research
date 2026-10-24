@@ -26,7 +26,7 @@ def main(input_path):
     from round13_fixture_storage import NASFixtureStore, NASFixtureLedger, fixture_session_loader
     q = read_json(input_path)
     assert q['author'] == '/root' and q['mode'] == 'fixture'
-    assert q['maximum_new_accounts'] == 1 and q['financial_scope'] == 'frozen_actual_Base_only'
+    assert q['maximum_new_accounts'] in (0,1) and q['financial_scope'] == 'frozen_actual_Base_only'
     out = nas_output(q['output_root'])
     private = nas_output(q['private_fixture_root'])
     assert '\\tests\\' in str(out).lower() and out.is_relative_to(private) and not out.exists()
@@ -45,14 +45,41 @@ def main(input_path):
     with ctx.import_paths(ctx.stage.get('python_paths', ())), read_evidence_operation(), \
          authorized_batch(q['policy_ref'], out/'reference-flow', defer_M_deliveries=True, lane=u.LANE):
         status, body, before = u.point(production)
-        assert not body.get('pending') and not status['state']['lease'] and status['state']['active_version'] == 192
-        assert status['state']['versions'][192]['runtime'] == runtime_identity()
+        source=q.get('Source',192)
+        assert not body.get('pending') and not status['state']['lease'] and status['state']['active_version'] == source
+        assert status['state']['versions'][source]['runtime'] == runtime_identity()
         frozen = read(q['batch_preparation_ref'])
         assert frozen['binding_ref'] == body['provider_execution_ref']
-        assert not {cell['comparison_id'] for cell in frozen['cells']}.intersection(
-            row['comparison_id'] for row in body['comparisons'])
-        pure = read(frozen['Pure_ref'])
-        prepared = period_aer_source.prepare_cell(ctx, production, status, body, pure, q['item'], ctx.ref('selector'))
+        if q.get('registered_saved_input_ref'):
+            from quant_research.continuity.execution import prepare
+            from quant_research.continuity.contracts import environment_identity
+            job=read(q['registered_saved_input_ref'])
+            request=deepcopy(job['request'])
+            request.update(runtime=runtime_identity(),environment=environment_identity())
+            prepared=prepare(job['provider'],request,Path.cwd(),role='deployed')
+            cell=next(row for row in frozen['cells'] if row['item']==q['item'])
+            assert any(row['comparison_id']==cell['comparison_id'] for row in body['comparisons'])
+            expected={}
+            selected_targets={}
+            for target_key,job_ref in cell['pool_inventory']['jobs'].items():
+                selected_job=read(job_ref)
+                frame,receipt=prepared['adapter'].targets(selected_job['selection']['key'],selected_job['selection']['direction'])
+                receipt=provider_pool._selected_original_implementation_check(prepared,selected_job,frame,receipt)
+                selected_targets[target_key]=(frame,receipt)
+            for role,target_key,cost,delay,withdrawal in prepared['adapter'].account_jobs:
+                frame,receipt=selected_targets[target_key]
+                identity=json_value(runner.account_identity(prepared['adapter'],frame,receipt,
+                    cost=cost,delay=delay,withdrawal=withdrawal))
+                expected[role]=dict(account_id=runner.canonical_hash(identity),identity=identity)
+            assert expected==cell['native']
+            prepared['native']=expected
+            prepared['base']=cell['true_Base']
+            prepared['targets']=selected_targets
+        else:
+            assert not {cell['comparison_id'] for cell in frozen['cells']}.intersection(
+                row['comparison_id'] for row in body['comparisons'])
+            pure = read(frozen['Pure_ref'])
+            prepared = period_aer_source.prepare_cell(ctx, production, status, body, pure, q['item'], ctx.ref('selector'))
         adapter = prepared['adapter']
         assert type(adapter).__name__ == 'FiniteC889PeriodAER' and adapter.initial_cash == 50000
         target, details = prepared['targets'][q['Base_target_key']]
@@ -77,6 +104,11 @@ def main(input_path):
             cache.copy_account_from(RunStore(u.CACHE), aid, ni)
         if q.get('reference_account_root'):
             cache.copy_account_from(RunStore(q['reference_account_root']), aid, ni)
+        if q['maximum_new_accounts']==0:
+            cache.load_account(aid,ni,required=True)
+            def no_new_replay(*args,**kwargs):
+                raise AssertionError('zero-new-account representative cannot replay')
+            adapter.replay=no_new_replay
         _, account = runner.execute_account(adapter, cache, events, aid, ni, target, details,
                                             cost=1.0, delay=1, withdrawal=False)
         assert account['audit']['status'] == 'passed'
@@ -122,6 +154,16 @@ def main(input_path):
         receipt = session.validate_representative(receipt_ref, Path.cwd(), adapter=adapter)
         assert receipt['adapter_engine'] == 'FiniteC889PeriodAER' and receipt['account_refs'][0]['reused'] is True
         session.record_validation(ledger, receipt_ref)
+        write_json(out/'seven-steps-ready.json',dict(
+            status='passed_actual_finite_seven_steps_original_binding_barrier_pending',
+            author='/root',Source=source,actual_runtime=runtime_identity(),representative_ref=receipt_ref,
+            account_id=aid,identity_ref=reference(out/'identity.json'),
+            reference_account_root=str(cache.root),reference_manifest_ref=reference(cache.root/'accounts'/aid/'manifest.json'),
+            existing_success_replayed=False,new_engineering_Base_accounts=int(not account['reused']),
+            production_writes=0,all_seven_original_tables_exact=True))
+        if q.get('stop_before_M_binding_barrier'):
+            print('actual finite seven steps passed; original binding barrier remains pending',flush=True)
+            return
         adapter.replay = old_replay
         # Exercise the real original public wrapper, including guard_campaign,
         # representative type, task/history, Source and NAS storage checks.

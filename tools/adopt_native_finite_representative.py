@@ -31,9 +31,16 @@ def main(input_path):
     assert proof['status'] == 'passed_actual_finite_seven_steps_and_original_runner_write_barrier'
     assert proof['original_runner_guard_reached'] is proof['all_seven_original_tables_exact'] is True
     assert proof['actual_runtime'] == downstream['actual_runtime'] == runtime
-    assert downstream['status'] == 'passed_saved_N_and_batch_PUBLIC_all_downstream'
+    assert downstream['status'] in ('passed_saved_N_and_batch_PUBLIC_all_downstream',
+        'passed_combined_Src_recovery_PUBLIC_and_original_native_closure')
     assert proof['production_writes'] == downstream['production_writes'] == 0
-    assert downstream['all_saved_N_fields_exact'] is True
+    if downstream['status']=='passed_saved_N_and_batch_PUBLIC_all_downstream':
+        assert downstream['all_saved_N_fields_exact'] is True
+    else:
+        migration=read(q['saved_N_full_fields_proof_ref'])
+        assert migration['all_fields_exact'] and migration['production_writes']==migration['financial_replays']==0
+        assert migration['candidate_ref']==downstream['batch_entry_ref'] and migration['N_core_ref']==downstream['N_entry_ref']
+        assert downstream['original_first10_terminal'] and downstream['actual_common_src_entry_exercised']
     config = read(q['context_spec_ref'])
     ctx = StageContext(config, config['cells'][0], config['cells'][0]['stages'][0])
     guard = ctx.module('guard')
@@ -46,17 +53,34 @@ def main(input_path):
     with ctx.import_paths(ctx.stage.get('python_paths', ())), read_evidence_operation(), \
          authorized_batch(q['policy_ref'], out/'flow', defer_M_deliveries=True, lane=u.LANE):
         status, body, checkpoint = u.point(ledger)
-        assert status['state']['active_version'] == q['Source'] == 192
+        assert status['state']['active_version'] == q['Source']
         assert status['sha256'] == q['expected_head'] and status['sequence'] == q['expected_sequence']
-        assert status['state']['versions'][192]['runtime'] == runtime
+        assert status['state']['versions'][q['Source']]['runtime'] == runtime
         assert not body.get('pending') and not status['state']['lease']
         frozen = read(q['batch_preparation_ref'])
         assert body['provider_execution_ref'] == frozen['binding_ref']
         write_json(out/'before-body.json', body, compact=True)
         for row in read(q['financial_source_check_ref'])['files']:
             assert reference(row['path'])['sha256'] == row['baseline_sha256']
-        pure = read(frozen['Pure_ref'])
-        prepared = period_aer_source.prepare_cell(ctx, ledger, status, body, pure, q['item'], ctx.ref('selector'))
+        if q.get('registered_saved_input_ref'):
+            from copy import deepcopy
+            from quant_research.continuity.execution import prepare
+            from quant_research.continuity.contracts import environment_identity
+            from quant_research.continuity.provider_pool import _selected_original_implementation_check
+            job=read(q['registered_saved_input_ref'])
+            request=deepcopy(job['request'])
+            request.update(runtime=runtime,environment=environment_identity())
+            prepared=prepare(job['provider'],request,Path.cwd(),role='deployed')
+            cell=next(row for row in frozen['cells'] if row['item']==q['item'])
+            assert any(row['comparison_id']==cell['comparison_id'] for row in body['comparisons'])
+            selected=read(cell['pool_inventory']['jobs'][q['Base_target_key']])
+            target,details=prepared['adapter'].targets(selected['selection']['key'],selected['selection']['direction'])
+            details=_selected_original_implementation_check(prepared,selected,target,details)
+            prepared['targets']={q['Base_target_key']:(target,details)}
+            prepared['base']=cell['true_Base']
+        else:
+            pure = read(frozen['Pure_ref'])
+            prepared = period_aer_source.prepare_cell(ctx, ledger, status, body, pure, q['item'], ctx.ref('selector'))
         adapter = prepared['adapter']
         assert type(adapter).__name__ == 'FiniteC889PeriodAER'
         targets, details = prepared['targets'][q['Base_target_key']]
@@ -89,7 +113,7 @@ def main(input_path):
     # API; the production campaign must reuse it rather than recompute its NI.
     RunStore(u.CACHE).copy_account_from(source, aid, ni)
     write_json(out/'seven-steps-ready.json', dict(representative_ref=receipt_ref, account_id=aid,
-        exact_successful_account_published_to_cache=True, new_accounts=0, Source=192))
+        exact_successful_account_published_to_cache=True, new_accounts=0, Source=q['Source']))
     tick = time.perf_counter()
     session.record_validation(ledger, receipt_ref)
     recording_seconds = time.perf_counter()-tick
@@ -98,7 +122,7 @@ def main(input_path):
     changed = [key for key in set(body)|set(after) if body.get(key) != after.get(key)]
     assert changed == ['validation_ref'] or set(changed) == {'validation_ref'}
     write_json(out/'result.json', dict(status='passed_actual_finite_representative_production_adoption',
-        Source=192, author='/root', actual_runtime=runtime, representative_ref=receipt_ref,
+        Source=q['Source'], author='/root', actual_runtime=runtime, representative_ref=receipt_ref,
         account_id=aid, original_successful_account_replayed=False, financial_calls=0, new_closed=0,
         changed_session_fields=changed, before_checkpoint=checkpoint, after_checkpoint=after_cp,
         original_record_validation_seconds=recording_seconds, wall_seconds=time.perf_counter()-started))

@@ -31,6 +31,23 @@ def read(ref):
     return read_json(pinned(ref))
 
 
+def preload_original_aer(financial_source_check_ref):
+    """Load the declared live economic module before frozen factories import it.
+
+    provider_dependencies already reuses an imported module only when its
+    bytes match the frozen declaration. Preloading preserves the original
+    strict function-object check; it does not replace or project any method.
+    """
+    from quant_research.lanes import aer_actual
+    actual=reference(aer_actual.__file__)
+    rows=[row for row in read(financial_source_check_ref)['files']
+        if Path(row['path']).resolve()==Path(aer_actual.__file__).resolve()]
+    assert len(rows)==1 and actual['sha256']==rows[0]['baseline_sha256']
+    assert Path(aer_actual.__file__).resolve().is_relative_to(Path.cwd()/'src')
+    return dict(status='passed_original_live_AER_module_preload',module_ref=actual,
+        gate_weakened=False,financial_code_changed=False)
+
+
 def check_code_boundary(policy_ref, workspace):
     """Reject late C1/C2/C3 regressions before constructing a writer or gate."""
     policy = read(policy_ref)
@@ -70,6 +87,161 @@ def check_code_boundary(policy_ref, workspace):
     return dict(status='passed_Round13_code_boundary', literal_counts=counts, policy_ref=policy_ref)
 
 
+def restore_binding_input(q, ledger, root, check_guard):
+    """Assemble runtime-only inputs for the unchanged original v3/recover APIs.
+
+    Terminal failed comparisons remain STOP and are not made dispatchable by
+    this metadata association. Their original jobs and financial bytes stay
+    frozen, just as completed jobs do. New comparisons use the current runtime.
+    """
+    from quant_research.adapters.performance_gate import DispatchBlocked
+    from quant_research.continuity import session, provider_binding
+    from quant_research.continuity.contracts import runtime_identity
+    from quant_research.core.experiment import canonical_hash
+    runtime=runtime_identity()
+    frozen=read(q['preparation_ref'])
+    worker=read(q['saved_worker_validation_ref'])
+    delivery=read(q['saved_delivery_validation_ref'])
+    assert worker['status']=='passed_saved_original_worker_runtime' and worker['current_runtime']==runtime
+    assert worker['financial_replays']==worker['PUBLIC_calls']==worker['production_Gate_mutations']==0
+    assert delivery['status']=='passed' and delivery['full_NI_audit_and_financial_review_exact']
+    status=ledger.status()
+    with session.readonly_session_reads():
+        body,_,revision=session.load_session(ledger,state=status['state'],materialize_accounts=False)
+    assert body['provider_execution_ref']==frozen['binding_ref']
+    assert status['state']['active_version']==q['Source']
+    assert status['state']['versions'][q['Source']]['runtime']==runtime
+    assert not body.get('pending') and not status['state'].get('lease')
+    old,pool,jobs=provider_binding.load_binding(frozen['binding_ref'],Path.cwd(),lane=body['lane'])
+    assert pool.core['runtime']!=runtime
+    def save(name,value):
+        path=root/name
+        assert not path.exists()
+        write_json(path,value)
+        return reference(path)
+    save('before-compact-body.json',body)
+    core={**deepcopy(pool.core),'runtime':runtime}
+    assert {k:v for k,v in core.items() if k!='runtime'}=={k:v for k,v in pool.core.items() if k!='runtime'}
+    core_ref=save('core.json',core)
+    groups={}
+    for name,group in [*pool.envelope['groups'].items(),('delivery',old['closure_group'])]:
+        acceptance=deepcopy(read(group['acceptance_ref']))
+        acceptance.update(entry_version=core_ref['sha256'],current_Source_version=q['Source'],
+            saved_worker_validation_ref=q['saved_worker_validation_ref'],
+            saved_delivery_validation_ref=q['saved_delivery_validation_ref'],
+            scope='Original cached worker and saved review exact; runtime-only original recovery. No old STOP is waived.')
+        groups[name]={**group,'acceptance_ref':save(name+'-acceptance.json',acceptance)}
+    profile={**deepcopy(pool.envelope),'execution_ref':core_ref,
+        'output_root':str(root/'workers'),'groups':{k:v for k,v in groups.items() if k!='delivery'}}
+    profile_ref=save('profile.json',profile)
+    closure={**groups['delivery'],'entry_version':core_ref['sha256'],'output_root':str(root/'deliveries')}
+    binding={**old,'profile_ref':profile_ref,'closure_group':closure}
+    binding_ref=save('binding.json',binding)
+    change_ref=save('change.json',dict(author='/root',schema='Root_original_v3_runtime_only_input_v1',
+        previous_binding_ref=frozen['binding_ref'],next_binding_ref=binding_ref,
+        technical_result_ref=q['technical_result_ref'],saved_worker_validation_ref=q['saved_worker_validation_ref'],
+        saved_delivery_validation_ref=q['saved_delivery_validation_ref'],
+        old_jobs_unchanged=True,financial_replays=0,old_blocked_remain_blocked=True))
+    transitions=[]
+    for name,group in groups.items():
+        gate=pool.gate
+        folder=gate._folder(group['lane'],group['comparable_key'])
+        state=gate._load(folder)['state']
+        assert not state['pending'] and state['block'] is None
+        samples=([dict(wall_seconds=delivery['wall_seconds'],evidence_ref=q['saved_delivery_validation_ref'])]
+            if name=='delivery' else [dict(wall_seconds=row['wall_seconds'],evidence_ref=row['worker_result']['clock_ref'])
+                for row in worker['results'] if row['model_key']==name])
+        assert samples
+        check_guard()
+        try:
+            gate.reserve(group['lane'],group['comparable_key'],'runtime-only-input-'+name,core_ref['sha256'],
+                cell_id='runtime-only-input-'+name,pilot=True,max_inflight=closure['max_inflight'] if name=='delivery' else core['max_workers'])
+        except DispatchBlocked as error:
+            assert str(error)=='entry_version_drift'
+        else:
+            raise AssertionError('original version drift STOP was not reached')
+        before={}
+        for filename,field in (('state.json','before_state_ref'),('events.jsonl','before_events_ref'),('completed.jsonl','before_index_ref')):
+            target=root/(name+'-before-'+filename)
+            with target.open('xb') as stream:
+                stream.write((folder/filename).read_bytes())
+            before[field]=reference(target)
+        blocked=gate._load(folder)['state']
+        common=dict(lane=group['lane'],comparable_key=group['comparable_key'],
+            stage='research_delivery' if name=='delivery' else group['stage'],block_id=blocked['block']['id'],
+            old_entry_version=pool.entry_version,new_entry_version=core_ref['sha256'])
+        repair_ref=save(name+'-repair.json',dict(schema='performance_gate_repair_v1',**common,
+            repair_id='runtime-only-'+core_ref['sha256'][:12]+'-'+name,change_ref=change_ref,new_acceptance_ref=group['acceptance_ref']))
+        sample_refs=[]
+        for i,sample in enumerate(samples):
+            sid='runtime-only-'+name+'-'+str(i)
+            evidence=save(name+'-sample-'+str(i)+'.json',dict(schema='performance_gate_validation_sample_v1',
+                lane=group['lane'],comparable_key=group['comparable_key'],stage=common['stage'],
+                entry_version=core_ref['sha256'],sample_id=sid,wall_seconds=sample['wall_seconds'],status='completed',
+                correctness_passed=True,observation_complete=True,measured_evidence_ref=sample['evidence_ref'],normal_dispatch_sample=False))
+            sample_refs.append(dict(sample_id=sid,wall_seconds=sample['wall_seconds'],evidence_ref=evidence))
+        validation_ref=save(name+'-validation.json',dict(schema='performance_gate_validation_v1',**common,
+            repair_ref=repair_ref,correctness_passed=True,observation_complete=True,limited_validation=True,
+            performance_recovered=True,bounded_pilot_only=blocked['baseline'] is None,samples=sample_refs))
+        decision=gate.recover(group['lane'],group['comparable_key'],repair_ref=repair_ref,validation_ref=validation_ref)
+        assert decision['allowed'] and not decision['pending_count']
+        transitions.append(dict(comparable_key=group['comparable_key'],**before,transition_ref=validation_ref))
+    registered={row['comparison_id']:row for row in body['comparisons']}
+    cells={cell['comparison_id']:cell for cell in frozen['cells']}
+    assert set(jobs['comparisons'])==set(cells)
+    links,carried,resumes=[],{},{}
+    for cid,entry in jobs['comparisons'].items():
+        cell=cells[cid]
+        link=dict(old_comparison_id=cid,new_comparison_id=cid,old_plan_ref=cell['plan_ref'],new_plan_ref=cell['plan_ref'],failure_ref=None)
+        if cid in registered:
+            spec=registered[cid]
+            completed=[row for row in body['deliveries'] if row.get('comparison_id')==cid and row['status']=='completed' and row.get('economic_review_ref')]
+            if completed:
+                assert len(completed)==1
+                carried[cid]=save(cell['item']+'-completed-carry.json',dict(schema='native_completed_binding_carry_v1',author='/root',
+                    old_binding_ref=frozen['binding_ref'],new_binding_ref=binding_ref,comparison_id=cid,
+                    workload_ref=spec['workload_ref'],delivery=completed[0]))
+            else:
+                stopped=[row for row in body['deliveries'] if row.get('comparison_id')==cid and row['status']=='blocked']
+                assert len(stopped)==1
+                original=read(stopped[0]['result_ref'])
+                assert original['status'] in ('STOP','blocked') and original['delivery_comparison_id']==cid
+                link['failure_ref']=save(cell['item']+'-closed-workload-failure.json',dict(
+                    schema='Root_original_blocked_workload_association_v1',author='/root',status='blocked',
+                    delivery_comparison_id=cid,workload_ref=spec['workload_ref'],original_delivery=stopped[0],
+                    original_failure_ref=stopped[0]['result_ref'],financial_gate_waiver=False,automatic_retry=False))
+                resumes[cid]=save(cell['item']+'-retained-saved-M-association.json',dict(
+                    schema='Root_terminal_saved_M_binding_association_v1',author='/root',status='blocked',
+                    original_comparison_id=cid,comparison_id=cid,original_binding_ref=frozen['binding_ref'],
+                    repaired_binding_ref=binding_ref,original_jobs=entry,original_failure_ref=stopped[0]['result_ref'],
+                    original_M_result_ref=original.get('original_production_M_result_ref'),
+                    dispatchable=False,boundary='Terminal preservation only; original full saved-resume checks still required for any future dispatch.'))
+        links.append(link)
+    packet_ref=save('provider-execution-repair.json',dict(schema='native_provider_execution_repair_v3',author='/root',
+        previous_binding_ref=frozen['binding_ref'],next_binding_ref=binding_ref,
+        reason='Runtime-only transport recovery; terminal successes and terminal ADV STOPs preserved; no financial or scientific change.',
+        change_ref=change_ref,gate_transitions=transitions,comparison_links=links,resume_refs=resumes,
+        completed_carry_refs=carried,unsubmitted_repair_refs={}))
+    provider_binding.repair_binding(frozen['binding_ref'],binding_ref,body,status['state'],Path.cwd(),packet_ref)
+    check_guard()
+    session.prepare_session(ledger,run_id=body['run_id'],resume=True,
+        provider_execution_ref=binding_ref,provider_execution_repair_ref=packet_ref)
+    with session.readonly_session_reads():
+        after,_,after_revision=session.load_session(ledger,state=status['state'],materialize_accounts=False)
+    assert after['comparisons']==body['comparisons'] and after['deliveries']==body['deliveries']
+    assert ledger.status()==status
+    provider_binding.require_binding(after,ledger.mandate(status['state']),Path.cwd(),dispatch=True)
+    session.require_session(ledger,status['state'])
+    prepared={**frozen,'runtime':runtime,'binding_ref':binding_ref,'previous_binding_ref':frozen['binding_ref'],
+        'stage_profiles':read(q['stage_profiles_ref']),'original_preparation_ref':q['preparation_ref'],
+        'runtime_repair_ref':packet_ref}
+    prepared_ref=save('preparation.json',prepared)
+    return dict(status='passed_original_v3_runtime_binding_and_readers',binding_ref=binding_ref,
+        preparation_ref=prepared_ref,packet_ref=packet_ref,before_revision=revision,after_revision=after_revision,
+        completed_carried=len(carried),blocked_retained=len(resumes),old_jobs_unchanged=True,
+        financial_calls=0,Source_changes=0,actual_runtime=runtime)
+
+
 def main(path):
     from quant_research import runner
     from quant_research.adapters.central import CentralStore, read_evidence_operation
@@ -80,9 +252,10 @@ def main(path):
     from quant_research.core.experiment import canonical_hash
     q = read_json(path)
     assert q['author'] == '/root' and q['schema'] == 'Root_native_AER_batch_owner_v1'
-    assert q['mode'] in ('prepare_compute', 'resume_compute', 'technical_continue', 'recover_saved', 'publish')
+    assert q['mode'] in ('prepare_compute', 'resume_compute', 'technical_continue', 'recover_saved', 'publish', 'restore_binding')
     assert q['maximum_cells'] == 10 and q['subagents'] == 0 and q['max_workers'] == 3
     boundary = check_code_boundary(q['code_boundary_policy_ref'], Path.cwd())
+    import_preflight=preload_original_aer(read(q['code_boundary_policy_ref'])['financial_source_check_ref'])
     root = nas_output(q['output_root'])
     assert '\\tests\\' not in str(root).lower()
     root.mkdir(parents=True, exist_ok=q['mode'] in ('resume_compute', 'publish'))
@@ -90,6 +263,7 @@ def main(path):
     (root/(q['mode']+'-executed-owner.py')).write_bytes(Path(__file__).read_bytes())
     write_json(root/(q['mode']+'-input-ref.json'), reference(path))
     write_json(root/'code-boundary-preflight.json', boundary)
+    write_json(root/'original-economic-import-preflight.json',import_preflight)
     template = read(q['context_template_ref'])
     store = CentralStore()
     ledger = MySQLResearchLedger('adaptive_etf_rotation', workspace=Path.cwd(), store=store)
@@ -142,6 +316,17 @@ def main(path):
         guard.no_financial_process()
         identity = dict(code_identity=runner.code_identity(), runtime_identity=runtime_identity(), environment_identity=environment_identity())
         identity_ref = save(q['mode']+'-identity.json', identity)
+        if q['mode']=='restore_binding':
+            proof=read(q['fixture_binding_proof_ref'])
+            assert proof['status']=='passed_original_v3_runtime_binding_and_readers'
+            assert proof['actual_runtime']==identity['runtime_identity'] and proof['production_writes']==0
+            assert proof['original_runner_guard_reached'] and proof['saved_N_PUBLIC_downstream_passed']
+            for row in read(read(q['code_boundary_policy_ref'])['financial_source_check_ref'])['files']:
+                assert reference(row['path'])['sha256']==row['baseline_sha256']
+            with read_evidence_operation(),ledger.store.batch_connections():
+                result=restore_binding_input(q,ledger,root,guard.no_financial_process)
+            save('result.json',result)
+            return
         if q['mode'] == 'technical_continue':
             # Root input assembly only. The original Src stage remains the
             # sole implementation of cached validation and central revision.
