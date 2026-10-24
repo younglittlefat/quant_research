@@ -294,3 +294,8 @@ Root完成实际经济复核与批签名后，自动执行原PUBLIC登记、归�
 用户答复“授权此项兼容修复及受限验证参考（推荐）”。范围仅为原冻结ETF执行模型的整数请求、买入整手实际成交、拆分后持仓范围内卖出规则，修复旧N把所有请求与成交都要求100股倍数的兼容问题。成功M、38金融源码SHA、账户NI及账表、资金/经济/科学规则、门槛/基准/计数和历史原件保持。先迁src，保存格全字段exact、分级计时、有限验证、recover及原技术续接后才采用；当前NAS草稿不构成生产采用。
 
 无零股保存格仍以当前v4为A；仅受此问题影响且v4无成功输出的保存格，允许冻结历史v5 numeric函数作全字段exact参考，原v4 STOP保留。该定点授权不放宽ADV有限值及0—1%参与率检查、不豁免其他来源/PIT、资金或科学字段，不允许把夹具闭合计入正式进度。申请实测范围为7份保存M中的3格，不外推剩余全体。原授权及改前文档见NAS native-batch10-continuous-20261024/user-N-split-odd-lot-authorization.json、round13-before-N-lot-authorization.md；具体申请见reports/round13-production-integration-20261021/N-split-odd-lot-compatibility-proposal.md。
+## 27. 2026-10-24 用户定点授权：当前3实例及有条件写前交接
+
+用户同意仅对已实际核验的当前外部实例37628、54168、44048，按原guard31 schema新建固定tuple回执，并仅在PUBLIC尚未开始时结束等待owner、保全原件、从PUBLIC续接。各实例必须同时匹配PID、父PID、创建时间、解释器路径和命令SHA；不授权未来实例、重启/新子进程、祖先泛化，不终止外部进程，不改守卫代码、38金融SHA、经济/科学规则、门/基准/计数/历史或路径身份，不重算M/N。
+
+实际安全复核时，原owner5456已经等到外部实例自然退出，原守卫自行恢复并创建PUBLIC目录。因此授权的交接前提不成立，未结束owner、未建立或采用新有效回执，旧回执与所有原件未改；原进程继续登记、归档和下游读取。此次授权不移用于其他进程。完整CIM、父进程、入口SHA、草拟未采用回执与条件未实施记录直存NAS native-batch10-continuous-20261024/current-external-three-instance-inspection-20261024；原申请见reports/round13-production-integration-20261021/current-external-three-instance-guard-proposal.md。

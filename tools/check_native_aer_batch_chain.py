@@ -153,8 +153,20 @@ def main(path):
                 compute_observation_root=str(flow_root), guard_receipt_ref=q['guard_receipt_ref'],
                 batch_tag='engineering-full-original-runner', output_root=str(out/'PUBLIC'))
             public_ctx = context('publish_batch', request, 'PUBLIC')
+            computed = read(q['M_N_result_ref'])
+            frozen = read(q['preparation_ref'])
+            complete_items = {row['item'] for row in computed['records']}
+            blocked_items = {row['item'] for row in computed['failures']}
+            assert not complete_items.intersection(blocked_items)
+            assert complete_items.union(blocked_items) == {row['item'] for row in frozen['cells']}
+            assert len(complete_items) == len(computed['records'])
+            assert len(blocked_items) == len(computed['failures'])
+            assert complete_items, 'No successful N: preserve STOPs without a PUBLIC call'
             tick = time.perf_counter()
             value = public_ctx.callable()(public_ctx, request)
+            assert value['closed'] == len(complete_items)
+            assert value['exceptions'] == len(blocked_items)
+            assert {row['item'] for row in value['bindings']} == complete_items
             from quant_research.continuity.delivery import inspect_comparison, verify_review
             with session.readonly_session_reads():
                 body, _, _ = session.load_session(ledger, materialize_accounts=False)
@@ -165,8 +177,20 @@ def main(path):
                     observed, eligible, _ = inspect_comparison(actual, selected, ledger.status()['state'], Path.cwd())
                     assert eligible and observed['complete'] and not observed['errors']
                     verify_review(row['review_ref'], actual, observed, Path.cwd())
+                accepted = read(value['accepted_deliveries_ref'])['rows']
+                for failure in computed['failures']:
+                    original = read(failure['failure_ref'])
+                    cid = original['delivery_comparison_id']
+                    blocked = [row for row in accepted if row.get('comparison_id') == cid
+                        and row.get('status') == 'blocked']
+                    assert len(blocked) == 1 and blocked[0]['result_ref'] == failure['failure_ref']
+                    assert blocked[0] in body['deliveries']
             write_json(out/'result.json', dict(status='passed_full_original_runner_N_PUBLIC_and_downstream',
                 private_closed=value['closed'], formal_PUBLIC=0, production_writes=0, financial_replays=0,
+                private_blocked=len(blocked_items), completed_items=sorted(complete_items),
+                blocked_items=sorted(blocked_items), preparation_ref=q['preparation_ref'],
+                original_runner_all_cells_terminal=True, failed_cells_are_not_closed=True,
+                M_N_result_ref=q['M_N_result_ref'],
                 new_production_closed=0, original_record_deliveries_calls=1, archive_readback_calls=1,
                 PUBLIC_seconds=time.perf_counter()-tick, PUBLIC_ref=reference(out/'PUBLIC/result.json'),
                 actual_runtime=runtime_identity(), saved_N_core_ref=reference(period_aer.__file__),

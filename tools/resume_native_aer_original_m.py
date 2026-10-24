@@ -112,6 +112,11 @@ def main(path):
                 assert proof['status']=='passed_full_original_runner_N_PUBLIC_and_downstream'
                 assert proof['production_writes']==proof['new_production_closed']==0
                 assert proof['actual_runtime']==runtime_identity()
+                assert proof['original_runner_all_cells_terminal'] is True
+                assert q['item'] in proof['completed_items'], 'Failed fixture cells remain STOP'
+                private_prepared=read(proof['preparation_ref'])
+                private_cell=next(row for row in private_prepared['cells'] if row['item']==q['item'])
+                assert private_cell['native']==cell['native'] and private_cell['true_Base']==cell['true_Base']
                 isolation=read(proof['readonly_input_recovery_ref'])
                 assert isolation['production_input_directory_creations']==0 and isolation['source_objects_have_no_write_methods']
                 source_root=Path(q['full_original_runner_fixture_ref']['path']).parent/'M-N'/q['item']/'campaign/_accounts'

@@ -39,7 +39,28 @@ def main(path):
     regression = read(q['saved_N_input_regression_ref'])
     assert regression['all_fields_exact'] and regression['candidate_ref'] == reference(saved_N.__file__)
     frozen = read(q['preparation_ref'])
-    assert fixture['private_closed'] == len(frozen['cells']) <= 10
+    assert fixture['original_runner_all_cells_terminal'] is True
+    private = read(fixture['preparation_ref'])
+    private_cells = {row['item']:row for row in private['cells']}
+    cells = {row['item']:row for row in frozen['cells']}
+    completed = set(fixture['completed_items'])
+    blocked = set(fixture['blocked_items'])
+    assert not completed.intersection(blocked) and completed.union(blocked) == set(cells)
+    assert fixture['private_closed'] == len(completed)
+    assert fixture['private_blocked'] == len(blocked)
+    assert set(private_cells) == set(cells) and len(cells) <= 10
+    assert private['cohort'] == frozen['cohort']
+    for item, cell in cells.items():
+        assert private_cells[item]['native'] == cell['native']
+        assert private_cells[item]['true_Base'] == cell['true_Base']
+    selected = set(q['selected_items'])
+    retained_stops = q['retained_production_STOP_refs']
+    assert selected and selected <= completed
+    assert set(retained_stops) == set(cells).difference(selected)
+    for item, stop_ref in retained_stops.items():
+        stop = read(stop_ref)
+        assert stop['item'] == item and stop['delivery_comparison_id'] == cells[item]['comparison_id']
+        assert stop['automatic_retry'] is False and stop['status'] == 'STOP'
     out = nas_output(q['output_root'])
     assert '\\tests\\' not in str(out).lower() and not out.exists()
     out.mkdir(parents=True)
@@ -89,6 +110,11 @@ def main(path):
             item = cell['item']
             folder = out/item
             folder.mkdir()
+            if item in retained_stops:
+                failures.append(dict(item=item, failure_ref=retained_stops[item]))
+                write_json(out/'progress.json', dict(records=records, failures=failures, formal_PUBLIC=0,
+                    closed_cells=0, wall_seconds=time.perf_counter()-began))
+                continue
             try:
                 check_guard()
                 result_path = Path(q['saved_M_output_root'])/item/'campaign/adaptive_etf_rotation/items'/item/'result.json'
