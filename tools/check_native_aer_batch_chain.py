@@ -125,7 +125,7 @@ def main(path):
         require_binding(body, ledger.mandate(state), Path.cwd(), dispatch=True)
         for row in read(q['financial_source_check_ref'])['files']:
             assert reference(row['path'])['sha256'] == row['baseline_sha256']
-        from qualify_native_batch_n_consumer import qualify
+        from qualify_saved_n_read_inputs import qualify
         proof = qualify(context, store, ledger, q, out/'saved-N-input-regression')
         write_json(out/'saved-N-input-regression-ref.json', dict(result_ref=proof))
         first_job = read(next(iter(frozen['cells'][0]['pool_inventory']['jobs'].values())))
