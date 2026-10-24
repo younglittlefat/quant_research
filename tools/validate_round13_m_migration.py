@@ -34,7 +34,12 @@ def run(config_ref):
     from quant_research.lanes import aer_actual
     from quant_research import runner
     from quant_research.adapters import central, performance_gate, storage
-    from quant_research.continuity import central_ledger, provider_pool, session
+    # Load the delivery writer before binding fixture clocks/capabilities. If
+    # first imported inside A, its real clock survives A and gets patched only
+    # in B, making the saved Gate observations incomparable.
+    from quant_research.continuity import (
+        campaign_delivery, central_ledger, provider_binding, provider_pool, session,
+    )
     from quant_research.continuity.contracts import environment_identity, runtime_identity
     from quant_research.continuity.models import period_aer as candidate
 
@@ -244,7 +249,64 @@ def run(config_ref):
                         if is_guard:
                             original_guard = module.no_financial_process
                             def actual_guard():
-                                value = original_guard()
+                                while True:
+                                    try:
+                                        value = original_guard()
+                                        break
+                                    except Exception as error:
+                                        if (type(error).__name__ != 'UnexpectedPythonProcessError' or
+                                                not q.get('Root_manual_fixture_guard_recovery_only_before_funds', False) or
+                                                (run_root/'financial-call-started.json').exists()):
+                                            raise
+                                        # STOP is retained outside the compared producer trees.
+                                        # Only a separately pinned Root instruction can recheck
+                                        # the unchanged guard, with the same PID/CP and no funds.
+                                        assert legacy_utility.point(ledger)[2] == cp
+                                        leaf = output/'guard-recoveries'/(arm+'-'+str(len(guard_recovery_refs)+1))
+                                        leaf.mkdir(parents=True, exist_ok=False)
+                                        stop_ref = save(leaf/'STOP.json', dict(
+                                            status='STOP_before_funds_waiting_for_Root_process_inspection',
+                                            actual_owner_PID=os.getpid(), arm=arm, checkpoint=cp,
+                                            guard_receipt_ref=q['guard_receipt_ref'],
+                                            original_guard_ref=template['dependencies']['guard']['module_ref'],
+                                            original_error_class=type(error).__name__, original_error=str(error),
+                                            observed_UTC=datetime.now(timezone.utc).isoformat(),
+                                            financial_calls=0, production_writes=0, automatic_retry=False))
+                                        print(json.dumps(dict(STOP_FOR_Root_fixture_guard_recovery=True,
+                                            stop_ref=stop_ref, actual_owner_PID=os.getpid(),
+                                            financial_calls=0, automatic_retry=False)), flush=True)
+                                        wait = time.perf_counter()
+                                        incoming = json.loads(original_input())
+                                        root_wait.append(time.perf_counter()-wait)
+                                        assert set(incoming) == {'Root_fixture_guard_recovery_ref'}
+                                        authority_ref = incoming['Root_fixture_guard_recovery_ref']
+                                        assert Path(authority_ref['path']).resolve().is_relative_to(output.resolve())
+                                        authority = read(authority_ref)
+                                        preflight_ref = authority['process_preflight_ref']
+                                        preflight = read(preflight_ref)
+                                        assert preflight['passed'] is True and preflight['unknown_count'] == 0
+                                        assert preflight['owner_PID'] == os.getpid()
+                                        assert preflight['receipt_ref'] == q['guard_receipt_ref']
+                                        assert preflight['guard_modified'] is False
+                                        preflight_age = (datetime.now(timezone.utc)-datetime.fromisoformat(
+                                            preflight['observed_at'])).total_seconds()
+                                        assert 0 <= preflight_age <= 60, 'Root process reinspection expired'
+                                        assert authority == dict(
+                                            schema='Root_round13_fixture_pre_money_guard_recovery_v1',
+                                            author='/root', actual_owner_PID=os.getpid(), stop_ref=stop_ref,
+                                            checkpoint=cp, guard_receipt_ref=q['guard_receipt_ref'],
+                                            process_preflight_ref=preflight_ref,
+                                            actual_current_process_preflight_passed=True,
+                                            one_recheck_of_unchanged_guard_authorized=True,
+                                            new_process_exceptions_authorized=False, automatic_retry=False,
+                                            production_writes_authorized=False, financial_calls_started=False)
+                                        assert not (run_root/'financial-call-started.json').exists()
+                                        assert legacy_utility.point(ledger)[2] == cp
+                                        guard_recovery_refs.append(save(leaf/'Root-recovery-read.json', dict(
+                                            status='Root_authorized_one_original_guard_recheck_not_success',
+                                            stop_ref=stop_ref, authority_ref=authority_ref,
+                                            actual_owner_PID=os.getpid(), checkpoint_unchanged=True,
+                                            guard_modified=False, new_process_exceptions=0, automatic_retry=False)))
                                 if signature_received and not (run_root/'financial-call-started.json').exists():
                                     age = time.monotonic()-real_context_observed[0]
                                     assert 0 <= age <= 600, 'Real final pre-M fixture CP expired'
@@ -260,6 +322,7 @@ def run(config_ref):
             return description
 
         root_wait = []
+        guard_recovery_refs = []
         signature_received = []
         real_context_observed = []
         real_freshness_checks = []
@@ -317,6 +380,13 @@ def run(config_ref):
             for module in (legacy, candidate):
                 stack.enter_context(patch.object(module, 'datetime', SignatureDateTime))
                 stack.enter_context(patch.object(module, 'time', metadata_clock()))
+            assert provider_binding.datetime is MetadataDateTime
+            assert provider_binding.time is not time
+            assert provider_binding.RunStore is IsolatedRunStore
+            save(output/('writer-clock-preflight-'+arm+'.json'), dict(
+                status='passed', arm=arm, delivery_writer_preloaded=True,
+                producer_metadata_clock_bound=True, output_RunStore_isolated=True,
+                real_guard_unmodified=True, real_CP_freshness_limit_seconds=600))
             bind_fixture_catalog_operation(stack, session, store)
             print(json.dumps(dict(arm=arm, author='/root', scope='fixture only',
                 bootstrap_ref=bootstrap_ref, expected_context=str(run_root/'actual-context-before-Root-money-signature.json'))), flush=True)
@@ -333,6 +403,7 @@ def run(config_ref):
         outputs.append(retained)
         records.append(dict(arm=arm, actual_src_entry=arm == 'B', wall_seconds=elapsed-sum(root_wait),
             external_wall_seconds_including_Root_wait=elapsed, Root_wait_seconds=sum(root_wait),
+            guard_recovery_refs=guard_recovery_refs,
             real_freshness_checks=real_freshness_checks,
             entry_ref=q['legacy_m_ref'] if arm == 'A' else reference(candidate.__file__),
             retained_root=str(retained), result_relative_path='working/saved-M-migration/result.json'))

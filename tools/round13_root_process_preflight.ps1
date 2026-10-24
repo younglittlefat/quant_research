@@ -3,9 +3,13 @@ param(
     [Parameter(Mandatory)][string]$ReceiptPath,
     [Parameter(Mandatory)][string]$ReceiptSha256,
     [Parameter(Mandatory)][long]$ReceiptBytes,
-    [Parameter(Mandatory)][string]$OutputPath
+    [Parameter(Mandatory)][string]$OutputPath,
+    [switch]$BeforeOwnerLaunch
 )
 $ErrorActionPreference = 'Stop'
+if (($BeforeOwnerLaunch -and $OwnerPid -ne 0) -or (-not $BeforeOwnerLaunch -and $OwnerPid -le 0)) {
+    throw 'Before-launch requires owner PID0; before-signature requires an actual positive owner PID'
+}
 $receiptFile = Get-Item -LiteralPath $ReceiptPath
 if ($receiptFile.Length -ne $ReceiptBytes -or
     (Get-FileHash -LiteralPath $ReceiptPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $ReceiptSha256) {
@@ -38,9 +42,11 @@ foreach ($row in $rows) {
         command_line_sha256=$sha; current_owner=$owner; allowed=$allowed; external_test=$isTest}
 }
 $unknown = @($observed | Where-Object {-not $_.allowed})
-$passed = $unknown.Count -eq 0 -and @($observed | Where-Object current_owner).Count -eq 1
+$expectedOwners = if ($BeforeOwnerLaunch) { 0 } else { 1 }
+$passed = $unknown.Count -eq 0 -and @($observed | Where-Object current_owner).Count -eq $expectedOwners
 $proof = [ordered]@{schema='round13_Root_before_signature_exact_process_preflight';author='/root';
     observed_at=(Get-Date -Format o);owner_PID=$OwnerPid;passed=$passed;unknown_count=$unknown.Count;
+    before_owner_launch=[bool]$BeforeOwnerLaunch;
     receipt_ref=@{path=$ReceiptPath;sha256=$ReceiptSha256;bytes=$ReceiptBytes};rows=$observed;
     guard_modified=$false;financial_authority_created=$false;production_writes=0}
 [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null

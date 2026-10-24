@@ -44,10 +44,12 @@ def main():
         expected_head=cp['ledger_sha256'], expected_sequence=cp['ledger_sequence'])
     assert store.revision == cp['session_revision'] and store.body['provider_execution_ref'] == binding['binding_ref']
     status_before, body_before = ledger.status(), deepcopy(store.body)
-    assert status_before['state']['active_version'] == 190
+    source_version = q.get('Source_version', 190)
+    assert status_before['state']['active_version'] == source_version
     identity = dict(code_identity=runner.code_identity(), runtime_identity=runtime_identity(),
                     environment_identity=environment_identity())
-    profiles = read(q['profile_reader_proof_ref'])['profiles']
+    profiles = (q['saved_stage_profile_refs'] if q.get('saved_stage_profile_refs')
+                else read(q['profile_reader_proof_ref'])['profiles'])
     assert set(profiles) == {'saved_numeric', 'saved_economic_PUBLIC'}
     production_gate_refs, gate_map = [], {}
     for profile_ref in profiles.values():
@@ -79,7 +81,9 @@ def main():
 
     bootstrap = deepcopy(read(q['bootstrap_template_ref']))
     identity_ref = save(root/'actual-identity.json', identity)
-    bootstrap.update(actual_owner_PID=os.getpid(), helper_ref=q['legacy_m_ref'],
+    actual_entry_ref = (read(q['src_prepared_spec_ref'])['cells'][0]['stages'][0]['module_ref']
+                        if q.get('src_prepared_spec_ref') else q['legacy_m_ref'])
+    bootstrap.update(actual_owner_PID=os.getpid(), helper_ref=actual_entry_ref,
         utility_ref=q['legacy_utility_ref'], guard_receipt_ref=q['guard_receipt_ref'],
         identity_ref=identity_ref, binding_result_ref=q['binding_result_ref'],
         Pure_ref=binding['Pure_ref'], Root_Pure_adoption_ref=binding['Root_Pure_adoption_ref'],
@@ -88,6 +92,9 @@ def main():
         saved_stage_profile_refs=profiles)
     bootstrap_ref = save(root/'bootstrap.json', bootstrap)
     original_session_loader = session.load_session
+    original_input = __import__('builtins').input
+    signature_probe = q.get('Root_fixture_signature_prewrite_probe', False)
+    callback_reached = []
     original_spec_loader = __import__('importlib.util', fromlist=['spec_from_file_location']).spec_from_file_location
     module = None
 
@@ -123,10 +130,29 @@ def main():
         assert current['comparison_id'] == selected['comparison_id']
         assert current['full_expected_NI'] == {**selected['native'], **selected['true_Base']}
         assert current['financial_calls'] == current['N_calls'] == current['PUBLIC_calls'] == 0
+        if not signature_probe:
+            raise MoneyBarrierReached()
+        print(json.dumps(dict(STOP_FOR_Root_actual_src_M_signature=True,
+            context_ref=context_ref, actual_entry_ref=actual_entry_ref,
+            actual_owner_PID=os.getpid(), actual_account_calls=0)), flush=True)
+        return original_input(prompt)
+
+    def funds_barrier(*args, **kwargs):
+        assert signature_probe and not callback_reached
+        assert args[0].initial_cash == 50000 and len(args[0].account_tables) == 7
+        assert Path(args[1]) == root/'working/original-M/campaign'
+        callback_reached.append(True)
+        save(root/'actual-funds-barrier.json', dict(
+            status='passed_original_src_signature_before_campaign_body',
+            actual_src_entry_ref=actual_entry_ref, actual_owner_PID=os.getpid(),
+            original_signature_branch_completed=True, campaign_body_calls=0,
+            account_calls=0, production_writes=0, automatic_retry=False))
         raise MoneyBarrierReached()
 
     tick = time.perf_counter()
     with ExitStack() as stack:
+        from benchmark_round13_stages import bind_fixture_catalog_operation
+        bind_fixture_catalog_operation(stack, session, store)
         stack.enter_context(patch.object(central, 'CentralStore', lambda **kwargs: store))
         stack.enter_context(patch.object(central_ledger, 'MySQLResearchLedger', ledger_factory))
         stack.enter_context(patch.object(session, 'load_session', fixture_session_loader(original_session_loader, store)))
@@ -134,15 +160,28 @@ def main():
         stack.enter_context(patch.object(provider_pool, 'PerformanceGate', isolated_gate))
         stack.enter_context(patch.object(provider_pool, 'ProviderPool', IsolatedPool))
         stack.enter_context(patch('importlib.util.spec_from_file_location', fixture_spec_loader))
-        stack.enter_context(patch.object(runner, 'run_campaign', side_effect=AssertionError('No money signature supplied')))
+        stack.enter_context(patch.object(runner, 'run_campaign', side_effect=(
+            funds_barrier if signature_probe else AssertionError('No money signature supplied'))))
         stack.enter_context(patch.object(runner, 'execute_account', side_effect=AssertionError('No accounts in M reader probe')))
         stack.enter_context(patch('builtins.input', money_barrier))
         helper = Path(q['legacy_m_ref']['path']).parent
         stack.enter_context(patch.object(sys, 'path', [str(helper), *sys.path]))
         # Load sibling dependencies only after installing their actual path.
-        module = load('_r13_current_unchanged_M_barrier', q['legacy_m_ref']['path'])
+        if q.get('src_prepared_spec_ref'):
+            from quant_research.continuity.models import period_aer as module
+            from validate_round13_dispatch_chain import context
+            template = read(q['src_prepared_spec_ref'])
+            assert not template['parameters'].get('saved_output_identity_refs')
+            assert not template['parameters'].get('saved_output_identity_ref')
+            ctx = context(template, module, 'run_m', bootstrap_ref, store, root/'actual-src-context.json')
+            ctx.module('utility').W = root/'working'
+        else:
+            module = load('_r13_current_unchanged_M_barrier', q['legacy_m_ref']['path'])
         try:
-            module.main(bootstrap_ref)
+            if q.get('src_prepared_spec_ref'):
+                ctx.callable()(ctx, read(bootstrap_ref))
+            else:
+                module.main(bootstrap_ref)
         except MoneyBarrierReached:
             pass
         else:
@@ -151,8 +190,12 @@ def main():
     assert runner.code_identity() == identity['code_identity'] and runtime_identity() == identity['runtime_identity']
     for member in production_gate_refs:
         assert reference(member['path']) == member
+    assert bool(callback_reached) is signature_probe
     save(root/'result.json', dict(status='passed_current_original_M_financial_prewrite_barrier',
-        item=q['item'], Source_version=190, actual_M_entry_ref=q['legacy_m_ref'],
+        item=q['item'], Source_version=source_version, actual_M_entry_ref=actual_entry_ref,
+        actual_src_entry=bool(q.get('src_prepared_spec_ref')),
+        original_src_signature_branch_completed=bool(callback_reached),
+        M_dispatch_callback_attempts=int(bool(callback_reached)), campaign_body_calls=0,
         binding_result_ref=q['binding_result_ref'], context_ref=reference(root/'working'/'original-M'/'actual-context-before-Root-money-signature.json'),
         runtime_identity=runtime_identity(), original_M_reader_executed=True,
         original_checkpoint_and_all_12_role_NI_exact=True,

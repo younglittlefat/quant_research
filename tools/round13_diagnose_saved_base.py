@@ -25,7 +25,8 @@ def run(input_ref):
     root.mkdir(parents=True)
     save(root/'input-reference.json', input_ref)
     technical = read(q['technical_result_ref'])
-    cp = technical['after_checkpoint']
+    cp = (read(q['checkpoint_binding_result_ref'])['checkpoint_after']
+          if q.get('checkpoint_binding_result_ref') else technical['after_checkpoint'])
     store = NASFixtureStore.resume(Path(q['fixture_root'])/'central')
     ledger = NASFixtureLedger.resume(workspace=Path.cwd(), store=store,
         expected_head=cp['ledger_sha256'], expected_sequence=cp['ledger_sequence'])
@@ -43,6 +44,47 @@ def run(input_ref):
     def observe(*a, **k):
         actual, work, aliases = original(*a, **k)
         actual = storage.json_value(actual)
+        contract_ref = None
+        if q.get('derive_distinct_Base_contract_only', False):
+            from quant_research.core.experiment import canonical_hash
+            from quant_research.continuity.contracts import runtime_identity
+            from quant_research.runner import frame_identity
+            actual_ledger, native_adapter, plan, experiment, native = a
+            assert len(work) == 3 and not aliases
+            prepared = next(iter(work.values()))['prepared']
+            assert all(value['prepared'] is prepared for value in work.values())
+            binding = plan['delivery_contract']
+            provider = binding['base_provider']
+            mandate = actual_ledger.mandate(actual_ledger.status()['state'])
+            request = dict(lane=plan['lane'],
+                window=dict(start=binding['sessions'][0], end=binding['sessions'][-1]),
+                execution=mandate['execution'], constraints=mandate['constraints'], mandate=mandate,
+                experiment=experiment.to_dict(), data_refs=provider.get('reference_refs', []),
+                runtime=runtime_identity(), account_cache=mandate['account_cache'])
+            job = dict(schema='provider_pool_job_v1', job_id=q['item']+'_true_Base',
+                cell_id=oracle['candidate_id']+':2024:true_Base', model_key='pending',
+                lane=plan['lane'], provider=provider, provider_sha256=canonical_hash(provider),
+                request=request, selection=None, computation_mode='continuity',
+                scenarios=[dict(name=role, cost=value['cost'], delay=value['delay'],
+                    withdrawal=value['withdrawal'], expected_identity=actual[role]['identity'])
+                    for role, value in work.items()])
+            job['financial_contract_sha256'] = canonical_hash(provider_pool._contract(job))
+            contract = storage.json_value(provider_pool.derive_execution_contract(
+                prepared, job, ['execution_rules']))
+            previous_binding = read(old['binding_ref'])
+            profile = read(previous_binding['profile_ref'])
+            core = read(profile['execution_ref'])
+            contract_ref = save(root/'actual-distinct-Base-contract.json', dict(
+                status='diagnostic_only_not_admitted', execution_contract=contract,
+                proposed_job=job, current_core_ref=profile['execution_ref'],
+                matching_existing_models=[key for key, value in core['approved_models'].items()
+                    if value['execution_contract'] == contract],
+                original_native_NI=storage.json_value(native), actual_Base_NI=actual,
+                actual_Base_targets=frame_identity(prepared['targets']),
+                actual_Base_receipt=frame_identity(prepared['details']['receipt']),
+                account_cache_field_is_execution_storage_only=True,
+                provider_code_and_original_Base_unchanged=True,
+                production_writes=0, financial_calls=0, gate_changes=0))
         diffs = []
         def compare(left, right, path):
             if type(left) is not type(right):
@@ -65,6 +107,7 @@ def run(input_ref):
         captured.append(save(root/'Base-full-NI-diff.json', dict(status='diagnosed_not_adopted',
             item=q['item'], expected=expected, actual=actual, diffs=diffs,
             new_work_roles=list(work), alias_roles=list(aliases),
+            distinct_Base_contract_ref=contract_ref,
             prepared_Base_source=storage.json_value(next(iter(work.values()))['prepared']['adapter'].sources)
                 if work else None, production_writes=0, financial_calls=0)))
         raise BaseCaptured()
@@ -86,8 +129,10 @@ def run(input_ref):
         stack.enter_context(patch.object(campaign_delivery, 'prepare_base', observe))
         with store.batch_connections():
             try:
-                ctx.function('prepare_current_cell')(ledger, before[0], before[1], pure, q['item'],
-                    ctx.ref('selector'), runtime_bridge_ref=q['runtime_bridge_ref'])
+                arguments = (ledger, before[0], before[1], pure, q['item'], ctx.ref('selector'))
+                if q.get('preparation_call_style') == 'src_context':
+                    arguments = (ctx, *arguments)
+                ctx.function('prepare_current_cell')(*arguments, runtime_bridge_ref=q['runtime_bridge_ref'])
             except BaseCaptured:
                 pass
     assert len(captured) == 1 and (ledger.status(), store.body, store.revision) == before

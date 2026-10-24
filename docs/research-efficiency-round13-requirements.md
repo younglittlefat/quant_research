@@ -250,3 +250,8 @@ src 改动攒批；除非阻塞主线，不为单项改动做技术续接。待�
 顺序为AER的M全字段A/B和12NI准入，然后建立period_fire。准入后将R13-3、每五格提交一次、准备阶段细分归因及有界五格流水化试点合并为一次原技术续接；先取得五个正常格，保留原首五基准和计数，再报告实测单格分解及1704个需新M格的工期估计。未实测模型单列未知，不以AER年度9NI速度代替。
 
 129个阻塞格按真实原因分类，列各类格数、原证据及是否需要用户决定；路径和SHA相同但引用顺序不同等差异单列，不自行放行。核查股票58个已闭合格是否受whole dailyBase未准入限制；受影响的格单列限制、保留分母，不报告为无保留闭合或策略合格。原文档已先保全NAS authorized-90-minute-continuation/round13-before-admission-mainline-correction.md。
+## 21. 2026-10-24 用户定点授权：独立 Base 模型准入与第二次协调
+
+用户答复“授权独立 Base 定点准入”。范围仅为只读原准备实际导出的 AER2024_true_Base3_054ad8556b 合同；新增明确授权的模型准入分支，原普通追加和纯 runtime 修复分支保持。旧模型、原门槛/首五基准/成功失败未知计数和历史全部保留，新模型按原规则标定。保存格含非金融字段全字段 exact、分级 A/B、真实 src 准备/签署与全部下游写前屏障、隔离 NAS 夹具中央同一完整链及原技术续接仍为上线硬门；未通过前生产 STOP。不授权字段豁免、通用路径或守卫规则变化。
+
+用户另答复“允许再协调一次 30 分钟”：仅可向现有任务「优化 Lie Detector 仿真器」发送一次协调，请其及子任务在当前测试完成后暂缓新的 Python 验证30分钟；不终止进程、不改守卫、不让其参与回测。此授权尚未发送，待夹具与 A/B 可立即启动再用。授权、改前文档与原提案直存 NAS authorized-90-minute-continuation 下 true-Base-model-admission-user-authorization.json、second-thirty-minute-coordination-user-authorization.json；实现及采用状态单独记录。

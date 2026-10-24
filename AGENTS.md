@@ -2,7 +2,7 @@
 
 本文件只存稳定约束，不追加进度前缀。持续完成原生480定义/3840格；有证据的阻塞格保留分母且不算完成。当前按 [Round13](docs/research-efficiency-round13-requirements.md) 执行 R13-1、R13-2、R13-3，第7节仅允许第11节AER243-01定点引用更正和第18节五格有界流水化试点，其余不做。通用路径＋SHA检查不变，原件保留、原技术续接后追加更正。用户2026-10-22常设授权允许先合并桥修复、N/PUBLIC迁移并一次技术续接，保留成功M；该恢复格不计正常样本。工程测试不构成正式PUBLIC或完成格。当前进度只读 [状态投影](reports/native-period-status.json)，历史见 [归档索引](docs/history/pre-round12.references.json)。
 
-用户明确：不开subagent；Root执行、经济分析及对账，最多3个Python worker，一个main工作区。不要伪造独立审阅，历史Agent材料按原事实保留。Backtesting/imported75延后；原生480定义/3840格及全部原STOP不缩范围。最新执行纠偏以Round13第18节及无冲突的第10—17节为准：闭合格优先，工程先定实测目标和时间上限，连续2小时无闭合或提速则停止该项、诊断后回到主线；README每里程碑一两行及原件引用。
+用户明确：不开subagent；Root执行、经济分析及对账，最多3个Python worker，一个main工作区。不要伪造独立审阅，历史Agent材料按原事实保留。Backtesting/imported75延后；原生480定义/3840格及全部原STOP不缩范围。最新执行纠偏以Round13第20节及无冲突的第10—19节为准。新M准入本身是无其他可做主线时的主线：每2小时诊断并继续，不因原工程2小时或90分钟窗口停止；先AER的M全字段A/B与12NI准入，再建period_fire。其他工程仍先定实测目标和时间上限，不能替代可执行的闭合格。README每里程碑一两行及原件引用；新M阶段每五格更新状态、README并提交。
 
 本工程的当前规则在此维护；中心合同与账本决定实际状态，历史报告不构成新授权。收到一轮或持续lane研究目标时，自动读取 `.agents/skills/continuous-lane-research/SKILL.md`，使用现有research task/continue，无需用户提供命令或候选。
 
