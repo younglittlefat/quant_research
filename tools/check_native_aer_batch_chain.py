@@ -114,6 +114,10 @@ def main(path):
             return
         body, _, _ = session.load_session(ledger, materialize_accounts=False)
         frozen = read(q['preparation_ref'])
+        authority = read(q['Root_original_financial_authority_ref'])
+        assert authority['author'] == '/root' and authority['financial_calls_authorized'] is True
+        assert authority['policy_ref'] == q['policy_ref'] and authority['scientific_promotion'] is False
+        assert authority['preparation_ref'] == q['production_preparation_ref']
         assert body['provider_execution_ref'] == frozen['binding_ref']
         assert frozen['runtime'] == runtime_identity()
         representative = read(body['validation_ref'])
