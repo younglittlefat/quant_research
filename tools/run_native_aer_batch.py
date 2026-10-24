@@ -1,0 +1,245 @@
+"""Root input assembly for the qualified src batch stages; NAS outputs only."""
+import argparse
+from contextlib import ExitStack
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from quant_research.adapters.storage import read_json, write_json
+from quant_research.continuity.cell_pipeline import reference
+from quant_research.continuity.cell_spec import pinned, nas_output
+from quant_research.continuity.stage_context import StageContext
+from quant_research.continuity.batch_policy import authorized_batch
+from quant_research.continuity.process_guard import wait_for_original_guard
+
+
+def read(ref):
+    return read_json(pinned(ref))
+
+
+def main(path):
+    from quant_research import runner
+    from quant_research.adapters.central import CentralStore, read_evidence_operation
+    from quant_research.continuity import session
+    from quant_research.continuity.central_ledger import MySQLResearchLedger
+    from quant_research.continuity.contracts import runtime_identity, environment_identity
+    from quant_research.continuity.models import period_aer, period_aer_batch
+    from quant_research.core.experiment import canonical_hash
+    q = read_json(path)
+    assert q['author'] == '/root' and q['schema'] == 'Root_native_AER_batch_owner_v1'
+    assert q['mode'] in ('prepare_compute', 'publish')
+    assert q['maximum_cells'] == 10 and q['subagents'] == 0 and q['max_workers'] == 3
+    root = nas_output(q['output_root'])
+    assert '\\tests\\' not in str(root).lower()
+    root.mkdir(parents=True, exist_ok=q['mode'] == 'publish')
+    assert not (root/(q['mode']+'-executed-owner.py')).exists()
+    (root/(q['mode']+'-executed-owner.py')).write_bytes(Path(__file__).read_bytes())
+    write_json(root/(q['mode']+'-input-ref.json'), reference(path))
+    template = read(q['context_template_ref'])
+    store = CentralStore()
+    ledger = MySQLResearchLedger('adaptive_etf_rotation', workspace=Path.cwd(), store=store)
+    contexts = {}
+    original_module = StageContext.module
+    def guarded_module(context, name):
+        module = original_module(context, name)
+        if name == 'guard':
+            return SimpleNamespace(configure_inspected_receipt=module.configure_inspected_receipt,
+                no_financial_process=lambda:wait_for_original_guard(module, root/'external-guard-STOPs'),
+                UnexpectedPythonProcessError=module.UnexpectedPythonProcessError)
+        return module
+    def context(module, function, request, tag):
+        folder = root/tag
+        folder.mkdir(exist_ok=False)
+        write_json(folder/'request.json', request)
+        config = deepcopy(template)
+        config['purpose'] = 'research'
+        config['parameters'].update(account_cache=q['account_cache'], numeric_function_bounds=[20,114],
+            account_tables=q['account_tables'])
+        config['dependencies']['selector'] = dict(module_ref=q['selector_ref'], function='prepare')
+        config['dependencies']['numeric'] = dict(module_ref=q['numeric_ref'], function='numeric')
+        config['dependencies']['archive'] = deepcopy(config['dependencies']['technical_archive'])
+        stage = config['cells'][0]['stages'][0]
+        stage.update(module_ref=reference(module.__file__), request_ref=reference(folder/'request.json'),
+            function_ref=dict(module=module.__name__, function=function, stage_version=module.STAGE_VERSION))
+        write_json(folder/'spec.json', config)
+        ctx = StageContext(config, config['cells'][0], stage)
+        contexts[tag] = ctx
+        return ctx
+    stages = []
+    def call(module, function, request, tag):
+        ctx = context(module, function, request, tag)
+        tick = time.perf_counter()
+        with read_evidence_operation():
+            value = ctx.callable()(ctx, request)
+        stages.append(dict(stage=tag, seconds=time.perf_counter()-tick))
+        write_json(root/'stage-clocks.json', stages)
+        return value, ctx
+    def save(name, value):
+        p = root/name
+        assert not p.exists()
+        write_json(p, value)
+        return reference(p)
+    began = time.perf_counter()
+    with patch.object(StageContext, 'module', guarded_module), \
+         authorized_batch(q['policy_ref'], root/'flow', defer_M_deliveries=True, lane='adaptive_etf_rotation'):
+        guard = context(period_aer_batch, 'prepare_contract', dict(author='/root'), q['mode']+'-owner-context').module('guard')
+        guard.configure_inspected_receipt(q['guard_receipt_ref'])
+        guard.no_financial_process()
+        identity = dict(code_identity=runner.code_identity(), runtime_identity=runtime_identity(), environment_identity=environment_identity())
+        identity_ref = save(q['mode']+'-identity.json', identity)
+        if q['mode'] == 'publish':
+            request = dict(author='/root', policy_ref=q['policy_ref'], M_N_result_ref=q['M_N_result_ref'],
+                Root_batch_review_authority_ref=q['Root_batch_review_authority_ref'],
+                compute_observation_root=str(root/'flow'), guard_receipt_ref=q['guard_receipt_ref'],
+                batch_tag=q['batch_tag'], output_root=str(root/'PUBLIC'))
+            result, _ = call(period_aer_batch, 'publish_batch', request, 'PUBLIC-dispatch')
+            save('batch-closed.json', dict(result=result, wall_seconds_this_owner=time.perf_counter()-began,
+                stages=stages, batch_tag=q['batch_tag']))
+            return
+        assert not subprocess.check_output(['git','status','--porcelain'], text=True).strip(), 'commit the qualified milestone first'
+        for key in ('saved_chain_ref', 'frontier_ref'):
+            proof = read(q[key])
+            assert proof['production_writes'] == proof['financial_calls'] == 0
+            assert proof['status'].startswith('passed_')
+        saved = read(q['saved_chain_ref'])
+        assert saved['numeric_ref'] == q['numeric_ref'] and saved['actual_runtime'] == identity['runtime_identity']
+        assert saved['N_entry_ref'] == reference(period_aer.__file__)
+        assert saved['PUBLIC_entry_ref'] == reference(period_aer_batch.__file__)
+        assert read(q['preparation_AB_ref'])['all_fields_exact'] is True
+        private = read(q['private_technical_ref'])
+        assert private['current_runtime'] == identity['runtime_identity']
+        state = ledger.status()
+        with session.readonly_session_reads():
+            body, _, revision = session.load_session(ledger, state=state['state'], materialize_accounts=False)
+        assert state['state']['active_version'] == q['expected_Source']
+        assert state['sha256'] == q['expected_head'] and state['sequence'] == q['expected_sequence']
+        assert body['run_id'] == q['run_id'] and not body.get('pending') and not state['state'].get('lease')
+        financial = read(q['financial_source_check_ref'])
+        assert len(financial['files']) == 38
+        for row in financial['files']:
+            assert reference(row['path'])['sha256'] == row['baseline_sha256']
+        if q.get('source_extension_ref'):
+            authority = deepcopy(read(q['technical_request_template_ref']))
+            old_runtime = state['state']['versions'][q['expected_Source']]['runtime']
+            snapshot_ref = save('before-Source.json', dict(checkpoint=dict(Source_version=q['expected_Source'],
+                ledger_sha256=state['sha256'], ledger_sequence=state['sequence'], full_state_sha256=canonical_hash(state['state']),
+                run_id=body['run_id'], started_at=body['started_at'], comparisons=len(body['comparisons']),
+                deliveries=len(body['deliveries']), session_revision=revision, metadata_body_sha256=canonical_hash(body)),
+                expected_active_Source=q['expected_Source'], compact_body_ref=save('before-Source-body.json', body),
+                old_failure_ref=q['historical_failure_ref']))
+            old_identity_ref = read(authority['preparation_ref'])['identity_ref']
+            strict_identity_ref = reference(old_identity_ref['path'])
+            assert all(strict_identity_ref[key] == value for key, value in old_identity_ref.items())
+            economic = read(strict_identity_ref)['computation_files']
+            closeout_ref = save('before-Source-QA-closeout.json', dict(status='passed_frozen_original_failure_clocks_Git_and_QA',
+                references=[q['financial_source_check_ref'], q['historical_failure_ref'], q['saved_chain_ref'], q['frontier_ref'],
+                            q['preparation_AB_ref'], q['selection_migration_ref']]))
+            qa_ref = save('Source-QA.json', dict(status='passed', runtime_identity=identity['runtime_identity'],
+                code_identity=identity['code_identity'], changed_runtime_files=sorted(k for k in set(old_runtime)|set(identity['runtime_identity'])
+                    if old_runtime.get(k) != identity['runtime_identity'].get(k)), economic_code_identity=economic,
+                new_financial_calls=0, before_Source_closeout_manifest_ref=closeout_ref))
+            authority.update(schema='Root_AER_cached_runtime_and_Source_extension_v1', actual_owner_PID=os.getpid(),
+                helper_ref=reference(period_aer.__file__), guard_receipt_ref=q['guard_receipt_ref'],
+                old_runtime_request_ref=q['old_runtime_request_ref'], before_snapshot_ref=snapshot_ref,
+                identity_ref=identity_ref, QA_ref=qa_ref, output_root=q['technical_output_root'],
+                source_extension_ref=q['source_extension_ref'], Root_same_mandate_technical_revision_authorized=False,
+                new_research_Source_Pure_M_N_PUBLIC_authorized=True,
+                reason='User authorized original continuous AER batch10: additive frozen source routes and qualified runtime, original NI/books/science/history/CAS retained.')
+            technical, _ = call(period_aer, 'technical_continue', authority, 'Source-dispatch')
+            save('technical-complete.json', dict(result_ref=reference(Path(authority['output_root'])/'result.json')))
+        current = ledger.status()
+        compact, _, current_revision = session.load_session(ledger, state=current['state'], materialize_accounts=False)
+        probe = deepcopy(read(q['preparation_request_template_ref']))
+        probe.update(actual_owner_PID=os.getpid(), Source_version=current['state']['active_version'],
+            expected_body_revision=current_revision, identity_ref=identity_ref, guard_receipt_ref=q['guard_receipt_ref'],
+            items=q['items'], cohort=q['cohort'], window=q['window'], ordinary_catalog_ref=q['catalog_ref'],
+            output_root=str(root/'contract'))
+        contract, _ = call(period_aer_batch, 'prepare_contract', probe, 'contract-dispatch')
+        compared_fields = ('candidate_id', 'cohort', 'sessions', 'native_full_NI', 'actual_Base_full_NI',
+            'actual_Base_alias_metadata', 'Base_compute_work_required', 'account_jobs', 'role_names',
+            'target_directions', 'sources', 'original_dependency_receipt')
+        assert len(contract['rows']) == len(q['items']) <= 10
+        if q.get('qualified_contract_ref'):
+            qualified_contract = read(q['qualified_contract_ref'])
+            qualified_rows = {row['item']:row for row in qualified_contract['rows']}
+            for row in contract['rows']:
+                old = qualified_rows[row['item']]
+                assert all(row[key] == old[key] for key in compared_fields), ('actual production preparation differs', row['item'])
+                for actual, original in zip(row['directions'], old['directions']):
+                    for key in ('key','direction','preflight','implementation_check','targets_identity','receipt_identity'):
+                        assert actual[key] == original[key], (row['item'],key)
+        else:
+            assert q.get('previous_preparation_ref') and not q.get('source_extension_ref')
+            previous = read(q['previous_preparation_ref'])
+            assert previous['runtime'] == identity['runtime_identity'] and previous['window'] == q['window']
+            assert previous['cohort'] == q['cohort'], 'new model/cohort needs its own saved admission'
+        save('production-full-NI-preflight-exact.json', dict(status='passed',
+            qualified_contract_ref=q.get('qualified_contract_ref'), cells=len(contract['rows']),
+            fields=list(compared_fields), financial_calls=0))
+        request = dict(author='/root', financial_calls_authorized=False, policy_ref=q['policy_ref'],
+            Root_source_and_NI_checks_reviewed=True, Root_source_judgment=q['Root_source_judgment'],
+            contract_ref=reference(root/'contract/result.json'), identity_ref=identity_ref,
+            guard_receipt_ref=q['guard_receipt_ref'], financial_source_check_ref=q['financial_source_check_ref'],
+            selection_migration_ref=q['selection_migration_ref'], output_root=str(root/'preparation'),
+            gate_root=q['gate_root'], worker_output_root=q['worker_output_root'], delivery_output_root=q['delivery_output_root'])
+        if q.get('previous_preparation_ref'):
+            request['previous_preparation_ref'] = q['previous_preparation_ref']
+        prepared, prep_ctx = call(period_aer_batch, 'prepare_pool', request, 'preparation-dispatch')
+        existing_delivery_ids = {row['item_id'] for row in compact['deliveries']}
+        assert not {row['comparison_id'] for row in prepared['cells']}.intersection(existing_delivery_ids), \
+            'this admitted path is for new M deliveries only; saved accepted-M recovery stays STOP'
+        options = {}
+        if prepared['binding_mode'] == 'cohort_transition':
+            original = read(reference(root/'preparation/cohort-transition.json'))
+            complete_proof = read(q['qualified_complete_history_request_ref'])
+            frozen = read(complete_proof['frozen_before_binding_body_ref'])
+            assert compact['comparisons'] == frozen['comparisons'] and compact['deliveries'] == frozen['deliveries']
+            original.update(comparisons_sha256=complete_proof['comparisons_sha256'],
+                qualified_complete_history_request_ref=q['qualified_complete_history_request_ref'])
+            options['provider_execution_cohort_ref'] = save('Root-complete-history-binding-request.json', original)
+        tick = time.perf_counter()
+        session.prepare_session(ledger, run_id=body['run_id'], resume=True, provider_execution_ref=prepared['binding_ref'], **options)
+        stages.append(dict(stage='binding', seconds=time.perf_counter()-tick))
+        save('binding-complete.json', dict(binding_ref=prepared['binding_ref'], Source=current['state']['active_version']))
+        prep_ref = reference(root/'preparation/result.json')
+        funds = save('Root-batch-financial-authority.json', dict(author='/root', policy_ref=q['policy_ref'],
+            preparation_ref=prep_ref, financial_calls_authorized=True, scientific_promotion=False,
+            production_funds_authorized=True, qualified_saved_chain_ref=q['saved_chain_ref']))
+        compute_q = dict(author='/root', policy_ref=q['policy_ref'], preparation_ref=prep_ref,
+            Root_batch_financial_authority_ref=funds, guard_receipt_ref=q['guard_receipt_ref'],
+            prewrite_only=False, output_root=str(root/'M-N'))
+        compute_ctx = context(period_aer_batch, 'compute_batch', compute_q, 'M-N-dispatch')
+        compute_ctx._prepared_batch = prep_ctx._prepared_batch
+        tick = time.perf_counter()
+        result = compute_ctx.callable()(compute_ctx, compute_q)
+        stages.append(dict(stage='M-N', seconds=time.perf_counter()-tick))
+        save('awaiting-Root-review.json', dict(M_N_result_ref=reference(root/'M-N/result.json'),
+            records=len(result['records']), exceptions=len(result['failures']), closed=0,
+            elapsed_before_Root_review=time.perf_counter()-began, stages=stages, batch_tag=q['batch_tag']))
+        write_json(root/'stage-clocks.json', stages)
+        print(json.dumps(dict(status='awaiting_Root_batch_review', cells=len(result['records']),
+            exceptions=len(result['failures']), closed=0, elapsed=time.perf_counter()-began)), flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--input', required=True, type=Path)
+    args = parser.parse_args()
+    started = time.perf_counter()
+    try:
+        main(args.input)
+    except BaseException:
+        import traceback
+        request = read_json(args.input)
+        destination = nas_output(request['output_root'])
+        destination.mkdir(parents=True, exist_ok=True)
+        write_json(destination/('owner-STOP-'+str(time.time_ns())+'.json'), dict(
+            status='STOP', input_ref=reference(args.input), traceback=traceback.format_exc(),
+            owner_elapsed_seconds=time.perf_counter()-started, automatic_retry=False,
+            financial_state='Use retained stage results and authoritative central state; never infer zero or completion from owner failure.'))
+        raise

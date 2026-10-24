@@ -222,6 +222,7 @@ def run(path):
                 actual_entry_B_ref=reference(period_aer_batch.__file__), B_seconds=clocks[0],
                 financial_calls=0, production_writes=0, cohort=q['cohort'], items=q['items'],
                 Source=status['state']['active_version'], all_fields_exact=False,
+                producer_clocks_frozen=True, producer_wall_seconds=100.0,
                 reason='New source/cohort input: exact migration qualification is separately retained; no old unsupported entry is reported as executed.')
             write_json(preparation_root/'preparation-result.json', result)
             print(json.dumps(result), flush=True)

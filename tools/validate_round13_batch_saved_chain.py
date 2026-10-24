@@ -105,7 +105,29 @@ def main(path):
         assert q['Root_actual_packet_read'] is True
         body, _, _ = session.load_session(ledger, materialize_accounts=False)
         records, reviews, counts = [], [], []
-        for saved in q['saved_cells']:
+        reused = q.get('saved_N_result_ref')
+        if reused:
+            prior = read(reused)
+            assert prior['schema'] == 'native_AER_batch_M_N_v1' and not prior['failures']
+            records = prior['records']
+            prior_authority = read(q['saved_Root_review_authority_ref'])
+            assert prior_authority['M_N_result_ref'] == reused
+            reviews = prior_authority['economic_reviews']
+            originals = {row['item']:row for row in q['saved_cells']}
+            for record in records:
+                original = read(originals[record['item']]['N_ref'])
+                current = read(record['N_ref'])
+                count = exact(mapped(original['unique_accounts'], Path(originals[record['item']]['N_ref']['path']).parent),
+                              mapped(current['unique_accounts'], Path(record['N_ref']['path']).parent))
+                assert original['role_to_account'] == current['role_to_account']
+                for account in current['unique_accounts'].values():
+                    read(account['numeric_ref'])
+                    read(account['manifest_ref'])
+                    for table in account['raw_seven_table_refs'].values():
+                        pinned(table)
+                counts.append(dict(item=record['item'], all_fields_exact=True, counts=count,
+                                   reused_successful_N_ref=record['N_ref']))
+        for saved in ([] if reused else q['saved_cells']):
             item = saved['item']
             n = read(saved['N_ref'])
             summary = read(n['summary_ref'])
@@ -132,12 +154,30 @@ def main(path):
             with Snapshot.reuse_scope():
                 prepared = prepare(job['provider'], request, Path.cwd(), role='deployed')
                 adapter = prepared['adapter']
+                checked = set()
                 for role, target, cost, delay, withdrawal in adapter.account_jobs:
                     frame, info = adapter.targets(adapter.keys[0], adapter.target_directions[target])
+                    if target not in checked:
+                        selected_job = read(jobs[target])
+                        provider_pool._selected_original_implementation_check(prepared, selected_job, frame, info)
+                        checked.add(target)
                     assert json_value(runner.account_identity(adapter, frame, info, cost=cost, delay=delay,
                         withdrawal=withdrawal)) == spec['accounts'][role]['identity']
-                fresh, valid, _ = inspect_comparison(spec, body, ledger.status()['state'], Path.cwd())
-                assert valid and fresh == observed
+                # The original consumer receives the verified workload's native
+                # roles followed by Base roles. A sorted report JSON is a
+                # serialization, not that live input order. Keep both raw
+                # reports and reproduce the actual original workload input.
+                fresh, valid, _ = inspect_comparison(actual, body, ledger.status()['state'], Path.cwd())
+                write_json(folder/'current-observed.json', fresh)
+                try:
+                    assert valid
+                    exact(observed, fresh)
+                except BaseException as exc:
+                    write_json(folder/'observed-difference.json', dict(status='STOP',
+                        original_observed_ref=summary['observed_ref'],
+                        current_observed_ref=reference(folder/'current-observed.json'),
+                        difference=str(exc), financial_calls=0, production_writes=0))
+                    raise
                 numeric = period_aer._original_numeric(helper)
                 unique, roles, evidence = helper.callable()(helper, dict(adapter=adapter,
                     spec=spec, observed=fresh, account_root=Path(spec['account_root']), numeric=numeric,
@@ -151,9 +191,24 @@ def main(path):
             write_json(folder/'analysis.json', original_review['analysis'])
             reviews.append(dict(item=item, summary_ref=n['summary_ref'], N_ref=reference(folder/'N.json'),
                 analysis_ref=reference(folder/'analysis.json'), report_ref=original_review['report_ref']))
-            row = original_review['raw_delivery']
-            session.record_delivery(ledger, **row)
             counts.append(dict(item=item, all_fields_exact=True, counts=comparison))
+        request_ids = []
+        for record in records:
+            original_review = next(row for row in packet if row['item'] == record['item'])
+            row = deepcopy(original_review['raw_delivery'])
+            original_id = row['item_id']
+            if q.get('fixture_new_M_unaccepted_delivery_case'):
+                # A closed saved cell already has its historical M delivery.
+                # Use a distinct TEST request to exercise the production-new-M
+                # branch. All original result/account/reference fields remain.
+                # The existing-raw-M recovery branch is not qualified here.
+                row['item_id'] += ':engineering-unaccepted-M-request'
+                assert not any(old['item_id'] == row['item_id'] for old in body['deliveries'])
+            session.record_delivery(ledger, **row)
+            request_ids.append(dict(original_item_id=original_id, fixture_item_id=row['item_id'],
+                comparison_id=row['comparison_id'], result_ref=row['result_ref']))
+        write_json(out/'fixture-delivery-inputs.json', dict(requests=request_ids,
+            scope='New-M unaccepted-delivery branch only; historical originals untouched; no production writes.'))
         computed = dict(schema='native_AER_batch_M_N_v1', status='awaiting_Root_review', records=records,
             failures=[], formal_PUBLIC=0, closed_cells=0, engineering_saved_inputs=True)
         write_json(out/'saved-M-N.json', computed)
@@ -172,13 +227,20 @@ def main(path):
         after, _, _ = session.load_session(ledger, materialize_accounts=False)
         for row in result['bindings']:
             spec = session._comparison(after, comparison_id=row['comparison_id'])
+            if 'accounts_digest' in spec:
+                spec = {**{key:value for key,value in spec.items() if key != 'accounts_digest'},
+                        'accounts':session._workload_accounts(spec, Path.cwd())}
             fresh, valid, _ = inspect_comparison(spec, after, ledger.status()['state'], Path.cwd())
             assert valid
             verify_review(row['review_ref'], spec, fresh, Path.cwd())
         write_json(out/'result.json', dict(status='passed_saved_N_and_batch_PUBLIC_all_downstream',
             all_saved_N_fields_exact=True, comparisons=counts, financial_calls=0, production_writes=0,
+            N_entry_ref=reference(period_aer.__file__), PUBLIC_entry_ref=reference(period_aer_batch.__file__),
+            numeric_ref=q['numeric_ref'], actual_runtime=runtime_identity(),
             formal_PUBLIC=0, new_closed_cells=0, private_reviews=len(records),
             original_record_deliveries_calls=1, archive_readback_calls=1,
+            fixture_delivery_inputs_ref=reference(out/'fixture-delivery-inputs.json'),
+            previous_raw_M_recovery_admitted=False,
             wall_seconds=time.perf_counter()-started, PUBLIC_result_ref=reference(out/'PUBLIC/result.json')))
         print(json.dumps(dict(status='passed_saved_N_and_batch_PUBLIC_all_downstream',
             financial_calls=0, production_writes=0, seconds=time.perf_counter()-started)), flush=True)
