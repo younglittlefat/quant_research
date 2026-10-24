@@ -76,9 +76,14 @@ def main(path):
                 rows=cursor.fetchall()
             health.append(dict(query=query,rows=rows,wall_seconds=time.perf_counter()-tick))
         assert health[0]['rows']==((1,),)
+        with central.connection() as connection,connection.cursor() as cursor:
+            cursor.execute('SHOW FULL PROCESSLIST')
+            commits=[dict(id=r[0],command=r[4],seconds=r[5],state=r[6]) for r in cursor.fetchall()
+                     if r[6]=='waiting for handler commit']
         write_json(out/'SQL-recovery-read-preflight.json',dict(status='passed_fresh_connection_and_read_commit',
-            observations=health,production_business_writes=0,automatic_query_retry=False,
+            observations=health,pending_server_commits=commits,production_business_writes=0,automatic_query_retry=False,
             prior_write_outcome='Must reconcile exact authoritative registration below; not inferred from timeout.'))
+        assert not any(r['seconds']>=90 for r in commits), 'unresolved server COMMIT: preserve and reconcile before resuming'
         ledger=MySQLResearchLedger('adaptive_etf_rotation',workspace=Path.cwd(),store=central)
         state=ledger.status()['state']
         assert state['active_version']==q['expected_Source']==frozen['checkpoint']['Source_version']

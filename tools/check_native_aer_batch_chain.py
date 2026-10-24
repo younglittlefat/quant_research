@@ -81,6 +81,7 @@ def main(path):
         stack.enter_context(authorized_batch(q['policy_ref'], out/'flow', defer_M_deliveries=True, lane='adaptive_etf_rotation'))
         stack.enter_context(central.read_evidence_operation())
         ctx = context('compute_batch', dict(author='/root', financial_calls_authorized=False), 'Root-read-context')
+        stack.enter_context(ctx.import_paths(ctx.stage.get('python_paths', ())))
         guard = ctx.module('guard')
         guard.configure_inspected_receipt(q['guard_receipt_ref'])
         check_guard = lambda:wait_for_original_guard(guard, out/'external-guard-STOPs')
@@ -125,8 +126,17 @@ def main(path):
         require_binding(body, ledger.mandate(state), Path.cwd(), dispatch=True)
         for row in read(q['financial_source_check_ref'])['files']:
             assert reference(row['path'])['sha256'] == row['baseline_sha256']
-        from qualify_saved_n_read_inputs import qualify
-        proof = qualify(context, store, ledger, q, out/'saved-N-input-regression')
+        if q.get('saved_N_input_regression_ref'):
+            qualified = read(q['saved_N_input_regression_ref'])
+            import read_native_aer_saved_n as root_N
+            assert qualified['all_fields_exact'] is True
+            assert qualified['candidate_ref'] == reference(root_N.__file__)
+            assert qualified['N_core_ref'] == reference(period_aer.__file__)
+            assert all(row['one_pair_regression_passed'] for row in qualified['cases'])
+            proof = q['saved_N_input_regression_ref']
+        else:
+            from qualify_saved_n_read_inputs import qualify
+            proof = qualify(context, store, ledger, q, out/'saved-N-input-regression')
         write_json(out/'saved-N-input-regression-ref.json', dict(result_ref=proof))
         first_job = read(next(iter(frozen['cells'][0]['pool_inventory']['jobs'].values())))
         cache_root = fixture_output_root(first_job['request']['account_cache'])
