@@ -64,7 +64,22 @@ def main(path):
         guard=ctx.module('guard')
         guard.configure_inspected_receipt(q['guard_receipt_ref'])
         guard.no_financial_process()
-        ledger=MySQLResearchLedger('adaptive_etf_rotation',workspace=Path.cwd(),store=CentralStore())
+        central=CentralStore()
+        health=[]
+        # Both observed failures had an unknown SQL outcome. Establish a new
+        # responsive connection before reconciling the authoritative records;
+        # never replay the failed transaction or assume its COMMIT failed.
+        for query in ("SELECT 1", "SHOW GLOBAL STATUS WHERE Variable_name IN ('Threads_running','Threads_connected','Innodb_row_lock_current_waits','Innodb_row_lock_waits','Innodb_log_waits','Innodb_data_pending_fsyncs','Innodb_data_pending_writes')"):
+            tick=time.perf_counter()
+            with central.connection() as connection,connection.cursor() as cursor:
+                cursor.execute(query)
+                rows=cursor.fetchall()
+            health.append(dict(query=query,rows=rows,wall_seconds=time.perf_counter()-tick))
+        assert health[0]['rows']==((1,),)
+        write_json(out/'SQL-recovery-read-preflight.json',dict(status='passed_fresh_connection_and_read_commit',
+            observations=health,production_business_writes=0,automatic_query_retry=False,
+            prior_write_outcome='Must reconcile exact authoritative registration below; not inferred from timeout.'))
+        ledger=MySQLResearchLedger('adaptive_etf_rotation',workspace=Path.cwd(),store=central)
         state=ledger.status()['state']
         assert state['active_version']==q['expected_Source']==frozen['checkpoint']['Source_version']
         assert state['versions'][state['active_version']]['runtime']==runtime_identity()
