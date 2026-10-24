@@ -87,7 +87,8 @@ def prepare_contract(ctx, request):
     write_json(out/'scope.json', scope)
     scope_ref = ref(out/'scope.json')
     selector_ref = ctx.ref('selector')
-    assert selector_ref['sha256'] == '9c9684f467b7492b0677c00bd0e57e2ff17cb7e7269932adfb84a18f4269e298'
+    from . import period_aer_selection
+    assert selector_ref['sha256'] == '9c9684f467b7492b0677c00bd0e57e2ff17cb7e7269932adfb84a18f4269e298' or selector_ref == ref(period_aer_selection.__file__)
     provider = native_provider(mandate['benchmarks'][mandate['target']], scope_ref, selector_ref)
     rows = []
     # These account entrypoints are forbidden throughout the read-only preparation.
@@ -98,7 +99,8 @@ def prepare_contract(ctx, request):
             request = read(request_row['request_ref'])
             prepared = prepare(provider, request, P, role='deployed')
             adapter = prepared['adapter']
-            assert type(adapter).__name__ == 'PeriodAER' and adapter.specs[0].to_dict() == case['experiment']
+            period_aer_selection.require_original_class(adapter)
+            assert adapter.specs[0].to_dict() == case['experiment']
             assert adapter.initial_cash == 50000 and not getattr(adapter, 'initial_positions', {})
             targets, directions, native = {}, [], {}
             folder = out/case['item']
@@ -233,10 +235,19 @@ def prepare_pool(ctx, q):
         independent_reviewer=False, policy_ref=policy))
     adoption_ref = ref(out/'Root-Pure-adoption.json')
     old_ref = body['provider_execution_ref']
-    old_binding, old_pool, _ = load_binding(old_ref, ctx.workspace, lane=body['lane'])
+    old_binding, old_pool, old_jobs = load_binding(old_ref, ctx.workspace, lane=body['lane'])
+    previous_preparation = read(q['previous_preparation_ref']) if q.get('previous_preparation_ref') else None
+    same_cohort = previous_preparation is not None
+    if same_cohort:
+        assert previous_preparation['binding_ref'] == old_ref and previous_preparation['cohort'] == cohort
+        assert previous_preparation['window'] == window and old_pool.core['runtime'] == identity['runtime_identity']
     core = deepcopy(old_pool.core)
-    core.update(runtime=identity['runtime_identity'], environment=identity['environment_identity'], approved_models={})
-    authorizations, cells, comparisons, failures = {}, [], {}, []
+    core.update(runtime=identity['runtime_identity'], environment=identity['environment_identity'])
+    if not same_cohort:
+        core['approved_models'] = {}
+    authorizations = deepcopy(old_pool.envelope['authorizations']) if same_cohort else {}
+    comparisons = deepcopy(old_jobs['comparisons']) if same_cohort else {}
+    cells, failures = [], []
     ctx._prepared_batch = {}
     def deny(*args, **kwargs):
         raise AssertionError('batch preparation cannot execute accounts')
@@ -312,8 +323,11 @@ def prepare_pool(ctx, q):
     assert cells, 'all cells STOP; preserve preparation evidence'
     write_json(out/'core.json', core)
     entry_version = ref(out/'core.json')['sha256']
-    groups = {}
+    groups = deepcopy(old_pool.envelope['groups']) if same_cohort else {}
     for model in core['approved_models']:
+        if same_cohort:
+            assert core == old_pool.core and model in groups, 'append cannot reset an existing model/baseline'
+            continue
         key = model+'_native_compute'
         path = out/(model+'-acceptance.json')
         write_json(path, dict(schema='performance_gate_acceptance_v1', lane=body['lane'],
@@ -338,14 +352,24 @@ def prepare_pool(ctx, q):
         jobs_ref=ref(out/'jobs.json'), pilot=True, closure_group=dict(lane=body['lane'], model_key=primary,
             comparable_key=closure_key, entry_version=entry_version, acceptance_ref=ref(out/'closure-acceptance.json'),
             baseline_ref=None, max_inflight=1, output_root=q['delivery_output_root']))
+    if same_cohort:
+        for key in ('gate_root', 'output_root', 'groups', 'parent_writer_authority_ref'):
+            profile[key] = deepcopy(old_pool.envelope[key])
+        write_json(out/'profile.json', profile)
+        binding.update(profile_ref=ref(out/'profile.json'), pilot=old_binding['pilot'],
+                       closure_group=deepcopy(old_binding['closure_group']))
     write_json(out/'binding.json', binding)
     result = dict(schema='native_AER_batch_preparation_v1', status='passed', author='/root',
         cohort=cohort, window=window, runtime=identity['runtime_identity'], environment=identity['environment_identity'],
         cells=cells, failures=failures, execution_contracts=core['approved_models'], Pure_ref=pure_ref,
         previous_binding_ref=old_ref, binding_ref=ref(out/'binding.json'), checkpoint=before,
-        financial_calls=0, Source_changes=0)
+        financial_calls=0, Source_changes=0, selector_ref=ctx.ref('selector'),
+        binding_mode='append' if same_cohort else 'cohort_transition')
     stage_profiles = {}
     for name, stage in (('N', 'saved_numeric'), ('PUBLIC_batch', 'saved_economic_PUBLIC_batch')):
+        if same_cohort:
+            stage_profiles[name] = deepcopy(previous_preparation['stage_profiles'][name])
+            continue
         key = 'AER_'+cohort+'_9NI_7books_'+name
         acceptance = out/(name+'-acceptance.json')
         write_json(acceptance, dict(schema='performance_gate_acceptance_v1', lane=body['lane'],
@@ -365,7 +389,8 @@ def prepare_pool(ctx, q):
         Source_version=before['Source_version'], run_id=body['run_id'], started_at=body['started_at'],
         comparisons_sha256=canonical_hash(body['comparisons']), deliveries_sha256=canonical_hash(body['deliveries']),
         financial_source_check_ref=q['financial_source_check_ref'], preparation_ref=ref(out/'result.json'),
-        prior_terminal_comparisons_ref=ref(out/'prior-terminal-comparisons.json')))
+        prior_terminal_comparisons_ref=ref(out/'prior-terminal-comparisons.json'),
+        **(dict(selection_migration_ref=q['selection_migration_ref']) if q.get('selection_migration_ref') else {})))
     return result
 
 

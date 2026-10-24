@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from ..core.nas_paths import resolved_nas_unc
 
-REGISTRY_SHA = "961ad17a8af7a3bf35cf51b849740428d7858aa4a7eaf46378e5bba6ac2d2466"
+REGISTRY_SHA = "faadf459234c566ce9e66ceebf748d0f75fdc0f93426abe5ef92eb697c605f71"
 
 
 def _sha(path):

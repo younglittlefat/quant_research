@@ -57,6 +57,12 @@ def technical(ctx_template, store, ledger, q, root):
         old_runtime_request_ref=q['old_runtime_request_ref'],
         output_root=str(root/'working/technical-continuation'),
         reason='Isolated full original same-mandate continuation; no production registration or funding.')
+    if q.get('source_extension_ref'):
+        authority.update(schema='Root_AER_cached_runtime_and_Source_extension_v1',
+            source_extension_ref=q['source_extension_ref'],
+            Root_same_mandate_technical_revision_authorized=False,
+            new_research_Source_Pure_M_N_PUBLIC_authorized=True,
+            reason='Isolated additive original-source routes and cached runtime continuation; no production writes or accounts.')
     probe_ref = save(root/'technical-bootstrap.json', authority)
     ctx = context(ctx_template, model, 'technical_continue', probe_ref, store,
                   root/'technical-context-bootstrap.json')

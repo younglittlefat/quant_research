@@ -13,6 +13,14 @@
             "bytes": 7387
           },
           "class_name": "PeriodAER"
+        },
+        {
+          "source_ref": {
+            "path": "D:\\git\\quant-research\\tools\\research\\all-lane-period-coverage-20261006\\pilot-aer\\c967-real-consumer-proposal\\finite_provider_v3.py",
+            "sha256": "87b1fa242ec436d38e5d93e99275a25e88bc8bac606592e63ba57c1e9112e6e4",
+            "bytes": 4925
+          },
+          "class_name": "FiniteC889PeriodAER"
         }
       ],
       "method_source_sha256": {

@@ -189,10 +189,43 @@ def transition_cohort_binding(previous_ref, next_ref, body, state, workspace, tr
         require(type(contract['calendar_length']) is int and contract['calendar_length'] > 1,
                 'cohort calendar is absent')
         return {key:value for key, value in contract.items() if key != 'calendar_length'}
+    selection = None
+    if proof.get('selection_migration_ref'):
+        selection = _read(proof['selection_migration_ref'], workspace)
+        require(selection['schema'] == 'original_AER_selection_full_field_admission_v1'
+                and selection['author'] == '/root' and selection['status'] == 'passed'
+                and selection['all_fields_exact'] is True and selection['financial_calls'] == 0
+                and selection['production_writes'] == 0 and selection['B_over_A'] <= 1.10,
+                'original selection migration is unqualified')
+        require(selection['legacy_selector_ref']['sha256'] ==
+                '9c9684f467b7492b0677c00bd0e57e2ff17cb7e7269932adfb84a18f4269e298'
+                and selection['finite_constructor_sha256'] ==
+                '87b1fa242ec436d38e5d93e99275a25e88bc8bac606592e63ba57c1e9112e6e4'
+                and selection['selector_ref'] == prepared['selector_ref'],
+                'selection migration changed the pinned original class/factory')
+        _read(selection['actual_comparison_ref'], workspace)
+        verify_ref(selection['selector_ref'], workspace)
+        verify_ref(selection['legacy_selector_ref'], workspace)
+    def selected_mechanics(model):
+        from copy import deepcopy
+        value = deepcopy(financial_mechanics(model))
+        if selection is None:
+            return value
+        code = value['provider_code']
+        new, old = selection['selector_ref']['sha256'], selection['legacy_selector_ref']['sha256']
+        require(code['entrypoint_sha256'] == new and code['dependency_sha256'].count(new) == 1,
+                'cohort factory is not the exact reviewed selection migration')
+        code['entrypoint_sha256'] = old
+        code['dependency_sha256'] = [old if digest == new else digest for digest in code['dependency_sha256']]
+        types = selection['original_constructor_type_mapping']
+        for node in value['mechanics']:
+            if node['type'] in types:
+                node['type'] = types[node['type']]
+        return value
     originals = {canonical_hash(financial_mechanics(model)) for model in old_pool.core['approved_models'].values()}
     old_keys = {group['comparable_key'] for group in old_groups}
     for key, model in pool.core['approved_models'].items():
-        require(canonical_hash(financial_mechanics(model)) in originals,
+        require(canonical_hash(selected_mechanics(model)) in originals,
                 'cohort altered more than calendar length; separate model admission required')
         group = pool.envelope['groups'][key]
         require(group['comparable_key'] not in old_keys,

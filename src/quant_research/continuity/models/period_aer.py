@@ -816,12 +816,15 @@ def technical_continue(ctx, request):
     qref = ctx.stage['request_ref']
     q = request
     assert q == read(qref)
-    assert set(q) == {'schema', 'author', 'actual_owner_PID', 'helper_ref', 'utility_ref', 'guard_receipt_ref', 'before_snapshot_ref', 'old_runtime_request_ref', 'preparation_ref', 'identity_ref', 'QA_ref', 'output_root', 'reason', 'Root_adopted_exact_runtime_changes', 'Root_same_mandate_technical_revision_authorized', 'financial_replay_authorized', 'new_research_Source_Pure_M_N_PUBLIC_authorized', 'automatic_retry'}
-    assert q['schema'] == 'Root_AER_cached_runtime_continuation_v1'
+    source_extension_ref = q.get('source_extension_ref')
+    assert set(q) == {'schema', 'author', 'actual_owner_PID', 'helper_ref', 'utility_ref', 'guard_receipt_ref', 'before_snapshot_ref', 'old_runtime_request_ref', 'preparation_ref', 'identity_ref', 'QA_ref', 'output_root', 'reason', 'Root_adopted_exact_runtime_changes', 'Root_same_mandate_technical_revision_authorized', 'financial_replay_authorized', 'new_research_Source_Pure_M_N_PUBLIC_authorized', 'automatic_retry'} | ({'source_extension_ref'} if source_extension_ref is not None else set())
+    assert q['schema'] == ('Root_AER_cached_runtime_and_Source_extension_v1' if source_extension_ref is not None else 'Root_AER_cached_runtime_continuation_v1')
     assert q['author'] == '/root' and q['actual_owner_PID'] == os.getpid()
     assert q['helper_ref'] == ctx.stage_ref and q['utility_ref'] == ref(ctx.ref('utility')['path'])
-    assert q['Root_adopted_exact_runtime_changes'] is q['Root_same_mandate_technical_revision_authorized'] is True
-    assert q['financial_replay_authorized'] is q['new_research_Source_Pure_M_N_PUBLIC_authorized'] is q['automatic_retry'] is False
+    assert q['Root_adopted_exact_runtime_changes'] is True
+    assert q['Root_same_mandate_technical_revision_authorized'] is (source_extension_ref is None)
+    assert q['financial_replay_authorized'] is q['automatic_retry'] is False
+    assert q['new_research_Source_Pure_M_N_PUBLIC_authorized'] is (source_extension_ref is not None)
     assert ctx.ref('guard')['sha256'] == u.GUARD_SHA
     guard_module = ctx.module('guard')
     guard_module.configure_inspected_receipt(q['guard_receipt_ref'])
@@ -855,6 +858,13 @@ def technical_continue(ctx, request):
     state = status['state']
     old_version = state['versions'][source_before]
     mandate = deepcopy(ledger.mandate(state))
+    original_mandate = deepcopy(mandate)
+    if source_extension_ref is not None:
+        from .period_aer_targets import extended_mandate
+        from ..batch_policy import current_policy_ref
+        extension = read(source_extension_ref)
+        assert current_policy_ref() == extension['policy_ref'] and current_policy_ref() is not None
+        mandate = extended_mandate(source_extension_ref, original_mandate, P)
     assert not state.get('lease') and (not state.get('pending')) and (not body.get('pending'))
     assert not any((t['status'] in ('planned', 'running', 'retryable') for t in state['trials'].values()))
     assert mandate['account_cache'] == str(u.CACHE) and resolved_nas_unc(u.CACHE) is not None
@@ -864,11 +874,14 @@ def technical_continue(ctx, request):
     assert q['reason'] and body['provider_execution_ref'] is not None
     prep = read(q['preparation_ref'])
     original = read(q['old_runtime_request_ref'])
-    assert original['runtime'] == old_version['runtime'] and original['mandate'] == mandate
-    request = {**deepcopy(original), 'runtime': runtime}
+    assert original['runtime'] == old_version['runtime'] and original['mandate'] == original_mandate
+    request = {**deepcopy(original), 'runtime': runtime, 'mandate': mandate}
     assert request['window'] == {'start': '2021-01-04', 'end': '2021-12-31'}
     provider = json.loads(Path(prep['provider_ref']['path']).read_text('utf-8-sig'))
     assert ref(prep['provider_ref']['path'])['sha256'] == prep['provider_ref']['sha256']
+    if source_extension_ref is not None:
+        assert provider == original_mandate['benchmarks'][original_mandate['target']]
+        provider = mandate['benchmarks'][mandate['target']]
     expected_ni = json.loads(Path(prep['identity_ref']['path']).read_text('utf-8-sig'))
     assert ref(prep['identity_ref']['path'])['sha256'] == prep['identity_ref']['sha256']
     economic = expected_ni['computation_files']
@@ -888,8 +901,19 @@ def technical_continue(ctx, request):
     write_json(output / 'current-runtime-request.json', request)
     gate = dict(schema='Root_AER_cached_same_mandate_runtime_only_gate_v1', author='/root', request_ref=qref, original_run_id=u.RUN, original_started_at=u.START, original_full_NI=aid, runtime_delta_ref=ref(output / 'explicit-runtime-only-delta.json'), financial_replay_forbidden=True, changed_mandate_fields=[], reason=q['reason'])
     write_json(output / 'gate.json', gate)
+    if source_extension_ref is not None:
+        delta_record = read(ref(output / 'explicit-runtime-only-delta.json'))
+        delta_record.update(mandate_unchanged=False, source_extension_ref=source_extension_ref)
+        write_json(output / 'explicit-runtime-only-delta.json', delta_record)
+        gate.update(schema='Root_AER_cached_runtime_and_additive_Source_gate_v1',
+            source_extension_ref=source_extension_ref,
+            runtime_delta_ref=ref(output / 'explicit-runtime-only-delta.json'),
+            changed_mandate_fields=['benchmarks.'+mandate['target']+'.config.finite_routes:append'])
+        write_json(output / 'gate.json', gate)
     archiver = ctx.module('technical_archive')
     gate_members = [qref, ctx.stage_ref, q['utility_ref'], q['guard_receipt_ref'], q['before_snapshot_ref'], q['old_runtime_request_ref'], q['preparation_ref'], q['identity_ref'], q['QA_ref'], ref(output / 'gate.json'), ref(output / 'explicit-runtime-only-delta.json'), ref(output / 'current-runtime-request.json')]
+    if source_extension_ref is not None:
+        gate_members += [source_extension_ref, extension['mandate_ref'], extension['catalog_ref'], extension['source_checks_ref']]
     closeout = read(qa['before_Source_closeout_manifest_ref'])
     assert closeout['status'] == 'passed_frozen_original_failure_clocks_Git_and_QA'
     for item in closeout['references']:
@@ -962,6 +986,11 @@ def technical_continue(ctx, request):
         assert ledger._preflight(final_status['state'])['status'] == 'passed'
         write_json(output / 'after-stored-body.json', final_body, compact=True)
         result = dict(status='passed_original_AER_same_mandate_cached_runtime_only', author='/root', before_checkpoint=before, after_checkpoint=final, old_runtime=old_version['runtime'], current_runtime=runtime, runtime_delta_ref=ref(output / 'explicit-runtime-only-delta.json'), representative_ref=rr, original_full_NI=aid, all_seven_original_tables_exact=True, current_runtime_request_ref=ref(output / 'current-runtime-request.json'), same_run_id=u.RUN, same_started_at=u.START, changed_mandate_fields=[], changed_session_fields=differences, original_timing_prefix_exact=True, financial_replays=0, new_research_Source_values=0, new_Pure=0, new_M_N_PUBLIC=0, gate_recoveries=0, provider_binding_repairs=0, automatic_retry=False, future_financial_authorized=False, after_head=final_status['sha256'], after_sequence=final_status['sequence'], after_body_ref=ref(output / 'after-stored-body.json'))
+        if source_extension_ref is not None:
+            result.update(status='passed_original_AER_additive_Source_and_cached_runtime',
+                source_extension_ref=source_extension_ref,
+                changed_mandate_fields=['benchmarks.'+mandate['target']+'.config.finite_routes:append'],
+                new_research_Source_values=len(extension['accepted']))
         write_json(output / 'result.json', result)
         archiver.archive(store, [*gate_members, ref(output / 'result.json'), ref(output / 'after-stored-body.json'), ref(output / 'seven-steps-before-revision.json'), rr], output / 'archive-readback', output / 'archive/archive.json', dict(proof_ref=ref(output / 'result.json'), financial_calls=0, Source_changes=1))
     except BaseException:

@@ -27,6 +27,145 @@ from quant_research.core.experiment import canonical_hash
 STAGE_VERSION = 1
 
 
+def freeze_source_extension(ctx, request):
+    """Freeze additive original-source routes; no Source or account writes.
+
+    This uses the already archived full Base and original generator products.
+    Old routes, the finite policy and all old catalogues remain unchanged.
+    Actual source preflight and complete NI preparation are still mandatory.
+    """
+    import pandas as pd
+    require(request == read_json(verify_ref(ctx.stage['request_ref'], ctx.workspace)), 'request changed')
+    require(request['author'] == '/root' and request['financial_calls_authorized'] is False,
+            'source extension has no financial authority')
+    guard = ctx.module('guard')
+    guard.configure_inspected_receipt(request['guard_receipt_ref'])
+    from quant_research.continuity.process_guard import wait_for_original_guard
+    wait_for_original_guard(guard, Path(request['output_root']).parent/'source-extension-guard-waits')
+    out = nas_output(request['output_root'])
+    require(not out.exists(), 'preserve source attempt')
+    out.mkdir(parents=True)
+    read = lambda ref: read_json(verify_ref(ref, ctx.workspace))
+    original = read(request['original_mandate_ref'])
+    ordinary = read(request['catalog_ref'])
+    catalog = deepcopy(read(request['Base_catalog_ref']))
+    cohort = request['cohort']
+    window = catalog['cohorts'][cohort]['window']
+    require(window == request['window'], 'source extension changed full cohort')
+    benchmark = original['benchmarks'][original['target']]
+    require(benchmark['entrypoint']['sha256'] ==
+            '87b1fa242ec436d38e5d93e99275a25e88bc8bac606592e63ba57c1e9112e6e4',
+            'original finite dispatch changed')
+    base = pd.read_parquet(verify_ref(catalog['base_targets_ref'], ctx.workspace)).set_index('formation_date')
+    base.index = pd.to_datetime(base.index)
+    calendar = base.loc[window['start']:window['end']].index
+    products, refs = {}, []
+    for result_ref in request['generation_result_refs']:
+        result = read(result_ref)
+        require(result['financial_calls'] == result['production_writes'] == 0 and
+                result['cohort'] == cohort and result['window'] == window,
+                'source product belongs to another cohort')
+        refs.append(result_ref)
+        for pid, row in result['providers'].items():
+            require(pid not in products or products[pid] == row, 'source products conflict')
+            products[pid] = row
+    accepted, failures, provider_checks = [], [], {}
+    for item in request['items']:
+        require(item not in catalog['items'], 'never replace a frozen finite definition')
+        definition = ordinary['items'][item]
+        gaps = [dict(provider=pid, original_error=products.get(pid))
+                for pid in definition['providers'].values()
+                if products.get(pid, {}).get('status') != 'prepared']
+        if gaps:
+            failures.append(dict(item=item, stage='original_source_generation', gaps=gaps))
+            continue
+        for pid in definition['providers'].values():
+            row = products[pid]
+            target = pd.read_parquet(verify_ref(row['target_ref'], ctx.workspace)).set_index('formation_date')
+            target.index = pd.to_datetime(target.index)
+            receipt = pd.read_parquet(verify_ref(row['receipt_ref'], ctx.workspace))
+            receipt.formation_date = pd.to_datetime(receipt.formation_date)
+            details = read(row['details_ref'])
+            require(target.index.equals(calendar) and target.index.is_unique and
+                    pd.DatetimeIndex(receipt.formation_date).equals(calendar),
+                    'source product calendar differs', item=item, provider=pid)
+            require(set(target) <= set(catalog['codes']) and target.ge(-1e-12).all().all()
+                    and target.sum(axis=1).le(1+1e-8).all(), 'source product violates original scope')
+            require(pd.DatetimeIndex(details['decisions']).equals(calendar), 'source decision calendar differs')
+            timing = {}
+            for field in ('source_date_max', 'source_trade_date_max', 'model_score_date', 'latest_decision_basis_date'):
+                if field in receipt:
+                    observed = pd.to_datetime(receipt[field])
+                    require((observed.isna() | observed.le(receipt.formation_date)).all(),
+                            'original source date is in the future', item=item, field=field)
+                    timing[field] = dict(checked_rows=int(observed.notna().sum()), future_rows=0)
+            provider_checks[pid] = dict(sessions=len(calendar), time_fields=timing,
+                original_result=row, financial_calls=0, fresh_account_preflight_required=True)
+            catalog['cohorts'][cohort]['providers'][pid] = deepcopy(row)
+        catalog['items'][item] = deepcopy(definition)
+        accepted.append(item)
+    require(accepted, 'no original-source product available')
+    catalog['batch_source_generation_refs'] = refs
+    write_json(out/'source-checks.json', dict(providers=provider_checks, failures=failures,
+        original_Base_catalog_ref=request['Base_catalog_ref'], financial_calls=0,
+        qualification='Source generation/calendar/time checks only; actual preflight, implementation and full NI remain required.'))
+    catalog['batch_source_calendar_checks_ref'] = reference(out/'source-checks.json')
+    write_json(out/'catalog.json', catalog)
+    catalog_ref = reference(out/'catalog.json')
+    mandate = deepcopy(original)
+    routes = mandate['benchmarks'][mandate['target']]['config']['finite_routes']
+    for item in accepted:
+        row = ordinary['items'][item]
+        require(not any(r['candidate_id'] == row['candidate_id'] and r['window'] == window for r in routes),
+                'do not overwrite an old Source route')
+        routes.append(dict(item_id=item, candidate_id=row['candidate_id'], cohort=cohort, window=window,
+            experiment_sha256=canonical_hash(row['experiment']), config=dict(catalog_ref=catalog_ref)))
+    write_json(out/'mandate.json', mandate)
+    result = dict(schema='native_AER_additive_original_Source_extension_v1', author='/root',
+        status='frozen_pending_actual_preflight_and_Source_adoption', policy_ref=request['policy_ref'],
+        original_mandate_ref=request['original_mandate_ref'], mandate_ref=reference(out/'mandate.json'),
+        catalog_ref=catalog_ref, original_Base_catalog_ref=request['Base_catalog_ref'],
+        source_checks_ref=reference(out/'source-checks.json'), accepted=accepted, failures=failures,
+        cohort=cohort, window=window, old_routes_unchanged=True, old_finite_policy_unchanged=True,
+        economic_rules_changed=False, financial_calls=0, production_writes=0)
+    write_json(out/'result.json', result)
+    return result
+
+
+def extended_mandate(extension_ref, original, workspace):
+    """Verify the precise additive Source delta before original ledger.revise."""
+    read = lambda ref: read_json(verify_ref(ref, workspace))
+    extension = read(extension_ref)
+    require(extension['schema'] == 'native_AER_additive_original_Source_extension_v1'
+            and extension['author'] == '/root' and extension['financial_calls'] == extension['production_writes'] == 0,
+            'invalid original Source extension')
+    require(read(extension['original_mandate_ref']) == original, 'Source extension has another original mandate')
+    result = read(extension['mandate_ref'])
+    target = original['target']
+    old, new = original['benchmarks'][target], result['benchmarks'][target]
+    require(old['entrypoint'] == new['entrypoint'] and old['function'] == new['function'], 'Source factory changed')
+    old_routes, new_routes = old['config']['finite_routes'], new['config']['finite_routes']
+    require(new_routes[:len(old_routes)] == old_routes and len(new_routes) == len(old_routes)+len(extension['accepted']),
+            'Source extension changed an old route')
+    restored = deepcopy(result)
+    restored['benchmarks'][target]['config']['finite_routes'] = deepcopy(old_routes)
+    require(restored == original, 'Source extension changed economic/other mandate fields')
+    catalog = read(extension['catalog_ref'])
+    old_catalog = read(extension['original_Base_catalog_ref'])
+    for field in ('c889_policy_ref', 'c889_source_map_ref', 'base_targets_ref', 'base_receipt_ref',
+                  'snapshot_root', 'snapshot_identity', 'prefix_config_ref', 'codes'):
+        require(catalog[field] == old_catalog[field], 'Source extension changed original Base/policy', field=field)
+    for item, row in old_catalog['items'].items():
+        require(catalog['items'][item] == row, 'Source extension changed old definition')
+    for route in new_routes[len(old_routes):]:
+        row = catalog['items'][route['item_id']]
+        require(route['item_id'] in extension['accepted'] and route['candidate_id'] == row['candidate_id']
+                and route['experiment_sha256'] == canonical_hash(row['experiment'])
+                and route['cohort'] == extension['cohort'] and route['window'] == extension['window']
+                and route['config'] == dict(catalog_ref=extension['catalog_ref']), 'Source route identity changed')
+    return result
+
+
 def prepare_targets(ctx, request):
     import pandas as pd
     from quant_research import runner

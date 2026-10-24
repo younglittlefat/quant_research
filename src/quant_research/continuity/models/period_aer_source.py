@@ -480,7 +480,9 @@ def prepare_cell(ctx, ledger, status, body, pure, item, selector_ref, *, runtime
     provider = native_provider(benchmark, pure['scope_ref'], selector_ref)
     prepared = prepare(provider, request, P, role='deployed')
     adapter = prepared['adapter']
-    assert type(adapter).__name__ == 'PeriodAER' and adapter.item_id == item
+    from .period_aer_selection import require_original_class
+    require_original_class(adapter)
+    assert adapter.item_id == item
     assert adapter.audit.__func__ is ActualDailyETF.audit
     assert adapter.specs[0].to_dict() == request['experiment']
     from ..batch_policy import collecting_is_record_only

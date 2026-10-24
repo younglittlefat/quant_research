@@ -146,26 +146,54 @@ def run(path):
         current_identity = dict(code_identity=runner.code_identity(), runtime_identity=runtime_identity(),
                                 environment_identity=environment_identity())
         identity_ref = reference_path = root/'batch-current-identity.json'
-        write_json(reference_path, current_identity)
+        if reference_path.exists():
+            assert read_json(reference_path) == current_identity
+        else:
+            write_json(reference_path, current_identity)
         identity_ref = reference(reference_path)
+        if q.get('qualify_finite_selection'):
+            from round13_finite_selection import qualify
+            template_request = read(read(q['preparation_request_template_ref'])['request_template_ref'])
+            template_request['runtime'] = runtime_identity()
+            template_request['environment'] = environment_identity()
+            selection_ref = qualify(template_request=template_request, mandate=ledger.mandate(status['state']),
+                legacy_selector_ref=q['legacy_selector_ref'], output=root/'finite-selection-full-fields',
+                guard=lambda:wait_for_original_guard(guard_module, root/'external-guard-STOPs'))
+            write_json(root/'finite-selection-complete.json', dict(result_ref=selection_ref))
         baseline = load('_native_batch_actual_original_reader', q['legacy_preparation_ref']['path'])
         assert reference(baseline.__file__) == q['legacy_preparation_ref']
         old_sys_path = list(sys.path)
         sys.path.insert(0, str(Path(template['dependencies']['utility']['module_ref']['path']).parent))
         stack.callback(lambda:sys.path.__setitem__(slice(None), old_sys_path))
+        import importlib
+        legacy_utility = importlib.import_module('aer_original_native_pool_Root_only')
+        original_legacy_load = legacy_utility.load
+        def waitable_legacy_load(reference, name):
+            module = original_legacy_load(reference, name)
+            if reference['sha256'] != guard_ref['sha256']:
+                return module
+            return SimpleNamespace(configure_inspected_receipt=module.configure_inspected_receipt,
+                no_financial_process=lambda:wait_for_original_guard(module, root/'external-guard-STOPs'),
+                UnexpectedPythonProcessError=module.UnexpectedPythonProcessError)
+        stack.enter_context(patch.object(legacy_utility, 'load', waitable_legacy_load))
+        preparation_root = root/q.get('preparation_attempt', 'preparation-initial')
+        assert not preparation_root.exists()
+        preparation_root.mkdir()
         values, clocks, refs = [], [], []
         fixed_date = datetime.now(timezone.utc)
         class FixedDate(datetime):
             @classmethod
             def now(cls, tz=None):
                 return fixed_date if tz is not None else fixed_date.replace(tzinfo=None)
-        for arm in ('A', 'B'):
+        for arm in (('B',) if q.get('candidate_only') else ('A', 'B')):
             request = deepcopy(read(q['preparation_request_template_ref']))
             request.update(actual_owner_PID=os.getpid(), Source_version=status['state']['active_version'],
                 expected_body_revision=current_revision, identity_ref=identity_ref,
                 guard_receipt_ref=q['guard_receipt_ref'], items=q['items'], cohort=q['cohort'], window=q['window'],
-                output_root=str(root/('prepare-'+arm)))
-            request_path = root/('prepare-'+arm+'-request.json')
+                output_root=str(preparation_root/('prepare-'+arm)))
+            if q.get('catalog_ref'):
+                request['ordinary_catalog_ref'] = q['catalog_ref']
+            request_path = preparation_root/('prepare-'+arm+'-request.json')
             write_json(request_path, request)
             request_ref = reference(request_path)
             tick = time.perf_counter()
@@ -185,9 +213,19 @@ def run(path):
                     context = StageContext(spec, spec['cells'][0], stage)
                     context.callable()(context, request)
             clocks.append(time.perf_counter()-tick)
-            result_ref = reference(root/('prepare-'+arm)/'result.json')
-            values.append(normalize(read(result_ref), root/('prepare-'+arm), request_ref))
+            result_ref = reference(preparation_root/('prepare-'+arm)/'result.json')
+            values.append(normalize(read(result_ref), preparation_root/('prepare-'+arm), request_ref))
             refs.append(result_ref)
+        if q.get('candidate_only'):
+            result = dict(schema='native_batch_actual_source_preparation_v1',
+                status='prepared_candidate_pending_saved_chain', source_results=refs,
+                actual_entry_B_ref=reference(period_aer_batch.__file__), B_seconds=clocks[0],
+                financial_calls=0, production_writes=0, cohort=q['cohort'], items=q['items'],
+                Source=status['state']['active_version'], all_fields_exact=False,
+                reason='New source/cohort input: exact migration qualification is separately retained; no old unsupported entry is reported as executed.')
+            write_json(preparation_root/'preparation-result.json', result)
+            print(json.dumps(result), flush=True)
+            return
         count = exact(values[0], values[1])
         ratio = clocks[1]/clocks[0]
         result = dict(schema='native_batch_preparation_migration_AB_v1',
@@ -199,7 +237,7 @@ def run(path):
             scope='One pair for actual read-only preparation only; no full-cell speed estimate.',
             Source=status['state']['active_version'], cohort=q['cohort'], items=q['items'],
             financial_calls=0, production_writes=0, M_admitted=False)
-        write_json(root/'preparation-AB-result.json', result)
+        write_json(preparation_root/'preparation-AB-result.json', result)
         print(json.dumps(result), flush=True)
     with production.batch_connections():
         assert production.get('research_session', 'adaptive_etf_rotation/research-period-aer-20261006') == (body, revision)
