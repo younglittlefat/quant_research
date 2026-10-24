@@ -19,6 +19,13 @@ from quant_research.continuity.process_guard import wait_for_original_guard
 
 
 def read(ref):
+    # Original public session APIs return path/SHA. Promote their verified
+    # bytes for strict stage transport without rewriting the original ref or
+    # relaxing pinned(), path identity, or any declared field.
+    if type(ref) is dict and set(ref) == {'path', 'sha256'}:
+        strict = reference(ref['path'])
+        assert all(strict[key] == value for key, value in ref.items())
+        ref = strict
     return read_json(pinned(ref))
 
 
