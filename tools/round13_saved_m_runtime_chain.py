@@ -49,7 +49,8 @@ def run(config_ref):
             assert snapshot['state']['entry_version'] == old_entry, (
                 'Historical fixture Gate/binding epoch mismatch; select authenticated historical inputs')
     root = fixture_output_root(q['output_root'])
-    resume = q.get('resume_after_parent_import_stop', False)
+    guard_resume = q.get('resume_after_pre_binding_guard_stop', False)
+    resume = q.get('resume_after_parent_import_stop', False) or guard_resume
     assert root.exists() is resume
     if not resume:
         root.mkdir(parents=True)
@@ -71,8 +72,14 @@ def run(config_ref):
             expected_head=cp['ledger_sha256'], expected_sequence=cp['ledger_sequence'])
         assert store.revision == cp['session_revision']
         failure = read(q['original_failure_ref'])
-        assert failure['status'] == 'stopped_original_parent_class_identity_before_binding_write'
-        gate_proof = reference(root/'original-gates-copied-exact.json')
+        assert failure['status'] == ('stopped_original_process_guard_before_binding_write' if guard_resume
+                                    else 'stopped_original_parent_class_identity_before_binding_write')
+        if guard_resume:
+            assert failure['financial_calls'] == failure['production_writes'] == 0
+            assert not (root/'binding-install/result.json').exists()
+            gate_proof = reference(root/'binding-readonly-pool/authenticated-historical-gate-inputs.json')
+        else:
+            gate_proof = reference(root/'original-gates-copied-exact.json')
     elif q.get('refresh_previous_fixture_ref') is not None:
         prior = read(q['refresh_previous_fixture_ref'])
         cp = prior['after_checkpoint']

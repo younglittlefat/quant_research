@@ -805,18 +805,19 @@ def prepare_spec(ctx, request):
         stage.pop('function')
         stage.update(call_style='context', module_ref=m_entry,
                      function_ref=dict(module=__name__, function='run_m', stage_version=STAGE_VERSION))
-        for name in ('utility', 'legacy_m', 'm_preparation'):
-            spec.setdefault('dependencies', {})[name] = deepcopy(ctx.spec['dependencies'][name])
-        spec.setdefault('parameters', {})['m_preparation_call_style'] = 'src_context'
+        spec['dependencies'] = deepcopy(ctx.spec['dependencies'])
+        spec['parameters'] = deepcopy(ctx.parameters)
+        spec['parameters']['m_preparation_call_style'] = 'src_context'
     if request.get('timing') is not None:
         stage['timing'] = deepcopy(request['timing'])
         for rule in stage['timing']['rules']:
             pinned(rule['module_ref'])
     cell['stages'] = [stage]
     # The financial stage remains the original frozen v1 entry during R13-1.
-    spec.update(schema='research_cell_batch_v1', cells=[cell])
-    for name in ('dependencies', 'parameters'):
-        spec.pop(name, None)
+    spec.update(schema='research_cell_batch_v2' if src_m else 'research_cell_batch_v1', cells=[cell])
+    if not src_m:
+        for name in ('dependencies', 'parameters'):
+            spec.pop(name, None)
     spec_ref = save('spec.json', spec)
     return dict(status='passed', spec_ref=spec_ref, request_ref=qref, M_output=q['output_root'],
                 funds_authorized=False, new_subagents=0, migrated_scope='spec preparation only')

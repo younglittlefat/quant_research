@@ -56,8 +56,16 @@ def check_prepared_owner(prepared, owner, *, read_spec, read_request):
         raise ValueError('One prepared M required')
     stage = spec['cells'][0]['stages'][0]
     request = read_request(stage['request_ref'])
+    if spec['schema'] == 'research_cell_batch_v2':
+        function = stage.get('function_ref', {})
+        if (function.get('module') != 'quant_research.continuity.models.period_aer' or
+                function.get('function') != 'run_m' or stage.get('call_style') != 'context'):
+            raise ValueError('Prepared src M must use the admitted AER stage')
+        entry_ref = stage['module_ref']
+    else:
+        entry_ref = stage['entrypoint_ref']
     if (stage['name'] != 'M' or request['actual_owner_PID'] != owner or
-            request['helper_ref'] != stage['entrypoint_ref'] or
+            request['helper_ref'] != entry_ref or
             request['schema'] != 'Root_AER_original_one_M_read_only_bootstrap_v1' or
             any(request[key] is not False for key in
                 ('financial_calls_authorized', 'N_PUBLIC_authorized', 'automatic_retry'))):

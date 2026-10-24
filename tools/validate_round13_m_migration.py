@@ -140,6 +140,7 @@ def run(config_ref):
     original_gate = performance_gate.PerformanceGate
     original_execute = provider_pool.execute_account
     original_load = session.load_session
+    original_write_json = storage.write_json
     legacy_utility = load('_round13_saved_M_utility', q['utility_ref']['path'])
     legacy_utility.W = chain_root/'working'
     legacy_utility.W.mkdir(exist_ok=True)
@@ -166,6 +167,8 @@ def run(config_ref):
         template['dependencies']['legacy_m'] = dict(module_ref=q['legacy_m_ref'], function='main')
         template['dependencies']['m_preparation'] = dict(module_ref=q['m_preparation_ref'], function='prepare_cell')
         template.setdefault('parameters', {})['saved_output_identity_refs'] = {'M': q['legacy_m_ref']}
+        if q.get('m_preparation_call_style') == 'src_context':
+            template['parameters']['m_preparation_call_style'] = 'src_context'
         ctx = context(template, candidate, 'run_m', bootstrap_ref, store, output/('context-'+arm+'.json'))
         ctx._modules['utility'] = legacy_utility
         ctx.stage['name'] = 'M'
@@ -243,9 +246,10 @@ def run(config_ref):
                             def actual_guard():
                                 value = original_guard()
                                 if signature_received and not (run_root/'financial-call-started.json').exists():
-                                    current = read(reference(run_root/'actual-context-before-Root-money-signature.json'))
-                                    age = (datetime.now(timezone.utc)-datetime.fromisoformat(current['observed_UTC'])).total_seconds()
+                                    age = time.monotonic()-real_context_observed[0]
                                     assert 0 <= age <= 600, 'Real final pre-M fixture CP expired'
+                                    real_freshness_checks.append(dict(real_CP_age_seconds=age,
+                                        limit_seconds=600, phase='original guard before M'))
                                 return value
                             module.no_financial_process = actual_guard
                         elif getattr(module, 'time', None) is time:
@@ -257,14 +261,26 @@ def run(config_ref):
 
         root_wait = []
         signature_received = []
+        real_context_observed = []
+        real_freshness_checks = []
+        def clocked_write_json(path, value):
+            result = original_write_json(path, value)
+            if Path(path) == run_root/'actual-context-before-Root-money-signature.json':
+                assert not real_context_observed
+                real_context_observed.append(time.monotonic())
+            return result
+
         original_input = __import__('builtins').input
         def signed_input(prompt=''):
             began = time.perf_counter()
             value = original_input(prompt)
             root_wait.append(time.perf_counter()-began)
             current_context = read(reference(run_root/'actual-context-before-Root-money-signature.json'))
-            age = (datetime.now(timezone.utc)-datetime.fromisoformat(current_context['observed_UTC'])).total_seconds()
+            assert real_context_observed and current_context['actual_owner_PID'] == os.getpid()
+            age = time.monotonic()-real_context_observed[0]
             assert 0 <= age <= 600, 'Real fixture Root money CP expired'
+            real_freshness_checks.append(dict(real_CP_age_seconds=age, limit_seconds=600,
+                method='real monotonic age since actual context write; producer fixture UTC is metadata only'))
             signature_received.append(True)
             return value
 
@@ -281,6 +297,7 @@ def run(config_ref):
             stack.enter_context(patch.object(provider_pool, 'ProcessPoolExecutor',
                                              FixtureExecutor))
             stack.enter_context(patch.object(provider_pool, 'execute_account', cached_only))
+            stack.enter_context(patch.object(storage, 'write_json', clocked_write_json))
             stack.enter_context(patch('builtins.input', signed_input))
             stack.enter_context(patch('importlib.util.spec_from_file_location', utility_spec))
             # Every RunStore writing capability is restricted at construction.
@@ -316,6 +333,7 @@ def run(config_ref):
         outputs.append(retained)
         records.append(dict(arm=arm, actual_src_entry=arm == 'B', wall_seconds=elapsed-sum(root_wait),
             external_wall_seconds_including_Root_wait=elapsed, Root_wait_seconds=sum(root_wait),
+            real_freshness_checks=real_freshness_checks,
             entry_ref=q['legacy_m_ref'] if arm == 'A' else reference(candidate.__file__),
             retained_root=str(retained), result_relative_path='working/saved-M-migration/result.json'))
         save(output/('measurement-'+arm+'.json'), records[-1])
