@@ -57,6 +57,247 @@ def precheck_original_lot_predicate(cell, campaign, folder, numeric_ref):
         raise EvidenceError('original_N_lot_predicate', 'current numeric rejects these saved orders; retain STOP, no retry', evidence_ref=reference(target))
 
 
+def qualify_repair(q):
+    """One NAS-only validation owner for the saved batch's combined Src repair."""
+    import ast
+    import sys
+    import pandas as pd
+    from quant_research import runner
+    from quant_research.adapters import central
+    from quant_research.adapters.performance_gate import PerformanceGate
+    from quant_research.continuity import session, central_ledger, provider_pool
+    from quant_research.continuity.contracts import runtime_identity, environment_identity
+    from quant_research.continuity.execution import prepare
+    from quant_research.continuity.models import period_aer, period_aer_batch, period_aer_numeric
+    from round13_batch_admission import exact
+    from round13_fixture_storage import capture_fixture_ledger
+    from validate_round13_aer_preparation import load
+    from validate_round13_dispatch_chain import technical
+    from round13_finite_selection import qualify_engine_continuity
+    assert q['author'] == '/root' and q['production_writes_authorized'] is False
+    root = fixture_output_root(q['output_root'])
+    assert not root.exists()
+    template = read(q['context_template_ref'])
+    guard_ref = template['dependencies']['guard']['module_ref']
+    guard = load('_combined_AER_original_guard', guard_ref['path'])
+    assert reference(guard.__file__) == guard_ref
+    guard.configure_inspected_receipt(q['guard_receipt_ref'])
+    check_guard = lambda:wait_for_original_guard(guard, root.parent/(root.name+'-external-guard-STOPs'))
+    check_guard()
+    began = time.perf_counter()
+    ledger, store, captured = capture_fixture_ledger(root, lane='adaptive_etf_rotation',
+        run_id='research-period-aer-20261006', workspace=Path.cwd())
+    (root/'executed-qualification-driver.py').write_bytes(Path(__file__).read_bytes())
+    # NASFixtureStore already binds every mutable timing/report sink beneath
+    # central/. Keep that authenticated binding and its original seed intact.
+    old_load, old_module, old_pool = session.load_session, StageContext.module, provider_pool.ProviderPool
+    def guarded_module(ctx, name):
+        module = old_module(ctx, name)
+        if name == 'guard':
+            return SimpleNamespace(configure_inspected_receipt=module.configure_inspected_receipt,
+                no_financial_process=check_guard, UnexpectedPythonProcessError=module.UnexpectedPythonProcessError)
+        return module
+    def context(function, request, tag):
+        folder = root/'contexts'/tag
+        folder.mkdir(parents=True, exist_ok=False)
+        write_json(folder/'request.json', request)
+        config = deepcopy(template)
+        config['purpose'] = 'engineering_fixture'
+        config['parameters'].update(fixture_root=str(root), account_cache=q['account_cache'],
+            account_tables=q['account_tables'], numeric_function_bounds=[20,114])
+        config['dependencies']['selector'] = dict(module_ref=q['selector_ref'], function='prepare')
+        config['dependencies']['numeric'] = dict(module_ref=q['numeric_ref'], function='numeric')
+        config['dependencies']['archive'] = deepcopy(config['dependencies']['technical_archive'])
+        stage = config['cells'][0]['stages'][0]
+        stage.update(module_ref=reference(period_aer_batch.__file__), request_ref=reference(folder/'request.json'),
+            function_ref=dict(module=period_aer_batch.__name__, function=function, stage_version=period_aer_batch.STAGE_VERSION))
+        write_json(folder/'spec.json', config)
+        value = StageContext(config, config['cells'][0], stage)
+        value.isolated_backend = store
+        return value
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(central, 'CentralStore', lambda *a, **k:store))
+        stack.enter_context(patch.object(central_ledger, 'MySQLResearchLedger', lambda *a, **k:ledger))
+        stack.enter_context(patch.object(session, 'load_session', fixture_session_loader(old_load, store)))
+        stack.enter_context(patch.object(StageContext, 'module', guarded_module))
+        stack.enter_context(patch.object(provider_pool, 'ProviderPool', readonly_pool_factory(
+            provider_pool, PerformanceGate, root/'binding-reader', output_namespace=root)))
+        stack.enter_context(central.read_evidence_operation())
+        read_ctx = context('compute_batch', dict(author='/root', financial_calls_authorized=False), 'read-context')
+        stack.enter_context(read_ctx.import_paths(read_ctx.stage.get('python_paths', ())))
+        if q.get('technical_only_with_saved_proofs'):
+            previous = read(q['saved_combined_validation_input_ref'])
+            assert previous['N_candidate_is_src'] is True
+            n_ref = q['reuse_N_migration_ref']
+            numeric_ref = q['reuse_numeric_compatibility_ref']
+            engine_ref = q['reuse_engine_continuity_ref']
+            assert read(n_ref)['candidate_ref'] == reference(period_aer_batch.__file__)
+            assert read(numeric_ref)['candidate_ref'] == reference(period_aer_numeric.__file__)
+            assert read(engine_ref)['status'] == 'passed_AER_original_parent_same_input_engine_continuity'
+            assert read(engine_ref)['financial_source_check_ref'] == q['financial_source_check_ref']
+            technical_q = {**q, 'seed_Source':captured['Source_version'],
+                'old_runtime_request_ref':q['technical_old_runtime_request_template_ref']}
+            assert read(technical_q['old_runtime_request_ref'])['window'] == {
+                'start':'2021-01-04', 'end':'2021-12-31'}
+            technical_ref = technical(template, store, ledger, technical_q, root)
+            write_json(root/'technical-complete.json', dict(result_ref=technical_ref, production_writes=0))
+            write_json(root/'qualification-result.json', dict(
+                status='passed_combined_Src_saved_correctness_and_technical_fixture',
+                N_migration_ref=n_ref, numeric_compatibility_ref=numeric_ref,
+                engine_continuity_ref=engine_ref, technical_ref=technical_ref,
+                candidate_ref=reference(period_aer_batch.__file__), numeric_ref=reference(period_aer_numeric.__file__),
+                actual_runtime=runtime_identity(), production_writes=0, production_accounts_replayed=0,
+                downstream_PUBLIC_and_native_closure_pending=True, wall_seconds=time.perf_counter()-began))
+            print('full original technical fixture passed; saved correctness proofs reused', flush=True)
+            return
+        helper = load('_combined_saved_N_qualifier', q['saved_N_qualifier_ref']['path'])
+        assert reference(helper.__file__) == q['saved_N_qualifier_ref']
+        if q.get('reuse_N_migration_ref'):
+            n_ref = q['reuse_N_migration_ref']
+            previous = read(n_ref)
+            assert previous['status'] == 'passed_original_N_consumer_two_saved_cells_full_fields'
+            assert previous['candidate_ref'] == reference(period_aer_batch.__file__)
+            assert previous['N_core_ref'] == reference(period_aer.__file__)
+            assert all(row['all_fields_exact'] and row['one_pair_regression_passed'] for row in previous['cases'])
+        else:
+            n_ref = helper.qualify(context, store, ledger, q, root/'two-saved-N-migration')
+        print('saved N migration passed', flush=True)
+        frozen = read(q['production_preparation_ref'])
+        cell = next(row for row in frozen['cells'] if row['item'] == q['odd_lot_item'])
+        inventory = read(read(frozen['binding_ref'])['jobs_ref'])
+        jobs = {key:read(ref) for key,ref in inventory['comparisons'][cell['comparison_id']]['jobs'].items()}
+        job = jobs['candidate']
+        request = deepcopy(job['request'])
+        request.update(runtime=runtime_identity(), environment=environment_identity())
+        with Snapshot.reuse_scope():
+            prepared = prepare(job['provider'], request, Path.cwd(), role='deployed')
+            adapter, checked = prepared['adapter'], set()
+            for role, target, cost, delay, withdrawal in adapter.account_jobs:
+                frame, details = adapter.targets(adapter.keys[0], adapter.target_directions[target])
+                if target not in checked:
+                    provider_pool._selected_original_implementation_check(prepared, jobs[target], frame, details)
+                    checked.add(target)
+                identity = runner.account_identity(adapter, frame, details, cost=cost, delay=delay, withdrawal=withdrawal)
+                from quant_research.adapters.storage import json_value
+                assert json_value(identity) == cell['native'][role]['identity']
+            account_root = Path(q['production_saved_M_root'])/cell['item']/'campaign/_accounts'
+            old_numeric_ref = q['odd_lot_reference_ref']
+            numeric_config = deepcopy(read_ctx.spec)
+            numeric_config['dependencies']['numeric'] = dict(module_ref=old_numeric_ref, function='numeric')
+            node = next(n for n in ast.parse(Path(old_numeric_ref['path']).read_text(encoding='utf-8-sig')).body
+                        if isinstance(n, ast.FunctionDef) and n.name == 'numeric')
+            numeric_config['parameters']['numeric_function_bounds'] = [node.lineno, node.end_lineno]
+            old_numeric_ctx = StageContext(numeric_config, numeric_config['cells'][0], numeric_config['cells'][0]['stages'][0])
+            original_numeric = period_aer._original_numeric(old_numeric_ctx)
+            books_by_id = {}
+            for value in {row['account_id']:row for row in cell['native'].values()}.values():
+                aid = value['account_id']
+                base = account_root/'accounts'/aid
+                manifest = read_json(base/'manifest.json')
+                assert manifest['identity'] == value['identity']
+                tables = {}
+                for name, desc in manifest['tables'].items():
+                    path = base/desc['file']
+                    assert path.resolve().is_relative_to(base.resolve()) and reference(path)['sha256'] == desc['sha256']
+                    tables[name] = pd.read_parquet(path)
+                books_by_id[aid] = (tables, value['identity'])
+            values, clocks = {}, {}
+            numeric_root = root/'odd-lot-N-compatibility'
+            numeric_root.mkdir()
+            if q.get('reuse_numeric_compatibility_ref'):
+                previous_numeric = read(q['reuse_numeric_compatibility_ref'])
+                assert previous_numeric['all_fields_exact'] and previous_numeric['B_over_A'] <= 1.10
+                assert previous_numeric['candidate_ref'] == reference(period_aer_numeric.__file__)
+                assert previous_numeric['original_ref'] == old_numeric_ref
+                assert previous_numeric['accounts'] == len(books_by_id)
+                counts = previous_numeric['comparison_counts']
+                clocks = {arm:previous_numeric[arm+'_seconds'] for arm in ('A', 'B')}
+            else:
+                for arm, function in [('A', original_numeric), ('B', period_aer_numeric.numeric)]:
+                    check_guard()
+                    tick = time.perf_counter()
+                    values[arm] = {aid:json_value(function(books, identity, adapter))
+                        for aid,(books,identity) in books_by_id.items()}
+                    clocks[arm] = time.perf_counter()-tick
+                    write_json(numeric_root/(arm+'.json'), values[arm])
+                counts = exact(values['A'], values['B'])
+            ratio = clocks['B']/clocks['A']
+            assert ratio <= 1.10, 'compatibility regression requires declared AB/BA/AB'
+            # Changing a request without changing any fill/ledger used to pass
+            # the frozen predicate. The new target-lot invariant must reject it.
+            tables, identity = next(iter(books_by_id.values()))
+            tampered = {name:frame.copy(deep=True) for name,frame in tables.items()}
+            orders = tampered['order_ledger']
+            index = orders.index[orders.side.eq('buy')][0]
+            orders.at[index, 'requested_shares'] += 1
+            try:
+                period_aer_numeric.numeric(tampered, identity, adapter)
+            except AssertionError as error:
+                assert str(error) == 'target_holdings_not_round_lot'
+            else:
+                raise AssertionError('non-round target was accepted')
+            numeric_proof = dict(status='passed_frozen_v5_odd_lot_full_field_compatibility',
+                all_fields_exact=True, comparison_counts=counts, accounts=len(books_by_id),
+                A_seconds=clocks['A'], B_seconds=clocks['B'], B_over_A=ratio,
+                explicit_target_lot_negative_rejected=True, post_filled_sale_round_lot_enforced=True,
+                original_ref=old_numeric_ref, candidate_ref=reference(period_aer_numeric.__file__),
+                production_writes=0, financial_replays=0)
+            if q.get('reuse_numeric_compatibility_ref'):
+                assert numeric_proof == previous_numeric
+                numeric_result_ref = q['reuse_numeric_compatibility_ref']
+                write_json(numeric_root/'reused-original-proof.json', dict(original_ref=numeric_result_ref,
+                    source_unchanged=True, numeric_not_rerun=True))
+            else:
+                write_json(numeric_root/'result.json', numeric_proof)
+                numeric_result_ref = reference(numeric_root/'result.json')
+            print('split/odd-lot N compatibility passed', flush=True)
+            if q.get('reuse_engine_continuity_ref'):
+                engine_ref = q['reuse_engine_continuity_ref']
+                previous_engine = read(engine_ref)
+                assert previous_engine['financial_source_check_ref'] == q['financial_source_check_ref']
+                assert previous_engine['authorization_ref'] == q['engine_authorization_ref']
+                assert previous_engine['status'] == 'passed_AER_original_parent_same_input_engine_continuity'
+                assert previous_engine['all_seven_books_fields_exact'] is True
+                assert previous_engine['all_NI_fields_except_engine_exact'] is True
+                assert previous_engine['same_frozen_state'] and previous_engine['inherited_financial_methods_identical']
+                assert previous_engine['production_writes'] == previous_engine['financial_replays_of_production'] == 0
+                identities = read(previous_engine['all_role_NI_ref'])
+                assert identities and all(row['B'] == cell['native'][role]['identity']
+                    for role, row in identities.items())
+                for row in previous_engine['cases']:
+                    assert row['all_seven_books_fields_exact'] and row['audit_fields_exact'] and row['original_saved_books_exact']
+                    assert row['one_pair_regression_passed'] and row['B_over_A'] <= 1.10
+                    assert row['original_account_id'] == cell['native'][row['role']]['account_id']
+                    assert reference(row['original_manifest_ref']['path']) == row['original_manifest_ref']
+                for model_ref in previous_engine['model_refs'].values():
+                    assert reference(model_ref['path']) == model_ref
+                write_json(root/'reused-engine-proof.json', dict(original_ref=engine_ref,
+                    frozen_accounts_unchanged=True, financial_models_unchanged=True,
+                    engineering_financial_replays=0))
+            else:
+                engine_ref = qualify_engine_continuity(adapter=adapter, frozen_accounts=cell['native'],
+                    original_account_root=account_root, financial_source_check_ref=q['financial_source_check_ref'],
+                    authorization_ref=q['engine_authorization_ref'], output=root/'engine-continuity', guard=check_guard)
+        print('same-input engine continuity passed', flush=True)
+        technical_q = {**q, 'seed_Source':captured['Source_version']}
+        old_request = deepcopy(read(q['technical_old_runtime_request_template_ref'])
+            if q.get('technical_old_runtime_request_template_ref') else job['request'])
+        old_request['runtime'] = ledger.status()['state']['versions'][captured['Source_version']]['runtime']
+        assert old_request['window'] == {'start':'2021-01-04','end':'2021-12-31'}
+        write_json(root/'old-runtime-request.json', old_request)
+        technical_q['old_runtime_request_ref'] = reference(root/'old-runtime-request.json')
+        technical_ref = technical(template, store, ledger, technical_q, root)
+        write_json(root/'technical-complete.json', dict(result_ref=technical_ref, production_writes=0))
+        print('full original technical fixture passed', flush=True)
+        result = dict(status='passed_combined_Src_saved_correctness_and_technical_fixture',
+            N_migration_ref=n_ref, numeric_compatibility_ref=numeric_result_ref,
+            engine_continuity_ref=engine_ref, technical_ref=technical_ref,
+            candidate_ref=reference(period_aer_batch.__file__), numeric_ref=reference(period_aer_numeric.__file__),
+            actual_runtime=runtime_identity(), production_writes=0, production_accounts_replayed=0,
+            downstream_PUBLIC_and_native_closure_pending=True, wall_seconds=time.perf_counter()-began)
+        write_json(root/'qualification-result.json', result)
+
+
 def main(path):
     from quant_research import runner
     from quant_research.adapters import central
@@ -66,6 +307,8 @@ def main(path):
     from quant_research.continuity.models import period_aer, period_aer_batch, period_aer_source
     from quant_research.continuity.provider_binding import require_binding
     q = read_json(path)
+    if q.get('mode') == 'qualify_repair':
+        return qualify_repair(q)
     assert q['author'] == '/root' and q['mode'] in ('compute', 'publish')
     root, out = fixture_output_root(q['fixture_root']), fixture_output_root(q['output_root'])
     assert out.is_relative_to(root)
@@ -117,7 +360,7 @@ def main(path):
         config = deepcopy(template)
         config['purpose'] = 'engineering_fixture'
         config['parameters'].update(fixture_root=str(root), account_cache=q['account_cache'],
-            numeric_function_bounds=[20,114], account_tables=q['account_tables'])
+            numeric_function_bounds=q.get('numeric_function_bounds', [20,114]), account_tables=q['account_tables'])
         config['dependencies']['selector'] = dict(module_ref=q['selector_ref'], function='prepare')
         config['dependencies']['numeric'] = dict(module_ref=q['numeric_ref'], function='numeric')
         config['dependencies']['archive'] = deepcopy(config['dependencies']['technical_archive'])
@@ -132,6 +375,13 @@ def main(path):
         stack.enter_context(patch.object(session, 'load_session', fixture_session_loader(old_load, store)))
         stack.enter_context(patch.object(StageContext, 'module', guarded_module))
         stack.enter_context(patch.object(provider_pool, 'ProviderPool', choose_pool))
+        if q.get('combined_src_repair'):
+            from quant_research.continuity import provider_binding
+            from round13_fixture_storage import fixture_binding_transport, fixture_stage_gate_boundary
+            bound_binding, original_evidence = fixture_binding_transport(provider_binding.load_binding, root)
+            stack.enter_context(fixture_stage_gate_boundary(root))
+            stack.enter_context(patch.object(provider_binding, 'load_binding', bound_binding))
+            stack.enter_context(patch.object(provider_binding, 'reference', original_evidence))
         stack.enter_context(authorized_batch(q['policy_ref'], flow_root, defer_M_deliveries=True, lane='adaptive_etf_rotation'))
         stack.enter_context(central.read_evidence_operation())
         ctx = context('compute_batch', dict(author='/root', financial_calls_authorized=False), 'Root-read-context')
@@ -143,6 +393,45 @@ def main(path):
         state = ledger.status()['state']
         assert ledger._preflight(state)['status'] == 'passed'
         if q['mode'] == 'publish':
+            if q.get('combined_src_repair'):
+                qualified = read(q['combined_qualification_ref'])
+                assert qualified['status'] == 'passed_combined_Src_saved_correctness_and_technical_fixture'
+                assert qualified['actual_runtime'] == runtime_identity()
+                assert qualified['candidate_ref'] == reference(period_aer_batch.__file__)
+                computed = read(q['M_N_result_ref'])
+                frozen = read(q['preparation_ref'])
+                completed = {row['item'] for row in computed['records']}
+                failures = {row['item'] for row in computed['failures']}
+                assert not completed.intersection(failures)
+                assert completed | failures == {row['item'] for row in frozen['cells']}
+                assert computed['saved_M_reused'] and computed['financial_calls'] == 0
+                request = dict(author='/root', policy_ref=q['policy_ref'], M_N_result_ref=q['M_N_result_ref'],
+                    Root_batch_review_authority_ref=q['Root_batch_review_authority_ref'],
+                    compute_observation_root=q['compute_observation_root'], guard_receipt_ref=q['guard_receipt_ref'],
+                    batch_tag=q['batch_tag'], output_root=str(out/'PUBLIC'), prior_PUBLIC_ref=q['prior_PUBLIC_ref'],
+                    engine_continuity_validation_ref=q['engine_continuity_validation_ref'],
+                    financial_source_check_ref=q['financial_source_check_ref'])
+                tick = time.perf_counter()
+                public_ctx = context('publish_batch', request, 'PUBLIC')
+                published = public_ctx.callable()(public_ctx, request)
+                public_seconds = time.perf_counter()-tick
+                closure_q = dict(author='/root', PUBLIC_ref=reference(out/'PUBLIC/result.json'),
+                    M_N_result_ref=q['M_N_result_ref'], prior_closure_index_ref=q['prior_closure_index_ref'],
+                    guard_receipt_ref=q['guard_receipt_ref'], output_root=str(out/'native-closure'))
+                closure_ctx = context('verify_closed_batch', closure_q, 'native-closure')
+                closure = closure_ctx.callable()(closure_ctx, closure_q)
+                assert closure['newly_closed'] == published['closed'] == len(completed)
+                write_json(out/'result.json', dict(
+                    status='passed_combined_Src_recovery_PUBLIC_and_original_native_closure',
+                    private_closed=len(completed), private_blocked=len(failures), production_writes=0,
+                    financial_replays=0, original_accounts_replayed=0, actual_runtime=runtime_identity(),
+                    N_entry_ref=reference(period_aer.__file__), batch_entry_ref=reference(period_aer_batch.__file__),
+                    numeric_ref=q['numeric_ref'], PUBLIC_seconds=public_seconds,
+                    PUBLIC_ref=reference(out/'PUBLIC/result.json'), native_closure_ref=reference(out/'native-closure/result.json'),
+                    original_first10_terminal=True, failed_cells_not_closed=True,
+                    prior_successful_N_PUBLIC_reused=True, actual_common_src_entry_exercised=True))
+                print('combined Src tail PUBLIC/archive/native closure passed in fixture',flush=True)
+                return
             isolation = read(q['readonly_input_recovery_ref'])
             assert isolation['status'] == 'passed_read_only_input_recovery'
             assert isolation['production_input_directory_creations'] == 0

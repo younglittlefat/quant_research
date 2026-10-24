@@ -4,6 +4,7 @@ Annual slices retain the original account. They never count as annual cash start
 new candidates, independent confirmation, or a substitute for missing source data.
 """
 import math
+from copy import deepcopy
 import numpy as np
 import pandas as pd
 
@@ -645,12 +646,22 @@ _TREND_GAP_EVIDENCE_SHAS = {
 }
 
 
-def _period_execution_signature(body, spec, days, workspace):
+def _period_execution_signature(body, spec, days, workspace, *, payload_receiver=None):
     """Project one proven wrapper; never rewrite saved NI or execute old code."""
     payload = {'pairs': spec['pairs'], 'capital': spec['initial_cash'],
                'roles': {role: {field: account['identity'].get(field)
                                 for field in _EXECUTION_FIELDS}
                          for role, account in spec['accounts'].items()}}
+    if payload_receiver is not None:
+        require(type(payload_receiver) is dict and not payload_receiver,
+                'execution signature payload receiver must be an empty mapping')
+        payload_receiver.update(deepcopy(payload))
+    if body.get('lane') == 'adaptive_etf_rotation':
+        from .models.period_aer_batch import project_AER_execution_signature
+        projected = project_AER_execution_signature(body, spec, days, workspace, payload)
+        if projected is not None:
+            value, refs = projected
+            return canonical_hash(value), refs
     deliveries = [d for d in body.get('deliveries', [])
                   if d.get('item_id') == _EXECUTION_CONTINUITY_PREFIX+spec['comparison_id']
                   and d.get('status') == 'completed']

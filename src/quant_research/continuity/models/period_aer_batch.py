@@ -13,8 +13,122 @@ import sys
 import time
 
 from quant_research.continuity.process_guard import wait_for_original_guard
+from quant_research.adapters.storage import write_json
+from quant_research.continuity.cell_pipeline import reference
 
-STAGE_VERSION = 1
+STAGE_VERSION = 2
+
+
+def project_AER_execution_signature(body, spec, days, workspace, payload):
+    """Apply only the user's fixed, evidence-bound parent/finite class projection."""
+    from quant_research.continuity.contracts import require, verify_ref
+    from quant_research.core.experiment import canonical_hash
+    prefix = 'aer-engine-continuity:'
+    rows = [row for row in body.get('deliveries', [])
+            if row.get('item_id') == prefix+spec['comparison_id'] and row.get('status') == 'completed']
+    if not rows:
+        return None
+    require(body['lane'] == 'adaptive_etf_rotation' and body['scope'] == 'historical_supplement'
+            and body['run_id'] == 'research-period-aer-20261006' and len(rows) == 1,
+            'AER engine continuity is limited to the original native task')
+    row = rows[0]
+    require(row.get('classification') == 'inherited' and
+            not any(row.get(key) for key in ('trial_id', 'comparison_id', 'economic_review_ref')),
+            'AER engine continuity must be an auxiliary evidence delivery')
+    read = lambda ref: _read_dependency(ref, workspace)
+    document = read(row['result_ref'])
+    require(document.get('schema') == 'original_AER_engine_continuity_v1'
+            and document.get('author') == '/root' and document.get('status') == 'passed_actual_Root_adoption'
+            and document.get('scientific_promotion') is False,
+            'AER engine continuity lacks actual Root adoption')
+    authorization_ref = document['authorization_ref']
+    require(authorization_ref.get('sha256') == '37a686dbcece628d15c9e1f920c82acb15403e11d16c1a0ef74a751b47919b30'
+            and authorization_ref.get('bytes') == 769,
+            'AER engine continuity needs the exact conditional user authorization')
+    authorization = read(authorization_ref)
+    require(authorization['user_answer'] == '授权有条件的定点连续性验证与投影',
+            'AER engine continuity authorization differs')
+    require(document['candidate_id'] == spec['candidate_id']
+            and document['comparison_id'] == spec['comparison_id']
+            and document['comparison_sha256'] == canonical_hash(spec)
+            and document['period_plan_ref'] == body['period_plan_ref']
+            and document['calendar_sha256'] == canonical_hash(days)
+            and document['original_NI_sha256'] == canonical_hash(spec['accounts'])
+            and document['from_engine'] == 'FiniteC889PeriodAER'
+            and document['to_engine'] == 'PeriodAER',
+            'AER engine continuity changed the comparison, NI, model or calendar')
+    validation = read(document['same_input_validation_ref'])
+    require(validation.get('status') == 'passed_AER_original_parent_same_input_engine_continuity'
+            and all(validation.get(key) is True for key in (
+                'all_seven_books_fields_exact', 'all_NI_fields_except_engine_exact',
+                'same_frozen_state', 'inherited_financial_methods_identical', 'financial_source38_unchanged'))
+            and validation.get('production_writes') == 0 and validation.get('financial_replays_of_production') == 0,
+            'AER engine continuity requires exact same-input finite validation')
+    models = document['model_refs']
+    require(models == validation['model_refs'] and set(models) == {'PeriodAER', 'FiniteC889PeriodAER'},
+            'AER engine continuity model references differ')
+    from .period_aer_selection import ANNUAL_SHA, FINITE_SHA
+    require(models['PeriodAER']['sha256'] == ANNUAL_SHA
+            and models['FiniteC889PeriodAER']['sha256'] == FINITE_SHA,
+            'AER engine continuity is limited to the two frozen original implementations')
+    for ref in models.values():
+        verify_ref(ref, workspace)
+    financial = read(document['financial_source_check_ref'])
+    require(len(financial['files']) == 38, 'AER continuity financial source set changed')
+    for source in financial['files']:
+        require(reference(source['path'])['sha256'] == source['baseline_sha256'],
+                'AER continuity financial source changed')
+    require(document['original_signature_payload'] == payload and payload['capital'] == 50000
+            and all(role['engine'] == 'FiniteC889PeriodAER' for role in payload['roles'].values()),
+            'AER continuity differs from the actual original signature input')
+    projected = deepcopy(payload)
+    for role in projected['roles'].values():
+        role['engine'] = 'PeriodAER'
+    require(document['projected_signature_sha256'] == canonical_hash(projected),
+            'AER continuity projected more than the authorized model name')
+    refs = [row['result_ref'], authorization_ref, document['same_input_validation_ref'],
+            document['financial_source_check_ref'], *models.values()]
+    return projected, refs
+
+
+def _AER_engine_continuity_delivery(body, spec, days, workspace, output, validation_ref, financial_ref):
+    """Append the fixed authorized name proof without replacing any NI or receipt."""
+    from quant_research.continuity import period_coverage
+    from quant_research.core.experiment import canonical_hash
+    item_id = 'aer-engine-continuity:'+spec['comparison_id']
+    existing = [row for row in body['deliveries'] if row['item_id'] == item_id]
+    if existing:
+        assert len(existing) == 1
+        original = _read_dependency(existing[0]['result_ref'], workspace)
+        assert original['same_input_validation_ref'] == validation_ref
+        # The original verifier, including every fixed source SHA, still runs.
+        period_coverage._period_execution_signature(body, spec, days, workspace)
+        return existing[0], False
+    validation = _read_dependency(validation_ref, workspace)
+    assert validation['financial_source_check_ref'] == financial_ref
+    payload = {}
+    period_coverage._period_execution_signature(body, spec, days, workspace, payload_receiver=payload)
+    projected = deepcopy(payload)
+    for role in projected['roles'].values():
+        assert role['engine'] == 'FiniteC889PeriodAER'
+        role['engine'] = 'PeriodAER'
+    path = Path(output)/'engine-continuity.json'
+    assert not path.exists()
+    write_json(path, dict(schema='original_AER_engine_continuity_v1', author='/root',
+        status='passed_actual_Root_adoption', scientific_promotion=False,
+        authorization_ref=validation['authorization_ref'], same_input_validation_ref=validation_ref,
+        financial_source_check_ref=financial_ref, model_refs=validation['model_refs'],
+        candidate_id=spec['candidate_id'], comparison_id=spec['comparison_id'],
+        comparison_sha256=canonical_hash(spec), period_plan_ref=body['period_plan_ref'],
+        calendar_sha256=canonical_hash(days), original_NI_sha256=canonical_hash(spec['accounts']),
+        from_engine='FiniteC889PeriodAER', to_engine='PeriodAER',
+        original_signature_payload=payload, projected_signature_sha256=canonical_hash(projected)))
+    row = dict(item_id=item_id, classification='inherited', status='completed', result_ref=reference(path))
+    verified, _ = project_AER_execution_signature(
+        {**body, 'deliveries':[*body['deliveries'], row]}, spec, days, workspace, payload)
+    assert verified == projected
+    return row, True
+
 
 def prepare_contract(ctx, request):
     P = ctx.workspace
@@ -88,7 +202,7 @@ def prepare_contract(ctx, request):
     scope_ref = ref(out/'scope.json')
     selector_ref = ctx.ref('selector')
     from . import period_aer_selection
-    assert selector_ref['sha256'] == '9c9684f467b7492b0677c00bd0e57e2ff17cb7e7269932adfb84a18f4269e298' or selector_ref == ref(period_aer_selection.__file__)
+    assert selector_ref == ref(period_aer_selection.__file__)
     provider = native_provider(mandate['benchmarks'][mandate['target']], scope_ref, selector_ref)
     rows = []
     # These account entrypoints are forbidden throughout the read-only preparation.
@@ -394,6 +508,81 @@ def prepare_pool(ctx, q):
     return result
 
 
+def _read_dependency(ref, workspace):
+    from quant_research.adapters.storage import read_json
+    from quant_research.continuity.contracts import verify_ref
+    return read_json(verify_ref(ref, workspace))
+
+def pending_read_input(body, spec, *, observation_root, policy_ref, workspace):
+    from quant_research.continuity.batch_policy import current_policy_ref, completed_M_delivery_proposal
+    from quant_research.continuity.campaign_delivery import final_result
+    assert current_policy_ref() == policy_ref and policy_ref is not None
+    row = completed_M_delivery_proposal(observation_root, lane=body['lane'], policy_ref=policy_ref,
+        comparison_id=spec['comparison_id'])
+    assert row['item_id'] == spec['comparison_id'] and row['status'] == 'completed'
+    assert not row.get('economic_review_ref')
+    final_result(spec, workspace, result=_read_dependency(row['result_ref'], workspace))
+    assert Path(row['result_ref']['path']).resolve() == Path(spec['result_path']).resolve()
+    accepted = [r for r in body['deliveries'] if r['item_id'] == row['item_id']]
+    assert not accepted or accepted == [row]
+    result = body if accepted else {**body, 'deliveries': [*body['deliveries'], row]}
+    return result
+
+
+def read_saved_one(ctx, q, *, ledger, frozen, cell, prepared, folder, result_path, check_guard, numeric):
+    """Supply an explicit proposed read set to unchanged inspectors and N core."""
+    from quant_research.continuity import session
+    from quant_research.continuity.delivery import inspect_comparison
+    from quant_research.continuity.models import period_aer, period_aer_batch
+    item, comparison = cell['item'], cell['comparison_id']
+    expected = {**cell['native'], **cell['true_Base']}
+    after = ledger.status()
+    with session.readonly_session_reads():
+        compact, _, revision = session.load_session(ledger, state=after['state'], materialize_accounts=False)
+        chosen = next(row for row in compact['comparisons'] if row['comparison_id'] == comparison)
+        selected = session.materialize_session_body({**compact, 'comparisons': [chosen]}, ctx.workspace)
+        spec = selected['comparisons'][0]
+        assert spec['accounts'] == expected and len(spec['pairs']) == 9 and len(spec['required_tables']) == 7
+        read_set = pending_read_input(selected, spec, observation_root=q['compute_observation_root'],
+                                      policy_ref=q['policy_ref'], workspace=ctx.workspace)
+        observed, eligible, evidence = inspect_comparison(spec, read_set, after['state'], ctx.workspace)
+    # The authoritative session has not been changed or claimed as accepted.
+    assert not observed['errors'] and observed['complete'] and eligible, (eligible, observed['complete'], observed['errors'])
+    write_json(folder/'comparison-spec.json', spec)
+    write_json(folder/'observed.json', observed)
+    summary = dict(item=item, cohort=frozen['cohort'], candidate_id=cell['candidate_id'],
+        comparison_id=comparison, complete=True, eligible=True, errors=[],
+        comparison_spec_ref=reference(folder/'comparison-spec.json'), observed_ref=reference(folder/'observed.json'),
+        result_ref=reference(result_path), full_role_NI=expected, logical_roles=12, pairs=9, distinct_accounts=9)
+    write_json(folder/'summary.json', summary)
+    n_root = folder/'N'
+    assert not (n_root/'result.json').exists(), 'reuse a completed N by reference; never overwrite it'
+    n_root.mkdir(exist_ok=False)
+    tick = time.perf_counter()
+    group = frozen['stage_profiles']['N']
+    attempt = item+'-N-'+ctx.stage['request_ref']['sha256'][:12]
+    reservation = period_aer_batch.reserve_stage(group, attempt, cell['candidate_id']+':'+frozen['cohort'])
+    try:
+        unique, rolemap, raw_evidence = period_aer.read_saved_books(ctx, dict(
+            adapter=prepared['adapter'], spec=spec, observed=observed,
+            account_root=Path(spec['account_root']), numeric=numeric, output=n_root, guard=check_guard))
+    except Exception as error:
+        period_aer_batch.observe_stage(group, reservation, n_root, time.perf_counter()-tick,
+                                      correct=False, failure_code=type(error).__name__)
+        raise
+    write_json(n_root/'result.json', dict(status='passed_saved_original_seven_books_pending_economic_review',
+        item=item, cohort=frozen['cohort'], candidate_id=cell['candidate_id'], comparison_id=comparison,
+        unique_accounts=unique, role_to_account=rolemap, seven_table_original_refs=raw_evidence,
+        all_pairs=observed['comparisons'], all_role_summaries=observed['account_summary']['roles'],
+        full_original_period_analysis_ref=reference(folder/'observed.json'), financial_calls=0,
+        independent_reviewer=False, scientific_promotion=False))
+    write_json(n_root/'clock.json', dict(wall_seconds=time.perf_counter()-tick, clock='N_machine'))
+    period_aer_batch.observe_stage(group, reservation, n_root, time.perf_counter()-tick, correct=True)
+    return dict(item=item, cohort=frozen['cohort'], comparison_id=comparison,
+        summary_ref=reference(folder/'summary.json'), N_ref=reference(n_root/'result.json'),
+        status='awaiting_Root_batch_economic_review', qualification_ref=reference(result_path))
+
+
 def compute_batch(ctx, q):
     """One owner executes the frozen batch and verifies each cell independently."""
     from quant_research import runner
@@ -496,49 +685,11 @@ def compute_batch(ctx, q):
             native = read_json_compat(result_path)
             assert native['status'] == 'completed' and native['delivery_comparison_id'] == comparison
             assert read_json_compat(campaign_root/utility.LANE/'plan.json') == plan
-            after = ledger.status()
-            with session.readonly_session_reads():
-                compact, _, _ = session.load_session(ledger, state=after['state'], materialize_accounts=False)
-                chosen = next(row for row in compact['comparisons'] if row['comparison_id'] == comparison)
-                selected = session.materialize_session_body({**compact, 'comparisons':[chosen]}, ctx.workspace)
-                spec = selected['comparisons'][0]
-                assert spec['accounts'] == expected and len(spec['pairs']) == 9 and len(spec['required_tables']) == 7
-                observed, eligible, evidence = inspect_comparison(spec, selected, after['state'], ctx.workspace)
-            assert eligible and observed['complete'] and not observed['errors']
-            write_json(folder/'comparison-spec.json', spec)
-            write_json(folder/'observed.json', observed)
-            summary = dict(item=item, cohort=frozen['cohort'], candidate_id=cell['candidate_id'],
-                comparison_id=comparison, complete=True, eligible=True, errors=[],
-                comparison_spec_ref=ref(folder/'comparison-spec.json'), observed_ref=ref(folder/'observed.json'),
-                result_ref=ref(result_path), full_role_NI=expected, logical_roles=12, pairs=9, distinct_accounts=9)
-            write_json(folder/'summary.json', summary)
-            n_root = folder/'N'
-            if not (n_root/'result.json').exists():
-                n_root.mkdir(exist_ok=True)
-                tick = time.perf_counter()
-                n_group = frozen['stage_profiles']['N']
-                n_reservation = reserve_stage(n_group, item+'-N', cell['candidate_id']+':'+frozen['cohort'])
-                try:
-                    unique, rolemap, raw_evidence = period_aer.read_saved_books(ctx, dict(
-                        adapter=prepared['adapter'], spec=spec, observed=observed,
-                        account_root=Path(spec['account_root']), numeric=numeric, output=n_root, guard=check_guard))
-                except Exception as exc:
-                    observe_stage(n_group, n_reservation, n_root, time.perf_counter()-tick,
-                                  correct=False, failure_code=type(exc).__name__)
-                    raise
-                write_json(n_root/'result.json', dict(status='passed_saved_original_seven_books_pending_economic_review',
-                    item=item, cohort=frozen['cohort'], candidate_id=cell['candidate_id'], comparison_id=comparison,
-                    unique_accounts=unique, role_to_account=rolemap, seven_table_original_refs=raw_evidence,
-                    all_pairs=observed['comparisons'], all_role_summaries=observed['account_summary']['roles'],
-                    full_original_period_analysis_ref=ref(folder/'observed.json'), financial_calls=0,
-                    independent_reviewer=False, scientific_promotion=False))
-                write_json(n_root/'clock.json', dict(wall_seconds=time.perf_counter()-tick, clock='N_machine'))
-                observe_stage(n_group, n_reservation, n_root, time.perf_counter()-tick, correct=True)
-            n_value = read_json_compat(n_root/'result.json')
-            assert n_value['comparison_id'] == comparison
-            records.append(dict(item=item, cohort=frozen['cohort'], comparison_id=comparison,
-                summary_ref=ref(folder/'summary.json'), N_ref=ref(n_root/'result.json'),
-                status='awaiting_Root_batch_economic_review', qualification_ref=ref(result_path)))
+            from quant_research.continuity.batch_policy import current_observation_root
+            records.append(read_saved_one(ctx, dict(policy_ref=q['policy_ref'],
+                compute_observation_root=q.get('compute_observation_root', current_observation_root())), ledger=ledger, frozen=frozen,
+                cell=cell, prepared=prepared, folder=folder, result_path=result_path,
+                check_guard=check_guard, numeric=numeric))
         except Exception as exc:
             import traceback
             failure = dict(item=item, delivery_comparison_id=cell['comparison_id'], stage='batch_M_N', error_type=type(exc).__name__, error=str(exc),
@@ -551,6 +702,227 @@ def compute_batch(ctx, q):
     result = dict(schema='native_AER_batch_M_N_v1', status='prewrite_only' if q.get('prewrite_only') else 'awaiting_Root_review',
         records=records, failures=failures, preparation_ref=q['preparation_ref'],
         formal_PUBLIC=0, closed_cells=0, wall_seconds=time.perf_counter()-began)
+    write_json(root/'result.json', result)
+    return result
+
+
+def _reuse_saved_N_record(record, cell, workspace):
+    """Read a completed N by its immutable references; never reserve it again."""
+    from quant_research.continuity.contracts import verify_ref
+    summary = _read_dependency(record['summary_ref'], workspace)
+    numeric = _read_dependency(record['N_ref'], workspace)
+    expected = {**cell['native'], **cell['true_Base']}
+    assert record['item'] == cell['item'] and record['comparison_id'] == cell['comparison_id']
+    assert summary['full_role_NI'] == expected and summary['complete'] and summary['eligible']
+    assert not summary['errors'] and numeric['financial_calls'] == 0
+    assert numeric['comparison_id'] == cell['comparison_id']
+    assert numeric['status'] == 'passed_saved_original_seven_books_pending_economic_review'
+    assert numeric['role_to_account'] == {role: row['account_id'] for role, row in expected.items()}
+    for row in expected.values():
+        saved = numeric['unique_accounts'][row['account_id']]
+        assert saved['identity'] == row['identity']
+        for ref in (saved['manifest_ref'], saved['numeric_ref'], *saved['raw_seven_table_refs'].values()):
+            verify_ref(ref, workspace)
+    return record
+
+
+def recover_saved_M_batch(ctx, q):
+    """One common recovery path: retain successful M/N and explicit cell STOPs."""
+    from quant_research import runner
+    from quant_research.adapters.central import CentralStore
+    from quant_research.adapters.storage import Snapshot, json_value
+    from quant_research.continuity import session, provider_pool
+    from quant_research.continuity.batch_policy import current_policy_ref
+    from quant_research.continuity.central_ledger import MySQLResearchLedger
+    from quant_research.continuity.cell_spec import nas_output
+    from quant_research.continuity.contracts import runtime_identity, environment_identity
+    from quant_research.continuity.execution import prepare
+    import traceback
+    assert q == read_json_compat(ctx.stage['request_ref']['path'])
+    assert q['author'] == '/root' and q['policy_ref'] == current_policy_ref()
+    assert q['financial_calls_authorized'] is False and q['automatic_retry'] is False
+    read = lambda ref: _read_dependency(ref, ctx.workspace)
+    frozen = read(q['preparation_ref'])
+    transition = read(q['technical_result_ref'])
+    assert frozen['status'] == 'passed' and transition['current_runtime'] == runtime_identity()
+    assert transition['changed_mandate_fields'] == [] and transition['financial_replays'] == 0
+    assert transition['all_seven_original_tables_exact'] is True
+    ledger = MySQLResearchLedger('adaptive_etf_rotation', workspace=ctx.workspace, store=CentralStore())
+    state = ledger.status()['state']
+    old_source = frozen['checkpoint']['Source_version']
+    assert state['versions'][old_source]['runtime'] == transition['old_runtime']
+    assert state['active_version'] == transition['after_checkpoint']['Source_version']
+    assert state['versions'][old_source]['mandate'] == ledger.mandate(state)
+    assert ledger._preflight(state)['status'] == 'passed'
+    profiles = read(q['stage_profiles_ref'])
+    assert set(profiles) == set(frozen['stage_profiles'])
+    for name, group in profiles.items():
+        old = frozen['stage_profiles'][name]
+        assert {k: v for k, v in group.items() if k not in ('entry_version', 'acceptance_ref')} == {
+            k: v for k, v in old.items() if k not in ('entry_version', 'acceptance_ref')}
+        assert group['entry_version'] == reference(__file__)['sha256']
+        accepted = read(group['acceptance_ref'])
+        assert accepted['status'] == 'passed' and accepted['all_fields_exact']
+        assert accepted['entry_ref'] == reference(__file__) and accepted['same_gate_key_and_history'] is True
+    frozen = {**frozen, 'stage_profiles': profiles}
+    # This operation can only read immutable successful M. Original publication
+    # checks allow that tail to finish without authorizing a new pool dispatch.
+    with session.readonly_session_reads():
+        session.require_session(ledger, state, batch=True, publication=True, materialize_accounts=False)
+    cells = {cell['item']: cell for cell in frozen['cells']}
+    reused = read(q['reused_N_result_ref'])['records'] if q.get('reused_N_result_ref') else []
+    reused = {record['item']: record for record in reused}
+    stops, selected = q.get('retained_STOP_refs', {}), set(q['selected_items'])
+    assert not (set(reused) & set(stops) or set(reused) & selected or set(stops) & selected)
+    assert set(reused) | set(stops) | selected == set(cells)
+    root, prior = nas_output(q['output_root']), nas_output(q['saved_M_output_root'])
+    assert not root.exists() and prior.is_dir()
+    root.mkdir(parents=True)
+    binding = read(frozen['binding_ref'])
+    inventory = read(binding['jobs_ref'])
+    guard = ctx.module('guard')
+    guard.configure_inspected_receipt(q['guard_receipt_ref'])
+    check_guard = lambda: wait_for_original_guard(guard, root/'external-guard-STOPs')
+    from quant_research.continuity.models import period_aer
+    numeric = period_aer._original_numeric(ctx)
+    records, failures, began = [], [], time.perf_counter()
+    for item, cell in cells.items():
+        folder = root/item
+        folder.mkdir()
+        if item in reused:
+            records.append(_reuse_saved_N_record(reused[item], cell, ctx.workspace))
+        elif item in stops:
+            stop = read(stops[item])
+            assert stop['item'] == item and stop['delivery_comparison_id'] == cell['comparison_id']
+            assert stop['automatic_retry'] is False
+            failures.append(dict(item=item, failure_ref=stops[item]))
+        else:
+            check_guard()
+            try:
+                result_path = prior/item/'campaign/adaptive_etf_rotation/items'/item/'result.json'
+                saved = read_json_compat(result_path)
+                assert saved['status'] == 'completed' and saved['delivery_comparison_id'] == cell['comparison_id']
+                jobs = {key: read(ref) for key, ref in inventory['comparisons'][cell['comparison_id']]['jobs'].items()}
+                job = jobs['candidate']
+                request = deepcopy(job['request'])
+                request.update(runtime=runtime_identity(), environment=environment_identity())
+                with ctx.import_paths(ctx.stage.get('python_paths', ())), Snapshot.reuse_scope():
+                    prepared = prepare(job['provider'], request, ctx.workspace, role='deployed')
+                    adapter = prepared['adapter']
+                    actual, checked = {}, set()
+                    for role, target, cost, delay, withdrawal in adapter.account_jobs:
+                        frame, details = adapter.targets(adapter.keys[0], adapter.target_directions[target])
+                        if target not in checked:
+                            provider_pool._selected_original_implementation_check(prepared, jobs[target], frame, details)
+                            checked.add(target)
+                        ni = json_value(runner.account_identity(adapter, frame, details, cost=cost, delay=delay, withdrawal=withdrawal))
+                        actual[role] = dict(account_id=runner.canonical_hash(ni), identity=ni)
+                    assert actual == cell['native']
+                    assert {k: {f: v[f] for f in ('account_id', 'identity')} for k, v in saved['accounts'].items()} == actual
+                    assert {k: {f: v[f] for f in ('account_id', 'identity')} for k, v in saved['base_accounts'].items()} == cell['true_Base']
+                    records.append(read_saved_one(ctx, q, ledger=ledger, frozen=frozen, cell=cell,
+                        prepared=prepared, folder=folder, result_path=result_path, check_guard=check_guard, numeric=numeric))
+            except Exception as error:
+                path = folder/'STOP.json'
+                write_json(path, dict(item=item, delivery_comparison_id=cell['comparison_id'], stage='saved_M_N_recovery',
+                    error_type=type(error).__name__, error=str(error), traceback=traceback.format_exc(),
+                    automatic_retry=False, completed_accounts_preserved=True))
+                failures.append(dict(item=item, failure_ref=reference(path)))
+        write_json(root/'progress.json', dict(records=records, failures=failures, formal_PUBLIC=0,
+            closed_cells=0, wall_seconds=time.perf_counter()-began))
+    result = dict(schema='native_AER_batch_M_N_v1', status='awaiting_Root_review', records=records,
+        failures=failures, preparation_ref=q['preparation_ref'], formal_PUBLIC=0, closed_cells=0,
+        saved_M_reused=True, financial_calls=0, wall_seconds=time.perf_counter()-began)
+    write_json(root/'result.json', result)
+    return result
+
+
+def verify_closed_batch(ctx, q):
+    """Run original downstream/native gates on this batch, never the whole history."""
+    from quant_research.adapters.central import CentralStore
+    from quant_research.continuity import session, period_coverage
+    from quant_research.continuity.central_ledger import MySQLResearchLedger
+    from quant_research.continuity.cell_spec import nas_output
+    from quant_research.continuity.delivery import inspect_comparison, verify_review
+    assert q == read_json_compat(ctx.stage['request_ref']['path']) and q['author'] == '/root'
+    read = lambda ref: _read_dependency(ref, ctx.workspace)
+    public = read(q['PUBLIC_ref'])
+    assert public['status'] == 'passed' and public['scientific_promotion'] is False
+    assert read(public['archive_ref'])['status'] == 'passed'
+    accepted = read(public['accepted_deliveries_ref'])['rows']
+    computed = read(q['M_N_result_ref'])
+    records = {row['comparison_id']: row for row in computed['records']}
+    assert set(records) == {row['comparison_id'] for row in public['bindings']}
+    prior = read(q['prior_closure_index_ref'])
+    old_rows = [*prior.get('historical_native_closures', []), *prior.get('new_native_closures', [])]
+    old_keys = {row['cell_key'] for row in old_rows}
+    ledger = MySQLResearchLedger('adaptive_etf_rotation', workspace=ctx.workspace, store=CentralStore())
+    guard = ctx.module('guard')
+    guard.configure_inspected_receipt(q['guard_receipt_ref'])
+    root = nas_output(q['output_root'])
+    assert not root.exists()
+    root.mkdir(parents=True)
+    began = time.perf_counter()
+    wait_for_original_guard(guard, root/'external-guard-STOPs')
+    state = ledger.status()['state']
+    assert ledger._preflight(state)['status'] == 'passed'
+    proofs, observations, specs, ids = [], [], [], []
+    with session.readonly_session_reads():
+        body, _, revision = session.load_session(ledger, state=state, materialize_accounts=False)
+        assert all(row in body['deliveries'] for row in accepted)
+        loaded = period_coverage.load_plan(body['period_plan_ref'], ctx.workspace,
+            lane=body['lane'], started_at=body['started_at'])
+        calendars = period_coverage.cohorts(loaded[0])
+        aliases, _ = period_coverage.definition_bindings(body, loaded[0], ctx.workspace)
+        all_specs = {spec['comparison_id']: spec for spec in body['comparisons']}
+        for bound in public['bindings']:
+            record = records[bound['comparison_id']]
+            selected = session.materialize_session_body(
+                {**body, 'comparisons': [all_specs[bound['comparison_id']]]}, ctx.workspace)
+            spec = selected['comparisons'][0]
+            observed, eligible, _ = inspect_comparison(spec, selected, state, ctx.workspace, loaded_period_plan=loaded)
+            assert eligible and observed['complete'] and not observed['errors']
+            verify_review(bound['review_ref'], spec, observed, ctx.workspace)
+            numeric, summary = read(record['N_ref']), read(record['summary_ref'])
+            assert summary['full_role_NI'] == spec['accounts']
+            assert numeric['all_pairs'] == observed['comparisons']
+            assert numeric['all_role_summaries'] == observed['account_summary']['roles']
+            original = aliases.get(spec['candidate_id'], {}).get('inventory_candidate_id', spec['candidate_id'])
+            cohort = record['cohort']
+            signature, _ = period_coverage._period_execution_signature(body, spec, calendars[cohort], ctx.workspace)
+            checked = []
+            for old in old_rows:
+                if not old['cell_key'].startswith(original+'/'):
+                    continue
+                previous = session.materialize_session_body(
+                    {**body, 'comparisons': [all_specs[old['comparison_id']]]}, ctx.workspace)['comparisons'][0]
+                saved_signature, _ = period_coverage._period_execution_signature(
+                    body, previous, calendars[old['cohort']], ctx.workspace)
+                assert signature == saved_signature, ('cross_cohort_execution_signature', record['item'], old['cohort'])
+                checked.append(old['comparison_id'])
+            path = root/(record['item']+'-observed.json')
+            write_json(path, observed)
+            key = original+'/'+cohort
+            proofs.append(dict(item=record['item'], cell_key=key, cohort=cohort,
+                comparison_id=spec['comparison_id'], observed_ref=reference(path), review_ref=bound['review_ref'],
+                N_ref=record['N_ref'], normal_sample=False, execution_signature=signature,
+                prior_closed_comparisons_checked=checked, already_in_prior_index=key in old_keys))
+            specs.append(spec)
+            ids.append(original)
+            observations.append(dict(comparison_id=spec['comparison_id'], candidate_id=spec['candidate_id'],
+                comparable=True, economic_review=True, cohorts=observed['cohorts'], errors=[],
+                period_accounts={role: dict(opening_cash_start=values['opening_cash_start'],
+                    calendar_sha256=values['periods']['continuous']['calendar_sha256'])
+                    for role, values in observed['period_analysis'].items()}))
+        coverage, _ = period_coverage._progress(body, specs, observations, ctx.workspace,
+            loaded_plan=loaded, selected_ids=list(dict.fromkeys(ids)))
+        assert not coverage['errors'] and coverage['completed'] == len(proofs)
+    write_json(root/'original-selected-period-progress.json', coverage)
+    result = dict(status='passed_original_batch_native_closure_checks', cells=proofs,
+        newly_closed=sum(not row['already_in_prior_index'] for row in proofs),
+        prior_closure_index_ref=q['prior_closure_index_ref'], PUBLIC_ref=q['PUBLIC_ref'],
+        source_version=state['active_version'], session_revision=revision, financial_calls=0,
+        scientific_promotions=0, wall_seconds=time.perf_counter()-began)
     write_json(root/'result.json', result)
     return result
 
@@ -593,7 +965,7 @@ def publish_batch(ctx, q):
     from quant_research.continuity.cell_pipeline import reference as ref
     from quant_research.continuity.cell_spec import nas_output
     from quant_research.continuity.contracts import verify_ref
-    from quant_research.continuity.delivery import build_review
+    from quant_research.continuity.delivery import build_review, verify_review
     from quant_research.core.experiment import canonical_hash
     assert q == read_json_compat(ctx.stage['request_ref']['path'])
     assert q['author'] == '/root' and q['policy_ref'] == current_policy_ref()
@@ -621,14 +993,33 @@ def publish_batch(ctx, q):
     references = [ctx.stage['request_ref'], ctx.stage_ref, q['Root_batch_review_authority_ref'], q['M_N_result_ref']]
     base_references = tuple(references)
     pending, bindings = [], []
+    prior_bindings, prior_rows = {}, []
+    if q.get('prior_PUBLIC_ref'):
+        previous = read(q['prior_PUBLIC_ref'])
+        assert previous['status'] == 'passed' and previous['scientific_promotion'] is False
+        assert read(previous['archive_ref'])['status'] == 'passed'
+        prior_rows = read(previous['accepted_deliveries_ref'])['rows']
+        prior_bindings = {row['comparison_id']: row for row in previous['bindings']}
+        assert len(prior_bindings) == previous['closed']
+        references.extend([q['prior_PUBLIC_ref'], previous['archive_ref'], previous['accepted_deliveries_ref']])
     with session.readonly_session_reads():
         body, _, revision = session.load_session(ledger, state=status['state'], materialize_accounts=False)
         session.require_session(ledger, status['state'], batch=True, publication=True, materialize_accounts=False)
         specs = {row['comparison_id']:row for row in body['comparisons']}
         valid_ids = {row['comparison_id'] for row in computed['records']}
+        assert set(prior_bindings) <= valid_ids
+        assert all(row in body['deliveries'] for row in prior_rows)
         proposals = load_M_delivery_proposals(q['compute_observation_root'], lane=body['lane'], policy_ref=q['policy_ref'])
-        pending.extend(row for row in proposals if row['comparison_id'] in valid_ids)
-        assert {row['comparison_id'] for row in pending} == valid_ids
+        new_ids = valid_ids - set(prior_bindings)
+        calendars = None
+        if q.get('engine_continuity_validation_ref'):
+            from quant_research.continuity import period_coverage
+            plan, _ = period_coverage.load_plan(body['period_plan_ref'], ctx.workspace,
+                lane=body['lane'], started_at=body['started_at'])
+            calendars = period_coverage.cohorts(plan)
+        pending.extend(row for row in proposals if row['comparison_id'] in new_ids
+                       and row['item_id'] == row['comparison_id'] and row['status'] == 'completed')
+        assert len(pending) == len(new_ids) and {row['comparison_id'] for row in pending} == new_ids
         for record in computed['records']:
             item, cid = record['item'], record['comparison_id']
             summary, numeric = read(record['summary_ref']), read(record['N_ref'])
@@ -643,6 +1034,20 @@ def publish_batch(ctx, q):
             assert observed['complete'] and not observed['errors']
             review = by_item[item]
             assert review['summary_ref'] == record['summary_ref'] and review['N_ref'] == record['N_ref']
+            if calendars is not None:
+                continuity, append = _AER_engine_continuity_delivery(body, spec,
+                    calendars[record['cohort']], ctx.workspace, root/item,
+                    q['engine_continuity_validation_ref'], q['financial_source_check_ref'])
+                references.append(continuity['result_ref'])
+                if append:
+                    pending.append(continuity)
+            if cid in prior_bindings:
+                old = prior_bindings[cid]
+                assert old['qualification_ref'] == record['qualification_ref']
+                verify_review(old['review_ref'], spec, observed, ctx.workspace)
+                bindings.append(deepcopy(old))
+                references.extend([record['summary_ref'], record['N_ref'], old['review_ref'], old['qualification_ref']])
+                continue
             row_evidence = [record['summary_ref'], record['N_ref'], summary['result_ref'], summary['observed_ref'],
                             *numeric['seven_table_original_refs'], *base_references]
             economic_ref = build_review(spec, report_ref=review['report_ref'], analysis=read(review['analysis_ref']),
@@ -658,6 +1063,9 @@ def publish_batch(ctx, q):
             value = read(failure['failure_ref'])
             cid = value['delivery_comparison_id']
             references.append(failure['failure_ref'])
+            if any(row.get('comparison_id') == cid and row['status'] == 'blocked'
+                   and row['result_ref'] == failure['failure_ref'] for row in prior_rows):
+                continue
             if cid in specs:
                 pending.append(dict(item_id=cid+':'+q['batch_tag']+'-STOP', comparison_id=cid,
                     classification='inherited', status='blocked', result_ref=failure['failure_ref']))
@@ -670,16 +1078,25 @@ def publish_batch(ctx, q):
         with session.readonly_session_reads():
             fresh, _, _ = session.load_session(ledger, materialize_accounts=False)
             existing = [row for row in fresh['deliveries'] if row['item_id'] in {entry['item_id'] for entry in pending}]
-        if existing:
-            expected = [{key:value for key,value in entry.items() if value is not None} for entry in pending]
+        legacy = [row for row in existing if row in prior_rows]
+        current = [row for row in existing if row not in prior_rows]
+        expected = [{key:value for key,value in entry.items() if value is not None} for entry in pending]
+        assert all(row in expected for row in existing), 'central delivery differs from the exact proposed row'
+        calls = 0
+        if current:
             assert len(existing) == len(expected) and all(row in existing for row in expected), 'partial or different central batch; STOP'
             accepted, recovered = expected, True
         else:
-            with session.session_scope(ledger):
-                accepted = session.record_deliveries(ledger, deliveries=pending)
+            missing = [entry for entry in pending if entry not in legacy]
+            if missing:
+                with session.session_scope(ledger):
+                    newly_accepted = session.record_deliveries(ledger, deliveries=missing)
+                calls = 1
+                assert all(entry in newly_accepted for entry in missing)
+            accepted = expected
             recovered = False
         write_json(accepted_path, dict(status='passed', rows=accepted,
-            record_deliveries_calls=1, recovered_exact_central_rows_without_republishing=recovered,
+            record_deliveries_calls=calls, recovered_exact_central_rows_without_republishing=recovered,
             wall_seconds=None if recovered else time.perf_counter()-tick))
     else:
         accepted = read_json_compat(accepted_path)['rows']
@@ -699,9 +1116,13 @@ def publish_batch(ctx, q):
     for row in bindings:
         row['closed_pending_readback'] = False
     result = dict(schema='native_AER_batch_PUBLIC_v1', status='passed', bindings=bindings,
-        closed=len(bindings), exceptions=len(computed['failures']), record_deliveries_calls=1,
+        closed=len(bindings), exceptions=len(computed['failures']),
+        record_deliveries_calls=read_json_compat(accepted_path)['record_deliveries_calls'],
         archive_readback_calls=1, accepted_deliveries_ref=ref(accepted_path), archive_ref=ref(archive_path),
         qualification='Per-cell original qualification remains separate; closure is not a strategy pass.',
         scientific_promotion=False, independent_reviewer=False)
+    if prior_bindings:
+        result.update(prior_PUBLIC_ref=q['prior_PUBLIC_ref'], verified_prior_closed=len(prior_bindings),
+                      newly_published=len(bindings)-len(prior_bindings))
     write_json(root/'result.json', result)
     return result

@@ -1,9 +1,11 @@
 """Root input assembly for the qualified src batch stages; NAS outputs only."""
 import argparse
+import ast
 from contextlib import ExitStack
 from copy import deepcopy
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import time
@@ -29,6 +31,45 @@ def read(ref):
     return read_json(pinned(ref))
 
 
+def check_code_boundary(policy_ref, workspace):
+    """Reject late C1/C2/C3 regressions before constructing a writer or gate."""
+    policy = read(policy_ref)
+    assert policy['schema'] == 'Root_round13_code_boundary_policy_v1' and policy['author'] == '/root'
+    workspace = Path(workspace).resolve()
+    git = lambda *args: subprocess.check_output(['git', *args], cwd=workspace, text=True).splitlines()
+    changed = git('diff', '--name-only', policy['migration_commit'], '--', 'tools/research')
+    assert not any(Path(name).suffix.lower() in ('.py', '.ps1') for name in changed), 'C1 research script drift'
+    added = git('diff', '--name-only', '--diff-filter=A', policy['round13_base'])
+    added += git('ls-files', '--others', '--exclude-standard')
+    assert not any(re.search(r'_v[0-9]+\.(py|ps1)$', name, re.I) for name in added), 'C2 versioned script'
+    financial = {Path(row['path']).resolve() for row in read(policy['financial_source_check_ref'])['files']}
+    allowed = {}
+    for row in policy['exact_literal_exceptions']:
+        file = pinned(row['file_ref']).resolve()
+        assert file.is_relative_to(workspace/'src/quant_research/continuity/models')
+        proof = read(row['authorization_ref'])
+        if row['kind'] == 'frozen_old_code':
+            assert file not in financial, 'Financial38 cannot receive a code identity exception'
+            assert row['authorization_basis'] in ('Round13 section32', 'Round13 section33')
+        else:
+            assert row['kind'] == 'authorization_JSON_hash'
+            assert row['literals'] == [row['authorization_ref']['sha256']]
+        assert proof and str(file) not in allowed
+        allowed[str(file)] = set(row['literals'])
+    counts = {}
+    for file in (workspace/'src/quant_research/continuity/models').glob('*.py'):
+        literals = {node.value for node in ast.walk(ast.parse(file.read_text(encoding='utf-8-sig')))
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                    and re.fullmatch('[a-fA-F0-9]{64}', node.value)}
+        assert literals == allowed.pop(str(file.resolve()), set()), 'C3 unbound code/hash literal: '+str(file)
+        if literals:
+            counts[str(file)] = len(literals)
+    assert not allowed
+    assert (workspace/'AGENTS.md').stat().st_size <= 16384, 'C7 contract oversized'
+    assert (workspace/'reports/native-period-status.json').stat().st_size < 10000
+    return dict(status='passed_Round13_code_boundary', literal_counts=counts, policy_ref=policy_ref)
+
+
 def main(path):
     from quant_research import runner
     from quant_research.adapters.central import CentralStore, read_evidence_operation
@@ -39,14 +80,16 @@ def main(path):
     from quant_research.core.experiment import canonical_hash
     q = read_json(path)
     assert q['author'] == '/root' and q['schema'] == 'Root_native_AER_batch_owner_v1'
-    assert q['mode'] in ('prepare_compute', 'resume_compute', 'publish')
+    assert q['mode'] in ('prepare_compute', 'resume_compute', 'technical_continue', 'recover_saved', 'publish')
     assert q['maximum_cells'] == 10 and q['subagents'] == 0 and q['max_workers'] == 3
+    boundary = check_code_boundary(q['code_boundary_policy_ref'], Path.cwd())
     root = nas_output(q['output_root'])
     assert '\\tests\\' not in str(root).lower()
     root.mkdir(parents=True, exist_ok=q['mode'] in ('resume_compute', 'publish'))
     assert not (root/(q['mode']+'-executed-owner.py')).exists()
     (root/(q['mode']+'-executed-owner.py')).write_bytes(Path(__file__).read_bytes())
     write_json(root/(q['mode']+'-input-ref.json'), reference(path))
+    write_json(root/'code-boundary-preflight.json', boundary)
     template = read(q['context_template_ref'])
     store = CentralStore()
     ledger = MySQLResearchLedger('adaptive_etf_rotation', workspace=Path.cwd(), store=store)
@@ -65,7 +108,7 @@ def main(path):
         write_json(folder/'request.json', request)
         config = deepcopy(template)
         config['purpose'] = 'research'
-        config['parameters'].update(account_cache=q['account_cache'], numeric_function_bounds=[20,114],
+        config['parameters'].update(account_cache=q['account_cache'], numeric_function_bounds=q.get('numeric_function_bounds', [20,114]),
             account_tables=q['account_tables'])
         config['dependencies']['selector'] = dict(module_ref=q['selector_ref'], function='prepare')
         config['dependencies']['numeric'] = dict(module_ref=q['numeric_ref'], function='numeric')
@@ -99,14 +142,122 @@ def main(path):
         guard.no_financial_process()
         identity = dict(code_identity=runner.code_identity(), runtime_identity=runtime_identity(), environment_identity=environment_identity())
         identity_ref = save(q['mode']+'-identity.json', identity)
+        if q['mode'] == 'technical_continue':
+            # Root input assembly only. The original Src stage remains the
+            # sole implementation of cached validation and central revision.
+            assert not subprocess.check_output(['git','status','--porcelain'], text=True).strip()
+            proof = read(q['full_fixture_chain_ref'])
+            qualified = read(q['combined_qualification_ref'])
+            assert proof['status'] == 'passed_combined_Src_recovery_PUBLIC_and_original_native_closure'
+            assert proof['production_writes'] == proof['financial_replays'] == 0
+            assert proof['actual_runtime'] == qualified['actual_runtime'] == identity['runtime_identity']
+            assert proof['batch_entry_ref'] == qualified['candidate_ref'] == reference(period_aer_batch.__file__)
+            assert proof['numeric_ref'] == q['numeric_ref']
+            assert proof['original_first10_terminal'] and proof['actual_common_src_entry_exercised']
+            inspection = context(period_aer, 'technical_continue', dict(author='/root'), 'technical-read-context')
+            utility = inspection.module('utility')
+            status, body, before = utility.point(ledger)
+            assert before['Source_version'] == q['expected_Source']
+            assert status['sha256'] == q['expected_head'] and status['sequence'] == q['expected_sequence']
+            old_runtime = status['state']['versions'][before['Source_version']]['runtime']
+            old_request = read(q['old_runtime_request_ref'])
+            assert old_request['runtime'] == old_runtime and old_request['mandate'] == ledger.mandate(status['state'])
+            assert old_request['window'] == {'start':'2021-01-04','end':'2021-12-31'}
+            for row in read(q['financial_source_check_ref'])['files']:
+                assert reference(row['path'])['sha256'] == row['baseline_sha256']
+            prep = read(q['cached_representative_preparation_ref'])
+            economic = read(prep['identity_ref'])['computation_files']
+            assert all(identity['code_identity'][name] == digest for name,digest in economic.items())
+            delta = sorted(name for name in set(old_runtime)|set(identity['runtime_identity'])
+                if old_runtime.get(name) != identity['runtime_identity'].get(name))
+            assert delta == sorted(q['qualified_runtime_delta']) and not set(delta).intersection(economic)
+            body_ref = save('before-compact-body.json', body)
+            snapshot_ref = save('before-snapshot.json', dict(checkpoint=before,
+                expected_active_Source=before['Source_version'], compact_body_ref=body_ref,
+                old_failure_ref=q['preserved_failure_ref']))
+            closeout_ref = save('before-Source-closeout.json', dict(
+                status='passed_frozen_original_failure_clocks_Git_and_QA',
+                references=[reference(path), q['full_fixture_chain_ref'], q['combined_qualification_ref'],
+                            q['financial_source_check_ref'], q['preserved_failure_ref']]))
+            qa_ref = save('technical-QA.json', dict(status='passed',
+                runtime_identity=identity['runtime_identity'],code_identity=identity['code_identity'],
+                changed_runtime_files=delta,economic_code_identity=economic,new_financial_calls=0,
+                before_Source_closeout_manifest_ref=closeout_ref))
+            request = deepcopy(read(q['technical_request_template_ref']))
+            request.update(actual_owner_PID=os.getpid(), helper_ref=reference(period_aer.__file__),
+                utility_ref=inspection.ref('utility'), guard_receipt_ref=q['guard_receipt_ref'],
+                before_snapshot_ref=snapshot_ref, old_runtime_request_ref=q['old_runtime_request_ref'],
+                preparation_ref=q['cached_representative_preparation_ref'], identity_ref=identity_ref,
+                QA_ref=qa_ref, output_root=q['technical_stage_output_root'], reason=q['technical_reason'])
+            result, _ = call(period_aer, 'technical_continue', request, 'technical-dispatch')
+            save('technical-complete.json', dict(result_ref=reference(Path(request['output_root'])/'result.json'),
+                wall_seconds=time.perf_counter()-began, financial_replays=0, stages=stages))
+            return
         if q['mode'] == 'publish':
             request = dict(author='/root', policy_ref=q['policy_ref'], M_N_result_ref=q['M_N_result_ref'],
                 Root_batch_review_authority_ref=q['Root_batch_review_authority_ref'],
-                compute_observation_root=str(root/'flow'), guard_receipt_ref=q['guard_receipt_ref'],
+                compute_observation_root=q.get('compute_observation_root', str(root/'flow')), guard_receipt_ref=q['guard_receipt_ref'],
                 batch_tag=q['batch_tag'], output_root=str(root/'PUBLIC'))
+            if q.get('prior_PUBLIC_ref'):
+                request['prior_PUBLIC_ref'] = q['prior_PUBLIC_ref']
+            for key in ('engine_continuity_validation_ref', 'financial_source_check_ref'):
+                if q.get(key):
+                    request[key] = q[key]
             result, _ = call(period_aer_batch, 'publish_batch', request, 'PUBLIC-dispatch')
+            if q.get('prior_closure_index_ref'):
+                call(period_aer_batch, 'verify_closed_batch', dict(author='/root',
+                    PUBLIC_ref=reference(root/'PUBLIC/result.json'), M_N_result_ref=q['M_N_result_ref'],
+                    prior_closure_index_ref=q['prior_closure_index_ref'], guard_receipt_ref=q['guard_receipt_ref'],
+                    output_root=str(root/'native-closure')), 'native-closure-dispatch')
             save('batch-closed.json', dict(result=result, wall_seconds_this_owner=time.perf_counter()-began,
                 stages=stages, batch_tag=q['batch_tag']))
+            return
+        if q['mode'] == 'recover_saved':
+            from quant_research.adapters.performance_gate import PerformanceGate, DispatchBlocked
+            for recovery in q.get('stage_gate_recoveries', []):
+                group = recovery['group']
+                finite = read(recovery['same_input_validation_ref'])
+                assert finite['status'] == 'passed' and finite['all_fields_exact'] and finite['same_frozen_input']
+                assert finite['B_over_A'] <= 1.10 and finite['B_entry_ref'] == reference(period_aer_batch.__file__)
+                gate = PerformanceGate(group['gate_root'])
+                folder = gate._folder(group['lane'],group['comparable_key'])
+                for name, ref in recovery['expected_history_refs'].items():
+                    assert reference(folder/name)['sha256'] == ref['sha256']
+                    assert Path(ref['path']).read_bytes() == (folder/name).read_bytes()
+                try:
+                    gate.reserve(group['lane'],group['comparable_key'],'bundled-Src-entry-preflight',group['entry_version'],
+                        cell_id='bundled-Src-entry-preflight',pilot=True,max_inflight=group['max_inflight'])
+                except DispatchBlocked as error:
+                    assert str(error) == 'entry_version_drift'
+                else:
+                    raise AssertionError('original version drift did not stop')
+                blocked = gate._load(folder)['state']
+                common = dict(lane=group['lane'],comparable_key=group['comparable_key'],stage=group['stage'],
+                    block_id=blocked['block']['id'],old_entry_version=blocked['entry_version'],
+                    new_entry_version=group['entry_version'])
+                repair = dict(schema='performance_gate_repair_v1',**common,repair_id=recovery['repair_id'],
+                    change_ref=recovery['same_input_validation_ref'],new_acceptance_ref=group['acceptance_ref'],
+                    quarantined_cells=recovery['quarantined_cells'])
+                repair_ref = save('stage-gate-'+recovery['name']+'-repair.json',repair)
+                sample = read(recovery['validation_sample_ref'])
+                assert all(sample[key] == common[key] for key in ('lane','comparable_key','stage','new_entry_version') if key in sample)
+                assert sample['entry_version'] == common['new_entry_version']
+                validation = dict(schema='performance_gate_validation_v1',**common,repair_ref=repair_ref,
+                    correctness_passed=True,observation_complete=True,limited_validation=True,performance_recovered=True,
+                    bounded_pilot_only=blocked['baseline'] is None,samples=[dict(sample_id=sample['sample_id'],
+                        wall_seconds=sample['wall_seconds'],evidence_ref=recovery['validation_sample_ref'])])
+                validation_ref = save('stage-gate-'+recovery['name']+'-validation.json',validation)
+                gate.recover(group['lane'],group['comparable_key'],repair_ref=repair_ref,validation_ref=validation_ref)
+            request = deepcopy(read(q['recovery_request_ref']))
+            assert request['author'] == '/root' and request['policy_ref'] == q['policy_ref']
+            assert request['output_root'] == str(root/'M-N-recovered')
+            result, _ = call(period_aer_batch, 'recover_saved_M_batch', request, 'saved-M-N-dispatch')
+            save('awaiting-Root-review.json', dict(
+                M_N_result_ref=reference(Path(request['output_root'])/'result.json'),
+                records=len(result['records']), exceptions=len(result['failures']), closed=0,
+                elapsed_before_Root_review=time.perf_counter()-began, stages=stages, batch_tag=q['batch_tag']))
+            subprocess.run(['pwsh', '-NoProfile', '-File', str(Path(__file__).with_name('read_native_batch_review_packet.ps1')),
+                '-BatchRoot', request['output_root'], '-Output', str(root/'Root-reading-packet.json')], check=True)
             return
         if q['mode'] == 'resume_compute':
             assert not subprocess.check_output(['git','status','--porcelain'], text=True).strip()

@@ -20,6 +20,213 @@ from validate_round13_aer_preparation import load
 from round13_batch_admission import exact
 
 
+def repair_tail(q):
+    """Exercise the common Src recovery, prior-PUBLIC reuse and native readers."""
+    import shutil
+    from quant_research import runner
+    from quant_research.adapters import central
+    from quant_research.adapters.performance_gate import PerformanceGate, DispatchBlocked
+    from quant_research.continuity import session, central_ledger, provider_pool, batch_policy
+    from quant_research.continuity.execution import prepare
+    from quant_research.continuity.contracts import runtime_identity, environment_identity
+    from quant_research.continuity.models import period_aer, period_aer_batch, period_aer_numeric
+    from round13_batch_admission import ProducerClock
+    from round13_fixture_storage import fixture_stage_gate_boundary
+    from validate_round13_aer_preparation import load
+    normalized = load('_combined_tail_normalized_payload', q['saved_N_qualifier_ref']['path']).normalized
+    root, out = fixture_output_root(q['fixture_root']), fixture_output_root(q['output_root'])
+    assert out.is_relative_to(root) and not out.exists()
+    out.mkdir()
+    (out/'executed-tail-validator.py').write_bytes(Path(__file__).read_bytes())
+    template = read(q['context_template_ref'])
+    guard = load('_combined_tail_original_guard', template['dependencies']['guard']['module_ref']['path'])
+    guard.configure_inspected_receipt(q['guard_receipt_ref'])
+    check_guard = lambda:wait_for_original_guard(guard, out/'external-guard-STOPs')
+    # Wait before reopening the large fixture or preparing any account inputs.
+    check_guard()
+    tech_ref = read_json(root/'technical-complete.json')['result_ref']
+    tech = read(tech_ref)
+    assert tech['current_runtime'] == runtime_identity()
+    cp = tech['after_checkpoint']
+    store = NASFixtureStore.resume(root/'central')
+    ledger = NASFixtureLedger.resume(workspace=Path.cwd(), store=store,
+        expected_head=cp['ledger_sha256'], expected_sequence=cp['ledger_sequence'])
+    old_module, old_load = StageContext.module, session.load_session
+    def guarded_module(ctx, name):
+        module = old_module(ctx, name)
+        if name == 'guard':
+            return SimpleNamespace(configure_inspected_receipt=module.configure_inspected_receipt,
+                no_financial_process=check_guard, UnexpectedPythonProcessError=module.UnexpectedPythonProcessError)
+        return module
+    def context(function, request, tag, *, legacy_numeric=False):
+        folder = out/'contexts'/tag
+        folder.mkdir(parents=True, exist_ok=False)
+        write_json(folder/'request.json', request)
+        config = deepcopy(template)
+        config['purpose'] = 'engineering_fixture'
+        config['parameters'].update(fixture_root=str(root), account_cache=q['account_cache'],
+            account_tables=q['account_tables'], numeric_function_bounds=[20,114] if legacy_numeric else [15,122])
+        config['dependencies']['selector'] = dict(module_ref=q['selector_ref'], function='prepare')
+        config['dependencies']['numeric'] = dict(module_ref=q['legacy_numeric_ref'] if legacy_numeric else q['numeric_ref'], function='numeric')
+        config['dependencies']['archive'] = deepcopy(config['dependencies']['technical_archive'])
+        stage = config['cells'][0]['stages'][0]
+        stage.update(module_ref=reference(period_aer_batch.__file__), request_ref=reference(folder/'request.json'),
+            function_ref=dict(module=period_aer_batch.__name__, function=function, stage_version=period_aer_batch.STAGE_VERSION))
+        write_json(folder/'spec.json', config)
+        ctx = StageContext(config, config['cells'][0], stage)
+        ctx.isolated_backend = store
+        return ctx
+    with ExitStack() as stack:
+        stack.enter_context(fixture_stage_gate_boundary(out))
+        stack.enter_context(patch.object(central, 'CentralStore', lambda *a, **k:store))
+        stack.enter_context(patch.object(central_ledger, 'MySQLResearchLedger', lambda *a, **k:ledger))
+        stack.enter_context(patch.object(session, 'load_session', fixture_session_loader(old_load, store)))
+        stack.enter_context(patch.object(StageContext, 'module', guarded_module))
+        stack.enter_context(patch.object(provider_pool, 'ProviderPool', readonly_pool_factory(
+            provider_pool, PerformanceGate, out/'binding-reader', output_namespace=root)))
+        stack.enter_context(authorized_batch(q['policy_ref'], out/'flow', defer_M_deliveries=True,
+            lane='adaptive_etf_rotation'))
+        stack.enter_context(central.read_evidence_operation())
+        check_guard()
+        frozen = read(q['preparation_ref'])
+        target = next(row for row in frozen['cells'] if row['item'] == q['quarantined_item'])
+        inventory = read(read(frozen['binding_ref'])['jobs_ref'])
+        jobs = {key:read(ref) for key,ref in inventory['comparisons'][target['comparison_id']]['jobs'].items()}
+        job = jobs['candidate']
+        request = {**deepcopy(job['request']), 'runtime':runtime_identity(), 'environment':environment_identity()}
+        ctx = context('recover_saved_M_batch', dict(author='/root'), 'read-context')
+        stack.enter_context(ctx.import_paths(ctx.stage.get('python_paths', ())))
+        legacy = load('_finite_actual_Root_N', q['legacy_N_entry_ref']['path'])
+        old_policy = load('quant_research.continuity._finite_original_M_proposal_loader', q['legacy_batch_policy_ref']['path'])
+        assert reference(old_policy.__file__)['sha256'] == tech['old_runtime']['continuity/batch_policy.py']
+        with Snapshot.reuse_scope():
+            prepared = prepare(job['provider'], request, Path.cwd(), role='deployed')
+            checked = set()
+            for role,key,cost,delay,withdrawal in prepared['adapter'].account_jobs:
+                frame, details = prepared['adapter'].targets(prepared['adapter'].keys[0], prepared['adapter'].target_directions[key])
+                if key not in checked:
+                    provider_pool._selected_original_implementation_check(prepared, jobs[key], frame, details)
+                    checked.add(key)
+                assert json_value(runner.account_identity(prepared['adapter'], frame, details,
+                    cost=cost, delay=delay, withdrawal=withdrawal)) == target['native'][role]['identity']
+        # Freeze one read operation's exact completed M. The full original
+        # proposal/session histories remain untouched and are separately used
+        # by the common B recovery below.
+        row = batch_policy.completed_M_delivery_proposal(q['compute_observation_root'],
+            lane='adaptive_etf_rotation', policy_ref=q['policy_ref'], comparison_id=target['comparison_id'])
+        finite_flow = out/'finite-read-operation'
+        with authorized_batch(q['policy_ref'], finite_flow, defer_M_deliveries=True, lane='adaptive_etf_rotation'):
+            session.record_delivery(ledger, **row)
+        pair_values, clocks = {}, {}
+        for arm, module in [('A', legacy), ('B', period_aer_batch)]:
+            folder = out/('quarantined-finite-'+arm)
+            folder.mkdir()
+            accepted = dict(schema='performance_gate_acceptance_v1', status='passed', correctness_passed=True,
+                lane='adaptive_etf_rotation', comparable_key='engineering_same_input_quarantined_N',
+                stage='saved_numeric', entry_version=reference(module.__file__)['sha256'], max_inflight=1)
+            write_json(folder/'acceptance.json', accepted)
+            group = dict(lane=accepted['lane'], comparable_key=accepted['comparable_key'], stage=accepted['stage'],
+                entry_version=accepted['entry_version'], max_inflight=1, gate_root=str(folder/'gate'),
+                acceptance_ref=reference(folder/'acceptance.json'), baseline_ref=None)
+            read_ctx = context('recover_saved_M_batch', dict(author='/root', arm=arm), 'finite-'+arm, legacy_numeric=arm=='A')
+            call_q = dict(policy_ref=q['policy_ref'], compute_observation_root=str(finite_flow))
+            tick = time.perf_counter()
+            with patch.object(module, 'time', ProducerClock()), ExitStack() as arm_stack:
+                if arm == 'A':
+                    arm_stack.enter_context(patch.object(batch_policy, 'load_M_delivery_proposals', old_policy.load_M_delivery_proposals))
+                finite_frozen = {**frozen, 'stage_profiles':{'N':group}}
+                assert fixture_output_root(group['gate_root']).is_relative_to(out)
+                record = module.read_saved_one(read_ctx, call_q, ledger=ledger, frozen=finite_frozen, cell=target,
+                    prepared=prepared, folder=folder, result_path=Path(row['result_ref']['path']),
+                    check_guard=check_guard, numeric=period_aer._original_numeric(read_ctx))
+            clocks[arm] = time.perf_counter()-tick
+            write_json(folder/'returned-record.json', record)
+            files = [Path(name) for name in ('comparison-spec.json','observed.json','summary.json','N/result.json','N/clock.json')]
+            files += [p.relative_to(folder) for p in sorted((folder/'N').glob('*-numeric.json'))]
+            pair_values[arm] = {str(path):normalized(read_json(folder/path),folder,{}) for path in files}
+            pair_values[arm]['returned-record'] = normalized(record,folder,{})
+        counts = exact(pair_values['A'], pair_values['B'])
+        assert clocks['B']/clocks['A'] <= 1.10, 'compatibility regression requires three declared pairs'
+        write_json(out/'quarantined-same-input-AB.json', dict(status='passed', all_fields_exact=True,
+            same_frozen_input=True, original_failure_ref=q['original_quarantine_ref'], counts=counts,
+            A_seconds=clocks['A'], B_seconds=clocks['B'], B_over_A=clocks['B']/clocks['A'],
+            producer_clock_seconds=100.0, real_external_clock_separate=True,
+            A_entry_ref=q['legacy_N_entry_ref'], B_entry_ref=reference(period_aer_batch.__file__),
+            A_dependency_ref=q['legacy_batch_policy_ref'], production_writes=0, account_replays=0))
+        print('quarantined saved N full-field A/B passed', flush=True)
+        frozen = deepcopy(frozen)
+        profiles = deepcopy(frozen['stage_profiles'])
+        gate = PerformanceGate(out/'copied-original-stage-gates')
+        for name, group in profiles.items():
+            previous = deepcopy(group)
+            from quant_research.core.experiment import canonical_hash
+            origin = Path(previous['gate_root'])/canonical_hash([group['lane'],group['comparable_key']])
+            destination = gate._folder(group['lane'],group['comparable_key'])
+            if origin.exists():
+                shutil.copytree(origin,destination)
+            group['gate_root'] = str(gate.root)
+            frozen['stage_profiles'][name]['gate_root'] = str(gate.root)
+            group['entry_version'] = reference(period_aer_batch.__file__)['sha256']
+            acceptance = out/(name+'-acceptance.json')
+            write_json(acceptance,dict(schema='performance_gate_acceptance_v1', lane=group['lane'],
+                comparable_key=group['comparable_key'], stage=group['stage'], entry_version=group['entry_version'],
+                max_inflight=1, status='passed', correctness_passed=True, all_fields_exact=True,
+                entry_ref=reference(period_aer_batch.__file__), same_gate_key_and_history=True,
+                finite_validation_ref=reference(out/'quarantined-same-input-AB.json')))
+            group['acceptance_ref'] = reference(acceptance)
+            if not origin.exists():
+                continue
+            before = gate._load(destination)['state']
+            assert not before['pending'] and before['block'] is None
+            try:
+                gate.reserve(group['lane'],group['comparable_key'],'new-Src-entry-preflight',group['entry_version'],
+                    cell_id='new-Src-entry-preflight',pilot=True)
+            except DispatchBlocked as error:
+                assert str(error) == 'entry_version_drift'
+            else:
+                raise AssertionError('original entry drift did not stop')
+            blocked = gate._load(destination)['state']
+            common = dict(lane=group['lane'],comparable_key=group['comparable_key'],stage=group['stage'],
+                block_id=blocked['block']['id'],old_entry_version=before['entry_version'],new_entry_version=group['entry_version'])
+            cell_id = target['candidate_id']+':'+frozen['cohort']
+            release = {cell_id:q['original_quarantine_ref']} if name=='N' else {}
+            change = reference(out/'quarantined-same-input-AB.json')
+            write_json(out/(name+'-repair.json'),dict(schema='performance_gate_repair_v1',**common,
+                repair_id='original-cell-and-Src-recovery',change_ref=change,new_acceptance_ref=group['acceptance_ref'],
+                quarantined_cells=release))
+            repair_ref = reference(out/(name+'-repair.json'))
+            sample = dict(schema='performance_gate_validation_sample_v1',lane=group['lane'],
+                comparable_key=group['comparable_key'],stage=group['stage'],entry_version=group['entry_version'],
+                sample_id='same-input-finite-N',wall_seconds=clocks['B'],status='completed',correctness_passed=True,
+                observation_complete=True,repaired_cell_id=cell_id,original_failure_ref=q['original_quarantine_ref'],
+                all_fields_exact=True,same_frozen_input=True,full_field_comparison_ref=change)
+            write_json(out/(name+'-validation-sample.json'),sample)
+            validation = dict(schema='performance_gate_validation_v1',**common,repair_ref=repair_ref,
+                correctness_passed=True,observation_complete=True,limited_validation=True,performance_recovered=True,
+                bounded_pilot_only=True,samples=[dict(sample_id=sample['sample_id'],wall_seconds=clocks['B'],
+                    evidence_ref=reference(out/(name+'-validation-sample.json')))])
+            write_json(out/(name+'-validation.json'),validation)
+            gate.recover(group['lane'],group['comparable_key'],repair_ref=repair_ref,
+                validation_ref=reference(out/(name+'-validation.json')))
+            after = gate._load(destination)['state']
+            for field in ('baseline','baseline_source_ref','successful_cells','failed_attempts','unknown_attempts'):
+                assert before[field] == after[field]
+        write_json(out/'frozen-preparation-output-roots.json',frozen)
+        write_json(out/'new-stage-profiles.json',profiles)
+        recovery = dict(author='/root',policy_ref=q['policy_ref'],financial_calls_authorized=False,automatic_retry=False,
+            preparation_ref=reference(out/'frozen-preparation-output-roots.json'),technical_result_ref=tech_ref,
+            stage_profiles_ref=reference(out/'new-stage-profiles.json'),reused_N_result_ref=q['reused_N_result_ref'],
+            retained_STOP_refs=q['retained_STOP_refs'],selected_items=q['selected_items'],
+            output_root=str(out/'M-N-recovered'),saved_M_output_root=q['saved_M_output_root'],
+            compute_observation_root=q['compute_observation_root'],guard_receipt_ref=q['guard_receipt_ref'])
+        recovery_ctx = context('recover_saved_M_batch', recovery, 'common-saved-M-N')
+        result = recovery_ctx.callable()(recovery_ctx,recovery)
+        write_json(out/'awaiting-Root-review.json',dict(M_N_result_ref=reference(out/'M-N-recovered/result.json'),
+            records=len(result['records']),exceptions=len(result['failures']),production_writes=0,
+            account_replays=0,original_stage_gate_counts_preserved=True))
+        print('common saved recovery complete; awaiting actual Root review',flush=True)
+
+
 def read(ref):
     return read_json(pinned(ref))
 
@@ -42,6 +249,8 @@ def main(path):
     from quant_research.continuity.execution import prepare
     from quant_research.continuity.models import period_aer, period_aer_batch
     q = read_json(path)
+    if q.get('mode') == 'repair_tail':
+        return repair_tail(q)
     root = fixture_output_root(q['fixture_root'])
     out = fixture_output_root(q['output_root'])
     assert out.is_relative_to(root) and not out.exists()

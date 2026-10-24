@@ -1,5 +1,5 @@
 """Compare the actual frozen finite constructor with the src selection entry."""
-from copy import deepcopy
+from copy import copy, deepcopy
 import json
 import math
 from pathlib import Path
@@ -130,4 +130,113 @@ def qualify(*, template_request, mandate, legacy_selector_ref, output, guard):
         original_constructor_type_mapping=types, actual_comparison_ref=reference(output/'comparison.json'),
         scope='Original finite constructor, all prepared-return/adapter/target/detail/preflight fields and every full native NI; no pool account dispatch.')
     write_json(output/'result.json', result)
+    return reference(output/'result.json')
+
+
+def qualify_engine_continuity(*, adapter, frozen_accounts, original_account_root,
+                              financial_source_check_ref, authorization_ref, output, guard):
+    """Compare original parent dispatch and finite dispatch on identical frozen state.
+
+    The finite constructor adds two provenance references and assertions. These
+    references remain in both inputs; this does not claim fresh constructor NIs
+    have identical source dictionaries. Only the engine class name is mapped.
+    """
+    from round13_fixture_storage import fixture_output_root
+    from quant_research.core.experiment import canonical_hash
+    output = fixture_output_root(output)
+    output.mkdir(exist_ok=False)
+    cls = period_aer_selection.require_original_class(adapter)
+    assert cls.__name__ == 'FiniteC889PeriodAER'
+    parent = cls.__bases__[0]
+    methods = ('preflight', 'replay', 'audit', 'targets', 'base_targets')
+    assert all(getattr(cls, name) is getattr(parent, name) for name in methods)
+    models = {parent.__name__:reference(parent.__init__.__code__.co_filename),
+              cls.__name__:reference(cls.__init__.__code__.co_filename)}
+    assert models['PeriodAER']['sha256'] == period_aer_selection.ANNUAL_SHA
+    assert models['FiniteC889PeriodAER']['sha256'] == period_aer_selection.FINITE_SHA
+    sources = json.loads(verify_ref(financial_source_check_ref, Path.cwd()).read_bytes())
+    assert len(sources['files']) == 38
+    for row in sources['files']:
+        assert reference(row['path'])['sha256'] == row['baseline_sha256']
+    arm_adapters = {}
+    for arm, klass in [('A', parent), ('B', cls)]:
+        value = copy(adapter)
+        value.__class__ = klass
+        assert vars(value) == vars(adapter)
+        arm_adapters[arm] = value
+    identities = {}
+    jobs = {}
+    for role, target, cost, delay, withdrawal in adapter.account_jobs:
+        frame, details = adapter.targets(adapter.keys[0], adapter.target_directions[target])
+        values = {}
+        for arm, value in arm_adapters.items():
+            identity = json_value(runner.account_identity(value, frame, details,
+                cost=cost, delay=delay, withdrawal=withdrawal))
+            assert identity['engine'] == type(value).__name__
+            values[arm] = identity
+        assert values['B'] == frozen_accounts[role]['identity']
+        exact({k:v for k,v in values['A'].items() if k != 'engine'},
+              {k:v for k,v in values['B'].items() if k != 'engine'})
+        identities[role] = values
+        jobs[role] = (frame, details, cost, delay, withdrawal)
+    write_json(output/'all-role-NI.json', identities)
+    # Native candidate exercises split-adjusted inventory; reverse is the
+    # literal deployed-Base target role in this original complete comparison.
+    cases = []
+    for role in ('candidate', 'reverse'):
+        guard()
+        frame, details, cost, delay, withdrawal = jobs[role]
+        account = frozen_accounts[role]
+        aid = account['account_id']
+        assert canonical_hash(account['identity']) == aid
+        account_root = Path(original_account_root)/'accounts'/aid
+        manifest = json.loads((account_root/'manifest.json').read_bytes())
+        assert manifest['identity'] == account['identity']
+        assert set(manifest['tables']) == set(adapter.account_tables)
+        saved_books = {}
+        for name, desc in manifest['tables'].items():
+            path = account_root/desc['file']
+            assert path.resolve().is_relative_to(account_root.resolve())
+            assert reference(path)['sha256'] == desc['sha256']
+            saved_books[name] = pd.read_parquet(path)
+        folder = output/role
+        folder.mkdir()
+        values, clocks = {}, {}
+        for arm, value in arm_adapters.items():
+            guard()
+            started = time.perf_counter()
+            books, audit = value.replay(frame.copy(deep=True), deepcopy(details),
+                cost=cost, delay=delay, withdrawal=withdrawal, account_id=aid)
+            clocks[arm] = time.perf_counter()-started
+            persisted = {name:table for name,table in books.items() if isinstance(table, pd.DataFrame)}
+            assert set(persisted) == set(saved_books)
+            exact(persisted, saved_books)
+            values[arm] = (books, audit)
+            destination = folder/arm
+            destination.mkdir()
+            for name, table in persisted.items():
+                table.to_parquet(destination/(name+'.parquet'), index=False)
+            write_json(destination/'non_table_payload.json',
+                       {name:value for name,value in books.items() if name not in persisted})
+            write_json(destination/'audit.json', audit)
+        counts = exact(values['A'], values['B'])
+        ratio = clocks['B']/clocks['A']
+        row = dict(role=role, original_account_id=aid, all_seven_books_fields_exact=True,
+            audit_fields_exact=True, original_saved_books_exact=True, comparison_counts=counts,
+            A_seconds=clocks['A'], B_seconds=clocks['B'], B_over_A=ratio,
+            one_pair_regression_passed=ratio <= 1.10,
+            original_manifest_ref=reference(account_root/'manifest.json'))
+        write_json(folder/'comparison.json', row)
+        assert row['one_pair_regression_passed'], 'compatibility ratio >1.10 requires declared three pairs'
+        cases.append(row)
+    proof = dict(status='passed_AER_original_parent_same_input_engine_continuity', author='/root',
+        authorization_ref=authorization_ref, financial_source_check_ref=financial_source_check_ref,
+        model_refs=models, all_seven_books_fields_exact=True, all_NI_fields_except_engine_exact=True,
+        same_frozen_state=True, inherited_financial_methods_identical=True, financial_source38_unchanged=True,
+        production_writes=0, financial_replays_of_production=0, engineering_replay_accounts=4,
+        all_role_NI_ref=reference(output/'all-role-NI.json'), cases=cases,
+        scope='Identical frozen finite input state dispatched through its two actual frozen classes; '
+              'all source provenance remains identical, and only the NI engine name differs. '
+              'This is not a fresh-constructor source-dictionary equivalence claim.')
+    write_json(output/'result.json', proof)
     return reference(output/'result.json')

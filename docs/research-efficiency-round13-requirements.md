@@ -313,3 +313,21 @@ Root完成实际经济复核与批签名后，自动执行原PUBLIC登记、归�
 用户答复“允许仅这3个当前实例”，仅覆盖已实际核验并重新比对完整tuple、父进程及入口SHA的84296、21392、82164。按原guard31建立新固定回执，保留原API53336的既有精确实例；旧回执、原守卫和全部历史不改，不允许未来实例/家族/项目豁免，不终止外部进程，不重算成功M。
 
 原owner28828在等待上述进程期间已退出，真实退出时刻及退出码未知，不能声称守卫已自然恢复或N成功。已通过原API把A201的在途N记录为unknown并隔离，计数增加而不重置；其余已验证M的格从N接续。新owner采用原生隐藏后台进程和NAS日志/PID创建时间回执，不依赖工具会话存活。零股、读集及带完整证据的隔离格recover缺口仍合并一次src改动、有限验证及技术续接，不逐问题切生产版本。授权、完整CIM和新回执引用见NAS batch01-qualified-resumption-20261024-2140/current-three-instance-inspection-2218/user-authorization-and-adopted-fixed-receipt.json。
+## 30. 2026-10-24 用户定点授权：AER固定模型名称的有条件连续性
+
+用户答复“授权有条件的定点连续性验证与投影”。仅针对冻结`PeriodAER`与`FiniteC889PeriodAER`这对原生AER模型：先审阅真实原方法及金融38SHA、证明同输入七账表全部字段exact，除engine名称外其余NI/执行字段exact，再追加执行连续性证明，仅在进度签名中做有证据的名称投影。原NI、原账本、历史、经济/科学门、基准及计数不改；验证未过继续STOP，不推广至其他模型/lane。
+
+首10格/59个已闭合cohort的现行签名差异已逐项保存；3份实际PUBLIC及归档已通过，但尚不能计原生闭合，2007/3840保持。原STOP与本授权允许的投影差异原样保留，其他金融字段不获豁免。该项并入零股、M读集/幂等、隔离格recover和固定通用入口的一次src修复、一次有限验证、一次原技术续接，不逐问题切生产版本。改前文档和授权见NAS batch01-qualified-resumption-20261024-2140/bundled-Src-repair/。
+## 31. 2026-10-25 用户定点授权：当前三个实例及写前owner交接
+
+用户答复“允许仅这3个实例及写前交接”，仅覆盖82008（00:13:52.1624950+08）、52024（00:13:55.9164480+08）、31760（00:13:57.2371210+08）。完整CIM、父进程和入口SHA已实际重查；保留API53336的既有精确实例，不放行未来/家族/项目实例，不改guard31代码，不终止外部进程，不重算M。原等待owner39520在任何N或阶段Gate开始前由Root于00:31:00.4077219+08结束，原输出/日志保留；新owner从保存尾部验证接续。原件见NAS bundled-Src-repair/current-three-20261025-0025/user-authorization-and-owner-handoff.json。时间字段运输显式使用JSON字符串并按CIM round-trip核验，防止解析器自动日期转换误判实例。
+
+## 32. 2026-10-25 用户定点授权：C3冻结旧选择器例外
+
+用户答复“仅允许这份冻结旧文件例外”。C3仅对`src/quant_research/continuity/models/period_aer_selection.py`且文件SHA严格等于`d8d6a4a6f32e076f690bb9d3b65f11594260a797f1873128f2558eb830c46c7c`时，保留其中2个既有原代码SHA字面量；这是Source192已使用、本次不修改的实际provider选择器。该文件不在金融38源码中，但其原provider身份、金融实现、NI、全部门、基准、计数和历史均不改。其他models文件仍严格执行C3；例外文件任何字节变化即失去该例外，不能称为通用放宽。检查必须分别报告该定点例外与其余文件结果，不能把原始字面量数量写成0。说明及原件见reports/round13-production-integration-20261021/C3-frozen-selector-proposal.md和NAS bundled-Src-repair/C3-user-authorization.json。
+## 33. 2026-10-25 用户常设授权：夜间自主推进
+
+用户原文存档于NAS `bundled-Src-repair/standing-authorization-20261025/user-message.md`（同目录reference.json保存路径/SHA/bytes）。主线持续推进，首批闭合后自动接AER后续批，不再对话提问。证据先行、范围最窄并逐项登记后，Root可自批：研究仓库/NAS研究路径外进程的入口SHA＋解释器SHA＋命令固定身份（含同身份新PID/子进程/重启，须核验实际cwd/入口/命令均在研究路径外）；未改动冻结旧文件的精确路径＋SHA代码身份/C3例外（金融38除外）；同一冻结输入七账表和全部执行字段exact的定点模型对名称投影；保证内容等价或更严且全部保存格全字段exact的兼容检查修复。
+
+永不自批任何金融数值/账户结果、金融38SHA、经济/科学规则、门槛/基准/计数、ADV/参与率、数据来源/PIT变化，不删改历史、不终止外部进程。遇到这些问题仅隔离受影响格、保留分母和STOP，其余格及后续批继续。需要用户选择的事项全部进入`reports/round13-production-integration-20261021/overnight-decisions-20261025.md`，每项一行写问题、建议、影响格数，留待明早一次处理；Root自批项另写精确路径/SHA、证据和影响格。计算等待不结束回合，批闭合一行汇报，里程碑提交；状态JSON单列本授权下闭合数及不可变索引引用，不把阻塞算闭合。
+本次§33精确旧文件自批：period_aer_targets.py（SHA fd927b4756870c252a360441fc737b6995b50d0585f8efed3db81e6582103348）与已登记Source192及HEAD相同且不属金融38，仅保留其1个既有C3代码SHA断言。它与§32选择器的2个字面量分别列明，其他文件严格检查；修改中的batch入口已取消旧代码SHA分支，只接受已验证的当前src选择器，不给修改文件套用旧文件例外。证据和影响格见夜间清单及NAS C3-Root-frozen-targets-exception.json。

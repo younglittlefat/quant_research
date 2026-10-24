@@ -6,7 +6,7 @@ import pytest
 from quant_research.adapters.performance_gate import DispatchBlocked, PerformanceGateError
 from quant_research.continuity.batch_policy import AUTHORIZATION, authorized_batch
 from test_performance_gate import (KEY, LANE, VERSION, NEW_VERSION, evidence,
-                                  finish, group, start, state)
+                                  finish, group, start, state, recovery)
 
 
 def policy(root):
@@ -124,3 +124,77 @@ def test_invalid_saved_observation_never_becomes_a_record_only_stop(tmp_path):
             gate.observe(reservation, status='completed', wall_seconds=1., correctness_passed=True,
                          observation_complete=True, evidence_ref=wrong)
         assert gate.check(LANE, KEY)['allowed'] is False
+
+
+def test_successful_raw_M_selected_without_erasing_failed_history_or_expanding_batch(tmp_path):
+    from quant_research.continuity import session
+    from quant_research.continuity.batch_policy import (completed_M_delivery_proposal,
+                                                       load_M_delivery_proposals)
+    from quant_research.core.experiment import EvidenceError
+    class Ledger:
+        central_lane = 'adaptive_etf_rotation'
+    frozen = policy(tmp_path)
+    root = tmp_path/'flow'
+    def row(cid, *, failed=False):
+        return dict(item_id=cid+(':failure-original' if failed else ''), comparison_id=cid,
+            classification='inherited', status='blocked' if failed else 'completed',
+            result_ref=dict(path=str(tmp_path/(cid+'.json')), sha256='a'*64))
+    with authorized_batch(frozen, root, defer_M_deliveries=True, lane='adaptive_etf_rotation'):
+        session.record_delivery(Ledger(), **row('cell0', failed=True))
+        historical = {p:p.read_bytes() for p in root.rglob('*.json')}
+        for i in range(10):
+            session.record_delivery(Ledger(), **row('cell'+str(i)))
+        rows = load_M_delivery_proposals(root, lane=Ledger.central_lane, policy_ref=frozen)
+        assert len(rows) == 11 and {r['comparison_id'] for r in rows} == {'cell'+str(i) for i in range(10)}
+        assert completed_M_delivery_proposal(root, lane=Ledger.central_lane, policy_ref=frozen,
+                                             comparison_id='cell0') == row('cell0')
+        assert all(p.read_bytes() == value for p,value in historical.items())
+        with pytest.raises(EvidenceError, match='ten distinct'):
+            session.record_delivery(Ledger(), **row('cell10'))
+        with pytest.raises(EvidenceError, match='one exact completed'):
+            completed_M_delivery_proposal(root, lane=Ledger.central_lane, policy_ref=frozen,
+                                          comparison_id='missing')
+
+
+@pytest.mark.parametrize('tamper', [None, 'wrong_original', 'missing_exact', 'different_cell'])
+def test_quarantined_cell_recovery_requires_its_exact_finite_proof_and_preserves_history(tmp_path, tamper):
+    import json
+    from pathlib import Path
+    gate = group(tmp_path, baseline=True)
+    with authorized_batch(policy(tmp_path), tmp_path/'flow'):
+        _, original_ref = finish(tmp_path, gate, start(gate, 'interrupted', cell='repair-cell'),
+            None, status='unknown', correct=None, complete=False, code='owner_exit_unknown')
+        finish(tmp_path, gate, start(gate, 'other-failure', cell='unrelated-cell'),
+            status='failed', correct=False, code='unchanged_ADV')
+        with pytest.raises(DispatchBlocked, match='entry_version_drift'):
+            start(gate, 'drift', version=NEW_VERSION)
+        before = deepcopy(state(gate))
+        journal = (gate._folder(LANE, KEY)/'events.jsonl').read_bytes()
+        repair_ref, validation = recovery(tmp_path, gate)
+        repair = json.loads(Path(repair_ref['path']).read_text())
+        repair['quarantined_cells'] = {'repair-cell':original_ref}
+        if tamper == 'wrong_original':
+            repair['quarantined_cells']['repair-cell'] = evidence(tmp_path, 'unrelated-original', dict(wrong=True))
+        repair_ref = evidence(tmp_path, 'linked-cell-repair', repair)
+        validation['repair_ref'] = repair_ref
+        sample = json.loads(Path(validation['samples'][0]['evidence_ref']['path']).read_text())
+        sample.update(repaired_cell_id='different-cell' if tamper == 'different_cell' else 'repair-cell',
+            original_failure_ref=original_ref, all_fields_exact=tamper != 'missing_exact', same_frozen_input=True)
+        validation['samples'][0]['evidence_ref'] = evidence(tmp_path, 'same-input-cell-validation', sample)
+        validation_ref = evidence(tmp_path, 'linked-cell-validation', validation)
+        if tamper:
+            with pytest.raises(PerformanceGateError, match='original failed attempt|same-input exact'):
+                gate.recover(LANE, KEY, repair_ref=repair_ref, validation_ref=validation_ref)
+            assert state(gate) == before
+            return
+        gate.recover(LANE, KEY, repair_ref=repair_ref, validation_ref=validation_ref)
+        after = state(gate)
+        assert set(after['quarantined_cells']) == {'unrelated-cell'}
+        for key in ('baseline', 'baseline_source_ref', 'failed_attempts', 'unknown_attempts', 'successful_cells'):
+            assert after[key] == before[key]
+        assert (gate._folder(LANE, KEY)/'events.jsonl').read_bytes().startswith(journal)
+        recovered = json.loads((gate._folder(LANE, KEY)/'events.jsonl').read_text().splitlines()[-1])
+        assert 'repair-cell' in recovered['payload']['original_quarantines']
+        with pytest.raises(PerformanceGateError, match='quarantined'):
+            start(gate, 'not-repaired', cell='unrelated-cell', version=NEW_VERSION)
+        start(gate, 'new-N-attempt', cell='repair-cell', version=NEW_VERSION)

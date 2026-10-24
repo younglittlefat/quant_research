@@ -20,6 +20,26 @@ from quant_research.continuity.central_ledger import MySQLResearchLedger
 from quant_research.continuity.ledger import ResearchLedger
 
 
+@contextmanager
+def fixture_stage_gate_boundary(namespace):
+    """Deny a production gate before its constructor can create or lock files.
+
+    Producers still receive explicit fixture paths. This extra capability
+    check covers every reference to the original class, not selected aliases;
+    all actual register/reserve/observe/recover methods remain unchanged.
+    """
+    from unittest.mock import patch
+    from quant_research.adapters.performance_gate import PerformanceGate
+    namespace = fixture_output_root(namespace)
+    original = PerformanceGate.__init__
+    def bound(instance, root, *args, **kwargs):
+        selected = fixture_output_root(root)
+        check(selected.is_relative_to(namespace), 'fixture cannot open a foreign or production stage gate')
+        original(instance, selected, *args, **kwargs)
+    with patch.object(PerformanceGate, '__init__', bound):
+        yield
+
+
 def fixture_output_root(value):
     root = Path(value).resolve()
     namespace = (Path(os.environ['BT_ARCHIVE_ROOT'])/'quant_research/tests/round13').resolve()
@@ -95,6 +115,63 @@ def register_fixture_binding_groups(binding, pool):
     check(all(row['allowed'] and row['pending_count'] == 0 for row in decisions),
           'fixture binding group is not ready')
     return decisions
+
+
+def fixture_binding_transport(original_load, namespace):
+    """Copy original transport history, with every producer output in NAS tests.
+
+    Existing observations keep their exact original evidence identities after
+    byte verification. Only the copied writer locations change; gate keys,
+    counters, journals, reservations and all original API checks remain intact.
+    """
+    namespace = fixture_output_root(namespace)
+    copied, originals = set(), {}
+    from quant_research.adapters.storage import read_json
+    from quant_research.continuity.cell_pipeline import reference
+    def load(ref, workspace, *, lane):
+        binding, pool, jobs = original_load(ref, workspace, lane=lane)
+        envelope = read_json(binding['profile_ref']['path'])
+        original_root = Path(envelope['gate_root'])
+        destination_root = fixture_output_root(pool.envelope['gate_root'])
+        check(destination_root.is_relative_to(namespace), 'fixture pool gate outside output namespace')
+        groups = [*envelope['groups'].values(), binding['closure_group']]
+        for group in groups:
+            name = canonical_hash([group['lane'], group['comparable_key']])
+            origin, destination = original_root/name, destination_root/name
+            if str(destination) in copied:
+                continue
+            check(origin.is_dir(), 'original binding Gate history is unavailable')
+            check(not destination.exists(), 'fixture binding cannot replace an existing Gate history')
+            shutil.copytree(origin, destination)
+            for filename in ('state.json','events.jsonl','completed.jsonl'):
+                check((origin/filename).read_bytes() == (destination/filename).read_bytes(),
+                      'fixture Gate history copy differs')
+            copied.add(str(destination))
+        result = deepcopy(binding)
+        origin = Path(binding['closure_group']['output_root'])
+        destination = namespace/'binding-deliveries'/canonical_hash(str(origin).casefold())
+        if str(destination) not in copied:
+            destination.mkdir(parents=True,exist_ok=False)
+            for comparison_id in jobs['comparisons']:
+                folder = canonical_hash(comparison_id)
+                for name in ('started.json','observation.json','gate-receipt.json'):
+                    source = origin/folder/name
+                    if source.is_file():
+                        target = destination/folder/name
+                        target.parent.mkdir(parents=True,exist_ok=True)
+                        shutil.copyfile(source,target)
+                        check(target.read_bytes() == source.read_bytes(), 'delivery history copy differs')
+                        originals[str(target.resolve())] = source
+            copied.add(str(destination))
+        result['closure_group']['output_root'] = str(destination)
+        return result, pool, jobs
+    def evidence_identity(path):
+        source = originals.get(str(Path(path).resolve()))
+        if source is None:
+            return reference(path)
+        check(Path(path).read_bytes() == source.read_bytes(), 'existing original observation changed')
+        return reference(source)
+    return load, evidence_identity
 
 
 class ReadOnlyProduction(CentralStore):

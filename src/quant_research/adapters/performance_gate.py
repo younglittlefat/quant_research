@@ -527,6 +527,20 @@ class PerformanceGate:
                            'status': 'completed', 'correctness_passed': True, 'observation_complete': True}
                 _require(all(k in saved and type(saved[k]) is type(v) and saved[k] == v for k, v in binding.items()),
                          'validation sample differs from its saved result')
+            released = repair.get('quarantined_cells', {})
+            _require(isinstance(released, dict), 'cell recovery needs explicit original quarantine references')
+            old_quarantines = state.get('quarantined_cells', {})
+            for cell_id, original_failure_ref in released.items():
+                _require(cell_id in old_quarantines and
+                         old_quarantines[cell_id]['evidence_ref'] == original_failure_ref,
+                         'cell recovery does not identify its original failed attempt')
+                _evidence(original_failure_ref)
+                closed = [_evidence(sample['evidence_ref']) for sample in samples]
+                _require(any(sample.get('repaired_cell_id') == cell_id and
+                             sample.get('original_failure_ref') == original_failure_ref and
+                             sample.get('all_fields_exact') is True and
+                             sample.get('same_frozen_input') is True for sample in closed),
+                         'quarantined cell needs a same-input exact finite validation sample')
             measured = median(s['wall_seconds'] for s in samples)
             if state['baseline'] is not None:
                 _require(measured <= state['baseline']['median_seconds'] * 1.2, 'validation still exceeds fixed baseline threshold')
@@ -539,13 +553,19 @@ class PerformanceGate:
             state['block'] = None
             state['entry_version'] = new_version
             state['acceptance_ref'] = new_acceptance_ref
+            preserved_quarantines = {cell_id: deepcopy(old_quarantines[cell_id]) for cell_id in released}
+            for cell_id in released:
+                del state['quarantined_cells'][cell_id]
             # Keep the original baseline and cumulative failures. A repaired run
             # must establish two new non-overlapping windows, not inherit one.
             state['recent_windows'] = []
             state['window_pending'] = []
-            self._save(folder, snapshot, state, 'recovered', {'old_block': old_block,
+            recovery_payload = {'old_block': old_block,
                        'old_acceptance_ref': old_acceptance_ref, 'new_acceptance_ref': new_acceptance_ref,
-                       'repair_ref': repair_ref, 'validation_ref': validation_ref, 'validation_median_seconds': measured},
+                       'repair_ref': repair_ref, 'validation_ref': validation_ref, 'validation_median_seconds': measured}
+            if preserved_quarantines:
+                recovery_payload['original_quarantines'] = preserved_quarantines
+            self._save(folder, snapshot, state, 'recovered', recovery_payload,
                        index_records=[{'kind': 'recovery', 'repair_id': repair['repair_id'],
                                        'digest': canonical_hash([repair_ref, validation_ref])}])
             return self._decision(state)

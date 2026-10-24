@@ -69,6 +69,13 @@ def current_policy_ref():
     return dict(scope['policy_ref']) if scope else None
 
 
+def current_observation_root():
+    scope = _scope.get()
+    require(scope is not None and scope['owner_pid'] == os.getpid(),
+            'batch observations require the registered Root owner')
+    return str(scope['root'])
+
+
 def flow_summary_required(lane, run_id):
     """Only record-only flow diagnostics are shared; no financial state cache."""
     scope = _scope.get()
@@ -104,7 +111,9 @@ def stage_M_delivery_proposal(ledger, entry):
     if path.exists():
         require(read_json(path) == proposal, 'saved M delivery proposal changed')
     else:
-        require(len(list(root.glob('*.json'))) < 10, 'M proposal batch exceeds ten cells')
+        prior = load_M_delivery_proposals(scope['root'], lane=lane, policy_ref=scope['policy_ref'])
+        cells = {record['comparison_id'] for record in prior} | {row['comparison_id']}
+        require(len(cells) <= 10, 'M proposal batch exceeds ten distinct cells')
         write_json(path, proposal)
     return row
 
@@ -119,6 +128,17 @@ def load_M_delivery_proposals(observation_root, *, lane, policy_ref):
                 and value['accepted_by_central'] is False and value['lane'] == lane
                 and value['policy_ref'] == policy_ref, 'deferred proposal lineage changed')
         rows.append(value['entry'])
-    require(len(rows) <= 10 and len({row['item_id'] for row in rows}) == len(rows),
+    require(len({row['comparison_id'] for row in rows}) <= 10
+            and len({row['item_id'] for row in rows}) == len(rows),
             'duplicate or oversized deferred batch')
     return rows
+
+
+def completed_M_delivery_proposal(observation_root, *, lane, policy_ref, comparison_id):
+    """Select the raw successful M while retaining every earlier failure row."""
+    rows = load_M_delivery_proposals(observation_root, lane=lane, policy_ref=policy_ref)
+    matching = [row for row in rows if row['comparison_id'] == comparison_id
+                and row['item_id'] == comparison_id and row['status'] == 'completed'
+                and not row.get('economic_review_ref')]
+    require(len(matching) == 1, 'one exact completed raw M proposal is required')
+    return matching[0]
