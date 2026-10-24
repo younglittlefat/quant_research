@@ -1,0 +1,130 @@
+"""Root resumes one diagnosed original M at its retained path, without new stages."""
+import argparse
+from copy import deepcopy
+from pathlib import Path
+import os
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from quant_research.adapters.storage import read_json,write_json,Snapshot,RunStore
+from quant_research.continuity.cell_pipeline import reference
+from quant_research.continuity.cell_spec import nas_output
+from quant_research.continuity.stage_context import StageContext
+from quant_research.continuity.batch_policy import authorized_batch
+from quant_research.continuity.process_guard import wait_for_original_guard
+from run_native_aer_batch import read
+
+
+def main(path):
+    from quant_research import runner
+    from quant_research.adapters.central import CentralStore,read_evidence_operation
+    from quant_research.continuity import session
+    from quant_research.continuity.central_ledger import MySQLResearchLedger
+    from quant_research.continuity.contracts import runtime_identity,environment_identity
+    from quant_research.continuity.models import period_aer_batch,period_aer_source
+    q=read_json(path)
+    assert q['schema']=='Root_retained_original_M_recovery_v1' and q['author']=='/root'
+    assert q['automatic_retry'] is False and q['maximum_cells']==1 and q['max_workers']==3 and q['subagents']==0
+    out=nas_output(q['output_root'])
+    assert not out.exists() and '\\tests\\' not in str(out).lower()
+    out.mkdir(parents=True)
+    (out/'executed-original-M-recovery.py').write_bytes(Path(__file__).read_bytes())
+    write_json(out/'input-ref.json',reference(path))
+    frozen=read(q['preparation_ref'])
+    cell=next(row for row in frozen['cells'] if row['item']==q['item'])
+    failure=read(q['diagnosed_failure_ref'])
+    assert failure['item']==q['item'] and failure['delivery_comparison_id']==cell['comparison_id']
+    assert failure['automatic_retry'] is False and 'Lost connection to MySQL server during query' in failure['traceback']
+    original_root=nas_output(q['saved_M_output_root'])/q['item']/'campaign'
+    plan_path=original_root/'adaptive_etf_rotation/plan.json'
+    assert read(frozen['Pure_ref']) and read(cell['plan_ref'])==read_json(plan_path)
+    config=deepcopy(read(q['context_template_ref']))
+    config['purpose']='research'
+    config['parameters'].update(account_cache=q['account_cache'],numeric_function_bounds=[20,114],account_tables=q['account_tables'])
+    config['dependencies']['selector']=dict(module_ref=q['selector_ref'],function='prepare')
+    config['dependencies']['numeric']=dict(module_ref=q['numeric_ref'],function='numeric')
+    stage=config['cells'][0]['stages'][0]
+    write_json(out/'context-request.json',dict(author='/root',diagnosed_failure_ref=q['diagnosed_failure_ref'],financial_calls_authorized=True,item=q['item']))
+    stage.update(module_ref=reference(period_aer_batch.__file__),request_ref=reference(out/'context-request.json'),
+        function_ref=dict(module=period_aer_batch.__name__,function='compute_batch',stage_version=period_aer_batch.STAGE_VERSION))
+    write_json(out/'context-spec.json',config)
+    ctx=StageContext(config,config['cells'][0],stage)
+    original_module=StageContext.module
+    def guarded_module(context,name):
+        module=original_module(context,name)
+        if name=='guard':
+            return SimpleNamespace(configure_inspected_receipt=module.configure_inspected_receipt,
+                no_financial_process=lambda:wait_for_original_guard(module,out/'external-guard-STOPs'),
+                UnexpectedPythonProcessError=module.UnexpectedPythonProcessError)
+        return module
+    began=time.perf_counter()
+    with patch.object(StageContext,'module',guarded_module),authorized_batch(q['policy_ref'],q['compute_observation_root'],
+        defer_M_deliveries=True,lane='adaptive_etf_rotation'),ctx.import_paths(stage.get('python_paths',())),read_evidence_operation():
+        guard=ctx.module('guard')
+        guard.configure_inspected_receipt(q['guard_receipt_ref'])
+        guard.no_financial_process()
+        ledger=MySQLResearchLedger('adaptive_etf_rotation',workspace=Path.cwd(),store=CentralStore())
+        state=ledger.status()['state']
+        assert state['active_version']==q['expected_Source']==frozen['checkpoint']['Source_version']
+        assert state['versions'][state['active_version']]['runtime']==runtime_identity()
+        assert state['versions'][state['active_version']]['environment']==environment_identity()
+        for row in read(q['financial_source_check_ref'])['files']:
+            assert reference(row['path'])['sha256']==row['baseline_sha256']
+        assert ledger._preflight(state)['status']=='passed'
+        utility=ctx.module('utility')
+        status,body,before=utility.point(ledger)
+        assert body['provider_execution_ref']==frozen['binding_ref'] and not body.get('pending') and not state.get('lease')
+        plan_ref=reference(plan_path)
+        registered=[row for row in body['campaigns'] if row['plan_ref']['sha256']==plan_ref['sha256']]
+        assert len(registered)<=1 and (not registered or registered[0]['plan_ref']==dict(path=plan_ref['path'],sha256=plan_ref['sha256']))
+        write_json(out/'reconciled-central-registration.json',dict(status='passed_fresh_authoritative_read_after_query_timeout',
+            checkpoint=before,retained_plan_ref=plan_ref,campaign_registered=bool(registered),
+            comparison_registered=any(row['comparison_id']==cell['comparison_id'] for row in body['comparisons']),
+            original_query_failure_ref=q['diagnosed_failure_ref'],new_attempt_from_known_state=True,
+            no_unknown_commit_assumed_success=True))
+        pure=read(frozen['Pure_ref'])
+        with Snapshot.reuse_scope():
+            prepared=period_aer_source.prepare_cell(ctx,ledger,status,body,pure,q['item'],q['selector_ref'])
+            assert prepared['native']==cell['native'] and prepared['base']==cell['true_Base']
+            result_path=original_root/'adaptive_etf_rotation/items'/q['item']/'result.json'
+            write_json(out/'ready-for-original-M.json',dict(item=q['item'],result_already_present=result_path.exists(),
+                original_campaign_root=str(original_root),full_NI_exact=True,checkpoint=before))
+            if result_path.exists():
+                result=read_json(result_path)
+                assert result['status']=='completed' and result['delivery_comparison_id']==cell['comparison_id']
+                cache=RunStore(original_root/'_accounts')
+                for row in {**cell['native'],**cell['true_Base']}.values():
+                    _,manifest=cache.load_account(row['account_id'],row['identity'],required=True)
+                    assert manifest['audit']['status']=='passed'
+                session.record_delivery(ledger,item_id=cell['comparison_id'],comparison_id=cell['comparison_id'],
+                    classification=read(cell['plan_ref'])['feasibility'][q['item']]['classification'],status='completed',result_ref=reference(result_path))
+                M_seconds=0.0
+            else:
+                tick=time.perf_counter()
+                with session.session_scope(ledger):
+                    runner.run_campaign(prepared['adapter'],original_root,feasibility=read(cell['feasibility_ref']),account_cache=q['account_cache'])
+                M_seconds=time.perf_counter()-tick
+            result=read_json(result_path)
+            assert result['status']=='completed' and result['delivery_comparison_id']==cell['comparison_id']
+            assert read_json(plan_path)==read(cell['plan_ref'])
+        write_json(out/'result.json',dict(status='passed_retained_original_M_recovery',item=q['item'],
+            M_result_ref=reference(result_path),original_M_machine_seconds=M_seconds,wall_seconds=time.perf_counter()-began,
+            original_frozen_plan_preserved=True,financial_source_changes=0,formal_PUBLIC=0,new_closed_cells=0,
+            diagnosed_failure_ref=q['diagnosed_failure_ref'],automatic_retry=False,successful_accounts_not_recomputed=True))
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--input',required=True,type=Path)
+    args=parser.parse_args()
+    try:
+        main(args.input)
+    except BaseException as error:
+        import traceback
+        q=read_json(args.input)
+        root=nas_output(q['output_root'])
+        root.mkdir(parents=True,exist_ok=True)
+        write_json(root/('STOP-'+str(time.time_ns())+'.json'),dict(error_type=type(error).__name__,error=str(error),
+            traceback=traceback.format_exc(),automatic_retry=False,completed_accounts_preserved=True))
+        raise
