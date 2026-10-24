@@ -32,11 +32,11 @@ def main(path):
     from quant_research.core.experiment import canonical_hash
     q = read_json(path)
     assert q['author'] == '/root' and q['schema'] == 'Root_native_AER_batch_owner_v1'
-    assert q['mode'] in ('prepare_compute', 'publish')
+    assert q['mode'] in ('prepare_compute', 'resume_compute', 'publish')
     assert q['maximum_cells'] == 10 and q['subagents'] == 0 and q['max_workers'] == 3
     root = nas_output(q['output_root'])
     assert '\\tests\\' not in str(root).lower()
-    root.mkdir(parents=True, exist_ok=q['mode'] == 'publish')
+    root.mkdir(parents=True, exist_ok=q['mode'] in ('resume_compute', 'publish'))
     assert not (root/(q['mode']+'-executed-owner.py')).exists()
     (root/(q['mode']+'-executed-owner.py')).write_bytes(Path(__file__).read_bytes())
     write_json(root/(q['mode']+'-input-ref.json'), reference(path))
@@ -100,6 +100,43 @@ def main(path):
             result, _ = call(period_aer_batch, 'publish_batch', request, 'PUBLIC-dispatch')
             save('batch-closed.json', dict(result=result, wall_seconds_this_owner=time.perf_counter()-began,
                 stages=stages, batch_tag=q['batch_tag']))
+            return
+        if q['mode'] == 'resume_compute':
+            assert not subprocess.check_output(['git','status','--porcelain'], text=True).strip()
+            frozen = read(q['resume_preparation_ref'])
+            adoption = read(q['finite_representative_production_adoption_ref'])
+            assert adoption['status'] == 'passed_actual_finite_representative_production_adoption'
+            assert adoption['actual_runtime'] == identity['runtime_identity']
+            state = ledger.status()
+            with session.readonly_session_reads():
+                current, _, _ = session.load_session(ledger, state=state['state'], materialize_accounts=False)
+            assert state['state']['active_version'] == frozen['checkpoint']['Source_version'] == adoption['Source']
+            assert state['sha256'] == q['expected_head'] and state['sequence'] == q['expected_sequence']
+            assert current['provider_execution_ref'] == frozen['binding_ref']
+            assert current['validation_ref'] == adoption['representative_ref']
+            assert not current.get('pending') and not state['state']['lease']
+            receipt = read(adoption['representative_ref'])
+            assert receipt['adapter_engine'] == 'FiniteC889PeriodAER' and receipt['initial_cash'] == 50000
+            assert read(q['saved_chain_ref'])['actual_runtime'] == identity['runtime_identity']
+            for row in read(q['financial_source_check_ref'])['files']:
+                assert reference(row['path'])['sha256'] == row['baseline_sha256']
+            funds = save('Root-resumed-batch-financial-authority.json', dict(author='/root',
+                policy_ref=q['policy_ref'], preparation_ref=q['resume_preparation_ref'],
+                financial_calls_authorized=True, scientific_promotion=False, production_funds_authorized=True,
+                representative_adoption_ref=q['finite_representative_production_adoption_ref']))
+            compute_q = dict(author='/root', policy_ref=q['policy_ref'], preparation_ref=q['resume_preparation_ref'],
+                Root_batch_financial_authority_ref=funds, guard_receipt_ref=q['guard_receipt_ref'],
+                prewrite_only=False, output_root=q['resumed_compute_output_root'])
+            assert not Path(compute_q['output_root']).exists(), 'retain the prior stopped write context'
+            compute_ctx = context(period_aer_batch, 'compute_batch', compute_q, 'resume-M-N-dispatch')
+            tick = time.perf_counter()
+            result = compute_ctx.callable()(compute_ctx, compute_q)
+            stages.append(dict(stage='resumed-M-N', seconds=time.perf_counter()-tick))
+            save('awaiting-Root-review.json', dict(
+                M_N_result_ref=reference(Path(compute_q['output_root'])/'result.json'),
+                records=len(result['records']), exceptions=len(result['failures']), closed=0,
+                elapsed_before_Root_review=time.perf_counter()-began, stages=stages, batch_tag=q['batch_tag']))
+            write_json(root/'stage-clocks.json', stages)
             return
         assert not subprocess.check_output(['git','status','--porcelain'], text=True).strip(), 'commit the qualified milestone first'
         for key in ('saved_chain_ref', 'frontier_ref'):
@@ -214,6 +251,11 @@ def main(path):
         if q.get('previous_preparation_ref'):
             request['previous_preparation_ref'] = q['previous_preparation_ref']
         prepared, prep_ctx = call(period_aer_batch, 'prepare_pool', request, 'preparation-dispatch')
+        representative = read(compact['validation_ref'])
+        actual_engines = {(type(value['adapter']).__name__, value['adapter'].initial_cash)
+                          for value in prep_ctx._prepared_batch.values()}
+        assert actual_engines == {(representative['adapter_engine'], representative['initial_cash'])}, \
+            'qualify the actual engine representative before binding or original M dispatch'
         existing_delivery_ids = {row['item_id'] for row in compact['deliveries']}
         assert not {row['comparison_id'] for row in prepared['cells']}.intersection(existing_delivery_ids), \
             'this admitted path is for new M deliveries only; saved accepted-M recovery stays STOP'

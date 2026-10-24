@@ -202,7 +202,9 @@ def main(path):
                 # Use a distinct TEST request to exercise the production-new-M
                 # branch. All original result/account/reference fields remain.
                 # The existing-raw-M recovery branch is not qualified here.
-                row['item_id'] += ':engineering-unaccepted-M-request'
+                suffix = q.get('fixture_request_suffix', ':engineering-unaccepted-M-request')
+                assert suffix.startswith(':engineering-')
+                row['item_id'] += suffix
                 assert not any(old['item_id'] == row['item_id'] for old in body['deliveries'])
             session.record_delivery(ledger, **row)
             request_ids.append(dict(original_item_id=original_id, fixture_item_id=row['item_id'],
@@ -220,7 +222,7 @@ def main(path):
         public_q = dict(author='/root', policy_ref=q['policy_ref'], M_N_result_ref=reference(out/'saved-M-N.json'),
             Root_batch_review_authority_ref=reference(out/'Root-saved-batch-review.json'),
             compute_observation_root=str(out/'flow'), guard_receipt_ref=q['guard_receipt_ref'],
-            batch_tag='engineering-saved-pair', output_root=str(out/'PUBLIC'))
+            batch_tag=q.get('batch_tag', 'engineering-saved-pair'), output_root=str(out/'PUBLIC'))
         public_ctx = context('publish_batch', public_q)
         result = public_ctx.callable()(public_ctx, public_q)
         assert result['status'] == 'passed' and result['closed'] == len(records)
