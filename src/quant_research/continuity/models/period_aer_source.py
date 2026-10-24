@@ -8,7 +8,7 @@ import os
 import sys
 import time
 
-STAGE_VERSION = 2
+STAGE_VERSION = 4
 
 
 def _original_read(ctx, reference):
@@ -435,7 +435,8 @@ def source_and_pure(ctx, q):
                       'rows': len(rows), 'financial_calls': 0}), flush=True)
 
 
-def prepare_cell(ctx, ledger, status, body, pure, item, selector_ref, *, runtime_bridge_ref=None):
+def prepare_cell(ctx, ledger, status, body, pure, item, selector_ref, *, runtime_bridge_ref=None,
+                 reprepare_unbound_Base=False):
     """Prepare only; match every complete execution NI against actual Pure."""
     u = ctx.module('utility')
     P, CACHE, LANE = ctx.workspace, u.CACHE, u.LANE
@@ -518,7 +519,28 @@ def prepare_cell(ctx, ledger, status, body, pure, item, selector_ref, *, runtime
                      delivery_contract=contract_binding(ledger, adapter))
     bases, work, aliases = prepare_base(ledger, adapter, base_plan, adapter.specs[0], native)
     bases = json_value(bases)
-    assert bases == {row['role']: row['actual_execution_Base'] for row in oracle['true_Base']}
+    old_bases = {row['role']: row['actual_execution_Base'] for row in oracle['true_Base']}
+    if reprepare_unbound_Base:
+        from quant_research.adapters.storage import RunStore
+        from quant_research.continuity.provider_binding import load_binding
+        _, _, inventory = load_binding(body['provider_execution_ref'], P, lane=LANE)
+        assert not any(s['candidate_id'] == oracle['candidate_id'] and s['window'] == oracle['window']
+                       for s in body['comparisons'])
+        assert not any(job['cell_id'].startswith(oracle['candidate_id']+':2024:')
+                       for entry in inventory['comparisons'].values()
+                       for job in (read(rr) for rr in entry['jobs'].values()))
+        assert len(work) == 3 and not aliases and set(old_bases) == set(bases)
+        for role, previous in old_bases.items():
+            assert canonical_hash(previous['identity']) == previous['account_id']
+            assert canonical_hash(bases[role]['identity']) == bases[role]['account_id']
+            assert canonical_hash({k:v for k,v in previous['identity'].items() if k != 'computation_files'}) == \
+                   canonical_hash({k:v for k,v in bases[role]['identity'].items() if k != 'computation_files'})
+            assert bases[role]['identity']['computation_files'] == \
+                   {**current_runtime, 'provider': canonical_hash(benchmark)}
+            assert RunStore(CACHE).load_account(previous['account_id'], previous['identity']) is None, \
+                'A saved original Base needs original exact-account recovery, never relabelling'
+    else:
+        assert bases == old_bases
     expected_aliases = {row['role']: row['original_native_alias'] for row in oracle['true_Base']
                         if row['original_native_alias'] is not None}
     check_base_alias_metadata(aliases, expected_aliases,
@@ -536,9 +558,46 @@ def prepare_cell(ctx, ledger, status, body, pure, item, selector_ref, *, runtime
         assert model == 'original_9_native_plus_3_distinct_Base'
         assert set(work) == expected_work == set(bases) and not aliases
         assert len({row['account_id'] for row in [*native.values(), *bases.values()]}) == 12
-    return dict(adapter=adapter, targets=targets, native=native, base=bases, aliases=aliases,
-                native_request=request, provider=provider, historical_admission=hist,
-                prepared=prepared, oracle=oracle)
+    result = dict(adapter=adapter, targets=targets, native=native, base=bases, aliases=aliases,
+                  native_request=request, provider=provider, historical_admission=hist,
+                  prepared=prepared, oracle=oracle)
+    if work:
+        result['distinct_base_work'] = work
+        result['base_delivery_contract'] = base_plan['delivery_contract']
+    return result
+
+
+def distinct_base_job(prepared, item):
+    """Transport the original prepare_base work; never substitute a native role."""
+    from quant_research.adapters.storage import json_value
+    from quant_research.continuity import provider_pool
+    from quant_research.core.experiment import canonical_hash
+    work = prepared['distinct_base_work']
+    assert set(work) == set(prepared['base']) and len(work) == 3 and not prepared['aliases']
+    actual = next(iter(work.values()))['prepared']
+    assert all(row['prepared'] is actual for row in work.values())
+    binding = prepared['base_delivery_contract']
+    native_request = prepared['native_request']
+    mandate = native_request['mandate']
+    provider = binding['base_provider']
+    request = dict(lane=native_request['lane'],
+        window=dict(start=binding['sessions'][0], end=binding['sessions'][-1]),
+        execution=mandate['execution'], constraints=mandate['constraints'], mandate=mandate,
+        experiment=prepared['adapter'].specs[0].to_dict(),
+        data_refs=provider.get('reference_refs', []), runtime=native_request['runtime'],
+        environment=native_request['environment'], account_cache=mandate['account_cache'])
+    job = dict(schema='provider_pool_job_v1', job_id=item+'_true_Base',
+        cell_id=prepared['oracle']['candidate_id']+':2024:true_Base', model_key='pending',
+        lane=native_request['lane'], provider=provider, provider_sha256=canonical_hash(provider),
+        request=request, selection=None, computation_mode='continuity',
+        scenarios=[dict(name=role, cost=value['cost'], delay=value['delay'],
+            withdrawal=value['withdrawal'], expected_identity=prepared['base'][role]['identity'])
+            for role, value in work.items()])
+    contract = json_value(provider_pool.derive_execution_contract(actual, job, ['execution_rules']))
+    job['model_key'] = 'AER2024_true_Base3_' + canonical_hash(contract)[:10]
+    assert job['model_key'] == 'AER2024_true_Base3_054ad8556b'
+    job['financial_contract_sha256'] = canonical_hash(provider_pool._contract(job))
+    return job, contract
 
 
 def append_cells(ctx, q):
@@ -601,8 +660,9 @@ def append_cells(ctx, q):
     requested = q['items']
     assert isinstance(requested, list) and requested and len(requested) == len(set(requested))
     assert requested == [row['item'] for row in pure['rows'] if row['item'] in set(requested)]
-    assert all(pure.get('execution_models', {}).get(item, 'original_9_native_with_3_Base_aliases') ==
-               'original_9_native_with_3_Base_aliases' for item in requested)
+    assert all(pure.get('execution_models', {}).get(item, 'original_9_native_with_3_Base_aliases') in
+               ('original_9_native_with_3_Base_aliases', 'original_9_native_plus_3_distinct_Base')
+               for item in requested)
     families = {item.split('-')[0] for item in requested}
     assert len(families) == 1 and families == {pure['rows'][0]['item'].split('-')[0]}
     family = next(iter(families))
@@ -613,7 +673,14 @@ def append_cells(ctx, q):
     for row in pure['rows']:
         original = next(r for r in probe['rows'] if r['item'] == row['item'])
         assert row['execution_native_full_NI'] == original['native_full_NI']
-        assert {r['role']: r['actual_execution_Base'] for r in row['true_Base']} == original['actual_Base_full_NI']
+        expected_Base = original['actual_Base_full_NI']
+        if pure.get('unbound_Base_repreparation_ref'):
+            refreshed = read(pure['unbound_Base_repreparation_ref'])
+            assert refreshed['schema'] == 'Root_authorized_unbound_AER_Base_runtime_repreparation_v1'
+            assert refreshed['author'] == '/root' and refreshed['financial_calls'] == 0
+            if row['item'] in refreshed['items']:
+                expected_Base = refreshed['items'][row['item']]['base']
+        assert {r['role']: r['actual_execution_Base'] for r in row['true_Base']} == expected_Base
         for ni in [*row['execution_native_full_NI'].values(), *original['actual_Base_full_NI'].values()]:
             assert canonical_hash(ni['identity']) == ni['account_id']
     adopted = dict(author='/root', schema='Root_current_original_AER_complete_Pure_adoption_v1',
@@ -709,6 +776,27 @@ def append_cells(ctx, q):
                 cell['job_models'][target] = model
                 if target == 'candidate':
                     cell['model_key'] = model
+            if prepared.get('distinct_base_work'):
+                job, contract = distinct_base_job(prepared, item)
+                model = job['model_key']
+                assert pool.core['approved_models'][model] == dict(lane=LANE, execution_contract=contract)
+                inputs = {}
+                for path, sha in provider_pool._nested_refs(provider_pool._contract(job)):
+                    key = str(Path(path).absolute()).casefold(), sha
+                    if key not in graph:
+                        actual_ref = ref(path)
+                        assert actual_ref['sha256'] == sha
+                        graph[key] = dict(path=path, sha256=sha, bytes=actual_ref['bytes'])
+                    inputs[key] = graph[key]
+                job['input_refs'] = list(inputs.values())
+                auth = auths[model]
+                for key in auth:
+                    if job[key] not in auth[key]:
+                        auth[key].append(job[key])
+                provider_pool._validate_job(job, pool.core, auth, rehash_inputs=False)
+                write_json(out/(job['job_id']+'.json'), job)
+                cell['jobs']['true_Base'] = ref(out/(job['job_id']+'.json'))
+                cell['job_models']['true_Base'] = model
             jobs['comparisons'][cid] = cell
             cells.append(dict(item=item, candidate_id=row['candidate_id'], comparison_id=cid,
                 plan_ref=ref(out/(item+'-plan-preview.json')), feasibility_ref=ref(out/(item+'-feasibility.json')),
@@ -880,6 +968,34 @@ def prepare_runtime_binding(ctx, request):
     # Complete financial rows, source definitions, original authorizations and
     # receipts remain byte-for-byte JSON values; only technical metadata moves.
     assert same_pure['rows'] == pure['rows']
+    point_models, point_jobs = {}, []
+    if request.get('point_model_preparation'):
+        point_request = request['point_model_preparation']
+        assert set(point_request) == {'authorization_ref', 'contract_ref', 'items'}
+        authorization = read(point_request['authorization_ref'])
+        assert authorization['user_answer'] == '授权独立 Base 定点准入'
+        assert authorization['model_key'] == 'AER2024_true_Base3_054ad8556b'
+        original_contract = read(point_request['contract_ref'])['execution_contract']
+        assert point_request['items'] and set(point_request['items']).isdisjoint(bound_items)
+        refreshed = {}
+        with Snapshot.reuse_scope():
+            for item in point_request['items']:
+                value = globals()['prepare_cell'](ctx, ledger, status, body, pure, item,
+                    ctx.ref('selector'), runtime_bridge_ref=bridge_ref, reprepare_unbound_Base=True)
+                job, contract = distinct_base_job(value, item)
+                assert contract == original_contract and job['model_key'] == authorization['model_key']
+                assert job['model_key'] not in old_pool.core['approved_models']
+                point_models[job['model_key']] = dict(lane=u.LANE, execution_contract=contract)
+                point_jobs.append(job)
+                refreshed[item] = dict(native=value['native'], base=value['base'])
+                row = next(r for r in same_pure['rows'] if r['item'] == item)
+                for base_row in row['true_Base']:
+                    base_row['actual_execution_Base'] = value['base'][base_row['role']]
+        same_pure['unbound_Base_repreparation_ref'] = save('unbound-Base-runtime-repreparation.json', dict(
+            schema='Root_authorized_unbound_AER_Base_runtime_repreparation_v1', author='/root',
+            authorization_ref=point_request['authorization_ref'], contract_ref=point_request['contract_ref'],
+            previous_Pure_ref=old['Pure_ref'], items=refreshed, runtime_bridge_ref=bridge_ref,
+            financial_calls=0, old_accounts_relabelled=0))
     pure_ref = save('same-financial-Pure-current-runtime.json', same_pure)
     inventory = deepcopy(old_inventory)
     authorizations = deepcopy(old_pool.envelope['authorizations'])
@@ -934,7 +1050,15 @@ def prepare_runtime_binding(ctx, request):
         links.append(dict(old_comparison_id=comparison_id, new_comparison_id=comparison_id,
                           old_plan_ref=plan_ref, new_plan_ref=plan_ref, failure_ref=None))
     core = {**deepcopy(old_pool.core), 'runtime': runtime}
-    assert {k:v for k,v in core.items() if k != 'runtime'} == {k:v for k,v in old_pool.core.items() if k != 'runtime'}
+    if point_models:
+        core['approved_models'].update(point_models)
+        for job in point_jobs:
+            authorizations.setdefault(job['model_key'], dict(provider_sha256=[], financial_contract_sha256=[]))
+            for key in authorizations[job['model_key']]:
+                if job[key] not in authorizations[job['model_key']][key]:
+                    authorizations[job['model_key']][key].append(job[key])
+    else:
+        assert {k:v for k,v in core.items() if k != 'runtime'} == {k:v for k,v in old_pool.core.items() if k != 'runtime'}
     result = dict(status='passed_original_full_NI_and_plan_runtime_only_preparation',
         author='/root', before_checkpoint=before, old_binding_result_ref=request['old_binding_result_ref'],
         original_binding_ref=old['binding_ref'], old_inventory_ref=old['jobs_ref'],
@@ -949,6 +1073,12 @@ def prepare_runtime_binding(ctx, request):
     assert point(ledger) == (status, body, before)
     if lineage is not None:
         result['verified_runtime_lineage_ref'] = save('verified-runtime-lineage.json', lineage)
+    if point_models:
+        result['point_model_preparation'] = deepcopy(request['point_model_preparation'])
+        result['point_model_jobs_ref'] = save('point-model-prepared-jobs.json', point_jobs)
+        result['complete_Pure_financial_rows_exact'] = False
+        result['bound_Pure_financial_rows_exact'] = True
+        result['unbound_Base_runtime_only_reprepared'] = True
     save('preparation.json', result)
     return result
 

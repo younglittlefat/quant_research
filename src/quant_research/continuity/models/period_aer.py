@@ -11,7 +11,7 @@ import os
 import sys
 import time
 import traceback
-STAGE_VERSION = 10
+STAGE_VERSION = 12
 
 
 def _stage_reference(path):
@@ -280,6 +280,33 @@ def install_runtime_binding(ctx, request):
         if model == 'delivery':
             group.update(entry_version=core_ref['sha256'], output_root=str(output/'delivery-observations'))
         groups[model] = group
+    point_model_ref = None
+    if prep.get('point_model_preparation'):
+        point_request = prep['point_model_preparation']
+        validation_ref = request['point_model_validation_ref']
+        validation = read(validation_ref)
+        model = 'AER2024_true_Base3_054ad8556b'
+        assert validation['schema'] == 'native_point_model_validation_v1'
+        assert validation['model_key'] == model and validation['contract_ref'] == point_request['contract_ref']
+        assert validation['all_fields_exact'] is validation['timing_gate_passed'] is \
+               validation['all_downstream_prewrite_passed'] is True
+        for key in ('exact_result_ref', 'timing_result_ref', 'downstream_result_ref'):
+            assert read(validation[key])['status'] == 'passed'
+        key = 'AER2024_true_Base3_054ad8556b_original_first5'
+        assert not gate._folder(u.LANE, key).exists(), 'Point admission cannot reset an existing Base group'
+        acceptance_ref = save(model+'-acceptance.json', dict(schema='performance_gate_acceptance_v1',
+            lane=u.LANE, comparable_key=key, stage='compute', entry_version=core_ref['sha256'],
+            max_inflight=old_pool.core['max_workers'], parallel_pilot=False,
+            status='passed', correctness_passed=True, point_model_validation_ref=validation_ref))
+        new_group = dict(lane=u.LANE, comparable_key=key, stage='compute',
+                         acceptance_ref=acceptance_ref, baseline_ref=None)
+        gate.register(u.LANE, key, core_ref['sha256'], acceptance_ref,
+                      stage='compute', max_inflight=old_pool.core['max_workers'])
+        groups[model] = new_group
+        point_model_ref = save('point-model-admission.json', dict(
+            schema='native_provider_point_model_admission_v1', author='/root', model_key=model,
+            authorization_ref=point_request['authorization_ref'], contract_ref=point_request['contract_ref'],
+            new_group_ref=save('point-model-group.json', new_group), validation_ref=validation_ref))
     profile = {**deepcopy(old_pool.envelope), 'execution_ref': core_ref,
                'output_root': str(output/'Pool-output'),
                'groups': {k:v for k,v in groups.items() if k != 'delivery'},
@@ -310,6 +337,8 @@ def install_runtime_binding(ctx, request):
         financial_replays=0, normal_samples=0, fresh_compute_performance_proved=False,
         future_financial_authorized=False))
     for model, group in groups.items():
+        if point_model_ref is not None and model == 'AER2024_true_Base3_054ad8556b':
+            continue  # Genuinely new group; original groups alone require STOP/recover.
         key, stage = group['comparable_key'], group['stage']
         folder = gate._folder(group['lane'], key)
         try:
@@ -372,6 +401,9 @@ def install_runtime_binding(ctx, request):
         reason='Only current runtime metadata and unchanged saved Native identities; original version STOP/recover, fixed baselines and history. Reopen bounded pilot only.',
         change_ref=change_ref, gate_transitions=transitions, comparison_links=prep['comparison_links'],
         resume_refs={}, completed_carry_refs=carry_refs, unsubmitted_repair_refs={})
+    if point_model_ref is not None:
+        packet.update(schema='native_provider_execution_model_admission_v1',
+                      model_admission_ref=point_model_ref)
     packet_ref = save('provider-execution-repair.json', packet)
     guard.no_financial_process()
     assert point(ledger) == (status, body, before)
@@ -760,6 +792,8 @@ def prepare_spec(ctx, request):
     identity_ref = request['identity_ref']
     identity = read(identity_ref)
     src_m = ctx.parameters.get('m_entry_implementation', 'legacy') == 'src'
+    if src_m:
+        assert _stage_reference(ctx.ref('m_archive')['path']) == ctx.ref('m_archive')
     m_entry = dict(ctx.stage_ref) if src_m else ctx.ref('legacy_m')
     q.update(actual_owner_PID=owner, binding_result_ref=request['binding_result_ref'],
              identity_ref=identity_ref, helper_ref=m_entry, utility_ref=ctx.ref('utility'),
@@ -1001,7 +1035,12 @@ def prepare_saved_M_context(ctx, q, money, cell, request, benchmark, bridge):
     inventory = read(binding['jobs_ref'])
     assert inventory['schema'] == 'native_provider_execution_jobs_v2'
     job_refs = inventory['comparisons'][q['comparison_id']]['jobs']
-    assert set(job_refs) == {'candidate', 'control', 'reverse'}
+    expected_base = {row['role']: row['actual_execution_Base'] for row in cell['true_Base']}
+    native_ids = {value['account_id'] for value in cell['execution_native_full_NI'].values()}
+    distinct_base = {value['account_id'] for value in expected_base.values()} - native_ids
+    assert len(distinct_base) in (0, 3)
+    expected_jobs = {'candidate', 'control', 'reverse'} | ({'true_Base'} if distinct_base else set())
+    assert set(job_refs) == expected_jobs
     jobs = {key: read(rr) for key, rr in job_refs.items()}
     job = jobs['candidate']
     provider = job['provider']
@@ -1017,6 +1056,24 @@ def prepare_saved_M_context(ctx, q, money, cell, request, benchmark, bridge):
     assert canonical_hash(provider) == canonical_hash(expected_provider)
     identities = []
     for key, frozen in jobs.items():
+        if key == 'true_Base':
+            assert frozen['lane'] == 'adaptive_etf_rotation' and frozen['computation_mode'] == 'continuity'
+            assert frozen['model_key'] == 'AER2024_true_Base3_054ad8556b' and frozen['selection'] is None
+            assert frozen['provider'] == benchmark and frozen['provider_sha256'] == canonical_hash(benchmark)
+            mandate = actual_request['mandate']
+            expected_base_request = dict(lane=actual_request['lane'], window=actual_request['window'],
+                execution=mandate['execution'], constraints=mandate['constraints'], mandate=mandate,
+                experiment=actual_request['experiment'], data_refs=benchmark.get('reference_refs', []),
+                runtime=actual_request['runtime'], environment=actual_request['environment'],
+                account_cache=actual_request['account_cache'])
+            assert frozen['request'] == expected_base_request
+            assert len(frozen['scenarios']) == 3 and {s['name'] for s in frozen['scenarios']} == set(expected_base)
+            for scenario in frozen['scenarios']:
+                assert scenario['expected_identity'] == expected_base[scenario['name']]['identity']
+                assert canonical_hash(scenario['expected_identity']) == expected_base[scenario['name']]['account_id']
+                assert scenario['expected_identity']['computation_files'] == \
+                       {**actual_request['runtime'], 'provider': canonical_hash(benchmark)}
+            continue
         assert frozen['lane'] == 'adaptive_etf_rotation' and frozen['computation_mode'] == 'native'
         assert canonical_hash(frozen['provider']) == canonical_hash(provider) == frozen['provider_sha256']
         assert canonical_hash(frozen['request']) == canonical_hash(actual_request)
@@ -2438,7 +2495,11 @@ def close(ctx, request):
             decision = pin(value)
             assert decision['allowed'] is True and decision['block'] is None and decision['pending_count'] == 0
         pool = pin(ref(Path(q['M_ref']['path']).parent/'campaign/adaptive_etf_rotation/items'/item/'provider-pool-run.json'))
-        assert pool['requested'] == pool['submitted'] == 3 and not pool['dispatch_stopped_reason']
+        unique_NI = len(numeric['unique_accounts'])
+        assert unique_NI in (9, 12)
+        expected_jobs = 4 if unique_NI == 12 else 3
+        assert pool['requested'] == pool['submitted'] == len(pool['results']) == expected_jobs
+        assert not pool['dispatch_stopped_reason']
         assert all(row['status'] == 'completed' and row['gate_decision']['allowed'] for row in pool['results'])
         six_ref = ref(public_root/'archive.json')
         six = pin(six_ref)
@@ -2528,6 +2589,7 @@ def run_m(ctx, request):
     P = ctx.workspace
     ENTRY_FILE = Path(_stage_entry_reference(ctx, 'legacy_m')['path'])
     assert _stage_read(ctx.stage['request_ref']) == request
+    assert _stage_reference(ctx.ref('m_archive')['path']) == ctx.ref('m_archive')
     if ctx.parameters.get('m_preparation_call_style', 'legacy') == 'src_context':
         def prepare_current_cell(*args, **kwargs):
             return ctx.function('m_preparation')(ctx, *args, **kwargs)
@@ -2701,8 +2763,23 @@ def run_m(ctx, request):
         original = {row['account_id']: row['identity'] for row in expected.values()}
         native_original = {row['account_id']: row['identity'] for row in prepared['native'].values()}
         seen = {}
+        distinct_base_job = None
+        if prepared.get('distinct_base_work'):
+            distinct_base_job, base_contract = ctx.module('m_preparation').distinct_base_job(prepared, q['item'])
+            assert pool.core['approved_models'][distinct_base_job['model_key']] == \
+                   dict(lane=utility.LANE, execution_contract=base_contract)
+        base_seen = {}
         for job_ref in selected['jobs'].values():
             job = read(job_ref)
+            if job['computation_mode'] == 'continuity':
+                assert distinct_base_job is not None
+                assert {k:v for k,v in job.items() if k != 'input_refs'} == distinct_base_job
+                for scenario in job['scenarios']:
+                    ni = scenario['expected_identity']
+                    aid = canonical_hash(ni)
+                    assert original[aid] == ni and aid not in native_original and aid not in base_seen
+                    base_seen[aid] = ni
+                continue
             assert job['provider'] == prepared['provider'] and job['request'] == prepared['native_request']
             assert job['computation_mode'] == 'native'
             for scenario in job['scenarios']:
@@ -2711,7 +2788,10 @@ def run_m(ctx, request):
                 assert native_original[aid] == ni and aid not in seen
                 seen[aid] = ni
         assert seen == native_original and len(native_original) == 9
-        assert len(expected) == 12 and len(selected['jobs']) == 3
+        expected_jobs = 4 if distinct_base_job is not None else 3
+        assert len(expected) == 12 and len(selected['jobs']) == expected_jobs
+        assert (seen | base_seen) == original
+        assert len(base_seen) == (3 if distinct_base_job is not None else 0)
         assert all(original[aid] == ni for aid, ni in native_original.items())
         guard()
         assert utility.point(ledger) == (status, body, cp)
@@ -2744,8 +2824,8 @@ def run_m(ctx, request):
         assert 0 <= (datetime.now(timezone.utc)-observed).total_seconds() <= 600, 'Original AER fresh CP expired'
         guard()
         assert utility.point(ledger) == (status, body, cp)
-        archive_path = P/'tools/research/all-lane-period-coverage-20261006/archive_exact_batch_catalog_parallel_io_v2.py'
-        assert ref(archive_path)['sha256'] == 'ac4a92fe5e3cc395f5d3942acc1967c592047c6af313d268b0f26ff6a39fd5d9'
+        archive_path = Path(ctx.ref('m_archive')['path'])
+        assert ref(archive_path) == ctx.ref('m_archive')
         archive = load(ref(archive_path), '_Root_AER_M_original_archive')
         gate_inputs = [bootstrap_ref, money_ref, context_ref, ref(ENTRY_FILE), q['utility_ref'],
                        q['guard_receipt_ref'], q['binding_result_ref'], q['Pure_ref'],
@@ -2775,7 +2855,7 @@ def run_m(ctx, request):
             assert read_json(output/'campaign'/utility.LANE/'plan.json') == plan
             pool_path = result_path.parent/'provider-pool-run.json'
             pool_run = read_json(pool_path)
-            assert pool_run['requested'] == pool_run['submitted'] == len(pool_run['results']) == 3
+            assert pool_run['requested'] == pool_run['submitted'] == len(pool_run['results']) == expected_jobs
             assert not pool_run['dispatch_stopped_reason']
             assert all(row['status'] == 'completed' and row['gate_decision']['allowed'] for row in pool_run['results'])
             after, compact, after_cp = utility.point(ledger)

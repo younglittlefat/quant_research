@@ -63,7 +63,7 @@ def run(config_ref):
     changed_functions = [name for name, value in old_functions.items() if new_functions[name] != value]
     assert set(changed_functions) <= {
         'prepare_spec', 'read_saved_books', 'run_n', 'bind_public', 'prepare_saved_spec',
-        'install_runtime_binding'}
+        'install_runtime_binding', 'prepare_saved_M_context', 'close'}
     save(output/'unchanged_preexisting_src_functions.json', dict(
         status='passed_unchanged_functions_AST_exact_changed_compatibility_list_explicit',
         compared_function_count=len(old_functions), changed_compatibility_functions=changed_functions,
@@ -171,6 +171,8 @@ def run(config_ref):
         template = deepcopy(template_input)
         template['dependencies']['legacy_m'] = dict(module_ref=q['legacy_m_ref'], function='main')
         template['dependencies']['m_preparation'] = dict(module_ref=q['m_preparation_ref'], function='prepare_cell')
+        assert reference(q['m_archive_ref']['path']) == q['m_archive_ref']
+        template['dependencies']['m_archive'] = dict(module_ref=q['m_archive_ref'], function='archive')
         template.setdefault('parameters', {})['saved_output_identity_refs'] = {'M': q['legacy_m_ref']}
         if q.get('m_preparation_call_style') == 'src_context':
             template['parameters']['m_preparation_call_style'] = 'src_context'
