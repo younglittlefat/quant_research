@@ -172,6 +172,7 @@ def run(input_ref):
                 records=preparation_timings, B_over_A=ratio, comparison_counts=counts,
                 all_native_and_Base_NI_and_contract_fields_typed_exact=True,
                 original_contract_ref=original_projection['distinct_Base_contract_ref'],
+                actual_src_job_ref=save(root/'actual-src-Base-job.json', storage.json_value(job)),
                 actual_src_ref=ctx.ref('m_preparation'), financial_calls=0, production_writes=0,
                 limits='Preparation/NI/contract only. No account replay, financial table comparison, model admission or full M speed claim.'))
     assert len(captured) == 1 and (ledger.status(), store.body, store.revision) == before

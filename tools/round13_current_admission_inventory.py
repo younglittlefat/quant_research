@@ -38,6 +38,18 @@ def run(input_ref):
                    expected_body_revision=config['expected_body_revision'],
                    identity_ref=identity_ref, guard_receipt_ref=config['guard_receipt_ref'],
                    output_root=str(root/'original-readonly-output'))
+    if config.get('selection'):
+        selection = config['selection']
+        assert set(selection) == {'items', 'cohort', 'window', 'remaining_classification_ref'}
+        catalog = read(request['ordinary_catalog_ref'])
+        assert selection['window'] == catalog['cohorts'][selection['cohort']]['window']
+        assert len(selection['items']) == len(set(selection['items']))
+        assert all(item in catalog['items'] for item in selection['items'])
+        remaining = read(selection['remaining_classification_ref'])
+        assert any(row['classification'] == 'requires_new_M'
+                   and row['item'] in selection['items'] and row['cohort'] == selection['cohort']
+                   for row in remaining['rows'])
+        request.update(items=selection['items'], cohort=selection['cohort'], window=selection['window'])
     assert all(request[key] is False for key in (
         'funds_authorized', 'PUBLIC_authorized', 'Source_adopted', 'automatic_retry'))
     request_ref = save(root/'current-request.json', request)

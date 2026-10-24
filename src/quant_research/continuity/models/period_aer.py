@@ -11,7 +11,7 @@ import os
 import sys
 import time
 import traceback
-STAGE_VERSION = 12
+STAGE_VERSION = 9
 
 
 def _stage_reference(path):
@@ -280,33 +280,6 @@ def install_runtime_binding(ctx, request):
         if model == 'delivery':
             group.update(entry_version=core_ref['sha256'], output_root=str(output/'delivery-observations'))
         groups[model] = group
-    point_model_ref = None
-    if prep.get('point_model_preparation'):
-        point_request = prep['point_model_preparation']
-        validation_ref = request['point_model_validation_ref']
-        validation = read(validation_ref)
-        model = 'AER2024_true_Base3_054ad8556b'
-        assert validation['schema'] == 'native_point_model_validation_v1'
-        assert validation['model_key'] == model and validation['contract_ref'] == point_request['contract_ref']
-        assert validation['all_fields_exact'] is validation['timing_gate_passed'] is \
-               validation['all_downstream_prewrite_passed'] is True
-        for key in ('exact_result_ref', 'timing_result_ref', 'downstream_result_ref'):
-            assert read(validation[key])['status'] == 'passed'
-        key = 'AER2024_true_Base3_054ad8556b_original_first5'
-        assert not gate._folder(u.LANE, key).exists(), 'Point admission cannot reset an existing Base group'
-        acceptance_ref = save(model+'-acceptance.json', dict(schema='performance_gate_acceptance_v1',
-            lane=u.LANE, comparable_key=key, stage='compute', entry_version=core_ref['sha256'],
-            max_inflight=old_pool.core['max_workers'], parallel_pilot=False,
-            status='passed', correctness_passed=True, point_model_validation_ref=validation_ref))
-        new_group = dict(lane=u.LANE, comparable_key=key, stage='compute',
-                         acceptance_ref=acceptance_ref, baseline_ref=None)
-        gate.register(u.LANE, key, core_ref['sha256'], acceptance_ref,
-                      stage='compute', max_inflight=old_pool.core['max_workers'])
-        groups[model] = new_group
-        point_model_ref = save('point-model-admission.json', dict(
-            schema='native_provider_point_model_admission_v1', author='/root', model_key=model,
-            authorization_ref=point_request['authorization_ref'], contract_ref=point_request['contract_ref'],
-            new_group_ref=save('point-model-group.json', new_group), validation_ref=validation_ref))
     profile = {**deepcopy(old_pool.envelope), 'execution_ref': core_ref,
                'output_root': str(output/'Pool-output'),
                'groups': {k:v for k,v in groups.items() if k != 'delivery'},
@@ -337,8 +310,6 @@ def install_runtime_binding(ctx, request):
         financial_replays=0, normal_samples=0, fresh_compute_performance_proved=False,
         future_financial_authorized=False))
     for model, group in groups.items():
-        if point_model_ref is not None and model == 'AER2024_true_Base3_054ad8556b':
-            continue  # Genuinely new group; original groups alone require STOP/recover.
         key, stage = group['comparable_key'], group['stage']
         folder = gate._folder(group['lane'], key)
         try:
@@ -401,9 +372,6 @@ def install_runtime_binding(ctx, request):
         reason='Only current runtime metadata and unchanged saved Native identities; original version STOP/recover, fixed baselines and history. Reopen bounded pilot only.',
         change_ref=change_ref, gate_transitions=transitions, comparison_links=prep['comparison_links'],
         resume_refs={}, completed_carry_refs=carry_refs, unsubmitted_repair_refs={})
-    if point_model_ref is not None:
-        packet.update(schema='native_provider_execution_model_admission_v1',
-                      model_admission_ref=point_model_ref)
     packet_ref = save('provider-execution-repair.json', packet)
     guard.no_financial_process()
     assert point(ledger) == (status, body, before)
@@ -768,7 +736,7 @@ def prepare_spec(ctx, request):
     from ..cell_pipeline import reference
     u = ctx.module('utility')
     read, ref = u.read, u.ref
-    assert request['phase'] == 'M' and re.fullmatch(r'AER\d{3}-\d{2}R?', request['item'])
+    assert request['phase'] == 'M' and re.fullmatch(r'AER\d{3}-\d{2}', request['item'])
     owner = request['actual_owner_PID']
     assert type(owner) is int and owner > 0
     command = ("Get-CimInstance Win32_Process -Filter 'ProcessId=" + str(owner) +
@@ -791,12 +759,8 @@ def prepare_spec(ctx, request):
     q = deepcopy(read(spec['cells'][0]['stages'][0]['request_ref']))
     identity_ref = request['identity_ref']
     identity = read(identity_ref)
-    src_m = ctx.parameters.get('m_entry_implementation', 'legacy') == 'src'
-    if src_m:
-        assert _stage_reference(ctx.ref('m_archive')['path']) == ctx.ref('m_archive')
-    m_entry = dict(ctx.stage_ref) if src_m else ctx.ref('legacy_m')
     q.update(actual_owner_PID=owner, binding_result_ref=request['binding_result_ref'],
-             identity_ref=identity_ref, helper_ref=m_entry, utility_ref=ctx.ref('utility'),
+             identity_ref=identity_ref, helper_ref=ctx.ref('legacy_m'), utility_ref=ctx.ref('utility'),
              guard_receipt_ref=request['guard_receipt_ref'], Pure_ref=binding['Pure_ref'],
              Root_Pure_adoption_ref=binding['Root_Pure_adoption_ref'], item=request['item'],
              registered_zero_account_repair_ref=None, first_family_closure_ref=first_ref,
@@ -834,24 +798,15 @@ def prepare_spec(ctx, request):
                  request_non_null_fields=['binding_result_ref', 'Pure_ref', 'Root_Pure_adoption_ref', 'saved_stage_profile_refs'],
                  result_path=str(Path(q['output_root'])/'result.json'),
                  accepted_status='passed_STOP_before_saved_N_Root_six_independent_review_and_PUBLIC')
-    if src_m:
-        stage.pop('entrypoint_ref')
-        stage.pop('function')
-        stage.update(call_style='context', module_ref=m_entry,
-                     function_ref=dict(module=__name__, function='run_m', stage_version=STAGE_VERSION))
-        spec['dependencies'] = deepcopy(ctx.spec['dependencies'])
-        spec['parameters'] = deepcopy(ctx.parameters)
-        spec['parameters']['m_preparation_call_style'] = 'src_context'
     if request.get('timing') is not None:
         stage['timing'] = deepcopy(request['timing'])
         for rule in stage['timing']['rules']:
             pinned(rule['module_ref'])
     cell['stages'] = [stage]
     # The financial stage remains the original frozen v1 entry during R13-1.
-    spec.update(schema='research_cell_batch_v2' if src_m else 'research_cell_batch_v1', cells=[cell])
-    if not src_m:
-        for name in ('dependencies', 'parameters'):
-            spec.pop(name, None)
+    spec.update(schema='research_cell_batch_v1', cells=[cell])
+    for name in ('dependencies', 'parameters'):
+        spec.pop(name, None)
     spec_ref = save('spec.json', spec)
     return dict(status='passed', spec_ref=spec_ref, request_ref=qref, M_output=q['output_root'],
                 funds_authorized=False, new_subagents=0, migrated_scope='spec preparation only')
@@ -1035,12 +990,7 @@ def prepare_saved_M_context(ctx, q, money, cell, request, benchmark, bridge):
     inventory = read(binding['jobs_ref'])
     assert inventory['schema'] == 'native_provider_execution_jobs_v2'
     job_refs = inventory['comparisons'][q['comparison_id']]['jobs']
-    expected_base = {row['role']: row['actual_execution_Base'] for row in cell['true_Base']}
-    native_ids = {value['account_id'] for value in cell['execution_native_full_NI'].values()}
-    distinct_base = {value['account_id'] for value in expected_base.values()} - native_ids
-    assert len(distinct_base) in (0, 3)
-    expected_jobs = {'candidate', 'control', 'reverse'} | ({'true_Base'} if distinct_base else set())
-    assert set(job_refs) == expected_jobs
+    assert set(job_refs) == {'candidate', 'control', 'reverse'}
     jobs = {key: read(rr) for key, rr in job_refs.items()}
     job = jobs['candidate']
     provider = job['provider']
@@ -1056,24 +1006,6 @@ def prepare_saved_M_context(ctx, q, money, cell, request, benchmark, bridge):
     assert canonical_hash(provider) == canonical_hash(expected_provider)
     identities = []
     for key, frozen in jobs.items():
-        if key == 'true_Base':
-            assert frozen['lane'] == 'adaptive_etf_rotation' and frozen['computation_mode'] == 'continuity'
-            assert frozen['model_key'] == 'AER2024_true_Base3_054ad8556b' and frozen['selection'] is None
-            assert frozen['provider'] == benchmark and frozen['provider_sha256'] == canonical_hash(benchmark)
-            mandate = actual_request['mandate']
-            expected_base_request = dict(lane=actual_request['lane'], window=actual_request['window'],
-                execution=mandate['execution'], constraints=mandate['constraints'], mandate=mandate,
-                experiment=actual_request['experiment'], data_refs=benchmark.get('reference_refs', []),
-                runtime=actual_request['runtime'], environment=actual_request['environment'],
-                account_cache=actual_request['account_cache'])
-            assert frozen['request'] == expected_base_request
-            assert len(frozen['scenarios']) == 3 and {s['name'] for s in frozen['scenarios']} == set(expected_base)
-            for scenario in frozen['scenarios']:
-                assert scenario['expected_identity'] == expected_base[scenario['name']]['identity']
-                assert canonical_hash(scenario['expected_identity']) == expected_base[scenario['name']]['account_id']
-                assert scenario['expected_identity']['computation_files'] == \
-                       {**actual_request['runtime'], 'provider': canonical_hash(benchmark)}
-            continue
         assert frozen['lane'] == 'adaptive_etf_rotation' and frozen['computation_mode'] == 'native'
         assert canonical_hash(frozen['provider']) == canonical_hash(provider) == frozen['provider_sha256']
         assert canonical_hash(frozen['request']) == canonical_hash(actual_request)
@@ -1138,7 +1070,7 @@ def read_saved_books(ctx, request):
                 for name, frame in books.items()}}
         evidence.extend([unique[aid]['manifest_ref'], *raw.values(), numeric_ref])
     assert set(unique) == set(rolemap.values())
-    assert len(rolemap) == 12 and len(unique) == len({row['account_id'] for row in spec['accounts'].values()})
+    assert len(rolemap) == 12 and len(unique) == 9
     return unique, rolemap, evidence
 
 def _saved_book_json(path, value):
@@ -1370,7 +1302,7 @@ def run_n(ctx, request):
         assert spec["candidate_id"] == cell["candidate_id"] and spec["item_id"] == q["item"]
         expected = {role: row for role, row in cell["execution_native_full_NI"].items()}
         expected.update({row["role"]: row["actual_execution_Base"] for row in cell["true_Base"]})
-        assert len(expected) == 12 and set(spec['accounts']) == set(expected)
+        assert len(expected) == 12 and len({row["account_id"] for row in expected.values()}) == 9
         assert set(spec["accounts"]) == set(expected)
         for role, row in spec["accounts"].items():
             assert row["identity"] == expected[role]["identity"]
@@ -1743,8 +1675,7 @@ def bind_public(ctx, request):
         assert numeric['summary_ref'] == money['summary_ref']
         assert numeric['pure_result_ref'] == q['Pure_ref']
         assert numeric['role_count'] == 12 and numeric['pair_count'] == 9
-        assert numeric['unique_account_count'] == len(numeric['unique_accounts'])
-        assert numeric['financial_calls'] == numeric['PUBLIC_calls'] == 0
+        assert numeric['unique_account_count'] == 9 and numeric['financial_calls'] == numeric['PUBLIC_calls'] == 0
         assert m_token['author'] == '/root' and m_token['money_result_ref'] == q['M_ref']
         assert m_token['money_summary_ref'] == money['summary_ref']
         assert m_token['pure_result_ref'] == q['Pure_ref']
@@ -1857,7 +1788,7 @@ def bind_public(ctx, request):
         expected.update({base['role']: base['actual_execution_Base'] for base in cell['true_Base']})
         assert len(expected) == 12
         assert spec['accounts'] == expected
-        assert set(numeric['unique_accounts']) == {value['account_id'] for value in expected.values()}
+        assert len({value['account_id'] for value in expected.values()}) == 9
         assert row['role_account_ids'] == {role: value['account_id'] for role, value in expected.items()}
         selected_spec = [value for value in body['comparisons']
                          if value['comparison_id'] == money['comparison_id']]
@@ -2220,9 +2151,7 @@ def prepare_saved_spec(ctx, request):
     proof = read(handoff['full_typed_metadata_proof_ref'])
     assert money['financial_stage_calls'] == 1 and money['N_calls'] == money['PUBLIC_calls'] == 0
     assert proof['author'] == '/root' and proof['all_12_roles_full_typed_exact'] is True
-    summary = read(money['summary_ref'])
-    expected_unique = {row['account_id'] for row in summary['full_role_NI'].values()}
-    assert proof['distinct_NI'] == len(expected_unique) and proof['table_count'] == 7 * len(expected_unique)
+    assert proof['distinct_NI'] == 9 and proof['table_count'] == 63
     assert proof['independent_reviewer'] is False and proof['new_subagents'] == 0
     profile = read(request['performance_profile_ref'])
     identity = read(request['identity_ref'])
@@ -2495,11 +2424,7 @@ def close(ctx, request):
             decision = pin(value)
             assert decision['allowed'] is True and decision['block'] is None and decision['pending_count'] == 0
         pool = pin(ref(Path(q['M_ref']['path']).parent/'campaign/adaptive_etf_rotation/items'/item/'provider-pool-run.json'))
-        unique_NI = len(numeric['unique_accounts'])
-        assert unique_NI in (9, 12)
-        expected_jobs = 4 if unique_NI == 12 else 3
-        assert pool['requested'] == pool['submitted'] == len(pool['results']) == expected_jobs
-        assert not pool['dispatch_stopped_reason']
+        assert pool['requested'] == pool['submitted'] == 3 and not pool['dispatch_stopped_reason']
         assert all(row['status'] == 'completed' and row['gate_decision']['allowed'] for row in pool['results'])
         six_ref = ref(public_root/'archive.json')
         six = pin(six_ref)
@@ -2578,341 +2503,3 @@ def close(ctx, request):
         return pin(closed)
 
     return main()
-
-def run_m(ctx, request):
-    """Original one-cell M with explicit immutable stage dependencies.
-
-    This migration retains the original cohort, jobs, money barrier, profiles,
-    counters and products. General admission changes require separate proof.
-    """
-    from contextlib import redirect_stdout, redirect_stderr
-    P = ctx.workspace
-    ENTRY_FILE = Path(_stage_entry_reference(ctx, 'legacy_m')['path'])
-    assert _stage_read(ctx.stage['request_ref']) == request
-    assert _stage_reference(ctx.ref('m_archive')['path']) == ctx.ref('m_archive')
-    if ctx.parameters.get('m_preparation_call_style', 'legacy') == 'src_context':
-        def prepare_current_cell(*args, **kwargs):
-            return ctx.function('m_preparation')(ctx, *args, **kwargs)
-    else:
-        prepare_current_cell = ctx.module('m_preparation').prepare_cell
-    def check_saved_stage_gates(profile_refs, identity, source_version, *, read, ref):
-        """Read both live stage decisions before any later financial dispatch.
-
-        A first-family closure is historical evidence. It cannot authorize another
-        M after a later saved-N or economic-PUBLIC observation has blocked.
-        """
-        from quant_research.adapters.performance_gate import PerformanceGate
-        from quant_research.core.nas_paths import resolved_nas_unc
-        root = Path(r'\\fnos\backtesting_archive\quant_research\maintenance\native-research-resume-20261020/performance-gates')
-        contracts = {
-            'saved_numeric': ('AER_original2024_saved_numeric_profile_v1',
-                              'AER_original2024_12roles9pairs_saved_seven_books_v1'),
-            'saved_economic_PUBLIC': ('AER_original2024_saved_economic_PUBLIC_profile_v1',
-                                     'AER_original2024_12roles9pairs_one_economic_PUBLIC_v1')}
-        assert set(profile_refs) == set(contracts)
-        decisions = {}
-        for stage, (schema, key) in contracts.items():
-            profile = read(profile_refs[stage])
-            assert profile['schema'] == schema and profile['stage'] == stage
-            assert profile['lane'] == 'adaptive_etf_rotation' and profile['comparable_key'] == key
-            assert profile['Source_version'] == source_version
-            assert profile['reader_ref'] == ref(profile['reader_ref']['path'])
-            assert profile['entry_version'] == profile['reader_ref']['sha256']
-            assert profile['max_inflight'] == 1 and profile['parallel_pilot'] is False
-            assert profile['baseline_ref'] is None
-            assert resolved_nas_unc(profile['gate_root']) == resolved_nas_unc(root) is not None
-            for name in ('runtime_identity', 'environment_identity'):
-                assert profile[name] == identity[name]
-            if 'code_identity' in profile:
-                assert profile['code_identity'] == identity['code_identity']
-            acceptance = read(profile['acceptance_ref'])
-            assert all(acceptance.get(name) == value for name, value in {
-                'schema': 'performance_gate_acceptance_v1', 'lane': profile['lane'],
-                'comparable_key': key, 'stage': stage, 'entry_version': profile['entry_version'],
-                'max_inflight': 1, 'parallel_pilot': False, 'status': 'passed',
-                'correctness_passed': True}.items())
-            gate = PerformanceGate(profile['gate_root'])
-            decision = gate.register(profile['lane'], key, profile['entry_version'],
-                                     profile['acceptance_ref'], stage=stage, max_inflight=1)
-            assert decision['allowed'] and decision['pending_count'] == 0, (stage, decision)
-            decisions[stage] = decision
-        return decisions
-
-    def main(bootstrap_ref):
-        assert __debug__ and not sys.flags.optimize
-        assert Path.cwd().resolve() == P and Path(sys.executable).resolve() == Path('D:/miniconda3/envs/backtesting/python.exe')
-        assert Path(os.environ['PYTHONPATH']).resolve() == P/'src'
-        assert os.environ['PYTHONHASHSEED'] == '20261020'
-        assert all(os.environ[name] == '1' for name in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'))
-        utility_path = Path(ctx.ref('utility')['path'])
-        utility = ctx.module('utility')
-        read, ref, load = utility.read, utility.ref, utility.load
-        q = read(bootstrap_ref)
-        required = {'schema', 'author', 'actual_owner_PID', 'helper_ref', 'utility_ref', 'guard_receipt_ref',
-            'identity_ref', 'binding_result_ref', 'Pure_ref', 'Root_Pure_adoption_ref', 'item',
-            'output_root', 'first_family_closure_ref', 'saved_stage_profile_refs', 'registered_zero_account_repair_ref',
-            'Root_current_context_read_authorized', 'financial_calls_authorized',
-            'N_PUBLIC_authorized', 'automatic_retry'}
-        assert set(q) == required and q['schema'] == 'Root_AER_original_one_M_read_only_bootstrap_v1'
-        assert q['author'] == '/root' and q['actual_owner_PID'] == os.getpid()
-        assert q['helper_ref'] == ref(ENTRY_FILE) and q['utility_ref'] == ref(utility_path)
-        assert q['Root_current_context_read_authorized'] is True
-        assert q['financial_calls_authorized'] is q['N_PUBLIC_authorized'] is q['automatic_retry'] is False
-        assert ref(utility.GUARD)['sha256'] == utility.GUARD_SHA
-        guard_module = load(ref(utility.GUARD), '_Root_AER_M_guard31')
-        guard_module.configure_inspected_receipt(q['guard_receipt_ref'])
-        guard = guard_module.no_financial_process
-        guard()
-        from quant_research.adapters.central import CentralStore
-        from quant_research.adapters.storage import Snapshot, json_value, read_json, write_json
-        from quant_research.continuity import session
-        from quant_research.continuity.central_ledger import MySQLResearchLedger
-        from quant_research.continuity.contracts import runtime_identity, environment_identity
-        from quant_research.continuity.delivery import inspect_comparison
-        from quant_research.continuity.provider_binding import require_binding, require_native_pool_account_storage
-        from quant_research.core.experiment import canonical_hash
-        from quant_research.core.nas_paths import resolved_nas_unc
-        from quant_research.runner import code_identity, run_campaign
-        identity = read(q['identity_ref'])
-        assert code_identity() == identity['code_identity'] and runtime_identity() == identity['runtime_identity']
-        assert environment_identity() == identity['environment_identity']
-        frozen = read(q['binding_result_ref'])
-        current_source = frozen['checkpoint_after']['Source_version']
-        assert type(current_source) is int and current_source >= 185
-        assert frozen['status'] == 'passed' and frozen['Pure_ref'] == q['Pure_ref']
-        pure = read(q['Pure_ref'])
-        adoption = read(q['Root_Pure_adoption_ref'])
-        assert adoption['author'] == '/root' and adoption['Pure_result_ref'] == q['Pure_ref']
-        assert adoption['actual_full_NI_read_and_adopted'] is True
-        cells = [row for row in frozen['cells'] if row['item'] == q['item']]
-        assert len(cells) == 1
-        cell = cells[0]
-        first_item = pure['rows'][0]['item']
-        assert first_item.endswith('-01') and q['item'].split('-')[0] == first_item.split('-')[0]
-        if q['item'] == first_item:
-            assert q['first_family_closure_ref'] is None
-        else:
-            first = read(q['first_family_closure_ref'])
-            assert first['author'] == '/root' and first['item'] == first_item
-            assert first['cohort'] == 'cash_start_2024'
-            assert first['Source_version'] in (current_source, frozen['completed_origin_Source_version'])
-            assert first['status'] == 'passed_actual_first2024_economic_PUBLIC_and_NAS'
-            assert (first.get('actual_Agent_and_Root_economic_reviews_completed') is True or
-                    (first.get('actual_Root_solo_economic_review_completed') is True and
-                     first.get('review_mode') == 'root_solo_user_authorized' and
-                     first.get('independent_reviewer') is False))
-            assert first['actual_economic_PUBLIC_binding_completed'] is True
-            assert first['new_funds'] == first['Source_changes'] == 0
-            assert first['future_financial_authorized'] is first['scientific_promotion'] is False
-            for key in ('Root_adoption_ref', 'PUBLIC_result_ref', 'PUBLIC_archive_ref', 'NAS_six_archive_ref'):
-                read(first[key])
-            first_public = read(first['PUBLIC_result_ref'])
-            if first['Source_version'] != current_source:
-                assert len(first_public['bindings']) == 1
-                first_comparison = first_public['bindings'][0]['comparison_id']
-                carry = read(frozen['completed_carry_refs'][first_comparison])
-                assert carry['comparison_id'] == first_comparison
-                assert carry['new_binding_ref'] == frozen['binding_ref']
-            assert first_public['actual_reviewed_comparisons'] == 1 and first_public['new_funds'] == 0
-            first_archive = read(first['PUBLIC_archive_ref'])
-            assert first_archive['status'] == 'passed'
-            assert first_archive['proof_ref']['sha256'] == first['PUBLIC_result_ref']['sha256']
-            six = read(first['NAS_six_archive_ref'])
-            assert six['status'] == 'passed' and six['files'] == 6
-        ledger = MySQLResearchLedger(utility.LANE, workspace=P, store=CentralStore())
-        status, body, cp = utility.point(ledger)
-        assert cp['Source_version'] == frozen['checkpoint_after']['Source_version'] == current_source
-        assert (cp['run_id'], cp['started_at']) == (utility.RUN, utility.START)
-        check_saved_stage_gates(q['saved_stage_profile_refs'], identity, cp['Source_version'], read=read, ref=ref)
-        assert cp['ledger_sha256'] == frozen['checkpoint_after']['ledger_sha256']
-        assert cp['ledger_sequence'] == frozen['checkpoint_after']['ledger_sequence']
-        assert cp['full_state_sha256'] == frozen['checkpoint_after']['full_state_sha256']
-        assert body['provider_execution_ref'] == frozen['binding_ref']
-        assert not status['state'].get('lease') and not status['state'].get('pending') and not body.get('pending')
-        assert not any(row['status'] in ('planned', 'running', 'retryable') for row in status['state']['trials'].values())
-        previous = [row for row in body['comparisons'] if row['candidate_id'] == cell['candidate_id']
-                    and row['window'] == pure['rows'][0]['window']]
-        if previous:
-            assert len(previous) == 1
-            repair_ref = q['registered_zero_account_repair_ref']
-            from quant_research.continuity.provider_binding import load_binding, _unsubmitted_repair
-            assert frozen['unsubmitted_repair_refs'][cell['comparison_id']] == repair_ref
-            packet = read(frozen['repair_ref'])
-            link = next(r for r in packet['comparison_links'] if r['new_comparison_id'] == cell['comparison_id'])
-            _, prior_pool, prior_jobs = load_binding(packet['previous_binding_ref'], P, lane=utility.LANE)
-            _unsubmitted_repair(repair_ref, link, previous[0], body, P,
-                                packet['previous_binding_ref'], frozen['binding_ref'], prior_pool,
-                                prior_jobs['comparisons'][previous[0]['comparison_id']])
-        else:
-            assert q['registered_zero_account_repair_ref'] is None
-        assert ledger._preflight(status['state'])['status'] == 'passed'
-        with Snapshot.reuse_scope():
-            prepared = prepare_current_cell(ledger, status, body, pure, q['item'], ref(utility.SELECTOR),
-                                            runtime_bridge_ref=frozen['runtime_bridge_ref'])
-        feasibility = read(cell['feasibility_ref'])
-        plan, comparison = utility.plan_preview(ledger, prepared, feasibility)
-        assert plan == read(cell['plan_ref']) and comparison == cell['comparison_id']
-        assert prepared['native'] == cell['native'] and prepared['base'] == cell['true_Base']
-        payload = dict(experiment=prepared['adapter'].specs[0].to_dict(),
-            selection_card=dict(classification='inherited', history_refs=feasibility[q['item']]['history_refs']))
-        session.require_session(ledger, status['state'], payload=payload, batch=True)
-        session.validate_representative(body['validation_ref'], P, adapter=prepared['adapter'])
-        binding, pool, inventory = require_binding(body, ledger.mandate(status['state']), P, dispatch=True)
-        selected = inventory['comparisons'][comparison]
-        expected = {**prepared['native'], **prepared['base']}
-        original = {row['account_id']: row['identity'] for row in expected.values()}
-        native_original = {row['account_id']: row['identity'] for row in prepared['native'].values()}
-        seen = {}
-        distinct_base_job = None
-        if prepared.get('distinct_base_work'):
-            distinct_base_job, base_contract = ctx.module('m_preparation').distinct_base_job(prepared, q['item'])
-            assert pool.core['approved_models'][distinct_base_job['model_key']] == \
-                   dict(lane=utility.LANE, execution_contract=base_contract)
-        base_seen = {}
-        for job_ref in selected['jobs'].values():
-            job = read(job_ref)
-            if job['computation_mode'] == 'continuity':
-                assert distinct_base_job is not None
-                assert {k:v for k,v in job.items() if k != 'input_refs'} == distinct_base_job
-                for scenario in job['scenarios']:
-                    ni = scenario['expected_identity']
-                    aid = canonical_hash(ni)
-                    assert original[aid] == ni and aid not in native_original and aid not in base_seen
-                    base_seen[aid] = ni
-                continue
-            assert job['provider'] == prepared['provider'] and job['request'] == prepared['native_request']
-            assert job['computation_mode'] == 'native'
-            for scenario in job['scenarios']:
-                ni = scenario['expected_identity']
-                aid = canonical_hash(ni)
-                assert native_original[aid] == ni and aid not in seen
-                seen[aid] = ni
-        assert seen == native_original and len(native_original) == 9
-        expected_jobs = 4 if distinct_base_job is not None else 3
-        assert len(expected) == 12 and len(selected['jobs']) == expected_jobs
-        assert (seen | base_seen) == original
-        assert len(base_seen) == (3 if distinct_base_job is not None else 0)
-        assert all(original[aid] == ni for aid, ni in native_original.items())
-        guard()
-        assert utility.point(ledger) == (status, body, cp)
-        output = Path(q['output_root'])
-        assert output.parent == utility.W and not output.exists() and resolved_nas_unc(output) is not None
-        require_native_pool_account_storage(output/'campaign', output/'campaign/_accounts', utility.CACHE)
-        output.mkdir()
-        context = dict(schema='Root_AER_original_one_M_actual_context_v1', author='/root',
-            actual_owner_PID=os.getpid(), observed_UTC=datetime.now(timezone.utc).isoformat(), checkpoint=cp,
-            bootstrap_ref=bootstrap_ref, binding_ref=frozen['binding_ref'], item=q['item'],
-            candidate_id=cell['candidate_id'], comparison_id=comparison, full_expected_NI=expected,
-            Pure_ref=q['Pure_ref'], plan_ref=cell['plan_ref'], feasibility_ref=cell['feasibility_ref'],
-            financial_calls=0, N_calls=0, PUBLIC_calls=0)
-        write_json(output/'actual-context-before-Root-money-signature.json', context)
-        context_ref = ref(output/'actual-context-before-Root-money-signature.json')
-        print(json.dumps(dict(STOP_FOR_Root_current_CP_and_finite_NI_read=True, context_ref=context_ref)), flush=True)
-        text = input()
-        write_json(output/'Root-dispatch-input.json', json.loads(text))
-        money_ref = json.loads(text)['Root_financial_authority_ref']
-        authority = read(money_ref)
-        assert set(authority) == {'schema', 'author', 'actual_owner_PID', 'helper_ref', 'context_ref',
-            'Root_actual_current_CP_source_Pure_and_finite_NI_read', 'one_original_M_authorized',
-            'N_PUBLIC_authorized', 'automatic_retry', 'automatic_next_cell', 'scientific_promotion'}
-        assert authority['schema'] == 'Root_AER_original_one_Pool_M_authority_v1' and authority['author'] == '/root'
-        assert authority['actual_owner_PID'] == os.getpid() and authority['helper_ref'] == ref(ENTRY_FILE)
-        assert authority['context_ref'] == context_ref
-        assert authority['Root_actual_current_CP_source_Pure_and_finite_NI_read'] is authority['one_original_M_authorized'] is True
-        assert all(authority[key] is False for key in ('N_PUBLIC_authorized', 'automatic_retry', 'automatic_next_cell', 'scientific_promotion'))
-        observed = datetime.fromisoformat(context['observed_UTC'])
-        assert 0 <= (datetime.now(timezone.utc)-observed).total_seconds() <= 600, 'Original AER fresh CP expired'
-        guard()
-        assert utility.point(ledger) == (status, body, cp)
-        archive_path = Path(ctx.ref('m_archive')['path'])
-        assert ref(archive_path) == ctx.ref('m_archive')
-        archive = load(ref(archive_path), '_Root_AER_M_original_archive')
-        gate_inputs = [bootstrap_ref, money_ref, context_ref, ref(ENTRY_FILE), q['utility_ref'],
-                       q['guard_receipt_ref'], q['binding_result_ref'], q['Pure_ref'],
-                       q['Root_Pure_adoption_ref'], cell['plan_ref'], cell['feasibility_ref']]
-        gate_inputs += [frozen['runtime_bridge_ref'], *q['saved_stage_profile_refs'].values()]
-        if q['registered_zero_account_repair_ref'] is not None:
-            gate_inputs.append(q['registered_zero_account_repair_ref'])
-        if q['first_family_closure_ref'] is not None:
-            gate_inputs.append(q['first_family_closure_ref'])
-        archive.archive(ledger.store, gate_inputs, output/'gate-archive-readback', output/'gate-archive.json',
-                        dict(proof_ref=context_ref, financial_calls=0, Source_changes=0))
-        assert utility.point(ledger) == (status, body, cp)
-        session.require_session(ledger, status['state'], payload=payload, batch=True)
-        assert 0 <= (datetime.now(timezone.utc)-observed).total_seconds() <= 600, 'Original AER final pre-M CP expired'
-        check_saved_stage_gates(q['saved_stage_profile_refs'], identity, cp['Source_version'], read=read, ref=ref)
-        calls, tick, cpu = 0, time.perf_counter(), time.process_time()
-        try:
-            write_json(output/'financial-call-started.json', dict(authority_ref=money_ref, context_ref=context_ref, automatic_retry=False))
-            calls = 1
-            with session.session_scope(ledger), (output/'native.log').open('x', encoding='utf-8') as out, \
-                    (output/'native.err').open('x', encoding='utf-8') as err, redirect_stdout(out), redirect_stderr(err):
-                run_campaign(prepared['adapter'], output/'campaign', feasibility=feasibility, account_cache=str(utility.CACHE))
-            guard()
-            result_path = output/'campaign'/utility.LANE/'items'/q['item']/'result.json'
-            campaign = read_json(result_path)
-            assert campaign['status'] == 'completed' and campaign['delivery_comparison_id'] == comparison
-            assert read_json(output/'campaign'/utility.LANE/'plan.json') == plan
-            pool_path = result_path.parent/'provider-pool-run.json'
-            pool_run = read_json(pool_path)
-            assert pool_run['requested'] == pool_run['submitted'] == len(pool_run['results']) == expected_jobs
-            assert not pool_run['dispatch_stopped_reason']
-            assert all(row['status'] == 'completed' and row['gate_decision']['allowed'] for row in pool_run['results'])
-            after, compact, after_cp = utility.point(ledger)
-            assert after == status and compact['provider_execution_ref'] == body['provider_execution_ref']
-            for key in ('comparisons', 'campaigns', 'deliveries'):
-                assert compact[key][:-1] == body[key] and len(compact[key]) == len(body[key])+1
-            assert {k: v for k, v in compact.items() if k not in ('comparisons', 'campaigns', 'deliveries')} == \
-                   {k: v for k, v in body.items() if k not in ('comparisons', 'campaigns', 'deliveries')}
-            full_selected = session.materialize_session_body({**compact, 'comparisons': [compact['comparisons'][-1]]}, P)
-            spec = full_selected['comparisons'][0]
-            assert spec['comparison_id'] == comparison and spec['accounts'] == expected
-            assert len(spec['pairs']) == 9 and len(spec['required_tables']) == 7
-            observed_result, eligible, evidence = inspect_comparison(spec, full_selected, after['state'], P)
-            assert eligible and observed_result['complete'] and not observed_result['errors']
-            write_json(output/'comparison-spec.json', spec)
-            write_json(output/'observed.json', observed_result)
-            write_json(output/'delivery-row.json', compact['deliveries'][-1])
-            summary = dict(item=q['item'], cohort='cash_start_2024', candidate_id=cell['candidate_id'],
-                comparison_id=comparison, complete=True, eligible=True, errors=[],
-                comparison_spec_ref=ref(output/'comparison-spec.json'), observed_ref=ref(output/'observed.json'),
-                result_ref=ref(result_path), pool_run_ref=ref(pool_path), pool_outer_clock_ref=pool_run['outer_clock_ref'],
-                full_role_NI=expected, logical_roles=12, pairs=9, distinct_accounts=len(original))
-            write_json(output/'summary.json', summary)
-            write_json(output/'result.json', dict(schema='Root_AER_original_one_Pool_M_result_v1',
-                status='passed_STOP_before_saved_N_Root_six_independent_review_and_PUBLIC',
-                item=q['item'], cohort='cash_start_2024', candidate_id=cell['candidate_id'], comparison_id=comparison,
-                summary_ref=ref(output/'summary.json'), Pure_ref=q['Pure_ref'], binding_ref=frozen['binding_ref'],
-                runtime_bridge_ref=frozen['runtime_bridge_ref'],
-                context_ref=context_ref, Root_money_authority_ref=money_ref, after_checkpoint=after_cp,
-                financial_stage_calls=1, new_Source_or_Pure=0, N_calls=0, PUBLIC_calls=0, automatic_retry=False))
-            members = [ref(path) for path in output.iterdir() if path.is_file()]
-            members += [bootstrap_ref, money_ref, ref(ENTRY_FILE), q['utility_ref'], q['guard_receipt_ref'],
-                        q['binding_result_ref'], q['Pure_ref'], q['Root_Pure_adoption_ref'], ref(result_path),
-                        ref(pool_path), *evidence]
-            # Evidence returned by the original inspector may use historical two-key refs.
-            physical = []
-            for row in members:
-                original_path = Path(row['path'])
-                if original_path.is_file():
-                    actual_path = original_path
-                else:
-                    assert original_path.suffix.lower() != '.py', 'Restore exact Python suffix before any import'
-                    from quant_research.continuity.contracts import verify_ref
-                    actual_path = verify_ref(row, P)
-                physical.append(ref(actual_path))
-            for old, actual in zip(members, physical):
-                assert old['sha256'] == actual['sha256']
-                assert 'bytes' not in old or old['bytes'] == actual['bytes']
-            archive.archive(ledger.store, physical, output/'archive-readback', output/'archive/archive.json',
-                            dict(proof_ref=ref(output/'result.json'), financial_stage_calls=1, Source_changes=0))
-        except BaseException:
-            write_json(output/'failure.json', dict(traceback=traceback.format_exc(),
-                financial_stage_calls_started=calls, automatic_retry=False))
-            raise
-        finally:
-            write_json(output/'clock.json', dict(wall_seconds=time.perf_counter()-tick,
-                CPU_seconds=time.process_time()-cpu, financial_stage_calls_started=calls,
-                human_seconds=None, includes_Root_signature_wait=False, automatic_retry=False))
-
-    return main(ctx.stage['request_ref'])

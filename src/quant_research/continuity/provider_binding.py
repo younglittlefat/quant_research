@@ -240,68 +240,6 @@ def _carried_comparison(body, comparison_id):
                for r in body.get('provider_execution_repairs', []))
 
 
-def _point_model_admission(admission_ref, old_pool, pool, workspace):
-    """The authorized AER true Base addition; ordinary repairs stay immutable."""
-    evidence = _read(admission_ref, workspace)
-    require(set(evidence) == {'schema', 'author', 'authorization_ref', 'contract_ref',
-                             'model_key', 'new_group_ref', 'validation_ref'} and
-            evidence['schema'] == 'native_provider_point_model_admission_v1' and
-            evidence['author'] == '/root', 'unknown point model admission')
-    model = evidence['model_key']
-    authorization = _read(evidence['authorization_ref'], workspace)
-    require(model == 'AER2024_true_Base3_054ad8556b' and
-            authorization.get('schema') == 'round13_point_model_admission_user_authorization' and
-            authorization.get('author') == '/root' and authorization.get('model_key') == model and
-            authorization.get('user_answer') == '授权独立 Base 定点准入',
-            'model addition lacks the exact user point authorization')
-    original = _read(evidence['contract_ref'], workspace)
-    contract = original['execution_contract']
-    require(model == 'AER2024_true_Base3_' + canonical_hash(contract)[:10] and
-            original.get('provider_code_and_original_Base_unchanged') is True and
-            original.get('financial_calls') == original.get('production_writes') == 0,
-            'point admission changed the actual original Base contract')
-    old_models, models = old_pool.core['approved_models'], pool.core['approved_models']
-    require(set(models) == set(old_models) | {model} and model not in old_models and
-            all(canonical_hash(models[key]) == canonical_hash(value) for key, value in old_models.items()) and
-            canonical_hash(models[model]) == canonical_hash(
-                {'lane': 'adaptive_etf_rotation', 'execution_contract': contract}),
-            'point admission may only add the authorized Base; old models are immutable')
-    require(set(pool.envelope['groups']) == set(old_pool.envelope['groups']) | {model},
-            'point admission changed an unrelated compute group')
-    group = _read(evidence['new_group_ref'], workspace)
-    require(group == pool.envelope['groups'][model] and group['baseline_ref'] is None and
-            group['comparable_key'] not in
-            {g['comparable_key'] for g in old_pool.envelope['groups'].values()},
-            'new Base must have its own original first-five calibration')
-    validation = _read(evidence['validation_ref'], workspace)
-    require(validation.get('schema') == 'native_point_model_validation_v1' and
-            validation.get('model_key') == model and
-            validation.get('contract_ref') == evidence['contract_ref'] and
-            validation.get('all_fields_exact') is True and
-            validation.get('timing_gate_passed') is True and
-            validation.get('all_downstream_prewrite_passed') is True,
-            'point model admission requires exact, timing and downstream evidence')
-    for key in ('exact_result_ref', 'timing_result_ref', 'downstream_result_ref'):
-        result = _read(validation[key], workspace)
-        require(result.get('status') == 'passed', 'point model validation did not pass', field=key)
-    accepted = _read(group['acceptance_ref'], workspace)
-    require(accepted.get('point_model_validation_ref') == evidence['validation_ref'],
-            'new group acceptance does not bind the validated point model')
-    folder = pool.gate._folder(group['lane'], group['comparable_key'])
-    current = pool.gate._load(folder)['state']
-    require(current['entry_version'] == pool.entry_version and
-            current['acceptance_ref'] == group['acceptance_ref'] and
-            current['baseline'] is current['baseline_source_ref'] is current['block'] is None and
-            current['max_inflight'] == pool.core['max_workers'] and
-            current['parallel_pilot'] is False and
-            all(current[key] == 0 for key in ('successful_cells', 'failed_attempts',
-                'unknown_attempts', 'window_count', 'recovery_count')) and
-            all(not current[key] for key in ('baseline_pending', 'window_pending',
-                'recent_windows', 'pending')) and not (folder / 'completed.jsonl').read_bytes(),
-            'new Base calibration must be genuinely unused; old counts cannot be moved')
-    return model
-
-
 def repair_binding(previous_ref, next_ref, body, state, workspace, repair_ref):
     """Explicit runtime-only repair after a closed partial failure.
 
@@ -314,16 +252,12 @@ def repair_binding(previous_ref, next_ref, body, state, workspace, repair_ref):
     fields = {'schema', 'author', 'previous_binding_ref', 'next_binding_ref',
               'reason', 'change_ref', 'gate_transitions', 'comparison_links', 'resume_refs'}
     zero_repair = repair.get('schema') == 'native_provider_execution_repair_v2'
-    model_repair = repair.get('schema') == 'native_provider_execution_model_admission_v1'
-    carry_repair = repair.get('schema') == 'native_provider_execution_repair_v3' or model_repair
+    carry_repair = repair.get('schema') == 'native_provider_execution_repair_v3'
     extra = ({'zero_account_repair_refs'} if zero_repair else
              {'completed_carry_refs', 'unsubmitted_repair_refs'} if carry_repair else set())
-    if model_repair:
-        extra |= {'model_admission_ref'}
     require(set(repair) == fields | extra and
             repair['schema'] in ('native_provider_execution_repair_v1', 'native_provider_execution_repair_v2',
-                                 'native_provider_execution_repair_v3',
-                                 'native_provider_execution_model_admission_v1') and
+                                 'native_provider_execution_repair_v3') and
             repair['author'] == '/root' and isinstance(repair['reason'], str) and repair['reason'].strip() and
             repair['previous_binding_ref'] == previous_ref and repair['next_binding_ref'] == next_ref and
             previous_ref != next_ref, 'provider repair needs an explicit original and repaired binding')
@@ -345,12 +279,9 @@ def repair_binding(previous_ref, next_ref, body, state, workspace, repair_ref):
             'close original delivery observations before provider repair')
     old, old_pool, old_jobs = load_binding(previous_ref, workspace, lane=state['lane'])
     new, pool, jobs = load_binding(next_ref, workspace, lane=state['lane'])
-    if model_repair:
-        _point_model_admission(repair['model_admission_ref'], old_pool, pool, workspace)
-    excluded_core = {'runtime', 'approved_models'} if model_repair else {'runtime'}
     require(old_pool.entry_version != pool.entry_version and
-            canonical_hash({k:v for k,v in old_pool.core.items() if k not in excluded_core}) ==
-            canonical_hash({k:v for k,v in pool.core.items() if k not in excluded_core}) and old['pilot'] == new['pilot'],
+            canonical_hash({k:v for k,v in old_pool.core.items() if k != 'runtime'}) ==
+            canonical_hash({k:v for k,v in pool.core.items() if k != 'runtime'}) and old['pilot'] == new['pilot'],
             'provider repair may only change runtime, not economics, models, environment or worker count')
     require(old_pool.envelope['gate_root'] == pool.envelope['gate_root'] and
             old_pool.envelope['output_root'] != pool.envelope['output_root'] and
@@ -358,8 +289,7 @@ def repair_binding(previous_ref, next_ref, body, state, workspace, repair_ref):
             'provider repair must preserve the gate and retain distinct old attempt outputs')
     require(old_pool.envelope['parent_writer_authority_ref'] == pool.envelope['parent_writer_authority_ref'],
             'provider repair cannot replace Root authority')
-    if not model_repair:
-        require(set(old_pool.envelope['groups']) == set(pool.envelope['groups']), 'provider repair changed models')
+    require(set(old_pool.envelope['groups']) == set(pool.envelope['groups']), 'provider repair changed models')
     pairs = []
     for model, group in old_pool.envelope['groups'].items():
         target = pool.envelope['groups'][model]
