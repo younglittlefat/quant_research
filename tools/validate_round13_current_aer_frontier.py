@@ -80,7 +80,10 @@ def main():
     resume = q.get('resume_prepared_frontier', False)
     assert out.is_relative_to(root) and out.exists() is resume
     accepted = read(q['current_binding_chain_proof_ref'])
-    assert accepted['status'] == 'passed_current_technical_binding_chain_only'
+    assert accepted['status'] in ('passed_current_technical_binding_chain_only',
+                                  'passed_private_original_technical_and_binding_tail')
+    source_version = q.get('Source_version', 190)
+    assert read(accepted['technical_result_ref'])['after_checkpoint']['Source_version'] == source_version
     append_proof = read(q['saved_append_migration_proof_ref'])
     assert append_proof['status'] == 'passed' and append_proof['B_over_A'] <= 1.10
     if append_proof['all_fields_including_nonfinancial_exact'] is not True:
@@ -144,11 +147,11 @@ def main():
             identity_ref = reference(out/'actual-current-identity.json') if resume else save(out/'actual-current-identity.json', identity)
             assert read(identity_ref) == identity
             before = ledger.status(), deepcopy(store.body), store.revision
-            assert before[0]['state']['active_version'] == 190
+            assert before[0]['state']['active_version'] == source_version
             binding_result_ref = accepted['installed_binding_result_ref']
             assert store.body['provider_execution_ref'] == read(binding_result_ref)['binding_ref']
             readonly = deepcopy(read(q['readonly_template_ref']))
-            readonly.update(actual_owner_PID=os.getpid(), Source_version=190,
+            readonly.update(actual_owner_PID=os.getpid(), Source_version=source_version,
                 expected_body_revision=store.revision, identity_ref=identity_ref,
                 guard_receipt_ref=q['guard_receipt_ref'], items=q['items'],
                 output_root=str(out/'readonly-contract'))
@@ -156,7 +159,7 @@ def main():
             if resume:
                 completed = read(probe_ref)
                 original = read(completed['request_ref'])
-                assert original['Source_version'] == 190 and original['items'] == q['items']
+                assert original['Source_version'] == source_version and original['items'] == q['items']
                 assert original['expected_body_revision'] == store.revision
                 assert read(original['identity_ref']) == identity
             else:
@@ -212,19 +215,32 @@ def main():
                 assert alignment['financial_calls'] == alignment['source_code_changes'] == alignment['NI_changes_from_alignment'] == 0
             source_request = dict(author='/root', source_only_authorized=True,
                 financial_calls_authorized=False, automatic_retry=False,
-                guard_receipt_ref=q['guard_receipt_ref'], Source_version=190,
+                guard_receipt_ref=q['guard_receipt_ref'], Source_version=source_version,
                 readonly_contract_ref=probe_ref, catalog_ref=qualification_catalog,
                 original_Source_values_ref=old_adoption['original_Source_values_ref'],
                 cohort=readonly['cohort'], output_root=str(out/'source-qualification'))
-            qualification = invoke('source-qualification', 'qualify_sources', source_request)
-            qualification_ref = reference(out/'source-qualification/result.json')
+            retained = q.get('retained_source_qualification_refs')
+            if retained is None:
+                invoke('source-qualification', 'qualify_sources', source_request)
+                qualification_refs = [reference(out/'source-qualification/result.json')]
+            else:
+                assert retained and readonly['ordinary_catalog_ref'] == q['unchanged_retained_catalog_ref']
+                qualification_refs = retained
+                for retained_ref in retained:
+                    retained_proof = read(retained_ref)
+                    assert retained_proof['schema'] == 'Root_original_AER_additional_source_qualification_v1'
+                    assert retained_proof['status'] == 'passed'
+                save(out/'retained-source-qualification-references.json', dict(
+                    refs=retained, catalog_ref=readonly['ordinary_catalog_ref'],
+                    source_adoption_checks='Unchanged source_and_pure rechecks every qualification receipt and required instrument',
+                    new_source_qualification_claim=False))
             pure_request = dict(schema='Root_original_AER_same_inputs_source_and_Pure_request_v1',
                 author='/root', Root_source_inheritance_and_Pure_only_authorized=True,
                 funds_authorized=False, PUBLIC_authorized=False, automatic_retry=False,
                 identity_ref=identity_ref, readonly_contract_ref=probe_ref,
                 original_Source_values_ref=old_adoption['original_Source_values_ref'],
                 original_Source_adoption_ref=old_adoption['original_Source_adoption_ref'],
-                source_qualification_refs=[qualification_ref], Source_version=190,
+                source_qualification_refs=qualification_refs, Source_version=source_version,
                 expected_body_revision=store.revision, output_root=str(out/'Source-Pure'),
                 window=readonly['window'], ordinary_catalog_ref=readonly['ordinary_catalog_ref'],
                 guard_receipt_ref=q['guard_receipt_ref'],
@@ -237,7 +253,7 @@ def main():
             append_request = dict(schema='Root_original_AER_append_prepared_cells_v1',
                 author='/root', append_preparation_only_authorized=True, funds_authorized=False,
                 PUBLIC_authorized=False, automatic_retry=False, guard_receipt_ref=q['guard_receipt_ref'],
-                identity_ref=identity_ref, Pure_ref=pure_ref, Source_version=190,
+                identity_ref=identity_ref, Pure_ref=pure_ref, Source_version=source_version,
                 selector_ref=template['dependencies']['selector']['module_ref'],
                 expected_body_revision=store.revision, previous_binding_result_ref=binding_result_ref,
                 completed_M_ref=q['completed_Base_M_ref'], items=q['append_items'],
@@ -248,7 +264,7 @@ def main():
             guard.no_financial_process()
             final = dict(status='passed_current_AER245_Source_Pure_finite_append_only',
                 original_current_binding_chain_ref=q['current_binding_chain_proof_ref'],
-                same_original_NI_probe_ref=probe_ref, source_qualification_ref=qualification_ref,
+                same_original_NI_probe_ref=probe_ref, source_qualification_refs=qualification_refs,
                 Pure_ref=pure_ref, appended_binding_result_ref=appended_ref,
                 finite_items=q['append_items'], deferred_distinct_Base_items=[
                     row['item'] for row in probe['rows'] if row['Base_compute_work_required']],

@@ -1,0 +1,79 @@
+"""Batch speed exceptions preserve successful accounts and per-cell STOPs."""
+from copy import deepcopy
+
+import pytest
+
+from quant_research.adapters.performance_gate import DispatchBlocked, PerformanceGateError
+from quant_research.continuity.batch_policy import AUTHORIZATION, authorized_batch
+from test_performance_gate import (KEY, LANE, VERSION, NEW_VERSION, evidence,
+                                  finish, group, start, state)
+
+
+def policy(root):
+    return evidence(root, 'batch-user-policy', dict(schema='native_batch_flow_authorization_v1',
+        authorization=AUTHORIZATION, author='/root', batch_size=10, max_workers=3,
+        subagents=0, central_writer='/root', correctness_gates='blocking',
+        speed_and_flow_gates='record_only', batch_signature=True))
+
+
+def test_collecting_allows_three_but_never_a_fourth_or_replay(tmp_path):
+    gate = group(tmp_path, concurrency=3)
+    with authorized_batch(policy(tmp_path), tmp_path/'flow'):
+        reservations = [gate.reserve(LANE, KEY, f't{i}', VERSION, cell_id=f'c{i}',
+            pilot=False, max_inflight=3) for i in range(3)]
+        with pytest.raises(DispatchBlocked, match='inflight bound'):
+            start(gate, 'fourth', limit=3)
+        for reservation in reservations:
+            finish(tmp_path, gate, reservation)
+        with pytest.raises(PerformanceGateError, match='already successful'):
+            start(gate, 'new-attempt', cell='c0', limit=3)
+    assert state(gate)['successful_cells'] == 3
+    assert state(gate)['baseline'] is None
+    with pytest.raises(DispatchBlocked, match='no baseline'):
+        gate.reserve(LANE, KEY, 'outside', VERSION, cell_id='outside', pilot=False, max_inflight=1)
+
+
+def test_speed_block_and_baseline_retained_without_stopping_batch(tmp_path):
+    gate = group(tmp_path, baseline=True)
+    with authorized_batch(policy(tmp_path), tmp_path/'flow'):
+        for i in range(10):
+            decision, _ = finish(tmp_path, gate, start(gate, f'slow-{i}'), seconds=130.)
+        before = deepcopy(state(gate))
+        assert decision['allowed'] is True
+        assert decision['record_only_reason'] == 'two_slow_windows'
+        assert before['block']['reason'] == 'two_slow_windows'
+        reservation = start(gate, 'continue')
+        finish(tmp_path, gate, reservation)
+        after = state(gate)
+        assert after['baseline'] == before['baseline']
+        assert after['block'] == before['block']
+        assert after['successful_cells'] == before['successful_cells']+1
+    assert gate.check(LANE, KEY)['allowed'] is False
+
+
+@pytest.mark.parametrize('kwargs', [dict(correct=False), dict(status='failed', code='execution'),
+                                    dict(status='unknown', complete=False, correct=None, code='external_STOP')])
+def test_one_cell_stops_and_is_preserved_while_other_cells_continue(tmp_path, kwargs):
+    gate = group(tmp_path, baseline=True)
+    with authorized_batch(policy(tmp_path), tmp_path/'flow'):
+        outcome = dict(code='exact_mismatch', **kwargs) if 'code' not in kwargs else kwargs
+        decision, _ = finish(tmp_path, gate, start(gate, 'bad', cell='bad-cell'), **outcome)
+        assert decision['allowed'] is False and decision['quarantined_cell_id'] == 'bad-cell'
+        with pytest.raises(PerformanceGateError, match='quarantined'):
+            start(gate, 'bad-retry', cell='bad-cell')
+        good, _ = finish(tmp_path, gate, start(gate, 'different-cell'))
+        assert good['allowed'] is True
+        assert state(gate)['successful_cells'] == 1 and state(gate)['failed_attempts'] == 1
+
+
+def test_runtime_drift_and_invalid_evidence_still_stop_whole_group(tmp_path):
+    gate = group(tmp_path, baseline=True)
+    with authorized_batch(policy(tmp_path), tmp_path/'flow'):
+        for i in range(10):
+            finish(tmp_path, gate, start(gate, f'slow-{i}'), seconds=130.)
+        with pytest.raises(DispatchBlocked, match='entry_version_drift'):
+            start(gate, 'wrong-runtime', version=NEW_VERSION)
+        current = state(gate)
+        assert current['block']['reason'] == 'entry_version_drift'
+        assert current['retained_speed_blocks'][0]['reason'] == 'two_slow_windows'
+        assert gate.check(LANE, KEY)['allowed'] is False

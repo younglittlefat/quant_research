@@ -182,6 +182,11 @@ class PerformanceGate:
 
     @staticmethod
     def _block(state, reason):
+        from ..continuity.batch_policy import collecting_is_record_only
+        if (state['block'] is not None and state['block']['reason'] == 'two_slow_windows'
+                and reason != 'two_slow_windows' and collecting_is_record_only()):
+            state.setdefault('retained_speed_blocks', []).append(deepcopy(state['block']))
+            state['block'] = None
         if state['block'] is None:
             state['block'] = {'id': uuid.uuid4().hex, 'reason': reason,
                               'at': datetime.now(timezone.utc).isoformat(), 'entry_version': state['entry_version']}
@@ -193,11 +198,17 @@ class PerformanceGate:
             reason = 'entry_version_drift'
         elif state['block']:
             reason = state['block']['reason']
-        return {'allowed': reason is None, 'reason': reason, 'stage': state['stage'],
+        decision = {'allowed': reason is None, 'reason': reason, 'stage': state['stage'],
                 'baseline_median_seconds': state['baseline']['median_seconds'] if state['baseline'] else None,
                 'pilot_only': state['baseline'] is None, 'pending_count': len(state['pending']),
                 'successful_cells': state['successful_cells'], 'failed_attempts': state['failed_attempts'],
                 'unknown_attempts': state['unknown_attempts'], 'block': deepcopy(state['block'])}
+        from ..continuity.batch_policy import record_flow, speed_only
+        if speed_only(reason):
+            record_flow(reason, lane=state['lane'], comparable_key=state['comparable_key'],
+                        stage=state['stage'], retained_block=state['block'])
+            decision.update(allowed=True, reason=None, record_only_reason=reason)
+        return decision
 
     def register(self, lane, comparable_key, entry_version, acceptance_ref, *, stage, max_inflight=1, baseline_ref=None):
         """Freeze an accepted profile; calling again cannot replace its baseline."""
@@ -271,20 +282,27 @@ class PerformanceGate:
             if entry_version != state['entry_version']:
                 self._block(state, 'entry_version_drift')
                 self._save(folder, snapshot, state, 'blocked', {'requested_entry_version': entry_version})
-            if state['block']:
+            from ..continuity.batch_policy import collecting_is_record_only, record_flow, speed_only
+            if state['block'] and not speed_only(state['block']['reason']):
                 raise DispatchBlocked(state['block']['reason'])
+            record_only = collecting_is_record_only()
             limit = (state['max_inflight'] if state['baseline'] is not None or
-                     state.get('parallel_pilot', False) else 1)
+                     state.get('parallel_pilot', False) or record_only else 1)
             _require(max_inflight <= limit, 'requested concurrency exceeds frozen or collecting bound')
-            if state['baseline'] is None and not pilot:
+            if state['baseline'] is None and not pilot and not record_only:
                 raise DispatchBlocked('no baseline; only an explicitly authorized pilot is eligible')
-            if state['baseline'] is not None and pilot:
+            if state['baseline'] is not None and pilot and not record_only:
                 raise DispatchBlocked('pilot mode is only for an unfinished baseline')
+            if record_only and state['baseline'] is None:
+                record_flow('first_five_collecting', lane=lane, comparable_key=comparable_key,
+                            task_id=task_id, cell_id=cell_id)
             if len(state['pending']) >= max_inflight:
                 raise DispatchBlocked('inflight bound reached; existing observations are not zero-duration results')
             _require(task_id not in snapshot['_finished'] and task_id not in state['pending'], 'task attempt already recorded')
             _require(cell_id not in snapshot['_accepted'] and all(p['cell_id'] != cell_id for p in state['pending'].values()),
                      'cell already successful or inflight; do not replay it')
+            _require(cell_id not in state.get('quarantined_cells', {}),
+                     'cell is quarantined; preserve its failure and use explicit repair/recover')
             reservation = {'lane': lane, 'comparable_key': comparable_key, 'task_id': task_id,
                            'cell_id': cell_id, 'token': uuid.uuid4().hex}
             state['pending'][task_id] = {**reservation, 'entry_version': entry_version,
@@ -333,9 +351,22 @@ class PerformanceGate:
             pending = state['pending'].get(task)
             _require(pending is not None and all(pending.get(k) == v for k, v in reservation.items()), 'unknown reservation')
             del state['pending'][task]
-            if correctness_passed is False:
+            from ..continuity.batch_policy import collecting_is_record_only, record_flow
+            isolated_failure = collecting_is_record_only() and (
+                correctness_passed is False or not observation_complete or wall_seconds is None
+                or correctness_passed is None or status != 'completed')
+            if isolated_failure:
+                state.setdefault('quarantined_cells', {})[reservation['cell_id']] = {
+                    'task_id': task, 'evidence_ref': evidence_ref, 'failure_code': failure_code,
+                    'correctness_passed': correctness_passed, 'observation_complete': observation_complete,
+                    'status': status}
+                record_flow('cell_quarantined_correctness_STOP', disposition='cell_STOP',
+                            cell_id=reservation['cell_id'],
+                            task_id=task, evidence_ref=evidence_ref, failure_code=failure_code)
+            if correctness_passed is False and not isolated_failure:
                 self._block(state, 'correctness_failed')
-            if not observation_complete or wall_seconds is None or correctness_passed is None or status == 'unknown':
+            if not isolated_failure and (not observation_complete or wall_seconds is None or
+                                         correctness_passed is None or status == 'unknown'):
                 self._block(state, 'missing_or_unclosed_observation')
             usable = status == 'completed' and correctness_passed is True and observation_complete and _seconds(wall_seconds)
             if not usable:
@@ -346,7 +377,7 @@ class PerformanceGate:
                     self._block(state, 'missing_failure_code')
                 else:
                     count = snapshot['_failures'].get(failure_code, 0) + 1
-                    if count >= 2:
+                    if count >= 2 and not isolated_failure:
                         self._block(state, 'repeated_failure:' + failure_code)
             if usable:
                 sample = {'cell_id': reservation['cell_id'], 'task_id': task,
@@ -374,7 +405,11 @@ class PerformanceGate:
                        index_records=[{'kind': 'attempt', 'task_id': task, 'cell_id': reservation['cell_id'],
                                        'digest': digest, 'accepted': bool(usable),
                                        'failure_code': failure_code if not usable and _text(failure_code) else None}])
-            return self._decision(state)
+            decision = self._decision(state)
+            if isolated_failure:
+                decision.update(allowed=False, reason='quarantined_cell',
+                                quarantined_cell_id=reservation['cell_id'])
+            return decision
 
     def upgrade_unused_entry(self, lane, comparable_key, *, change_ref, acceptance_ref):
         """Move an unstarted sibling group with an explicitly validated repair.

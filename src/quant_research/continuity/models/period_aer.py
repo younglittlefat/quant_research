@@ -11,7 +11,7 @@ import os
 import sys
 import time
 import traceback
-STAGE_VERSION = 9
+STAGE_VERSION = 8
 
 
 def _stage_reference(path):
@@ -202,11 +202,7 @@ def preflight_saved_stage(ctx, request):
 def _public_binder(ctx):
     module = ctx.module('binder')
     assert _stage_reference(module.__file__) == ctx.ref('binder')
-    assert callable(getattr(module, 'ref', None)) and callable(getattr(module, 'bind', None))
-    if getattr(module, 'BINDER_PORT', None) is None:
-        assert Path(module.ROOT).resolve() == ctx.workspace.resolve()
-    else:
-        assert module.BINDER_PORT == 1
+    assert Path(module.ROOT).resolve() == ctx.workspace.resolve()
     return module
 
 def install_runtime_binding(ctx, request):
@@ -1726,8 +1722,7 @@ def bind_public(ctx, request):
         from quant_research.runner import code_identity
         original = _public_binder(ctx)
         archive_exact = ctx.function('public_archive')
-        if getattr(original, 'BINDER_PORT', None) is None:
-            assert original.ROOT.resolve() == P and original.O == P/'artifacts/all-lane-period-coverage-20261006'
+        assert original.ROOT.resolve() == P and original.O == P/'artifacts/all-lane-period-coverage-20261006'
         assert code_identity() == identity['code_identity']
         assert runtime_identity() == identity['runtime_identity']
         assert environment_identity() == identity['environment_identity']
@@ -1793,17 +1788,14 @@ def bind_public(ctx, request):
         selected_spec = [value for value in body['comparisons']
                          if value['comparison_id'] == money['comparison_id']]
         assert len(selected_spec) == 1
+        materialized = session.materialize_session_body({**body, 'comparisons': selected_spec}, P)
+        assert materialized['comparisons'] == [spec]
         assert not any(delivery.get('comparison_id') == money['comparison_id']
                        and delivery.get('economic_review_ref') for delivery in body['deliveries'])
         # Normal hour/efficiency review plus the publication form of the original
         # batch representative gate; no new Pool dispatch is requested by PUBLIC.
-        with session.readonly_session_reads():
-            verified_body = session.require_session(ledger, state)
-            materialized = [value for value in verified_body['comparisons']
-                            if value['comparison_id'] == money['comparison_id']]
-            assert materialized == [spec]
-            session.require_session(ledger, state, batch=True, publication=True)
-        del verified_body, materialized
+        session.require_session(ledger, state)
+        session.require_session(ledger, state, batch=True, publication=True)
         guard()
         assert ledger.status() == status
         leaf, material_leaf, tag = q['output_leaf'], q['material_leaf'], q['tag']
@@ -1887,14 +1879,8 @@ def bind_public(ctx, request):
                     ledger, state=current_status['state'], materialize_accounts=False)
                 assert current_status == status and current_body == body and current_revision == revision
                 assert point(current_status, current_body, current_revision, canonical_hash) == before
-                # These checks consume task/contract/history/hour/representative
-                # metadata only. Keep every predicate, with fresh Central reads.
-                # The initial check and the original mutation API independently
-                # verify the complete account inventory; no cache crosses them.
-                with session.readonly_session_reads():
-                    session.require_session(ledger, current_status['state'], materialize_accounts=False)
-                    session.require_session(ledger, current_status['state'], batch=True,
-                                            publication=True, materialize_accounts=False)
+                session.require_session(ledger, current_status['state'])
+                session.require_session(ledger, current_status['state'], batch=True, publication=True)
                 require_binding(current_body, ledger.mandate(current_status['state']), P)
             fresh()
             refs = [qref, ref(ENTRY_FILE), ref(BINDER), ref(ARCHIVER), q['guard_receipt_ref'],
@@ -1937,19 +1923,12 @@ def bind_public(ctx, request):
             archived = read(ref(output/'adoption-archive.json'))
             assert archived['status'] == 'passed' and archived['proof_ref'] == binder_proof
             assert ref(archived['proof_ref']['path']) == q['adoption_ref']
-            migrated_binder = getattr(original, 'BINDER_PORT', None) is not None
-            if not migrated_binder:
-                original.O = material
-                assert original.ROOT.resolve() == P and original.bind.__globals__['O'] == material
+            original.O = material
+            assert original.ROOT.resolve() == P and original.bind.__globals__['O'] == material
             fresh()
             api_started = True
-            if migrated_binder:
-                original.bind(ctx, lane=LANE, run_id=RUN, tag=tag,
-                    adoption_path=adoption_path, archive_path=output/'adoption-archive.json',
-                    output_root=material)
-            else:
-                original.bind(lane=LANE, run_id=RUN, tag=tag,
-                              adoption_path=adoption_path, archive_path=output/'adoption-archive.json')
+            original.bind(lane=LANE, run_id=RUN, tag=tag,
+                          adoption_path=adoption_path, archive_path=output/'adoption-archive.json')
             after_status = ledger.status()
             after, _, after_revision = session.load_session(
                 ledger, state=after_status['state'], materialize_accounts=False)

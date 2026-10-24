@@ -7,9 +7,9 @@ import sys
 
 from round13_fixture_storage import (
     NASFixtureLedger, NASFixtureStore, fixture_output_root,
-    fixture_session_loader, readonly_pool_factory,
+    fixture_session_loader, readonly_pool_factory, capture_fixture_ledger,
 )
-from validate_round13_aer_preparation import read, reference, save
+from validate_round13_aer_preparation import read, reference, save, load
 from validate_round13_dispatch_chain import technical
 
 
@@ -22,6 +22,18 @@ def run(config_ref):
     assert q['author'] == '/root' and q['automatic_retry'] is False
     assert q['financial_calls_authorized'] is q['production_writes_authorized'] is False
     root = fixture_output_root(q['capture_root'])
+    if q.get('capture_current_production_if_absent', False):
+        assert not root.exists()
+        entry = read(q['technical_context_template_ref'])
+        guard_ref = entry['dependencies']['guard']['module_ref']
+        guard = load('_round13_current_capture_guard', guard_ref['path'])
+        assert reference(guard.__file__) == guard_ref
+        guard.configure_inspected_receipt(q['guard_receipt_ref'])
+        guard.no_financial_process()
+        _, _, captured = capture_fixture_ledger(root, lane='adaptive_etf_rotation',
+            run_id='research-period-aer-20261006', workspace=Path.cwd())
+        assert captured['original_head'] == q['expected_production_head']
+        assert captured['original_sequence'] == q['expected_production_sequence']
     capture = read(reference(root/'capture-proof.json'))
     assert capture['Source_version'] == q['seed_Source'] == 191
     assert capture['production_writes'] == capture['financial_calls'] == 0
