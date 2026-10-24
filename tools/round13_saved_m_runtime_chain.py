@@ -49,7 +49,8 @@ def run(config_ref):
             assert snapshot['state']['entry_version'] == old_entry, (
                 'Historical fixture Gate/binding epoch mismatch; select authenticated historical inputs')
     root = fixture_output_root(q['output_root'])
-    guard_resume = q.get('resume_after_pre_binding_guard_stop', False)
+    prepared_resume = q.get('resume_after_preparation_guard_stop', False)
+    guard_resume = q.get('resume_after_pre_binding_guard_stop', False) or prepared_resume
     resume = q.get('resume_after_parent_import_stop', False) or guard_resume
     assert root.exists() is resume
     if not resume:
@@ -66,7 +67,7 @@ def run(config_ref):
     if resume:
         saved_technical = read(reference(root/'working/technical-continuation/result.json'))
         cp = saved_technical['after_checkpoint']
-        assert cp['Source_version'] == 191
+        assert cp['Source_version'] == q['seed_Source'] + 1
         store = NASFixtureStore.resume(root/'central')
         ledger = NASFixtureLedger.resume(workspace=Path.cwd(), store=store,
             expected_head=cp['ledger_sha256'], expected_sequence=cp['ledger_sequence'])
@@ -83,7 +84,7 @@ def run(config_ref):
     elif q.get('refresh_previous_fixture_ref') is not None:
         prior = read(q['refresh_previous_fixture_ref'])
         cp = prior['after_checkpoint']
-        assert cp['Source_version'] == q['seed_Source'] == 191
+        assert cp['Source_version'] == q['seed_Source'] and q['seed_Source'] >= 191
         previous_root = fixture_output_root(q['previous_fixture_root'])
         previous_store = NASFixtureStore.resume(previous_root/'central')
         previous_ledger = NASFixtureLedger.resume(workspace=Path.cwd(), store=previous_store,
@@ -153,8 +154,22 @@ def run(config_ref):
                 remaining_items=remaining, output_root=str(root/prep_name))
             if q.get('point_model_preparation'):
                 preparation_request['point_model_preparation'] = q['point_model_preparation']
-            preparation, _ = invoke(template, source, 'prepare_runtime_binding', preparation_request,
-                store, root, prep_name)
+            if prepared_resume:
+                prep_ref = q['completed_preparation_ref']
+                prep_name = Path(prep_ref['path']).parent.name
+                assert reference(root/prep_name/'preparation.json') == prep_ref
+                preparation = read(prep_ref)
+                clock = read(reference(root/(prep_name+'-clock.json')))
+                assert clock['actual_src_entry_ref'] == reference(source.__file__)
+                assert preparation['before_checkpoint'] == read(technical_ref)['after_checkpoint']
+                assert read(preparation['new_execution_ref'])['runtime'] == __import__(
+                    'quant_research.continuity.contracts', fromlist=['runtime_identity']).runtime_identity()
+                save(root/'completed-preparation-reuse-proof.json', dict(
+                    status='passed', preparation_ref=prep_ref, actual_src_ref=reference(source.__file__),
+                    successful_stage_replayed=False, financial_calls=0, production_writes=0))
+            else:
+                preparation, _ = invoke(template, source, 'prepare_runtime_binding', preparation_request,
+                    store, root, prep_name)
             if q.get('point_model_preparation'):
                 assert preparation['complete_Pure_financial_rows_exact'] is False
                 assert preparation['bound_Pure_financial_rows_exact'] is True
@@ -168,16 +183,18 @@ def run(config_ref):
                     technical_result_ref=technical_ref, production_writes=0, financial_calls=0,
                     model_registered=False, binding_installed=False, M_migration_admitted=False))
                 return
+            worker_name = 'saved-workers-recovered' if prepared_resume else 'saved-workers'
+            delivery_name = 'saved-delivery-recovered' if prepared_resume else 'saved-delivery'
             worker_request = deepcopy(read(q['saved_worker_request_template_ref']))
             worker_request.update(author='/root', guard_receipt_ref=q['guard_receipt_ref'],
-                                  output_root=str(root/'saved-workers'))
+                                  output_root=str(root/worker_name))
             invoke(template, admitted, 'validate_saved_worker_runtime', worker_request,
-                   store, root, 'saved-workers')
+                   store, root, worker_name)
             delivery_request = deepcopy(read(q['saved_delivery_request_template_ref']))
             delivery_request.update(author='/root', guard_receipt_ref=q['guard_receipt_ref'],
-                                    output_root=str(root/'saved-delivery'))
+                                    output_root=str(root/delivery_name))
             invoke(template, admitted, 'validate_saved_delivery', delivery_request,
-                   store, root, 'saved-delivery')
+                   store, root, delivery_name)
             # Root's isolated adoption records the exact Pure it has read. The
             # immutable production adoption remains a retained input reference.
             adoption = deepcopy(read(old['Root_Pure_adoption_ref']))
@@ -189,8 +206,8 @@ def run(config_ref):
                 author='/root', funding_authorized=False, PUBLIC_authorized=False, automatic_retry=False,
                 guard_receipt_ref=q['guard_receipt_ref'],
                 preparation_ref=reference(root/prep_name/'preparation.json'),
-                saved_worker_validation_ref=reference(root/'saved-workers/result.json'),
-                saved_delivery_validation_ref=reference(root/'saved-delivery/result.json'),
+                saved_worker_validation_ref=reference(root/worker_name/'result.json'),
+                saved_delivery_validation_ref=reference(root/delivery_name/'result.json'),
                 Root_Pure_adoption_ref=adoption_ref, output_root=str(root/'binding-install'))
             if q.get('point_model_preparation'):
                 install_request['point_model_validation_ref'] = q['point_model_validation_ref']

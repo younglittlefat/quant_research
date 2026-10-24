@@ -4,6 +4,7 @@ from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
 import sys
+import time
 from unittest.mock import patch
 
 from round13_fixture_storage import (NASFixtureStore, NASFixtureLedger,
@@ -39,6 +40,8 @@ def run(input_ref):
     expected = {row['role']: row['actual_execution_Base'] for row in oracle['true_Base']}
     original = campaign_delivery.prepare_base
     captured = []
+    preparation_timings = []
+    original_preparation_finished = []
     class BaseCaptured(Exception):
         pass
     def observe(*a, **k):
@@ -71,6 +74,8 @@ def run(input_ref):
             job['financial_contract_sha256'] = canonical_hash(provider_pool._contract(job))
             contract = storage.json_value(provider_pool.derive_execution_contract(
                 prepared, job, ['execution_rules']))
+            if q.get('compare_with_src_preparation', False):
+                original_preparation_finished.append(time.perf_counter())
             previous_binding = read(old['binding_ref'])
             profile = read(previous_binding['profile_ref'])
             core = read(profile['execution_ref'])
@@ -128,6 +133,7 @@ def run(input_ref):
             provider_pool, performance_gate.PerformanceGate, root/'readonly-pool')))
         stack.enter_context(patch.object(campaign_delivery, 'prepare_base', observe))
         with store.batch_connections():
+            a_started = time.perf_counter()
             try:
                 arguments = (ledger, before[0], before[1], pure, q['item'], ctx.ref('selector'))
                 if q.get('preparation_call_style') == 'src_context':
@@ -135,6 +141,39 @@ def run(input_ref):
                 ctx.function('prepare_current_cell')(*arguments, runtime_bridge_ref=q['runtime_bridge_ref'])
             except BaseCaptured:
                 pass
+            a_finished = original_preparation_finished[0] if original_preparation_finished else time.perf_counter()
+            preparation_timings.append(dict(arm='A', seconds=a_finished-a_started,
+                scope='Original prepare_cell through complete original prepare_base; no account execution'))
+        if q.get('compare_with_src_preparation', False):
+            from benchmark_round13_stages import exact
+            assert q.get('derive_distinct_Base_contract_only') is True
+            assert q.get('preparation_call_style', 'legacy') == 'legacy'
+            original_projection = read(captured[0])
+            contract = read(original_projection['distinct_Base_contract_ref'])
+            # The original observer remains installed only in A. B must really
+            # finish the source entry, including its unbound-account safeguards.
+            stack.enter_context(patch.object(campaign_delivery, 'prepare_base', original))
+            with store.batch_connections(), storage.Snapshot.reuse_scope():
+                b_started = time.perf_counter()
+                prepared = ctx.function('m_preparation')(ctx, ledger, before[0], before[1],
+                    pure, q['item'], ctx.ref('selector'), runtime_bridge_ref=q['runtime_bridge_ref'],
+                    reprepare_unbound_Base=True)
+                job, actual_contract = ctx.module('m_preparation').distinct_base_job(prepared, q['item'])
+                preparation_timings.append(dict(arm='B', seconds=time.perf_counter()-b_started,
+                    scope='Actual src unbound Base preparation and original-contract job derivation'))
+            counts = dict(nodes=0, leaves=0)
+            exact(contract['original_native_NI'], storage.json_value(prepared['native']), 'native', counts)
+            exact(contract['actual_Base_NI'], storage.json_value(prepared['base']), 'Base', counts)
+            exact(contract['execution_contract'], storage.json_value(actual_contract), 'execution_contract', counts)
+            assert job['model_key'] == 'AER2024_true_Base3_054ad8556b'
+            ratio = preparation_timings[1]['seconds']/preparation_timings[0]['seconds']
+            save(root/'original-and-src-Base-preparation-AB.json', dict(
+                status='passed' if ratio <= 1.10 else 'timing_regression_requires_AB_BA_AB',
+                records=preparation_timings, B_over_A=ratio, comparison_counts=counts,
+                all_native_and_Base_NI_and_contract_fields_typed_exact=True,
+                original_contract_ref=original_projection['distinct_Base_contract_ref'],
+                actual_src_ref=ctx.ref('m_preparation'), financial_calls=0, production_writes=0,
+                limits='Preparation/NI/contract only. No account replay, financial table comparison, model admission or full M speed claim.'))
     assert len(captured) == 1 and (ledger.status(), store.body, store.revision) == before
     guard.no_financial_process()
     save(root/'result.json', dict(status='passed_readonly_mismatch_diagnosis_only',

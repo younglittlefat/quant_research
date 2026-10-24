@@ -165,7 +165,12 @@ def main():
         stack.enter_context(patch.object(runner, 'execute_account', side_effect=AssertionError('No accounts in M reader probe')))
         stack.enter_context(patch('builtins.input', money_barrier))
         helper = Path(q['legacy_m_ref']['path']).parent
-        stack.enter_context(patch.object(sys, 'path', [str(helper), *sys.path]))
+        provider_paths = []
+        if q.get('src_prepared_spec_ref'):
+            provider_ref = read(q['src_prepared_spec_ref'])['dependencies']['original_aer_provider']['module_ref']
+            assert reference(provider_ref['path']) == provider_ref
+            provider_paths.append(str(Path(provider_ref['path']).parent))
+        stack.enter_context(patch.object(sys, 'path', [str(helper), *provider_paths, *sys.path]))
         # Load sibling dependencies only after installing their actual path.
         if q.get('src_prepared_spec_ref'):
             from quant_research.continuity.models import period_aer as module
