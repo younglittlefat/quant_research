@@ -159,7 +159,25 @@ def main(path):
             expected_body_revision=current_revision, identity_ref=identity_ref, guard_receipt_ref=q['guard_receipt_ref'],
             items=q['items'], cohort=q['cohort'], window=q['window'], ordinary_catalog_ref=q['catalog_ref'],
             output_root=str(root/'contract'))
-        contract, _ = call(period_aer_batch, 'prepare_contract', probe, 'contract-dispatch')
+        if q.get('resume_contract_ref'):
+            # A technical continuation loads frozen representative adapters.
+            # Resume in a fresh owner so those Python objects cannot leak into
+            # preparation. The retained Source and contract are not replayed.
+            assert not q.get('source_extension_ref')
+            diagnosis = read(q['import_identity_diagnosis_ref'])
+            assert diagnosis['financial_calls'] == diagnosis['production_writes'] == 0
+            assert diagnosis['adapter_is_before'] is diagnosis['adapter_is_after'] is True
+            contract = read(q['resume_contract_ref'])
+            assert contract['Source_version'] == current['state']['active_version']
+            assert contract['body_revision'] == current_revision
+            assert contract['financial_calls'] == contract['new_accounts'] == contract['research_ledger_writes'] == 0
+            save('retained-contract.json', dict(contract_ref=q['resume_contract_ref'],
+                import_identity_diagnosis_ref=q['import_identity_diagnosis_ref'],
+                Source_replayed=False, contract_replayed=False))
+            contract_ref = q['resume_contract_ref']
+        else:
+            contract, _ = call(period_aer_batch, 'prepare_contract', probe, 'contract-dispatch')
+            contract_ref = reference(root/'contract/result.json')
         compared_fields = ('candidate_id', 'cohort', 'sessions', 'native_full_NI', 'actual_Base_full_NI',
             'actual_Base_alias_metadata', 'Base_compute_work_required', 'account_jobs', 'role_names',
             'target_directions', 'sources', 'original_dependency_receipt')
@@ -181,9 +199,15 @@ def main(path):
         save('production-full-NI-preflight-exact.json', dict(status='passed',
             qualified_contract_ref=q.get('qualified_contract_ref'), cells=len(contract['rows']),
             fields=list(compared_fields), financial_calls=0))
+        if q.get('source_extension_ref'):
+            save('awaiting-fresh-preparation-owner.json', dict(contract_ref=contract_ref,
+                Source=current['state']['active_version'], head=current['sha256'], sequence=current['sequence'],
+                session_revision=current_revision, reason='Release representative frozen Python objects before new-cohort preparation.',
+                financial_calls=0, stages=stages))
+            return
         request = dict(author='/root', financial_calls_authorized=False, policy_ref=q['policy_ref'],
             Root_source_and_NI_checks_reviewed=True, Root_source_judgment=q['Root_source_judgment'],
-            contract_ref=reference(root/'contract/result.json'), identity_ref=identity_ref,
+            contract_ref=contract_ref, identity_ref=identity_ref,
             guard_receipt_ref=q['guard_receipt_ref'], financial_source_check_ref=q['financial_source_check_ref'],
             selection_migration_ref=q['selection_migration_ref'], output_root=str(root/'preparation'),
             gate_root=q['gate_root'], worker_output_root=q['worker_output_root'], delivery_output_root=q['delivery_output_root'])
