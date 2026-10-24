@@ -32,6 +32,8 @@ def main(path):
     fixture = read(q['full_original_runner_fixture_ref'])
     assert fixture['status'] == 'passed_full_original_runner_N_PUBLIC_and_downstream'
     assert fixture['production_writes'] == fixture['new_production_closed'] == 0
+    isolation = read(fixture['readonly_input_recovery_ref'])
+    assert isolation['production_input_directory_creations'] == 0 and isolation['source_objects_have_no_write_methods']
     assert fixture['actual_runtime'] == runtime_identity()
     assert fixture['saved_N_core_ref'] == reference(period_aer.__file__)
     regression = read(q['saved_N_input_regression_ref'])

@@ -4,6 +4,7 @@ from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
 import subprocess
+import shutil
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -55,6 +56,19 @@ def main(path):
     ledger = NASFixtureLedger.resume(workspace=Path.cwd(), store=store,
         expected_head=cp['ledger_sha256'], expected_sequence=cp['ledger_sequence'])
     template = read(q['context_template_ref'])
+    flow_root = fixture_output_root(q.get('observation_root', str(out/'flow')))
+    assert flow_root.is_relative_to(out)
+    if q['mode'] == 'compute' and q.get('seed_completed_M_proposal_refs'):
+        proposals = flow_root/'uncommitted-M-delivery-proposals'
+        proposals.mkdir(parents=True, exist_ok=False)
+        for original_ref in q['seed_completed_M_proposal_refs']:
+            proposal = read(original_ref)
+            assert proposal['accepted_by_central'] is False and proposal['policy_ref'] == q['policy_ref']
+            row = proposal['entry']
+            assert row['status'] == 'completed' and row['item_id'] == row['comparison_id']
+            target = proposals/Path(original_ref['path']).name
+            shutil.copyfile(original_ref['path'], target)
+            assert reference(target)['sha256'] == original_ref['sha256']
     old_module, old_pool, old_load = StageContext.module, provider_pool.ProviderPool, session.load_session
     reader = readonly_pool_factory(provider_pool, PerformanceGate, root/'binding-reader', output_namespace=root)
     def choose_pool(ref, workspace, **kwargs):
@@ -87,7 +101,7 @@ def main(path):
         stack.enter_context(patch.object(session, 'load_session', fixture_session_loader(old_load, store)))
         stack.enter_context(patch.object(StageContext, 'module', guarded_module))
         stack.enter_context(patch.object(provider_pool, 'ProviderPool', choose_pool))
-        stack.enter_context(authorized_batch(q['policy_ref'], out/'flow', defer_M_deliveries=True, lane='adaptive_etf_rotation'))
+        stack.enter_context(authorized_batch(q['policy_ref'], flow_root, defer_M_deliveries=True, lane='adaptive_etf_rotation'))
         stack.enter_context(central.read_evidence_operation())
         ctx = context('compute_batch', dict(author='/root', financial_calls_authorized=False), 'Root-read-context')
         stack.enter_context(ctx.import_paths(ctx.stage.get('python_paths', ())))
@@ -98,9 +112,14 @@ def main(path):
         state = ledger.status()['state']
         assert ledger._preflight(state)['status'] == 'passed'
         if q['mode'] == 'publish':
+            isolation = read(q['readonly_input_recovery_ref'])
+            assert isolation['status'] == 'passed_read_only_input_recovery'
+            assert isolation['production_input_directory_creations'] == 0
+            assert isolation['source_objects_have_no_write_methods'] is True
+            assert isolation['all_cache_input_fields_exact'] is True and isolation['prior_payload_ref'] is not None
             request = dict(author='/root', policy_ref=q['policy_ref'], M_N_result_ref=q['M_N_result_ref'],
                 Root_batch_review_authority_ref=q['Root_batch_review_authority_ref'],
-                compute_observation_root=str(out/'flow'), guard_receipt_ref=q['guard_receipt_ref'],
+                compute_observation_root=str(flow_root), guard_receipt_ref=q['guard_receipt_ref'],
                 batch_tag='engineering-full-original-runner', output_root=str(out/'PUBLIC'))
             public_ctx = context('publish_batch', request, 'PUBLIC')
             tick = time.perf_counter()
@@ -120,6 +139,8 @@ def main(path):
                 new_production_closed=0, original_record_deliveries_calls=1, archive_readback_calls=1,
                 PUBLIC_seconds=time.perf_counter()-tick, PUBLIC_ref=reference(out/'PUBLIC/result.json'),
                 actual_runtime=runtime_identity(), saved_N_core_ref=reference(period_aer.__file__),
+                readonly_input_recovery_ref=q['readonly_input_recovery_ref'],
+                retained_preparation_isolation_STOP_ref=isolation['retained_failed_prelude_ref'],
                 Root_read_input_entry_ref=reference(Path(__file__).with_name('read_native_aer_saved_n.py'))))
             return
         body, _, _ = session.load_session(ledger, materialize_accounts=False)
@@ -196,8 +217,9 @@ def main(path):
         mn = out/'M-N'
         mn.mkdir(exist_ok=resume)
         if resume:
-            assert not any((mn/c['item']/'campaign/adaptive_etf_rotation/items'/c['item']/'result.json').exists()
-                           for c in frozen['cells']), 'resume-before-accounts cannot replay a successful M'
+            saved = {c['item']:reference(mn/c['item']/'campaign/adaptive_etf_rotation/items'/c['item']/'result.json')
+                     for c in frozen['cells'] if (mn/c['item']/'campaign/adaptive_etf_rotation/items'/c['item']/'result.json').exists()}
+            assert saved == q.get('retained_successful_M_refs', {}), 'resume must pin every successful M and never replay it'
         numeric = period_aer._original_numeric(ctx)
         for cell in frozen['cells']:
             item = cell['item']
@@ -213,20 +235,28 @@ def main(path):
                 plan, cid = utility.plan_preview(ledger, prepared, read(cell['feasibility_ref']))
                 assert plan == read(cell['plan_ref']) and cid == cell['comparison_id']
                 campaign = folder/'campaign'
-                tick = time.perf_counter()
-                with session.session_scope(ledger):
-                    # The original gate compares the frozen cache string exactly.
-                    # Passing a Path is a distinct input, even at the same location.
-                    assert first_job['request']['account_cache'] == str(cache_root)
-                    runner.run_campaign(prepared['adapter'], campaign, feasibility=read(cell['feasibility_ref']), account_cache=str(cache_root))
-                write_json(folder/'M-clock.json', dict(wall_seconds=time.perf_counter()-tick, clock='M_machine', includes_Root_wait=False))
                 result_path = campaign/'adaptive_etf_rotation/items'/item/'result.json'
+                if result_path.exists():
+                    assert reference(result_path) == q['retained_successful_M_refs'][item]
+                    store_for_books = RunStore(campaign/'_accounts')
+                    saved = read_json(result_path)
+                    for role, account in {**saved['accounts'], **saved['base_accounts']}.items():
+                        books, manifest = store_for_books.load_account(account['account_id'], account['identity'], required=True)
+                        assert account['manifest_sha256'] == reference(store_for_books.root/'accounts'/account['account_id']/'manifest.json')['sha256']
+                        assert manifest['audit']['status'] == 'passed' and set(books) == set(q['account_tables'])
+                else:
+                    tick = time.perf_counter()
+                    with session.session_scope(ledger):
+                        assert first_job['request']['account_cache'] == str(cache_root)
+                        runner.run_campaign(prepared['adapter'], campaign, feasibility=read(cell['feasibility_ref']), account_cache=str(cache_root))
+                    assert not (folder/'M-clock.json').exists()
+                    write_json(folder/'M-clock.json', dict(wall_seconds=time.perf_counter()-tick, clock='M_machine', includes_Root_wait=False))
                 result = read_json(result_path)
                 assert result['status'] == 'completed' and result['delivery_comparison_id'] == cid
                 new = {row['account_id'] for row in {**result['accounts'], **result['base_accounts']}.values() if not row['reused']}
                 assert new <= {row['account_id'] for row in missing if row['item'] == item}
                 calculated.update(new)
-                records.append(read_saved_one(ctx, dict(policy_ref=q['policy_ref'], compute_observation_root=str(out/'flow')),
+                records.append(read_saved_one(ctx, dict(policy_ref=q['policy_ref'], compute_observation_root=str(flow_root)),
                     ledger=ledger, frozen=frozen, cell=cell, prepared=prepared, folder=folder, result_path=result_path,
                     check_guard=check_guard, numeric=numeric))
             write_json(mn/'progress.json', dict(records=records, failures=failures, closed_cells=0,

@@ -107,6 +107,30 @@ def main(path):
         with Snapshot.reuse_scope():
             prepared=period_aer_source.prepare_cell(ctx,ledger,status,body,pure,q['item'],q['selector_ref'])
             assert prepared['native']==cell['native'] and prepared['base']==cell['true_Base']
+            if q.get('full_original_runner_fixture_ref'):
+                proof=read(q['full_original_runner_fixture_ref'])
+                assert proof['status']=='passed_full_original_runner_N_PUBLIC_and_downstream'
+                assert proof['production_writes']==proof['new_production_closed']==0
+                assert proof['actual_runtime']==runtime_identity()
+                isolation=read(proof['readonly_input_recovery_ref'])
+                assert isolation['production_input_directory_creations']==0 and isolation['source_objects_have_no_write_methods']
+                source_root=Path(q['full_original_runner_fixture_ref']['path']).parent/'M-N'/q['item']/'campaign/_accounts'
+                assert source_root.is_dir() and '\\tests\\round13\\' in str(source_root).lower()
+                source=SimpleNamespace(root=source_root)
+                source.verify_account_files=lambda name,identity:RunStore.verify_account_files(source,name,identity)
+                destination=RunStore(q['account_cache'])
+                copied=[]
+                for aid,row in {r['account_id']:r for r in {**cell['native'],**cell['true_Base']}.values()}.items():
+                    manifest=source.verify_account_files(aid,row['identity'])
+                    assert set(manifest['tables'])==set(q['account_tables']) and manifest['audit']['status']=='passed'
+                    destination.copy_account_from(source,aid,row['identity'])
+                    origin=reference(source_root/'accounts'/aid/'manifest.json')
+                    actual=reference(destination.root/'accounts'/aid/'manifest.json')
+                    assert origin['sha256']==actual['sha256'] and origin['bytes']==actual['bytes']
+                    copied.append(dict(account_id=aid,source_manifest_ref=origin,production_cache_manifest_ref=actual))
+                write_json(out/'qualified-original-NI-cache-reuse.json',dict(status='passed_exact_NI_and_original_seven_books',
+                    fixture_full_chain_ref=q['full_original_runner_fixture_ref'],accounts=copied,
+                    financial_replays=0,formal_PUBLIC=0,new_closed_cells=0))
             result_path=original_root/'adaptive_etf_rotation/items'/q['item']/'result.json'
             write_json(out/'ready-for-original-M.json',dict(item=q['item'],result_already_present=result_path.exists(),
                 original_campaign_root=str(original_root),full_NI_exact=True,checkpoint=before))
