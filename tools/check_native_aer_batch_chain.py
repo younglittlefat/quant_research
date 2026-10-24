@@ -18,6 +18,13 @@ from run_native_aer_batch import read
 from read_native_aer_saved_n import read_saved_one
 
 
+def account_input(root):
+    """A source has read methods only; RunStore.__init__ would create it."""
+    source = SimpleNamespace(root=Path(root))
+    source.verify_account_files = lambda name, identity:RunStore.verify_account_files(source, name, identity)
+    return source
+
+
 def main(path):
     from quant_research import runner
     from quant_research.adapters import central
@@ -30,15 +37,17 @@ def main(path):
     assert q['author'] == '/root' and q['mode'] in ('compute', 'publish')
     root, out = fixture_output_root(q['fixture_root']), fixture_output_root(q['output_root'])
     assert out.is_relative_to(root)
+    resume = q.get('resume_before_accounts', False)
     if q['mode'] == 'compute':
-        assert not out.exists()
-        out.mkdir()
+        assert out.is_dir() if resume else not out.exists()
+        out.mkdir(exist_ok=resume)
     else:
         assert out.is_dir()
-    entry = out/(q['mode']+'-executed-Root-fixture.py')
+    execution_tag = q.get('execution_tag', q['mode'])
+    entry = out/(execution_tag+'-executed-Root-fixture.py')
     assert not entry.exists()
     entry.write_bytes(Path(__file__).read_bytes())
-    write_json(out/(q['mode']+'-input-ref.json'), reference(path))
+    write_json(out/(execution_tag+'-input-ref.json'), reference(path))
     technical = read(read_json(root/'technical-complete.json')['result_ref'])
     assert technical['current_runtime'] == runtime_identity()
     cp = technical['after_checkpoint']
@@ -58,7 +67,7 @@ def main(path):
                 UnexpectedPythonProcessError=module.UnexpectedPythonProcessError)
         return module
     def context(function, request, tag=None):
-        tag = tag or function
+        tag = execution_tag+'-'+(tag or function)
         write_json(out/(tag+'-request.json'), request)
         config = deepcopy(template)
         config['purpose'] = 'engineering_fixture'
@@ -137,7 +146,11 @@ def main(path):
         else:
             from qualify_saved_n_read_inputs import qualify
             proof = qualify(context, store, ledger, q, out/'saved-N-input-regression')
-        write_json(out/'saved-N-input-regression-ref.json', dict(result_ref=proof))
+        regression_receipt = out/'saved-N-input-regression-ref.json'
+        if regression_receipt.exists():
+            assert read_json(regression_receipt) == dict(result_ref=proof)
+        else:
+            write_json(regression_receipt, dict(result_ref=proof))
         first_job = read(next(iter(frozen['cells'][0]['pool_inventory']['jobs'].values())))
         cache_root = fixture_output_root(first_job['request']['account_cache'])
         assert cache_root.is_relative_to(root)
@@ -145,11 +158,14 @@ def main(path):
         original = read(q['production_preparation_ref'])
         original_cells = {row['item']:row for row in original['cells']}
         copies, missing = [], []
-        production_cache = RunStore(q['account_cache'])
+        production_cache = account_input(q['account_cache'])
+        source_paths = [Path(q['production_saved_M_root'])/c['item']/'campaign/_accounts' for c in frozen['cells']]
+        source_before = {str(p):p.exists() for p in [production_cache.root, *source_paths]}
+        assert not any(hasattr(production_cache, method) for method in ('freeze','save_account','copy_account_from'))
         for cell in frozen['cells']:
             old = original_cells[cell['item']]
             assert old['native'] == cell['native'] and old['true_Base'] == cell['true_Base']
-            source = RunStore(Path(q['production_saved_M_root'])/cell['item']/'campaign/_accounts')
+            source = account_input(Path(q['production_saved_M_root'])/cell['item']/'campaign/_accounts')
             for aid, row in {r['account_id']:r for r in {**old['native'], **old['true_Base']}.values()}.items():
                 origin = next((s for s in (source, production_cache)
                     if (s.root/'accounts'/aid/'manifest.json').is_file()), None)
@@ -163,18 +179,30 @@ def main(path):
                 assert set(books) == set(q['account_tables']) and manifest['audit']['status'] == 'passed'
                 copies.append(dict(item=cell['item'], account_id=aid,
                     manifest_ref=reference(cache_root/'accounts'/aid/'manifest.json')))
-        write_json(out/'private-cache-inputs.json', dict(financial_replays=0, copies=copies,
+        cache_proof = out/(execution_tag+'-private-cache-inputs.json')
+        write_json(cache_proof, dict(financial_replays=0, copies=copies,
             original_NI_not_yet_calculated=missing, new_compute_only_in_isolated_fixture=True))
+        assert source_before == {str(p):p.exists() for p in [production_cache.root, *source_paths]}
+        if q.get('prior_cache_input_payload_ref'):
+            assert read(q['prior_cache_input_payload_ref']) == read_json(cache_proof)
+        write_json(out/(execution_tag+'-readonly-input-proof.json'), dict(status='passed_read_only_input_recovery',
+            all_cache_input_fields_exact=True, prior_payload_ref=q.get('prior_cache_input_payload_ref'),
+            current_payload_ref=reference(cache_proof), source_path_existence_unchanged=source_before,
+            source_objects_have_no_write_methods=True, production_input_directory_creations=0,
+            retained_failed_prelude_ref=q.get('input_reader_isolation_STOP_ref')))
         records, failures, calculated, began = [], [], set(), time.perf_counter()
         pure = read(frozen['Pure_ref'])
         utility = ctx.module('utility')
         mn = out/'M-N'
-        mn.mkdir()
+        mn.mkdir(exist_ok=resume)
+        if resume:
+            assert not any((mn/c['item']/'campaign/adaptive_etf_rotation/items'/c['item']/'result.json').exists()
+                           for c in frozen['cells']), 'resume-before-accounts cannot replay a successful M'
         numeric = period_aer._original_numeric(ctx)
         for cell in frozen['cells']:
             item = cell['item']
             folder = mn/item
-            folder.mkdir()
+            folder.mkdir(exist_ok=resume)
             check_guard()
             with Snapshot.reuse_scope():
                 status, body, checkpoint = utility.point(ledger)
@@ -187,7 +215,10 @@ def main(path):
                 campaign = folder/'campaign'
                 tick = time.perf_counter()
                 with session.session_scope(ledger):
-                    runner.run_campaign(prepared['adapter'], campaign, feasibility=read(cell['feasibility_ref']), account_cache=cache_root)
+                    # The original gate compares the frozen cache string exactly.
+                    # Passing a Path is a distinct input, even at the same location.
+                    assert first_job['request']['account_cache'] == str(cache_root)
+                    runner.run_campaign(prepared['adapter'], campaign, feasibility=read(cell['feasibility_ref']), account_cache=str(cache_root))
                 write_json(folder/'M-clock.json', dict(wall_seconds=time.perf_counter()-tick, clock='M_machine', includes_Root_wait=False))
                 result_path = campaign/'adaptive_etf_rotation/items'/item/'result.json'
                 result = read_json(result_path)
