@@ -124,6 +124,102 @@ def extend_binding(previous_ref, next_ref, body, state, workspace):
             'append cannot alter or remove a previously frozen comparison/job')
 
 
+def transition_cohort_binding(previous_ref, next_ref, body, state, workspace, transition_ref):
+    """Switch an idle completed cohort without deleting its binding or clocks.
+
+    A new calendar is a distinct execution comparability group, not a new
+    economic model. Every other field of its actual mechanical contract must
+    match a previously admitted native model. Other model changes remain STOP.
+    """
+    from .batch_policy import current_policy_ref
+    policy_ref = current_policy_ref()
+    require(policy_ref is not None, 'cohort transition requires the authorized Root batch scope')
+    proof = _read(transition_ref, workspace)
+    require(proof.get('schema') == 'native_provider_cohort_transition_v1'
+            and proof.get('author') == '/root' and proof.get('policy_ref') == policy_ref
+            and proof.get('previous_binding_ref') == previous_ref
+            and proof.get('next_binding_ref') == next_ref and previous_ref != next_ref,
+            'cohort transition is unbound or unauthorized')
+    require(not state.get('lease') and not state.get('pending') and not body.get('pending')
+            and not any(row['status'] in ('planned', 'running', 'retryable') for row in state['trials'].values()),
+            'cohort transition requires idle central execution')
+    require(proof['Source_version'] == state['active_version'] and proof['run_id'] == body['run_id']
+            and proof['started_at'] == body['started_at']
+            and proof['comparisons_sha256'] == canonical_hash(body['comparisons'])
+            and proof['deliveries_sha256'] == canonical_hash(body['deliveries']),
+            'cohort transition changed the retained task or its complete history')
+    old, old_pool, old_jobs = load_binding(previous_ref, workspace, lane=state['lane'])
+    new, pool, jobs = load_binding(next_ref, workspace, lane=state['lane'])
+    require(old_pool.envelope['gate_root'] == pool.envelope['gate_root']
+            and old_pool.envelope['output_root'] != pool.envelope['output_root']
+            and old['closure_group']['output_root'] != new['closure_group']['output_root'],
+            'cohort transition must preserve old gate and attempt namespaces')
+    for key in ('purpose', 'environment', 'max_workers'):
+        require(pool.core[key] == old_pool.core[key], 'cohort changed execution mechanics', field=key)
+    require(pool.core['runtime'] == state['versions'][state['active_version']]['runtime'],
+            'new cohort runtime is not the registered Source runtime')
+    terminal = {row['comparison_id'] for row in body['deliveries'] if row.get('comparison_id') and
+                (row['status'] == 'blocked' or row.get('economic_review_ref'))}
+    require(_read(proof['prior_terminal_comparisons_ref'], workspace) == sorted(terminal),
+            'retained terminal comparison inventory changed')
+    registered = {row['comparison_id'] for row in body['comparisons']}
+    require(set(old_jobs['comparisons']).intersection(registered) <= terminal,
+            'finish the old cohort economic reviews before transition')
+    old_groups = [*old_pool.envelope['groups'].values(), old['closure_group']]
+    for group in old_groups:
+        gate = old_pool.gate.check(group['lane'], group['comparable_key'])
+        require(gate['pending_count'] == 0, 'old cohort has an unclosed reservation')
+    require(not set(jobs['comparisons']).intersection(registered),
+            'a new cohort cannot replay a registered or successful comparison')
+    financial = _read(proof['financial_source_check_ref'], workspace)
+    require(financial['count'] == len(financial['files']) == 38, 'financial source inventory changed')
+    for row in financial['files']:
+        require(file_hash(row['path']) == row['baseline_sha256'], 'financial source SHA changed', path=row['path'])
+    prepared = _read(proof['preparation_ref'], workspace)
+    require(prepared['schema'] == 'native_AER_batch_preparation_v1' and prepared['status'] == 'passed'
+            and prepared['runtime'] == pool.core['runtime'] and prepared['environment'] == pool.core['environment']
+            and 0 < len(prepared['cells']) <= 10 and prepared['financial_calls'] == 0,
+            'cohort lacks actual frozen preparation')
+    require(set(jobs['comparisons']) == {row['comparison_id'] for row in prepared['cells']}
+            and prepared['execution_contracts'] == pool.core['approved_models'],
+            'new cohort jobs/models differ from actual preparation')
+    def financial_mechanics(model):
+        require(model['lane'] == state['lane'], 'cohort changed lane')
+        contract = model['execution_contract']
+        require(type(contract['calendar_length']) is int and contract['calendar_length'] > 1,
+                'cohort calendar is absent')
+        return {key:value for key, value in contract.items() if key != 'calendar_length'}
+    originals = {canonical_hash(financial_mechanics(model)) for model in old_pool.core['approved_models'].values()}
+    old_keys = {group['comparable_key'] for group in old_groups}
+    for key, model in pool.core['approved_models'].items():
+        require(canonical_hash(financial_mechanics(model)) in originals,
+                'cohort altered more than calendar length; separate model admission required')
+        group = pool.envelope['groups'][key]
+        require(group['comparable_key'] not in old_keys,
+                'distinct cohort must not overwrite an original execution group')
+    from .provider_pool import _json_ref, _validate_job
+    for cell in prepared['cells']:
+        comparison = jobs['comparisons'][cell['comparison_id']]
+        require(comparison == cell['pool_inventory'], 'cohort comparison inventory changed')
+        expected = {value['account_id']:value['identity'] for value in cell['native'].values()}
+        actual = {}
+        for job_ref in comparison['jobs'].values():
+            job = _json_ref(job_ref)
+            require(job['request']['window'] == prepared['window']
+                    and job['computation_mode'] == 'native', 'cohort job changed window or identity mode')
+            _validate_job(job, pool.core, pool.envelope['authorizations'][job['model_key']], rehash_inputs=True)
+            for scenario in job['scenarios']:
+                identity = scenario['expected_identity']
+                aid = canonical_hash(identity)
+                require(aid not in actual, 'cohort repeats a native account')
+                actual[aid] = identity
+        require(actual == expected, 'cohort native jobs changed complete NI')
+    return dict(previous_binding_ref=previous_ref, next_binding_ref=next_ref,
+        transition_evidence_ref=transition_ref, retained_completed_and_unsubmitted_inventory_ref=old['jobs_ref'],
+        prior_terminal_comparisons_ref=proof['prior_terminal_comparisons_ref'],
+        cohort=prepared['cohort'], closed_old_comparisons=len(terminal.intersection(old_jobs['comparisons'])))
+
+
 def require_binding(body, mandate, workspace, *, dispatch=False):
     ref = body.get('provider_execution_ref')
     required = (mandate.get('efficiency_policy', {}).get('require_provider_pool', False) or
@@ -235,9 +331,21 @@ def _unsubmitted_repair(ref, link, spec, body, workspace, previous_ref, next_ref
 
 
 def _carried_comparison(body, comparison_id):
-    return any(comparison_id in r.get('completed_carry_refs', {}) and
+    carried = any(comparison_id in r.get('completed_carry_refs', {}) and
                r['next_binding_ref'] == body.get('provider_execution_ref')
                for r in body.get('provider_execution_repairs', []))
+    if carried:
+        return True
+    known = [body.get('provider_execution_ref'), *body.get('provider_execution_history', [])]
+    for transition in body.get('provider_execution_cohort_transitions', []):
+        if transition['next_binding_ref'] in known:
+            # Immutable NAS request evidence; no replacement task/history list.
+            from .contracts import verify_ref
+            reference = transition['prior_terminal_comparisons_ref']
+            original = json.loads(verify_ref(reference, Path.cwd()).read_bytes())
+            if comparison_id in original:
+                return True
+    return False
 
 
 def repair_binding(previous_ref, next_ref, body, state, workspace, repair_ref):
@@ -540,6 +648,10 @@ def start_delivery(body, mandate, workspace, spec):
 
 
 def finish_delivery(body, mandate, workspace, spec, *, correct, evidence_refs):
+    if _carried_comparison(body, spec['comparison_id']):
+        # Its original clock and acceptance already exist. The delivery API
+        # still freshly verifies every account/review before reaching here.
+        return
     context = require_binding(body, mandate, workspace)
     if context is None:
         return

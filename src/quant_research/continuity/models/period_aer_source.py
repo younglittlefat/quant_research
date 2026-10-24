@@ -483,7 +483,9 @@ def prepare_cell(ctx, ledger, status, body, pure, item, selector_ref, *, runtime
     assert type(adapter).__name__ == 'PeriodAER' and adapter.item_id == item
     assert adapter.audit.__func__ is ActualDailyETF.audit
     assert adapter.specs[0].to_dict() == request['experiment']
-    assert json_value(adapter.account_jobs) == oracle['account_jobs'] and len(adapter.sessions) == 242
+    from ..batch_policy import collecting_is_record_only
+    expected_sessions = oracle['sessions'] if collecting_is_record_only() and 'sessions' in oracle else 242
+    assert json_value(adapter.account_jobs) == oracle['account_jobs'] and len(adapter.sessions) == expected_sessions
     assert adapter.role_names == oracle['role_names'] and adapter.target_directions == oracle['target_directions']
     inner = prepared['_original_benchmark_dependency_receipt']
     expected_receipt = oracle['dependency_receipt']

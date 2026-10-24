@@ -355,7 +355,7 @@ def factor_account_inventories(ledger, *, evidence_ref):
 
 def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=False, round_scope=None,
                     linked_active_run_id=None, authorization_ref=None, provider_execution_ref=None,
-                    provider_execution_repair_ref=None):
+                    provider_execution_repair_ref=None, provider_execution_cohort_ref=None):
     runtime = verify_workspace_runtime(ledger.workspace)
     state = ledger.status()['state']
     require(scope in ('research', 'historical_supplement', 'historical_diagnostic', 'engineering_fixture'), 'unknown task scope')
@@ -364,6 +364,8 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
     require(not state['lease'], 'another execution holds the lane; inspect handoff before task preparation')
     require(provider_execution_repair_ref is None or (resume and provider_execution_ref is not None),
             'provider repair requires an explicit same-task resume and repaired binding')
+    require(provider_execution_cohort_ref is None or (resume and provider_execution_ref is not None
+            and provider_execution_repair_ref is None), 'cohort transition needs one explicit same-task binding')
     if provider_execution_ref is not None:
         from .provider_binding import load_binding
         load_binding(provider_execution_ref, ledger.workspace, lane=state['lane'])
@@ -413,9 +415,13 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
             require(isinstance(round_scope, str) and round_scope.strip(), 'round scope must describe the question and end conditions')
             body['round_scope'] = round_scope
         if provider_execution_ref is not None:
-            from .provider_binding import extend_binding, repair_binding
+            from .provider_binding import extend_binding, repair_binding, transition_cohort_binding
             previous_ref = body.get('provider_execution_ref')
-            if provider_execution_repair_ref is None:
+            if provider_execution_cohort_ref is not None:
+                transitioned = transition_cohort_binding(previous_ref, provider_execution_ref, body, state,
+                                                         ledger.workspace, provider_execution_cohort_ref)
+                body.setdefault('provider_execution_cohort_transitions', []).append(transitioned)
+            elif provider_execution_repair_ref is None:
                 extend_binding(previous_ref, provider_execution_ref, body, state, ledger.workspace)
             else:
                 repaired = repair_binding(previous_ref, provider_execution_ref, body, state,
@@ -600,7 +606,8 @@ def require_session(ledger, state, *, payload=None, batch=False, publication=Fal
                 and state['rounds'].get(body['round_key']) == body['round_number'],
                 'research task round allocation missing or changed; continue the task')
     verify_ref(body['history_ref'], ledger.workspace)
-    if not publication:
+    from .batch_policy import flow_summary_required
+    if not publication and flow_summary_required(body['lane'], body['run_id']):
         summary = summarize(task_logs(body, path))
         alerts = efficiency_alerts(summary)
         streak = []
@@ -993,9 +1000,12 @@ def economic_review(ledger, *, trial_id=None, comparison_id=None, report_ref, an
 
 def record_delivery(ledger, *, item_id, classification, status, result_ref, trial_id=None, comparison_id=None, economic_review_ref=None):
     """Compatibility entry point; one item has the same identity and audit rules."""
-    return record_deliveries(ledger, deliveries=[dict(item_id=item_id, classification=classification,
+    entry = dict(item_id=item_id, classification=classification,
         status=status, result_ref=result_ref, trial_id=trial_id, comparison_id=comparison_id,
-        economic_review_ref=economic_review_ref)])[0]
+        economic_review_ref=economic_review_ref)
+    from .batch_policy import stage_M_delivery_proposal
+    staged = stage_M_delivery_proposal(ledger, entry)
+    return staged if staged is not None else record_deliveries(ledger, deliveries=[entry])[0]
 
 
 @_workload_operation

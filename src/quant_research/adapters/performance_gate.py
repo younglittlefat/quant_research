@@ -296,8 +296,12 @@ class PerformanceGate:
             if record_only and state['baseline'] is None:
                 record_flow('first_five_collecting', lane=lane, comparable_key=comparable_key,
                             task_id=task_id, cell_id=cell_id)
-            if len(state['pending']) >= max_inflight:
+            pending_limit = 10 if record_only and state['stage'] == 'research_delivery' else max_inflight
+            if len(state['pending']) >= pending_limit:
                 raise DispatchBlocked('inflight bound reached; existing observations are not zero-duration results')
+            if pending_limit != max_inflight:
+                record_flow('delivery_waiting_for_batch_review', lane=lane, comparable_key=comparable_key,
+                            task_id=task_id, pending_limit=pending_limit, sole_central_writer='/root')
             _require(task_id not in snapshot['_finished'] and task_id not in state['pending'], 'task attempt already recorded')
             _require(cell_id not in snapshot['_accepted'] and all(p['cell_id'] != cell_id for p in state['pending'].values()),
                      'cell already successful or inflight; do not replay it')

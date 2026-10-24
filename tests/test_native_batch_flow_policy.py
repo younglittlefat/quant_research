@@ -77,3 +77,50 @@ def test_runtime_drift_and_invalid_evidence_still_stop_whole_group(tmp_path):
         assert current['block']['reason'] == 'entry_version_drift'
         assert current['retained_speed_blocks'][0]['reason'] == 'two_slow_windows'
         assert gate.check(LANE, KEY)['allowed'] is False
+
+
+def test_batch_delivery_waits_for_ten_reviews_without_allowing_more_compute(tmp_path, monkeypatch):
+    import test_performance_gate as helpers
+    monkeypatch.setattr(helpers, 'STAGE', 'research_delivery')
+    gate = group(tmp_path, concurrency=1)
+    with authorized_batch(policy(tmp_path), tmp_path/'flow'):
+        pending = [start(gate, 'delivery-'+str(i)) for i in range(10)]
+        with pytest.raises(DispatchBlocked, match='inflight bound'):
+            start(gate, 'eleventh')
+        assert state(gate)['max_inflight'] == 1
+        for reservation in pending:
+            finish(tmp_path, gate, reservation)
+    assert state(gate)['successful_cells'] == 10
+
+
+def test_deferred_M_rows_are_uncommitted_requests_and_cannot_silently_change(tmp_path):
+    from quant_research.continuity import session
+    from quant_research.continuity.batch_policy import load_M_delivery_proposals
+    from quant_research.core.experiment import EvidenceError
+    class NoCentralAccess:
+        central_lane = 'adaptive_etf_rotation'
+        def status(self):
+            raise AssertionError('staging must not read or write central state')
+    frozen_policy = policy(tmp_path)
+    row = dict(item_id='campaign:fixture:item', comparison_id='campaign:fixture:item',
+               classification='inherited', status='completed',
+               result_ref=dict(path=str(tmp_path/'unaccepted-result.json'), sha256='a'*64))
+    with authorized_batch(frozen_policy, tmp_path/'flow', defer_M_deliveries=True,
+                          lane='adaptive_etf_rotation'):
+        assert session.record_delivery(NoCentralAccess(), **row) == row
+        assert session.record_delivery(NoCentralAccess(), **row) == row
+        assert load_M_delivery_proposals(tmp_path/'flow', lane='adaptive_etf_rotation',
+                                         policy_ref=frozen_policy) == [row]
+        with pytest.raises(EvidenceError, match='proposal changed'):
+            session.record_delivery(NoCentralAccess(), **{**row, 'status':'blocked'})
+
+
+def test_invalid_saved_observation_never_becomes_a_record_only_stop(tmp_path):
+    gate = group(tmp_path, baseline=True)
+    with authorized_batch(policy(tmp_path), tmp_path/'flow'):
+        reservation = start(gate, 'bad-evidence')
+        wrong = evidence(tmp_path, 'wrong-evidence', dict(not_a_reserved_observation=True))
+        with pytest.raises(PerformanceGateError, match='saved observation'):
+            gate.observe(reservation, status='completed', wall_seconds=1., correctness_passed=True,
+                         observation_complete=True, evidence_ref=wrong)
+        assert gate.check(LANE, KEY)['allowed'] is False

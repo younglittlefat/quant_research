@@ -18,7 +18,7 @@ AUTHORIZATION = 'user_20261024_native_batch10'
 
 
 @contextmanager
-def authorized_batch(policy_ref, observation_root):
+def authorized_batch(policy_ref, observation_root, *, defer_M_deliveries=False, lane=None):
     policy = json.loads(pinned(policy_ref).read_bytes())
     require(policy.get('schema') == 'native_batch_flow_authorization_v1'
             and policy.get('authorization') == AUTHORIZATION
@@ -31,7 +31,10 @@ def authorized_batch(policy_ref, observation_root):
             and policy.get('batch_signature') is True, 'batch gate classification changed')
     root = nas_output(observation_root)
     root.mkdir(parents=True, exist_ok=True)
-    token = _scope.set(dict(policy_ref=policy_ref, root=root, owner_pid=os.getpid()))
+    require(type(defer_M_deliveries) is bool and (not defer_M_deliveries or lane),
+            'deferred M proposals require an explicit lane')
+    token = _scope.set(dict(policy_ref=policy_ref, root=root, owner_pid=os.getpid(),
+                           defer_M_deliveries=defer_M_deliveries, lane=lane))
     try:
         yield policy
     finally:
@@ -59,3 +62,63 @@ def speed_only(reason):
 
 def collecting_is_record_only():
     return _scope.get() is not None
+
+
+def current_policy_ref():
+    scope = _scope.get()
+    return dict(scope['policy_ref']) if scope else None
+
+
+def flow_summary_required(lane, run_id):
+    """Only record-only flow diagnostics are shared; no financial state cache."""
+    scope = _scope.get()
+    if scope is None:
+        return True
+    key = (lane, run_id)
+    checked = scope.setdefault('flow_summary_checked', set())
+    if key in checked:
+        return False
+    checked.add(key)
+    return True
+
+
+def stage_M_delivery_proposal(ledger, entry):
+    """Durable uncommitted input for the original API; never research progress."""
+    scope = _scope.get()
+    if scope is None or not scope['defer_M_deliveries']:
+        return None
+    from ..adapters.storage import read_json, write_json
+    from ..core.experiment import canonical_hash
+    require(scope['owner_pid'] == os.getpid(), 'only Root can stage an M request')
+    lane = getattr(ledger, 'central_lane', None)
+    lane = lane or ledger.status()['state']['lane']
+    require(lane == scope['lane'] and entry.get('comparison_id')
+            and entry.get('economic_review_ref') is None,
+            'only raw M delivery requests of this batch lane may be deferred')
+    root = scope['root']/'uncommitted-M-delivery-proposals'
+    root.mkdir(exist_ok=True)
+    path = root/(canonical_hash(entry['item_id'])+'.json')
+    row = {key:value for key, value in entry.items() if value is not None}
+    proposal = dict(schema='native_uncommitted_M_delivery_proposal_v1',
+        lane=lane, policy_ref=scope['policy_ref'], accepted_by_central=False, entry=row)
+    if path.exists():
+        require(read_json(path) == proposal, 'saved M delivery proposal changed')
+    else:
+        require(len(list(root.glob('*.json'))) < 10, 'M proposal batch exceeds ten cells')
+        write_json(path, proposal)
+    return row
+
+
+def load_M_delivery_proposals(observation_root, *, lane, policy_ref):
+    from ..adapters.storage import read_json
+    root = nas_output(observation_root)/'uncommitted-M-delivery-proposals'
+    rows = []
+    for path in sorted(root.glob('*.json')):
+        value = read_json(path)
+        require(value['schema'] == 'native_uncommitted_M_delivery_proposal_v1'
+                and value['accepted_by_central'] is False and value['lane'] == lane
+                and value['policy_ref'] == policy_ref, 'deferred proposal lineage changed')
+        rows.append(value['entry'])
+    require(len(rows) <= 10 and len({row['item_id'] for row in rows}) == len(rows),
+            'duplicate or oversized deferred batch')
+    return rows

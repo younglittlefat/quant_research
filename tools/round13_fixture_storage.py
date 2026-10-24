@@ -8,6 +8,7 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import shutil
 from types import SimpleNamespace
 
 from quant_research.adapters.central import CentralStore, check
@@ -141,16 +142,34 @@ class NASFixtureStore(CentralStore):
         prepare_parquet_runtime()
         root = fixture_output_root(root)
         check(canonical_hash(body) == revision, 'fixture session revision changed')
+        root.mkdir(parents=True, exist_ok=True)
         super().__init__(archive_root=root)
         self.fixture_output_root = root
         self._production = production or ReadOnlyProduction()
         self.measurements = self._production.measurements
-        self.body, self.revision = deepcopy(body), revision
+        self.body = deepcopy(body)
+        original_timing = Path(body['timing_path']).resolve()
+        if not original_timing.is_relative_to(root):
+            destination = root/'fixture-task-clock.jsonl'
+            check(not destination.exists(), 'fixture clock destination exists')
+            shutil.copyfile(original_timing, destination)
+            check(file_hash(original_timing) == file_hash(destination), 'fixture clock copy differs')
+            self.body['timing_path'] = str(destination)
+        self.body['report_directory'] = str(root/'reports'/body['run_id'])
+        check(Path(self.body['timing_path']).resolve().is_relative_to(root)
+              and Path(self.body['report_directory']).resolve().is_relative_to(root),
+              'all mutable fixture task outputs must stay inside its NAS root')
+        self.revision = canonical_hash(self.body)
+        (root/'fixture-output-paths.json').write_text(json.dumps(dict(
+            schema='round13_structural_fixture_output_binding_v1', original_session_revision=revision,
+            fixture_session_revision=self.revision, original_timing_path=str(original_timing),
+            fixture_timing_path=self.body['timing_path'], fixture_report_root=self.body['report_directory'],
+            production_paths_read_only=True), ensure_ascii=False, indent=2), encoding='utf-8')
         self.business_write_barriers = []
         self._objects = {}
         self.projection_path = root/'session/session.json'
         self.projection_path.parent.mkdir(parents=True)
-        self.projection_path.write_text(json.dumps(dict(record=body, revision=revision),
+        self.projection_path.write_text(json.dumps(dict(record=self.body, revision=self.revision),
             ensure_ascii=False, allow_nan=False), encoding='utf-8')
 
     def connection(self):
@@ -192,6 +211,9 @@ class NASFixtureStore(CentralStore):
         self._production = production or ReadOnlyProduction()
         self.measurements = self._production.measurements
         self.body, self.revision = saved['record'], saved['revision']
+        check(Path(self.body['timing_path']).resolve().is_relative_to(root)
+              and Path(self.body['report_directory']).resolve().is_relative_to(root),
+              'unsafe historical fixture output paths: retain read-only; create a structurally isolated fixture')
         self.business_write_barriers, self._objects = [], {}
         catalog = root/'catalog.jsonl'
         if catalog.exists():

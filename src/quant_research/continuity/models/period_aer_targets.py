@@ -40,9 +40,13 @@ def prepare_targets(ctx, request):
     out = nas_output(request['output_root'])
     require(not out.exists(), 'preserve the existing source attempt; no automatic replay')
     out.mkdir(parents=True)
+    (out/'executed-source-stage.py').write_bytes(Path(__file__).read_bytes())
     guard = ctx.module('guard')
     guard.configure_inspected_receipt(request['guard_receipt_ref'])
-    guard.no_financial_process()
+    from quant_research.continuity.process_guard import wait_for_original_guard
+    def check_guard():
+        return wait_for_original_guard(guard, out/'external-guard-STOPs')
+    check_guard()
 
     def read(ref):
         return read_json(verify_ref(ref, workspace))
@@ -160,7 +164,7 @@ def prepare_targets(ctx, request):
     try:
         with Snapshot.reuse_scope(), patch.object(runner, 'execute_account', deny), patch.object(runner, 'run_campaign', deny):
             for pid in sorted(selected, key=lambda key: (providers['providers'][key]['local_entrypoint']['sha256'], key)):
-                guard.no_financial_process()
+                check_guard()
                 row = providers['providers'][pid]
                 tick = time.perf_counter()
                 captured = Counter()
@@ -234,7 +238,7 @@ def prepare_targets(ctx, request):
             if name in sys.modules and sys.modules[name] is not module:
                 sys.modules[name] = module
     write_json(out/'resolved-inputs.json', dict(resolved=resolved, substitutions=substituted))
-    guard.no_financial_process()
+    check_guard()
     result = dict(schema='AER_batch_source_generation_v1', status='source_generated_pending_admission',
         author='/root', cohort=cohort, window=window,
         items=items, providers=results, request_ref=ctx.stage['request_ref'], module_ref=ctx.stage_ref,
