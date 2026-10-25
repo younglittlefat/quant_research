@@ -117,8 +117,17 @@ def main(request_path):
     save(root/'projection-request.json', q)
     save(root/'executed-projection-owner.py.json', dict(code_ref=ref(__file__), central_writes=0))
     end = datetime.fromtimestamp((owner_root/'batch-closed.json').stat().st_mtime, timezone.utc)
-    whole = (end-begin).total_seconds()
-    assert whole > 0
+    observed_wall = (end-begin).total_seconds()
+    assert observed_wall > 0
+    monotonic_begin = initial.get('monotonic_start_seconds')
+    monotonic_end = completed.get('monotonic_finished_seconds')
+    if monotonic_begin is not None and monotonic_end is not None:
+        whole = monotonic_end-monotonic_begin
+        assert whole > 0
+        whole_clock_basis = 'Same-host QueryPerformanceCounter across owner processes'
+    else:
+        whole = observed_wall if q.get('whole_clock_valid', True) else None
+        whole_clock_basis = 'Creation-to-NAS-mtime wall clock; unresolved clock discontinuity' if whole is None else 'Creation-to-NAS-mtime wall clock'
     preparation_stages = load(q['preparation_clocks_ref'])
     public_stages = load(owner_root/'stage-clocks.json')
     per_cell = []
@@ -142,14 +151,14 @@ def main(request_path):
     phases = dict(schema='Root_native_batch_stage_clocks_v1', batch=q['batch'],
         attempted_cells=len(records)+len(failures), machine_closed_cells=len(cells), blocked_cells=len(failures),
         begin=begin.isoformat(), end=end.isoformat(), whole_batch_seconds=whole,
-        clock_method='Owner creation through actual batch-closed file mtime; stage clocks from original saved observations',
+        clock_method=whole_clock_basis, observed_wall_seconds=observed_wall,
         seconds=seconds, preparation_stages=preparation_stages, PUBLIC_stages=public_stages, per_cell=per_cell,
         archive_ref=public['archive_ref'], incomplete_clock_components=q['incomplete_clock_components'],
         supplementary_segment_clocks=q.get('supplementary_segment_clocks', []),
         external_load='Other projects coexist; no process inventory or degradation inference',
         normal_single_cell_whole_times='Not measured individually in a shared batch',
         same_input_AB_claim=False, no_lane_ETA_extrapolation=True,
-        closed_per_hour_measured=len(cells)*3600/whole)
+        closed_per_hour_measured=None if whole is None else len(cells)*3600/whole)
     timing_ref = save(root/'phase-clocks.json', phases)
     new_global = status['confirmed']+len(cells)
     new_aer = status['lanes']['AER']['closed']+len(cells)
@@ -222,7 +231,7 @@ def main(request_path):
     status['last_batch'] = dict(id=q['batch'], cells=len(records)+len(failures), closed=len(cells), blocked=len(failures),
         seconds=dict(preparation=seconds['preparation'], M=seconds['M'], N=seconds['N'], PUBLIC=seconds['PUBLIC'],
             closure=seconds['native_closure'], M_N_other=seconds['M_N_other'], whole_batch=whole),
-        whole_timing_complete=True, phase_timing_complete=not bool(q['incomplete_clock_components']),
+        whole_timing_complete=whole is not None, phase_timing_complete=not bool(q['incomplete_clock_components']),
         timing_ref=timing_ref, report=report_path)
     encoded = json.dumps(status, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
     assert len(encoded) < 10000, len(encoded)

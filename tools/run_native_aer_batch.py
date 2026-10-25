@@ -402,7 +402,7 @@ def main(path):
     from quant_research.core.experiment import canonical_hash
     q = read_json(path)
     assert q['author'] == '/root' and q['schema'] == 'Root_native_AER_batch_owner_v1'
-    assert q['mode'] in ('prepare_compute', 'resume_compute', 'saved_N_only', 'technical_continue', 'recover_saved', 'publish', 'restore_binding')
+    assert q['mode'] in ('prepare_compute', 'resume_compute', 'saved_N_only', 'resume_original_M', 'technical_continue', 'recover_saved', 'publish', 'restore_binding')
     assert q['maximum_cells'] == 10 and q['subagents'] == 0 and q['max_workers'] == 3
     boundary = check_code_boundary(q['code_boundary_policy_ref'], Path.cwd())
     import_preflight=preload_original_aer(read(q['code_boundary_policy_ref'])['financial_source_check_ref'])
@@ -467,6 +467,44 @@ def main(path):
         guard.no_financial_process()
         identity = dict(code_identity=runner.code_identity(), runtime_identity=runtime_identity(), environment_identity=environment_identity())
         identity_ref = save(q['mode']+'-identity.json', identity)
+        if q['mode']=='resume_original_M':
+            # Compose the existing retained-path M and existing saved-N owner;
+            # never duplicate their financial or Source implementation here.
+            assert not subprocess.check_output(['git','status','--porcelain'], text=True).strip()
+            import resume_native_aer_original_m as original_M
+            request_ref=q['original_M_recovery_request_ref']
+            request=read(request_ref)
+            assert request['maximum_cells']==1 and request['max_workers']==3 and request['subagents']==0
+            assert request['policy_ref']==q['policy_ref'] and request['external_process_policy_ref']==q['external_process_policy_ref']
+            assert request['compute_observation_root']==str(root/'flow') and not request.get('prewrite_only')
+            adoption=read(q['finite_representative_production_adoption_ref'])
+            assert adoption['status']=='passed_actual_finite_representative_production_adoption'
+            assert adoption['actual_runtime']==identity['runtime_identity'] and adoption['Source']==request['expected_Source']
+            tick=time.perf_counter()
+            original_M.main(pinned(request_ref))
+            result_ref=reference(Path(request['output_root'])/'result.json')
+            result=read(result_ref)
+            assert result['status']=='passed_retained_original_M_recovery' and result['item']==request['item']
+            stages.append(dict(stage='original-M-resumption',seconds=time.perf_counter()-tick))
+            clock=Path(result['M_result_ref']['path']).parents[4]/'M-clock.json'
+            if not clock.exists():
+                write_json(clock,dict(clock='M_machine',wall_seconds=result['original_M_machine_seconds'],
+                    includes_Root_wait=False,includes_interrupted_prefix=False,recovery_ref=result_ref))
+            n_request=deepcopy(q)
+            n_request.update(mode='saved_N_only',output_root=str(root/'saved-N-owner'),
+                resume_preparation_ref=request['preparation_ref'],financial_calls_authorized=False,
+                retained_successful_M_refs={request['item']:result['M_result_ref']},
+                compute_observation_root=request['compute_observation_root'])
+            n_request.pop('original_M_recovery_request_ref')
+            n_ref=save('saved-N-owner-request.json',n_request)
+            tick=time.perf_counter()
+            main(pinned(n_ref))
+            stages.append(dict(stage='saved-N-owner',seconds=time.perf_counter()-tick))
+            pending=read_json(Path(n_request['output_root'])/'awaiting-Root-review.json')
+            write_json(root/'stage-clocks.json',stages)
+            save('awaiting-Root-review.json',dict(**pending,original_M_recovery_ref=result_ref,
+                parent_owner_elapsed_seconds=time.perf_counter()-began))
+            return
         if q['mode']=='restore_binding':
             proof=read(q['fixture_binding_proof_ref'])
             assert proof['status']=='passed_original_v3_runtime_binding_and_readers'
@@ -546,6 +584,7 @@ def main(path):
                     prior_closure_index_ref=q['prior_closure_index_ref'], guard_receipt_ref=q['guard_receipt_ref'],
                     output_root=str(root/'native-closure')), 'native-closure-dispatch')
             save('batch-closed.json', dict(result=result, wall_seconds_this_owner=time.perf_counter()-began,
+                monotonic_finished_seconds=time.perf_counter(),
                 stages=stages, batch_tag=q['batch_tag']))
             return
         if q['mode'] == 'recover_saved':

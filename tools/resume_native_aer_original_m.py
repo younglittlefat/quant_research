@@ -12,8 +12,24 @@ from quant_research.continuity.cell_pipeline import reference
 from quant_research.continuity.cell_spec import nas_output
 from quant_research.continuity.stage_context import StageContext
 from quant_research.continuity.batch_policy import authorized_batch
-from quant_research.continuity.process_guard import wait_for_original_guard
-from run_native_aer_batch import read
+from run_native_aer_batch import read, removed_process_guard_scope, preload_original_aer, check_code_boundary
+
+
+def diagnosed_interruption(failure, q, cell):
+    """Accept the retained SQL diagnosis or a proved pre-comparison interruption."""
+    assert failure['item']==q['item'] and failure['delivery_comparison_id']==cell['comparison_id']
+    assert failure['automatic_retry'] is False
+    if 'Lost connection to MySQL server during query' in failure.get('traceback', ''):
+        return False
+    assert failure['schema']=='Root_original_M_owner_interruption_v1'
+    assert failure['status']=='STOP' and failure['stage']=='batch_M_before_comparison'
+    assert failure['completed_accounts_preserved'] is True and failure['owner_observed_absent'] is True
+    proof=read(failure['authoritative_readonly_ref'])
+    assert proof['author']=='/root' and proof['financial_calls']==proof['central_writes']==0
+    assert proof['Source']==q['expected_Source'] and proof['head']==q['expected_head']
+    assert proof['ledger_lease'] is None and proof['pending'] is None
+    assert proof['selected_comparisons']==proof['selected_deliveries']==[]
+    return True
 
 
 def main(path):
@@ -26,6 +42,8 @@ def main(path):
     q=read_json(path)
     assert q['schema']=='Root_retained_original_M_recovery_v1' and q['author']=='/root'
     assert q['automatic_retry'] is False and q['maximum_cells']==1 and q['max_workers']==3 and q['subagents']==0
+    check_code_boundary(q['code_boundary_policy_ref'],Path.cwd())
+    preload_original_aer(q['financial_source_check_ref'])
     out=nas_output(q['output_root'])
     assert not out.exists() and '\\tests\\' not in str(out).lower()
     out.mkdir(parents=True)
@@ -34,14 +52,14 @@ def main(path):
     frozen=read(q['preparation_ref'])
     cell=next(row for row in frozen['cells'] if row['item']==q['item'])
     failure=read(q['diagnosed_failure_ref'])
-    assert failure['item']==q['item'] and failure['delivery_comparison_id']==cell['comparison_id']
-    assert failure['automatic_retry'] is False and 'Lost connection to MySQL server during query' in failure['traceback']
+    interrupted=diagnosed_interruption(failure,q,cell)
     original_root=nas_output(q['saved_M_output_root'])/q['item']/'campaign'
     plan_path=original_root/'adaptive_etf_rotation/plan.json'
     assert read(frozen['Pure_ref']) and read(cell['plan_ref'])==read_json(plan_path)
     config=deepcopy(read(q['context_template_ref']))
     config['purpose']='research'
-    config['parameters'].update(account_cache=q['account_cache'],numeric_function_bounds=[20,114],account_tables=q['account_tables'])
+    config['parameters'].update(account_cache=q['account_cache'],
+        numeric_function_bounds=q.get('numeric_function_bounds',[20,114]),account_tables=q['account_tables'])
     config['dependencies']['selector']=dict(module_ref=q['selector_ref'],function='prepare')
     config['dependencies']['numeric']=dict(module_ref=q['numeric_ref'],function='numeric')
     stage=config['cells'][0]['stages'][0]
@@ -50,16 +68,8 @@ def main(path):
         function_ref=dict(module=period_aer_batch.__name__,function='compute_batch',stage_version=period_aer_batch.STAGE_VERSION))
     write_json(out/'context-spec.json',config)
     ctx=StageContext(config,config['cells'][0],stage)
-    original_module=StageContext.module
-    def guarded_module(context,name):
-        module=original_module(context,name)
-        if name=='guard':
-            return SimpleNamespace(configure_inspected_receipt=module.configure_inspected_receipt,
-                no_financial_process=lambda:wait_for_original_guard(module,out/'external-guard-STOPs'),
-                UnexpectedPythonProcessError=module.UnexpectedPythonProcessError)
-        return module
     began=time.perf_counter()
-    with patch.object(StageContext,'module',guarded_module),authorized_batch(q['policy_ref'],q['compute_observation_root'],
+    with removed_process_guard_scope(q['external_process_policy_ref']),authorized_batch(q['policy_ref'],q['compute_observation_root'],
         defer_M_deliveries=True,lane='adaptive_etf_rotation'),ctx.import_paths(stage.get('python_paths',())),read_evidence_operation():
         guard=ctx.module('guard')
         guard.configure_inspected_receipt(q['guard_receipt_ref'])
@@ -98,7 +108,29 @@ def main(path):
         plan_ref=reference(plan_path)
         registered=[row for row in body['campaigns'] if row['plan_ref']['sha256']==plan_ref['sha256']]
         assert len(registered)<=1 and (not registered or registered[0]['plan_ref']==dict(path=plan_ref['path'],sha256=plan_ref['sha256']))
-        write_json(out/'reconciled-central-registration.json',dict(status='passed_fresh_authoritative_read_after_query_timeout',
+        if interrupted:
+            # This branch cannot turn a submitted worker or an unknown account
+            # into a fresh job.  It only rejoins the unchanged original runner
+            # before its first comparison registration, at the registered path.
+            from quant_research.adapters.performance_gate import PerformanceGate
+            assert status['sha256']==q['expected_head']
+            binding=read(frozen['binding_ref']);profile=read(binding['profile_ref'])
+            inventory=read(binding['jobs_ref']);entry=inventory['comparisons'][cell['comparison_id']]
+            assert registered and not any(row['comparison_id']==cell['comparison_id'] for row in body['comparisons'])
+            assert not list((original_root/'_accounts/accounts').glob('*/manifest.json'))
+            gate=PerformanceGate(profile['gate_root'])
+            for job_ref in entry['jobs'].values():
+                job=read(job_ref);group=profile['groups'][job['model_key']]
+                folder=gate._folder(group['lane'],group['comparable_key'])
+                assert not read_json(folder/'state.json')['state']['pending'], 'drain the existing batch owner first'
+                worker_root=Path(profile['output_root'])/job['job_id']
+                assert not worker_root.exists(), 'submitted worker needs its original saved-resume protocol'
+            write_json(out/'pre-comparison-interruption-preflight.json',dict(status='passed',
+                registered_plan_ref=plan_ref,comparison_registered=False,worker_dispatches=0,
+                original_accounts_present=False,successful_accounts_not_recomputed=True))
+        write_json(out/'reconciled-central-registration.json',dict(status=(
+            'passed_fresh_authoritative_read_after_owner_interruption' if interrupted else
+            'passed_fresh_authoritative_read_after_query_timeout'),
             checkpoint=before,retained_plan_ref=plan_ref,campaign_registered=bool(registered),
             comparison_registered=any(row['comparison_id']==cell['comparison_id'] for row in body['comparisons']),
             original_query_failure_ref=q['diagnosed_failure_ref'],new_attempt_from_known_state=True,
@@ -107,6 +139,24 @@ def main(path):
         with Snapshot.reuse_scope():
             prepared=period_aer_source.prepare_cell(ctx,ledger,status,body,pure,q['item'],q['selector_ref'])
             assert prepared['native']==cell['native'] and prepared['base']==cell['true_Base']
+            if q.get('prewrite_only'):
+                write_json(out/'result.json',dict(status='passed_retained_original_M_write_barrier',
+                    item=q['item'],comparison_id=cell['comparison_id'],Source=state['active_version'],
+                    actual_runtime=runtime_identity(),original_campaign_root=str(original_root),
+                    registered_plan_ref=plan_ref,native=prepared['native'],true_Base=prepared['base'],
+                    financial_source_check_ref=q['financial_source_check_ref'],
+                    financial_calls=0,production_business_writes=0,automatic_retry=False,
+                    wall_seconds=time.perf_counter()-began))
+                return
+            if interrupted:
+                barrier=read(q['write_barrier_ref'])
+                assert barrier['status']=='passed_retained_original_M_write_barrier'
+                assert barrier['financial_calls']==barrier['production_business_writes']==0
+                assert barrier['item']==q['item'] and barrier['comparison_id']==cell['comparison_id']
+                assert barrier['Source']==state['active_version'] and barrier['actual_runtime']==runtime_identity()
+                assert barrier['original_campaign_root']==str(original_root) and barrier['registered_plan_ref']==plan_ref
+                assert barrier['native']==prepared['native'] and barrier['true_Base']==prepared['base']
+                assert barrier['financial_source_check_ref']==q['financial_source_check_ref']
             if q.get('full_original_runner_fixture_ref'):
                 proof=read(q['full_original_runner_fixture_ref'])
                 assert proof['status']=='passed_full_original_runner_N_PUBLIC_and_downstream'
