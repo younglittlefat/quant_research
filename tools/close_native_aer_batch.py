@@ -44,7 +44,7 @@ def main(request_path):
     pub_q = load(q['PUBLIC_owner_request_ref'])
     owner_root = Path(pub_q['output_root'])
     completed = load(owner_root/'batch-closed.json')
-    public_ref = ref(owner_root/'PUBLIC/result.json')
+    public_ref = ref(Path(pub_q.get('retained_PUBLIC_output_root',str(owner_root/'PUBLIC')))/'result.json')
     native_ref = ref(owner_root/'native-closure/result.json')
     public, native = load(public_ref), load(native_ref)
     assert public['status'] == 'passed' and public['scientific_promotion'] is False

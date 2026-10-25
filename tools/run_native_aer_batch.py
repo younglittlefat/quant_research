@@ -31,6 +31,16 @@ def read(ref):
     return read_json(pinned(ref))
 
 
+def preserve_exact_review_bytes(path, value, *, compact=False):
+    """The unchanged producer must reproduce every byte before reuse."""
+    from quant_research.adapters.storage import json_value
+    expected=json.dumps(json_value(value),ensure_ascii=False,sort_keys=True,
+        indent=None if compact else 2,separators=(',',':') if compact else None,
+        allow_nan=False).replace('\n',os.linesep).encode('utf-8')
+    path=Path(path)
+    assert path.is_file() and path.read_bytes()==expected, 'existing review differs from unchanged original producer'
+
+
 def removed_external_process_guard(policy_ref):
     """Apply the explicit user flow policy without inspecting other tasks."""
     policy = read(policy_ref)
@@ -577,10 +587,34 @@ def main(path):
             for key in ('engine_continuity_validation_ref', 'financial_source_check_ref'):
                 if q.get(key):
                     request[key] = q[key]
-            result, _ = call(period_aer_batch, 'publish_batch', request, 'PUBLIC-dispatch')
+            if q.get('retained_PUBLIC_spec_ref'):
+                # Resume the original frozen context so every accepted row and
+                # review identity remains exact. All business writes are denied.
+                from quant_research.continuity import delivery
+                config=read(q['retained_PUBLIC_spec_ref'])
+                stage=config['cells'][0]['stages'][0]
+                assert stage['module_ref']==reference(period_aer_batch.__file__)
+                assert stage['function_ref']==dict(module=period_aer_batch.__name__,
+                    function='publish_batch',stage_version=period_aer_batch.STAGE_VERSION)
+                request=read(stage['request_ref'])
+                for key in ('policy_ref','M_N_result_ref','Root_batch_review_authority_ref','guard_receipt_ref'):
+                    assert request[key]==q[key]
+                assert request['output_root']==q['retained_PUBLIC_output_root']
+                assert request['compute_observation_root']==q['compute_observation_root']
+                def no_new_business_rows(*args,**kwargs):
+                    raise AssertionError('saved PUBLIC recovery cannot register another business row')
+                ctx=StageContext(config,config['cells'][0],stage)
+                tick=time.perf_counter()
+                with patch.object(delivery,'write_json',preserve_exact_review_bytes), \
+                     patch.object(session,'record_deliveries',no_new_business_rows),read_evidence_operation():
+                    result=ctx.callable()(ctx,request)
+                stages.append(dict(stage='PUBLIC-dispatch',seconds=time.perf_counter()-tick))
+                write_json(root/'stage-clocks.json',stages)
+            else:
+                result, _ = call(period_aer_batch, 'publish_batch', request, 'PUBLIC-dispatch')
             if q.get('prior_closure_index_ref'):
                 call(period_aer_batch, 'verify_closed_batch', dict(author='/root',
-                    PUBLIC_ref=reference(root/'PUBLIC/result.json'), M_N_result_ref=q['M_N_result_ref'],
+                    PUBLIC_ref=reference(Path(request['output_root'])/'result.json'), M_N_result_ref=q['M_N_result_ref'],
                     prior_closure_index_ref=q['prior_closure_index_ref'], guard_receipt_ref=q['guard_receipt_ref'],
                     output_root=str(root/'native-closure')), 'native-closure-dispatch')
             save('batch-closed.json', dict(result=result, wall_seconds_this_owner=time.perf_counter()-began,
