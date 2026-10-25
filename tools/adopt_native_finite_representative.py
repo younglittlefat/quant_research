@@ -21,6 +21,8 @@ def main(input_path):
     from quant_research.continuity.representative import validate_delivery
     q = read_json(input_path)
     assert q['author'] == '/root' and q['maximum_new_accounts'] == 0
+    from run_native_aer_batch import preload_original_aer
+    preload_original_aer(q['financial_source_check_ref'])
     read = lambda ref: read_json(verify_ref(ref, Path.cwd()))
     out = nas_output(q['output_root'])
     assert '\\tests\\' not in str(out).lower() and not out.exists()
@@ -133,7 +135,9 @@ if __name__ == '__main__':
     p.add_argument('--input', required=True, type=Path)
     args = p.parse_args()
     try:
-        main(args.input)
+        from run_native_aer_batch import removed_process_guard_scope
+        with removed_process_guard_scope(read_json(args.input)['external_process_policy_ref']):
+            main(args.input)
     except BaseException:
         import traceback
         q = read_json(args.input)

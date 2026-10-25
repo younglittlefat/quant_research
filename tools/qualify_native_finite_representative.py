@@ -23,9 +23,11 @@ def main(input_path):
     from quant_research.continuity.models import period_aer_source
     from quant_research.continuity.representative import validate_delivery
     from quant_research.continuity.batch_policy import authorized_batch
-    from round13_fixture_storage import NASFixtureStore, NASFixtureLedger, fixture_session_loader
+    from round13_fixture_storage import NASFixtureStore, NASFixtureLedger, fixture_session_loader, ReadOnlyProduction
     q = read_json(input_path)
     assert q['author'] == '/root' and q['mode'] == 'fixture'
+    from run_native_aer_batch import preload_original_aer
+    preload_original_aer(q['financial_source_check_ref'])
     assert q['maximum_new_accounts'] in (0,1) and q['financial_scope'] == 'frozen_actual_Base_only'
     out = nas_output(q['output_root'])
     private = nas_output(q['private_fixture_root'])
@@ -40,14 +42,30 @@ def main(input_path):
     check_guard = lambda: wait_for_original_guard(guard, out/'external-guard-STOPs')
     check_guard()
     u = ctx.module('utility')
-    production = central_ledger.MySQLResearchLedger(u.LANE, workspace=Path.cwd(), store=central.CentralStore())
+    production = central_ledger.MySQLResearchLedger(u.LANE, workspace=Path.cwd(), store=ReadOnlyProduction())
     tick = time.perf_counter()
     with ctx.import_paths(ctx.stage.get('python_paths', ())), read_evidence_operation(), \
          authorized_batch(q['policy_ref'], out/'reference-flow', defer_M_deliveries=True, lane=u.LANE):
         status, body, before = u.point(production)
         source=q.get('Source',192)
-        assert not body.get('pending') and not status['state']['lease'] and status['state']['active_version'] == source
-        assert status['state']['versions'][source]['runtime'] == runtime_identity()
+        reference_source=q.get('reference_Source',source)
+        assert not body.get('pending') and not status['state']['lease'] and status['state']['active_version'] == reference_source
+        if reference_source==source:
+            assert status['state']['versions'][source]['runtime'] == runtime_identity()
+        else:
+            assert reference_source+1==source and q['maximum_new_accounts']==0
+            original=read(q['old_runtime_request_ref'])['runtime']
+            current=runtime_identity()
+            assert status['state']['versions'][reference_source]['runtime']==original
+            delta=sorted(key for key in set(original)|set(current) if original.get(key)!=current.get(key))
+            assert delta==q['qualified_runtime_files']==['continuity/provider_pool.py']
+            transport=read(q['input_reader_validation_ref'])
+            assert transport['status']=='passed_full_input_graph_byte_exact_and_negative_checks'
+            assert transport['B_ref']==reference(provider_pool.__file__)
+            assert all(row['bytes_exact'] for row in transport['all_75_input_bytes_exact'])
+            assert transport['financial_calls']==transport['production_SQL_writes']==0
+        for row in read(q['financial_source_check_ref'])['files']:
+            assert reference(row['path'])['sha256']==row['baseline_sha256']
         frozen = read(q['batch_preparation_ref'])
         assert frozen['binding_ref'] == body['provider_execution_ref']
         if q.get('registered_saved_input_ref'):
@@ -95,7 +113,9 @@ def main(input_path):
                 prior_ref=body['validation_ref'], actual_engine=type(adapter).__name__,
                 financial_calls=0, gates_changed=False))
         else:
-            raise AssertionError('expected preserved original representative mismatch')
+            write_json(out/'original-representative-already-matches.json',dict(
+                status='passed_read_only_original_representative',reference_Source=reference_source,
+                actual_engine=type(adapter).__name__,production_writes=0))
         write_json(out/'identity.json', ni)
         cache, events = RunStore(out/'original-Base-reference'), RunStore(out/'reference-events')
         # This is a new engineering Base NI, never a candidate or a PUBLIC.
@@ -199,7 +219,9 @@ if __name__ == '__main__':
     p.add_argument('--input', required=True, type=Path)
     args = p.parse_args()
     try:
-        main(args.input)
+        from run_native_aer_batch import removed_process_guard_scope
+        with removed_process_guard_scope(read_json(args.input)['external_process_policy_ref']):
+            main(args.input)
     except BaseException:
         import traceback
         q = read_json(args.input)

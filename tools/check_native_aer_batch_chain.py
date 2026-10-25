@@ -15,7 +15,7 @@ from quant_research.continuity.stage_context import StageContext
 from quant_research.continuity.batch_policy import authorized_batch
 from quant_research.continuity.process_guard import wait_for_original_guard
 from round13_fixture_storage import NASFixtureStore, NASFixtureLedger, fixture_output_root, fixture_session_loader, readonly_pool_factory
-from run_native_aer_batch import read
+from run_native_aer_batch import read, removed_external_process_guard, removed_process_guard_scope, preload_original_aer
 from read_native_aer_saved_n import read_saved_one
 
 
@@ -29,10 +29,15 @@ def restore_current_binding(q):
     from quant_research.core.experiment import canonical_hash
     root=fixture_output_root(q['fixture_root'])
     output=fixture_output_root(q['output_root'])
-    assert q['production_writes_authorized'] is False and output.is_relative_to(root) and not output.exists()
-    output.mkdir()
-    (output/'executed-Root-common-binding-fixture.py').write_bytes(Path(__file__).read_bytes())
-    (output/'executed-common-owner.py').write_bytes(Path(__import__('run_native_aer_batch').__file__).read_bytes())
+    resume=bool(q.get('retained_gate_phase_ref'))
+    assert q['production_writes_authorized'] is False and output.is_relative_to(root) and output.exists() is resume
+    output.mkdir(exist_ok=resume)
+    tag=q.get('retained_tail_tag','retained-gate-tail')
+    assert len(tag)<64 and tag.replace('-','').isalnum()
+    prefix=tag+'-' if resume else ''
+    assert not (output/(prefix+'executed-Root-common-binding-fixture.py')).exists()
+    (output/(prefix+'executed-Root-common-binding-fixture.py')).write_bytes(Path(__file__).read_bytes())
+    (output/(prefix+'executed-common-owner.py')).write_bytes(Path(__import__('run_native_aer_batch').__file__).read_bytes())
     store=NASFixtureStore.resume(root/'central')
     technical=read(q['technical_result_ref'])
     cp=technical['after_checkpoint']
@@ -52,8 +57,8 @@ def restore_current_binding(q):
     binding=read(frozen['binding_ref'])
     profile=read(binding['profile_ref'])
     gate_root=output/'binding-reader/gates'
-    proofs=[]
-    for group in [*profile['groups'].values(),binding['closure_group']]:
+    proofs=read_json(output/'original-gate-prefixes.json') if resume else []
+    for group in ([] if resume else [*profile['groups'].values(),binding['closure_group']]):
         key=canonical_hash([group['lane'],group['comparable_key']])
         source=Path(profile['gate_root'])/key
         target=gate_root/key
@@ -64,7 +69,8 @@ def restore_current_binding(q):
             shutil.copyfile(source/name,target/name)
             assert reference(target/name)['sha256']==evidence['sha256']
             proofs.append(evidence)
-    write_json(output/'original-gate-prefixes.json',proofs)
+    if not resume:
+        write_json(output/'original-gate-prefixes.json',proofs)
     original_pool=provider_pool.ProviderPool
     reader=readonly_pool_factory(provider_pool,PerformanceGate,output/'binding-reader',output_namespace=root)
     def choose_pool(ref,workspace,**kwargs):
@@ -172,6 +178,26 @@ def qualify_current_binding_runtime(q):
         assert value is not None,'offline provider requested an undeclared immutable input'
         assert reference(value['path'])==value
         return Path(value['path'])
+    logical_inputs={}
+    for item in q['items']:
+        cell=next(row for row in frozen['cells'] if row['item']==item)
+        for job_ref in cell['pool_inventory']['jobs'].values():
+            for evidence in read(job_ref)['input_refs']:
+                address=str(Path(evidence['path']).resolve()).casefold()
+                assert address not in logical_inputs or logical_inputs[address]==evidence
+                logical_inputs[address]=evidence
+    # This fixture needs the byte length of frozen logical inputs while keeping
+    # their literal addresses. It has no output redirection or production writer.
+    utility=context.module('utility')
+    original_ref=utility.ref
+    def logical_input_metadata(path):
+        if Path(path).is_file():
+            return original_ref(path)
+        evidence=logical_inputs.get(str(Path(path).resolve()).casefold())
+        assert evidence is not None,'missing undeclared input in saved-worker fixture'
+        actual=reference(frozen_reader(evidence,Path.cwd()))
+        assert actual['sha256']==evidence['sha256'] and actual['bytes']==evidence['bytes']
+        return dict(path=str(Path(path).resolve()),sha256=actual['sha256'],bytes=actual['bytes'])
     with patch.object(StageContext,'module',guarded_module),fixture_stage_gate_boundary(root), \
          context.import_paths(stage.get('python_paths',())),central.read_evidence_operation(),Snapshot.reuse_scope():
         guard=context.module('guard')
@@ -202,7 +228,8 @@ def qualify_current_binding_runtime(q):
             schema='Root_verified_original_address_to_NAS_bytes_v1',author='/root',
             inputs=[dict(original_path=k[0],sha256=k[1],resolved_ref=v) for k,v in resolved.items()],
             financial_source_identity_changed=False,production_writes=0))
-        with patch.object(central,'resolve_evidence',frozen_reader):
+        with patch.object(central,'resolve_evidence',frozen_reader), \
+             patch.object(utility,'ref',logical_input_metadata):
             result=context.callable()(context,request)
     assert result['financial_replays'] == result['PUBLIC_calls'] == result['production_Gate_mutations'] == 0
     delivery_request=dict(author='/root',actual_owner_PID=__import__('os').getpid(),
@@ -279,8 +306,7 @@ def qualify_repair(q):
     assert not root.exists()
     template = read(q['context_template_ref'])
     guard_ref = template['dependencies']['guard']['module_ref']
-    guard = load('_combined_AER_original_guard', guard_ref['path'])
-    assert reference(guard.__file__) == guard_ref
+    guard = removed_external_process_guard(q['external_process_policy_ref'])
     guard.configure_inspected_receipt(q['guard_receipt_ref'])
     check_guard = lambda:wait_for_original_guard(guard, root.parent/(root.name+'-external-guard-STOPs'))
     check_guard()
@@ -507,6 +533,8 @@ def main(path):
     from quant_research.continuity.models import period_aer, period_aer_batch, period_aer_source
     from quant_research.continuity.provider_binding import require_binding
     q = read_json(path)
+    if q.get('financial_source_check_ref'):
+        preload_original_aer(q['financial_source_check_ref'])
     if q.get('mode') == 'restore_current_binding':
         return restore_current_binding(q)
     if q.get('mode') == 'qualify_current_binding_runtime':
@@ -842,4 +870,6 @@ def main(path):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input', type=Path, required=True)
-    main(parser.parse_args().input)
+    selected = parser.parse_args().input
+    with removed_process_guard_scope(read_json(selected)['external_process_policy_ref']):
+        main(selected)

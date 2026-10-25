@@ -1,7 +1,7 @@
 """Root input assembly for the qualified src batch stages; NAS outputs only."""
 import argparse
 import ast
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 import json
 import os
@@ -41,6 +41,19 @@ def removed_external_process_guard(policy_ref):
     pinned(policy['user_instruction_ref'])
     return SimpleNamespace(configure_inspected_receipt=lambda obsolete_ref: None,
         no_financial_process=lambda: [], UnexpectedPythonProcessError=RuntimeError)
+
+
+@contextmanager
+def removed_process_guard_scope(policy_ref):
+    """Use the same explicit user flow policy in Root's isolated validators."""
+    guard = removed_external_process_guard(policy_ref)
+    original = StageContext.module
+
+    def module(context, name):
+        return guard if name == 'guard' else original(context, name)
+
+    with patch.object(StageContext, 'module', module):
+        yield guard
 
 
 def saved_M_read_input(cell, saved_ref, current):
@@ -135,6 +148,65 @@ def check_code_boundary(policy_ref, workspace):
     return dict(status='passed_Round13_code_boundary', literal_counts=counts, policy_ref=policy_ref)
 
 
+def retained_blocked_input(row,cid):
+    """Read a terminal observation without granting any redispatch permission."""
+    assert row['status']=='blocked' and row['comparison_id']==cid
+    original=read(row['result_ref'])
+    assert original['delivery_comparison_id']==cid
+    assert original.get('status') in ('STOP','blocked') or (
+        original.get('status') is None
+        and original.get('stage') in ('batch_M_N','saved_N_input_recovery')
+        and original.get('error_type') in ('EvidenceError','AssertionError')
+        and original.get('automatic_retry') is False
+        and original.get('completed_accounts_preserved') is True
+        and isinstance(original.get('error'),str))
+    return original
+
+
+def binding_inventory_cells(frozen, jobs, body):
+    """Retain every appended historical comparison, using its registered plan."""
+    from quant_research.core.experiment import canonical_hash
+    cells={cell['comparison_id']:cell for cell in frozen['cells']}
+    expected=set(jobs['comparisons'])
+    assert set(cells)<=expected
+    registered={row['comparison_id']:row for row in body['comparisons']}
+    for cid in expected-set(cells):
+        if cid in registered:
+            spec=registered[cid]
+            assert spec['kind']=='campaign'
+            original_ref=spec['plan_ref']
+            strict_ref=reference(original_ref['path'])
+            assert all(strict_ref[key]==value for key,value in original_ref.items()), \
+                'registered plan path/SHA changed'
+            cell=dict(item=spec['item_id'],comparison_id=cid,plan_ref=strict_ref)
+        else:
+            assert not any(row.get('comparison_id')==cid for row in body['deliveries']), \
+                'delivery has no registered comparison'
+            entry=jobs['comparisons'][cid]
+            job_ref=next(iter(entry['jobs'].values()))
+            producer=read(reference(Path(job_ref['path']).parent/'result.json'))
+            candidates=[row for row in producer['cells'] if row['comparison_id']==cid]
+            assert len(candidates)==1 and candidates[0]['pool_inventory']==entry
+            previous=read(read(producer['binding_ref'])['jobs_ref'])
+            assert previous['comparisons'][cid]==entry
+            cell=deepcopy(candidates[0])
+        plan=read(cell['plan_ref'])
+        assert len(plan['experiments'])==1 and plan['experiments'][0]['item_id']==cell['item']
+        assert cid=='campaign:'+canonical_hash(plan)+':'+cell['item']
+        cells[cid]=cell
+    assert set(cells)==expected
+    for cid in expected & set(registered):
+        completed=[row for row in body['deliveries'] if row.get('comparison_id')==cid
+            and row['status']=='completed' and row.get('economic_review_ref')]
+        if completed:
+            assert len(completed)==1
+        else:
+            stopped=[row for row in body['deliveries'] if row.get('comparison_id')==cid and row['status']=='blocked']
+            assert len(stopped)==1, 'original appended comparison is not terminal'
+            retained_blocked_input(stopped[0],cid)
+    return cells
+
+
 def restore_binding_input(q, ledger, root, check_guard):
     """Assemble runtime-only inputs for the unchanged original v3/recover APIs.
 
@@ -162,11 +234,32 @@ def restore_binding_input(q, ledger, root, check_guard):
     assert not body.get('pending') and not status['state'].get('lease')
     old,pool,jobs=provider_binding.load_binding(frozen['binding_ref'],Path.cwd(),lane=body['lane'])
     assert pool.core['runtime']!=runtime
+    # Validate the whole append inventory before any Gate/version mutation.
+    cells=binding_inventory_cells(frozen,jobs,body)
     def save(name,value):
         path=root/name
-        assert not path.exists()
+        if path.exists():
+            assert q.get('retained_gate_phase_ref') and canonical_hash(read_json(path))==canonical_hash(value), \
+                'retained Root metadata differs; do not overwrite'
+            return reference(path)
         write_json(path,value)
         return reference(path)
+    if q.get('retained_gate_phase_ref'):
+        retained=read(q['retained_gate_phase_ref'])
+        assert retained['schema']=='Root_retained_runtime_binding_gate_phase_v1' and retained['author']=='/root'
+        assert retained['old_binding_ref']==frozen['binding_ref'] and retained['actual_runtime']==runtime
+        assert read(retained['before_body_ref'])==body
+        binding_ref=retained['binding_ref']
+        binding=read(binding_ref)
+        profile=read(binding['profile_ref'])
+        assert read(profile['execution_ref'])=={**deepcopy(pool.core),'runtime':runtime}
+        assert binding['jobs_ref']==old['jobs_ref']
+        transitions=retained['gate_transitions']
+        assert len(transitions)==len(profile['groups'])+1
+        # The original repair validator below rechecks every recovered Gate,
+        # baseline, counter, byte prefix and unchanged financial job.
+        return finish_runtime_binding_input(q,ledger,root,check_guard,runtime,frozen,old,pool,jobs,
+            status,body,revision,cells,binding_ref,retained['change_ref'],transitions,save)
     save('before-compact-body.json',body)
     core={**deepcopy(pool.core),'runtime':runtime}
     assert {k:v for k,v in core.items() if k!='runtime'}=={k:v for k,v in pool.core.items() if k!='runtime'}
@@ -234,38 +327,47 @@ def restore_binding_input(q, ledger, root, check_guard):
         decision=gate.recover(group['lane'],group['comparable_key'],repair_ref=repair_ref,validation_ref=validation_ref)
         assert decision['allowed'] and not decision['pending_count']
         transitions.append(dict(comparable_key=group['comparable_key'],**before,transition_ref=validation_ref))
+    return finish_runtime_binding_input(q,ledger,root,check_guard,runtime,frozen,old,pool,jobs,
+        status,body,revision,cells,binding_ref,change_ref,transitions,save)
+
+
+def finish_runtime_binding_input(q,ledger,root,check_guard,runtime,frozen,old,pool,jobs,
+        status,body,revision,cells,binding_ref,change_ref,transitions,save):
+    """Complete only the unexecuted binding tail; no repeated Gate recovery."""
+    from quant_research.continuity import session,provider_binding
+    from quant_research.core.experiment import canonical_hash
     registered={row['comparison_id']:row for row in body['comparisons']}
-    cells={cell['comparison_id']:cell for cell in frozen['cells']}
-    assert set(jobs['comparisons'])==set(cells)
     links,carried,resumes=[],{},{}
     for cid,entry in jobs['comparisons'].items():
         cell=cells[cid]
+        tag=cell['item']+'-'+canonical_hash(cid)[:12]
         link=dict(old_comparison_id=cid,new_comparison_id=cid,old_plan_ref=cell['plan_ref'],new_plan_ref=cell['plan_ref'],failure_ref=None)
         if cid in registered:
             spec=registered[cid]
             completed=[row for row in body['deliveries'] if row.get('comparison_id')==cid and row['status']=='completed' and row.get('economic_review_ref')]
             if completed:
                 assert len(completed)==1
-                carried[cid]=save(cell['item']+'-completed-carry.json',dict(schema='native_completed_binding_carry_v1',author='/root',
+                carried[cid]=save(tag+'-completed-carry.json',dict(schema='native_completed_binding_carry_v1',author='/root',
                     old_binding_ref=frozen['binding_ref'],new_binding_ref=binding_ref,comparison_id=cid,
                     workload_ref=spec['workload_ref'],delivery=completed[0]))
             else:
                 stopped=[row for row in body['deliveries'] if row.get('comparison_id')==cid and row['status']=='blocked']
                 assert len(stopped)==1
-                original=read(stopped[0]['result_ref'])
-                assert original['status'] in ('STOP','blocked') and original['delivery_comparison_id']==cid
-                link['failure_ref']=save(cell['item']+'-closed-workload-failure.json',dict(
+                original=retained_blocked_input(stopped[0],cid)
+                link['failure_ref']=save(tag+'-closed-workload-failure.json',dict(
                     schema='Root_original_blocked_workload_association_v1',author='/root',status='blocked',
                     delivery_comparison_id=cid,workload_ref=spec['workload_ref'],original_delivery=stopped[0],
                     original_failure_ref=stopped[0]['result_ref'],financial_gate_waiver=False,automatic_retry=False))
-                resumes[cid]=save(cell['item']+'-retained-saved-M-association.json',dict(
+                resumes[cid]=save(tag+'-retained-saved-M-association.json',dict(
                     schema='Root_terminal_saved_M_binding_association_v1',author='/root',status='blocked',
                     original_comparison_id=cid,comparison_id=cid,original_binding_ref=frozen['binding_ref'],
                     repaired_binding_ref=binding_ref,original_jobs=entry,original_failure_ref=stopped[0]['result_ref'],
                     original_M_result_ref=original.get('original_production_M_result_ref'),
                     dispatchable=False,boundary='Terminal preservation only; original full saved-resume checks still required for any future dispatch.'))
         links.append(link)
-    packet_ref=save('provider-execution-repair.json',dict(schema='native_provider_execution_repair_v3',author='/root',
+    packet_name=('provider-execution-repair-'+q['retained_tail_tag']+'.json'
+        if q.get('retained_tail_tag') else 'provider-execution-repair.json')
+    packet_ref=save(packet_name,dict(schema='native_provider_execution_repair_v3',author='/root',
         previous_binding_ref=frozen['binding_ref'],next_binding_ref=binding_ref,
         reason='Runtime-only transport recovery; terminal successes and terminal ADV STOPs preserved; no financial or scientific change.',
         change_ref=change_ref,gate_transitions=transitions,comparison_links=links,resume_refs=resumes,

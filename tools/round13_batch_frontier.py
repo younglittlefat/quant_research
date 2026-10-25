@@ -19,6 +19,7 @@ from quant_research.continuity.process_guard import wait_for_original_guard
 from round13_fixture_storage import (NASFixtureStore, NASFixtureLedger,
     fixture_output_root, fixture_session_loader, readonly_pool_factory)
 from validate_round13_aer_preparation import load
+from run_native_aer_batch import removed_external_process_guard, removed_process_guard_scope
 
 
 def read(ref):
@@ -58,8 +59,7 @@ def main(path):
         expected_head=cp['ledger_sha256'], expected_sequence=cp['ledger_sequence'])
     template = read(q['technical_context_template_ref'])
     guard_ref = template['dependencies']['guard']['module_ref']
-    guard = load('_batch_frontier_original_guard', guard_ref['path'])
-    assert reference(guard.__file__) == guard_ref
+    guard = removed_external_process_guard(q['external_process_policy_ref'])
     guard.configure_inspected_receipt(q['guard_receipt_ref'])
     wait_for_original_guard(guard, output/'external-guard-STOPs')
     old_load = session.load_session
@@ -263,4 +263,6 @@ def main(path):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input', type=Path, required=True)
-    main(parser.parse_args().input)
+    selected = parser.parse_args().input
+    with removed_process_guard_scope(read_json(selected)['external_process_policy_ref']):
+        main(selected)

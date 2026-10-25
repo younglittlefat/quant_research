@@ -61,7 +61,15 @@ def _strict_ref(value):
 def _read_ref(value):
     ref = _strict_ref(value)
     path = Path(ref["path"])
-    raw = path.read_bytes()
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        # Archived logical inputs retain their original path/SHA/bytes contract.
+        # Use the existing registered evidence reader only for an absent file;
+        # changed local bytes still fail below, without a CAS fallback.
+        from ..adapters.central import resolve_evidence
+        path = resolve_evidence(ref, Path.cwd())
+        raw = path.read_bytes()
     _require(len(raw) == ref["bytes"] and hashlib.sha256(raw).hexdigest() == ref["sha256"],
              "saved input bytes changed")
     return raw

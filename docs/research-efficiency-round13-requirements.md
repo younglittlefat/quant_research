@@ -358,3 +358,4 @@ Root完成实际经济复核与批签名后，自动执行原PUBLIC登记、归�
 当前移除位于通用Root组装入口：其guard依赖返回用户明确授权的禁用接口，旧进程检查模块不加载/执行；冻结旧协议中的guard引用只为历史运输字段，不是有效白名单或执行许可。Src阶段/实际金融provider和Source193 runtime未改变，因此不制造Src版本漂移或额外Source切换。必须实测禁用接口不查询进程、不读旧回执；保存M仍按原路径/SHA和完整NI核验，N/PUBLIC走原Src及原中央API。
 
 已尝试用create_goal提交包含本条的修订目标；工具因当前goal未完成而拒绝，且只提供状态更新接口，不能改写活动目标文字。不能把未完成目标伪报complete。当前goal保持active，本条最新用户指令和goal-execution-correction.json作为后续执行依据，不因工具文字不可编辑而停工。
+2026-10-25 10:48 后续核实：用户已直接编辑活动 goal，get_goal 回读确认目标末尾包含“去除进程守卫，不要干扰nightwalker等进程”，状态仍为 active。前述工具拒绝记录保留为历史；当前目标文字现已更新，回读原件见同一 NAS 目录 goal-tool-user-updated.json。

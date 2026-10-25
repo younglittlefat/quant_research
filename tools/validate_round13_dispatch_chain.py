@@ -211,7 +211,8 @@ def runtime_pair(q):
     template = read(q['binding_context_template_ref'])
     guard_ref = template['dependencies']['guard']['module_ref']
     assert reference(guard_ref['path']) == guard_ref
-    guard = load('_r13_dispatch_fixture_preflight', guard_ref['path'])
+    from run_native_aer_batch import removed_external_process_guard
+    guard = removed_external_process_guard(q['external_process_policy_ref'])
     guard.configure_inspected_receipt(q['guard_receipt_ref'])
     guard.no_financial_process()
     production = ReadOnlyProduction()
@@ -308,7 +309,9 @@ def main():
     args = parser.parse_args()
     q = read(json.loads(args.input.read_bytes()))
     assert q['mode'] == 'runtime_pair'
-    runtime_pair(q)
+    from run_native_aer_batch import removed_process_guard_scope
+    with removed_process_guard_scope(q['external_process_policy_ref']):
+        runtime_pair(q)
 
 
 if __name__ == '__main__':

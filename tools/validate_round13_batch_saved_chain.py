@@ -18,6 +18,7 @@ from round13_fixture_storage import (NASFixtureStore, NASFixtureLedger, fixture_
     fixture_session_loader, readonly_pool_factory)
 from validate_round13_aer_preparation import load
 from round13_batch_admission import exact
+from run_native_aer_batch import removed_external_process_guard, removed_process_guard_scope
 
 
 def repair_tail(q):
@@ -39,7 +40,7 @@ def repair_tail(q):
     out.mkdir()
     (out/'executed-tail-validator.py').write_bytes(Path(__file__).read_bytes())
     template = read(q['context_template_ref'])
-    guard = load('_combined_tail_original_guard', template['dependencies']['guard']['module_ref']['path'])
+    guard = removed_external_process_guard(q['external_process_policy_ref'])
     guard.configure_inspected_receipt(q['guard_receipt_ref'])
     check_guard = lambda:wait_for_original_guard(guard, out/'external-guard-STOPs')
     # Wait before reopening the large fixture or preparing any account inputs.
@@ -266,8 +267,7 @@ def main(path):
         expected_head=cp['ledger_sha256'], expected_sequence=cp['ledger_sequence'])
     template = read(q['technical_context_template_ref'])
     guard_ref = template['dependencies']['guard']['module_ref']
-    guard = load('_batch_saved_chain_original_guard', guard_ref['path'])
-    assert reference(guard.__file__) == guard_ref
+    guard = removed_external_process_guard(q['external_process_policy_ref'])
     guard.configure_inspected_receipt(q['guard_receipt_ref'])
     check_guard = lambda:wait_for_original_guard(guard, out/'external-guard-STOPs')
     check_guard()
@@ -460,4 +460,6 @@ def main(path):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input', required=True, type=Path)
-    main(parser.parse_args().input)
+    selected = parser.parse_args().input
+    with removed_process_guard_scope(read_json(selected)['external_process_policy_ref']):
+        main(selected)
