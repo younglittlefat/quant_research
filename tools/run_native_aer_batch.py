@@ -31,6 +31,39 @@ def read(ref):
     return read_json(pinned(ref))
 
 
+def removed_external_process_guard(policy_ref):
+    """Apply the explicit user flow policy without inspecting other tasks."""
+    policy = read(policy_ref)
+    assert policy['schema'] == 'user_removed_external_process_guard_v1' and policy['author'] == '/root'
+    assert policy['external_process_guard_enabled'] is False
+    assert policy['scan_processes'] is policy['wait_for_external_exit'] is policy['require_PID_receipts'] is False
+    assert policy['financial_and_CAS_gates_unchanged'] is True
+    pinned(policy['user_instruction_ref'])
+    return SimpleNamespace(configure_inspected_receipt=lambda obsolete_ref: None,
+        no_financial_process=lambda: [], UnexpectedPythonProcessError=RuntimeError)
+
+
+def saved_M_read_input(cell, saved_ref, current):
+    """Check Root's transport against the unchanged registered M identity."""
+    from quant_research.core.experiment import canonical_hash
+    saved = read(saved_ref)
+    assert saved['status'] == 'completed' and saved['delivery_comparison_id'] == cell['comparison_id']
+    expected = {**cell['native'], **cell['true_Base']}
+    actual = {role: {key: row[key] for key in ('account_id', 'identity')}
+              for role, row in {**saved['accounts'], **saved['base_accounts']}.items()}
+    assert actual == expected
+    result_path = pinned(saved_ref)
+    plan_path = result_path.parents[2]/'plan.json'
+    plan = read_json(plan_path)
+    assert plan == read(cell['plan_ref']) and canonical_hash(plan) == saved['plan_id']
+    plan_ref = reference(plan_path)
+    registered = [row for row in current.get('campaigns', [])
+                  if row['plan_ref']['sha256'] == plan_ref['sha256']]
+    assert len(registered) == 1 and all(plan_ref[key] == value
+        for key, value in registered[0]['plan_ref'].items()), 'original registered M path/SHA required'
+    return result_path, registered[0]['plan_ref']
+
+
 def preload_original_aer(financial_source_check_ref):
     """Load the declared live economic module before frozen factories import it.
 
@@ -252,7 +285,7 @@ def main(path):
     from quant_research.core.experiment import canonical_hash
     q = read_json(path)
     assert q['author'] == '/root' and q['schema'] == 'Root_native_AER_batch_owner_v1'
-    assert q['mode'] in ('prepare_compute', 'resume_compute', 'technical_continue', 'recover_saved', 'publish', 'restore_binding')
+    assert q['mode'] in ('prepare_compute', 'resume_compute', 'saved_N_only', 'technical_continue', 'recover_saved', 'publish', 'restore_binding')
     assert q['maximum_cells'] == 10 and q['subagents'] == 0 and q['max_workers'] == 3
     boundary = check_code_boundary(q['code_boundary_policy_ref'], Path.cwd())
     import_preflight=preload_original_aer(read(q['code_boundary_policy_ref'])['financial_source_check_ref'])
@@ -264,18 +297,19 @@ def main(path):
     write_json(root/(q['mode']+'-input-ref.json'), reference(path))
     write_json(root/'code-boundary-preflight.json', boundary)
     write_json(root/'original-economic-import-preflight.json',import_preflight)
+    process_guard = removed_external_process_guard(q['external_process_policy_ref'])
+    write_json(root/'external-process-policy.json', dict(status='removed_by_explicit_user_instruction',
+        policy_ref=q['external_process_policy_ref'], external_process_scans=0, PID_receipts_required=False,
+        external_exit_waits=False, legacy_guard_module_loaded=False, financial_and_CAS_gates_unchanged=True))
     template = read(q['context_template_ref'])
     store = CentralStore()
     ledger = MySQLResearchLedger('adaptive_etf_rotation', workspace=Path.cwd(), store=store)
     contexts = {}
     original_module = StageContext.module
     def guarded_module(context, name):
-        module = original_module(context, name)
         if name == 'guard':
-            return SimpleNamespace(configure_inspected_receipt=module.configure_inspected_receipt,
-                no_financial_process=lambda:wait_for_original_guard(module, root/'external-guard-STOPs'),
-                UnexpectedPythonProcessError=module.UnexpectedPythonProcessError)
-        return module
+            return process_guard
+        return original_module(context, name)
     def context(module, function, request, tag):
         folder = root/tag
         folder.mkdir(exist_ok=False)
@@ -444,7 +478,7 @@ def main(path):
             subprocess.run(['pwsh', '-NoProfile', '-File', str(Path(__file__).with_name('read_native_batch_review_packet.ps1')),
                 '-BatchRoot', request['output_root'], '-Output', str(root/'Root-reading-packet.json')], check=True)
             return
-        if q['mode'] == 'resume_compute':
+        if q['mode'] in ('resume_compute', 'saved_N_only'):
             assert not subprocess.check_output(['git','status','--porcelain'], text=True).strip()
             frozen = read(q['resume_preparation_ref'])
             adoption = read(q['finite_representative_production_adoption_ref'])
@@ -463,6 +497,80 @@ def main(path):
             assert read(q['saved_chain_ref'])['actual_runtime'] == identity['runtime_identity']
             for row in read(q['financial_source_check_ref'])['files']:
                 assert reference(row['path'])['sha256'] == row['baseline_sha256']
+            if q['mode'] == 'saved_N_only':
+                # Root supplies an already registered, immutable M to the same
+                # production Src N. No campaign registration or M invocation.
+                from quant_research.adapters.storage import Snapshot
+                from quant_research.continuity.models import period_aer_source
+                selected = q['retained_successful_M_refs']
+                cells = {cell['item']: cell for cell in frozen['cells']}
+                assert 0 < len(selected) <= 10 and set(selected) <= set(cells)
+                assert q['financial_calls_authorized'] is False
+                pure = read(frozen['Pure_ref'])
+                records, failures, tick = [], [], time.perf_counter()
+                def no_account_execution(*args, **kwargs):
+                    raise AssertionError('saved_N_only cannot execute M or an account')
+                with patch.object(runner, 'run_campaign', no_account_execution), \
+                     patch.object(runner, 'execute_account', no_account_execution), read_evidence_operation():
+                    for item, saved_ref in selected.items():
+                        cell = cells[item]
+                        folder = root/'M-N'/item
+                        folder.mkdir(parents=True, exist_ok=False)
+                        try:
+                            guard.no_financial_process()
+                            result_path, registered_plan_ref = saved_M_read_input(cell, saved_ref, current)
+                            with Snapshot.reuse_scope():
+                                fresh = ledger.status()
+                                with session.readonly_session_reads():
+                                    body, _, _ = session.load_session(ledger, state=fresh['state'], materialize_accounts=False)
+                                assert body['provider_execution_ref'] == frozen['binding_ref']
+                                assert ledger._preflight(fresh['state'])['status'] == 'passed'
+                                session.require_session(ledger, fresh['state'], batch=True)
+                                ctx = context(period_aer_batch, 'read_saved_one',
+                                    dict(author='/root', policy_ref=q['policy_ref'], saved_M_ref=saved_ref,
+                                         preparation_ref=q['resume_preparation_ref']), 'saved-N-'+item)
+                                prepared = period_aer_source.prepare_cell(ctx, ledger, fresh, body, pure, item, ctx.ref('selector'))
+                                assert prepared['native'] == cell['native'] and prepared['base'] == cell['true_Base']
+                                save(item+'-saved-N-input-proof.json', dict(
+                                    saved_M_ref=saved_ref, original_registered_plan_ref=registered_plan_ref,
+                                    full_role_NI_exact=True, M_invocation_forbidden=True,
+                                    Src_N_entry_ref=reference(period_aer_batch.__file__),
+                                    target_implementation_checks={key: value[1].get('_implementation_check')
+                                        for key, value in prepared['targets'].items()}))
+                                record = period_aer_batch.read_saved_one(ctx, dict(policy_ref=q['policy_ref'],
+                                    compute_observation_root=q['compute_observation_root']), ledger=ledger,
+                                    frozen=frozen, cell=cell, prepared=prepared, folder=folder,
+                                    result_path=result_path, check_guard=guard.no_financial_process,
+                                    numeric=period_aer._original_numeric(ctx))
+                            records.append(record)
+                            assert reference(result_path) == saved_ref, 'successful M bytes changed'
+                        except Exception as error:
+                            import traceback
+                            stop = folder/('STOP-'+str(time.time_ns())+'.json')
+                            write_json(stop, dict(status='STOP', item=item,
+                                delivery_comparison_id=cell['comparison_id'], stage='saved_N_from_original_M',
+                                error_type=type(error).__name__, error=str(error), traceback=traceback.format_exc(),
+                                automatic_retry=False, completed_accounts_preserved=True))
+                            failures.append(dict(item=item, failure_ref=reference(stop)))
+                        write_json(root/'M-N/progress.json', dict(records=records, failures=failures,
+                            closed_cells=0, formal_PUBLIC=0, wall_seconds=time.perf_counter()-tick))
+                result = dict(schema='native_AER_batch_M_N_v1', status='awaiting_Root_review',
+                    records=records, failures=failures, preparation_ref=q['resume_preparation_ref'],
+                    formal_PUBLIC=0, closed_cells=0, wall_seconds=time.perf_counter()-tick,
+                    retained_successful_M_refs=selected, financial_replays=0)
+                stages.append(dict(stage='saved-N-only', seconds=time.perf_counter()-tick))
+                write_json(root/'stage-clocks.json', stages)
+                write_json(root/'M-N/result.json', result)
+                save('awaiting-Root-review.json', dict(M_N_result_ref=reference(root/'M-N/result.json'),
+                    records=len(records), exceptions=len(failures), closed=0,
+                    elapsed_before_Root_review=time.perf_counter()-began, batch_tag=q['batch_tag']))
+                subprocess.run(['pwsh', '-NoProfile', '-File', str(Path(__file__).with_name('read_native_batch_review_packet.ps1')),
+                    '-BatchRoot', str(root/'M-N'), '-Output', str(root/'Root-reading-packet.json')], check=True)
+                return
+            registered_plans = {row['plan_ref']['sha256']: row['plan_ref']
+                                for row in current.get('campaigns', [])}
+            assert not any(cell['plan_ref']['sha256'] in registered_plans for cell in frozen['cells']), \
+                'registered campaign requires its original path; completed M must use saved_N_only, never a new campaign directory'
             funds = save('Root-resumed-batch-financial-authority.json', dict(author='/root',
                 policy_ref=q['policy_ref'], preparation_ref=q['resume_preparation_ref'],
                 financial_calls_authorized=True, scientific_promotion=False, production_funds_authorized=True,
