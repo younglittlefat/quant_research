@@ -179,6 +179,9 @@ def check_current_aer(audit_index, index_ref, status_ref, root, qualify_items):
         after,after_revision = production.get('research_session','adaptive_etf_rotation/'+frozen['run_id'])
         assert after == body and after_revision == revision and ledger.status() == state
         assert hard_rules(history_root.parent) == rules
+    result['wall_seconds_before_final_consistency'] = result['wall_seconds']
+    result['wall_seconds'] = time.perf_counter()-began
+    result['monotonic_finished_seconds'] = time.perf_counter()
     save(root/'cumulative-result.json',result)
     print(json.dumps(result,ensure_ascii=False),flush=True)
 
