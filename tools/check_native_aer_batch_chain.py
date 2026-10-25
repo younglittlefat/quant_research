@@ -610,10 +610,17 @@ def main(path):
         if q.get('combined_src_repair'):
             from quant_research.continuity import provider_binding
             from round13_fixture_storage import fixture_binding_transport, fixture_stage_gate_boundary
-            bound_binding, original_evidence = fixture_binding_transport(provider_binding.load_binding, root)
             stack.enter_context(fixture_stage_gate_boundary(root))
-            stack.enter_context(patch.object(provider_binding, 'load_binding', bound_binding))
-            stack.enter_context(patch.object(provider_binding, 'reference', original_evidence))
+            if q.get('fixture_binding_already_private'):
+                current=read(store.body['provider_execution_ref'])
+                profile=read(current['profile_ref'])
+                for selected in (store.body['provider_execution_ref']['path'],current['profile_ref']['path'],
+                        profile['gate_root'],profile['output_root'],current['closure_group']['output_root']):
+                    assert fixture_output_root(selected).is_relative_to(root)
+            else:
+                bound_binding, original_evidence = fixture_binding_transport(provider_binding.load_binding, root)
+                stack.enter_context(patch.object(provider_binding, 'load_binding', bound_binding))
+                stack.enter_context(patch.object(provider_binding, 'reference', original_evidence))
         stack.enter_context(authorized_batch(q['policy_ref'], flow_root, defer_M_deliveries=True, lane='adaptive_etf_rotation'))
         stack.enter_context(central.read_evidence_operation())
         ctx = context('compute_batch', dict(author='/root', financial_calls_authorized=False), 'Root-read-context')
