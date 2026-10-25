@@ -408,7 +408,7 @@ def main(path):
     import_preflight=preload_original_aer(read(q['code_boundary_policy_ref'])['financial_source_check_ref'])
     root = nas_output(q['output_root'])
     assert '\\tests\\' not in str(root).lower()
-    root.mkdir(parents=True, exist_ok=q['mode'] in ('resume_compute', 'publish'))
+    root.mkdir(parents=True, exist_ok=q['mode'] in ('resume_compute', 'resume_original_M', 'publish'))
     assert not (root/(q['mode']+'-executed-owner.py')).exists()
     (root/(q['mode']+'-executed-owner.py')).write_bytes(Path(__file__).read_bytes())
     write_json(root/(q['mode']+'-input-ref.json'), reference(path))
