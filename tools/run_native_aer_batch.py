@@ -64,6 +64,21 @@ def saved_M_read_input(cell, saved_ref, current):
     return result_path, registered[0]['plan_ref']
 
 
+def saved_N_import_preflight(ctx):
+    """Fail once before reading any saved tail if its frozen imports are absent."""
+    import importlib.util
+    import sys
+    before = list(sys.path)
+    with ctx.import_paths(ctx.stage.get('python_paths', ())):
+        module = importlib.util.find_spec('aer_period_provider')
+        assert module is not None and module.origin and Path(module.origin).is_file(), \
+            'original aer_period_provider import path absent from frozen stage spec'
+        origin = reference(module.origin)
+    assert sys.path == before
+    return dict(status='passed_original_provider_import_paths', module_ref=origin,
+                paths=ctx.stage.get('python_paths', ()), financial_calls=0)
+
+
 def preload_original_aer(financial_source_check_ref):
     """Load the declared live economic module before frozen factories import it.
 
@@ -506,6 +521,8 @@ def main(path):
                 cells = {cell['item']: cell for cell in frozen['cells']}
                 assert 0 < len(selected) <= 10 and set(selected) <= set(cells)
                 assert q['financial_calls_authorized'] is False
+                save('original-provider-import-preflight.json',
+                    saved_N_import_preflight(contexts[q['mode']+'-owner-context']))
                 pure = read(frozen['Pure_ref'])
                 records, failures, tick = [], [], time.perf_counter()
                 def no_account_execution(*args, **kwargs):
@@ -529,21 +546,22 @@ def main(path):
                                 ctx = context(period_aer_batch, 'read_saved_one',
                                     dict(author='/root', policy_ref=q['policy_ref'], saved_M_ref=saved_ref,
                                          preparation_ref=q['resume_preparation_ref']), 'saved-N-'+item)
-                                prepared = period_aer_source.prepare_cell(ctx, ledger, fresh, body, pure, item, ctx.ref('selector'))
-                                assert prepared['native'] == cell['native'] and prepared['base'] == cell['true_Base']
-                                save(item+'-saved-N-input-proof.json', dict(
-                                    saved_M_ref=saved_ref, original_registered_plan_ref=registered_plan_ref,
-                                    full_role_NI_exact=True, M_invocation_forbidden=True,
-                                    Src_N_entry_ref=reference(period_aer_batch.__file__),
-                                    target_implementation_checks={key: value[1].get('_implementation_check')
-                                        for key, value in prepared['targets'].items()}))
-                                record = period_aer_batch.read_saved_one(ctx, dict(policy_ref=q['policy_ref'],
-                                    compute_observation_root=q['compute_observation_root']), ledger=ledger,
-                                    frozen=frozen, cell=cell, prepared=prepared, folder=folder,
-                                    result_path=result_path, check_guard=guard.no_financial_process,
-                                    numeric=period_aer._original_numeric(ctx))
-                            records.append(record)
+                                with ctx.import_paths(ctx.stage.get('python_paths', ())):
+                                    prepared = period_aer_source.prepare_cell(ctx, ledger, fresh, body, pure, item, ctx.ref('selector'))
+                                    assert prepared['native'] == cell['native'] and prepared['base'] == cell['true_Base']
+                                    save(item+'-saved-N-input-proof.json', dict(
+                                        saved_M_ref=saved_ref, original_registered_plan_ref=registered_plan_ref,
+                                        full_role_NI_exact=True, M_invocation_forbidden=True,
+                                        Src_N_entry_ref=reference(period_aer_batch.__file__),
+                                        target_implementation_checks={key: value[1].get('_implementation_check')
+                                            for key, value in prepared['targets'].items()}))
+                                    record = period_aer_batch.read_saved_one(ctx, dict(policy_ref=q['policy_ref'],
+                                        compute_observation_root=q['compute_observation_root']), ledger=ledger,
+                                        frozen=frozen, cell=cell, prepared=prepared, folder=folder,
+                                        result_path=result_path, check_guard=guard.no_financial_process,
+                                        numeric=period_aer._original_numeric(ctx))
                             assert reference(result_path) == saved_ref, 'successful M bytes changed'
+                            records.append(record)
                         except Exception as error:
                             import traceback
                             stop = folder/('STOP-'+str(time.time_ns())+'.json')
