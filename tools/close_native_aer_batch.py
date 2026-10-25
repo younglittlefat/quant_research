@@ -130,7 +130,7 @@ def main(request_path):
         per_cell.append(dict(item=item, M=m['wall_seconds'], N=n['wall_seconds'],
             M_clock_ref=ref(m_clock), N_observation_ref=ref(n_clock)))
     seconds = dict(preparation=sum(r['seconds'] for r in preparation_stages
-        if r['stage'] in ('contract-dispatch', 'preparation-dispatch', 'binding-dispatch')),
+        if r['stage'] in ('contract-dispatch', 'preparation-dispatch', 'binding-dispatch', 'binding')),
         M=sum(r['M'] for r in per_cell), N=sum(r['N'] for r in per_cell),
         PUBLIC=next(r['seconds'] for r in public_stages if r['stage'] == 'PUBLIC-dispatch'),
         record_deliveries=accepted['wall_seconds'], archive_readback=archive['seconds'],
@@ -169,7 +169,8 @@ def main(request_path):
     for key in ('closed', 'confirmed'):
         status['lanes']['AER'][key] = new_aer
     status['lanes']['AER']['remaining'] = 1672-new_aer
-    status['machine_verified_closure']['AER'].update(closed=new_aer, remaining=1672-new_aer, delta_proof_ref=milestone_ref)
+    status['machine_verified_closure']['AER'].update(closed=new_aer, remaining=1672-new_aer,
+        Source_version=native['source_version'], delta_proof_ref=milestone_ref)
     report_path = 'reports/round13-production-integration-20261021/'+q['report_name']
     status['machine_verified_closure'].update(global_closed=new_global, global_remaining=3840-new_global, report=report_path)
     assert sum(status['lanes'][lane]['closed'] for lane in status['lanes']) == new_global
@@ -225,10 +226,15 @@ def main(request_path):
         timing_ref=timing_ref, report=report_path)
     encoded = json.dumps(status, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
     assert len(encoded) < 10000, len(encoded)
+    after_path = root/'status-after.json'
+    assert not after_path.exists()
+    after_path.write_bytes(encoded+b'\n')
+    after_ref = ref(after_path)
+    assert load(after_ref) == status
     assert status_path.read_bytes() == prior_bytes, 'status changed during projection'
     status_path.write_bytes(encoded+b'\n')
     assert load(status_path) == status and status_path.stat().st_size < 10000
-    save(root/'projection-result.json', dict(status='passed_projection_only', current_status_ref=ref(status_path),
+    save(root/'projection-result.json', dict(status='passed_projection_only', current_status_ref=after_ref,
         report_ref=ref(report_path), global_closed=new_global, global_remaining=3840-new_global,
         financial_calls=0, central_writes=0, scripts_added_under_tools_research=0))
     print(json.dumps(dict(batch=q['batch'], closed=len(cells), STOP=len(failures), global_closed=new_global,
