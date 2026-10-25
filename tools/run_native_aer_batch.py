@@ -915,6 +915,7 @@ def main(path):
         tick = time.perf_counter()
         session.prepare_session(ledger, run_id=body['run_id'], resume=True, provider_execution_ref=prepared['binding_ref'], **options)
         stages.append(dict(stage='binding', seconds=time.perf_counter()-tick))
+        write_json(root/'stage-clocks.json',stages)
         save('binding-complete.json', dict(binding_ref=prepared['binding_ref'], Source=current['state']['active_version']))
         prep_ref = reference(root/'preparation/result.json')
         funds = save('Root-batch-financial-authority.json', dict(author='/root', policy_ref=q['policy_ref'],
