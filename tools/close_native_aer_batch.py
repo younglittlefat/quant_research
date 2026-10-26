@@ -212,7 +212,8 @@ def main(request_path):
         last_updated_at=datetime.now(timezone.utc).isoformat(), research_state=q['research_state'],
         last_milestone=q['batch']+':'+str(len(cells))+' closed/'+str(len(failures))+' STOP; global'+str(new_global)+'/3840; no strategy promotion.')
     status['round13']['current_technical_runtime'].update(new_completed_cells=standing['closed'], session_revision=native['session_revision'])
-    status['round13']['production_entry']['adoption_scope'] = 'Src N/PUBLIC and Root M orchestration; original STOPs preserved.'
+    status['round13']['production_entry']['adoption_scope'] = q.get('production_adoption_scope',
+        'Src N/PUBLIC and Root M orchestration; original STOPs preserved.')
     status['round13']['production_entry']['N_PUBLIC_dispatch_status'] = 'Source'+str(native['source_version'])+' native'+str(standing['closed'])+' closed; original STOPs retained; no promotion.'
     status['round13']['next_action'] = q['next']
     status['execution'].pop('automatic_resume_after_external_exit', None)
@@ -226,8 +227,16 @@ def main(request_path):
     assert status['remaining_workload']['requires_new_M']+status['remaining_workload']['evidence_blocked'] == status['remaining']
     status['standing_authorization'].update(closed=standing['closed'], cells_ref=standing_ref)
     status['qualification']['descriptive_limited_closed'] += len(q['descriptive_limited_items'])
-    status['failure_counts'] = dict(current_batch=dict(successful_N=len(cells), STOP_cells=len(failures),
+    status['failure_counts'] = dict(status.get('failure_counts', {}), current_batch=dict(successful_N=len(cells), STOP_cells=len(failures),
         categories=dict(Counter(q['failure_categories'].values())), scope=q['batch']+' only; original cumulative counters preserved'), details=report_path)
+    if status.get('pending_saved_tails'):
+        retained = []
+        for row in status['pending_saved_tails']:
+            if row['batch'] == q['batch']:
+                assert row['cells'] == len(cells) and not failures, 'partial saved tail must remain explicit'
+            else:
+                retained.append(row)
+        status['pending_saved_tails'] = retained
     status['last_batch'] = dict(id=q['batch'], cells=len(records)+len(failures), closed=len(cells), blocked=len(failures),
         seconds=dict(preparation=seconds['preparation'], M=seconds['M'], N=seconds['N'], PUBLIC=seconds['PUBLIC'],
             closure=seconds['native_closure'], M_N_other=seconds['M_N_other'], whole_batch=whole),

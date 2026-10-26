@@ -298,7 +298,13 @@ def restore_binding_input(q, ledger, root, check_guard):
         gate=pool.gate
         folder=gate._folder(group['lane'],group['comparable_key'])
         state=gate._load(folder)['state']
-        assert not state['pending'] and state['block'] is None
+        assert not state['pending']
+        if state['block'] is not None:
+            from quant_research.continuity.batch_policy import speed_only, record_flow
+            assert speed_only(state['block']['reason']), 'correctness/unknown Gate block remains STOP'
+            record_flow(state['block']['reason'], phase='runtime_binding_continuation',
+                lane=group['lane'], comparable_key=group['comparable_key'],
+                retained_original_block=deepcopy(state['block']))
         samples=([dict(wall_seconds=delivery['wall_seconds'],evidence_ref=q['saved_delivery_validation_ref'])]
             if name=='delivery' else [dict(wall_seconds=row['wall_seconds'],evidence_ref=row['worker_result']['clock_ref'])
                 for row in worker['results'] if row['model_key']==name])
@@ -417,7 +423,14 @@ def main(path):
     boundary = check_code_boundary(q['code_boundary_policy_ref'], Path.cwd())
     import_preflight=preload_original_aer(read(q['code_boundary_policy_ref'])['financial_source_check_ref'])
     root = nas_output(q['output_root'])
-    assert '\\tests\\' not in str(root).lower()
+    if q.get('engineering_fixture_root'):
+        from round13_fixture_storage import fixture_output_root, NASFixtureStore
+        fixture_root = fixture_output_root(q['engineering_fixture_root'])
+        assert fixture_output_root(root).is_relative_to(fixture_root)
+        assert q['production_writes_authorized'] is False and q['mode'] == 'publish'
+        assert isinstance(CentralStore(), NASFixtureStore), 'fixture requires a structurally private Central backend'
+    else:
+        assert '\\tests\\' not in str(root).lower()
     root.mkdir(parents=True, exist_ok=q['mode'] in ('resume_compute', 'resume_original_M', 'publish'))
     assert not (root/(q['mode']+'-executed-owner.py')).exists()
     (root/(q['mode']+'-executed-owner.py')).write_bytes(Path(__file__).read_bytes())
@@ -442,12 +455,20 @@ def main(path):
         folder.mkdir(exist_ok=False)
         write_json(folder/'request.json', request)
         config = deepcopy(template)
-        config['purpose'] = 'research'
+        config['purpose'] = 'engineering_fixture' if q.get('engineering_fixture_root') else 'research'
+        if q.get('engineering_fixture_root'):
+            config['parameters']['fixture_root'] = str(fixture_root)
         config['parameters'].update(account_cache=q['account_cache'], numeric_function_bounds=q.get('numeric_function_bounds', [20,114]),
             account_tables=q['account_tables'])
         config['dependencies']['selector'] = dict(module_ref=q['selector_ref'], function='prepare')
         config['dependencies']['numeric'] = dict(module_ref=q['numeric_ref'], function='numeric')
         config['dependencies']['archive'] = deepcopy(config['dependencies']['technical_archive'])
+        if module.__name__ == 'quant_research.continuity.models.period_aer_public':
+            injected = q['PUBLIC_stage_dependencies']
+            assert set(injected) == {'archive', 'batch_core', 'frozen_review_writer'}
+            assert injected['batch_core']['module_ref'] == reference(period_aer_batch.__file__)
+            for name, dependency in injected.items():
+                config['dependencies'][name] = deepcopy(dependency)
         stage = config['cells'][0]['stages'][0]
         stage.update(module_ref=reference(module.__file__), request_ref=reference(folder/'request.json'),
             function_ref=dict(module=module.__name__, function=function, stage_version=module.STAGE_VERSION))
@@ -538,6 +559,10 @@ def main(path):
             assert proof['batch_entry_ref'] == qualified['candidate_ref'] == reference(period_aer_batch.__file__)
             assert proof['numeric_ref'] == q['numeric_ref']
             assert proof['original_first10_terminal'] and proof['actual_common_src_entry_exercised']
+            if q.get('PUBLIC_publisher_ref'):
+                assert proof['PUBLIC_entry_ref'] == qualified['publication_entry_ref'] == q['PUBLIC_publisher_ref']
+                assert proof['same_input_PUBLIC_all_fields_exact'] is True
+                assert proof['PUBLIC_stage_dependencies'] == q['PUBLIC_stage_dependencies']
             inspection = context(period_aer, 'technical_continue', dict(author='/root'), 'technical-read-context')
             utility = inspection.module('utility')
             status, body, before = utility.point(ledger)
@@ -587,7 +612,37 @@ def main(path):
             for key in ('engine_continuity_validation_ref', 'financial_source_check_ref'):
                 if q.get(key):
                     request[key] = q[key]
-            if q.get('retained_PUBLIC_spec_ref'):
+            if q.get('PUBLIC_publisher_ref'):
+                from quant_research.continuity.models import period_aer_public
+                assert q['PUBLIC_publisher_ref'] == reference(period_aer_public.__file__)
+                qualified_publication = read(q['PUBLIC_same_input_validation_ref'])
+                assert qualified_publication['status'] == 'passed'
+                assert qualified_publication['all_fields_exact'] and qualified_publication['same_frozen_input']
+                assert qualified_publication['B_entry_ref'] == q['PUBLIC_publisher_ref']
+                assert qualified_publication['production_writes'] == qualified_publication['financial_calls'] == 0
+                assert qualified_publication['dependencies'] == q['PUBLIC_stage_dependencies']
+                if q.get('retained_PUBLIC_spec_ref'):
+                    original_config = read(q['retained_PUBLIC_spec_ref'])
+                    original_request = read(original_config['cells'][0]['stages'][0]['request_ref'])
+                    for key in ('policy_ref', 'M_N_result_ref', 'Root_batch_review_authority_ref', 'guard_receipt_ref'):
+                        assert original_request[key] == q[key]
+                    assert original_request['output_root'] == q['retained_PUBLIC_output_root']
+                    assert original_request['compute_observation_root'] == q['compute_observation_root']
+                    resume_request = dict(author='/root',
+                        original_PUBLIC_spec_ref=q['retained_PUBLIC_spec_ref'],
+                        same_input_validation_ref=q['PUBLIC_same_input_validation_ref'],
+                        output_root=q['retained_PUBLIC_output_root'])
+                    result, _ = call(period_aer_public, 'resume_saved', resume_request, 'PUBLIC-dispatch')
+                    request = original_request
+                else:
+                    # The old executable spec is immutable input data. The
+                    # actual Src publisher/runtime is recorded separately.
+                    context(period_aer_batch, 'publish_batch', request, 'PUBLIC-dispatch')
+                    frozen_request = dict(author='/root',
+                        original_PUBLIC_spec_ref=reference(root/'PUBLIC-dispatch/spec.json'),
+                        output_root=request['output_root'])
+                    result, _ = call(period_aer_public, 'publish_frozen', frozen_request, 'PUBLIC-runtime-dispatch')
+            elif q.get('retained_PUBLIC_spec_ref'):
                 # Resume the original frozen context so every accepted row and
                 # review identity remains exact. All business writes are denied.
                 from quant_research.continuity import delivery
