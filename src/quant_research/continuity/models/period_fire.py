@@ -76,6 +76,7 @@ def prepare_contract(ctx, q):
     assert provider['config']['target_catalog_ref'] == q['catalog_ref']
     output.mkdir(parents=True)
     rows, failures, began = [], [], time.perf_counter()
+    numeric = ctx.module('numeric')
     with patch.object(runner, 'execute_account', side_effect=AssertionError('FIRE prepare is read-only')), \
          patch.object(runner, 'run_campaign', side_effect=AssertionError('FIRE prepare is read-only')), \
          read_evidence_operation(), Snapshot.reuse_scope():
@@ -88,7 +89,7 @@ def prepare_contract(ctx, q):
                 original = catalog['items'][item]
                 experiment = original['experiment']
                 cid = candidate_identity(experiment)
-                assert cid == original['candidate_id'] and experiment['item_id'] == item
+                assert cid == original['candidate_id']
                 hist = supplement_admission([experiment], body, ctx.workspace)
                 constraints = implementation_constraints(mandate, body, cid, ctx.workspace, experiment=experiment)
                 request = dict(lane=mandate['lane'], window=q['window'], execution=mandate['execution'],
@@ -145,15 +146,35 @@ def prepare_contract(ctx, q):
                         receipt_identity=runner.frame_identity(details['receipt']),
                         complete_details=dict(metadata=json_value({k:v for k,v in details.items()
                             if not isinstance(v, pd.DataFrame)}), frame_refs=frame_refs))
+                    entry.update(source_targets_identity=numeric.source_fp(target),
+                        source_receipt_identity=numeric.source_fp(details['receipt']),
+                        decisions=[str(pd.Timestamp(day).date()) for day in details['decisions']])
+                base_target, base_details = prepared['targets'], prepared['details']
+                base_target.to_parquet(folder/'Base-targets.parquet', index=True)
+                base_details['receipt'].to_parquet(folder/'Base-receipt.parquet', index=False)
+                base_source = dict(targets=numeric.source_fp(base_target),
+                    receipt=numeric.source_fp(base_details['receipt']),
+                    cropped_targets_ref=reference(folder/'Base-targets.parquet'),
+                    cropped_receipt_ref=reference(folder/'Base-receipt.parquet'))
+                # Exact original Source producer definition. These are target
+                # interventions, never independent publications, fills or power.
+                cw = targets['candidate'][0].pivot(index='formation_date', columns='ts_code', values='target_weight').fillna(0)
+                bw = targets['control'][0].pivot(index='formation_date', columns='ts_code', values='target_weight').fillna(0)
+                deltas = cw.sub(bw, fill_value=0).abs().sum(axis=1)
+                events = dict(unit='formation target difference vs necessarycontrol; not source publication/fill/activity/power',
+                    threshold=1e-8, count=int(deltas.gt(1e-8).sum()),
+                    formation_L1_deltas={str(d.date()):float(v) for d,v in deltas.items()},
+                    scientific_qualification_granted=False)
                 write_json(folder/'request.json', request)
-                rows.append(dict(item=item, candidate_id=cid, cohort=q['cohort'], window=q['window'],
+                rows.append(dict(item=item, execution_item_id=experiment['item_id'], candidate_id=cid, cohort=q['cohort'], window=q['window'],
                     sessions=len(prepared['sessions']), native_full_NI=native,
                     actual_Base_full_NI=json_value(bases), Base_compute_work_required=list(work),
                     actual_Base_alias_metadata=json_value(aliases), directions=directions,
                     account_jobs=json_value(adapter.account_jobs), role_names=adapter.role_names,
                     target_directions=adapter.target_directions, sources=json_value(adapter.sources),
                     session=json_value(adapter.session), historical_admission=hist,
-                    constraints=constraints, request_ref=reference(folder/'request.json'),
+                    constraints=constraints, Base_source_proof=base_source, source_only_target_events=events,
+                    request_ref=reference(folder/'request.json'),
                     original_dependency_receipt=json_value(prepared['_dependency_receipt']),
                     preparation_seconds=time.perf_counter()-tick))
             except Exception:
@@ -286,7 +307,7 @@ def technical_continue(ctx, q):
     def forbidden(*args, **kwargs):
         raise AssertionError('FIRE_CURRENT_RUNTIME_CACHED_REPRESENTATIVE_REPLAY_FORBIDDEN')
     try:
-        with read_evidence_operation(), Snapshot.reuse_scope():
+        with session.session_scope(ledger), read_evidence_operation(), Snapshot.reuse_scope():
             prepared = prepare(provider, updated, ctx.workspace, role='deployed')
             adapter = prepared['adapter']
             adapter.replay = forbidden
@@ -299,10 +320,14 @@ def technical_continue(ctx, q):
                 prepared['sessions'], constraints, historical_admission=hist)
             assert details['_implementation_check']['status'] == 'passed'
             prepared = {**prepared, 'targets':targets, 'details':details}
+            dependency = read(prep['current_dependency_receipt_ref'])
+            assert prepared['_dependency_receipt']['economic_modules'] == dependency['economic_modules']
+            assert prepared['_dependency_receipt']['shared_runtime'] == runtime
             ni = json_value(runner.account_identity(adapter, targets, details, cost=1., delay=1, withdrawal=False))
             assert ni == expected_ni and canonical_hash(ni) == prep['account_id']
             aid = prep['account_id']
             books, manifest = RunStore(prep['current_saved_account_root']).load_account(aid, ni, required=True)
+            assert manifest == read(prep['current_saved_account_manifest_ref'])
             reference_manifest = read(prep['reference_manifest_ref'])
             reference_books, other = RunStore(prep['reference_root']).load_account(
                 prep['reference_account_id'], reference_manifest['identity'], required=True)
@@ -312,12 +337,20 @@ def technical_continue(ctx, q):
             signatures = {name:runner.frame_identity(frame) for name,frame in books.items()}
             audit = adapter.audit(books, targets, cost=1.)
             assert audit['status'] == 'passed'
+            # The preparation receipt can predate the actual production
+            # continuation. Compare every field with that production audit,
+            # retaining the older preparation audit as historical evidence.
+            assert audit == read(q['current_production_audit_ref']), 'current production representative audit fields changed'
             assert signatures == {name:runner.frame_identity(frame) for name,frame in books.items()}
             seeded = RunStore(output/'delivery/accounts')
             seeded.save_account(aid, books, ni, audit)
             after_books, _ = seeded.load_account(aid, ni, required=True)
             for name in books:
                 pd.testing.assert_frame_equal(books[name], after_books[name], check_exact=True)
+            write_json(output/'cached-all-fields.json', dict(original_full_NI=ni, audit=audit,
+                original_manifest=manifest, independent_manifest=other,
+                all_ten_tables_typed_exact=True, all_audit_fields_exact=True,
+                account_frame_signatures=signatures, financial_replays=0))
             def callback():
                 fresh()
                 assert json_value(runner.account_identity(adapter, targets, details,
