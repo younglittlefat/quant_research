@@ -103,6 +103,11 @@ def prepare_contract(ctx, q):
                 assert adapter.account_window == q['window'] and adapter.initial_cash == 1_000_000
                 assert adapter.account_jobs == [tuple(row) for row in original['account_jobs']]
                 assert adapter.target_directions == original['target_directions']
+                # The frozen FIRE adapter exposes account_jobs, not the AER
+                # role_names convenience attribute. Freeze its actual roles
+                # before writing any preparation output; no inferred aliases.
+                role_names = [job[0] for job in adapter.account_jobs]
+                assert len(role_names) == len(set(role_names)) and 'candidate' in role_names
                 assert not getattr(adapter, 'initial_positions', {})
                 targets, directions = {}, []
                 for role, direction in adapter.target_directions.items():
@@ -170,7 +175,7 @@ def prepare_contract(ctx, q):
                     sessions=len(prepared['sessions']), native_full_NI=native,
                     actual_Base_full_NI=json_value(bases), Base_compute_work_required=list(work),
                     actual_Base_alias_metadata=json_value(aliases), directions=directions,
-                    account_jobs=json_value(adapter.account_jobs), role_names=adapter.role_names,
+                    account_jobs=json_value(adapter.account_jobs), role_names=role_names,
                     target_directions=adapter.target_directions, sources=json_value(adapter.sources),
                     session=json_value(adapter.session), historical_admission=hist,
                     constraints=constraints, Base_source_proof=base_source, source_only_target_events=events,
