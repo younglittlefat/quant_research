@@ -206,13 +206,15 @@ def transition_cohort_binding(previous_ref, next_ref, body, state, workspace, tr
         _read(selection['actual_comparison_ref'], workspace)
         verify_ref(selection['selector_ref'], workspace)
         verify_ref(selection['legacy_selector_ref'], workspace)
-    def selected_mechanics(model):
+    def selected_mechanics(model, *, previous=False):
         from copy import deepcopy
         value = deepcopy(financial_mechanics(model))
         if selection is None:
             return value
         code = value['provider_code']
         new, old = selection['selector_ref']['sha256'], selection['legacy_selector_ref']['sha256']
+        if previous and code['entrypoint_sha256'] == old:
+            return value
         require(code['entrypoint_sha256'] == new and code['dependency_sha256'].count(new) == 1,
                 'cohort factory is not the exact reviewed selection migration')
         code['entrypoint_sha256'] = old
@@ -222,7 +224,11 @@ def transition_cohort_binding(previous_ref, next_ref, body, state, workspace, tr
             if node['type'] in types:
                 node['type'] = types[node['type']]
         return value
-    originals = {canonical_hash(financial_mechanics(model)) for model in old_pool.core['approved_models'].values()}
+    # A previous cohort can already use the reviewed Src selector/finite
+    # constructor. Apply the same existing, evidence-bound projection there;
+    # every other execution field still has to match exactly.
+    originals = {canonical_hash(selected_mechanics(model, previous=True))
+                 for model in old_pool.core['approved_models'].values()}
     old_keys = {group['comparable_key'] for group in old_groups}
     for key, model in pool.core['approved_models'].items():
         require(canonical_hash(selected_mechanics(model)) in originals,

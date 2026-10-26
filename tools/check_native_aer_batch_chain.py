@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from quant_research.adapters.storage import read_json, write_json, RunStore, Snapshot
 from quant_research.continuity.cell_pipeline import reference
+from quant_research.continuity.cell_spec import pinned
 from quant_research.continuity.stage_context import StageContext
 from quant_research.continuity.batch_policy import authorized_batch
 from quant_research.continuity.process_guard import wait_for_original_guard
@@ -632,6 +633,43 @@ def main(path):
         state = ledger.status()['state']
         assert ledger._preflight(state)['status'] == 'passed'
         if q['mode'] == 'publish':
+            if q.get('common_owner_request_ref'):
+                import run_native_aer_batch as owner
+                from round13_fixture_storage import fixture_stage_gate_boundary
+                common = read(q['common_owner_request_ref'])
+                assert common['mode'] == 'publish' and common['production_writes_authorized'] is False
+                assert Path(common['engineering_fixture_root']).resolve() == root.resolve()
+                assert Path(common['output_root']).resolve().is_relative_to(out.resolve())
+                assert common['M_N_result_ref'] == q['M_N_result_ref']
+                assert common['Root_batch_review_authority_ref'] == q['Root_batch_review_authority_ref']
+                assert common['prior_closure_index_ref'] == q['prior_closure_index_ref']
+                assert common.get('PUBLIC_publisher_ref'), 'exercise the actual current Src publisher'
+                def no_account_replay(*args, **kwargs):
+                    raise AssertionError('private PUBLIC tail cannot replay M/accounts')
+                tick = time.perf_counter()
+                with fixture_stage_gate_boundary(root), \
+                     patch.object(runner, 'execute_account', no_account_replay), \
+                     patch.object(runner, 'run_campaign', no_account_replay):
+                    owner.main(pinned(q['common_owner_request_ref']))
+                result_path = Path(common['output_root'])/'batch-closed.json'
+                native_path = Path(common['output_root'])/'native-closure/result.json'
+                closed, native = read_json(result_path), read_json(native_path)
+                computed = read(q['M_N_result_ref'])
+                assert closed['result']['closed'] == native['newly_closed'] == len(computed['records'])
+                assert len(computed['records'])+len(computed['failures']) == len(read(q['preparation_ref'])['cells'])
+                from quant_research.continuity.models import period_aer_public
+                write_json(out/'result.json', dict(
+                    status='passed_actual_common_owner_saved_N_PUBLIC_native_tail',
+                    private_closed=native['newly_closed'], private_blocked=len(computed['failures']),
+                    actual_runtime=runtime_identity(), numeric_ref=q['numeric_ref'],
+                    N_entry_ref=reference(period_aer.__file__), PUBLIC_entry_ref=reference(period_aer_batch.__file__),
+                    actual_PUBLIC_publisher_ref=reference(period_aer_public.__file__),
+                    common_owner_ref=q['common_owner_request_ref'], common_result_ref=reference(result_path),
+                    native_closure_ref=reference(native_path), M_N_result_ref=q['M_N_result_ref'],
+                    financial_calls=0, production_writes=0, original_accounts_replayed=0,
+                    scope='Saved M tail only; original private M computation and new engineering NI counts remain in the separate M receipt.',
+                    seconds=time.perf_counter()-tick))
+                return
             if q.get('combined_src_repair'):
                 qualified = read(q['combined_qualification_ref'])
                 assert qualified['status'] == 'passed_combined_Src_saved_correctness_and_technical_fixture'

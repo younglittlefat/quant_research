@@ -381,3 +381,10 @@ PUBLIC主文件沿用其未改字节的迁移一对：399.590337/407.496298秒�
 旧legacy准备A使用3468字节选择器而当前生产已是4439字节Src选择器，原全字段检查正确STOP，该差异未获豁免。之后以实际B16生产spec固定的当前prepare_contract为A、同入口加Source只读预检为B，在同10格上70661节点/67808叶子exact，171.009992/169.170504秒（B/A0.989243）。这是当前准备入口及前置预检回归，不冒充旧legacy到当前Src的迁移，也不外推整格效率。
 
 全部35格被原科学门阻塞后，撤下未采用的readiness候选和生产owner附加项，代码/旧入口/全部原件保全NAS及Git，不为无可执行格制造生产Source切换。现场runtime逐项与实际已登记Source195一致（delta为空），38金融SHA及原通用owner/原PUBLIC writer身份相同，未做生产Source196。NAS Source196仅为夹具记录。普通年度格沿Source195继续做准入，特殊49定义及独立Base按用户顺序后置；详见cash2020-source-readiness.json及其逐格原件引用。
+## 38. 2026-10-27 实际注册Source剩余格与cohort迁移兼容
+
+实际Source195按冻结完整definition选择的catalog逐格核验剩余110格：98格缺要求的continuous/cash2020 cohort，8格cash2021保持显式来源STOP（1格early drought discrepancy、7格bad observed quote raw_high），4格来源准备存在。98格是Source准入修复待办，不代表已证明NAS原始数据不可得/不可恢复，更不算闭合；其余有效格继续。当前AER1385闭合/287剩余，其中4需新M、283证据阻塞；全局2153闭合、1288需新M、399阻塞、1687剩余，分母3840保持。原件见AER-registered-Source195-inventory.json；AER243-07现金2024/2026是普通9账户，245-04R/05独立Base后置。
+
+AER243-07现金2024在当前Source195只读准备通过（27.604863秒、9 native NI/3 Base别名、无Base新算），原cohort绑定检查随后STOP。根因为已审selector迁移只对新侧投影，旧侧已迁Src时仍用原值；对当前三模型按同一既有投影对齐后，除日历长度外全部执行字段一致。Root依第33节兼容检查授权作最窄修复：旧侧若仍是原legacy保持原样；若已是同一已审Src selector，用同一冻结type/selector映射；未知身份或任何其他字段变化仍STOP。金融38未改，group keys、基准、计数、历史、CAS不改。
+
+实际旧/新Src的模型匹配AST段在原首次成功迁移上输出全部字段exact，纯兼容一对0.115989/0.045698秒；当前原false STOP变为同一金融合同通过，财务字段扰动、未知旧selector负例仍STOP。此计时只覆盖模型匹配段，不是整次cohort耗时/提速结论；完整私有技术续接、全部下游到写前/闭合及一次生产原续接仍待验收，未投产。见cohort-selection-compatibility.json。03:10两小时诊断已保全：本时段0新闭合、生产普通M未启动、主线仍在普通格准入，工程剩余步骤明确；不因工程时限绕过门或停掉本主线。
