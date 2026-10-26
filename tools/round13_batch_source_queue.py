@@ -10,6 +10,7 @@ from quant_research.adapters.storage import read_json, write_json
 from quant_research.continuity.cell_pipeline import reference
 from quant_research.continuity.cell_spec import pinned, nas_output
 from quant_research.continuity.stage_context import StageContext
+from run_native_aer_batch import removed_process_guard_scope
 
 
 def main(path):
@@ -72,4 +73,6 @@ def main(path):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input', type=Path, required=True)
-    main(parser.parse_args().input)
+    selected = parser.parse_args().input
+    with removed_process_guard_scope(read_json(selected)['external_process_policy_ref']):
+        main(selected)
