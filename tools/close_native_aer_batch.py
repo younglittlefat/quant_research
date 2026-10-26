@@ -130,6 +130,9 @@ def main(request_path):
         whole_clock_basis = 'Creation-to-NAS-mtime wall clock; unresolved clock discontinuity' if whole is None else 'Creation-to-NAS-mtime wall clock'
     preparation_stages = load(q['preparation_clocks_ref'])
     public_stages = load(owner_root/'stage-clocks.json')
+    public_dispatches = [row for row in public_stages
+        if row['stage'] in ('PUBLIC-dispatch', 'PUBLIC-runtime-dispatch')]
+    assert len(public_dispatches) == 1, 'one actual PUBLIC dispatcher clock required'
     per_cell = []
     for item, record in records.items():
         m_clock = Path(record['qualification_ref']['path']).parents[4]/'M-clock.json'
@@ -141,7 +144,7 @@ def main(request_path):
     seconds = dict(preparation=sum(r['seconds'] for r in preparation_stages
         if r['stage'] in ('contract-dispatch', 'preparation-dispatch', 'binding-dispatch', 'binding')),
         M=sum(r['M'] for r in per_cell), N=sum(r['N'] for r in per_cell),
-        PUBLIC=next(r['seconds'] for r in public_stages if r['stage'] == 'PUBLIC-dispatch'),
+        PUBLIC=public_dispatches[0]['seconds'],
         record_deliveries=accepted['wall_seconds'], archive_readback=archive['seconds'],
         native_closure=native['wall_seconds'],
         native_closure_dispatch=next(r['seconds'] for r in public_stages if r['stage'] == 'native-closure-dispatch'))
