@@ -33,6 +33,27 @@ def read(ref):
     return read_json(pinned(ref))
 
 
+def source_readiness_preflight(q):
+    """Reproduce only an explicitly restored, unadopted candidate fixture."""
+    from quant_research.continuity.models import period_aer_source_readiness
+    proof = read(q['source_readiness_ref'])
+    assert proof['status'] == 'passed' and proof['all_fields_exact']
+    assert proof['B_entry_ref'] == reference(period_aer_source_readiness.__file__)
+    request = read(reference(Path(proof['B_ref']['path']).parent.parent/'request-B.json'))
+    assert q['cohort'] == request['cohort'] and q['window'] == request['window']
+    ready = read(proof['ready_queue_ref'])
+    classification = read(proof['B_ref'])
+    assert ready['Source_adopted'] is False and ready['financial_calls'] == 0
+    assert ready['source_classification_ref'] == proof['B_ref']
+    assert ready['cells'] == [row for row in classification['rows']
+        if row['status'] == 'original_source_prepared_pending_full_admission']
+    rows = {row['item']:row for row in ready['cells']}
+    assert set(q['items']) <= set(rows)
+    if q.get('source_extension_ref'):
+        extension = read(q['source_extension_ref'])
+        assert not extension['failures'] and set(extension['accepted']) <= set(rows)
+
+
 def normalize(value, root, request_ref):
     """Map generated fixture roots and their own derived bootstrap reference."""
     if isinstance(value, dict):
@@ -160,8 +181,17 @@ def run(path):
                 legacy_selector_ref=q['legacy_selector_ref'], output=root/'finite-selection-full-fields',
                 guard=lambda:wait_for_original_guard(guard_module, root/'external-guard-STOPs'))
             write_json(root/'finite-selection-complete.json', dict(result_ref=selection_ref))
-        baseline = load('_native_batch_actual_original_reader', q['legacy_preparation_ref']['path'])
-        assert reference(baseline.__file__) == q['legacy_preparation_ref']
+        if q.get('baseline_current_production'):
+            production_spec = read(q['production_preparation_spec_ref'])
+            production_stage = production_spec['cells'][0]['stages'][0]
+            assert production_spec['purpose'] == 'research'
+            assert production_stage['module_ref'] == reference(period_aer_batch.__file__)
+            assert production_stage['function_ref'] == dict(module=period_aer_batch.__name__,
+                function='prepare_contract', stage_version=period_aer_batch.STAGE_VERSION)
+            baseline = period_aer_batch
+        else:
+            baseline = load('_native_batch_actual_original_reader', q['legacy_preparation_ref']['path'])
+            assert reference(baseline.__file__) == q['legacy_preparation_ref']
         old_sys_path = list(sys.path)
         sys.path.insert(0, str(Path(template['dependencies']['utility']['module_ref']['path']).parent))
         stack.callback(lambda:sys.path.__setitem__(slice(None), old_sys_path))
@@ -197,9 +227,11 @@ def run(path):
             clock = ProducerClock()
             module = baseline if arm == 'A' else period_aer_batch
             with patch.object(module, 'time', clock), patch.object(module, 'datetime', FixedDate):
-                if arm == 'A':
+                if arm == 'A' and not q.get('baseline_current_production'):
                     baseline.main(request_ref)
                 else:
+                    if arm == 'B' and q.get('source_readiness_ref'):
+                        source_readiness_preflight(q)
                     spec = deepcopy(template)
                     spec['purpose'] = 'engineering_fixture'
                     spec['parameters']['account_cache'] = ledger.mandate(status['state'])['account_cache']
@@ -228,11 +260,13 @@ def run(path):
         ratio = clocks[1]/clocks[0]
         result = dict(schema='native_batch_preparation_migration_AB_v1',
             status='passed' if ratio <= 1.10 else 'timing_regression_requires_AB_BA_AB',
-            all_fields_exact=True, **count, actual_entry_A_ref=q['legacy_preparation_ref'],
+            all_fields_exact=True, **count, actual_entry_A_ref=reference(baseline.__file__),
             actual_entry_B_ref=reference(period_aer_batch.__file__), source_results=refs,
             A_seconds=clocks[0], B_seconds=clocks[1], B_over_A=ratio,
             producer_clocks_frozen=True, producer_wall_seconds=100.0,
             scope='One pair for actual read-only preparation only; no full-cell speed estimate.',
+            baseline_current_production=q.get('baseline_current_production', False),
+            production_preparation_spec_ref=q.get('production_preparation_spec_ref'),
             Source=status['state']['active_version'], cohort=q['cohort'], items=q['items'],
             financial_calls=0, production_writes=0, M_admitted=False)
         write_json(preparation_root/'preparation-AB-result.json', result)

@@ -9,7 +9,6 @@ from quant_research.adapters.storage import read_json, write_json
 from quant_research.continuity.cell_pipeline import reference
 from quant_research.continuity.cell_spec import pinned, nas_output
 from quant_research.continuity.stage_context import StageContext
-from quant_research.continuity.models import period_aer_source_readiness as candidate
 from round13_batch_admission import exact
 
 
@@ -49,6 +48,9 @@ def original_root_classification(q):
 
 
 def main(path):
+    # This candidate was never adopted. Restore its recorded exact Src bytes
+    # before explicitly reproducing this engineering fixture.
+    from quant_research.continuity.models import period_aer_source_readiness as candidate
     q = read_json(path)
     root = nas_output(q['output_root'])
     assert not root.exists()
