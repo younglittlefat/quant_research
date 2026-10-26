@@ -773,7 +773,13 @@ def main(path):
         assert body['provider_execution_ref'] == frozen['binding_ref']
         assert frozen['runtime'] == runtime_identity()
         representative = read(body['validation_ref'])
-        assert representative['adapter_engine'] == 'FiniteC889PeriodAER' and representative['initial_cash'] == 50000
+        expected_engine = q.get('expected_adapter_engine', 'FiniteC889PeriodAER')
+        assert expected_engine in ('PeriodAER', 'FiniteC889PeriodAER')
+        assert representative['adapter_engine'] == expected_engine and representative['initial_cash'] == 50000
+        assert {row['identity']['engine'] for cell in frozen['cells']
+                for row in cell['native'].values()} == {expected_engine}
+        assert {row['identity']['initial_cash'] for cell in frozen['cells']
+                for row in cell['native'].values()} == {50000}
         require_binding(body, ledger.mandate(state), Path.cwd(), dispatch=True)
         for row in read(q['financial_source_check_ref'])['files']:
             assert reference(row['path'])['sha256'] == row['baseline_sha256']

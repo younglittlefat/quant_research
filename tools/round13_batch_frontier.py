@@ -1,5 +1,6 @@
 """Resume the private actual cohort through binding and the M write barrier."""
 import argparse
+import ast
 from contextlib import ExitStack
 from copy import deepcopy
 import json
@@ -33,6 +34,10 @@ def main(path):
     from quant_research.continuity.models import period_aer_batch
     from quant_research.core.experiment import canonical_hash
     q = read_json(path)
+    numeric_nodes = [node for node in ast.parse(pinned(q['numeric_ref']).read_bytes()).body
+                     if isinstance(node, ast.FunctionDef) and node.name == 'numeric']
+    assert len(numeric_nodes) == 1 and [numeric_nodes[0].lineno, numeric_nodes[0].end_lineno] == q.get('numeric_function_bounds', [20,114]), \
+        'numeric_function_bounds must match the frozen numeric entry before preparation'
     from run_native_aer_batch import preload_original_aer
     import_preflight=preload_original_aer(q['financial_source_check_ref'])
     root = fixture_output_root(q['fixture_root'])
