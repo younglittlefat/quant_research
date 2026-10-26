@@ -119,6 +119,28 @@ def preload_original_aer(financial_source_check_ref):
         gate_weakened=False,financial_code_changed=False)
 
 
+def source_readiness_preflight(q):
+    """Keep original per-provider Source STOPs outside a new-account batch."""
+    from quant_research.continuity.models import period_aer_source_readiness
+    proof = read(q['source_readiness_ref'])
+    assert proof['status'] == 'passed' and proof['all_fields_exact'] is True
+    assert proof['B_entry_ref'] == reference(period_aer_source_readiness.__file__)
+    assert proof['production_writes'] == proof['financial_calls'] == proof['new_closed'] == 0
+    request = read(reference(Path(proof['B_ref']['path']).parent.parent/'request-B.json'))
+    assert q['cohort'] == request['cohort'] and q['window'] == request['window']
+    ready = read(proof['ready_queue_ref'])
+    assert ready['Source_adopted'] is False and ready['financial_calls'] == 0
+    assert ready['source_classification_ref'] == proof['B_ref']
+    rows = {row['item']:row for row in ready['cells']}
+    assert len(rows) == len(ready['cells']) and set(q['items']) <= set(rows)
+    assert all(rows[item]['status'] == 'original_source_prepared_pending_full_admission' for item in q['items'])
+    if q.get('source_extension_ref'):
+        extension = read(q['source_extension_ref'])
+        assert not extension['failures'] and set(extension['accepted']) <= set(rows)
+    return dict(status='passed_original_source_readiness', cells=len(q['items']),
+        proof_ref=q['source_readiness_ref'], Source_adopted=False, financial_calls=0)
+
+
 def check_code_boundary(policy_ref, workspace):
     """Reject late C1/C2/C3 regressions before constructing a writer or gate."""
     policy = read(policy_ref)
@@ -437,6 +459,8 @@ def main(path):
     write_json(root/(q['mode']+'-input-ref.json'), reference(path))
     write_json(root/'code-boundary-preflight.json', boundary)
     write_json(root/'original-economic-import-preflight.json',import_preflight)
+    if q.get('source_readiness_ref'):
+        write_json(root/'source-readiness-preflight.json', source_readiness_preflight(q))
     process_guard = removed_external_process_guard(q['external_process_policy_ref'])
     write_json(root/'external-process-policy.json', dict(status='removed_by_explicit_user_instruction',
         policy_ref=q['external_process_policy_ref'], external_process_scans=0, PID_receipts_required=False,

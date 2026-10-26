@@ -26,6 +26,7 @@ from round13_fixture_storage import (NASFixtureStore, NASFixtureLedger, ReadOnly
     fixture_output_root, fixture_session_loader, readonly_pool_factory)
 from validate_round13_dispatch_chain import technical
 from validate_round13_aer_preparation import load
+from run_native_aer_batch import removed_external_process_guard, removed_process_guard_scope
 
 
 def read(ref):
@@ -94,8 +95,7 @@ def run(path):
     template = read(q['technical_context_template_ref'])
     original_module = StageContext.module
     guard_ref = template['dependencies']['guard']['module_ref']
-    guard_module = load('_native_batch_original_guard', guard_ref['path'])
-    assert reference(guard_module.__file__) == guard_ref
+    guard_module = removed_external_process_guard(q['external_process_policy_ref'])
     guard_module.configure_inspected_receipt(q['guard_receipt_ref'])
     wait_for_original_guard(guard_module, root/'external-guard-STOPs')
     seed = read(q['seed_ref'])
@@ -169,12 +169,9 @@ def run(path):
         legacy_utility = importlib.import_module('aer_original_native_pool_Root_only')
         original_legacy_load = legacy_utility.load
         def waitable_legacy_load(reference, name):
-            module = original_legacy_load(reference, name)
-            if reference['sha256'] != guard_ref['sha256']:
-                return module
-            return SimpleNamespace(configure_inspected_receipt=module.configure_inspected_receipt,
-                no_financial_process=lambda:wait_for_original_guard(module, root/'external-guard-STOPs'),
-                UnexpectedPythonProcessError=module.UnexpectedPythonProcessError)
+            if reference['sha256'] == guard_ref['sha256']:
+                return guard_module
+            return original_legacy_load(reference, name)
         stack.enter_context(patch.object(legacy_utility, 'load', waitable_legacy_load))
         preparation_root = root/q.get('preparation_attempt', 'preparation-initial')
         assert not preparation_root.exists()
@@ -250,4 +247,6 @@ def run(path):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input', type=Path, required=True)
-    run(parser.parse_args().input)
+    selected = parser.parse_args().input
+    with removed_process_guard_scope(read_json(selected)['external_process_policy_ref']):
+        run(selected)

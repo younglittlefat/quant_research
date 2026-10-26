@@ -15,6 +15,7 @@ from quant_research.adapters.storage import read_json, write_json
 from quant_research.continuity.cell_pipeline import reference
 from quant_research.continuity.cell_spec import pinned
 from quant_research.continuity.contracts import runtime_identity
+from quant_research.continuity.batch_policy import authorized_batch
 from round13_fixture_storage import (capture_fixture_ledger, fixture_output_root,
     fixture_session_loader, fixture_stage_gate_boundary, readonly_pool_factory)
 from run_native_aer_batch import read, removed_process_guard_scope, preload_original_aer
@@ -47,6 +48,8 @@ def technical_fixture(q):
         guard_receipt_ref=q['guard_receipt_ref'], old_runtime_request_ref=reference(root/'old-runtime-request.json'),
         seed_Source=state['active_version'], financial_source_check_ref=q['financial_source_check_ref'],
         historical_failure_ref=q['historical_failure_ref'])
+    if q.get('source_extension_ref'):
+        authority['source_extension_ref'] = q['source_extension_ref']
     reader = readonly_pool_factory(provider_pool, PerformanceGate, root/'binding-reader', output_namespace=root)
     original_pool, original_load = provider_pool.ProviderPool, session.load_session
     def choose_pool(ref, workspace, **kwargs):
@@ -54,6 +57,9 @@ def technical_fixture(q):
             if Path(ref['path']).resolve().is_relative_to(root) else reader(ref, workspace, **kwargs))
     with ExitStack() as stack:
         stack.enter_context(removed_process_guard_scope(q['external_process_policy_ref']))
+        if q.get('source_extension_ref'):
+            extension = read(q['source_extension_ref'])
+            stack.enter_context(authorized_batch(extension['policy_ref'], root/'flow'))
         stack.enter_context(fixture_stage_gate_boundary(root))
         stack.enter_context(patch.object(central, 'CentralStore', lambda *a, **k:store))
         stack.enter_context(patch.object(central_ledger, 'MySQLResearchLedger', lambda *a, **k:ledger))

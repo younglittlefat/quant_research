@@ -369,3 +369,10 @@ Root完成实际经济复核与批签名后，自动执行原PUBLIC登记、归�
 PUBLIC主文件沿用其未改字节的迁移一对：399.590337/407.496298秒、B/A=1.019785，919份生产者文件逐字节exact；该计时的归档依赖是上一候选，不冒充最终依赖下的fresh PUBLIC整体计时。最终改动仅在已独立通过原入口A/当前B验证的归档依赖；当前真实通用owner又以最终Src完整运行保存尾部、870份部分回读到原native闭合，919份文件再次与原A逐字节exact，实际PUBLIC/闭合110.677182/134.142833秒，owner246.129954秒，0新账户/0新业务API。按阶段组合准入仅覆盖保存PUBLIC/native尾部，不授予新M或新cohort准入。
 
 失败夹具及开发/准备时钟分别保留：外层连接批次的重复开启由原检查STOP，修复后复用已有连接；删除已登记行模拟fresh API时原交付预约身份检查STOP，该模拟不放行。完整运行时绑定另耗1091.940254秒；原publication路径不调度新账户，最终完整验证保留原绑定，生产保存尾部不重复该绑定步骤。90分钟及两小时诊断、全部A/B原件/代码/完整检查见 reports/round13-production-integration-20261021/saved-public-archive-qualification.json 的NAS引用。金融38、经济/科学/来源/PIT、全部门、基准、计数与历史不变；仍须一次原技术续接后才采用。外部进程扫描、白名单、回执、等待与交接保持移除。
+## 37. 2026-10-27 AER cash2020 原来源分类与新 cohort 准入
+
+本次155定义/310 provider均实际调用冻结原Source：164.697370秒；70 provider（35定义）准备成功，184 provider报原risk_ready空首行IndexError、56 provider报原no source-ready formation，共120定义保留Source STOP。该结果只覆盖这155定义，不外推其余49定义或其他cohort；不等同策略失败，不计闭合，不扩展原五定义inactive政策。35定义已冻结追加Source草案，尚未采用，原Source195、全部金融/科学/来源/PIT门及原路由保持。
+
+将已执行Root分类投影迁入period_aer_source_readiness，仅作为原Source结果预检。原保存分类、Root基准重演及真实Src入口共3519节点/2346叶子全部字段exact，207284字节相同；纯迁移一对A/B为2.142652/1.336696秒，B/A=0.623851，回归门通过，不作提速或整格外推。原产物及入口、输入与时钟见reports/round13-production-integration-20261021/cash2020-source-readiness.json；生产owner在新批输入中消费该只读预检，仍须新cohort夹具全链和一次原技术续接。
+
+隔离技术前置的两次STOP分别为遗漏原authorized_batch上下文、代表准备引用仍为Source181而追加规则要求当前Source195。均在版本登记/账户计算前发生，未写生产；失败日志保全，Root重新冻结当前已登记provider作为续接输入，原NI、七表缓存及所有原prepare/七步验证仍必须实际通过，不把输入当成成功准备结果。夹具/Source-only开发耗时另列，正式闭合仍2153/3840。
