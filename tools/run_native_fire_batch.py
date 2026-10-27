@@ -168,6 +168,16 @@ def checkpoint(root,q,store,ledger):
     return 'production_receipt_ref',save(root/'production-receipt.json',value)
 
 
+def compact_metadata(q,store,ledger,status=None):
+    """Use the real session protocol, never fixture attributes in live mode."""
+    if q['purpose']=='engineering_fixture':
+        return store.body,store.revision
+    from quant_research.continuity import session
+    status=status or ledger.status()
+    body,_,revision=session.load_session(ledger,state=status['state'],materialize_accounts=False)
+    return body,revision
+
+
 def context(root, q, function, request):
     from quant_research import runner
     from quant_research.continuity.contracts import runtime_identity, environment_identity
@@ -322,7 +332,9 @@ def run_prepare_compute(root,q,store,ledger,patches):
             defer_M_deliveries=True,lane='bank_fire_cashflow'))
         with store.batch_connections():
             contract_request=deepcopy(q['contract_request'])
-            contract_request.update(Source_version=ledger.status()['state']['active_version'],expected_body_revision=store.revision)
+            current=ledger.status()
+            _,revision=compact_metadata(q,store,ledger,current)
+            contract_request.update(Source_version=current['state']['active_version'],expected_body_revision=revision)
             contract,contract_ref=invoke('prepare_contract',period_fire,contract_request)
             if not contract['rows']:
                 raise AssertionError('All batch Source/Pure cells STOP; preserve per-cell evidence')
@@ -502,8 +514,9 @@ def main(path):
             assert nas_output(request['output_root']).resolve().is_relative_to(root.resolve())
             if q['mode'] == 'technical':
                 status = ledger.status()
-                before = dict(status=status, compact_body_ref=save(root/'before-compact.json', store.body),
-                    session_revision=store.revision)
+                compact,revision=compact_metadata(q,store,ledger,status)
+                before = dict(status=status, compact_body_ref=save(root/'before-compact.json', compact),
+                    session_revision=revision)
                 request.update(before_snapshot_ref=save(root/'before-snapshot.json', before))
                 old = status['state']['versions'][status['state']['active_version']]
                 original = read(q['representative_request_template_ref'])
@@ -521,8 +534,10 @@ def main(path):
                         if old['runtime'].get(k) != runtime.get(k)), required_evidence_refs=q['required_evidence_refs'],
                     financial_replays=0, production_writes=0 if q['purpose']=='engineering_fixture' else None))
             elif q['mode'] == 'prepare_contract':
+                current=ledger.status()
+                _,revision=compact_metadata(q,store,ledger,current)
                 request.update(Source_version=ledger.status()['state']['active_version'],
-                    expected_body_revision=store.revision)
+                    expected_body_revision=revision)
             ctx, request = context(root, q, functions[q['mode']], request)
             initial = dict(code=runner.code_identity(), runtime=runtime_identity(), environment=environment_identity())
             with ExitStack() as stack:
