@@ -34,6 +34,45 @@ def save(path, value):
     return reference(path)
 
 
+def exclude_closed_inputs(q, status_path):
+    """Use the current verified projection before preparing fresh FIRE cells."""
+    status_path = Path(status_path)
+    status = json.loads(status_path.read_bytes())
+    assert status['schema'] == 'native_period_status_projection_v2'
+    index = read(status['closure_index_ref'])
+    lane_ref = index['latest_lane_closure_indexes']['FIRE']
+    lane = read(lane_ref)
+    assert index['schema'] == 'native_history_closure_index'
+    assert lane['schema'] == 'native_FIRE_cumulative_closure_index_v1'
+    projected = status['machine_verified_closure']
+    assert index['machine_verified_closure']['global_closed'] == projected['global_closed'] == status['confirmed']
+    assert lane['closed'] == projected['FIRE']['closed'] == status['lanes']['FIRE']['closed']
+    assert len({row['cell_key'] for row in lane['historical_native_closures']}) == lane['closed']
+    cohort = q['cohort']
+    original = q['contract_request']
+    assert original['cohort'] == cohort
+    items = original['items']
+    assert isinstance(items, list) and items and len(set(items)) == len(items)
+    closed = {}
+    for row in lane['historical_native_closures']:
+        if row['cohort'] == cohort:
+            assert row['item'] not in closed, 'ambiguous FIRE item/cohort in closure index'
+            closed[row['item']] = row
+    skipped = [closed[item] for item in items if item in closed]
+    selected = [item for item in items if item not in closed]
+    if skipped and (q.get('retained_preparation_ref') or q.get('reuse_saved_M_N_ref')):
+        raise ValueError('already-closed inputs require original retained-stage recovery, not a new M')
+    adjusted = deepcopy(q)
+    adjusted['contract_request']['items'] = selected
+    proof = dict(schema='native_FIRE_closed_input_preflight_v1', author='/root',
+        status='passed', status_ref=reference(status_path), closure_index_ref=status['closure_index_ref'],
+        FIRE_closure_index_ref=lane_ref, cohort=cohort, requested_items=items,
+        selected_items=selected, already_closed=[dict(item=row['item'], cell_key=row['cell_key'],
+            comparison_id=row['comparison_id']) for row in skipped],
+        production_writes=0, financial_calls=0, automatic_retry=False)
+    return adjusted, proof
+
+
 def snapshot(root):
     from round13_fixture_storage import capture_fixture_ledger
     ledger, store, proof = capture_fixture_ledger(root/'capture', lane='bank_fire_cashflow',
@@ -415,6 +454,16 @@ def run_prepare_compute(root,q,store,ledger,patches):
     from quant_research.continuity.batch_policy import authorized_batch
     from quant_research.continuity.contracts import runtime_identity,environment_identity
     from quant_research.continuity.models import period_fire,period_fire_batch
+    preflight_started = time.perf_counter()
+    status_path = Path.cwd()/'reports/native-period-status.json'
+    status_snapshot = root/'native-status-at-batch-start.json'
+    assert not status_snapshot.exists()
+    status_snapshot.write_bytes(status_path.read_bytes())
+    q, closed_preflight = exclude_closed_inputs(q, status_snapshot)
+    closed_preflight['source_projection_path'] = str(status_path)
+    closed_preflight['wall_seconds'] = time.perf_counter()-preflight_started
+    closed_preflight_ref = save(root/'closed-input-preflight.json', closed_preflight)
+    assert q['contract_request']['items'], 'All requested FIRE cells already closed; preserve preflight evidence'
     initial=dict(code=runner.code_identity(),runtime=runtime_identity(),environment=environment_identity())
     def invoke(name,model,request):
         folder=root/name; folder.mkdir()
@@ -499,6 +548,7 @@ def run_prepare_compute(root,q,store,ledger,patches):
     receipt_key,receipt=checkpoint(root,q,store,ledger)
     return dict(status='awaiting_Root_review',contract_ref=contract_ref,preparation_ref=preparation_ref,
         M_N_result_ref=computed_ref,M_workload_ref=workload_ref,Root_review_packet_ref=packet_ref,
+        closed_input_preflight_ref=closed_preflight_ref,
         **{receipt_key:receipt},production_writes=0 if q['purpose']=='engineering_fixture' else None,
         records=len(computed['records']),exceptions=len(computed['failures']),formal_PUBLIC=0)
 
