@@ -532,7 +532,7 @@ def main(path):
                     scope='Frozen 38-source and qualified component/full-chain preflight.' if q['purpose']=='production' else 'Frozen 38-source and saved numerical-component preflight; independent fixture only.',
                     runtime_identity=runtime, changed_runtime_files=sorted(k for k in set(old['runtime'])|set(runtime)
                         if old['runtime'].get(k) != runtime.get(k)), required_evidence_refs=q['required_evidence_refs'],
-                    financial_replays=0, production_writes=0 if q['purpose']=='engineering_fixture' else None))
+                    financial_replays=0, production_writes=0))
             elif q['mode'] == 'prepare_contract':
                 current=ledger.status()
                 _,revision=compact_metadata(q,store,ledger,current)
