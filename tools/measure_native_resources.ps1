@@ -2,8 +2,8 @@ param(
     [Parameter(Mandatory=$true)][string]$BatchPrefix,
     [Parameter(Mandatory=$true)][string]$OutputRoot,
     [int]$SampleSeconds = 2,
-    [int]$ProcessSeconds = 10,
-    [int]$DatabaseOwnerSeconds = 30
+    [int]$ProcessSeconds = 5,
+    [int]$DatabaseOwnerSeconds = 15
 )
 
 # Read-only measurement only.  It never blocks an owner, scans for a guard,
@@ -48,13 +48,14 @@ $metadata = [ordered]@{
     no_guard_or_process_mutation=$true; script_sha256=(Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 $metadata | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputRoot 'metadata.json') -Encoding utf8
+Copy-Item -LiteralPath $PSCommandPath -Destination (Join-Path $OutputRoot 'executed-measure-native-resources.ps1')
 $writer = [IO.StreamWriter]::new((Join-Path $OutputRoot 'samples.jsonl'), $false, [Text.UTF8Encoding]::new($false))
 $writer.AutoFlush = $true
 $lastTimes = [NativeResourceObservation]::Times(); $lastAt = [DateTimeOffset]::UtcNow
 $lastProcessAt = $null; $nextProcess = $lastAt; $nextDatabase = $lastAt
 $previousProcesses = @{}; $externalWindows = [Collections.Generic.List[object]]::new()
 $peaks = @{}; $ownerIds = @{}; $intervalMin = $memory[1]; $intervalTcpMax = 0; $intervalDbMax = 0
-$cpuBusySeconds = 0.0; $cpuTimeSeconds = 0.0; $dbOwnerMax = $null; $sampleCount = 0
+$cpuBusySeconds = 0.0; $cpuTimeSeconds = 0.0; $cpuPeakPct = 0.0; $dbOwnerMax = $null; $sampleCount = 0
 $start = [DateTimeOffset]::UtcNow; $failure = $null
 try {
     while ($true) {
@@ -62,7 +63,7 @@ try {
         $seconds=($now-$lastAt).TotalSeconds
         $totalDelta=([double]$times[1]-[double]$lastTimes[1])+([double]$times[2]-[double]$lastTimes[2])
         $idleDelta=[double]$times[0]-[double]$lastTimes[0]
-        if ($seconds -gt 0 -and $totalDelta -gt 0) { $busy=[Math]::Clamp(1.0-$idleDelta/$totalDelta,0.0,1.0); $cpuBusySeconds += $busy*$seconds; $cpuTimeSeconds += $seconds }
+        if ($seconds -gt 0 -and $totalDelta -gt 0) { $busy=[Math]::Clamp(1.0-$idleDelta/$totalDelta,0.0,1.0); $cpuBusySeconds += $busy*$seconds; $cpuTimeSeconds += $seconds; $cpuPeakPct=[Math]::Max($cpuPeakPct,100*$busy) }
         $lastTimes=$times; $lastAt=$now; $intervalMin=[Math]::Min([double]$intervalMin,[double]$mem[1]); $sampleCount++
         $tcp=[Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpConnections()
         $intervalTcpMax=[Math]::Max($intervalTcpMax,$tcp.Count)
@@ -75,8 +76,11 @@ try {
                 try { $l=Get-Content -Raw -LiteralPath $f | ConvertFrom-Json -AsHashtable -DateKind String; $pr=Get-Process -Id $l.pid -ErrorAction Stop; if (([DateTimeOffset]$pr.StartTime).UtcTicks -eq ([DateTimeOffset]$l.birth_utc).UtcTicks) { $ownerIds[[int]$l.pid]='owner' } } catch {}
             }
             $cim=@(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CommandLine,ExecutablePath)
-            $night=@{}
-            foreach ($p in $cim) { if (($p.CommandLine -match '(?i)night[_-]?walker|ultralytics-main') -or ($p.ExecutablePath -match '(?i)ultralytics-main')) { $night[[int]$p.ProcessId]=$true } }
+            $night=@{}; $processCommand=@{}
+            foreach ($p in $cim) {
+                $processCommand[[int]$p.ProcessId]=$p.CommandLine
+                if (($p.CommandLine -match '(?i)night[_-]?walker|ultralytics-main') -or ($p.ExecutablePath -match '(?i)ultralytics-main')) { $night[[int]$p.ProcessId]=$true }
+            }
             $changed=$true
             while ($changed) { $changed=$false; foreach ($p in $cim) { $id=[int]$p.ProcessId; $parent=[int]$p.ParentProcessId; if ($ownerIds.ContainsKey($parent) -and -not $ownerIds.ContainsKey($id)) { $ownerIds[$id]='child'; $changed=$true }; if ($night.ContainsKey($parent) -and -not $night.ContainsKey($id)) { $night[$id]=$true; $changed=$true } } }
             $next=@{}; $externalCpu=0.0; $nightCpu=0.0; $externalMemory=0.0; $nightMemory=0.0; $nightCount=0; $missingCpu=0; $workerCount=0
@@ -89,7 +93,7 @@ try {
                     elseif ($null -ne $lastProcessAt -and ([DateTimeOffset]$pr.StartTime).ToUniversalTime() -ge $lastProcessAt) { $delta=$secondsCpu }
                     $next[$key]=$secondsCpu
                     if ($ownerIds.ContainsKey($id)) {
-                        $role=if ($ownerIds[$id] -eq 'owner') {'owner'} elseif ($pr.ProcessName -match '(?i)^python') {'python_worker'} else {'owner_child'}
+                        $role=if ($ownerIds[$id] -eq 'owner') {'owner'} elseif (($pr.ProcessName -match '(?i)^python') -and ($processCommand[$id] -match 'multiprocessing\.spawn.*spawn_main')) {'python_worker'} elseif ($pr.ProcessName -match '(?i)^python') {'python_child_unknown'} else {'owner_child'}
                         if ($role -eq 'python_worker') { $workerCount++ }
                         $peak=[double]$pr.PeakWorkingSet64
                         if (-not $peaks.ContainsKey($key)) { $peaks[$key]=[ordered]@{pid=$id;birth_utc=([DateTimeOffset]$pr.StartTime).ToUniversalTime().ToString('o');role=$role;peak_working_set_bytes=$peak;peak_paged_memory_bytes=[double]$pr.PeakPagedMemorySize64} }
@@ -105,23 +109,30 @@ try {
             $lastProcessAt=$now
             $cutoff=$now.AddSeconds(-300)
             while ($externalWindows.Count -gt 0 -and $externalWindows[0].end -le $cutoff) { $externalWindows.RemoveAt(0) }
-            $dur=0.0;$ext=0.0;$nightTotal=0.0;$extMem=0.0;$nightMem=0.0
+            $dur=0.0;$ext=0.0;$nightTotal=0.0;$extMem=0.0;$nightMem=0.0;$nightSeen=0
             foreach ($w in $externalWindows) {
                 $segmentStart=if($w.start -lt $cutoff){$cutoff}else{$w.start}
                 $segment=($w.end-$segmentStart).TotalSeconds; $fraction=$segment/$w.seconds
                 $dur += $segment; $ext += $w.external_cpu*$fraction; $nightTotal += $w.night_cpu*$fraction
                 $extMem += $w.external_memory*$segment; $nightMem += $w.night_memory*$segment
+                $nightSeen=[Math]::Max($nightSeen,$w.night_count)
             }
             if ($now -ge $nextDatabase -and $ownerIds.Count -gt 0 -and $ips.Count -gt 0) {
                 try { $connections=@(Get-NetTCPConnection -State Established -RemotePort $mysqlPort -ErrorAction SilentlyContinue | Where-Object { $ips -contains $_.RemoteAddress -and $ownerIds.ContainsKey([int]$_.OwningProcess) }); $dbOwnerMax=$connections.Count } catch { $dbOwnerMax=$null }
                 $nextDatabase=$now.AddSeconds($DatabaseOwnerSeconds)
             }
-            $row=[ordered]@{utc=$now.ToString('o');seconds_since_monitor_start=($now-$start).TotalSeconds;interval_min_available_bytes=[long]$intervalMin;interval_cpu_seconds=$cpuTimeSeconds;interval_cpu_mean_pct=if($cpuTimeSeconds -gt 0){100*$cpuBusySeconds/$cpuTimeSeconds}else{$null};interval_peak_tcp=$intervalTcpMax;interval_peak_mysql_system=if($ips.Count -gt 0){$intervalDbMax}else{$null};sampled_owner_mysql_established=$dbOwnerMax;observed_owner_count=@($ownerIds.Values|Where-Object{$_ -eq 'owner'}).Count;observed_python_workers=$workerCount;external_window_seconds=$dur;external_cpu_mean_cores=if($dur -ge 299.9){$ext/$dur}else{$null};external_working_set_mean_bytes=if($dur -ge 299.9){$extMem/$dur}else{$null};night_cpu_mean_cores=if($dur -ge 299.9){$nightTotal/$dur}else{$null};night_working_set_mean_bytes=if($dur -ge 299.9){$nightMem/$dur}else{$null};night_matching_processes=$nightCount;unreadable_processes=$missingCpu;process_peaks=@($peaks.Values)}
+            $row=[ordered]@{utc=$now.ToString('o');seconds_since_monitor_start=($now-$start).TotalSeconds;interval_min_available_bytes=[long]$intervalMin;interval_cpu_seconds=$cpuTimeSeconds;interval_cpu_mean_pct=if($cpuTimeSeconds -gt 0){100*$cpuBusySeconds/$cpuTimeSeconds}else{$null};interval_cpu_peak_pct=if($cpuTimeSeconds -gt 0){$cpuPeakPct}else{$null};interval_peak_tcp=$intervalTcpMax;interval_peak_mysql_system=if($ips.Count -gt 0){$intervalDbMax}else{$null};sampled_owner_mysql_established=$dbOwnerMax;observed_owner_count=@($ownerIds.Values|Where-Object{$_ -eq 'owner'}).Count;observed_python_workers=$workerCount;external_window_seconds=$dur;external_cpu_mean_cores=if($dur -ge 299.9){$ext/$dur}else{$null};external_working_set_mean_bytes=if($dur -ge 299.9){$extMem/$dur}else{$null};night_cpu_mean_cores=if($dur -ge 299.9 -and $nightSeen -gt 0){$nightTotal/$dur}else{$null};night_working_set_mean_bytes=if($dur -ge 299.9 -and $nightSeen -gt 0){$nightMem/$dur}else{$null};night_matching_processes=$nightCount;night_seen_in_window=$nightSeen;unreadable_processes=$missingCpu;process_peaks=@($peaks.Values)}
             $writer.WriteLine(($row | ConvertTo-Json -Depth 9 -Compress))
-            $intervalMin=$mem[1];$intervalTcpMax=0;$intervalDbMax=0;$cpuBusySeconds=0.0;$cpuTimeSeconds=0.0;$dbOwnerMax=$null;$nextProcess=$now.AddSeconds($ProcessSeconds)
+            $intervalMin=$mem[1];$intervalTcpMax=0;$intervalDbMax=0;$cpuBusySeconds=0.0;$cpuTimeSeconds=0.0;$cpuPeakPct=0.0;$dbOwnerMax=$null;$nextProcess=$now.AddSeconds($ProcessSeconds)
         }
         $end="$BatchPrefix-PUBLIC-owner-control/owner-end.json"
-        if ((Test-Path -LiteralPath $end) -or (Test-Path -LiteralPath (Join-Path $OutputRoot 'STOP-MONITOR'))) { break }
+        if ((Test-Path -LiteralPath $end) -or (Test-Path -LiteralPath (Join-Path $OutputRoot 'STOP-MONITOR'))) {
+            if ($cpuTimeSeconds -gt 0) {
+                $tail=[ordered]@{utc=$now.ToString('o');seconds_since_monitor_start=($now-$start).TotalSeconds;final_partial_interval=$true;interval_min_available_bytes=[long]$intervalMin;interval_cpu_seconds=$cpuTimeSeconds;interval_cpu_mean_pct=100*$cpuBusySeconds/$cpuTimeSeconds;interval_cpu_peak_pct=$cpuPeakPct;interval_peak_tcp=$intervalTcpMax;interval_peak_mysql_system=if($ips.Count -gt 0){$intervalDbMax}else{$null};process_peaks=@($peaks.Values)}
+                $writer.WriteLine(($tail | ConvertTo-Json -Depth 9 -Compress))
+            }
+            break
+        }
         Start-Sleep -Seconds $SampleSeconds
     }
 } catch {
