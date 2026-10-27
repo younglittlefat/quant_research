@@ -408,6 +408,7 @@ AER243-07现金2024在当前Source195只读准备通过（27.604863秒、9 nativ
 活动goal已由用户更新，原文及工具回读保全于NAS FIRE-production-current-20261027/user-objective-non-AER-first-20261027.json。执行顺序改为：当前period_fire通用入口推完FIRE新M；趋势8格与股票36格按各自执行模型/同cohort分批；逐格处理非AER阻塞；最后集中处理AER的2个新M与283证据阻塞。新模型/新cohort首批仍须私有真实runner全部门链。不得因主线顺序变化遗漏AER或缩小3840分母。
 
 阻塞分类增加可修复/不可修复两列；原始数据确实缺失才归不可修复，待核验保持未知单列。来源可补或需用户决定的规则问题列可修复，但不因此授予改经济/来源/PIT或放行科学门的权限。FIRE零目标STOP整体列入决策清单，不逐格询问；受影响格隔离，其余继续。FIRE的N在批间做一次保存格耗时剖析，只记录实测函数/读写范围及候选提速点；未作同输入AB/BA/AB通过前不采用提速代码。原金融38/全部正确性门/历史、单owner锁、无进程守卫、Root单人/最多3worker/单main/NAS直存、不改tools/research及Backtesting延后均保持。
+
 ## 41. 2026-10-28 用户授权：实测资源、受保护地提高 worker
 
 用户原文、更新后的活动goal和修改前文档/AGENTS字节保全于 NAS FIRE-production-current-20261027/worker-concurrency-authorization-20261028/。本节取代此前“最多3 worker”的上限；生产仍先以已准入的3 worker运行，6 worker必须先完成下列资源及正确性验收和原技术续接。
