@@ -19,6 +19,7 @@ from functools import partial
 from quant_research.continuity.cell_pipeline import reference
 from quant_research.continuity.cell_spec import pinned, nas_output
 from quant_research.continuity.stage_context import StageContext
+from observe_native_batch import connection_counts, workload
 
 
 def read(ref):
@@ -149,12 +150,14 @@ def run_runtime_binding_chain(root,q,store,ledger,patches):
         request={**request,'run_id':q['run_id'],'started_at':q['started_at'],
             'guard_receipt_ref':None,'output_root':str(folder/'output')}
         ctx,actual=context(folder,q,name,request)
+        counts=connection_counts(store)
         tick=time.perf_counter()
         value=ctx.callable()(ctx,actual)
         result_file=Path(actual['output_root'])/('preparation.json' if name=='prepare_runtime_binding' else 'result.json')
         ref=reference(result_file)
         save(folder/'phase-clock.json',dict(wall_seconds=time.perf_counter()-tick,result_ref=ref,
-            actual_src_ref=q['stage_module_ref'],financial_replays=0,production_writes=0))
+            actual_src_ref=q['stage_module_ref'],financial_replays=0,production_writes=0,
+            central_connections=connection_counts(store,counts)))
         return value,ref
     initial=dict(code=runner.code_identity(),runtime=runtime_identity(),environment=environment_identity())
     with ExitStack() as stack:
@@ -202,10 +205,12 @@ def run_prepare_compute(root,q,store,ledger,patches):
         request={**request,'run_id':q['run_id'],'started_at':q['started_at'],
             'output_root':str(folder/'output'), 'policy_ref':q['policy_ref']}
         ctx,actual=context(folder,scope,name,request)
+        counts=connection_counts(store)
         tick=time.perf_counter()
         value=ctx.callable()(ctx,actual)
         ref=reference(Path(actual['output_root'])/'result.json')
-        save(folder/'phase-clock.json',dict(wall_seconds=time.perf_counter()-tick,result_ref=ref))
+        save(folder/'phase-clock.json',dict(wall_seconds=time.perf_counter()-tick,result_ref=ref,
+            central_connections=connection_counts(store,counts)))
         return value,ref
     with ExitStack() as stack:
         for module,name,replacement in patches:
@@ -228,12 +233,13 @@ def run_prepare_compute(root,q,store,ledger,patches):
                 saved_Base_M_ref=q['saved_Base_M_ref'],financial_source_check_ref=q['financial_source_check_ref'],
                 policy_ref=q['policy_ref'],compute_observation_root=q['observation_root']))
     packet_ref=make_review_packet(root/'Root-review-packet.json',computed_ref)
+    workload_ref=save(root/'M-workload.json',workload(computed_ref,preparation_ref))
     assert initial==dict(code=runner.code_identity(),runtime=runtime_identity(),environment=environment_identity())
     current=ledger.status()
     receipt=save(root/'fixture-receipt.json',dict(store_root=str(store.fixture_output_root),ledger_head=current['sha256'],
         ledger_sequence=current['sequence'],session_revision=store.revision,production_writes=0,runtime_identity=initial['runtime']))
     return dict(status='awaiting_Root_review',contract_ref=contract_ref,preparation_ref=preparation_ref,
-        M_N_result_ref=computed_ref,Root_review_packet_ref=packet_ref,fixture_receipt_ref=receipt,production_writes=0,
+        M_N_result_ref=computed_ref,M_workload_ref=workload_ref,Root_review_packet_ref=packet_ref,fixture_receipt_ref=receipt,production_writes=0,
         records=len(computed['records']),exceptions=len(computed['failures']),formal_PUBLIC=0)
 
 
@@ -264,6 +270,50 @@ def make_review_packet(path,computed_ref):
         instruction='Root reads every summary/exception and full1-2 cells, writes individual six-section economic conclusions, then one batch signature. This packet is not that signature.'))
 
 
+def run_publish_close(root,q,store,ledger,patches):
+    from quant_research import runner
+    from quant_research.adapters.central import read_evidence_operation
+    from quant_research.continuity.batch_policy import authorized_batch
+    from quant_research.continuity.contracts import runtime_identity,environment_identity
+    from quant_research.continuity.models import period_fire_batch
+    initial=dict(code=runner.code_identity(),runtime=runtime_identity(),environment=environment_identity())
+    authority=read(q['Root_batch_review_authority_ref'])
+    assert authority['author']=='/root' and authority['actual_Root_all_summaries_and_exceptions_reviewed']
+    assert authority['M_N_result_ref']==q['M_N_result_ref'] and authority['independent_reviewer'] is False
+    assert authority['scientific_promotion'] is False
+    scope={**q,'stage_module':period_fire_batch.__name__,'stage_module_ref':reference(period_fire_batch.__file__)}
+    assert q['candidate_stage_ref']==scope['stage_module_ref']
+    def invoke(name,request):
+        folder=root/name; folder.mkdir()
+        request={**request,'run_id':q['run_id'],'started_at':q['started_at'],
+            'output_root':str(folder/'output'),'policy_ref':q['policy_ref']}
+        ctx,actual=context(folder,scope,name,request)
+        counts=connection_counts(store)
+        tick=time.perf_counter(); value=ctx.callable()(ctx,actual)
+        result_ref=reference(Path(actual['output_root'])/'result.json')
+        save(folder/'phase-clock.json',dict(wall_seconds=time.perf_counter()-tick,result_ref=result_ref,
+            central_connections=connection_counts(store,counts)))
+        return value,result_ref
+    with ExitStack() as stack:
+        for module,name,replacement in patches:
+            stack.enter_context(patch.object(module,name,replacement))
+        stack.enter_context(read_evidence_operation())
+        stack.enter_context(authorized_batch(q['policy_ref'],q['observation_root'],lane='bank_fire_cashflow'))
+        with store.batch_connections():
+            public,public_ref=invoke('publish_batch',dict(author='/root',M_N_result_ref=q['M_N_result_ref'],
+                Root_batch_review_authority_ref=q['Root_batch_review_authority_ref'],batch_tag=q['batch_tag'],
+                compute_observation_root=q['compute_observation_root']))
+            native,native_ref=invoke('verify_closed_batch',dict(author='/root',PUBLIC_ref=public_ref,
+                M_N_result_ref=q['M_N_result_ref'],prior_closure_index_ref=q['prior_closure_index_ref']))
+    assert initial==dict(code=runner.code_identity(),runtime=runtime_identity(),environment=environment_identity())
+    current=ledger.status()
+    receipt=save(root/'fixture-receipt.json',dict(store_root=str(store.fixture_output_root),ledger_head=current['sha256'],
+        ledger_sequence=current['sequence'],session_revision=store.revision,production_writes=0,runtime_identity=initial['runtime']))
+    return dict(status='passed_isolated_original_FIRE_batch_PUBLIC_and_native',PUBLIC_ref=public_ref,native_ref=native_ref,
+        fixture_closed_cells=native['newly_closed'],formal_closed_cells=0,production_writes=0,
+        fixture_receipt_ref=receipt,scientific_promotion=False)
+
+
 def main(path):
     from quant_research import runner
     from quant_research.continuity.contracts import runtime_identity, environment_identity
@@ -292,7 +342,7 @@ def main(path):
                 validate_saved_delivery='validate_saved_delivery', install_runtime_binding='install_runtime_binding',
                 prepare_pool='prepare_pool', compute_batch='compute_batch', publish_batch='publish_batch',
                 verify_closed_batch='verify_closed_batch')
-            assert q['mode'] in functions or q['mode'] in ('runtime_binding_chain','prepare_compute')
+            assert q['mode'] in functions or q['mode'] in ('runtime_binding_chain','prepare_compute','publish_close')
             if q.get('fixture_receipt_ref'):
                 store, ledger, patches = resume_fixture(q['fixture_receipt_ref'])
             else:
@@ -320,7 +370,19 @@ def main(path):
                 save(root/'result.json',result)
                 print(json.dumps(result,ensure_ascii=False),flush=True)
                 return
+            if q['mode']=='publish_close':
+                result=run_publish_close(root,q,store,ledger,patches)
+                result['owner_wall_seconds']=time.perf_counter()-began
+                save(root/'result.json',result)
+                print(json.dumps(result,ensure_ascii=False),flush=True)
+                return
             request = deepcopy(q['stage_request'])
+            # Standalone stages use the same envelope as batch dispatch. A
+            # missing transport field must not require a bespoke resume spec.
+            request.setdefault('run_id', q['run_id'])
+            request.setdefault('started_at', q['started_at'])
+            request.setdefault('output_root', str(root/'stage-output'))
+            assert nas_output(request['output_root']).resolve().is_relative_to(root.resolve())
             if q['mode'] == 'technical':
                 status = ledger.status()
                 before = dict(status=status, compact_body_ref=save(root/'before-compact.json', store.body),

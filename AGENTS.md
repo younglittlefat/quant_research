@@ -1,5 +1,8 @@
 # Quant Research 工作契约
 
+## 2026-10-27 用户补充：阻塞等待及单 owner 句柄锁
+
+所有批次主进程通过 `tools/run_native_owner.py` 独占同一 NAS owner 锁，Root worker不另取锁；锁按OS句柄判定，不扫描任何外部进程/PID。原CAS、pending/lease不变。后台owner用 `tools/wait_native_owner.ps1` 阻塞等待，单次≤600秒（当前60秒），STOP/完成立即返回，循环不结束回合，STOP十分钟内处理。运行中Src冻结；PUBLIC修复时可继续已准入后批M/N及Root审，中央写入仍串行。每批记录父CentralStore连接数及明确范围、按真实新算/复用NI×会话折算M耗时；外部进程守卫继续完全移除。详见Round13第39节。
 ## 2026-10-25 最新用户纠偏：外部进程守卫移除
 
 完全移除外部进程扫描、PID/命令/路径白名单、实例回执、等待外部退出和因此交接owner；nightwalker及其他项目可长期并行运行，不再阻断本任务。金融38、经济/科学及来源/PIT/账表/CAS等正确性门保持，Root单人/最多3worker/单main/NAS直存不变。此条优先于下文所有旧进程守卫描述；详见Round13第35节。
