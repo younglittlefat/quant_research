@@ -15,23 +15,15 @@ from .contracts import require
 
 _scope = ContextVar('authorized_native_batch_flow', default=None)
 AUTHORIZATION = 'user_20261024_native_batch10'
-WORKER_AUTHORIZATION = 'user_20261028_native_worker_capacity'
 
 
 @contextmanager
 def authorized_batch(policy_ref, observation_root, *, defer_M_deliveries=False, lane=None):
     policy = json.loads(pinned(policy_ref).read_bytes())
     require(policy.get('schema') == 'native_batch_flow_authorization_v1'
-            and policy.get('authorization') in (AUTHORIZATION, WORKER_AUTHORIZATION)
+            and policy.get('authorization') == AUTHORIZATION
             and policy.get('author') == '/root', 'unknown batch flow authorization')
-    if policy['authorization'] == AUTHORIZATION:
-        require(policy.get('max_workers') == 3, 'original batch worker scope changed')
-    else:
-        require(policy.get('max_workers') in (6, 8), 'unknown authorized worker tier')
-        text = pinned(policy.get('user_authorization_ref')).read_text(encoding='utf8')
-        require('提高Python计算worker上限' in text and '不得拖垮系统' in text,
-                'worker policy lacks the explicit user authorization')
-    require(policy.get('batch_size') == 10
+    require(policy.get('batch_size') == 10 and policy.get('max_workers') == 3
             and policy.get('subagents') == 0 and policy.get('central_writer') == '/root',
             'batch resource/writer scope changed')
     require(policy.get('correctness_gates') == 'blocking'

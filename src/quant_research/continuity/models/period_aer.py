@@ -229,9 +229,7 @@ def install_runtime_binding(ctx, request):
     prep = read(request['preparation_ref'])
     finite = read(request['saved_worker_validation_ref'])
     delivery = read(request['saved_delivery_validation_ref'])
-    worker_transition_ref = prep.get('worker_transition_ref')
-    assert prep['status'] == ('passed_original_full_NI_and_plan_runtime_worker_preparation' if worker_transition_ref else
-                              'passed_original_full_NI_and_plan_runtime_only_preparation')
+    assert prep['status'] == 'passed_original_full_NI_and_plan_runtime_only_preparation'
     assert finite['status'] == 'passed_saved_original_worker_runtime'
     assert finite['financial_replays'] == finite['PUBLIC_calls'] == finite['production_Gate_mutations'] == 0
     assert delivery['status'] == 'passed' and delivery['full_NI_audit_and_financial_review_exact'] is True
@@ -252,7 +250,6 @@ def install_runtime_binding(ctx, request):
 
     source = before['Source_version']
     core_ref = prep['new_execution_ref']
-    new_core = read(core_ref)
     groups, transitions = {}, []
     gate = old_pool.gate
     for model, old_group in [*old_pool.envelope['groups'].items(),
@@ -275,11 +272,7 @@ def install_runtime_binding(ctx, request):
         acceptance.update(entry_version=core_ref['sha256'], current_Source_version=source,
             saved_worker_validation_ref=request['saved_worker_validation_ref'],
             original_NI_preparation_ref=request['preparation_ref'],
-            boundary=('Same original worker/provider/complete NI; cache-only recovery plus separately qualified worker transition.'
-                      if worker_transition_ref and model != 'delivery' else
-                      'Same original worker/provider/complete NI; cache-only, replay forbidden. Limited validation only; no fresh-compute or whole-flow speed claim, no expansion.'))
-        if worker_transition_ref is not None and model != 'delivery':
-            acceptance.update(max_inflight=new_core['max_workers'],worker_transition_ref=worker_transition_ref)
+            boundary='Same original worker/provider/complete NI; cache-only, replay forbidden. Limited validation only; no fresh-compute or whole-flow speed claim, no expansion.')
         acceptance_ref = save(model+'-acceptance.json', acceptance)
         group = {**old_group, 'acceptance_ref': acceptance_ref}
         if model == 'delivery':
@@ -351,8 +344,7 @@ def install_runtime_binding(ctx, request):
                       old_entry_version=old_pool.entry_version, new_entry_version=core_ref['sha256'])
         repair_ref = save(model+'-repair.json', dict(schema='performance_gate_repair_v1', **common,
             repair_id='Round13-runtime-'+model+'-'+core_ref['sha256'][:12], change_ref=change_ref,
-            new_acceptance_ref=group['acceptance_ref'],
-            **({'worker_transition_ref':worker_transition_ref} if worker_transition_ref and model != 'delivery' else {})))
+            new_acceptance_ref=group['acceptance_ref']))
         actual_samples = ([dict(wall_seconds=delivery['wall_seconds'], evidence_ref=request['saved_delivery_validation_ref'])]
                           if model == 'delivery' else
                           [dict(wall_seconds=row['wall_seconds'], evidence_ref=row['worker_result']['clock_ref'])
@@ -383,12 +375,9 @@ def install_runtime_binding(ctx, request):
         transitions.append(dict(comparable_key=key, **before_refs, transition_ref=validation_ref))
     packet = dict(schema='native_provider_execution_repair_v3', author='/root',
         previous_binding_ref=old['binding_ref'], next_binding_ref=binding_ref,
-        reason=('Current runtime and qualified worker transition with unchanged saved Native identities; original STOP/recover, fixed baselines and history.'
-                if worker_transition_ref else
-                'Only current runtime metadata and unchanged saved Native identities; original version STOP/recover, fixed baselines and history. Reopen bounded pilot only.'),
+        reason='Only current runtime metadata and unchanged saved Native identities; original version STOP/recover, fixed baselines and history. Reopen bounded pilot only.',
         change_ref=change_ref, gate_transitions=transitions, comparison_links=prep['comparison_links'],
-        resume_refs={}, completed_carry_refs=carry_refs, unsubmitted_repair_refs={},
-        **({'worker_transition_ref':worker_transition_ref} if worker_transition_ref else {}))
+        resume_refs={}, completed_carry_refs=carry_refs, unsubmitted_repair_refs={})
     packet_ref = save('provider-execution-repair.json', packet)
     guard.no_financial_process()
     assert point(ledger) == (status, body, before)

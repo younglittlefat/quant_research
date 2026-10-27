@@ -2,8 +2,6 @@
 from datetime import datetime, timezone
 import json
 
-import pytest
-
 from quant_research.continuity import resource_control as resources
 
 
@@ -67,26 +65,3 @@ def test_downshift_survives_owner_and_one_sampler_outage_is_one_incident(tmp_pat
     restarted = resources.ResourcePolicy(6, 100, tmp_path / 'sample', tmp_path / 'events2',
         memory=lambda: (1000, 900), sample_reader=timeout, logical_processors=12, tier_state_path=state)
     assert restarted.target == 3
-
-
-def test_production_worker_change_cannot_use_incomplete_ab_evidence(tmp_path):
-    from quant_research.continuity.contracts import runtime_identity
-    from quant_research.adapters.storage import file_hash, write_json
-    from quant_research.core.experiment import canonical_hash
-
-    def ref(path):
-        return {'path':str(path.resolve()), 'sha256':file_hash(path), 'bytes':path.stat().st_size}
-    auth = tmp_path/'authorization.md'
-    auth.write_text('提高Python计算worker上限，利用空闲CPU提速，但不得拖垮系统。', encoding='utf8')
-    runtime = canonical_hash(runtime_identity())
-    qualification = tmp_path/'qualification.json'
-    write_json(qualification, {'schema':'native_worker_same_input_ab_v1','author':'/root','status':'passed',
-        'old_workers':3,'new_workers':6,'runtime_sha256':runtime,'production_writes':0,'pairs':[]})
-    proof = tmp_path/'transition.json'
-    write_json(proof, {'schema':'native_worker_transition_v1','author':'/root','purpose':'production',
-        'status':'passed','fixture_root':str(tmp_path.resolve()),'old_entry_version':'a'*64,
-        'new_entry_version':'b'*64,'old_workers':3,'new_workers':6,'runtime_sha256':runtime,
-        'user_authorization_ref':ref(auth),'qualification_ref':ref(qualification)})
-    with pytest.raises(ValueError, match='three original AB/BA/AB pairs'):
-        resources.verify_worker_transition(ref(proof), old_entry='a'*64, new_entry='b'*64,
-            old_workers=3,new_workers=6,gate_root=tmp_path.parent/'production-gate')

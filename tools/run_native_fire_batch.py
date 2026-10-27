@@ -93,14 +93,6 @@ def validate_production_admission(q):
     assert os.environ.get('QUANT_RESEARCH_OWNER_LOCK')==str(nas_output(q['owner_lock_path']).resolve())
     assert admission['Root_entry_ref']==reference(__file__)
     assert admission['runtime']==runtime_identity() and admission['environment']==environment_identity()
-    if q['max_workers'] > 3:
-        from quant_research.continuity.resource_control import verify_worker_transition
-        worker_ref=q['worker_transition_ref']
-        assert admission['worker_transition_ref']==worker_ref
-        worker=read(worker_ref)
-        assert worker['purpose']=='production' and worker['new_workers']==q['max_workers']
-        verify_worker_transition(worker_ref,old_entry=worker['old_entry_version'],new_entry=worker['new_entry_version'],
-            old_workers=worker['old_workers'],new_workers=worker['new_workers'],gate_root=q['owner_lock_path'])
     for ref in admission['actual_Src_refs'].values():
         pinned(ref)
     financial=read(admission['financial_source_check_ref'])['files']
@@ -313,9 +305,7 @@ def run_runtime_binding_chain(root,q,store,ledger,patches):
         with store.batch_connections():
             preparation,prep_ref=invoke('prepare_runtime_binding',dict(author='/root',financial_calls_authorized=False,
                 automatic_retry=False,technical_result_ref=q['technical_result_ref'],
-                original_Pure_ref=q['original_Pure_ref'],original_Source_adoption_ref=q['original_Source_adoption_ref'],
-                **({'target_workers':q['max_workers'],'worker_transition_ref':q['worker_transition_ref']}
-                   if q.get('worker_transition_ref') else {})))
+                original_Pure_ref=q['original_Pure_ref'],original_Source_adoption_ref=q['original_Source_adoption_ref']))
             if q.get('qualified_cached_worker_ref'):
                 worker_ref=q['qualified_cached_worker_ref']; worker=read(worker_ref)
                 delivery_ref=q['qualified_saved_delivery_ref']; delivery=read(delivery_ref)
@@ -591,7 +581,7 @@ def main(path):
     from quant_research.adapters.central import read_evidence_operation
     from round13_fixture_storage import fixture_output_root
     q = json.loads(path.read_bytes())
-    assert q['author'] == '/root' and q['subagents'] == 0 and 1 <= q['max_workers'] <= 8
+    assert q['author'] == '/root' and q['subagents'] == 0 and 1 <= q['max_workers'] <= 3
     root = nas_output(q['output_root'])
     if q['purpose'] == 'engineering_fixture':
         root = fixture_output_root(root)
@@ -732,7 +722,7 @@ def main(path):
                 config=dict(purpose=q['purpose'],parameters=q['parameters'],dependencies=q['dependencies'])
                 stage=dict(module_ref=q['candidate_stage_ref'])
                 resource_ctx=StageContext(config, {}, stage)
-                resource_request=dict(max_workers=q['max_workers'],output_root=str(root),policy_ref=q['policy_ref'])
+                resource_request=dict(max_workers=q['max_workers'],output_root=str(root))
                 with resource_ctx.function('resource_control')(resource_ctx,resource_request) as resource:
                     resource.observe_error(error,stage='PUBLIC_or_archive')
             except BaseException as resource_error:
