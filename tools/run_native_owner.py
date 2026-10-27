@@ -2,6 +2,7 @@
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import runpy
 import sys
@@ -32,6 +33,8 @@ def main(entry, input_path):
                   workspace=str(workspace), output_root=str(output))
     # Acquire before creating any per-owner output or touching a ledger.
     with exclusive_owner(lock_path, metadata=inputs) as identity:
+        os.environ['QUANT_RESEARCH_OWNER_PID'] = str(os.getpid())
+        os.environ['QUANT_RESEARCH_OWNER_LOCK'] = str(lock_path.resolve())
         control = output.with_name(output.name+'-owner-control')
         assert not control.exists()
         control.mkdir(parents=True)

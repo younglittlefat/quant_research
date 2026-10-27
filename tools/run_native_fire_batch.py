@@ -82,6 +82,91 @@ def resume_fixture(receipt_ref):
         (session, 'load_session', fixture_session_loader(session.load_session, store))]
 
 
+def validate_production_admission(q):
+    """Consume actual component/full-chain evidence before any live write."""
+    from quant_research import runner
+    from quant_research.continuity.contracts import runtime_identity, environment_identity
+    admission=read(q['production_admission_ref'])
+    assert admission['schema']=='Root_FIRE_production_component_admission_v1'
+    assert admission['author']=='/root' and admission['status']=='passed'
+    assert os.environ.get('QUANT_RESEARCH_OWNER_PID')==str(os.getpid())
+    assert os.environ.get('QUANT_RESEARCH_OWNER_LOCK')==str(nas_output(q['owner_lock_path']).resolve())
+    assert admission['Root_entry_ref']==reference(__file__)
+    assert admission['runtime']==runtime_identity() and admission['environment']==environment_identity()
+    for ref in admission['actual_Src_refs'].values():
+        pinned(ref)
+    financial=read(admission['financial_source_check_ref'])['files']
+    assert len(financial)==38
+    for entry in financial:
+        assert reference(entry['path'])['sha256']==entry['baseline_sha256']
+    for ref in admission['saved_numeric_pairs']:
+        value=read(ref)
+        assert value['status']=='passed' and value['all_fields_and_all_three_payload_bytes_exact']
+        assert value['historical_full_payloads_typed_exact']
+        assert value['financial_replays']==value['production_writes']==0
+    full=read(admission['full_runner_chain_ref'])
+    assert full['status']=='passed_isolated_original_FIRE_batch_PUBLIC_and_native'
+    assert full['fixture_closed_cells']>=1 and full['formal_closed_cells']==full['production_writes']==0
+    assert read(full['native_ref'])['newly_closed']==full['fixture_closed_cells']
+    public=read(full['PUBLIC_ref'])
+    assert public['status']=='passed' and read(public['archive_ref'])['status']=='passed'
+    for ref in admission['saved_preparation_pairs']:
+        value=read(ref)
+        assert value['status']=='passed' and value['full_producer_contract_exact']
+        assert value['financial_calls']==value['production_writes']==0
+    workers=read(admission['current_cached_worker_ref'])
+    assert workers['status']=='passed_saved_original_worker_runtime'
+    assert workers['current_runtime']==runtime_identity()
+    assert workers['financial_replays']==workers['PUBLIC_calls']==workers['production_Gate_mutations']==0
+    assert all(row['saved_full_books_exact'] and row['all_full_NI_original_checks_passed'] for row in workers['results'])
+    assert read(admission['current_saved_delivery_ref'])['full_NI_audit_and_financial_review_exact']
+    assert read(admission['owner_lock_validation_ref'])['status']=='passed'
+    assert read(admission['blocking_wait_validation_ref'])['status']=='passed'
+    scope=admission['scope']
+    if q['mode']=='prepare_compute':
+        assert q['cohort']==scope['cohort'] and q['contract_request']['window']==scope['window']
+        assert q['contract_request']['registered_provider_ref']==scope['registered_provider_ref']
+    return admission
+
+
+def production_backend(q):
+    from quant_research.adapters import central
+    from quant_research.continuity import central_ledger,session
+    admission=validate_production_admission(q)
+    store=central.CentralStore()
+    ledger=central_ledger.MySQLResearchLedger('bank_fire_cashflow',workspace=Path.cwd(),store=store)
+    current=ledger.status()
+    assert not current['state'].get('lease') and not current['state'].get('pending')
+    if q['mode']=='technical':
+        before=admission['production_before']
+        assert (current['state']['active_version'],current['sha256'],current['sequence'])==(
+            before['Source_version'],before['ledger_head'],before['ledger_sequence'])
+    else:
+        assert ledger._preflight(current['state'])['status']=='passed'
+    # The same explicit backend injection used by the tested fixture gives all
+    # parent readers/writers one real connection scope. Transactions and CAS
+    # remain the original APIs; child workers keep their original factories.
+    patches=[(central,'CentralStore',lambda *a,**k:store),
+        (central_ledger,'MySQLResearchLedger',lambda *a,**k:ledger)]
+    return store,ledger,patches
+
+
+def checkpoint(root,q,store,ledger):
+    from quant_research.continuity import session
+    from quant_research.continuity.contracts import runtime_identity
+    current=ledger.status()
+    if q['purpose']=='engineering_fixture':
+        value=dict(store_root=str(store.fixture_output_root),ledger_head=current['sha256'],
+            ledger_sequence=current['sequence'],session_revision=store.revision,
+            production_writes=0,runtime_identity=runtime_identity())
+        return 'fixture_receipt_ref',save(root/'fixture-receipt.json',value)
+    body,_,revision=session.load_session(ledger,state=current['state'],materialize_accounts=False)
+    value=dict(lane=body['lane'],Source_version=current['state']['active_version'],
+        ledger_head=current['sha256'],ledger_sequence=current['sequence'],session_revision=revision,
+        runtime_identity=runtime_identity(),central_connections=connection_counts(store))
+    return 'production_receipt_ref',save(root/'production-receipt.json',value)
+
+
 def context(root, q, function, request):
     from quant_research import runner
     from quant_research.continuity.contracts import runtime_identity, environment_identity
@@ -139,12 +224,14 @@ def run_runtime_binding_chain(root,q,store,ledger,patches):
     # Every attempt gets its own exact history copy. A failed copy/attempt is
     # immutable and cannot be mistaken for a fresh gate history on resumption.
     namespace=root.resolve()
+    engineering=q['purpose']=='engineering_fixture'
     q={**q,'stage_module':period_fire_runtime.__name__,'stage_module_ref':reference(period_fire_runtime.__file__)}
     original_binding_load=provider_binding.load_binding
     # Existing transport copies gate bytes and observation identities before
     # the original repair APIs can write. No production gate constructor is
     # delegated to a writer; the actual live reader checks still execute.
-    isolated_load,evidence_identity=fixture_binding_transport(original_binding_load,namespace)
+    if engineering:
+        isolated_load,evidence_identity=fixture_binding_transport(original_binding_load,namespace)
     def invoke(name,request):
         folder=root/name; folder.mkdir()
         request={**request,'run_id':q['run_id'],'started_at':q['started_at'],
@@ -156,37 +243,47 @@ def run_runtime_binding_chain(root,q,store,ledger,patches):
         result_file=Path(actual['output_root'])/('preparation.json' if name=='prepare_runtime_binding' else 'result.json')
         ref=reference(result_file)
         save(folder/'phase-clock.json',dict(wall_seconds=time.perf_counter()-tick,result_ref=ref,
-            actual_src_ref=q['stage_module_ref'],financial_replays=0,production_writes=0,
+            actual_src_ref=q['stage_module_ref'],financial_replays=0,production_writes=0 if engineering else None,
             central_connections=connection_counts(store,counts)))
         return value,ref
     initial=dict(code=runner.code_identity(),runtime=runtime_identity(),environment=environment_identity())
     with ExitStack() as stack:
         for module,name,replacement in patches:
             stack.enter_context(patch.object(module,name,replacement))
-        stack.enter_context(patch.object(provider_pool,'ProviderPool',readonly_pool_factory(
-            provider_pool,PerformanceGate,namespace/'binding-reader',output_namespace=namespace)))
-        stack.enter_context(patch.object(provider_binding,'load_binding',isolated_load))
-        stack.enter_context(patch.object(provider_binding,'reference',evidence_identity))
+        if engineering:
+            stack.enter_context(patch.object(provider_pool,'ProviderPool',readonly_pool_factory(
+                provider_pool,PerformanceGate,namespace/'binding-reader',output_namespace=namespace)))
+            stack.enter_context(patch.object(provider_binding,'load_binding',isolated_load))
+            stack.enter_context(patch.object(provider_binding,'reference',evidence_identity))
         stack.enter_context(read_evidence_operation())
         stack.enter_context(authorized_batch(q['policy_ref'],q['observation_root'],lane='bank_fire_cashflow'))
         with store.batch_connections():
             preparation,prep_ref=invoke('prepare_runtime_binding',dict(author='/root',financial_calls_authorized=False,
                 automatic_retry=False,technical_result_ref=q['technical_result_ref'],
                 original_Pure_ref=q['original_Pure_ref'],original_Source_adoption_ref=q['original_Source_adoption_ref']))
-            worker,worker_ref=invoke('validate_cached_workers',dict(author='/root',financial_replay_authorized=False,
-                PUBLIC_authorized=False,cases=q['saved_cases']))
-            delivery,delivery_ref=invoke('validate_saved_delivery',dict(author='/root',cases=q['saved_cases']))
+            if q.get('qualified_cached_worker_ref'):
+                worker_ref=q['qualified_cached_worker_ref']; worker=read(worker_ref)
+                delivery_ref=q['qualified_saved_delivery_ref']; delivery=read(delivery_ref)
+                assert worker['current_runtime']==runtime_identity()
+                assert worker['status']=='passed_saved_original_worker_runtime'
+                assert worker['financial_replays']==worker['PUBLIC_calls']==worker['production_Gate_mutations']==0
+                assert delivery['status']=='passed' and delivery['full_NI_audit_and_financial_review_exact']
+                save(root/'retained-cached-validation.json',dict(worker_ref=worker_ref,delivery_ref=delivery_ref,
+                    same_current_runtime=True,financial_replays=0))
+            else:
+                assert engineering,'Live binding consumes already qualified isolated worker evidence'
+                worker,worker_ref=invoke('validate_cached_workers',dict(author='/root',financial_replay_authorized=False,
+                    PUBLIC_authorized=False,cases=q['saved_cases']))
+                delivery,delivery_ref=invoke('validate_saved_delivery',dict(author='/root',cases=q['saved_cases']))
             installed,installed_ref=invoke('install_runtime_binding',dict(author='/root',funding_authorized=False,
                 PUBLIC_authorized=False,automatic_retry=False,preparation_ref=prep_ref,
                 saved_worker_validation_ref=worker_ref,saved_delivery_validation_ref=delivery_ref,
                 Root_Pure_adoption_ref=q['original_Pure_adoption_ref']))
     assert initial==dict(code=runner.code_identity(),runtime=runtime_identity(),environment=environment_identity())
-    current=ledger.status()
-    receipt=save(root/'fixture-receipt.json',dict(store_root=str(store.fixture_output_root),ledger_head=current['sha256'],
-        ledger_sequence=current['sequence'],session_revision=store.revision,production_writes=0,runtime_identity=initial['runtime']))
-    return dict(status='passed_isolated_FIRE_original_cached_runtime_binding_chain',
+    receipt_key,receipt=checkpoint(root,q,store,ledger)
+    return dict(status='passed_isolated_FIRE_original_cached_runtime_binding_chain' if engineering else 'passed_original_FIRE_cached_runtime_binding_chain',
         preparation_ref=prep_ref,cached_workers_ref=worker_ref,saved_delivery_ref=delivery_ref,
-        installed_binding_ref=installed_ref,fixture_receipt_ref=receipt,production_writes=0,
+        installed_binding_ref=installed_ref,**{receipt_key:receipt},production_writes=0 if engineering else None,
         financial_replays=0,all_downstream_new_batch_admission_pending=True)
 
 
@@ -201,6 +298,10 @@ def run_prepare_compute(root,q,store,ledger,patches):
     def invoke(name,model,request):
         folder=root/name; folder.mkdir()
         scope={**q,'stage_module':model.__name__,'stage_module_ref':reference(model.__file__)}
+        if name=='compute_batch' and q['purpose']=='engineering_fixture' and q.get('reuse_saved_M_N_ref'):
+            private=nas_output(q['fixture_account_cache'])
+            assert private.resolve().is_relative_to(nas_output(q['parameters']['fixture_root']).resolve())
+            scope['parameters']={**q['parameters'],'account_cache':str(private)}
         assert q['candidate_stage_refs'][model.__name__]==scope['stage_module_ref']
         request={**request,'run_id':q['run_id'],'started_at':q['started_at'],
             'output_root':str(folder/'output'), 'policy_ref':q['policy_ref']}
@@ -224,22 +325,32 @@ def run_prepare_compute(root,q,store,ledger,patches):
             contract,contract_ref=invoke('prepare_contract',period_fire,contract_request)
             if not contract['rows']:
                 raise AssertionError('All batch Source/Pure cells STOP; preserve per-cell evidence')
-            preparation,preparation_ref=invoke('prepare_pool',period_fire_batch,dict(author='/root',
+            pool_request=dict(author='/root',
                 contract_ref=contract_ref,Root_original_Source_and_Pure_reviewed=True,
-                Root_source_judgment=q['Root_source_judgment'],fixture_account_cache=q['fixture_account_cache']))
-            computed,computed_ref=invoke('compute_batch',period_fire_batch,dict(author='/root',
+                Root_source_judgment=q['Root_source_judgment'])
+            if q.get('fixture_account_cache'):
+                pool_request['fixture_account_cache']=q['fixture_account_cache']
+            preparation,preparation_ref=invoke('prepare_pool',period_fire_batch,pool_request)
+            if q.get('reuse_saved_M_N_ref'):
+                from qualified_account_cache import reuse_saved_accounts
+                destination=q['fixture_account_cache'] if q['purpose']=='engineering_fixture' else q['parameters']['account_cache']
+                reuse_saved_accounts(preparation_ref,q['reuse_saved_M_N_ref'],destination,
+                    root/'qualified-NI-cache-transport.json')
+            compute_request=dict(author='/root',
                 preparation_ref=preparation_ref,Root_batch_financial_authorized=q['Root_batch_financial_authorized'],
-                max_workers=q['max_workers'],fixture_account_cache=q['fixture_account_cache'],
+                max_workers=q['max_workers'],
                 saved_Base_M_ref=q['saved_Base_M_ref'],financial_source_check_ref=q['financial_source_check_ref'],
-                policy_ref=q['policy_ref'],compute_observation_root=q['observation_root']))
+                policy_ref=q['policy_ref'],compute_observation_root=q['observation_root'])
+            if q.get('fixture_account_cache') and not q.get('reuse_saved_M_N_ref'):
+                compute_request['fixture_account_cache']=q['fixture_account_cache']
+            computed,computed_ref=invoke('compute_batch',period_fire_batch,compute_request)
     packet_ref=make_review_packet(root/'Root-review-packet.json',computed_ref)
     workload_ref=save(root/'M-workload.json',workload(computed_ref,preparation_ref))
     assert initial==dict(code=runner.code_identity(),runtime=runtime_identity(),environment=environment_identity())
-    current=ledger.status()
-    receipt=save(root/'fixture-receipt.json',dict(store_root=str(store.fixture_output_root),ledger_head=current['sha256'],
-        ledger_sequence=current['sequence'],session_revision=store.revision,production_writes=0,runtime_identity=initial['runtime']))
+    receipt_key,receipt=checkpoint(root,q,store,ledger)
     return dict(status='awaiting_Root_review',contract_ref=contract_ref,preparation_ref=preparation_ref,
-        M_N_result_ref=computed_ref,M_workload_ref=workload_ref,Root_review_packet_ref=packet_ref,fixture_receipt_ref=receipt,production_writes=0,
+        M_N_result_ref=computed_ref,M_workload_ref=workload_ref,Root_review_packet_ref=packet_ref,
+        **{receipt_key:receipt},production_writes=0 if q['purpose']=='engineering_fixture' else None,
         records=len(computed['records']),exceptions=len(computed['failures']),formal_PUBLIC=0)
 
 
@@ -306,12 +417,13 @@ def run_publish_close(root,q,store,ledger,patches):
             native,native_ref=invoke('verify_closed_batch',dict(author='/root',PUBLIC_ref=public_ref,
                 M_N_result_ref=q['M_N_result_ref'],prior_closure_index_ref=q['prior_closure_index_ref']))
     assert initial==dict(code=runner.code_identity(),runtime=runtime_identity(),environment=environment_identity())
-    current=ledger.status()
-    receipt=save(root/'fixture-receipt.json',dict(store_root=str(store.fixture_output_root),ledger_head=current['sha256'],
-        ledger_sequence=current['sequence'],session_revision=store.revision,production_writes=0,runtime_identity=initial['runtime']))
-    return dict(status='passed_isolated_original_FIRE_batch_PUBLIC_and_native',PUBLIC_ref=public_ref,native_ref=native_ref,
-        fixture_closed_cells=native['newly_closed'],formal_closed_cells=0,production_writes=0,
-        fixture_receipt_ref=receipt,scientific_promotion=False)
+    receipt_key,receipt=checkpoint(root,q,store,ledger)
+    engineering=q['purpose']=='engineering_fixture'
+    return dict(status='passed_isolated_original_FIRE_batch_PUBLIC_and_native' if engineering else 'passed_original_FIRE_batch_PUBLIC_and_native',
+        PUBLIC_ref=public_ref,native_ref=native_ref,
+        fixture_closed_cells=native['newly_closed'] if engineering else 0,
+        formal_closed_cells=0 if engineering else native['newly_closed'],production_writes=0 if engineering else None,
+        **{receipt_key:receipt},scientific_promotion=False)
 
 
 def main(path):
@@ -325,9 +437,9 @@ def main(path):
     if q['purpose'] == 'engineering_fixture':
         root = fixture_output_root(root)
     else:
-        # This candidate has no production permission yet. Do not substitute a
-        # partial numeric proof for the actual runner/central/archive admission.
-        raise AssertionError('FIRE production batch entry unadopted; complete fixture admission required')
+        assert q['purpose']=='production'
+        assert q['mode'] in ('technical','runtime_binding_chain','prepare_compute','publish_close','prepare_contract')
+        validate_production_admission(q)
     assert not root.exists()
     root.mkdir(parents=True)
     save(root/'owner-input-ref.json', reference(path))
@@ -343,19 +455,22 @@ def main(path):
                 prepare_pool='prepare_pool', compute_batch='compute_batch', publish_batch='publish_batch',
                 verify_closed_batch='verify_closed_batch')
             assert q['mode'] in functions or q['mode'] in ('runtime_binding_chain','prepare_compute','publish_close')
-            if q.get('fixture_receipt_ref'):
+            if q['purpose']=='production':
+                store,ledger,patches=production_backend(q)
+            elif q.get('fixture_receipt_ref'):
                 store, ledger, patches = resume_fixture(q['fixture_receipt_ref'])
             else:
                 store, ledger, patches = fixture(q['seed_ref'], root)
-            namespace = fixture_output_root(q['parameters'].get('fixture_root', root))
-            assert root.resolve().is_relative_to(namespace)
-            assert store.fixture_output_root.resolve().is_relative_to(namespace)
-            q['parameters']['fixture_root'] = str(namespace)
+            if q['purpose']=='engineering_fixture':
+                namespace = fixture_output_root(q['parameters'].get('fixture_root', root))
+                assert root.resolve().is_relative_to(namespace)
+                assert store.fixture_output_root.resolve().is_relative_to(namespace)
+                q['parameters']['fixture_root'] = str(namespace)
             if q['mode']=='runtime_binding_chain':
                 result=run_runtime_binding_chain(root,q,store,ledger,patches)
                 if q.get('follow_prepare_compute_template_ref'):
                     batch=read(q['follow_prepare_compute_template_ref'])
-                    assert batch['author']=='/root' and batch['purpose']=='engineering_fixture'
+                    assert batch['author']=='/root' and batch['purpose']==q['purpose']
                     batch_root=root/'first-batch'; batch_root.mkdir()
                     save(root/'cached-binding-complete.json',result)
                     result=run_prepare_compute(batch_root,batch,store,ledger,patches)
@@ -379,8 +494,9 @@ def main(path):
             request = deepcopy(q['stage_request'])
             # Standalone stages use the same envelope as batch dispatch. A
             # missing transport field must not require a bespoke resume spec.
-            request.setdefault('run_id', q['run_id'])
-            request.setdefault('started_at', q['started_at'])
+            request.setdefault('run_id', q.get('run_id', request.get('run_id')))
+            request.setdefault('started_at', q.get('started_at', request.get('started_at')))
+            assert request['run_id'] and request['started_at']
             request.setdefault('output_root', str(root/'stage-output'))
             assert nas_output(request['output_root']).resolve().is_relative_to(root.resolve())
             if q['mode'] == 'technical':
@@ -399,10 +515,10 @@ def main(path):
                     assert reference(row['path'])['sha256'] == row['baseline_sha256']
                 runtime = runtime_identity()
                 request['qualification_ref'] = save(root/'technical-preflight.json', dict(status='passed',
-                    scope='Frozen 38-source and saved numerical-component preflight; full integration remains pending.',
+                    scope='Frozen 38-source and qualified component/full-chain preflight.' if q['purpose']=='production' else 'Frozen 38-source and saved numerical-component preflight; independent fixture only.',
                     runtime_identity=runtime, changed_runtime_files=sorted(k for k in set(old['runtime'])|set(runtime)
                         if old['runtime'].get(k) != runtime.get(k)), required_evidence_refs=q['required_evidence_refs'],
-                    financial_replays=0, production_writes=0))
+                    financial_replays=0, production_writes=0 if q['purpose']=='engineering_fixture' else None))
             elif q['mode'] == 'prepare_contract':
                 request.update(Source_version=ledger.status()['state']['active_version'],
                     expected_body_revision=store.revision)
@@ -412,26 +528,26 @@ def main(path):
                 for module, name, replacement in patches:
                     stack.enter_context(patch.object(module, name, replacement))
                 stack.enter_context(read_evidence_operation())
+                stack.enter_context(store.batch_connections())
                 if q.get('policy_ref'):
                     from quant_research.continuity.batch_policy import authorized_batch
                     stack.enter_context(authorized_batch(q['policy_ref'], q['observation_root'],
                         defer_M_deliveries=q['mode']=='compute_batch', lane='bank_fire_cashflow'))
                 result = ctx.callable()(ctx, request)
             assert initial == dict(code=runner.code_identity(), runtime=runtime_identity(), environment=environment_identity())
-            current = ledger.status()
-            receipt = save(root/'fixture-receipt.json', dict(store_root=str(store.fixture_output_root),
-                ledger_head=current['sha256'], ledger_sequence=current['sequence'], session_revision=store.revision,
-                production_writes=0, runtime_identity=initial['runtime']))
-            result = dict(status='passed_isolated_stage_only', stage=q['mode'],
+            receipt_key,receipt=checkpoint(root,q,store,ledger)
+            result = dict(status='passed_isolated_stage_only' if q['purpose']=='engineering_fixture' else 'passed_production_stage', stage=q['mode'],
                 stage_result_ref=reference(Path(request['output_root'])/'result.json'),
-                fixture_receipt_ref=receipt, production_writes=0, financial_replays=0)
+                **{receipt_key:receipt}, production_writes=0 if q['purpose']=='engineering_fixture' else None, financial_replays=0)
         result['owner_wall_seconds'] = time.perf_counter()-began
         save(root/'result.json', result)
         print(json.dumps(result, ensure_ascii=False), flush=True)
     except BaseException:
         save(root/'STOP.json', dict(status='STOP', mode=q['mode'], error=traceback.format_exc(),
             owner_wall_seconds=time.perf_counter()-began, automatic_retry=False,
-            production_writes=0, UTC=datetime.now(timezone.utc).isoformat()))
+            production_writes=0 if q['purpose']=='engineering_fixture' else None,
+            production_state='Isolated fixture only' if q['purpose']=='engineering_fixture' else 'Unknown; inspect original central state before any recovery.',
+            UTC=datetime.now(timezone.utc).isoformat()))
         raise
 
 
