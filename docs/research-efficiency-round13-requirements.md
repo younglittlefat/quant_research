@@ -402,3 +402,9 @@ AER243-07现金2024在当前Source195只读准备通过（27.604863秒、9 nativ
 
 保存FIRE68-03/04实际旧prepare与Src prepare_one各1对：7592节点及12完整typed帧全部字段exact；约束按原native_request.constraints、provider按冻结原函数参数还原，未丢字段或授予豁免。A/B=10.264159/9.521317、9.582526/10.367062秒（B/A0.927628/1.081872），均过纯迁移≤1.10门，不宣称提速。独立入口漏传元数据的前置STOP已保全并在通用owner补齐；0资金重放/0生产写，正式仍2155。当前owner锁加入Src导致新runtime，须与已有FIRE修复合并完成原缓存代表/绑定/有限验证及一次生产续接后才采用。
 2026-10-27 单owner进一步收口：隔离验收与生产主进程均固定使用同一NAS控制句柄，数据/账本输出仍全部私有；真实第二launcher在入口/账本/产物创建前被拒绝。FIRE004原owner异常消失的具体时间/原因未知，5格Source/Pure完成、30个worker输出均不存在、无成功M/N，保全原件后仅在通用Root入口增加冻结准备引用续跑，Src/Source57及全部金融门不变。两保存格重新走真实M/N→Root审阅→PUBLIC归档回读→native整链，私有闭合2/正式0，923446个数值节点及7318个NI节点typed exact；仅此编排兼容范围，不声明新金融迁移或提速A/B。原件见fire-src-admission/retained-preparation-entry-qualification.json。
+
+## 40. 2026-10-27 最新活动目标：先非AER，再集中AER
+
+活动goal已由用户更新，原文及工具回读保全于NAS FIRE-production-current-20261027/user-objective-non-AER-first-20261027.json。执行顺序改为：当前period_fire通用入口推完FIRE新M；趋势8格与股票36格按各自执行模型/同cohort分批；逐格处理非AER阻塞；最后集中处理AER的2个新M与283证据阻塞。新模型/新cohort首批仍须私有真实runner全部门链。不得因主线顺序变化遗漏AER或缩小3840分母。
+
+阻塞分类增加可修复/不可修复两列；原始数据确实缺失才归不可修复，待核验保持未知单列。来源可补或需用户决定的规则问题列可修复，但不因此授予改经济/来源/PIT或放行科学门的权限。FIRE零目标STOP整体列入决策清单，不逐格询问；受影响格隔离，其余继续。FIRE的N在批间做一次保存格耗时剖析，只记录实测函数/读写范围及候选提速点；未作同输入AB/BA/AB通过前不采用提速代码。原金融38/全部正确性门/历史、单owner锁、无进程守卫、Root单人/最多3worker/单main/NAS直存、不改tools/research及Backtesting延后均保持。

@@ -1,5 +1,10 @@
 # Quant Research 工作契约
 
+## 2026-10-27 活动goal顺序更新
+
+先完成FIRE、趋势、股票新M及非AER阻塞清理，再集中处理AER；阻塞逐格分可修复/不可修复，证据不足单列待分类，禁止将未知当原始数据缺失。FIRE零目标STOP整类列决策清单，不逐格询问；批间仅一次保存N耗时剖析。全部正确性/金融38/来源PIT/历史及单owner锁不变，无subagent/无外部进程守卫。详见Round13第40节，活动goal原文已NAS保全。
+
+
 ## 2026-10-27 用户补充：阻塞等待及单 owner 句柄锁
 
 所有批次主进程通过 `tools/run_native_owner.py` 独占同一 NAS owner 锁，Root worker不另取锁；锁按OS句柄判定，不扫描任何外部进程/PID。原CAS、pending/lease不变。后台owner用 `tools/wait_native_owner.ps1` 阻塞等待，单次≤600秒（当前60秒），STOP/完成立即返回，循环不结束回合，STOP十分钟内处理。运行中Src冻结；PUBLIC修复时可继续已准入后批M/N及Root审，中央写入仍串行。每批记录父CentralStore连接数及明确范围、按真实新算/复用NI×会话折算M耗时；外部进程守卫继续完全移除。详见Round13第39节。
