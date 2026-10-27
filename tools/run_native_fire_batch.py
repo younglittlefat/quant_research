@@ -117,6 +117,7 @@ def validate_production_admission(q):
     workers=read(admission['current_cached_worker_ref'])
     assert workers['status']=='passed_saved_original_worker_runtime'
     assert workers['current_runtime']==runtime_identity()
+    assert workers['current_environment']==admission['environment']==environment_identity()
     assert workers['financial_replays']==workers['PUBLIC_calls']==workers['production_Gate_mutations']==0
     assert all(row['saved_full_books_exact'] and row['all_full_NI_original_checks_passed'] for row in workers['results'])
     assert read(admission['current_saved_delivery_ref'])['full_NI_audit_and_financial_review_exact']
