@@ -121,6 +121,34 @@ def validate_production_admission(q):
     assert workers['financial_replays']==workers['PUBLIC_calls']==workers['production_Gate_mutations']==0
     assert all(row['saved_full_books_exact'] and row['all_full_NI_original_checks_passed'] for row in workers['results'])
     assert read(admission['current_saved_delivery_ref'])['full_NI_audit_and_financial_review_exact']
+    if admission.get('model_family_qualification_ref'):
+        # Two saved cells qualify the narrow model transition library. The
+        # user's production batch policy additionally requires the full first
+        # ten-cell batch, including its original PUBLIC/native downstream.
+        first=read(admission['model_family_first_batch_ref'])
+        assert first['schema']=='Root_FIRE_family_first_batch_v1' and first['author']=='/root'
+        assert first['status']=='passed' and len(first['expected_cell_keys'])==10
+        seen=set()
+        for result_ref in first['full_chain_refs']:
+            chain=read(result_ref)
+            assert chain['status']=='passed_isolated_original_FIRE_batch_PUBLIC_and_native'
+            assert chain['formal_closed_cells']==chain['production_writes']==0
+            assert read(read(chain['PUBLIC_ref'])['archive_ref'])['status']=='passed'
+            checked=read(chain['native_ref'])
+            assert checked['newly_closed']==chain['fixture_closed_cells']
+            request=read(reference(Path(chain['native_ref']['path']).parents[1]/'stage-request.json'))
+            computed=read(request['M_N_result_ref'])
+            prepared=read(computed['preparation_ref'])
+            profile=read(read(prepared['binding_ref'])['profile_ref'])
+            assert profile['execution_ref']==first['execution_ref']
+            keys={row['cell_key'] for row in checked['cells']}
+            assert not seen.intersection(keys)
+            seen.update(keys)
+        assert seen==set(first['expected_cell_keys'])
+        qualification=read(admission['model_family_qualification_ref'])
+        qualified=read(qualification['preparation_ref'])
+        assert read(qualified['execution_ref'])['runtime']==runtime_identity()
+        assert first['execution_ref']==qualified['execution_ref']
     assert read(admission['owner_lock_validation_ref'])['status']=='passed'
     assert read(admission['blocking_wait_validation_ref'])['status']=='passed'
     scope=admission['scope']
@@ -685,11 +713,18 @@ def main(path):
         save(root/'result.json', result)
         print(json.dumps(result, ensure_ascii=False), flush=True)
     except BaseException:
+        failure_checkpoint={}
+        if q['purpose']=='engineering_fixture' and 'store' in locals() and 'ledger' in locals():
+            try:
+                key,value=checkpoint(root/'failure-state',q,store,ledger)
+                failure_checkpoint[key]=value
+            except BaseException as checkpoint_error:
+                failure_checkpoint['checkpoint_error']=type(checkpoint_error).__name__+': '+str(checkpoint_error)
         save(root/'STOP.json', dict(status='STOP', mode=q['mode'], error=traceback.format_exc(),
             owner_wall_seconds=time.perf_counter()-began, automatic_retry=False,
             production_writes=0 if q['purpose']=='engineering_fixture' else None,
             production_state='Isolated fixture only' if q['purpose']=='engineering_fixture' else 'Unknown; inspect original central state before any recovery.',
-            UTC=datetime.now(timezone.utc).isoformat()))
+            UTC=datetime.now(timezone.utc).isoformat(),**failure_checkpoint))
         raise
 
 
