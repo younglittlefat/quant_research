@@ -36,6 +36,14 @@ def current_native_row(entry, body, compact, workspace):
     milestone = read(entry['Root_milestone_ref'])
     if milestone['schema'] == 'Root_native_AER_batch_milestone_v1':
         native_ref, computed_ref = milestone['native_closure_ref'], milestone['M_N_ref']
+    elif milestone['schema'] in ('Root_native_FIRE_batch_closeout_v1',
+                                  'Root_FIRE_batch_closure_milestone_v1'):
+        assert milestone['author'] == '/root'
+        authority = read(milestone['Root_authority_ref'])
+        assert authority['author'] == '/root'
+        assert authority['actual_Root_all_summaries_and_exceptions_reviewed'] is True
+        assert authority['independent_reviewer'] is False
+        native_ref, computed_ref = milestone['native_ref'], authority['M_N_result_ref']
     else:
         assert milestone['schema'] in ('Root_native_batch_machine_delta_milestone_v1', 'Root_native_batch_machine_milestone_v1')
         native_ref, computed_ref = milestone['original_native_delta_ref'], milestone['M_N_result_ref']
@@ -186,7 +194,8 @@ def check_current_aer(audit_index, index_ref, status_ref, root, qualify_items):
     print(json.dumps(result,ensure_ascii=False),flush=True)
 
 
-def check_lane(label, audit_index, index_ref, pending_ref, root):
+def check_lane(label, audit_index, index_ref, pending_ref, root,
+               current_status_ref=None, qualify_items=()):
     workspace = Path.cwd()
     assert resolved_nas_unc(root) is not None and not root.exists()
     root.mkdir(parents=True)
@@ -195,6 +204,11 @@ def check_lane(label, audit_index, index_ref, pending_ref, root):
     index = read(index_ref)
     pending = read(pending_ref) if pending_ref else None
     expected = index['machine_verified_closure'][label]['closed']
+    projected = read(current_status_ref) if current_status_ref else None
+    if projected:
+        assert label == 'FIRE' and pending is None
+        assert projected['closure_index_ref'] == index_ref
+        assert projected['lanes'][label]['closed'] == expected
     if pending and pending['lane']==label:
         assert pending['before_closed']==expected
         expected += pending['new_closed']
@@ -225,18 +239,97 @@ def check_lane(label, audit_index, index_ref, pending_ref, root):
     entries = list(index.get('other_lane_native_closures', {}).get(label, []))
     if pending and pending['lane']==label:
         entries += pending['cells']
+    if projected:
+        fire_index = read(index['latest_lane_closure_indexes']['FIRE'])
+        assert fire_index['closed'] == expected
+        all_rows = fire_index['historical_native_closures']
+        assert len(all_rows) == expected
+        assert len({r['cell_key'] for r in all_rows}) == expected
+        # Original recovered rows carry their frozen proof.  Later live
+        # batches carry an immutable original native closure receipt instead.
+        recovered = [r for r in all_rows if r.get('proof_ref')]
+        native = [r for r in all_rows if r.get('N_ref')]
+        assert len(all_rows) - len(recovered) - len(native) == audit['completed']
+        original_recovered = [r for r in entries if r.get('proof_ref')]
+        assert {r['cell_key'] for r in recovered} == {r['cell_key'] for r in original_recovered}
+        native_entries = []
+        for row in native:
+            observed_path = Path(row['observed_ref']['path'])
+            public_root = observed_path.parents[2]
+            assert public_root.name.startswith('batch') and public_root.name.endswith('-PUBLIC')
+            milestone_path = public_root.parent / (public_root.name[:-len('-PUBLIC')] + '-closeout') / 'milestone.json'
+            milestone_ref = reference(milestone_path)
+            milestone = read(milestone_ref)
+            native_entries.append({**row, 'closure_ref':milestone['native_ref'],
+                                   'Root_milestone_ref':milestone_ref})
+        entries = [*recovered, *native_entries]
     assert len({r['cell_key'] for r in entries})==len(entries)
     assert len(entries)+audit['completed']==expected
     lane, run_id, denominator = TASKS[label]
     production = ReadOnlyProduction()
     with patch.object(central,'CentralStore',lambda *a,**k:production), central.read_evidence_operation():
         body, revision = production.get('research_session',lane+'/'+run_id)
-        assert body==read(audit['body_ref']) and revision==audit['production_session_revision']
+        frozen = read(audit['body_ref'])
         ledger = ReadOnlyLedger(lane,workspace=workspace,store=production)
         state = ledger.status()
-        assert state==read(audit['ledger_ref'])
         compact = {s['comparison_id']:s for s in body['comparisons']}
+        if projected:
+            from quant_research.core.experiment import canonical_hash
+            assert canonical_hash(body) == revision
+            assert canonical_hash(frozen) == audit['production_session_revision']
+            assert len(compact) == len(body['comparisons'])
+            assert all(compact[s['comparison_id']] == s for s in frozen['comparisons'])
+            current_deliveries = {canonical_hash(d) for d in body['deliveries']}
+            assert all(canonical_hash(d) in current_deliveries for d in frozen['deliveries'])
+            assert body['period_plan_ref'] == frozen['period_plan_ref']
+            assert state['state']['active_version'] == projected['lanes']['FIRE']['Source_version']
+            save(root/'current-inputs.json', dict(status_ref=current_status_ref, index_ref=index_ref,
+                current_body_ref=save(root/'current-compact-session.json',body), session_revision=revision,
+                ledger_ref=save(root/'current-ledger.json',state), frozen_body_ref=audit['body_ref'],
+                frozen_ledger_ref=audit['ledger_ref'], baseline_rows=audit['completed'],
+                historical_rows=len(recovered),native_rows=len(native_entries),
+                financial_calls=0,production_SQL_writes=0,hard_rules=rules))
+        else:
+            assert body == frozen and revision == audit['production_session_revision']
+            assert state == read(audit['ledger_ref'])
         plan = pc.load_plan(body['period_plan_ref'],workspace,lane=lane,started_at=body['started_at'])
+        if qualify_items:
+            assert projected and len(qualify_items) == 2 and len(set(qualify_items)) == 2
+            checks = []
+            for item in qualify_items:
+                matches = [e for e in native_entries if e['item'] == item and e['cohort'] == 'cash_start_2024']
+                assert len(matches) == 1
+                entry = matches[0]
+                pairs = []
+                for number, order in enumerate(('AB','BA','AB')):
+                    arms = {}
+                    for arm in order:
+                        tick = time.perf_counter()
+                        if arm == 'A':
+                            spec = materialized_spec(compact[entry['comparison_id']],workspace)
+                            observed,eligible,_ = delivery.inspect_comparison(
+                                spec,body,state['state'],workspace,loaded_period_plan=plan)
+                            assert eligible and observed['complete'] and not observed['errors']
+                            delivery.verify_review(entry['review_ref'],spec,observed,workspace)
+                        else:
+                            spec,_,observed = current_native_row(entry,body,compact,workspace)
+                        arms[arm] = dict(seconds=time.perf_counter()-tick,
+                            observed_ref=save(root/(item+'-'+str(number)+'-'+arm+'.json'),observed))
+                        save(root/(item+'-'+str(number)+'-'+arm+'-clock.json'),arms[arm])
+                    assert typed_equal(read(arms['A']['observed_ref']),read(arms['B']['observed_ref'])), 'full typed observed fields differ'
+                    pairs.append(dict(order=order,arms=arms,B_over_A=arms['B']['seconds']/arms['A']['seconds'],all_fields_exact=True))
+                    if number == 0 and pairs[0]['B_over_A'] <= 1.10:
+                        break
+                assert statistics.median(p['B_over_A'] for p in pairs) <= 1.10
+                checks.append(dict(item=item,pairs=pairs,all_fields_exact=True))
+            after,after_revision = production.get('research_session',lane+'/'+run_id)
+            assert after == body and after_revision == revision and ledger.status() == state
+            result = dict(status='passed_current_native_input_qualification',lane=label,scope=qualify_items,
+                checks=checks,financial_calls=0,production_SQL_writes=0,full_check_performed=False,
+                wall_seconds=time.perf_counter()-started)
+            save(root/'cumulative-result.json',result)
+            print(json.dumps(result,ensure_ascii=False),flush=True)
+            return
         native_ids, _ = pc.load_scope(body,plan[0],workspace)
         aliases, _ = pc.definition_bindings(body,plan[0],workspace)
         windows = [dict(start=days[0],end=days[-1]) for days in pc.cohorts(plan[0]).values()]
@@ -272,7 +365,12 @@ def check_lane(label, audit_index, index_ref, pending_ref, root):
                     for role,a in observed['period_analysis'].items()})
             baseline.append(dict(comparison_id=cid,valid_original_review_refs=valid))
         for number, entry in enumerate(entries,1):
-            spec,row,_ = proof_row(entry,body,workspace)
+            if projected and entry.get('N_ref'):
+                spec,row,_ = current_native_row(entry,body,compact,workspace)
+            else:
+                spec,row,_ = proof_row(entry,frozen if projected else body,workspace)
+                if projected:
+                    assert typed_equal(spec,materialized_spec(compact[spec['comparison_id']],workspace))
             specs[spec['comparison_id']] = spec
             rows[spec['comparison_id']] = row
             if number%25==0:
@@ -305,8 +403,13 @@ if __name__=='__main__':
     parser.add_argument('--qualify-items',nargs='*',default=[])
     args = parser.parse_args()
     if args.current_status:
-        assert args.lane == 'AER' and args.pending_milestone is None
-        check_current_aer(read(reference(args.audit_index)),reference(args.index),reference(args.current_status),args.root,args.qualify_items)
+        assert args.pending_milestone is None
+        if args.lane == 'AER':
+            check_current_aer(read(reference(args.audit_index)),reference(args.index),reference(args.current_status),args.root,args.qualify_items)
+        else:
+            assert args.lane == 'FIRE'
+            check_lane(args.lane,read(reference(args.audit_index)),reference(args.index),None,
+                       args.root,reference(args.current_status),args.qualify_items)
     else:
         assert not args.qualify_items
         check_lane(args.lane,read(reference(args.audit_index)),reference(args.index),
