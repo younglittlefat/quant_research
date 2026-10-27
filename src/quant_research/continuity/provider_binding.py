@@ -402,6 +402,9 @@ def repair_binding(previous_ref, next_ref, body, state, workspace, repair_ref):
     carry_repair = repair.get('schema') == 'native_provider_execution_repair_v3'
     extra = ({'zero_account_repair_refs'} if zero_repair else
              {'completed_carry_refs', 'unsubmitted_repair_refs'} if carry_repair else set())
+    worker_transition_ref = repair.get('worker_transition_ref')
+    if worker_transition_ref is not None:
+        extra = extra | {'worker_transition_ref'}
     require(set(repair) == fields | extra and
             repair['schema'] in ('native_provider_execution_repair_v1', 'native_provider_execution_repair_v2',
                                  'native_provider_execution_repair_v3') and
@@ -426,10 +429,17 @@ def repair_binding(previous_ref, next_ref, body, state, workspace, repair_ref):
             'close original delivery observations before provider repair')
     old, old_pool, old_jobs = load_binding(previous_ref, workspace, lane=state['lane'])
     new, pool, jobs = load_binding(next_ref, workspace, lane=state['lane'])
-    require(old_pool.entry_version != pool.entry_version and
-            canonical_hash({k:v for k,v in old_pool.core.items() if k != 'runtime'}) ==
-            canonical_hash({k:v for k,v in pool.core.items() if k != 'runtime'}) and old['pilot'] == new['pilot'],
-            'provider repair may only change runtime, not economics, models, environment or worker count')
+    require(old_pool.entry_version != pool.entry_version and old['pilot'] == new['pilot'],
+            'provider repair requires a new entry and unchanged pilot policy')
+    excluded_core = {'runtime'} | ({'max_workers'} if worker_transition_ref is not None else set())
+    require(canonical_hash({k:v for k,v in old_pool.core.items() if k not in excluded_core}) ==
+            canonical_hash({k:v for k,v in pool.core.items() if k not in excluded_core}),
+            'provider repair changed economics, models, environment or an unqualified worker count')
+    if worker_transition_ref is not None:
+        from .resource_control import verify_worker_transition
+        verify_worker_transition(worker_transition_ref, old_entry=old_pool.entry_version,
+            new_entry=pool.entry_version, old_workers=old_pool.core['max_workers'],
+            new_workers=pool.core['max_workers'], gate_root=pool.gate.root)
     require(old_pool.envelope['gate_root'] == pool.envelope['gate_root'] and
             old_pool.envelope['output_root'] != pool.envelope['output_root'] and
             old['closure_group']['output_root'] != new['closure_group']['output_root'],
@@ -470,7 +480,13 @@ def repair_binding(previous_ref, next_ref, body, state, workspace, repair_ref):
                 current['entry_version'] == pool.entry_version and
                 current['acceptance_ref'] == target['acceptance_ref'] and
                 current['max_inflight'] == limit, 'gate entry/acceptance linkage changed')
-        for key in ('lane', 'comparable_key', 'stage', 'max_inflight', 'parallel_pilot',
+        if worker_transition_ref is not None and original.get('stage') == 'compute':
+            require(before['max_inflight'] == old_pool.core['max_workers'] and
+                    current['max_inflight'] == pool.core['max_workers'],
+                    'qualified worker transition changed an unrelated gate bound')
+        else:
+            require(before['max_inflight'] == current['max_inflight'], 'repair changed the original gate bound')
+        for key in ('lane', 'comparable_key', 'stage', 'parallel_pilot',
                     'baseline_source_ref', 'baseline', 'baseline_pending', 'successful_cells',
                     'failed_attempts', 'unknown_attempts', 'window_count'):
             require(canonical_hash(before[key]) == canonical_hash(current[key]),

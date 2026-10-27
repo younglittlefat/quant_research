@@ -362,6 +362,49 @@ def test_schema_linked_recovery_preserves_baseline_and_releases_only_after_valid
     start(gate, 'new-entry', version=NEW_VERSION)
 
 
+def test_worker_transition_is_fixture_bound_and_preserves_existing_gate_history(tmp_path):
+    from quant_research.continuity.contracts import runtime_identity
+    from quant_research.continuity.resource_control import verify_worker_transition
+    from quant_research.core.experiment import canonical_hash
+
+    gate = group(tmp_path, baseline=True, concurrency=3, parallel_pilot=True)
+    with pytest.raises(DispatchBlocked):
+        start(gate, 'drift-for-workers', version=NEW_VERSION, limit=3)
+    before = deepcopy(state(gate))
+    folder = gate._folder(LANE, KEY)
+    journal, index = (folder/'events.jsonl').read_bytes(), (folder/'completed.jsonl').read_bytes()
+    auth = tmp_path/'user-authorization.md'
+    auth.write_text('提高Python计算worker上限，利用空闲CPU提速，但不得拖垮系统。', encoding='utf8')
+    auth_ref = {'path':str(auth.resolve()),'sha256':file_hash(auth),'bytes':auth.stat().st_size}
+    transition = evidence(tmp_path, 'worker-transition', {
+        'schema':'native_worker_transition_v1','author':'/root','purpose':'engineering_fixture',
+        'status':'fixture_bootstrap','fixture_root':str(tmp_path.resolve()),
+        'old_entry_version':VERSION,'new_entry_version':NEW_VERSION,'old_workers':3,'new_workers':6,
+        'runtime_sha256':canonical_hash(runtime_identity()),'user_authorization_ref':auth_ref})
+    with pytest.raises(ValueError, match='production gate'):
+        verify_worker_transition(transition, old_entry=VERSION, new_entry=NEW_VERSION,
+            old_workers=3, new_workers=6, gate_root=tmp_path.parent/'outside-fixture')
+    repair_ref, validation = recovery(tmp_path, gate)
+    repair = json.loads(Path(repair_ref['path']).read_text())
+    accepted = json.loads(Path(repair['new_acceptance_ref']['path']).read_text())
+    accepted.update(max_inflight=6, parallel_pilot=True, worker_transition_ref=transition)
+    repair.update(new_acceptance_ref=evidence(tmp_path, 'six-worker-acceptance', accepted),
+                  worker_transition_ref=transition)
+    repair_ref = evidence(tmp_path, 'six-worker-repair', repair)
+    validation['repair_ref'] = repair_ref
+    gate.recover(LANE, KEY, repair_ref=repair_ref,
+                 validation_ref=evidence(tmp_path, 'six-worker-validation', validation))
+    after = state(gate)
+    for key in ('baseline','baseline_source_ref','baseline_pending','successful_cells',
+                'failed_attempts','unknown_attempts','window_count','parallel_pilot'):
+        assert after[key] == before[key]
+    assert after['max_inflight'] == 6 and after['recovery_count'] == before['recovery_count'] + 1
+    assert (folder/'events.jsonl').read_bytes().startswith(journal)
+    assert (folder/'completed.jsonl').read_bytes().startswith(index)
+    assert gate.register(LANE, KEY, NEW_VERSION, repair['new_acceptance_ref'], stage=STAGE,
+                         max_inflight=6, baseline_ref=before['baseline_source_ref'])['allowed']
+
+
 @pytest.mark.parametrize('field,value', [
     ('schema', 'unapproved'), ('lane', 'another_lane'), ('comparable_key', 'another_key'),
     ('stage', 'research_delivery'), ('entry_version', VERSION), ('max_inflight', 2),

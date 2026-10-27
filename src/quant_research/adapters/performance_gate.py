@@ -213,8 +213,15 @@ class PerformanceGate:
     def register(self, lane, comparable_key, entry_version, acceptance_ref, *, stage, max_inflight=1, baseline_ref=None):
         """Freeze an accepted profile; calling again cannot replace its baseline."""
         _version(entry_version)
-        _require(_text(stage) and type(max_inflight) is int and 1 <= max_inflight <= 3, 'invalid stage/concurrency bound')
+        _require(_text(stage) and type(max_inflight) is int and 1 <= max_inflight <= 8, 'invalid stage/concurrency bound')
         accepted = _evidence(acceptance_ref)
+        if max_inflight > 3:
+            from ..continuity.resource_control import verify_worker_transition
+            transition_ref = accepted.get('worker_transition_ref')
+            transition = _evidence(transition_ref)
+            verify_worker_transition(transition_ref, old_entry=transition['old_entry_version'],
+                new_entry=entry_version, old_workers=transition['old_workers'],
+                new_workers=max_inflight, gate_root=self.root)
         parallel_pilot = accepted.get('parallel_pilot', False)
         _require(type(parallel_pilot) is bool, 'parallel pilot acceptance must be an explicit bool')
         expected = {'schema': 'performance_gate_acceptance_v1', 'lane': lane, 'comparable_key': comparable_key,
@@ -500,9 +507,20 @@ class PerformanceGate:
                      ('new_acceptance_ref' in repair and new_acceptance_ref != state['acceptance_ref']),
                      'new entry version requires a new acceptance reference')
             accepted = _evidence(new_acceptance_ref)
+            transition_ref = repair.get('worker_transition_ref')
+            target_inflight = state['max_inflight']
+            if transition_ref is not None:
+                _require(state['stage'] == 'compute' and new_version != state['entry_version'] and
+                         accepted.get('worker_transition_ref') == transition_ref,
+                         'worker transition only applies to this new compute entry')
+                target_inflight = accepted.get('max_inflight')
+                from ..continuity.resource_control import verify_worker_transition
+                verify_worker_transition(transition_ref, old_entry=state['entry_version'],
+                    new_entry=new_version, old_workers=state['max_inflight'],
+                    new_workers=target_inflight, gate_root=self.root)
             expected_acceptance = {'schema': 'performance_gate_acceptance_v1', 'lane': lane,
                 'comparable_key': comparable_key, 'stage': state['stage'], 'entry_version': new_version,
-                'max_inflight': state['max_inflight'], 'status': 'passed', 'correctness_passed': True}
+                'max_inflight': target_inflight, 'status': 'passed', 'correctness_passed': True}
             _require(all(type(accepted.get(k)) is type(v) and accepted.get(k) == v
                          for k, v in expected_acceptance.items()),
                      'new acceptance does not bind this recovered execution group')
@@ -553,6 +571,7 @@ class PerformanceGate:
             state['block'] = None
             state['entry_version'] = new_version
             state['acceptance_ref'] = new_acceptance_ref
+            state['max_inflight'] = target_inflight
             preserved_quarantines = {cell_id: deepcopy(old_quarantines[cell_id]) for cell_id in released}
             for cell_id in released:
                 del state['quarantined_cells'][cell_id]

@@ -308,7 +308,7 @@ def _validate_core(core, envelope, *, require_nas):
               "approved_models"} and
              core["schema"] == "provider_pool_execution_v2", "unknown execution-core schema")
     _require(core["purpose"] in ("engineering_fixture", "research") and
-             type(core["max_workers"]) is int and 1 <= core["max_workers"] <= 3,
+             type(core["max_workers"]) is int and 1 <= core["max_workers"] <= 8,
              "invalid execution purpose or worker bound")
     _require(isinstance(envelope["output_root"], str) and Path(envelope["output_root"]).is_absolute(),
              "pool output must be absolute")
@@ -642,7 +642,7 @@ class ProviderPool:
 
     @contextmanager
     def batch(self):
-        """Reuse at most three workers; each run still authorizes and gates its jobs."""
+        """Reuse the admitted workers; each run still authorizes and gates its jobs."""
         _require(not self.fresh and self._batch_executor is None, "nested/fresh worker batches are forbidden")
         batch_id = uuid.uuid4().hex
         tick = time.perf_counter()
@@ -1034,6 +1034,10 @@ class ProviderPool:
         _require(runtime_identity() == self.core["runtime"] and
                  environment_identity() == self.core["environment"],
                  "parent runtime/environment drifted from execution profile")
+        from .resource_control import current_policy
+        resource = current_policy()
+        _require(self.core["max_workers"] <= 3 or resource is not None,
+                 "more than three workers requires the bound dispatch resource policy")
         jobs = []
         for reference in job_refs:
             job = _json_ref(reference)
@@ -1064,8 +1068,6 @@ class ProviderPool:
         saved_count = len(results)
         pending = {}
         stopped_reason = None
-        from .resource_control import current_policy
-        resource = current_policy()
         # The gate itself admits parallel baseline pilots only when its saved
         # acceptance explicitly permits them.  A pilot flag never silently
         # changes the measured worker count relative to this entry version.

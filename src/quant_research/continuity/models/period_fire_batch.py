@@ -117,7 +117,7 @@ def prepare_pool(ctx, q):
     assert contract['body_revision']==revision and contract['Source_version']==status['state']['active_version']
     assert ledger._preflight(status['state'])['status']=='passed'
     old_ref=body['provider_execution_ref']; binding,pool,old_jobs=load_binding(old_ref,ctx.workspace,lane=body['lane'])
-    assert pool.core['runtime']==runtime_identity() and pool.core['max_workers']<=3
+    assert pool.core['runtime']==runtime_identity() and pool.core['max_workers']<=8
     output=nas_output(q['output_root']); assert not output.exists(); output.mkdir(parents=True)
     write_json(output/'Source-Pure-inheritance.json',dict(author='/root',status='passed',contract_ref=q['contract_ref'],
         original_registered_provider=contract['provider'],Root_literal_judgment=q['Root_source_judgment'],
@@ -243,14 +243,15 @@ def _compute_batch(ctx,q,resource):
     from quant_research.continuity.provider_binding import require_binding
     from quant_research.continuity.contracts import verify_ref
     assert q==json.loads(pinned(ctx.stage['request_ref']).read_bytes()) and q['author']=='/root'
-    assert q['Root_batch_financial_authorized'] and q['max_workers']<=3
+    assert q['Root_batch_financial_authorized'] and q['max_workers']<=8
     frozen=_read_dependency(q['preparation_ref'],ctx.workspace)
     contract=_read_dependency(frozen['contract_ref'],ctx.workspace)
     ledger=MySQLResearchLedger('bank_fire_cashflow',workspace=ctx.workspace,store=CentralStore())
     status=ledger.status(); assert ledger._preflight(status['state'])['status']=='passed'
     body,_,_=session.load_session(ledger,state=status['state'],materialize_accounts=False)
     assert body['provider_execution_ref']==frozen['binding_ref']
-    require_binding(body,ledger.mandate(status['state']),ctx.workspace,dispatch=True)
+    _, actual_pool, _ = require_binding(body,ledger.mandate(status['state']),ctx.workspace,dispatch=True)
+    assert actual_pool.core['max_workers']==q['max_workers'], 'request and admitted worker core differ'
     output=nas_output(q['output_root']); assert not output.exists(); output.mkdir(parents=True)
     if q.get('fixture_account_cache'):
         seed_fixture_cache(ctx,q,frozen,output/'cache-seed.json')

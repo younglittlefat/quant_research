@@ -35,7 +35,11 @@ def load_spec(ref):
             need(type(entry['function']) is str and entry['function'].isidentifier(), 'dependency function invalid')
     need(value.get('purpose') in ('research', 'engineering_fixture'), 'explicit batch purpose required')
     need(value.get('new_subagents') == 0 and type(value.get('max_workers')) is int and
-         1 <= value['max_workers'] <= 3, 'single Root and at most three workers required')
+         1 <= value['max_workers'] <= 8, 'single Root and at most eight workers required')
+    if value['max_workers'] > 3:
+        need(migrated and 'resource_control' in value['dependencies'] and
+             value.get('parameters', {}).get('resource_control', {}).get('target_workers') == value['max_workers'],
+             'expanded workers require the pinned resource-control dependency and matching target')
     need(value.get('automatic_retry') is False and value.get('Backtesting_imported75') == 'deferred', 'scope or retry differs')
     cells = value.get('cells')
     need(type(cells) is list and cells and len({c['cell_id'] for c in cells}) == len(cells), 'unique cells required')

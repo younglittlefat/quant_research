@@ -1139,3 +1139,16 @@ def test_resource_cap_waits_before_reserving_and_drains_before_resizing(tmp_path
     assert events.index(('wait',)) < events.index(('reserve', 'cell1'))
     assert events.index(('observe', 'cell1')) < events.index(('shutdown',)) < events.index(('reserve', 'cell2'))
     assert [event for event in events if event[0] == 'executor'] == [('executor', 2), ('executor', 1)]
+
+
+def test_expanded_pool_rejects_missing_resource_scope_before_gate_or_dispatch(tmp_path, monkeypatch):
+    job, core, envelope = fixture_job(tmp_path)
+    core['max_workers'] = 6
+    instance = pool.ProviderPool.__new__(pool.ProviderPool)
+    instance.core, instance.envelope, instance.workspace, instance.fresh = core, envelope, tmp_path, False
+    monkeypatch.setattr(pool, 'runtime_identity', lambda: core['runtime'])
+    monkeypatch.setattr(pool, 'environment_identity', lambda: core['environment'])
+    from quant_research.continuity import resource_control
+    monkeypatch.setattr(resource_control, 'current_policy', lambda: None)
+    with pytest.raises(ValueError, match='requires the bound dispatch resource policy'):
+        instance._run([{'unread':True}], validate=lambda _: None)

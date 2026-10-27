@@ -45,8 +45,12 @@ def prepare_runtime_binding(ctx, q):
     output = nas_output(q['output_root'])
     assert not output.exists()
     output.mkdir(parents=True)
-    core = {**deepcopy(old_pool.core), 'runtime':runtime}
-    assert {k:v for k,v in core.items() if k != 'runtime'} == {k:v for k,v in old_pool.core.items() if k != 'runtime'}
+    target_workers=q.get('target_workers',old_pool.core['max_workers'])
+    transition_ref=q.get('worker_transition_ref')
+    assert (target_workers == old_pool.core['max_workers']) == (transition_ref is None)
+    core = {**deepcopy(old_pool.core), 'runtime':runtime,'max_workers':target_workers}
+    assert {k:v for k,v in core.items() if k not in ('runtime','max_workers')} == {
+        k:v for k,v in old_pool.core.items() if k not in ('runtime','max_workers')}
     specifications = {row['comparison_id']:row for row in body['comparisons']}
     links, cells = [], []
     for comparison_id in inventory['comparisons']:
@@ -66,7 +70,13 @@ def prepare_runtime_binding(ctx, q):
         path=output/name; write_json(path,value); return reference(path)
     # The schema name belongs to the unchanged shared repair producer. Lane,
     # actual models, complete jobs and every output remain explicitly FIRE.
-    result = dict(status='passed_original_full_NI_and_plan_runtime_only_preparation',
+    execution_ref=save('execution-core.json', core)
+    if transition_ref is not None:
+        from ..resource_control import verify_worker_transition
+        verify_worker_transition(transition_ref,old_entry=old_pool.entry_version,new_entry=execution_ref['sha256'],
+            old_workers=old_pool.core['max_workers'],new_workers=target_workers,gate_root=old_pool.gate.root)
+    result = dict(status=('passed_original_full_NI_and_plan_runtime_worker_preparation' if transition_ref else
+                          'passed_original_full_NI_and_plan_runtime_only_preparation'),
         author='/root', lane=body['lane'], before_checkpoint=before,
         old_binding_result_ref=save('original-binding-context.json', old_context),
         original_binding_ref=binding_ref, old_inventory_ref=old_binding['jobs_ref'],
@@ -75,7 +85,7 @@ def prepare_runtime_binding(ctx, q):
             Source_version=technical['before_Source']), technical_result_ref=q['technical_result_ref'],
             financial_replays=0)),
         new_inventory_ref=save('unchanged-completed-inventory.json', inventory),
-        new_execution_ref=save('execution-core.json', core),
+        new_execution_ref=execution_ref,**({'worker_transition_ref':transition_ref} if transition_ref else {}),
         authorizations=deepcopy(old_pool.envelope['authorizations']),
         cells=cells, comparison_links=links, remaining_items=[],
         complete_Pure_financial_rows_exact=True, financial_calls=0, normal_samples=0)
@@ -148,7 +158,7 @@ def validate_cached_workers(ctx, q):
         original_profile = _read(ctx, binding['profile_ref'])
         profile = deepcopy(original_profile)
         core = deepcopy(_read(ctx, profile['execution_ref']))
-        assert core['environment'] == environment and core['max_workers'] <= 3
+        assert core['environment'] == environment and core['max_workers'] <= 8
         # Use the actual research worker branch, including its original native
         # I/O/NI/authorization gates. Central is structurally an isolated store;
         # only declared evidence resolves through read-only production access.
