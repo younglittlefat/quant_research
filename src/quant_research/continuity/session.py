@@ -355,7 +355,8 @@ def factor_account_inventories(ledger, *, evidence_ref):
 
 def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=False, round_scope=None,
                     linked_active_run_id=None, authorization_ref=None, provider_execution_ref=None,
-                    provider_execution_repair_ref=None, provider_execution_cohort_ref=None):
+                    provider_execution_repair_ref=None, provider_execution_cohort_ref=None,
+                    provider_execution_model_ref=None):
     runtime = verify_workspace_runtime(ledger.workspace)
     state = ledger.status()['state']
     require(scope in ('research', 'historical_supplement', 'historical_diagnostic', 'engineering_fixture'), 'unknown task scope')
@@ -366,6 +367,9 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
             'provider repair requires an explicit same-task resume and repaired binding')
     require(provider_execution_cohort_ref is None or (resume and provider_execution_ref is not None
             and provider_execution_repair_ref is None), 'cohort transition needs one explicit same-task binding')
+    require(provider_execution_model_ref is None or (resume and provider_execution_ref is not None
+            and provider_execution_repair_ref is None and provider_execution_cohort_ref is None),
+            'model transition needs one explicit same-task binding')
     if provider_execution_ref is not None:
         from .provider_binding import load_binding
         load_binding(provider_execution_ref, ledger.workspace, lane=state['lane'])
@@ -417,7 +421,13 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
         if provider_execution_ref is not None:
             from .provider_binding import extend_binding, repair_binding, transition_cohort_binding
             previous_ref = body.get('provider_execution_ref')
-            if provider_execution_cohort_ref is not None:
+            if provider_execution_model_ref is not None:
+                from .model_transition import transition_models
+                transitioned = transition_models(previous_ref, provider_execution_ref, body, state,
+                                                  ledger.workspace, provider_execution_model_ref,
+                                                  store=ledger.store)
+                body.setdefault('provider_execution_model_transitions', []).append(transitioned)
+            elif provider_execution_cohort_ref is not None:
                 transitioned = transition_cohort_binding(previous_ref, provider_execution_ref, body, state,
                                                          ledger.workspace, provider_execution_cohort_ref)
                 body.setdefault('provider_execution_cohort_transitions', []).append(transitioned)

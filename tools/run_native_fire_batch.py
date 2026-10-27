@@ -190,7 +190,7 @@ def context(root, q, function, request):
     import importlib
     module_name = q.get('stage_module', 'quant_research.continuity.models.period_fire')
     assert module_name in {f'quant_research.continuity.models.{name}' for name in (
-        'period_fire', 'period_fire_runtime', 'period_fire_batch')}
+        'period_fire', 'period_fire_runtime', 'period_fire_batch', 'period_fire_family')}
     model = importlib.import_module(module_name)
     assert q['stage_module_ref'] == reference(model.__file__)
     request = {**deepcopy(request), 'actual_owner_PID':os.getpid()}
@@ -302,6 +302,82 @@ def run_runtime_binding_chain(root,q,store,ledger,patches):
         preparation_ref=prep_ref,cached_workers_ref=worker_ref,saved_delivery_ref=delivery_ref,
         installed_binding_ref=installed_ref,**{receipt_key:receipt},production_writes=0 if engineering else None,
         financial_replays=0,all_downstream_new_batch_admission_pending=True)
+
+
+def run_family_binding_chain(root,q,store,ledger,patches):
+    """One owner qualifies/installs one actual FIRE execution family."""
+    required={'batch','original_M','numeric','numbers','runtime_binding_library','saved_delivery_library'}
+    assert required <= q['dependencies'].keys(), ('missing_family_dependencies',sorted(required-q['dependencies'].keys()))
+    from quant_research.adapters.central import read_evidence_operation
+    from quant_research.adapters.performance_gate import PerformanceGate
+    from quant_research.continuity import provider_pool,provider_binding
+    from quant_research.continuity.models import period_fire_family,period_fire_runtime
+    from quant_research.continuity.batch_policy import authorized_batch
+    from round13_fixture_storage import readonly_pool_factory,fixture_binding_transport
+    engineering=q['purpose']=='engineering_fixture'
+    namespace=root.resolve()
+    original_load=provider_binding.load_binding
+    if engineering:
+        transported,identity=fixture_binding_transport(original_load,namespace)
+        def isolated_load(ref,workspace,*,lane):
+            binding=read(ref); envelope=read(binding['profile_ref'])
+            if (Path(envelope['gate_root']).resolve().is_relative_to(namespace)
+                    and Path(envelope['output_root']).resolve().is_relative_to(namespace)
+                    and Path(binding['closure_group']['output_root']).resolve().is_relative_to(namespace)):
+                return original_load(ref,workspace,lane=lane)
+            return transported(ref,workspace,lane=lane)
+    def invoke(module,name,request):
+        folder=root/name;folder.mkdir()
+        scope={**q,'stage_module':module.__name__,'stage_module_ref':reference(module.__file__)}
+        request={**request,'run_id':q['run_id'],'started_at':q['started_at'],
+                 'guard_receipt_ref':None,'output_root':str(folder/'output')}
+        ctx,actual=context(folder,scope,name,request)
+        began=time.perf_counter();value=ctx.callable()(ctx,actual)
+        save(folder/'phase-clock.json',dict(wall_seconds=time.perf_counter()-began,
+            actual_src_ref=scope['stage_module_ref'],production_writes=0 if engineering else None))
+        return value,reference(Path(actual['output_root'])/'result.json')
+    with ExitStack() as stack:
+        for module,name,replacement in patches:
+            stack.enter_context(patch.object(module,name,replacement))
+        if engineering:
+            stack.enter_context(patch.object(provider_pool,'ProviderPool',readonly_pool_factory(
+                provider_pool,PerformanceGate,root/'binding-reader',output_namespace=namespace)))
+            stack.enter_context(patch.object(provider_binding,'load_binding',isolated_load))
+            stack.enter_context(patch.object(provider_binding,'reference',identity))
+        stack.enter_context(read_evidence_operation())
+        stack.enter_context(authorized_batch(q['policy_ref'],q['observation_root'],lane='bank_fire_cashflow'))
+        with store.batch_connections():
+            prepared,prep_ref=invoke(period_fire_family,'prepare_family',dict(author='/root',contract_ref=q['contract_ref'],
+                financial_calls_authorized=False,Root_original_Source_and_Pure_reviewed=True,
+                Root_source_judgment=q['Root_source_judgment'],**({'fixture_account_cache':q['fixture_account_cache']} if engineering else {})))
+            if engineering and not q.get('qualified_cached_worker_ref'):
+                worker,worker_ref=invoke(period_fire_runtime,'validate_cached_workers',dict(author='/root',
+                    financial_replay_authorized=False,PUBLIC_authorized=False,cases=q['saved_cases']))
+            else:
+                worker_ref=q['qualified_cached_worker_ref']
+                worker=read(worker_ref)
+                from quant_research.continuity.contracts import runtime_identity
+                assert worker['status']=='passed_saved_original_worker_runtime' and worker['current_runtime']==runtime_identity()
+            if engineering and not q.get('qualified_saved_delivery_ref'):
+                delivery,delivery_ref=invoke(period_fire_runtime,'validate_saved_delivery',dict(author='/root',cases=q['saved_cases']))
+            else:
+                delivery_ref=q['qualified_saved_delivery_ref']
+            installed,installed_ref=invoke(period_fire_family,'install_family',dict(author='/root',preparation_ref=prep_ref,
+                policy_ref=q['policy_ref'],financial_source_check_ref=q['financial_source_check_ref'],
+                shared_worker_validation_ref=worker_ref,qualification_ref=q.get('qualification_ref')))
+    receipt_key,receipt=checkpoint(root,q,store,ledger)
+    result=dict(status='passed_isolated_FIRE_execution_family_binding' if engineering else 'passed_FIRE_execution_family_binding',
+        preparation_ref=prep_ref,installed_preparation_ref=installed_ref,cached_workers_ref=worker_ref,
+        saved_delivery_ref=delivery_ref,**{receipt_key:receipt},production_writes=0 if engineering else None)
+    save(root/'binding-result.json',result)
+    if q.get('follow_prepare_compute_template_ref'):
+        batch=read(q['follow_prepare_compute_template_ref'])
+        assert batch['purpose']==q['purpose'] and batch['author']=='/root'
+        batch={**batch,'retained_preparation_ref':installed_ref}
+        folder=root/'first-batch';folder.mkdir()
+        result=run_prepare_compute(folder,batch,store,ledger,patches)
+        result['family_binding_result_ref']=reference(root/'binding-result.json')
+    return result
 
 
 def run_prepare_compute(root,q,store,ledger,patches):
@@ -483,7 +559,8 @@ def main(path):
         root = fixture_output_root(root)
     else:
         assert q['purpose']=='production'
-        assert q['mode'] in ('technical','runtime_binding_chain','prepare_compute','publish_close','prepare_contract')
+        assert q['mode'] in ('technical','runtime_binding_chain','family_binding_chain','prepare_compute','publish_close','prepare_contract',
+                             'prepare_family','install_family')
         validate_production_admission(q)
     assert not root.exists()
     root.mkdir(parents=True)
@@ -498,8 +575,8 @@ def main(path):
                 prepare_runtime_binding='prepare_runtime_binding', validate_cached_workers='validate_cached_workers',
                 validate_saved_delivery='validate_saved_delivery', install_runtime_binding='install_runtime_binding',
                 prepare_pool='prepare_pool', compute_batch='compute_batch', publish_batch='publish_batch',
-                verify_closed_batch='verify_closed_batch')
-            assert q['mode'] in functions or q['mode'] in ('runtime_binding_chain','prepare_compute','publish_close')
+                verify_closed_batch='verify_closed_batch', prepare_family='prepare_family', install_family='install_family')
+            assert q['mode'] in functions or q['mode'] in ('runtime_binding_chain','family_binding_chain','prepare_compute','publish_close')
             if q['purpose']=='production':
                 store,ledger,patches=production_backend(q)
             elif q.get('fixture_receipt_ref'):
@@ -511,6 +588,12 @@ def main(path):
                 assert root.resolve().is_relative_to(namespace)
                 assert store.fixture_output_root.resolve().is_relative_to(namespace)
                 q['parameters']['fixture_root'] = str(namespace)
+            if q['mode']=='family_binding_chain':
+                result=run_family_binding_chain(root,q,store,ledger,patches)
+                result['owner_wall_seconds']=time.perf_counter()-began
+                save(root/'result.json',result)
+                print(json.dumps(result,ensure_ascii=False),flush=True)
+                return
             if q['mode']=='runtime_binding_chain':
                 result=run_runtime_binding_chain(root,q,store,ledger,patches)
                 if q.get('follow_prepare_compute_template_ref'):
@@ -575,6 +658,17 @@ def main(path):
             with ExitStack() as stack:
                 for module, name, replacement in patches:
                     stack.enter_context(patch.object(module, name, replacement))
+                if q['purpose']=='engineering_fixture' and q['mode'] in ('technical','prepare_contract'):
+                    from quant_research.continuity import provider_pool,provider_binding
+                    from quant_research.adapters.performance_gate import PerformanceGate
+                    from round13_fixture_storage import readonly_pool_factory,fixture_binding_transport
+                    original_binding_load=provider_binding.load_binding
+                    transport_namespace=root.resolve()
+                    isolated_load,evidence_identity=fixture_binding_transport(original_binding_load,transport_namespace)
+                    stack.enter_context(patch.object(provider_pool,'ProviderPool',readonly_pool_factory(
+                        provider_pool,PerformanceGate,root/'binding-reader',output_namespace=transport_namespace)))
+                    stack.enter_context(patch.object(provider_binding,'load_binding',isolated_load))
+                    stack.enter_context(patch.object(provider_binding,'reference',evidence_identity))
                 stack.enter_context(read_evidence_operation())
                 stack.enter_context(store.batch_connections())
                 if q.get('policy_ref'):
