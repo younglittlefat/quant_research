@@ -127,6 +127,12 @@ def validate_production_admission(q):
     if q['mode']=='prepare_compute':
         assert q['cohort']==scope['cohort'] and q['contract_request']['window']==scope['window']
         assert q['contract_request']['registered_provider_ref']==scope['registered_provider_ref']
+        if q.get('retained_preparation_ref'):
+            retained=read(admission['retained_preparation_chain_ref'])
+            assert retained['status']=='passed_isolated_original_FIRE_batch_PUBLIC_and_native'
+            assert retained['formal_closed_cells']==retained['production_writes']==0
+            assert retained['fixture_closed_cells']>=1
+            assert read(retained['native_ref'])['newly_closed']==retained['fixture_closed_cells']
     return admission
 
 
@@ -331,19 +337,45 @@ def run_prepare_compute(root,q,store,ledger,patches):
         stack.enter_context(authorized_batch(q['policy_ref'],q['observation_root'],
             defer_M_deliveries=True,lane='bank_fire_cashflow'))
         with store.batch_connections():
-            contract_request=deepcopy(q['contract_request'])
             current=ledger.status()
             _,revision=compact_metadata(q,store,ledger,current)
-            contract_request.update(Source_version=current['state']['active_version'],expected_body_revision=revision)
-            contract,contract_ref=invoke('prepare_contract',period_fire,contract_request)
-            if not contract['rows']:
-                raise AssertionError('All batch Source/Pure cells STOP; preserve per-cell evidence')
-            pool_request=dict(author='/root',
-                contract_ref=contract_ref,Root_original_Source_and_Pure_reviewed=True,
-                Root_source_judgment=q['Root_source_judgment'])
-            if q.get('fixture_account_cache'):
-                pool_request['fixture_account_cache']=q['fixture_account_cache']
-            preparation,preparation_ref=invoke('prepare_pool',period_fire_batch,pool_request)
+            if q.get('retained_preparation_ref'):
+                tick=time.perf_counter()
+                preparation_ref=q['retained_preparation_ref']
+                preparation=read(preparation_ref)
+                contract_ref=preparation['contract_ref']; contract=read(contract_ref)
+                original=read(contract['request_ref'])
+                assert ledger._preflight(current['state'])['status']=='passed'
+                assert not current['state'].get('pending') and not current['state'].get('lease')
+                assert contract['Source_version']==current['state']['active_version']
+                assert preparation['author']=='/root' and preparation['cells']
+                assert original['run_id']==q['run_id'] and original['started_at']==q['started_at']
+                for key in ('items','cohort','window','registered_provider_ref','catalog_ref'):
+                    assert original[key]==q['contract_request'][key], ('retained_contract_scope',key)
+                assert preparation['cohort']==q['cohort'] and preparation['window']==original['window']
+                from quant_research.continuity import session
+                body,_,_=session.load_session(ledger,state=current['state'],materialize_accounts=False)
+                assert body['provider_execution_ref']==preparation['binding_ref']
+                expected={x['item'] for x in contract['rows']}|{x['item'] for x in contract['failures']}
+                assert {x['item'] for x in preparation['cells']}|{x['item'] for x in preparation['failures']}==expected
+                for cell in preparation['cells']:
+                    assert cell['cohort']==q['cohort'] and cell['window']==original['window']
+                save(root/'retained-preparation.json',dict(status='passed',preparation_ref=preparation_ref,
+                    contract_ref=contract_ref,Source_version=current['state']['active_version'],
+                    session_revision=revision,original_bytes_retained=True,Source_Pure_repeated=False,
+                    wall_seconds=time.perf_counter()-tick,financial_calls=0))
+            else:
+                contract_request=deepcopy(q['contract_request'])
+                contract_request.update(Source_version=current['state']['active_version'],expected_body_revision=revision)
+                contract,contract_ref=invoke('prepare_contract',period_fire,contract_request)
+                if not contract['rows']:
+                    raise AssertionError('All batch Source/Pure cells STOP; preserve per-cell evidence')
+                pool_request=dict(author='/root',
+                    contract_ref=contract_ref,Root_original_Source_and_Pure_reviewed=True,
+                    Root_source_judgment=q['Root_source_judgment'])
+                if q.get('fixture_account_cache'):
+                    pool_request['fixture_account_cache']=q['fixture_account_cache']
+                preparation,preparation_ref=invoke('prepare_pool',period_fire_batch,pool_request)
             if q.get('reuse_saved_M_N_ref'):
                 from qualified_account_cache import reuse_saved_accounts
                 destination=q['fixture_account_cache'] if q['purpose']=='engineering_fixture' else q['parameters']['account_cache']

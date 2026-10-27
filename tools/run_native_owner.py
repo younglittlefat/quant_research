@@ -24,10 +24,13 @@ def main(entry, input_path):
     q = json.loads(input_path.read_bytes())
     assert q['author'] == '/root'
     lock_path = nas_output(q['owner_lock_path'])
+    # Every main owner, including an isolated qualification, shares this
+    # control handle. Fixture data and ledger outputs remain private below.
+    common_lock = nas_output(r'\\fnos\backtesting_archive\quant_research\maintenance\round13-production-integration-20261021\quant-research-main.owner.lock')
+    assert lock_path.resolve() == common_lock.resolve(), 'All main owners must share the research lock'
     output = nas_output(q['output_root'])
     if q.get('purpose') == 'engineering_fixture':
         private = nas_output(q['parameters']['fixture_root']).resolve()
-        assert lock_path.resolve().is_relative_to(private)
         assert output.resolve().is_relative_to(private)
     inputs = dict(input_ref=reference(input_path), entry_ref=reference(entry),
                   workspace=str(workspace), output_root=str(output))
