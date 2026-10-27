@@ -42,8 +42,8 @@ $metadata = [ordered]@{
     memory_cpu_tcp_interval_seconds=$SampleSeconds; process_interval_seconds=$ProcessSeconds
     database_owner_interval_seconds=$DatabaseOwnerSeconds; mysql_port=$mysqlPort
     mysql_host_resolved=($ips.Count -gt 0); interpretation='All peaks/minima are sampled; processes shorter than the process interval may be missed. Process working sets can share memory.'
-    external_scope='All accessible processes other than the currently identified owner tree and this monitor; no command lines or credentials are recorded.'
-    night_walker_scope='Command-line/path contains night_walker or ultralytics-main, plus observed descendants; matches may be incomplete.'
+    external_scope='All accessible processes other than the currently identified owner tree and this monitor; descendant links require a child birth no earlier than its observed parent. Unreadable or reparented processes may remain in the external aggregate; no commands or credentials are recorded.'
+    night_walker_scope='Python or named night-walker executables with a night_walker/ultralytics-main command or path, plus birth-checked observed descendants; group proxy may be incomplete.'
     owner_db_scope='Established TCP connections to configured MySQL host/port attributed to sampled owner tree; sampled peak, not total connections opened.'
     no_guard_or_process_mutation=$true; script_sha256=(Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash.ToLowerInvariant()
 }
@@ -75,14 +75,16 @@ try {
                 if (-not (Test-Path -LiteralPath $f)) { continue }
                 try { $l=Get-Content -Raw -LiteralPath $f | ConvertFrom-Json -AsHashtable -DateKind String; $pr=Get-Process -Id $l.pid -ErrorAction Stop; if (([DateTimeOffset]$pr.StartTime).UtcTicks -eq ([DateTimeOffset]$l.birth_utc).UtcTicks) { $ownerIds[[int]$l.pid]='owner' } } catch {}
             }
-            $cim=@(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CommandLine,ExecutablePath)
-            $night=@{}; $processCommand=@{}
+            $cim=@(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate,Name,CommandLine,ExecutablePath)
+            $night=@{}; $processCommand=@{}; $birthTicks=@{}
             foreach ($p in $cim) {
                 $processCommand[[int]$p.ProcessId]=$p.CommandLine
-                if (($p.CommandLine -match '(?i)night[_-]?walker|ultralytics-main') -or ($p.ExecutablePath -match '(?i)ultralytics-main')) { $night[[int]$p.ProcessId]=$true }
+                if ($null -ne $p.CreationDate) { try { $birthTicks[[int]$p.ProcessId]=([DateTimeOffset]$p.CreationDate).UtcTicks } catch {} }
+                $candidateExecutable = ($p.Name -match '(?i)^pythonw?(?:[0-9.]*)?\.exe$|night[_-]?walker')
+                if ($candidateExecutable -and (($p.CommandLine -match '(?i)night[_-]?walker|ultralytics-main') -or ($p.ExecutablePath -match '(?i)ultralytics-main'))) { $night[[int]$p.ProcessId]=$true }
             }
             $changed=$true
-            while ($changed) { $changed=$false; foreach ($p in $cim) { $id=[int]$p.ProcessId; $parent=[int]$p.ParentProcessId; if ($ownerIds.ContainsKey($parent) -and -not $ownerIds.ContainsKey($id)) { $ownerIds[$id]='child'; $changed=$true }; if ($night.ContainsKey($parent) -and -not $night.ContainsKey($id)) { $night[$id]=$true; $changed=$true } } }
+            while ($changed) { $changed=$false; foreach ($p in $cim) { $id=[int]$p.ProcessId; $parent=[int]$p.ParentProcessId; if (-not $birthTicks.ContainsKey($id) -or -not $birthTicks.ContainsKey($parent) -or $birthTicks[$id] -lt $birthTicks[$parent]) { continue }; if ($ownerIds.ContainsKey($parent) -and -not $ownerIds.ContainsKey($id)) { $ownerIds[$id]='child'; $changed=$true }; if ($night.ContainsKey($parent) -and -not $night.ContainsKey($id)) { $night[$id]=$true; $changed=$true } } }
             $next=@{}; $externalCpu=0.0; $nightCpu=0.0; $externalMemory=0.0; $nightMemory=0.0; $nightCount=0; $missingCpu=0; $workerCount=0
             foreach ($pr in @(Get-Process -ErrorAction SilentlyContinue)) {
                 try {

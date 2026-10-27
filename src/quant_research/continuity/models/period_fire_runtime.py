@@ -118,13 +118,33 @@ def validate_cached_workers(ctx, q):
     def save(path, value):
         assert not path.exists(); write_json(path,value); return reference(path)
     for case in q['cases']:
-        money = _read(ctx, case['M_ref'])
-        campaign = _read(ctx, money['campaign_result_ref'])
-        numeric = _read(ctx, case['N_ref'])
-        assert numeric['money_result_ref'] == case['M_ref'] and numeric['machine_all_ten_tables_read']
-        gate = _read(ctx, money['gate_ref'])
-        binding = _read(ctx, gate['profile_binding_ref'])
-        inventory = _read(ctx, binding['jobs_ref'])['comparisons'][money['comparison_id']]
+        if 'batch_summary_ref' in case:
+            # Current batch results already bind the actual campaign, complete
+            # comparison and ten-table N.  Read them in place; never construct
+            # a production-path alias or rewrite a saved result.
+            summary = _read(ctx, case['batch_summary_ref'])
+            numeric = _read(ctx, case['N_ref'])
+            preparation = _read(ctx, case['batch_preparation_ref'])
+            comparison = _read(ctx, summary['comparison_spec_ref'])
+            campaign = _read(ctx, summary['result_ref'])
+            assert summary['item'] == numeric['item'] == case['item']
+            assert summary['comparison_id'] == numeric['comparison_id'] == comparison['comparison_id']
+            assert numeric['status'] == 'passed_saved_original_ten_books_pending_economic_review'
+            assert summary['complete'] and summary['eligible'] and not summary['errors']
+            assert campaign['status'] == 'completed' and campaign['delivery_comparison_id'] == summary['comparison_id']
+            assert comparison['accounts'] == summary['full_role_NI'] and len(comparison['required_tables']) == 10
+            binding = _read(ctx, preparation['binding_ref'])
+            inventory = _read(ctx, binding['jobs_ref'])['comparisons'][summary['comparison_id']]
+            source = RunStore(comparison['account_root'])
+        else:
+            money = _read(ctx, case['M_ref'])
+            campaign = _read(ctx, money['campaign_result_ref'])
+            numeric = _read(ctx, case['N_ref'])
+            assert numeric['money_result_ref'] == case['M_ref'] and numeric['machine_all_ten_tables_read']
+            gate = _read(ctx, money['gate_ref'])
+            binding = _read(ctx, gate['profile_binding_ref'])
+            inventory = _read(ctx, binding['jobs_ref'])['comparisons'][money['comparison_id']]
+            source = RunStore(Path(case['M_ref']['path']).parent/'campaign/_accounts')
         original_profile = _read(ctx, binding['profile_ref'])
         profile = deepcopy(original_profile)
         core = deepcopy(_read(ctx, profile['execution_ref']))
@@ -140,7 +160,6 @@ def validate_cached_workers(ctx, q):
         cache_root=folder/'shared-cache'
         assert cache_root.resolve().is_relative_to(nas_output(ctx.parameters['fixture_root']).resolve())
         Path(profile['output_root']).mkdir()
-        source = RunStore(Path(case['M_ref']['path']).parent/'campaign/_accounts')
         old_accounts = {**campaign['accounts'],**campaign['base_accounts']}
         old_by_id = {row['account_id']:row for row in old_accounts.values()}
         expected_sources = {}

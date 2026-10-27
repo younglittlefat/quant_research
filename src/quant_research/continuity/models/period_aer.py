@@ -262,7 +262,9 @@ def install_runtime_binding(ctx, request):
         assert samples, 'Each unchanged compute group needs actual closed cached-worker validation'
         snapshot = gate._load(gate._folder(old_group['lane'], old_group['comparable_key']))
         old_state = snapshot['state']
-        assert not old_state['pending'] and old_state['block'] is None
+        from ..batch_policy import speed_only
+        assert not old_state['pending'] and (old_state['block'] is None or
+            speed_only(old_state['block']['reason'])), 'Unresolved correctness STOP cannot be carried'
         if old_state['baseline'] is not None:
             from statistics import median
             assert median(s['wall_seconds'] for s in samples) <= old_state['baseline']['median_seconds'] * 1.2
@@ -308,15 +310,23 @@ def install_runtime_binding(ctx, request):
     for model, group in groups.items():
         key, stage = group['comparable_key'], group['stage']
         folder = gate._folder(group['lane'], key)
-        try:
-            gate.reserve(group['lane'], key, 'Round13-runtime-entry-preflight-'+model, core_ref['sha256'],
-                         cell_id='Round13-runtime-entry-preflight-'+model, pilot=True,
-                         max_inflight=1 if model == 'delivery' else old_pool.core['max_workers'])
-        except DispatchBlocked as error:
-            assert str(error) == 'entry_version_drift'
-            save(model+'-original-version-STOP.json', dict(status='original_STOP_preserved', exception=str(error)))
+        existing = gate._load(folder)['state']
+        if existing['block'] is not None:
+            # A pre-existing speed-only STOP remains the original recovery
+            # target.  Do not replace it with a new synthetic drift block.
+            assert speed_only(existing['block']['reason']) and not existing['pending']
+            save(model+'-original-version-STOP.json', dict(status='original_STOP_preserved',
+                 existing_block=existing['block'], runtime_change_pending=True))
         else:
-            raise AssertionError('Original version drift did not STOP')
+            try:
+                gate.reserve(group['lane'], key, 'Round13-runtime-entry-preflight-'+model, core_ref['sha256'],
+                             cell_id='Round13-runtime-entry-preflight-'+model, pilot=True,
+                             max_inflight=1 if model == 'delivery' else old_pool.core['max_workers'])
+            except DispatchBlocked as error:
+                assert str(error) == 'entry_version_drift'
+                save(model+'-original-version-STOP.json', dict(status='original_STOP_preserved', exception=str(error)))
+            else:
+                raise AssertionError('Original version drift did not STOP')
         blocked = gate._load(folder)['state']
         assert blocked['block'] is not None and not blocked['pending']
         # The original repair validator requires the actual blocked snapshot,

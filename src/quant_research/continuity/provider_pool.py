@@ -681,6 +681,10 @@ class ProviderPool:
                 else:
                     failure_code = "validation_failed"
             except BaseException as exc:
+                from .resource_control import current_policy
+                resource = current_policy()
+                if resource is not None:
+                    resource.observe_error(exc, stage="validation")
                 failure_code = "validation_error_" + type(exc).__name__
                 path = Path(self.envelope["output_root"]) / job["job_id"] / "validation-failure.json"
                 write_json(path, {"schema": "provider_pool_validation_failure_v1",
@@ -1060,6 +1064,8 @@ class ProviderPool:
         saved_count = len(results)
         pending = {}
         stopped_reason = None
+        from .resource_control import current_policy
+        resource = current_policy()
         # The gate itself admits parallel baseline pilots only when its saved
         # acceptance explicitly permits them.  A pilot flag never silently
         # changes the measured worker count relative to this entry version.
@@ -1084,6 +1090,8 @@ class ProviderPool:
                 future = executor.submit(_execute_job, reference,
                                          self.profile_ref, str(self.workspace))
             except BaseException as exc:
+                if resource is not None:
+                    resource.observe_error(exc, stage="dispatch")
                 root = Path(self.envelope["output_root"]) / job["job_id"]
                 root.mkdir(exist_ok=True)
                 write_json(root / "dispatch-failure.json", {"schema": "provider_pool_dispatch_failure_v1",
@@ -1103,6 +1111,8 @@ class ProviderPool:
                 try:
                     outcome = future.result()
                 except BaseException as exc:
+                    if resource is not None:
+                        resource.observe_error(exc, stage="worker_transport")
                     root = Path(self.envelope["output_root"]) / job["job_id"]
                     root.mkdir(exist_ok=True)
                     write_json(root / "transport-failure.json", {"schema": "provider_pool_transport_failure_v1",
@@ -1110,14 +1120,21 @@ class ProviderPool:
                                "automatic_retry": False})
                     outcome = {"status": "failed", "error": {"type": type(exc).__name__},
                                "result_ref": _file_ref(root / "transport-failure.json")}
+                else:
+                    if resource is not None and outcome["status"] != "completed":
+                        resource.observe_error(outcome.get("error", {}), stage="worker")
                 results.append(self._observe(reservation, job, outcome, started, validate))
 
         if self.fresh:
             for reference, job in dispatch_jobs:
                 try:
+                    while resource is not None and resource.decision(0)["cap"] < 1:
+                        resource.wait_for_capacity()
                     with ProcessPoolExecutor(max_workers=1, mp_context=context,
                                              initializer=_worker_initialize) as executor:
                         if dispatch(executor, reference, job):
+                            if resource is not None:
+                                resource.dispatched()
                             collect()
                 except DispatchBlocked as exc:
                     stopped_reason = str(exc)
@@ -1125,6 +1142,63 @@ class ProviderPool:
                 if not results[-1]["gate_decision"]["allowed"]:
                     stopped_reason = results[-1]["gate_decision"]["reason"]
                     break
+        elif resource is not None:
+            # Do not retain idle spawned workers after the live cap falls: they
+            # can themselves consume the reserve needed for the next dispatch.
+            # Existing tasks are always collected before a graceful shutdown.
+            _require(getattr(self, "_batch_executor", None) is None,
+                     "resource-controlled work cannot use an externally held executor")
+            executor = None
+            executor_limit = 0
+            index = 0
+            blocked = False
+            dispatch_error = None
+            try:
+                while index < len(dispatch_jobs) or pending:
+                    if not blocked and index < len(dispatch_jobs):
+                        cap = min(limit, resource.decision(len(pending))["cap"])
+                        if not pending and cap != executor_limit:
+                            if executor is not None:
+                                executor.shutdown(wait=True)
+                                executor, executor_limit = None, 0
+                                # Worker exit can restore the 25% reserve.
+                                cap = min(limit, resource.decision(0)["cap"])
+                            if cap:
+                                executor = ProcessPoolExecutor(max_workers=cap, mp_context=context,
+                                                               initializer=_worker_initialize)
+                                executor_limit = cap
+                        if executor is not None and cap >= executor_limit and len(pending) < executor_limit:
+                            next_job = dispatch_jobs[index]
+                            index += 1
+                            try:
+                                sent = dispatch(executor, *next_job)
+                                if sent:
+                                    resource.dispatched()
+                                elif not results[-1]["gate_decision"]["allowed"]:
+                                    blocked = True
+                                    stopped_reason = results[-1]["gate_decision"]["reason"]
+                            except DispatchBlocked as exc:
+                                blocked = True
+                                stopped_reason = str(exc)
+                            except BaseException as exc:
+                                dispatch_error = exc
+                                blocked = True
+                            continue
+                    if pending:
+                        collect()
+                        if any(not row["gate_decision"]["allowed"] for row in results):
+                            blocked = True
+                            stopped_reason = next(row["gate_decision"]["reason"] for row in results
+                                                  if not row["gate_decision"]["allowed"])
+                    elif blocked:
+                        break
+                    elif index < len(dispatch_jobs):
+                        resource.wait_for_capacity()
+            finally:
+                if executor is not None:
+                    executor.shutdown(wait=True)
+            if dispatch_error is not None:
+                raise dispatch_error
         else:
             active = getattr(self, "_batch_executor", None)
             with (nullcontext(active) if active is not None else

@@ -1065,3 +1065,77 @@ def test_run_resumed_dispatches_only_unfinished_attempt(tmp_path, monkeypatch):
     assert result["requested"] == result["submitted"] == 2
     assert result["saved_completed"] == result["new_dispatch_count"] == 1
     assert dispatched == reserved == ["fresh-attempt"] and observed == [True]
+
+
+def test_resource_cap_waits_before_reserving_and_drains_before_resizing(tmp_path, monkeypatch):
+    from quant_research.continuity import resource_control
+    job, core, envelope = fixture_job(tmp_path)
+    second = json.loads(json.dumps(job))
+    second['job_id'] = second['cell_id'] = 'cell2'
+    refs = [saved(tmp_path / 'first.json', job), saved(tmp_path / 'second.json', second)]
+    Path(envelope['output_root']).mkdir()
+    envelope['execution_ref'] = saved(tmp_path / 'core.json', core)
+    profile_ref = saved(tmp_path / 'profile.json', envelope)
+    events = []
+
+    class Policy:
+        caps = iter([0, 2, 0, 0, 1])
+        def decision(self, pending):
+            cap = next(self.caps)
+            events.append(('cap', cap, pending))
+            return {'cap': cap}
+        def wait_for_capacity(self):
+            events.append(('wait',))
+        def dispatched(self):
+            pass
+        def observe_error(self, *_args, **_kwargs):
+            raise AssertionError('no resource failure expected')
+
+    class Executor:
+        def __init__(self, **kwargs):
+            events.append(('executor', kwargs['max_workers']))
+        def submit(self, _function, reference, *_args):
+            name = json.loads(Path(reference['path']).read_text())['job_id']
+            root = Path(envelope['output_root']) / name
+            root.mkdir()
+            result = saved(root / 'result.json', {'status': 'completed_compute_only'})
+            future = Future()
+            future.set_result({'status': 'completed', 'result_ref': result})
+            return future
+        def shutdown(self, *, wait):
+            assert wait is True
+            events.append(('shutdown',))
+
+    class Gate:
+        def register(self, *_args, **_kwargs):
+            return {'allowed': True}
+        def check(self, *_args):
+            return {'pilot_only': True}
+        def reserve(self, lane, key, task_id, _entry, *, cell_id, **_kwargs):
+            events.append(('reserve', task_id))
+            return {'lane': lane, 'comparable_key': key, 'task_id': task_id,
+                    'cell_id': cell_id, 'token': 'fixture'}
+        def observe(self, reservation, **_kwargs):
+            events.append(('observe', reservation['task_id']))
+            return {'allowed': True}
+
+    instance = pool.ProviderPool.__new__(pool.ProviderPool)
+    instance.core, instance.envelope, instance.profile_ref = core, envelope, profile_ref
+    instance.entry_version = envelope['execution_ref']['sha256']
+    instance.fresh, instance.gate, instance.workspace = False, Gate(), tmp_path
+    monkeypatch.setattr(pool, 'runtime_identity', lambda: core['runtime'])
+    monkeypatch.setattr(pool, 'environment_identity', lambda: core['environment'])
+    monkeypatch.setattr(pool, 'ProcessPoolExecutor', Executor)
+    policy = Policy()
+    monkeypatch.setattr(resource_control, 'current_policy', lambda: policy)
+    def validate(outcome):
+        path = Path(outcome['result_ref']['path'])
+        proof = saved(path.parent / 'proof.json', {'passed': True})
+        return {'correctness_passed': True, 'observation_complete': True, 'validation_ref': proof}
+
+    result = instance.run(refs, validate=validate, pilot=False)
+    assert result['submitted'] == result['requested'] == 2
+    assert [event for event in events if event[0] == 'reserve'] == [('reserve', 'cell1'), ('reserve', 'cell2')]
+    assert events.index(('wait',)) < events.index(('reserve', 'cell1'))
+    assert events.index(('observe', 'cell1')) < events.index(('shutdown',)) < events.index(('reserve', 'cell2'))
+    assert [event for event in events if event[0] == 'executor'] == [('executor', 2), ('executor', 1)]

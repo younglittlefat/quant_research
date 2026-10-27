@@ -217,6 +217,13 @@ def prepare_pool(ctx, q):
 
 
 def compute_batch(ctx,q):
+    # The resource controller is an explicit, pinned stage dependency.  It
+    # limits dispatch only and never terminates a running financial worker.
+    with ctx.function('resource_control')(ctx, q) as resource:
+        return _compute_batch(ctx, q, resource)
+
+
+def _compute_batch(ctx,q,resource):
     """One batch owner: original M for all cells, one M readback, then N.
 
     The M-tree archive is the original N readback correctness prerequisite; the
@@ -271,7 +278,8 @@ def compute_batch(ctx,q):
             write_json(folder/'M-clock.json',dict(wall_seconds=elapsed,financial_replay_successes_never_repeated=True))
             completed.append((cell,folder,result_path))
             del prepared
-        except Exception:
+        except Exception as error:
+            resource.observe_error(error, stage='M')
             failure=dict(status='blocked',item=cell['item'],delivery_comparison_id=cell['comparison_id'],stage='M',error=traceback.format_exc(),
                 automatic_retry=False,successful_accounts_preserved=True)
             write_json(folder/'M-STOP.json',failure)
@@ -348,7 +356,8 @@ def compute_batch(ctx,q):
             records.append(dict(item=cell['item'],cohort=cell['cohort'],comparison_id=cell['comparison_id'],
                 summary_ref=reference(folder/'summary.json'),N_ref=reference(folder/'N.json'),qualification_ref=reference(result_path),
                 numeric_payload_refs=numbers['output_refs'],status='awaiting_Root_batch_economic_review'))
-        except Exception:
+        except Exception as error:
+            resource.observe_error(error, stage='N')
             failure=dict(status='blocked',item=cell['item'],delivery_comparison_id=cell['comparison_id'],stage='N',error=traceback.format_exc(),
                 automatic_retry=False,successful_accounts_preserved=True)
             write_json(folder/'N-STOP.json',failure)

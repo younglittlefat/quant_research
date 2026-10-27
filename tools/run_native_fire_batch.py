@@ -712,8 +712,21 @@ def main(path):
         result['owner_wall_seconds'] = time.perf_counter()-began
         save(root/'result.json', result)
         print(json.dumps(result, ensure_ascii=False), flush=True)
-    except BaseException:
+    except BaseException as error:
         failure_checkpoint={}
+        if q['mode'] == 'publish_close' and 'resource_control' in q['dependencies']:
+            # PUBLIC is a separate owner.  Persist an actual storage/network
+            # resource failure so the following batch cannot silently return
+            # to a higher tier; the original STOP and central checks remain.
+            try:
+                config=dict(purpose=q['purpose'],parameters=q['parameters'],dependencies=q['dependencies'])
+                stage=dict(module_ref=q['candidate_stage_ref'])
+                resource_ctx=StageContext(config, {}, stage)
+                resource_request=dict(max_workers=q['max_workers'],output_root=str(root))
+                with resource_ctx.function('resource_control')(resource_ctx,resource_request) as resource:
+                    resource.observe_error(error,stage='PUBLIC_or_archive')
+            except BaseException as resource_error:
+                failure_checkpoint['resource_record_error']=type(resource_error).__name__+': '+str(resource_error)
         if q['purpose']=='engineering_fixture' and 'store' in locals() and 'ledger' in locals():
             try:
                 key,value=checkpoint(root/'failure-state',q,store,ledger)
