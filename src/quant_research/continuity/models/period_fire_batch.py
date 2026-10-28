@@ -295,6 +295,57 @@ def _compute_batch(ctx,q,resource):
     assert all(file_hash(readback/name)==value['sha256'] for name,value in manifest['files'].items())
     write_json(output/'M-readback-clock.json',dict(wall_seconds=time.perf_counter()-tick,files=len(manifest['files']),
         correctness_prerequisite='Original ten-table N requires an independently archived/read-back M tree.',archive_ref=reference(output/'M-tree-archive.json')))
+
+    n_began=time.perf_counter()
+    n_parallel=ctx.parameters.get('N_parallel_workers',1)
+    assert type(n_parallel) is int and 1<=n_parallel<=4
+    jobs,slots,n_errors,resource_seen={},{},{},{}
+    if n_parallel>1:
+        from quant_research.continuity.contracts import runtime_identity,environment_identity
+        attestation=dict(financial=runner.code_identity(),runtime=runtime_identity(),environment=environment_identity())
+        for cell,folder,result_path in completed:
+            try:
+                inputs=_numeric_inputs(ctx,contract,cell,read_json_compat(result_path),
+                    str(result_path.parents[3]/'_accounts'),readback,
+                    _read_dependency(body['period_plan_ref'],ctx.workspace))
+                write_json(folder/'N-worker-inputs.json',inputs)
+                request=dict(author='/root',financial_replays=0,
+                    frozen_numeric_inputs_ref=reference(folder/'N-worker-inputs.json'),
+                    output_root=str(folder/'N-numbers'))
+                write_json(folder/'N-worker-request.json',request)
+                module=ctx.module('numbers')
+                stage=dict(module_ref=ctx.ref('numbers'),request_ref=reference(folder/'N-worker-request.json'),
+                    function_ref=dict(module=module.__name__,function='read_saved_numbers',stage_version=module.STAGE_VERSION))
+                nested=deepcopy(ctx.spec)
+                nested_cell=dict(cell_id=cell['item'],lane='bank_fire_cashflow',stages=[stage])
+                slots[cell['item']]=len(jobs)
+                jobs[len(jobs)]=dict(spec=nested,cell=nested_cell,stage=stage,request=request,attestation=attestation)
+            except Exception as error:
+                n_errors[cell['item']]=error
+        numeric_results={}
+        n_resource=ctx.module('numbers_pool').phase_resource(ctx,resource,output)
+        numeric_iter=iter(ctx.function('numbers_pool')(
+            list(jobs.values()),max_workers=n_parallel,resource=n_resource))
+        def parallel_result(item,original_inputs,original_request):
+            if item in n_errors:
+                raise n_errors[item]
+            slot=slots[item]
+            frozen=json.loads(Path(jobs[slot]['request']['frozen_numeric_inputs_ref']['path']).read_bytes())
+            typed=lambda value:json.dumps(value,sort_keys=True,ensure_ascii=False,allow_nan=False)
+            assert typed(frozen)==typed(original_inputs)
+            assert jobs[slot]['request']['output_root']==original_request['output_root']
+            while slot not in numeric_results:
+                index,value,error=next(numeric_iter)
+                if error is not None:
+                    n_resource.observe_error(error,stage='N_numeric')
+                    resource.target=min(resource.target,n_resource.target)
+                    resource_seen[id(error)]=error
+                numeric_results[index]=(value,error)
+            value,error=numeric_results.pop(slot)
+            if error is not None:
+                raise error
+            return value
+
     for cell,folder,result_path in completed:
         try:
             tick=time.perf_counter(); state=ledger.status()['state']
@@ -308,24 +359,9 @@ def _compute_batch(ctx,q,resource):
                 observed,eligible,evidence=inspect_comparison(spec,proposed,state,ctx.workspace)
             assert eligible and observed['complete'] and not observed['errors']
             write_json(folder/'comparison-spec.json',spec); write_json(folder/'observed.json',observed)
-            campaign=read_json_compat(result_path)
-            accounts={role:{**row,'root':spec['account_root']} for role,row in {**campaign['accounts'],**campaign['base_accounts']}.items()}
-            row=cell['contract_row']
-            pc=dict(sessions=row['sessions'],Base=row['Base_source_proof'],directions=[dict(role=d['role'],
-                targets=d['source_targets_identity'],receipt=d['source_receipt_identity'],decisions=d['decisions'],
-                cropped_targets_ref=d['targets_ref'],cropped_receipt_ref=d['receipt_ref']) for d in row['directions']])
-            provider=contract['provider']; marketroot=Path(provider['config']['snapshot_root'])/'fire'
-            exchange=_read_dependency(provider['config']['share_exchange_ref'],ctx.workspace)
-            extras=[provider['config']['share_exchange_ref'],*[exchange[k] for k in ('protocol_ref','source_ref','market_admission_ref')],
-                read_json_compat(marketroot/'manifest.json')['protocol_ref']]
-            strict=[]
-            for ref in extras:
-                physical=verify_ref(ref,ctx.workspace); strict.append({**ref,'bytes':physical.stat().st_size})
-            inputs=dict(provider=provider,pc=pc,accounts=accounts,cell_full=dict(account_jobs=row['account_jobs']),
-                arc=dict(readback=str(readback/cell['item'])),period_plan=_read_dependency(body['period_plan_ref'],ctx.workspace),
-                window=cell['window'],expected_logical_roles=len(accounts),
-                allowed_input_roots=[str(marketroot),spec['account_root'],str(readback/cell['item']),
-                    str(Path(row['request_ref']['path']).parent)],exact_extra_input_refs=strict)
+            inputs=_numeric_inputs(ctx,contract,cell,read_json_compat(result_path),
+                spec['account_root'],readback,_read_dependency(body['period_plan_ref'],ctx.workspace))
+            accounts=inputs['accounts']
             write_json(folder/'N-inputs.json',inputs)
             request=dict(author='/root',financial_replays=0,frozen_numeric_inputs_ref=reference(folder/'N-inputs.json'),output_root=str(folder/'N-numbers'))
             write_json(folder/'N-request.json',request)
@@ -334,7 +370,14 @@ def _compute_batch(ctx,q,resource):
                 module=module.__name__,function='read_saved_numbers',stage_version=module.STAGE_VERSION))
             nested=deepcopy(ctx.spec); nested_cell=dict(cell_id=cell['item'],lane='bank_fire_cashflow',stages=[stage])
             nested_ctx=StageContext(nested,nested_cell,stage)
-            numbers=nested_ctx.callable()(nested_ctx,request)
+            if n_parallel>1:
+                value=parallel_result(cell['item'],inputs,request)
+                numbers=value['numbers']
+                write_json(folder/'N-numeric-worker-clock.json',dict(
+                    wall_seconds=value['numeric_wall_seconds'],
+                    scope='Original numeric function elapsed in its independent process; may overlap other cells.'))
+            else:
+                numbers=nested_ctx.callable()(nested_ctx,request)
             summaries=_read_dependency(numbers['output_refs']['account-numbers.json'],ctx.workspace)
             assert set(summaries)==set(accounts)
             summary=dict(item=cell['item'],cohort=cell['cohort'],candidate_id=cell['candidate_id'],comparison_id=cell['comparison_id'],
@@ -357,12 +400,23 @@ def _compute_batch(ctx,q,resource):
                 summary_ref=reference(folder/'summary.json'),N_ref=reference(folder/'N.json'),qualification_ref=reference(result_path),
                 numeric_payload_refs=numbers['output_refs'],status='awaiting_Root_batch_economic_review'))
         except Exception as error:
-            resource.observe_error(error, stage='N')
+            if id(error) not in resource_seen:
+                resource.observe_error(error, stage='N')
+            if n_parallel>1:
+                n_resource.target=min(n_resource.target,resource.target)
             failure=dict(status='blocked',item=cell['item'],delivery_comparison_id=cell['comparison_id'],stage='N',error=traceback.format_exc(),
                 automatic_retry=False,successful_accounts_preserved=True)
             write_json(folder/'N-STOP.json',failure)
             failures.append(dict(item=cell['item'],failure_ref=reference(folder/'N-STOP.json')))
         write_json(output/'progress.json',dict(stage='N',records=records,failures=failures,formal_PUBLIC=0,wall_seconds=time.perf_counter()-began))
+    if n_parallel>1:
+        # Exhaust the generator to close the pool; never terminate running jobs.
+        for index,value,error in numeric_iter:
+            if error is not None and id(error) not in resource_seen:
+                n_resource.observe_error(error,stage='N_numeric_unaccepted')
+                resource.target=min(resource.target,n_resource.target)
+        write_json(output/'N-batch-clock.json',dict(wall_seconds=time.perf_counter()-n_began,
+            N_parallel_workers=n_parallel,scope='All numeric input freezing, original parent checks, child compute, output assembly and pool shutdown. Per-cell original parent clocks and extra child clocks overlap differently; use this full span.'))
     result=dict(schema='native_FIRE_batch_M_N_v1',status='awaiting_Root_review',records=records,failures=failures,
         preparation_ref=q['preparation_ref'],formal_PUBLIC=0,closed_cells=0,wall_seconds=time.perf_counter()-began,
         original_M_archive_prerequisite_ref=reference(output/'M-tree-archive.json'))
@@ -643,3 +697,25 @@ def publish_batch(ctx, q):
         result.update(prior_PUBLIC_ref=q['prior_PUBLIC_ref'], verified_prior_closed=len(prior_bindings), newly_published=len(bindings) - len(prior_bindings))
     write_json(root / 'result.json', result)
     return result
+
+def _numeric_inputs(ctx,contract,cell,campaign,account_root,readback,period_plan):
+    """Original input construction, shared by serial and parallel transport."""
+    from quant_research.continuity.contracts import verify_ref
+    accounts={role:{**row,'root':account_root} for role,row in {**campaign['accounts'],**campaign['base_accounts']}.items()}
+    row=cell['contract_row']
+    pc=dict(sessions=row['sessions'],Base=row['Base_source_proof'],directions=[dict(role=d['role'],
+        targets=d['source_targets_identity'],receipt=d['source_receipt_identity'],decisions=d['decisions'],
+        cropped_targets_ref=d['targets_ref'],cropped_receipt_ref=d['receipt_ref']) for d in row['directions']])
+    provider=contract['provider']; marketroot=Path(provider['config']['snapshot_root'])/'fire'
+    exchange=_read_dependency(provider['config']['share_exchange_ref'],ctx.workspace)
+    extras=[provider['config']['share_exchange_ref'],*[exchange[k] for k in ('protocol_ref','source_ref','market_admission_ref')],
+        read_json_compat(marketroot/'manifest.json')['protocol_ref']]
+    strict=[]
+    for ref in extras:
+        physical=verify_ref(ref,ctx.workspace); strict.append({**ref,'bytes':physical.stat().st_size})
+    inputs=dict(provider=provider,pc=pc,accounts=accounts,cell_full=dict(account_jobs=row['account_jobs']),
+        arc=dict(readback=str(readback/cell['item'])),period_plan=period_plan,
+        window=cell['window'],expected_logical_roles=len(accounts),
+        allowed_input_roots=[str(marketroot),account_root,str(readback/cell['item']),
+            str(Path(row['request_ref']['path']).parent)],exact_extra_input_refs=strict)
+    return inputs
