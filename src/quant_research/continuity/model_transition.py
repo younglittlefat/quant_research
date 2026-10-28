@@ -151,8 +151,21 @@ def verify_preserved_gate(gate, original, snapshots, read):
                  'failed_attempts', 'unknown_attempts', 'window_count'):
         require(canonical_hash(before[name]) == canonical_hash(after[name]),
                 'execution family reset original gate history', field=name)
-    require(not before['pending'] and not after['pending'] and before['block'] is after['block'] is None,
-            'original gate has pending work or an unresolved STOP')
+    require(not before['pending'] and not after['pending'],
+            'original gate has pending work')
+    # A batch authorization makes only the existing speed STOP record-only.
+    # Preserve the complete old block verbatim; it is not a recovery or reset.
+    require(canonical_hash(before['block']) == canonical_hash(after['block']),
+            'original gate STOP changed during execution-family transition')
+    if before['block'] is not None:
+        from .batch_policy import record_flow, speed_only
+        require(isinstance(before['block'], dict) and speed_only(before['block'].get('reason')),
+                'original gate has an unresolved correctness STOP')
+        require(record_flow('two_slow_windows', lane=original['lane'],
+                            comparable_key=key, stage=before['stage'],
+                            retained_block=before['block'],
+                            boundary='Existing speed STOP retained during family transition.'),
+                'speed STOP requires an authorized recording scope')
     for filename, ref_key in (('events.jsonl', 'events_ref'), ('completed.jsonl', 'completed_ref')):
         old = read_bytes_ref(snapshots[key][ref_key])
         require((folder/filename).read_bytes().startswith(old), 'original gate prefix changed')
