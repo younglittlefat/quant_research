@@ -35,7 +35,7 @@ def prepare(batch_root, output_root, samples):
     assert packet['exceptions'] == computed['failures']
     records = {row['item']: row for row in computed['records']}
     assert len(records) == len(computed['records']) == len(packet['cells'])
-    assert len(samples) == 2 and len(set(samples)) == 2 and set(samples) <= set(records)
+    assert 1 <= len(samples) <= 2 and len(set(samples)) == len(samples) and set(samples) <= set(records)
     observations, full = [], []
     for cell in packet['cells']:
         item = cell['item']
@@ -102,13 +102,15 @@ def prepare(batch_root, output_root, samples):
                     tables={name:dict(rows=len(frame), columns=list(frame.columns))
                             for name, frame in tables.items()}, all_full_frames_read=True))
             full.append(dict(item=item, roles=role_tables, logical_tables_read=len(role_tables)*10))
-    assert len(full) == 2 and set(records) == {row['item'] for row in observations}
+    assert len(full) == len(samples) and set(records) == {row['item'] for row in observations}
     output_root.mkdir(parents=True)
     (output_root/'executed-review-observations.py').write_bytes(Path(__file__).read_bytes())
     result = dict(schema='Root_FIRE_batch_read_observations_v1',
         packet_ref=batch['Root_review_packet_ref'], cells=observations,
         exceptions=packet['exceptions'], full_samples=full, independent_reviewer=False,
-        interpretation='Machine-prepared evidence only; Root must review every role, exception and both full samples, and write individual economic conclusions before signing.')
+        interpretation=('Machine-prepared evidence only; Root must review every role, exception and both full samples, and write individual economic conclusions before signing.'
+            if len(samples) == 2 else
+            'Machine-prepared evidence only; Root must review every role, exception and the full sample, and write individual economic conclusions before signing.'))
     result_ref = save(output_root/'observations.json', result)
     print(json.dumps(dict(observations_ref=result_ref, cells=len(observations),
         full_samples=[row['item'] for row in full], exceptions=len(packet['exceptions']),
@@ -119,6 +121,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--batch-root', type=Path, required=True)
     parser.add_argument('--output-root', type=Path, required=True)
-    parser.add_argument('--samples', nargs=2, required=True)
+    parser.add_argument('--samples', nargs='+', required=True)
     args = parser.parse_args()
     prepare(args.batch_root, args.output_root, args.samples)
