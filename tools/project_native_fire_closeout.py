@@ -53,6 +53,11 @@ def maximum(rows, key):
     return max(values) if values else None
 
 
+def sampled_mean(rows, key):
+    values = [row[key] for row in rows if row.get(key) is not None]
+    return sum(values)/len(values) if values else None
+
+
 def project(args):
     prefix = args.prefix
     batch = prefix.name.removeprefix('batch')
@@ -125,25 +130,53 @@ def project(args):
     index_ref = save(output / 'closure-index-native-bound.json', index)
     mnlaunch = read(prefix.with_name(prefix.name + '-M-N-launch.json'))
     publaunch = read(prefix.with_name(prefix.name + '-PUBLIC-launch.json'))
-    start, pubstart = instant(mnlaunch['launched_at']), instant(publaunch['launched_at'])
+    launch_time = lambda launch: instant(launch.get('launched_at', launch['birth_utc']))
+    start, pubstart = launch_time(mnlaunch), launch_time(publaunch)
     mnend = instant(read(mnroot.with_name(mnroot.name + '-owner-control') / 'owner-end.json')['ended_at'])
     end = instant(public_end['ended_at'])
     compute = Path(outer['M_N_result_ref']['path']).parent
+    preparation_parts = {}
+    contract_receipt = None
+    preparation_dispatch_gap = None
+    if 'family_binding_result_ref' in outer:
+        binding = checked(outer['family_binding_result_ref'])
+        assert binding['status'] == 'passed_FIRE_execution_family_binding'
+        contract_root = Path(outer['contract_ref']['path']).parents[1]
+        contract_result = read(contract_root/'result.json')
+        assert contract_result['stage_result_ref'] == outer['contract_ref']
+        contract_launch = read(contract_root.with_name(contract_root.name+'-launch.json'))
+        start = launch_time(contract_launch)
+        contract_end = read(contract_root.with_name(contract_root.name+'-owner-control')/'owner-end.json')
+        assert contract_end['status'] == 'completed'
+        preparation_dispatch_gap = (launch_time(mnlaunch)-instant(contract_end['ended_at'])).total_seconds()
+        assert preparation_dispatch_gap >= 0
+        contract_receipt = checked(contract_result['production_receipt_ref'])
+        preparation_parts['contract_stage'] = checked(outer['contract_ref'])['wall_seconds']
+        for phase in ('prepare_family', 'install_family'):
+            preparation_parts[phase] = read(mnroot/phase/'phase-clock.json')['wall_seconds']
+        preparation_parts['retained_preparation_read'] = read(mnroot/'first-batch/retained-preparation.json')['wall_seconds']
+    else:
+        for phase in ('prepare_contract', 'prepare_pool'):
+            preparation_parts[phase] = read(mnroot/phase/'phase-clock.json')['wall_seconds']
     clocks = lambda name: sum(read(compute/'items'/row['item']/name)['wall_seconds']
                               for row in computed['records'])
     nclock = compute/'N-batch-clock.json'
-    seconds = dict(preparation=sum(read(mnroot/name/'phase-clock.json')['wall_seconds']
-                                   for name in ('prepare_contract', 'prepare_pool')),
+    seconds = dict(preparation=sum(preparation_parts.values()),
         M=clocks('M-clock.json'), N=read(nclock)['wall_seconds'] if nclock.exists() else clocks('N-clock.json'),
         M_archive_readback=read(compute/'M-readback-clock.json')['wall_seconds'],
         PUBLIC=read(publicroot/'publish_batch/phase-clock.json')['wall_seconds'],
         closure=native['wall_seconds'], Root_review_and_dispatch=(pubstart-mnend).total_seconds(),
         whole_batch=(end-start).total_seconds(), M_N_owner=outer['owner_wall_seconds'])
+    if preparation_dispatch_gap is not None:
+        seconds['preparation_to_M_owner_Root_dispatch'] = preparation_dispatch_gap
     timing_ref = save(output/'phase-clocks.json', dict(
         schema='native_FIRE_measured_phase_clocks_v1', seconds=seconds,
+        preparation_parts=preparation_parts,
+        start_time=start.isoformat(),
+        launch_clock_basis='Recorded launched_at, or OS process birth where launched_at was not recorded; original launch files unchanged.',
         whole_timing_complete=True, phase_timing_complete=False,
         N_scope='Full parallel N batch span' if nclock.exists() else 'Sum of original serial N clocks',
-        scope='Production launch through PUBLIC completion; wrapper/cache/packet residual unassigned.'))
+        scope='Production preparation owner start through PUBLIC completion; family admission included when applicable; wrapper/cache/packet residual unassigned.'))
     telemetry = root/('resource-batch'+batch)
     samples = [json.loads(line) for line in (telemetry/'samples.jsonl').read_bytes().splitlines() if line.strip()]
     samples = [row for row in samples if start <= instant(row['utc']) <= end]
@@ -158,14 +191,19 @@ def project(args):
     events = [json.loads(line) for line in (compute/'resource-dispatch-events.jsonl').read_bytes().splitlines() if line.strip()]
     connections = dict(M_N_parent=checked(outer['production_receipt_ref'])['central_connections'],
         PUBLIC_native_parent=checked(result['production_receipt_ref'])['central_connections'])
+    if contract_receipt is not None:
+        connections['contract_parent'] = contract_receipt['central_connections']
     connections['sum_not_simultaneous'] = sum(row['connections'] for row in connections.values())
-    connections['scope'] = 'Two parent instances only; independent worker connections excluded; not simultaneous sockets.'
+    connections['scope'] = 'Listed parent instances only; independent worker connections excluded; not simultaneous sockets. Resource owner peaks cover M/N and PUBLIC owners only.'
     last = samples[-1]
     resources = dict(schema='native_batch_resource_summary_v1',
         scope='Production launch through PUBLIC completion; sampled.', logical_processors=meta['logical_processors'],
         total_memory_bytes=meta['total_memory_bytes'], samples=len(samples),
         sampled_min_available_bytes=available, sampled_min_available_fraction=available/meta['total_memory_bytes'],
-        cpu_mean_pct=sum(row['interval_cpu_mean_pct'] for row in samples)/len(samples),
+        cpu_mean_pct=sampled_mean(samples, 'interval_cpu_mean_pct'),
+        cpu_samples_available=sum(row.get('interval_cpu_mean_pct') is not None for row in samples),
+        cpu_samples_missing=sum(row.get('interval_cpu_mean_pct') is None for row in samples),
+        cpu_mean_scope='Mean of available sampled intervals; missing samples remain unknown, never zero.',
         cpu_peak_pct=maximum(samples,'interval_cpu_peak_pct'),
         external_5min_last_cpu_cores=last['external_cpu_mean_cores'],
         external_5min_last_working_set_bytes=last['external_working_set_mean_bytes'],
@@ -208,7 +246,9 @@ def project(args):
     state['qualification']['descriptive_limited_closed'] += count
     state['lane_workloads']['FIRE']['requires_new_M'] -= count
     state['remaining_workload']['requires_new_M'] -= count
-    state['round13']['next_action'] = 'Cumulative FIRE check due;N parallel candidate not adopted.'
+    state['round13']['next_action'] = ('Cumulative FIRE check due;N parallel candidate not adopted.'
+        if state['execution']['batches_since_full_check'] >= state['execution']['full_check_every_batches']
+        else 'Continue FIRE;N parallel candidate pending exact A/B and original technical admission.')
     state['failure_counts'] = dict(current_batch=dict(scope='FIRE'+batch+' production',
         execution_failures=execution_failures, STOP_cells=len(computed['failures']), successful_N=count), details=report_relative)
     state['last_batch'] = dict(id='FIRE-'+batch, cells=args.planned, closed=count, blocked=len(computed['failures']),
@@ -221,7 +261,9 @@ def project(args):
     baseline = state['resources']['baseline_comparison_ref']
     state['resources'] = dict(scope='FIRE'+batch+' production;sampled',logical_processors=meta['logical_processors'],
         total_memory_bytes=meta['total_memory_bytes'],min_available_bytes=available,
-        cpu_mean_pct=round(resources['cpu_mean_pct'],2),cpu_peak_pct=round(resources['cpu_peak_pct'],2),
+        cpu_mean_pct=round(resources['cpu_mean_pct'],2) if resources['cpu_mean_pct'] is not None else None,
+        cpu_peak_pct=round(resources['cpu_peak_pct'],2) if resources['cpu_peak_pct'] is not None else None,
+        cpu_missing_samples=resources['cpu_samples_missing'],
         external_5min_cpu_cores=last['external_cpu_mean_cores'],external_5min_memory_bytes=last['external_working_set_mean_bytes'],
         night_cpu_cores=last['night_cpu_mean_cores'],night_memory_bytes=last['night_working_set_mean_bytes'],
         owner_peak_bytes=resources['owner_peak_bytes'],worker_peak_bytes=worker_peak,
