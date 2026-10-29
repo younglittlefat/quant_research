@@ -4,6 +4,7 @@ Financial evaluation and CAS remain the original shared APIs. No production
 admission is granted by importing this candidate.
 """
 from copy import deepcopy
+from contextlib import nullcontext
 from pathlib import Path
 import json
 import time
@@ -266,9 +267,10 @@ def _compute_batch(ctx,q,resource):
                 session.require_session(ledger,status['state'],batch=True)
                 tick=time.perf_counter()
                 campaign=mroot/cell['item']/'campaign'
-                runner.run_campaign(prepared['adapter'],campaign,
-                    feasibility=_read_dependency(cell['feasibility_ref'],ctx.workspace),
-                    account_cache=q.get('fixture_account_cache',ctx.parameters['account_cache']))
+                with (ctx.function('profile')(ctx, 'M', folder) if 'profile' in ctx.dependencies else nullcontext()):
+                    runner.run_campaign(prepared['adapter'],campaign,
+                        feasibility=_read_dependency(cell['feasibility_ref'],ctx.workspace),
+                        account_cache=q.get('fixture_account_cache',ctx.parameters['account_cache']))
                 elapsed=time.perf_counter()-tick
             result_path=campaign/'bank_fire_cashflow/items'/cell['execution_item_id']/'result.json'
             result=read_json_compat(result_path)

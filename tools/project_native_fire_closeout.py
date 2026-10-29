@@ -101,6 +101,59 @@ def classified_zero_stops(path, failures, state, closed_keys):
     return rows
 
 
+def classified_pipeline_stops(path, failures, state, closed_keys, public_ref):
+    """Project an already-recorded pipeline STOP, retaining its original evidence."""
+    proof = checked(reference(path))
+    assert proof['schema'] == 'Root_FIRE_new_pipeline_blockers_v1'
+    assert proof['author'] == '/root' and proof['transferred_counts'] is False
+    before = checked(proof['prior_state_ref'])
+    for key in ('closure_index_ref', 'lane_workloads', 'remaining_workload'):
+        assert before[key] == state[key], 'Classification was prepared against another frontier'
+    assert proof['PUBLIC_ref'] == public_ref
+    public = checked(public_ref)
+    accepted = checked(public['accepted_deliveries_ref'])['rows']
+    rows = [checked(ref) for ref in proof['classifications']]
+    assert len(rows) == len(failures) == len({row['cell_key'] for row in rows})
+    assert {row['item'] for row in rows} == {row['item'] for row in failures}
+    for row in rows:
+        assert row['schema'] == 'Root_FIRE_evidenced_pipeline_cell_block_v1'
+        assert row['author'] == '/root' and row['transferred_counts'] is False
+        failure = next(f for f in failures if f['item'] == row['item'])
+        assert row['failure_ref'] == failure['failure_ref']
+        original = checked(row['failure_ref'])
+        assert original['status'] == 'blocked' and original['stage'] == 'M'
+        assert original['successful_accounts_preserved'] is True
+        matches = [v for v in accepted if v['comparison_id'] == original['delivery_comparison_id']]
+        assert len(matches) == 1 and matches[0]['status'] == 'blocked'
+        assert matches[0]['result_ref'] == row['failure_ref']
+        worker = checked(row['worker_failure_ref'])
+        assert worker['job_ref'] == row['worker_job_ref']
+        checked(row['worker_job_ref'])
+        assert worker['error']['type'] == 'PermissionError' and '[WinError 5]' in worker['error']['message']
+        gate = checked(row['original_quarantine_ref'])
+        assert gate['status'] == 'failed' and gate['correctness_passed'] is False
+        assert gate['job_result_ref'] == row['worker_failure_ref']
+        saved = checked(row['saved_accounts_ref'])
+        assert saved['status'] == 'passed' and saved['item'] == row['item']
+        assert saved['financial_replays'] == saved['production_SQL_writes'] == 0
+        assert saved['gate_recovered'] is saved['formal_closed'] is False
+        assert len(saved['rows']) == 5
+        assert all(v['all_ten_tables_typed_exact'] and v['manifest_byte_exact'] for v in saved['rows'])
+        assert row['status'] == 'isolated_saved_accounts_valid_original_pool_failed'
+        assert row['formal_closed'] is False and row['remaining_denominator_retained'] is True
+        assert row['financial_rule_changes'] == row['successful_accounts_recomputed'] == 0
+        assert row['classification'] == 'evidence_blocked' and row['repairability'] == 'repairable'
+        assert row['cell_key'] not in closed_keys
+        preflight = checked(row['closed_input_preflight_ref'])
+        assert preflight['status'] == 'passed' and row['item'] in preflight['selected_items']
+        intake = checked(row['prior_intake_ref'])
+        assert intake['production_SQL_writes'] == intake['financial_calls'] == 0
+        matches = [v for v in intake['rows'] if v['cell_key'] == row['cell_key']]
+        assert len(matches) == 1 and matches[0]['item'] == row['item']
+        assert matches[0]['classification'] == 'requires_new_M'
+    return rows
+
+
 WORKLOAD_FIELDS = ['cohort', 'trading_days', 'new_NI', 'logical_NI_days', 'new_NI_days',
                    'M_seconds_per_NI_day', 'N_seconds_per_NI_day', 'M_seconds_per_new_NI_day']
 
@@ -174,8 +227,12 @@ def project(args):
     new_keys = {row['cell_key'] for row in cells}
     assert len(prior_keys) == fire['closed'] == state['lanes']['FIRE']['closed']
     assert len(new_keys) == count and not prior_keys & new_keys
-    blocked = classified_zero_stops(getattr(args, 'zero_stops', None), computed['failures'],
-                                    state, prior_keys | new_keys)
+    pipeline_stops = getattr(args, 'pipeline_stops', None)
+    assert not (pipeline_stops and getattr(args, 'zero_stops', None))
+    blocked = (classified_pipeline_stops(pipeline_stops, computed['failures'], state,
+                                        prior_keys | new_keys, result['PUBLIC_ref']) if pipeline_stops else
+               classified_zero_stops(getattr(args, 'zero_stops', None), computed['failures'],
+                                     state, prior_keys | new_keys))
     prior = save(output / 'prior-status.json', state)
     new_fire = dict(schema=fire['schema'],
         historical_native_closures=prior_rows + cells,
@@ -323,7 +380,7 @@ def project(args):
         whole_timing_complete=True, phase_timing_complete=False,
         N_scope='Full parallel N batch span' if nclock.exists() else 'Sum of original serial N clocks',
         scope='Production preparation owner start through PUBLIC completion; family admission included when applicable; wrapper/cache/packet residual unassigned.'))
-    telemetry = root/('resource-batch'+batch)
+    telemetry = getattr(args, 'resource_root', None) or root/('resource-batch'+batch)
     telemetry_roots = [telemetry]
     if original_prefix:
         telemetry_roots.insert(0, original_prefix.parent/('resource-batch'+batch))
@@ -452,7 +509,8 @@ def project(args):
     if args.prior_incident:
         milestone['prior_preparation_incident_ref'] = reference(args.prior_incident)
     if blocked:
-        milestone['classified_zero_stops_ref'] = reference(args.zero_stops)
+        milestone['classified_pipeline_stops_ref' if pipeline_stops else 'classified_zero_stops_ref'] = reference(
+            pipeline_stops or args.zero_stops)
     if recovery:
         milestone['recovery'] = recovery
     if failed_publics:
@@ -545,5 +603,7 @@ if __name__ == '__main__':
     parser.add_argument('--public-prefix',type=Path,help='Fresh PUBLIC owner prefix after a preserved STOP; M/N and Root signature stay at --prefix')
     parser.add_argument('--interrupted-public-prefix',type=Path,action='append',help='Failed PUBLIC attempt bound to the same saved M/N and Root authority')
     parser.add_argument('--zero-stops',type=Path,help='Pinned original zero-target classification and prior-intake proof')
+    parser.add_argument('--pipeline-stops',type=Path,help='Pinned pipeline STOP classifications bound to original accepted deliveries')
+    parser.add_argument('--resource-root',type=Path,help='Original sampler directory, without moving historical files')
     parser.add_argument('--milestone',action='store_true',help='Append README only for a milestone or incident')
     project(parser.parse_args())

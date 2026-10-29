@@ -19,6 +19,9 @@ def connection_counts(store, before=None):
     result = dict(available=True, connections=total,
         scope='This parent CentralStore instance; independent worker connections are not included.',
         single_digit=total < 10, batch_scope_active=store.batch_connections_active)
+    if values.get('cas_sharing_events'):
+        result['cas_sharing_events'] = list(values['cas_sharing_events'])
+        result['cas_sharing_wait_seconds'] = values.get('cas_sharing_wait_seconds', 0.)
     if before is not None and before.get('available'):
         result['created_in_stage'] = total-before['connections']
     return result

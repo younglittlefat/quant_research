@@ -4,7 +4,7 @@ Unadopted production stages cannot run. Engineering stores and every writable
 projection are structurally isolated; the production capability exposes reads.
 """
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
@@ -487,7 +487,9 @@ def run_family_binding_chain(root,q,store,ledger,patches):
         request={**request,'run_id':q['run_id'],'started_at':q['started_at'],
                  'guard_receipt_ref':None,'output_root':str(folder/'output')}
         ctx,actual=context(folder,scope,name,request)
-        began=time.perf_counter();value=ctx.callable()(ctx,actual)
+        began=time.perf_counter()
+        with (ctx.function('profile')(ctx, name, folder) if 'profile' in ctx.dependencies else nullcontext()):
+            value=ctx.callable()(ctx,actual)
         save(folder/'phase-clock.json',dict(wall_seconds=time.perf_counter()-began,
             actual_src_ref=scope['stage_module_ref'],production_writes=0 if engineering else None))
         return value,reference(Path(actual['output_root'])/'result.json')
@@ -566,7 +568,8 @@ def run_prepare_compute(root,q,store,ledger,patches):
         ctx,actual=context(folder,scope,name,request)
         counts=connection_counts(store)
         tick=time.perf_counter()
-        value=ctx.callable()(ctx,actual)
+        with (ctx.function('profile')(ctx, name, folder) if 'profile' in ctx.dependencies else nullcontext()):
+            value=ctx.callable()(ctx,actual)
         ref=reference(Path(actual['output_root'])/'result.json')
         save(folder/'phase-clock.json',dict(wall_seconds=time.perf_counter()-tick,result_ref=ref,
             central_connections=connection_counts(store,counts)))
@@ -861,7 +864,8 @@ def main(path):
                     from quant_research.continuity.batch_policy import authorized_batch
                     stack.enter_context(authorized_batch(q['policy_ref'], q['observation_root'],
                         defer_M_deliveries=q['mode'] in ('compute_batch','resume_saved_batch'), lane='bank_fire_cashflow'))
-                result = ctx.callable()(ctx, request)
+                with (ctx.function('profile')(ctx, functions[q['mode']], root) if 'profile' in ctx.dependencies else nullcontext()):
+                    result = ctx.callable()(ctx, request)
             assert initial == dict(code=runner.code_identity(), runtime=runtime_identity(), environment=environment_identity())
             receipt_key,receipt=checkpoint(root,q,store,ledger)
             result = dict(status='passed_isolated_stage_only' if q['purpose']=='engineering_fixture' else 'passed_production_stage', stage=q['mode'],

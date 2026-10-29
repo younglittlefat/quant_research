@@ -17,6 +17,10 @@ def replace_staged_object(temporary, target, measurements, *, timeout_seconds=10
             os.replace(temporary, target)
             return
         except OSError as error:
+            if getattr(error, 'winerror', None) in (32, 33):
+                measurements.setdefault('cas_sharing_events', []).append(dict(
+                    temporary_path=str(temporary), target_path=str(target), winerror=error.winerror,
+                    unix_time=time.time()))
             remaining = deadline-time.monotonic()
             if getattr(error, 'winerror', None) not in (32, 33) or remaining <= 0:
                 raise

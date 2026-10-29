@@ -5,11 +5,68 @@ The representative checks remain in representative/session; this only supplies
 their existing cached input and records their new receipt with the original CAS.
 """
 from copy import deepcopy
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import time
 
 STAGE_VERSION = 'pipeline-representative-refresh'
+
+
+@contextmanager
+def profile_span(ctx, label, folder):
+    """Observe one selected parent span; never inspect contents or wrap workers."""
+    import cProfile
+    from collections import Counter
+    import os
+    import pstats
+    import sys
+    from quant_research.adapters.storage import write_json
+    from quant_research.continuity.cell_spec import nas_output
+
+    selected = label in ctx.parameters.get('profile_stages', ())
+    if label == 'M':
+        selected = selected and not getattr(ctx, '_M_profile_observed', False)
+        if selected:
+            ctx._M_profile_observed = True
+    if not selected:
+        yield
+        return
+    output = nas_output(folder)/'profile'
+    output.mkdir(parents=True, exist_ok=False)
+    opens = Counter()
+    active = True
+
+    def observe(event, args):
+        if active and event == 'open' and isinstance(args[0], str):
+            mode = args[1]
+            writable = (any(c in mode for c in 'wax+') if isinstance(mode, str)
+                        else bool(args[2] & (os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC)))
+            opens[(os.path.abspath(args[0]), 'write' if writable else 'read')] += 1
+
+    sys.addaudithook(observe)
+    profiler = cProfile.Profile()
+    start = time.perf_counter()
+    profiler.enable()
+    try:
+        yield
+    finally:
+        profiler.disable()
+        active = False
+        elapsed = time.perf_counter()-start
+        profiler.dump_stats(str(output/'calls.prof'))
+        stats = pstats.Stats(profiler)
+        functions = [dict(file=key[0], line=key[1], function=key[2], primitive_calls=value[0],
+                          total_calls=value[1], own_seconds=value[2], cumulative_seconds=value[3])
+                     for key, value in stats.stats.items()]
+        write_json(output/'functions.json', sorted(functions, key=lambda row: row['cumulative_seconds'], reverse=True))
+        write_json(output/'opens.json', [dict(path=key[0], mode=key[1], calls=count)
+                                          for key, count in opens.most_common()])
+        write_json(output/'summary.json', dict(label=label, wall_seconds=elapsed,
+            top_cumulative=sorted(functions,key=lambda row:row['cumulative_seconds'],reverse=True)[:50],
+            top_own=sorted(functions,key=lambda row:row['own_seconds'],reverse=True)[:50],
+            file_open_calls=sum(opens.values()), distinct_paths=len({key[0] for key in opens}),
+            scope='Parent process only, includes profiler overhead. Nested cumulative times are not additive; open events count attempts, not bytes or physical NAS bandwidth. No financial inputs or outputs changed.'))
 
 
 def _read(ref, workspace):
