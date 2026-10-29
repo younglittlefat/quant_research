@@ -283,7 +283,11 @@ def technical_continue(ctx, q):
     provider, expected_ni = read(prep['provider_ref']), read(prep['identity_ref'])
     assert provider == mandate['benchmarks'][mandate['target']]
     assert all(code[k] == v for k,v in expected_ni['computation_files'].items())
-    assert not set(delta).intersection(expected_ni['computation_files'])
+    # Identity separation may add an unchanged financial definition (for
+    # example the capital JSON) previously present only in the frozen NI.
+    # Existing financial identity keys still cannot change or disappear.
+    assert all(k not in old['runtime'] and runtime[k] == expected_ni['computation_files'][k] == code[k]
+               for k in set(delta).intersection(expected_ni['computation_files']))
     updated = {**deepcopy(request), 'runtime':runtime}
     output = nas_output(q['output_root'])
     if ctx.spec['purpose'] == 'engineering_fixture':

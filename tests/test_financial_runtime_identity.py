@@ -71,3 +71,27 @@ def test_real_inventory_is_complete_and_financial38_are_byte_hashes():
     runtime = financial_runtime(root)
     for name in scope['financial38']:
         assert runtime[name] == hashlib.sha256((root/name).read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize('old,current,code,passes', [
+    ({}, {'capital':'frozen'}, {'capital':'frozen'}, True),
+    ({'capital':'old'}, {'capital':'frozen'}, {'capital':'frozen'}, False),
+    ({}, {'capital':'changed'}, {'capital':'frozen'}, False),
+    ({'capital':'frozen'}, {}, {'capital':'frozen'}, False),
+])
+def test_actual_technical_assertion_only_adds_unchanged_frozen_NI_keys(old,current,code,passes):
+    import ast
+    from quant_research.continuity.models import period_fire
+    tree=ast.parse(Path(period_fire.__file__).read_bytes())
+    function=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='technical_continue')
+    statement=next(n for n in function.body if isinstance(n,ast.Assert)
+                   and 'intersection' in ast.unparse(n) and 'computation_files' in ast.unparse(n))
+    executable=compile(ast.Module(body=[statement],type_ignores=[]),period_fire.__file__,'exec')
+    namespace=dict(old={'runtime':old},runtime=current,code=code,
+                   delta={k for k in set(old)|set(current) if old.get(k)!=current.get(k)},
+                   expected_ni={'computation_files':{'capital':'frozen'}})
+    if passes:
+        exec(executable,namespace)
+    else:
+        with pytest.raises((AssertionError,KeyError)):
+            exec(executable,namespace)
