@@ -126,6 +126,8 @@ def validate_production_admission(q):
     from quant_research import runner
     from quant_research.continuity.contracts import runtime_identity, environment_identity
     admission=read(q['production_admission_ref'])
+    if admission.get('schema') == 'Root_FIRE_pipeline_golden_admission_v1':
+        return validate_pipeline_admission(q, admission)
     assert admission['schema']=='Root_FIRE_production_component_admission_v1'
     assert admission['author']=='/root' and admission['status']=='passed'
     assert os.environ.get('QUANT_RESEARCH_OWNER_PID')==str(os.getpid())
@@ -200,6 +202,92 @@ def validate_production_admission(q):
             assert retained['formal_closed_cells']==retained['production_writes']==0
             assert retained['fixture_closed_cells']>=1
             assert read(retained['native_ref'])['newly_closed']==retained['fixture_closed_cells']
+    if q['mode']=='resume_saved_batch':
+        saved=read(admission['saved_tail_qualification_ref'])
+        assert saved['status']=='passed' and saved['schema']=='Root_FIRE_saved_tail_admission_v1'
+        assert saved['Root_entry_ref']==reference(__file__) and saved['runtime']==runtime_identity()
+        assert saved['full_fields_exact'] and saved['producer_clock_mapping_explicit']
+        assert saved['successful_accounts_recomputed']==saved['production_writes']==0
+        assert saved['regression_passed'] and saved['full_runner_chain_ref']==admission['full_runner_chain_ref']
+    return admission
+
+
+def validate_pipeline_admission(q, admission):
+    """Round13 section44: qualify pipeline changes without repeating model admission.
+
+    The old complete model/cohort evidence remains pinned. The fixed golden
+    batch validates the changed pipeline; this path cannot admit a new family,
+    change a financial source, or treat an unresolved N finding as cleared.
+    """
+    from quant_research.continuity.contracts import runtime_identity, environment_identity
+    from quant_research.continuity.financial_identity import check_contract
+    from quant_research.continuity.models import period_fire_numeric, period_fire_fifo, period_fire_saved
+    import ast
+    assert admission['author']=='/root' and admission['status']=='passed'
+    assert q['mode'] in ('technical','resume_saved_batch','publish_close','prepare_contract',
+                         'prepare_compute','runtime_binding_chain')
+    assert os.environ.get('QUANT_RESEARCH_OWNER_PID')==str(os.getpid())
+    assert os.environ.get('QUANT_RESEARCH_OWNER_LOCK')==str(nas_output(q['owner_lock_path']).resolve())
+    assert admission['Root_entry_ref']==reference(__file__)
+    assert admission['runtime']==runtime_identity() and admission['environment']==environment_identity()
+    assert 1 <= q['max_workers'] <= admission['M_worker_ceiling'] == 5
+    assert admission['N_workers']==2
+    for ref in admission['actual_Src_refs'].values():
+        pinned(ref)
+    pinned(admission['user_goal_ref'])
+    financial=read(admission['financial_source_check_ref'])['files']
+    assert len(financial)==38
+    for row in financial:
+        assert reference(row['path'])['sha256']==row['baseline_sha256']
+    previous=read(admission['previous_production_admission_ref'])
+    assert previous['schema']=='Root_FIRE_production_component_admission_v1'
+    assert previous['status']=='passed' and previous['author']=='/root'
+    assert admission['scope']==previous['scope']
+    chain=read(previous['full_runner_chain_ref'])
+    assert chain['status']=='passed_isolated_original_FIRE_batch_PUBLIC_and_native'
+    assert chain['fixture_closed_cells']>=1 and chain['formal_closed_cells']==chain['production_writes']==0
+    assert read(chain['native_ref'])['newly_closed']==chain['fixture_closed_cells']
+    original_summary=read(admission['saved_summary_comparison_ref'])
+    assert original_summary['status']=='passed' and original_summary['all_full_fields_exact']
+    assert original_summary['runtime_refs']['candidate']==reference(period_fire_saved.__file__)
+    assert original_summary['financial_replays']==original_summary['production_writes']==0
+    M=read(admission['M_golden_ref']);N=read(admission['N_golden_ref'])
+    assert M['status']==N['status']=='passed' and M['full_fields_exact']
+    assert M['cells']==len(N['comparisons'])==9
+    assert M['financial_replays']==M['production_writes']==N['financial_replays']==N['production_writes']==0
+    assert M['phases']['A3']['configured_workers']==3 and M['phases']['B5']['configured_workers']==5
+    assert M['code_refs']['saved_summary']==reference(period_fire_saved.__file__)
+    assert all(r['all_summary_fields_exact'] and r['ten_books_and_all_original_NI_verified'] for r in M['records'])
+    assert all(r['all_payload_bytes_exact'] for r in N['comparisons'])
+    assert {r['item'] for r in M['records']}=={r['item'] for r in N['comparisons']}
+    manifest=read(admission['manifest_golden_ref'])
+    assert manifest['status']=='passed' and manifest['financial_replays']==manifest['production_writes']==0
+    assert len(manifest['comparisons'])==9
+    assert {r['item'] for r in manifest['comparisons']}=={r['item'] for r in M['records']}
+    assert all(r['status']=='passed' and r['all_books_and_numeric_fields_exact'] for r in manifest['comparisons'])
+    for ref in manifest['code_refs'].values():
+        pinned(ref)
+    assert all(arm['all_archived_payload_bytes_exact'] for arm in manifest['archives'].values())
+    sampled=read(manifest['archives']['B']['receipt_ref'])
+    assert sampled['status']=='passed' and sampled['readback_fraction']==.05
+    attested=read(admission['N_actual_entry_attestation_ref'])
+    pinned(attested['stage']['module_ref'])
+    for name in ('numeric','fifo_tax'):
+        pinned(attested['spec']['dependencies'][name]['module_ref'])
+    def definition(path):
+        tree=ast.parse(Path(path).read_bytes())
+        return ast.unparse(next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='fifo_tax'))
+    assert check_contract(definition(period_fire_numeric.__file__))==check_contract(definition(period_fire_fifo.__file__))
+    tests=read(admission['resource_and_identity_tests_ref'])
+    assert tests['status']=='passed' and tests['failed']==0
+    for ref in tests['code_refs'].values():
+        pinned(ref)
+    if q['mode']=='prepare_compute':
+        scope=admission['scope']
+        assert q['cohort']==scope['cohort'] and q['contract_request']['window']==scope['window']
+        assert q['contract_request']['registered_provider_ref']==scope['registered_provider_ref']
+    if q.get('parameters',{}).get('N_parallel_workers') is not None:
+        assert q['parameters']['N_parallel_workers']==2
     return admission
 
 
@@ -607,6 +695,19 @@ def run_publish_close(root,q,store,ledger,patches):
     with ExitStack() as stack:
         for module,name,replacement in patches:
             stack.enter_context(patch.object(module,name,replacement))
+        if q['purpose']=='engineering_fixture':
+            # Saved tails can retain their old binding after a technical
+            # continuation. Every gate and delivery writer is explicitly
+            # relocated before the original downstream APIs are called.
+            from quant_research.continuity import provider_pool,provider_binding
+            from quant_research.adapters.performance_gate import PerformanceGate
+            from round13_fixture_storage import readonly_pool_factory,fixture_binding_transport
+            original_load=provider_binding.load_binding
+            isolated_load,evidence_identity=fixture_binding_transport(original_load,root)
+            stack.enter_context(patch.object(provider_pool,'ProviderPool',readonly_pool_factory(
+                provider_pool,PerformanceGate,root/'binding-reader',output_namespace=root)))
+            stack.enter_context(patch.object(provider_binding,'load_binding',isolated_load))
+            stack.enter_context(patch.object(provider_binding,'reference',evidence_identity))
         stack.enter_context(read_evidence_operation())
         stack.enter_context(authorized_batch(q['policy_ref'],q['observation_root'],lane='bank_fire_cashflow'))
         with store.batch_connections():
@@ -631,14 +732,14 @@ def main(path):
     from quant_research.adapters.central import read_evidence_operation
     from round13_fixture_storage import fixture_output_root
     q = json.loads(path.read_bytes())
-    assert q['author'] == '/root' and q['subagents'] == 0 and 1 <= q['max_workers'] <= 3
+    assert q['author'] == '/root' and q['subagents'] == 0 and 1 <= q['max_workers'] <= 5
     root = nas_output(q['output_root'])
     if q['purpose'] == 'engineering_fixture':
         root = fixture_output_root(root)
     else:
         assert q['purpose']=='production'
         assert q['mode'] in ('technical','runtime_binding_chain','family_binding_chain','prepare_compute','publish_close','prepare_contract',
-                             'prepare_family','install_family')
+                             'prepare_family','install_family','resume_saved_batch')
         validate_production_admission(q)
     assert not root.exists()
     root.mkdir(parents=True)
@@ -653,7 +754,8 @@ def main(path):
                 prepare_runtime_binding='prepare_runtime_binding', validate_cached_workers='validate_cached_workers',
                 validate_saved_delivery='validate_saved_delivery', install_runtime_binding='install_runtime_binding',
                 prepare_pool='prepare_pool', compute_batch='compute_batch', publish_batch='publish_batch',
-                verify_closed_batch='verify_closed_batch', prepare_family='prepare_family', install_family='install_family')
+                verify_closed_batch='verify_closed_batch', prepare_family='prepare_family', install_family='install_family',
+                resume_saved_batch='resume_saved_batch')
             assert q['mode'] in functions or q['mode'] in ('runtime_binding_chain','family_binding_chain','prepare_compute','publish_close')
             if q['purpose']=='production':
                 store,ledger,patches=production_backend(q)
@@ -736,7 +838,7 @@ def main(path):
             with ExitStack() as stack:
                 for module, name, replacement in patches:
                     stack.enter_context(patch.object(module, name, replacement))
-                if q['purpose']=='engineering_fixture' and q['mode'] in ('technical','prepare_contract'):
+                if q['purpose']=='engineering_fixture' and q['mode'] in ('technical','prepare_contract','resume_saved_batch'):
                     from quant_research.continuity import provider_pool,provider_binding
                     from quant_research.adapters.performance_gate import PerformanceGate
                     from round13_fixture_storage import readonly_pool_factory,fixture_binding_transport
@@ -752,13 +854,19 @@ def main(path):
                 if q.get('policy_ref'):
                     from quant_research.continuity.batch_policy import authorized_batch
                     stack.enter_context(authorized_batch(q['policy_ref'], q['observation_root'],
-                        defer_M_deliveries=q['mode']=='compute_batch', lane='bank_fire_cashflow'))
+                        defer_M_deliveries=q['mode'] in ('compute_batch','resume_saved_batch'), lane='bank_fire_cashflow'))
                 result = ctx.callable()(ctx, request)
             assert initial == dict(code=runner.code_identity(), runtime=runtime_identity(), environment=environment_identity())
             receipt_key,receipt=checkpoint(root,q,store,ledger)
             result = dict(status='passed_isolated_stage_only' if q['purpose']=='engineering_fixture' else 'passed_production_stage', stage=q['mode'],
                 stage_result_ref=reference(Path(request['output_root'])/'result.json'),
                 **{receipt_key:receipt}, production_writes=0 if q['purpose']=='engineering_fixture' else None, financial_replays=0)
+            if q['mode']=='resume_saved_batch':
+                computed_ref=result['stage_result_ref']
+                computed=read(computed_ref)
+                result.update(M_N_result_ref=computed_ref,preparation_ref=request['preparation_ref'],
+                    Root_review_packet_ref=make_review_packet(root/'Root-review-packet.json',computed_ref),
+                    records=len(computed['records']),exceptions=len(computed['failures']),formal_PUBLIC=0)
         result['owner_wall_seconds'] = time.perf_counter()-began
         save(root/'result.json', result)
         print(json.dumps(result, ensure_ascii=False), flush=True)

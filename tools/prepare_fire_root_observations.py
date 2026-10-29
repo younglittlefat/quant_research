@@ -26,8 +26,11 @@ def prepare(batch_root, output_root, samples):
     assert resolved_nas_unc(batch_root) is not None
     assert resolved_nas_unc(output_root) is not None and not output_root.exists()
     batch = read(reference(batch_root / 'result.json'))
-    assert batch['status'] == 'awaiting_Root_review'
+    assert batch['status'] == 'awaiting_Root_review' or (
+        batch.get('stage') == 'resume_saved_batch' and batch['status'] in (
+            'passed_isolated_stage_only', 'passed_production_stage'))
     computed = read(batch['M_N_result_ref'])
+    assert computed['status'] == 'awaiting_Root_review' and computed['formal_PUBLIC'] == 0
     packet = read(batch['Root_review_packet_ref'])
     assert packet['schema'] == 'Root_FIRE_batch_reading_packet_v1'
     assert packet['M_N_result_ref'] == batch['M_N_result_ref']
@@ -73,14 +76,22 @@ def prepare(batch_root, output_root, samples):
                 reserve_breaches=value['reserve_breaches'], partial=value['partial'],
                 odd_lots=value['odd_lots'], source_and_rights=rights))
             fifo = value['machine_FIFO_tax_read']
+            if fifo['status'] == 'numeric_FIFO_original_record_ex_sale_rows_exact':
+                fifo_view = dict(status=fifo['status'], expected_tax_rows=len(fifo['expected_tax_rows']),
+                    entitlements=len(fifo['entitlements']), pending_ending_lots=len(fifo['pending_ending_lots']),
+                    pending_tax_is_unpaid_if_not_sold=fifo['pending_tax_is_unpaid_if_not_sold'],
+                    economic_or_scientific_certification=fifo['economic_or_scientific_certification'])
+            else:
+                assert fifo['status'] == 'unresolved_positive_exchange_requires_separate_ancestry_read'
+                assert fifo['FIFO_certified'] is False and fifo['pending_tax_lots_certified'] is False
+                # Retain the unresolved evidence verbatim for Root. Missing
+                # checks are never represented as zero rows or as passed.
+                fifo_view = dict(fifo)
             role_overview.append(dict(role=role, **{key:value[key] for key in ROLE_KEYS},
                 asset_net=value['asset_net'], monthly=value['monthly'],
                 source_and_rights=rights, year_slices=value['year_slices'],
                 original_regimes=value['original_regimes'], end_positions=value['end_positions'],
-                fifo=dict(status=fifo['status'], expected_tax_rows=len(fifo['expected_tax_rows']),
-                    entitlements=len(fifo['entitlements']), pending_ending_lots=len(fifo['pending_ending_lots']),
-                    pending_tax_is_unpaid_if_not_sold=fifo['pending_tax_is_unpaid_if_not_sold'],
-                    economic_or_scientific_certification=fifo['economic_or_scientific_certification'])))
+                fifo=fifo_view))
         candidate = roles['candidate']
         observations.append(dict(item=item, summary_ref=record['summary_ref'], N_ref=record['N_ref'],
             primary=primary, scenario_returns={role:value['metrics']['total_return']*100

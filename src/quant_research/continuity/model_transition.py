@@ -39,7 +39,7 @@ def transition_models(previous_ref, next_ref, body, state, workspace, proof_ref,
     require(pool.core['runtime'] == runtime_identity() == state['versions'][state['active_version']]['runtime']
             and pool.core['environment'] == old_pool.core['environment'] == environment_identity()
             and pool.core['purpose'] == old_pool.core['purpose'] == 'research'
-            and pool.core['max_workers'] == old_pool.core['max_workers'] <= 3,
+            and pool.core['max_workers'] == old_pool.core['max_workers'] <= 5,
             'execution family changed runtime, environment, purpose or worker bound')
     require(pool.envelope['gate_root'] == old_pool.envelope['gate_root']
             and pool.envelope['parent_writer_authority_ref'] == old_pool.envelope['parent_writer_authority_ref']

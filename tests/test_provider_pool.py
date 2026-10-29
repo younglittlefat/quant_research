@@ -1079,6 +1079,7 @@ def test_resource_cap_waits_before_reserving_and_drains_before_resizing(tmp_path
     events = []
 
     class Policy:
+        target = 2
         caps = iter([0, 2, 0, 0, 1])
         def decision(self, pending):
             cap = next(self.caps)

@@ -35,7 +35,7 @@ def load_spec(ref):
             need(type(entry['function']) is str and entry['function'].isidentifier(), 'dependency function invalid')
     need(value.get('purpose') in ('research', 'engineering_fixture'), 'explicit batch purpose required')
     need(value.get('new_subagents') == 0 and type(value.get('max_workers')) is int and
-         1 <= value['max_workers'] <= 3, 'single Root and at most three workers required')
+         1 <= value['max_workers'] <= 5, 'single Root and at most five M workers required')
     need(value.get('automatic_retry') is False and value.get('Backtesting_imported75') == 'deferred', 'scope or retry differs')
     cells = value.get('cells')
     need(type(cells) is list and cells and len({c['cell_id'] for c in cells}) == len(cells), 'unique cells required')

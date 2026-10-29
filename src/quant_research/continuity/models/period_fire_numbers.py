@@ -24,7 +24,8 @@ def read_saved_numbers(ctx, q):
     inputs = json.loads(pinned(q['frozen_numeric_inputs_ref']).read_bytes())
     numeric = ctx.module('numeric')
     namespace = {name:getattr(numeric, name) for name in ('account_numbers', 'source_fp')}
-    canonical, fifo_tax = canonical_hash, numeric.fifo_tax
+    canonical = canonical_hash
+    fifo_tax = ctx.function('fifo_tax') if 'fifo_tax' in ctx.spec['dependencies'] else numeric.fifo_tax
     provider, pc, accounts, cell_full, arc, period_plan, WIN = (
         inputs[name] for name in ('provider', 'pc', 'accounts', 'cell_full', 'arc', 'period_plan', 'window'))
     assert len(accounts) == inputs['expected_logical_roles']
@@ -35,6 +36,7 @@ def read_saved_numbers(ctx, q):
     allowed = [Path(path).resolve(strict=True) for path in inputs['allowed_input_roots']]
     exact_files = {str(Path(row['path']).resolve()):row for row in inputs['exact_extra_input_refs']}
     seen = {}
+    content_manifest = None
 
     def ref(path):
         path = Path(path).resolve(strict=True)
@@ -56,10 +58,22 @@ def read_saved_numbers(ctx, q):
         actual = ref(path)
         assert actual['sha256'] == value['sha256']
         assert 'bytes' not in value or actual['bytes'] == value['bytes']
+        if content_manifest is not None and path.is_relative_to(Path(content_manifest['source_root'])):
+            member=content_manifest['files'][path.relative_to(Path(content_manifest['source_root'])).as_posix()]
+            assert actual['sha256']==member['sha256'] and actual['bytes']==member['byte_size']
         return path
 
     def read(value):
         return json.loads(checked(value).read_text('utf-8-sig'))
+
+    if inputs.get('M_content_manifest_ref'):
+        content_manifest = read(inputs['M_content_manifest_ref'])
+        assert content_manifest['schema'] == 'native_M_content_manifest_v1'
+        manifest_root = Path(content_manifest['source_root']).resolve(strict=True)
+        assert all(Path(row['root']).resolve(strict=True).is_relative_to(manifest_root)
+                   for row in accounts.values())
+        assert all(not Path(name).is_absolute() and '..' not in Path(name).parts
+                   for name in content_manifest['files'])
 
     output.mkdir(parents=True)
     def put(name, value):

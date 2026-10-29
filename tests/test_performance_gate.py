@@ -53,6 +53,31 @@ def state(gate, key=KEY):
     return json.loads((gate._folder(LANE, key) / 'state.json').read_text())['state']
 
 
+def test_authorized_pipeline_capacity_preserves_registered_baseline_and_unique_cells(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from quant_research.continuity import batch_policy, resource_control
+    gate = group(tmp_path, baseline=True, concurrency=3)
+    before = deepcopy(state(gate))
+    events = []
+    monkeypatch.setattr(batch_policy, 'collecting_is_record_only', lambda: True)
+    monkeypatch.setattr(batch_policy, 'record_flow', lambda *a, **k: events.append((a, k)))
+    policy = SimpleNamespace(target=5)
+    monkeypatch.setattr(resource_control, 'current_policy', lambda: policy)
+    reservations = [start(gate, 'capacity-' + str(i), limit=5) for i in range(5)]
+    after = state(gate)
+    assert after['max_inflight'] == before['max_inflight'] == 3
+    for key in ('baseline', 'baseline_source_ref', 'successful_cells', 'failed_attempts', 'unknown_attempts', 'window_count'):
+        assert after[key] == before[key]
+    assert len(after['pending']) == 5 and len(reservations) == 5
+    with pytest.raises(DispatchBlocked, match='inflight bound'):
+        start(gate, 'capacity-six', limit=5)
+    assert events and events[0][1]['recorded_baseline_capacity'] == 3
+    policy.target = 3
+    with pytest.raises(PerformanceGateError, match='concurrency exceeds'):
+        start(gate, 'after-downshift', limit=5)
+    assert len(state(gate)['pending']) == 5  # no running reservation is terminated
+
+
 def start(gate, task, *, cell=None, key=KEY, version=VERSION, limit=1):
     pilot = gate.check(LANE, key)['pilot_only']
     return gate.reserve(LANE, key, task, version, cell_id=cell or task, pilot=pilot, max_inflight=limit)

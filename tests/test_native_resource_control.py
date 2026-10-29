@@ -6,15 +6,36 @@ from quant_research.continuity import resource_control as resources
 
 
 def test_live_cap_and_hysteresis_wait_for_recovery(tmp_path):
-    memory = iter([(1000, 190), (1000, 240), (1000, 250), (1000, 450)])
+    memory = iter([(1000, 149), (1000, 199), (1000, 200), (1000, 300)])
     sample = lambda *_: {'external_cpu_mean_cores': 2.4, 'process_peaks': []}
-    policy = resources.ResourcePolicy(6, 100, tmp_path / 'sample', tmp_path / 'events',
+    policy = resources.ResourcePolicy(5, 100, tmp_path / 'sample', tmp_path / 'events',
         memory=lambda: next(memory), sample_reader=sample, logical_processors=12)
     assert policy.decision(0)['reason'] == 'memory_hysteresis'
     assert policy.decision(1)['reason'] == 'memory_hysteresis'
     assert policy.decision(0)['cap'] == 0 and not policy.paused
     decision = policy.decision(0)
-    assert decision['cap'] == 2 and decision['cpu_cap'] == 7 and decision['memory_cap'] == 2
+    assert decision['cap'] == 5 and decision['cpu_cap'] == 7
+    assert decision['projected_available_bytes'] == 200 and decision['memory_dispatch_ready']
+
+
+def test_running_workers_are_not_subtracted_twice_and_peak_growth_blocks(tmp_path):
+    rows = []
+    policy = resources.ResourcePolicy(5, 100, tmp_path / 'sample', tmp_path / 'events',
+        memory=lambda: (1000, 300),
+        sample_reader=lambda *_: {'external_cpu_mean_cores': 2.4, 'process_peaks': rows},
+        logical_processors=12)
+    assert policy.decision(4)['cap'] == 5  # four workers already reflected in available
+    rows.append({'role': 'python_worker', 'peak_working_set_bytes': 101})
+    assert policy.decision(4)['cap'] == 0
+    assert policy.peak == 101 and not policy.paused
+
+
+def test_cpu_headroom_and_authorized_ceiling_are_preserved(tmp_path):
+    policy = resources.ResourcePolicy(5, 100, tmp_path / 'sample', tmp_path / 'events',
+        memory=lambda: (1000, 900),
+        sample_reader=lambda *_: {'external_cpu_mean_cores': 2.4, 'process_peaks': []},
+        logical_processors=8)
+    assert policy.decision(0)['cap'] == 3
 
 
 def test_missing_or_stale_sampler_never_admits_dispatch(tmp_path):
@@ -28,18 +49,18 @@ def test_missing_or_stale_sampler_never_admits_dispatch(tmp_path):
 
 
 def test_downshift_only_for_documented_resource_failures(tmp_path):
-    policy = resources.ResourcePolicy(8, 100, tmp_path / 'sample', tmp_path / 'events',
+    policy = resources.ResourcePolicy(5, 100, tmp_path / 'sample', tmp_path / 'events',
         memory=lambda: (1000, 900), sample_reader=lambda *_: {}, logical_processors=12)
     policy.observe_error(ValueError('unrelated correctness failure'), stage='validation')
-    assert policy.target == 8
+    assert policy.target == 5
     policy.observe_error({'type': 'OSError', 'message': 'Windows error 10048'}, stage='worker')
-    assert policy.target == 6
-    policy.observe_error(TimeoutError('MySQL timed out'), stage='N')
     assert policy.target == 3
+    policy.observe_error(TimeoutError('MySQL timed out'), stage='N')
+    assert policy.target == 2
     policy.observe_error(MemoryError(), stage='M')
     assert policy.target == 1
     events = [json.loads(line) for line in (tmp_path / 'events').read_text(encoding='utf8').splitlines()]
-    assert [event['old_target_workers'] for event in events] == [8, 6, 3]
+    assert [event['old_target_workers'] for event in events] == [5, 3, 2]
     assert all(event['automatic_retry'] is False for event in events)
 
 
@@ -57,11 +78,11 @@ def test_downshift_survives_owner_and_one_sampler_outage_is_one_incident(tmp_pat
     state = tmp_path / 'tier.json'
     def timeout(*_):
         raise TimeoutError('NAS timed out')
-    policy = resources.ResourcePolicy(6, 100, tmp_path / 'sample', tmp_path / 'events',
+    policy = resources.ResourcePolicy(5, 100, tmp_path / 'sample', tmp_path / 'events',
         memory=lambda: (1000, 900), sample_reader=timeout, logical_processors=12, tier_state_path=state)
     assert policy.decision(0)['cap'] == 0
     assert policy.target == 3
     assert policy.decision(0)['cap'] == 0 and policy.target == 3
-    restarted = resources.ResourcePolicy(6, 100, tmp_path / 'sample', tmp_path / 'events2',
+    restarted = resources.ResourcePolicy(5, 100, tmp_path / 'sample', tmp_path / 'events2',
         memory=lambda: (1000, 900), sample_reader=timeout, logical_processors=12, tier_state_path=state)
     assert restarted.target == 3

@@ -308,7 +308,7 @@ def _validate_core(core, envelope, *, require_nas):
               "approved_models"} and
              core["schema"] == "provider_pool_execution_v2", "unknown execution-core schema")
     _require(core["purpose"] in ("engineering_fixture", "research") and
-             type(core["max_workers"]) is int and 1 <= core["max_workers"] <= 3,
+             type(core["max_workers"]) is int and 1 <= core["max_workers"] <= 5,
              "invalid execution purpose or worker bound")
     _require(isinstance(envelope["output_root"], str) and Path(envelope["output_root"]).is_absolute(),
              "pool output must be absolute")
@@ -1070,6 +1070,12 @@ class ProviderPool:
         # acceptance explicitly permits them.  A pilot flag never silently
         # changes the measured worker count relative to this entry version.
         limit = 1 if self.fresh else self.core["max_workers"]
+        if resource is not None:
+            from .batch_policy import collecting_is_record_only
+            if collecting_is_record_only():
+                # The original registered count is retained with its baseline.
+                # Current Root pipeline capacity is supplied separately by spec.
+                limit = min(5, resource.target)
         context = multiprocessing.get_context("spawn")
 
         def dispatch(executor, reference, job):
@@ -1084,7 +1090,7 @@ class ProviderPool:
                                             job["job_id"], self.entry_version,
                                             cell_id=job["cell_id"],
                                             pilot=pilot and decision["pilot_only"],
-                                            max_inflight=limit)
+                                            max_inflight=min(limit, resource.target) if resource is not None else limit)
             started = time.perf_counter()
             try:
                 future = executor.submit(_execute_job, reference,
@@ -1161,13 +1167,13 @@ class ProviderPool:
                             if executor is not None:
                                 executor.shutdown(wait=True)
                                 executor, executor_limit = None, 0
-                                # Worker exit can restore the 25% reserve.
+                                # Worker exit can restore dispatch headroom.
                                 cap = min(limit, resource.decision(0)["cap"])
                             if cap:
                                 executor = ProcessPoolExecutor(max_workers=cap, mp_context=context,
                                                                initializer=_worker_initialize)
                                 executor_limit = cap
-                        if executor is not None and cap >= executor_limit and len(pending) < executor_limit:
+                        if executor is not None and len(pending) < min(cap, executor_limit):
                             next_job = dispatch_jobs[index]
                             index += 1
                             try:

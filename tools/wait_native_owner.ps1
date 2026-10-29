@@ -51,14 +51,16 @@ do{
                 }
             }
         }
-        $progressPath=Join-Path $output 'compute_batch/output/progress.json'
-        if(Test-Path -LiteralPath $progressPath){
+        foreach($relativeProgress in @('compute_batch/output/progress.json','stage-output/progress.json')){
+          $progressPath=Join-Path $output $relativeProgress
+          if(Test-Path -LiteralPath $progressPath){
             # Progress is rewritten by the owner; a partial JSON read is not
             # a failed financial stage. The next bounded poll reads it again.
             try{$progress=Get-Content -LiteralPath $progressPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String}catch{$progress=$null}
             if($progress){foreach($failure in $progress.failures){
                 if($failure.failure_ref.path){[void]$cellPaths.Add([IO.Path]::GetFullPath($failure.failure_ref.path))}
             }}
+          }
         }
         foreach($path in $cellPaths){
             $sha=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()

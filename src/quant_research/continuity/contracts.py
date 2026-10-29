@@ -45,8 +45,8 @@ def memory():
 
 
 def runtime_identity():
-    root = Path(__file__).resolve().parents[1]
-    return {p.relative_to(root).as_posix(): file_hash(p) for p in sorted(root.rglob('*.py'))}
+    from .financial_identity import financial_runtime
+    return financial_runtime()
 
 
 def environment_identity():

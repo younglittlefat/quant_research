@@ -148,7 +148,7 @@ def validate_cached_workers(ctx, q):
         original_profile = _read(ctx, binding['profile_ref'])
         profile = deepcopy(original_profile)
         core = deepcopy(_read(ctx, profile['execution_ref']))
-        assert core['environment'] == environment and core['max_workers'] <= 3
+        assert core['environment'] == environment and core['max_workers'] <= 5
         # Use the actual research worker branch, including its original native
         # I/O/NI/authorization gates. Central is structurally an isolated store;
         # only declared evidence resolves through read-only production access.

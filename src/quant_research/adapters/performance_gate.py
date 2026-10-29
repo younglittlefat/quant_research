@@ -213,7 +213,7 @@ class PerformanceGate:
     def register(self, lane, comparable_key, entry_version, acceptance_ref, *, stage, max_inflight=1, baseline_ref=None):
         """Freeze an accepted profile; calling again cannot replace its baseline."""
         _version(entry_version)
-        _require(_text(stage) and type(max_inflight) is int and 1 <= max_inflight <= 3, 'invalid stage/concurrency bound')
+        _require(_text(stage) and type(max_inflight) is int and 1 <= max_inflight <= 5, 'invalid stage/concurrency bound')
         accepted = _evidence(acceptance_ref)
         parallel_pilot = accepted.get('parallel_pilot', False)
         _require(type(parallel_pilot) is bool, 'parallel pilot acceptance must be an explicit bool')
@@ -288,6 +288,14 @@ class PerformanceGate:
             record_only = collecting_is_record_only()
             limit = (state['max_inflight'] if state['baseline'] is not None or
                      state.get('parallel_pilot', False) or record_only else 1)
+            if record_only and state['stage'] != 'research_delivery':
+                from ..continuity.resource_control import current_policy
+                resource = current_policy()
+                if resource is not None:
+                    limit = min(5, resource.target)
+                    record_flow('resource_bound_pipeline_capacity', lane=lane, comparable_key=comparable_key,
+                                task_id=task_id, recorded_baseline_capacity=state['max_inflight'],
+                                current_dispatch_ceiling=limit)
             _require(max_inflight <= limit, 'requested concurrency exceeds frozen or collecting bound')
             if state['baseline'] is None and not pilot and not record_only:
                 raise DispatchBlocked('no baseline; only an explicitly authorized pilot is eligible')

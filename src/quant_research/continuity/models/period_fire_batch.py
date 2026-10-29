@@ -117,7 +117,7 @@ def prepare_pool(ctx, q):
     assert contract['body_revision']==revision and contract['Source_version']==status['state']['active_version']
     assert ledger._preflight(status['state'])['status']=='passed'
     old_ref=body['provider_execution_ref']; binding,pool,old_jobs=load_binding(old_ref,ctx.workspace,lane=body['lane'])
-    assert pool.core['runtime']==runtime_identity() and pool.core['max_workers']<=3
+    assert pool.core['runtime']==runtime_identity() and pool.core['max_workers']<=5
     output=nas_output(q['output_root']); assert not output.exists(); output.mkdir(parents=True)
     write_json(output/'Source-Pure-inheritance.json',dict(author='/root',status='passed',contract_ref=q['contract_ref'],
         original_registered_provider=contract['provider'],Root_literal_judgment=q['Root_source_judgment'],
@@ -243,7 +243,7 @@ def _compute_batch(ctx,q,resource):
     from quant_research.continuity.provider_binding import require_binding
     from quant_research.continuity.contracts import verify_ref
     assert q==json.loads(pinned(ctx.stage['request_ref']).read_bytes()) and q['author']=='/root'
-    assert q['Root_batch_financial_authorized'] and q['max_workers']<=3
+    assert q['Root_batch_financial_authorized'] and q['max_workers']<=5
     frozen=_read_dependency(q['preparation_ref'],ctx.workspace)
     contract=_read_dependency(frozen['contract_ref'],ctx.workspace)
     ledger=MySQLResearchLedger('bank_fire_cashflow',workspace=ctx.workspace,store=CentralStore())
@@ -286,19 +286,35 @@ def _compute_batch(ctx,q,resource):
             failures.append(dict(item=cell['item'],failure_ref=reference(folder/'M-STOP.json')))
         write_json(output/'progress.json',dict(stage='M',completed=len(completed),failures=failures,formal_PUBLIC=0,
             wall_seconds=time.perf_counter()-began))
-    tick=time.perf_counter()
-    archive=ledger.store.freeze_tree(mroot)
-    write_json(output/'M-tree-archive.json',archive)
-    readback=output/'M-readback'; ledger.store.restore_tree(archive['sha256'],readback)
-    manifest=read_json_compat(ledger.store.resolve(archive['sha256']))
-    from quant_research.adapters.storage import file_hash
-    assert all(file_hash(readback/name)==value['sha256'] for name,value in manifest['files'].items())
-    write_json(output/'M-readback-clock.json',dict(wall_seconds=time.perf_counter()-tick,files=len(manifest['files']),
-        correctness_prerequisite='Original ten-table N requires an independently archived/read-back M tree.',archive_ref=reference(output/'M-tree-archive.json')))
+    if 'M_archive' in ctx.dependencies:
+        readback=ctx.function('M_archive')(ledger.store,mroot,output)
+    else:
+        tick=time.perf_counter()
+        archive=ledger.store.freeze_tree(mroot)
+        write_json(output/'M-tree-archive.json',archive)
+        readback=output/'M-readback'; ledger.store.restore_tree(archive['sha256'],readback)
+        manifest=read_json_compat(ledger.store.resolve(archive['sha256']))
+        from quant_research.adapters.storage import file_hash
+        assert all(file_hash(readback/name)==value['sha256'] for name,value in manifest['files'].items())
+        write_json(output/'M-readback-clock.json',dict(wall_seconds=time.perf_counter()-tick,files=len(manifest['files']),
+            correctness_prerequisite='Original ten-table N requires an independently archived/read-back M tree.',archive_ref=reference(output/'M-tree-archive.json')))
 
+    return _finish_numbers(ctx,q,resource,ledger,body,contract,frozen,output,completed,failures,began,readback)
+
+
+def _finish_numbers(ctx,q,resource,ledger,body,contract,frozen,output,completed,failures,began,readback):
+    # Shared unchanged N/PUBLIC preparation tail for fresh and saved M.
+    import traceback
+    from quant_research import runner
+    from quant_research.continuity import session
+    from quant_research.continuity.stage_context import StageContext
+    from quant_research.continuity.delivery import inspect_comparison
+    if (output/'M-content-manifest.json').exists():
+        ctx.parameters['M_content_manifest_ref']=reference(output/'M-content-manifest.json')
+    records=[]
     n_began=time.perf_counter()
     n_parallel=ctx.parameters.get('N_parallel_workers',1)
-    assert type(n_parallel) is int and 1<=n_parallel<=4
+    assert type(n_parallel) is int and 1<=n_parallel<=2
     jobs,slots,n_errors,resource_seen={},{},{},{}
     if n_parallel>1:
         from quant_research.continuity.contracts import runtime_identity,environment_identity
@@ -422,6 +438,107 @@ def _compute_batch(ctx,q,resource):
         original_M_archive_prerequisite_ref=reference(output/'M-tree-archive.json'))
     write_json(output/'result.json',result)
     return result
+
+
+def resume_saved_batch(ctx,q):
+    """Resume original registered paths; never dispatch or replay an account."""
+    import traceback
+    from quant_research.adapters.central import CentralStore
+    from quant_research.adapters.storage import file_hash,json_value
+    from quant_research.continuity import session
+    from quant_research.continuity.central_ledger import MySQLResearchLedger
+    from quant_research.continuity.cell_spec import nas_output,pinned
+    from quant_research.continuity.campaign_delivery import final_result
+    from quant_research.continuity.provider_binding import require_binding
+    assert q==json.loads(pinned(ctx.stage['request_ref']).read_bytes()) and q['author']=='/root'
+    assert q['financial_calls_authorized'] is False and q['automatic_retry'] is False
+    read=lambda ref:_read_dependency(ref,ctx.workspace)
+    frozen=read(q['preparation_ref']); contract=read(frozen['contract_ref'])
+    ledger=MySQLResearchLedger('bank_fire_cashflow',workspace=ctx.workspace,store=CentralStore())
+    state=ledger.status()['state']; assert ledger._preflight(state)['status']=='passed'
+    body,_,_=session.load_session(ledger,state=state,materialize_accounts=False)
+    assert body['provider_execution_ref']==frozen['binding_ref']
+    require_binding(body,ledger.mandate(state),ctx.workspace,dispatch=False)
+    output=nas_output(q['output_root']); assert not output.exists(); output.mkdir(parents=True)
+    mroot=nas_output(q['original_M_root']); assert mroot.is_dir()
+    if ctx.spec['purpose']=='engineering_fixture':
+        fixture=nas_output(ctx.parameters['fixture_root']).resolve()
+        assert mroot.resolve().is_relative_to(fixture) and output.resolve().is_relative_to(fixture)
+    else:
+        assert ctx.spec['purpose']=='production'
+    saved=ctx.module('saved_summary')
+    completed=[]; failures=list(frozen['failures']); proofs=[]; began=time.perf_counter()
+    with ctx.function('resource_control')(ctx,q) as resource:
+        for cell in frozen['cells']:
+            folder=output/'items'/cell['item']; folder.mkdir(parents=True)
+            try:
+                compact=next(row for row in body['comparisons'] if row['comparison_id']==cell['comparison_id'])
+                selected=session.materialize_session_body({**body,'comparisons':[compact]},ctx.workspace)
+                spec=selected['comparisons'][0]
+                expected=mroot/cell['item']/'campaign/bank_fire_cashflow/items'/cell['execution_item_id']/'result.json'
+                assert Path(spec['result_path']).resolve()==expected.resolve()
+                assert Path(spec['account_root']).resolve()==(expected.parents[3]/'_accounts').resolve()
+                inputs=saved.saved_inputs(ctx,cell,spec)
+                before=reference(expected) if expected.exists() else None
+                tick=time.perf_counter()
+                if before:
+                    result=read(before)
+                    # Existing successful summary stays byte-for-byte intact.
+                    final_result(spec,ctx.workspace,result=result)
+                    assert {**result['accounts'],**result['base_accounts']}=={**inputs['refs'],**inputs['base_refs']}
+                else:
+                    # This is a newly finished summary, not a replacement of
+                    # an old producer clock. Full owner wall time is separate.
+                    result=saved.summarize_saved(ctx,**inputs,producer_elapsed_seconds=0.0)
+                    result['elapsed_seconds']=time.perf_counter()-tick
+                    result=json_value(result)
+                    final_result(spec,ctx.workspace,result=result)
+                    with expected.open('x',encoding='utf8') as handle:
+                        json.dump(result,handle,ensure_ascii=False,sort_keys=True,indent=2,allow_nan=False)
+                        handle.write('\n')
+                assert {role:{k:value[k] for k in ('account_id','identity')} for role,value in
+                    {**result['accounts'],**result['base_accounts']}.items()}==spec['accounts']
+                # Original authorized-batch API appends only an absent proposal;
+                # already deferred deliveries are checked without rewriting.
+                from quant_research.continuity.batch_policy import load_M_delivery_proposals
+                proposals=load_M_delivery_proposals(q['compute_observation_root'],lane=body['lane'],policy_ref=q['policy_ref'])
+                existing=[row for row in proposals if row.get('comparison_id')==spec['comparison_id']]
+                if existing:
+                    assert len(existing)==1
+                    prior=existing[0]['result_ref']; current=reference(expected)
+                    assert Path(prior['path']).resolve()==expected.resolve() and prior['sha256']==current['sha256']
+                    assert 'bytes' not in prior or prior['bytes']==current['bytes']
+                else:
+                    plan=read(spec['plan_ref'])
+                    with session.session_scope(ledger):
+                        session.record_delivery(ledger,item_id=spec['comparison_id'],comparison_id=spec['comparison_id'],
+                            classification=plan.get('feasibility',{}).get(cell['execution_item_id'],{}).get('classification','unknown'),
+                            status='completed',result_ref=session.reference(expected))
+                assert before is None or reference(expected)==before
+                proof=dict(item=cell['item'],status='passed',existing_summary_ref=before,result_ref=reference(expected),
+                    financial_calls=0,successful_accounts_recomputed=0,
+                    producer_clock_scope='Original preserved' if before else 'Only recovered summary computation; original M outer clock incomplete')
+                write_json(folder/'saved-M-proof.json',proof); proofs.append(proof)
+                completed.append((cell,folder,expected))
+            except Exception as error:
+                resource.observe_error(error,stage='saved_M_tail')
+                failure=dict(status='blocked',item=cell['item'],delivery_comparison_id=cell['comparison_id'],
+                    stage='saved_M_tail',error=traceback.format_exc(),automatic_retry=False,successful_accounts_preserved=True)
+                write_json(folder/'M-STOP.json',failure)
+                failures.append(dict(item=cell['item'],failure_ref=reference(folder/'M-STOP.json')))
+            write_json(output/'progress.json',dict(stage='saved_M_tail',completed=len(completed),failures=failures,formal_PUBLIC=0))
+        write_json(output/'saved-M-proofs.json',proofs)
+        if 'M_archive' in ctx.dependencies:
+            readback=ctx.function('M_archive')(ledger.store,mroot,output)
+        else:
+            tick=time.perf_counter(); archive=ledger.store.freeze_tree(mroot)
+            write_json(output/'M-tree-archive.json',archive)
+            readback=output/'M-readback'; ledger.store.restore_tree(archive['sha256'],readback)
+            manifest=read_json_compat(ledger.store.resolve(archive['sha256']))
+            assert all(file_hash(readback/name)==value['sha256'] for name,value in manifest['files'].items())
+            write_json(output/'M-readback-clock.json',dict(wall_seconds=time.perf_counter()-tick,files=len(manifest['files']),
+                archive_ref=reference(output/'M-tree-archive.json')))
+        return _finish_numbers(ctx,q,resource,ledger,body,contract,frozen,output,completed,failures,began,readback)
 
 
 def seed_fixture_cache(ctx,q,preparation,proof_path):
@@ -687,7 +804,8 @@ def publish_batch(ctx, q):
     archive_path = root / 'archive.json'
     if not archive_path.exists():
         unique = {(row['path'], row['sha256']): row for row in references}
-        ctx.function('archive')(ledger.store, list(unique.values()), root / 'readback', archive_path, dict(proof_ref=ref(accepted_path), batch_tag=q['batch_tag'], formal_reviews=len(bindings), financial_calls=0, scientific_promotion=False), workspace=ctx.workspace)
+        ctx.function('archive')(ledger.store, list(unique.values()), root / 'readback', archive_path, dict(proof_ref=ref(accepted_path), batch_tag=q['batch_tag'], formal_reviews=len(bindings), financial_calls=0, scientific_promotion=False), workspace=ctx.workspace,
+                                readback_fraction=ctx.parameters.get('PUBLIC_readback_fraction',1.0))
     archived = read_json_compat(archive_path)
     assert archived['status'] == 'passed'
     for row in bindings:
@@ -718,4 +836,7 @@ def _numeric_inputs(ctx,contract,cell,campaign,account_root,readback,period_plan
         window=cell['window'],expected_logical_roles=len(accounts),
         allowed_input_roots=[str(marketroot),account_root,str(readback/cell['item']),
             str(Path(row['request_ref']['path']).parent)],exact_extra_input_refs=strict)
+    if ctx.parameters.get('M_content_manifest_ref'):
+        inputs['M_content_manifest_ref']=ctx.parameters['M_content_manifest_ref']
+        inputs['exact_extra_input_refs'].append(ctx.parameters['M_content_manifest_ref'])
     return inputs

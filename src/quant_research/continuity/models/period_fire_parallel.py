@@ -39,7 +39,7 @@ def iter_saved_numbers(jobs, *, max_workers, resource):
     central reads and output assembly. Running jobs drain before resizing;
     resource pressure only limits new submissions, never kills a worker.
     """
-    assert 1 <= max_workers <= 4
+    assert 1 <= max_workers <= 2
     pending, index = {}, 0
     executor, executor_limit, broken = None, 0, False
     context = multiprocessing.get_context('spawn')
@@ -117,6 +117,6 @@ def phase_resource(ctx, parent, output):
         value['process_peaks'] = rows
         return value
 
-    return module.ResourcePolicy(parent.target, peak, parent.sample_path,
+    return module.ResourcePolicy(min(2, parent.target), peak, parent.sample_path,
         Path(output)/'N-resource-dispatch-events.jsonl', sample_reader=sample,
         tier_state_path=parent.tier_state_path)

@@ -17,7 +17,7 @@ import uuid
 
 
 _ACTIVE = ContextVar('native_resource_control', default=None)
-_TIERS = (1, 3, 6, 8)
+_TIERS = (1, 2, 3, 5)
 
 
 def current_policy():
@@ -126,9 +126,9 @@ class ResourcePolicy:
         total, available = self.memory()
         if not (0 < total and 0 <= available <= total):
             raise ValueError('invalid physical memory observation')
-        if available * 5 < total:
+        if available * 20 < total * 3:
             self.paused = True
-        elif self.paused and available * 4 >= total:
+        elif self.paused and available * 5 >= total:
             self.paused = False
         try:
             sample = self.sample_reader(self.sample_path, datetime.now(timezone.utc))
@@ -150,13 +150,17 @@ class ResourcePolicy:
                         self.peak = max(self.peak, math.ceil(peak))
         external = sample['external_cpu_mean_cores']
         cpu_cap = max(0, math.floor(self.logical_processors - external - 2))
-        memory_cap = max(0, math.floor((available - total * 0.25) / self.peak))
-        cap = 0 if self.paused else min(8, self.target, cpu_cap, memory_cap)
+        # Available memory already excludes the running workers. Reserve for
+        # one NEW dispatch; do not treat remaining slots as the total pool cap.
+        projected_available = available - self.peak
+        memory_ready = projected_available * 5 >= total
+        cap = 0 if self.paused or not memory_ready else min(5, self.target, cpu_cap)
         reason = 'memory_hysteresis' if self.paused else ('resource_cap_zero' if cap == 0 else 'within_bound')
         result = dict(event='dispatch_check', reason=reason, cap=cap, pending=pending,
                       total_memory_bytes=total, available_bytes=available, worker_peak_bytes=self.peak,
                       external_cpu_cores=external, logical_processors=self.logical_processors,
-                      cpu_cap=cpu_cap, memory_cap=memory_cap,
+                      cpu_cap=cpu_cap, projected_available_bytes=projected_available,
+                      memory_dispatch_ready=memory_ready,
                       unreadable_processes=sample.get('unreadable_processes'))
         self._event(result)
         return result
