@@ -24,9 +24,9 @@ def connection_counts(store, before=None):
     return result
 
 
-def workload(computed_ref, preparation_ref):
+def workload(computed_ref, preparation_ref, *, original_compute_root=None):
     computed, preparation = read(computed_ref), read(preparation_ref)
-    root = Path(computed_ref['path']).parent
+    root = Path(original_compute_root) if original_compute_root is not None else Path(computed_ref['path']).parent
     contract = read(preparation['contract_ref'])
     contracts = {row['item']: row for row in contract['rows']}
     rows, fresh, requested = [], {}, {}

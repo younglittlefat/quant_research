@@ -262,13 +262,12 @@ class CentralStore:
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.exists():
             temporary = target.with_name(target.name+'.'+uuid.uuid4().hex+'.partial')
-            try:
-                shutil.copyfile(source,temporary)
-                check(file_hash(temporary) == digest, 'archive copy hash mismatch')
-                # CAS objects have one byte identity; a concurrent identical writer is harmless.
-                os.replace(temporary,target)
-            finally:
-                temporary.unlink(missing_ok=True)
+            shutil.copyfile(source,temporary)
+            check(file_hash(temporary) == digest, 'archive copy hash mismatch')
+            # CAS objects have one byte identity; a concurrent identical writer is harmless.
+            # Keep failed copies, and never mask a rename error with cleanup.
+            from .cas_io import replace_staged_object
+            replace_staged_object(temporary,target,self.measurements)
         check(file_hash(target) == digest, 'archive object is corrupt')
         self.measurements['stage_files'] += 1
         self.measurements['stage_seconds'] += time.perf_counter()-started

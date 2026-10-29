@@ -7,7 +7,7 @@ import argparse
 import csv
 from collections import Counter
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import hashlib
 import json
 import math
@@ -59,6 +59,48 @@ def sampled_mean(rows, key):
     return sum(values)/len(values) if values else None
 
 
+def classified_zero_stops(path, failures, state, closed_keys):
+    """Transfer only evidenced, previously-new cells; never turn a STOP into closure."""
+    if not failures:
+        assert path is None
+        return []
+    assert path is not None, 'Classify every STOP before changing workload categories'
+    proof = checked(reference(path))
+    assert proof['schema'] == 'Root_FIRE_new_zero_target_blockers_v1'
+    assert proof['author'] == '/root' and proof['transferred_counts'] is False
+    before = checked(proof['prior_state_ref'])
+    for key in ('closure_index_ref', 'lane_workloads', 'remaining_workload'):
+        assert before[key] == state[key], 'Classification was prepared against another frontier'
+    preflight = checked(proof['closed_input_preflight_ref'])
+    assert preflight['status'] == 'passed'
+    intake = checked(proof['prior_intake_ref'])
+    assert intake['production_writes'] == intake['financial_calls'] == 0
+    rows = [checked(ref) for ref in proof['classifications']]
+    assert len(rows) == len(failures) == len({row['cell_key'] for row in rows})
+    assert {row['item'] for row in rows} == {row['item'] for row in failures}
+    for row in rows:
+        failure = next(f for f in failures if f['item'] == row['item'])
+        assert row['failure_ref'] == failure['failure_ref']
+        original = checked(row['failure_ref'])
+        assert original['stage'] == 'FIRE_pool_prepare' and original['financial_calls'] == 0
+        assert 'Original zero target-difference STOP retained' in original['error']
+        assert row['status'] == 'original_zero_target_gate_retained_no_retry'
+        assert row['financial_calls'] == 0 and row['formal_closed'] is False
+        assert row['remaining_denominator_retained'] is True
+        assert row['classification'] == 'evidence_blocked'
+        assert row['repairability'] == 'repairable_only_if_user_chooses_rule_change_no_self_approval'
+        assert row['cell_key'] not in closed_keys
+        assert row['item'] in preflight['selected_items']
+        matches = [v for v in intake['rows'] if v['cell_key'] == row['cell_key']]
+        assert len(matches) == 1 and matches[0]['item'] == row['item']
+        assert matches[0]['classification'] == 'requires_new_M'
+        contract = checked(row['contract_ref'])
+        source = next(v for v in contract['rows'] if v['item'] == row['item'])
+        assert source['source_only_target_events'] == row['source_only_target_events']
+        assert source['source_only_target_events']['count'] == 0
+    return rows
+
+
 def project(args):
     prefix = args.prefix
     batch = prefix.name.removeprefix('batch')
@@ -91,7 +133,6 @@ def project(args):
     assert ceiling in (3, 5), 'Unknown admitted ceiling; preserve the receipts'
     configured_workers = checked(read(mnroot/'owner-input-ref.json'))['max_workers']
     assert 1 <= configured_workers <= ceiling
-    assert not computed['failures'], 'Classify per-cell STOP evidence before changing remaining-workload categories'
     failures = [checked(row['failure_ref']) for row in computed['failures']]
     execution_failures = sum(row.get('stage') in ('M', 'N') for row in failures)
     unknown_failures = sum(row.get('stage') not in ('M','N','prepare_contract','prepare_pool')
@@ -111,6 +152,8 @@ def project(args):
     new_keys = {row['cell_key'] for row in cells}
     assert len(prior_keys) == fire['closed'] == state['lanes']['FIRE']['closed']
     assert len(new_keys) == count and not prior_keys & new_keys
+    blocked = classified_zero_stops(getattr(args, 'zero_stops', None), computed['failures'],
+                                    state, prior_keys | new_keys)
     prior = save(output / 'prior-status.json', state)
     new_fire = dict(schema=fire['schema'],
         historical_native_closures=prior_rows + cells,
@@ -140,8 +183,52 @@ def project(args):
     mnend = instant(read(mnroot.with_name(mnroot.name + '-owner-control') / 'owner-end.json')['ended_at'])
     end = instant(public_end['ended_at'])
     compute = Path(outer['M_N_result_ref']['path']).parent
+    original_prefix = getattr(args, 'original_prefix', None)
+    original_compute = None
+    recovery = None
+    intermediate_prefixes = getattr(args, 'interrupted_prefix', None) or []
+    assert not intermediate_prefixes or original_prefix
+    if original_prefix:
+        assert outer.get('stage') == 'resume_saved_batch'
+        original_root = original_prefix.with_name(original_prefix.name+'-M-N')
+        original_launch = read(original_prefix.with_name(original_prefix.name+'-M-N-launch.json'))
+        original_end = read(original_root.with_name(original_root.name+'-owner-control')/'owner-end.json')
+        assert original_end['status'] == 'STOP'
+        saved_request = checked(read(mnroot/'owner-input-ref.json'))
+        original_compute = original_root/'compute_batch/output'
+        assert Path(saved_request['stage_request']['original_M_root']).resolve() == (original_compute/'M').resolve()
+        assert saved_request['stage_request']['financial_calls_authorized'] is False
+        proofs = read(compute/'saved-M-proofs.json')
+        assert {r['item'] for r in proofs} == {r['item'] for r in cells}
+        assert all(r['status'] == 'passed' and r['financial_calls'] == r['successful_accounts_recomputed'] == 0
+                   and r['existing_summary_ref'] == r['result_ref'] for r in proofs)
+        original_request = checked(read(original_root/'owner-input-ref.json'))
+        configured_workers = original_request['max_workers']
+        start = launch_time(original_launch)
+        recovery = dict(original_owner_end_ref=reference(original_root.with_name(original_root.name+'-owner-control')/'owner-end.json'),
+            original_owner_seconds=original_end['wall_seconds'],
+            stopped_to_resume_seconds=(launch_time(mnlaunch)-instant(original_end['ended_at'])).total_seconds(),
+            resume_owner_seconds=outer['owner_wall_seconds'],
+            saved_M_proofs_ref=reference(compute/'saved-M-proofs.json'), successful_accounts_recomputed=0)
+        interrupted = []
+        for prior_prefix in intermediate_prefixes:
+            prior_root = prior_prefix.with_name(prior_prefix.name+'-M-N')
+            prior_input = checked(read(prior_root/'owner-input-ref.json'))
+            assert prior_input['mode'] == 'resume_saved_batch'
+            assert prior_input['stage_request']['preparation_ref'] == saved_request['stage_request']['preparation_ref']
+            assert prior_input['stage_request']['original_M_root'] == saved_request['stage_request']['original_M_root']
+            assert prior_input['stage_request']['financial_calls_authorized'] is False
+            end_ref = reference(prior_root.with_name(prior_root.name+'-owner-control')/'owner-end.json')
+            failed = checked(end_ref)
+            assert failed['status'] == 'STOP'
+            interrupted.append(dict(end_ref=end_ref,owner_seconds=failed['wall_seconds']))
+        recovery['interrupted_saved_tails'] = interrupted
+        recovery['stopped_to_resume_seconds'] -= sum(row['owner_seconds'] for row in interrupted)
+        assert recovery['stopped_to_resume_seconds'] >= 0
     preparation_parts = {}
     phase_root = mnroot
+    if original_prefix:
+        phase_root = original_root
     if outer.get('cached_binding_result_ref'):
         binding = checked(outer['cached_binding_result_ref'])
         assert binding['status'] == 'passed_original_FIRE_cached_runtime_binding_chain'
@@ -170,7 +257,7 @@ def project(args):
     else:
         for phase in ('prepare_contract', 'prepare_pool'):
             preparation_parts[phase] = read(phase_root/phase/'phase-clock.json')['wall_seconds']
-    clocks = lambda name: sum(read(compute/'items'/row['item']/name)['wall_seconds']
+    clocks = lambda name: sum(read((original_compute if name == 'M-clock.json' and original_compute else compute)/'items'/row['item']/name)['wall_seconds']
                               for row in computed['records'])
     nclock = compute/'N-batch-clock.json'
     seconds = dict(preparation=sum(preparation_parts.values()),
@@ -184,31 +271,63 @@ def project(args):
             ('prepare_runtime_binding', 'install_runtime_binding'))
     if preparation_dispatch_gap is not None:
         seconds['preparation_to_M_owner_Root_dispatch'] = preparation_dispatch_gap
+    if recovery:
+        seconds.update(recovery_owner=recovery['resume_owner_seconds'],
+            recovery_wait=recovery['stopped_to_resume_seconds'],
+            original_failed_owner=recovery['original_owner_seconds'],
+            interrupted_saved_tail_owners=sum(row['owner_seconds'] for row in recovery['interrupted_saved_tails']))
+    previous_clock = checked(state['last_batch']['timing_ref'])
+    previous_end = instant(previous_clock['start_time'])+timedelta(seconds=previous_clock['seconds']['whole_batch'])
+    assert start >= previous_end
+    interbatch_gap = (start-previous_end).total_seconds()
     timing_ref = save(output/'phase-clocks.json', dict(
         schema='native_FIRE_measured_phase_clocks_v1', seconds=seconds,
-        preparation_parts=preparation_parts,
+        preparation_parts=preparation_parts, recovery=recovery,
+        preceding_batch_to_start_seconds=interbatch_gap,
+        preceding_closure_to_this_closure_seconds=(end-previous_end).total_seconds(),
         start_time=start.isoformat(),
         launch_clock_basis='Recorded launched_at, or OS process birth where launched_at was not recorded; original launch files unchanged.',
         whole_timing_complete=True, phase_timing_complete=False,
         N_scope='Full parallel N batch span' if nclock.exists() else 'Sum of original serial N clocks',
         scope='Production preparation owner start through PUBLIC completion; family admission included when applicable; wrapper/cache/packet residual unassigned.'))
     telemetry = root/('resource-batch'+batch)
-    samples = [json.loads(line) for line in (telemetry/'samples.jsonl').read_bytes().splitlines() if line.strip()]
+    telemetry_roots = [telemetry]
+    if original_prefix:
+        telemetry_roots.insert(0, original_prefix.parent/('resource-batch'+batch))
+        telemetry_roots[1:1] = [p.parent/('resource-batch'+batch) for p in intermediate_prefixes]
+    samples = [json.loads(line) for folder in telemetry_roots
+        for line in (folder/'samples.jsonl').read_bytes().splitlines() if line.strip()]
     samples = [row for row in samples if start <= instant(row['utc']) <= end]
     assert samples
     meta = read(telemetry/'metadata.json')
-    peaks = read(telemetry/'end.json').get('process_peaks') or samples[-1]['process_peaks']
+    peaks = [row for folder in telemetry_roots for row in read(folder/'end.json')['process_peaks']]
+    for folder in telemetry_roots:
+        other = read(folder/'metadata.json')
+        assert (other['logical_processors'], other['total_memory_bytes']) == (meta['logical_processors'], meta['total_memory_bytes'])
     workers = [row for row in peaks if row['role'] == 'python_worker' and instant(row['birth_utc']) >= start]
-    owners = [row for row in peaks if row['role'] == 'owner' and row['pid'] in (mnlaunch['pid'], publaunch['pid'])]
+    owner_ids = {mnlaunch['pid'], publaunch['pid']}
+    if original_prefix:
+        owner_ids.add(original_launch['pid'])
+        owner_ids.update(read(p.with_name(p.name+'-M-N-launch.json'))['pid'] for p in intermediate_prefixes)
+    owners = [row for row in peaks if row['role'] == 'owner' and row['pid'] in owner_ids]
     assert workers and owners
     worker_peak = max(max(row['peak_working_set_bytes'], row['peak_paged_memory_bytes']) for row in workers)
     available = min(row['interval_min_available_bytes'] for row in samples)
-    events = [json.loads(line) for line in (compute/'resource-dispatch-events.jsonl').read_bytes().splitlines() if line.strip()]
+    event_paths = [compute/'resource-dispatch-events.jsonl']
+    if original_compute:
+        event_paths.insert(0, original_compute/'resource-dispatch-events.jsonl')
+        event_paths[1:1] = [p.with_name(p.name+'-M-N')/'stage-output/resource-dispatch-events.jsonl' for p in intermediate_prefixes]
+    events = [json.loads(line) for path in event_paths for line in path.read_bytes().splitlines() if line.strip()]
+    dispatch_available = [row['available_bytes'] for row in events if row.get('available_bytes') is not None]
+    minimum_available = min([available, *dispatch_available])
     connections = dict(M_N_parent=checked(outer['production_receipt_ref'])['central_connections'],
         PUBLIC_native_parent=checked(result['production_receipt_ref'])['central_connections'])
     if contract_receipt is not None:
         connections['contract_parent'] = contract_receipt['central_connections']
-    connections['sum_not_simultaneous'] = sum(row['connections'] for row in connections.values())
+    if recovery:
+        connections['failed_original_owner'] = dict(available=False,connections=None,
+            scope='No final connection receipt at archive STOP; not assumed zero.')
+    connections['sum_not_simultaneous'] = sum(row['connections'] for row in connections.values() if row['connections'] is not None)
     connections['scope'] = 'Listed parent instances only; independent worker connections excluded; not simultaneous sockets. Resource owner peaks cover M/N and PUBLIC owners only.'
     full_samples = [row for row in samples if not row.get('final_partial_interval')]
     assert full_samples, 'No complete resource sample'
@@ -217,6 +336,8 @@ def project(args):
         scope='Production launch through PUBLIC completion; sampled.', logical_processors=meta['logical_processors'],
         total_memory_bytes=meta['total_memory_bytes'], samples=len(samples),
         sampled_min_available_bytes=available, sampled_min_available_fraction=available/meta['total_memory_bytes'],
+        min_available_bytes_including_dispatch=minimum_available,
+        dispatch_min_available_bytes=min(dispatch_available) if dispatch_available else None,
         cpu_mean_pct=sampled_mean(samples, 'interval_cpu_mean_pct'),
         cpu_samples_available=sum(row.get('interval_cpu_mean_pct') is not None for row in samples),
         cpu_samples_missing=sum(row.get('interval_cpu_mean_pct') is None for row in samples),
@@ -236,13 +357,21 @@ def project(args):
         parent_CentralStore_connections=connections,
         dispatch_cap_counts=dict(Counter(str(row['cap']) for row in events if 'cap' in row)),
         downshifts=[row for row in events if row['event'] == 'downshift'],
-        dispatch_memory_margin_bytes=available-worker_peak-meta['total_memory_bytes']*.20,
+        dispatch_memory_margin_bytes=minimum_available-worker_peak-meta['total_memory_bytes']*.20,
         current_admitted_max_workers=ceiling, configured_M_workers=configured_workers,
         N_workers=2 if nclock.exists() else 1,
         samples_ref=reference(telemetry/'samples.jsonl'), process_peaks_ref=reference(telemetry/'end.json'),
+        all_sampling_refs=[dict(samples_ref=reference(folder/'samples.jsonl'),end_ref=reference(folder/'end.json')) for folder in telemetry_roots],
+        dispatch_event_refs=[reference(path) for path in event_paths],
         limitations='2s memory/CPU/TCP,5s process,15s database samples; working sets may share memory. Configured ceiling is not sampled active workers; this is a production measurement, not paired A/B.')
     resource_ref = save(output/'resource-summary.json', resources)
-    work = checked(outer['M_workload_ref'])
+    if original_compute:
+        from observe_native_batch import workload
+        work = workload(outer['M_N_result_ref'], outer['preparation_ref'], original_compute_root=original_compute)
+        assert not work['unknown_work'] and len(work['cells']) == count
+        outer['M_workload_ref'] = save(output/'original-M-workload.json', work)
+    else:
+        work = checked(outer['M_workload_ref'])
     baseline = state['resources']['baseline_comparison_ref']
     if args.baseline_report:
         old = read(args.baseline_report)
@@ -279,14 +408,23 @@ def project(args):
         limitations='Actual original PUBLIC/archive/native checks and Root review; not a3/6 or parallel-N speed claim.')
     if args.prior_incident:
         milestone['prior_preparation_incident_ref'] = reference(args.prior_incident)
+    if blocked:
+        milestone['classified_zero_stops_ref'] = reference(args.zero_stops)
+    if recovery:
+        milestone['recovery'] = recovery
     save(output/'milestone.json', milestone)
     save(args.report, milestone)
     state.update(closure_index_ref=index_ref, research_state='FIRE_Source'+str(native['source_version'])+'_batch'+batch+'_closed',
         last_milestone='FIRE'+batch+':'+str(count)+' descriptive closures.', last_updated_at=milestone['UTC'])
     state['execution']['batches_since_full_check'] += 1
     state['qualification']['descriptive_limited_closed'] += count
-    state['lane_workloads']['FIRE']['requires_new_M'] -= count
-    state['remaining_workload']['requires_new_M'] -= count
+    for scope in (state['lane_workloads']['FIRE'], state['remaining_workload']):
+        scope['requires_new_M'] -= count+len(blocked)
+        scope['evidence_blocked'] += len(blocked)
+    if blocked:
+        state['blocked_repairability']['FIRE']['repairable'] += len(blocked)
+        state['blocked_repairability']['FIRE']['latest_evidence_report'] = report_relative
+    state.pop('current_incident_ref', None)
     state['round13']['next_action'] = 'Continue prepared FIRE batches; cumulative check at lane end.'
     state['failure_counts'] = dict(current_batch=dict(scope='FIRE'+batch+' production',
         execution_failures=execution_failures, STOP_cells=len(computed['failures']), successful_N=count), details=report_relative)
@@ -298,7 +436,7 @@ def project(args):
             seconds_per_new_NI_day=work['M_seconds_per_new_NI_day']),
         whole_timing_complete=True,phase_timing_complete=False,timing_ref=timing_ref,report=report_relative)
     state['resources'] = dict(scope='FIRE'+batch+' production;sampled',logical_processors=meta['logical_processors'],
-        total_memory_bytes=meta['total_memory_bytes'],min_available_bytes=available,
+        total_memory_bytes=meta['total_memory_bytes'],min_available_bytes=minimum_available,
         cpu_mean_pct=round(resources['cpu_mean_pct'],2) if resources['cpu_mean_pct'] is not None else None,
         cpu_peak_pct=round(resources['cpu_peak_pct'],2) if resources['cpu_peak_pct'] is not None else None,
         cpu_missing_samples=resources['cpu_samples_missing'],
@@ -330,8 +468,8 @@ def project(args):
         if not csv_exists:
             writer.writerow(fields)
         writer.writerow(['FIRE-'+batch,args.planned,count,len(computed['failures']),seconds['preparation'],
-            seconds['M'],seconds['N'],seconds['PUBLIC'],seconds['closure'],seconds['whole_batch'],'',
-            configured_workers,resources['N_workers'],worker_peak,available,resources['cpu_mean_pct'],
+            seconds['M'],seconds['N'],seconds['PUBLIC'],seconds['closure'],seconds['whole_batch'],seconds.get('recovery_owner',''),
+            configured_workers,resources['N_workers'],worker_peak,minimum_available,resources['cpu_mean_pct'],
             state['confirmed'],state['remaining']])
     if args.milestone:
         with args.readme.open('a',encoding='utf8') as output_stream:
@@ -352,5 +490,8 @@ if __name__ == '__main__':
     parser.add_argument('--output-root',type=Path,help='Independent NAS output for saved-receipt projection checks')
     parser.add_argument('--readme',type=Path,default=Path('reports/round13-production-integration-20261021/README.md'))
     parser.add_argument('--prior-incident',type=Path)
+    parser.add_argument('--original-prefix',type=Path,help='Original failed owner prefix for a verified saved-tail recovery; never reset its clock')
+    parser.add_argument('--interrupted-prefix',type=Path,action='append',help='Additional failed saved-tail owner, retained in time and resource evidence')
+    parser.add_argument('--zero-stops',type=Path,help='Pinned original zero-target classification and prior-intake proof')
     parser.add_argument('--milestone',action='store_true',help='Append README only for a milestone or incident')
     project(parser.parse_args())

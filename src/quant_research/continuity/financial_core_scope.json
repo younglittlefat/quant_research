@@ -145,6 +145,7 @@
     "continuity/worker.py": []
   },
   "pipeline_modules": [
+    "adapters/cas_io.py",
     "__init__.py",
     "adapters/__init__.py",
     "adapters/central_learning.py",
