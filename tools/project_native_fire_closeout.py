@@ -101,12 +101,34 @@ def classified_zero_stops(path, failures, state, closed_keys):
     return rows
 
 
+WORKLOAD_FIELDS = ['cohort', 'trading_days', 'new_NI', 'logical_NI_days', 'new_NI_days',
+                   'M_seconds_per_NI_day', 'N_seconds_per_NI_day', 'M_seconds_per_new_NI_day']
+
+
+def workload_columns(cells, work, seconds):
+    """M/N both use per-cell requested NI-days, including verified cache reuse.
+
+    A newly computed NI denominator is separate: an all-cache batch has no
+    new-NI rate, never an invented zero. Mixed-cohort durations remain explicit.
+    """
+    logical = work['logical_requested_NI_days']
+    fresh = work['newly_computed_NI_days']
+    days = sorted({row['sessions'] for row in work['cells']})
+    return dict(cohort=';'.join(sorted({row['cohort'] for row in cells})),
+        trading_days=';'.join(map(str, days)), new_NI=work['newly_computed_NI'],
+        logical_NI_days=logical, new_NI_days=fresh,
+        M_seconds_per_NI_day=seconds['M']/logical if logical and seconds['M'] is not None else None,
+        N_seconds_per_NI_day=seconds['N']/logical if logical and seconds['N'] is not None else None,
+        M_seconds_per_new_NI_day=seconds['M']/fresh if fresh and seconds['M'] is not None else None)
+
+
 def project(args):
     prefix = args.prefix
     batch = prefix.name.removeprefix('batch')
     root = prefix.parent
     mnroot = prefix.with_name(prefix.name + '-M-N')
-    publicroot = prefix.with_name(prefix.name + '-PUBLIC')
+    public_prefix = getattr(args, 'public_prefix', None) or prefix
+    publicroot = public_prefix.with_name(public_prefix.name + '-PUBLIC')
     reviewroot = prefix.with_name(prefix.name + '-Root-review')
     output = args.output_root or prefix.with_name(prefix.name + '-closeout')
     state_path = args.status
@@ -177,7 +199,7 @@ def project(args):
     index['latest_lane_closure_indexes']['FIRE'] = fire_ref
     index_ref = save(output / 'closure-index-native-bound.json', index)
     mnlaunch = read(prefix.with_name(prefix.name + '-M-N-launch.json'))
-    publaunch = read(prefix.with_name(prefix.name + '-PUBLIC-launch.json'))
+    publaunch = read(public_prefix.with_name(public_prefix.name + '-PUBLIC-launch.json'))
     launch_time = lambda launch: instant(launch.get('launched_at', launch['birth_utc']))
     start, pubstart = launch_time(mnlaunch), launch_time(publaunch)
     mnend = instant(read(mnroot.with_name(mnroot.name + '-owner-control') / 'owner-end.json')['ended_at'])
@@ -187,6 +209,17 @@ def project(args):
     original_compute = None
     recovery = None
     intermediate_prefixes = getattr(args, 'interrupted_prefix', None) or []
+    failed_publics = []
+    for prior_prefix in getattr(args, 'interrupted_public_prefix', None) or []:
+        prior_public = prior_prefix.with_name(prior_prefix.name+'-PUBLIC')
+        prior_input = checked(read(prior_public/'owner-input-ref.json'))
+        assert prior_input['M_N_result_ref'] == outer['M_N_result_ref']
+        assert prior_input['Root_batch_review_authority_ref'] == authority_ref
+        end_ref = reference(prior_public.with_name(prior_public.name+'-owner-control')/'owner-end.json')
+        failure = checked(end_ref)
+        assert failure['status'] == 'STOP'
+        failed_publics.append(dict(end_ref=end_ref, owner_seconds=failure['wall_seconds'],
+            launch_ref=reference(prior_prefix.with_name(prior_prefix.name+'-PUBLIC-launch.json'))))
     assert not intermediate_prefixes or original_prefix
     if original_prefix:
         assert outer.get('stage') == 'resume_saved_batch'
@@ -295,6 +328,9 @@ def project(args):
     if original_prefix:
         telemetry_roots.insert(0, original_prefix.parent/('resource-batch'+batch))
         telemetry_roots[1:1] = [p.parent/('resource-batch'+batch) for p in intermediate_prefixes]
+    if public_prefix != prefix:
+        telemetry_roots.append(public_prefix.parent/('resource-batch'+batch))
+    telemetry_roots = list(dict.fromkeys(telemetry_roots))
     samples = [json.loads(line) for folder in telemetry_roots
         for line in (folder/'samples.jsonl').read_bytes().splitlines() if line.strip()]
     samples = [row for row in samples if start <= instant(row['utc']) <= end]
@@ -306,6 +342,7 @@ def project(args):
         assert (other['logical_processors'], other['total_memory_bytes']) == (meta['logical_processors'], meta['total_memory_bytes'])
     workers = [row for row in peaks if row['role'] == 'python_worker' and instant(row['birth_utc']) >= start]
     owner_ids = {mnlaunch['pid'], publaunch['pid']}
+    owner_ids.update(checked(row['launch_ref'])['pid'] for row in failed_publics)
     if original_prefix:
         owner_ids.add(original_launch['pid'])
         owner_ids.update(read(p.with_name(p.name+'-M-N-launch.json'))['pid'] for p in intermediate_prefixes)
@@ -317,6 +354,8 @@ def project(args):
     if original_compute:
         event_paths.insert(0, original_compute/'resource-dispatch-events.jsonl')
         event_paths[1:1] = [p.with_name(p.name+'-M-N')/'stage-output/resource-dispatch-events.jsonl' for p in intermediate_prefixes]
+    missing_event_paths = [str(path) for path in event_paths if not path.exists()]
+    event_paths = [path for path in event_paths if path.exists()]
     events = [json.loads(line) for path in event_paths for line in path.read_bytes().splitlines() if line.strip()]
     dispatch_available = [row['available_bytes'] for row in events if row.get('available_bytes') is not None]
     minimum_available = min([available, *dispatch_available])
@@ -328,6 +367,8 @@ def project(args):
         connections['failed_original_owner'] = dict(available=False,connections=None,
             scope='No final connection receipt at archive STOP; not assumed zero.')
     connections['sum_not_simultaneous'] = sum(row['connections'] for row in connections.values() if row['connections'] is not None)
+    connections['all_parent_instances_counted'] = recovery is None and not failed_publics
+    connections['failed_PUBLIC_owner_refs'] = failed_publics
     connections['scope'] = 'Listed parent instances only; independent worker connections excluded; not simultaneous sockets. Resource owner peaks cover M/N and PUBLIC owners only.'
     full_samples = [row for row in samples if not row.get('final_partial_interval')]
     assert full_samples, 'No complete resource sample'
@@ -363,6 +404,7 @@ def project(args):
         samples_ref=reference(telemetry/'samples.jsonl'), process_peaks_ref=reference(telemetry/'end.json'),
         all_sampling_refs=[dict(samples_ref=reference(folder/'samples.jsonl'),end_ref=reference(folder/'end.json')) for folder in telemetry_roots],
         dispatch_event_refs=[reference(path) for path in event_paths],
+        missing_dispatch_event_paths=missing_event_paths,
         limitations='2s memory/CPU/TCP,5s process,15s database samples; working sets may share memory. Configured ceiling is not sampled active workers; this is a production measurement, not paired A/B.')
     resource_ref = save(output/'resource-summary.json', resources)
     if original_compute:
@@ -372,6 +414,7 @@ def project(args):
         outer['M_workload_ref'] = save(output/'original-M-workload.json', work)
     else:
         work = checked(outer['M_workload_ref'])
+    normalized = workload_columns(cells, work, seconds)
     baseline = state['resources']['baseline_comparison_ref']
     if args.baseline_report:
         old = read(args.baseline_report)
@@ -402,7 +445,7 @@ def project(args):
         Root_read_observations_ref=reference(reviewroot/'observations.json'),
         Root_full_sample_ref=reference(reviewroot/'full-review-read-receipt.json'),
         FIRE_closure_index_ref=fire_ref, closure_index_ref=index_ref, timing_ref=timing_ref,
-        seconds=seconds, M_normalization=outer['M_workload_ref'], resource_ref=resource_ref,
+        seconds=seconds, M_normalization=outer['M_workload_ref'], workload_normalization=normalized, resource_ref=resource_ref,
         baseline_comparison_ref=baseline, prior_status_ref=prior,
         UTC=end.isoformat(), projection_entry_ref=reference(__file__),
         limitations='Actual original PUBLIC/archive/native checks and Root review; not a3/6 or parallel-N speed claim.')
@@ -412,6 +455,8 @@ def project(args):
         milestone['classified_zero_stops_ref'] = reference(args.zero_stops)
     if recovery:
         milestone['recovery'] = recovery
+    if failed_publics:
+        milestone['interrupted_PUBLIC_attempts'] = failed_publics
     save(output/'milestone.json', milestone)
     save(args.report, milestone)
     state.update(closure_index_ref=index_ref, research_state='FIRE_Source'+str(native['source_version'])+'_batch'+batch+'_closed',
@@ -425,9 +470,11 @@ def project(args):
         state['blocked_repairability']['FIRE']['repairable'] += len(blocked)
         state['blocked_repairability']['FIRE']['latest_evidence_report'] = report_relative
     state.pop('current_incident_ref', None)
+    state.pop('current_incident_report', None)
     state['round13']['next_action'] = 'Continue prepared FIRE batches; cumulative check at lane end.'
     state['failure_counts'] = dict(current_batch=dict(scope='FIRE'+batch+' production',
-        execution_failures=execution_failures, STOP_cells=len(computed['failures']), successful_N=count), details=report_relative)
+        execution_failures=execution_failures, STOP_cells=len(computed['failures']), successful_N=count,
+        pipeline_owner_STOPs=(1+len(intermediate_prefixes) if recovery else 0)+len(failed_publics)), details=report_relative)
     state['last_batch'] = dict(id='FIRE-'+batch, cells=args.planned, closed=count, blocked=len(computed['failures']),
         seconds={key:round(value,3) for key,value in seconds.items()},
         M_workload=dict(new_NI=work['newly_computed_NI'],requested_NI=work['distinct_requested_NI'],
@@ -447,6 +494,7 @@ def project(args):
         dispatch_memory_margin_bytes=resources['dispatch_memory_margin_bytes'],
         TCP_peak=resources['system_TCP_peak'],mysql_peak_system=resources['system_mysql_established_peak'],
         mysql_peak_owner=resources['owner_tree_mysql_established_peak'],parent_connections=connections['sum_not_simultaneous'],
+        parent_connections_complete=connections['all_parent_instances_counted'],
         ref=resource_ref,baseline_comparison_ref=baseline)
     assert state['confirmed']+state['remaining'] == 3840
     assert sum(state['remaining_workload'][key] for key in ('requires_new_M','evidence_blocked','NAS_recoverable')) == state['remaining']
@@ -457,10 +505,12 @@ def project(args):
     csv_exists = csv_path.exists()
     fields = ['batch','cells','closed','blocked','preparation_seconds','M_seconds','N_seconds',
         'PUBLIC_seconds','closure_seconds','whole_seconds','recovery_seconds','M_workers','N_workers',
-        'worker_peak_bytes','min_available_bytes','CPU_mean_pct','global_closed','remaining']
+        'worker_peak_bytes','min_available_bytes','CPU_mean_pct','global_closed','remaining', *WORKLOAD_FIELDS]
     if csv_exists:
         with csv_path.open(encoding='utf8',newline='') as stream:
-            old_csv = list(csv.DictReader(stream))
+            reader = csv.DictReader(stream)
+            assert reader.fieldnames == fields, 'Migrate the preserved timing CSV header before appending'
+            old_csv = list(reader)
         assert not any(row['batch'] == 'FIRE-'+batch for row in old_csv), 'Batch already in timing CSV'
     state_path.write_bytes(data)
     with csv_path.open('a',encoding='utf8',newline='') as stream:
@@ -470,12 +520,12 @@ def project(args):
         writer.writerow(['FIRE-'+batch,args.planned,count,len(computed['failures']),seconds['preparation'],
             seconds['M'],seconds['N'],seconds['PUBLIC'],seconds['closure'],seconds['whole_batch'],seconds.get('recovery_owner',''),
             configured_workers,resources['N_workers'],worker_peak,minimum_available,resources['cpu_mean_pct'],
-            state['confirmed'],state['remaining']])
+            state['confirmed'],state['remaining'], *[normalized[key] for key in WORKLOAD_FIELDS]])
     if args.milestone:
         with args.readme.open('a',encoding='utf8') as output_stream:
             output_stream.write('\n'+milestone['UTC'][:10]+' FIRE'+batch+'：'+str(count)+'格描述性闭合，累计'+str(state['confirmed'])+'/3840；阶段、NI工作量与资源原件见 '+args.report.name+'；0科学晋升。\n')
     print(json.dumps(dict(closed=state['confirmed'],remaining=state['remaining'],seconds=seconds,
-        worker_peak_GiB=worker_peak/2**30,min_available_GiB=available/2**30,
+        worker_peak_GiB=worker_peak/2**30,min_available_GiB=minimum_available/2**30,
         cpu_mean_pct=resources['cpu_mean_pct'],workers=resources['max_sampled_concurrent_workers'],
         parent_connections=connections['sum_not_simultaneous'],status_bytes=len(data)),ensure_ascii=False))
 
@@ -492,6 +542,8 @@ if __name__ == '__main__':
     parser.add_argument('--prior-incident',type=Path)
     parser.add_argument('--original-prefix',type=Path,help='Original failed owner prefix for a verified saved-tail recovery; never reset its clock')
     parser.add_argument('--interrupted-prefix',type=Path,action='append',help='Additional failed saved-tail owner, retained in time and resource evidence')
+    parser.add_argument('--public-prefix',type=Path,help='Fresh PUBLIC owner prefix after a preserved STOP; M/N and Root signature stay at --prefix')
+    parser.add_argument('--interrupted-public-prefix',type=Path,action='append',help='Failed PUBLIC attempt bound to the same saved M/N and Root authority')
     parser.add_argument('--zero-stops',type=Path,help='Pinned original zero-target classification and prior-intake proof')
     parser.add_argument('--milestone',action='store_true',help='Append README only for a milestone or incident')
     project(parser.parse_args())

@@ -48,3 +48,13 @@ def test_bad_classification_cannot_change_counts(tmp_path,change):
     else:proof['classifications']*=2
     path=tmp_path/'proof.json';save(path,proof)
     with pytest.raises(AssertionError):classified_zero_stops(path,failures,state,set())
+def test_workload_rates_include_cached_read_work_and_keep_new_rate_unknown():
+    from project_native_fire_closeout import workload_columns
+    row = workload_columns([{'cohort': 'cash_start_2026'}],
+        dict(logical_requested_NI_days=100, newly_computed_NI_days=0,
+             newly_computed_NI=0, cells=[{'sessions': 20}]), {'M': 50., 'N': 10.})
+    assert row['M_seconds_per_NI_day'] == .5
+    assert row['N_seconds_per_NI_day'] == .1
+    assert row['M_seconds_per_new_NI_day'] is None
+    assert row['trading_days'] == '20'
+

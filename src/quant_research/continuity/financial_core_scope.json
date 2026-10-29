@@ -163,6 +163,7 @@
     "continuity/models/period_fire_fifo.py",
     "continuity/models/period_fire_fixture.py",
     "continuity/models/period_fire_parallel.py",
+    "continuity/models/period_fire_pipeline.py",
     "continuity/owner_lock.py",
     "continuity/process_guard.py",
     "continuity/resource_control.py"

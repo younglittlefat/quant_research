@@ -225,7 +225,7 @@ def validate_pipeline_admission(q, admission):
     import ast
     assert admission['author']=='/root' and admission['status']=='passed'
     assert q['mode'] in ('technical','resume_saved_batch','publish_close','prepare_contract',
-                         'prepare_compute','runtime_binding_chain')
+                         'prepare_compute','runtime_binding_chain','refresh_representative')
     assert os.environ.get('QUANT_RESEARCH_OWNER_PID')==str(os.getpid())
     assert os.environ.get('QUANT_RESEARCH_OWNER_LOCK')==str(nas_output(q['owner_lock_path']).resolve())
     assert admission['Root_entry_ref']==reference(__file__)
@@ -345,7 +345,7 @@ def context(root, q, function, request):
     import importlib
     module_name = q.get('stage_module', 'quant_research.continuity.models.period_fire')
     assert module_name in {f'quant_research.continuity.models.{name}' for name in (
-        'period_fire', 'period_fire_runtime', 'period_fire_batch', 'period_fire_family')}
+        'period_fire', 'period_fire_runtime', 'period_fire_batch', 'period_fire_family', 'period_fire_pipeline')}
     model = importlib.import_module(module_name)
     assert q['stage_module_ref'] == reference(model.__file__)
     request = {**deepcopy(request), 'actual_owner_PID':os.getpid()}
@@ -745,7 +745,7 @@ def main(path):
     else:
         assert q['purpose']=='production'
         assert q['mode'] in ('technical','runtime_binding_chain','family_binding_chain','prepare_compute','publish_close','prepare_contract',
-                             'prepare_family','install_family','resume_saved_batch')
+                             'prepare_family','install_family','resume_saved_batch','refresh_representative')
         validate_production_admission(q)
     assert not root.exists()
     root.mkdir(parents=True)
@@ -761,7 +761,7 @@ def main(path):
                 validate_saved_delivery='validate_saved_delivery', install_runtime_binding='install_runtime_binding',
                 prepare_pool='prepare_pool', compute_batch='compute_batch', publish_batch='publish_batch',
                 verify_closed_batch='verify_closed_batch', prepare_family='prepare_family', install_family='install_family',
-                resume_saved_batch='resume_saved_batch')
+                resume_saved_batch='resume_saved_batch', refresh_representative='refresh_representative')
             assert q['mode'] in functions or q['mode'] in ('runtime_binding_chain','family_binding_chain','prepare_compute','publish_close')
             if q['purpose']=='production':
                 store,ledger,patches=production_backend(q)
