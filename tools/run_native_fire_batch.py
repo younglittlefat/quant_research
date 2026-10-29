@@ -695,7 +695,13 @@ def run_publish_close(root,q,store,ledger,patches):
     with ExitStack() as stack:
         for module,name,replacement in patches:
             stack.enter_context(patch.object(module,name,replacement))
-        if q['purpose']=='engineering_fixture':
+        private_delivery_binding = False
+        if q['purpose']=='engineering_fixture' and 'fixture_delivery_scope' in q['dependencies']:
+            scope_context = StageContext(dict(purpose=q['purpose'],parameters=q['parameters'],
+                dependencies=q['dependencies']), {}, dict(module_ref=q['candidate_stage_ref']))
+            private_delivery_binding = scope_context.function('fixture_delivery_scope')(
+                scope_context, store.body['provider_execution_ref'])
+        if q['purpose']=='engineering_fixture' and not private_delivery_binding:
             # Saved tails can retain their old binding after a technical
             # continuation. Every gate and delivery writer is explicitly
             # relocated before the original downstream APIs are called.

@@ -29,8 +29,15 @@ class ReadOnlyInput:
         yield self
 
 
+def session_body(root, run_id='saved-fixture'):
+    clock = root/'original-task-clock.jsonl'
+    clock.write_bytes(b'')
+    return dict(lane='adaptive_etf_rotation', run_id=run_id, comparisons=[], deliveries=[],
+                timing_path=str(clock))
+
+
 def store(root):
-    body = dict(lane='adaptive_etf_rotation', run_id='saved-fixture', comparisons=[], deliveries=[])
+    body = session_body(root.parent)
     return fixture.NASFixtureStore(root, body, canonical_hash(body), production=ReadOnlyInput())
 
 
@@ -180,7 +187,7 @@ def test_original_ledger_save_and_downstream_reads_use_only_seeded_NAS_fixture(t
         def resolve(self, digest):
             raise EvidenceError('central_storage', 'object is not registered')
 
-    body = dict(lane='adaptive_etf_rotation', run_id='saved-fixture', comparisons=[], deliveries=[])
+    body = session_body(tmp_path)
     isolated = fixture.NASFixtureStore(tmp_path/'catalog', body, canonical_hash(body),
                                        production=Production())
     state = dict(lane=body['lane'], counter=0)
@@ -208,7 +215,7 @@ def test_original_ledger_save_and_downstream_reads_use_only_seeded_NAS_fixture(t
     assert isolated.resolve(ref['sha256']).read_bytes() == source.read_bytes()
     assert isolated.resolve(ref['sha256']).is_relative_to(isolated.fixture_output_root)
     revision = isolated.put('research_session', body['lane']+'/'+body['run_id'],
-                            {**body, 'deliveries': [{'fixture_ledger_head': head}]},
+                            {**isolated.body, 'deliveries': [{'fixture_ledger_head': head}]},
                             expected=isolated.revision)
     assert isolated.get('research_session', body['lane']+'/'+body['run_id'])[1] == revision
     with pytest.raises(AssertionError, match='unavailable to fixtures'):
@@ -237,7 +244,7 @@ def test_previous_completed_session_is_readonly_and_fixture_resume_preserves_row
             reads.append((kind, key, revision))
             return {'status': 'completed'}, 'historical-revision'
     production = Production()
-    body = dict(lane='adaptive_etf_rotation', run_id='active', comparisons=[], deliveries=[])
+    body = session_body(tmp_path, run_id='active')
     isolated = fixture.NASFixtureStore(tmp_path/'catalog', body, canonical_hash(body), production=production)
     state = dict(lane=body['lane'])
     event = dict(sequence=1, previous=None, changes=[dict(path=[], value=state)])

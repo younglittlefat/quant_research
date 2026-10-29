@@ -160,6 +160,7 @@
     "continuity/models/__init__.py",
     "continuity/models/period_archive.py",
     "continuity/models/period_fire_fifo.py",
+    "continuity/models/period_fire_fixture.py",
     "continuity/models/period_fire_parallel.py",
     "continuity/owner_lock.py",
     "continuity/process_guard.py",
