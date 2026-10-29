@@ -1,5 +1,9 @@
 # Quant Research 工作契约
 
+## 2026-10-29 用户要求：后台任务不得弹窗
+
+后台研究任务不允许弹出或闪现终端。主计算使用 `tools/start_native_owner.ps1`，资源采样使用 `tools/start_native_resource.ps1`，其他计划任务统一使用 `tools/start_hidden_task.ps1`；不要直接以 `pwsh.exe`／`cmd.exe` 注册交互式计划任务，也不要只依赖 `-WindowStyle Hidden`。无窗口入口已通过隔离模拟验证；用法、日志和停止语义见 [后台任务无窗口启动](docs/background-no-window.md)。
+
 ## 2026-10-29 最新活动 goal：金融核心与管道分离
 
 本条优先于下文旧资源/验收流程，原文及旧文件已保全于 NAS `tests/round13/FIRE-saved-tail-20261029/pipeline-authorization-20261029/`，详见 Round13 第44节。M上限5、N两路；每次派发须满足当前可用内存减一个worker峰值后仍≥总内存20%；低于15%暂停、回到20%恢复，只控制派发、不终止worker。金融38、经济/科学规则、门槛定义、数据来源/PIT及“查什么/门槛多少”的检查属于金融核心；管道身份分离须一次原技术续接。随后管道变更以固定金样批次全部账表/数值exact及前后计时验收，不增Source、不重复私有全链/三对A/B。金融核心仍走原路径。

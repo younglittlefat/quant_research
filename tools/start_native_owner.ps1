@@ -22,19 +22,15 @@ function Quote([string]$Value){
     if($Value.Contains('"') -or $Value.Contains("`n") -or $Value.Contains("`r")){throw 'Invalid quoted launch argument'}
     '"'+$Value+'"'
 }
-function StartTask([string]$Name,[string]$Exe,[string]$Arguments,[string]$Workspace){
-    $action=New-ScheduledTaskAction -Execute $Exe -Argument $Arguments -WorkingDirectory $Workspace
-    $principal=New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
-    $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-    Register-ScheduledTask -TaskName $Name -Action $action -Principal $principal -Settings $settings -Description 'On-demand quant research owner; NAS evidence; no automatic retry.'|Out-Null
-    Start-ScheduledTask -TaskName $Name
+function StartTask([string]$Name,[string]$Exe,[string[]]$Arguments,[string]$Workspace,[string]$Control,$RunnerRef,[string]$Pythonw){
+    & (Join-Path $Workspace 'tools/start_hidden_task.ps1') -TaskName $Name -Executable $Exe -ArgumentList $Arguments -WorkingDirectory $Workspace -ControlRoot $Control -RunnerPath $RunnerRef.path -RunnerSha256 $RunnerRef.sha256 -Pythonw $Pythonw -Description 'On-demand quant research owner; NAS evidence; no automatic retry.' | Out-Null
 }
 
 if($PSCmdlet.ParameterSetName -eq 'Execute'){
     if((Ref $ExecuteManifest).sha256 -ne $ManifestSha256){throw 'Frozen launch manifest changed'}
     $m=Get-Content -LiteralPath $ExecuteManifest -Raw|ConvertFrom-Json -AsHashtable -DateKind String
     try{
-        foreach($key in @('request_ref','entry_ref','owner_ref','python_ref','launcher_ref')){CheckRef $m[$key]}
+        foreach($key in @('request_ref','entry_ref','owner_ref','python_ref','pythonw_ref','launcher_ref','hidden_runner_ref')){CheckRef $m[$key]}
         if([IO.Path]::GetFullPath($PSCommandPath) -ne $m.launcher_ref.path){throw 'Unexpected launch carrier'}
         Set-Location -LiteralPath $m.workspace
         foreach($key in $m.environment.Keys){[Environment]::SetEnvironmentVariable($key,$m.environment[$key],'Process')}
@@ -63,12 +59,16 @@ if((Test-Path -LiteralPath $control) -or (Test-Path -LiteralPath ($output+'-laun
 New-Item -ItemType Directory -Path $control|Out-Null
 $copy=Join-Path $control 'executed-launcher.ps1'
 Copy-Item -LiteralPath $PSCommandPath -Destination $copy
+$runner=Join-Path $control 'hidden-task-runner.py'
+Copy-Item -LiteralPath (Join-Path $workspace 'tools/hidden_task_runner.py') -Destination $runner
+$runnerRef=Ref $runner
+$pythonw='D:/miniconda3/envs/backtesting/pythonw.exe'
 $name='QuantResearch-Owner-'+[Guid]::NewGuid().ToString('N')
 $exe=(Get-Process -Id $PID).Path
 $environment=[ordered]@{PYTHONPATH=(Join-Path $workspace 'src')+';'+(Join-Path $workspace 'tools');PYTHONDONTWRITEBYTECODE='1';PYTHONIOENCODING='utf-8';PYTHONHASHSEED='20261020';OMP_NUM_THREADS='1';OPENBLAS_NUM_THREADS='1';MKL_NUM_THREADS='1';NUMEXPR_NUM_THREADS='1';BT_ARCHIVE_ROOT='\\fnos\backtesting_archive'}
-$manifest=[ordered]@{schema='native_scheduled_owner_launch_v1';task_name=$name;workspace=$workspace;output_root=$output;control_root=$control;launch_path=$output+'-launch.json';request_ref=$inputRef;entry_ref=(Ref (Join-Path $workspace ('tools/'+$Entry)));owner_ref=(Ref (Join-Path $workspace 'tools/run_native_owner.py'));python_ref=(Ref 'D:/miniconda3/envs/backtesting/python.exe');launcher_ref=(Ref $copy);environment=$environment;created_at=[DateTimeOffset]::UtcNow.ToString('o');automatic_retry=$false}
+$manifest=[ordered]@{schema='native_scheduled_owner_launch_v1';task_name=$name;workspace=$workspace;output_root=$output;control_root=$control;launch_path=$output+'-launch.json';request_ref=$inputRef;entry_ref=(Ref (Join-Path $workspace ('tools/'+$Entry)));owner_ref=(Ref (Join-Path $workspace 'tools/run_native_owner.py'));python_ref=(Ref 'D:/miniconda3/envs/backtesting/python.exe');pythonw_ref=(Ref $pythonw);launcher_ref=(Ref $copy);hidden_runner_ref=$runnerRef;environment=$environment;created_at=[DateTimeOffset]::UtcNow.ToString('o');automatic_retry=$false}
 $manifestPath=Join-Path $control 'manifest.json'
 Save $manifestPath $manifest
-$arguments='-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -File '+(Quote $copy)+' -ExecuteManifest '+(Quote $manifestPath)+' -ManifestSha256 '+(Ref $manifestPath).sha256
-StartTask $name $exe $arguments $workspace
+$arguments=@('-NoLogo','-NoProfile','-NonInteractive','-WindowStyle','Hidden','-File',$copy,'-ExecuteManifest',$manifestPath,'-ManifestSha256',(Ref $manifestPath).sha256)
+StartTask $name $exe $arguments $workspace $control $runnerRef $pythonw
 [ordered]@{task_name=$name;manifest_ref=(Ref $manifestPath);launch_path=$manifest.launch_path;status='scheduled; verify owner receipt before assuming execution'}|ConvertTo-Json -Depth 6
