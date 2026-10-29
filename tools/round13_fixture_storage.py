@@ -233,6 +233,25 @@ class NASFixtureStore(CentralStore):
             check(file_hash(original_timing) == file_hash(destination), 'fixture clock copy differs')
             self.body['timing_path'] = str(destination)
         self.body['report_directory'] = str(root/'reports'/body['run_id'])
+        # Original session.resume writes these locations too. Bind them before
+        # the first checkpoint, so its unchanged-body gate compares two views
+        # of the same isolated session, not production versus fixture paths.
+        original_history = deepcopy(self.body.get('history_ref'))
+        original_runtime = deepcopy(self.body.get('runtime_location'))
+        if original_history:
+            source_history = Path(original_history['path'])
+            check(file_hash(source_history) == original_history['sha256'],
+                  'fixture history source differs')
+            history = root/'session'/source_history.name
+            history.parent.mkdir(parents=True, exist_ok=True)
+            check(not history.exists(), 'fixture history destination exists')
+            shutil.copyfile(source_history, history)
+            check(file_hash(history) == original_history['sha256'],
+                  'fixture history copy differs')
+            self.body['history_ref'] = {**original_history, 'path': str(history)}
+        if original_runtime:
+            self.body['runtime_location'] = {
+                **original_runtime, 'workspace': str(root/'output-workspace')}
         check(Path(self.body['timing_path']).resolve().is_relative_to(root)
               and Path(self.body['report_directory']).resolve().is_relative_to(root),
               'all mutable fixture task outputs must stay inside its NAS root')
@@ -241,11 +260,14 @@ class NASFixtureStore(CentralStore):
             schema='round13_structural_fixture_output_binding_v1', original_session_revision=revision,
             fixture_session_revision=self.revision, original_timing_path=str(original_timing),
             fixture_timing_path=self.body['timing_path'], fixture_report_root=self.body['report_directory'],
+            original_history_ref=original_history, fixture_history_ref=self.body.get('history_ref'),
+            original_runtime_location=original_runtime,
+            fixture_runtime_location=self.body.get('runtime_location'),
             production_paths_read_only=True), ensure_ascii=False, indent=2), encoding='utf-8')
         self.business_write_barriers = []
         self._objects = {}
         self.projection_path = root/'session/session.json'
-        self.projection_path.parent.mkdir(parents=True)
+        self.projection_path.parent.mkdir(parents=True, exist_ok=True)
         self.projection_path.write_text(json.dumps(dict(record=self.body, revision=self.revision),
             ensure_ascii=False, allow_nan=False), encoding='utf-8')
 

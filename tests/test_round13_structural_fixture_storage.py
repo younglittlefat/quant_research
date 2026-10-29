@@ -34,6 +34,48 @@ def store(root):
     return fixture.NASFixtureStore(root, body, canonical_hash(body), production=ReadOnlyInput())
 
 
+def test_session_resume_locations_are_private_before_first_checkpoint(tmp_path):
+    from copy import deepcopy
+    from quant_research.continuity.session import reference
+    history = tmp_path/'source-history.json'
+    history.write_bytes(b'{"frozen":true,"financial_value":12.5}')
+    clock = tmp_path/'source-clock.jsonl'
+    clock.write_bytes(b'{"original":true}\n')
+    body = dict(lane='bank_fire_cashflow', run_id='saved-fixture',
+        comparisons=[{'original': 'unchanged'}], deliveries=[],
+        timing_path=str(clock), history_ref=reference(history),
+        runtime_location={'source_root': 'frozen-source', 'workspace': 'production'},
+        report_directory='production-reports')
+    original = deepcopy(body)
+    isolated = fixture.NASFixtureStore(tmp_path/'catalog', body, canonical_hash(body),
+        production=ReadOnlyInput())
+    private = isolated.body
+    assert body == original
+    assert Path(private['history_ref']['path']).is_relative_to(isolated.fixture_output_root)
+    assert Path(private['runtime_location']['workspace']).is_relative_to(isolated.fixture_output_root)
+    assert private['runtime_location']['source_root'] == body['runtime_location']['source_root']
+    assert private['history_ref']['sha256'] == body['history_ref']['sha256']
+    assert Path(private['history_ref']['path']).read_bytes() == history.read_bytes()
+    assert private['comparisons'] == body['comparisons']
+    assert private['deliveries'] == body['deliveries']
+    assert json.loads(isolated.projection_path.read_bytes())['revision'] == canonical_hash(private)
+    resumed = fixture.NASFixtureStore.resume(isolated.fixture_output_root, production=ReadOnlyInput())
+    assert resumed.body == private and resumed.revision == isolated.revision
+
+
+def test_fixture_checks_history_sha_before_rebinding(tmp_path):
+    clock = tmp_path/'clock.jsonl'
+    clock.write_bytes(b'')
+    history = tmp_path/'history.json'
+    history.write_bytes(b'{"altered":true}')
+    body = dict(lane='bank_fire_cashflow', run_id='saved-fixture',
+        timing_path=str(clock), history_ref={'path':str(history), 'sha256':'0'*64})
+    with pytest.raises(EvidenceError, match='history source differs'):
+        fixture.NASFixtureStore(tmp_path/'catalog', body, canonical_hash(body),
+            production=ReadOnlyInput())
+    assert not (tmp_path/'catalog/session/session.json').exists()
+
+
 def test_CAS_archive_and_projection_only_touch_independent_NAS_fixture(tmp_path):
     isolated = store(tmp_path/'catalog')
     source = tmp_path/'source.json'
