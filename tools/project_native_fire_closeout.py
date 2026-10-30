@@ -274,7 +274,7 @@ def workload_columns(cells, work, seconds):
 
 def project(args):
     prefix = args.prefix
-    batch = prefix.name.removeprefix('batch')
+    batch = getattr(args, 'batch_id', None) or prefix.name.removeprefix('batch')
     root = prefix.parent
     mnroot = prefix.with_name(prefix.name + '-M-N')
     public_prefix = getattr(args, 'public_prefix', None) or prefix
@@ -365,6 +365,45 @@ def project(args):
     start, pubstart = launch_time(mnlaunch), launch_time(publaunch)
     mnend = instant(read(mnroot.with_name(mnroot.name + '-owner-control') / 'owner-end.json')['ended_at'])
     end = instant(public_end['ended_at'])
+    preparation_lineage_path = getattr(args, 'preparation_recovery_ref', None)
+    preparation_recovery = None
+    preparation_original_prefix = None
+    if preparation_lineage_path:
+        lineage = checked(reference(preparation_lineage_path))
+        assert lineage['schema'] == 'Root_FIRE_saved_preparation_recovery_lineage_v1'
+        assert lineage['author'] == '/root' and lineage['resumed_prefix'] == str(prefix)
+        assert lineage['initial_M_executions'] == 0 and lineage['Source_Pure_repeated'] is False
+        assert lineage['financial_results_changed'] is False
+        preparation_original_prefix = Path(lineage['original_prefix'])
+        preparation_original_root = preparation_original_prefix.with_name(preparation_original_prefix.name+'-M-N')
+        assert not (preparation_original_root/'compute_batch').exists()
+        original_failure = checked(lineage['original_STOP_ref'])
+        original_preparation_end = checked(lineage['original_owner_end_ref'])
+        assert original_preparation_end['status'] == 'STOP'
+        assert 'finish existing comparison observations before extending provider authorization' in original_failure['error']
+        administrative = checked(lineage['binding_recovery_result_ref'])
+        administrative_end = checked(lineage['binding_recovery_owner_end_ref'])
+        assert administrative['status'] == 'passed_original_blocked_observation_and_saved_binding_tail'
+        assert administrative_end['status'] == 'completed'
+        assert administrative['financial_calls'] == administrative['formal_closed'] == 0
+        assert outer['preparation_ref'] == administrative['retained_preparation_ref'] == lineage['recovered_preparation_ref']
+        retained_clock = read(mnroot/'retained-preparation.json')
+        assert retained_clock['preparation_ref'] == outer['preparation_ref']
+        assert retained_clock['status'] == 'passed' and retained_clock['Source_Pure_repeated'] is False
+        saved = checked(outer['preparation_ref'])
+        assert saved['contract_ref'] == outer['contract_ref'] and saved['financial_calls'] == saved['Source_changes'] == 0
+        assert {row['item'] for row in saved['cells']} == {row['item'] for row in original_computed['records']}
+        original_preparation_launch = checked(lineage['original_launch_ref'])
+        start = launch_time(original_preparation_launch)
+        preparation_recovery = dict(lineage_ref=reference(preparation_lineage_path),
+            original_launch_ref=lineage['original_launch_ref'], original_owner_end_ref=lineage['original_owner_end_ref'],
+            administrative_result_ref=lineage['binding_recovery_result_ref'],
+            administrative_owner_end_ref=lineage['binding_recovery_owner_end_ref'],
+            original_owner_seconds=original_preparation_end['wall_seconds'],
+            administrative_owner_seconds=administrative_end['wall_seconds'],
+            stopped_to_resumed_wait_seconds=(launch_time(mnlaunch)-instant(original_preparation_end['ended_at'])).total_seconds()-administrative_end['wall_seconds'],
+            financial_calls_before_resumed_M=0, original_Source_Pure_repeated=False)
+        assert preparation_recovery['stopped_to_resumed_wait_seconds'] >= 0
     compute = Path(outer['M_N_result_ref']['path']).parent
     original_prefix = getattr(args, 'original_prefix', None)
     original_compute = None
@@ -448,6 +487,11 @@ def project(args):
         for phase in ('prepare_family', 'install_family'):
             preparation_parts[phase] = read(mnroot/phase/'phase-clock.json')['wall_seconds']
         preparation_parts['retained_preparation_read'] = read(mnroot/'first-batch/retained-preparation.json')['wall_seconds']
+    elif preparation_recovery:
+        preparation_parts['original_contract'] = checked(lineage['original_contract_clock_ref'])['wall_seconds']
+        preparation_parts['original_failed_pool_profile'] = checked(lineage['original_pool_profile_clock_ref'])['wall_seconds']
+        preparation_parts['blocked_observation_and_saved_binding_tail_owner'] = administrative_end['wall_seconds']
+        preparation_parts['retained_preparation_read'] = retained_clock['wall_seconds']
     else:
         for phase in ('prepare_contract', 'prepare_pool'):
             preparation_parts[phase] = read(phase_root/phase/'phase-clock.json')['wall_seconds']
@@ -470,6 +514,10 @@ def project(args):
             recovery_wait=recovery['stopped_to_resume_seconds'],
             original_failed_owner=recovery['original_owner_seconds'],
             interrupted_saved_tail_owners=sum(row['owner_seconds'] for row in recovery['interrupted_saved_tails']))
+    if preparation_recovery:
+        seconds.update(original_failed_preparation_owner=preparation_recovery['original_owner_seconds'],
+            administrative_preparation_recovery_owner=preparation_recovery['administrative_owner_seconds'],
+            preparation_recovery_wait=preparation_recovery['stopped_to_resumed_wait_seconds'])
     previous_clock = checked(state['last_batch']['timing_ref'])
     previous_end = instant(previous_clock['start_time'])+timedelta(seconds=previous_clock['seconds']['whole_batch'])
     assert start >= previous_end
@@ -477,6 +525,7 @@ def project(args):
     timing_ref = save(output/'phase-clocks.json', dict(
         schema='native_FIRE_measured_phase_clocks_v1', seconds=seconds,
         preparation_parts=preparation_parts, recovery=recovery,
+        **(dict(preparation_recovery=preparation_recovery) if preparation_recovery else {}),
         preceding_batch_to_start_seconds=interbatch_gap,
         preceding_closure_to_this_closure_seconds=(end-previous_end).total_seconds(),
         start_time=start.isoformat(),
@@ -486,6 +535,8 @@ def project(args):
         scope='Production preparation owner start through PUBLIC completion; family admission included when applicable; wrapper/cache/packet residual unassigned.'))
     telemetry = getattr(args, 'resource_root', None) or root/('resource-batch'+batch)
     telemetry_roots = [telemetry]
+    if preparation_recovery:
+        telemetry_roots.insert(0, preparation_original_prefix.with_name(preparation_original_prefix.name+'-resource'))
     if original_prefix:
         telemetry_roots.insert(0, original_prefix.parent/('resource-batch'+batch))
         telemetry_roots[1:1] = [p.parent/('resource-batch'+batch) for p in intermediate_prefixes]
@@ -497,12 +548,39 @@ def project(args):
     samples = [row for row in samples if start <= instant(row['utc']) <= end]
     assert samples
     meta = read(telemetry/'metadata.json')
-    peaks = [row for folder in telemetry_roots for row in read(folder/'end.json')['process_peaks']]
+    sampling_refs = []
+    sampler_peaks = []
+    sampling_gaps = []
+    for folder in telemetry_roots:
+        sample_ref = reference(folder/'samples.jsonl')
+        if (folder/'end.json').exists():
+            end_ref = reference(folder/'end.json')
+            sampler_peaks.extend(checked(end_ref)['process_peaks'])
+            sampling_refs.append(dict(samples_ref=sample_ref, end_ref=end_ref))
+        else:
+            assert preparation_recovery and folder == preparation_original_prefix.with_name(preparation_original_prefix.name+'-resource')
+            explicit_path = preparation_original_prefix.with_name(preparation_original_prefix.name+'-original-resource-explicit-stop.json')
+            explicit_ref = reference(explicit_path)
+            explicit = checked(explicit_ref)
+            assert explicit['schema'] == 'Root_own_resource_task_explicit_stop_v1'
+            assert explicit['observed_state_after_stop'] == 'Ready' and explicit['samples_ref'] == sample_ref
+            preserved = [json.loads(line) for line in (folder/'samples.jsonl').read_bytes().splitlines() if line.strip()]
+            last_preserved = preserved[-1]
+            assert last_preserved['utc'] == explicit['last_sample_utc']
+            sampler_peaks.extend(last_preserved['process_peaks'])
+            sampling_refs.append(dict(samples_ref=sample_ref, end_ref=None, explicit_stop_ref=explicit_ref,
+                peak_source='Last actual cumulative sampled process_peaks; missing normal sampler end retained.'))
+            sampling_gaps.append(dict(resource_root=str(folder), normal_end_receipt_missing=True,
+                last_actual_sample_utc=last_preserved['utc'], explicit_stop_ref=explicit_ref,
+                scope='Only observed peaks through last saved sample; administrative recovery owner was not sampled.'))
+    peaks = sampler_peaks
     for folder in telemetry_roots:
         other = read(folder/'metadata.json')
         assert (other['logical_processors'], other['total_memory_bytes']) == (meta['logical_processors'], meta['total_memory_bytes'])
     workers = [row for row in peaks if row['role'] == 'python_worker' and instant(row['birth_utc']) >= start]
     owner_ids = {mnlaunch['pid'], publaunch['pid']}
+    if preparation_recovery:
+        owner_ids.add(original_preparation_launch['pid'])
     owner_ids.update(checked(row['launch_ref'])['pid'] for row in failed_publics)
     if original_prefix:
         owner_ids.add(original_launch['pid'])
@@ -527,8 +605,13 @@ def project(args):
     if recovery:
         connections['failed_original_owner'] = dict(available=False,connections=None,
             scope='No final connection receipt at archive STOP; not assumed zero.')
+    if preparation_recovery:
+        connections['failed_preparation_owner'] = dict(available=False, connections=None,
+            scope='No final parent connection counter at original failed preparation; not assumed zero.')
+        connections['administrative_preparation_recovery_owner'] = dict(available=False, connections=None,
+            scope='Original API maintenance owner used batch connections but was not counter-instrumented; not assumed zero.')
     connections['sum_not_simultaneous'] = sum(row['connections'] for row in connections.values() if row['connections'] is not None)
-    connections['all_parent_instances_counted'] = recovery is None and not failed_publics
+    connections['all_parent_instances_counted'] = recovery is None and not failed_publics and preparation_recovery is None
     connections['failed_PUBLIC_owner_refs'] = failed_publics
     connections['scope'] = 'Listed parent instances only; independent worker connections excluded; not simultaneous sockets. Resource owner peaks cover M/N and PUBLIC owners only.'
     full_samples = [row for row in samples if not row.get('final_partial_interval')]
@@ -563,7 +646,8 @@ def project(args):
         current_admitted_max_workers=ceiling, configured_M_workers=configured_workers,
         N_workers=2 if nclock.exists() else 1,
         samples_ref=reference(telemetry/'samples.jsonl'), process_peaks_ref=reference(telemetry/'end.json'),
-        all_sampling_refs=[dict(samples_ref=reference(folder/'samples.jsonl'),end_ref=reference(folder/'end.json')) for folder in telemetry_roots],
+        all_sampling_refs=sampling_refs,
+        **(dict(sampling_gaps=sampling_gaps) if sampling_gaps else {}),
         dispatch_event_refs=[reference(path) for path in event_paths],
         missing_dispatch_event_paths=missing_event_paths,
         limitations='2s memory/CPU/TCP,5s process,15s database samples; working sets may share memory. Configured ceiling is not sampled active workers; this is a production measurement, not paired A/B.')
@@ -612,6 +696,8 @@ def project(args):
         limitations='Actual original PUBLIC/archive/native checks and Root review; not a3/6 or parallel-N speed claim.')
     if selection:
         milestone['Root_N_quarantine_selection_ref'] = reference(selection_path)
+    if preparation_recovery:
+        milestone['preparation_recovery'] = preparation_recovery
     if args.prior_incident:
         milestone['prior_preparation_incident_ref'] = reference(args.prior_incident)
     if blocked:
@@ -639,7 +725,7 @@ def project(args):
     state['round13']['next_action'] = 'Continue prepared FIRE batches; cumulative check at lane end.'
     state['failure_counts'] = dict(current_batch=dict(scope='FIRE'+batch+' production',
         execution_failures=execution_failures, STOP_cells=len(computed['failures']), successful_N=count,
-        pipeline_owner_STOPs=(1+len(intermediate_prefixes) if recovery else 0)+len(failed_publics)), details=report_relative)
+        pipeline_owner_STOPs=(1+len(intermediate_prefixes) if recovery else 0)+len(failed_publics)+int(preparation_recovery is not None)), details=report_relative)
     state['last_batch'] = dict(id='FIRE-'+batch, cells=args.planned, closed=count, blocked=len(computed['failures']),
         seconds={key:round(value,3) for key,value in seconds.items()},
         M_workload=dict(new_NI=work['newly_computed_NI'],requested_NI=work['distinct_requested_NI'],
@@ -699,6 +785,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prefix',type=Path,required=True)
     parser.add_argument('--planned',type=int,required=True)
+    parser.add_argument('--batch-id', help='Logical batch ID retained across a preparation-only owner recovery')
+    parser.add_argument('--preparation-recovery-ref', type=Path, help='Pinned failed preparation, original blocked observation/binding tail, and retained Source/Pure lineage')
     parser.add_argument('--status',type=Path,default=Path('reports/native-period-status.json'))
     parser.add_argument('--report',type=Path,required=True)
     parser.add_argument('--baseline-report',type=Path,help='Completed same-size ordinary FIRE cash2025 batch for an explicitly unpaired timing comparison')
