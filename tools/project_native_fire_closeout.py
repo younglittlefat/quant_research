@@ -154,6 +154,103 @@ def classified_pipeline_stops(path, failures, state, closed_keys, public_ref):
     return rows
 
 
+def checked_review_selection(path, original_ref):
+    """Validate a Root quarantine; every retained computed record stays exact."""
+    proof = checked(reference(path))
+    assert proof['schema'] == 'Root_FIRE_saved_N_quarantine_selection_v1'
+    assert proof['author'] == '/root'
+    assert proof['original_M_N_result_ref'] == original_ref
+    assert proof['financial_replays'] == proof['production_SQL_writes'] == 0
+    original = checked(original_ref)
+    selected = checked(proof['selected_M_N_result_ref'])
+    excluded = proof['excluded_items']
+    assert excluded and len(excluded) == len(set(excluded))
+    assert set(excluded) < {row['item'] for row in original['records']}
+    retained = [row for row in original['records'] if row['item'] not in excluded]
+    failures = proof['Root_failure_rows']
+    assert {row['item'] for row in failures} == set(excluded)
+    assert selected['records'] == retained
+    assert selected['failures'] == original['failures'] + failures
+    assert {k:v for k,v in selected.items() if k not in ('records','failures')} == {
+        k:v for k,v in original.items() if k not in ('records','failures')}
+    for row in failures:
+        stop = checked(row['failure_ref'])
+        assert stop['schema'] == 'Root_original_N_unresolved_evidence_STOP_v1'
+        assert stop['author'] == '/root' and stop['stage'] == 'Root_N_evidence'
+        assert stop['financial_replays'] == stop['production_SQL_writes'] == 0
+        assert stop['automatic_retry'] is False and stop['successful_accounts_preserved'] is True
+        record = next(x for x in original['records'] if x['item'] == row['item'])
+        assert stop['original_record'] == record
+        number = checked(record['N_ref'])
+        assert number['status'] == 'passed_saved_original_ten_books_pending_economic_review'
+        roles = checked(number['numeric_payload_refs']['account-numbers.json'])
+        unresolved = {name for name,value in roles.items()
+            if value['machine_FIFO_tax_read']['status'] ==
+               'unresolved_positive_exchange_requires_separate_ancestry_read'}
+        assert set(stop['unresolved_roles']) == unresolved and unresolved
+        assert all(roles[name]['machine_FIFO_tax_read']['FIFO_certified'] is False
+            and roles[name]['machine_FIFO_tax_read']['pending_tax_lots_certified'] is False
+            for name in unresolved)
+        assert stop['original_N_unchanged'] is True and stop['formal_closed'] is False
+    return proof, selected
+
+
+def classified_source_stops(path, failures, state, closed_keys):
+    """Record an original source STOP as unresolved evidence, never raw-data absence."""
+    proof = checked(reference(path))
+    assert proof['schema'] == 'Root_FIRE_new_source_gate_blockers_v1'
+    assert proof['author'] == '/root' and proof['transferred_counts'] is False
+    assert proof['financial_calls'] == proof['production_SQL_writes'] == proof['formal_closed'] == 0
+    before = checked(proof['prior_state_ref'])
+    for key in ('closure_index_ref', 'lane_workloads', 'remaining_workload'):
+        assert before[key] == state[key], 'Classification was prepared against another frontier'
+    preflight = checked(proof['closed_input_preflight_ref'])
+    assert preflight['status'] == 'passed'
+    intake = checked(proof['prior_intake_ref'])
+    assert intake['financial_calls'] == intake['production_SQL_writes'] == 0
+    rows = [checked(ref) for ref in proof['classifications']]
+    assert len(rows) == len(failures) == len({row['cell_key'] for row in rows})
+    assert {row['item'] for row in rows} == {row['item'] for row in failures}
+    for row in rows:
+        assert row['schema'] in ('Root_FIRE_evidenced_source_gate_cell_block_v1', 'Root_FIRE_evidenced_N_scope_cell_block_v1')
+        assert row['author'] == '/root' and row['transferred_counts'] is False
+        failure = next(f for f in failures if f['item'] == row['item'])
+        assert row['failure_ref'] == failure['failure_ref']
+        original = checked(row['failure_ref'])
+        source_stop = row['schema'] == 'Root_FIRE_evidenced_source_gate_cell_block_v1'
+        if source_stop:
+            assert original['stage'] == 'FIRE_original_contract'
+            assert original['financial_calls'] == original['production_writes'] == 0
+            assert 'EvidenceError: source: missing original FIRE formation inputs' in original['error']
+            assert row['status'] == 'original_source_gate_retained_no_retry'
+        else:
+            assert original['schema'] == 'Root_original_N_unresolved_evidence_STOP_v1'
+            assert original['stage'] == 'Root_N_evidence' and original['author'] == '/root'
+            assert original['financial_replays'] == original['production_SQL_writes'] == 0
+            assert original['formal_closed'] is False and original['successful_accounts_preserved'] is True
+            assert row['status'] == 'original_N_unresolved_evidence_retained_no_retry'
+        assert row['financial_calls'] == row['production_SQL_writes'] == row['financial_rule_changes'] == 0
+        assert row['formal_closed'] is False and row['remaining_denominator_retained'] is True
+        assert row['raw_data_absence_proved'] is False
+        assert row['classification'] == 'evidence_blocked'
+        assert row['repairability'] == 'pending_classification'
+        assert row['cell_key'] not in closed_keys and row['item'] in preflight['selected_items']
+        matches = [v for v in intake['rows'] if v['cell_key'] == row['cell_key']]
+        assert len(matches) == 1 and matches[0]['item'] == row['item']
+        assert matches[0]['classification'] == 'requires_new_M'
+        assert matches[0]['candidate_id'] == row['candidate_id'] and matches[0]['cohort'] == row['cohort']
+        if source_stop:
+            contract = checked(row['contract_ref'])
+            assert any(v['item'] == row['item'] and v['failure_ref'] == row['failure_ref']
+                       for v in contract['failures'])
+            assert not any(v['item'] == row['item'] for v in contract['rows'])
+        else:
+            checked(row['review_selection_ref'])
+            checked_review_selection(row['review_selection_ref']['path'],
+                row['original_M_N_result_ref'])
+    return rows
+
+
 WORKLOAD_FIELDS = ['cohort', 'trading_days', 'new_NI', 'logical_NI_days', 'new_NI_days',
                    'M_seconds_per_NI_day', 'N_seconds_per_NI_day', 'M_seconds_per_new_NI_day']
 
@@ -201,7 +298,11 @@ def project(args):
     assert all(not row['already_in_prior_index'] for row in cells)
     assert native['prior_closure_index_ref'] == state['closure_index_ref']
     outer = read(mnroot / 'result.json')
-    computed = checked(outer['M_N_result_ref'])
+    original_computed = checked(outer['M_N_result_ref'])
+    selection_path = getattr(args, 'review_selection', None)
+    selection, computed = (checked_review_selection(selection_path, outer['M_N_result_ref'])
+        if selection_path else (None, original_computed))
+    reviewed_ref = selection['selected_M_N_result_ref'] if selection else outer['M_N_result_ref']
     assert len(computed['records']) == count
     assert args.planned == count + len(computed['failures'])
     ceiling = state['execution']['admitted_worker_ceiling']
@@ -210,14 +311,14 @@ def project(args):
     assert 1 <= configured_workers <= ceiling
     failures = [checked(row['failure_ref']) for row in computed['failures']]
     execution_failures = sum(row.get('stage') in ('M', 'N') for row in failures)
-    unknown_failures = sum(row.get('stage') not in ('M','N','prepare_contract','prepare_pool')
+    unknown_failures = sum(row.get('stage') not in ('M','N','prepare_contract','prepare_pool','Root_N_evidence')
         and not any(part in str(entry['failure_ref']['path']) for part in ('prepare_contract','prepare_pool'))
         for row,entry in zip(failures,computed['failures']))
     assert unknown_failures == 0, 'Classify unknown STOP before projecting'
     assert not any(row['normal_sample'] for row in cells), 'Handle normal qualification explicitly'
     authority_ref = reference(reviewroot / 'authority.json')
     authority = checked(authority_ref)
-    assert authority['M_N_result_ref'] == outer['M_N_result_ref']
+    assert authority['M_N_result_ref'] == reviewed_ref
     assert authority['actual_Root_all_summaries_and_exceptions_reviewed'] is True
     assert {row['item'] for row in authority['economic_reviews']} == {row['item'] for row in cells}
     old_index = checked(state['closure_index_ref'])
@@ -228,8 +329,11 @@ def project(args):
     assert len(prior_keys) == fire['closed'] == state['lanes']['FIRE']['closed']
     assert len(new_keys) == count and not prior_keys & new_keys
     pipeline_stops = getattr(args, 'pipeline_stops', None)
-    assert not (pipeline_stops and getattr(args, 'zero_stops', None))
-    blocked = (classified_pipeline_stops(pipeline_stops, computed['failures'], state,
+    source_stops = getattr(args, 'source_stops', None)
+    assert sum(bool(v) for v in (pipeline_stops, source_stops, getattr(args, 'zero_stops', None))) <= 1
+    blocked = (classified_source_stops(source_stops, computed['failures'], state,
+                                      prior_keys | new_keys) if source_stops else
+               classified_pipeline_stops(pipeline_stops, computed['failures'], state,
                                         prior_keys | new_keys, result['PUBLIC_ref']) if pipeline_stops else
                classified_zero_stops(getattr(args, 'zero_stops', None), computed['failures'],
                                      state, prior_keys | new_keys))
@@ -270,7 +374,7 @@ def project(args):
     for prior_prefix in getattr(args, 'interrupted_public_prefix', None) or []:
         prior_public = prior_prefix.with_name(prior_prefix.name+'-PUBLIC')
         prior_input = checked(read(prior_public/'owner-input-ref.json'))
-        assert prior_input['M_N_result_ref'] == outer['M_N_result_ref']
+        assert prior_input['M_N_result_ref'] == reviewed_ref
         assert prior_input['Root_batch_review_authority_ref'] == authority_ref
         end_ref = reference(prior_public.with_name(prior_public.name+'-owner-control')/'owner-end.json')
         failure = checked(end_ref)
@@ -348,7 +452,7 @@ def project(args):
         for phase in ('prepare_contract', 'prepare_pool'):
             preparation_parts[phase] = read(phase_root/phase/'phase-clock.json')['wall_seconds']
     clocks = lambda name: sum(read((original_compute if name == 'M-clock.json' and original_compute else compute)/'items'/row['item']/name)['wall_seconds']
-                              for row in computed['records'])
+                              for row in original_computed['records'])
     nclock = compute/'N-batch-clock.json'
     seconds = dict(preparation=sum(preparation_parts.values()),
         M=clocks('M-clock.json'), N=read(nclock)['wall_seconds'] if nclock.exists() else clocks('N-clock.json'),
@@ -467,7 +571,7 @@ def project(args):
     if original_compute:
         from observe_native_batch import workload
         work = workload(outer['M_N_result_ref'], outer['preparation_ref'], original_compute_root=original_compute)
-        assert not work['unknown_work'] and len(work['cells']) == count
+        assert not work['unknown_work'] and {row['item'] for row in work['cells']} == {row['item'] for row in original_computed['records']}
         outer['M_workload_ref'] = save(output/'original-M-workload.json', work)
     else:
         work = checked(outer['M_workload_ref'])
@@ -506,11 +610,14 @@ def project(args):
         baseline_comparison_ref=baseline, prior_status_ref=prior,
         UTC=end.isoformat(), projection_entry_ref=reference(__file__),
         limitations='Actual original PUBLIC/archive/native checks and Root review; not a3/6 or parallel-N speed claim.')
+    if selection:
+        milestone['Root_N_quarantine_selection_ref'] = reference(selection_path)
     if args.prior_incident:
         milestone['prior_preparation_incident_ref'] = reference(args.prior_incident)
     if blocked:
-        milestone['classified_pipeline_stops_ref' if pipeline_stops else 'classified_zero_stops_ref'] = reference(
-            pipeline_stops or args.zero_stops)
+        key = ('classified_source_stops_ref' if source_stops else
+               'classified_pipeline_stops_ref' if pipeline_stops else 'classified_zero_stops_ref')
+        milestone[key] = reference(source_stops or pipeline_stops or args.zero_stops)
     if recovery:
         milestone['recovery'] = recovery
     if failed_publics:
@@ -525,7 +632,7 @@ def project(args):
         scope['requires_new_M'] -= count+len(blocked)
         scope['evidence_blocked'] += len(blocked)
     if blocked:
-        state['blocked_repairability']['FIRE']['repairable'] += len(blocked)
+        state['blocked_repairability']['FIRE']['pending_classification' if source_stops else 'repairable'] += len(blocked)
         state['blocked_repairability']['FIRE']['latest_evidence_report'] = report_relative
     state.pop('current_incident_ref', None)
     state.pop('current_incident_report', None)
@@ -604,6 +711,8 @@ if __name__ == '__main__':
     parser.add_argument('--interrupted-public-prefix',type=Path,action='append',help='Failed PUBLIC attempt bound to the same saved M/N and Root authority')
     parser.add_argument('--zero-stops',type=Path,help='Pinned original zero-target classification and prior-intake proof')
     parser.add_argument('--pipeline-stops',type=Path,help='Pinned pipeline STOP classifications bound to original accepted deliveries')
+    parser.add_argument('--review-selection', type=Path, help='Preserved original M/N plus exact retained subset and unresolved N proof')
+    parser.add_argument('--source-stops',type=Path,help='Pinned original source-gate STOPs; unresolved diagnosis only, denominator retained')
     parser.add_argument('--resource-root',type=Path,help='Original sampler directory, without moving historical files')
     parser.add_argument('--milestone',action='store_true',help='Append README only for a milestone or incident')
     project(parser.parse_args())
