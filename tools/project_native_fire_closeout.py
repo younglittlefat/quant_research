@@ -221,7 +221,12 @@ def classified_source_stops(path, failures, state, closed_keys):
         if source_stop:
             assert original['stage'] == 'FIRE_original_contract'
             assert original['financial_calls'] == original['production_writes'] == 0
-            assert 'EvidenceError: source: missing original FIRE formation inputs' in original['error']
+            # Report an unchanged original Source failure as unresolved.
+            # This does not admit its inputs, run M, or close the failed cell.
+            assert any(message in original['error'] for message in (
+                'EvidenceError: source: missing original FIRE formation inputs',
+                'EvidenceError: continuity: Original formula prerequisite fails in early cohort; a later target stream cannot fill that gap',
+            ))
             assert row['status'] == 'original_source_gate_retained_no_retry'
         else:
             assert original['schema'] == 'Root_original_N_unresolved_evidence_STOP_v1'
