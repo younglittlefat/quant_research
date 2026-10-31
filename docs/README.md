@@ -18,7 +18,7 @@
 
 ## 历史与证据
 
-[Round13](research-efficiency-round13-requirements.md)及[3840交接](native-3840-handoff.md)保留其原时点与授权来源；不作为所有工程任务的必读材料。旧文档目录全文、旧AGENTS和框架需求v1.0的SHA、NAS原件及异目录回读见[本次整理索引](../reports/docs-task-routing-20261031/README.md)。更早历史从[既有归档索引](history/pre-round12.references.json)及[20260918盘点](../reports/docs-organization-20260918/README.md)检索。
+[Round13](research-efficiency-round13-requirements.md)及[3840交接](native-3840-handoff.md)保留其原时点与授权来源，不作为全工程必读。普通文档历史从Git取回：整改前ee7d09084、整改版f582e67a2；本次误归档清理见[整理记录](../reports/docs-task-routing-20261031/README.md)。更早研究证据见[既有归档索引](history/pre-round12.references.json)及[20260918盘点](../reports/docs-organization-20260918/README.md)。
 
 历史报告原路径保留，可用中心storage search、storage source/object及有范围的rg定位。未命中不证明未研究过；同路径多版本按所引SHA取回，不猜最新。只读取与当前问题有关的历史，不沿全部链接递归阅读。
 

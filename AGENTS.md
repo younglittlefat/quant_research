@@ -1,6 +1,6 @@
 # Quant Research 工作契约
 
-本仓库用于可复现的量化研究及其工程建设。用户当次目标决定任务范围；历史报告、旧“下一步”和另一个任务的暂停不构成当前任务授权。本文只维护通用约束与阅读路由，不维护批次进度、阶段预算或某个任务的运行参数。
+范围以用户当前目标为准；历史报告、旧“下一步”和其他任务暂停不构成当前授权。根契约只维护通用研究约束与阅读路由，进度、预算和运行参数留在所属任务。
 
 ## 先确定任务，再读取材料
 
@@ -39,9 +39,9 @@
 
 ## 存储、交付与清理
 
-- NAS MySQL为正式状态与记忆权威；原件、账户、代码快照及完整日志按NAS内容哈希归档。Git及本地JSON是投影，SQLite只用于工程fixture。NAS不可达不降级为本地权威或C/D盘计算scratch。
-- 工程输出根必须真实独立于生产，不靠别名或mock作为唯一隔离。复用既有archive/restore API，先核schema；严格引用的bytes与对象目录byte_size不混用。
+- NAS MySQL为正式研究状态与记忆权威；研究/回测冻结输入、合同、源码、账户、结果、审计和完整日志按合同归档。状态JSON是投影，SQLite仅用于工程fixture；NAS不可达不回退本地权威或计算scratch。
+- 工程证据输出根独立于生产，不仅靠别名/mock隔离；归档沿用archive/restore API，先核schema，引用bytes与对象byte_size不混用。
 - 冻结JSON读取后重新序列化，逐字保留run_id、started_at和路径；默认用Python。PowerShell确需解析时使用ConvertFrom-Json -DateKind String，并核原始字符串、SHA和bytes。
-- 长期规范放docs；单轮报告放reports/<run_id>，大产物直存NAS。沿用trial/publication及task-delivery/closeout，真实归档或回读失败不结案；未知计时不填零。
-- 冻结历史字节和路径不改写。修改仍被引用的当前文档前保全旧版本，中文显式UTF-8。文档更新只维护当前有效规则，历史过程用不可变引用保留。
-- 每个里程碑提交本任务变更；保留其他人的未提交文件。清理前核实归档、异目录取回及仍被引用路径；只把确认无依赖的临时产物移入D盘cleanup，核对目标绝对路径并保留映射，不移动仍被依赖原件。
+- 长期规范放docs，单轮报告放reports/<run_id>，研究大产物直存NAS；正式研究沿用trial/publication及task-delivery/closeout。所需归档/回读失败不结案，未知计时不填零。
+- AGENTS、README、需求及开发/审阅记录等普通文档用Git保存历史，提交前查内容/链接/diff，用UTF-8。引用/SHA/归档历史不触发NAS；实际冻结为研究/回测输入才随证据包归档，冻结原件不改。
+- 里程碑提交本任务变更，保留他人未提交文件。清理普通文档核Git/引用，研究证据另核归档/取回；无依赖临时产物移D盘cleanup，先核绝对路径并留映射，保留仍被依赖原件。

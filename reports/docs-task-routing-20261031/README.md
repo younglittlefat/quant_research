@@ -2,6 +2,43 @@
 
 日期2026-10-31，Root执行。用户要求把3840补录限定为项目分支，同时精简AGENTS、整理任务契约、拆分框架需求和重做README入口。本次仅修改文档及小型证据；信号层代码及五lane50策略验收未开始，3840生产不恢复。
 
+## 用户纠偏与误归档清理
+
+普通AGENTS、README、需求和开发/审阅记录只由Git保存历史；文档链接、SHA或曾经归档不触发NAS归档。实际冻结为研究/回测输入的文档才随证据包执行对应合同。该边界已同步根契约、总需求、文档目录、框架README和统一存储用法。本次修正规则不再归档NAS。
+
+本次修正检查6份文档、53个本地链接及Git差异，均通过；信号开发三份必读合计24,970字节。Round13、3840交接、状态JSON及原有未跟踪审阅稿保持原SHA；未运行金融回测或生产任务。
+
+整改前版本在Git提交`ee7d09084248864c65791d9ef7535bd00f96b10a`，整改版本在`f582e67a22413289fb84ee3c3e8335f15647a976`。本目录原JSON回执保留其当时事实，不能当作今后的归档要求或持续可取回承诺；体量和检查数字对应原整改版本。
+
+用户已授权删除本轮误归档。删除命令被工具自动审批策略拒绝，返回`blocked by policy`，未给出具体原因；命令未执行。随后只读核对确认下列独立目录仍有36个文件、570,185字节，全部符合本次回执的文件清单及SHA，无重解析点。**实际删除0个文件，中央对象登记未修改，清理未完成。**
+
+可由用户直接处理的本轮独立备份根如下，包含`before`、`before-readback`、`after`、`after-readback`四个子目录：
+
+```text
+\\FNOS\backtesting_archive\quant_research\maintenance\docs-task-routing-20261031\20261031T120909Z
+```
+
+另有19个共享内容哈希对象，实际路径均已只读核对。下表14个与本次文档归档有关，尚未删除；未对全库做反向引用核查，也未修改`qr_object`登记，因此不是声明可直接批量删除共享对象的清单。
+
+| 本轮归档内容 | 尚存的NAS对象绝对路径 |
+| --- | --- |
+| 旧框架需求 | `\\FNOS\backtesting_archive\quant_research\objects\sha256\d1\87\d187f017c675b5fbc9502bc72655297e13ed2ce6285e682dd951c3e1283a88d7` |
+| 改前归档包清单 | `\\FNOS\backtesting_archive\quant_research\objects\sha256\bd\0a\bd0a38f7a631695e8188c6a44a481b094d3e984ce01215ff986e3e0b6ce7272b` |
+| 整改版AGENTS | `\\FNOS\backtesting_archive\quant_research\objects\sha256\ca\1f\ca1fdfc1b3b2192ae92214d093a07694bd7bb48617caba2455a221832e304d81` |
+| 整改版文档目录 | `\\FNOS\backtesting_archive\quant_research\objects\sha256\c1\3b\c13bdcd4b119ef2a3b8b68e86717b5e256524a882d9722206df3bbd52a615d8e` |
+| 补录任务契约 | `\\FNOS\backtesting_archive\quant_research\objects\sha256\76\1f\761fb35e1eca648fbba72bcb312e473ad6d2036e5839eaab2b8cd2d0ae3e403e` |
+| 整改版框架总需求 | `\\FNOS\backtesting_archive\quant_research\objects\sha256\c8\46\c846485a2dcf2489652cb558539153c49801542fa47c7a158223a0cbecefc4b4` |
+| 信号层规格 | `\\FNOS\backtesting_archive\quant_research\objects\sha256\7e\0d\7e0df0f793e794927e24ddb9ed416b99c3082ecd7ce5d1b0dc3aec34ab995dc7` |
+| 执行层规格 | `\\FNOS\backtesting_archive\quant_research\objects\sha256\fb\76\fb76cdbc6373b151de3d4ee1fcc5385bade4a2fa44f3c318b653d9baea0f8b63` |
+| 框架README | `\\FNOS\backtesting_archive\quant_research\objects\sha256\ef\6d\ef6d21b94c1c27577a937938c3329ac78f5d454b0048c858ca27b2cfd0b3527a` |
+| 整改报告原版本 | `\\FNOS\backtesting_archive\quant_research\objects\sha256\77\c0\77c05cbaba3b0e0d278c0b7d6a84d3fd5ab6cc47a2fc6c9dca058139e9819ba6` |
+| 改前归档回执 | `\\FNOS\backtesting_archive\quant_research\objects\sha256\47\f2\47f2b291d853fbb71ab964ba0f6d2ae54128d2e9417d039fe10fe872e7b1d884` |
+| 初次检查失败记录 | `\\FNOS\backtesting_archive\quant_research\objects\sha256\50\27\5027e24c935bcb21f7914e50de11fac76bc1ff14ddcf199834f51a18eb6d578c` |
+| 文档检查结果 | `\\FNOS\backtesting_archive\quant_research\objects\sha256\e7\b9\e7b986beb005e21a9ec2fff66ab58491b68806070644657cdf0bd853df1b5257` |
+| 改后归档包清单 | `\\FNOS\backtesting_archive\quant_research\objects\sha256\61\39\61392a1793860dab63144245bab1f8bb5b27591bcb5308240b29e6c0c0c6298f` |
+
+另外5个对象（旧AGENTS、旧文档目录、Round13、3840交接、状态JSON）已被更早的[生产暂停交接包](../round13-production-integration-20261021/pause-20261031/archive-readback.json)引用，不属于本轮新增的独占对象；不应随本轮误归档删除其共享哈希文件。本轮独立目录中的重复副本仍属于上面的清理范围。
+
 ## 结果与证据
 
 - [根契约](../../AGENTS.md)：通用研究、工程、存储和任务路由；3840仅留一条条件入口。
@@ -10,17 +47,15 @@
 - [总需求](../../docs/research-signal-and-cohort-execution-requirements.md)、[信号规格](../../docs/research-signal-layer.md)、[执行规格](../../docs/cohort-execution-layer.md)：共享范围/验收与两层技术细节分开。
 - [框架README](../../docs/research-framework/README.md)：开发及接手入口，明确尚无新API/命令；实现后须补真实运行示例。
 
-[preservation.json](preservation.json)记录改前6文件、Git基线、NAS内容哈希bundle及6文件异目录SHA/bytes回读；[validation.json](validation.json)记录改后体量、链接/表格、条目完整性、历史不变及本次Root场景审阅。最终文件归档和异目录回读记录在同目录的archive-readback.json；归档只登记文档对象，不写研究事件或PUBLIC。
+[preservation.json](preservation.json)记录当时误归档的改前6文件及回读；[validation.json](validation.json)记录原整改版本的体量、链接/表格、条目完整性、历史不变及Root场景审阅。改后误归档见[archive-readback.json](archive-readback.json)；当时只登记文档对象，未写研究事件或PUBLIC。这些是历史事实，不是普通文档的必需流程。
 
 改前必读口径为AGENTS 19,868＋交接16,515＋Round13第46节3,120＋需求59,420＝98,923字节；四份全文则178,489字节。整改后信号开发必读为根契约＋总需求＋信号规格，README是可选导航而非第四份强制重复阅读。具体改后字节及降幅由validation.json从实际文件计算。NAS/具体lane合同仍在真正执行相关操作时读取，不声称25KB包含所有代码、数据与场景资料。
 
-## 原文保全及取回
+## 旧版从Git取回
 
-修改前使用当前工作树的CentralStore.freeze_tree及restore_tree，先检查bundle schema=1，再逐文件比SHA与字节。bundle SHA为bd0a38f7a631695e8188c6a44a481b094d3e984ce01215ff986e3e0b6ce7272b；其NAS路径及成员见preservation.json。原Git基线ee7d09084248864c65791d9ef7535bd00f96b10a。
+普通文档旧版直接从本页所列Git提交读取，例如`git show ee7d09084:AGENTS.md`或`git show ee7d09084:docs/README.md`。原文中的历史报告仍在原路径；本次未删除或重命名仓库历史报告。
 
-已保全：原AGENTS、docs/README、框架v1.0、Round13、3840交接和唯一状态JSON。旧文档目录中的完整里程碑和旧链接可从此bundle取回；其指向的历史报告均留原路径，未删除或重命名。当前工作树的Round13、交接及状态JSON继续保持原SHA。
-
-需要旧文时，按[统一存储用法](../../docs/unified-storage-usage.md)用storage object核所需SHA，或storage restore按上述bundle恢复到新的NAS目录；旧对象不能按当前同名文件内容猜测。现有API的archive/register对象目录写入不等于研究完成、科学晋升或生产部署。
+Round13、3840交接及状态JSON在工作树中仍保持原SHA；真实研究证据继续按其所属合同维护。无需为了修改普通文档再次制作NAS副本或异目录回读。
 
 ## 旧AGENTS迁移覆盖
 
@@ -42,7 +77,7 @@
 | L67 五候选与全部复盘、历史消耗 | 根保留新研究下限及100%复盘；新框架50个是另一个工程验证计数 |
 | L70–74 中央权威、投影、闭合分母 | 权威/存储留根；状态<10000字节与native计数留补录契约 |
 | L74/76/100 恢复批量、首五、报告频率 | 当前补录按第23、44、46节批流程；旧50格/每五格/每十批细节保留历史，不再覆盖新批规则 |
-| L78–86 目录、归档、冻结字节、输入与身份 | 通用要求留根，补录细节归专属契约；原件先保全后改当前文档 |
+| L78–86 目录、归档、冻结字节、输入与身份 | 通用要求留根，补录细节归专属契约；按用户纠偏，普通文档历史交给Git，研究冻结原件另按合同 |
 | L80 允许一次性tools/research | 在补录及本框架中被后续不改不增要求取代，不再作为这两个任务的写脚本许可 |
 | L89/90/91 不增_vN、全字段、特殊家族 | 补录契约保留原范围；本框架总需求与SIG分别保持源码/输出和特殊家族边界 |
 | L92 原速度阻断/首五基准 | 原基准/计数不删；活动流程按第23节只记录及最新工作量归一化，不恢复旧裸秒阻断 |
@@ -80,4 +115,4 @@ B1/B2原工程目标保留；用户新增“每lane执行效率确有提升”�
 
 这是Root对规则与路由的静态审阅，不是第二agent盲测，也没有执行金融回测、真实入口空跑或50策略验收。自动检查只能验证字节、链接、结构、列出的条目和不变哈希，不能自动证明自然语言语义等价。
 
-本轮未新增临时计算目录或本地大产物；NAS保全及回读目录是正式证据，保持原位。没有需要移到D盘cleanup的本轮临时产物，永久删除0、被引用原件移动0。开始时已存在的未跟踪审阅稿保留原字节，不纳入提交，其建议不自动升级为授权。
+本轮未新增临时计算目录或本地大产物，没有需移到D盘cleanup的临时产物。误归档清理实际状态见本页开头，不再把普通文档备份定义为必须保留的正式研究证据。开始时已存在的未跟踪审阅稿保留原字节，不纳入提交，其建议不自动升级为授权。
