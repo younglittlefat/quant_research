@@ -20,6 +20,7 @@ from .contracts import require, verify_ref
 from .documents import collect_documents, git_documents
 from ..adapters.storage import ResearchTiming, read_json, write_json, file_hash, timing_context
 from ..adapters.central import read_evidence_operation
+from .session_io import parallel_inventory
 from ..adapters.research_efficiency import summarize, export, efficiency_alerts
 from ..core.experiment import canonical_hash, EvidenceError
 
@@ -30,14 +31,10 @@ def reference(path):
 
 
 def flow_identity():
-    root = Path(__file__).resolve().parents[1]
-    names = ['runner.py', 'continuity/execution.py', 'continuity/publication.py',
-             'continuity/session.py', 'continuity/ledger.py', 'continuity/delivery.py', 'continuity/campaign_delivery.py', 'continuity/documents.py', 'adapters/storage.py', 'core/audit.py',
-             'continuity/representative.py', 'continuity/reference_delivery.py', 'adapters/central.py',
-             'adapters/research_efficiency.py', 'continuity/contracts.py', 'lanes/aer_target_checks.py',
-             'markets/etf_account.py', 'markets/cash_account.py', 'continuity/implementation.py',
-             'continuity/period_coverage.py']
-    return {name: file_hash(root/name) for name in names}
+    # Representative runtime binds the financial core, just like Source.
+    # Qualified pipeline bytes remain pinned in the owner and golden receipt.
+    from .financial_identity import financial_runtime
+    return financial_runtime()
 
 
 def verify_workspace_runtime(workspace):
@@ -152,7 +149,7 @@ def _workload_operation(function):
 
 def _workload_signature(path):
     stat = path.stat()
-    return (str(path.resolve()), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns,
+    return (str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns,
             stat.st_dev, stat.st_ino)
 
 
@@ -171,6 +168,8 @@ def _workload_inventory(spec, workspace, *, _storage_only=False):
         local_exists = requested.exists()
         local_signature = _workload_signature(requested) if local_exists else None
         path = verify_ref(ref, workspace)
+        if not local_exists:
+            path = path.resolve()
         before = _workload_signature(path)
         require(not local_exists or local_signature == before,
                 'immutable workload changed during initial verification')
@@ -268,13 +267,17 @@ def _materialize_session_body_uncached(body, workspace):
             return body
         require(policy == ACCOUNT_STORAGE and body.get('scope') == 'historical_supplement',
                 'unknown or inapplicable session account storage policy')
+        from .session_io import parallel_inventory
+        inventories = iter(parallel_inventory(
+            [spec for spec in body.get('comparisons', []) if spec.get('kind') == 'campaign'],
+            workspace, _workload_inventory, _operation_workloads))
         specs = []
         for spec in body.get('comparisons', []):
             if spec.get('kind') != 'campaign':
                 require('accounts_digest' not in spec, 'non-campaign accounts cannot use workload storage')
                 specs.append(spec)
                 continue
-            accounts, digest, ids = _workload_inventory(spec, workspace)
+            accounts, digest, ids = next(inventories)
             require(spec.get('accounts_digest') == digest and spec['accounts'] == ids,
                     'stored session account inventory differs')
             specs.append({**{k: v for k, v in spec.items() if k != 'accounts_digest'}, 'accounts': accounts})

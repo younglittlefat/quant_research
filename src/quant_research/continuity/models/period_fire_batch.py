@@ -257,21 +257,46 @@ def _compute_batch(ctx,q,resource):
         seed_fixture_cache(ctx,q,frozen,output/'cache-seed.json')
     mroot=output/'M'; mroot.mkdir()
     records=[]; completed=[]; failures=list(frozen['failures']); began=time.perf_counter()
+    if 'cached_M' in ctx.dependencies:
+        # One shared guard for the frozen batch; the original fresh-M path
+        # retains its own per-cell guards. A stale shared receipt stops here.
+        session.require_session(ledger,status['state'],batch=True)
     for cell in frozen['cells']:
         folder=output/'items'/cell['item']; folder.mkdir(parents=True)
         try:
             with session.session_scope(ledger),Snapshot.reuse_scope():
                 status=ledger.status(); body,_,_=session.load_session(ledger,state=status['state'],materialize_accounts=False)
-                prepared=prepare_one(ctx,ledger,status,body,contract,cell['contract_row'])
-                assert prepared['native']==cell['native'] and prepared['base']==cell['true_Base']
-                session.require_session(ledger,status['state'],batch=True)
-                tick=time.perf_counter()
+                shared=q.get('fixture_account_cache',ctx.parameters['account_cache'])
                 campaign=mroot/cell['item']/'campaign'
-                with (ctx.function('profile')(ctx, 'M', folder) if 'profile' in ctx.dependencies else nullcontext()):
-                    runner.run_campaign(prepared['adapter'],campaign,
-                        feasibility=_read_dependency(cell['feasibility_ref'],ctx.workspace),
-                        account_cache=q.get('fixture_account_cache',ctx.parameters['account_cache']))
-                elapsed=time.perf_counter()-tick
+                prepared=None
+                cached=('cached_M' in ctx.dependencies and len(cell['native'])==16
+                        and ctx.module('cached_M').cache_complete(cell,shared))
+                if cached:
+                    tick=time.perf_counter()
+                    def register_plan(ref):
+                        session.register_campaign(ledger,plan_ref={key:ref[key] for key in ('path','sha256')})
+                    def register_comparison(plan_ref,workload_ref,account_root):
+                        return session.register_campaign_comparison(ledger,
+                            plan_ref={key:plan_ref[key] for key in ('path','sha256')},
+                            workload_ref={key:workload_ref[key] for key in ('path','sha256')},
+                            account_root=account_root)
+                    cached_result,_=ctx.function('cached_M')(cell,shared,campaign,
+                        workspace=ctx.workspace,summary_context=ctx,
+                        summarize_saved=ctx.function('saved_summary'),
+                        register_plan=register_plan,register_comparison=register_comparison)
+                    session.record_delivery(ledger,item_id=cell['comparison_id'],comparison_id=cell['comparison_id'],
+                        classification='inherited',status='completed',result_ref=session.reference(cached_result))
+                    elapsed=time.perf_counter()-tick
+                else:
+                    prepared=prepare_one(ctx,ledger,status,body,contract,cell['contract_row'])
+                    assert prepared['native']==cell['native'] and prepared['base']==cell['true_Base']
+                    session.require_session(ledger,status['state'],batch=True)
+                    tick=time.perf_counter()
+                    with (ctx.function('profile')(ctx, 'M', folder) if 'profile' in ctx.dependencies else nullcontext()):
+                        runner.run_campaign(prepared['adapter'],campaign,
+                            feasibility=_read_dependency(cell['feasibility_ref'],ctx.workspace),
+                            account_cache=q.get('fixture_account_cache',ctx.parameters['account_cache']))
+                    elapsed=time.perf_counter()-tick
             result_path=campaign/'bank_fire_cashflow/items'/cell['execution_item_id']/'result.json'
             result=read_json_compat(result_path)
             assert result['status']=='completed' and result['delivery_comparison_id']==cell['comparison_id']
@@ -480,7 +505,10 @@ def resume_saved_batch(ctx,q):
                 expected=mroot/cell['item']/'campaign/bank_fire_cashflow/items'/cell['execution_item_id']/'result.json'
                 assert Path(spec['result_path']).resolve()==expected.resolve()
                 assert Path(spec['account_root']).resolve()==(expected.parents[3]/'_accounts').resolve()
-                inputs=saved.saved_inputs(ctx,cell,spec)
+                if ('cached_M' in ctx.dependencies and (expected.parent/'cached-M-reuse.json').is_file()):
+                    inputs=ctx.module('cached_M').saved_cached_inputs(ctx,cell,spec)
+                else:
+                    inputs=saved.saved_inputs(ctx,cell,spec)
                 before=reference(expected) if expected.exists() else None
                 tick=time.perf_counter()
                 if before:

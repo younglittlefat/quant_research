@@ -145,9 +145,9 @@
     "continuity/worker.py": []
   },
   "pipeline_modules": [
-    "adapters/cas_io.py",
     "__init__.py",
     "adapters/__init__.py",
+    "adapters/cas_io.py",
     "adapters/central_learning.py",
     "adapters/learning.py",
     "adapters/research_efficiency.py",
@@ -164,9 +164,11 @@
     "continuity/models/period_fire_fixture.py",
     "continuity/models/period_fire_parallel.py",
     "continuity/models/period_fire_pipeline.py",
+    "continuity/models/period_fire_reuse.py",
     "continuity/owner_lock.py",
     "continuity/process_guard.py",
-    "continuity/resource_control.py"
+    "continuity/resource_control.py",
+    "continuity/session_io.py"
   ],
   "policy": "Round13 section44: changing what is checked is financial; pipeline adoption requires golden exact and explicit review. Mixed AST checks are a drift detector, not semantic proof."
 }

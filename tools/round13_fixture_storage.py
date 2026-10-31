@@ -274,6 +274,12 @@ class NASFixtureStore(CentralStore):
     def connection(self):
         raise AssertionError('Fixture catalog cannot open a write SQL connection')
 
+    def inventory_read_factory(self):
+        """Independent read-only evidence client for immutable workload IO."""
+        parent = self._production
+        return ReadOnlyProduction(prefix=parent.prefix, connect=parent._connect,
+                                  archive_root=parent.archive_root)
+
     @property
     def batch_connections_active(self):
         return self._production.batch_connections_active

@@ -22,6 +22,14 @@ def connection_counts(store, before=None):
     if values.get('cas_sharing_events'):
         result['cas_sharing_events'] = list(values['cas_sharing_events'])
         result['cas_sharing_wait_seconds'] = values.get('cas_sharing_wait_seconds', 0.)
+    if 'readonly_inventory_connections' in values:
+        readers = values['readonly_inventory_connections']
+        result['readonly_inventory_connections'] = readers
+        result['connections_including_readonly_inventory'] = total+readers
+        result['scope'] = ('connections counts this parent CentralStore instance; '
+            'readonly_inventory_connections counts its separately scoped read-only catalog clients; '
+            'connections_including_readonly_inventory sums both. Independent financial-worker connections excluded; '
+            'these are creation counts, not simultaneous TCP sockets.')
     if before is not None and before.get('available'):
         result['created_in_stage'] = total-before['connections']
     return result
@@ -48,21 +56,38 @@ def workload(computed_ref, preparation_ref, *, original_compute_root=None):
             lane = read(contracts[item]['request_ref'])['lane']
             result_path = root/'M'/item/'campaign'/lane/'items'/cell['execution_item_id']/'result.json'
         pool_path = result_path.parent/'provider-pool-run.json'
-        if not pool_path.is_file():
-            unknown.append(dict(item=item, reason='Original pool result unavailable; fresh/cache mix unknown.'))
-            continue
-        pool = json.loads(pool_path.read_bytes())
+        cached_path = result_path.parent/'cached-M-reuse.json'
         sessions = contracts[item]['sessions']
         accounts, reused, actual_fresh, models = {}, set(), set(), Counter()
-        for job in pool['results']:
-            assert job['status'] == 'completed'
-            worker = read(job['result_ref'])
-            models[worker['model_key']] += 1
-            for value in worker['accounts'].values():
-                identity = value['account_id']
-                assert type(value['reused']) is bool
+        if cached_path.is_file():
+            assert not pool_path.exists(), 'Ambiguous M execution evidence'
+            cached = json.loads(cached_path.read_bytes())
+            assert cached['schema'] == 'native_FIRE_manifest_cached_M_v1' and cached['item'] == item
+            assert cached['new_NI'] == cached['worker_dispatches'] == cached['successful_accounts_recomputed'] == 0
+            assert cached['original_full_N_required']
+            expected = {**cell['native'], **cell['true_Base']}
+            assert cached['full_NI'] == expected
+            expected_ids = {row['account_id'] for row in expected.values()}
+            assert set(cached['manifests']) == expected_ids and cached['verified_distinct_NI'] == len(expected_ids)
+            assert Path(cached['result_ref']['path']) == result_path
+            read(cached['result_ref'])
+            for identity in expected_ids:
                 accounts[identity] = sessions
-                (reused if value['reused'] else actual_fresh).add(identity)
+                reused.add(identity)
+        elif pool_path.is_file():
+            pool = json.loads(pool_path.read_bytes())
+            for job in pool['results']:
+                assert job['status'] == 'completed'
+                worker = read(job['result_ref'])
+                models[worker['model_key']] += 1
+                for value in worker['accounts'].values():
+                    identity = value['account_id']
+                    assert type(value['reused']) is bool
+                    accounts[identity] = sessions
+                    (reused if value['reused'] else actual_fresh).add(identity)
+        else:
+            unknown.append(dict(item=item, reason='Original pool or manifest-cache result unavailable; fresh/cache mix unknown.'))
+            continue
         assert not reused.intersection(actual_fresh), 'Same-cell cache status must be unambiguous'
         seconds = json.loads(clock_path.read_bytes())['wall_seconds']
         days = sessions*len(accounts)
