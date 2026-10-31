@@ -391,7 +391,47 @@ def project(args):
         assert administrative['status'] == 'passed_original_blocked_observation_and_saved_binding_tail'
         assert administrative_end['status'] == 'completed'
         assert administrative['financial_calls'] == administrative['formal_closed'] == 0
-        assert outer['preparation_ref'] == administrative['retained_preparation_ref'] == lineage['recovered_preparation_ref']
+        expected_preparation = administrative['retained_preparation_ref']
+        extra_administrative = []
+        failed_administrative = []
+        interrupted_preM = []
+        for item in lineage.get('additional_metadata_owners', []):
+            extra_outer = checked(item['outer_result_ref'])
+            extra = checked(item['stage_result_ref'])
+            extra_end = checked(item['owner_end_ref'])
+            assert extra_outer['stage_result_ref'] == item['stage_result_ref']
+            assert extra['status'] == item['stage_status'] == 'passed_original_saved_pipeline_plan_binding'
+            assert extra_end['status'] == 'completed'
+            assert extra['financial_calls'] == extra['formal_closed'] == 0
+            extra_proof = checked(extra['proof_ref'])
+            assert extra_proof['original_preparation_ref'] == expected_preparation
+            assert extra_proof['all_original_jobs_and_full_NI_exact']
+            assert extra_proof['all_non_code_plan_fields_exact']
+            assert extra_proof['source_Pure_repeated'] is False
+            expected_preparation = extra['retained_preparation_ref']
+            extra_administrative.append(dict(**item, owner_seconds=extra_end['wall_seconds']))
+        for item in lineage.get('interrupted_administrative_owners', []):
+            failed_end = checked(item['owner_end_ref'])
+            assert failed_end['status'] == 'STOP' and item['stage_invoked'] is False
+            assert item['central_body_revision_unchanged'] is True
+            checked(item['STOP_ref'])
+            failed_administrative.append(dict(**item, owner_seconds=failed_end['wall_seconds']))
+        for item in lineage.get('interrupted_preM_owners', []):
+            interrupted_launch = checked(item['launch_ref'])
+            interrupted_exit = checked(item['exit_observation_ref'])
+            interrupted_incident = checked(item['incident_ref'])
+            assert item['owner_end_ref'] is None and item['original_owner_end_unknown'] is True
+            assert interrupted_exit['OS_handle_exit_observed'] is True
+            assert interrupted_exit['financial_workers_terminated'] == 0
+            assert interrupted_incident['completed_M'] == interrupted_incident['provider_pool_receipts'] == 0
+            assert interrupted_incident['successful_account_manifests'] == 0
+            assert not interrupted_incident['worker_peak_rows']
+            lower = (instant(interrupted_exit['interrupt_requested_utc'])-launch_time(interrupted_launch)).total_seconds()
+            upper = (instant(interrupted_exit['exit_observed_utc'])-launch_time(interrupted_launch)).total_seconds()
+            assert 0 <= lower <= upper
+            interrupted_preM.append(dict(**item, owner_span_lower_bound_seconds=lower,
+                owner_span_upper_bound_seconds=upper, exact_exit_time_unknown=True))
+        assert outer['preparation_ref'] == expected_preparation == lineage['recovered_preparation_ref']
         retained_clock = read(mnroot/'retained-preparation.json')
         assert retained_clock['preparation_ref'] == outer['preparation_ref']
         assert retained_clock['status'] == 'passed' and retained_clock['Source_Pure_repeated'] is False
@@ -408,6 +448,20 @@ def project(args):
             administrative_owner_seconds=administrative_end['wall_seconds'],
             stopped_to_resumed_wait_seconds=(launch_time(mnlaunch)-instant(original_preparation_end['ended_at'])).total_seconds()-administrative_end['wall_seconds'],
             financial_calls_before_resumed_M=0, original_Source_Pure_repeated=False)
+        if extra_administrative or failed_administrative or interrupted_preM:
+            known_admin = sum(row['owner_seconds'] for row in [*extra_administrative, *failed_administrative])
+            lower_span = sum(row['owner_span_lower_bound_seconds'] for row in interrupted_preM)
+            upper_span = sum(row['owner_span_upper_bound_seconds'] for row in interrupted_preM)
+            wait_without_interrupted = preparation_recovery['stopped_to_resumed_wait_seconds']-known_admin
+            preparation_recovery.update(
+                additional_metadata_owners=extra_administrative,
+                interrupted_administrative_owners=failed_administrative,
+                interrupted_preM_owners=interrupted_preM,
+                stopped_to_resumed_wait_seconds=wait_without_interrupted-upper_span,
+                stopped_to_resumed_wait_upper_bound_seconds=wait_without_interrupted-lower_span,
+                wait_clock_basis='Residual bounded by actual interrupt-request/exit-observation instants; no forged owner-end.',
+                nested_original_Source_seconds=checked(lineage['original_contract_clock_ref'])['wall_seconds'],
+                original_failed_pool_subphase_unknown=lineage.get('original_pool_clock_unknown', False))
         assert preparation_recovery['stopped_to_resumed_wait_seconds'] >= 0
     preM_recovery = None
     preM_path = getattr(args, 'pre_m_recovery_ref', None)
@@ -540,11 +594,25 @@ def project(args):
         for phase in ('prepare_family', 'install_family'):
             preparation_parts[phase] = read(mnroot/phase/'phase-clock.json')['wall_seconds']
         preparation_parts['retained_preparation_read'] = read(mnroot/'first-batch/retained-preparation.json')['wall_seconds']
+        if binding.get('admitted_family_transport_ref'):
+            transport = checked(binding['admitted_family_transport_ref'])
+            assert transport['schema'] == 'Root_FIRE_admitted_annual_model_transport_v1'
+            assert transport['financial_replays'] == transport['production_SQL_writes'] == 0
+            preparation_parts['admitted_model_metadata_transport'] = transport['wall_seconds']
     elif preparation_recovery:
-        preparation_parts['original_contract'] = checked(lineage['original_contract_clock_ref'])['wall_seconds']
-        preparation_parts['original_failed_pool_profile'] = checked(lineage['original_pool_profile_clock_ref'])['wall_seconds']
+        if lineage.get('original_pool_profile_clock_ref') is not None:
+            preparation_parts['original_contract'] = checked(lineage['original_contract_clock_ref'])['wall_seconds']
+            preparation_parts['original_failed_pool_profile'] = checked(lineage['original_pool_profile_clock_ref'])['wall_seconds']
+        else:
+            assert lineage['original_pool_clock_unknown'] is True
+            assert lineage['original_preparation_owner_is_measured_aggregate'] is True
+            preparation_parts['original_failed_preparation_owner_measured_aggregate'] = original_preparation_end['wall_seconds']
         preparation_parts['blocked_observation_and_saved_binding_tail_owner'] = administrative_end['wall_seconds']
         preparation_parts['retained_preparation_read'] = retained_clock['wall_seconds']
+        for index, item in enumerate(extra_administrative):
+            preparation_parts['additional_metadata_owner_'+str(index)] = item['owner_seconds']
+        for index, item in enumerate(failed_administrative):
+            preparation_parts['failed_noninvoked_metadata_owner_'+str(index)] = item['owner_seconds']
     elif preM_recovery:
         preparation_parts['original_contract'] = checked(preM['original_contract_clock_ref'])['wall_seconds']
         preparation_parts['original_pool_profile'] = checked(preM['original_pool_profile_clock_ref'])['wall_seconds']
@@ -576,6 +644,15 @@ def project(args):
         seconds.update(original_failed_preparation_owner=preparation_recovery['original_owner_seconds'],
             administrative_preparation_recovery_owner=preparation_recovery['administrative_owner_seconds'],
             preparation_recovery_wait=preparation_recovery['stopped_to_resumed_wait_seconds'])
+    if preparation_recovery and interrupted_preM:
+        seconds.pop('preparation_recovery_wait')
+        seconds.update(
+            preparation_recovery_wait_lower_bound=preparation_recovery['stopped_to_resumed_wait_seconds'],
+            preparation_recovery_wait_upper_bound=preparation_recovery['stopped_to_resumed_wait_upper_bound_seconds'],
+            interrupted_preM_owner_span_lower_bound=sum(row['owner_span_lower_bound_seconds'] for row in interrupted_preM),
+            interrupted_preM_owner_span_upper_bound=sum(row['owner_span_upper_bound_seconds'] for row in interrupted_preM))
+        seconds['administrative_preparation_recovery_owner'] += sum(row['owner_seconds'] for row in extra_administrative)
+        seconds['noninvoked_administrative_STOP_owner'] = sum(row['owner_seconds'] for row in failed_administrative)
     if preM_recovery:
         seconds.update(original_interrupted_preM_owner=preM_recovery['original_owner_seconds'],
             representative_refresh_owner=preM_recovery['representative_refresh_owner_seconds'],
@@ -607,6 +684,8 @@ def project(args):
         telemetry_roots.append(public_prefix.parent/('resource-batch'+batch))
     if preM_recovery:
         telemetry_roots.insert(0, Path(preM['original_resource_root']))
+    if preparation_recovery and lineage.get('resource_segments'):
+        telemetry_roots = [*[Path(item['root']) for item in lineage['resource_segments']], *telemetry_roots]
     telemetry_roots = list(dict.fromkeys(telemetry_roots))
     samples = [json.loads(line) for folder in telemetry_roots
         for line in (folder/'samples.jsonl').read_bytes().splitlines() if line.strip()]
@@ -616,6 +695,12 @@ def project(args):
         samples = [json.loads(line) for folder in telemetry_roots
             for line in (folder/'samples.jsonl').read_bytes().splitlines() if line.strip()
             and (folder != old_root or instant(json.loads(line)['utc']) < switch)]
+    if preparation_recovery and lineage.get('resource_segments'):
+        cutoffs = {Path(item['root']):instant(read(item['next_segment_metadata'])['started_utc'])
+            for item in lineage['resource_segments']}
+        samples = [json.loads(line) for folder in telemetry_roots
+            for line in (folder/'samples.jsonl').read_bytes().splitlines() if line.strip()
+            and (folder not in cutoffs or instant(json.loads(line)['utc']) < cutoffs[folder])]
     samples = [row for row in samples if start <= instant(row['utc']) <= end]
     assert samples
     meta = read(telemetry/'metadata.json')
@@ -648,6 +733,11 @@ def project(args):
         sampling_gaps.append(dict(
             scope='Aggregate system metrics cover the representative refresh; its owner peak was not assigned by the original interrupted-owner sampler. No zero owner peak is inferred.',
             representative_refresh_owner_end_ref=preM['representative_refresh_owner_end_ref']))
+    if preparation_recovery and (extra_administrative or failed_administrative):
+        sampling_gaps.append(dict(
+            scope='System aggregates cover metadata recovery owners; their process peaks were not attributed by samplers pinned to the interrupted owners. No zero owner peak inferred.',
+            metadata_owner_end_refs=[row['owner_end_ref'] for row in [*extra_administrative, *failed_administrative]],
+            original_binding_tail_owner_end_ref=lineage['binding_recovery_owner_end_ref']))
     peaks = sampler_peaks
     for folder in telemetry_roots:
         other = read(folder/'metadata.json')
@@ -658,6 +748,7 @@ def project(args):
         owner_ids.add(preM_launch['pid'])
     if preparation_recovery:
         owner_ids.add(original_preparation_launch['pid'])
+        owner_ids.update(checked(row['launch_ref'])['pid'] for row in interrupted_preM)
     owner_ids.update(checked(row['launch_ref'])['pid'] for row in failed_publics)
     if original_prefix:
         owner_ids.add(original_launch['pid'])
@@ -687,6 +778,19 @@ def project(args):
             scope='No final parent connection counter at original failed preparation; not assumed zero.')
         connections['administrative_preparation_recovery_owner'] = dict(available=False, connections=None,
             scope='Original API maintenance owner used batch connections but was not counter-instrumented; not assumed zero.')
+    if preparation_recovery:
+        if lineage.get('binding_recovery_outer_result_ref'):
+            admin_outer = checked(lineage['binding_recovery_outer_result_ref'])
+            connections['administrative_preparation_recovery_owner'] = checked(admin_outer['production_receipt_ref'])['central_connections']
+        for index, item in enumerate(extra_administrative):
+            admin_outer = checked(item['outer_result_ref'])
+            connections['additional_metadata_owner_'+str(index)] = checked(admin_outer['production_receipt_ref'])['central_connections']
+        for index, item in enumerate(failed_administrative):
+            connections['noninvoked_administrative_STOP_'+str(index)] = dict(available=False,connections=None,
+                scope='Pre-stage STOP has no final counter; body revision unchanged is not a zero connection count.')
+        for index, item in enumerate(interrupted_preM):
+            connections['interrupted_preM_owner_'+str(index)] = dict(available=False,connections=None,
+                scope='Only OS exit observation retained; no final counter, not assumed zero.')
     if preM_recovery:
         connections['interrupted_preM_owner'] = dict(available=False,connections=None,
             scope='No final parent connection counter after explicit OS interruption; not assumed zero.')
@@ -809,6 +913,10 @@ def project(args):
     state['failure_counts'] = dict(current_batch=dict(scope='FIRE'+batch+' production',
         execution_failures=execution_failures, STOP_cells=len(computed['failures']), successful_N=count,
         pipeline_owner_STOPs=(1+len(intermediate_prefixes) if recovery else 0)+len(failed_publics)+int(preparation_recovery is not None)), details=report_relative)
+    if preparation_recovery:
+        state['failure_counts']['current_batch']['pipeline_owner_STOPs'] += len(failed_administrative)
+        if interrupted_preM:
+            state['failure_counts']['current_batch']['pipeline_owner_interrupted_before_M'] = len(interrupted_preM)
     if preM_recovery:
         state['failure_counts']['current_batch']['pipeline_owner_interrupted_before_M'] = 1
     state['last_batch'] = dict(id='FIRE-'+batch, cells=args.planned, closed=count, blocked=len(computed['failures']),

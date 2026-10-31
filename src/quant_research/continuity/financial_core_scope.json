@@ -160,6 +160,8 @@
     "continuity/learning.py",
     "continuity/models/__init__.py",
     "continuity/models/period_archive.py",
+    "continuity/models/period_fire_binding_tail.py",
+    "continuity/models/period_fire_cohort.py",
     "continuity/models/period_fire_fifo.py",
     "continuity/models/period_fire_fixture.py",
     "continuity/models/period_fire_parallel.py",

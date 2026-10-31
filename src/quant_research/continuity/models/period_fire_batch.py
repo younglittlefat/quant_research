@@ -269,7 +269,7 @@ def _compute_batch(ctx,q,resource):
                 shared=q.get('fixture_account_cache',ctx.parameters['account_cache'])
                 campaign=mroot/cell['item']/'campaign'
                 prepared=None
-                cached=('cached_M' in ctx.dependencies and len(cell['native'])==16
+                cached=('cached_M' in ctx.dependencies and len(cell['native']) in (16,21)
                         and ctx.module('cached_M').cache_complete(cell,shared))
                 if cached:
                     tick=time.perf_counter()

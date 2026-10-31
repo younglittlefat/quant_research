@@ -345,7 +345,8 @@ def context(root, q, function, request):
     import importlib
     module_name = q.get('stage_module', 'quant_research.continuity.models.period_fire')
     assert module_name in {f'quant_research.continuity.models.{name}' for name in (
-        'period_fire', 'period_fire_runtime', 'period_fire_batch', 'period_fire_family', 'period_fire_pipeline')}
+        'period_fire', 'period_fire_runtime', 'period_fire_batch', 'period_fire_family', 'period_fire_pipeline',
+        'period_fire_binding_tail')}
     model = importlib.import_module(module_name)
     assert q['stage_module_ref'] == reference(model.__file__)
     request = {**deepcopy(request), 'actual_owner_PID':os.getpid()}
@@ -507,6 +508,16 @@ def run_family_binding_chain(root,q,store,ledger,patches):
             prepared,prep_ref=invoke(period_fire_family,'prepare_family',dict(author='/root',contract_ref=q['contract_ref'],
                 financial_calls_authorized=False,Root_original_Source_and_Pure_reviewed=True,
                 Root_source_judgment=q['Root_source_judgment'],**({'fixture_account_cache':q['fixture_account_cache']} if engineering else {})))
+            admitted_transport_ref=None
+            if q.get('admitted_family_transport'):
+                from quant_research.continuity.models import period_fire_cohort
+                cfg=q['admitted_family_transport']
+                assert reference(period_fire_cohort.__file__)==cfg['module_ref']
+                prepared,prep_ref=period_fire_cohort.transport_family(prep_ref,
+                    cfg['admitted_binding_ref'],root/'admitted-family-transport',
+                    workspace=Path.cwd(),purpose=q['purpose'],
+                    authorization_ref=cfg['authorization_ref'])
+                admitted_transport_ref=prepared['admitted_family_transport_ref']
             if engineering and not q.get('qualified_cached_worker_ref'):
                 worker,worker_ref=invoke(period_fire_runtime,'validate_cached_workers',dict(author='/root',
                     financial_replay_authorized=False,PUBLIC_authorized=False,cases=q['saved_cases']))
@@ -526,6 +537,8 @@ def run_family_binding_chain(root,q,store,ledger,patches):
     result=dict(status='passed_isolated_FIRE_execution_family_binding' if engineering else 'passed_FIRE_execution_family_binding',
         preparation_ref=prep_ref,installed_preparation_ref=installed_ref,cached_workers_ref=worker_ref,
         saved_delivery_ref=delivery_ref,**{receipt_key:receipt},production_writes=0 if engineering else None)
+    if admitted_transport_ref is not None:
+        result['admitted_family_transport_ref']=admitted_transport_ref
     save(root/'binding-result.json',result)
     if q.get('follow_prepare_compute_template_ref'):
         batch=read(q['follow_prepare_compute_template_ref'])
