@@ -1,4 +1,4 @@
-当前工程入口：[Round12优化及A/B](research-efficiency-round12-requirements.md)；[稳定工作契约](../AGENTS.md)；[唯一状态投影](../reports/native-period-status.json)。用户已授权按Round12继续剩余原生回测；先核查中断及完成原门接入，不读取历史状态前缀猜进度。
+当前入口：[3840任务暂停交接](native-3840-handoff.md)；[稳定工作契约](../AGENTS.md)；[唯一状态投影](../reports/native-period-status.json)；[Round13最新规则](research-efficiency-round13-requirements.md#46-2026-10-31-暂停交接与最新执行规则)。2026-10-31用户要求暂停，当前2548/3840已机器核验闭合、剩余1292；FIRE047有9格保存M/N及PUBLIC待原生尾部，不加数，不自动续跑。下列旧日期段落为历史快照，不代表当前状态或继续授权。
 
 # 文档入口
 

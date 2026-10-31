@@ -1,7 +1,11 @@
 # 当前接手入口
 
-1. 读 [AGENTS](../AGENTS.md) 稳定合同、[Round12](research-efficiency-round12-requirements.md) 当前实施与验收，以及 [唯一状态投影](../reports/native-period-status.json)。
-2. 用户已授权按Round12优化流程继续全部剩余原生任务；先处理AER24305中断、必要技术续接与原Gate接入，再按通过的模型扩量。不开subagent；Backtesting/imported75继续延后。
-3. AER24305旧owner62456已不在运行；有M开始标记但无M最终结果、无N/PUBLIC。按 [中断保全三键索引](history/pre-round12.references.json) 关联的NAS Round12目录核查，不能推定零资金或成功，不能重放。原整格钟和已有产物保留。
-4. 当前工程修改前源码/文档逐文件SHA已直NAS保全；正式原账、失败、性能门和中央不变。恢复研究前须按最终代码做必要技术续接及原Gate验证；本次工程回放不能凑正常首五。
-5. 确需正式读取时用原research handoff --compact及原run/Source/CP，不从历史前缀猜最新状态。旧接手全文和历史授权均见 [Git/NAS原件](history/pre-round12.references.json)。
+2026-10-31用户明确要求停止研究、更新文档、提交并清理；**当前暂停，不自动续跑。** 原生480定义／3840格中，已机器核验闭合2548格，剩余1292格，阻塞保留分母。
+
+先读 [3840任务交接](native-3840-handoff.md)、[唯一状态投影](../reports/native-period-status.json)、[AGENTS](../AGENTS.md) 与 [Round13第46节](research-efficiency-round13-requirements.md#46-2026-10-31-暂停交接与最新执行规则)。NAS中央账本及不可变回执是权威；旧README历史数字不作为当前进度。
+
+FIRE047的9格M、完整N、Root签名、PUBLIC及归档已保存；缺原生闭合最终回执，未计新增闭合。18条已接受交付行是9格comparison及9条Root review。恢复需核实原中央状态并找到已准入的仅尾部入口，避免重复PUBLIC/登记，不重算成功M/N。当前总入口未透传prior_PUBLIC_ref，不能直接原样再跑。详见交接页的入口缺口及 [暂停证据索引](../reports/round13-production-integration-20261021/pause-20261031/evidence-index.json)。
+
+本批owner及资源采样均已停止，三个任务Disabled；只main一个工作区，无subagent。只有用户明确恢复后，才按FIRE新M→趋势8/股票36→非AER阻塞→AER2新M及283阻塞继续。continuous期间管道冻结，N分层关闭、完整N保留。
+
+本页更新前的旧Round12接手内容已按字节保全NAS，引用见暂停索引；旧历史入口仍为 [历史索引](history/pre-round12.references.json)，不把旧“自动继续”当作当前授权。
