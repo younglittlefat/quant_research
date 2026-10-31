@@ -181,11 +181,23 @@ def summarize(paths, *, lanes=(), task_links=None):
     overview.extend({'lane': lane, 'run_id': None, 'status': 'no_observations', 'task_wall_seconds': None}
                     for lane in lanes if lane not in present)
     shared = []
+    # Index the same decoded events once. Non-string historical keys retain
+    # the original equality path, including unusual or unhashable values.
+    consumers_by_key = defaultdict(list)
+    for group in outcomes.values():
+        for event in group:
+            if (event.get('phase', event.get('event')) == 'shared_preparation_used'
+                    and type(event.get('shared_key')) is str
+                    and type(event.get('run_id')) is str):
+                consumers_by_key[(event['shared_key'], event['run_id'])].append(event.get('consumer_lane'))
     for row in records:
         if row.get('shared_key') and row['stage'] == 'shared_prepare':
-            consumers = {e.get('consumer_lane') for group in outcomes.values() for e in group
-                         if e.get('phase', e.get('event')) == 'shared_preparation_used'
-                         and e.get('shared_key') == row['shared_key'] and e.get('run_id') == row['run_id']}
+            if type(row['shared_key']) is str and type(row['run_id']) is str:
+                consumers = set(consumers_by_key.get((row['shared_key'], row['run_id']), ()))
+            else:
+                consumers = {e.get('consumer_lane') for group in outcomes.values() for e in group
+                             if e.get('phase', e.get('event')) == 'shared_preparation_used'
+                             and e.get('shared_key') == row['shared_key'] and e.get('run_id') == row['run_id']}
             shared.append({**row, 'benefiting_lanes': sorted(c for c in consumers if c)})
     return {'schema': 2, 'overview': overview, 'phases': phases, 'attempts': records, 'shared_preparation': shared,
             'incomplete': incomplete, 'outcomes': [r for group in outcomes.values() for r in group],

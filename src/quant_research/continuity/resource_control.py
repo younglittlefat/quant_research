@@ -84,10 +84,13 @@ def _error_category(error):
 class ResourcePolicy:
     def __init__(self, target, worker_peak_bytes, sample_path, events_path, *,
                  memory=_physical_memory, sample_reader=_latest_sample,
-                 logical_processors=None, sleep=time.sleep, tier_state_path=None):
+                 logical_processors=None, sleep=time.sleep, tier_state_path=None, phase="M"):
         if target not in _TIERS or type(worker_peak_bytes) is not int or worker_peak_bytes <= 0:
             raise ValueError('invalid target tier or measured worker peak')
         self.target = target
+        self.phase = phase
+        self.owner_peak = 0
+        self.memory_single = False
         self.peak = worker_peak_bytes
         self.sample_path = Path(sample_path)
         self.events_path = Path(events_path)
@@ -128,8 +131,10 @@ class ResourcePolicy:
             raise ValueError('invalid physical memory observation')
         if available * 20 < total * 3:
             self.paused = True
+            self.memory_single = self.phase == 'N'
         elif self.paused and available * 5 >= total:
             self.paused = False
+            self.memory_single = False
         try:
             sample = self.sample_reader(self.sample_path, datetime.now(timezone.utc))
         except (OSError, ValueError, KeyError, TypeError) as error:
@@ -143,6 +148,8 @@ class ResourcePolicy:
             return result
         self._sample_failure = None
         for row in sample.get('process_peaks', []):
+            if row.get('role') == 'owner':
+                self.owner_peak = max(self.owner_peak, row.get('peak_working_set_bytes', 0), row.get('peak_paged_memory_bytes', 0))
             if row.get('role') == 'python_worker':
                 for key in ('peak_working_set_bytes', 'peak_paged_memory_bytes'):
                     peak = row.get(key)
@@ -155,12 +162,17 @@ class ResourcePolicy:
         projected_available = available - self.peak
         memory_ready = projected_available * 5 >= total
         cap = 0 if self.paused or not memory_ready else min(5, self.target, cpu_cap)
+        concurrency_limit = 1 if self.memory_single else (2 if self.phase == 'N' else self.target)
+        cap = min(cap, concurrency_limit)
         reason = 'memory_hysteresis' if self.paused else ('resource_cap_zero' if cap == 0 else 'within_bound')
         result = dict(event='dispatch_check', reason=reason, cap=cap, pending=pending,
                       total_memory_bytes=total, available_bytes=available, worker_peak_bytes=self.peak,
                       external_cpu_cores=external, logical_processors=self.logical_processors,
                       cpu_cap=cpu_cap, projected_available_bytes=projected_available,
-                      memory_dispatch_ready=memory_ready,
+                      memory_dispatch_ready=memory_ready, phase=self.phase,
+                      N_concurrency_limit=concurrency_limit if self.phase == 'N' else None,
+                      owner_peak_bytes_observed=self.owner_peak,
+                      system_available_already_includes_owner=True,
                       unreadable_processes=sample.get('unreadable_processes'))
         self._event(result)
         return result

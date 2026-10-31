@@ -105,6 +105,9 @@ def phase_resource(ctx, parent, output):
         value = dict(module._latest_sample(path, now))
         rows = []
         for row in value.get('process_peaks', []):
+            if row.get('role') == 'owner':
+                rows.append(row)
+                continue
             try:
                 literal = row['birth_utc'].replace('Z', '+00:00')
                 literal = re.sub(r'(\.\d{6})\d+(?=[+-]\d{2}:\d{2}$)', r'\1', literal)
@@ -119,4 +122,4 @@ def phase_resource(ctx, parent, output):
 
     return module.ResourcePolicy(min(2, parent.target), peak, parent.sample_path,
         Path(output)/'N-resource-dispatch-events.jsonl', sample_reader=sample,
-        tier_state_path=parent.tier_state_path)
+        tier_state_path=parent.tier_state_path, phase='N')

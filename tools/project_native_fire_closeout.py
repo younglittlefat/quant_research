@@ -761,7 +761,8 @@ def project(args):
     csv_exists = csv_path.exists()
     fields = ['batch','cells','closed','blocked','preparation_seconds','M_seconds','N_seconds',
         'PUBLIC_seconds','closure_seconds','whole_seconds','recovery_seconds','M_workers','N_workers',
-        'worker_peak_bytes','min_available_bytes','CPU_mean_pct','global_closed','remaining', *WORKLOAD_FIELDS]
+        'worker_peak_bytes','min_available_bytes','CPU_mean_pct','global_closed','remaining', *WORKLOAD_FIELDS,
+        'owner_peak_bytes','interbatch_gap_seconds','interbatch_gap_reason']
     if csv_exists:
         with csv_path.open(encoding='utf8',newline='') as stream:
             reader = csv.DictReader(stream)
@@ -776,7 +777,10 @@ def project(args):
         writer.writerow(['FIRE-'+batch,args.planned,count,len(computed['failures']),seconds['preparation'],
             seconds['M'],seconds['N'],seconds['PUBLIC'],seconds['closure'],seconds['whole_batch'],seconds.get('recovery_owner',''),
             configured_workers,resources['N_workers'],worker_peak,minimum_available,resources['cpu_mean_pct'],
-            state['confirmed'],state['remaining'], *[normalized[key] for key in WORKLOAD_FIELDS]])
+            state['confirmed'],state['remaining'], *[normalized[key] for key in WORKLOAD_FIELDS],
+            resources['owner_peak_bytes'], interbatch_gap,
+            getattr(args, 'interbatch_gap_reason', None) or
+                ('Pending classification; see timing_ref' if interbatch_gap > 600 else '')])
     if args.milestone:
         with args.readme.open('a',encoding='utf8') as output_stream:
             output_stream.write('\n'+milestone['UTC'][:10]+' FIRE'+batch+'：'+str(count)+'格描述性闭合，累计'+str(state['confirmed'])+'/3840；阶段、NI工作量与资源原件见 '+args.report.name+'；0科学晋升。\n')
@@ -807,5 +811,6 @@ if __name__ == '__main__':
     parser.add_argument('--review-selection', type=Path, help='Preserved original M/N plus exact retained subset and unresolved N proof')
     parser.add_argument('--source-stops',type=Path,help='Pinned original source-gate STOPs; unresolved diagnosis only, denominator retained')
     parser.add_argument('--resource-root',type=Path,help='Original sampler directory, without moving historical files')
+    parser.add_argument('--interbatch-gap-reason',help='Observed cause of a gap over600 seconds; unknown remains pending classification')
     parser.add_argument('--milestone',action='store_true',help='Append README only for a milestone or incident')
     project(parser.parse_args())
