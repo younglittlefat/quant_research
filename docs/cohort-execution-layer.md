@@ -1,6 +1,6 @@
 # 统一多 cohort 回测执行层规格
 
-版本1.1，设计阶段；当前信号层开发不要求全文读取。范围、G/A/B验收与状态见[总需求](research-signal-and-cohort-execution-requirements.md)。本页定义BT/PERF，不新增生产授权。
+版本1.2，2026-11-01，设计阶段。记录共同管道、NAS重复IO和跨批重叠三项后续优化，均未实现/采用；不扩大当前信号层任务。范围、G/A/B验收见[总需求](research-signal-and-cohort-execution-requirements.md)，不新增生产授权。
 
 ## BT-01 批请求与结果
 
@@ -9,6 +9,8 @@
 金融派发前展开完整角色与逻辑账户清单，查重复、冲突和缺项。多个逻辑角色共用同一NI时保留映射，只计一次新算。结果含请求身份、逐账户complete/blocked/failed/unresolved、完整账表/N/审计/指标/限制引用、新算复用事实、计时及资源。
 
 计算成功不等于交付闭合或科学通过。沿用原单owner串行中央交付，不造第二套任务状态机。复用现有[provider_pool](../src/quant_research/continuity/provider_pool.py)、[cell_pipeline](../src/quant_research/continuity/cell_pipeline.py)、[stage_context](../src/quant_research/continuity/stage_context.py)及[runner](../src/quant_research/runner.py)；同名函数须比实际语义后再抽取。
+
+后续共同管道（R-11）：P3先对照period_aer/period_fire的prepare、compute、binding、publish、continue及saved-delivery核验，逐项比较输入、NI、读写、副作用和失败语义；稳定共用部分才抽取，模型差异显式注入，避免再复制第三/第四套。不整体合并模型。验收含保存批次全字段exact、真实入口到写入前屏障、失败仅续缺失阶段及B3/B7，不因函数同名判兼容。
 
 ## BT-02 cohort契约
 
@@ -70,15 +72,19 @@ CohortSpec含原period_plan/日历引用、feature_history_start、account_start
 
 ## PERF：先测瓶颈，再选语言
 
-PERF-01：测请求预检、读取、转换、回放、完整N、写入/归档、协调的墙钟和CPU。历史profile只作线索；累计嵌套不相加，最终基线须来自最终适用负载。
+PERF-01：测请求预检、读取、转换、回放、完整N、写入/归档和协调；分列关键路径墙钟、各段时间、worker累计CPU和等待。嵌套或并行时钟不直接相加；提速上限依据可缩短的关键路径，不用累计CPU占比代替。最终基线须来自完整、同口径适用负载。
 
 PERF-02：优先日期/证券/事件索引、预分组、减少内循环DataFrame筛选/重复转换/同快照物化。序列化和跨语言成本计入整体，不承诺零拷贝。
+
+后续NAS优化（R-12）：先测每批resolve/stat/open/read/hash次数、唯一实际路径/对象及重复哈希字节。优先减少重复请求和物化、复用同一批已核验的只读内存输入；不建缓存服务。哈希命名不保证磁盘不可变，不能仅凭路径/mtime跳过检查。若缓存检查结果，须明确身份、有效期、替换/损坏/别名及检查后被替换的处理；改变核验保证时按实际语义分类验收。以金样exact、损坏/替换反例及完整路径计时证明收益，不能只报少几次stat。
 
 PERF-03：只有纯回放仍是显著瓶颈且小试能达到B3/B4才试Rust＋Python绑定；C++、Numba/Cython按实际可维护性和证据选择。新内核按账户/批调用，不逐行跨语言。NautilusTrader/LEAN仅为需验证实际语义的候选，不默认替换现有引擎。网络服务需真实多调用方或远程需求及净收益，首版不建。
 
 保留原精度、舍入点、求和及事件顺序，不顺便换整数分、fast-math或求解算法。构建绑定源码、依赖锁、编译器/选项、桥接schema和实际平台；未测平台不宣称支持。
 
-历史量级：FIRE013整体4142.873秒、M1587.709、N1045.718、PUBLIC505.142。若M快10倍且其余不变，整体仅约1.53倍；M归零上限约1.62倍。M还含外围工作，这不是编译收益预测。[原件](../reports/round13-production-integration-20261021/FIRE013-closeout.json)仅支持先测全路径，不给新框架背书。其他历史耗时保存在v1.0原件，不复制造成新基线。
+后续跨批重叠（R-13）：仅在P3确认依赖独立、内存/并发余量及恢复协议后，比较串行与下一批M/本批N/前批PUBLIC重叠；共享资源预算、单owner及中央写入串行不变。保持完整N，失败隔离受影响在途工作，不重复PUBLIC/成功阶段。分别实测持续闭合吞吐、单批延迟、峰值内存及失败恢复，满足适用G/B门才采用；不预建调度服务。
+
+历史profile仅作选点线索。[FIRE047部分时钟](../reports/round13-production-integration-20261021/pause-20261031/FIRE047-partial-timings.json)的完整批钟为空，不能将阶段和、理想1.49/1.8倍推算当实绩或验收基线；其他历史耗时见Git v1.0。
 
 ## 请求例与验收边界
 
