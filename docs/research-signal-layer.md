@@ -1,10 +1,12 @@
 # 可组合研究信号层规格
 
-版本1.4，2026-11-01。范围、50策略、收益门和实绩见[总需求](research-signal-and-cohort-execution-requirements.md)。
+版本1.5，2026-11-01。范围及验收见[总需求](research-signal-and-cohort-execution-requirements.md)。
 
 ## SIG-01 定义与机制
 
 已实现 `build_signal(spec, admitted_input_view) -> SignalBundle`；同视图批量用`build_signals`，沿用原合同。
+
+身份用 `adapter.specification_identity` 构建；研究字段显式，执行重验。见[收敛报告](../reports/signal-convergence-20261101/README.md)。
 
 机制为显式输入输出的Python纯函数，组合公共算子和必要专有函数。新策略从准备到输出不得直接、传递或动态执行tools代码，改路径/从CAS恢复也不例外；旧源码只作隔离对照。禁eval、任意import及候选ID分支。
 

@@ -157,7 +157,7 @@ def freeze_aer(folder, *, cohort='cash_start_2026'):
                       'account_paths': len(accounts)}))
 
 
-def freeze_emn(folder):
+def freeze_emn(folder, *, item_id='EMN54-01'):
     """Freeze EMN54's original 501-session account cohort and input identity."""
     target, readback, receipt_path = folder/'freeze', folder/'freeze-readback', folder/'freeze-receipt.json'
     if target.exists() or readback.exists() or receipt_path.exists():
@@ -174,10 +174,10 @@ def freeze_emn(folder):
         manifests = {name: json.loads(bundle_paths[digest].read_bytes()) for name, digest in bundles.items()}
         files = manifests['artifacts']['files']
         plan_sha = files['campaign/equity_market_neutral/plan.json']['sha256']
-        result_sha = files['campaign/equity_market_neutral/items/EMN54-01/result.json']['sha256']
+        result_sha = files['campaign/equity_market_neutral/items/'+item_id+'/result.json']['sha256']
         prelim = store.resolve_many([plan_sha, result_sha])
         plan, result = (json.loads(prelim[digest].read_bytes()) for digest in (plan_sha, result_sha))
-        if result['item_id'] != 'EMN54-01' or plan['strategy_keys']['EMN54-01'] != 'working_capital_release':
+        if result['item_id'] != item_id or item_id not in plan['strategy_keys']:
             raise ValueError('historical EMN plan and result differ')
         identity = canonical_hash(snapshot)
         if result['accounts']['candidate']['identity']['sources']['stocks'] != identity:
@@ -205,7 +205,8 @@ def freeze_emn(folder):
             row['manifest_ref'] = _ref(resolved, row['manifest_sha256'])
             for name in ('frozen_targets', 'formation_receipt'):
                 row['tables'][name]['reference'] = _ref(resolved, row['tables'][name]['sha256'])
-    contract = {'schema': 1, 'item_id': 'EMN54-01', 'baseline_commit': '15ed27e98ce2c9ecf1b6b91367bbe49a7dd519ad',
+    contract = {'schema': 1, 'item_id': item_id, 'strategy_key': plan['strategy_keys'][item_id],
+        'baseline_commit': '15ed27e98ce2c9ecf1b6b91367bbe49a7dd519ad',
         'scope': 'Engineering reproduction only; no research dispatch, NAV replay or publication.',
         'original_definition': result['design'], 'inputs': {name: _ref(resolved, snapshot['entries'][name]['sha256']) for name in inputs},
         'formats': {name: {'format': 'parquet'} for name in inputs}, 'snapshot_identity': identity,
@@ -478,6 +479,48 @@ def freeze_fsta(folder):
                       "archive": archive, "roles": len(accounts)}, ensure_ascii=False))
 
 
+def freeze_trend(folder, ledger_record):
+    """Recover the selected original trial, never reconstruct a historical request."""
+    store = CentralStore()
+    trial = json.loads(Path(ledger_record).read_bytes())['trial']
+    with store.batch_connections():
+        bundle = json.loads(store.resolve(trial['artifact_manifest_ref']['sha256']).read_bytes())
+        files = bundle['files']
+        request = json.loads(store.resolve(files['request.json']['sha256']).read_bytes())
+        assert request['trial']['trial_id'] == trial['trial_id']
+        gate_ref = request['trial']['candidate']['config']['admission_ref']
+        gate = json.loads(store.resolve(gate_ref['sha256']).read_bytes())
+        runtime = json.loads(store.resolve(gate['runtime_ref']['sha256']).read_bytes())
+        refs = {'request': files['request.json'], 'admission': gate_ref, 'runtime': gate['runtime_ref'],
+                **{key: runtime['sources'][key] for key in ('quotes', 'events', 'calendar', 'event_proofs')}}
+        resolved = store.resolve_many(r['sha256'] for r in refs.values())
+        inputs = {key: _ref(resolved, ref['sha256']) for key, ref in refs.items()}
+        accounts = json.loads(store.resolve(files['accounts.json']['sha256']).read_bytes())['accounts']
+        for name, row in accounts.items():
+            matches = [ref for path, ref in files.items() if path.endswith('/'+row['account_id']+'/manifest.json')]
+            if len(matches) != 1:
+                raise ValueError('ambiguous original trend account manifest: '+name)
+            saved = json.loads(store.resolve(matches[0]['sha256']).read_bytes())
+            assert saved['identity'] == row['identity']
+            row.update(manifest_sha256=matches[0]['sha256'], tables=saved['tables'])
+            for table in row['tables'].values():
+                if table.get('sha256'):
+                    path = store.resolve(table['sha256'])
+                    table['reference'] = {'path': str(path), 'sha256': table['sha256'], 'bytes': path.stat().st_size}
+    contract = {'schema': 1, 'item_id': trial['trial_id'], 'original_definition': request['experiment'],
+        'inputs': inputs, 'formats': {key: {'format': 'parquet' if key == 'quotes' else 'json'} for key in inputs},
+        'accounts': accounts, 'cohort': request['window'], 'environment': environment_identity(),
+        'shared_runtime': runtime_identity(), 'original_bundle': trial['artifact_manifest_ref'],
+        'selection_ledger': {'path': str(ledger_record), 'sha256': file_hash(ledger_record)},
+        'scope': 'Original trial cohort recovered from central archive; no synthesized request, NAV replay or publication.'}
+    target, readback = folder/'freeze', folder/'freeze-readback'
+    target.mkdir(parents=True, exist_ok=False)
+    _write_new(target/'contract.json', contract)
+    from composition_release import archive_readback
+    receipt = archive_readback(target, readback)
+    _write_new(folder/'freeze-receipt.json', {**receipt, 'contract_sha256': file_hash(target/'contract.json')})
+
+
 def compare_original(original, outputs):
     """Compare frozen old functions and public signal outputs, without weakening dtypes."""
     if set(original) != set(outputs):
@@ -571,7 +614,7 @@ def load_contract(contract_path, receipt_path):
     contract = json.loads(contract_path.read_bytes())
     if contract['environment'] != environment_identity() or contract['shared_runtime'] != runtime_identity():
         raise ValueError('frozen validation environment or shared runtime changed')
-    if contract['item_id'].startswith('TREND58'):
+    if contract['item_id'].startswith('TREND'):
         # Outside either timed side, bind the provider's actual source graph to
         # the same admitted references used by the public B path.
         metadata = adapter.read_inputs({k: contract['inputs'][k] for k in ('request', 'admission', 'runtime')},

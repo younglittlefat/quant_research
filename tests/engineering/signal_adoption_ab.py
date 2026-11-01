@@ -11,10 +11,9 @@ from types import SimpleNamespace
 import pandas as pd
 
 from quant_research.adapters.storage import file_hash
-from quant_research.continuity.contracts import environment_identity
 from quant_research.continuity.execution import provider_call, provider_dependencies
 from quant_research.core.experiment import canonical_hash
-from quant_research_signals import adapter, aer, equity, fire, preparation, sector, trend
+from quant_research_signals import adapter, aer, equity, fire, preparation, sector, trend, holdouts
 from quant_research_signals.model import SignalSpec
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -164,7 +163,7 @@ def original(case, contract, view, *, fire_raw=None):
             seed = SimpleNamespace(snapshot=snapshot, market=SimpleNamespace(calendar=calendar))
             decisions = pd.DatetimeIndex(contract['accounts']['candidate']['identity']['decision_dates'])
             old.add_features(seed, decisions)
-            outputs = {role: old.candidate_targets(seed, 'working_capital_release', direction)
+            outputs = {role: old.candidate_targets(seed, contract.get('strategy_key', 'working_capital_release'), direction)
                        for role, direction in contract['original_roles'].items()}
         else:
             base = values['base'].copy()
@@ -195,14 +194,11 @@ def specifications(case, contract, view):
     """Only necessary recipe choices; shared validation stays in one harness."""
     shared = case in ('fsta', 'fire', 'emn')
     limits = LIMITS[case]
-    hashes = {**{name: ref['sha256'] for name, ref in view.references.items()},
-              'prepared_values': adapter.fingerprint(view.values)}
-    code = adapter.source_identity(shared_preparation=shared)
-    environment = environment_identity()
+    bound = adapter.specification_identity(view, shared_preparation=shared)
     clock = {'timezone': 'Asia/Shanghai', 'information_cutoff': '23:59', 'execution': 'T+1 09:30'}
     def make(mechanism, params, roles, prep, prep_params=None):
-        return SignalSpec(contract['original_definition'], mechanism, params, hashes, code, clock, tuple(roles),
-                          limits, environment=environment, preparation=prep, preparation_parameters=prep_params or {})
+        return SignalSpec(contract['original_definition'], mechanism, params, clock=clock, roles=tuple(roles),
+                          limitations=limits, **bound, preparation=prep, preparation_parameters=prep_params or {})
     if case == 'fsta':
         return [('all', make(sector.turnover_stability, {}, contract['original_roles'], adapter.prepare_sector_turnover))]
     if case == 'fire':
@@ -210,7 +206,10 @@ def specifications(case, contract, view):
         return [('all', make(fire.incremental_gross, {}, contract['original_roles'], adapter.prepare_fire_incremental,
                              {'start': window['start'], 'end': window['end']}))]
     if case == 'emn':
-        return [('all', make(equity.working_capital_release, {}, contract['original_roles'], adapter.prepare_stock_inputs,
+        key = contract.get('strategy_key', 'working_capital_release')
+        mechanism, params = ((equity.working_capital_release, {}) if key == 'working_capital_release' else
+                             (holdouts.annual_productivity, {'key': key}))
+        return [('all', make(mechanism, params, contract['original_roles'], adapter.prepare_stock_inputs,
                              {'mode': 'working_capital', 'decisions': contract['accounts']['candidate']['identity']['decision_dates']}))]
     if case == 'aer':
         window = contract['cohort']
@@ -234,6 +233,9 @@ def specifications(case, contract, view):
         model = cfg.get('model')
         if model == 'session_absorption':
             mechanism = trend.session_absorption
+        elif model in ('path_efficiency', 'relief_downside', 'relief_direction'):
+            mechanism = holdouts.relative_path
+            params['model'] = model
         elif model == 'correlation_budget':
             mechanism = trend.allocation
             params.update(model=model, trace=False, daily_parent=cfg.get('daily_parent', False))

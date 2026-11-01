@@ -97,14 +97,18 @@ class Trace:
             self.members[key].update(self.owners)
 
 
-def main():
-    verify_core()
-    destination = OUT/'cost'
+def main(*, destination=None, frozen_code=None):
+    if frozen_code is None:
+        verify_core()
+    else:
+        assert adapter.source_identity(shared_preparation=True) == frozen_code, 'new cost source freeze differs'
+    destination = OUT/'cost' if destination is None else destination
     destination.mkdir(parents=True, exist_ok=False)
     freeze_json(destination/'protocol.json', {'metric': 'whole actual-called function body; AST and effective lines; allocation by distinct actual sample users',
         'old_harness_account_storage_excluded': True, 'new_public_boundary_included': True,
         'same_reader_counted_for_both': True, 'dead_branches_within_called_function_counted': True,
-        'criteria': 'per-lane and total median B/A <= .50', 'inventory_sha256': hashlib.sha256((OUT/'inventory.json').read_bytes()).hexdigest()})
+        'criteria': 'per-lane and total median B/A <= .50', 'code_files': adapter.source_identity(shared_preparation=True),
+        'inventory_sha256': hashlib.sha256((OUT/'inventory.json').read_bytes()).hexdigest()})
     samples = json.loads((OUT/'inventory.json').read_bytes())['samples']
     store, totals = CentralStore(), {}
     for side in ('A', 'B'):
@@ -178,6 +182,8 @@ def main():
         'metric_limitations': ['Source function costs exclude both engineering harnesses, account and storage infrastructure.',
             'A seed fixture reconstructs quotes outside the historical source closure; those harness transformations are excluded, conservatively understating A.',
             'Production tools have not been retired; a smaller supported-route closure would not prove repository-wide debt removal.']})
+    if frozen_code is not None:
+        assert adapter.source_identity(shared_preparation=True) == frozen_code, 'cost source changed during measurement'
 
 
 if __name__ == '__main__':

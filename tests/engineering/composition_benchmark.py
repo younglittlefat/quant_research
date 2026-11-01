@@ -180,10 +180,13 @@ def main():
     parser.add_argument('--side', choices=['A', 'B'])
     parser.add_argument('--output')
     parser.add_argument('--batch-inputs', action='store_true')
+    parser.add_argument('--destination', type=Path)
     args = parser.parse_args()
     if args.worker:
         raise SystemExit(worker(args))
-    destination = OUT/'benchmark'/args.run
+    if args.destination is None and not args.run:
+        parser.error('provide --run or an independent --destination')
+    destination = args.destination if args.destination is not None else OUT/'benchmark'/args.run
     destination.mkdir(parents=True, exist_ok=False)
     freeze_json(destination/'protocol.json', {'order': ['AB', 'BA', 'AB'], 'lanes': LANES,
         'inventory_sha256': file_hash(OUT/'inventory.json'), 'code_files': adapter.source_identity(shared_preparation=True),

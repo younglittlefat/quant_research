@@ -157,6 +157,17 @@ def test_mutated_inputs_missing_reference_and_claimed_pass_are_not_authority(tmp
         adapter.build_signal(replace(spec, input_hashes={}), view)
 
 
+def test_public_identity_builder_is_not_a_mutation_certificate(tmp_path):
+    from dataclasses import replace
+    spec, view = admitted(tmp_path)
+    bound = adapter.specification_identity(view)
+    spec = replace(spec, **bound)
+    adapter.build_signal(spec, view)
+    view.values['score'].iloc[0, 0] += 1
+    with pytest.raises(ValueError, match='prepared input changed'):
+        adapter.build_signal(spec, view)
+
+
 def test_loaded_function_must_match_declared_disk_source(tmp_path, monkeypatch):
     # Simulate code edited after import. The old guard (file SHA only) would
     # incorrectly certify these old function objects as the changed source.

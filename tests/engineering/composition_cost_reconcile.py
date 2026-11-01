@@ -34,11 +34,12 @@ def qualified_function(tree, line, prefix=''):
     return None
 
 
-def main():
+def main(*, cost_root=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--run', default='owned')
     args = parser.parse_args()
-    destination = OUT/'cost'/args.run
+    cost_root = OUT/'cost' if cost_root is None else cost_root
+    destination = cost_root/args.run
     destination.mkdir(exist_ok=False)
     samples = json.loads((OUT/'inventory.json').read_bytes())['samples']
     shared = {}
@@ -52,7 +53,7 @@ def main():
             shared[file_hash(Path(sys.modules[module].__file__))] = module
     totals = {}
     for side in ('A', 'B'):
-        raw = json.loads((OUT/'cost'/(side+'.json')).read_bytes())
+        raw = json.loads((cost_root/(side+'.json')).read_bytes())
         units, excluded_dependencies = {}, []
         for unit in raw['units']:
             # The first trace's broad /tools/ match also caught pandas/core/tools.
@@ -86,7 +87,7 @@ def main():
         totals[side] = {'costs': costs, 'units': list(units.values()), 'unique_ast': sum(u['ast'] for u in units.values()),
                         'raw_unique_ast': raw['unique_ast'], 'coalesced_units': len(raw['units'])-len(units)-len(excluded_dependencies),
                         'excluded_dependency_units': excluded_dependencies,
-                        'raw_evidence_sha256': file_hash(OUT/'cost'/(side+'.json'))}
+                        'raw_evidence_sha256': file_hash(cost_root/(side+'.json'))}
         assert abs(sum(c['ast'] for c in costs.values())-totals[side]['unique_ast']) < 1e-8
         freeze_json(destination/(side+'.json'), totals[side])
     rows = []
@@ -94,7 +95,7 @@ def main():
         item = sample['item_id']; a, b = totals['A']['costs'][item], totals['B']['costs'][item]
         rows.append({'item_id': item, 'lane': sample['lane'], 'holdout': sample['holdout'], 'A': a, 'B': b,
                      'ratio': {key: b[key]/a[key] for key in ('ast', 'effective_lines')}})
-    result = json.loads((OUT/'cost/summary.json').read_bytes())
+    result = json.loads((cost_root/'summary.json').read_bytes())
     result.update(samples=rows,
         median_ratio_by_lane={lane: {key: median(r['ratio'][key] for r in rows if r['lane'] == lane)
             for key in ('ast', 'effective_lines')} for lane in dict.fromkeys(s['lane'] for s in samples)},

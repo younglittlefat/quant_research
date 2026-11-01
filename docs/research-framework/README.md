@@ -2,7 +2,7 @@
 
 实现位于 `src/quant_research_signals`。当前只在 `codex/signal-cohort-requirements` 工作树；账户、费用、成交、提款、完整独立核验和研究交付沿用原工程。[多 cohort 执行层](../cohort-execution-layer.md)仍为设计，未安装生产、未切换。
 
-先读[最新五例接手结论](../../reports/signal-adoption-20261101/README.md)和[三阶段验收口径](composition-remediation.md)。此前[50 个组合策略结果](../../reports/signal-composition-20261101/README.md)、[第一批结果](../../reports/signal-layer-20261101/README.md)及其中回执、来源失败继续保留。信号精确、账户完整 N、效率过门、允许采用分别判断。
+先读[本轮收敛验证](../../reports/signal-convergence-20261101/README.md)和[三阶段验收口径](composition-remediation.md)。此前[五例接手](../../reports/signal-adoption-20261101/README.md)、[50 个组合策略结果](../../reports/signal-composition-20261101/README.md)、[第一批结果](../../reports/signal-layer-20261101/README.md)及其中回执、来源失败继续保留。信号精确、账户完整 N、效率过门、允许采用分别判断。
 
 ## 实际工作流
 
@@ -14,22 +14,18 @@
 
 `build_signals(specs, view)` 是批量入口：先验所有规格，按准备函数及参数共享准备；返回前检查原输入和共享准备都没被修改。仅同一已准入视图才能成批。不同原始风险面板、Base、窗口或时钟不能为了缓存合并。原函数调用和输出的顺序、dtype、NULL、列序、浮点写法继续属于合同。
 
-同批规格应复用一次 `input_hashes`、`code_files` 和 `environment` 的绑定。单定义用 `build_signal`，验证相同。不要把纯函数几毫秒的时间当完整公开路径性能。
+同批规格使用一次 `adapter.specification_identity(view, shared_preparation=...)` 绑定 `input_hashes/code_files/environment`，避免各策略复制身份脚手架。它只生成当前身份，不是通过证书；公开执行仍重验文件、内存函数、环境和输入突变。单定义用 `build_signal`，验证相同。不要把纯函数几毫秒的时间当完整公开路径性能。
 
 ```python
-from quant_research.continuity.contracts import environment_identity
 from quant_research_signals import adapter, aer, preparation
 from quant_research_signals.model import SignalSpec
 
 # 下列输入来自本候选已冻结的研究合同，不是看回测后补填。
 view = adapter.read_inputs(references, formats, limits)
-input_hashes = {**{k: r['sha256'] for k, r in references.items()},
-                'prepared_values': adapter.fingerprint(view.values)}
-code_files = adapter.source_identity()
+identity = adapter.specification_identity(view)
 spec = SignalSpec(
-    definition, aer.drought, {}, input_hashes, code_files, clock,
-    ('information', 'fixed_soymeal'), tuple(limits),
-    environment=environment_identity(),
+    definition, aer.drought, {}, **identity, clock=clock,
+    roles=('information', 'fixed_soymeal'), limitations=tuple(limits),
     preparation=preparation.aer_panels,
     preparation_parameters=prep_parameters,
 )
@@ -51,7 +47,7 @@ AER 例子的原始输入键为 `base/returns/observed/drought_release`；准备
 | `aer` | 发布量、事件和 Base 叠加；共同发布循环与不同源规则分开 |
 | `equity/fire/sector/trend` | 财务与价格公式、共同选股与配权、月份/20 日/日频策略日历、实际控制和父策略 |
 | `native/pit` | 前一批原生组合及可见版本选择；保留原行为 |
-| `holdouts` | 冻结公共核心之后接入的本轮 10 个私有机制；验证扩展能力，不是新的策略注册系统 |
+| `holdouts` | 各轮核心冻结后接入的私有公式；旧 10 个和本轮已完成 4 个分别计数，未接入样本不能算通过；不是新的策略注册系统 |
 
 纯模块不得导入旧工程、数据库、账户、调度或 SDK，不得执行 `tools`，也不得通过动态加载或 CAS 恢复执行旧工具代码。IO 适配器复用当前 `src` 的 `stocks.annual_source` 和 FSTA 源特征；这些现有模块也必须进入 `source_identity(shared_preparation=True)`。金融计算不藏进测试 harness。
 
@@ -85,6 +81,8 @@ FSTA05-02 使用 `adapter.prepare_sector_turnover`、`preparation.sector_turnove
 - 验证采用新输出目录并指向原失败/上一版本，不能固定成“第 01/02/03 次”才可运行。最终测量版本预算不限制必要的正确性修复；诊断不能混进正式性能三对。
 - 同一策略在不同 cohort 的规格绑定窗口、Base 与输入；保存结果还要标识对应 view。两个 cohort 不计成两个策略，两个来源相同的输入也不证明可以复用账户。
 - 验证器自身也要保留实际源码，不能只在结束时记一个 SHA。保存账户 N 的入口现在自动保存验证器字节并核起止一致；原成功账本与完成验证是两件事，缺核验证据时只补核验阶段。
+- 新留出先固定完整清单，再冻结公共核心；私有文件内已有函数也核 AST 不变。接入失败不替换样本，不把原 55 个回归样本重新叫留出。本轮单 Root 自检不计独立冷启动接手。
+- 不添加动态模块发现来省注册步骤；`test_signal_no_tools.py` 会拒绝动态脚本桥接。不同角色的真实父策略必须随候选一起核验，不能只验证主公式。
 
 ## 本轮可复核运行入口
 
@@ -122,10 +120,14 @@ $taskPython = 'D:/miniconda3/envs/backtesting/python.exe'
 | 冻结原件与单例对照 | `signal_adoption.py validate-CASE --contract CONTRACT --receipt RECEIPT --out NEW_DIR --prior PRIOR_RESULT`；CASE 为 fsta/trend/fire/emn/aer；FIRE 完整原始准备另给 `--raw-contract/--raw-receipt` |
 | 原保存账户完整 N | `signal_adoption_accounts.py --contract CONTRACT --output NEW_DIR`；FIRE、EMN、AER 必须给原 `--snapshot-root`，缺参在创建输出前拒绝；原成功账本只读，零回放 |
 | 当前源码对照、规格和发布物 | `signal_adoption_finalize.py validate\|release\|compare --manifest MANIFEST`；三项是依次执行的独立子命令，release 和 compare 之间运行恢复目录的 `composition_isolated.py` |
-| 闭包成本与正式配对 | `signal_adoption_measure.py --manifest MANIFEST --out NEW_DIR`；`--trace` 单独测调用闭包，诊断耗时不算性能；不带 trace 固定 AB/BA/AB |
+| 闭包成本与正式配对 | `signal_adoption_measure.py --manifest MANIFEST --out NEW_DIR`；`--trace` 测调用闭包，`--profile` 保存 cProfile；两项互斥且不判性能通过。均不带时才固定 AB/BA/AB；worker 拒绝覆盖已有输出 |
 
-本次 MANIFEST 为 NAS `signal-adoption-20261101/root/final-cases.json`，六个切片、五个原定义；输出只能在该独立工程根内，合同/回执 SHA 不符拒绝。finalize 的旧 50 金样固定于此前证据，新的六份规格从当前源码生成，再做隔离比较。新增研究必须冻结自己的定义与准入，不能直接套这份历史试验清单；这些入口也不是另一套研究账本。具体命令、发布物与未通过项见最新报告。
+前轮 MANIFEST 为 NAS `signal-adoption-20261101/root/final-cases.json`，六个切片、五个原定义；输出只能在该独立工程根内，合同/回执 SHA 不符拒绝。finalize 的旧 50 金样固定于此前证据，其余规格按所选清单从当前源码生成，再做隔离比较。新增研究必须冻结自己的定义与准入，不能直接套这份历史试验清单；这些入口也不是另一套研究账本。具体命令、发布物与未通过项见最新报告。
+
+收敛轮另用 NAS `tests/signal-convergence-20261101`：`cases.json` 保持原 5 定义/6 切片；`holdout-cases.json` 仅含已接入 4 个；`holdout-selection.json` 才是完整 10 个分母；`verification-cases.json` 合并用于正确性回归。`final-code.json` 是本轮身份，不能改旧 `verify_core` 证书。旧 50 配对允许显式 `composition_benchmark.py --destination NEW_DIR --batch-inputs`；新代码成本调用 `composition_cost.main(destination=NEW_DIR, frozen_code=...)`，缺少新冻结身份时仍检查旧冻结核心。QA/成本由 `run.py`、正式计时由 `measure.ps1` 派发，命令与结果保留在各 `*-execution.json`；不重复运行已经成功的阶段。
 
 定向边界测试：`test_signal_contracts.py`、`test_signal_no_tools.py`、`test_signal_preparation.py`、`test_composition_isolation.py`、`test_composition_batches.py`；计数归属反例为 `test_composition_cost.py`。原状态/实施回归为 `test_stateful_policy.py`、`test_fsta_monthly_implementation.py`。临时根须是新的独立 NAS 工程目录，禁默认本地 scratch。
+
+匹配顺序、排除和不可复用由 `test_signal_matching.py` 约束；新增趋势公式的未来数据因果反例在 `test_signal_holdout_causality.py`。这些定向测试与冻结金样精确对照相互补充，不能替代未接入的六项留出验证。
 
 只归档实际冻结源码、输入、账户、测量及验证证据，使用现有 `CentralStore.freeze_tree/restore_tree`，核 schema=1、逐文件 SHA 和 bytes。AGENTS、README、需求和普通开发记录仅由 Git 留史。清理须保留仍被引用的原件，并记录 D 盘 cleanup 映射。

@@ -78,10 +78,11 @@ def _matched_control(pool, chosen, *, match_beta=True):
         require(not available.empty, 'no independent industry matched control')
         distance = (x.loc[available.index]-x.loc[row.Index]).pow(2).sum(axis=1)
         index = distance.sort_values(kind='stable').index[0]
-        match = next(pool.loc[[index]].itertuples())
-        matches.append(match)
-        used.add(match.ts_code)
-    return matches
+        matches.append(index)
+        used.add(pool.at[index, 'ts_code'])
+    # Materialise the selected rows once. Rebuilding an iterator over every
+    # feature column for each match dominated the admitted financial cohorts.
+    return list(pool.loc[matches].itertuples())
 
 
 def _financial_selection(values, *, key, end, stride, equity_weight, require_payout, fixed_sleeves,

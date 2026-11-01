@@ -132,3 +132,84 @@ def reserve_change(values):
             'duplicate or quarantined reserve release')
     return release_overlay(values, source='reserve_release', source_rule=reserve_signal, carriers=('513500.SH', '511260.SH'),
         control='fixed_us', fraction='us_fraction', order=['available_at'], count=1, age=21)
+
+
+def annual_productivity(values, *, key):
+    """Two unseen annual productivity formulas on the frozen report-pair API."""
+    from quant_research_signals.equity import fifty_names
+    from quant_research_signals.model import require
+    require(key in ('capacity_monetization', 'operating_scalability'), 'unknown annual productivity formula')
+    f = values['features'].copy()
+    sales, prior_sales = f.revenue.where(f.revenue.gt(0)), f.previous_revenue.where(f.previous_revenue.gt(0))
+    if key == 'capacity_monetization':
+        capacity = (f.fix_assets+f.cip).where(lambda v: v > 0)
+        prior_capacity = (f.previous_fix_assets+f.previous_cip).where(lambda v: v > 0)
+        value = sales/capacity-prior_sales/prior_capacity
+    else:
+        prior_assets = f.previous_total_assets.where(f.previous_total_assets.gt(0))
+        value = (f.operate_profit-f.previous_operate_profit-
+                 (sales-prior_sales)*f.previous_operate_profit/prior_sales)/prior_assets
+    valid = f.annual_pair_contiguous.fillna(False) & (f.formation_date-f.end_date).dt.days.le(550)
+    f[key] = value.where(valid).replace([np.inf, -np.inf], np.nan)
+    return fifty_names(f, key=key, flexible_slots=False, financial=True, implementation={},
+                       roles=(('candidate', 1), ('control', 0), ('reverse', -1)))
+
+
+def relative_path(values, *, arm, model, policy_config_sha256, source_gate_sha256):
+    """Relative path and relief rules using the frozen shared allocation lifecycle."""
+    from dataclasses import replace
+    from quant_research_signals.model import require
+    from quant_research_signals.trend import allocation_policy, weighted_target, live_risk_cap
+    require(model in ('path_efficiency', 'relief_downside', 'relief_direction'), 'unknown relative-path formula')
+    require(arm in ('trend', 'no_trend', 'cash', 'reverse', 'simple'), 'unknown relative-path arm')
+    prices, returns, sigma = values['prices'], values['returns'], values['sigma']
+    ret63 = prices/prices.shift(63)-1
+    if model == 'path_efficiency':
+        signal = returns.rolling(63, min_periods=63).sum()/returns.abs().rolling(63, min_periods=63).sum()
+        signal = signal.sub(signal.median(axis=1), axis=0)
+        denominator = sigma
+    else:
+        signal = returns.shift(21).rolling(63, min_periods=63).std()-returns.rolling(21, min_periods=21).std()
+        denominator = (sigma if model == 'relief_direction' else
+                       np.sqrt(returns.clip(upper=0).pow(2).rolling(63, min_periods=63).mean()*252))
+    if model == 'relief_direction':
+        require({'close', 'high', 'low', 'amount_cny'} <= set(values['quotes']), 'original parent price fields missing')
+    records = []
+    def target_rule(view, day, role, formula):
+        history = returns.loc[:day, prices.columns].tail(63)
+        if formula != 'relief_direction':
+            require(len(history) == 63 and history.notna().all().all(), 'correlation window unavailable')
+        valid = sigma.loc[day].gt(0) & ret63.loc[day].notna() & signal.loc[day].notna()
+        if formula == 'relief_direction':
+            chosen = valid & (signal.loc[day].lt(0) if role == 'reverse' else
+                              signal.loc[day].gt(0) & (True if role == 'simple' else ret63.loc[day].gt(0)))
+        elif formula == 'relief_downside':
+            valid &= denominator.loc[day].gt(0)
+            chosen = valid & signal.loc[day].gt(0) & (ret63.loc[day].lt(0) if role == 'reverse' else ret63.loc[day].gt(0))
+        else:
+            chosen = valid & (signal.loc[day].lt(0) if role == 'reverse' else signal.loc[day].gt(0))
+        score = 1/denominator.loc[day]
+        require(score.loc[chosen].notna().all() and score.loc[chosen].gt(0).all(), 'allocation score unavailable')
+        weight = weighted_target(view, day, chosen, score.loc[chosen])
+        if role == 'cash':
+            weight *= 0
+        elif role == 'no_trend':
+            require(score.loc[valid].notna().all() and score.loc[valid].gt(0).all(), 'allocation score unavailable')
+            neutral = weighted_target(view, day, valid, score.loc[valid])
+            weight = (live_risk_cap((neutral*weight.sum()/neutral.sum()).clip(upper=.1875), view, day)
+                      if neutral.sum() > 0 else neutral)
+        records.append({'date': day, 'target_gross': float(weight.sum()), 'selected_assets': int((weight > 0).sum()),
+                        'valid_assets': int(valid.sum()), 'signal': signal.loc[day].to_dict()})
+        return valid, weight
+    result = allocation_policy(values, arm=arm, model=model, policy_config_sha256=policy_config_sha256,
+        source_gate_sha256=source_gate_sha256, target_rule=target_rule, trace=True)
+    receipt = result.receipts[arm].copy()
+    receipt['signal_clock'] = 'T close to next raw open'
+    receipt['optional_assets_reason'] = 'All seven macro ETF carriers are optional; the rule selects a conditional subset or a whole-pool regime.'
+    if model == 'relief_direction':
+        receipt['signal_clock'] = 'T close to next raw open; no Base warm-up'
+        receipt['optional_assets_reason'] = 'Each rule conditionally selects among seven optional macro ETF carriers; no one instrument is required for the hypothesis.'
+    declaration = {'version': 2, 'signal_start': str(values['sessions'][0].date()),
+                   'required_instruments': [], 'participation': {}}
+    return replace(result, receipts={arm: receipt}, implementation=declaration,
+        details={arm: {'decision_mode': 'declared_target_policy', 'formation_trace': pd.DataFrame(records)}})

@@ -101,12 +101,13 @@ def verify_code(code_files, mechanism):
         # edit. Refuse stale in-memory functions instead of certifying new disk
         # bytes for old running code. Frozen loading can then restore old bytes.
         namespace = globals() if name == 'quant_research_signals.adapter' else vars(module)
-        compiled = compile(source, str(path), 'exec', dont_inherit=True)
+        tree = ast.parse(source)
+        compiled = compile(tree, str(path), 'exec', dont_inherit=True)
         expected = {code.co_name: code for code in compiled.co_consts if isinstance(code, CodeType)}
         for attr, value in namespace.items():
             if isinstance(value, FunctionType) and value.__module__ == namespace.get('__name__'):
                 require(attr in expected and value.__code__ == expected[attr], f"loaded function differs from source: {name}.{attr}")
-        for node in ast.walk(ast.parse(source)):
+        for node in ast.walk(tree):
             imports = ([a.name for a in node.names] if isinstance(node, ast.Import) else
                        [node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
             if isinstance(node, ast.ImportFrom) and node.module == 'quant_research_signals':
@@ -121,6 +122,20 @@ def verify_code(code_files, mechanism):
                 require(name == "quant_research_signals.adapter" or shared or node.func.id not in ("open", "eval", "exec", "__import__"),
                         "dynamic import or side effect in pure computation")
     require(inspect.getsourcefile(mechanism) == sys.modules[mechanism.__module__].__file__, "mechanism origin differs")
+
+
+def specification_identity(view, *, shared_preparation=False):
+    """Bind current bytes, decoded values and environment for a new frozen spec.
+
+    Call once per admitted view when constructing a batch. This is not a pass
+    certificate: build_signals still checks every binding and detects mutation.
+    Research definition, clock, roles and limitations remain explicit choices.
+    """
+    from quant_research.continuity.contracts import environment_identity
+    return {'input_hashes': {**{name: ref['sha256'] for name, ref in view.references.items()},
+                             'prepared_values': fingerprint(view.values)},
+            'code_files': source_identity(shared_preparation=shared_preparation),
+            'environment': environment_identity()}
 
 
 def build_signal(spec, admitted_input_view):

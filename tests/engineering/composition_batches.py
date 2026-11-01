@@ -7,7 +7,6 @@ SignalSpec binds the full resulting view, including unused admitted sources.
 import json
 import time
 
-from quant_research.continuity.contracts import environment_identity
 from quant_research_signals import adapter
 from composition_inventory import OUT
 from composition_validate import LIMITS, spec
@@ -37,14 +36,9 @@ def admitted_groups(samples):
     return groups
 
 
-def binding(view, *, shared):
-    return {'input_hashes': {**{k: r['sha256'] for k, r in view.references.items()},
-                            'prepared_values': adapter.fingerprint(view.values)},
-            'code_files': adapter.source_identity(shared_preparation=shared), 'environment': environment_identity()}
-
-
 def definitions(group, view):
-    bound = binding(view, shared=any(s['family'].startswith(('emn', 'fire', 'fsta')) for s in group['samples']))
+    bound = adapter.specification_identity(view,
+        shared_preparation=any(s['family'].startswith(('emn', 'fire', 'fsta')) for s in group['samples']))
     pairs = []
     for sample in group['samples']:
         contract = group['contracts'][sample['item_id']]

@@ -95,7 +95,10 @@ def summarize_costs(cases, folder):
         'whole_new_package': package,
         'engineering_harness_bytes': sum(p.stat().st_size for p in (ROOT/'tests/engineering').glob('*.py') if
             p.name.startswith(('composition_', 'signal_adoption'))),
-        'limitations': ['One case per lane; shared costs amortize only these five actual definitions. AER cohorts are one definition.',
+        'definitions': len(items),
+        'median_ratio_by_lane': {lane: {metric: median(row['ratio'][metric] for row in rows if row['case'] == lane)
+            for metric in ('ast', 'effective_lines')} for lane in sorted(set(items.values()))},
+        'limitations': ['Shared costs amortize only actual definitions in this manifest; distinct cohorts do not enlarge the denominator.',
             'Both account, storage and verifier infrastructure excluded; public validation included on both sides when called.',
             'FIRE original executed top-level checkpoint prefix explicitly charged, including necessary raw preparation.',
             'Old frozen versions of identical shared functions coalesce; separate private provider copies remain distinct.',
@@ -109,6 +112,10 @@ def worker(args, record):
     contract = load_contract(contract_path, Path(record['receipt']))
     raw = load_fire_raw(contract_path, Path(record['raw_contract']), Path(record['raw_receipt'])) if record.get('raw_contract') else None
     trace = Trace([contract['item_id']]) if args.trace else None
+    if args.profile:
+        import cProfile
+        profiler = cProfile.Profile()
+        profiler.enable()
     try:
         if trace:
             sys.setprofile(trace)
@@ -121,6 +128,9 @@ def worker(args, record):
     except Exception:
         sys.setprofile(None)
         output = {'status': 'failed', 'error': traceback.format_exc()}
+    if args.profile:
+        profiler.disable()
+        profiler.dump_stats(str(args.out.with_suffix('.pstats')))
     if trace:
         output['units'] = [{**value, 'actual_users': sorted(trace.members[key])} for key, value in trace.units.items()]
         # FIRE's original source preparation is top-level code. It is already
@@ -144,7 +154,7 @@ def worker(args, record):
             output['units'].append({'source_sha256': raw['checkpoint']['sha256'],
                 'source_path': raw['checkpoint']['path'], 'function': '<executed-prefix>', 'line': 1,
                 'ast': len(nodes), 'effective_lines': len(lines), 'actual_users': [contract['item_id']]})
-    output.update(case=record['name'], side=args.side, traced=bool(trace),
+    output.update(case=record['name'], side=args.side, traced=bool(trace), profiled=args.profile,
                   contract_sha256=file_hash(contract_path), raw_contract_sha256=file_hash(record['raw_contract']) if raw else None,
                   code_files=adapter.source_identity(shared_preparation=True), harness_files=harness_identity(),
                   environment=environment_identity(), account_replays=0)
@@ -160,7 +170,9 @@ def main():
     parser.add_argument('--worker', action='store_true')
     parser.add_argument('--name')
     parser.add_argument('--side', choices=('A', 'B'))
-    parser.add_argument('--trace', action='store_true')
+    diagnostic = parser.add_mutually_exclusive_group()
+    diagnostic.add_argument('--trace', action='store_true')
+    diagnostic.add_argument('--profile', action='store_true')
     args = parser.parse_args()
     if not args.out.resolve().is_relative_to(args.manifest.resolve().parent):
         parser.error('measurement output must remain in the frozen independent engineering root')
@@ -170,11 +182,14 @@ def main():
             if file_hash(Path(case[key])) != digest:
                 raise ValueError('frozen measurement input changed: '+case['name']+'/'+key)
     if args.worker:
+        if args.out.exists() or args.out.with_suffix('.pstats').exists():
+            parser.error('measurement output already exists')
         raise SystemExit(0 if worker(args, next(c for c in cases if c['name'] == args.name)) else 1)
     args.out.mkdir(parents=True, exist_ok=False)
     protocol = {'manifest_sha256': file_hash(args.manifest), 'code_files': adapter.source_identity(shared_preparation=True),
         'harness_files': harness_identity(), 'environment': environment_identity(),
-        'order': ['AB'] if args.trace else ['AB', 'BA', 'AB'], 'traced': args.trace,
+        'order': ['AB'] if args.trace or args.profile else ['AB', 'BA', 'AB'],
+        'traced': args.trace, 'profiled': args.profile,
         'scope': 'frozen raw input read + preparation + public output for all original signal roles; no NAV; signature outside timing',
         'thresholds': {'median_wall_ratio': .95, 'any_pair_wall_ratio': 1.10, 'any_pair_rss_ratio': 1.10}}
     freeze_json(args.out/'protocol.json', protocol)
@@ -189,6 +204,8 @@ def main():
                     '--manifest', str(args.manifest), '--out', str(output), '--name', record['name'], '--side', side]
                 if args.trace:
                     command.append('--trace')
+                if args.profile:
+                    command.append('--profile')
                 memory[side] = monitored(command, output.with_suffix('.log'))
                 freeze_json(output.with_suffix('.memory.json'), memory[side])
                 outputs[side] = json.loads(output.read_bytes())
@@ -210,7 +227,7 @@ def main():
             freeze_json(args.out/(record['name']+'-'+str(pair)+'-comparison.json'), comparison)
         exact = all(row['outputs_exact'] for row in observations)
         summary = {'name': record['name'], 'case': record['case'], 'outputs_exact': exact, 'pairs': observations}
-        if exact and not args.trace:
+        if exact and not (args.trace or args.profile):
             summary.update(median_A_seconds=median(row['A_seconds'] for row in observations),
                 median_B_seconds=median(row['B_seconds'] for row in observations),
                 median_wall_ratio=median(row['wall_ratio'] for row in observations),
@@ -219,7 +236,7 @@ def main():
             summary['performance_passed'] = summary['median_wall_ratio'] <= .95 and summary['max_wall_ratio'] <= 1.10
             summary['memory_passed'] = summary['max_rss_ratio'] <= 1.10
         rows.append(summary)
-    freeze_json(args.out/'summary.json', {'cases': rows, 'failures': failures, 'traced': args.trace,
+    freeze_json(args.out/'summary.json', {'cases': rows, 'failures': failures, 'traced': args.trace, 'profiled': args.profile,
         'code_files': protocol['code_files'], 'account_replays': 0})
     if args.trace and not failures:
         summarize_costs(cases, args.out)

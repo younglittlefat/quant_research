@@ -63,9 +63,10 @@ def release(manifest, root):
                           for role in entry['spec']['roles']}
             golds.append({'item_id': record['item_id'], 'view': record['view'],
                           'original_role': entry['role'], 'signatures': signatures})
-    specification = {'schema': 1, 'samples': records, 'expected_definitions': 55,
+    expected_definitions = 50 + len({json.loads(Path(c['contract']).read_bytes())['item_id'] for c in manifest['cases']})
+    specification = {'schema': 1, 'samples': records, 'expected_definitions': expected_definitions,
         'shared_preparation': True, 'code_files': current, 'previous_golds_unchanged': True}
-    assert len({r['item_id'] for r in records}) == 55 and len(records) == 56
+    assert len({r['item_id'] for r in records}) == expected_definitions and len(records) == 50+len(manifest['cases'])
     freeze_json(root/'final-specifications.json', specification)
     freeze_json(root/'final-signature-golds.json', {'records': golds,
         'previous_specifications_sha256': file_hash(PREVIOUS/'specifications-batched.json'),
@@ -99,12 +100,13 @@ def compare(root):
     assert actual['status'] == 'passed' and actual['legacy_executions'] == 0
     assert keyed(actual['records']) == keyed(gold['records']), 'restored public output differs from original/saved golds'
     freeze_json(root/'release/comparison.json', {'status': 'passed', 'definitions': actual['definitions'],
-        'cohort_samples': 56, 'role_payloads_exact': sum(len(r['signatures']) for r in actual['records']),
-        'previous_definitions': 50, 'new_definitions': 5, 'new_cohort_slices': 6,
+        'cohort_samples': len(json.loads((root/'final-specifications.json').read_bytes())['samples']),
+        'role_payloads_exact': sum(len(r['signatures']) for r in actual['records']),
+        'previous_definitions': 50, 'new_definitions': actual['definitions']-50,
         'legacy_executions': 0, 'account_replays': 0,
         'isolated_result_sha256': file_hash(root/'release/isolated.json'),
         'signature_golds_sha256': file_hash(root/'final-signature-golds.json')})
-    print('55 definitions, 56 cohort samples: restored src-only golds exact', flush=True)
+    print(actual['definitions'], 'definitions: restored src-only golds exact', flush=True)
 
 
 def main():
