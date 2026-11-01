@@ -6,7 +6,7 @@
 
 已实现 `build_signal(spec, admitted_input_view) -> SignalBundle`；同视图批量用`build_signals`，沿用原合同。
 
-普通机制为显式输入输出的Python纯函数，允许组合登记算子及必要专有函数。禁止eval、按用户字符串任意import、候选ID万能分支。历史动态bridge只在绑定原SHA的兼容层使用，不成为新候选的通用加载器。
+机制为显式输入输出的Python纯函数，组合公共算子和必要专有函数。新策略从准备到输出不得直接、传递或动态执行tools代码，改路径/从CAS恢复也不例外；旧源码只作隔离对照。禁eval、任意import及候选ID分支。
 
 职责沿总需求分层，不建无调用方模块，不让纯层import旧provider完成抽象。
 

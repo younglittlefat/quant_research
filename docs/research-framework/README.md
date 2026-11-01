@@ -73,6 +73,10 @@ targets, details = legacy_output(bundle, "candidate")
 5. 测代码/步骤、准备＋计算、内存及接手成本。候选配置变短不能抵消新增公共维护量；旧流程已共享的代码不能按策略数重复计作旧成本。
 6. 按总需求记录 G/B/A 的通过、失败、未知。失败不填 passed；留工作树，不改生产路由。安装后的 G4/G6 另验。
 
+新策略从输入准备到输出必须零 `tools` 代码依赖，包括传递导入、动态加载和执行从 NAS/CAS 取回的旧工具源码。需要的准备/特征能力归入 `src`；旧工具只在隔离的旧版对照端使用，不能作为新实现的兼容回退。保留旧路径/SHA 作来源元数据不等于执行旧代码。当前原生特征准备仍复用原 `src`，两例 AER 的准备还在工程 harness；它们不能冒充已完成的通用准备适配器。
+
+单策略减量要计专有特征、准备、私有 helper 和共享摊销，不能只展示两行函数绑定。实际统计见[代码复用审计](../../reports/signal-layer-20261101/reuse-audit.md)：这批 50 定义有 48 个旧版已经共享 `src` 目标函数，不能当作 50 个独立 `tools` 脚本的减量证明。
+
 本入口目前只支持这些样本的有限、非负权重，拒绝 `policy_inputs` 和负权重；不能凭 lane 名称推断支持卖空。历史有状态回放仍走原 `requests/on_fill`、每账户新实例和原准入，不能转成事后目标矩阵；拒绝测试不代替十个策略验证。
 
 ## 冻结依赖与恢复
@@ -102,6 +106,12 @@ $taskPython = 'D:/miniconda3/envs/backtesting/python.exe'
 
 ```powershell
 & $taskPython -B -m pytest tests/test_signal_contracts.py tests/test_stateful_policy.py tests/test_fsta_monthly_implementation.py -q -p no:cacheprovider --basetemp '\\FNOS\backtesting_archive\quant_research\tests\signal-layer-20261101\handoff-demo'
+```
+
+另加两项依赖回归：检查整个信号包没有脚本执行桥，并在禁用 `tools` 导入及旧 provider 加载的条件下调用真实公共入口；本次两项通过。后续新增准备适配器也须纳入完整调用路径检查。
+
+```powershell
+& $taskPython -B -m pytest tests/test_signal_no_tools.py -q -p no:cacheprovider --basetemp '\\FNOS\backtesting_archive\quant_research\tests\signal-layer-20261101\reuse-audit-fixtures'
 ```
 
 本轮真实输入/金样复现入口，固定本轮工程根，**不是新研究入口**：
