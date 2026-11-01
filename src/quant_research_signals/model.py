@@ -48,6 +48,7 @@ class SignalBundle:
     explanation: Mapping[str, Any]
     identity: Mapping[str, Any]
     details: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    role_implementation: Mapping[str, Mapping[str, Any] | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -59,3 +60,4 @@ class Calculation:
     implementation: Mapping[str, Any]
     explanation: Mapping[str, Any]
     details: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    role_implementation: Mapping[str, Mapping[str, Any] | None] = field(default_factory=dict)

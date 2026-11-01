@@ -1,8 +1,10 @@
 import pandas as pd
 import pytest
 
-from quant_research_signals import preparation, sector
-from quant_research_signals.model import SignalError
+from quant_research.core.experiment import EvidenceError
+from quant_research.continuity.contracts import environment_identity
+from quant_research_signals import adapter, preparation, sector
+from quant_research_signals.model import AdmittedInput, SignalError, SignalSpec
 
 
 def inputs():
@@ -29,7 +31,7 @@ def inputs():
 
 def test_turnover_formation_and_clipping_are_causal():
     source = inputs()
-    prepared = preparation.sector_turnover(source)
+    prepared = adapter.prepare_sector_turnover(source)
     result = sector.turnover_stability(prepared)
     day = pd.Timestamp(source['base_targets'].formation_date.iloc[0])
     assert result.decisions.tolist() == [day]
@@ -38,7 +40,7 @@ def test_turnover_formation_and_clipping_are_causal():
     assert trace.score.tolist() == [1.01e12, 1.99e12]
     changed = inputs()
     changed['daily_basic'].loc[changed['daily_basic'].trade_date >= day, 'turnover_rate'] = 999.
-    later = sector.turnover_stability(preparation.sector_turnover(changed))
+    later = sector.turnover_stability(adapter.prepare_sector_turnover(changed))
     for role in result.targets:
         pd.testing.assert_frame_equal(result.targets[role], later.targets[role], check_exact=True)
         pd.testing.assert_frame_equal(result.receipts[role], later.receipts[role], check_exact=True)
@@ -48,7 +50,7 @@ def test_turnover_rejects_duplicate_source_rows():
     source = inputs()
     source['daily_basic'] = pd.concat([source['daily_basic'], source['daily_basic'].iloc[[0]]], ignore_index=True)
     with pytest.raises(SignalError, match='duplicate daily turnover'):
-        preparation.sector_turnover(source)
+        adapter.prepare_sector_turnover(source)
 
 
 def test_turnover_rejects_overlapping_historical_subindustries():
@@ -56,5 +58,20 @@ def test_turnover_rejects_overlapping_historical_subindustries():
     day = source['prices'].trade_date.iloc[10]
     conflict = pd.DataFrame([{'ts_code': 'A', 'subindustry': 'insurer', 'in_date': day, 'out_date': day}])
     source['memberships'] = pd.concat([source['memberships'], conflict], ignore_index=True)
-    with pytest.raises(SignalError, match='ambiguous historical financial subindustry'):
-        preparation.sector_turnover(source)
+    with pytest.raises(EvidenceError, match='ambiguous historical financial subindustry'):
+        adapter.prepare_sector_turnover(source)
+
+
+def test_public_entry_rejects_skipping_membership_validation():
+    source = inputs()
+    view = AdmittedInput(source, {}, ())
+    definition = {'item_id': 'fixture', 'lane': 'financial_sector_tactical_allocation',
+                  'hypothesis': 'fixture', 'formula': 'fixture', 'formula_key': 'fixture',
+                  'comparison': 'fixture'}
+    spec = SignalSpec(definition, sector.turnover_stability, {},
+                      {'prepared_values': adapter.fingerprint(source)}, adapter.source_identity(),
+                      {'timezone': 'Asia/Shanghai', 'information_cutoff': '23:59', 'execution': 'T+1'},
+                      ('candidate', 'control', 'reverse', 'random', 'financial', 'bank'), (),
+                      environment=environment_identity(), preparation=preparation.sector_turnover)
+    with pytest.raises(SignalError, match='requires the shared membership validation'):
+        adapter.build_signal(spec, view)

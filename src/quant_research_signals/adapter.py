@@ -187,20 +187,42 @@ def _validate_spec(spec, admitted_input_view, environment, value_hash):
     require(len(set(spec.roles)) == len(spec.roles), "duplicate roles")
     inspect.signature(spec.mechanism).bind(admitted_input_view.values, **spec.parameters)
     if spec.preparation is not None:
+        from quant_research_signals import preparation
         function = spec.preparation
+        require(function is not preparation.sector_turnover,
+                'sector turnover requires the shared membership validation')
+        require(not (function is preparation.trend_prices and
+                     'session_absorption' in spec.preparation_parameters.get('features', ())),
+                'session absorption requires admitted account and source validation')
         require(function.__module__ in spec.code_files, 'missing preparation identity')
         module = sys.modules.get(function.__module__)
         require(module is not None and getattr(module, function.__name__, None) is function,
                 'preparation is not the verified module function')
         inspect.signature(function).bind(admitted_input_view.values, **spec.preparation_parameters)
-        if spec.preparation_parameters.get('report_ties') == 'frozen_pandas_order':
+        if spec.preparation_parameters.get('report_ties') == 'frozen_pandas_order' or function is prepare_fire_incremental:
             require(any('same-day fiscal tie' in text for text in spec.limitations), 'historical fiscal tie limitation omitted')
-        if function in (prepare_stock_inputs, prepare_sector_inputs):
+        if function in (prepare_stock_inputs, prepare_fire_incremental, prepare_sector_inputs, prepare_sector_turnover):
             require({'quant_research.lanes.stocks', 'quant_research.lanes.fsta'} <= set(spec.code_files),
                     'shared preparation source identity missing')
     else:
         require(not spec.preparation_parameters, 'preparation parameters without a preparation')
     refs = admitted_input_view.references
+    if spec.preparation is prepare_trend_session:
+        from quant_research.core.experiment import canonical_hash
+        require({'request', 'admission', 'runtime', 'quotes', 'events', 'calendar', 'event_proofs'} <= set(refs),
+                'trend admission references missing')
+        values = admitted_input_view.values
+        request, gate, runtime = values['request'], values['admission'], values['runtime']
+        require(gate['runtime_ref']['sha256'] == refs['runtime']['sha256'] and
+                all(runtime['sources'][key]['sha256'] == refs[key]['sha256']
+                    for key in ('quotes', 'events', 'calendar', 'event_proofs')),
+                'trend input lineage differs')
+        providers = [request['trial']['candidate'], *request['trial']['controls'].values()]
+        params = spec.parameters
+        require(any(canonical_hash(p['config']) == params.get('policy_config_sha256') and
+                    p['config'].get('arm') == params.get('arm') and
+                    p['config']['admission_ref']['sha256'] == refs['admission']['sha256'] == params.get('source_gate_sha256')
+                    for p in providers), 'trend policy config or admission identity differs')
     require(set(spec.input_hashes) == {*refs, "prepared_values"}, "input declaration differs")
     for key, ref in refs.items():
         require(ref["sha256"] == spec.input_hashes[key], "input reference differs")
@@ -213,6 +235,9 @@ def _calculate(spec, admitted_input_view, values=None):
     values = admitted_input_view.values if values is None else values
     result = spec.mechanism(values, **spec.parameters)
     require(set(result.targets) == set(result.receipts) == set(spec.roles), "role/output mismatch")
+    require(set(result.role_implementation) <= set(spec.roles) and
+            all(value is None or isinstance(value, dict) for value in result.role_implementation.values()),
+            'role implementation declaration differs from output roles')
     require(result.decisions.is_unique and result.decisions.is_monotonic_increasing, "invalid decisions")
     if not len(result.decisions):
         require(spec.allow_empty_decisions, 'no decisions; undeclared empty policy')
@@ -259,7 +284,7 @@ def _calculate(spec, admitted_input_view, values=None):
                                       "preparation_parameters": dict(spec.preparation_parameters),
                                       "environment": spec.environment, "capability": spec.capability,
                                       "allow_empty_decisions": spec.allow_empty_decisions,
-                                      "limitations": spec.limitations}, result.details)
+                                      "limitations": spec.limitations}, result.details, result.role_implementation)
 
 
 def legacy_output(bundle, role):
@@ -275,8 +300,9 @@ def legacy_output(bundle, role):
     extra = bundle.details.get(role, {})
     require(not {'decisions', 'receipt', 'implementation'} & set(extra), 'extra detail overwrites financial contract')
     details.update({k: v.copy() if hasattr(v, 'copy') else v for k, v in extra.items()})
-    if bundle.implementation:
-        details['implementation'] = dict(bundle.implementation)
+    implementation = bundle.role_implementation.get(role, bundle.implementation)
+    if implementation:
+        details['implementation'] = dict(implementation)
     return bundle.targets[role].copy(), details
 
 
@@ -320,7 +346,7 @@ def prepare_stock_inputs(values, *, mode, decisions=(), report_ties='newest_fisc
     from quant_research_signals import preparation
     from quant_research_signals.model import require
     snapshot = SimpleNamespace(table=lambda name: values[name].copy())
-    require(mode in ('fire', 'annual_pairs', 'annual_levels'), 'unknown financial preparation')
+    require(mode in ('fire', 'annual_pairs', 'annual_levels', 'working_capital'), 'unknown financial preparation')
     fields = {'balance_detail': ['total_assets', 'intan_assets'],
               'income_detail': ['revenue', 'total_revenue', 'oper_cost'], 'income': ['n_income'],
               'cashflow': ['n_cashflow_act', 'c_pay_acq_const_fiolta'], 'indicator': ['debt_to_assets']}
@@ -328,6 +354,11 @@ def prepare_stock_inputs(values, *, mode, decisions=(), report_ties='newest_fisc
         fields = {'balance_detail': ['total_assets', 'intan_assets', 'accounts_receiv', 'contract_liab', 'adv_receipts'],
                   'income_detail': ['revenue', 'total_revenue'], 'income': ['n_income'],
                   'cashflow': ['n_cashflow_act', 'c_pay_acq_const_fiolta']}
+    elif mode == 'working_capital':
+        fields = {'balance_detail': ['total_assets', 'accounts_receiv', 'inventories', 'contract_liab',
+                                     'adv_receipts', 'acct_payable', 'accounts_pay', 'fix_assets', 'cip'],
+                  'income_detail': ['revenue', 'total_revenue', 'operate_profit', 'n_income_attr_p', 'rd_exp'],
+                  'income': ['n_income']}
     elif mode == 'fire':
         fields = {'balance_detail': ['total_assets', 'accounts_receiv', 'inventories', 'contract_liab', 'adv_receipts',
                     'notes_payable', 'acct_payable', 'accounts_pay', 'fix_assets', 'cip', 'intan_assets'],
@@ -346,7 +377,7 @@ def prepare_stock_inputs(values, *, mode, decisions=(), report_ties='newest_fisc
     require(not quotes.duplicated(['trade_date', 'ts_code']).any(), 'overlapping quote snapshots')
     calendar = pd.DatetimeIndex(sorted(quotes.trade_date.unique()))
     frame = preparation.annual_report_grid(reports, values['formation_features'], calendar,
-                                           pd.DatetimeIndex(decisions), paired=mode == 'annual_pairs')
+                                           pd.DatetimeIndex(decisions), paired=mode in ('annual_pairs', 'working_capital'))
     result = {'features': frame}
     if mode == 'annual_levels':
         codes = sorted(quotes.ts_code.unique())
@@ -380,6 +411,55 @@ def prepare_sector_inputs(values):
             'amount': fsta.wide(raw, 'amount').reindex_like(close)*1000,
             'dividend': fsta.wide(values['daily_basic'], 'dv_ttm').reindex_like(close),
             'financial': values['financial_indicator']}
+
+
+def prepare_fire_incremental(values, *, start, end):
+    """FIRE57's same-fiscal old balance and income sources, on the original grid."""
+    from types import SimpleNamespace
+    from quant_research.lanes import stocks
+    from quant_research_signals.model import require
+    frame = prepare_stock_inputs(values, mode='fire', report_ties='frozen_pandas_order')['features']
+    snapshot = SimpleNamespace(table=lambda name: values[name].copy())
+    for table, fields, prefix in (
+        ('balance_detail', ['total_assets'], 'prior_balance'),
+        ('income_detail', ['revenue', 'total_revenue', 'operate_profit', 'oper_cost'], 'prior57_income_detail'),
+    ):
+        previous = stocks.annual_source(snapshot, table, fields).copy()
+        previous.end_date = previous.end_date + pd.DateOffset(years=1)
+        previous = previous.rename(columns={table+'_visible': prefix+'_visible',
+                                             **{field: prefix+'_'+field for field in fields}})
+        frame = frame.merge(previous, on=['ts_code', 'end_date'], how='left', validate='many_to_one')
+    require(pd.Timestamp(start) <= pd.Timestamp(end), 'invalid FIRE formation window')
+    frame = frame[frame.formation_date.between(start, end)].copy().reset_index(drop=True)
+    require(not frame.duplicated(['ts_code', 'formation_date']).any(), 'duplicate original formation source')
+    return {'features': frame, 'start': start, 'end': end}
+
+
+def prepare_sector_turnover(values):
+    """Apply the shared historical membership check to the prepared axes."""
+    from quant_research.lanes.fsta import membership_map
+    from quant_research_signals.preparation import sector_turnover
+    result = sector_turnover(values)
+    membership_map(values['memberships'], result['turnover'].index, result['turnover'].columns)
+    return result
+
+
+def prepare_trend_session(values, *, symbols):
+    """Validate the original admitted trend account metadata, then prepare panels."""
+    from quant_research_signals.model import require
+    from quant_research_signals.preparation import trend_prices
+    request, gate = values['request'], values['admission']
+    providers = [request['trial']['candidate'], *request['trial']['controls'].values()]
+    for provider in providers:
+        config = provider['config']
+        require(config.get('mode', 'native') == 'weights', 'trend account is not a weights policy')
+        require(config['account_code_ref'] in gate['account_code_refs'], 'trend account code was not admitted')
+        require(config['symbols'] == list(symbols), 'trend role universe differs')
+    # The historical bridge read this event input even though the pure signal
+    # does not act on fills or corporate actions.
+    require(isinstance(values['events'], list) and all('symbol' in row for row in values['events']),
+            'trend event source differs')
+    return trend_prices(values, symbols=symbols, features=('session_absorption',))
 
 
 def diagnostics(targets, decisions, base=None):

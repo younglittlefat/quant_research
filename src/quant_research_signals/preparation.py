@@ -54,7 +54,13 @@ def trend_prices(values, *, symbols, features=()):
     if 'liquidity' in features:
         amount = quotes.pivot(index='trade_date', columns='ts_code', values='amount_cny')[symbols].sort_index()
         result['liquidity'] = amount.rolling(63, min_periods=63).median()
-    require(set(features) <= {'downside', 'tail', 'ulcer', 'liquidity'}, 'unknown price feature')
+    if 'session_absorption' in features:
+        opening = quotes.pivot(index='trade_date', columns='ts_code', values='open')[symbols].sort_index()
+        close = quotes.pivot(index='trade_date', columns='ts_code', values='close')[symbols].sort_index()
+        gap = np.log(opening*prices/close/prices.shift(1))
+        intraday = np.log(close/opening)
+        result['session_absorption'] = -gap.rolling(63, min_periods=63).corr(intraday)
+    require(set(features) <= {'downside', 'tail', 'ulcer', 'liquidity', 'session_absorption'}, 'unknown price feature')
     return result
 
 
@@ -67,6 +73,8 @@ def aer_panels(values, *, execution_codes, window, output_columns=None, implemen
     base.index.name = None
     result = {**values, 'base': base}
     for name in ('returns', 'observed'):
+        if name not in values:
+            continue
         frame = values[name].copy()
         frame.trade_date = pd.to_datetime(frame.trade_date)
         result[name] = frame.set_index('trade_date').reindex(columns=base.columns)
@@ -94,22 +102,6 @@ def sector_turnover(values):
     raw.trade_date = pd.to_datetime(raw.trade_date)
     require(not raw.duplicated(['trade_date', 'ts_code']).any(), 'duplicate daily price input')
     close = raw.pivot(index='trade_date', columns='ts_code', values='adjusted_close').sort_index().astype(float)
-    # The original preparation rejected overlapping, conflicting historical
-    # subindustries, even for recipes that do not use the resulting panel.
-    memberships = values['memberships']
-    sectors = pd.DataFrame('', index=close.index, columns=close.columns)
-    for row in memberships[memberships.ts_code.isin(close.columns)].itertuples():
-        if row.subindustry not in ('broker', 'insurer', 'other_financial', 'bank'):
-            continue
-        start = pd.to_datetime(row.in_date)
-        end = pd.to_datetime(row.out_date, errors='coerce')
-        mask = close.index >= start
-        if pd.notna(end):
-            mask &= close.index <= end
-        previous = sectors.loc[mask, row.ts_code]
-        require(not ((previous != '') & (previous != row.subindustry)).any(),
-                'ambiguous historical financial subindustry')
-        sectors.loc[mask, row.ts_code] = row.subindustry
     daily = values['daily_basic'].copy()
     daily.trade_date = pd.to_datetime(daily.trade_date)
     require(not daily.duplicated(['trade_date', 'ts_code']).any(), 'duplicate daily turnover input')

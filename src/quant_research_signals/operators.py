@@ -20,7 +20,7 @@ def cap_at_base(raw, base, covariance):
     return weights
 
 
-def common_risk_cap(raw, base, covariance):
+def common_risk_cap(raw, base, covariance, *, zero_vol_scale=0., gross_limit=None):
     """All roles share min(Base risk, every raw role risk), in role order."""
     base_sigma = covariance_sigma(base, covariance)
     cap = min([base_sigma]+[covariance_sigma(w, covariance) for w in raw.values()])
@@ -28,8 +28,9 @@ def common_risk_cap(raw, base, covariance):
     facts = {'base_exante_vol': base_sigma*np.sqrt(252), 'common_exante_vol': cap*np.sqrt(252)}
     for role, weights in raw.items():
         vol = covariance_sigma(weights, covariance)
-        w = weights*(min(1., cap/vol) if vol > 1e-14 else 0.)
-        if w.min() < -1e-12 or w.sum() > base.sum()+1e-10:
+        w = weights*(min(1., cap/vol) if vol > 1e-14 else zero_vol_scale)
+        limit = base.sum() if gross_limit is None else gross_limit
+        if w.min() < -1e-12 or w.sum() > limit+1e-10:
             raise ValueError('long-only/gross violation')
         if covariance_sigma(w, covariance) > base_sigma+1e-12:
             raise ValueError('exante risk exceeds Base')
