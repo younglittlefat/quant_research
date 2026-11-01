@@ -1,10 +1,10 @@
 # 可组合研究信号层规格
 
-版本1.2，2026-11-01。维护SIG语义；范围、50策略、收益门和进度见[总需求](research-signal-and-cohort-execution-requirements.md)。
+版本1.3，2026-11-01。范围、50策略、收益门和实绩见[总需求](research-signal-and-cohort-execution-requirements.md)。
 
 ## SIG-01 定义与机制
 
-设计入口 `build_signal(spec, admitted_input_view) -> SignalBundle`，沿用原合同。
+已实现 `build_signal(spec, admitted_input_view) -> SignalBundle`；同视图批量用`build_signals`，沿用原合同。
 
 普通机制为显式输入输出的Python纯函数，允许组合登记算子及必要专有函数。禁止eval、按用户字符串任意import、候选ID万能分支。历史动态bridge只在绑定原SHA的兼容层使用，不成为新候选的通用加载器。
 
