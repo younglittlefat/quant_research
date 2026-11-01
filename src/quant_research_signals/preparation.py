@@ -79,6 +79,46 @@ def aer_panels(values, *, execution_codes, window, output_columns=None, implemen
     return result
 
 
+def sector_turnover(values):
+    """Prepare the original monthly Base and the aligned daily turnover panel."""
+    from quant_research_signals.model import require
+
+    base = values['base_targets'][['formation_date', 'ts_code', 'subindustry', 'target_weight']].copy()
+    base.formation_date = pd.to_datetime(base.formation_date)
+    calendar = pd.DatetimeIndex(sorted(pd.to_datetime(values['prices'].trade_date).unique()))
+    require(len(calendar) >= 2, 'sector calendar needs two execution sessions')
+    base = base[base.formation_date < calendar[-2]].reset_index(drop=True)
+
+    raw = values['raw_daily'].copy()
+    raw['adjusted_close'] = raw.close_price * raw.adj_factor
+    raw.trade_date = pd.to_datetime(raw.trade_date)
+    require(not raw.duplicated(['trade_date', 'ts_code']).any(), 'duplicate daily price input')
+    close = raw.pivot(index='trade_date', columns='ts_code', values='adjusted_close').sort_index().astype(float)
+    # The original preparation rejected overlapping, conflicting historical
+    # subindustries, even for recipes that do not use the resulting panel.
+    memberships = values['memberships']
+    sectors = pd.DataFrame('', index=close.index, columns=close.columns)
+    for row in memberships[memberships.ts_code.isin(close.columns)].itertuples():
+        if row.subindustry not in ('broker', 'insurer', 'other_financial', 'bank'):
+            continue
+        start = pd.to_datetime(row.in_date)
+        end = pd.to_datetime(row.out_date, errors='coerce')
+        mask = close.index >= start
+        if pd.notna(end):
+            mask &= close.index <= end
+        previous = sectors.loc[mask, row.ts_code]
+        require(not ((previous != '') & (previous != row.subindustry)).any(),
+                'ambiguous historical financial subindustry')
+        sectors.loc[mask, row.ts_code] = row.subindustry
+    daily = values['daily_basic'].copy()
+    daily.trade_date = pd.to_datetime(daily.trade_date)
+    require(not daily.duplicated(['trade_date', 'ts_code']).any(), 'duplicate daily turnover input')
+    turnover = daily.pivot(index='trade_date', columns='ts_code', values='turnover_rate').sort_index().astype(float)
+    turnover = turnover.reindex_like(close).where(lambda frame: frame >= 0)
+    return {'base': base, 'features': base[['formation_date', 'ts_code', 'subindustry']].copy(),
+            'financial_targets': values['financial_targets'], 'turnover': turnover}
+
+
 def annual_report_grid(reports, formation, calendar, decisions, *, paired):
     """Same-fiscal source clocks and original formation-grid lookup order."""
     from quant_research_signals.model import require

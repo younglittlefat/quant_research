@@ -64,6 +64,8 @@ AER 例子的原始输入键为 `base/returns/observed/drought_release`；准备
 
 `legacy_output` 保留原 targets、decisions、receipt、implementation 和必要 trace；解释及新身份放 bundle。诊断的目标变化不是真实换手。FSTA trace 保留当前公式及父公式所需字段，不复制其他未使用候选的特征列；金融载荷仍须精确。
 
+FSTA05-02 的工作树试接使用 `preparation.sector_turnover` 和 `sector.turnover_stability`：保留原月末 Base、每日输入滞后、形成日截断及历史子行业冲突拒绝。冻结旧函数与保存账户的目标、回执和日期已比较；旧函数不返回实施声明，保存账户也未绑定该声明，完整合同门和收益门仍未通过。具体范围、失败及恢复入口见[试接记录](../../reports/signal-adoption-20261101/terra-fsta05-02.md)。公共核心已变更；此例不是此前冻结核心后的留出，也未安装生产。
+
 ## Agent 必须执行的流程
 
 1. 先按 lane 合同检索历史、准入来源、冻结假设/公式/Base/必要控制/时钟/费用/cohort。纯工程不创建研究 task。
