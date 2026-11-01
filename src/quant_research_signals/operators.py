@@ -87,8 +87,8 @@ def risk_windows(base, returns, observed, window=63):
 
 def complete_risk_window(history, observed, required_codes):
     return (len(history) == 63 and np.isfinite(history.to_numpy()).all()
-            and observed.index.equals(history.index) and not observed.isna().any().any()
-            and bool(observed[list(required_codes)].all().all()))
+            and observed.index.equals(history.index) and not pd.isna(observed.to_numpy()).any()
+            and bool(observed[list(required_codes)].to_numpy().all()))
 
 
 def shared_daily_result(outputs, receipts, values, scope):

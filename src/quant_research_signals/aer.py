@@ -23,9 +23,17 @@ def release_overlay(values, *, source, source_rule, carriers, control, fraction,
     require(set(carriers) <= set(base.columns), 'predefined source carrier absent')
     roles = ('information', control)
     outputs, records, selected, previous = {r: base.copy()*0. for r in roles}, [], None, None
+    visible, visible_count = None, -1
     for ordinal, (date, risk, seen) in enumerate(risk_windows(base, values['returns'], values['observed'])):
         b, cutoff = base.loc[date].to_numpy(float), date+pd.Timedelta(hours=23, minutes=59)
-        visible = releases.loc[releases.available_at.le(cutoff)].sort_values(order).tail(count)
+        admitted = releases.available_at.le(cutoff)
+        # A fixed release table has the same visible rows until another release
+        # arrives. Sort the filtered rows exactly as before, including ties;
+        # sorting the full table first could change historical quicksort order.
+        admitted_count = int(admitted.sum())
+        if admitted_count != visible_count:
+            visible = releases.loc[admitted].sort_values(order).tail(count)
+            visible_count = admitted_count
         ready = (complete_risk_window(risk, seen, carriers) and not visible.empty
                  and visible.available_at.max() >= cutoff-pd.Timedelta(days=age))
         facts = source_rule(visible) if ready else None
