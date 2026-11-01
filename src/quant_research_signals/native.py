@@ -85,12 +85,13 @@ def _matched_control(pool, chosen, *, match_beta=True):
 
 
 def _financial_selection(values, *, key, end, stride, equity_weight, require_payout, fixed_sleeves,
-                         roles=(('candidate', 1), ('control', 0), ('reverse', -1)), size_liquidity_only=False):
+                         roles=(('candidate', 1), ('control', 0), ('reverse', -1)), size_liquidity_only=False,
+                         start='2022-01-04'):
     from quant_research_signals.model import Calculation, require
     from quant_research_signals.operators import ranked_residual, capped_selection
     frame = values['features']
     days = pd.DatetimeIndex(sorted(frame.formation_date.unique()))
-    days = days[(days >= '2022-01-04') & (days <= end)]
+    days = days[(days >= start) & (days <= end)]
     decisions = days[::stride]
     rows, receipts = {r: [] for r, _ in roles}, {r: [] for r, _ in roles}
     for day, group in frame[frame.formation_date.isin(decisions)].groupby('formation_date', sort=True):

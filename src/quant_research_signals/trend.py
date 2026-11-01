@@ -146,3 +146,41 @@ def absolute_momentum(values, *, arm, policy_config_sha256, source_gate_sha256):
     return Calculation({arm: weights.ffill().fillna(0.)}, decisions, {arm: receipt}, {},
                        {'scope': 'admitted historical price observations'},
                        {arm: {'decision_mode': 'declared_target_policy'}})
+
+
+def session_absorption(values, *, arm, policy_config_sha256, source_gate_sha256):
+    """The historical signed overnight/intraday correlation allocation."""
+    from quant_research_signals.model import Calculation, require
+    from quant_research_signals.trend import live_risk_cap, weighted_target
+    require(arm in ('trend', 'no_trend', 'cash', 'reverse'), 'unknown session absorption arm')
+    sessions, symbols = values['sessions'], list(values['prices'].columns)
+    signal, sigma = values['session_absorption'], values['sigma']
+    weights = pd.DataFrame(np.nan, index=sessions, columns=symbols)
+    decisions, trace = [], []
+    for day in sessions[:-1:20]:
+        valid = sigma.loc[day].gt(0) & signal.loc[day].notna()
+        chosen = valid & (signal.loc[day].lt(0) if arm == 'reverse' else signal.loc[day].gt(0))
+        eligible = chosen.index[chosen]
+        target = weighted_target(values, day, chosen, 1/sigma.loc[day, eligible])
+        if arm == 'cash':
+            target *= 0
+        elif arm == 'no_trend':
+            eligible = valid.index[valid]
+            neutral = weighted_target(values, day, valid, 1/sigma.loc[day, eligible])
+            target = (live_risk_cap((neutral*target.sum()/neutral.sum()).clip(upper=.1875), values, day)
+                      if neutral.sum() > 0 else neutral)
+        weights.loc[day] = target
+        decisions.append(day)
+        trace.append({'date': day, 'target_gross': float(target.sum()),
+                      'selected_assets': int((target > 0).sum()), 'valid_assets': int(valid.sum()),
+                      'signal': signal.loc[day].to_dict()})
+    receipt = pd.DataFrame({'formation_date': sessions, 'decision_mode': 'declared_target_policy',
+        'policy_config_sha256': policy_config_sha256, 'source_gate_sha256': source_gate_sha256})
+    receipt['model'], receipt['arm'] = 'session_absorption', arm
+    receipt['signal_clock'] = 'T close information, next raw open; no Base warm-up'
+    receipt['optional_assets_reason'] = ('Each rule selects any qualifying macro7 carrier; no individual ETF or asset class '
+                                         'is an indispensable leg. No fixed allocation or hedge claims.')
+    implementation = {'signal_start': str(sessions[0].date()), 'required_instruments': []}
+    return Calculation({arm: weights.ffill().fillna(0.)}, pd.DatetimeIndex(decisions), {arm: receipt},
+                       implementation, {'model': 'session_absorption'},
+                       {arm: {'decision_mode': 'declared_target_policy', 'formation_trace': pd.DataFrame(trace)}})

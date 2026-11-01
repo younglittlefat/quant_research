@@ -28,6 +28,50 @@ def income_features(values):
     return f
 
 
+def incremental_gross(values):
+    """Rank incremental gross margin against same-pool sales and profit."""
+    from quant_research_signals.model import Calculation
+    from quant_research_signals.native import _financial_selection
+    f = values['features'].copy()
+    revenue = f.revenue.combine_first(f.total_revenue)
+    old_revenue = f.prior57_income_detail_revenue.combine_first(f.prior57_income_detail_total_revenue)
+    old_assets = f.prior_balance_total_assets.where(f.prior_balance_total_assets.gt(0))
+    age = (f.formation_date-f.end_date).dt.days
+    liquid = (f.available_at.le(f.formation_date) & age.between(0, 550) &
+              f[['circ_mv', 'adv20', 'beta120', 'vol120']].notna().all(axis=1) &
+              f.circ_mv.gt(0) & f.adv20.gt(1e7) & f.payout.gt(0))
+    nonfinancial = ~f.industry_name.fillna('').str.contains('银行|证券|保险|多元金融')
+    revenue_change = revenue-old_revenue
+    valid = (liquid & nonfinancial & old_assets.notna() & revenue.gt(1e6) & old_revenue.gt(1e6) &
+             f.prior57_income_detail_visible.le(f.formation_date) & f.operate_profit.notna() &
+             f.prior57_income_detail_operate_profit.notna() & f.oper_cost.notna() &
+             f.prior57_income_detail_oper_cost.notna() & revenue_change.ge(.05*old_revenue))
+    f['gross'] = ((revenue_change-(f.oper_cost-f.prior57_income_detail_oper_cost))/revenue_change).where(valid)
+    f['sales'] = (revenue_change/old_assets).where(valid)
+    f['profit'] = ((f.operate_profit-f.prior57_income_detail_operate_profit)/old_assets).where(valid)
+    f[['gross', 'sales', 'profit']] = f[['gross', 'sales', 'profit']].replace([np.inf, -np.inf], np.nan)
+    targets, receipts = {}, {}
+    for role, key, direction in (('candidate', 'gross', 1), ('control', 'sales', 1),
+                                 ('parent', 'profit', 1), ('reverse', 'gross', -1)):
+        result = _financial_selection({'features': f}, key=key, start=values['start'], end=values['end'], stride=12,
+            equity_weight=.075, require_payout=True, fixed_sleeves=(('511010.SH', .175), ('511260.SH', .075)),
+            roles=(('selected', direction),))
+        target = result.targets['selected'].copy()
+        stocks = ~target.ts_code.isin(['511010.SH', '511260.SH'])
+        target.loc[stocks, 'target_weight'] *= .5/.75
+        target.loc[target.ts_code.eq('511010.SH'), 'target_weight'] = .35
+        target.loc[target.ts_code.eq('511260.SH'), 'target_weight'] = .15
+        targets[role] = target.sort_values(['formation_date', 'ts_code']).reset_index(drop=True)
+        receipts[role] = result.receipts['selected'].copy()
+        receipts[role]['economic_policy'] = 'formation60'
+    decisions = pd.DatetimeIndex(receipts['candidate'].formation_date)
+    implementation = {'version': 2, 'signal_start': str(decisions.min().date()),
+        'required_instruments': ['511010.SH', '511260.SH'],
+        'participation': {'511010.SH': 'holding', '511260.SH': 'holding'}}
+    return Calculation(targets, decisions, receipts, implementation, {'feature': 'incremental_gross'},
+                       {role: {'mode': 'formation60'} for role in targets})
+
+
 def income(values, *, key, parent, budget='fixed', size_liquidity_only=False, parent_is_control=False):
     from quant_research_signals.fire import income_features, income_portfolio
     return income_portfolio(income_features(values), key=key, parent=parent, budget=budget,

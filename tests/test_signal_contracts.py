@@ -220,6 +220,35 @@ def test_batch_and_single_use_same_validation_and_keep_receipts_separate(tmp_pat
     assert batches[0].receipts['candidate'].iloc[0, 1] != -999
 
 
+def test_role_implementation_preserves_absence_and_default_at_legacy_boundary(tmp_path):
+    from dataclasses import replace
+    spec, view = admitted(tmp_path)
+    bundle = adapter.build_signal(spec, view)
+    default = {'version': 2}
+    candidate = {'version': 2, 'required_instruments': ['511260.SH']}
+    bundle = replace(bundle, implementation=default,
+                     role_implementation={'candidate': candidate, 'control': None})
+    assert adapter.legacy_output(bundle, 'candidate')[1]['implementation'] == candidate
+    assert 'implementation' not in adapter.legacy_output(bundle, 'control')[1]
+    assert adapter.legacy_output(bundle, 'reverse')[1]['implementation'] == default
+    with pytest.raises(ValueError, match='unknown bundle role'):
+        adapter.legacy_output(bundle, 'unknown')
+
+    invalid = replace(spec, mechanism=lambda values, **kw: replace(
+        native.trend_confirmation(values, **kw), role_implementation={'unknown': {}}))
+    with pytest.raises(ValueError, match='role implementation'):
+        adapter._calculate(invalid, view)
+
+
+def test_common_cap_zero_vol_conventions_are_explicit():
+    raw = {'a': np.array([.4, .1]), 'b': np.array([.2, .3])}
+    base, covariance = np.array([.4, .1]), np.zeros((2, 2))
+    default, _ = operators.common_risk_cap(raw, base, covariance)
+    retained, _ = operators.common_risk_cap(raw, base, covariance, zero_vol_scale=1., gross_limit=1.)
+    assert not default['a'].any()
+    np.testing.assert_array_equal(retained['a'], raw['a'])
+
+
 def test_equal_targets_different_receipts_must_have_different_account_identity(tmp_path):
     from types import SimpleNamespace
     from quant_research.runner import account_identity

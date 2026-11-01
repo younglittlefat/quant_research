@@ -3,6 +3,25 @@ import numpy as np
 import pandas as pd
 
 
+def working_capital_release(values):
+    """Annual change in operating funding on the original visible report pair."""
+    from quant_research_signals.equity import fifty_names
+    f = values['features'].copy()
+    current_assets = f.total_assets.where(f.total_assets.gt(0))
+    old_assets = f.previous_total_assets.where(f.previous_total_assets.gt(0))
+    current_payables = f.acct_payable.combine_first(f.accounts_pay)
+    old_payables = f.previous_acct_payable.combine_first(f.previous_accounts_pay)
+    current_customer = f.contract_liab.combine_first(f.adv_receipts)
+    old_customer = f.previous_contract_liab.combine_first(f.previous_adv_receipts)
+    current = (f.accounts_receiv+f.inventories-current_payables-current_customer)/current_assets
+    previous = (f.previous_accounts_receiv+f.previous_inventories-old_payables-old_customer)/old_assets
+    legal = (f.formation_date-f.end_date).dt.days.le(550)
+    f['working_capital_release'] = (-(current-previous)).where(f.annual_pair_contiguous.fillna(False) & legal)
+    f['working_capital_release'] = f.working_capital_release.replace([np.inf, -np.inf], np.nan)
+    return fifty_names(f, key='working_capital_release', flexible_slots=False, financial=True, implementation={},
+                       roles=(('candidate', 1), ('control', 0), ('reverse', -1)))
+
+
 def annual_changes(values, *, key):
     from quant_research_signals.equity import fifty_names
     f = values['features'].copy()
@@ -59,11 +78,11 @@ def annual_and_price(values, *, key):
                         'required_instruments': [], 'participation': {}})
 
 
-def fifty_names(frame, *, key, flexible_slots, financial, implementation):
+def fifty_names(frame, *, key, flexible_slots, financial, implementation,
+                roles=(('candidate', 1), ('control', 0), ('reverse', -1), ('parent', 2))):
     from quant_research_signals.model import Calculation, require
     from quant_research_signals.operators import ranked_residual, capped_selection
     from quant_research_signals.native import _matched_control
-    roles = (('candidate', 1), ('control', 0), ('reverse', -1), ('parent', 2))
     rows, receipts = {r: [] for r, _ in roles}, {r: [] for r, _ in roles}
     for day, group in frame.groupby('formation_date', sort=True):
         cache = {}

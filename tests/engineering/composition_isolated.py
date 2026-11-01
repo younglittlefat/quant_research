@@ -97,10 +97,11 @@ def main():
             started = time.perf_counter()
             bundles = adapter.build_signals(specs, view)
             for (item, original_role), bundle in zip(owners, bundles):
-                records.append({'item_id': item, 'original_role': original_role,
+                records.append({'item_id': item, 'view': identity, 'original_role': original_role,
                     'signatures': {r: {k: adapter.fingerprint(v) for k, v in
                         [('targets', bundle.targets[r]), ('receipt', bundle.receipts[r]), ('decisions', bundle.decisions),
-                         ('implementation', bundle.implementation)]} for r in bundle.targets}})
+                         ('implementation', adapter.legacy_output(bundle, r)[1].get('implementation', {}))]}
+                         for r in bundle.targets}})
             print(','.join(s['item_id'] for s in samples), 'src-only passed', round(time.perf_counter()-started, 3), flush=True)
             del bundles, view
         expected = manifest.get('expected_definitions', 50)

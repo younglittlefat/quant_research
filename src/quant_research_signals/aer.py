@@ -8,6 +8,61 @@ import numpy as np
 import pandas as pd
 
 
+def tracking_cost(values, *, capital):
+    """Joint covariance/diagonal tracking-cost policies on the admitted Base."""
+    from quant_research_signals.model import Calculation
+    from quant_research_signals.operators import common_risk_cap, covariance_sigma, risk_windows
+    base, returns = values['base'], values['returns']
+    roles = ('information', 'no_correlation')
+    outputs = {role: base.copy()*0. for role in roles}
+    previous, records = {role: None for role in roles}, []
+    def fee(before, after):
+        notionals = np.abs(after-before)*capital
+        active = notionals > 1e-9
+        return float((np.maximum(5., .0003*notionals[active])+.0002*notionals[active]).sum()/capital)
+    # The second aligned view is unused; A197 has no observation-mask gate.
+    for day, sample, _ in risk_windows(base, returns, returns):
+        target = base.loc[day].to_numpy(float)
+        row = {'formation_date': day, 'risk_rows': len(sample), 'gross': float(target.sum())}
+        if len(sample) != 63 or not np.isfinite(sample.to_numpy()).all():
+            for role in roles:
+                outputs[role].loc[day] = target
+                previous[role] = target.copy()
+            row['warmup_base_fallback'] = True
+            records.append(row)
+            continue
+        covariance = sample.cov().to_numpy()
+        base_sigma = covariance_sigma(target, covariance)
+        raw = {}
+        for role in roles:
+            old = previous[role]
+            if old is None:
+                old = target.copy()
+            old_sigma = covariance_sigma(old, covariance)
+            retained = old*(min(1., base_sigma/old_sigma) if old_sigma > 1e-14 else 1.)
+            difference = retained-target
+            metric = covariance if role == 'information' else np.diag(np.diag(covariance))
+            tracking_loss = np.sqrt(2/np.pi)*np.sqrt(max(0., difference@metric@difference))
+            follow_cost, retain_cost = fee(old, target), fee(old, retained)
+            keep = tracking_loss+retain_cost < follow_cost-1e-14
+            raw[role] = retained if keep else target.copy()
+            row.update({role+'_retained': bool(keep), role+'_estimated_tracking_loss': float(tracking_loss),
+                        role+'_follow_cost': follow_cost, role+'_retain_cost': retain_cost})
+        accepted, facts = common_risk_cap(raw, target, covariance, zero_vol_scale=1., gross_limit=1.)
+        row['warmup_base_fallback'] = False
+        row.update(facts)
+        for role in roles:
+            outputs[role].loc[day] = accepted[role]
+            previous[role] = accepted[role]
+        records.append(row)
+    receipt = pd.DataFrame(records)
+    declaration = {'version': 2, 'signal_start': str(base.index[0].date()),
+                   'required_instruments': [], 'participation': {}}
+    return Calculation(outputs, base.index, {role: receipt.copy() for role in roles}, {},
+                       {'scope': 'one-day covariance and diagonal tracking costs'}, {},
+                       {'information': declaration})
+
+
 def release_overlay(values, *, source, source_rule, carriers, control, fraction,
                     order, count, age, periodic=False, common=False, transfer=False):
     """Visible-release selection and daily Base overlays shared by quantity policies.

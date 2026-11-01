@@ -62,9 +62,9 @@ AER 例子的原始输入键为 `base/returns/observed/drought_release`；准备
 - FIRE 历史研究的财报同日排序与当前修正后的排序不同。新研究默认 `report_ties='newest_fiscal'`；只有复现原件才能显式用 `frozen_pandas_order`，并带 `same-day fiscal tie` 限制。不能把复现旧顺序称为修复了历史科学问题。
 - 换手带现金控制可以没有决策日。默认拒绝空决策；只有显式声明 `allow_empty_decisions=True`、完整日历目标全为零且保留观察回执时允许。无决策不是清仓指令，也不是缺数据的通行证。
 
-`legacy_output` 保留原 targets、decisions、receipt、implementation 和必要 trace；解释及新身份放 bundle。诊断的目标变化不是真实换手。FSTA trace 保留当前公式及父公式所需字段，不复制其他未使用候选的特征列；金融载荷仍须精确。
+`legacy_output` 保留原 targets、decisions、receipt、implementation 和必要 trace；解释及新身份放 bundle。多个角色可以使用 `role_implementation` 指定原合同各自的声明；显式 `None` 表示该角色没有声明，未映射角色沿用 bundle 的默认声明，未知角色拒绝。诊断的目标变化不是真实换手。FSTA trace 保留当前公式及父公式所需字段，不复制其他未使用候选的特征列；金融载荷仍须精确。
 
-FSTA05-02 的工作树试接使用 `preparation.sector_turnover` 和 `sector.turnover_stability`：保留原月末 Base、每日输入滞后、形成日截断及历史子行业冲突拒绝。冻结旧函数与保存账户的目标、回执和日期已比较；旧函数不返回实施声明，保存账户也未绑定该声明，完整合同门和收益门仍未通过。具体范围、失败及恢复入口见[试接记录](../../reports/signal-adoption-20261101/terra-fsta05-02.md)。公共核心已变更；此例不是此前冻结核心后的留出，也未安装生产。
+FSTA05-02 使用 `adapter.prepare_sector_turnover`、`preparation.sector_turnover` 和 `sector.turnover_stability`，并复用原 `membership_map` 的行业冲突检查。原计划、runner 和冻结目标均不要求或返回实施声明，缺席行为与旧接口一致；Root 对 19 条原保存账户路径完成独立 N。第一次接手、反馈后的五例比较、未完成门及可复核入口见[试接记录](../../reports/signal-adoption-20261101/terra-fsta05-02.md)和[后续集成记录](../../reports/signal-adoption-20261101/terra-five-followup.md)。本轮扩展了公共代码，不是核心冻结后的留出，也未安装生产。
 
 ## Agent 必须执行的流程
 
