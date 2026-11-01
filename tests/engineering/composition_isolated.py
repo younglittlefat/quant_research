@@ -74,7 +74,9 @@ def main():
     execution.provider_call = forbidden
     execution.provider_dependencies = forbidden
     manifest = json.loads((ROOT/'specifications.json').read_bytes())
-    assert adapter.source_identity(shared_preparation=True) == manifest['code_files']
+    shared = manifest.get('shared_preparation', True)
+    assert isinstance(shared, bool), 'invalid preparation identity scope'
+    assert adapter.source_identity(shared_preparation=shared) == manifest['code_files']
     records = []
     try:
         for identity in dict.fromkeys(s['view'] for s in manifest['samples']):
@@ -101,7 +103,9 @@ def main():
                          ('implementation', bundle.implementation)]} for r in bundle.targets}})
             print(','.join(s['item_id'] for s in samples), 'src-only passed', round(time.perf_counter()-started, 3), flush=True)
             del bundles, view
-        assert len({r['item_id'] for r in records}) == 50
+        expected = manifest.get('expected_definitions', 50)
+        assert isinstance(expected, int) and expected > 0, 'invalid frozen definition count'
+        assert len({r['item_id'] for r in records}) == expected, 'frozen definition count differs'
         status, error = 'passed', None
     except Exception:
         status, error = 'failed', traceback.format_exc()

@@ -41,6 +41,23 @@ def annual_profitability(values):
     return result
 
 
+def turnover_stability(values):
+    """Monthly turnover persistence, with the original formation-wise clipping."""
+    from quant_research_signals.operators import panel_at_rows
+    from quant_research_signals.sector import ranked_monthly_result
+
+    turnover = values['turnover']
+    score = (turnover.rolling(63, min_periods=40).mean() /
+             (turnover.rolling(63, min_periods=40).std() + 1e-12)).shift(1)
+    formed = values['features']
+    score = pd.Series(panel_at_rows(score, formed), index=formed.index)
+    score = score.groupby(formed.formation_date).transform(
+        lambda values: values.clip(values.quantile(.01), values.quantile(.99)))
+    # The frozen FSTA05 target function returned no implementation declaration.
+    # Do not infer one from later versions of FSTAResearch.
+    return ranked_monthly_result(values, key='turnover_stability', score=score)
+
+
 def monthly_ranking(values, *, key, direct_parent=False, parent=None, implementation=None):
     from quant_research_signals.sector import source_score, annual_profitability, ranked_monthly_result
     from quant_research_signals.operators import panel_at_rows
