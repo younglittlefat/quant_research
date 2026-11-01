@@ -1,97 +1,83 @@
 # 研究信号框架：使用与接手
 
-实现位于 `src/quant_research_signals`，仅在 `codex/signal-cohort-requirements` 工作树。它生成目标和形成回执；账户、费用、成交、提款、独立核验及研究交付继续使用原工程。[多 cohort 执行层](../cohort-execution-layer.md)仍为设计，生产未安装、未切换。
+实现位于 `src/quant_research_signals`。当前只在 `codex/signal-cohort-requirements` 工作树；账户、费用、成交、提款、完整独立核验和研究交付沿用原工程。[多 cohort 执行层](../cohort-execution-layer.md)仍为设计，未安装生产、未切换。
 
-**先读[本轮结论、失败和证据索引](../../reports/signal-layer-20261101/README.md)。** 新旧计算一致、保存金样一致、完整账户核验和收益门通过是不同结论。历史缓存回执不一致不能算框架验收通过。门槛见[总需求](../research-signal-and-cohort-execution-requirements.md)，金融语义见[信号规格](../research-signal-layer.md)。
+先读[本轮结果](../../reports/signal-composition-20261101/README.md)和[三阶段验收口径](composition-remediation.md)。[旧 50 样本结果](../../reports/signal-layer-20261101/README.md)及其中回执、来源失败继续保留。信号精确、账户完整 N、效率过门、允许采用分别判断。
 
-## 实际接口
+## 实际工作流
 
-```python
-from quant_research_signals.adapter import (
-    build_signal, build_signals, legacy_output, source_identity, fingerprint,
-)
-from quant_research_signals.model import SignalSpec, AdmittedInput, Calculation
-```
+冻结定义和准入数据 → `read_inputs` → 显式 preparation → 纯机制与公共算子 → `SignalBundle` → `legacy_output` → 原账户入口。
 
-- `build_signal(spec, view)`：一个定义，与批量入口使用相同的强制验证。
-- `build_signals(specs, view)`：多个定义共享**同一个**已准入输入视图。先验完全部规格，计算后确认输入未被修改，才返回结果。不同输入不能硬拼为同一视图。
-- `legacy_output(bundle, role)`：复制原格式 `targets, details`，保留 `decisions/receipt` 及原有实施声明；历史声明缺失时不虚构。解释和新身份留在 bundle，不插入旧金融载荷。
+`read_inputs(references, formats, limitations)` 只读已准入的 parquet/JSON，核 SHA 和 bytes；读法、日期列及 JSON key 也进入输入指纹。它不证明来源准入、首次发布 PIT 或真实成交能力。来自当前修订版本的数据继续保留原限制。
 
-`SignalSpec` 绑定原定义、函数、实际参数、输入 SHA、准备后值指纹、源码闭包、时钟、角色、限制及 `environment_identity()`。原定义至少含 `item_id/lane/hypothesis/formula/formula_key/comparison`；继承的 AER 定义使用原 `experiment`。它不是按候选 ID 派发的万能配置。
+`SignalSpec` 绑定原 definition/experiment、实际函数、参数、准备函数及参数、输入引用和值指纹、源码、环境、时钟、角色与限制。定义至少含 `item_id/lane/hypothesis/formula/formula_key/comparison`，不能用候选名字代替公式或历史分类。
 
-`AdmittedInput.values` 是显式传入的 DataFrame/Series/Index/数组/字典；`references` 每项必须含 `path/sha256/bytes`，使用现有 `CentralStore/verify_ref` 取得并核验。文件引用和准备后值指纹都必须匹配。数据资格仍由原来源准入承担；填字段不能证明首次发布 PIT，也不能把人工构造值称为已准入来源。
+`build_signals(specs, view)` 是批量入口：先验所有规格，按准备函数及参数共享准备；返回前检查原输入和共享准备都没被修改。仅同一已准入视图才能成批。不同原始风险面板、Base、窗口或时钟不能为了缓存合并。原函数调用和输出的顺序、dtype、NULL、列序、浮点写法继续属于合同。
 
-`SignalBundle` 保存角色目标、实际决策日期、原回执、实施声明、解释和身份。诊断按形成日报告目标变化、可评估时的 Base 差异、指纹及低活动提示；不把目标变化叫换手，不据此淘汰策略或复用账户。没有真实 Base 或日历不完整时记未评估。
-
-## 模块与组合
-
-| 模块 | 职责 |
-| --- | --- |
-| `model.py` | 规格、输入、纯计算结果、输出类型 |
-| `operators.py` | 两个 AER 共用的原写法协方差风险、Base 上限、配权；分组选择与财务残差 |
-| `aer.py` | `claims`、`announced_cash` 机制，保留各自来源时钟、预热、资格与控制 |
-| `native.py` | ETF 轮动、趋势确认、财务残差、FIRE、月度行业排名和行业风险预算组合 |
-| `pit.py` | 先筛 cutoff 可见版本，再选修订；观察期与发布事件计数分开 |
-| `adapter.py` | 引用/源码/环境核验、批量入口、诊断、原格式适配；此层允许 IO |
-
-纯模块不导入旧 provider、数据库、账户、调度或 SDK。来源准备仍归所属源适配器，不能把复制进新目录的旧 provider 当复用成果。至少两个真实调用方语义和数值顺序相同才新增公共算子。
-
-```python
-from quant_research_signals import native
-mechanism = native.trend_confirmation
-parameters = {"key": "creation_confirmation"}
-# sector_rank 与 sector_risk_budget 是不同的组合构造，不能混成 risk_match 开关。
-```
-
-机制返回 `Calculation`，不能读取文件/收益、派发账户或修改共享输入。必要中间量单独解释；金融 payload 的列、dtype、NULL、索引和顺序不改。预热、缺数、现金、非形成日及完整目标快照按原机制分别实现。
-
-以下是规格构造方式；`definition/values/refs/limitations/clock` 必须来自具体冻结合同和来源准备，不能用本段代替准入：
+同批规格应复用一次 `input_hashes`、`code_files` 和 `environment` 的绑定。单定义用 `build_signal`，验证相同。不要把纯函数几毫秒的时间当完整公开路径性能。
 
 ```python
 from quant_research.continuity.contracts import environment_identity
-view = AdmittedInput(values, refs, tuple(limitations))
+from quant_research_signals import adapter, aer, preparation
+from quant_research_signals.model import SignalSpec
+
+# 下列输入来自本候选已冻结的研究合同，不是看回测后补填。
+view = adapter.read_inputs(references, formats, limits)
+input_hashes = {**{k: r['sha256'] for k, r in references.items()},
+                'prepared_values': adapter.fingerprint(view.values)}
+code_files = adapter.source_identity()
 spec = SignalSpec(
-    definition=definition, mechanism=mechanism, parameters=parameters,
-    input_hashes={**{k: r["sha256"] for k, r in refs.items()},
-                  "prepared_values": fingerprint(values)},
-    code_files=source_identity(), clock=clock,
-    roles=("candidate", "control", "reverse"),
-    limitations=tuple(limitations), environment=environment_identity(),
+    definition, aer.drought, {}, input_hashes, code_files, clock,
+    ('information', 'fixed_soymeal'), tuple(limits),
+    environment=environment_identity(),
+    preparation=preparation.aer_panels,
+    preparation_parameters=prep_parameters,
 )
-bundle = build_signal(spec, view)
-targets, details = legacy_output(bundle, "candidate")
+bundle = adapter.build_signal(spec, view)
+targets, details = adapter.legacy_output(bundle, 'information')
+# 原 runner 接收 targets/details，保留原资本、费用、情景及完整 N。
 ```
 
-批量调用 `build_signals(specs, view)` 共享输入核验和准备，不缓存不同 cohort 的真实账户。单定义固定核验成本可能高于旧纯函数；收益报告须保留单调用与批量适用范围。
+AER 例子的原始输入键为 `base/returns/observed/drought_release`；准备参数包含 `execution_codes/window` 及原输出列、回执常量、实施声明。来源资格、两次可见报告相邻七天、21 日有效期、80/20 配权和独立 Base 风险上限在具名函数中，不能把它改成共同最小风险上限。
 
-## 新策略的强制流程
+## 可组合能力及边界
 
-1. 走所属 lane 的历史检索、来源/PIT、假设、Base/控制及合同冻结。纯工程不建研究 task。
-2. 优先只增加定义和纯机制。新来源、数值顺序或执行能力变化单列，不靠改名或参数变体绕准入。
-3. 看结果前固定输入、角色、金样、时钟、代码闭包及计时边界。原定义里的早期输入与后来 cohort 的有效扩展输入分别追溯，不能混用。
-4. 比较原函数、保存目标、回执、实际 decisions 和实施声明，再核代表账户全部表及原独立核验。同目标可能有不同回执：必须使用现有 runner 同时绑定二者的账户身份。
-5. 测代码/步骤、准备＋计算、内存及接手成本。候选配置变短不能抵消新增公共维护量；旧流程已共享的代码不能按策略数重复计作旧成本。
-6. 按总需求记录 G/B/A 的通过、失败、未知。失败不填 passed；留工作树，不改生产路由。安装后的 G4/G6 另验。
+| 模块 | 实际职责 |
+| --- | --- |
+| `model` | `SignalSpec/AdmittedInput/Calculation/SignalBundle` |
+| `adapter` | 引用、文件、内存函数、参数、环境和输出核验；读取输入；股票/行业的现有 src 数据适配 |
+| `preparation` | 财报可见日、形成网格、价格与风险面板；不读文件 |
+| `operators` | 原数值顺序的风险窗口、独立 Base 上限、全角色共同上限、绝对风险上限、残差、分组限额、面板取值 |
+| `aer` | 发布量、事件和 Base 叠加；共同发布循环与不同源规则分开 |
+| `equity/fire/sector/trend` | 财务与价格公式、共同选股与配权、月份/20 日/日频策略日历、实际控制和父策略 |
+| `native/pit` | 前一批原生组合及可见版本选择；保留原行为 |
+| `holdouts` | 冻结公共核心之后接入的本轮 10 个私有机制；验证扩展能力，不是新的策略注册系统 |
 
-新策略从输入准备到输出必须零 `tools` 代码依赖，包括传递导入、动态加载和执行从 NAS/CAS 取回的旧工具源码。需要的准备/特征能力归入 `src`；旧工具只在隔离的旧版对照端使用，不能作为新实现的兼容回退。保留旧路径/SHA 作来源元数据不等于执行旧代码。当前原生特征准备仍复用原 `src`，两例 AER 的准备还在工程 harness；它们不能冒充已完成的通用准备适配器。
+纯模块不得导入旧工程、数据库、账户、调度或 SDK，不得执行 `tools`，也不得通过动态加载或 CAS 恢复执行旧工具代码。IO 适配器复用当前 `src` 的 `stocks.annual_source` 和 FSTA 源特征；这些现有模块也必须进入 `source_identity(shared_preparation=True)`。金融计算不藏进测试 harness。
 
-单策略减量要计专有特征、准备、私有 helper 和共享摊销，不能只展示两行函数绑定。实际统计见[代码复用审计](../../reports/signal-layer-20261101/reuse-audit.md)：这批 50 定义有 48 个旧版已经共享 `src` 目标函数，不能当作 50 个独立 `tools` 脚本的减量证明。
+新增机制优先在所属模块写纯函数，复用实际相同的语义；新来源规则、不同运算顺序或不同控制保留具名实现。新增文件须纳入实际导入及源码身份，不能漏报依赖。当前只支持有限非负权重；不支持的 `policy_inputs` 仍拒绝，实际持仓/成交状态策略仍走原每账户新实例协议。
 
-本入口目前只支持这些样本的有限、非负权重，拒绝 `policy_inputs` 和负权重；不能凭 lane 名称推断支持卖空。历史有状态回放仍走原 `requests/on_fill`、每账户新实例和原准入，不能转成事后目标矩阵；拒绝测试不代替十个策略验证。
+两个容易误用的边界：
 
-## 冻结依赖与恢复
+- FIRE 历史研究的财报同日排序与当前修正后的排序不同。新研究默认 `report_ties='newest_fiscal'`；只有复现原件才能显式用 `frozen_pandas_order`，并带 `same-day fiscal tie` 限制。不能把复现旧顺序称为修复了历史科学问题。
+- 换手带现金控制可以没有决策日。默认拒绝空决策；只有显式声明 `allow_empty_decisions=True`、完整日历目标全为零且保留观察回执时允许。无决策不是清仓指令，也不是缺数据的通行证。
 
-此包作为**候选冻结依赖**，不加入共享 `quant_research` 金融 runtime。包、机制、算子和 adapter 都须进入 `code_files` 与原 provider 的显式 `dependency_modules`；共享 runtime 原有未知模块拒绝保持。
+`legacy_output` 保留原 targets、decisions、receipt、implementation 和必要 trace；解释及新身份放 bundle。诊断的目标变化不是真实换手。FSTA trace 保留当前公式及父公式所需字段，不复制其他未使用候选的特征列；金融载荷仍须精确。
 
-用原 `provider_dependencies(..., strict=True)` / `provider_call`，不新造 import 系统。装载顺序为包、model、operators、pit、aer、native、adapter，入口也须有 SHA。包内函数在调用时明确导入依赖，避免旧模块保留新算子的引用。
+## Agent 必须执行的流程
 
-`source_identity()` 只用于冻结当前 checkout；执行旧 spec 必须读取原 `code_files`，不能用今日目录重建。公共入口核文件 SHA、实际内存函数代码和静态传递依赖。改磁盘源码但没重启 Python 会拒绝，不能给旧内存函数盖新文件 SHA。
+1. 先按 lane 合同检索历史、准入来源、冻结假设/公式/Base/必要控制/时钟/费用/cohort。纯工程不创建研究 task。
+2. 冻结有效输入和完整原计算依赖，核最终研究版本；相近文件名、早期草稿、控制和版本不充候选数。先固定金样、计时边界和停止条件，再看结果。
+3. 使用公开入口。原函数、保存金样、decisions、实施声明逐项精确比较；不能只比 NAV 或只比 candidate。已有旧账户回执冲突、来源错误必须单列。
+4. 新路径在只含冻结 src 和数据的新进程通过；禁止旧 provider 执行。不能只扫描 import 字符串。冻结源码升级后重启解释器；磁盘新 SHA 不证明内存函数已更新。
+5. 测完整准备+公开信号路径、逐 lane 配对时间、同时总 RSS，以及含私有准备/特征/helper/共享摊销的维护量。共享旧代码只计一次，配置变短不等于维护量减半。
+6. 代表账户沿用完整 N、原来源及载体检查；成功账本先核再复用，不为工程性能重算 NAV。不通过就保留 worktree，不切默认，不发布正式结果。
 
-[源码冻结与异目录恢复回执](../../reports/signal-layer-20261101/interface-freeze.json)只归档了实际工程输入的七个源码文件；普通 README、AGENTS、需求仍只用 Git 留史。旧/新/旧加载、缺依赖、错 SHA、导入后改源码反例见 `tests/test_signal_contracts.py`。
+公共入口会拒绝缺/错 SHA、漏报依赖、过期内存函数、环境不符、缺时钟/角色、输入突变及不支持能力。它是可信 Python 工程边界，不是运行恶意插件的沙箱。研究假设是否成立仍需要研究者判断。
 
-## 已执行的验证入口
+## 本轮可复核运行入口
 
-在本工作树 PowerShell 执行；先核导入位置：
+本机解释器是 `D:/miniconda3/envs/backtesting/python.exe`。先绑定本工作树源码并核位置；复用解释器不等于采用本 checkout：
 
 ```powershell
 $env:PYTHONPATH = Join-Path (Get-Location) 'src'
@@ -99,34 +85,25 @@ $env:PYTHONUTF8 = '1'
 $env:PYTHONDONTWRITEBYTECODE = '1'
 $env:PYTHONHASHSEED = '0'
 $taskPython = 'D:/miniconda3/envs/backtesting/python.exe'
-& $taskPython -B -c "import quant_research, quant_research_signals; print(quant_research.__file__); print(quant_research_signals.__file__)"
+& $taskPython -B -c "import quant_research_signals; print(quant_research_signals.__file__)"
 ```
 
-定向测试覆盖公开/批量调用、核验不可跳过、未来追加、修订/冲突/过期、回执身份、原状态边界及 FSTA 月度实现：
+`tests/engineering/composition_inventory.py` 和 `composition_inputs.py` 恢复本轮已冻结清单与引用，不派发研究。不要重复覆盖 `inventory.json` 或输入合同。
 
-```powershell
-& $taskPython -B -m pytest tests/test_signal_contracts.py tests/test_stateful_policy.py tests/test_fsta_monthly_implementation.py -q -p no:cacheprovider --basetemp '\\FNOS\backtesting_archive\quant_research\tests\signal-layer-20261101\handoff-demo'
-```
+| 验证 | 入口及约束 |
+| --- | --- |
+| 三条纵向链 | `composition_validate.py --run NEW_NAME` |
+| 股票/财务/行业 | `composition_native.py --family emn55 --run NEW_NAME`；另有 emn56/fire48/fire49/fsta08/fsta09；`--holdouts` 只取该组预选留出 |
+| AER/趋势 | `composition_macro.py --family aer --run NEW_NAME`；另有 trend05/trend08；同样支持 `--holdouts` |
+| 公共核心冻结核对 | `composition_release.py verify_core`；只读，不把当前 SHA 重写成冻结值 |
+| 隔离运行 | 用报告指向的恢复发布物内 `composition_isolated.py --output NEW_PATH`，以 `python -s -B` 启动；只保留冻结 src 和解释器库路径。不能用忽略启动 hash seed 的 `-I/-E` 冒充同环境 |
+| 配对性能 | `composition_benchmark.py --run NEW_NAME --batch-inputs`；固定 AB/BA/AB，所有慢样本保留；同代码/配置已有有效测量不得重跑挑最快 |
+| 维护量 | `composition_cost.py` 后接 `composition_cost_reconcile.py`；实际调用闭包按真实调用者分摊，同共享函数跨冻结模块版本只计一次，原 trace 保留 |
+| 保存账户完整 N | `composition_accounts.py --run NEW_NAME`；零回放，原来源错误照常阻断 |
+| 最终门判断 | `composition_golden_metadata.py --run NEW_NAME`、`composition_report.py`；缺测不算通过，未全过门退出码为 1 |
 
-另加两项依赖回归：检查整个信号包没有脚本执行桥，并在禁用 `tools` 导入及旧 provider 加载的条件下调用真实公共入口；本次两项通过。后续新增准备适配器也须纳入完整调用路径检查。
+上述命令位于 `tests/engineering`，是本轮固定样本的工程验收程序，不是生产研究调度入口。输出根为 `\\FNOS\backtesting_archive\quant_research\tests\signal-composition-20261101`，已有尝试拒绝覆盖。检查失败先读对应 JSON/完整日志，只重做受影响验证，不能通过换名抹掉失败。
 
-```powershell
-& $taskPython -B -m pytest tests/test_signal_no_tools.py -q -p no:cacheprovider --basetemp '\\FNOS\backtesting_archive\quant_research\tests\signal-layer-20261101\reuse-audit-fixtures'
-```
+定向边界测试：`test_signal_contracts.py`、`test_signal_no_tools.py`、`test_signal_preparation.py`、`test_composition_isolation.py`、`test_composition_batches.py`；计数归属反例为 `test_composition_cost.py`。原状态/实施回归为 `test_stateful_policy.py`、`test_fsta_monthly_implementation.py`。临时根须是新的独立 NAS 工程目录，禁默认本地 scratch。
 
-本轮真实输入/金样复现入口，固定本轮工程根，**不是新研究入口**：
-
-```powershell
-& $taskPython -B tests/engineering/signal_p1.py
-& $taskPython -B tests/engineering/signal_native.py --stage p2 --family etfs
-& $taskPython -B tests/engineering/signal_native.py --stage p2 --family stocks
-& $taskPython -B tests/engineering/signal_native.py --stage p2 --family sectors
-& $taskPython -B tests/engineering/signal_native.py --stage p2 --family etfs --holdouts
-& $taskPython -B tests/engineering/signal_native.py --stage p2 --family sectors --holdouts
-```
-
-ETF/趋势保存回执冲突会使对应命令非零退出；报告仍分列新旧计算、保存目标和保存回执。这是证据问题，不能忽略。源码被修改、环境缺失/改变、引用损坏也必须失败。恢复先读回执，仅重做受影响验证。
-
-`signal_benchmark.py --run final` 固定 A/B、B/A、A/B 三对新进程，保留准备、计算、CPU、峰值和逐角色输出指纹；已有输出拒绝覆盖。不得重复跑到快为止。`signal_audit.py --stage p1` 或 `--stage p2` 读取保存账本，不重算成功账户；P2 的历史来源／载体缺口仍须阻断。全部回执齐备后，`signal_report.py` 检查冻结 SHA、50 定义覆盖及三对输出一致性并生成汇总。
-
-接手须查到：假设与实际函数/参数；信息可见与首次执行；Base/控制；缺失/锚点/初始化；订单到持仓现金链；工程运行和恢复入口。查不到写未知，不能靠测试数量补足。正式归档、task/continue、trial/publication 及 closeout 沿用原流程。
+只归档实际冻结源码、输入、账户、测量及验证证据，使用现有 `CentralStore.freeze_tree/restore_tree`，核 schema=1、逐文件 SHA 和 bytes。AGENTS、README、需求和普通开发记录仅由 Git 留史。清理须保留仍被引用的原件，并记录 D 盘 cleanup 映射。

@@ -58,12 +58,17 @@ def fingerprint(value):
     return h.hexdigest()
 
 
-def source_identity():
+def source_identity(*, shared_preparation=False):
     """Freeze all current signal source, including this IO boundary."""
-    from quant_research_signals import aer, model, native, operators, pit
+    from quant_research_signals import aer, model, native, operators, pit, preparation, trend, equity, fire, sector, holdouts
     root = Path(__file__).parent
-    return {"quant_research_signals" + ("."+p.stem if p.stem != "__init__" else ""):
+    result = {"quant_research_signals" + ("."+p.stem if p.stem != "__init__" else ""):
             hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(root.glob("*.py"))}
+    if shared_preparation:
+        from quant_research.lanes import stocks, fsta
+        result.update({m.__name__: hashlib.sha256(Path(m.__file__).read_bytes()).hexdigest()
+                       for m in (stocks, fsta)})
+    return result
 
 
 def verify_code(code_files, mechanism):
@@ -82,7 +87,8 @@ def verify_code(code_files, mechanism):
     required.add("quant_research_signals.adapter")
     require(required <= set(code_files), "missing mechanism/adapter/package identity")
     for name, digest in code_files.items():
-        require(name == "quant_research_signals" or name.startswith("quant_research_signals."), "unknown signal module")
+        shared = name in ('quant_research.lanes.stocks', 'quant_research.lanes.fsta')
+        require(name == "quant_research_signals" or name.startswith("quant_research_signals.") or shared, "unknown signal module")
         module = sys.modules.get(name)
         if name == "quant_research_signals.adapter":
             path = Path(__file__)
@@ -108,11 +114,11 @@ def verify_code(code_files, mechanism):
             for target in imports:
                 if target.startswith("quant_research_signals"):
                     require(target in code_files, f"unreported transitive dependency: {target}")
-                if name != "quant_research_signals.adapter":
+                if name != "quant_research_signals.adapter" and not shared:
                     require(not target.startswith(("quant_research.", "tools", "importlib", "subprocess", "os", "pathlib")),
                             f"pure calculation imports IO/runtime: {target}")
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                require(name == "quant_research_signals.adapter" or node.func.id not in ("open", "eval", "exec", "__import__"),
+                require(name == "quant_research_signals.adapter" or shared or node.func.id not in ("open", "eval", "exec", "__import__"),
                         "dynamic import or side effect in pure computation")
     require(inspect.getsourcefile(mechanism) == sys.modules[mechanism.__module__].__file__, "mechanism origin differs")
 
@@ -151,9 +157,22 @@ def build_signals(specs, admitted_input_view):
             module = sys.modules.get(spec.mechanism.__module__)
             require(module is not None and getattr(module, spec.mechanism.__name__, None) is spec.mechanism,
                     'mechanism is not the verified module function')
-    bundles = tuple(_calculate(spec, admitted_input_view) for spec in specs)
+    prepared, prepared_hashes = {}, {}
+    bundles = []
+    for spec in specs:
+        values = admitted_input_view.values
+        if spec.preparation is not None:
+            key = fingerprint([spec.preparation.__module__, spec.preparation.__qualname__,
+                               spec.preparation_parameters])
+            if key not in prepared:
+                prepared[key] = spec.preparation(values, **spec.preparation_parameters)
+                prepared_hashes[key] = fingerprint(prepared[key])
+            values = prepared[key]
+        bundles.append(_calculate(spec, admitted_input_view, values))
+    for key, values in prepared.items():
+        require(fingerprint(values) == prepared_hashes[key], 'mechanism mutated shared preparation')
     require(fingerprint(admitted_input_view.values) == value_hash, 'mechanism mutated shared input')
-    return bundles
+    return tuple(bundles)
 
 
 def _validate_spec(spec, admitted_input_view, environment, value_hash):
@@ -167,6 +186,20 @@ def _validate_spec(spec, admitted_input_view, environment, value_hash):
     require({"timezone", "information_cutoff", "execution"} <= set(spec.clock), "incomplete decision clock")
     require(len(set(spec.roles)) == len(spec.roles), "duplicate roles")
     inspect.signature(spec.mechanism).bind(admitted_input_view.values, **spec.parameters)
+    if spec.preparation is not None:
+        function = spec.preparation
+        require(function.__module__ in spec.code_files, 'missing preparation identity')
+        module = sys.modules.get(function.__module__)
+        require(module is not None and getattr(module, function.__name__, None) is function,
+                'preparation is not the verified module function')
+        inspect.signature(function).bind(admitted_input_view.values, **spec.preparation_parameters)
+        if spec.preparation_parameters.get('report_ties') == 'frozen_pandas_order':
+            require(any('same-day fiscal tie' in text for text in spec.limitations), 'historical fiscal tie limitation omitted')
+        if function in (prepare_stock_inputs, prepare_sector_inputs):
+            require({'quant_research.lanes.stocks', 'quant_research.lanes.fsta'} <= set(spec.code_files),
+                    'shared preparation source identity missing')
+    else:
+        require(not spec.preparation_parameters, 'preparation parameters without a preparation')
     refs = admitted_input_view.references
     require(set(spec.input_hashes) == {*refs, "prepared_values"}, "input declaration differs")
     for key, ref in refs.items():
@@ -175,12 +208,18 @@ def _validate_spec(spec, admitted_input_view, environment, value_hash):
     require(set(admitted_input_view.limitations) <= set(spec.limitations), "source limitation omitted")
 
 
-def _calculate(spec, admitted_input_view):
+def _calculate(spec, admitted_input_view, values=None):
     from quant_research_signals.model import SignalBundle, require
-    result = spec.mechanism(admitted_input_view.values, **spec.parameters)
+    values = admitted_input_view.values if values is None else values
+    result = spec.mechanism(values, **spec.parameters)
     require(set(result.targets) == set(result.receipts) == set(spec.roles), "role/output mismatch")
     require(result.decisions.is_unique and result.decisions.is_monotonic_increasing, "invalid decisions")
-    require(len(result.decisions) > 0, "no decisions; cannot certify an empty result")
+    if not len(result.decisions):
+        require(spec.allow_empty_decisions, 'no decisions; undeclared empty policy')
+        require(all(not f.empty and 'formation_date' not in f and (f.to_numpy() == 0).all()
+                    for f in result.targets.values()), 'empty decisions require a complete all-cash target calendar')
+        require(all(not f.empty and 'formation_date' in f for f in result.receipts.values()),
+                'empty decisions require observed formation receipts')
     for frame in result.targets.values():
         if 'formation_date' in frame:
             require({'ts_code', 'target_weight'} <= set(frame), "incomplete long target")
@@ -194,29 +233,33 @@ def _calculate(spec, admitted_input_view):
         require(np.isfinite(weights).all() and (weights >= 0).all(), "nonfinite or short weight")
     receipts = {role: frame.copy() for role, frame in result.receipts.items()}
     targets = dict(result.targets)
-    if "output_columns" in admitted_input_view.values:
-        columns = admitted_input_view.values["output_columns"]
+    if "output_columns" in values:
+        columns = values["output_columns"]
         require(len(set(columns)) == len(columns), "duplicate admitted output carrier")
         for role, frame in targets.items():
             require(set(frame.columns) <= set(columns), "target leaves admitted carrier union")
             targets[role] = frame.reindex(columns=columns, fill_value=0.).rename_axis("formation_date")
     # Explicit legacy serializer metadata, bound as prepared input. It must never
     # silently replace a calculated source/eligibility fact.
-    for role, columns in admitted_input_view.values.get("receipt_columns", {}).items():
+    for role, columns in values.get("receipt_columns", {}).items():
         require(role in receipts, "metadata for unknown role")
         for name, value in columns.items():
             require(name not in receipts[role], "metadata would overwrite calculated receipt")
             receipts[role][name] = value
     explanation = dict(result.explanation)
     explanation["diagnostics"] = diagnostics(targets, result.decisions,
-                                             admitted_input_view.values.get('reference_base', admitted_input_view.values.get('base')))
+                                             values.get('reference_base', values.get('base')))
     return SignalBundle(targets, result.decisions, receipts, result.implementation,
                         explanation, {"definition": spec.definition, "code_files": spec.code_files,
                                       "input_hashes": spec.input_hashes, "clock": spec.clock,
                                       "executed_mechanism": spec.mechanism.__module__+'.'+spec.mechanism.__qualname__,
                                       "executed_parameters": dict(spec.parameters),
+                                      "executed_preparation": (spec.preparation.__module__+'.'+spec.preparation.__qualname__
+                                                               if spec.preparation is not None else None),
+                                      "preparation_parameters": dict(spec.preparation_parameters),
                                       "environment": spec.environment, "capability": spec.capability,
-                                      "limitations": spec.limitations})
+                                      "allow_empty_decisions": spec.allow_empty_decisions,
+                                      "limitations": spec.limitations}, result.details)
 
 
 def legacy_output(bundle, role):
@@ -229,9 +272,114 @@ def legacy_output(bundle, role):
     from quant_research_signals.model import require
     require(role in bundle.targets and role in bundle.receipts, 'unknown bundle role')
     details = {'decisions': bundle.decisions.copy(), 'receipt': bundle.receipts[role].copy()}
+    extra = bundle.details.get(role, {})
+    require(not {'decisions', 'receipt', 'implementation'} & set(extra), 'extra detail overwrites financial contract')
+    details.update({k: v.copy() if hasattr(v, 'copy') else v for k, v in extra.items()})
     if bundle.implementation:
         details['implementation'] = dict(bundle.implementation)
     return bundle.targets[role].copy(), details
+
+
+def read_inputs(references, formats, limitations):
+    """Decode verified admitted files, with no strategy/provider execution.
+
+    Formats contain only a reader name, date columns and an optional index/JSON
+    key. Financial transforms belong in the frozen pure preparation function.
+    The format declaration is retained in values, hence bound by SignalSpec.
+    """
+    from quant_research_signals.model import AdmittedInput, require
+    from quant_research.continuity.contracts import verify_ref
+    require(set(references) == set(formats), 'input reader declaration differs')
+    values = {}
+    for name, ref in references.items():
+        path = verify_ref(ref, Path.cwd())
+        require(path.stat().st_size == ref.get('bytes'), 'input byte size differs/missing')
+        config = formats[name]
+        require(set(config) <= {'format', 'dates', 'index', 'key'}, 'unknown input reader option')
+        if config['format'] == 'parquet':
+            value = pd.read_parquet(path)
+            for col in config.get('dates', ()):
+                value[col] = pd.to_datetime(value[col])
+            if config.get('index'):
+                value = value.set_index(config['index'])
+        elif config['format'] == 'json':
+            value = json.loads(path.read_bytes())
+            if 'key' in config:
+                value = value[config['key']]
+        else:
+            raise ValueError('unsupported admitted input format')
+        values[name] = value
+    values['_input_formats'] = formats
+    return AdmittedInput(values, references, tuple(limitations))
+
+
+def prepare_stock_inputs(values, *, mode, decisions=(), report_ties='newest_fiscal'):
+    """Reuse admitted src financial readers; never construct an account/provider."""
+    from types import SimpleNamespace
+    from quant_research.lanes import stocks
+    from quant_research_signals import preparation
+    from quant_research_signals.model import require
+    snapshot = SimpleNamespace(table=lambda name: values[name].copy())
+    require(mode in ('fire', 'annual_pairs', 'annual_levels'), 'unknown financial preparation')
+    fields = {'balance_detail': ['total_assets', 'intan_assets'],
+              'income_detail': ['revenue', 'total_revenue', 'oper_cost'], 'income': ['n_income'],
+              'cashflow': ['n_cashflow_act', 'c_pay_acq_const_fiolta'], 'indicator': ['debt_to_assets']}
+    if mode == 'annual_levels':
+        fields = {'balance_detail': ['total_assets', 'intan_assets', 'accounts_receiv', 'contract_liab', 'adv_receipts'],
+                  'income_detail': ['revenue', 'total_revenue'], 'income': ['n_income'],
+                  'cashflow': ['n_cashflow_act', 'c_pay_acq_const_fiolta']}
+    elif mode == 'fire':
+        fields = {'balance_detail': ['total_assets', 'accounts_receiv', 'inventories', 'contract_liab', 'adv_receipts',
+                    'notes_payable', 'acct_payable', 'accounts_pay', 'fix_assets', 'cip', 'intan_assets'],
+                  'income_detail': ['revenue', 'total_revenue', 'operate_profit', 'n_income_attr_p', 'oper_cost', 'total_cogs', 'rd_exp'],
+                  'income': ['n_income'], 'cashflow': ['n_cashflow_act', 'c_pay_acq_const_fiolta'],
+                  'indicator': ['debt_to_assets'], 'eps_supplement': ['profit_dedt']}
+    reports = None
+    for name, names in fields.items():
+        table = stocks.annual_source(snapshot, name, names)
+        reports = table if reports is None else reports.merge(table, on=['ts_code', 'end_date'], how='outer', validate='one_to_one')
+    if mode == 'fire':
+        calendar = pd.DatetimeIndex(sorted(pd.to_datetime(values['quotes'].trade_date).unique()))
+        return {'features': preparation.financial_report_grid(reports, values['formation_features'], calendar, report_ties=report_ties)}
+    quotes = pd.concat([values['quotes'], values['quote_supplement']], ignore_index=True) if 'quote_supplement' in values else values['quotes'].copy()
+    quotes.trade_date = pd.to_datetime(quotes.trade_date)
+    require(not quotes.duplicated(['trade_date', 'ts_code']).any(), 'overlapping quote snapshots')
+    calendar = pd.DatetimeIndex(sorted(quotes.trade_date.unique()))
+    frame = preparation.annual_report_grid(reports, values['formation_features'], calendar,
+                                           pd.DatetimeIndex(decisions), paired=mode == 'annual_pairs')
+    result = {'features': frame}
+    if mode == 'annual_levels':
+        codes = sorted(quotes.ts_code.unique())
+        for field in ('close', 'pre_close', 'open'):
+            result[field] = quotes.pivot(index='trade_date', columns='ts_code', values=field).reindex(index=calendar, columns=codes).astype(float)
+    return result
+
+
+def prepare_sector_inputs(values):
+    """Existing src Base feature semantics plus shared, causal price panels."""
+    from types import SimpleNamespace
+    from quant_research.lanes import fsta
+    base = values['base_targets'][['formation_date', 'ts_code', 'subindustry', 'target_weight']].copy()
+    base.formation_date = pd.to_datetime(base.formation_date)
+    calendar = pd.DatetimeIndex(sorted(pd.to_datetime(values['prices'].trade_date).unique()))
+    base = base[base.formation_date < calendar[-2]].reset_index(drop=True)
+    snapshot = SimpleNamespace(table=lambda name: values[name].copy())
+    features = fsta.build_features(snapshot, base)
+    raw = values['raw_daily'].copy()
+    raw['adjusted_close'] = raw.close_price*raw.adj_factor
+    raw['adjusted_open'] = raw.open_price*raw.adj_factor
+    close, opening = fsta.wide(raw, 'adjusted_close'), fsta.wide(raw, 'adjusted_open')
+    returns = close.pct_change(fill_method=None)
+    sectors = fsta.membership_map(values['memberships'], close.index, close.columns)
+    peers = pd.DataFrame(np.nan, index=close.index, columns=close.columns)
+    for group in ('broker', 'insurer', 'other_financial', 'bank'):
+        mean = returns.where(sectors.eq(group)).mean(axis=1)
+        peers = peers.where(~sectors.eq(group), np.broadcast_to(mean.values[:, None], peers.shape))
+    return {'features': features['formation_features'], 'base': base, 'financial_targets': values['financial_targets'],
+            'close': close, 'opening': opening, 'returns': returns, 'residual': returns-peers,
+            'amount': fsta.wide(raw, 'amount').reindex_like(close)*1000,
+            'dividend': fsta.wide(values['daily_basic'], 'dv_ttm').reindex_like(close),
+            'financial': values['financial_indicator']}
 
 
 def diagnostics(targets, decisions, base=None):

@@ -66,9 +66,11 @@ def fire_income(values, *, key, end='2025-12-31'):
                                 require_payout=True, fixed_sleeves=(('511010.SH', .175), ('511260.SH', .075)))
 
 
-def _matched_control(pool, chosen):
+def _matched_control(pool, chosen, *, match_beta=True):
     from quant_research_signals.model import require
     x = pd.DataFrame({'size': np.log(pool.circ_mv), 'liquidity': np.log(pool.adv20), 'beta': pool.beta120}, index=pool.index)
+    if not match_beta:
+        x = x[['size', 'liquidity']]
     x = (x-x.mean())/x.std().clip(lower=1e-9)
     used, matches = {r.ts_code for r in chosen}, []
     for row in chosen:
@@ -82,14 +84,14 @@ def _matched_control(pool, chosen):
     return matches
 
 
-def _financial_selection(values, *, key, end, stride, equity_weight, require_payout, fixed_sleeves):
+def _financial_selection(values, *, key, end, stride, equity_weight, require_payout, fixed_sleeves,
+                         roles=(('candidate', 1), ('control', 0), ('reverse', -1)), size_liquidity_only=False):
     from quant_research_signals.model import Calculation, require
     from quant_research_signals.operators import ranked_residual, capped_selection
     frame = values['features']
     days = pd.DatetimeIndex(sorted(frame.formation_date.unique()))
     days = days[(days >= '2022-01-04') & (days <= end)]
     decisions = days[::stride]
-    roles = (('candidate', 1), ('control', 0), ('reverse', -1))
     rows, receipts = {r: [] for r, _ in roles}, {r: [] for r, _ in roles}
     for day, group in frame[frame.formation_date.isin(decisions)].groupby('formation_date', sort=True):
         valid = (group[key].notna() & group[['circ_mv', 'adv20', 'beta120', 'vol120']].notna().all(axis=1)
@@ -99,7 +101,8 @@ def _financial_selection(values, *, key, end, stride, equity_weight, require_pay
         admitted = group[valid].copy()
         admitted = admitted[admitted.groupby('industry').ts_code.transform('size').ge(4)].copy()
         require(len(admitted) >= 40, f'insufficient financial source cohort: {day}/{key}')
-        residual = ranked_residual(admitted, admitted[key])
+        residual = ranked_residual(admitted, admitted[key],
+            axes=('size', 'liquidity') if size_liquidity_only else ('size', 'liquidity', 'beta', 'vol'))
         for role, direction in roles:
             pool = admitted.copy()
             pool['selection'] = (direction or 1)*residual
@@ -108,7 +111,7 @@ def _financial_selection(values, *, key, end, stride, equity_weight, require_pay
             require(len(selected) == 10, 'cannot satisfy industry cap')
             chosen = list(pool.loc[selected].itertuples())
             if direction == 0:
-                chosen = _matched_control(pool, chosen)
+                chosen = _matched_control(pool, chosen, match_beta=not size_liquidity_only)
             for row in chosen:
                 rows[role].append({'formation_date': day, 'ts_code': row.ts_code, 'target_weight': equity_weight,
                                    'available_at': row.available_at, 'industry': row.industry, 'feature': getattr(row, key),
@@ -120,7 +123,7 @@ def _financial_selection(values, *, key, end, stride, equity_weight, require_pay
                                    'formation_gross': 1.})
     receipts = {r: pd.DataFrame(v) for r, v in receipts.items()}
     return Calculation({r: pd.DataFrame(v) for r, v in rows.items()},
-                       pd.DatetimeIndex(receipts['candidate'].formation_date), receipts,
+                       pd.DatetimeIndex(next(iter(receipts.values())).formation_date), receipts,
                        values.get('implementation', {}), {'feature': key, 'industry_cap': 2,
                        'control': 'independent industry/size/beta/liquidity match', 'formation_stride': stride})
 

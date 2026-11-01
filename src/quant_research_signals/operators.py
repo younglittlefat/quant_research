@@ -20,6 +20,34 @@ def cap_at_base(raw, base, covariance):
     return weights
 
 
+def common_risk_cap(raw, base, covariance):
+    """All roles share min(Base risk, every raw role risk), in role order."""
+    base_sigma = covariance_sigma(base, covariance)
+    cap = min([base_sigma]+[covariance_sigma(w, covariance) for w in raw.values()])
+    targets = {}
+    facts = {'base_exante_vol': base_sigma*np.sqrt(252), 'common_exante_vol': cap*np.sqrt(252)}
+    for role, weights in raw.items():
+        vol = covariance_sigma(weights, covariance)
+        w = weights*(min(1., cap/vol) if vol > 1e-14 else 0.)
+        if w.min() < -1e-12 or w.sum() > base.sum()+1e-10:
+            raise ValueError('long-only/gross violation')
+        if covariance_sigma(w, covariance) > base_sigma+1e-12:
+            raise ValueError('exante risk exceeds Base')
+        targets[role] = w
+        facts[role+'_exante_vol'] = covariance_sigma(w, covariance)*np.sqrt(252)
+    return targets, facts
+
+
+def absolute_risk_cap(weights, returns, day):
+    """Original 63-observation annualised .045 risk target; no renormalisation."""
+    history = returns.loc[:day, weights.index].tail(63)
+    if len(history) != 63 or not history.notna().all().all():
+        raise ValueError('risk history incomplete')
+    covariance = history.cov().to_numpy()*252
+    risk = covariance_sigma(weights.to_numpy(), covariance)
+    return weights*min(1., .045/risk) if risk else weights*0.
+
+
 def base_overlay(base, columns, covariance, allocations):
     """80% Base + 20% Base gross allocation, then independent Base risk caps.
 
@@ -57,12 +85,26 @@ def risk_windows(base, returns, observed, window=63):
         yield date, history, marks
 
 
-def ranked_residual(pool, value):
+def complete_risk_window(history, observed, required_codes):
+    return (len(history) == 63 and np.isfinite(history.to_numpy()).all()
+            and observed.index.equals(history.index) and not observed.isna().any().any()
+            and bool(observed[list(required_codes)].all().all()))
+
+
+def shared_daily_result(outputs, receipts, values, scope):
+    from quant_research_signals.model import Calculation
+    receipt = pd.DataFrame(receipts)
+    return Calculation(outputs, values['base'].index, {role: receipt.copy() for role in outputs},
+                       values.get('implementation', {}), {'scope': scope})
+
+
+def ranked_residual(pool, value, *, axes=('size', 'liquidity', 'beta', 'vol')):
     """Rank, industry demean, standardise, demean X, then the original lstsq."""
     y = value.rank(pct=True) - .5
     y = y - y.groupby(pool.industry).transform("mean")
     x = pd.DataFrame({"size": np.log(pool.circ_mv), "liquidity": np.log(pool.adv20),
                       "beta": pool.beta120, "vol": pool.vol120})
+    x = x[list(axes)]
     x = x.apply(lambda c: (c-c.mean())/max(c.std(), 1e-9))
     x = x-x.groupby(pool.industry).transform("mean")
     coefficients = np.linalg.lstsq(x.to_numpy(), y.to_numpy(), rcond=None)[0]
@@ -74,10 +116,21 @@ def capped_selection(ranked, groups, count, group_cap):
     selected, counts = [], {}
     for code in ranked:
         group = groups[code]
-        if counts.get(group, 0) >= group_cap:
+        limit = group_cap[group] if isinstance(group_cap, dict) else group_cap
+        if counts.get(group, 0) >= limit:
             continue
         selected.append(code)
         counts[group] = counts.get(group, 0)+1
         if len(selected) == count:
             break
     return selected
+
+
+def panel_at_rows(panel, rows):
+    """Exact label lookup in row order, including missing carriers, without a Python cell loop."""
+    dates = panel.index.get_indexer(rows.formation_date)
+    codes = panel.columns.get_indexer(rows.ts_code)
+    valid = (dates >= 0) & (codes >= 0)
+    result = np.full(len(rows), np.nan)
+    result[valid] = panel.to_numpy()[dates[valid], codes[valid]]
+    return result
