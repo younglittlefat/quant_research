@@ -2,7 +2,7 @@
 
 实现位于 `src/quant_research_signals`。当前只在 `codex/signal-cohort-requirements` 工作树；账户、费用、成交、提款、完整独立核验和研究交付沿用原工程。[多 cohort 执行层](../cohort-execution-layer.md)仍为设计，未安装生产、未切换。
 
-先读[本轮结果](../../reports/signal-composition-20261101/README.md)和[三阶段验收口径](composition-remediation.md)。[旧 50 样本结果](../../reports/signal-layer-20261101/README.md)及其中回执、来源失败继续保留。信号精确、账户完整 N、效率过门、允许采用分别判断。
+先读[最新五例接手结论](../../reports/signal-adoption-20261101/README.md)和[三阶段验收口径](composition-remediation.md)。此前[50 个组合策略结果](../../reports/signal-composition-20261101/README.md)、[第一批结果](../../reports/signal-layer-20261101/README.md)及其中回执、来源失败继续保留。信号精确、账户完整 N、效率过门、允许采用分别判断。
 
 ## 实际工作流
 
@@ -77,6 +77,15 @@ FSTA05-02 使用 `adapter.prepare_sector_turnover`、`preparation.sector_turnove
 
 公共入口会拒绝缺/错 SHA、漏报依赖、过期内存函数、环境不符、缺时钟/角色、输入突变及不支持能力。它是可信 Python 工程边界，不是运行恶意插件的沙箱。研究假设是否成立仍需要研究者判断。
 
+本次实际接手发现的约束：
+
+- 对照原函数时，既检查有效数据结果，也检查它原来会拒绝的数据。FSTA 的历史行业冲突检查不能因新公式不直接消费行业面板而消失；沿用现有 `src` 检查，不能复制一份长期维护。
+- “原合同不要求、原输出没有声明”与“合同要求但证据缺失”分别处理。前者须有原计划、runner、输出的证据；后者保持未通过。历史接口缺席不豁免新研究的实施要求。
+- A/B 必须覆盖各自真实必要的原始准备；原流程自己读数据时，harness 不额外把 B 的所有输入先读一次。缓存中间帧只可用于标明边界的正确性比较；要测完整路径，先恢复原准备并对独立中间金样 exact。
+- 验证采用新输出目录并指向原失败/上一版本，不能固定成“第 01/02/03 次”才可运行。最终测量版本预算不限制必要的正确性修复；诊断不能混进正式性能三对。
+- 同一策略在不同 cohort 的规格绑定窗口、Base 与输入；保存结果还要标识对应 view。两个 cohort 不计成两个策略，两个来源相同的输入也不证明可以复用账户。
+- 验证器自身也要保留实际源码，不能只在结束时记一个 SHA。保存账户 N 的入口现在自动保存验证器字节并核起止一致；原成功账本与完成验证是两件事，缺核验证据时只补核验阶段。
+
 ## 本轮可复核运行入口
 
 本机解释器是 `D:/miniconda3/envs/backtesting/python.exe`。先绑定本工作树源码并核位置；复用解释器不等于采用本 checkout：
@@ -105,6 +114,17 @@ $taskPython = 'D:/miniconda3/envs/backtesting/python.exe'
 | 最终门判断 | `composition_golden_metadata.py --run NEW_NAME`、`composition_report.py`；缺测不算通过，未全过门退出码为 1 |
 
 上述命令位于 `tests/engineering`，是本轮固定样本的工程验收程序，不是生产研究调度入口。输出根为 `\\FNOS\backtesting_archive\quant_research\tests\signal-composition-20261101`，已有尝试拒绝覆盖。检查失败先读对应 JSON/完整日志，只重做受影响验证，不能通过换名抹掉失败。
+
+这组 `composition_*` 命令绑定此前冻结的公共核心。本次接手扩展核心后，`verify_core` 对当前 checkout 拒绝是预期行为；恢复原发布物复核原证据，不能覆盖旧冻结值。当前版本的新接手入口为：
+
+| 验证 | 当前入口 |
+| --- | --- |
+| 冻结原件与单例对照 | `signal_adoption.py validate-CASE --contract CONTRACT --receipt RECEIPT --out NEW_DIR --prior PRIOR_RESULT`；CASE 为 fsta/trend/fire/emn/aer；FIRE 完整原始准备另给 `--raw-contract/--raw-receipt` |
+| 原保存账户完整 N | `signal_adoption_accounts.py --contract CONTRACT --output NEW_DIR`；FIRE、EMN、AER 必须给原 `--snapshot-root`，缺参在创建输出前拒绝；原成功账本只读，零回放 |
+| 当前源码对照、规格和发布物 | `signal_adoption_finalize.py validate\|release\|compare --manifest MANIFEST`；三项是依次执行的独立子命令，release 和 compare 之间运行恢复目录的 `composition_isolated.py` |
+| 闭包成本与正式配对 | `signal_adoption_measure.py --manifest MANIFEST --out NEW_DIR`；`--trace` 单独测调用闭包，诊断耗时不算性能；不带 trace 固定 AB/BA/AB |
+
+本次 MANIFEST 为 NAS `signal-adoption-20261101/root/final-cases.json`，六个切片、五个原定义；输出只能在该独立工程根内，合同/回执 SHA 不符拒绝。finalize 的旧 50 金样固定于此前证据，新的六份规格从当前源码生成，再做隔离比较。新增研究必须冻结自己的定义与准入，不能直接套这份历史试验清单；这些入口也不是另一套研究账本。具体命令、发布物与未通过项见最新报告。
 
 定向边界测试：`test_signal_contracts.py`、`test_signal_no_tools.py`、`test_signal_preparation.py`、`test_composition_isolation.py`、`test_composition_batches.py`；计数归属反例为 `test_composition_cost.py`。原状态/实施回归为 `test_stateful_policy.py`、`test_fsta_monthly_implementation.py`。临时根须是新的独立 NAS 工程目录，禁默认本地 scratch。
 
