@@ -36,6 +36,10 @@ def main():
     parser.add_argument('--snapshot-root', type=Path)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
+    verifier_copy = args.output/'verifier.py'
+    verifier_copy.write_bytes(Path(__file__).read_bytes())
+    verifier_sha256 = file_hash(verifier_copy)
+    assert file_hash(Path(__file__)) == verifier_sha256, 'verifier changed before audit'
     contract = json.loads(args.contract.read_bytes())
     workspace = Path(__file__).resolve().parents[2]
     store, seen, records = CentralStore(), {}, []
@@ -154,8 +158,10 @@ def main():
             freeze_json(args.output/(role.replace(':', '_')+'.json'), row)
             records.append(row)
             print(role, row['status'], row.get('error', '')[-400:], flush=True)
+    assert file_hash(Path(__file__)) == verifier_sha256, 'verifier changed during audit'
     freeze_json(args.output/'summary.json', {'item_id': contract['item_id'],
-        'contract_sha256': file_hash(args.contract), 'verifier_sha256': file_hash(Path(__file__)),
+        'contract_sha256': file_hash(args.contract), 'verifier_sha256': verifier_sha256,
+        'verifier_source': {'path': str(verifier_copy), 'sha256': verifier_sha256, 'bytes': verifier_copy.stat().st_size},
         'shared_runtime': runtime_identity(), 'environment': environment_identity(),
         'frozen_audit_dependencies': sources, 'source_refs': source_refs, 'records': records,
         'unique_accounts': len(seen), 'passed_unique_accounts': sum(r['status'] == 'passed' for r in seen.values()),
