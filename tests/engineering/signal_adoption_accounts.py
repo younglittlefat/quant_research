@@ -35,15 +35,20 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--snapshot-root', type=Path)
     args = parser.parse_args()
+    contract = json.loads(args.contract.read_bytes())
+    lane = contract['original_definition']['lane']
+    if lane in ('bank_fire_cashflow', 'equity_market_neutral', 'adaptive_etf_rotation') and args.snapshot_root is None:
+        parser.error('--snapshot-root is required for FIRE, EMN and AER original execution sources')
     args.output.mkdir(parents=True, exist_ok=False)
     verifier_copy = args.output/'verifier.py'
     verifier_copy.write_bytes(Path(__file__).read_bytes())
     verifier_sha256 = file_hash(verifier_copy)
     assert file_hash(Path(__file__)) == verifier_sha256, 'verifier changed before audit'
-    contract = json.loads(args.contract.read_bytes())
+    freeze_json(args.output/'invocation.json', {'contract': str(args.contract),
+        'contract_sha256': file_hash(args.contract), 'snapshot_root': str(args.snapshot_root) if args.snapshot_root else None,
+        'verifier_sha256': verifier_sha256})
     workspace = Path(__file__).resolve().parents[2]
     store, seen, records = CentralStore(), {}, []
-    lane = contract['original_definition']['lane']
     if lane == 'financial_sector_tactical_allocation':
         source_refs = {'prices': contract['inputs']['prices']}
         prices = pd.read_parquet(store.resolve(source_refs['prices']['sha256']))
@@ -67,8 +72,6 @@ def main():
         from quant_research.adapters.market_inputs import load_stock_market
         from quant_research.lanes.fire_complements import FIRERound6
         from quant_research.runner import code_identity
-        if args.snapshot_root is None:
-            raise ValueError('original verified execution snapshot root is required')
         context = Context(args.snapshot_root, initial_cash=contract['cohort']['initial_cash'])
         domains = ('fire', 'stocks') if lane == 'bank_fire_cashflow' else ('stocks',)
         source_refs = {}
@@ -89,8 +92,6 @@ def main():
         from quant_research.adapters.storage import Snapshot
         from quant_research.runner import code_identity
         from quant_research.lanes.aer_actual import ActualDailyETF
-        if args.snapshot_root is None:
-            raise ValueError('original verified ETF execution snapshot root is required')
         snapshot = Snapshot(args.snapshot_root)
         assert all(a['identity']['sources']['etf'] == snapshot.identity for a in contract['accounts'].values())
         source_refs = {'etf': {'identity': snapshot.identity, 'root': str(snapshot.root),
