@@ -16,14 +16,21 @@ import numpy as np
 import pandas as pd
 
 
-def fingerprint(value):
+def fingerprint(value, *, raw_buffers=False):
     """Content and structural identity, including index/column order and dtypes."""
     h = hashlib.sha256()
     def visit(obj):
         if isinstance(obj, (pd.DataFrame, pd.Series, pd.Index)):
             h.update(type(obj).__name__.encode())
             try:
-                h.update(pd.util.hash_pandas_object(obj, index=True).values.tobytes())
+                if raw_buffers:
+                    columns = [obj.iloc[:, i] for i in range(len(obj.columns))] if isinstance(obj, pd.DataFrame) else [obj]
+                    for column in columns:
+                        array = column.to_numpy()
+                        h.update(array.tobytes() if not array.dtype.hasobject else
+                                 pd.util.hash_pandas_object(column, index=False).values.tobytes())
+                else:
+                    h.update(pd.util.hash_pandas_object(obj, index=True).values.tobytes())
             except TypeError:
                 # Arrow list-valued provenance columns are legitimate immutable
                 # inputs. Never hash ndarray object pointers or discard them.
@@ -58,6 +65,15 @@ def fingerprint(value):
     return h.hexdigest()
 
 
+def input_fingerprint(values):
+    """Versioned exact buffers for numeric tables; no memoised mutable values.
+
+    Structure, dtypes and object-valued columns are still bound. The legacy
+    fingerprint remains unchanged for saved output identities and frozen specs.
+    """
+    return 'buffers-v1:'+fingerprint(values, raw_buffers=True)
+
+
 def source_identity(*, shared_preparation=False):
     """Freeze all current signal source, including this IO boundary."""
     from quant_research_signals import aer, model, native, operators, pit, preparation, trend, equity, fire, sector, holdouts
@@ -66,8 +82,9 @@ def source_identity(*, shared_preparation=False):
             hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(root.glob("*.py"))}
     if shared_preparation:
         from quant_research.lanes import stocks, fsta
+        from quant_research.adapters import market_inputs
         result.update({m.__name__: hashlib.sha256(Path(m.__file__).read_bytes()).hexdigest()
-                       for m in (stocks, fsta)})
+                       for m in (stocks, fsta, market_inputs)})
     return result
 
 
@@ -87,7 +104,8 @@ def verify_code(code_files, mechanism):
     required.add("quant_research_signals.adapter")
     require(required <= set(code_files), "missing mechanism/adapter/package identity")
     for name, digest in code_files.items():
-        shared = name in ('quant_research.lanes.stocks', 'quant_research.lanes.fsta')
+        shared = name in ('quant_research.lanes.stocks', 'quant_research.lanes.fsta',
+                          'quant_research.adapters.market_inputs')
         require(name == "quant_research_signals" or name.startswith("quant_research_signals.") or shared, "unknown signal module")
         module = sys.modules.get(name)
         if name == "quant_research_signals.adapter":
@@ -133,7 +151,7 @@ def specification_identity(view, *, shared_preparation=False):
     """
     from quant_research.continuity.contracts import environment_identity
     return {'input_hashes': {**{name: ref['sha256'] for name, ref in view.references.items()},
-                             'prepared_values': fingerprint(view.values)},
+                             'prepared_values': input_fingerprint(view.values)},
             'code_files': source_identity(shared_preparation=shared_preparation),
             'environment': environment_identity()}
 
@@ -155,14 +173,17 @@ def build_signals(specs, admitted_input_view):
     specs = tuple(specs)
     require(bool(specs), 'empty signal batch')
     environment = environment_identity()
-    value_hash = fingerprint(admitted_input_view.values)
+    value_hash = input_fingerprint(admitted_input_view.values)
+    legacy_hash = (fingerprint(admitted_input_view.values) if any(
+        not spec.input_hashes.get('prepared_values', '').startswith('buffers-v1:') for spec in specs) else None)
     refs = admitted_input_view.references
     for ref in refs.values():
         path = verify_ref(ref, Path.cwd())
         require('bytes' in ref and path.stat().st_size == ref['bytes'], 'input byte size differs/missing')
     verified = set()
     for spec in specs:
-        _validate_spec(spec, admitted_input_view, environment, value_hash)
+        expected = spec.input_hashes.get('prepared_values', '')
+        _validate_spec(spec, admitted_input_view, environment, value_hash if expected.startswith('buffers-v1:') else legacy_hash)
         identity = fingerprint(spec.code_files)
         if identity not in verified:
             verify_code(spec.code_files, spec.mechanism)
@@ -181,12 +202,12 @@ def build_signals(specs, admitted_input_view):
                                spec.preparation_parameters])
             if key not in prepared:
                 prepared[key] = spec.preparation(values, **spec.preparation_parameters)
-                prepared_hashes[key] = fingerprint(prepared[key])
+                prepared_hashes[key] = input_fingerprint(prepared[key])
             values = prepared[key]
         bundles.append(_calculate(spec, admitted_input_view, values))
     for key, values in prepared.items():
-        require(fingerprint(values) == prepared_hashes[key], 'mechanism mutated shared preparation')
-    require(fingerprint(admitted_input_view.values) == value_hash, 'mechanism mutated shared input')
+        require(input_fingerprint(values) == prepared_hashes[key], 'mechanism mutated shared preparation')
+    require(input_fingerprint(admitted_input_view.values) == value_hash, 'mechanism mutated shared input')
     return tuple(bundles)
 
 
@@ -204,7 +225,7 @@ def _validate_spec(spec, admitted_input_view, environment, value_hash):
     if spec.preparation is not None:
         from quant_research_signals import preparation
         function = spec.preparation
-        require(function is not preparation.sector_turnover,
+        require(function not in (preparation.sector_turnover, preparation.sector_panels),
                 'sector turnover requires the shared membership validation')
         require(not (function is preparation.trend_prices and
                      'session_absorption' in spec.preparation_parameters.get('features', ())),
@@ -214,11 +235,14 @@ def _validate_spec(spec, admitted_input_view, environment, value_hash):
         require(module is not None and getattr(module, function.__name__, None) is function,
                 'preparation is not the verified module function')
         inspect.signature(function).bind(admitted_input_view.values, **spec.preparation_parameters)
-        if spec.preparation_parameters.get('report_ties') == 'frozen_pandas_order' or function is prepare_fire_incremental:
+        if spec.preparation_parameters.get('report_ties') == 'frozen_pandas_order' or function in (prepare_fire_incremental, prepare_fire_financials):
             require(any('same-day fiscal tie' in text for text in spec.limitations), 'historical fiscal tie limitation omitted')
-        if function in (prepare_stock_inputs, prepare_fire_incremental, prepare_sector_inputs, prepare_sector_turnover):
+        if function in (prepare_stock_inputs, prepare_fire_incremental, prepare_fire_financials,
+                        prepare_sector_inputs, prepare_sector_turnover, prepare_sector_market):
             require({'quant_research.lanes.stocks', 'quant_research.lanes.fsta'} <= set(spec.code_files),
                     'shared preparation source identity missing')
+        if function is prepare_fire_financials:
+            require('quant_research.adapters.market_inputs' in spec.code_files, 'paid action normalization identity missing')
     else:
         require(not spec.preparation_parameters, 'preparation parameters without a preparation')
     refs = admitted_input_view.references
@@ -405,18 +429,15 @@ def prepare_sector_inputs(values):
     """Existing src Base feature semantics plus shared, causal price panels."""
     from types import SimpleNamespace
     from quant_research.lanes import fsta
-    base = values['base_targets'][['formation_date', 'ts_code', 'subindustry', 'target_weight']].copy()
-    base.formation_date = pd.to_datetime(base.formation_date)
-    calendar = pd.DatetimeIndex(sorted(pd.to_datetime(values['prices'].trade_date).unique()))
-    base = base[base.formation_date < calendar[-2]].reset_index(drop=True)
+    panels = prepare_sector_market(values, price_fields=('close', 'opening'), basic_fields=('dv_ttm',),
+                                   sources=('financial_indicator',))
+    base = panels['base']
     snapshot = SimpleNamespace(table=lambda name: values[name].copy())
     features = fsta.build_features(snapshot, base)
     raw = values['raw_daily'].copy()
-    raw['adjusted_close'] = raw.close_price*raw.adj_factor
-    raw['adjusted_open'] = raw.open_price*raw.adj_factor
-    close, opening = fsta.wide(raw, 'adjusted_close'), fsta.wide(raw, 'adjusted_open')
+    close, opening = panels['close'], panels['opening']
     returns = close.pct_change(fill_method=None)
-    sectors = fsta.membership_map(values['memberships'], close.index, close.columns)
+    sectors = panels['sectors']
     peers = pd.DataFrame(np.nan, index=close.index, columns=close.columns)
     for group in ('broker', 'insurer', 'other_financial', 'bank'):
         mean = returns.where(sectors.eq(group)).mean(axis=1)
@@ -424,8 +445,7 @@ def prepare_sector_inputs(values):
     return {'features': features['formation_features'], 'base': base, 'financial_targets': values['financial_targets'],
             'close': close, 'opening': opening, 'returns': returns, 'residual': returns-peers,
             'amount': fsta.wide(raw, 'amount').reindex_like(close)*1000,
-            'dividend': fsta.wide(values['daily_basic'], 'dv_ttm').reindex_like(close),
-            'financial': values['financial_indicator']}
+            'dividend': panels['dv_ttm'], 'financial': panels['financial_indicator']}
 
 
 def prepare_fire_incremental(values, *, start, end):
@@ -450,12 +470,68 @@ def prepare_fire_incremental(values, *, start, end):
     return {'features': frame, 'start': start, 'end': end}
 
 
+def prepare_fire_financials(values, *, start, end, paid=False):
+    """Adjacent fiscal sources and optional real paid/share events; no account."""
+    from types import SimpleNamespace
+    from quant_research.lanes import stocks
+    from quant_research.adapters.market_inputs import stock_actions
+    from quant_research_signals.fire import paid_yield
+    result = prepare_fire_incremental(values, start=start, end=end)
+    frame = result['features']
+    snapshot = SimpleNamespace(table=lambda name: values[name].copy())
+    for table, fields, prefix in (
+        ('balance_detail', ['fix_assets'], 'prior_balance'),
+        ('balance_detail', ['contract_liab', 'adv_receipts'], 'prior57_balance_detail'),
+        ('cashflow', ['n_cashflow_act', 'c_pay_acq_const_fiolta'], 'prior_cash'),
+        ('indicator', ['roe', 'bps'], 'prior57_indicator'),
+    ):
+        current = stocks.annual_source(snapshot, table, fields)
+        missing = [field for field in fields if field not in frame]
+        if missing:
+            frame = frame.merge(current[['ts_code', 'end_date', *missing]], on=['ts_code', 'end_date'],
+                                how='left', validate='many_to_one')
+        current = current.copy()
+        current.end_date += pd.DateOffset(years=1)
+        renamed = current.rename(columns={table+'_visible': prefix+'_visible',
+                                          **{field: prefix+'_'+field for field in fields}})
+        # prior_balance visibility is already bound by the asset preparation.
+        columns = ['ts_code', 'end_date', *[c for c in renamed if c not in frame]]
+        frame = frame.merge(renamed[columns], on=['ts_code', 'end_date'], how='left', validate='many_to_one')
+    extra = values['formation_features'][['ts_code', 'formation_date', 'momentum', 'pb']].copy()
+    extra.formation_date = pd.to_datetime(extra.formation_date)
+    frame = frame.merge(extra, on=['ts_code', 'formation_date'], how='left', validate='one_to_one')
+    if paid:
+        q = pd.concat([values['quotes'], values['quote_supplement']], ignore_index=True)
+        calendar = pd.DatetimeIndex(sorted(pd.to_datetime(q.trade_date).unique()))
+        events, _ = stock_actions(values['dividend'], calendar, set(q.ts_code))
+        native = values['fire_market']
+        missing = set(q.ts_code)-set(native['codes'])
+        actions = pd.DataFrame([*native['actions'], *[e for e in events if e['ts_code'] in missing]])
+        actions = actions.drop_duplicates('event_id').copy()
+        for name in ('record_date', 'pay_date', 'share_available_date'):
+            actions[name] = pd.to_datetime(actions[name], errors='coerce')
+        frame['paid_yield_1y'] = paid_yield(frame, actions, start=start, end=end)
+        valid = (frame.formation_date-frame.end_date).dt.days.between(0, 550) & frame.available_at.le(frame.formation_date)
+        frame['paid_yield_1y'] = frame.paid_yield_1y.where(valid)
+        price_pool = valid & frame.paid_yield_1y.gt(0) & frame.momentum.notna()
+        frame['paid_price_common'] = frame.paid_yield_1y.where(price_pool)
+        frame['momentum_price_common'] = frame.momentum.where(price_pool)
+        result['actions'] = actions
+    result['features'] = frame
+    return result
+
+
 def prepare_sector_turnover(values):
     """Apply the shared historical membership check to the prepared axes."""
+    return prepare_sector_market(values, basic_fields=('turnover',))
+
+
+def prepare_sector_market(values, *, price_fields=('close',), basic_fields=(), sources=()):
+    """Shared membership admission is inseparable from sector panel preparation."""
     from quant_research.lanes.fsta import membership_map
-    from quant_research_signals.preparation import sector_turnover
-    result = sector_turnover(values)
-    membership_map(values['memberships'], result['turnover'].index, result['turnover'].columns)
+    from quant_research_signals.preparation import sector_panels
+    result = sector_panels(values, price_fields=price_fields, basic_fields=basic_fields, sources=sources)
+    result['sectors'] = membership_map(values['memberships'], result['close'].index, result['close'].columns)
     return result
 
 

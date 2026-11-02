@@ -28,7 +28,8 @@ from composition_isolated import source_violation
 def maintained_source(module, path):
     """Use the tested legacy classifier; pandas.core.tools is a dependency."""
     return (module.startswith('quant_research_signals') or
-            module in ('quant_research.lanes.stocks', 'quant_research.lanes.fsta', 'quant_research.lanes.fire_complements') or
+            module in ('quant_research.lanes.stocks', 'quant_research.lanes.fsta', 'quant_research.lanes.fire_complements',
+                       'quant_research.adapters.market_inputs') or
             source_violation(path, module, str(ROOT)) == 'legacy source execution forbidden')
 
 
@@ -73,6 +74,8 @@ class Trace:
         self.in_calculation = False
 
     def __call__(self, frame, event, arg):
+        if event not in ('call', 'return'):
+            return
         module = frame.f_globals.get('__name__', '')
         if module == 'quant_research_signals.adapter' and frame.f_code.co_name == '_calculate':
             if event == 'call':

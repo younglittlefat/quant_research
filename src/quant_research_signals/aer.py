@@ -63,8 +63,81 @@ def tracking_cost(values, *, capital):
                        {'information': declaration})
 
 
+def day_night_scores(risk, values, day):
+    from quant_research_signals.model import require
+    intraday = values['day_returns'].loc[:day].tail(63)
+    overnight = values['night_returns'].loc[:day].tail(63)
+    require(len(intraday) == len(overnight) == 63, 'component lookback differs from risk sample')
+    eligible = intraday.notna().all() & overnight.notna().all() & risk.std().gt(1e-14)
+    scores = {'information': pd.concat([intraday.mean(), overnight.mean()], axis=1).min(axis=1)/risk.std(),
+              'total_trend': (intraday.mean()+overnight.mean())/(2*risk.std())}
+    return {role: score.where(eligible) for role, score in scores.items()}, eligible
+
+
+def return_sign_scores(risk, values, day):
+    from quant_research_signals.model import require
+    observed = values['observed'].loc[:day].tail(63)
+    require(observed.index.equals(risk.index) and not observed.isna().any().any(), 'observation mask differs from risk sample')
+    eligible = observed.all() & np.isfinite(risk).all() & risk.std().gt(1e-14)
+    magnitude = (np.log1p(risk).sum()/risk.std()).where(eligible)
+    continuity = ((risk.gt(0).sum()-risk.lt(0).sum())/len(risk)).clip(lower=0)
+    return {'information': magnitude*continuity, 'magnitude': magnitude}, eligible
+
+
+def whole_base_rotation(values, *, score_rule, roles, report_score=False):
+    """Periodic selection with daily eligibility and all-role common Base cap."""
+    from quant_research_signals.operators import risk_windows, common_risk_cap, shared_daily_result
+    base = values['base']
+    outputs = {role: base.copy()*0. for role in roles}
+    selected, have_selected, records = dict.fromkeys(roles), False, []
+    for ordinal, (day, risk, _) in enumerate(risk_windows(base, values['returns'], values['returns'])):
+        b = base.loc[day].to_numpy(float)
+        row = {'formation_date': day, 'rebalance': False, 'warmup_base_fallback': False}
+        if len(risk) != 63 or not np.isfinite(risk.to_numpy()).all():
+            for role in roles:
+                outputs[role].loc[day] = b
+            have_selected = False
+            row['warmup_base_fallback'] = True
+            records.append(row)
+            continue
+        scores, eligible = score_rule(risk, values, day)
+        if not have_selected or ordinal % 20 == 0:
+            for role in roles:
+                ranked = scores[role].reindex(sorted(base.columns)).dropna()
+                selected[role] = str(ranked.idxmax()) if len(ranked) and ranked.max() > 0 else None
+            have_selected, row['rebalance'] = True, True
+        raw = {}
+        for role in roles:
+            code = selected[role]
+            if code is not None and not eligible[code]:
+                selected[role] = code = None
+            weights = np.zeros(len(base.columns))
+            if code is not None:
+                weights[base.columns.get_loc(code)] = b.sum()
+            raw[role] = weights
+            row[role+'_selected'] = code
+            row[role+('_selected_current_score' if report_score else '_eligible')] = (
+                float(scores[role][code]) if code is not None else None) if report_score else bool(code is not None and eligible[code])
+        accepted, facts = common_risk_cap(raw, b, risk.cov().to_numpy())
+        row.update(facts)
+        for role in roles:
+            outputs[role].loc[day] = accepted[role]
+        row['eligible_carriers'] = int(eligible.sum())
+        records.append(row)
+    return shared_daily_result(outputs, records, values, 'whole Base periodic selection')
+
+
+def day_night_concordance(values):
+    return whole_base_rotation(values, score_rule=day_night_scores, roles=('information', 'total_trend'))
+
+
+def return_sign_continuity(values):
+    return whole_base_rotation(values, score_rule=return_sign_scores, roles=('information', 'magnitude'), report_score=True)
+
+
 def release_overlay(values, *, source, source_rule, carriers, control, fraction,
-                    order, count, age, periodic=False, common=False, transfer=False):
+                    order, count, age, periodic=False, common=False, transfer=False,
+                    minimum_releases=1, source_on_refresh=False):
     """Visible-release selection and daily Base overlays shared by quantity policies.
 
     Source rules own adjacency, units, signs and original receipt fields. This
@@ -76,6 +149,7 @@ def release_overlay(values, *, source, source_rule, carriers, control, fraction,
     base, releases = values['base'], values[source].copy()
     releases['available_at'] = pd.to_datetime(releases.available_at)
     require(set(carriers) <= set(base.columns), 'predefined source carrier absent')
+    require(1 <= minimum_releases <= count and (age is None or age >= 0), 'invalid release window')
     roles = ('information', control)
     outputs, records, selected, previous = {r: base.copy()*0. for r in roles}, [], None, None
     visible, visible_count = None, -1
@@ -89,9 +163,12 @@ def release_overlay(values, *, source, source_rule, carriers, control, fraction,
         if admitted_count != visible_count:
             visible = releases.loc[admitted].sort_values(order).tail(count)
             visible_count = admitted_count
-        ready = (complete_risk_window(risk, seen, carriers) and not visible.empty
-                 and visible.available_at.max() >= cutoff-pd.Timedelta(days=age))
-        facts = source_rule(visible) if ready else None
+        expiry = None if age is None else cutoff-pd.Timedelta(days=age)
+        ready = (complete_risk_window(risk, seen, carriers) and len(visible) >= minimum_releases
+                 and (expiry is None or visible.available_at.max() >= expiry))
+        refresh = (not periodic or selected is None or ordinal % 20 == 0 or
+                   (expiry is not None and selected['latest_available_at'] < expiry))
+        facts = (source_rule(visible) if not source_on_refresh or refresh else selected) if ready else None
         row = {'formation_date': date, 'rebalance' if periodic else 'source_changed': False,
                'warmup_base_fallback': False}
         ready = ready and facts is not None
@@ -100,7 +177,7 @@ def release_overlay(values, *, source, source_rule, carriers, control, fraction,
             row['warmup_base_fallback'] = True
         else:
             if periodic:
-                if selected is None or selected['latest_available_at'] < cutoff-pd.Timedelta(days=age) or ordinal % 20 == 0:
+                if refresh:
                     selected = facts
                     row['rebalance'] = True
             else:

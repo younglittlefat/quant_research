@@ -72,7 +72,7 @@ def aer_panels(values, *, execution_codes, window, output_columns=None, implemen
     base = base.loc[window['start']:window['end']]
     base.index.name = None
     result = {**values, 'base': base}
-    for name in ('returns', 'observed'):
+    for name in ('returns', 'observed', 'day_returns', 'night_returns'):
         if name not in values:
             continue
         frame = values[name].copy()
@@ -87,8 +87,8 @@ def aer_panels(values, *, execution_codes, window, output_columns=None, implemen
     return result
 
 
-def sector_turnover(values):
-    """Prepare the original monthly Base and the aligned daily turnover panel."""
+def sector_panels(values, *, price_fields=('close',), basic_fields=(), sources=()):
+    """One monthly Base and explicitly requested, aligned source panels."""
     from quant_research_signals.model import require
 
     base = values['base_targets'][['formation_date', 'ts_code', 'subindustry', 'target_weight']].copy()
@@ -98,17 +98,32 @@ def sector_turnover(values):
     base = base[base.formation_date < calendar[-2]].reset_index(drop=True)
 
     raw = values['raw_daily'].copy()
-    raw['adjusted_close'] = raw.close_price * raw.adj_factor
     raw.trade_date = pd.to_datetime(raw.trade_date)
     require(not raw.duplicated(['trade_date', 'ts_code']).any(), 'duplicate daily price input')
+    raw['adjusted_close'] = raw.close_price * raw.adj_factor
     close = raw.pivot(index='trade_date', columns='ts_code', values='adjusted_close').sort_index().astype(float)
+    result = {'base': base, 'features': base[['formation_date', 'ts_code', 'subindustry']].copy(),
+              'financial_targets': values['financial_targets'], 'close': close}
+    require(set(price_fields) <= {'close', 'opening', 'high', 'low'}, 'unknown adjusted price field')
+    for name in set(price_fields)-{'close'}:
+        column = 'open_price' if name == 'opening' else name+'_price'
+        frame = raw.assign(adjusted=raw[column]*raw.adj_factor)
+        result[name] = frame.pivot(index='trade_date', columns='ts_code', values='adjusted').sort_index().astype(float).reindex_like(close)
     daily = values['daily_basic'].copy()
     daily.trade_date = pd.to_datetime(daily.trade_date)
     require(not daily.duplicated(['trade_date', 'ts_code']).any(), 'duplicate daily turnover input')
-    turnover = daily.pivot(index='trade_date', columns='ts_code', values='turnover_rate').sort_index().astype(float)
-    turnover = turnover.reindex_like(close).where(lambda frame: frame >= 0)
-    return {'base': base, 'features': base[['formation_date', 'ts_code', 'subindustry']].copy(),
-            'financial_targets': values['financial_targets'], 'turnover': turnover}
+    for name in basic_fields:
+        column = 'turnover_rate' if name == 'turnover' else name
+        result[name] = daily.pivot(index='trade_date', columns='ts_code', values=column).sort_index().astype(float).reindex_like(close)
+    if 'turnover' in result:
+        result['turnover'] = result['turnover'].where(lambda frame: frame >= 0)
+    result.update({name: values[name] for name in sources})
+    return result
+
+
+def sector_turnover(values):
+    """Compatibility recipe; public admission also checks membership conflicts."""
+    return sector_panels(values, basic_fields=('turnover',))
 
 
 def annual_report_grid(reports, formation, calendar, decisions, *, paired):

@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import sys
 import traceback
+import time
 
 import pandas as pd
 
@@ -51,8 +52,28 @@ def _write_new(path, value):
         stream.write("\n")
 
 
+def freeze_environment():
+    """Refuse an identity that cannot be reproduced by another interpreter."""
+    identity = environment_identity()
+    process = identity['process']
+    if process['python_hash_seed'] != '0' or process['hash_probe'] != -2637581232760829914:
+        raise ValueError('start Python with PYTHONHASHSEED=0 before freezing inputs')
+    return identity
+
+
+def engineering_output(path):
+    """Python and CLI share the same independent NAS evidence-root boundary."""
+    root = OUT.parents[1].resolve()
+    relative = Path(path).resolve().relative_to(root)
+    if len(relative.parts) < 2 or not relative.parts[0].startswith('signal-'):
+        raise ValueError('output must be below an independent tests/signal-* engineering root')
+    return root/relative.parts[0]
+
+
 def freeze_aer(folder, *, cohort='cash_start_2026'):
     """Freeze the original A197 code and an actual saved-account cohort."""
+    freeze_environment()
+    engineering_output(folder)
     target, readback, receipt_path = folder/'freeze', folder/'freeze-readback', folder/'freeze-receipt.json'
     if target.exists() or readback.exists() or receipt_path.exists():
         raise FileExistsError('A197 freeze or readback already exists')
@@ -159,6 +180,8 @@ def freeze_aer(folder, *, cohort='cash_start_2026'):
 
 def freeze_emn(folder, *, item_id='EMN54-01'):
     """Freeze EMN54's original 501-session account cohort and input identity."""
+    freeze_environment()
+    engineering_output(folder)
     target, readback, receipt_path = folder/'freeze', folder/'freeze-readback', folder/'freeze-receipt.json'
     if target.exists() or readback.exists() or receipt_path.exists():
         raise FileExistsError('EMN54 freeze or readback already exists')
@@ -238,8 +261,10 @@ def freeze_emn(folder, *, item_id='EMN54-01'):
                       'account_paths': len(accounts)}))
 
 
-def freeze_fire(folder):
+def freeze_fire(folder, *, item_id='FIRE57-03'):
     """Freeze the historical FIRE57 input/roles, before its src recipe exists."""
+    freeze_environment()
+    engineering_output(folder)
     target, readback = folder / 'freeze', folder / 'freeze-readback'
     receipt_path = folder / 'freeze-receipt.json'
     if target.exists() or readback.exists() or receipt_path.exists():
@@ -256,15 +281,17 @@ def freeze_fire(folder):
                  for name in ('stocks', 'fire')}
     inputs = ('balance_detail', 'income_detail', 'income', 'cashflow', 'indicator',
               'eps_supplement', 'formation_features', 'quotes')
+    if item_id != 'FIRE57-03':
+        inputs += ('dividend', 'quote_supplement')
     with store.batch_connections():
         bundle_paths = store.resolve_many(bundles.values())
         manifests = {name: json.loads(bundle_paths[digest].read_bytes()) for name, digest in bundles.items()}
         files = manifests['artifacts']['files']
         plan_sha = files['campaign/bank_fire_cashflow/plan.json']['sha256']
-        result_sha = files['campaign/bank_fire_cashflow/items/FIRE57-03/result.json']['sha256']
+        result_sha = files['campaign/bank_fire_cashflow/items/'+item_id+'/result.json']['sha256']
         prelim = store.resolve_many([plan_sha, result_sha])
         plan, result = (json.loads(prelim[digest].read_bytes()) for digest in (plan_sha, result_sha))
-        if result['item_id'] != 'FIRE57-03' or plan['strategy_keys']['FIRE57-03'] != 'incremental_gross':
+        if result['item_id'] != item_id or item_id not in plan['strategy_keys']:
             raise ValueError('historical plan and result disagree')
         sources = {name: canonical_hash(snapshot) for name, snapshot in snapshots.items()}
         if any(result['accounts']['candidate']['identity']['sources'][name] != digest
@@ -292,7 +319,10 @@ def freeze_fire(folder):
         if original['study'] != plan['research_policy']['study_ref']['sha256'] or original['source_frame'] != plan['research_policy']['source_frame_ref']['sha256']:
             raise ValueError('source and historical policy are not bound')
         code = {name: plan['code_files'][name] for name in ('lanes/stocks.py', 'lanes/fire_complements.py')}
-        needed = [*original.values(), *code.values(), *(snapshots['stocks']['entries'][name]['sha256'] for name in inputs)]
+        raw_inputs = {name: snapshots['stocks']['entries'][name]['sha256'] for name in inputs}
+        if item_id != 'FIRE57-03':
+            raw_inputs['fire_market'] = snapshots['fire']['entries']['market.json']['sha256']
+        needed = [*original.values(), *code.values(), *raw_inputs.values()]
         needed += [account['tables'][name]['sha256'] for role, account in accounts.items()
                    if not role.startswith('base:') for name in ('frozen_targets', 'formation_receipt')]
         resolved = {**bundle_paths, **prelim, **account_manifests, **store.resolve_many(needed)}
@@ -301,13 +331,14 @@ def freeze_fire(folder):
             if not role.startswith('base:'):
                 for name in ('frozen_targets', 'formation_receipt'):
                     account['tables'][name]['reference'] = _ref(resolved, account['tables'][name]['sha256'])
-        references = {name: _ref(resolved, snapshots['stocks']['entries'][name]['sha256']) for name in inputs}
+        references = {name: _ref(resolved, digest) for name, digest in raw_inputs.items()}
         frozen_original = {name: _ref(resolved, digest) for name, digest in original.items()}
         frozen_code = {name: _ref(resolved, digest) for name, digest in code.items()}
-    contract = {'schema': 1, 'item_id': 'FIRE57-03', 'baseline_commit': '15ed27e98ce2c9ecf1b6b91367bbe49a7dd519ad',
+    contract = {'schema': 1, 'item_id': item_id, 'strategy_key': plan['strategy_keys'][item_id],
+        'baseline_commit': '15ed27e98ce2c9ecf1b6b91367bbe49a7dd519ad',
         'scope': 'Engineering reproduction only; no research dispatch, NAV replay or publication.',
         'original_definition': result['design'], 'inputs': references,
-        'formats': {name: {'format': 'parquet'} for name in inputs},
+        'formats': {name: {'format': 'json' if name == 'fire_market' else 'parquet'} for name in references},
         'snapshot_identities': sources, 'original_refs': frozen_original, 'shared_original_refs': frozen_code,
         'original_roles': plan['target_directions'], 'accounts': accounts,
         'account_jobs': plan['account_jobs'], 'base': 'original stateful deployed account',
@@ -339,6 +370,7 @@ def freeze_fire(folder):
 
 def freeze_fire_raw(folder, case_contract):
     """Bind the original checkpoint's complete snapshot and historical sources."""
+    engineering_output(folder)
     destination, readback, receipt = folder/'raw-freeze', folder/'raw-freeze-readback', folder/'raw-freeze-receipt.json'
     if destination.exists() or readback.exists() or receipt.exists():
         raise FileExistsError('FIRE raw source freeze already exists')
@@ -375,8 +407,10 @@ def freeze_fire_raw(folder, case_contract):
     print(json.dumps({'status': 'frozen', 'contract': str(destination/'contract.json'), 'archive': archive}))
 
 
-def freeze_fsta(folder):
+def freeze_fsta(folder, *, item_id='FSTA05-02', result_ref=None):
     """Resolve the original plan, snapshot, source and every saved role before B exists."""
+    freeze_environment()
+    engineering_output(folder)
     target = folder / "freeze"
     readback = folder / "freeze-readback"
     receipt_path = folder / "freeze-receipt.json"
@@ -388,14 +422,17 @@ def freeze_fsta(folder):
     if canonical_hash(snapshot) != FSTA_IDENTITY:
         raise ValueError("historical snapshot identity differs")
 
+    original_refs = {**FSTA_REFS}
+    if result_ref is not None:
+        original_refs['result'] = result_ref['sha256']
     store = CentralStore()
     with store.batch_connections():
-        refs = store.resolve_many(FSTA_REFS.values())
-        result = json.loads(refs[FSTA_REFS["result"]].read_bytes())
+        refs = store.resolve_many(original_refs.values())
+        result = json.loads(refs[original_refs["result"]].read_bytes())
         plan = json.loads(refs[FSTA_REFS["plan"]].read_bytes())
         audit = json.loads(refs[FSTA_REFS["source_audit"]].read_bytes())
-        if result["item_id"] != "FSTA05-02" or plan["strategy_keys"]["FSTA05-02"] != "turnover_stability":
-            raise ValueError("original result and plan do not identify FSTA05-02")
+        if result["item_id"] != item_id or item_id not in plan["strategy_keys"]:
+            raise ValueError("original result and plan do not identify the selected FSTA definition")
         if audit["source_identity"]["fsta"] != FSTA_IDENTITY or plan["source_identities"]["fsta"] != FSTA_IDENTITY:
             raise ValueError("plan/source audit and original snapshot disagree")
         paths_by_role = {**result["accounts"], **result["base_accounts"]}
@@ -428,12 +465,13 @@ def freeze_fsta(folder):
         "schema": 1,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "scope": "Engineering reproduction only; no research dispatch, NAV replay, or publication.",
-        "item_id": "FSTA05-02",
+        "item_id": item_id,
+        "strategy_key": plan['strategy_keys'][item_id],
         "baseline_commit": "15ed27e98ce2c9ecf1b6b91367bbe49a7dd519ad",
         "original_definition": result["design"],
         "source_identity": FSTA_IDENTITY,
         "snapshot_manifest_sha256": file_hash(FSTA_SNAPSHOT),
-        "frozen_original_refs": {key: _ref(resolved, digest) for key, digest in FSTA_REFS.items()},
+        "frozen_original_refs": {key: _ref(resolved, digest) for key, digest in original_refs.items()},
         "inputs": inputs,
         "formats": {name: {"format": "parquet"} for name in FSTA_INPUTS},
         "original_computation_dependencies": source,
@@ -481,6 +519,8 @@ def freeze_fsta(folder):
 
 def freeze_trend(folder, ledger_record):
     """Recover the selected original trial, never reconstruct a historical request."""
+    freeze_environment()
+    engineering_output(folder)
     store = CentralStore()
     trial = json.loads(Path(ledger_record).read_bytes())['trial']
     with store.batch_connections():
@@ -639,7 +679,8 @@ def saved_roles(case, contract):
         accounts = {name: row for name, row in contract['accounts'].items() if not name.startswith('deployed:')}
         return accounts, {name: name.rsplit(':', 1)[0] for name in accounts}
     if case == 'aer':
-        roles = {name+suffix: role for name, role in [('candidate', 'information'), ('control', 'no_correlation')]
+        mapping = contract['original_roles']
+        roles = {name+suffix: mapping[name] for name in ('candidate', 'control')
                  for suffix in ('', '_cost', '_delay')}
         return {name: contract['accounts'][name] for name in roles}, roles
     accounts = {name: row for name, row in contract['accounts'].items() if not name.startswith('base:')}
@@ -661,6 +702,8 @@ def load_fire_raw(contract_path, raw_path, receipt_path):
 def validate(case, contract_path, receipt_path, attempt, prior_paths, *, raw_path=None, raw_receipt=None):
     """One lifecycle for source-pinned original, public B and saved evidence."""
     from signal_adoption_ab import run_side
+    evidence_root = engineering_output(attempt)
+    started = time.perf_counter()
     contract = load_contract(contract_path, receipt_path)
     raw = load_fire_raw(contract_path, raw_path, raw_receipt)
     if raw is not None and case != 'fire':
@@ -686,6 +729,10 @@ def validate(case, contract_path, receipt_path, attempt, prior_paths, *, raw_pat
         accounts, roles = saved_roles(case, contract)
         saved = compare_saved(outputs, accounts, roles, CentralStore())
         extra = dict(old['extra'])
+        if 'formation_state' in extra:
+            if adapter.fingerprint(extra.pop('formation_state')) != adapter.fingerprint(new['explanation']['formation_state']):
+                raise AssertionError('original formation selection state differs')
+            extra['formation_state'] = 'exact across all retention roles and formations'
         if case == 'fire' and raw is not None:
             intermediate = extra.pop('raw_intermediate')
             exact_saved(intermediate, pd.read_parquet(raw['frozen_intermediate']['path']))
@@ -694,16 +741,21 @@ def validate(case, contract_path, receipt_path, attempt, prior_paths, *, raw_pat
         if case == 'aer':
             generated = extra.pop('generated')
             raw_saved = {}
-            for role, prefix in (('information', 'candidate'), ('no_correlation', 'control')):
+            for prefix in ('candidate', 'control'):
+                role = contract['original_roles'][prefix]
                 if prefix+'_provider_targets' in contract['original_refs']:
                     target_ref = contract['original_refs'][prefix+'_provider_targets']
                     receipt_ref = contract['original_refs'][prefix+'_provider_receipt']
                     exact_saved(generated[role].rename_axis('formation_date').reset_index(), pd.read_parquet(target_ref['path']))
-                    original_receipt = old['outputs'][role][1]['receipt'].drop(columns=['source_qualified'])
-                    exact_saved(original_receipt, pd.read_parquet(receipt_ref['path']))
+                    saved_receipt = pd.read_parquet(receipt_ref['path'])
+                    original_receipt = old['outputs'][role][1]['receipt']
+                    if 'source_qualified' not in saved_receipt:
+                        original_receipt = original_receipt.drop(columns=['source_qualified'], errors='ignore')
+                    exact_saved(original_receipt, saved_receipt)
                     raw_saved[role] = 'original pre-adapter saved targets and receipts exact'
             extra['original_prepared_provider_checks'] = raw_saved
-            extra['information_retained_decisions'] = int(outputs['information'][1]['receipt'].information_retained.eq(True).sum())
+            if 'information_retained' in outputs['information'][1]['receipt']:
+                extra['information_retained_decisions'] = int(outputs['information'][1]['receipt'].information_retained.eq(True).sum())
         specifications = specification_record(contract, new['specs'], shared_preparation=new['shared_preparation'])
         signatures = signatures_for(outputs)
         sys.setprofile(None)
@@ -732,6 +784,11 @@ def validate(case, contract_path, receipt_path, attempt, prior_paths, *, raw_pat
             'ab_entry_sha256': ab_sha, 'ab_entry_final_sha256': file_hash(ab_entry),
             'new_path_legacy_calls_refused': guard.refused})
         raise
+    finally:
+        with (evidence_root/'commands.jsonl').open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps({'finished_at': datetime.now(timezone.utc).isoformat(), 'operation': 'validate',
+                'case': case, 'contract': str(contract_path), 'attempt': str(attempt),
+                'wall_seconds': time.perf_counter()-started, 'success': (attempt/'result.json').exists()})+'\n')
 
 def main():
     parser = argparse.ArgumentParser()
@@ -741,13 +798,14 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--prior', type=Path, action='append', default=[])
     parser.add_argument('--cohort', default='cash_start_2026')
+    parser.add_argument('--item')
+    parser.add_argument('--result-ref', type=Path)
     parser.add_argument('--case', choices=('fsta', 'trend', 'fire', 'emn', 'aer'))
     parser.add_argument('--side', choices=('A', 'B'))
     parser.add_argument('--raw-contract', type=Path)
     parser.add_argument('--raw-receipt', type=Path)
     args = parser.parse_args()
-    if not args.out.resolve().is_relative_to(OUT.parent.resolve()):
-        parser.error('output must be within the independent signal-adoption engineering root')
+    engineering_output(args.out)
     try:
         environment_identity()
     except Exception as exc:
@@ -760,7 +818,12 @@ def main():
         if args.action == 'freeze-aer':
             freeze_aer(args.out, cohort=args.cohort)
         else:
-            {'freeze-fsta': freeze_fsta, 'freeze-fire': freeze_fire, 'freeze-emn': freeze_emn}[args.action](args.out)
+            options = {'item_id': args.item} if args.item else {}
+            if args.result_ref:
+                if args.action != 'freeze-fsta':
+                    parser.error('result-ref is used only by the FSTA source resolver')
+                options['result_ref'] = json.loads(args.result_ref.read_bytes())
+            {'freeze-fsta': freeze_fsta, 'freeze-fire': freeze_fire, 'freeze-emn': freeze_emn}[args.action](args.out, **options)
     elif args.action == 'run-side':
         if not args.contract or not args.receipt or not args.case or not args.side:
             parser.error('run-side requires contract, receipt, case and side')

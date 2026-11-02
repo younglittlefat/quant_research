@@ -58,6 +58,20 @@ def turnover_stability(values):
     return ranked_monthly_result(values, key='turnover_stability', score=score)
 
 
+def close_location_demand(values):
+    from quant_research_signals.operators import panel_at_rows
+    high, low, close = values['high'], values['low'], values['close']
+    spread = high-low
+    score = ((2*close-high-low)/spread.where(spread > 0)).rolling(63, min_periods=40).mean().shift(1)
+    return ranked_monthly_result(values, key='close_location_demand', score=panel_at_rows(score, values['features']))
+
+
+def market_cap_resilience(values):
+    from quant_research_signals.operators import panel_at_rows
+    score = np.log(values['total_mv'].where(lambda frame: frame > 0)).shift(1)
+    return ranked_monthly_result(values, key='market_cap_resilience', score=panel_at_rows(score, values['features']))
+
+
 def monthly_ranking(values, *, key, direct_parent=False, parent=None, implementation=None):
     from quant_research_signals.sector import source_score, annual_profitability, ranked_monthly_result
     from quant_research_signals.operators import panel_at_rows

@@ -31,7 +31,9 @@ def fire_raw_preparation(contract, raw):
     from quant_research_signals.model import require
     source = raw['source']
     for name, ref in contract['inputs'].items():
-        require(raw['snapshots']['stocks']['entries'][name]['sha256'] == ref['sha256'],
+        source_ref = (raw['snapshots']['fire']['entries']['market.json'] if name == 'fire_market'
+                      else raw['snapshots']['stocks']['entries'][name])
+        require(source_ref['sha256'] == ref['sha256'],
                 'FIRE original/new snapshot input differs: '+name)
     for name in ('lanes/adapters.py', 'adapters/market_inputs.py', 'core/experiment.py',
                  'core/admission.py', 'markets/book.py', 'lanes/capital.py'):
@@ -68,7 +70,7 @@ def fire_raw_preparation(contract, raw):
         namespace = {'__file__': str(checkpoint), '__name__': '_signal_adoption_original_fire_source_checkpoint'}
         exec(compile(prefix, str(checkpoint), 'exec'), namespace)
         frame = namespace['g']
-    return frame, sources
+    return frame, sources, namespace['a'].market.actions
 
 
 def original(case, contract, view, *, fire_raw=None):
@@ -103,7 +105,7 @@ def original(case, contract, view, *, fire_raw=None):
         name = '_signal_adoption_fire57_original'
         aliases = {'quant_research.lanes.stocks': contract['shared_original_refs']['lanes/stocks.py'],
                    name: {'path': str(driver), 'sha256': refs['study']['sha256']}}
-        raw_frame, raw_sources = fire_raw_preparation(contract, fire_raw) if fire_raw is not None else (None, None)
+        raw_frame, raw_sources, raw_actions = fire_raw_preparation(contract, fire_raw) if fire_raw is not None else (None, None, None)
     elif case == 'emn':
         refs = contract['original_refs']
         name = '_signal_adoption_emn54_original'
@@ -129,7 +131,7 @@ def original(case, contract, view, *, fire_raw=None):
             research.snapshot, research.frames = snapshot, {}
             research.features = old_fsta.build_features(snapshot, research.base)
             old.add_features(research)
-            outputs = {role: research.targets('turnover_stability', direction)
+            outputs = {role: research.targets(contract.get('strategy_key', 'turnover_stability'), direction)
                        for role, direction in contract['original_roles'].items()}
         elif case == 'fire':
             old.FRAME = Path(refs['source_frame']['path'])
@@ -142,13 +144,16 @@ def original(case, contract, view, *, fire_raw=None):
                             raise ValueError('original read left frozen checkpoint')
                         return raw_frame.copy()
                 old.pd = CheckpointPandas()
+            if contract.get('strategy_key') == 'margin_retention' and raw_actions is None:
+                raise ValueError('retention original requires real raw actions')
             seed = SimpleNamespace(lane='bank_fire_cashflow', end='2025-12-31',
-                market=SimpleNamespace(actions=pd.DataFrame(columns=['event_id', 'pay_date'])))
+                market=SimpleNamespace(actions=raw_actions if raw_actions is not None else
+                                       pd.DataFrame(columns=['event_id', 'pay_date'])))
             old.prior.Context = lambda *a, **k: None
             old.prior.FIRERound6 = lambda *a, **k: seed
             old.reference = lambda path: {'path': str(path), 'sha256': refs['study']['sha256']}
             research = old.adapter()
-            outputs = {role: research.targets('incremental_gross', direction)
+            outputs = {role: research.targets(contract.get('strategy_key', 'incremental_gross'), direction)
                        for role, direction in contract['original_roles'].items()}
             extra = {'original_preparation': ('original raw checkpoint prefix' if raw_frame is not None else
                                              'frozen intermediate; full original input preparation not yet timed'),
@@ -156,6 +161,9 @@ def original(case, contract, view, *, fire_raw=None):
                      'dynamic_sources': {key: refs[key] for key in ('prior55', 'prior56')}}
             if raw_frame is not None:
                 extra['raw_intermediate'] = raw_frame
+            if contract.get('strategy_key') == 'margin_retention':
+                extra['formation_state'] = {role: research.state_receipts['margin_retention:'+role]
+                                            for role in ('candidate', 'control', 'reverse')}
         elif case == 'emn':
             snapshot = SimpleNamespace(table=lambda key: values[key].copy())
             quotes = pd.concat([values['quotes'], values['quote_supplement']], ignore_index=True)
@@ -175,15 +183,41 @@ def original(case, contract, view, *, fire_raw=None):
             returns = values['returns'].copy()
             returns.trade_date = pd.to_datetime(returns.trade_date)
             returns = returns.set_index('trade_date')
-            generated, receipt = old.generate(base, returns, capital=window['initial_cash'])
+            if 'generator_inputs' in contract:
+                arguments = {'base': base, 'returns': returns}
+                for key in contract['generator_inputs']:
+                    if key in arguments:
+                        continue
+                    value = values[key].copy()
+                    if isinstance(value, pd.DataFrame):
+                        for col in ('trade_date', 'available_at', 'formation_date'):
+                            if col in value:
+                                value[col] = pd.to_datetime(value[col])
+                        if 'trade_date' in value:
+                            value = value.set_index('trade_date')
+                    elif key == 'schedules':
+                        rows = value['schedules']
+                        value = {row['schedule_id']: row for row in rows}
+                        if len(value) != len(rows):
+                            raise ValueError('duplicate original schedules')
+                    elif key == 'calendar':
+                        value = pd.DatetimeIndex(sorted({pd.Timestamp(row['cal_date']) for row in value if row['is_open']}))
+                    arguments[key] = value
+                generated, receipt = old.generate(*(arguments[key] for key in contract['generator_inputs']))
+            else:
+                generated, receipt = old.generate(base, returns, capital=window['initial_cash'])
             outputs = {}
             for role, targets in generated.items():
                 role_receipt = receipt.copy()
-                role_receipt['role'] = role
-                role_receipt['information_clock'] = 'prior/current close inputs, decision23:59 Asia/Shanghai, next-session execution'
-                role_receipt['source_qualified'] = 1
+                metadata = (contract['aer_preparation']['receipt_columns'][role] if 'aer_preparation' in contract else
+                    {'role': role, 'information_clock': 'prior/current close inputs, decision23:59 Asia/Shanghai, next-session execution',
+                     'source_qualified': 1})
+                for key, value in metadata.items():
+                    role_receipt[key] = value
                 details = {'decisions': base.index, 'receipt': role_receipt}
-                if role == 'information':
+                if 'aer_preparation' in contract:
+                    details['implementation'] = contract['aer_preparation']['implementation']
+                elif role == 'information':
                     details['implementation'] = contract['accounts']['candidate']['identity']['implementation_check']['declaration']
                 outputs[role] = targets.reindex(columns=contract['output_columns'], fill_value=0.).rename_axis('formation_date'), details
             extra = {'generated': generated}
@@ -200,19 +234,41 @@ def specifications(case, contract, view):
         return SignalSpec(contract['original_definition'], mechanism, params, clock=clock, roles=tuple(roles),
                           limitations=limits, **bound, preparation=prep, preparation_parameters=prep_params or {})
     if case == 'fsta':
-        return [('all', make(sector.turnover_stability, {}, contract['original_roles'], adapter.prepare_sector_turnover))]
+        key = contract.get('strategy_key', 'turnover_stability')
+        recipes = {'turnover_stability': (sector.turnover_stability, {'basic_fields': ('turnover',)}),
+                   'close_location_demand': (sector.close_location_demand, {'price_fields': ('close', 'high', 'low')}),
+                   'market_cap_resilience': (sector.market_cap_resilience, {'basic_fields': ('total_mv',)}),
+                   'downside_sector_beta': (holdouts.downside_sector_beta, {}),
+                   'asset_growth': (holdouts.asset_growth, {'sources': ('balance_sheet',)})}
+        mechanism, params = recipes[key]
+        return [('all', make(mechanism, {}, contract['original_roles'], adapter.prepare_sector_market, params))]
     if case == 'fire':
         window = contract['cohort']
-        return [('all', make(fire.incremental_gross, {}, contract['original_roles'], adapter.prepare_fire_incremental,
-                             {'start': window['start'], 'end': window['end']}))]
+        key = contract.get('strategy_key', 'incremental_gross')
+        if key == 'incremental_gross':
+            return [('all', make(fire.incremental_gross, {}, contract['original_roles'], adapter.prepare_fire_incremental,
+                                 {'start': window['start'], 'end': window['end']}))]
+        mechanism = {'earning_book': fire.earning_book, 'margin_retention': fire.margin_retention,
+                     'customer_obligation': holdouts.customer_obligation, 'sales_after_capex': holdouts.sales_after_capex}[key]
+        return [('all', make(mechanism, {}, contract['original_roles'], adapter.prepare_fire_financials,
+                             {'start': window['start'], 'end': window['end'], 'paid': key in ('earning_book', 'margin_retention')}))]
     if case == 'emn':
         key = contract.get('strategy_key', 'working_capital_release')
         mechanism, params = ((equity.working_capital_release, {}) if key == 'working_capital_release' else
                              (holdouts.annual_productivity, {'key': key}))
+        if key in ('shareholder_capture_change', 'lagged_research_payoff'):
+            mechanism = holdouts.annual_shareholder_policy
         return [('all', make(mechanism, params, contract['original_roles'], adapter.prepare_stock_inputs,
                              {'mode': 'working_capital', 'decisions': contract['accounts']['candidate']['identity']['decision_dates']}))]
     if case == 'aer':
         window = contract['cohort']
+        if 'generator_inputs' in contract:
+            mechanisms = {('base', 'returns', 'day_returns', 'night_returns'): aer.day_night_concordance,
+                          ('base', 'returns', 'observed'): aer.return_sign_continuity,
+                          ('base', 'returns', 'observed', 'credit'): holdouts.loan_composition,
+                          ('base', 'returns', 'observed', 'active', 'schedules', 'calendar'): holdouts.retained_announced_cash}
+            return [('all', make(mechanisms[tuple(contract['generator_inputs'])], {}, contract['signal_roles'],
+                                 preparation.aer_panels, contract['aer_preparation']))]
         columns = {role: {'role': role, 'information_clock':
             'prior/current close inputs, decision23:59 Asia/Shanghai, next-session execution', 'source_qualified': 1}
             for role in ('information', 'no_correlation')}
@@ -233,6 +289,9 @@ def specifications(case, contract, view):
         model = cfg.get('model')
         if model == 'session_absorption':
             mechanism = trend.session_absorption
+        elif model in ('breadth_gate', 'low_correlation'):
+            mechanism = holdouts.cross_asset_gate
+            params['model'] = model
         elif model in ('path_efficiency', 'relief_downside', 'relief_direction'):
             mechanism = holdouts.relative_path
             params['model'] = model
@@ -277,4 +336,5 @@ def run_side(case, contract, side, *, require_full_path=False, fire_raw=None):
                    for (role, spec), bundle in zip(specs, bundles)}
     else:
         outputs = {role: adapter.legacy_output(bundles[0], role) for role in specs[0][1].roles}
-    return {'outputs': outputs, 'specs': specs, 'shared_preparation': case in ('fsta', 'fire', 'emn')}
+    return {'outputs': outputs, 'specs': specs, 'shared_preparation': case in ('fsta', 'fire', 'emn'),
+            'explanation': bundles[0].explanation}

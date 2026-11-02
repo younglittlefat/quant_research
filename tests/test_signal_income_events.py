@@ -1,0 +1,62 @@
+"""Separate historical payment/share clocks and isolated formation state."""
+import numpy as np
+import pandas as pd
+from pandas.testing import assert_frame_equal, assert_series_equal
+
+from quant_research_signals.fire import paid_yield, retained_sleeves
+
+
+def test_paid_cash_adjusts_for_issued_shares_even_when_their_cash_is_future():
+    day = pd.Timestamp('2024-06-03')
+    frame = pd.DataFrame({'formation_date': [day], 'ts_code': ['stock'], 'close_price': [10.]})
+    events = pd.DataFrame([
+        {'ts_code': 'stock', 'record_date': '2024-01-01', 'pay_date': '2024-01-05',
+         'share_available_date': '2024-01-05', 'cash_per_share': 2., 'share_ratio': 0.},
+        {'ts_code': 'stock', 'record_date': '2024-02-01', 'pay_date': '2025-01-01',
+         'share_available_date': '2024-02-05', 'cash_per_share': 100., 'share_ratio': 1.},
+    ])
+    for name in ('record_date', 'pay_date', 'share_available_date'):
+        events[name] = pd.to_datetime(events[name])
+    actual = paid_yield(frame, events, start=str(day.date()), end=str(day.date()))
+    assert actual.iloc[0] == .1
+    # Neither future cash nor future share issuance can change today's value.
+    future = events.iloc[[1]].copy()
+    future.share_available_date = day
+    assert_series_equal(actual, paid_yield(frame, pd.concat([events, future]), start=day, end=day))
+
+
+def income_fixture():
+    records = []
+    for day in pd.to_datetime(['2024-06-03', '2024-08-30']):
+        for i in range(60):
+            records.append({'formation_date': day, 'ts_code': f'stock{i:03}', 'industry': str(i//5),
+                'available_at': pd.Timestamp('2024-04-01'), 'end_date': pd.Timestamp('2023-12-31'),
+                'prior57_income_detail_visible': pd.Timestamp('2023-04-01'),
+                'revenue': 100., 'total_revenue': np.nan, 'prior57_income_detail_revenue': 100.,
+                'prior57_income_detail_total_revenue': np.nan, 'operate_profit': 10.,
+                'prior57_income_detail_operate_profit': 12. if day.month == 8 else 8.,
+                'paid_price_common': (i%7+1)/100, 'momentum_price_common': (i%11+1)/100,
+                'circ_mv': 1e5+i**2, 'adv20': 2e7+i**3, 'beta120': .5+(i%13)/10,
+                'vol120': .1+(i%17)/100, 'payout': .5})
+    frame = pd.DataFrame(records)
+    template = pd.DataFrame([{'formation_date': day, 'ts_code': code, 'target_weight': weight,
+        'available_at': day, 'industry': 'government_fund'} for day in frame.formation_date.unique()
+        for code, weight in [('511010.SH', .175), ('511260.SH', .075)]])
+    actions = pd.DataFrame({'pay_date': pd.to_datetime([]), 'ts_code': pd.Series([], dtype=str),
+                            'cash_per_share': pd.Series([], dtype=float)})
+    return frame, actions, template
+
+
+def test_retention_resets_per_call_and_future_formations_do_not_change_history():
+    frame, actions, template = income_fixture()
+    first, states = retained_sleeves(frame, actions, template, role='candidate')
+    again, repeated = retained_sleeves(frame, actions, template, role='candidate')
+    assert_frame_equal(first, again)
+    assert states == repeated
+    assert states[1]['removed_old_count'] == 5
+    assert states[1]['fallback_full_pool'] is True
+    assert not states[0]['overlap'] and len(states[0]['income']) == len(states[0]['price']) == 5
+    prior = frame.formation_date.min()
+    prefix, _ = retained_sleeves(frame[frame.formation_date.eq(prior)], actions,
+                                 template[template.formation_date.eq(prior)], role='candidate')
+    assert_frame_equal(first[first.formation_date.eq(prior)].reset_index(drop=True), prefix)

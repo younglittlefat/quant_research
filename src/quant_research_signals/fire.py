@@ -30,8 +30,6 @@ def income_features(values):
 
 def incremental_gross(values):
     """Rank incremental gross margin against same-pool sales and profit."""
-    from quant_research_signals.model import Calculation
-    from quant_research_signals.native import _financial_selection
     f = values['features'].copy()
     revenue = f.revenue.combine_first(f.total_revenue)
     old_revenue = f.prior57_income_detail_revenue.combine_first(f.prior57_income_detail_total_revenue)
@@ -50,15 +48,24 @@ def incremental_gross(values):
     f['sales'] = (revenue_change/old_assets).where(valid)
     f['profit'] = ((f.operate_profit-f.prior57_income_detail_operate_profit)/old_assets).where(valid)
     f[['gross', 'sales', 'profit']] = f[['gross', 'sales', 'profit']].replace([np.inf, -np.inf], np.nan)
-    targets, receipts = {}, {}
-    for role, key, direction in (('candidate', 'gross', 1), ('control', 'sales', 1),
-                                 ('parent', 'profit', 1), ('reverse', 'gross', -1)):
-        result = _financial_selection({'features': f}, key=key, start=values['start'], end=values['end'], stride=12,
+    return factor_portfolio(values, f, {'candidate': 'gross', 'control': 'sales', 'parent': 'profit', 'reverse': 'gross'})
+
+
+def factor_portfolio(values, frame, factors, *, retention=False):
+    """One formation/selection/50-35-15 policy for same-pool financial factors."""
+    from quant_research_signals.model import Calculation
+    from quant_research_signals.native import _financial_selection
+    targets, receipts, states = {}, {}, {}
+    for role, key in factors.items():
+        result = _financial_selection({'features': frame}, key=key, start=values['start'], end=values['end'], stride=12,
             equity_weight=.075, require_payout=True, fixed_sleeves=(('511010.SH', .175), ('511260.SH', .075)),
-            roles=(('selected', direction),))
+            roles=(('selected', -1 if role == 'reverse' else 1),))
         target = result.targets['selected'].copy()
-        stocks = ~target.ts_code.isin(['511010.SH', '511260.SH'])
-        target.loc[stocks, 'target_weight'] *= .5/.75
+        if retention and role != 'parent':
+            target, states[role] = retained_sleeves(frame, values['actions'], target, role=role)
+        else:
+            stocks = ~target.ts_code.isin(['511010.SH', '511260.SH'])
+            target.loc[stocks, 'target_weight'] *= .5/.75
         target.loc[target.ts_code.eq('511010.SH'), 'target_weight'] = .35
         target.loc[target.ts_code.eq('511260.SH'), 'target_weight'] = .15
         targets[role] = target.sort_values(['formation_date', 'ts_code']).reset_index(drop=True)
@@ -68,8 +75,130 @@ def incremental_gross(values):
     implementation = {'version': 2, 'signal_start': str(decisions.min().date()),
         'required_instruments': ['511010.SH', '511260.SH'],
         'participation': {'511010.SH': 'holding', '511260.SH': 'holding'}}
-    return Calculation(targets, decisions, receipts, implementation, {'feature': 'incremental_gross'},
+    return Calculation(targets, decisions, receipts, implementation, {'factors': factors, 'formation_state': states},
                        {role: {'mode': 'formation60'} for role in targets})
+
+
+def paid_yield(frame, actions, *, start, end):
+    """Actual historical payments per current share, with separate share clock.
+
+    Event order and scalar sums retain the original arithmetic. The three-year
+    validity check is required even though these recipes use only one-year cash.
+    """
+    output = pd.Series(np.nan, index=frame.index)
+    days = pd.DatetimeIndex(sorted(frame.formation_date.unique()))
+    days = days[(days >= start) & (days <= end)][::12]
+    for day in days:
+        group = frame[frame.formation_date.eq(day)]
+        paid = actions[actions.cash_per_share.gt(0) & actions.pay_date.lt(day)]
+        issued = actions[actions.share_ratio.ne(0) & actions.share_available_date.lt(day)]
+        amounts = {}
+        for code, cash in paid.groupby('ts_code', sort=False):
+            cash = cash[cash.pay_date.ge(day-pd.DateOffset(years=3))]
+            share = issued[issued.ts_code.eq(code)]
+            if (cash.empty or share.share_available_date.isna().any() or share.share_ratio.isna().any()
+                    or share.share_ratio.le(-1).any() or cash.record_date.isna().any()):
+                continue
+            events = []
+            for event in cash.itertuples():
+                divisor = float((1+share.loc[share.share_available_date.gt(event.record_date), 'share_ratio']).prod())
+                if not np.isfinite(divisor) or divisor <= 0:
+                    events = []
+                    break
+                events.append((event.pay_date, float(event.cash_per_share)/divisor))
+            if events:
+                amounts[code] = sum(value for date, value in events if date >= day-pd.Timedelta(days=365))
+        cash = group.ts_code.map(amounts).to_numpy()
+        price = group.close_price.to_numpy(dtype=float)
+        output.loc[group.index] = np.where(np.isfinite(price) & (price > 0) & (cash > 0), cash/price, np.nan)
+    return output.replace([np.inf, -np.inf], np.nan)
+
+
+def earning_book(values):
+    """ROE change and paid-yield control in the original industry-relative PB pool."""
+    f = values['features'].copy()
+    book = f.paid_yield_1y.gt(0) & f.pb.gt(0) & np.isfinite(f.pb)
+    median = f.pb.where(book).groupby([f.formation_date, f.industry]).transform('median')
+    valid = ((f.formation_date-f.end_date).dt.days.between(0, 550) & f.available_at.le(f.formation_date)
+             & f[['circ_mv', 'adv20', 'beta120', 'vol120']].notna().all(axis=1)
+             & f.circ_mv.gt(0) & f.adv20.gt(1e7) & f.payout.gt(0))
+    observed = book & valid & f.roe.notna() & f.prior57_indicator_roe.notna() & f.prior57_indicator_visible.le(f.formation_date)
+    low = observed & f.pb.le(median)
+    f['book_delta'] = (f.roe-f.prior57_indicator_roe).where(low)
+    f['book_paid'] = f.paid_yield_1y.where(low)
+    f['wide_delta'] = (f.roe-f.prior57_indicator_roe).where(observed)
+    f[['book_delta', 'book_paid', 'wide_delta']] = f[['book_delta', 'book_paid', 'wide_delta']].replace([np.inf, -np.inf], np.nan)
+    return factor_portfolio(values, f, {'candidate': 'book_delta', 'control': 'book_paid',
+                                       'parent': 'wide_delta', 'reverse': 'book_delta'})
+
+
+def margin_retention(values):
+    """Paid challengers plus margin-supported prior income assignments."""
+    return factor_portfolio(values, values['features'],
+        {'candidate': 'paid_price_common', 'control': 'paid_price_common',
+         'parent': 'momentum_price_common', 'reverse': 'paid_price_common'}, retention=True)
+
+
+def retained_sleeves(frame, actions, template, *, role):
+    """Local formation state; each call starts empty, never account holdings."""
+    from quant_research_signals.model import require
+    from quant_research_signals.operators import ranked_residual
+    previous, rows, records = None, [], []
+    for day, original in template.groupby('formation_date'):
+        group = frame[frame.formation_date.eq(day)]
+        state = {'date': str(day.date()), 'role': role}
+        old = [] if previous is None else previous['income']
+        if role != 'control':
+            source = group.set_index('ts_code').reindex(old)
+            revenue = source.revenue.combine_first(source.total_revenue)
+            prior = source.prior57_income_detail_revenue.combine_first(source.prior57_income_detail_total_revenue)
+            valid = (np.isfinite(revenue) & np.isfinite(prior) & revenue.gt(0) & prior.gt(0)
+                     & source.prior57_income_detail_visible.le(day) & source.available_at.le(day)
+                     & (day-source.end_date).dt.days.between(0, 550)
+                     & np.isfinite(source.operate_profit) & np.isfinite(source.prior57_income_detail_operate_profit)
+                     & source.operate_profit.gt(0) & (source.operate_profit/revenue).ge(source.prior57_income_detail_operate_profit/prior))
+            kept = source.index[valid].tolist()
+            state.update(old_count=len(old), supported_old_count=len(kept), removed_old_count=len(old)-len(kept))
+            old = kept
+        valid = (group.paid_price_common.notna() & group.momentum_price_common.notna()
+                 & group[['circ_mv', 'adv20', 'beta120', 'vol120']].notna().all(axis=1)
+                 & group.circ_mv.gt(0) & group.adv20.gt(1e7) & group.payout.gt(0))
+        pool = group[valid].copy()
+        pool = pool[pool.groupby('industry').ts_code.transform('size').ge(4)].copy()
+        require(len(pool) >= 40, 'insufficient paid income pool')
+        pool['income_score'] = ranked_residual(pool, pool.paid_price_common)
+        pool['price_score'] = ranked_residual(pool, pool.momentum_price_common)
+        new = set() if previous is None else set(actions.loc[
+            actions.pay_date.ge(previous['date']) & actions.pay_date.lt(day) & actions.cash_per_share.gt(0), 'ts_code'])
+        admitted = set(pool.ts_code) & (set(old) | new)
+        fallback = previous is not None and len(admitted) < 5
+        state.update(new_paid_codes_in_pool=len(set(pool.ts_code) & new), old_codes_in_pool=len(set(pool.ts_code) & set(old)),
+                     income_pool_before_fallback=len(pool) if previous is None else len(admitted), fallback_full_pool=fallback)
+        income_pool = pool if previous is None or fallback else pool[pool.ts_code.isin(admitted)]
+        selected, sleeves, industries, assignments = [], {}, {}, []
+        for sleeve, universe in (('income', income_pool), ('price', pool)):
+            sleeves[sleeve] = []
+            for row in universe.sort_values([sleeve+'_score', 'ts_code'], ascending=[role == 'reverse', True]).itertuples():
+                if row.ts_code in selected or industries.get(row.industry, 0) >= 2:
+                    continue
+                selected.append(row.ts_code)
+                industries[row.industry] = industries.get(row.industry, 0)+1
+                sleeves[sleeve].append(row.ts_code)
+                assignments.append({'code': row.ts_code, 'sleeve': sleeve,
+                                    'income_score': float(row.income_score), 'price_score': float(row.price_score)})
+                if len(sleeves[sleeve]) == 5:
+                    break
+            require(len(sleeves[sleeve]) == 5, 'cannot fill two disjoint income/price sleeves')
+        for code in selected:
+            row = pool.loc[pool.ts_code.eq(code)].iloc[0]
+            rows.append({'formation_date': day, 'ts_code': code, 'target_weight': .05,
+                         'available_at': row.available_at, 'industry': row.industry, 'feature': row.paid_price_common,
+                         'beta120': row.beta120, 'circ_mv': row.circ_mv, 'adv20': row.adv20})
+        rows.extend(original[original.ts_code.isin(['511010.SH', '511260.SH'])].to_dict('records'))
+        previous = {'date': day, 'income': sleeves['income']}
+        state.update(**sleeves, overlap=[], new_paid_codes_since_prior=len(new), assignments=assignments, eligible_pool=len(pool))
+        records.append(state)
+    return pd.DataFrame(rows), records
 
 
 def income(values, *, key, parent, budget='fixed', size_liquidity_only=False, parent_is_control=False):

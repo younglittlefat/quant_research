@@ -1,5 +1,6 @@
 """Freeze real source/specification evidence with the existing archive API."""
 import argparse
+import ast
 from dataclasses import asdict
 import json
 from pathlib import Path
@@ -53,6 +54,29 @@ def verify_core():
     current = adapter.source_identity(shared_preparation=True)
     assert {k: v for k, v in current.items() if k != 'quant_research_signals.holdouts'} == frozen['core_files'], 'public core changed after holdout freeze'
     return frozen
+
+
+def existing_functions_unchanged(before, after):
+    def definitions(source):
+        return {node.name: ast.dump(node, include_attributes=False) for node in ast.parse(source).body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    original, current = definitions(before), definitions(after)
+    changed = [name for name, value in original.items() if current.get(name) != value]
+    if changed:
+        raise ValueError('frozen private helper changed: '+', '.join(changed))
+
+
+def verify_frozen_core(path):
+    """Check a selected freeze, including existing bodies in the extension file."""
+    frozen = json.loads(Path(path).read_bytes())
+    current = adapter.source_identity(shared_preparation=True)
+    if {k: v for k, v in current.items() if k != 'quant_research_signals.holdouts'} != frozen['core_files']:
+        raise ValueError('public core changed after selected freeze')
+    previous = Path(path).parent/'core-freeze/readback/src/quant_research_signals/holdouts.py'
+    if file_hash(previous) != frozen['private_extension_before']:
+        raise ValueError('private helper freeze bytes differ')
+    existing_functions_unchanged(previous.read_bytes(), (ROOT/'src/quant_research_signals/holdouts.py').read_bytes())
+    return current
 
 
 def specifications():

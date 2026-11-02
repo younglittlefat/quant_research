@@ -23,8 +23,11 @@ def validate(manifest, destination):
         # audit and used in final performance. For this table comparison, reuse
         # its saved intermediate instead of repeating that costly preparation.
         prior = Path(case['contract']).parents[1]/'validation-integrated/result.json'
+        raw = case.get('original_requires_actions', False)
         check(case['case'], Path(case['contract']), Path(case['receipt']),
-              destination/case['name'], [prior] if prior.exists() else [])
+              destination/case['name'], [prior] if prior.exists() else [],
+              raw_path=Path(case['raw_contract']) if raw else None,
+              raw_receipt=Path(case['raw_receipt']) if raw else None)
 
 
 def release(manifest, root):

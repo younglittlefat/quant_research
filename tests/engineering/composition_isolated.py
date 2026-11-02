@@ -28,17 +28,19 @@ def source_violation(filename, module, root):
 class SourceGuard:
     def __init__(self, root):
         self.root = str(root)
-        self.executed, self.refused, self.checked, self.generated = set(), [], set(), set()
+        self.executed, self.refused, self.checked, self.generated = set(), [], {}, set()
 
     def __call__(self, frame, event, arg):
-        if event != 'call' or frame.f_code in self.checked:
+        if event != 'call' or id(frame.f_code) in self.checked:
             return
         module = frame.f_globals.get('__name__', '')
         violation = source_violation(frame.f_code.co_filename, module, self.root)
         if violation:
             self.refused.append(frame.f_code.co_filename)
             raise AssertionError(violation)
-        self.checked.add(frame.f_code)
+        # Retain each code object, preventing id reuse. Hashing code objects on
+        # every Python call recursively hashes constants and distorts verification.
+        self.checked[id(frame.f_code)] = frame.f_code
         if module == 'quant_research' or module.startswith(('quant_research.', 'quant_research_signals')):
             if frame.f_code.co_filename == '<string>':
                 factory = frame.f_back is not None and frame.f_back.f_globals.get('__name__') == 'dataclasses'

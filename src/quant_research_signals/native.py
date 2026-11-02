@@ -72,14 +72,17 @@ def _matched_control(pool, chosen, *, match_beta=True):
     if not match_beta:
         x = x[['size', 'liquidity']]
     x = (x-x.mean())/x.std().clip(lower=1e-9)
-    used, matches = {r.ts_code for r in chosen}, []
+    codes, industries = pool.ts_code.to_numpy(), pool.industry.to_numpy()
+    used, matches = np.isin(codes, [r.ts_code for r in chosen]), []
     for row in chosen:
-        available = pool[pool.industry.eq(row.industry) & ~pool.ts_code.isin(used)]
-        require(not available.empty, 'no independent industry matched control')
-        distance = (x.loc[available.index]-x.loc[row.Index]).pow(2).sum(axis=1)
+        positions = np.flatnonzero((industries == row.industry) & ~used)
+        require(len(positions) > 0, 'no independent industry matched control')
+        # Retain pandas subtraction, squaring, missing-value sum and stable
+        # distance sort. Only repeated full feature-frame filtering is removed.
+        distance = (x.iloc[positions]-x.loc[row.Index]).pow(2).sum(axis=1)
         index = distance.sort_values(kind='stable').index[0]
         matches.append(index)
-        used.add(pool.at[index, 'ts_code'])
+        used |= codes == pool.at[index, 'ts_code']
     # Materialise the selected rows once. Rebuilding an iterator over every
     # feature column for each match dominated the admitted financial cohorts.
     return list(pool.loc[matches].itertuples())

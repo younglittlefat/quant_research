@@ -31,7 +31,8 @@ def summarize_costs(cases, folder):
     import hashlib
     from composition_cost_reconcile import qualified_function
     shared = {}
-    modules = ('quant_research.lanes.stocks', 'quant_research.lanes.fsta', 'quant_research.lanes.fire_complements')
+    modules = ('quant_research.lanes.stocks', 'quant_research.lanes.fsta', 'quant_research.lanes.fire_complements',
+               'quant_research.adapters.market_inputs')
     for module in modules:
         shared[file_hash(ROOT/'src'/Path(*module.split('.')).with_suffix('.py'))] = module
     def references(value):
