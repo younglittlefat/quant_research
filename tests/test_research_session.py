@@ -324,7 +324,16 @@ def test_changed_docs_are_scoped_and_require_declared_purpose(tmp_path, monkeypa
     with pytest.raises(EvidenceError,match='changed docs'): collect_documents(body,tmp_path,[])
     refs,rows=collect_documents(body,tmp_path,[],document_metadata={'docs/new.md':{'purpose':'Frozen path referenced by plan','status':'historical','retention_reason':'Preserve registered path'}})
     assert len(rows)==1 and rows[0]['path']=='docs/new.md' and rows[0]['status']=='historical'
-    assert len(refs)==1
+    assert not refs and rows[0]['storage']=='git'
+    # A document actually frozen as an input stays in the evidence archive.
+    input_ref=session.reference(new)
+    refs,rows=collect_documents(body,tmp_path,[input_ref],document_metadata={'docs/new.md':{'purpose':'Frozen research input','status':'historical','retention_reason':'Keep original input'}})
+    assert refs==[input_ref] and rows[0]['storage']=='research_evidence'
+    report=tmp_path/'reports/one/review.md'; report.parent.mkdir(parents=True)
+    report.write_text('# Actual economic review\n')
+    refs,rows=collect_documents(body,tmp_path,[],document_metadata={'docs/new.md':{'purpose':'Guideline','status':'current','retention_reason':'Git history'}})
+    assert len(refs)==1 and Path(refs[0]['path'])==report
+    assert {r['path']:r['storage'] for r in rows}=={'docs/new.md':'git','reports/one/review.md':'research_evidence'}
     with pytest.raises(EvidenceError,match='task folder'): collect_documents(body,tmp_path,[],report_dirs=['docs'])
 
 

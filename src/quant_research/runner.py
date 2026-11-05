@@ -52,18 +52,28 @@ def account_identity(adapter, targets, details, *, cost, delay, withdrawal, comp
 
 
 def execute_account(adapter, cache, events, account_id, identity, targets, details, *, cost, delay,
-                    withdrawal, shared_cache=None):
+                    withdrawal, shared_cache=None, execution_recovery=None):
     """Audit complete books, durably verify them, then retain only daily evaluation data."""
     if canonical_hash(identity) != account_id:
         raise EvidenceError('identity','account address differs from request')
     requested=account_identity(adapter,targets,details,cost=cost,delay=delay,withdrawal=withdrawal,
                                computation_files=identity['computation_files'])
+    recovered = False
     if json_value(requested)!=json_value(identity):
-        raise EvidenceError('identity','account identity differs from actual inputs or execution settings')
+        if execution_recovery is None:
+            raise EvidenceError('identity','account identity differs from actual inputs or execution settings')
+        from .continuity.campaign_recovery import validate, equivalent
+        proof, _ = validate(*execution_recovery)
+        if not any(row['identity'] == identity and row['account_id'] == account_id
+                   for row in proof['saved_accounts'].values()):
+            raise EvidenceError('identity', 'recovery account is not an original saved book')
+        equivalent(identity, account_identity(adapter, targets, details, cost=cost, delay=delay,
+                                              withdrawal=withdrawal))
+        recovered = True
     shared=RunStore(shared_cache) if shared_cache is not None else None
     origin='computed'
     with events.timed('account_lookup',account_id=account_id):
-        loaded=cache.load_account(account_id,identity)
+        loaded=cache.load_account(account_id,identity,required=recovered)
         if loaded is not None:
             origin='run'
         elif shared is not None and (shared.root/'accounts'/account_id).exists():
@@ -186,7 +196,7 @@ def run_campaign(adapter, root, **options):
                         status='blocked',result_ref=reference(item_root/name))
 
 
-def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,feasibility=None,_validated=None,comparison_protocol=None,_ledger=None,_historical_admission=None):
+def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,feasibility=None,_validated=None,comparison_protocol=None,_ledger=None,_historical_admission=None,execution_recovery_ref=None):
     store=RunStore(Path(root)/adapter.lane)
     jobs=getattr(adapter,'account_jobs',None)
     if jobs is None:
@@ -225,6 +235,10 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
         plan['research_policy']=adapter.research_policy
         plan['account_jobs']=jobs
         plan['target_directions']=directions
+    if execution_recovery_ref is not None:
+        if _ledger is None:
+            raise EvidenceError('continuity', 'account execution recovery requires its original central task')
+        plan['execution_recovery_ref'] = execution_recovery_ref
     if (store.root/'plan.json').exists():
         previous=read_json(store.root/'plan.json')
         if _ledger is not None:
@@ -237,6 +251,11 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
         plan['admission']=(_historical_admission if _historical_admission is not None else
                            admit_research(adapter.specs,adapter.sources,reopening,adapter=adapter))
         plan['reopening']=reopening
+    recovery = None
+    if execution_recovery_ref is not None:
+        from .continuity.campaign_recovery import validate
+        recovery = (execution_recovery_ref, json_value(plan), _ledger.workspace)
+        validate(*recovery, state=_ledger.status()['state'])
     plan_id=store.freeze('plan.json',plan)
     if _ledger is not None:
         from .continuity.session import register_campaign, reference
@@ -346,16 +365,26 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             identity = account_identity(adapter, targets, target_details, cost=cost, delay=delay,
                                         withdrawal=withdrawal, computation_files=computation_files)
             return identity, canonical_hash(identity)
-        workload = workload_rows(adapter.lane, experiment.item_id, target_sets, jobs, identify)
         native_inventory = {role: {'identity': identity, 'account_id': account_id}
             for role,target_key,cost,delay,withdrawal in jobs
             for identity,account_id in [identify(*target_sets[target_key],cost,delay,withdrawal)]}
+        current_inventory = native_inventory
+        if recovery is not None:
+            from .continuity.campaign_recovery import reuse
+            native_inventory = reuse(execution_recovery_ref, plan, current_inventory, cache, _ledger.workspace)
+        selected = {current_inventory[role]['account_id']: row for role,row in native_inventory.items()}
+        def identify_selected(*args):
+            identity, account_id = identify(*args)
+            row = selected[account_id]
+            return row['identity'], row['account_id']
+        workload = workload_rows(adapter.lane, experiment.item_id, target_sets, jobs, identify_selected)
         base_inventory = {}; base_work = {}; base_equivalences = {}; delivery_spec = None
         if _ledger is not None:
             from .continuity.campaign_delivery import prepare_base
             from .continuity.session import register_campaign_comparison, reference
             try:
-                base_inventory, base_work, base_equivalences = prepare_base(_ledger, adapter, plan, experiment, native_inventory)
+                base_inventory, base_work, base_equivalences = prepare_base(_ledger, adapter, plan, experiment,
+                    native_inventory, current_native_accounts=current_inventory)
             except Exception as exc:
                 failure = {'item_id': experiment.item_id, 'plan_id': plan_id,
                            'reason': type(exc).__name__+': '+str(exc), 'status': 'Base comparison unavailable'}
@@ -364,6 +393,8 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             workload.update(item_id=experiment.item_id, plan_id=plan_id,
                 native_accounts=native_inventory, base_accounts=base_inventory, base_equivalences=base_equivalences,
                 computation_files=computation_files, result_path=str((item_dir/'result.json').resolve()))
+            if recovery is not None:
+                workload['current_native_accounts'] = current_inventory
         RunStore(item_dir).freeze('workload.json', workload)
         if _ledger is not None:
             delivery_spec = register_campaign_comparison(_ledger, plan_ref=reference(store.root/'plan.json'),
@@ -386,14 +417,15 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                 delivery_spec['comparison_id'], native_work, cache, item_dir, account_cache=account_cache)
         for role,target_key,cost,delay,withdrawal in jobs:
             targets,target_details=target_sets[target_key]
-            identity=account_identity(adapter,targets,target_details,cost=cost,delay=delay,withdrawal=withdrawal,computation_files=computation_files)
-            account_id=canonical_hash(identity)
+            identity=native_inventory[role]['identity']
+            account_id=native_inventory[role]['account_id']
             with store.timed('account',item=experiment.item_id,role=role,account_id=account_id) as counters:
                 if pooled is not None:
                     accounts[role], refs[role] = pooled[0][role], pooled[1][role]
                 else:
                     accounts[role],refs[role]=execute_account(adapter,cache,store,account_id,identity,targets,target_details,
-                        cost=cost,delay=delay,withdrawal=withdrawal,shared_cache=account_cache)
+                        cost=cost,delay=delay,withdrawal=withdrawal,shared_cache=account_cache,
+                        **({'execution_recovery':recovery} if recovery is not None else {}))
                 if delivery_spec:
                     _validate_campaign_account(cache, refs[role], accounts[role], delivery_spec)
                 counters.update(new_accounts=int(not refs[role]['reused']), reused_accounts=int(refs[role]['reused']))

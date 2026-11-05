@@ -1,6 +1,6 @@
 # 可组合研究信号层规格
 
-版本1.9，2026-11-05。有限采用及硬门见[总需求](research-signal-and-cohort-execution-requirements.md)。
+版本1.10，2026-11-06。有限采用及硬门见[总需求](research-signal-and-cohort-execution-requirements.md)。
 
 ## SIG-01 定义与机制
 
@@ -78,7 +78,7 @@ SignalBundle含明确类型的原targets或已准入policy_inputs、实际decisi
 
 ## SIG-08 适配及验证
 
-公共适配核引用、载入、准备和输出；候选不复制provider，不改冻结原件。已实现[FSTA入口](research-framework/provider-entry.md)并验真实Base六表；当前来源/中央采用未完成。
+公共适配核引用、载入、准备和输出；候选不复制provider，不改冻结原件。已实现[FSTA入口](research-framework/provider-entry.md)并验真实Base六表；当前来源/v39已接入，采用见本轮报告。
 
 先核保存金样身份及实际frozen_targets、receipt、decisions和实施声明；各模型保存方式须核实。缺证据补原合法来源或记缺口，不用新代码生成oracle。旧耗时另核同环境/工作量，不由金样文件推出性能基线。
 

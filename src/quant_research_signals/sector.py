@@ -81,13 +81,18 @@ def monthly_ranking(values, *, key, direct_parent=False, parent=None, implementa
                                  parent=parent, implementation=implementation)
 
 
-def ranked_monthly_result(values, *, key, score, direct_parent=False, parent=None, implementation=None):
+def ranked_monthly_result(values, *, key, score, direct_parent=False, parent=None, implementation=None,
+                          parent_score=None):
     from quant_research_signals import native
     from quant_research_signals.sector import source_score
     from quant_research_signals.operators import panel_at_rows
     features = values['features'].copy()
     features[key] = score
-    if parent == 'downside_impact_asymmetry':
+    if parent_score is not None:
+        from quant_research_signals.model import require
+        require(direct_parent and parent is not None, 'parent score needs an explicit direct-parent role')
+        features[parent] = parent_score
+    elif parent == 'downside_impact_asymmetry':
         features[parent] = panel_at_rows(source_score(values, parent).replace([np.inf, -np.inf], np.nan).shift(1), features)
     result = native.sector_rank({**values, 'features': features, 'implementation': implementation or {}}, key=key)
     targets, receipts, traces = dict(result.targets), dict(result.receipts), dict(result.explanation['trace'])
@@ -98,3 +103,56 @@ def ranked_monthly_result(values, *, key, score, direct_parent=False, parent=Non
         traces['direct_parent'] = comparator.explanation['trace'][role]
     return replace(result, targets=targets, receipts=receipts, explanation={**result.explanation, 'trace': traces},
                    details={role: {'trace': trace.copy()} for role, trace in traces.items()})
+
+
+def conditional_downside_severity(values):
+    """Conditional loss size, separating negative frequency from semideviation."""
+    residual = values['residual']
+    score = -np.sqrt(residual.pow(2).where(residual.lt(0)).rolling(63, min_periods=20).mean())
+    return _price_comparison(values, 'conditional_downside_severity', score,
+                             parent='residual_downside_semideviation')
+
+
+def stress_turnover_retention(values):
+    """Relative participation on bad peer days, without price-impact magnitude."""
+    amount, peers = values['amount'], values['peers']
+    normal = amount.rolling(20, min_periods=10).mean().shift(1)
+    relative = amount/normal.where(normal.gt(0))
+    down = relative.where(peers.lt(0)).rolling(126, min_periods=30).mean()
+    up = relative.where(peers.ge(0)).rolling(126, min_periods=30).mean()
+    return _price_comparison(values, 'stress_turnover_retention', down/up.where(up.gt(0)),
+                             parent='relative_downside_impact')
+
+
+def turnover_event_concentration(values):
+    """Avoid participation concentrated in a single observed daily event."""
+    amount = values['amount'].where(values['amount'].ge(0))
+    total = amount.rolling(63, min_periods=40).sum()
+    score = -amount.rolling(63, min_periods=40).max()/total.where(total.gt(0))
+    return _price_comparison(values, 'turnover_event_concentration', score)
+
+
+def overnight_variance_share(values):
+    """Prefer less overnight risk within total separate-session variances."""
+    close, opening = values['close'], values['opening']
+    overnight = opening/close.shift(1)-1
+    intraday = close/opening-1
+    a = overnight.rolling(63, min_periods=40).var()
+    b = intraday.rolling(63, min_periods=40).var()
+    return _price_comparison(values, 'overnight_variance_share', -a/(a+b).where((a+b).gt(0)))
+
+
+def signed_path_efficiency(values):
+    """Net direction relative to travelled distance, instead of up-day count."""
+    returns = values['returns']
+    distance = returns.abs().rolling(126, min_periods=84).sum()
+    score = returns.rolling(126, min_periods=84).sum()/distance.where(distance.gt(0))
+    return _price_comparison(values, 'signed_path_efficiency', score, parent='positive_session_breadth')
+
+
+def _price_comparison(values, key, score, *, parent=None):
+    from quant_research_signals.operators import panel_at_rows
+    def formed(panel):
+        return panel_at_rows(panel.replace([np.inf, -np.inf], np.nan).shift(1), values['features'])
+    return ranked_monthly_result(values, key=key, score=formed(score), direct_parent=parent is not None,
+        parent=parent, parent_score=formed(source_score(values, parent)) if parent else None)

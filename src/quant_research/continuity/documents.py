@@ -28,6 +28,10 @@ def collect_documents(body, workspace, evidence_refs, report_dirs=(), document_m
     workspace = Path(workspace).resolve()
     metadata = document_metadata or {}
     refs = {str(verify_ref(ref, workspace).resolve()): ref for ref in evidence_refs}
+    # Explicit frozen inputs and task research reports are evidence. Merely
+    # changing a guideline does not make it a research input: retain its Git
+    # metadata without copying the ordinary document into the NAS archive.
+    evidence_paths = set(refs)
     directories = [workspace/'reports'/body['run_id'], *[workspace/Path(p) for p in report_dirs]]
     for directory in directories:
         directory = directory.resolve()
@@ -36,6 +40,7 @@ def collect_documents(body, workspace, evidence_refs, report_dirs=(), document_m
         for path in sorted(directory.rglob('*.md')):
             require(path.resolve().is_relative_to(directory), 'report document escapes task directory')
             refs.setdefault(str(path.resolve()), {'path': str(path.resolve()), 'sha256': file_hash(path)})
+            evidence_paths.add(str(path.resolve()))
     baseline = body.get('document_baseline', {})
     changed = git_documents(workspace, baseline.get('head'))['files'] if baseline else {}
     for name, digest in changed.items():
@@ -62,6 +67,7 @@ def collect_documents(body, workspace, evidence_refs, report_dirs=(), document_m
                           'lane': body['lane'], 'run_id': body['run_id'], 'path': name,
                           'sha256': ref['sha256'], 'status': info.get('status',
                               'historical' if path.is_relative_to(workspace/'reports') else 'unknown'),
+                          'storage': 'research_evidence' if absolute in evidence_paths else 'git',
                           **({'related_run_ids': related} if related else {}),
                           **({'retention_reason': info['retention_reason']} if info.get('retention_reason') else {})})
-    return list(refs.values()), documents
+    return [ref for path, ref in refs.items() if path in evidence_paths], documents

@@ -207,6 +207,33 @@ def test_historical_supplement_requires_complete_inventory_and_does_not_reserve_
     assert any(g['candidate_id']=='missing-definition' for g in result['period_coverage']['missing_cohorts'])
 
 
+@pytest.mark.parametrize('economic_field', [None, 'comparison_id', 'trial_id'])
+def test_source_preflight_block_does_not_prevent_first_period_freeze(tmp_path, economic_field):
+    from test_continuity import setup_case
+    from quant_research.continuity import session
+    ledger, mandate, _ = setup_case(tmp_path)
+    revise_with_period_policy(ledger, mandate, tmp_path)
+    session.prepare_session(ledger, run_id='source-first')
+    failed = tmp_path/'source-block.json'
+    write_json(failed, {'status': 'blocked', 'reason': 'missing publication timestamp', 'accounts': []})
+    session.record_delivery(ledger, item_id='source-preflight', classification='unknown',
+                            status='blocked', result_ref=reference(failed))
+    before, path, revision = session.load_session(ledger)
+    if economic_field:
+        before['deliveries'][0][economic_field] = 'existing-economic-work'
+        session._save(ledger, before, path, expected=revision)
+    _, ref, _ = fixture_plan(tmp_path, pd.Timestamp.now(tz='Asia/Shanghai').isoformat())
+    if economic_field:
+        with pytest.raises(EvidenceError, match='before economic registration'):
+            session.record_period_plan(ledger, plan_ref=ref)
+    else:
+        session.record_period_plan(ledger, plan_ref=ref)
+        after, _, _ = session.load_session(ledger)
+        assert after['deliveries'] == before['deliveries']
+        assert after['started_at'] == before['started_at']
+        assert after['period_plan_ref'] == ref
+
+
 def test_resuming_old_task_does_not_silently_rebind_new_policy(tmp_path):
     from test_continuity import setup_case
     from quant_research.continuity import session

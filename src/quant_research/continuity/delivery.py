@@ -294,11 +294,15 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
         except (EvidenceError, KeyError, ValueError, OSError) as exc:
             errors.append({'role': role, 'reason': str(exc)})
     comparisons = {}; cohorts = {}
+    conditions = {role:row['identity'] for role,row in spec['accounts'].items()}
+    if spec.get('recovery_of'):
+        from .campaign_recovery import comparison_identities
+        conditions = comparison_identities(spec, workspace or Path.cwd())
     for key,(candidate,base) in spec['pairs'].items():
         if candidate not in daily or base not in daily:
             continue
         a,b = daily[candidate],daily[base]
-        ia,ib = spec['accounts'][candidate]['identity'],spec['accounts'][base]['identity']
+        ia,ib = conditions[candidate],conditions[base]
         if 'trend54_original42_ref' in spec:
             from .trend54_original42_contract import pair_inputs
             a, b = pair_inputs(spec, key, a, b, workspace or '.')
@@ -547,7 +551,7 @@ def _progress(body, state, workspace, *, store=None):
                 except (EvidenceError,KeyError,ValueError,OSError) as exc:
                     review_errors.append(str(exc))
             if observed['backtested']: backtested.add(cid)
-            requirement_id = spec.get('trial_id') or spec['comparison_id']
+            requirement_id = spec.get('recovery_of') or spec.get('trial_id') or spec['comparison_id']
             if spec['comparison_id'] in zero_successors:
                 require(not observed['backtested'], 'zero-account predecessor acquired actual accounts')
                 while requirement_id in zero_successors:

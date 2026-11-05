@@ -2,9 +2,11 @@
 
 纯信号位于 `src/quant_research_signals`，冻结账户适配位于 `src/quant_research_signal_runtime`。当前只在 `codex/signal-cohort-requirements` 工作树；账户、费用、成交、提款、完整独立核验和研究交付沿用原工程。[多 cohort 执行层](../cohort-execution-layer.md)仍为设计，未安装生产、未切换。
 
-当前按[总需求 v1.13](../research-signal-and-cohort-execution-requirements.md)和[有限采用执行计划](composition-remediation.md)接手。[FSTA 实际入口与恢复](provider-entry.md)已有 10 定义/65 角色 exact、两个账户及恢复证据；本次另完成真实 Base（三条换股链、七项退市权益）的六表等价与完整核验。第10轮任务已启动，最新来源发现行业历史追溯修订，尚无新候选账户，中央 v36 未切换。[本次报告](../../reports/signal-formal-integration-20261105/README.md)区分工程完成与研究未完成；旧代码量/速度比例不构成全局启动条件。
+当前按[总需求 v1.16](../research-signal-and-cohort-execution-requirements.md)和[有限采用计划](composition-remediation.md)接手。中央v39已使用无tools的真实Base完成FSTA五个新候选×8cohort，584个原生账户完整N通过，所有比较尝试均有经济复盘。来源采用用户批准的留存版本可见口径，历史限制不变。整轮8小时时限未达，默认采用及扩面未授予；不是旧50优化比例重新阻止研究。当前结果与最后时钟见[工程报告](../../reports/signal-formal-integration-20261105/README.md)。
 
 [生产准备收敛](../../reports/signal-readiness-20261105/README.md)、[抽象与扩展验证](../../reports/signal-abstraction-20261102/README.md)、[收敛验证](../../reports/signal-convergence-20261101/README.md)、[五例接手](../../reports/signal-adoption-20261101/README.md)、[50 个组合策略结果](../../reports/signal-composition-20261101/README.md)及原生回执、来源失败继续保留。旧优化门失败不改判通过，也不再单独阻断所有有限采用；信号精确、账户完整 N、优化目标、实际允许范围分别记录。
+
+换股合流尾差修复及恢复已完成，65项相关测试和新代表六表exact通过；全部相关测试去重106项。02的2个成功账户按原NI回读，原失败/恢复均复盘，成功账户重放0。五项机制共35行，复用公共职责，但产品/验证总体净增1014/1127行，没有整体降幅或A/B提速证据。实际入口、当前CLI与恢复规则见[provider说明](provider-entry.md)，正式结果见[本轮报告](../../reports/research-fsta-signal-20261105/README.md)。
 
 ## 实际工作流
 
@@ -60,6 +62,7 @@ AER 例子的原始输入键为 `base/returns/observed/drought_release`；准备
 | 需求 | 已有组合及必须保留的差异 |
 | --- | --- |
 | 行业月频价格/估值因子 | `adapter.prepare_sector_market` → `preparation.sector_panels` → 具名公式 → `sector.ranked_monthly_result`；显式选择高低开收价/基本面字段，同时执行原行业冲突检查 |
+| 仅用行业价格/成交量 | `adapter.prepare_sector_prices` → `preparation.sector_price_statistics` → 具名公式 → `sector.ranked_monthly_result`；复用行业/残差/金额口径，省去未消费的财报及宏观特征计算；直接父策略用 `parent_score` 明确传入 |
 | 相邻年度财务与真实现金收益 | `adapter.prepare_fire_financials` → 财务公式 → `fire.factor_portfolio`；原年度可见性、排序、因子池和 50/35/15 配权顺序保持 |
 | 支付后持有延续 | 上述准备设 `paid=True`，使用原现金支付及送转股可用时钟 → `fire.margin_retention`；每次调用状态从空开始，形成分组状态不是账户真实持仓 |
 | 整仓 ETF 定期轮换 | `preparation.aer_panels` → `aer.whole_base_rotation`；`day_night_scores` / `return_sign_scores` 分别表达公式，共享 20 会话形成、逐日资格与全角色共同 Base 上限 |
@@ -91,7 +94,7 @@ FSTA 的 `ranked_monthly_result` 对缺失因子保留原规则：分位排名�
 
 公共入口会拒绝缺/错 SHA、漏报依赖、过期内存函数、环境不符、缺时钟/角色、输入突变及不支持能力。它是可信 Python 工程边界，不是运行恶意插件的沙箱。研究假设是否成立仍需要研究者判断。
 
-上述旧函数／金样比较适用于工程迁移。真正新机制没有旧 oracle 时，须建立公式小例、因果与边界反例，并按 lane 合同完成真实 Base／控制、账户完整核验和经济复盘；不能伪造历史金样或把迁移清单算成新研究。FSTA provider 已接原 prepare/账户/交付接口，正式 task 的版本及来源尚未迁移；进度见[接入报告](../../reports/signal-limited-adoption-20261105/README.md)。接入合格后首轮至少5个不同候选，不等待全历史重写或旧比例门全部达标，参数/控制/重试不凑数。
+上述金样比较适用于工程迁移。新机制没有旧 oracle 时，先做公式小例、因果与边界反例，再按 lane 合同完成真实 Base／控制、完整核验及经济复盘；迁移清单不算新研究。FSTA 当前正式来源/入口已迁到v39，首轮5个不同候选×8cohort已交付，见[接入报告](../../reports/signal-formal-integration-20261105/README.md)。参数、控制、cohort及重试不凑候选数。
 
 历史工程接手发现的约束如下；冻结核心留出规则只约束当次留出实验，不能当作所有新机制永不扩展核心的要求：
 

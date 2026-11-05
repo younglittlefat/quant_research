@@ -49,6 +49,7 @@
     "adapters/source_requests.py",
     "continuity/account_summary.py",
     "continuity/campaign_delivery.py",
+    "continuity/campaign_recovery.py",
     "continuity/contracts.py",
     "continuity/delivery.py",
     "continuity/execution.py",

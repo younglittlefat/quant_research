@@ -460,17 +460,12 @@ def prepare_sector_inputs(values):
     base = panels['base']
     snapshot = SimpleNamespace(table=lambda name: values[name].copy())
     features = fsta.build_features(snapshot, base)
-    raw = values['raw_daily'].copy()
     close, opening = panels['close'], panels['opening']
-    returns = close.pct_change(fill_method=None)
-    sectors = panels['sectors']
-    peers = pd.DataFrame(np.nan, index=close.index, columns=close.columns)
-    for group in ('broker', 'insurer', 'other_financial', 'bank'):
-        mean = returns.where(sectors.eq(group)).mean(axis=1)
-        peers = peers.where(~sectors.eq(group), np.broadcast_to(mean.values[:, None], peers.shape))
+    from quant_research_signals.preparation import sector_price_statistics
+    statistics = sector_price_statistics(panels, values['raw_daily'])
     return {'features': features['formation_features'], 'base': base, 'financial_targets': values['financial_targets'],
-            'close': close, 'opening': opening, 'returns': returns, 'residual': returns-peers,
-            'amount': fsta.wide(raw, 'amount').reindex_like(close)*1000,
+            'close': close, 'opening': opening, 'returns': statistics['returns'], 'residual': statistics['residual'],
+            'amount': statistics['amount'],
             'dividend': panels['dv_ttm'], 'financial': panels['financial_indicator']}
 
 
@@ -559,6 +554,13 @@ def prepare_sector_market(values, *, price_fields=('close',), basic_fields=(), s
     result = sector_panels(values, price_fields=price_fields, basic_fields=basic_fields, sources=sources)
     result['sectors'] = membership_map(values['memberships'], result['close'].index, result['close'].columns)
     return result
+
+
+def prepare_sector_prices(values):
+    """Price/volume research shares admitted panels without computing filings."""
+    from quant_research_signals.preparation import sector_price_statistics
+    panels = prepare_sector_market(values, price_fields=('close', 'opening', 'high', 'low'))
+    return {**panels, **sector_price_statistics(panels, values['raw_daily'])}
 
 
 def prepare_trend_session(values, *, symbols):

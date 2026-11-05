@@ -312,6 +312,16 @@ def prepare(request):
     """Continuity's ordinary provider entry. It never calls another provider."""
     started = time.perf_counter()
     config = dict(request['config'])
+    if config.get('match_experiment'):
+        require(config.get('role') == 'control', 'only the true Base may match the experiment source scope')
+        experiment = request.get('experiment')
+        if experiment is not None:
+            require(isinstance(experiment, dict) and experiment.get('item_id'), 'Base needs the actual experiment identity')
+            # Each finite source is definition-scoped. Select that definition's
+            # control, whose exact equality to snapshot Base is checked below.
+            # Never retain another definition's source just because targets agree.
+            config['item_id'] = experiment['item_id']
+        request = {**request, 'config': config}
     require(config.get('item_id') and config.get('role'), 'provider needs a definition and role')
     if not config.get('cohort'):
         packet = _read(config['packet_ref'], request['workspace'])
@@ -334,6 +344,8 @@ def prepare(request):
                 'formal Base is not bound to this frozen signal provider/cohort; legacy tools cannot execute')
     packet, snapshot, specs, bundles, measured = load(request, item_id=config['item_id'])
     account = SignalFSTA(snapshot, specs, bundles, packet, config)
+    if mandate.get('purpose') == 'research':
+        account.context = {'purpose': 'research'}  # native runner executes its task/history/representative guard
     targets, details = account.output(account.keys[0], config['role'])
     account.preflight(targets, details)
     measured['total_prepare_seconds'] = time.perf_counter()-started

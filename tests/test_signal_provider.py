@@ -186,6 +186,28 @@ def test_base_can_select_only_an_exact_frozen_cohort(tmp_path):
         provider_call(provider, request, tmp_path)
 
 
+def test_base_matches_only_an_existing_frozen_experiment_source_scope(tmp_path):
+    from dataclasses import replace
+    spec, view, snapshot, refs = fixture(tmp_path)
+    second = replace(spec, definition={**spec.definition, 'item_id': 'SECOND'})
+    provider = bridge.freeze([spec, second], view, snapshot_root=snapshot, scope=scope(),
+        destination=tmp_path/'frozen', source_refs=refs,
+        cohorts={'2024': {'start': '2024-01-02', 'end': '2024-12-31'}})
+    provider['config'].update(item_id='FIXTURE', role='control', match_experiment=True)
+    request = {'lane': bridge.LANE, 'execution': {'initial_cash': 100_000_000},
+        'window': {'start': '2024-01-02', 'end': '2024-12-31'},
+        'require_dependency_modules': True, 'experiment': second.definition}
+    actual = provider_call(provider, request, tmp_path)
+    assert actual['adapter'].specs[0].item_id == 'SECOND'
+    assert actual['targets'].target_weight.eq(.5).all()
+    assert provider['config']['item_id'] == 'FIXTURE'
+    with pytest.raises(ValueError, match='definition absent'):
+        provider_call(provider, {**request, 'experiment': {'item_id': 'UNKNOWN'}}, tmp_path)
+    provider['config']['role'] = 'candidate'
+    with pytest.raises(ValueError, match='only the true Base'):
+        provider_call(provider, request, tmp_path)
+
+
 def test_limited_serial_dispatch_is_frozen_and_does_not_relax_legacy_tasks(tmp_path):
     from datetime import datetime, timezone
     from quant_research.continuity.provider_binding import require_binding

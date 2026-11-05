@@ -126,6 +126,19 @@ def sector_turnover(values):
     return sector_panels(values, basic_fields=('turnover',))
 
 
+def sector_price_statistics(panels, raw):
+    """Original peer residuals and raw CNY amount, without filing/macro work."""
+    close, sectors = panels['close'], panels['sectors']
+    returns = close.pct_change(fill_method=None)
+    peers = pd.DataFrame(np.nan, index=close.index, columns=close.columns)
+    for group in ('broker', 'insurer', 'other_financial', 'bank'):
+        mean = returns.where(sectors.eq(group)).mean(axis=1)
+        peers = peers.where(~sectors.eq(group), np.broadcast_to(mean.values[:, None], peers.shape))
+    raw = raw.copy(); raw.trade_date = pd.to_datetime(raw.trade_date)
+    amount = raw.pivot(index='trade_date', columns='ts_code', values='amount').sort_index().astype(float).reindex_like(close)*1000
+    return {'returns': returns, 'peers': peers, 'residual': returns-peers, 'amount': amount}
+
+
 def annual_report_grid(reports, formation, calendar, decisions, *, paired):
     """Same-fiscal source clocks and original formation-grid lookup order."""
     from quant_research_signals.model import require

@@ -833,6 +833,13 @@ def register_campaign_comparison(ledger, *, plan_ref, workload_ref, account_root
     require(body['status'] == 'active' and body['scope'] in ('research','historical_supplement'), 'active research task required')
     require(any(row['plan_ref'] == plan_ref for row in body.get('campaigns', [])), 'campaign plan is not registered')
     spec = comparison_spec(state, plan_ref, workload_ref, account_root, ledger.workspace)
+    if spec.get('recovery_of'):
+        parent = next((row for row in body.get('comparisons', [])
+                       if row['comparison_id'] == spec['recovery_of']), None)
+        require(parent is not None and not parent.get('recovery_of') and all(
+            spec[key] == parent[key] for key in ('candidate_id','formula_key','provider_id','window',
+                'sessions','required_tables','initial_cash','pairs','candidate_accounts','base_role')),
+            'execution recovery must continue the original comparison in this task')
     from .delivery import validate_implementation_inventory
     validate_implementation_inventory(spec, body, state, ledger.workspace)
     old = next((row for row in body.get('comparisons', []) if row.get('comparison_id') == spec['comparison_id']), None)
@@ -936,8 +943,13 @@ def record_period_plan(ledger, *, plan_ref):
     previous = body.get('period_plan_ref')
     require(previous is None or previous == plan_ref, 'period plan is frozen; do not move endpoints after results')
     if previous is None:
+        # A failed source preflight is recorded before a complete calendar can
+        # be admitted. Keep that failure without treating it as an economic
+        # observation; actual campaigns, comparisons and trials still block.
         require(not body['comparisons'] and not body['campaigns'] and
-                not any(not d.get('item_id','').startswith('reference-matrix:') for d in body['deliveries']),
+                not any(not d.get('item_id','').startswith('reference-matrix:') and
+                        (d.get('status') != 'blocked' or d.get('trial_id') or d.get('comparison_id'))
+                        for d in body['deliveries']),
                 'freeze period plan before economic registration')
         require(not any(t.get('planned_at','') >= body['started_at'] and t.get('experiment')
                         for t in state['trials'].values()), 'freeze period plan before candidate trials')

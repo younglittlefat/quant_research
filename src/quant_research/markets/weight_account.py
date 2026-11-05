@@ -467,17 +467,29 @@ def execute_pending_orders(
             continue
 
         fill_quantity = order.remaining_quantity
+        reconciled_position = None
         if fill_quantity < 0 and not policy.allow_short:
             available_quantity = max(float(current_positions.get(order.symbol, 0.0)), 0.0)
             if -fill_quantity > available_quantity + policy.quantity_tolerance:
-                raise ExecutionIntegrityError(
-                    "UNDECLARED_SHORT_POSITION",
-                    "sell order exceeds the available long position",
-                    trade_date=pd.Timestamp(trade_date).strftime("%Y-%m-%d"),
-                    symbol=order.symbol,
-                    requested_sell_quantity=-float(fill_quantity),
-                    available_quantity=available_quantity,
-                )
+                # Multiple converted sells can exactly exhaust the aggregate
+                # holding while sequential subtraction loses its last bit.
+                # Reconcile against this day's opening units and cumulative
+                # fills only at the original rejection; never enlarge a
+                # tolerance, alter a frozen request, or accept a negative book.
+                previous_fills = [row['fill_quantity'] for row in ledger_rows
+                                  if row['ts_code'] == order.symbol and row['fill_quantity']]
+                remainder = float(positions.get(order.symbol, 0.0)) + math.fsum(
+                    [*previous_fills, fill_quantity])
+                if not previous_fills or not remainder >= 0.0:
+                    raise ExecutionIntegrityError(
+                        "UNDECLARED_SHORT_POSITION",
+                        "sell order exceeds the available long position",
+                        trade_date=pd.Timestamp(trade_date).strftime("%Y-%m-%d"),
+                        symbol=order.symbol,
+                        requested_sell_quantity=-float(fill_quantity),
+                        available_quantity=available_quantity,
+                    )
+                reconciled_position = remainder
         if fill_quantity > 0:
             affordable = max(current_cash, 0.0) / (
                 quote.execution_price * (1.0 + policy.cost_rate)
@@ -509,7 +521,10 @@ def execute_pending_orders(
                 cost = abs(fill_notional) * policy.cost_rate
                 if fill_notional + cost <= current_cash:
                     break
-        current_positions[order.symbol] += fill_quantity
+        if reconciled_position is None:
+            current_positions[order.symbol] += fill_quantity
+        else:
+            current_positions[order.symbol] = reconciled_position
         if abs(current_positions[order.symbol]) <= policy.quantity_tolerance:
             current_positions.pop(order.symbol, None)
         current_cash -= fill_notional + cost

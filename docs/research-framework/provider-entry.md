@@ -1,12 +1,12 @@
 # FSTA 冻结信号入口
 
-2026-11-05；本页对应 `quant_research_signal_runtime`。先读[框架 README](README.md)。本入口及真实 Base 已在当前 worktree 实测；正式第10轮任务已启动但无新候选账户，中央 v36 尚未采用新入口。[早期接入](../../reports/signal-limited-adoption-20261105/README.md)与[本次进展](../../reports/signal-formal-integration-20261105/README.md)分别留史。
+2026-11-06；本页对应 `quant_research_signal_runtime`。先读[框架 README](README.md)。中央v39已接入本入口及真实Base，第10轮五候选×8cohort已完成比较和复盘，整轮时限未达、尚未扩面。[早期接入](../../reports/signal-limited-adoption-20261105/README.md)与[本次进展](../../reports/signal-formal-integration-20261105/README.md)分别留史。
 
 ## 职责与已验证范围
 
 `quant_research_signals` 只生成信号；`quant_research_signal_runtime.provider` 负责冻结/读取和现有 FSTA 账户适配；`quant_research.continuity` 继续管理任务、账户身份、恢复和交付。没有新账本、服务、调度器或账户引擎。
 
-当前只验证 FSTA 的非负权重、原调整连续单位模型、1 亿元、串行执行及冻结 cohort。10 个 FSTA08/09 定义共用一个入口。本次另验证真实 Base 的三条换股链、七项退市权益、截至2026-09-30的连续账户及2025独立现金账户；新来源、原始股数、其他年度范围仍须各自准入。工程回执不能扩权。
+当前范围为FSTA非负权重、原调整连续单位、1亿元、串行及冻结cohort。10个FSTA08/09迁移定义及真实Base保留原金样；当前Source准入限FSTA08-01与FSTA10五项、2020至2026-11-05的全程及逐年独立现金账户，含五换股链、七权益及两项现金权利。新来源、原始股数或超出截止期仍须各自准入。
 
 ## 冻结一个候选批次
 
@@ -35,11 +35,15 @@ provider['config'].update(item_id=candidate_id, role='candidate', cohort=cohort_
 
 `cohorts` 为名称到 `{start, end}` 的映射，首尾须在准入交易日历中。每个账户独立现金起账，特征仍可使用起账前已可得的预热数据。实施声明在目标生成前按原生形成日历冻结。必需资产列表可以为空，但研究合同须说明为何没有固定必需载体；不能为绕过参与检查删资产。
 
+当前研究沿用公共 `period_coverage.POLICY`：2020～冻结截止年的每年独立现金账户，加一个2020起的连续账户；另从原账计算逐年切片、按月滚动12/36个月及事前冻结的阶段分析。切片继承持仓，不能冒充新起账。本轮2026只有1月5日至11月5日；三个阶段为2020～2022、2023～2024、2025～截止日。FSTA另保留2023至截止日和最近两年比较；旧资格条件的2017～2019缺失仍明列，不能填零或称完整晋级通过。每个候选、Base及必要控制必须使用同一周期清单；账户身份、实际日历和经济复盘都要核对，不能仅检查计划里有八个名称。
+
 请求给 `lane/execution/window`，配置给 `item_id/role/packet_ref`；`cohort` 可显式给出或由请求窗口唯一匹配，零个/多个匹配均拒绝。角色复用同一 provider。冻结目录不可覆盖；新身份不替换旧任务原件。
 
 `market_ref` 使用 `signal_fsta_market_v1`，声明完整 `preparation_window`、board 原件/行情、换股来源和各 cohort 的 `window/locked_source_ref`（多定义用 `locked_source_refs`）。先准备完整原始市场面板，再截 cohort；保留行身份和因果估值。每个有限来源仍执行原 FSTA 准入，不能把年度净值缩放成独立账户。
 
-新增估值来源不再靠给代码追加 SHA 白名单：调度合同的 `valuation_policy_refs[item_id]` 显式绑定有限政策，校验已准入祖先、原单位/现金权益/持有人假设、全部旧原始报价和对应审查证据。候选 config 不能自批来源。未提供该字段时沿原有限白名单规则。本次只实现并验证此机制，没有批准当前新来源；七项报价旧历史一致也不等于全部公告审查完成。
+新增估值来源由调度合同的 `valuation_policy_refs[item_id]` 绑定有限政策，核祖先、原单位/现金权益/持有人假设、全部旧报价和审查证据；候选config不能自批。当前Source已准入，仍保留历史可见性、陈旧报价及公告覆盖限制。行业修订遵用户批准的留存版本可见口径；默认无版本输入仍拒绝追溯变化，不能借可选参数自行改变历史Base。
+
+provider及packet引用用 `provider.reference(path)`，包括 `bytes`；普通task的 `session.reference`只有path/SHA，不能直接充作该接口的完整引用。`SignalBundle`角色输出在`targets`，不是`weights`。这两个边界已有本轮失败记录，不再用临时脚本猜字段。
 
 ## 已实跑的 worktree 命令
 
@@ -51,17 +55,37 @@ $env:PYTHONUTF8 = '1'
 $env:PYTHONDONTWRITEBYTECODE = '1'
 $env:PYTHONHASHSEED = '0'
 $taskPython = 'D:/miniconda3/envs/backtesting/python.exe'
-$evidenceRoot = '\\FNOS\backtesting_archive\quant_research\tests\signal-limited-adoption-20261105'
+$evidenceRoot = '\\FNOS\backtesting_archive\quant_research\tests\signal-limited-adoption-20261105\formal-integration\execution-recovery'
+$formalRoot = '\\FNOS\backtesting_archive\quant_research\research\research-fsta-signal-20261105'
 & $taskPython -B -m quant_research_signal_runtime `
-  --provider (Join-Path $evidenceRoot 'provider-ceca3554b2fa.json') `
-  --request (Join-Path $evidenceRoot 'request.json') `
+  --provider (Join-Path $formalRoot 'provider-execution-recovery.json') `
+  --request (Join-Path $evidenceRoot 'representative-request.json') `
   --workspace . `
   --output (Join-Path $evidenceRoot 'cli-agent-check.json')
 ```
 
-原实跑输出为 `cli-root-fixed.json`；上例使用新输出名，存在时会拒绝覆盖。此命令通过与研究相同的 `continuity.execution.prepare` 核真实模块、冻结依赖、目标和实施声明；不创建研究任务、不回放账户、不写 PUBLIC。它拒绝其他 checkout、NAS 生产根/本地根和已有输出。没有 `skip-check` 或手填通过证书入口。
+上例使用新输出名，存在时会拒绝覆盖。工程描述符及请求与当前v39金融代码一致；正式描述符`provider-execution-admitted.json`在同一packet上保留真实Base登记元数据。此命令通过与研究相同的 `continuity.execution.prepare` 核真实模块、冻结依赖、目标和实施声明；不创建研究任务、不回放账户、不写 PUBLIC。它拒绝其他 checkout、NAS生产输出根/本地输出根和已有输出。没有 `skip-check` 或手填通过证书入口。早期`cli-root-fixed.json`只证明其冻结旧版本，不能直接用当前源码重跑旧包。
 
-正式研究继续用原 task/continue、登记、账户和交付。新增 opt-in `efficiency_policy.execution_mode=signal_limited_serial_v1` 仅允许冻结预算内的 FSTA 普通研究原生14角色 campaign；不适用于旧补录任务。普通三情景 trial 的 run 仍要求 pool。本次尚无当前版本的完整正式派发回执，不能照抄 `purpose=engineering_fixture` 作为研究许可，也不能仅设置开关就宣布接入完成。
+正式研究沿原task/continue、登记、账户和交付。`efficiency_policy.execution_mode=signal_limited_serial_v1`仅用于有限范围的FSTA原生14角色campaign及适用父策略；旧补录和普通三情景trial仍走原pool。当前v39已实际派发；`engineering_fixture`不构成研究许可。
+
+真实Base配置为`role='control', match_experiment=True`，按实际候选选择对应有限Source，仍逐定义核控制目标与真实Base exact。候选配置必须去掉`match_experiment`。同一cohort的Base只有在源、目标、回执、费用、时点等实际账户身份相同后才能别名复用。
+
+```python
+from quant_research.continuity.execution import prepare
+from quant_research.continuity.session import session_scope
+from quant_research.runner import run_campaign
+
+# 原task已continue，period plan、来源、代表验证和真实Base已登记。
+# request带实际mandate/experiment/window/constraints/execution/runtime；
+# candidate_provider为同一冻结packet的候选配置，feasibility来自实际来源探针。
+with session_scope(ledger):
+    prepared = prepare(candidate_provider, request, workspace, role='candidate')
+    run_campaign(prepared['adapter'], cohort_output,
+                 feasibility=feasibility, account_cache=task_account_cache)
+# 原session.economic_review + record_deliveries完成复盘；task-progress核完整分母。
+```
+
+原生runner会执行task/历史/代表验证、真实Base、完整N和交付门。上例不设置私有`_ledger`来绕过门，也不另建时钟。当前任务冻结编排为NAS正式根的`dispatch_candidate.py`，配`provider-execution-admitted.json`；原`run_candidate.py`及失败尝试保留。先核同根progress/result与中央task，完成账户不重算。普通派发须给`--attempt`、`--provider`，恢复才增加`--recovery-ref`；不能用旧v37包搭配新内核。
 
 ## 账户与恢复
 
@@ -70,6 +94,8 @@ $evidenceRoot = '\\FNOS\backtesting_archive\quant_research\tests\signal-limited-
 短年度账户沿用原完整历史来源支持，单列自身支持情况；本次 2025 年 11 个形成日不足独立来源资格，只证明独立起账及账表正确，不冒充新来源/PIT/OOS 证据。
 
 中断后沿原 `validate_delivery` 或研究 continue 机制接尾部，先核成功账户再复用。已完成代表回执重复调用不准备、不回放。报告保留原 manifest 的引擎附加审计，同时以当前复核字段为准；当前失败不能被旧 passed 覆盖。不要删除原账户、覆盖冻结报告、换 run_id 或重跑 NAV 来消除恢复错误。
+
+金融内核修复后，不能把旧成功账户改标为新版本。当前换股合并卖出尾差修复由 `continuity/campaign_recovery.py` 限定原/新内核SHA、原失败、完全相同的研究定义/来源/资金/角色及已保存manifest；公共 `run_campaign(..., execution_recovery_ref=proof_ref)` 在独立恢复目录登记新计划，保留成功账户的原NI和字节，仅缺失账户使用新身份。原失败与恢复比较关联同一要求，两个尝试都须复盘。该入口仅支持这一已验证的修复对，不是任意跨版本复用开关；普通新研究无需此参数。正反例见 `tests/test_campaign_execution_recovery.py`，正式采用状态以本轮报告为准。
 
 优先读取公开 `prepare` 返回的完整依赖回执。直接核依赖时，`provider_dependencies` 必须进入并正常退出 `with` 后才读取回执；只创建context manager没有执行检查，在块内取长度也尚未得到最终计数。
 
@@ -91,4 +117,6 @@ $evidenceRoot = '\\FNOS\backtesting_archive\quant_research\tests\signal-limited-
 | membership source changed | 保留旧版本；先明确修订何时可见及 Base 口径，不追溯改写历史，不忽略修订冒充最新来源 |
 | 账户完成、报告或归档失败 | 复用原账户修交付尾部；本次恢复回放增量为 0 |
 
-恢复使用 `research continue --lane financial_sector_tactical_allocation --run-id research-fsta-signal-20261105`，先核最新中央状态。当前待决为两只股票的行业历史修订可见口径；决定后补当前 Source、受影响市场/完整核验、中央版本与实际入口，再冻结至少5候选并交付全复盘。无需全历史重写、P3服务或重跑未受影响的75定义。
+先查中央任务状态。未完成时使用 `research continue --lane financial_sector_tactical_allocation --run-id research-fsta-signal-20261105`，保留原开始时间与成功账户；已结案则从原closeout接续历史，按新授权创建下一task，不能重开本轮时钟。新候选/截止期须冻结自己的定义、Source、周期和provider，旧包不是无限范围许可。工程4小时超时保留；正式8小时按原整轮计时判定。未受影响的75定义不重跑。
+
+结案的普通需求/README只登记用途、状态、SHA和Git保留理由，不自动归档其正文；实际作为冻结输入显式传入的文档，以及本任务经济复盘等研究报告仍随证据归档。该边界由`continuity.documents.collect_documents`及定向用例约束。

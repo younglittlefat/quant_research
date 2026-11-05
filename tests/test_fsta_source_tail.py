@@ -1,7 +1,9 @@
 import pandas as pd
 import pytest
 
-from quant_research.adapters.fsta_source_tail import extend_prices, extend_monthly_base, require_unchanged_memberships
+from quant_research.adapters.fsta_source_tail import (
+    extend_prices, extend_monthly_base, require_unchanged_memberships, membership_versions,
+)
 
 
 def inputs():
@@ -74,3 +76,48 @@ def test_vendor_retroactive_membership_is_not_silently_applied_or_ignored():
     current['out_date'] = pd.Timestamp('2026-06-30')
     with pytest.raises(Exception, match='review PIT/Base'):
         require_unchanged_memberships(tables['memberships'], current)
+
+
+def test_observed_membership_revision_is_prospective_and_future_append_is_causal():
+    tables, api, days, life = inputs()
+    new, _ = extend_prices(tables, api, days, life)
+    old = tables['memberships']
+    tables['memberships'] = pd.concat([old, old.assign(ts_code='B')], ignore_index=True)
+    current = tables['memberships'].copy()
+    current.loc[current.ts_code.eq('A'), 'out_date'] = pd.Timestamp('2026-06-30')
+    calendar = pd.to_datetime(['2026-09-30', '2026-10-30', '2026-11-30', '2026-12-01'])
+    raw = pd.concat([new['raw_daily'], new['raw_daily'].assign(ts_code='B'),
+                     new['raw_daily'].iloc[[0]].assign(trade_date=calendar[2]),
+                     new['raw_daily'].iloc[[0]].assign(trade_date=calendar[2], ts_code='B')])
+    vintage = {'retrieved_at': '2026-10-30T15:59:01+00:00', 'memberships': current}
+    result = extend_monthly_base(tables, raw, calendar, current_memberships=current,
+                                 membership_vintages=[vintage])['base_targets']
+    pd.testing.assert_frame_equal(result.iloc[:1], tables['base_targets'])
+    assert set(result.loc[result.formation_date.eq(calendar[1]), 'ts_code']) == {'A', 'B'}
+    assert result.loc[result.formation_date.eq(calendar[2]), 'ts_code'].tolist() == ['B']
+    future = tables['memberships'].copy()
+    later = extend_monthly_base(tables, raw, calendar, current_memberships=future,
+        membership_vintages=[vintage, {'retrieved_at': '2026-12-01T08:00:00+00:00',
+                                      'memberships': future}])['base_targets']
+    pd.testing.assert_frame_equal(result, later)
+
+
+@pytest.mark.parametrize('times', [
+    ['2026-11-05'], ['2026-11-05T08:00:00Z', '2026-11-05T08:00:00Z'],
+    ['2026-11-05T08:00:00Z', '2026-11-04T08:00:00Z'],
+])
+def test_observed_membership_rejects_ambiguous_or_unordered_times(times):
+    tables, _, _, _ = inputs()
+    members = tables['memberships']
+    with pytest.raises(Exception, match='timezone|strictly increasing'):
+        membership_versions(members, members,
+            [{'retrieved_at': value, 'memberships': members} for value in times])
+
+
+def test_observed_membership_requires_the_actual_current_capture():
+    tables, _, _, _ = inputs()
+    members = tables['memberships']
+    current = members.assign(out_date=pd.Timestamp('2026-06-30'))
+    with pytest.raises(Exception, match='review PIT/Base'):
+        membership_versions(members, current,
+            [{'retrieved_at': '2026-11-05T08:00:00Z', 'memberships': members}])

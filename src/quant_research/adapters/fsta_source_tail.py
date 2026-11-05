@@ -139,13 +139,44 @@ def require_unchanged_memberships(original, current):
             'membership source changed; preserve originals and review PIT/Base before extension')
 
 
-def extend_monthly_base(tables, raw, calendar, *, current_memberships):
+def membership_versions(original, current, vintages):
+    """Validate retained versions without inventing historical publication dates.
+
+    The original snapshot keeps its original limitations. Each later full
+    financial-universe capture becomes visible only at its aware retrieval time.
+    Permission and the raw capture references belong to the caller's Source
+    admission; passing a table here does not grant financial admission.
+    """
+    if vintages is None:
+        require_unchanged_memberships(original, current)
+        return []
+    require(bool(vintages), 'observed membership versions must not be empty')
+    versions = []
+    for vintage in vintages:
+        instant = pd.Timestamp(vintage['retrieved_at'])
+        require(pd.notna(instant) and instant.tzinfo is not None,
+                'membership retrieval time must include a timezone')
+        instant = instant.tz_convert('UTC')
+        require(not versions or instant > versions[-1][0],
+                'membership versions must have strictly increasing retrieval times')
+        members = vintage['memberships'].copy()
+        require({'ts_code', 'in_date', 'out_date', 'subindustry'} <= set(members),
+                'observed membership version is incomplete')
+        for column in ('in_date', 'out_date'):
+            members[column] = pd.to_datetime(members[column], errors='raise')
+        require(members.in_date.notna().all(), 'membership entry date is absent')
+        versions.append((instant, members))
+    require_unchanged_memberships(versions[-1][1], current)
+    return versions
+
+
+def extend_monthly_base(tables, raw, calendar, *, current_memberships, membership_vintages=None):
     """Append true month ends using original membership and observed quote rules.
 
     Suspension/valuation carry marks never create formation eligibility. These
     are the unchanged Base and financial-universe control, not new candidates.
     """
-    require_unchanged_memberships(tables['memberships'], current_memberships)
+    versions = membership_versions(tables['memberships'], current_memberships, membership_vintages)
     calendar = pd.DatetimeIndex(calendar).sort_values()
     monthends = pd.Series(calendar, index=calendar).groupby(calendar.to_period('M')).max()
     # The latest incomplete month is not a new formation. Its signals would not
@@ -164,8 +195,16 @@ def extend_monthly_base(tables, raw, calendar, *, current_memberships):
         # Fill that formation when later sessions arrive; the price boundary
         # alone must not make it disappear from every subsequent snapshot.
         for day in monthends.loc[monthends > original.formation_date.max()]:
-            active = members.loc[members.in_date.le(day) & (members.out_date.isna() | members.out_date.ge(day))
-                                 & members.subindustry.isin(categories)].copy()
+            # Preserve the FSTA definition's 23:59 Shanghai formation clock.
+            # Publication/retrieval after that instant affects later decisions.
+            cutoff = day.tz_localize('Asia/Shanghai') + pd.Timedelta(hours=23, minutes=59)
+            visible = members
+            for instant, version in versions:
+                if instant > cutoff:
+                    break
+                visible = version
+            active = visible.loc[visible.in_date.le(day) & (visible.out_date.isna() | visible.out_date.ge(day))
+                                  & visible.subindustry.isin(categories)].copy()
             require(not active.groupby('ts_code').subindustry.nunique().gt(1).any(), 'conflicting membership')
             active = active.sort_values('in_date').drop_duplicates('ts_code', keep='last')
             active = active.loc[active.ts_code.isin(available.loc[available.trade_date.eq(day), 'ts_code'])].copy()

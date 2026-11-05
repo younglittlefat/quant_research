@@ -60,7 +60,7 @@ def verify_contract(state, plan):
     return mandate
 
 
-def prepare_base(ledger, adapter, plan, experiment, native_accounts):
+def prepare_base(ledger, adapter, plan, experiment, native_accounts, *, current_native_accounts=None):
     """Prove an existing control equals Base, or prepare Base's own native books."""
     from ..runner import account_identity
     mandate = verify_contract(ledger.status()['state'], plan)
@@ -86,7 +86,7 @@ def prepare_base(ledger, adapter, plan, experiment, native_accounts):
         # Targets, receipts, decisions, stateful sessions, capital, fees and
         # timing must all match. A role label alone never proves equivalence.
         comparable = {k:v for k,v in identity.items() if k != 'computation_files'}
-        alias = next((key for key,row in native_accounts.items()
+        alias = next((key for key,row in (current_native_accounts or native_accounts).items()
                       if {k:v for k,v in row['identity'].items() if k != 'computation_files'} == comparable), None)
         if alias is not None:
             accounts[name] = native_accounts[alias]
@@ -109,6 +109,11 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
     item = next((e for e in plan['experiments'] if e['item_id'] == workload['item_id']), None)
     require(item is not None and workload['plan_id'] == canonical_hash(plan), 'campaign workload belongs to another plan')
     jobs = plan['account_jobs']; native = workload['native_accounts']; bases = workload['base_accounts']
+    recovery_of = None
+    if plan.get('execution_recovery_ref'):
+        from .campaign_recovery import validate_inventory
+        recovery_of = validate_inventory(plan['execution_recovery_ref'], plan, workload, workspace, state)
+    current_native = workload['current_native_accounts'] if recovery_of else native
     require(set(native) == {row[0] for row in jobs}, 'campaign native roles differ from frozen account jobs')
     candidate_roles = [role for role,target,*_ in jobs if target == 'candidate']
     require(set(bases) == {'base:'+role for role in candidate_roles}, 'campaign lacks actual Base scenarios')
@@ -118,8 +123,9 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
         require(identity['sources'] == plan['source_identities'] and identity['initial_cash'] == plan['initial_cash'] and
                 (identity['cost'], identity['delay'], identity['withdrawal']) == (cost,delay,withdrawal),
                 'campaign native execution differs from frozen job', role=role)
-        require(identity['computation_files'] == workload['computation_files'] and
-                all(plan['code_files'].get(k) == v for k,v in identity['computation_files'].items()),
+        current_identity = current_native[role]['identity']
+        require(current_identity['computation_files'] == workload['computation_files'] and
+                all(plan['code_files'].get(k) == v for k,v in current_identity['computation_files'].items()),
                 'campaign native computation differs from frozen source')
     pairs = {}
     for role,target,cost,delay,withdrawal in jobs:
@@ -137,7 +143,7 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
                 'campaign Base provider differs from central contract')
         if alias:
             require(row == native.get(alias['native_role']) and
-                    {k:v for k,v in identity.items() if k != 'computation_files'} ==
+                    {k:v for k,v in current_native[alias['native_role']]['identity'].items() if k != 'computation_files'} ==
                     {k:v for k,v in prepared_identity.items() if k != 'computation_files'},
                     'campaign control equivalence to Base was not demonstrated')
         require(all(identity.get(k) == native[role]['identity'].get(k)
@@ -147,6 +153,7 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
         pairs[name] = [role, name]
     binding = plan['delivery_contract']; plan_id = canonical_hash(plan)
     return {'kind': 'campaign', 'comparison_id': 'campaign:'+plan_id+':'+item['item_id'],
+            **({'recovery_of':recovery_of} if recovery_of else {}),
             'mandate_sha256': binding['mandate_sha256'],
             'campaign_id': plan_id, 'item_id': item['item_id'], 'plan_ref': plan_ref, 'workload_ref': workload_ref,
             'candidate_id': candidate_identity(item), 'formula_key': item['formula_key'], 'name': item['mechanism'],
