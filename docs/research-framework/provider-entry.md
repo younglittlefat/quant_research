@@ -6,7 +6,7 @@
 
 `quant_research_signals` 只生成信号；`quant_research_signal_runtime.provider` 负责冻结/读取和现有 FSTA 账户适配；`quant_research.continuity` 继续管理任务、账户身份、恢复和交付。没有新账本、服务、调度器或账户引擎。
 
-当前只验证 FSTA 的非负权重、原调整连续单位模型、1 亿元、串行执行及冻结 cohort。10 个 FSTA08/09 定义共用一个入口。本次另验证真实 Base 的三条换股链、七项退市权益及截至2026-09-30的连续账户；新来源、原始股数、其他年度范围仍须各自准入。工程回执不能扩权。
+当前只验证 FSTA 的非负权重、原调整连续单位模型、1 亿元、串行执行及冻结 cohort。10 个 FSTA08/09 定义共用一个入口。本次另验证真实 Base 的三条换股链、七项退市权益、截至2026-09-30的连续账户及2025独立现金账户；新来源、原始股数、其他年度范围仍须各自准入。工程回执不能扩权。
 
 ## 冻结一个候选批次
 
@@ -73,7 +73,9 @@ $evidenceRoot = '\\FNOS\backtesting_archive\quant_research\tests\signal-limited-
 
 优先读取公开 `prepare` 返回的完整依赖回执。直接核依赖时，`provider_dependencies` 必须进入并正常退出 `with` 后才读取回执；只创建context manager没有执行检查，在块内取长度也尚未得到最终计数。
 
-工程 harness 是 `tests/engineering/signal_provider_integration.py`，支持原 `freeze/validate/representative/annual` 及真实 Base 的 `freeze_base/validate_base/representative_base/audit_base`。最后一项读取原保存账户，以当前代码核6角色载荷和完整 N，回放为0；它不是新的七步代表回执。输入/结果见本次报告；`--attempt` 不覆盖失败。不要为演示重算成功账户。旧依赖 old→new→old 另有实际加载测试。
+工程 harness 是 `tests/engineering/signal_provider_integration.py`，支持原 `freeze/validate/representative/annual` 及真实 Base 的 `freeze_base/validate_base/representative_base/audit_base`；原2025现金起账用 `freeze_annual_base/audit_annual_base`。两个audit入口读取原保存账户，核6角色、目标/执行/估值身份和完整N，回放为0，不是新七步代表回执。冻结版本也绑定market引用与cohort，避免不同输入撞到同一目录。`--attempt`不覆盖失败；不要为演示重算成功账户。旧依赖old→new→old另有实际加载测试。
+
+原2025来源包装已按原SHA `8d515652…` 和10607字节恢复，原引用可从NAS解析。恢复保留日期、路径字面量、引用字段顺序及CRLF；仅语义相似不能冒称原件。行政配置曾把嵌套引用排序，不能直接拿其字段顺序重新序列化。该恢复不扩大原有限定义/cohort许可；同一Base多个角色引用同一manifest时按内容身份去重，不能当作多个账户。
 
 研究启动若仅写出 `history.json/timing.jsonl` 后失败，可在原 task 的 `--input` 中指定 `recover_start: true` 并给原 `--run-id`。入口核原历史、时钟及中央尚无该任务；保留首个时间。中央已有任务必须 continue；其他半完成状态拒绝猜测恢复。第10轮实际按此规则恢复，未重置时钟。
 

@@ -202,7 +202,7 @@ def annual(root, provider_path):
             'prepare': prepared['signal_preparation']}
 
 
-def freeze_base(root):
+def freeze_base(root, *, cohort='continuous'):
     """Migrate the admitted real Base inputs; historical engineering only."""
     original = json.loads((root/'original_config_ref.json').read_bytes())
     snapshot = Snapshot(Path(original['snapshot_root'])/'fsta')
@@ -220,31 +220,40 @@ def freeze_base(root):
     scope.update(max_rows=continuation['max_input_rows'], max_sessions=continuation['max_sessions'],
                  budget_basis=continuation['reason'], task_seconds=continuation['formal_task_budget_seconds'])
     from quant_research_signal_runtime import market
-    version = canonical_hash({'entry': file_hash(bridge.__file__), 'market': file_hash(market.__file__),
-                              'runtime': runtime_identity()})[:12]
     market_ref = bridge.reference(root/'market-v2.json')
+    market_body = json.loads(verify_ref(market_ref, ROOT).read_bytes())
+    window = market_body['cohorts'][cohort]['window']
+    version = canonical_hash({'entry': file_hash(bridge.__file__), 'market': file_hash(market.__file__),
+        'runtime': runtime_identity(), 'market_ref': market_ref, 'cohort': cohort})[:12]
     provider = bridge.freeze([spec], view, snapshot_root=snapshot.root, scope=scope,
         destination=root/'providers'/version, source_refs=[original['target_catalog_ref'], market_ref],
-        cohorts={'continuous': {'start': '2020-01-02', 'end': '2026-09-30'}}, market_ref=market_ref)
-    provider['config'].update(item_id='FSTA08-01', role='control')
+        cohorts={cohort: window}, market_ref=market_ref)
+    provider['config'].update(item_id='FSTA08-01', role='control', cohort=cohort)
     version_body = json.loads((root/'fsta-current-version.json').read_bytes())
     mandate = version_body['mandate']
     request = {'lane': bridge.LANE, 'execution': mandate['execution'], 'constraints': mandate['constraints'],
-        'window': {'start': '2020-01-02', 'end': '2026-09-30'}, 'implementation_checks': True,
+        'window': window, 'implementation_checks': True,
         'require_dependency_modules': True, 'mandate': {'purpose': 'engineering_fixture'}}
     descriptor = root/('base-provider-'+version+'.json')
     write_json(descriptor, provider)
-    if (root/'base-request.json').exists():
-        assert json.loads((root/'base-request.json').read_bytes()) == request
+    request_path = root/('base-request.json' if cohort == 'continuous' else 'base-request-'+cohort+'.json')
+    if request_path.exists():
+        assert json.loads(request_path.read_bytes()) == request
     else:
-        write_json(root/'base-request.json', request)
+        write_json(request_path, request)
     return {'provider': bridge.reference(descriptor), 'cohort': request['window'],
             'definitions': 1, 'purpose': 'existing Base migration, no new research'}
 
 
-def validate_base(root, provider_path, *, audit_saved=False):
+def freeze_annual_base(root):
+    return freeze_base(root, cohort='cash_start_2025')
+
+
+def validate_base(root, provider_path, *, audit_saved=False, reference_account=None):
     provider = json.loads(provider_path.read_bytes())
-    request = json.loads((root/'base-request.json').read_bytes())
+    cohort = provider['config'].get('cohort', 'continuous')
+    request_path = root/('base-request.json' if cohort == 'continuous' else 'base-request-'+cohort+'.json')
+    request = json.loads(request_path.read_bytes())
     guard = Guard(provider); guard.install()
     result = prepare(provider, request, ROOT, role='base')
     account = result['adapter']
@@ -267,8 +276,11 @@ def validate_base(root, provider_path, *, audit_saved=False):
         # The original successful Base remains the oracle. Recheck its saved
         # books with the current auditor; never replay it to manufacture a new
         # performance sample or a current seven-step representative receipt.
-        old = json.loads((root/'continuous-actual-closeout.json').read_bytes())
-        original = json.loads(verify_ref(old['result_ref'], ROOT).read_bytes())['accounts']['control']
+        if reference_account is None:
+            old = json.loads((root/'continuous-actual-closeout.json').read_bytes())
+            original = json.loads(verify_ref(old['result_ref'], ROOT).read_bytes())['accounts']['control']
+        else:
+            original = reference_account
         prior = root/'old-base-account'
         tables, manifest = RunStore(prior).load_account(original['account_id'], original['identity'], required=True)
         directory = prior/'accounts'/original['account_id']
@@ -276,10 +288,13 @@ def validate_base(root, provider_path, *, audit_saved=False):
         def reject_replay(*args, **kwargs):
             raise AssertionError('saved Base verification must not replay')
         account.replay = reject_replay
+        from quant_research.runner import frame_identity
+        assert frame_identity(result['targets']) == original['identity']['targets']
+        assert frame_identity(account.prices) == original['identity']['sources']['execution_panel']
+        assert frame_identity(account.valuation_prices) == original['identity']['sources']['valuation_panel']
         audited = account.audit(tables, result['targets'], cost=1.)
         assert audited['status'] == 'passed'
         assert before == {p.name: file_hash(p) for p in directory.iterdir() if p.is_file()}
-        from quant_research.runner import frame_identity
         saved_audit = {'account_id': original['account_id'], 'tables': sorted(tables),
             'audit': audited, 'saved_bytes_unchanged': True, 'replays': 0,
             'current_execution_frame': frame_identity(account.prices),
@@ -295,14 +310,7 @@ def audit_base(root, provider_path):
     return validate_base(root, provider_path, audit_saved=True)
 
 
-def representative_base(root, provider_path):
-    provider = json.loads(provider_path.read_bytes())
-    request = json.loads((root/'base-request.json').read_bytes())
-    old = json.loads((root/'continuous-actual-closeout.json').read_bytes())
-    result = json.loads(verify_ref(old['result_ref'], ROOT).read_bytes())
-    account = result['accounts']['control']
-    assert account['identity'] == old['spec']['accounts']['control']['identity']
-    store = CentralStore()
+def restore_base_reference(root, account, store):
     prior = root/'old-base-account'
     directory = prior/'accounts'/account['account_id']; directory.mkdir(parents=True, exist_ok=True)
     with store.batch_connections():
@@ -315,6 +323,36 @@ def representative_base(root, provider_path):
             if not target.exists(): shutil.copyfile(paths[row['sha256']], target)
             assert file_hash(target) == row['sha256']
         if not (directory/'manifest.json').exists(): shutil.copyfile(manifest_path, directory/'manifest.json')
+    return prior
+
+
+def audit_annual_base(root, provider_path):
+    comparison = json.loads((root/'old-2025-comparison.json').read_bytes())
+    account = dict(comparison['accounts']['control'])
+    review = json.loads((root/'old-2025-economic-review.json').read_bytes())
+    manifests = {ref['sha256'] for ref in review['account_refs']
+                 if Path(ref['path']).name == 'manifest.json' and Path(ref['path']).parent.name == account['account_id']}
+    assert len(manifests) == 1
+    account['manifest_sha256'] = next(iter(manifests))
+    prior = restore_base_reference(root, account, CentralStore())
+    result = validate_base(root, provider_path, audit_saved=True, reference_account=account)
+    tables, _ = RunStore(prior).load_account(account['account_id'], account['identity'], required=True)
+    first = tables['daily_equity'].iloc[0]
+    assert first.nav == first.cash_weight == 1. and account['identity']['initial_cash'] == 100_000_000
+    assert not tables['holdings'].trade_date.eq(first.trade_date).any()
+    result['independent_cash_start'] = {'cash_cny': 100_000_000, 'nav': 1., 'holdings': 0}
+    return result
+
+
+def representative_base(root, provider_path):
+    provider = json.loads(provider_path.read_bytes())
+    request = json.loads((root/'base-request.json').read_bytes())
+    old = json.loads((root/'continuous-actual-closeout.json').read_bytes())
+    result = json.loads(verify_ref(old['result_ref'], ROOT).read_bytes())
+    account = result['accounts']['control']
+    assert account['identity'] == old['spec']['accounts']['control']['identity']
+    store = CentralStore()
+    prior = restore_base_reference(root, account, store)
     guard = Guard(provider); guard.install()
     counts = {'prepare': 0}
     def build():
@@ -333,7 +371,7 @@ def representative_base(root, provider_path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('freeze', 'validate', 'representative', 'annual', 'freeze_base', 'validate_base', 'representative_base', 'audit_base'))
+    parser.add_argument('action', choices=('freeze', 'validate', 'representative', 'annual', 'freeze_base', 'freeze_annual_base', 'validate_base', 'representative_base', 'audit_base', 'audit_annual_base'))
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--attempt', required=True)
     parser.add_argument('--provider', type=Path)
@@ -348,10 +386,11 @@ def main():
             finished.wait(.1)
     thread = threading.Thread(target=sample, daemon=True); thread.start()
     wall, cpu = time.perf_counter(), time.process_time()
-    result = {'status': 'failed', 'action': args.action, 'attempt': args.attempt}
+    result = {'status': 'failed', 'action': args.action, 'attempt': args.attempt,
+              'harness_ref': bridge.reference(__file__)}
     try:
         with read_evidence_operation():
-            result.update(globals()[args.action](args.root) if args.action in ('freeze', 'freeze_base') else
+            result.update(globals()[args.action](args.root) if args.action in ('freeze', 'freeze_base', 'freeze_annual_base') else
                           globals()[args.action](args.root, args.provider or args.root/'provider.json'))
         result['status'] = 'passed'
     except Exception:

@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | 中央版本差异 | 对照旧冻结 runtime，定位原6处编排/检查差异；本轮金融来源适配和独立核验纳入身份 | 中央版本迁移、当前版本正式派发入口验收 |
 | 真实 Base | 原资金/控制目标；三条换股链、七项退市权益；2020-01-02至2026-09-30六表exact，全链通过 | 新截止期及各年度的完整来源绑定；不能用旧回执冒充新范围 |
-| 当前来源 | 采到2026-11-05完整行情尾部、当前成员与生命周期、七项完整原始报价及新增换股公告 | 行业修订可见口径、有限来源最终审查/准入；原2025来源包装文件恢复缺口 |
+| 当前来源 | 采到2026-11-05行情尾部、成员/生命周期、七项报价及换股公告；续接原SHA恢复2025来源包装 | 行业修订可见口径、当前有限来源最终审查/准入 |
 | 正式生命周期 | task创建；修复启动中断后保留时钟恢复；中央来源交付、复盘与未完成数 | 当前原生campaign实际派发、账户与交付全链 |
 | 至少5候选 | 未设计/派发新候选，避免在来源口径未定时看收益 | 五个不同候选、8cohort、原14角色、全部经济复盘 |
 | 收益与采用 | 工程准备/全链耗时、RSS、代码增量、真实复用及恢复行为有实测 | 新候选维护量、完整研究墙钟、同范围默认采用及扩面 |
@@ -36,7 +36,7 @@
 | `tests/engineering/signal_provider_integration.py` | 真实Base冻结、六角色/账户对照、完整七步及当前代码复核保存账户；禁止旧tools执行 |
 | 7份相关单测 | provider、market、qualification、来源尾部、有限批准、共享继承股、session恢复的正反例 |
 
-产品共10文件变化，净增674物理行；验证共8文件变化，净增523物理行。包括空行、注释和 JSON，不与原有效行/AST降幅混算。原50策略共享摊销AST仅降6.5%、有效行增11.8%的结论未修改，旧 tools 删除数为0。新路径实际调用旧 tools 为0，旧源码仅只读用于定位原合同/对照。
+`0e856babb`里程碑：产品共10文件变化，净增674物理行；验证共8文件变化，净增523物理行，后续harness增量见第7节。包括空行、注释和 JSON，不与原有效行/AST降幅混算。原50策略共享摊销AST仅降6.5%、有效行增11.8%的结论未修改，旧 tools 删除数为0。新路径实际调用旧 tools 为0，旧源码仅只读用于定位原合同/对照。
 
 ## 3 正确性与工程实测
 
@@ -78,7 +78,7 @@
 | 初始market缺准备窗口/行索引不符 | 保留v1及失败，修复完整准备后截取，v2精确通过 |
 | 初次Base限制声明不符 | 按原限制重冻，没有改旧金样 |
 | 启动时新来源模块未归类 | 先归类金融身份，再加写时钟前预检；同run恢复原时间，未重领任务/轮号 |
-| 年度包装来源文件缺失 | 原2025来源SHA `8d515652…` 未在已查原路径/CAS登记/cleanup找到；不伪造原SHA，仍未解决 |
+| 年度包装来源文件缺失 | 初始未在原路径/CAS登记/cleanup找到；续接依据原生成规则和冻结输入恢复原SHA/bytes，现已解决，过程见第7节 |
 | 外部源HTTP403、下载超时、HTML伪PDF、扫描PDF | 保存失败；只对有新路径依据的请求作有界重试；扫描页渲染后阅读，不把空文本判成空公告 |
 | 前次清理后依赖检查口径错误 | 前次仅创建context manager；本次真正进入依赖上下文核验通过，追加勘误；原CLI本已进入该上下文，账户证据未失效 |
 | NAS测试仓库所有权再次失败 | 修在测试夹具的子进程环境，仅信任该次精确目录；单项通过，避免以后重复临时补救 |
@@ -89,7 +89,7 @@
 
 决定后沿原 `research continue --lane financial_sector_tactical_allocation --run-id research-fsta-signal-20261105`，刷新中央状态与剩余预算，保留原时钟、失败和blocked交付；补当前有限来源、五链市场及适用cohort核验，完成中央版本/Base与正式入口，再冻结至少5个不同假设并逐项完成14角色/同cohort比较、首个候选即复盘。窗口已暴露的限制不因等待消失。
 
-旧2025包装来源可以按原SHA恢复，或另按真实证据建立有新身份的有限来源并验实际范围；后者不能冒称恢复了原文件。普通三情景trial的run仍要求pool，有限串行模式仅供原生campaign。没有当前入口证据不宣布生产采用。
+旧2025包装已按原SHA恢复并验原年度范围；当前新定义/截止期仍需各自来源准入。普通三情景trial的run仍要求pool，有限串行模式仅供原生campaign。没有当前入口证据不宣布生产采用。
 
 NAS根为 `\\FNOS\backtesting_archive\quant_research\tests\signal-limited-adoption-20261105\formal-integration`。关键回执：`representative_base-01.json`、`base-representative/representative.json`（SHA `52aa9840f3ba041a6524ebf1843a4481f353891b801e5129950294cb9435aa0f`）、`audit_base-final.json`、`latest-source-preflight-block.json`、`source-decision-pending.json`（SHA `fca825f981c89939463af503e6100a27047e79f41212334de7a2c40082db4266`）、`formal-source-block-recorded.json`、`code-reuse-final.json`。最终provider描述符SHA `c9556b92a0fe681c24fbac38fc32fa119a4a82fd859030ce87b0dc8efe5e8331`。中央task交付可追到来源阻塞原文；普通报告不另归档NAS。
 
@@ -104,3 +104,15 @@ NAS根为 `\\FNOS\backtesting_archive\quant_research\tests\signal-limited-adopti
 最终checkpoint为 `checkpoint-final.json`，SHA `95eea0817ed8e703b13320e89a963833fa57b1cc5c6e95380c95eaaeb80d4ef3`，明确 `overall_goal_achieved=false`。收尾命令曾误用预算字段名，随后又在上下文退出前捕获依赖计数；错误与勘误均保留，最终计数与公开prepare及退出后的回执对齐。这些是记录错误，没有绕过依赖检查或重放账户。
 
 必读AGENTS/总需求/信号规格合计24937字节；本次6份文档UTF-8及本地链接检查通过。diff核查保留 `fsta.py` 原CRCRLF格式引起的5处提示，逐新增行确认无新增尾随空格/tab，未为格式统一重写整个金融文件。用户既有未跟踪审阅文档保持原SHA，未纳入提交。Goal保留未完成状态，来源口径问题及后续六步均有可恢复记录。
+
+## 7 续接：原2025来源精确恢复
+
+在来源口径等待明确期间，检查了不依赖该选择的年度恢复路径。只读原生成规则，以原连续来源、年度scope引用和原保存账户中的execution_panel身份重建JSON；没有执行或导入旧tools。首轮LF/CRLF两种序列化未匹配，随后确认行政配置把scope引用键重排，而原生成规则使用path/sha256/bytes顺序。按已证实的原顺序及CRLF恢复后，SHA `8d515652b42de277113c264d73d25a5e75586267cab081391bf50ef37dc76bac`、10607字节均exact。通过统一存储登记后，原路径引用重新可解析；没有修改日期、路径、scope或许可。
+
+工程harness增加共用的cohort冻结/原账户恢复，再实跑 `audit_annual_base`。首次因同一Base manifest被两个角色重复引用而拒绝，保留0.025秒失败；按唯一SHA去重（不同SHA仍拒绝），随后通过：2025-01-02至12-31、243会话、6角色目标/回执exact，目标/执行/估值身份与原账户一致，三换股/七权益及原现金权益完整N通过。原6张表字节未变，新增回放0；首日现金1亿元、NAV1、持仓0。耗时60.583秒，峰值406.99MiB，无旧tools执行。
+
+原账户ID `ee26b25dc04e22d87fb01dffc879c0c15bf31c3ceddb1dfb644b6fe64f317b0a`；年度provider为 `base-provider-b6e10ae34025.json`，描述符SHA `9ce632ea9ea0d153cd8b06d4ccd7a19b04f7afe65bf8735671676fcef2c828ae`。金融runtime和产品代码未变，仅工程harness净增39行；没有重跑未受影响的148项单测或成功账户。这里是保存账户复核，不能称为新的完整七步回执或新候选。
+
+全部失败、原字节、配置、harness及实跑日志见同NAS根的 `annual-source-recovery` 和 `audit_annual_base-original-source-reference-dedup.json`。48个引用、47个不同对象经API归档；恢复包SHA `6c9c94d5c2bb169632a58275781b8f69929bc70aa82704b6b15a14d987678cc4`，10文件异目录回读通过。中央同一task已追加恢复复盘，N=M=R=0；行业历史修订的可见口径仍待明确，未切中央版本或默认入口。
+
+10个回读副本、88172字节已逐文件校验后移至原D盘cleanup的 `annual-source-recovery-readback`，新增清理映射保留，恢复原件及实际账户不移走。续接checkpoint SHA `d57aa790ce1566306b950a777d733a0062726cffef25e9c2e611f8a921a3b75d`：从同一工程起点累计11103.398429秒，含上次提交尾部及本次续接，仍在14400秒预算内；加前一阶段6019.838471秒为17123.2369秒。该值替代当前累计数，不与第6节9347秒再次相加。必读合计24945字节；普通文档只交Git。
