@@ -2,7 +2,9 @@
 
 实现位于 `src/quant_research_signals`。当前只在 `codex/signal-cohort-requirements` 工作树；账户、费用、成交、提款、完整独立核验和研究交付沿用原工程。[多 cohort 执行层](../cohort-execution-layer.md)仍为设计，未安装生产、未切换。
 
-先读[本轮生产准备收敛](../../reports/signal-readiness-20261105/README.md)和[三阶段验收口径](composition-remediation.md)。此前[抽象与扩展验证](../../reports/signal-abstraction-20261102/README.md)、[收敛验证](../../reports/signal-convergence-20261101/README.md)、[五例接手](../../reports/signal-adoption-20261101/README.md)、[50 个组合策略结果](../../reports/signal-composition-20261101/README.md)及原生回执、来源失败继续保留。信号精确、账户完整 N、效率过门、允许采用分别判断。
+当前按[总需求 v1.11](../research-signal-and-cohort-execution-requirements.md)和[有限采用执行计划](composition-remediation.md)接手：先接通一条实际需要且已支持的研究路径，通过适用硬门后首轮试用，再凭真实复用和流程收益决定同范围默认采用。规则已更新，接入和实际采用检查尚未实施；不因文档更新自行派发研究。
+
+[生产准备收敛](../../reports/signal-readiness-20261105/README.md)、[抽象与扩展验证](../../reports/signal-abstraction-20261102/README.md)、[收敛验证](../../reports/signal-convergence-20261101/README.md)、[五例接手](../../reports/signal-adoption-20261101/README.md)、[50 个组合策略结果](../../reports/signal-composition-20261101/README.md)及原生回执、来源失败继续保留。旧优化门失败不改判通过，也不再单独阻断所有有限采用；信号精确、账户完整 N、优化目标、实际允许范围分别记录。
 
 ## 实际工作流
 
@@ -84,14 +86,14 @@ FSTA 的 `ranked_monthly_result` 对缺失因子保留原规则：分位排名�
 2. 冻结有效输入和完整原计算依赖，核最终研究版本；相近文件名、早期草稿、控制和版本不充候选数。先固定金样、计时边界和停止条件，再看结果。
 3. 使用公开入口。原函数、保存金样、decisions、实施声明逐项精确比较；不能只比 NAV 或只比 candidate。已有旧账户回执冲突、来源错误必须单列。
 4. 新路径在只含冻结 src 和数据的新进程通过；禁止旧 provider 执行。不能只扫描 import 字符串。冻结源码升级后重启解释器；磁盘新 SHA 不证明内存函数已更新。
-5. 测完整准备+公开信号路径、逐 lane 配对时间、同时总 RSS，以及含私有准备/特征/helper/共享摊销的维护量。共享旧代码只计一次，配置变短不等于维护量减半。
-6. 代表账户沿用完整 N、原来源及载体检查；成功账本先核再复用，不为工程性能重算 NAV。不通过就保留 worktree，不切默认，不发布正式结果。
+5. 按冻结范围核实际工作量、整轮耗时及同时总 RSS 预算；准备+公开信号路径、配对比值及含私有/helper/共享摊销的维护量继续披露。共享旧代码只计一次，新增候选不扩大原50成本分母，配置变短不等于维护量减半。
+6. 代表账户沿用完整 N、原来源及载体检查；成功账本先核再复用，不为工程性能重算 NAV。适用正确性、来源、版本/恢复或资源硬门失败，停止受影响范围的新派发；实际入口/安装未验证不采用。优化比例未达不全局阻断其他合格路径。
 
 公共入口会拒绝缺/错 SHA、漏报依赖、过期内存函数、环境不符、缺时钟/角色、输入突变及不支持能力。它是可信 Python 工程边界，不是运行恶意插件的沙箱。研究假设是否成立仍需要研究者判断。
 
-上述旧函数／金样比较适用于工程迁移。真正新机制没有旧 oracle 时，须建立公式小例、因果与边界反例，并按 lane 合同完成真实 Base／控制、账户完整核验和经济复盘；不能伪造历史金样或把迁移清单算成新研究。当前 P2 未通过，正式 task／continue 接入与采用仍未完成。
+上述旧函数／金样比较适用于工程迁移。真正新机制没有旧 oracle 时，须建立公式小例、因果与边界反例，并按 lane 合同完成真实 Base／控制、账户完整核验和经济复盘；不能伪造历史金样或把迁移清单算成新研究。正式 task／continue 接入尚未完成；接入合格后仅开放限定任务首轮研究，不等待全历史重写或旧比例门全部达标。首轮至少5个不同候选，参数/控制/重试不凑数。
 
-本次实际接手发现的约束：
+历史工程接手发现的约束如下；冻结核心留出规则只约束当次留出实验，不能当作所有新机制永不扩展核心的要求：
 
 - 对照原函数时，既检查有效数据结果，也检查它原来会拒绝的数据。FSTA 的历史行业冲突检查不能因新公式不直接消费行业面板而消失；沿用现有 `src` 检查，不能复制一份长期维护。
 - “原合同不要求、原输出没有声明”与“合同要求但证据缺失”分别处理。前者须有原计划、runner、输出的证据；后者保持未通过。历史接口缺席不豁免新研究的实施要求。
@@ -172,7 +174,7 @@ $taskRoot = '\\FNOS\backtesting_archive\quant_research\tests\signal-abstraction-
 
 ## 2026-11-05 当前版本的接手
 
-本轮独立根为 `\\\\FNOS\\backtesting_archive\\quant_research\\tests\\signal-readiness-20261105`。先读其中 `protocol.json` 和 `acceptance-summary.json`；结论仍为 `P2_not_accepted`，不能把工程入口接成正式研究默认路径。原 50 定义的成本分母不变；其余 25 定义仅参加本轮正确性回归，六个问题负载的性能结果不能外推其余负载。
+本轮工程证据根为 `\\FNOS\backtesting_archive\quant_research\tests\signal-readiness-20261105`。其中 `protocol.json` 和 `acceptance-summary.json` 仍按旧版口径得到 `P2_not_accepted`，不改原脚本/结果；当前有限采用按本文顶部的总需求与执行计划另行核实际接入证据，不能直接把工程入口当正式研究入口。原50成本分母不变；其余25定义参加正确性回归，六问题负载性能不外推其他负载。
 
 `final-source-corrected/` 保存最终源码；`release/` 保存只含 src、规格和隔离程序的发布物及回读，`release/comparison.json` 对照原金样。只更新新发布物中的源码身份，旧输入指纹、公式、角色、cohort 和原金样不改。此前 `final-source/` 及其检查属于开发中版本，不改标成最终版；补充混合身份测试源码另存 `additional-verification-source/`。
 

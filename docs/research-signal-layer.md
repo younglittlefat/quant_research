@@ -1,6 +1,6 @@
 # 可组合研究信号层规格
 
-版本1.7，2026-11-05。范围及验收见[总需求](research-signal-and-cohort-execution-requirements.md)。
+版本1.8，2026-11-05。有限采用及硬门见[总需求](research-signal-and-cohort-execution-requirements.md)。
 
 ## SIG-01 定义与机制
 
@@ -84,7 +84,7 @@ SignalBundle含明确类型的原targets或已准入policy_inputs、实际decisi
 
 先核保存金样身份及实际frozen_targets、receipt、decisions和实施声明；各模型保存方式须核实。缺证据补原合法来源或记缺口，不用新代码生成oracle。旧耗时另核同环境/工作量，不由金样文件推出性能基线。
 
-本轮先贯通A200共同风险、A210独立Base风险及跨资产趋势，再完成五lane各10定义及各2工程留出。按A02–A08先比信号，再核代表账户完整N；复用有效证据，不为文档重算。每lane须真实正确性/收益回执，不支持不算通过。
+原50定义/留出按原口径留史。有限采用先接一条已支持路径，按A02–A08核信号及适用账户完整N；复用有效证据，只重测受影响部分，不支持不算通过。新机制用公式/因果反例及真实对照，不伪造旧金样。
 
 ## SIG-09 有状态边界
 
