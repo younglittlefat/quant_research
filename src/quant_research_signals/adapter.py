@@ -16,18 +16,33 @@ import numpy as np
 import pandas as pd
 
 
-def fingerprint(value, *, raw_buffers=False):
+def _json_value(value):
+    """Only JSON-native types can use the C encoder without losing type identity."""
+    if type(value) in (str, int, float, bool, type(None)):
+        return True
+    if type(value) is list:
+        return all(_json_value(item) for item in value)
+    if type(value) is dict:
+        return all(type(key) is str and _json_value(item) for key, item in value.items())
+    return False
+
+
+def fingerprint(value, *, raw_buffers=False, compact_json=False):
     """Content and structural identity, including index/column order and dtypes."""
     h = hashlib.sha256()
+    encode = json.JSONEncoder(default=str, ensure_ascii=False, sort_keys=True).encode
     def visit(obj):
-        if isinstance(obj, (pd.DataFrame, pd.Series, pd.Index)):
+        if compact_json and isinstance(obj, (dict, list)) and _json_value(obj):
+            h.update(b'json-v2:')
+            h.update(encode(obj).encode())
+        elif isinstance(obj, (pd.DataFrame, pd.Series, pd.Index)):
             h.update(type(obj).__name__.encode())
             try:
                 if raw_buffers:
                     columns = [obj.iloc[:, i] for i in range(len(obj.columns))] if isinstance(obj, pd.DataFrame) else [obj]
                     for column in columns:
                         array = column.to_numpy()
-                        h.update(array.tobytes() if not array.dtype.hasobject else
+                        h.update((array if array.flags.c_contiguous else array.tobytes()) if not array.dtype.hasobject else
                                  pd.util.hash_pandas_object(column, index=False).values.tobytes())
                 else:
                     h.update(pd.util.hash_pandas_object(obj, index=True).values.tobytes())
@@ -50,7 +65,7 @@ def fingerprint(value, *, raw_buffers=False):
             if obj.dtype.hasobject:
                 visit(obj.tolist())
             else:
-                h.update(obj.tobytes())
+                h.update(obj if obj.flags.c_contiguous else obj.tobytes())
         elif isinstance(obj, dict):
             for key in sorted(obj):
                 visit(key); visit(obj[key])
@@ -59,19 +74,23 @@ def fingerprint(value, *, raw_buffers=False):
             for item in obj:
                 visit(item)
         else:
-            h.update(json.dumps(obj, default=str, ensure_ascii=False, sort_keys=True).encode())
+            h.update(encode(obj).encode())
         h.update(b"\x00")
     visit(value)
     return h.hexdigest()
 
 
-def input_fingerprint(values):
-    """Versioned exact buffers for numeric tables; no memoised mutable values.
+def input_fingerprint(values, *, version='buffers-v2'):
+    """Versioned input bytes; every call recomputes values, with no mutable cache.
 
-    Structure, dtypes and object-valued columns are still bound. The legacy
-    fingerprint remains unchanged for saved output identities and frozen specs.
+    v2 encodes JSON-native subtrees together. Tuples, non-string dictionary keys,
+    arrays and pandas structures retain the typed recursive representation.
+    Legacy output hashes and both earlier input formats remain reproducible.
     """
-    return 'buffers-v1:'+fingerprint(values, raw_buffers=True)
+    if version not in ('legacy', 'buffers-v1', 'buffers-v2'):
+        raise ValueError('unknown input fingerprint version')
+    return ('' if version == 'legacy' else version+':') + fingerprint(
+        values, raw_buffers=version != 'legacy', compact_json=version == 'buffers-v2')
 
 
 def source_identity(*, shared_preparation=False):
@@ -173,17 +192,17 @@ def build_signals(specs, admitted_input_view):
     specs = tuple(specs)
     require(bool(specs), 'empty signal batch')
     environment = environment_identity()
-    value_hash = input_fingerprint(admitted_input_view.values)
-    legacy_hash = (fingerprint(admitted_input_view.values) if any(
-        not spec.input_hashes.get('prepared_values', '').startswith('buffers-v1:') for spec in specs) else None)
+    versions = [spec.input_hashes.get('prepared_values', '').partition(':')[0]
+                if ':' in spec.input_hashes.get('prepared_values', '') else 'legacy' for spec in specs]
+    value_hashes = {version: input_fingerprint(admitted_input_view.values, version=version)
+                    for version in set(versions)}
     refs = admitted_input_view.references
     for ref in refs.values():
         path = verify_ref(ref, Path.cwd())
         require('bytes' in ref and path.stat().st_size == ref['bytes'], 'input byte size differs/missing')
     verified = set()
-    for spec in specs:
-        expected = spec.input_hashes.get('prepared_values', '')
-        _validate_spec(spec, admitted_input_view, environment, value_hash if expected.startswith('buffers-v1:') else legacy_hash)
+    for spec, version in zip(specs, versions):
+        _validate_spec(spec, admitted_input_view, environment, value_hashes[version])
         identity = fingerprint(spec.code_files)
         if identity not in verified:
             verify_code(spec.code_files, spec.mechanism)
@@ -207,7 +226,8 @@ def build_signals(specs, admitted_input_view):
         bundles.append(_calculate(spec, admitted_input_view, values))
     for key, values in prepared.items():
         require(input_fingerprint(values) == prepared_hashes[key], 'mechanism mutated shared preparation')
-    require(input_fingerprint(admitted_input_view.values) == value_hash, 'mechanism mutated shared input')
+    for version, value_hash in value_hashes.items():
+        require(input_fingerprint(admitted_input_view.values, version=version) == value_hash, 'mechanism mutated shared input')
     return tuple(bundles)
 
 
@@ -411,7 +431,13 @@ def prepare_stock_inputs(values, *, mode, decisions=(), report_ties='newest_fisc
     if mode == 'fire':
         calendar = pd.DatetimeIndex(sorted(pd.to_datetime(values['quotes'].trade_date).unique()))
         return {'features': preparation.financial_report_grid(reports, values['formation_features'], calendar, report_ties=report_ties)}
-    quotes = pd.concat([values['quotes'], values['quote_supplement']], ignore_index=True) if 'quote_supplement' in values else values['quotes'].copy()
+    # Calendar-only modes still validate every date/security pair, without
+    # duplicating price and provenance columns that the preparation never uses.
+    quote_fields = ['trade_date', 'ts_code'] + (['close', 'pre_close', 'open'] if mode == 'annual_levels' else [])
+    quote_frames = [values['quotes'][quote_fields]]
+    if 'quote_supplement' in values:
+        quote_frames.append(values['quote_supplement'][quote_fields])
+    quotes = pd.concat(quote_frames, ignore_index=True)
     quotes.trade_date = pd.to_datetime(quotes.trade_date)
     require(not quotes.duplicated(['trade_date', 'ts_code']).any(), 'overlapping quote snapshots')
     calendar = pd.DatetimeIndex(sorted(quotes.trade_date.unique()))

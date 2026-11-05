@@ -68,9 +68,11 @@ def day_night_scores(risk, values, day):
     intraday = values['day_returns'].loc[:day].tail(63)
     overnight = values['night_returns'].loc[:day].tail(63)
     require(len(intraday) == len(overnight) == 63, 'component lookback differs from risk sample')
-    eligible = intraday.notna().all() & overnight.notna().all() & risk.std().gt(1e-14)
-    scores = {'information': pd.concat([intraday.mean(), overnight.mean()], axis=1).min(axis=1)/risk.std(),
-              'total_trend': (intraday.mean()+overnight.mean())/(2*risk.std())}
+    volatility = risk.std()
+    day_mean, night_mean = intraday.mean(), overnight.mean()
+    eligible = intraday.notna().all() & overnight.notna().all() & volatility.gt(1e-14)
+    scores = {'information': pd.concat([day_mean, night_mean], axis=1).min(axis=1)/volatility,
+              'total_trend': (day_mean+night_mean)/(2*volatility)}
     return {role: score.where(eligible) for role, score in scores.items()}, eligible
 
 
@@ -78,8 +80,9 @@ def return_sign_scores(risk, values, day):
     from quant_research_signals.model import require
     observed = values['observed'].loc[:day].tail(63)
     require(observed.index.equals(risk.index) and not observed.isna().any().any(), 'observation mask differs from risk sample')
-    eligible = observed.all() & np.isfinite(risk).all() & risk.std().gt(1e-14)
-    magnitude = (np.log1p(risk).sum()/risk.std()).where(eligible)
+    volatility = risk.std()
+    eligible = observed.all() & np.isfinite(risk).all() & volatility.gt(1e-14)
+    magnitude = (np.log1p(risk).sum()/volatility).where(eligible)
     continuity = ((risk.gt(0).sum()-risk.lt(0).sum())/len(risk)).clip(lower=0)
     return {'information': magnitude*continuity, 'magnitude': magnitude}, eligible
 

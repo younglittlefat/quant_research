@@ -46,3 +46,13 @@ def test_repeated_release_visibility_preserves_ties_and_expiry():
         else:
             pd.testing.assert_series_equal(result.targets['information'].loc[row.formation_date],
                                            base.loc[row.formation_date], check_exact=True)
+
+
+def test_positional_windows_preserve_independent_calendars_and_column_order():
+    dates = pd.bdate_range('2020-01-01', periods=80)
+    returns = pd.DataFrame({'A': np.arange(80, dtype=float), 'B': np.arange(80)*.1}, index=dates)
+    base = pd.DataFrame(.3, index=[dates[0]-pd.Timedelta(days=1), dates[62], dates[-1]], columns=['B', 'A'])
+    for observed in (returns, returns.drop(index=dates[60]).notna()):
+        for day, history, marks in operators.risk_windows(base, returns, observed):
+            pd.testing.assert_frame_equal(history, returns.reindex(columns=base.columns).loc[:day].tail(63), check_exact=True)
+            pd.testing.assert_frame_equal(marks, observed.reindex(columns=base.columns).loc[:day].tail(63), check_exact=True)

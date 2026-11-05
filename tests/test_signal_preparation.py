@@ -71,3 +71,39 @@ def test_preparation_identity_and_capital_are_mandatory(tmp_path):
     changed = {**view.values, 'admission': {**view.values['admission'], 'initial_cash': 1001}}
     with pytest.raises(ValueError, match='capital differs'):
         preparation.trend_prices(changed, symbols=['A'])
+
+
+@pytest.mark.parametrize('mode', ['annual_pairs', 'annual_levels', 'working_capital'])
+def test_quote_projection_preserves_visibility_prices_and_overlap_rejection(mode):
+    calendar = pd.bdate_range('2024-01-01', periods=150)
+    quotes = pd.DataFrame({'trade_date': calendar, 'ts_code': 'A', 'close': 10.,
+                           'pre_close': 9., 'open': 9.5, 'unused_source_payload': 'retained'})
+    reports = pd.DataFrame({'ts_code': ['A', 'A'], 'end_date': ['2022-12-31', '2023-12-31'],
+                            'ann_date': ['2023-03-01', '2024-03-01']})
+    fields = ['total_assets', 'intan_assets', 'accounts_receiv', 'inventories', 'contract_liab',
+              'adv_receipts', 'acct_payable', 'accounts_pay', 'fix_assets', 'cip', 'revenue',
+              'total_revenue', 'oper_cost', 'operate_profit', 'n_income_attr_p', 'rd_exp',
+              'n_income', 'n_cashflow_act', 'c_pay_acq_const_fiolta', 'debt_to_assets']
+    reports = reports.assign(**{field: [100., 200.] for field in fields})
+    day = calendar[-1]
+    values = {name: reports.copy() for name in ('balance_detail', 'income_detail', 'income', 'cashflow', 'indicator')}
+    values.update(quotes=quotes.iloc[:-5].copy(), quote_supplement=quotes.iloc[-5:].copy(),
+                  formation_features=pd.DataFrame({'formation_date': [day], 'ts_code': ['A'],
+                      'industry': ['test'], 'circ_mv': [100.], 'adv20': [2e7], 'beta120': [.5], 'vol120': [.1]}))
+    before = adapter.input_fingerprint(values)
+    result = adapter.prepare_stock_inputs(values, mode=mode, decisions=[day])
+    assert adapter.input_fingerprint(values) == before
+    row = result['features'].iloc[0]
+    assert row.available_at == pd.Timestamp('2024-03-04') and row.end_date == pd.Timestamp('2023-12-31')
+    if mode == 'annual_levels':
+        for field in ('close', 'pre_close', 'open'):
+            expected = quotes.pivot(index='trade_date', columns='ts_code', values=field).rename_axis(index=None)
+            pd.testing.assert_frame_equal(result[field], expected, check_exact=True)
+    else:
+        assert row.annual_pair_contiguous and row.previous_total_assets == 100.
+    without_primary = {key: value for key, value in values.items() if key != 'quotes'}
+    with pytest.raises(KeyError, match='quotes'):
+        adapter.prepare_stock_inputs(without_primary, mode=mode, decisions=[day])
+    values['quote_supplement'] = pd.concat([values['quote_supplement'], values['quotes'].iloc[:1]], ignore_index=True)
+    with pytest.raises(ValueError, match='overlapping quote snapshots'):
+        adapter.prepare_stock_inputs(values, mode=mode, decisions=[day])

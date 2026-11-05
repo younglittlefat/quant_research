@@ -2,7 +2,7 @@
 
 实现位于 `src/quant_research_signals`。当前只在 `codex/signal-cohort-requirements` 工作树；账户、费用、成交、提款、完整独立核验和研究交付沿用原工程。[多 cohort 执行层](../cohort-execution-layer.md)仍为设计，未安装生产、未切换。
 
-先读[本轮抽象与扩展验证](../../reports/signal-abstraction-20261102/README.md)和[三阶段验收口径](composition-remediation.md)。此前[收敛验证](../../reports/signal-convergence-20261101/README.md)、[五例接手](../../reports/signal-adoption-20261101/README.md)、[50 个组合策略结果](../../reports/signal-composition-20261101/README.md)及原生回执、来源失败继续保留。信号精确、账户完整 N、效率过门、允许采用分别判断。
+先读[本轮生产准备收敛](../../reports/signal-readiness-20261105/README.md)和[三阶段验收口径](composition-remediation.md)。此前[抽象与扩展验证](../../reports/signal-abstraction-20261102/README.md)、[收敛验证](../../reports/signal-convergence-20261101/README.md)、[五例接手](../../reports/signal-adoption-20261101/README.md)、[50 个组合策略结果](../../reports/signal-composition-20261101/README.md)及原生回执、来源失败继续保留。信号精确、账户完整 N、效率过门、允许采用分别判断。
 
 ## 实际工作流
 
@@ -16,7 +16,7 @@
 
 同批规格使用一次 `adapter.specification_identity(view, shared_preparation=...)` 绑定 `input_hashes/code_files/environment`，避免各策略复制身份脚手架。它只生成当前身份，不是通过证书；公开执行仍重验文件、内存函数、环境和输入突变。单定义用 `build_signal`，验证相同。不要把纯函数几毫秒的时间当完整公开路径性能。
 
-当前输入身份使用 `buffers-v1:`：数值面板按原始 buffer，结构、dtype、轴与对象列继续绑定；执行前后重新计算，不缓存可变输入的“通过”状态。旧无前缀规格仍按旧指纹核对，输出指纹算法未改。启动解释器前设置 `PYTHONHASHSEED=0`；冻结入口同时核环境变量和实际 hash probe，在进程内补变量不能补救已启动的随机种子。
+新输入身份使用 `buffers-v2:`：JSON 原生子树整批编码，数值面板按原始 buffer；tuple、非字符串键、dtype、轴与对象列继续绑定。执行前后重新计算，不缓存可变输入的“通过”状态。旧无前缀和 `buffers-v1:` 规格仍按各自算法核对，输出指纹未改；未知前缀拒绝。同批混合旧新规格也逐种核验。启动解释器前设置 `PYTHONHASHSEED=0`；冻结入口同时核环境变量和实际 hash probe，在进程内补变量不能补救已启动的随机种子。
 
 ```python
 from quant_research_signals import adapter, aer, preparation
@@ -89,6 +89,8 @@ FSTA 的 `ranked_monthly_result` 对缺失因子保留原规则：分位排名�
 
 公共入口会拒绝缺/错 SHA、漏报依赖、过期内存函数、环境不符、缺时钟/角色、输入突变及不支持能力。它是可信 Python 工程边界，不是运行恶意插件的沙箱。研究假设是否成立仍需要研究者判断。
 
+上述旧函数／金样比较适用于工程迁移。真正新机制没有旧 oracle 时，须建立公式小例、因果与边界反例，并按 lane 合同完成真实 Base／控制、账户完整核验和经济复盘；不能伪造历史金样或把迁移清单算成新研究。当前 P2 未通过，正式 task／continue 接入与采用仍未完成。
+
 本次实际接手发现的约束：
 
 - 对照原函数时，既检查有效数据结果，也检查它原来会拒绝的数据。FSTA 的历史行业冲突检查不能因新公式不直接消费行业面板而消失；沿用现有 `src` 检查，不能复制一份长期维护。
@@ -149,7 +151,9 @@ $taskPython = 'D:/miniconda3/envs/backtesting/python.exe'
 
 匹配顺序、排除和不可复用由 `test_signal_matching.py` 约束；趋势公式的未来数据因果反例在 `test_signal_holdout_causality.py`。本轮增加 `test_signal_input_identity.py`、`test_signal_income_events.py`、`test_signal_whole_base_rotation.py`、`test_signal_release_clocks.py`、`test_signal_freeze_boundaries.py`，分别约束 buffer/旧指纹、支付/送转股和局部状态、逐日资格/全角色上限、形成时钟及冻结/输出根。定向反例与真实金样相互补充。
 
-## 当前验证版本的接手
+2026-11-05 补充：`test_signal_input_identity.py` 核三代身份兼容、JSON 类型和数值字节；`test_signal_preparation.py` 核报价列投影后的可见日、价格、重叠及主输入缺失拒绝；`test_signal_risk_windows.py` 核独立观察日历和列序。只读历史规格不重写输入哈希；升级源码后对未改金样重新运行隔离输出，不把旧版本通过回执重新标成新版本。
+
+## 上一轮验证与历史引用
 
 独立根为 `\\FNOS\backtesting_archive\quant_research\tests\signal-abstraction-20261102`。`cases.json` 包含此前 5 定义/6 切片、此前 4 项、本轮补全 6 项和新留出 10 项，共 25 定义/26 切片；旧 50 项单独保留。因此全量发布物为 75 定义/76 切片。维护量和性能继续按这五组分别计算，不合并分母。
 
@@ -165,3 +169,11 @@ $taskRoot = '\\FNOS\backtesting_archive\quant_research\tests\signal-abstraction-
 需要新版本验证时另建独立 `tests/signal-*` 根，先冻结身份，再依次运行 `signal_adoption_finalize.py validate --manifest MANIFEST`、`release`、恢复目录的 `composition_isolated.py`、`compare`。`release` 不是生产安装。单项失败从其 `failure.json` 和 `prior` 追溯，只补受影响阶段；不得覆盖合同/回执或用当前源码验证旧证书。当前完整 N 仍复用此前 84 个唯一账户的适用证据，新接入信号对照不等于新账户完整 N。
 
 只归档实际冻结源码、输入、账户、测量及验证证据，使用现有 `CentralStore.freeze_tree/restore_tree`，核 schema=1、逐文件 SHA 和 bytes。AGENTS、README、需求和普通开发记录仅由 Git 留史。清理须保留仍被引用的原件，并记录 D 盘 cleanup 映射。
+
+## 2026-11-05 当前版本的接手
+
+本轮独立根为 `\\\\FNOS\\backtesting_archive\\quant_research\\tests\\signal-readiness-20261105`。先读其中 `protocol.json` 和 `acceptance-summary.json`；结论仍为 `P2_not_accepted`，不能把工程入口接成正式研究默认路径。原 50 定义的成本分母不变；其余 25 定义仅参加本轮正确性回归，六个问题负载的性能结果不能外推其余负载。
+
+`final-source-corrected/` 保存最终源码；`release/` 保存只含 src、规格和隔离程序的发布物及回读，`release/comparison.json` 对照原金样。只更新新发布物中的源码身份，旧输入指纹、公式、角色、cohort 和原金样不改。此前 `final-source/` 及其检查属于开发中版本，不改标成最终版；补充混合身份测试源码另存 `additional-verification-source/`。
+
+完整命令与失败在 `*-command.json` 和对应日志。成本由 `run.py cost-b` 调用既有成本程序，先核旧 A 的实际源码再复用其追踪；`cost-final/owned/summary.json` 为最终口径。正式计时由 `benchmark.ps1` 直接启动 `signal_adoption_measure.py`，采样进程包含 Python 协调器及其子进程，不能额外包一层未计入的 Python。`acceptance.py` 从这些已绑定结果判门；退出码 1 表示未验收，不得改成手填通过。以上记录只供恢复和核对，不重复执行已成功阶段。

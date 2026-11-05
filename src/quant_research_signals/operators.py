@@ -73,16 +73,16 @@ def risk_windows(base, returns, observed, window=63):
     is lazy: source eligibility remains the mechanism's responsibility.
     """
     aligned = returns.reindex(columns=base.columns)
-    seen = observed.reindex(columns=base.columns)
+    seen = aligned if observed is returns else observed.reindex(columns=base.columns)
     if not aligned.index.is_unique or not aligned.index.is_monotonic_increasing:
         raise ValueError("risk index must be ordered and unique")
     if not seen.index.is_unique or not seen.index.is_monotonic_increasing:
         raise ValueError("observation index must be ordered and unique")
-    for date in base.index:
-        right = aligned.index.searchsorted(date, side="right")
-        mark_right = seen.index.searchsorted(date, side="right")
+    rights = aligned.index.searchsorted(base.index, side="right")
+    mark_rights = rights if seen is aligned else seen.index.searchsorted(base.index, side="right")
+    for date, right, mark_right in zip(base.index, rights, mark_rights):
         history = aligned.iloc[max(0, right-window):right]
-        marks = seen.iloc[max(0, mark_right-window):mark_right]
+        marks = history if seen is aligned else seen.iloc[max(0, mark_right-window):mark_right]
         yield date, history, marks
 
 
