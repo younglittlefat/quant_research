@@ -2,7 +2,7 @@
 
 纯信号位于 `src/quant_research_signals`，冻结账户适配位于 `src/quant_research_signal_runtime`。当前只在 `codex/signal-cohort-requirements` 工作树；账户、费用、成交、提款、完整独立核验和研究交付沿用原工程。[多 cohort 执行层](../cohort-execution-layer.md)仍为设计，未安装生产、未切换。
 
-当前按[总需求 v1.12](../research-signal-and-cohort-execution-requirements.md)和[有限采用执行计划](composition-remediation.md)接手。[FSTA 实际入口与恢复](provider-entry.md)已完成 10 定义/65 角色 exact、两个完整账户及中断恢复验证；中央旧 runtime/Base 和新研究来源范围仍受阻，首轮正式研究与默认采用尚未完成。按实际受影响路径修复，不再以旧代码量/速度比例作为全局启动条件。
+当前按[总需求 v1.13](../research-signal-and-cohort-execution-requirements.md)和[有限采用执行计划](composition-remediation.md)接手。[FSTA 实际入口与恢复](provider-entry.md)已有 10 定义/65 角色 exact、两个账户及恢复证据；本次另完成真实 Base（三条换股链、七项退市权益）的六表等价与完整核验。第10轮任务已启动，最新来源发现行业历史追溯修订，尚无新候选账户，中央 v36 未切换。[本次报告](../../reports/signal-formal-integration-20261105/README.md)区分工程完成与研究未完成；旧代码量/速度比例不构成全局启动条件。
 
 [生产准备收敛](../../reports/signal-readiness-20261105/README.md)、[抽象与扩展验证](../../reports/signal-abstraction-20261102/README.md)、[收敛验证](../../reports/signal-convergence-20261101/README.md)、[五例接手](../../reports/signal-adoption-20261101/README.md)、[50 个组合策略结果](../../reports/signal-composition-20261101/README.md)及原生回执、来源失败继续保留。旧优化门失败不改判通过，也不再单独阻断所有有限采用；信号精确、账户完整 N、优化目标、实际允许范围分别记录。
 

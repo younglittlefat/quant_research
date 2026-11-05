@@ -42,6 +42,8 @@
   ],
   "whole_files": [
     "adapters/admission.py",
+    "adapters/fsta_source_tail.py",
+    "adapters/locked_valuation_admission.py",
     "adapters/market_inputs.py",
     "adapters/source_change.py",
     "adapters/source_requests.py",

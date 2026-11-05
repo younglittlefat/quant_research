@@ -15,7 +15,7 @@ from ..adapters.performance_gate import PerformanceGate
 from ..adapters.storage import RunStore, file_hash, read_json, write_json
 from ..core.experiment import canonical_hash
 from ..core.nas_paths import resolved_nas_unc
-from .contracts import require, verify_ref
+from .contracts import require, verify_provider, verify_ref
 
 
 def reference(path):
@@ -259,10 +259,58 @@ def transition_cohort_binding(previous_ref, next_ref, body, state, workspace, tr
         cohort=prepared['cohort'], closed_old_comparisons=len(terminal.intersection(old_jobs['comparisons'])))
 
 
+def _limited_signal_serial(body, mandate, workspace, *, dispatch):
+    """A frozen new-research transport choice, never a legacy-task exemption.
+
+    Native campaign admission, full accounts, original audits and delivery still
+    run. The three-variant generic trial worker retains its pool requirement.
+    """
+    mode = mandate.get('efficiency_policy', {}).get('execution_mode')
+    if mode is None:
+        return False
+    require(mode == 'signal_limited_serial_v1', 'unknown research execution mode')
+    require(mandate.get('purpose') == 'research' and body.get('scope') == 'research' and
+            body.get('lane') == mandate.get('lane') == 'financial_sector_tactical_allocation' and
+            not mandate.get('efficiency_policy', {}).get('require_provider_pool') and
+            body.get('provider_execution_ref') is None,
+            'limited signal serial mode conflicts with the task or required pool')
+    require(mandate.get('target') == 'research_base' and set(mandate.get('benchmarks', {})) == {'research_base'},
+            'limited serial research requires the true FSTA Base')
+    base = mandate['benchmarks']['research_base']
+    verify_provider(base, workspace)
+    require(base.get('strategy_id') == 'fsta_nonbank_equal_weight_control_v1' and
+            base.get('dependency_mode') == 'frozen' and base.get('function') == 'prepare' and
+            base.get('config', {}).get('role') == 'control', 'limited serial Base differs')
+    packet = _read(base['config']['packet_ref'], workspace)
+    scope = packet.get('scope', {})
+    require(packet.get('schema') == 'signal_fsta_provider_v2' and packet.get('market_ref') and
+            scope.get('rule') == 'signal_limited_adoption_v1' and scope.get('lane') == body['lane'] and
+            scope.get('account_model') == 'fsta_adjusted_units' and scope.get('capability') == 'weights' and
+            scope.get('initial_cash') == mandate['execution']['initial_cash'] == 100_000_000 and
+            scope.get('concurrency') == 1, 'limited serial mode needs its frozen signal/account scope')
+    for field in ('task_seconds', 'prepare_seconds', 'process_tree_rss_bytes', 'max_rows', 'max_sessions', 'max_definitions'):
+        value = scope.get(field)
+        require(type(value) in (int, float) and 0 < value < float('inf'),
+                'limited serial mode lacks a finite resource budget', field=field)
+    require(scope.get('budget_basis') and scope.get('stop_rule') and scope.get('limitations'),
+            'limited serial mode lacks its resource basis or limitations')
+    market = _read(packet['market_ref'], workspace)
+    require(market.get('schema') == 'signal_fsta_market_v1' and packet.get('cohorts') and
+            all(market['cohorts'].get(name, {}).get('window') == window
+                for name, window in packet['cohorts'].items()), 'limited serial market/cohort scope differs')
+    if dispatch:
+        started = datetime.fromisoformat(body['started_at'])
+        require(started.tzinfo is not None and
+                0 <= (datetime.now(timezone.utc)-started).total_seconds() <= scope['task_seconds'],
+                'limited serial task time budget exhausted')
+    return True
+
+
 def require_binding(body, mandate, workspace, *, dispatch=False):
     ref = body.get('provider_execution_ref')
+    serial = _limited_signal_serial(body, mandate, workspace, dispatch=dispatch)
     required = (mandate.get('efficiency_policy', {}).get('require_provider_pool', False) or
-                (mandate.get('purpose') == 'research' and bool(mandate.get('period_coverage_policy'))))
+                (mandate.get('purpose') == 'research' and bool(mandate.get('period_coverage_policy')) and not serial))
     require(not required or ref is not None, 'native provider pool binding is required before dispatch')
     if ref is None:
         return None

@@ -359,8 +359,11 @@ def factor_account_inventories(ledger, *, evidence_ref):
 def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=False, round_scope=None,
                     linked_active_run_id=None, authorization_ref=None, provider_execution_ref=None,
                     provider_execution_repair_ref=None, provider_execution_cohort_ref=None,
-                    provider_execution_model_ref=None):
+                    provider_execution_model_ref=None, recover_start=False):
     runtime = verify_workspace_runtime(ledger.workspace)
+    flow = flow_identity()  # Fail missing runtime classification before creating a task clock.
+    require(not recover_start or (run_id and not resume and linked_active_run_id is None),
+            'startup recovery needs the original explicit run id')
     state = ledger.status()['state']
     require(scope in ('research', 'historical_supplement', 'historical_diagnostic', 'engineering_fixture'), 'unknown task scope')
     require(round_scope is None or (isinstance(round_scope, str) and round_scope.strip()),
@@ -471,8 +474,31 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
     run_id = run_id or ('research-'+uuid.uuid4().hex)
     require(bool(re.fullmatch(r'[A-Za-z0-9_-]{1,100}', run_id)), 'invalid research task id')
     root = ledger.workspace/'artifacts'/'research-sessions'/run_id
-    require(not root.exists(), 'task output already exists')
-    root.mkdir(parents=True)
+    recovered_start = None
+    if recover_start:
+        require(root.is_dir() and {p.name for p in root.iterdir()} == {'history.json', 'timing.jsonl'},
+                'startup recovery only accepts clock/history before session publication; otherwise continue')
+        rows = [json.loads(line) for line in (root/'timing.jsonl').read_text(encoding='utf8').splitlines()]
+        require(rows and rows[0].get('event') == 'task_started' and
+                all(r.get('run_id') == run_id and r.get('lane') == state['lane'] for r in rows) and
+                all(r.get('phase') == 'history_prepare' and r.get('event') in ('started', 'finished') for r in rows[1:]),
+                'startup clock contains work beyond history preparation')
+        require(read_json(root/'history.json') == history_view(state, previous),
+                'startup history changed; do not replace the original snapshot')
+        if getattr(ledger, 'store', None):
+            try:
+                ledger.store.get('research_session', state['lane']+'/'+run_id)
+            except EvidenceError as exc:
+                require(exc.layer == 'central_storage' and exc.reason ==
+                        'central record not registered: research_session/'+state['lane']+'/'+run_id,
+                        'central startup status could not be established')
+            else:
+                require(False, 'task already published centrally; use continue')
+        recovered_start = rows[0]['at']
+        require(datetime.fromisoformat(recovered_start).tzinfo is not None, 'startup clock lacks timezone')
+    else:
+        require(not root.exists(), 'task output already exists')
+        root.mkdir(parents=True)
     linked_ref = None
     if linked:
         # This distinct user goal does not convert, complete, or restart the old
@@ -483,18 +509,20 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
         if getattr(ledger, 'store', None):
             ledger.store.archive_evidence([linked_ref, authorization_ref], ledger.workspace)
     timer = ResearchTiming(root/'timing.jsonl', run_id=run_id, lane=state['lane'])
-    timer.start_task()
-    with timer.stage('history_prepare'):
-        view = history_view(state, previous)
-        history_path = root/'history.json'; write_json(history_path, view)
+    history_path = root/'history.json'
+    if recovered_start is None:
+        timer.start_task()
+        with timer.stage('history_prepare'):
+            view = history_view(state, previous)
+            write_json(history_path, view)
     from .delivery import COMPLETION_CONTRACT, SUPPLEMENT_COMPLETION_CONTRACT
     if scope == 'historical_supplement':
         require(ledger.mandate(state).get('period_coverage_policy'), 'historical supplement requires period coverage mandate')
     body = {'schema': 2, 'run_id': run_id, 'lane': state['lane'], 'scope': scope,
             'status': 'active', 'goal': goal or ledger.mandate(state)['objective'],
             'mandate_sha256': state['versions'][state['active_version']]['sha256'],
-            'started_at': datetime.now(timezone.utc).isoformat(), 'history_ref': reference(history_path),
-            'flow_identity': flow_identity(), 'runtime_location': runtime, 'timing_path': str(timer.path.resolve()),
+            'started_at': recovered_start or datetime.now(timezone.utc).isoformat(), 'history_ref': reference(history_path),
+            'flow_identity': flow, 'runtime_location': runtime, 'timing_path': str(timer.path.resolve()),
             'origin_workspace': str(ledger.workspace.resolve()),
             'round_scope': round_scope, 'document_baseline': git_documents(ledger.workspace),
             'report_directory': 'reports/'+run_id,

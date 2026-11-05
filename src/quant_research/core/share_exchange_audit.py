@@ -8,6 +8,60 @@ from .experiment import EvidenceError
 from ..markets.share_exchange import ShareExchange601989, StockShareExchange601989
 
 
+def audit_weight_shared_successor(result, prices, events):
+    """Reconstruct many-to-one releases independently from pre-release holdings.
+
+    Holdings store aggregate adjustments per symbol/day. Assigning one event ID
+    to that aggregate loses the second incoming right. Reconstruct event pairs,
+    then compare their sums with every saved quantity and value adjustment.
+    """
+    from ..markets.weight_integrity import validate_noncash_transfers
+
+    def require(ok, message, **context):
+        if not ok:
+            raise EvidenceError('accounting', message, **context)
+
+    require(not {e.old_symbol for e in events} & {e.new_symbol for e in events},
+            'chained exchanges need a separate chronological entitlement audit')
+    days = pd.DatetimeIndex(pd.to_datetime(result['daily_equity'].trade_date))
+    held, orders = result['holdings'], result['trade_ledger']
+    quantity = held.pivot(index='trade_date', columns='ts_code', values='shares').reindex(days).fillna(0.)
+    fills = orders.groupby(['trade_date', 'ts_code']).fill_quantity.sum()
+    openings = prices.set_index(['trade_date', 'ts_code']).open
+    expected_q, expected_value, pairs = {}, {}, []
+    for event in events:
+        day = pd.Timestamp(event.release_date)
+        if day not in days:
+            continue
+        prior = quantity.get(event.old_symbol, pd.Series(0., index=days)).shift(1, fill_value=0.).loc[day]
+        require(prior >= 0 and np.isfinite(prior), 'invalid pre-release entitlement', event_id=event.event_id)
+        if prior == 0:
+            continue
+        converted = prior*event.unit_ratio
+        value = converted*float(openings.loc[day, event.new_symbol])
+        for symbol, units, amount in ((event.old_symbol, -prior, -value), (event.new_symbol, converted, value)):
+            key = day, symbol
+            expected_q[key] = expected_q.get(key, 0.) + units
+            expected_value[key] = expected_value.get(key, 0.) + amount
+            pairs.append({'trade_date': day, 'event_id': event.event_id, 'ts_code': symbol,
+                          'position_adjustment': units, 'noncash_transfer_cny': amount, 'cash_delta': 0.})
+    symbols = set(held.ts_code) | set(orders.ts_code) | {s for _, s in expected_q}
+    for symbol in symbols:
+        q = quantity.get(symbol, pd.Series(0., index=days))
+        trade = (fills.xs(symbol, level='ts_code').reindex(days, fill_value=0.)
+                 if symbol in fills.index.get_level_values('ts_code') else pd.Series(0., index=days))
+        saved = held.loc[held.ts_code.eq(symbol)].set_index('trade_date').reindex(days)
+        expected = pd.Series([expected_q.get((d, symbol), 0.) for d in days], index=days)
+        actual = saved.position_adjustment.fillna(0.)
+        require(np.allclose(actual, expected, rtol=1e-12, atol=1e-8) and
+                np.allclose(q-q.shift(1, fill_value=0.)-trade, expected, rtol=1e-12, atol=1e-8),
+                'noncash position transition differs', symbol=symbol)
+        values = pd.Series([expected_value.get((d, symbol), 0.) for d in days], index=days)
+        require(np.allclose(saved.noncash_transfer_cny.fillna(0.), values, rtol=0, atol=1e-5),
+                'noncash value attribution differs', symbol=symbol)
+    return validate_noncash_transfers(pd.DataFrame(pairs))
+
+
 def _stock_record_acquired(result, market, event, q, require):
     """Independent residual FIFO for the six frozen Stock accounts only.
 

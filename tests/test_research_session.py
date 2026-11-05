@@ -12,6 +12,53 @@ from quant_research.continuity.execution import provider_call
 from test_continuity import setup_case, direction, trial
 
 
+def test_runtime_preflight_precedes_task_clock(tmp_path, monkeypatch):
+    ledger, _, _ = setup_case(tmp_path)
+    def missing():
+        raise ValueError('unclassified runtime')
+    monkeypatch.setattr(session, 'flow_identity', missing)
+    with pytest.raises(ValueError, match='unclassified runtime'):
+        session.prepare_session(ledger, run_id='missing-runtime')
+    assert not (tmp_path/'artifacts/research-sessions/missing-runtime').exists()
+
+
+def test_startup_recovery_keeps_original_clock_and_history(tmp_path, monkeypatch):
+    ledger, _, _ = setup_case(tmp_path)
+    original = session.git_documents
+    def interrupt(workspace):
+        raise OSError('interrupted before session publication')
+    monkeypatch.setattr(session, 'git_documents', interrupt)
+    with pytest.raises(OSError, match='before session publication'):
+        session.prepare_session(ledger, run_id='partial-start')
+    root = tmp_path/'artifacts/research-sessions/partial-start'
+    clock, history = (root/'timing.jsonl').read_bytes(), (root/'history.json').read_bytes()
+    monkeypatch.setattr(session, 'git_documents', original)
+    task = session.prepare_session(ledger, run_id='partial-start', recover_start=True)
+    assert task['started_at'] == json.loads(clock.splitlines()[0])['at']
+    assert (root/'timing.jsonl').read_bytes() == clock
+    assert (root/'history.json').read_bytes() == history
+    with pytest.raises(EvidenceError, match='unfinished task'):
+        session.prepare_session(ledger, run_id='partial-start', recover_start=True)
+
+
+def test_startup_recovery_rejects_changed_history(tmp_path, monkeypatch):
+    ledger, _, _ = setup_case(tmp_path)
+    original = session.git_documents
+    def interrupt(workspace):
+        raise OSError('interrupted before session publication')
+    monkeypatch.setattr(session, 'git_documents', interrupt)
+    with pytest.raises(OSError):
+        session.prepare_session(ledger, run_id='changed-start')
+    root = tmp_path/'artifacts/research-sessions/changed-start'
+    write_json(root/'history.json', {'invented': 'history'})
+    clock = (root/'timing.jsonl').read_bytes()
+    monkeypatch.setattr(session, 'git_documents', original)
+    with pytest.raises(EvidenceError, match='startup history changed'):
+        session.prepare_session(ledger, run_id='changed-start', recover_start=True)
+    assert (root/'timing.jsonl').read_bytes() == clock
+    assert not (root/'session.json').exists()
+
+
 def test_wrong_checkout_rejected_before_state_or_task_write(tmp_path):
     (tmp_path/'src/quant_research').mkdir(parents=True)
     ledger = SimpleNamespace(workspace=tmp_path, status=lambda: pytest.fail('must reject before reading or writing state'))
@@ -253,9 +300,18 @@ def test_delivery_checks_trial_identity_and_closeout_missing_trial(tmp_path):
     with pytest.raises(EvidenceError,match='missing task deliveries'): session.close_session(ledger,conclusion='blocked',evidence_refs=[session.reference(screen)])
 
 
-def test_changed_docs_are_scoped_and_require_declared_purpose(tmp_path):
+def test_changed_docs_are_scoped_and_require_declared_purpose(tmp_path, monkeypatch):
+    import os
     import subprocess
     from quant_research.continuity.documents import git_documents, collect_documents
+    # NAS fixtures may have the server owner's SID. Trust only this test's
+    # newly created repository, for its subprocess lifetime; never global Git.
+    index = int(os.environ.get('GIT_CONFIG_COUNT', '0'))
+    directory = tmp_path.resolve().as_posix()
+    monkeypatch.setenv('GIT_CONFIG_COUNT', str(index + 1))
+    monkeypatch.setenv('GIT_CONFIG_KEY_'+str(index), 'safe.directory')
+    monkeypatch.setenv('GIT_CONFIG_VALUE_'+str(index),
+                       '%(prefix)/'+directory if directory.startswith('//') else directory)
     def git(*args): subprocess.run(['git',*args],cwd=tmp_path,check=True,capture_output=True)
     git('init'); git('config','user.name','Fixture'); git('config','user.email','fixture@example.invalid')
     docs=tmp_path/'docs'; docs.mkdir(); old=docs/'old.md'; old.write_text('# Existing rule\n')

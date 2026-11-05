@@ -240,7 +240,7 @@ class FSTAResearch:
         self.prepared_market = PreparedWeightMarket(self.prices)
         self.sources = {**self.sources, 'share_exchange_source': source_ref['sha256']}
 
-    def admit_locked_valuation_source(self, source_ref, *, definition_id, cohort):
+    def admit_locked_valuation_source(self, source_ref, *, definition_id, cohort, approved_policy_ref=None):
         """Parent-frozen research view only; never overwrite original execution prices."""
         from pathlib import Path
         from quant_research.continuity.contracts import require, verify_ref
@@ -252,7 +252,7 @@ class FSTAResearch:
         require(body.get('price_basis')=='unadjusted_raw_cny_share' and body.get('cash_policy')=='segregated_pretax_record_units_no_release',
                 'wrong unit/cash policy')
         policy_path=verify_ref(body['parent_policy_ref'],Path.cwd())
-        require(body['parent_policy_ref']['sha256'] in {
+        legacy_policy_hashes = {
                 '82397cae0726a988d78ea62089de9f386e035847ae8335352d12fe33f4d9ba6b',
                 'afb28e902ac6485145f30d3d9c8f3145d3930961ce455a32271f8f6dcd19584c',
                 '7a9490fa4cfd7257c140f598656a62f652fb18047e774c15369d56c692f1253d',
@@ -263,9 +263,15 @@ class FSTAResearch:
                 '859d52aa9e477f3dbc07cdb0312bc59b57bd19488557f2cf92f180c32708eefd',
                 '158f1084fdd1d41298b34bf7cccb90077936a0a96ce4c646639f82ef15722636',
                 'c798008631cc89eb0951a0643537463e669ee3fab44c9d72d82e81a4310eb394',
-                'd7c3511319b0dacd8f4d792f9d56554ff1cb53d40c4d5e5827284585ca4b59da'},
-                'parent model policy differs from reviewed C356/C523 scope association')
-        policy=read_json(policy_path)
+                'd7c3511319b0dacd8f4d792f9d56554ff1cb53d40c4d5e5827284585ca4b59da'}
+
+        policy=read_json(policy_path)
+        if approved_policy_ref is None:
+            require(body['parent_policy_ref']['sha256'] in legacy_policy_hashes,
+                    'parent model policy differs from reviewed C356/C523 scope association')
+        else:
+            from quant_research.adapters.locked_valuation_admission import validate_extension
+            validate_extension(body, policy, approved_policy_ref, legacy_policy_hashes=legacy_policy_hashes)
         require(policy.get('schema')=='c356_fsta_legacy_valuation_engineering_policy_v1' and policy.get('ordinary_holder_research_premise') is True,
                 'wrong parent policy')
         require(body.get('scope')==policy['scope'] and definition_id==policy['scope']['definition'] and cohort in policy['scope']['cohorts'],
@@ -427,6 +433,10 @@ class FSTAResearch:
             # value pair alone cannot hide a deleted or invented unit bridge.
             if not np.isfinite(holdings[['shares','position_adjustment','noncash_transfer_cny']].apply(pd.to_numeric,errors='coerce')).all().all():
                 raise EvidenceError('accounting','nonfinite noncash position schema')
+            if len({e.new_symbol for e in self.share_exchanges}) < len(self.share_exchanges):
+                from quant_research.core.share_exchange_audit import audit_weight_shared_successor
+                audit['noncash_transfers']=audit_weight_shared_successor(result,self.prices,self.share_exchanges)
+                return audit
             days=pd.DatetimeIndex(pd.to_datetime(daily.trade_date))
             quantities=holdings.pivot(index='trade_date',columns='ts_code',values='shares').reindex(days,fill_value=0).fillna(0.)
             fills_by_day=orders.groupby(['trade_date','ts_code']).fill_quantity.sum()

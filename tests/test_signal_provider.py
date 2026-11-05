@@ -169,3 +169,49 @@ def test_formal_entry_rejects_legacy_base_before_signal_work(tmp_path):
     # There is deliberately no window. The legacy Base must be rejected first.
     with pytest.raises(ValueError, match='legacy tools cannot execute'):
         provider_call(provider, request, tmp_path)
+
+
+def test_base_can_select_only_an_exact_frozen_cohort(tmp_path):
+    provider, request = frozen(tmp_path)
+    provider['function'] = 'prepare'
+    provider['config'].update(item_id='FIXTURE', role='control')
+    request['window'] = {'start': '2024-01-02', 'end': '2024-12-31'}
+    request['mandate'] = {'purpose': 'research', 'target': 'research_base', 'benchmarks': {
+        'research_base': {**deepcopy(provider), 'strategy_id': 'fsta_nonbank_equal_weight_control_v1'}}}
+    result = provider_call(provider, request, tmp_path)
+    assert result['adapter'].account_window == request['window']
+    assert 'cohort' not in provider['config']
+    request['window']['end'] = '2024-12-30'
+    with pytest.raises(ValueError, match='select one frozen cohort'):
+        provider_call(provider, request, tmp_path)
+
+
+def test_limited_serial_dispatch_is_frozen_and_does_not_relax_legacy_tasks(tmp_path):
+    from datetime import datetime, timezone
+    from quant_research.continuity.provider_binding import require_binding
+    provider, _ = frozen(tmp_path)
+    window = {'start': '2024-01-02', 'end': '2024-12-31'}
+    market = tmp_path/'market.json'
+    market.write_text(json.dumps({'schema': 'signal_fsta_market_v1', 'cohorts': {'2024': {'window': window}}}), encoding='utf8')
+    provider = alter(provider, lambda packet: packet.update(market_ref=bridge.reference(market)))
+    provider.update(function='prepare', strategy_id='fsta_nonbank_equal_weight_control_v1')
+    provider['config'].update(item_id='FIXTURE', role='control')
+    mandate = {'purpose': 'research', 'lane': bridge.LANE, 'target': 'research_base',
+        'benchmarks': {'research_base': provider}, 'execution': {'initial_cash': 100_000_000},
+        'period_coverage_policy': {'required': True},
+        'efficiency_policy': {'execution_mode': 'signal_limited_serial_v1'}}
+    task = {'scope': 'research', 'lane': bridge.LANE, 'started_at': datetime.now(timezone.utc).isoformat()}
+    assert require_binding(task, mandate, tmp_path, dispatch=True) is None
+    legacy = deepcopy(mandate); legacy['efficiency_policy'] = {}
+    with pytest.raises(ValueError, match='pool binding is required'):
+        require_binding(task, legacy, tmp_path, dispatch=True)
+    with pytest.raises(ValueError, match='conflicts with the task'):
+        require_binding({**task, 'scope': 'historical_supplement'}, mandate, tmp_path, dispatch=True)
+    mandate['efficiency_policy']['require_provider_pool'] = True
+    with pytest.raises(ValueError, match='conflicts with the task'):
+        require_binding(task, mandate, tmp_path, dispatch=True)
+    mandate['efficiency_policy'].pop('require_provider_pool')
+    task['started_at'] = '2020-01-01T00:00:00+00:00'
+    with pytest.raises(ValueError, match='time budget exhausted'):
+        require_binding(task, mandate, tmp_path, dispatch=True)
+    assert require_binding(task, mandate, tmp_path, dispatch=False) is None  # finish already completed work

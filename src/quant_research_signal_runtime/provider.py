@@ -75,7 +75,8 @@ def _scope(scope):
     return scope
 
 
-def freeze(specs, view, *, snapshot_root, scope, destination, source_refs, cohorts, required_instruments=()):
+def freeze(specs, view, *, snapshot_root, scope, destination, source_refs, cohorts, required_instruments=(),
+           market_ref=None):
     """Freeze an already defined batch, before generating targets or returns.
 
     Use the existing task's admitted source references. Freezing is not source
@@ -89,6 +90,11 @@ def freeze(specs, view, *, snapshot_root, scope, destination, source_refs, cohor
     require(source_refs, 'source admission evidence is required')
     for ref in source_refs:
         verify_ref(ref, Path.cwd())
+    if market_ref is not None:
+        market = _read(market_ref, Path.cwd())
+        require(market.get('schema') == 'signal_fsta_market_v1' and
+                all(market['cohorts'].get(name, {}).get('window') == window for name, window in cohorts.items()),
+                'market view differs from frozen cohorts')
     snapshot = Snapshot(snapshot_root)
     calendar = pd.DatetimeIndex(sorted(pd.to_datetime(snapshot.table('prices').trade_date).unique()))
     formations = pd.DatetimeIndex(sorted(pd.to_datetime(snapshot.table('base_targets').formation_date).unique()))
@@ -133,6 +139,15 @@ def freeze(specs, view, *, snapshot_root, scope, destination, source_refs, cohor
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
         mappings[name] = reference(target)
+    if market_ref is not None:
+        from quant_research_signal_runtime import market
+        for name in ('quant_research_signal_runtime', market.__name__):
+            source = Path(sys.modules[name].__file__)
+            target = destination/'src'/Path(*name.split('.'))
+            target = target/'__init__.py' if name == 'quant_research_signal_runtime' else target.with_suffix('.py')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+            mappings[name] = reference(target)
     entry = destination/'provider.py'
     shutil.copyfile(__file__, entry)
     bodies = []
@@ -149,6 +164,8 @@ def freeze(specs, view, *, snapshot_root, scope, destination, source_refs, cohor
               'snapshot_identity': snapshot.identity, 'runtime': runtime_identity(),
               'environment': environment_identity(), 'cohorts': cohorts,
               'account_implementation': declarations}
+    if market_ref is not None:
+        packet['market_ref'] = market_ref
     path = destination/'packet.json'
     path.write_text(json.dumps(packet, ensure_ascii=False, indent=2, allow_nan=False)+'\n', encoding='utf8')
     provider = {'entrypoint': reference(entry), 'function': 'prepare',
@@ -156,6 +173,8 @@ def freeze(specs, view, *, snapshot_root, scope, destination, source_refs, cohor
                 'dependencies': [*mappings.values(), reference(path), *view.references.values(),
                                  packet['snapshot_manifest'], *source_refs],
                 'config': {'packet_ref': reference(path)}}
+    if market_ref is not None:
+        provider['dependencies'].append(market_ref)
     return provider
 
 
@@ -241,8 +260,14 @@ class SignalFSTA(FSTAResearch):
             for role in bundle.targets:
                 target, detail = adapter.legacy_output(bundle, role)
                 self.full_source[key, role] = FSTAResearch.preflight(self, target, detail)
-        self.prices = self.prices[self.prices.trade_date.between(
-            self.account_window['start'], self.account_window['end'])].copy()
+        if packet.get('market_ref') is not None:
+            from quant_research_signal_runtime.market import install_market
+            require(len(specs) == 1, 'admitted market source requires the selected definition')
+            install_market(self, packet['market_ref'], definition_id=specs[0].definition['item_id'], cohort=cohort,
+                           approved_policy_ref=config.get('_approved_policy_ref'))
+        else:
+            self.prices = self.prices[self.prices.trade_date.between(
+                self.account_window['start'], self.account_window['end'])].copy()
         self.calendar = pd.DatetimeIndex(sorted(self.prices.trade_date.unique()))
         require(len(self.calendar) >= 3 and str(self.calendar[0].date()) == self.account_window['start']
                 and str(self.calendar[-1].date()) == self.account_window['end'], 'cohort calendar is incomplete')
@@ -269,7 +294,8 @@ class SignalFSTA(FSTAResearch):
 
     def preflight(self, targets, details):
         validate_target_weight_contract(targets)
-        coverage = locked_target_coverage(self.prices, targets, self.prices, ())
+        coverage = locked_target_coverage(self.prices, targets, getattr(self, 'valuation_prices', self.prices),
+                                           getattr(self, 'valuation_rights', ()))
         count, total = int(details['receipt'].source_qualified.gt(0).sum()), len(details['receipt'])
         require(total > 0 and details['full_source_preflight'] in self.full_source.values(),
                 'missing actual full-history source qualification')
@@ -285,10 +311,17 @@ class SignalFSTA(FSTAResearch):
 def prepare(request):
     """Continuity's ordinary provider entry. It never calls another provider."""
     started = time.perf_counter()
-    config = request['config']
-    require(config.get('item_id') and config.get('role') and config.get('cohort'),
-            'provider needs a definition, role and cohort')
+    config = dict(request['config'])
+    require(config.get('item_id') and config.get('role'), 'provider needs a definition and role')
+    if not config.get('cohort'):
+        packet = _read(config['packet_ref'], request['workspace'])
+        matches = [name for name, window in packet['cohorts'].items() if window == request.get('window')]
+        require(len(matches) == 1, 'request must select one frozen cohort')
+        config['cohort'] = matches[0]
+        request = {**request, 'config': config}
     mandate = request.get('mandate', {})
+    # Approval comes from the dispatch mandate, never from candidate config.
+    config['_approved_policy_ref'] = mandate.get('valuation_policy_refs', {}).get(config['item_id'])
     if mandate.get('purpose') == 'research':
         require(mandate.get('target') == 'research_base' and set(mandate.get('benchmarks', {})) == {'research_base'},
                 'this limited path requires the original FSTA research Base')
@@ -297,7 +330,7 @@ def prepare(request):
                 and base.get('function') == 'prepare' and base['entrypoint']['sha256'] == file_hash(__file__)
                 and base['config'].get('role') == 'control'
                 and base['config'].get('packet_ref') == config['packet_ref']
-                and base['config'].get('cohort') == config['cohort'],
+                and base['config'].get('cohort') in (None, config['cohort']),
                 'formal Base is not bound to this frozen signal provider/cohort; legacy tools cannot execute')
     packet, snapshot, specs, bundles, measured = load(request, item_id=config['item_id'])
     account = SignalFSTA(snapshot, specs, bundles, packet, config)
