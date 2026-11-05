@@ -281,6 +281,11 @@ def test_representative_recovery_validates_tail_without_replay(tmp_path, monkeyp
     request=request_for(ledger.status()['state'],'T1',ledger.workspace)
     candidate=prepare(t['candidate'],request,ledger.workspace)
     adapter=candidate['adapter']
+    original_replay = adapter.replay
+    def replay_with_engine_receipt(*args, **options):
+        tables, audit = original_replay(*args, **options)
+        return tables, {**audit, 'engine_integrity': {'status': 'passed', 'emitted_by': 'replay'}}
+    monkeypatch.setattr(adapter, 'replay', replay_with_engine_receipt)
     # The fixture has no public adapter dependency declaration; bind actual runtime.
     adapter.computation_dependencies=('markets/etf_account.py',)
     identity=account_identity(adapter,candidate['targets'],candidate['details'],cost=1.,delay=1,withdrawal=False)
@@ -295,7 +300,16 @@ def test_representative_recovery_validates_tail_without_replay(tmp_path, monkeyp
     monkeypatch.setattr(archive,'freeze_tree',fail_once)
     with pytest.raises(OSError,match='archive unavailable'): validate_delivery(lambda:candidate,**kwargs)
     monkeypatch.setattr(adapter,'replay',lambda *a,**k:pytest.fail('completed account must be reused'))
+    report = tmp_path/'validation/evidence/report.json'
+    original_report = report.read_bytes()
+    original_audit = adapter.audit
+    monkeypatch.setattr(adapter, 'audit', lambda *a, **kw: {**original_audit(*a, **kw), 'status': 'failed'})
+    with pytest.raises(EvidenceError, match='overwrite frozen'):
+        validate_delivery(lambda:candidate, **kwargs)
+    monkeypatch.setattr(adapter, 'audit', original_audit)
     receipt=validate_delivery(lambda:candidate,**kwargs)
+    assert report.read_bytes() == original_report
+    assert read_json(report)['account']['audit']['engine_integrity']['emitted_by'] == 'replay'
     assert validate_delivery(lambda:pytest.fail('already validated'),**kwargs)==receipt
     body=read_json(receipt['path']); body['steps'].pop('report'); write_json(receipt['path'],body)
     with pytest.raises(EvidenceError,match='incomplete'): session.validate_representative(session.reference(receipt['path']),tmp_path)

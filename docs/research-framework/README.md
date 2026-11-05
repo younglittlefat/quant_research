@@ -1,8 +1,8 @@
 # 研究信号框架：使用与接手
 
-实现位于 `src/quant_research_signals`。当前只在 `codex/signal-cohort-requirements` 工作树；账户、费用、成交、提款、完整独立核验和研究交付沿用原工程。[多 cohort 执行层](../cohort-execution-layer.md)仍为设计，未安装生产、未切换。
+纯信号位于 `src/quant_research_signals`，冻结账户适配位于 `src/quant_research_signal_runtime`。当前只在 `codex/signal-cohort-requirements` 工作树；账户、费用、成交、提款、完整独立核验和研究交付沿用原工程。[多 cohort 执行层](../cohort-execution-layer.md)仍为设计，未安装生产、未切换。
 
-当前按[总需求 v1.11](../research-signal-and-cohort-execution-requirements.md)和[有限采用执行计划](composition-remediation.md)接手：先接通一条实际需要且已支持的研究路径，通过适用硬门后首轮试用，再凭真实复用和流程收益决定同范围默认采用。规则已更新，接入和实际采用检查尚未实施；不因文档更新自行派发研究。
+当前按[总需求 v1.12](../research-signal-and-cohort-execution-requirements.md)和[有限采用执行计划](composition-remediation.md)接手。[FSTA 实际入口与恢复](provider-entry.md)已完成 10 定义/65 角色 exact、两个完整账户及中断恢复验证；中央旧 runtime/Base 和新研究来源范围仍受阻，首轮正式研究与默认采用尚未完成。按实际受影响路径修复，不再以旧代码量/速度比例作为全局启动条件。
 
 [生产准备收敛](../../reports/signal-readiness-20261105/README.md)、[抽象与扩展验证](../../reports/signal-abstraction-20261102/README.md)、[收敛验证](../../reports/signal-convergence-20261101/README.md)、[五例接手](../../reports/signal-adoption-20261101/README.md)、[50 个组合策略结果](../../reports/signal-composition-20261101/README.md)及原生回执、来源失败继续保留。旧优化门失败不改判通过，也不再单独阻断所有有限采用；信号精确、账户完整 N、优化目标、实际允许范围分别记录。
 
@@ -91,7 +91,7 @@ FSTA 的 `ranked_monthly_result` 对缺失因子保留原规则：分位排名�
 
 公共入口会拒绝缺/错 SHA、漏报依赖、过期内存函数、环境不符、缺时钟/角色、输入突变及不支持能力。它是可信 Python 工程边界，不是运行恶意插件的沙箱。研究假设是否成立仍需要研究者判断。
 
-上述旧函数／金样比较适用于工程迁移。真正新机制没有旧 oracle 时，须建立公式小例、因果与边界反例，并按 lane 合同完成真实 Base／控制、账户完整核验和经济复盘；不能伪造历史金样或把迁移清单算成新研究。正式 task／continue 接入尚未完成；接入合格后仅开放限定任务首轮研究，不等待全历史重写或旧比例门全部达标。首轮至少5个不同候选，参数/控制/重试不凑数。
+上述旧函数／金样比较适用于工程迁移。真正新机制没有旧 oracle 时，须建立公式小例、因果与边界反例，并按 lane 合同完成真实 Base／控制、账户完整核验和经济复盘；不能伪造历史金样或把迁移清单算成新研究。FSTA provider 已接原 prepare/账户/交付接口，正式 task 的版本及来源尚未迁移；进度见[接入报告](../../reports/signal-limited-adoption-20261105/README.md)。接入合格后首轮至少5个不同候选，不等待全历史重写或旧比例门全部达标，参数/控制/重试不凑数。
 
 历史工程接手发现的约束如下；冻结核心留出规则只约束当次留出实验，不能当作所有新机制永不扩展核心的要求：
 

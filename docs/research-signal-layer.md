@@ -1,6 +1,6 @@
 # 可组合研究信号层规格
 
-版本1.8，2026-11-05。有限采用及硬门见[总需求](research-signal-and-cohort-execution-requirements.md)。
+版本1.9，2026-11-05。有限采用及硬门见[总需求](research-signal-and-cohort-execution-requirements.md)。
 
 ## SIG-01 定义与机制
 
@@ -9,8 +9,6 @@
 身份用 `adapter.specification_identity` 构建；研究字段显式，执行重验。见[实测报告](../reports/signal-readiness-20261105/README.md)。
 
 机制为显式输入输出的Python纯函数，组合公共算子和必要专有函数。新策略从准备到输出不得直接、传递或动态执行tools代码，改路径/从CAS恢复也不例外；旧源码只作隔离对照。禁eval、任意import及候选ID分支。
-
-职责沿总需求分层，不建无调用方模块，不让纯层import旧provider完成抽象。
 
 ## SIG-02 冻结定义与身份
 
@@ -80,7 +78,7 @@ SignalBundle含明确类型的原targets或已准入policy_inputs、实际decisi
 
 ## SIG-08 适配及验证
 
-公共适配统一引用核验、载入、准备和原格式转换；新候选只维护定义/机制，不复制provider脚手架，不改冻结provider字节/路径/SHA。
+公共适配统一核引用、载入、准备和输出；候选不复制provider，不改冻结字节/路径/SHA。已实现[FSTA入口](research-framework/provider-entry.md)，中央版本/Base/来源迁移仍未完成。
 
 先核保存金样身份及实际frozen_targets、receipt、decisions和实施声明；各模型保存方式须核实。缺证据补原合法来源或记缺口，不用新代码生成oracle。旧耗时另核同环境/工作量，不由金样文件推出性能基线。
 

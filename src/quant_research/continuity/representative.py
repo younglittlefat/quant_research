@@ -85,7 +85,7 @@ def validate_delivery(prepare, *, root, reference_root, reference_account,
     cache = RunStore(root/'accounts')
     _, account = execute_account(adapter, cache, output, account_id, identity, targets, details,
                                  cost=cost, delay=delay, withdrawal=False)
-    current, _ = cache.load_account(account_id, identity, required=True)
+    current, account_manifest = cache.load_account(account_id, identity, required=True)
     previous, _ = RunStore(reference_root).load_account(reference_account['account_id'], reference_account['identity'], required=True)
     with output.timed('representative_comparison'):
         comparison = compare_account_tables(current, previous, account_id=account_id, identity=identity,
@@ -93,7 +93,12 @@ def validate_delivery(prepare, *, root, reference_root, reference_account,
         output.freeze('comparison.json', comparison)
     with output.timed('representative_report'):
         output.freeze('report.json', {'scope': 'one historical account, no economic promotion',
-            'account': {k:v for k,v in account.items() if k not in ('reused','cache_origin')},
+            # Replays carry engine-only evidence that a saved-book audit cannot
+            # regenerate. Retain it from the verified manifest on resume. The
+            # current audit wins for every field it returns (including status),
+            # so a changed/failed recheck is never hidden behind an old pass.
+            'account': {**{k:v for k,v in account.items() if k not in ('reused','cache_origin')},
+                        'audit': {**account_manifest['audit'], **account['audit']}},
             'dependency_receipt': prepared.get('_dependency_receipt'),
             'bindings': bindings, 'status': 'passed'})
     archive_path = root/'archive.json'
