@@ -51,7 +51,7 @@ provider及packet引用用 `provider.reference(path)`，包括 `bytes`；普通t
 
 本节供按第10轮冻结源码恢复原证据。新研究使用下节公共批入口，第11轮实际JSON见其研究根。
 
-在本 worktree 根目录运行，复用既有凭据环境。`BT_ARCHIVE_ROOT` 是共享根，例如 `\\FNOS\backtesting_archive`；证据子目录由统一存储约定放在 `quant_research/tests`。
+在仓库根目录（main）运行，复用既有凭据环境。`BT_ARCHIVE_ROOT` 是共享根，例如 `\\FNOS\backtesting_archive`；证据子目录由统一存储约定放在 `quant_research/tests`。
 
 ```powershell
 $env:PYTHONPATH = Join-Path (Get-Location) 'src'
@@ -168,7 +168,7 @@ feasibility_refs指向研究者填写的就绪卡。`effective_events`可预先�
 
 | 拒绝/故障 | 处理 |
 | --- | --- |
-| 实际导入不在本 worktree | 启动前设置本树 `PYTHONPATH`，核 `__file__`；不改共享 editable 安装 |
+| 实际导入不在本 checkout | 启动前设置本树 `PYTHONPATH`，核 `__file__`；不改共享 editable 安装 |
 | frozen runtime/environment/dependency 不符 | 依原 SHA 恢复；新版本正式迁移单独留证，不能重写旧证书 |
 | request differs from frozen cohort | 核请求窗口与包内 cohort；不可把截取净值当独立账户 |
 | formal Base 未绑定新 provider/cohort | 完成真实 Base 的来源、账户等价及中央版本迁移；禁止执行旧 tools 兜底 |

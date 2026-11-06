@@ -1,6 +1,6 @@
 # 可组合研究信号层与多 cohort 回测执行层：总需求
 
-版本1.19，2026-11-06。v41接入FSTA第11轮；已收敛main，批输入检查见[收敛记录](research-framework/mainline-convergence-20261106.md)。
+版本1.20，2026-11-06。已收敛main、清理worktree，见[收敛记录](research-framework/mainline-convergence-20261106.md)。
 
 ## 0 按任务接手
 
@@ -28,7 +28,7 @@
 
 ## 3 GOV：授权与工程边界
 
-- GOV-01：开发验证留worktree；安装/正式研究须满足所属任务授权及采用条件，文档提交不自动派发或写PUBLIC/完成状态。
+- GOV-01：开发验证在main，不开worktree；安装/正式研究须满足所属任务授权及采用条件，文档提交不自动派发或写PUBLIC/完成状态。
 - GOV-02：Root审阅/异常/交接，不伪造独立agent；不绕owner、CAS、pending/lease及账户锁。
 - GOV-03：资本、真实Base、来源/PIT、经济/科学门、原失败与曝光不变；工程复现不算新研究或科学晋升。
 - GOV-04：研究/回测输入、账户、完整日志和验证证据直存独立NAS根，沿用archive/restore，无本地权威或scratch回退；普通文档仅Git留史。不改冻结原件，不增改tools/research或_vN入口。
@@ -108,13 +108,13 @@ B6要求能只凭仓库与引用找到：假设/函数/参数；信息可见时�
 
 | 阶段 | 交付与退出条件 | 当前事实 |
 | --- | --- | --- |
-| 文档整改 | 规则路由、规格、README及Git检查 | 六项建议已纳入；执行优化见BT/PERF |
+| 文档整改 | 规则路由、规格、README及Git检查 | 六项建议已纳入 |
 | P0 | 50清单、金样、依赖、基线、预算冻结 | 已执行；人工生命周期基线未知 |
 | P1 | A200/A210及跨资产趋势纵向链、账户N | 三纵链通过；完整N单列 |
 | P2 | 历史迁移、留出及优化实绩 | 75定义/313角色exact，131测试；AST降6.5%、有效行增11.8%；留出9/10；旧口径未验收 |
-| P3 | 统一cohort批执行、恢复、完整N和B3 | FSTA批入口及派发前输入检查；B3待验证 |
+| P3 | 统一cohort批执行、恢复、完整N和B3 | FSTA批入口与输入检查；B3未验 |
 | P4 | profile证明必要才试编译内核，核心准入及B4 | 可选，未启动 |
-| P5/P6 | 接入、首轮研究后扩面 | FSTA11交付；main已含，其他lane续接待做；扩面待验 |
+| P5/P6 | 接入、首轮研究后扩面 | FSTA11交付；其他lane续接、扩面待做 |
 
 R01—R05见[工作流整改](research-framework/workflow-remediation-20261106.md)，第11轮见[报告](../reports/research-fsta-workflow-20261106/README.md)。
 

@@ -95,3 +95,17 @@ FSTA11 没有新增任务专用的派发、续跑、采集或登记脚本，但�
 | 结构化计时覆盖整轮墙钟 | ≥90%（FSTA11 为 54.18%） |
 | Root 机械投入 | ≤1800 秒，主动操作与工具等待分列 |
 | 批执行 | 剖析每账户耗时（FSTA11 为 24.0 秒，FSTA10 为 15.9 秒，同为 584 账户），在独立工程根做同负载对照后再决定并行方案 |
+
+## 7 worktree 清理
+
+用户随后要求此后直接在 main 开发，并清理 `codex/signal-cohort-requirements` 工作树。清理前核对：该工作树 HEAD 与 main 同为 `5f34c9c43`；src、tests、docs、reports 等目录中没有晚于最终提交的未提交修改。不在 Git 里的内容只有以下三类：
+
+| 内容 | 处理 |
+| --- | --- |
+| `artifacts/research-sessions` 中 FSTA10、FSTA11 的本地任务投影（34 个文件） | 逐文件核 SHA 后复制到 main 同一相对路径；NAS 结案归档仍是权威 |
+| FSTA 活动指针 | main 原指针指向 2026-09 的旧任务，已改为指向 main 中的 `research-fsta-workflow-20261106/session.json`；原指针内容另存 |
+| 2026-10-31 审阅文档与 `.pytest_cache` | 审阅文档按根契约作为审阅记录提交到 main；测试缓存移到 D 盘 cleanup |
+
+逐文件映射、SHA/bytes 和旧指针内容见 `D:\cleanup\signal-worktree-cleanup-20261106\cleanup-plan.json`。中央任务记录和 NAS 归档回执仍写着原工作树路径（timing_path、session 路径、归档来源路径），这些是历史出处，不改写；同样的字节可在上表的新位置和 NAS 结案归档中找到。
+
+分支 `codex/signal-cohort-requirements` 保留在 `5f34c9c43`，已全部包含于 main。已合入 main 的 `codex/terra-signal-adoption` 工作树和空的上级目录 `C:\Users\zijunliu\.codex\worktrees\signal-cohort-requirements` 不在本次清理范围内。
