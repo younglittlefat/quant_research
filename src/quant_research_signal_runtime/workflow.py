@@ -197,6 +197,15 @@ def validate_batch(ledger, *, plan_ref, request_ref, output, reference_root, ref
     require(reference_account['identity'].get('account_window') == request['window'] and
             reference_account['identity']['initial_cash'] == request['execution']['initial_cash'],
             'representative reference cohort or capital differs from the request')
+    packet = read_json(verify_ref(provider['config']['packet_ref'], ledger.workspace))
+    market = read_json(verify_ref(packet['market_ref'], ledger.workspace))
+    item = request.get('experiment', {}).get('item_id', provider['config'].get('item_id'))
+    matches = [row for row in market['cohorts'].values() if row['window'] == request['window']]
+    require(len(matches) == 1 and item in matches[0]['locked_source_refs'],
+            'representative definition lacks its exact market scope')
+    require(reference_account['identity']['sources']['locked_valuation_source'] ==
+            matches[0]['locked_source_refs'][item]['sha256'],
+            'representative reference uses a different definition-scoped source')
     verify_release(plan['source_release'], ledger.workspace, required_paths=runtime_paths(ledger.workspace),
                    entry_file=getattr(sys.modules.get('__main__'), '__file__', ''))
     Guard(provider).install()

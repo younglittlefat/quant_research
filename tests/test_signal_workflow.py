@@ -44,17 +44,26 @@ def test_freeze_rejects_invalid_feasibility_before_loading_inputs(tmp_path, monk
                              input_ref=reference(tmp_path/'input.json'), destination=tmp_path/'batch')
 
 
-def test_representative_rejects_a_different_reference_window_before_preparation(tmp_path, monkeypatch):
+@pytest.mark.parametrize('changed', ['window', 'source'])
+def test_representative_rejects_a_different_reference_before_preparation(tmp_path, monkeypatch, changed):
     store = RunStore(tmp_path)
-    store.freeze('provider.json', {'config': {'role': 'control'}})
+    window = {'start': '2020', 'end': '2026'}
+    store.freeze('market.json', {'cohorts': {'continuous': {'window': window,
+        'locked_source_refs': {'base': {'sha256': 'requested'}}}}})
+    store.freeze('packet.json', {'market_ref': reference(tmp_path/'market.json')})
+    store.freeze('provider.json', {'config': {'role': 'control', 'item_id': 'base',
+        'packet_ref': reference(tmp_path/'packet.json')}})
     store.freeze('plan.json', {'run_id': 'fixture', 'provider_ref': reference(tmp_path/'provider.json')})
     store.freeze('request.json', {'window': {'start': '2020', 'end': '2026'}, 'execution': {'initial_cash': 100}})
     monkeypatch.setattr(workflow, 'task', lambda *args: {'status': 'active'})
     monkeypatch.setattr(workflow, 'prepare', lambda *args, **kwargs: pytest.fail('different cohort reached preparation'))
-    with pytest.raises(ValueError, match='representative reference cohort or capital differs'):
+    identity = {'account_window': window, 'initial_cash': 100, 'sources': {'locked_valuation_source': 'different'}}
+    if changed == 'window':
+        identity['account_window'] = {'start': '2020', 'end': '2025'}
+    with pytest.raises(ValueError, match='representative reference'):
         workflow.validate_batch(SimpleNamespace(workspace=tmp_path), plan_ref=reference(tmp_path/'plan.json'),
             request_ref=reference(tmp_path/'request.json'), output=tmp_path/'output', reference_root=tmp_path,
-            reference_account={'identity': {'account_window': {'start': '2020', 'end': '2025'}, 'initial_cash': 100}})
+            reference_account={'identity': identity})
 
 
 @pytest.mark.parametrize('changed', [None, 'formula', 'source', 'code'])
