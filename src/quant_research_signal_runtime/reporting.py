@@ -7,7 +7,7 @@ import pandas as pd
 from quant_research.adapters.storage import RunStore, file_hash, read_json
 from quant_research.continuity.account_summary import summarize_account, compare_summaries
 from quant_research.continuity.campaign_delivery import final_result
-from quant_research.continuity.contracts import require
+from quant_research.continuity.contracts import require, verify_ref
 from quant_research.continuity.period_coverage import analyze
 from quant_research.core.evaluation import paired_metrics
 from quant_research.runner import daily
@@ -57,6 +57,24 @@ def account_metrics(book, identity):
         'qualified_formations': int(book['formation_receipt'].source_qualified.gt(0).sum()),
         'formation_count': len(book['formation_receipt']),
     }
+
+
+def collect_attempt(spec, deliveries, period, workspace):
+    """Keep original failed or superseded attempts visible with their saved books."""
+    from quant_research.continuity.delivery import inspect_accounts
+
+    refs = [row['result_ref'] for row in deliveries if row.get('comparison_id') == spec['comparison_id']]
+    require(refs, 'attempt has no registered delivery evidence')
+    for ref in refs:
+        result = read_json(verify_ref(ref, workspace))
+        require(result.get('delivery_comparison_id') == spec['comparison_id'], 'attempt delivery identity differs')
+    completed = Path(spec['result_path']).is_file()
+    if completed:
+        final_result(spec, workspace)
+    return {'comparison_id': spec['comparison_id'], 'item_id': spec['item_id'], 'window': spec['window'],
+            'recovery_of': spec.get('recovery_of'), 'delivery_refs': refs,
+            'status': 'completed' if completed else 'blocked',
+            'observed': inspect_accounts(spec, workspace=workspace, period_plan=period)}
 
 
 def collect_comparison(spec, period, workspace, *, cohort):

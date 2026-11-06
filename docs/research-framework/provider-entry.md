@@ -94,6 +94,7 @@ with session_scope(ledger):
 | action | JSON参数 | 结果 |
 | --- | --- | --- |
 | `batch-freeze` | `run_id, input_ref, destination` | 冻结provider与批计划，返回`plan_ref`和`provider_ref` |
+| `batch-validate` | `plan_ref, request_ref, output, reference_root, reference_account`，可选`cost, delay` | 真实Base沿原七步代表账户核验及归档回读，返回可用于task-validation的引用 |
 | `batch-run` | `plan_ref`，可选`item_ids` | 按原任务继续候选与cohort，核完成账户并补缺失阶段 |
 | `batch-inspect` | `run_id`，可选`item_ids` | 读取中央矩阵、恢复关系及保存账户，返回逐cohort状态 |
 | `batch-collect` | `run_id, output`，可选`item_ids` | 从原账户生成指标JSON，包含年度、连续和原周期分析 |
@@ -101,11 +102,15 @@ with session_scope(ledger):
 
 `batch-freeze`所读配置含`references/formats/limitations`、`snapshot_root/source_refs/market_ref`、`scope`、`specifications`、`item_ids`、`base_config/base_metadata`、`feasibility_refs`、`output_root/account_cache`。specifications逐项提供SignalSpec的研究定义、具名mechanism、parameters、clock、roles、limitations和preparation及其参数。输入指纹、源码和环境由入口生成。旧`quant_research_signals.adapter`的准备函数现在使用`quant_research_signal_runtime.adapter`。
 
-冻结前沿原task入口完成历史、来源及周期登记，机制与实际依赖先提交Git。Base配置使用`role=control, match_experiment=true`，元数据提供`strategy_id/reference_refs`。取得新provider后，通过原中央版本准入流程绑定真实Base和代表证据，再运行该批。来源可见时点、截止日、模型和资本由当次合同核定。
+冻结前沿原task入口完成历史、来源及周期登记，机制与实际依赖先提交Git。Base配置使用`role=control, match_experiment=true`，元数据提供`strategy_id/reference_refs`。取得新provider后，使用batch-validate复用原代表核验API，通过原中央版本准入流程绑定真实Base和代表证据，再运行该批。request_ref引用明确的Base请求，reference_root/account来自已准入保存账户，输出归本任务NAS根。来源可见时点、截止日、模型和资本由当次合同核定。
 
 feasibility_refs指向研究者填写的就绪卡。`effective_events`可预先声明实际计数或填null，由入口依据冻结评分的有效非恒定横截面计算并核对，probe单独保留。统计功效由研究者按原合同判断。
 
-`batch-review`输入含`run_id`和`reviews`数组。每项提供`comparison_id, classification, result_ref, analysis, evidence_refs, output`，以及已有`report_ref`。需要生成报告时，顶层提供`report_path/title/introduction`，每项提供`label`。analysis沿原经济复盘字段填写。已有报告与登记逐字或逐引用核对，重试接原记录。
+`batch-review`输入含`run_id`和`reviews`数组。每项提供`comparison_id, classification, result_ref, analysis, evidence_refs, output`，以及已有`report_ref`。`status`默认为`completed`，失败尝试明确填写`blocked`并引用其原失败交付。需要生成报告时，顶层提供`report_path/title/introduction`，每项提供`label`。analysis沿原经济复盘字段填写。已有报告与登记逐字或逐引用核对，重试接原记录。
+
+`batch-run`复用已登记比较前核对完整定义及冻结Base provider，来源或实现不同须有相应新身份。`batch-collect`保留恢复前的`prior_attempts`及失败账户观察，重复采集会重新核证据和指标，匹配时返回原文件引用，本次耗时单列在返回值中。
+
+同一比较先部分失败后成功时，blocked复盘单独登记为`:economic-review:blocked`，completed仍沿`:economic-review`，原失败及其分析继续保留。
 
 当前实际只读命令示例使用已结案任务。
 

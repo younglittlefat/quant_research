@@ -24,7 +24,8 @@ def test_recovery_mapping_uses_registered_links_and_preserves_all_cohorts():
         workflow.comparisons({'comparisons': [original, {**original, 'comparison_id': 'unrelated'}]}, windows, ['example'])
 
 
-def test_batch_completed_selection_never_prepares_or_dispatches(tmp_path, monkeypatch):
+@pytest.mark.parametrize('changed', [None, 'formula', 'source', 'code'])
+def test_batch_completed_selection_checks_requested_identity(tmp_path, monkeypatch, changed):
     body = {'run_id': 'finished', 'status': 'completed', 'period_plan_ref': {'sha256': 'period'},
             'comparisons': [{'item_id': 'one', 'comparison_id': 'original', 'window': {'start': '2020', 'end': '2021'}}]}
     windows = {'continuous': body['comparisons'][0]['window']}
@@ -33,8 +34,23 @@ def test_batch_completed_selection_never_prepares_or_dispatches(tmp_path, monkey
     body['comparisons'][0]['result_path'] = str(tmp_path/'finished.json')
     body['deliveries'] = [{'item_id': 'original', 'status': 'completed',
                            'result_ref': reference(tmp_path/'finished.json')}]
-    store.freeze('packet.json', {'cohorts': windows, 'specifications': [{'definition': {'item_id': 'one'}}]})
-    store.freeze('provider.json', {'config': {'packet_ref': reference(tmp_path/'packet.json')}})
+    definition = {'item_id': 'one', 'formula': 'original'}
+    packet = {'cohorts': windows, 'specifications': [{'definition': definition}]}
+    store.freeze('packet.json', packet)
+    provider = {'config': {'packet_ref': reference(tmp_path/'packet.json')}}
+    store.freeze('original-plan.json', {'experiments': [definition], 'delivery_contract': {'base_provider': provider}})
+    body['comparisons'][0]['plan_ref'] = reference(tmp_path/'original-plan.json')
+    if changed in ('formula', 'source'):
+        packet = deepcopy(packet)
+        if changed == 'formula':
+            packet['specifications'][0]['definition']['formula'] = 'changed'
+        else:
+            packet['references'] = {'source': 'changed'}
+        store.freeze('changed-packet.json', packet)
+        provider['config']['packet_ref'] = reference(tmp_path/'changed-packet.json')
+    if changed == 'code':
+        provider['dependencies'] = [{'sha256': 'changed'}]
+    store.freeze('provider.json', provider)
     store.freeze('batch.json', {'run_id': 'finished', 'period_plan_ref': body['period_plan_ref'],
                                'item_ids': ['one'], 'provider_ref': reference(tmp_path/'provider.json'),
                                'output_root': str(tmp_path/'output'), 'account_cache': str(tmp_path/'cache')})
@@ -44,21 +60,28 @@ def test_batch_completed_selection_never_prepares_or_dispatches(tmp_path, monkey
     monkeypatch.setattr(workflow, 'prepare', lambda *a, **k: pytest.fail('completed batch prepared again'))
     monkeypatch.setattr(workflow, 'run_campaign', lambda *a, **k: pytest.fail('completed batch replayed'))
     ledger = SimpleNamespace(workspace=tmp_path)
+    if changed:
+        with pytest.raises(ValueError, match='registered batch .* differs'):
+            workflow.run_batch(ledger, plan_ref=reference(tmp_path/'batch.json'))
+        return
     result = workflow.run_batch(ledger, plan_ref=reference(tmp_path/'batch.json'))
     assert result['dispatched_cohorts'] == 0
 
 
-def test_review_registration_retry_reuses_original_publication(tmp_path, monkeypatch):
+@pytest.mark.parametrize('status', ['completed', 'blocked'])
+def test_review_registration_retry_reuses_original_publication(tmp_path, monkeypatch, status):
     store = RunStore(tmp_path)
     store.freeze('report.json', {'fixture': 'readable research judgement'})
-    row = {'comparison_id': 'comparison', 'classification': 'variant',
+    row = {'comparison_id': 'comparison', 'classification': 'variant', 'status': status,
            'result_ref': reference(tmp_path/'report.json'), 'report_ref': reference(tmp_path/'report.json'),
            'analysis': {'decision': 'Fixture judgement'}, 'evidence_refs': [], 'output': str(tmp_path/'review.json')}
     store.freeze('request.json', {'run_id': 'fixture', 'reviews': [row]})
     review = {key: row[key] for key in ('analysis', 'report_ref', 'evidence_refs')}
     store.freeze('review.json', review)
-    delivery = {'item_id': 'comparison:economic-review', 'classification': 'variant',
+    delivery = {'item_id': 'comparison:economic-review', 'classification': 'variant', 'status': status,
                 'result_ref': row['result_ref'], 'economic_review_ref': reference(tmp_path/'review.json')}
+    if status == 'blocked':
+        delivery['item_id'] += ':blocked'
     body = {'status': 'completed', 'deliveries': [delivery]}
     monkeypatch.setattr(workflow, 'task', lambda *args: body)
     monkeypatch.setattr(session, 'economic_review', lambda *a, **k: pytest.fail('completed review rebuilt'))
@@ -66,6 +89,34 @@ def test_review_registration_retry_reuses_original_publication(tmp_path, monkeyp
     result = workflow.register_reviews(SimpleNamespace(workspace=tmp_path), run_id='fixture',
                                        input_ref=reference(tmp_path/'request.json'))
     assert result == {'run_id': 'fixture', 'registered': 0, 'reused': 1}
+
+
+def test_collection_retries_preserve_frozen_metrics_and_failed_attempts(tmp_path, monkeypatch):
+    from quant_research_signal_runtime import reporting
+
+    window = {'start': '2020', 'end': '2021'}
+    old = {'item_id': 'one', 'comparison_id': 'failed', 'window': window}
+    current = {**old, 'comparison_id': 'recovered', 'recovery_of': 'failed',
+               'result_path': str(tmp_path/'result.json')}
+    RunStore(tmp_path).freeze('result.json', {'status': 'completed'})
+    body = {'run_id': 'fixture', 'period_plan_ref': {'sha256': 'period'},
+            'comparisons': [old, current], 'deliveries': []}
+    monkeypatch.setattr(workflow, 'task', lambda *args: body)
+    monkeypatch.setattr(workflow, 'period_windows', lambda *args: ({'strategy_ids': ['one']}, {'year': window}))
+    metrics = {'normal': {'annual_return_gap': 0.01}}
+    monkeypatch.setattr(reporting, 'collect_comparison', lambda *args, **kwargs: deepcopy(metrics))
+    monkeypatch.setattr(reporting, 'collect_attempt', lambda spec, *args: {'comparison_id': spec['comparison_id'], 'status': 'blocked'})
+    ledger = SimpleNamespace(workspace=tmp_path)
+    output = tmp_path/'metrics.json'
+    first = workflow.collect_batch(ledger, run_id='fixture', output=output)
+    original = output.read_bytes()
+    second = workflow.collect_batch(ledger, run_id='fixture', output=output)
+    assert first['reused'] is False and second['reused'] is True
+    assert first['result_ref'] == second['result_ref'] and output.read_bytes() == original
+    assert workflow.read_json(output)['prior_attempts'] == [{'comparison_id': 'failed', 'status': 'blocked'}]
+    metrics['normal']['annual_return_gap'] = 0.02
+    with pytest.raises(ValueError, match='saved batch collection differs'):
+        workflow.collect_batch(ledger, run_id='fixture', output=output)
 
 
 @pytest.mark.parametrize('interruption', ['before_compute', 'after_compute', 'before_register', 'after_register'])
@@ -143,11 +194,44 @@ def test_public_batch_resumes_native_accounts_and_delivery(tmp_path, monkeypatch
         monkeypatch.setattr(session, 'record_delivery', interrupt)
     with pytest.raises(RuntimeError, match='batch interruption'):
         workflow.run_batch(ledger, plan_ref=reference(store.root/'batch.json'))
+    if interruption == 'after_compute':
+        from quant_research.continuity.delivery import ANALYSIS_FIELDS
+        from quant_research_signal_runtime.reporting import collect_attempt
+
+        body = current_task()
+        spec = body['comparisons'][0]
+        failure = next(row for row in body['deliveries'] if row['status'] == 'blocked')
+        observed = collect_attempt(spec, body['deliveries'], None, tmp_path)
+        assert observed['status'] == 'blocked' and observed['observed']['backtested']
+        report = tmp_path/'partial-review.md'
+        report.write_text('Engineering interruption with the original saved candidate account.', encoding='utf-8')
+        review = {'comparison_id': spec['comparison_id'], 'classification': 'variant', 'status': 'blocked',
+                  'result_ref': failure['result_ref'], 'report_ref': reference(report),
+                  'analysis': {name: 'Partial native fixture '+name+' with original account evidence.' for name in ANALYSIS_FIELDS},
+                  'evidence_refs': [failure['result_ref']], 'output': str(tmp_path/'partial-review.json')}
+        store.freeze('partial-review-input.json', {'run_id': 'campaign-round', 'reviews': [review]})
+        registered = workflow.register_reviews(ledger, run_id='campaign-round',
+                                               input_ref=reference(store.root/'partial-review-input.json'))
+        assert registered['registered'] == 1
+        assert any(row.get('economic_review_ref') and row['status'] == 'blocked'
+                   for row in current_task()['deliveries'])
     saved = set(replayed)
     result = workflow.run_batch(ledger, plan_ref=reference(store.root/'batch.json'))
     assert result['status'] == 'completed'
     assert len(replayed) == len(set(replayed)), 'successful account replayed during continuation'
     assert saved <= set(replayed)
+    if interruption == 'after_compute':
+        completed_review = deepcopy(review)
+        completed_review.update(status='completed', result_ref=reference(spec['result_path']),
+                                output=str(tmp_path/'completed-review.json'),
+                                analysis={name: 'Completed native fixture '+name+' after the original interruption.'
+                                          for name in ANALYSIS_FIELDS})
+        store.freeze('completed-review-input.json', {'run_id': 'campaign-round', 'reviews': [completed_review]})
+        result = workflow.register_reviews(ledger, run_id='campaign-round',
+                                            input_ref=reference(store.root/'completed-review-input.json'))
+        assert result['registered'] == 1
+        reviews = [row for row in current_task()['deliveries'] if row.get('economic_review_ref')]
+        assert {row['status'] for row in reviews} == {'blocked', 'completed'}
     before = session.load_session(ledger)[0]
     monkeypatch.setattr(workflow, 'prepare', lambda *a, **k: pytest.fail('completed batch prepared'))
     assert workflow.run_batch(ledger, plan_ref=reference(store.root/'batch.json'))['dispatched_cohorts'] == 0

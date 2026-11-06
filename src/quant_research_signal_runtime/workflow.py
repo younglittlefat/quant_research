@@ -155,6 +155,32 @@ def freeze_batch(ledger, *, run_id, input_ref, destination):
     return {'plan_ref': reference(root/'batch.json'), 'provider_ref': reference(root/'provider.json')}
 
 
+def validate_batch(ledger, *, plan_ref, request_ref, output, reference_root, reference_account, cost=1., delay=1):
+    """Validate the frozen Base through the existing seven-step account delivery."""
+    from quant_research.continuity.representative import validate_delivery
+    from quant_research.core.experiment import canonical_hash
+    from quant_research_signal_runtime.release import verify_release, runtime_paths
+    from quant_research_signal_runtime.observation import Guard
+
+    plan = read_json(verify_ref(plan_ref, ledger.workspace))
+    body = task(ledger, plan['run_id'])
+    _research_paths(ledger, body, [output])
+    require(body['status'] == 'active' or (Path(output)/'representative.json').is_file(),
+            'closed task cannot acquire a new representative account')
+    provider = read_json(verify_ref(plan['provider_ref'], ledger.workspace))
+    request = read_json(verify_ref(request_ref, ledger.workspace))
+    require(provider['config']['role'] == 'control', 'representative must use the frozen Base')
+    verify_release(plan['source_release'], ledger.workspace, required_paths=runtime_paths(ledger.workspace),
+                   entry_file=getattr(sys.modules.get('__main__'), '__file__', ''))
+    Guard(provider).install()
+    with session.session_scope(ledger):
+        return validate_delivery(lambda: prepare(provider, request, ledger.workspace, role='base'),
+            root=output, reference_root=reference_root, reference_account=reference_account,
+            cost=cost, delay=delay, store=ledger.store,
+            computation_files={**runtime_identity(), 'provider': canonical_hash(provider)},
+            bindings={'provider': plan['provider_ref'], 'request': request_ref})
+
+
 def run_batch(ledger, *, plan_ref, item_ids=None):
     """Continue registered native campaigns and preserve their success records."""
     from quant_research_signal_runtime.release import verify_release, runtime_paths
@@ -178,6 +204,13 @@ def run_batch(ledger, *, plan_ref, item_ids=None):
     pending, registered = [], 0
     delivered = {row['item_id']: row for row in body.get('deliveries', [])}
     for key, spec in matrix.items():
+        if spec is not None:
+            original_plan = read_json(verify_ref(spec['plan_ref'], ledger.workspace))
+            original_definitions = {row['item_id']: row for row in original_plan['experiments']}
+            require(original_definitions.get(key[0]) == definitions[key[0]],
+                    'registered batch definition differs from requested definition', item=key[0])
+            require(original_plan['delivery_contract']['base_provider'] == provider,
+                    'registered batch provider differs from requested provider', item=key[0])
         if not _completed(spec, ledger.workspace):
             pending.append(key)
             continue
@@ -246,7 +279,7 @@ def run_batch(ledger, *, plan_ref, item_ids=None):
 
 
 def collect_batch(ledger, *, run_id, output, item_ids=None):
-    from quant_research_signal_runtime.reporting import collect_comparison
+    from quant_research_signal_runtime.reporting import collect_comparison, collect_attempt
 
     body = task(ledger, run_id)
     if getattr(ledger, 'store', None):
@@ -265,15 +298,41 @@ def collect_batch(ledger, *, run_id, output, item_ids=None):
     require(selected and len(set(selected)) == len(selected) and set(selected) <= set(known),
             'unknown or repeated metric selection')
     rows = comparisons(body, windows, selected)
-    result = {'run_id': run_id, 'period_plan_ref': body['period_plan_ref'], 'items': {}}
+    result = {'run_id': run_id, 'period_plan_ref': body['period_plan_ref'], 'items': {}, 'prior_attempts': []}
     started = time.perf_counter()
     for (item, cohort), spec in rows.items():
         require(spec is not None, 'cannot collect missing cohort', item=item, cohort=cohort)
-        result['items'].setdefault(item, {})[cohort] = collect_comparison(spec, period, ledger.workspace, cohort=cohort)
-    result['seconds'] = time.perf_counter()-started
+        if Path(spec['result_path']).is_file():
+            metrics = collect_comparison(spec, period, ledger.workspace, cohort=cohort)
+        else:
+            metrics = collect_attempt(spec, body['deliveries'], period, ledger.workspace)
+        result['items'].setdefault(item, {})[cohort] = metrics
+    terminal_ids = {spec['comparison_id'] for spec in rows.values()}
+    for spec in body.get('comparisons', []):
+        if spec.get('item_id') in selected and spec['comparison_id'] not in terminal_ids:
+            result['prior_attempts'].append(collect_attempt(spec, body['deliveries'], period, ledger.workspace))
+    seconds = time.perf_counter()-started
     path = Path(output)
+    reused = path.is_file()
+    if reused:
+        previous = read_json(path)
+        expected = {key: value for key, value in previous.items() if key != 'seconds'}
+        # Older collections had no superseded-attempt inventory.
+        expected.setdefault('prior_attempts', [])
+        require(expected == result, 'saved batch collection differs from current evidence')
+        return {'result_ref': reference(path), 'items': len(selected), 'cohorts': len(rows),
+                'seconds': seconds, 'reused': True}
+    result['seconds'] = seconds
     RunStore(path.parent).freeze(path.name, result)
-    return {'result_ref': reference(path), 'items': len(selected), 'cohorts': len(rows), 'seconds': result['seconds']}
+    return {'result_ref': reference(path), 'items': len(selected), 'cohorts': len(rows),
+            'seconds': seconds, 'reused': False}
+
+
+def _review_delivery_id(entry):
+    status = entry.get('status', 'completed')
+    require(status in ('completed', 'blocked'), 'invalid review delivery status')
+    suffix = ':blocked' if status == 'blocked' else ''
+    return entry['comparison_id']+':economic-review'+suffix
 
 
 def register_reviews(ledger, *, run_id, input_ref):
@@ -281,10 +340,10 @@ def register_reviews(ledger, *, run_id, input_ref):
     body = task(ledger, run_id)
     request = read_json(verify_ref(input_ref, ledger.workspace))
     require(request['run_id'] == run_id, 'review input belongs to another task')
-    require(request['reviews'] and len({row['comparison_id'] for row in request['reviews']}) == len(request['reviews']),
-            'review selection must contain distinct comparisons')
+    require(request['reviews'] and len({_review_delivery_id(row) for row in request['reviews']}) == len(request['reviews']),
+            'review selection must contain distinct comparison statuses')
     registered = {row['item_id']: row for row in body.get('deliveries', [])}
-    if any(entry['comparison_id']+':economic-review' not in registered for entry in request['reviews']):
+    if any(_review_delivery_id(entry) not in registered for entry in request['reviews']):
         _research_paths(ledger, body, [entry['output'] for entry in request['reviews']])
         _verify_task_release(ledger)
     if request.get('report_path'):
@@ -306,11 +365,13 @@ def register_reviews(ledger, *, run_id, input_ref):
             entry['report_ref'] = reference(report)
     proposals = []
     for entry in request['reviews']:
-        identifier = entry['comparison_id']+':economic-review'
+        identifier = _review_delivery_id(entry)
+        status = entry.get('status', 'completed')
         previous = registered.get(identifier)
         if previous:
             require(previous['result_ref'] == entry['result_ref'] and
-                    previous['classification'] == entry['classification'], 'reviewed delivery input changed')
+                    previous['classification'] == entry['classification'] and previous['status'] == status,
+                    'reviewed delivery input changed')
             old_review = read_json(verify_ref(previous['economic_review_ref'], ledger.workspace))
             require(old_review['analysis'] == entry['analysis'] and old_review['report_ref'] == entry['report_ref'] and
                     old_review['evidence_refs'] == entry['evidence_refs'],
@@ -321,7 +382,7 @@ def register_reviews(ledger, *, run_id, input_ref):
             ledger, comparison_id=entry['comparison_id'], report_ref=entry['report_ref'],
             analysis=entry['analysis'], evidence_refs=entry['evidence_refs'], output=entry['output'])
         proposals.append({'item_id': identifier, 'comparison_id': entry['comparison_id'],
-                          'classification': entry['classification'], 'status': 'completed',
+                          'classification': entry['classification'], 'status': status,
                           'result_ref': entry['result_ref'], 'economic_review_ref': review})
     rows = session.record_deliveries(ledger, deliveries=proposals) if proposals else []
     return {'run_id': run_id, 'registered': len(rows), 'reused': len(request['reviews'])-len(rows)}
