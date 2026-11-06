@@ -1,11 +1,11 @@
 # 可组合研究信号层与多 cohort 回测执行层：总需求
 
-版本1.20，2026-11-06。已收敛main、清理worktree，见[收敛记录](research-framework/mainline-convergence-20261106.md)。
+版本1.21，2026-11-06。收敛与内联治理见[收敛记录](research-framework/mainline-convergence-20261106.md)。
 
 ## 0 按任务接手
 
 - 必读：根[AGENTS](../AGENTS.md)、本文件及当前层的[信号规格](research-signal-layer.md)或[执行规格](cohort-execution-layer.md)。信号路径目标≤25000 UTF-8字节，不以预算删金融要求。
-- [README](research-framework/README.md)供接手；有限采用读[执行计划](research-framework/composition-remediation.md)。参考链接不递归全读，设计命令不冒充实现。
+- [README](research-framework/README.md)供接手；有限采用读[执行计划](research-framework/composition-remediation.md)。设计命令不冒充实现。
 - 影响3840生产入口、金融身份或恢复路径才读[其契约](native-3840-execution-contract.md)。单Root，无subagent，纯工程不创建研究task。
 
 ## 1 背景、问题与方案
@@ -112,7 +112,7 @@ B6要求能只凭仓库与引用找到：假设/函数/参数；信息可见时�
 | P0 | 50清单、金样、依赖、基线、预算冻结 | 已执行；人工生命周期基线未知 |
 | P1 | A200/A210及跨资产趋势纵向链、账户N | 三纵链通过；完整N单列 |
 | P2 | 历史迁移、留出及优化实绩 | 75定义/313角色exact，131测试；AST降6.5%、有效行增11.8%；留出9/10；旧口径未验收 |
-| P3 | 统一cohort批执行、恢复、完整N和B3 | FSTA批入口与输入检查；B3未验 |
+| P3 | 统一cohort批执行、恢复、完整N和B3 | FSTA批入口、输入检查、批模板及收尾命令；B3未验 |
 | P4 | profile证明必要才试编译内核，核心准入及B4 | 可选，未启动 |
 | P5/P6 | 接入、首轮研究后扩面 | FSTA11交付；其他lane续接、扩面待做 |
 

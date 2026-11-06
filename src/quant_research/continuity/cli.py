@@ -12,7 +12,7 @@ def configure(sub):
         'finish','fail','abandon','reflect','expose','seal-data','recover','import-history','run','status','handoff','learn','preflight','resume-publish','source-preflight','run-sources','annotate-work',
         'task','continue','task-stage','task-review','task-validation','task-delivery','task-evidence','task-progress','task-period-plan','task-period-scope','task-definition-bindings','economic-review','target-check','closeout',
         'batch-market','batch-freeze','batch-validate','batch-run','batch-inspect','batch-collect','batch-review',
-        'batch-review-template'])
+        'batch-review-template','batch-representative-template','batch-freeze-template'])
     target = p.add_mutually_exclusive_group(required=True)
     target.add_argument('--ledger', type=Path, help='SQLite engineering fixture only')
     target.add_argument('--lane', help='Shared MySQL research lane')

@@ -139,3 +139,173 @@ def test_research_cli_checks_the_same_action_table_before_dispatch():
     assert {choice for choice in choices if choice.startswith('batch-')} == set(batch_inputs.operations())
     source = inspect.getsource(cli.dispatch)
     assert source.index('require_valid') < source.index('operations()[args.action]')
+
+
+def _representative_fixture(root, accounts):
+    window = {'start': '2020-01-02', 'end': '2021-12-31'}
+    store = RunStore(root)
+    for name in ('base-source', 'other-source', 'policy', 'plan'):
+        store.freeze(name+'.json', {'fixture': name})
+    sources = {'base': reference(root/'base-source.json'), 'other': reference(root/'other-source.json')}
+    market = RunStore(root/'market')
+    market.freeze('market.json', {'cohorts': {'continuous': {'window': window, 'locked_source_refs': sources}}})
+    market.freeze('result.json', {'market_ref': reference(root/'market'/'market.json'),
+                                  'valuation_policy_refs': {'base': reference(root/'policy.json')}})
+    store.freeze('packet.json', {'cohorts': {'continuous': window}, 'market_ref': reference(root/'market'/'market.json'),
+                                 'specifications': [{'definition': {'item_id': 'base'}}]})
+    store.freeze('provider.json', {'config': {'role': 'control', 'item_id': 'base', 'packet_ref': reference(root/'packet.json')}})
+    store.freeze('batch.json', {'run_id': 'fixture', 'provider_ref': reference(root/'provider.json')})
+    rows = [{'account_id': name, 'root': str(root/'accounts'), 'identity': {
+        'account_window': window if same_window else {'start': '2024-01-02', 'end': '2024-12-31'},
+        'initial_cash': 100, 'sources': {'locked_valuation_source': sources[item]['sha256']}}}
+        for name, same_window, item in accounts]
+    store.freeze('receipt.json', {'account_refs': rows})
+    mandate = {'lane': 'financial_sector_tactical_allocation', 'target': 'base', 'benchmarks': {'base': {}},
+               'valuation_policy_refs': {}, 'execution': {'initial_cash': 100}, 'constraints': {}}
+    bodies = {'fixture': {'status': 'active'}, 'prior': {'validation_ref': reference(root/'receipt.json')}}
+    ledger = SimpleNamespace(workspace=root, status=lambda: {'state': {}}, mandate=lambda state: mandate)
+    arguments = dict(run_id='fixture', plan_ref=reference(root/'batch.json'), reference_run_id='prior',
+                     destination=str(root/'representative-inputs'), output=str(root/'base-representative'),
+                     reason='fixture revision', authorization_ref=reference(root/'plan.json'))
+    return ledger, bodies, arguments
+
+
+def test_representative_template_locates_the_same_cohort_and_source_account(tmp_path, monkeypatch):
+    ledger, bodies, arguments = _representative_fixture(
+        tmp_path, [('other-source', True, 'other'), ('other-cohort', False, 'base'), ('exact', True, 'base')])
+    monkeypatch.setattr(workflow, 'task', lambda ledger, run_id: bodies[run_id])
+    assert batch_inputs.check('batch-representative-template', arguments, tmp_path)['status'] == 'passed'
+    out = workflow.representative_template(ledger, **arguments)
+    assert out['reference_account'] == 'exact' and out['item_id'] == 'base'
+    data = json.loads((tmp_path/'representative-inputs'/'representative-input.json').read_text(encoding='utf-8'))
+    assert 'root' not in data['reference_account'] and data['reference_root'] == str(tmp_path/'accounts')
+    request = json.loads((tmp_path/'representative-inputs'/'base-request.json').read_text(encoding='utf-8'))
+    assert request['mandate']['benchmarks']['base']['config']['item_id'] == 'base'
+    assert request['mandate']['valuation_policy_refs'] == {'base': reference(tmp_path/'policy.json')}
+    assert batch_inputs.check('batch-validate', data, tmp_path)['status'] == 'passed'
+    repeated = batch_inputs.check('batch-representative-template', arguments, tmp_path)
+    assert any('already exists' in error for error in repeated['errors'])
+
+
+def test_representative_template_names_the_item_whose_source_an_account_uses(tmp_path, monkeypatch):
+    ledger, bodies, arguments = _representative_fixture(
+        tmp_path, [('other-source', True, 'other'), ('other-cohort', False, 'base')])
+    monkeypatch.setattr(workflow, 'task', lambda ledger, run_id: bodies[run_id])
+    with pytest.raises(ValueError, match='no single validated account') as error:
+        workflow.representative_template(ledger, **arguments)
+    accounts = {row['account_id']: row for row in error.value.context['accounts']}
+    assert accounts['other-source']['source_matches_items'] == ['other']
+    assert accounts['other-cohort']['source_matches_items'] == ['base']
+    assert not (tmp_path/'representative-inputs').exists()
+
+
+def test_review_facts_project_collected_figures_without_new_metrics():
+    from quant_research_signal_runtime.reporting import review_facts
+    period = lambda value, pnl=None: {'metrics': {'annual_return': value}, **({'asset_pnl_cny': pnl} if pnl else {})}
+    metrics = {'window': {'start': 'a', 'end': 'b'}, 'sessions': 3, 'normal': {'annual_return_gap': 0.01},
+               'scenario_base_comparisons': {'base:candidate_cost': {'annual_return_gap': -0.002}},
+               'controls': {'reverse': {'annual_return_gap': 0.03}},
+               'accounts': {'candidate': {'total_cost_cny': 5., 'max_daily_adv_participation': 0.04, 'adv_coverage': 0.99},
+                            'control': {'total_cost_cny': 2.}},
+               'period_analysis': {
+                   'candidate': {'periods': {'regime_a': period(0.10), 'regime_b': period(0.02),
+                                             'continuous': period(0.05, {'x': 3., 'y': -1.})}},
+                   'control': {'periods': {'regime_a': period(0.05), 'regime_b': period(0.04),
+                                           'continuous': period(0.04, {'x': 1., 'y': 2.})}}},
+               'pnl_difference_cny': {'x': 2., 'y': -3.}}
+    facts = review_facts(metrics, ranked=1)
+    assert facts['annual_return_gap'] == {'normal': 0.01, 'base:candidate_cost': -0.002}
+    assert facts['control_annual_return_gap'] == {'reverse': 0.03} and facts['total_cost_cny'] == {'candidate': 5., 'control': 2.}
+    regime = facts['period_annual_return_difference']['regime']
+    assert regime['windows'] == 2 and regime['candidate_higher'] == 1 and list(regime['lowest']) == ['regime_b']
+    assert facts['continuous_pnl_difference_cny'] == {
+        'net': -1., 'largest_shortfalls': [{'asset': 'y', 'difference': -3., 'candidate': -1., 'control': 2.}],
+        'largest_gains': [{'asset': 'x', 'difference': 2., 'candidate': 3., 'control': 1.}]}
+    assert review_facts({'normal': {}})['new_rule'] == {'annual_return_gap': None, 'exposure_status': None}
+
+
+def _freeze_fixture(root, candidate_definition):
+    store = RunStore(root)
+    snapshot = RunStore(root/'market'/'snapshot')
+    (root/'market'/'snapshot'/'prices.parquet').write_bytes(b'fixture prices')
+    snapshot.freeze('manifest.json', {'entries': {'prices': {'file': 'prices.parquet'}}})
+    store.freeze('plan.json', {'fixture': 'plan'})
+    store.freeze('review.json', {'fixture': 'review'})
+    RunStore(root/'market').freeze('market.json', {'fixture': 'market'})
+    RunStore(root/'market').freeze('result.json', {'snapshot_root': str(root/'market'/'snapshot'),
+        'market_ref': reference(root/'market'/'market.json'), 'source_review_ref': reference(root/'review.json')})
+    definition = {'item_id': 'BASE', 'lane': 'financial_sector_tactical_allocation', 'mechanism': 'Base',
+                  'formula': 'base formula', 'formula_key': 'base:v1', 'hypothesis': 'base hypothesis',
+                  'historical_delta': 'none', 'comparison': 'none', 'round_number': 1}
+    spec = {'definition': definition, 'mechanism': 'quant_research_signals.sector.downside_clustering',
+            'preparation': 'quant_research_signal_runtime.adapter.prepare_sector_prices', 'parameters': {},
+            'roles': ['candidate', 'control'], 'code_files': {'x': 'y'}, 'input_hashes': {}, 'environment': {}}
+    store.freeze('packet.json', {'specifications': [spec], 'references': {'prices': {'path': 'old', 'sha256': 'old'}},
+                                 'formats': {'prices': {'format': 'parquet'}}, 'limitations': ['kept'],
+                                 'scope': {'process_tree_rss_bytes': 1}})
+    store.freeze('provider.json', {'config': {'packet_ref': reference(root/'packet.json')}, 'strategy_id': 'base',
+                                   'reference_refs': []})
+    card = dict(classification='variant', parent_mechanism='parent', history_refs=[reference(root/'plan.json')],
+                source_status='available', coverage='fixture', publication_frequency='monthly', effective_events=None,
+                vintage_status='conditional', question='question', decision='proceed_historical', reason='reason',
+                next_step='next')
+    store.freeze('draft.json', {'market_result_ref': reference(root/'market'/'result.json'), 'base_item': 'BASE',
+        'template_provider_ref': reference(root/'provider.json'), 'source_refs': [reference(root/'plan.json')],
+        'scope': {'budget_basis': 'fixture budget'}, 'feasibility_common': card,
+        'candidates': [{'item_id': 'NEW', 'declaration': {'mechanism': 'quant_research_signals.sector.peer_lead_lag'},
+                        'definition': candidate_definition, 'feasibility': {'question': 'own question'}}]})
+    ledger = SimpleNamespace(workspace=root)
+    arguments = dict(run_id='fixture', input_ref=reference(root/'draft.json'),
+                     destination=str(root/'freeze-inputs'), batch_destination=str(root/'batch'))
+    return ledger, arguments
+
+
+def test_freeze_template_builds_a_checked_configuration_from_the_draft(tmp_path, monkeypatch):
+    import quant_research_signals.sector  # noqa: F401 - frozen functions must be loaded
+    import quant_research_signal_runtime.adapter  # noqa: F401
+    written = {'mechanism': 'Peer lead', 'formula': 'corr lead', 'formula_key': 'new:v1', 'hypothesis': 'new idea',
+               'historical_delta': 'new delta', 'comparison': 'Base', 'round_number': 2}
+    ledger, arguments = _freeze_fixture(tmp_path, written)
+    monkeypatch.setattr(workflow, 'task', lambda *args: {'status': 'active'})
+    assert batch_inputs.check('batch-freeze-template', arguments, tmp_path)['status'] == 'passed'
+    out = workflow.freeze_template(ledger, **arguments)
+    assert out['items'] == ['NEW'] and out['base_item'] == 'BASE'
+    config = json.loads((tmp_path/'freeze-inputs'/'batch-configuration.json').read_text(encoding='utf-8'))
+    assert config['references']['prices'] == reference(tmp_path/'market'/'snapshot'/'prices.parquet')
+    assert config['base_config'] == {'item_id': 'BASE', 'role': 'control', 'match_experiment': True}
+    assert [row['definition']['item_id'] for row in config['specifications']] == ['BASE', 'NEW']
+    assert all('code_files' not in row for row in config['specifications'])
+    assert config['specifications'][1]['definition']['hypothesis'] == 'new idea'
+    assert config['scope']['budget_basis'] == 'fixture budget' and config['scope']['process_tree_rss_bytes'] == 1
+    assert config['source_refs'][-1] == reference(tmp_path/'market'/'result.json')
+    card = json.loads((tmp_path/'freeze-inputs'/'NEW-feasibility.json').read_text(encoding='utf-8'))
+    assert card['question'] == 'own question' and card['vintage_status'] == 'conditional'
+
+
+def test_freeze_template_refuses_a_candidate_that_repeats_the_template(tmp_path, monkeypatch):
+    copied = {'mechanism': 'Peer lead', 'formula': 'base formula', 'formula_key': 'new:v1',
+              'hypothesis': 'new idea', 'historical_delta': 'new delta', 'comparison': 'Base'}
+    ledger, arguments = _freeze_fixture(tmp_path, copied)
+    monkeypatch.setattr(workflow, 'task', lambda *args: {'status': 'active'})
+    with pytest.raises(ValueError, match='none may repeat the template') as error:
+        workflow.freeze_template(ledger, **arguments)
+    assert error.value.context['missing'] == ['round_number'] and error.value.context['repeated'] == ['formula']
+    assert not (tmp_path/'freeze-inputs').exists()
+
+
+def test_input_command_writes_checked_wrappers_with_file_references(tmp_path, capsys):
+    RunStore(tmp_path).freeze('batch.json', {'run_id': 'fixture', 'item_ids': ['one', 'two']})
+    output = tmp_path/'run-one.json'
+    code = batch_inputs.main(['input', '--output', str(output), '--action', 'batch-run', '--workspace', str(tmp_path),
+                              'plan_ref=@batch.json', 'item_ids=["one"]'])
+    assert code == 0
+    data = json.loads(output.read_text(encoding='utf-8'))
+    assert data == {'plan_ref': reference(tmp_path/'batch.json'), 'item_ids': ['one']}
+    capsys.readouterr()
+    rejected = tmp_path/'run-three.json'
+    assert batch_inputs.main(['input', '--output', str(rejected), '--action', 'batch-run', '--workspace', str(tmp_path),
+                              'ref=@batch.json']) == 1
+    assert 'did you mean plan_ref' in capsys.readouterr().out and not rejected.exists()
+    assert batch_inputs.build_input(['run_id=fixture-1', 'cost=1.0']) == {'run_id': 'fixture-1', 'cost': 1.0}
+    with pytest.raises(ValueError, match='distinct KEY=VALUE'):
+        batch_inputs.build_input(['run_id'])

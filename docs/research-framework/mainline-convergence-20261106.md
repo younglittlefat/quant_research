@@ -57,32 +57,74 @@ main 是分支的直接祖先，按 fast-forward 收敛，不改写分支历史�
 
 ### 5.1 问题
 
-FSTA11 没有新增任务专用的派发、续跑、采集或登记脚本，但收尾时捕获内联文本 51 段、1351 行（Python 1239、PowerShell 112），而且覆盖不完整。历史上 `tools/research` 91 个研究轮目录每轮中位为 1214 有效行。两者口径不同，但量级相同：手写代码从文件挪进了临时命令，没有减少。
+FSTA11 没有新增任务专用的派发、续跑、采集或登记脚本，但收尾时捕获内联文本 51 段、1351 行（Python 1239、PowerShell 112），而且覆盖不完整：早期只读诊断、shell 包装和收尾后的报告操作没有捕获。历史上 `tools/research` 91 个研究轮目录每轮中位为 1214 有效行。两者口径不同，但量级相同：手写代码从文件挪进了临时命令，没有减少。
 
 本轮记录的机械错误包括：API 参数 `ref`/`plan_ref` 混用、来源引用缺 bytes、可行性枚举错误、新旧引用格式衔接、代表参照两次选错（一次窗口、一次定义级来源）、把 `RunStore.freeze` 返回的内容哈希当文件引用。
 
-1351 行原文只在 NAS 研究根的 `inline-cost-final.json` 及 D 盘回读副本中，本次会话无法读取，逐段分类尚未完成。下一轮开始前须按以下类别分类计数：引用与哈希构造、批输入 JSON 组装（freeze 配置、来源范围、代表请求）、复盘输入与指标投影、故障诊断、证据整理与清理、失败尝试。
+### 5.2 逐段分类
 
-### 5.2 本次实施
+原文为 NAS 研究根的 `inline-cost-final.json`（SHA `59c527784e97…`，124860 bytes，51 段）；`inline-cost-payload.json` 是同 51 段未加 SHA 的输入，`inline-cost-draft.json` 是早期 11 段子集。三份文件只读复制到会话临时目录后分类，原件未改。
 
-| 能力 | 入口 | 替代的内联操作 |
+口径：按物理行计，每段按用途归一类。"失败尝试"只含本身执行失败、随后被重写的文本；因前一输入被拒而重做的段归其功能类，另列返工行。研究者写的假设、公式和复盘正文计入所在类的剩余，入口只能把它们从 Python 移到 JSON 草稿。"原有入口"指 75c05ddbd 已有的 `batch_inputs` 检查与 `batch-review-template`。
+
+| 类别 | 段号 | 行 | 其中返工 | 原有入口覆盖 | 本次新增覆盖 | 剩余 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| B 批输入 JSON 组装（冻结配置、来源范围、代表请求） | 1–12、41 | 381 | 188 | 18 | 200 | 163 |
+| E 证据整理与清理 | 26–29、31、33–37、42、44–48、50 | 506 | 0 | 0 | 361 | 145 |
+| C 复盘输入与指标投影 | 15–23 | 255 | 0 | 89 | 91 | 75 |
+| D 故障诊断 | 0、38、39 | 65 | 0 | 0 | 0 | 65 |
+| F 失败尝试 | 30、32、49 | 100 | – | 0 | 68 | 32 |
+| A 引用与命令输入包装 | 13、14、24、25、40、43 | 44 | 6 | 6 | 38 | 0 |
+| 合计 | 51 段 | 1351 | 194 | 113 | 758 | 480 |
+
+B 的返工来自参数名（2）、就绪卡枚举与 bytes（5）、两次代表参照（7–12）和周期编号修复后的重冻（41）。F 三段的原因分别是 PowerShell `Split-Path` 参数集冲突、任务投影外层 `record` 未展开、内联载荷超过 Windows 命令行长度。
+
+按本轮文本估算，若下一轮重复 FSTA11 的操作，手写剩余约 480 行：研究内容约 101 行（C 75、B 中候选假设与公式 26）改为 JSON 草稿字段，机械与诊断代码约 379 行，仍高于第 6 节的 300 行目标。这是估算，不是测量，下一轮按同口径实测。
+
+### 5.3 已实施入口
+
+| 能力 | 入口 | 替代的段与行 |
 | --- | --- | --- |
-| 派发前统一检查 | 每个 `research batch-*` 先调用 `batch_inputs.require_valid` | 参数名（给出正确名称）、文件引用 SHA/bytes（单独识别内容哈希）、冻结配置键与 Base 设置、就绪卡（复用 `assess_feasibility`）、具名函数（复用 `provider._function`）、输出目录已存在、代表参照与请求 cohort/本金、复盘六段与报告来源；所有问题一次列出，不加载数据面板、不派发、不写中央 |
-| 单独检查与引用工具 | `python -m quant_research_signal_runtime.batch_inputs check/ref/resolve` | 手写 path/sha256/bytes；旧引用只在 SHA 指向该文件时补 bytes |
-| 复盘输入草稿 | `research batch-review-template` | 从已登记 campaign 和保存采集生成 40 条复盘条目的编号、分类、result_ref、evidence_refs、输出路径和指标摘要；Root 只写六段分析，空段会被拒绝 |
-| 单一动作表 | `batch_inputs.operations()` 同时供 CLI 和检查使用 | 删除 CLI 中重复的动作映射 |
+| 派发前统一检查（原有） | 每个 `research batch-*` 先调用 `batch_inputs.require_valid` | 参数名、文件引用 SHA/bytes、冻结配置键与 Base、就绪卡、具名函数、输出目录、代表参照 cohort/本金、复盘六段与报告来源；所有问题一次列出，不加载数据、不派发、不写中央。避免 5、24 |
+| 复盘草稿（原有） | `research batch-review-template` | 16、18、20、22、23 的机械部分 89 行 |
+| 命令输入写入 | `batch_inputs input KEY=VALUE`，`@PATH` 生成带 bytes 的引用，可带 `--action` 先检查 | A 类 38 行 |
+| 冻结配置模板 | `research batch-freeze-template` | 4 的机械部分 51 行、8、11，共 91 行 |
+| 代表输入与参照定位 | `research batch-representative-template` | 6、9、12、41 的机械部分，共 109 行；参照账户须同 cohort、同本金、同定义级来源，否则列出各账户来源对应的定义 |
+| 复盘事实投影 | `batch-review-template` 草稿的 `facts`（`reporting.review_facts`） | 15、17、19、21，共 91 行；原单位，不新增指标或门槛 |
+| 归档回读 | `closeout archive-readback` | 26、29、42 及 48 的归档部分，共 106 行 |
+| 临时文件清理 | `closeout cleanup-plan / cleanup-move / cleanup-verify` | 28、44、34 的清理部分、31、35、45、36 与 47 的核验部分，共 200 行，另替代失败的 30 |
+| 计时摘要 | `closeout timing` | 33，另替代失败的 32 |
+| 收尾草稿 | `closeout closeout-template` | 50 的证据与文档部分 25 行，另替代 49 的同一部分 |
+| 文档链接 | `closeout doc-links` | 37 |
 
-未覆盖的部分：freeze 配置（specifications、references、就绪卡）、来源范围输入、证据整理、清理和人读 review.md 仍需手写。按 5.1 分类后，按行数从高到低继续收进入口。
+用法见 [provider 入口](provider-entry.md)。模板只生成输入，派发仍走原 `batch-freeze`、`batch-validate`、`research revise` 与中央准入；清理只移动不删除，目标必须是 `D:\cleanup` 下的新目录。
 
-### 5.3 验证
+### 5.4 验证
 
-新增 [test_signal_batch_inputs.py](../../tests/test_signal_batch_inputs.py) 8 项，覆盖参数名提示、内容哈希误用、复盘空段与报告来源、bytes 补齐边界、冻结配置多项错误一次报告且不加载数据、代表参照 cohort 不符、复盘草稿生成与拒绝未编辑草稿，以及 CLI 动作表一致和派发前检查顺序。
+固定环境：`D:/miniconda3/envs/backtesting`，Python 3.10.19、pandas 2.3.3、numpy 2.2.6、pyarrow 可用、pytest 9.0.2；`PYTHONPATH` 指向本仓库 src，`quant_research_signals.__file__` 已核对。
 
-实际运行环境为云端 Python 3.13.18、pandas 3.0.5、无 pyarrow：新增 8 项全部通过；`test_signal_workflow.py`、`test_signal_release.py` 中 14 项通过，其余失败均为该环境缺 pyarrow 或测试打包缺少辅助模块，与本次改动无关。这不是固定环境的验收。下一轮开始前，须在 `D:/miniconda3/envs/backtesting` 固定环境中运行新增用例及 `test_signal_workflow.py`、`test_signal_provider.py`、`test_signal_release.py`。
+- 75c05ddbd 上运行 `test_signal_batch_inputs.py`、`test_signal_workflow.py`、`test_signal_provider.py`、`test_signal_release.py`：42 项全部通过（68.2 秒），无失败需修。此前云端环境的失败确为环境原因。
+- 本次改动后同四个文件加新增 `test_signal_closeout.py`：55 项全部通过（85.2 秒），其中新增 13 项。新增用例覆盖参照账户定位与来源错配提示、冻结模板拒绝沿用模板公式、事实投影、输入写入与检查、归档回读的 schema 与逐文件核对、清理的路径/成员/未归档/中断续移、计时外层、收尾草稿和链接检查。
+- 真实数据只读核对，输出只写会话临时目录，不写 NAS 研究根或中央：
+  - `review_facts` 对 FSTA11 五项共 40 个 cohort 与原内联投影一致，如 FSTA11-02 滚动 12 月 71/72、36 月 47/47，连续个股盈亏差合计 13290416.06 元。
+  - `batch-freeze-template` 以 FSTA11 provider 为模板、reference-scope 市场为来源：references、formats、limitations、snapshot_root、market_ref、base_config、base_metadata 及 Base 规格与实际冻结配置逐字段相同；候选只在有意改写的定义字段不同，scope 只差 budget_basis 与 frozen_at。首次运行时入口自检拒绝了 FSTA11 就绪卡：其 history_refs 中的 plan.md 仍指向已清理的工作树路径，复用旧卡须改引 main 中同一报告。
+  - `closeout-template` 对已结案 FSTA11 生成 287 个引用，包含实际 closeout 输入的全部 279 个且 SHA 相同；多出的 8 个是结案后写入的文件。
+- `financial_runtime()` 与 HEAD 源码逐项相同（96 项）。改动只在 `quant_research_signal_runtime` 与管道模块 `continuity/cli.py`。
 
-### 5.4 对正式派发的影响
+### 5.5 对正式派发的影响
 
-新检查模块和 CLI 改动不改变金融身份，但属于 `source_release` 的执行闭包。从本提交起，FSTA11 冻结批计划不能再由当前 checkout 续跑或重采集（需要时按其冻结发布物恢复）。下一轮须冻结新 provider，并在中央版本中准入。这与每轮的正常流程一致。
+检查、模板和 CLI 改动不改变金融身份，但 `batch_inputs`、`workflow`、`reporting` 属于 `source_release` 的执行闭包。FSTA11 冻结批计划不能由当前 checkout 续跑或重采集（需要时按其冻结发布物恢复）。下一轮须冻结新 provider，并在中央版本中准入，这与每轮的正常流程一致。
+
+### 5.6 剩余项
+
+按剩余行数从高到低：
+
+1. 来源审阅与周期/市场配置（1、7、10，76 行，其中审阅结论由研究者写）和官方交易日历采集（3，40 行）：可做 `batch-market` 输入模板及日历入口，需先确认日历来源的授权与载体。
+2. 收尾计量（27 的 probe 与计时汇总 24 行，34、49、50 的内联成本与维护行数约 87 行）：属本治理任务的计量，宜并入计时与收尾入口。
+3. 冻结可执行源码复现后归档（48 的复现部分 27 行）和最终中央审计（46，24 行）。
+4. 故障诊断（0、38、39，65 行）：一次性，暂不通用化。
+5. 非 `batch-*` 研究动作（如 `task-period-plan`）不经过 `batch_inputs` 检查，2 的参数名错误仍可能重现。
+6. 额外证据合并归档（36、47 余下 15 行）及各段 reason 与修订审阅记录（12 行）。
 
 ## 6 下一轮验收目标
 

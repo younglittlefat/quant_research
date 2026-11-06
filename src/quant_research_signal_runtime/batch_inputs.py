@@ -30,7 +30,9 @@ def operations():
     return {'batch-market': workflow.assemble_batch_market, 'batch-freeze': workflow.freeze_batch,
             'batch-validate': workflow.validate_batch, 'batch-run': workflow.run_batch,
             'batch-inspect': workflow.inspect_batch, 'batch-collect': workflow.collect_batch,
-            'batch-review': workflow.register_reviews, 'batch-review-template': workflow.review_template}
+            'batch-review': workflow.register_reviews, 'batch-review-template': workflow.review_template,
+            'batch-representative-template': workflow.representative_template,
+            'batch-freeze-template': workflow.freeze_template}
 
 
 def reference(path):
@@ -280,6 +282,20 @@ def check(action, data, workspace='.'):
         _reviews(nested['input_ref'], data, report)
     elif action == 'batch-review-template' and data.get('destination') and Path(data['destination']).exists():
         report.error('destination', 'review draft already exists; keep the researcher-edited file')
+    elif action == 'batch-freeze-template':
+        for key in ('destination', 'batch_destination'):
+            if data.get(key) and Path(data[key]).exists():
+                report.error(key, 'directory already exists; keep the earlier attempt and choose a new directory')
+        draft = nested.get('input_ref')
+        if draft is not None:
+            _check_all_refs(draft, 'input_ref', workspace, report)
+            if not str(draft.get('scope', {}).get('budget_basis', '')).strip():
+                report.error('input_ref.scope.budget_basis', 'freeze this round budget before targets are generated')
+    elif action == 'batch-representative-template':
+        if data.get('destination') and Path(data['destination']).exists():
+            report.error('destination', 'representative input directory already exists; keep the earlier attempt')
+        if not str(data.get('reason', '')).strip():
+            report.error('reason', 'write why this provider revision is requested')
     elif action in ('batch-market',) and nested.get('input_ref') is not None:
         _check_all_refs(nested['input_ref'], 'input_ref', workspace, report)
     return report.result()
@@ -309,6 +325,24 @@ def resolve(value, workspace='.'):
     return fill(value, 'input')
 
 
+def build_input(pairs, workspace='.'):
+    """Build a command input from KEY=VALUE pairs; @PATH becomes a file reference, other values parse as JSON."""
+    data = {}
+    for pair in pairs:
+        key, separator, value = pair.partition('=')
+        if not separator or not key or key in data:
+            raise EvidenceError('batch_input', 'arguments must be distinct KEY=VALUE pairs', pair=pair)
+        if value.startswith('@'):
+            path = Path(value[1:])
+            data[key] = reference(path if path.is_absolute() else Path(workspace)/path)
+        else:
+            try:
+                data[key] = json.loads(value)
+            except ValueError:
+                data[key] = value
+    return data
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -322,7 +356,24 @@ def main(argv=None):
     resolving.add_argument('--input', type=Path, required=True)
     resolving.add_argument('--output', type=Path, required=True)
     resolving.add_argument('--workspace', type=Path, default=Path('.'))
+    writing = commands.add_parser('input', help='write a command input from KEY=VALUE pairs (@PATH is a file '
+                                  'reference); with --action it must pass that check')
+    writing.add_argument('--output', type=Path, required=True)
+    writing.add_argument('--action')
+    writing.add_argument('--workspace', type=Path, default=Path('.'))
+    writing.add_argument('pairs', nargs='+')
     args = parser.parse_args(argv)
+    if args.command == 'input':
+        if args.output.exists():
+            parser.error('output already exists; keep the earlier file')
+        data = build_input(args.pairs, args.workspace)
+        result = check(args.action, data, args.workspace) if args.action else None
+        if result and result['errors']:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 1
+        write_json(args.output, data)
+        print(json.dumps({'input_ref': reference(args.output), 'check': result}, ensure_ascii=False, indent=2))
+        return 0
     if args.command == 'check':
         result = check(args.action, read_json(args.input), args.workspace)
         print(json.dumps(result, ensure_ascii=False, indent=2))

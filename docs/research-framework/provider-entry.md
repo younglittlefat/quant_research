@@ -104,7 +104,9 @@ with session_scope(ledger):
 | `batch-inspect` | `run_id`，可选`item_ids` | 读取中央矩阵、恢复关系及保存账户，返回逐cohort状态 |
 | `batch-collect` | `run_id, output`，可选`item_ids` | 从原账户生成指标JSON，包含年度、连续和原周期分析 |
 | `batch-review` | `run_id, input_ref` | 生成研究者填写的复盘报告并调用原登记接口，已有登记按引用复核 |
-| `batch-review-template` | `run_id, collection_ref, output_root, destination`，可选`item_ids, report_path` | 从已登记campaign与保存采集写复盘输入草稿：编号、分类、result_ref、evidence_refs和输出路径由入口给出，六个analysis段留空，未填写的草稿会被batch-review拒绝 |
+| `batch-review-template` | `run_id, collection_ref, output_root, destination`，可选`item_ids, report_path` | 从已登记campaign与保存采集写复盘输入草稿：编号、分类、result_ref、evidence_refs和输出路径由入口给出，六个analysis段留空，未填写的草稿会被batch-review拒绝；facts列出采集中的收益差、情景、对照、费用、ADV、阶段/滚动窗口及个股盈亏差，原单位，不新增指标 |
+| `batch-freeze-template` | `run_id, input_ref, destination, batch_destination` | 从研究者草稿（Base编号、候选声明/定义/就绪卡、`scope.budget_basis`）及`batch-market`结果写`batch-configuration.json`和`freeze-input.json`：共用字段取自模板provider，输入引用取自组装快照并带bytes；候选缺定义字段或沿用模板的公式/假设即拒绝；产物须通过batch-freeze检查 |
+| `batch-representative-template` | `run_id, plan_ref, reference_run_id, destination, output, reason, authorization_ref`，可选`cohort, cost, delay` | 写batch-validate输入、Base请求、候选mandate及revise输入。参照账户自动定位：参照任务validation回执中须恰有一个账户同cohort、同本金且使用冻结市场中该Base定义的估值来源；否则列出各账户窗口及其来源对应的定义编号 |
 
 每个`batch-*`在调用接口前先运行`quant_research_signal_runtime.batch_inputs`检查：参数名（如把`plan_ref`写成`ref`会给出正确名称）、引用是否指向该文件（把RunStore.freeze返回的内容哈希当文件sha256会单独指出）、bytes、冻结配置键及Base设置、就绪卡、具名函数、输出目录已存在、代表参照与请求cohort/本金、复盘六段与报告来源。全部问题一次列出，不加载数据面板、不派发账户、不写中央。派发前也可单独检查，引用用`ref`生成，缺bytes且SHA正确的旧引用用`resolve`补齐，替代手写哈希代码：
 
@@ -112,13 +114,30 @@ with session_scope(ledger):
 & $taskPython -B -m quant_research_signal_runtime.batch_inputs check --action batch-freeze --input freeze-args.json
 & $taskPython -B -m quant_research_signal_runtime.batch_inputs ref PATH [PATH ...]
 & $taskPython -B -m quant_research_signal_runtime.batch_inputs resolve --input old.json --output new.json
+& $taskPython -B -m quant_research_signal_runtime.batch_inputs input --output run-ITEM.json --action batch-run plan_ref=@batch\batch.json 'item_ids=["ITEM"]'
 ```
+
+`input`把`KEY=VALUE`写成命令输入，`@PATH`生成path/sha256/bytes引用，其他值按JSON解析；带`--action`时先过同一检查，失败不写文件。
+
+## 收尾命令
+
+`quant_research_signal_runtime.closeout`替代手写的归档回读、临时文件清理和收尾输入。只移动、不删除；所有输出文件已存在即拒绝。
+
+| 命令 | 作用 |
+| --- | --- |
+| `archive-readback --root DIR [--root DIR] --readback-root DIR --receipt FILE` | 先核对象表含`byte_size`，沿`freeze_tree/restore_tree`归档并逐文件核bytes/SHA，回执登记并回读 |
+| `cleanup-plan --spec FILE` | spec含`sources`（root、manifest、label，可选首级成员`members`）、`destination_root`、`plan_path`及可选`guard_files/guard_terms`；只映射已归档manifest中且bytes/SHA一致的文件，目标须为`D:\cleanup`下新目录，活动配置提到成员即拒绝 |
+| `cleanup-move --plan FILE` | 先全量核路径，再移动；中断后重跑只接未移动文件，写`*-move-receipt.json` |
+| `cleanup-verify --plan FILE` | 核源已移走、目标SHA一致，写`*-complete.json`，三份回执经`archive_evidence`归档 |
+| `timing --session FILE --output FILE` | 读取任务投影（含`record`外层）并用原聚合器写计时摘要 |
+| `closeout-template --session FILE --root DIR --output FILE` | 收集根目录json/log/xml、`--file`、归档回执所列manifest及早前计时日志为evidence_refs，列出自基线以来改动的docs；结论和文档用途由研究者填写，空值会被closeout拒绝 |
+| `doc-links FILE.md ...` | 列出不存在的相对链接 |
 
 `batch-freeze`所读配置含`references/formats/limitations`、`snapshot_root/source_refs/market_ref`、`scope`、`specifications`、`item_ids`、`base_config/base_metadata`、`feasibility_refs`、`output_root/account_cache`。specifications逐项提供SignalSpec的研究定义、具名mechanism、parameters、clock、roles、limitations和preparation及其参数。输入指纹、源码和环境由入口生成。旧`quant_research_signals.adapter`的准备函数现在使用`quant_research_signal_runtime.adapter`。
 
 冻结前沿原task入口完成历史、来源及周期登记，机制与实际依赖先提交Git。Base配置使用`role=control, match_experiment=true`，元数据提供`strategy_id/reference_refs`。取得新provider后，使用batch-validate复用原代表核验API，通过原中央版本准入流程绑定真实Base和代表证据，再运行该批。request_ref引用明确的Base请求，reference_root/account来自已准入保存账户，输出归本任务NAS根。来源可见时点、截止日、模型和资本由当次合同核定。
 
-`task-period-plan`的JSON字段为`plan_ref`。官方日历须逐自然日覆盖2020-01-01至本轮as_of所在日，实际账户截止取最近完整交易日。代表参照优先从前次已完成任务的validation_ref定位，核对其真实账户窗口和本金，Base身份参考列表可能仍指向更早的代表窗口。
+`task-period-plan`的JSON字段为`plan_ref`。官方日历须逐自然日覆盖2020-01-01至本轮as_of所在日，实际账户截止取最近完整交易日。代表参照用`batch-representative-template`从前次已完成任务的validation_ref定位，入口核对账户窗口、本金及定义级来源；Base身份参考列表可能仍指向更早的代表窗口，不作参照来源。
 
 普通研究的周期strategy_ids可使用公开批入口的候选编号。周期核验从已登记campaign的原冻结定义解析经济身份，同时核plan_ref字节、campaign哈希、comparison_id及定义哈希，要求编号与经济定义一对一。同号不同定义、多个编号重复一个经济定义或同时列编号与其哈希均拒绝。原规范化定义哈希清单继续直接核验。历史补录沿其专门来源绑定规则处理，相关用例见test_period_coverage.py。
 

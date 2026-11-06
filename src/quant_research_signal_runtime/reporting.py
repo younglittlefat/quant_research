@@ -59,6 +59,68 @@ def account_metrics(book, identity):
     }
 
 
+def _at(value, *keys):
+    for key in keys:
+        if not isinstance(value, dict) or key not in value:
+            return None
+        value = value[key]
+    return value
+
+
+def review_facts(metrics, *, ranked=3):
+    """Project the collected figures researchers read for each review.
+
+    Original units and names are kept; this adds no metric or threshold. Period
+    rows are overlapping descriptive windows. Missing parts stay None.
+    """
+    normal = metrics.get('normal', {})
+    candidate = _at(metrics, 'accounts', 'candidate') or {}
+    control = _at(metrics, 'accounts', 'control') or {}
+    facts = {'window': metrics.get('window'), 'sessions': metrics.get('sessions'), 'normal': normal,
+             'annual_return_gap': {'normal': normal.get('annual_return_gap'),
+                                   **{name: _at(row, 'annual_return_gap')
+                                      for name, row in metrics.get('scenario_base_comparisons', {}).items()}},
+             'control_annual_return_gap': {role: _at(row, 'annual_return_gap')
+                                           for role, row in metrics.get('controls', {}).items()},
+             'total_cost_cny': {'candidate': candidate.get('total_cost_cny'), 'control': control.get('total_cost_cny')},
+             'candidate_adv': {'max_daily_participation': candidate.get('max_daily_adv_participation'),
+                               'coverage': candidate.get('adv_coverage')},
+             'activity': metrics.get('activity'), 'inference': metrics.get('inference'),
+             'base_beta_descriptive': metrics.get('base_beta_descriptive'),
+             'mean_cash_weight_gap': _at(metrics, 'exposure_difference', 'full_cohort', 'mean_cash_weight_gap'),
+             'first_execution': metrics.get('first_execution'),
+             'new_rule': {'annual_return_gap': _at(metrics, 'new_rule_comparison', 'annual_return_gap'),
+                          'exposure_status': _at(metrics, 'exposure_difference', 'new_rule', 'status')},
+             'recent_2y_annual_return_gap': _at(metrics, 'recent_2y', 'annual_return_gap'),
+             'fixed_original_splits_annual_return_gap': {
+                 name: _at(row, 'annual_return_gap') for name, row in (metrics.get('fixed_original_splits') or {}).items()}}
+    periods = {role: _at(metrics, 'period_analysis', role, 'periods') or {} for role in ('candidate', 'control')}
+    differences = {name: periods['candidate'][name]['metrics']['annual_return'] -
+                   periods['control'][name]['metrics']['annual_return']
+                   for name in periods['candidate'] if name in periods['control'] and
+                   _at(periods['candidate'][name], 'metrics', 'annual_return') is not None and
+                   _at(periods['control'][name], 'metrics', 'annual_return') is not None}
+    facts['period_annual_return_difference'] = {}
+    for prefix in ('regime_', 'rolling_12m_', 'rolling_36m_'):
+        rows = {name: value for name, value in differences.items() if name.startswith(prefix)}
+        if rows:
+            low, high = min(rows, key=rows.get), max(rows, key=rows.get)
+            facts['period_annual_return_difference'][prefix.rstrip('_')] = {
+                'windows': len(rows), 'candidate_higher': sum(value > 0 for value in rows.values()),
+                'lowest': {low: rows[low]}, 'highest': {high: rows[high]},
+                **({'all': rows} if prefix == 'regime_' else {})}
+    pnl = metrics.get('pnl_difference_cny') or {}
+    ordered = sorted(pnl.items(), key=lambda pair: pair[1])
+    assets = {role: _at(periods[role], 'continuous', 'asset_pnl_cny') or {} for role in periods}
+    def rows(pairs):
+        return [{'asset': key, 'difference': value, 'candidate': assets['candidate'].get(key),
+                 'control': assets['control'].get(key)} for key, value in pairs]
+    facts['continuous_pnl_difference_cny'] = {'net': sum(pnl.values()) if pnl else None,
+                                              'largest_shortfalls': rows(ordered[:ranked]),
+                                              'largest_gains': rows(ordered[::-1][:ranked])}
+    return facts
+
+
 def collect_attempt(spec, deliveries, period, workspace):
     """Keep original failed or superseded attempts visible with their saved books."""
     from quant_research.continuity.delivery import inspect_accounts

@@ -12,7 +12,7 @@ from quant_research.continuity.execution import prepare
 from quant_research.continuity.period_coverage import cohorts, load_plan
 from quant_research.runner import run_campaign
 from quant_research_signal_runtime.provider import LANE, reference
-from quant_research_signal_runtime.reporting import source_observation
+from quant_research_signal_runtime.reporting import review_facts, source_observation
 
 
 def task(ledger, run_id):
@@ -179,6 +179,99 @@ def freeze_batch(ledger, *, run_id, input_ref, destination):
     return {'plan_ref': reference(root/'batch.json'), 'provider_ref': reference(root/'provider.json')}
 
 
+DECLARATION_ONLY = ('code_files', 'input_hashes', 'environment')
+CANDIDATE_DEFINITION = ('mechanism', 'formula', 'formula_key', 'hypothesis', 'historical_delta', 'comparison', 'round_number')
+DRAFT_KEYS = {'market_result_ref', 'base_item', 'candidates', 'scope', 'source_refs', 'template_provider_ref',
+              'template_item', 'feasibility_common', 'output_root', 'account_cache'}
+
+
+def _declaration(spec):
+    return {key: deepcopy(value) for key, value in spec.items() if key not in DECLARATION_ONLY}
+
+
+def freeze_template(ledger, *, run_id, input_ref, destination, batch_destination):
+    """Assemble batch-freeze inputs from a researcher draft and an assembled source scope.
+
+    The draft holds the scientific content: each candidate's declaration,
+    definition and feasibility card, the Base item and the budget basis. This
+    function copies the shared executable fields from the template provider,
+    takes every input reference with bytes from the assembled market snapshot
+    and refuses a candidate whose hypothesis or formula fields were left as the
+    template's. The result passes the batch-freeze check before it is returned.
+    """
+    from datetime import datetime, timezone
+    from quant_research_signal_runtime import batch_inputs
+
+    body = task(ledger, run_id)
+    require(body['status'] == 'active', 'freeze inputs need an active task')
+    draft = read_json(verify_ref(input_ref, ledger.workspace))
+    require(not set(draft) - DRAFT_KEYS, 'unknown freeze draft keys', keys=sorted(set(draft) - DRAFT_KEYS))
+    root = Path(destination)
+    research = root.parent
+    output_root, account_cache = draft.get('output_root', str(research/'campaigns')), draft.get('account_cache', str(research/'account-cache'))
+    _research_paths(ledger, body, [destination, batch_destination, output_root, account_cache])
+    require(not root.exists(), 'freeze input directory already exists; keep the earlier attempt')
+    if draft.get('template_provider_ref'):
+        provider = read_json(verify_ref(draft['template_provider_ref'], ledger.workspace))
+    else:
+        mandate = ledger.mandate(ledger.status()['state'])
+        provider = mandate['benchmarks'][mandate['target']]
+    packet = read_json(verify_ref(provider['config']['packet_ref'], ledger.workspace))
+    specs = {row['definition']['item_id']: row for row in packet['specifications']}
+    base_item = draft['base_item']
+    require(base_item in specs, 'Base item is not in the template provider', item=base_item)
+    template = specs[draft.get('template_item', base_item)]
+    market_path = verify_ref(draft['market_result_ref'], ledger.workspace)
+    market = read_json(market_path)
+    manifest = read_json(Path(market['snapshot_root'])/'manifest.json')
+    missing = sorted(set(packet['references']) - set(manifest['entries']))
+    require(not missing, 'assembled snapshot lacks template inputs', inputs=missing)
+    budget = draft.get('scope', {})
+    require(str(budget.get('budget_basis', '')).strip(), 'scope.budget_basis must freeze this round budget')
+    candidates = draft.get('candidates') or []
+    items = [row.get('item_id') for row in candidates]
+    require(items and len(set(items)) == len(items) and base_item not in items, 'distinct candidate items other than Base required')
+    specifications, cards, drafts = [_declaration(specs[base_item])], {}, {}
+    common = draft.get('feasibility_common', {})
+    for row in candidates:
+        item = row['item_id']
+        unknown = set(row) - {'item_id', 'declaration', 'definition', 'feasibility'}
+        require(not unknown, 'unknown candidate keys', item=item, keys=sorted(unknown))
+        declaration = _declaration(template)
+        declaration.update(deepcopy(row.get('declaration', {})))
+        require(row.get('declaration', {}).get('mechanism'), 'candidate declaration needs its mechanism', item=item)
+        written = row.get('definition', {})
+        absent = [key for key in CANDIDATE_DEFINITION if key not in written]
+        copied = [key for key in ('formula', 'formula_key', 'hypothesis', 'historical_delta')
+                  if key in written and written[key] == template['definition'].get(key)]
+        require(not absent and not copied, 'write every candidate definition field; none may repeat the template',
+                item=item, missing=absent, repeated=copied)
+        declaration['definition'].update(deepcopy(written), item_id=item)
+        specifications.append(declaration)
+        drafts[item] = {**deepcopy(common), **deepcopy(row.get('feasibility', {}))}
+    store = RunStore(root)  # Only after every candidate passed, so a rejected draft leaves no directory.
+    for item, card in drafts.items():
+        store.freeze(item+'-feasibility.json', card)
+        cards[item] = reference(root/(item+'-feasibility.json'))
+    scope = deepcopy(packet['scope'])
+    scope.update(deepcopy(budget), frozen_at=datetime.now(timezone.utc).isoformat())
+    snapshot = Path(market['snapshot_root'])
+    config = {'references': {key: reference(snapshot/manifest['entries'][key]['file']) for key in packet['references']},
+              'formats': packet['formats'], 'limitations': packet['limitations'], 'snapshot_root': market['snapshot_root'],
+              'source_refs': [*draft.get('source_refs', []), market['source_review_ref'], reference(market_path)],
+              'market_ref': market['market_ref'], 'scope': scope, 'specifications': specifications, 'item_ids': items,
+              'base_config': {'item_id': base_item, 'role': 'control', 'match_experiment': True},
+              'base_metadata': {key: provider[key] for key in ('strategy_id', 'reference_refs') if key in provider},
+              'feasibility_refs': cards, 'output_root': output_root, 'account_cache': account_cache}
+    store.freeze('batch-configuration.json', config)
+    entry = {'run_id': run_id, 'input_ref': reference(root/'batch-configuration.json'), 'destination': str(batch_destination)}
+    store.freeze('freeze-input.json', entry)
+    checked = batch_inputs.check('batch-freeze', entry, ledger.workspace)
+    require(not checked['errors'], 'generated freeze input failed its own check', errors=checked['errors'])
+    return {'freeze_input': str(root/'freeze-input.json'), 'input_ref': entry['input_ref'], 'items': items,
+            'base_item': base_item, 'warnings': checked['warnings']}
+
+
 def validate_batch(ledger, *, plan_ref, request_ref, output, reference_root, reference_account, cost=1., delay=1):
     """Validate the frozen Base through the existing seven-step account delivery."""
     from quant_research.continuity.representative import validate_delivery
@@ -215,6 +308,88 @@ def validate_batch(ledger, *, plan_ref, request_ref, output, reference_root, ref
             cost=cost, delay=delay, store=ledger.store,
             computation_files={**runtime_identity(), 'provider': canonical_hash(provider)},
             bindings={'provider': plan['provider_ref'], 'request': request_ref})
+
+
+def _reference_match(account, window, initial_cash, source_sha):
+    identity = account.get('identity', {})
+    return (identity.get('account_window') == window and identity.get('initial_cash') == initial_cash and
+            identity.get('sources', {}).get('locked_valuation_source') == source_sha)
+
+
+def representative_template(ledger, *, run_id, plan_ref, reference_run_id, destination, output,
+                            reason, authorization_ref, cohort='continuous', cost=1., delay=1):
+    """Write the batch-validate input, Base request, mandate and revision input for a frozen batch.
+
+    The reference account is located instead of chosen by hand. Among the
+    validated accounts of the reference task exactly one must pass the checks
+    batch-validate applies: the request cohort, its capital and the frozen
+    market's definition-scoped valuation source of the Base item.
+    """
+    from quant_research_signal_runtime import batch_inputs
+
+    plan = read_json(verify_ref(plan_ref, ledger.workspace))
+    require(plan['run_id'] == run_id, 'batch plan belongs to another task')
+    body = task(ledger, run_id)
+    require(body['status'] == 'active', 'representative inputs need an active task')
+    _research_paths(ledger, body, [destination, output])
+    root = Path(destination)
+    require(not root.exists(), 'representative input directory already exists; keep the earlier attempt')
+    provider = read_json(verify_ref(plan['provider_ref'], ledger.workspace))
+    require(provider['config']['role'] == 'control', 'representative must use the frozen Base')
+    packet = read_json(verify_ref(provider['config']['packet_ref'], ledger.workspace))
+    require(cohort in packet['cohorts'], 'unknown cohort for this provider', cohort=cohort)
+    window = packet['cohorts'][cohort]
+    item = provider['config']['item_id']
+    definition = next((row['definition'] for row in packet['specifications']
+                       if row['definition']['item_id'] == item), None)
+    require(definition is not None, 'frozen Base definition is missing from the provider', item=item)
+    market_path = verify_ref(packet['market_ref'], ledger.workspace)
+    market = read_json(market_path)
+    assembled = read_json(Path(market_path).parent/'result.json')
+    require(assembled['market_ref']['sha256'] == packet['market_ref']['sha256'],
+            'market assembly result belongs to another market')
+    scoped = [row for row in market['cohorts'].values() if row['window'] == window]
+    require(len(scoped) == 1 and item in scoped[0]['locked_source_refs'],
+            'representative definition lacks its exact market scope', item=item)
+    sources = {name: ref['sha256'] for name, ref in scoped[0]['locked_source_refs'].items()}
+    state = ledger.status()['state']
+    mandate = deepcopy(ledger.mandate(state))
+    mandate['benchmarks'][mandate['target']] = provider
+    mandate['valuation_policy_refs'].update(assembled['valuation_policy_refs'])
+    request = {'lane': mandate['lane'], 'window': window, 'execution': mandate['execution'],
+               'constraints': mandate['constraints'], 'mandate': mandate, 'runtime': runtime_identity(),
+               'experiment': definition, 'implementation_checks': True, 'require_dependency_modules': True}
+    reference_body = task(ledger, reference_run_id)
+    require(reference_body.get('validation_ref'), 'reference task has no validation receipt', run_id=reference_run_id)
+    receipt = read_json(verify_ref(reference_body['validation_ref'], ledger.workspace))
+    accounts = receipt.get('account_refs', [])
+    cash = mandate['execution']['initial_cash']
+    matches = [account for account in accounts if _reference_match(account, window, cash, sources[item])]
+    if len(matches) != 1:
+        seen = [{'account_id': account.get('account_id'),
+                 'account_window': account.get('identity', {}).get('account_window'),
+                 'initial_cash': account.get('identity', {}).get('initial_cash'),
+                 'source_matches_items': sorted(name for name, sha in sources.items() if sha ==
+                     account.get('identity', {}).get('sources', {}).get('locked_valuation_source'))}
+                for account in accounts]
+        require(False, 'reference task has no single validated account for this Base cohort and source; '
+                'a source matching another item means that item is the reference Base', item=item,
+                window=window, matches=len(matches), accounts=seen)
+    account = matches[0]
+    store = RunStore(root)
+    store.freeze('candidate-mandate.json', mandate)
+    store.freeze('base-request.json', request)
+    validation = {'plan_ref': plan_ref, 'request_ref': reference(root/'base-request.json'), 'output': str(output),
+                  'reference_root': account['root'],
+                  'reference_account': {key: value for key, value in account.items() if key != 'root'},
+                  'cost': cost, 'delay': delay}
+    store.freeze('representative-input.json', validation)
+    store.freeze('revise-input.json', {'mandate': mandate, 'reason': reason, 'authorization_ref': authorization_ref})
+    checked = batch_inputs.check('batch-validate', validation, ledger.workspace)
+    require(not checked['errors'], 'generated representative input failed its own check', errors=checked['errors'])
+    return {'representative_input': str(root/'representative-input.json'),
+            'revise_input': str(root/'revise-input.json'), 'reference_account': account['account_id'],
+            'reference_validation_ref': reference_body['validation_ref'], 'item_id': item, 'window': window}
 
 
 def run_batch(ledger, *, plan_ref, item_ids=None):
@@ -461,8 +636,7 @@ def review_template(ledger, *, run_id, collection_ref, output_root, destination,
                         'classification': campaign['classification'], 'result_ref': result_ref,
                         'analysis': {field: '' for field in ANALYSIS_FIELDS}, 'evidence_refs': [collection_ref],
                         'output': str(Path(output_root)/item/cohort/'economic-review.json'),
-                        'facts': {'window': metrics['window'], 'sessions': metrics['sessions'],
-                                  'normal': metrics['normal']}})
+                        'facts': review_facts(metrics)})
     draft = {'run_id': run_id, 'reviews': reviews}
     if report_path is not None:
         draft.update(report_path=str(report_path), title='', introduction='')
