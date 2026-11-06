@@ -28,7 +28,7 @@
 | signal_adoption_measure.py | 历史阶段工具 | Final adoption measurements, reusing the original/public validation entry. |
 | signal_audit.py | 当前工程核验 | 保存账表的独立工程核验 |
 | signal_benchmark.py | 历史阶段工具 | Frozen paired protocol: sequential fresh processes, same inputs/roles per lane. |
-| signal_current_market.py | 当前工程核验 | 有限FSTA来源准入的工程检查 |
+| signal_current_market.py | 当前工程核验 | 历史命令包装，来源组装复用runtime.market.assemble_market |
 | signal_family_inputs.py | 历史阶段工具 | Freeze selected existing AER definitions without rebuilding financial inputs. |
 | signal_inventory.py | 历史阶段工具 | Read-only historical discovery; write only this experiment's engineering evidence. |
 | signal_materialize.py | 历史阶段工具 | Recover the fixed engineering input set using verified NAS objects and API. |

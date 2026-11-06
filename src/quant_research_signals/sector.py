@@ -182,12 +182,62 @@ def signed_path_efficiency(values):
     return _price_comparison(values, 'signed_path_efficiency', score, parent='positive_session_breadth')
 
 
-def _price_comparison(values, key, score, *, parent=None):
+def downside_clustering(values):
+    """Excess negative-transition probability beyond the unconditional frequency."""
+    residual = values['residual']
+    valid = residual.notna() & residual.shift(1).notna()
+    down = residual.lt(0).astype(float).where(valid)
+    previous = residual.shift(1).lt(0).astype(float).where(valid)
+    count = previous.rolling(63, min_periods=40).sum()
+    conditional = (down*previous).rolling(63, min_periods=40).sum()/count.where(count.ge(20))
+    return _price_comparison(values, 'downside_clustering', -(conditional-down.rolling(63, min_periods=40).mean()),
+                             parent='residual_downside_semideviation')
+
+
+def absolute_overnight_risk(values):
+    """Absolute overnight risk with the original relative-risk parent injected."""
+    close, opening = values['close'], values['opening']
+    overnight = opening/close.shift(1)-1
+    intraday = close/opening-1
+    overnight_variance = overnight.rolling(63, min_periods=40).var()
+    total = overnight_variance+intraday.rolling(63, min_periods=40).var()
+    return _price_comparison(values, 'absolute_overnight_risk', -np.sqrt(overnight_variance),
+                             parent='overnight_variance_share',
+                             parent_score=-overnight_variance/total.where(total.gt(0)))
+
+
+def relative_intraday_range(values):
+    """Observed intraday excursion relative to close-to-close volatility."""
+    spread = (values['high']-values['low'])/values['close']
+    volatility = values['returns'].rolling(63, min_periods=40).std()
+    score = -spread.rolling(63, min_periods=40).mean()/volatility.where(volatility.gt(0))
+    return _price_comparison(values, 'relative_intraday_range', score)
+
+
+def zero_return_incidence(values):
+    """Price-update incidence on observed positive-amount sessions."""
+    returns = values['returns']
+    unchanged = returns.eq(0).astype(float).where(returns.notna() & values['amount'].gt(0))
+    return _price_comparison(values, 'zero_return_incidence', -unchanged.rolling(63, min_periods=40).mean())
+
+
+def peer_lead_lag(values):
+    """Historical stock-leading versus peer-leading return correlation."""
+    returns, peers = values['returns'], values['peers']
+    leading = returns.shift(1).rolling(126, min_periods=84).corr(peers)
+    lagging = peers.shift(1).rolling(126, min_periods=84).corr(returns)
+    return _price_comparison(values, 'peer_lead_lag', leading-lagging,
+                             parent='residual_predictable_pressure')
+
+
+def _price_comparison(values, key, score, *, parent=None, parent_score=None):
     from quant_research_signals.operators import panel_at_rows
     def formed(panel):
         return panel_at_rows(panel.replace([np.inf, -np.inf], np.nan).shift(1), values['features'])
+    if parent is not None and parent_score is None:
+        parent_score = source_score(values, parent)
     return ranked_monthly_result(values, key=key, score=formed(score), direct_parent=parent is not None,
-        parent=parent, parent_score=formed(source_score(values, parent)) if parent else None)
+        parent=parent, parent_score=formed(parent_score) if parent_score is not None else None)
 
 
 

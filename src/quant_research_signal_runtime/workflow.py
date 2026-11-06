@@ -104,6 +104,20 @@ def inspect_batch(ledger, *, run_id, item_ids=None):
             'rows': rows, 'unique_accounts': len(accounts), 'account_replays': 0}
 
 
+def assemble_batch_market(ledger, *, run_id, input_ref, output):
+    """Materialize an explicitly reviewed source scope before freezing its provider."""
+    from quant_research_signal_runtime.market import assemble_market
+    from quant_research_signal_runtime.release import freeze_release, runtime_paths
+
+    body = task(ledger, run_id)
+    require(body['status'] == 'active', 'source assembly needs an active task')
+    _research_paths(ledger, body, [output])
+    release = freeze_release(ledger.workspace, runtime_paths(ledger.workspace))
+    result = assemble_market(read_json(verify_ref(input_ref, ledger.workspace)), output)
+    RunStore(Path(output)).freeze('source-release.json', release)
+    return result
+
+
 def freeze_batch(ledger, *, run_id, input_ref, destination):
     """Freeze declarative specs and committed dependencies before generating targets."""
     from quant_research_signal_runtime import adapter, provider

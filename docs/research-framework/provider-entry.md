@@ -93,6 +93,7 @@ with session_scope(ledger):
 
 | action | JSON参数 | 结果 |
 | --- | --- | --- |
+| `batch-market` | `run_id, input_ref, output` | 从明确的有限来源审阅及原冻结来源组装市场、定义级估值政策，沿原Source核验器继续准入 |
 | `batch-freeze` | `run_id, input_ref, destination` | 冻结provider与批计划，返回`plan_ref`和`provider_ref` |
 | `batch-validate` | `plan_ref, request_ref, output, reference_root, reference_account`，可选`cost, delay` | 真实Base沿原七步代表账户核验及归档回读，返回可用于task-validation的引用 |
 | `batch-run` | `plan_ref`，可选`item_ids` | 按原任务继续候选与cohort，核完成账户并补缺失阶段 |
