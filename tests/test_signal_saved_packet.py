@@ -15,6 +15,13 @@ from quant_research_signal_runtime import adapter, provider
 from quant_research_signals.model import SignalSpec
 
 
+def assert_cli_receipt(result, root):
+    assert result['status'] == 'passed'
+    modules = result['dependency_receipt']['economic_modules']
+    assert any(row.get('module') == 'quant_research_signal_runtime.release' for row in modules)
+    assert result['installation']['source_root'] == str(root/'src/quant_research')
+
+
 def test_retained_provider_and_current_signal_payloads_are_exact():
     path = os.environ.get('QR_SIGNAL_REFERENCE_PROVIDER')
     if not path:
@@ -111,8 +118,6 @@ def test_committed_batch_freeze_and_cli_entry(tmp_path, monkeypatch):
     (tmp_path/'cli-entry.log').write_text(process.stdout+process.stderr, encoding='utf-8')
     assert process.returncode == 0, process.stdout+process.stderr
     result = json.loads(output.read_bytes())
-    assert result['status'] == 'passed'
-    assert any(row.get('module') == 'quant_research_signal_runtime.release' for row in result['dependency_receipt'])
-    assert result['installation']['source_root'] == str(root/'src/quant_research')
+    assert_cli_receipt(result, root)
     print({'committed_cli_seconds': result['seconds'], 'provider_ref': frozen['provider_ref'],
            'formal_state_mutations': 0, 'account_replays': 0})

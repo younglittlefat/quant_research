@@ -1,8 +1,8 @@
 # 研究信号框架：使用与接手
 
-纯信号位于 `src/quant_research_signals`，公开适配、冻结与批编排位于 `src/quant_research_signal_runtime`。当前只在 `codex/signal-cohort-requirements` 工作树；账户、费用、成交、提款、完整独立核验和研究交付沿用原工程。[多 cohort 执行层](../cohort-execution-layer.md)仍为设计，未安装生产、未切换。
+纯信号位于 `src/quant_research_signals`，公开适配、冻结与批编排位于 `src/quant_research_signal_runtime`。当前只在 `codex/signal-cohort-requirements` 工作树；账户、费用、成交、提款、完整独立核验和研究交付沿用原工程。[多 cohort 执行层](../cohort-execution-layer.md)的FSTA基础批入口已实现，工程验收见[整改记录](workflow-remediation-20261106.md)。
 
-当前按[总需求 v1.16](../research-signal-and-cohort-execution-requirements.md)和[有限采用计划](composition-remediation.md)接手。中央v39已使用无tools的真实Base完成FSTA五个新候选×8cohort，584个原生账户完整N通过，所有比较尝试均有经济复盘。来源采用用户批准的留存版本可见口径，历史限制不变。用户已批准v39已验证FSTA范围有限默认采用。原8小时目标失败保留。当前按[五项整改记录](workflow-remediation-20261106.md)实施并验收新的公共入口。当前结果与最后时钟见[工程报告](../../reports/signal-formal-integration-20261105/README.md)。
+当前按[总需求 v1.17](../research-signal-and-cohort-execution-requirements.md)和[有限采用计划](composition-remediation.md)接手。中央v39已使用无tools的真实Base完成FSTA五个新候选×8cohort，584个原生账户完整N通过，所有比较尝试均有经济复盘。来源采用用户批准的留存版本可见口径，历史限制不变。用户已批准v39已验证FSTA范围有限默认采用。原8小时目标失败保留。当前按[五项整改记录](workflow-remediation-20261106.md)实施并验收新的公共入口。当前结果与最后时钟见[工程报告](../../reports/signal-formal-integration-20261105/README.md)。
 
 [生产准备收敛](../../reports/signal-readiness-20261105/README.md)、[抽象与扩展验证](../../reports/signal-abstraction-20261102/README.md)、[收敛验证](../../reports/signal-convergence-20261101/README.md)、[五例接手](../../reports/signal-adoption-20261101/README.md)、[50 个组合策略结果](../../reports/signal-composition-20261101/README.md)及原生回执、来源失败继续保留。旧优化门失败不改判通过，也不再单独阻断所有有限采用；信号精确、账户完整 N、优化目标、实际允许范围分别记录。
 
