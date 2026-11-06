@@ -105,6 +105,10 @@ with session_scope(ledger):
 
 冻结前沿原task入口完成历史、来源及周期登记，机制与实际依赖先提交Git。Base配置使用`role=control, match_experiment=true`，元数据提供`strategy_id/reference_refs`。取得新provider后，使用batch-validate复用原代表核验API，通过原中央版本准入流程绑定真实Base和代表证据，再运行该批。request_ref引用明确的Base请求，reference_root/account来自已准入保存账户，输出归本任务NAS根。来源可见时点、截止日、模型和资本由当次合同核定。
 
+`task-period-plan`的JSON字段为`plan_ref`。官方日历须逐自然日覆盖2020-01-01至本轮as_of所在日，实际账户截止取最近完整交易日。代表参照优先从前次已完成任务的validation_ref定位，核对其真实账户窗口和本金，Base身份参考列表可能仍指向更早的代表窗口。
+
+来源组装配置可显式提供`retained_market_ref`。某定义全部请求cohort已有来源时，入口逐项核原窗口、截止、定义、原始报价SHA、实际执行面板身份和原估值模型准入后复用其原引用。新增定义继续使用新来源审阅。该处理保留有效Base来源的原身份，现金权利账继续逐字段exact。
+
 feasibility_refs指向研究者填写的就绪卡。`effective_events`可预先声明实际计数或填null，由入口依据冻结评分的有效非恒定横截面计算并核对，probe单独保留。统计功效由研究者按原合同判断。
 
 `batch-review`输入含`run_id`和`reviews`数组。每项提供`comparison_id, classification, result_ref, analysis, evidence_refs, output`，以及已有`report_ref`。`status`默认为`completed`，失败尝试明确填写`blocked`并引用其原失败交付。需要生成报告时，顶层提供`report_path/title/introduction`，每项提供`label`。analysis沿原经济复盘字段填写。已有报告与登记逐字或逐引用核对，重试接原记录。

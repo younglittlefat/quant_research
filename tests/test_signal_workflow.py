@@ -44,6 +44,19 @@ def test_freeze_rejects_invalid_feasibility_before_loading_inputs(tmp_path, monk
                              input_ref=reference(tmp_path/'input.json'), destination=tmp_path/'batch')
 
 
+def test_representative_rejects_a_different_reference_window_before_preparation(tmp_path, monkeypatch):
+    store = RunStore(tmp_path)
+    store.freeze('provider.json', {'config': {'role': 'control'}})
+    store.freeze('plan.json', {'run_id': 'fixture', 'provider_ref': reference(tmp_path/'provider.json')})
+    store.freeze('request.json', {'window': {'start': '2020', 'end': '2026'}, 'execution': {'initial_cash': 100}})
+    monkeypatch.setattr(workflow, 'task', lambda *args: {'status': 'active'})
+    monkeypatch.setattr(workflow, 'prepare', lambda *args, **kwargs: pytest.fail('different cohort reached preparation'))
+    with pytest.raises(ValueError, match='representative reference cohort or capital differs'):
+        workflow.validate_batch(SimpleNamespace(workspace=tmp_path), plan_ref=reference(tmp_path/'plan.json'),
+            request_ref=reference(tmp_path/'request.json'), output=tmp_path/'output', reference_root=tmp_path,
+            reference_account={'identity': {'account_window': {'start': '2020', 'end': '2025'}, 'initial_cash': 100}})
+
+
 @pytest.mark.parametrize('changed', [None, 'formula', 'source', 'code'])
 def test_batch_completed_selection_checks_requested_identity(tmp_path, monkeypatch, changed):
     body = {'run_id': 'finished', 'status': 'completed', 'period_plan_ref': {'sha256': 'period'},

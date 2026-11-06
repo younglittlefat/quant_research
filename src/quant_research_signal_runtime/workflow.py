@@ -194,6 +194,9 @@ def validate_batch(ledger, *, plan_ref, request_ref, output, reference_root, ref
     provider = read_json(verify_ref(plan['provider_ref'], ledger.workspace))
     request = read_json(verify_ref(request_ref, ledger.workspace))
     require(provider['config']['role'] == 'control', 'representative must use the frozen Base')
+    require(reference_account['identity'].get('account_window') == request['window'] and
+            reference_account['identity']['initial_cash'] == request['execution']['initial_cash'],
+            'representative reference cohort or capital differs from the request')
     verify_release(plan['source_release'], ledger.workspace, required_paths=runtime_paths(ledger.workspace),
                    entry_file=getattr(sys.modules.get('__main__'), '__file__', ''))
     Guard(provider).install()

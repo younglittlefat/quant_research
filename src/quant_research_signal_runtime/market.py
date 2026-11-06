@@ -153,6 +153,7 @@ def assemble_market(config, output):
     RunStore(root).freeze('manifest.json', manifest)
     snapshot = Snapshot(root)
     previous = _read_source(config['market_ref'])
+    retained = _read_source(config['retained_market_ref']) if config.get('retained_market_ref') else None
     board = _read_source(previous['board_source_ref'])
     history = pd.read_parquet(verify_ref(previous['board_history_ref'], Path.cwd()))
     history.trade_date = pd.to_datetime(history.trade_date)
@@ -191,7 +192,30 @@ def assemble_market(config, output):
               'board_history_ref': reference(history_path), 'cohorts': {
                   name: {'window': span, 'locked_source_refs': {}} for name, span in review['cohorts'].items()}}
     policies = {}
+    reused_definitions = []
     for item in review['definitions']:
+        if retained and all(item in retained['cohorts'].get(cohort, {}).get('locked_source_refs', {})
+                            for cohort in review['cohorts']):
+            for cohort, span in review['cohorts'].items():
+                prior_ref = retained['cohorts'][cohort]['locked_source_refs'][item]
+                prior_source = _read_source(prior_ref)
+                prior_policy_ref = prior_source['parent_policy_ref']
+                prior_policy = _read_source(prior_policy_ref)
+                require(retained['cohorts'][cohort]['window'] == span and
+                        prior_policy['cutoff'] == review['cutoff'] and prior_source['scope']['definition'] == item,
+                        'retained source leaves the requested definition, cutoff or cohort')
+                require(prior_source['raw_quotes_ref']['sha256'] == reference(raw_path)['sha256'] and
+                        prior_source['execution_panel_identity'] == frame_identity(prices.loc[
+                            pd.to_datetime(prices.trade_date).between(span['start'], span['end'])]),
+                        'retained source market inputs differ')
+                validate_extension(prior_source, prior_policy, prior_policy_ref,
+                                   legacy_policy_hashes={parent_ref['sha256']})
+                require(item not in policies or policies[item] == prior_policy_ref,
+                        'retained cohorts have different valuation policies')
+                policies[item] = prior_policy_ref
+                market['cohorts'][cohort]['locked_source_refs'][item] = prior_ref
+            reused_definitions.append(item)
+            continue
         policy = deepcopy(parent)
         policy.update(previous_policy_ref=parent_ref, source_review_ref=config['review_ref'], cutoff=review['cutoff'])
         policy['scope'].update(definition=item, cohorts=list(review['cohorts']))
@@ -212,6 +236,7 @@ def assemble_market(config, output):
     result = {'snapshot_root': str(root), 'snapshot_identity': snapshot.identity,
               'market_ref': provider_reference(output/'market.json'), 'valuation_policy_refs': policies,
               'source_review_ref': config['review_ref'], 'source_checks_pending': True,
-              'exchange_events': len(events), 'locked_raw_rows': len(raw), 'cohorts': review['cohorts']}
+              'exchange_events': len(events), 'locked_raw_rows': len(raw), 'cohorts': review['cohorts'],
+              'reused_definition_sources': reused_definitions}
     store.freeze('result.json', result)
     return result

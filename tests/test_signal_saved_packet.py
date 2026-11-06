@@ -15,6 +15,39 @@ from quant_research_signal_runtime import adapter, provider
 from quant_research_signals.model import SignalSpec
 
 
+@pytest.mark.parametrize('changed', ['window', 'raw_quotes_ref', 'execution_panel_identity'])
+def test_retained_market_rejects_changed_scope_or_data(tmp_path, monkeypatch, changed):
+    path = os.environ.get('QR_SIGNAL_REFERENCE_PROVIDER')
+    if not path:
+        pytest.skip('use retained admitted market inputs explicitly')
+    from quant_research.adapters.storage import RunStore
+    from quant_research_signal_runtime.market import assemble_market
+
+    monkeypatch.delenv('QR_STORAGE_BACKEND', raising=False)
+    original = json.loads(Path(path).read_bytes())
+    packet = json.loads(Path(original['config']['packet_ref']['path']).read_bytes())
+    market_path = Path(packet['market_ref']['path'])
+    config = json.loads((market_path.parent/'config.json').read_bytes())
+    retained = json.loads(market_path.read_bytes())
+    item = next(iter(retained['cohorts']['continuous']['locked_source_refs']))
+    store = RunStore(tmp_path)
+    if changed == 'window':
+        retained['cohorts']['continuous']['window']['end'] = '2026-01-01'
+    else:
+        ref = retained['cohorts']['continuous']['locked_source_refs'][item]
+        source = json.loads(Path(ref['path']).read_bytes())
+        if changed == 'raw_quotes_ref':
+            source['raw_quotes_ref']['sha256'] = '0'*64
+        else:
+            source['execution_panel_identity'] = 'different'
+        store.freeze('changed-source.json', source)
+        retained['cohorts']['continuous']['locked_source_refs'][item] = provider.reference(tmp_path/'changed-source.json')
+    store.freeze('retained.json', retained)
+    config['retained_market_ref'] = provider.reference(tmp_path/'retained.json')
+    with pytest.raises(ValueError, match='retained source'):
+        assemble_market(config, tmp_path/'output')
+
+
 def assert_cli_receipt(result, root):
     assert result['status'] == 'passed'
     modules = result['dependency_receipt']['economic_modules']
