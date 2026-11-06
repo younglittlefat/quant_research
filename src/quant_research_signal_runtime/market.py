@@ -122,6 +122,7 @@ def assemble_market(config, output):
     from quant_research.adapters.storage import Snapshot, RunStore, file_hash
     from quant_research.adapters.locked_valuation_admission import primary_prices, validate_extension
     from quant_research.continuity.session import reference
+    from quant_research_signal_runtime.provider import reference as provider_reference
     from quant_research.markets.weight_account import ShareExchange, prepare_share_exchange_prices
     from quant_research.runner import frame_identity
 
@@ -209,7 +210,7 @@ def assemble_market(config, output):
             market['cohorts'][cohort]['locked_source_refs'][item] = reference(output/name)
     store.freeze('market.json', market)
     result = {'snapshot_root': str(root), 'snapshot_identity': snapshot.identity,
-              'market_ref': reference(output/'market.json'), 'valuation_policy_refs': policies,
+              'market_ref': provider_reference(output/'market.json'), 'valuation_policy_refs': policies,
               'source_review_ref': config['review_ref'], 'source_checks_pending': True,
               'exchange_events': len(events), 'locked_raw_rows': len(raw), 'cohorts': review['cohorts']}
     store.freeze('result.json', result)

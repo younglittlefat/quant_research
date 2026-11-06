@@ -24,6 +24,26 @@ def test_recovery_mapping_uses_registered_links_and_preserves_all_cohorts():
         workflow.comparisons({'comparisons': [original, {**original, 'comparison_id': 'unrelated'}]}, windows, ['example'])
 
 
+def test_freeze_rejects_invalid_feasibility_before_loading_inputs(tmp_path, monkeypatch):
+    from quant_research_signal_runtime import adapter
+
+    store = RunStore(tmp_path)
+    card = dict(parent_mechanism='historical parent', history_refs=[], source_status='available',
+                coverage='fixture observations', publication_frequency='monthly cross-sections', effective_events=None,
+                vintage_status='unknown_value', question='fixture question', decision='proceed_historical',
+                reason='fixture reason', next_step='fixture continuation')
+    store.freeze('card.json', card)
+    store.freeze('input.json', {'base_metadata': {}, 'base_config': {'role': 'control', 'match_experiment': True},
+        'output_root': str(tmp_path/'output'), 'account_cache': str(tmp_path/'accounts'),
+        'item_ids': ['one'], 'feasibility_refs': {'one': reference(tmp_path/'card.json')}})
+    monkeypatch.setattr(workflow, 'task', lambda *args: {'status': 'active'})
+    monkeypatch.setattr(workflow, 'period_windows', lambda *args: ({'strategy_ids': ['one']}, {}))
+    monkeypatch.setattr(adapter, 'read_inputs', lambda *args: pytest.fail('invalid card reached data loading'))
+    with pytest.raises(ValueError, match='unknown vintage qualification'):
+        workflow.freeze_batch(SimpleNamespace(workspace=tmp_path), run_id='fixture',
+                             input_ref=reference(tmp_path/'input.json'), destination=tmp_path/'batch')
+
+
 @pytest.mark.parametrize('changed', [None, 'formula', 'source', 'code'])
 def test_batch_completed_selection_checks_requested_identity(tmp_path, monkeypatch, changed):
     body = {'run_id': 'finished', 'status': 'completed', 'period_plan_ref': {'sha256': 'period'},

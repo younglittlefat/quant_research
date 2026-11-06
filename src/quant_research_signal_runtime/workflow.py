@@ -135,6 +135,17 @@ def freeze_batch(ledger, *, run_id, input_ref, destination):
             'Base configuration must bind the actual control and candidate Source')
     _research_paths(ledger, body, [destination, config['output_root'], config['account_cache']])
     period, windows = period_windows(body, ledger.workspace)
+    selected = config['item_ids']
+    require(selected and len(selected) == len(set(selected)) and
+            (not period.get('strategy_ids') or set(selected) == set(period['strategy_ids'])),
+            'batch items differ from frozen period denominator')
+    from quant_research.adapters.admission import assess_feasibility
+    for item in selected:
+        card = read_json(verify_ref(config['feasibility_refs'][item], ledger.workspace))
+        checking = dict(card)
+        if checking.get('decision') == 'proceed_historical' and checking.get('effective_events') is None:
+            checking['decision'] = 'bounded_probe'
+        assess_feasibility(checking, workspace=ledger.workspace)
     view = adapter.read_inputs(config['references'], config['formats'], config['limitations'])
     binding = adapter.specification_identity(view, shared_preparation=True)
     specs = []
@@ -143,19 +154,18 @@ def freeze_batch(ledger, *, run_id, input_ref, destination):
         declaration['mechanism'] = provider._function(declaration['mechanism'])
         declaration['preparation'] = provider._function(declaration.get('preparation'))
         specs.append(SignalSpec(**declaration, **binding))
-    selected = config['item_ids']
-    require(selected and len(selected) == len(set(selected)) and
-            (not period.get('strategy_ids') or set(selected) == set(period['strategy_ids'])),
-            'batch items differ from frozen period denominator')
     require(set(selected) <= {spec.definition['item_id'] for spec in specs}, 'missing candidate specification')
     paths = runtime_paths(ledger.workspace) | {Path(sys.modules[name].__file__) for name in binding['code_files']}
     release = freeze_release(ledger.workspace, paths)
     root = Path(destination)
     require(not root.exists(), 'batch destination already exists')
+    market_ref = config.get('market_ref')
+    if market_ref is not None and 'bytes' not in market_ref:
+        market_ref = provider.reference(verify_ref(market_ref, ledger.workspace))
     frozen = provider.freeze(specs, view, snapshot_root=config['snapshot_root'], scope=config['scope'],
                              destination=root/'provider', source_refs=config['source_refs'],
                              cohorts=windows, required_instruments=config.get('required_instruments', ()),
-                             market_ref=config.get('market_ref'), source_release=release)
+                             market_ref=market_ref, source_release=release)
     frozen['config'].update(config['base_config'])
     frozen.update(config['base_metadata'])
     store = RunStore(root)
