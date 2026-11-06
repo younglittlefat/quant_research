@@ -94,6 +94,98 @@ def fake_comparison(days, name, *, fresh=True):
     return spec,row
 
 
+def named_campaign_periods(tmp_path):
+    from quant_research.continuity.delivery import candidate_identity
+
+    _, ref, plan = fixture_plan(tmp_path)
+    body = {'scope': 'research', 'period_coverage_policy': POLICY, 'period_plan_ref': ref,
+            'lane': 'trend_following', 'started_at': '2024-12-31T00:00:00Z'}
+    definition = {'item_id': 'frozen-candidate', 'lane': body['lane'], 'formula': 'original formula'}
+    specs, rows = [], []
+    for name, days in cohorts(plan).items():
+        spec, row = fake_comparison(days, name)
+        frozen = {'experiments': [definition], 'window': spec['window']}
+        path = tmp_path/(name+'-campaign.json')
+        write_json(path, frozen)
+        campaign_id = canonical_hash(frozen)
+        comparison_id = 'campaign:'+campaign_id+':'+definition['item_id']
+        spec.update(kind='campaign', item_id=definition['item_id'], campaign_id=campaign_id,
+                    plan_ref=reference(path), comparison_id=comparison_id,
+                    candidate_id=candidate_identity(definition))
+        row.update(comparison_id=comparison_id, candidate_id=spec['candidate_id'])
+        specs.append(spec)
+        rows.append(row)
+    return body, specs, rows, plan
+
+
+def test_research_item_inventory_resolves_original_campaign_definitions(tmp_path):
+    body, specs, rows, plan = named_campaign_periods(tmp_path)
+    observed, refs = progress(body, specs, rows, tmp_path)
+    assert observed['ready'] and observed['completed'] == len(cohorts(plan))
+    assert all(spec['plan_ref'] in refs for spec in specs)
+    assert observed['plan_sha256'] == plan['plan_sha256']
+
+
+def test_research_item_inventory_keeps_missing_cohorts(tmp_path):
+    body, specs, rows, plan = named_campaign_periods(tmp_path)
+    observed, _ = progress(body, specs[:-1], rows[:-1], tmp_path)
+    assert not observed['ready'] and len(observed['missing_cohorts']) == 1
+    assert observed['planned'] == len(cohorts(plan))
+
+
+def test_research_canonical_inventory_keeps_its_original_identity(tmp_path):
+    body, specs, rows, plan = named_campaign_periods(tmp_path)
+    plan['strategy_ids'] = [specs[0]['candidate_id']]
+    observed, _ = progress(body, specs, rows, tmp_path, loaded_plan=(plan, []))
+    assert observed['ready'] and observed['completed'] == len(cohorts(plan))
+
+
+@pytest.mark.parametrize('changed,reason', [
+    ('formula', 'label names different definitions'),
+    ('candidate_identity', 'candidate identity differs'),
+    ('campaign_identity', 'campaign differs'),
+    ('duplicate_label', 'repeats one economic definition'),
+    ('canonical_and_label', 'repeats one economic definition'),
+    ('tampered_reference', 'evidence missing or changed'),
+])
+def test_research_item_inventory_rejects_ambiguous_or_unbound_definitions(tmp_path, changed, reason):
+    from quant_research.continuity.delivery import candidate_identity
+
+    body, specs, rows, plan = named_campaign_periods(tmp_path)
+    spec = specs[-1]
+    frozen = read_json(spec['plan_ref']['path'])
+    if changed in ('formula', 'tampered_reference'):
+        frozen['experiments'][0]['formula'] = 'different formula'
+    if changed == 'duplicate_label':
+        frozen['experiments'][0]['item_id'] = 'another-label'
+        plan['strategy_ids'].append('another-label')
+    if changed == 'canonical_and_label':
+        plan['strategy_ids'].append(spec['candidate_id'])
+    path = tmp_path/'modified-campaign.json'
+    write_json(path, frozen)
+    spec.update(plan_ref=reference(path), campaign_id=canonical_hash(frozen),
+                item_id=frozen['experiments'][0]['item_id'],
+                candidate_id=candidate_identity(frozen['experiments'][0]))
+    spec['comparison_id'] = 'campaign:'+spec['campaign_id']+':'+spec['item_id']
+    rows[-1].update(comparison_id=spec['comparison_id'], candidate_id=spec['candidate_id'])
+    if changed == 'candidate_identity':
+        spec['candidate_id'] = 'unbound identity'
+    if changed == 'campaign_identity':
+        spec['campaign_id'] = 'unbound campaign'
+    if changed == 'tampered_reference':
+        write_json(path, {'changed_after_freeze': True})
+    observed, _ = progress(body, specs, rows, tmp_path, loaded_plan=(plan, []))
+    assert not observed['ready'] and reason in str(observed['errors'])
+
+
+def test_research_item_binding_does_not_admit_historical_names(tmp_path):
+    from quant_research.continuity.period_coverage import campaign_inventory_bindings
+
+    body, specs, _, plan = named_campaign_periods(tmp_path)
+    body['scope'] = 'historical_supplement'
+    assert campaign_inventory_bindings(body, plan, specs, tmp_path) == ({}, [])
+
+
 def test_continuous_and_annual_slices_cannot_replace_annual_cash_starts(tmp_path):
     _,ref,plan=fixture_plan(tmp_path)
     body={'period_coverage_policy':POLICY,'period_plan_ref':ref,'lane':'trend_following',

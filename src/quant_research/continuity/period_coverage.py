@@ -764,6 +764,36 @@ def _period_execution_signature(body, spec, days, workspace, *, payload_receiver
         identity['engine'] = 'PeriodTrend'
     return canonical_hash(payload), refs
 
+def campaign_inventory_bindings(body, plan, specs, workspace):
+    """Resolve research item labels through their registered immutable definitions."""
+    from .delivery import candidate_identity
+
+    if body.get('scope') != 'research' or not plan.get('strategy_ids'):
+        return {}, []
+    aliases, labels, refs = {}, {}, []
+    for spec in specs:
+        label = spec.get('item_id')
+        if spec.get('kind') != 'campaign' or label not in plan['strategy_ids']:
+            continue
+        frozen = read_json(verify_ref(spec['plan_ref'], workspace))
+        definitions = [entry for entry in frozen['experiments'] if entry['item_id'] == label]
+        require(len(definitions) == 1 and canonical_hash(frozen) == spec['campaign_id'] and
+                spec['comparison_id'] == 'campaign:'+spec['campaign_id']+':'+label,
+                'period campaign differs from its frozen definition', item=label)
+        identity = candidate_identity(definitions[0])
+        require(definitions[0]['lane'] == body['lane'] and identity == spec['candidate_id'],
+                'period candidate identity differs from frozen definition', item=label)
+        require(labels.get(label, identity) == identity,
+                'period item label names different definitions', item=label)
+        require(aliases.get(identity, {}).get('inventory_candidate_id', label) == label and
+                (identity not in plan['strategy_ids'] or identity == label),
+                'period inventory repeats one economic definition', item=label)
+        labels[label] = identity
+        aliases[identity] = {'inventory_candidate_id': label}
+        refs.append(spec['plan_ref'])
+    return aliases, refs
+
+
 def progress(body, specs, rows, workspace, *, loaded_plan=None):
     if not body.get('period_scope_ref'):
         return _progress(body, specs, rows, workspace, loaded_plan=loaded_plan)
@@ -800,7 +830,9 @@ def _progress(body, specs, rows, workspace, *, loaded_plan=None, selected_ids=No
         plan, refs = loaded_plan if loaded_plan is not None else load_plan(
             body['period_plan_ref'], workspace, lane=body['lane'], started_at=body['started_at'])
         aliases, binding_refs = definition_bindings(body, plan, workspace)
-        refs = [*refs, *binding_refs]
+        research_aliases, campaign_refs = campaign_inventory_bindings(body, plan, specs, workspace)
+        aliases.update(research_aliases)
+        refs = [*refs, *binding_refs, *campaign_refs]
     except (EvidenceError, KeyError, ValueError, OSError) as exc:
         return {'required':True, 'ready':False, 'errors':[str(exc)]}, []
     expected = cohorts(plan); by_id = {s['comparison_id']:s for s in specs}
@@ -811,8 +843,8 @@ def _progress(body, specs, rows, workspace, *, loaded_plan=None, selected_ids=No
     covered = {}; errors = []; signatures = {}
     for row in rows:
         spec = by_id[row['comparison_id']]
-        # Only a frozen provenance binding can associate a recovered legacy
-        # experiment with its original denominator. Names alone never do this.
+        # Both historical provenance and research labels resolve through verified
+        # frozen definitions. The original inventory remains the denominator.
         cid = spec['candidate_id']
         original_id = aliases[cid]['inventory_candidate_id'] if cid in aliases else cid
         if original_id not in strategy_ids:
