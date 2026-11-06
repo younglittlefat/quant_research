@@ -100,10 +100,12 @@ def test_committed_batch_freeze_and_cli_entry(tmp_path, monkeypatch):
     request['experiment'] = next(row['definition'] for row in declarations if row['definition']['item_id'] == base)
     RunStore(tmp_path).freeze('request.json', request)
     output = tmp_path/'cli-entry.json'
+    environment = {key: value for key, value in os.environ.items() if key != 'QR_STORAGE_BACKEND'}
+    environment['PYTHONPATH'] = str(root/'src')
     process = subprocess.run([sys.executable, '-B', '-m', 'quant_research_signal_runtime',
                               '--provider', frozen['provider_ref']['path'], '--request', str(tmp_path/'request.json'),
                               '--workspace', str(root), '--output', str(output)],
-                             cwd=root, env={**os.environ, 'PYTHONPATH': str(root/'src')},
+                             cwd=root, env=environment,
                              capture_output=True, text=True, encoding='utf-8', timeout=180,
                              creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
     (tmp_path/'cli-entry.log').write_text(process.stdout+process.stderr, encoding='utf-8')
