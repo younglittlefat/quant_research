@@ -18,7 +18,7 @@ from quant_research.adapters.storage import file_hash
 from quant_research.continuity.contracts import environment_identity, runtime_identity
 from quant_research.core.experiment import canonical_hash
 from quant_research.runner import frame_identity
-from quant_research_signals import adapter
+from quant_research_signal_runtime import adapter
 
 from composition_isolated import SourceGuard
 from signal_p1 import exact_saved

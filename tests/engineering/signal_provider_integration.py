@@ -21,7 +21,7 @@ from quant_research.continuity.execution import provider_call, prepare
 from quant_research.continuity.representative import validate_delivery
 from quant_research.core.experiment import canonical_hash
 from quant_research_signal_runtime import provider as bridge
-from quant_research_signals import adapter
+from quant_research_signal_runtime import adapter
 from composition_benchmark import ProcessMemory, signature
 from composition_native import recipe
 from signal_adoption import engineering_output
@@ -68,29 +68,7 @@ def freeze(root):
             'runtime_unchanged': runtime_identity() == json.loads((destination/'packet.json').read_bytes())['runtime']}
 
 
-class Guard:
-    def __init__(self, provider):
-        self.allowed = {provider['entrypoint']['sha256'], *[r['sha256'] for r in provider['dependency_modules'].values()]}
-        self.files, self.rejected = set(), []
-
-    def check(self, filename):
-        path = filename.replace('\\', '/').lower()
-        if ('/tools/' in path and '/site-packages/' not in path) or (
-                '/objects/sha256/' in path and Path(path).name not in self.allowed):
-            self.rejected.append(path)
-            raise AssertionError('undeclared legacy source execution')
-        if not path.startswith('<'):
-            self.files.add(filename)
-
-    def __call__(self, event, args):
-        if event == 'exec':
-            self.check(args[0].co_filename)
-
-    def install(self):
-        # No preloaded legacy module can evade the execution audit hook.
-        for module in tuple(sys.modules.values()):
-            if getattr(module, '__file__', None): self.check(module.__file__)
-        sys.addaudithook(self)
+from quant_research_signal_runtime.observation import Guard
 
 
 def validate(root, provider_path):

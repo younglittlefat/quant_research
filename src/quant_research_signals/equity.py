@@ -119,3 +119,70 @@ def fifty_names(frame, *, key, flexible_slots, financial, implementation,
                                   'source_ann_max': pool.source_ann_date.max() if financial else day, 'target_gross': 1.})
     return Calculation({r: pd.DataFrame(v) for r, v in rows.items()}, pd.DatetimeIndex([r['formation_date'] for r in receipts['candidate']]),
                        {r: pd.DataFrame(v) for r, v in receipts.items()}, implementation, {'feature': key})
+
+
+
+def deleveraging(values, *, key='deleveraging'):
+    from quant_research_signals.equity import fifty_names
+    f = values['features'].copy()
+    current, prior = -f.debt_to_assets, -f.previous_debt_to_assets
+    valid = f.annual_pair_contiguous.eq(True) & current.notna() & prior.notna()
+    f[key] = (current-prior).where(valid).replace([np.inf, -np.inf], np.nan)
+    f['parent_'+key] = current.where(f[key].notna())
+    legal = (f.formation_date-f.end_date).dt.days.le(550)
+    f[key], f['parent_'+key] = f[key].where(legal), f['parent_'+key].where(legal)
+    return fifty_names(f, key=key, flexible_slots=False, financial=True, implementation={})
+
+
+
+def customer_receivable(values, *, key='customer_receivable_bridge'):
+    from quant_research_signals.equity import fifty_names
+    f = values['features'].copy()
+    legal = (f.formation_date-f.end_date).dt.days.between(0, 550) & f.available_at.notna() & f.available_at.le(f.formation_date)
+    for name in ('customer', 'accounts_receiv', 'revenue'):
+        f[name] = pd.to_numeric(f[name], errors='coerce').where(legal).replace([np.inf, -np.inf], np.nan)
+    revenue = f.revenue.where(f.revenue.gt(0))
+    f[key] = (f.customer.where(f.customer.ge(0))-f.accounts_receiv.where(f.accounts_receiv.ge(0)))/revenue
+    f['parent_'+key] = (-f.accounts_receiv/revenue).where(f[key].notna())
+    f.replace([np.inf, -np.inf], np.nan, inplace=True)
+    return fifty_names(f, key=key, flexible_slots=True, financial=True,
+        implementation={'version': 2, 'signal_start': str(f.formation_date.min().date()), 'required_instruments': [], 'participation': {}})
+
+
+
+def annual_productivity(values, *, key):
+    """Two unseen annual productivity formulas on the frozen report-pair API."""
+    from quant_research_signals.equity import fifty_names
+    from quant_research_signals.model import require
+    require(key in ('capacity_monetization', 'operating_scalability'), 'unknown annual productivity formula')
+    f = values['features'].copy()
+    sales, prior_sales = f.revenue.where(f.revenue.gt(0)), f.previous_revenue.where(f.previous_revenue.gt(0))
+    if key == 'capacity_monetization':
+        capacity = (f.fix_assets+f.cip).where(lambda v: v > 0)
+        prior_capacity = (f.previous_fix_assets+f.previous_cip).where(lambda v: v > 0)
+        value = sales/capacity-prior_sales/prior_capacity
+    else:
+        prior_assets = f.previous_total_assets.where(f.previous_total_assets.gt(0))
+        value = (f.operate_profit-f.previous_operate_profit-
+                 (sales-prior_sales)*f.previous_operate_profit/prior_sales)/prior_assets
+    valid = f.annual_pair_contiguous.fillna(False) & (f.formation_date-f.end_date).dt.days.le(550)
+    f[key] = value.where(valid).replace([np.inf, -np.inf], np.nan)
+    return fifty_names(f, key=key, flexible_slots=False, financial=True, implementation={},
+                       roles=(('candidate', 1), ('control', 0), ('reverse', -1)))
+
+
+
+def annual_shareholder_policy(values, *, key):
+    from quant_research_signals.equity import fifty_names
+    from quant_research_signals.model import require
+    require(key in ('shareholder_capture_change', 'lagged_research_payoff'), 'unknown shareholder formula')
+    f = values['features'].copy()
+    if key == 'shareholder_capture_change':
+        value = (f.n_income_attr_p/f.n_income.where(f.n_income.gt(1e6))-
+                 f.previous_n_income_attr_p/f.previous_n_income.where(f.previous_n_income.gt(1e6)))
+    else:
+        value = (f.operate_profit-f.previous_operate_profit)/f.previous_rd_exp.where(f.previous_rd_exp.gt(0))
+    valid = f.annual_pair_contiguous.fillna(False) & (f.formation_date-f.end_date).dt.days.le(550)
+    f[key] = value.where(valid).replace([np.inf, -np.inf], np.nan)
+    return fifty_names(f, key=key, flexible_slots=False, financial=True, implementation={},
+                       roles=(('candidate', 1), ('control', 0), ('reverse', -1)))

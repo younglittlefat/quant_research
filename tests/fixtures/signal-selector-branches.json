@@ -1,0 +1,36 @@
+{
+  "equity.py": {
+    "direction != 2 and key == 'overnight_absorption'": 1,
+    "direction != 2 and key == 'solvent_tangible'": 1,
+    "key == 'capacity_monetization'": 1,
+    "key == 'gross_margin_floor'": 1,
+    "key == 'shareholder_capture_change'": 1
+  },
+  "fire.py": {
+    "key == 'debt_cash'": 1
+  },
+  "preparation.py": {
+    "name == 'opening'": 1,
+    "name == 'turnover'": 1
+  },
+  "sector.py": {
+    "key == 'annual_profitability_level'": 1,
+    "key == 'overnight_intraday_disagreement'": 1
+  },
+  "trend.py": {
+    "formula != 'relief_direction'": 1,
+    "formula == 'breadth_gate'": 1,
+    "formula == 'relief_direction'": 1,
+    "formula == 'relief_downside'": 1,
+    "model == 'class_budget'": 1,
+    "model == 'correlation_budget' and len(eligible)": 1,
+    "model == 'liquidity_budget'": 1,
+    "model == 'path_efficiency'": 1,
+    "model == 'phase_ensemble'": 1,
+    "model == 'phase_ensemble' or daily_parent": 1,
+    "model == 'relief_direction'": 3,
+    "model == 'strength_budget'": 1,
+    "model == 'turnover_band'": 1,
+    "model in ('downside_budget', 'tail_budget', 'ulcer_budget')": 1
+  }
+}

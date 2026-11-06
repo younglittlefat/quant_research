@@ -7,7 +7,7 @@ SignalSpec binds the full resulting view, including unused admitted sources.
 import json
 import time
 
-from quant_research_signals import adapter
+from quant_research_signal_runtime import adapter
 from composition_inventory import OUT
 from composition_validate import LIMITS, spec
 from composition_native import recipe

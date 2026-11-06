@@ -20,7 +20,8 @@ from quant_research.adapters.central import CentralStore
 from quant_research.adapters.storage import file_hash
 from quant_research.continuity.contracts import environment_identity
 from quant_research.continuity.execution import provider_dependencies
-from quant_research_signals import adapter, equity, fire, sector, holdouts
+from quant_research_signal_runtime import adapter
+from quant_research_signals import equity, fire, sector, holdouts
 from quant_research_signals.model import SignalSpec
 from composition_inventory import OUT, ROOT, freeze_json
 from composition_inputs import object_ref

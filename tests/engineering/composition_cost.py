@@ -15,7 +15,7 @@ from statistics import median
 import sys
 
 from quant_research.adapters.central import CentralStore
-from quant_research_signals import adapter
+from quant_research_signal_runtime import adapter
 from composition_inventory import OUT, ROOT, freeze_json
 from composition_validate import LIMITS
 from composition_native import old_module, recipe

@@ -1,0 +1,137 @@
+"""FSTA research metrics from registered, saved native accounts."""
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from quant_research.adapters.storage import RunStore, file_hash, read_json
+from quant_research.continuity.account_summary import summarize_account, compare_summaries
+from quant_research.continuity.campaign_delivery import final_result
+from quant_research.continuity.contracts import require
+from quant_research.continuity.period_coverage import analyze
+from quant_research.core.evaluation import paired_metrics
+from quant_research.runner import daily
+from quant_research.runner import frame_identity
+from quant_research_signal_runtime.provider import reference
+
+
+def source_observation(prepared):
+    adapter = prepared['adapter']
+    require(len(adapter.keys) == 1, 'source observation needs one candidate')
+    key = adapter.keys[0]
+    trace = adapter.bundles[key].details['candidate']['trace']
+    valid = trace[trace['qualified'] & trace.score.notna()]
+    source_formations = int(valid.groupby('formation_date').score.nunique().gt(1).sum())
+    candidate = prepared['targets'].pivot(index='formation_date', columns='ts_code', values='target_weight').fillna(0)
+    control, _ = adapter.output(key, 'control')
+    control = control.pivot(index='formation_date', columns='ts_code', values='target_weight').fillna(0)
+    return {
+        'returns_observed': False,
+        'full_history_finite_source_rows': len(valid),
+        'full_history_distinct_nonconstant_source_formations': source_formations,
+        'cohort_target_interventions': int(candidate.sub(control, fill_value=0).abs().sum(axis=1).gt(1e-8).sum()),
+        'source_unit': 'Observed nonconstant finite monthly stock-score cross-sections, not independent news/events or statistical power',
+        'targets_sha256': frame_identity(prepared['targets']),
+        'preparation': prepared['signal_preparation'], 'dependency_receipt': prepared['_dependency_receipt'],
+    }
+
+
+def account_metrics(book, identity):
+    orders = book['trade_ledger']
+    fills = orders[orders.fill_quantity.ne(0)].copy()
+    valid = fills.adv20.notna() & fills.adv20.gt(0)
+    participation = fills.loc[valid].fill_notional.abs()/fills.loc[valid].adv20
+    grouped = fills.assign(absolute_fill=lambda frame: frame.fill_notional.abs()).groupby(
+        ['trade_date', 'ts_code']).agg(
+            notional=('absolute_fill', 'sum'), adv20=('adv20', 'first'),
+            adv_versions=('adv20', 'nunique'))
+    require(grouped.adv_versions.le(1).all(), 'conflicting same-day ADV observations')
+    daily_participation = grouped.notional/grouped.adv20.where(grouped.adv20.gt(0))
+    return {
+        'summary': summarize_account(book, identity),
+        'total_cost_cny': float(orders.cost.sum()), 'filled_rows': len(fills),
+        'adv_coverage': float(valid.mean()) if len(fills) else None,
+        'max_adv_participation': float(participation.max()) if len(participation) else None,
+        'max_daily_adv_participation': float(daily_participation.max()) if daily_participation.notna().any() else None,
+        'days_with_fills': int(fills.trade_date.nunique()),
+        'qualified_formations': int(book['formation_receipt'].source_qualified.gt(0).sum()),
+        'formation_count': len(book['formation_receipt']),
+    }
+
+
+def collect_comparison(spec, period, workspace, *, cohort):
+    """Resolve through the registered comparison, including reviewed recovery paths."""
+    result_path = Path(spec['result_path'])
+    result = read_json(result_path)
+    refs = final_result(spec, workspace, result=result)
+    require(set(refs) == set(spec['accounts']), 'saved result role inventory differs')
+    cache = RunStore(Path(spec['account_root']))
+    tables, manifests = {}, {}
+    selected = {'candidate', 'control', 'reverse', 'random', 'financial', 'bank', 'direct_parent'}
+    for role, ref in refs.items():
+        require(ref['account_id'] == spec['accounts'][role]['account_id'] and
+                ref['identity'] == spec['accounts'][role]['identity'], 'saved account identity differs')
+        book, manifest = cache.load_account(ref['account_id'], ref['identity'], required=True)
+        manifest_path = cache.root/'accounts'/ref['account_id']/'manifest.json'
+        require(file_hash(manifest_path) == ref['manifest_sha256'] and
+                manifest['audit']['status'] == 'passed', 'saved account manifest or audit differs')
+        if role in selected:
+            tables[role], manifests[role] = book, manifest
+    candidate, control = daily(tables['candidate']), daily(tables['control'])
+    normal = paired_metrics(candidate, control)
+    require(normal == result['comparison'], 'saved comparison metrics differ')
+    source_card = read_json(Path(spec['plan_ref']['path']).parent.parent/'feasibility.json')
+    data = {
+        'window': spec['window'], 'sessions': len(candidate),
+        'comparison_id': spec['comparison_id'], 'result_ref': reference(result_path),
+        'normal': normal, 'scenario_base_comparisons': result['base_comparisons'],
+        'controls': {role: paired_metrics(candidate, daily(book)) for role, book in tables.items()
+                     if role not in ('candidate', 'control')},
+        'interventions': result['interventions'], 'inference': result['inference'],
+        'accounts': {}, 'period_analysis': {},
+    }
+    for role in ('candidate', 'control'):
+        book, identity = tables[role], refs[role]['identity']
+        data['accounts'][role] = {
+            **account_metrics(book, identity),
+            'full_N_status': manifests[role]['audit']['status'],
+            'actual_implementation': manifests[role]['audit'].get('implementation'),
+        }
+        data['period_analysis'][role] = analyze(book, identity, period)
+    data['activity'] = {
+        'observed_nonconstant_score_cross_sections_full_history': source_card['effective_events'],
+        'source_unit': source_card['publication_frequency'],
+        'cohort_target_interventions': result['interventions'],
+        'candidate_fills': data['accounts']['candidate']['filled_rows'],
+        'candidate_fill_days': data['accounts']['candidate']['days_with_fills'],
+        'nonzero_return_difference_days': int(candidate.ne(control).sum()),
+        'return_difference_count_rule': 'Exact stored daily-return inequality, diagnostic only; not independent events or a power test',
+        'power': 'not computed',
+    }
+    data['exposure_difference'] = compare_summaries(
+        data['accounts']['candidate']['summary'], data['accounts']['control']['summary'])
+    candidate_pnl = data['period_analysis']['candidate']['periods']['continuous']['asset_pnl_cny']
+    control_pnl = data['period_analysis']['control']['periods']['continuous']['asset_pnl_cny']
+    data['pnl_difference_cny'] = {key: candidate_pnl.get(key, 0.)-control_pnl.get(key, 0.)
+                                  for key in sorted(set(candidate_pnl) | set(control_pnl))}
+    data['pnl_reconciliation'] = 'existing period_coverage.analyze verifies per-day original NAV including noncash transfers and segregated claims; differences are descriptive, not causal estimates'
+    first = refs['candidate']['audit']['implementation']['first_execution']
+    mask = candidate.index >= pd.Timestamp(first)
+    data['new_rule_comparison'] = paired_metrics(candidate[mask], control[mask])
+    data['first_execution'] = first
+    variance = np.var(control, ddof=1)
+    data['base_beta_descriptive'] = float(np.cov(candidate, control, ddof=1)[0, 1]/variance) if variance > 0 else None
+    if cohort == 'continuous':
+        cut = candidate.index[-1]-pd.DateOffset(years=2)
+        mask = candidate.index >= cut
+        data['recent_2y'] = paired_metrics(candidate[mask], control[mask])
+        data['recent_2y_start'] = str(candidate[mask].index[0].date())
+        data['fixed_original_splits'] = {}
+        splits = [('2017_2019', candidate.index.year <= 2019),
+                  ('2020_2022', (candidate.index.year >= 2020) & (candidate.index.year <= 2022)),
+                  ('2023_end', candidate.index.year >= 2023)]
+        for name, mask in splits:
+            data['fixed_original_splits'][name] = paired_metrics(candidate[mask], control[mask]) if mask.sum() >= 2 else {
+                'status': 'unavailable', 'annual_return_gap': None,
+                'reason': 'No original2017-2019 book in this frozen2020+cohort; never replace missing history by zero.'}
+    return data

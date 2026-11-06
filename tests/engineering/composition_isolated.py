@@ -19,7 +19,7 @@ def source_violation(filename, module, root):
     path = filename.replace('\\', '/').lower()
     if '/objects/sha256/' in path or ('/tools/' in path and '/site-packages/' not in path):
         return 'legacy source execution forbidden'
-    project = module == 'quant_research' or module.startswith(('quant_research.', 'quant_research_signals'))
+    project = module == 'quant_research' or module.startswith(('quant_research.', 'quant_research_signals', 'quant_research_signal_runtime'))
     if path.endswith('.py') and project and not path.startswith(root.replace('\\', '/').lower().rstrip('/')+'/src/'):
         return 'import escaped frozen source'
     return None
@@ -41,7 +41,7 @@ class SourceGuard:
         # Retain each code object, preventing id reuse. Hashing code objects on
         # every Python call recursively hashes constants and distorts verification.
         self.checked[id(frame.f_code)] = frame.f_code
-        if module == 'quant_research' or module.startswith(('quant_research.', 'quant_research_signals')):
+        if module == 'quant_research' or module.startswith(('quant_research.', 'quant_research_signals', 'quant_research_signal_runtime')):
             if frame.f_code.co_filename == '<string>':
                 factory = frame.f_back is not None and frame.f_back.f_globals.get('__name__') == 'dataclasses'
                 method = frame.f_code.co_name in ('__init__', '__repr__', '__eq__', '__setattr__', '__delattr__', '__hash__')
@@ -69,7 +69,8 @@ def main():
         return original_import(name, *a, **kw)
     builtins.__import__ = guarded_import
     sys.setprofile(guard)
-    from quant_research_signals import adapter, model, native, aer, equity, fire, sector, trend, preparation, holdouts
+    from quant_research_signal_runtime import adapter
+    from quant_research_signals import model, native, aer, equity, fire, sector, trend, preparation, holdouts
     from quant_research.continuity import execution
     def forbidden(*a, **kw):
         raise AssertionError('old provider execution forbidden')
@@ -91,7 +92,7 @@ def main():
                     body = dict(entry['spec'])
                     for field in ('mechanism', 'preparation'):
                         module, function = body[field].rsplit('.', 1)
-                        assert module.startswith('quant_research_signals.') and module in sys.modules
+                        assert (module.startswith('quant_research_signals.') or module == 'quant_research_signal_runtime.adapter') and module in sys.modules
                         body[field] = getattr(sys.modules[module], function)
                     body['roles'], body['limitations'] = tuple(body['roles']), tuple(body['limitations'])
                     specs.append(model.SignalSpec(**body))

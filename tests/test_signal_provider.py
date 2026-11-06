@@ -12,7 +12,8 @@ import pytest
 
 from quant_research.continuity.execution import provider_call
 from quant_research_signal_runtime import provider as bridge
-from quant_research_signals import adapter, model, sector
+from quant_research_signal_runtime import adapter
+from quant_research_signals import model, sector
 
 
 def scope():
@@ -171,8 +172,25 @@ def test_formal_entry_rejects_legacy_base_before_signal_work(tmp_path):
         provider_call(provider, request, tmp_path)
 
 
-def test_base_can_select_only_an_exact_frozen_cohort(tmp_path):
+def test_formal_entry_requires_committed_release_before_targets(tmp_path, monkeypatch):
     provider, request = frozen(tmp_path)
+    provider['function'] = 'prepare'
+    provider['config'].update(item_id='FIXTURE', role='control')
+    request['window'] = {'start': '2024-01-02', 'end': '2024-12-31'}
+    request['mandate'] = {'purpose': 'research', 'target': 'research_base', 'benchmarks': {
+        'research_base': {**deepcopy(provider), 'strategy_id': 'fsta_nonbank_equal_weight_control_v1'}}}
+    monkeypatch.setattr(adapter, 'build_signals', lambda *a, **k: pytest.fail('uncommitted source generated targets'))
+    with pytest.raises(ValueError, match='committed execution source release required'):
+        provider_call(provider, request, tmp_path)
+
+
+def test_base_can_select_only_an_exact_frozen_cohort(tmp_path, monkeypatch):
+    # This fixture isolates cohort selection. Source provenance has its own real-Git tests.
+    from quant_research_signal_runtime import release
+    monkeypatch.setattr(release, 'verify_release', lambda *args, **kwargs: {'fixture': 'cohort boundary'})
+    monkeypatch.setattr(release, 'runtime_paths', lambda *args: set())
+    provider, request = frozen(tmp_path)
+    provider = alter(provider, lambda packet: packet.update(source_release={'fixture': 'cohort boundary'}))
     provider['function'] = 'prepare'
     provider['config'].update(item_id='FIXTURE', role='control')
     request['window'] = {'start': '2024-01-02', 'end': '2024-12-31'}

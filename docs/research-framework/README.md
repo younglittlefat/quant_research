@@ -1,8 +1,8 @@
 # 研究信号框架：使用与接手
 
-纯信号位于 `src/quant_research_signals`，冻结账户适配位于 `src/quant_research_signal_runtime`。当前只在 `codex/signal-cohort-requirements` 工作树；账户、费用、成交、提款、完整独立核验和研究交付沿用原工程。[多 cohort 执行层](../cohort-execution-layer.md)仍为设计，未安装生产、未切换。
+纯信号位于 `src/quant_research_signals`，公开适配、冻结与批编排位于 `src/quant_research_signal_runtime`。当前只在 `codex/signal-cohort-requirements` 工作树；账户、费用、成交、提款、完整独立核验和研究交付沿用原工程。[多 cohort 执行层](../cohort-execution-layer.md)仍为设计，未安装生产、未切换。
 
-当前按[总需求 v1.16](../research-signal-and-cohort-execution-requirements.md)和[有限采用计划](composition-remediation.md)接手。中央v39已使用无tools的真实Base完成FSTA五个新候选×8cohort，584个原生账户完整N通过，所有比较尝试均有经济复盘。来源采用用户批准的留存版本可见口径，历史限制不变。整轮8小时时限未达，默认采用及扩面未授予；不是旧50优化比例重新阻止研究。当前结果与最后时钟见[工程报告](../../reports/signal-formal-integration-20261105/README.md)。
+当前按[总需求 v1.16](../research-signal-and-cohort-execution-requirements.md)和[有限采用计划](composition-remediation.md)接手。中央v39已使用无tools的真实Base完成FSTA五个新候选×8cohort，584个原生账户完整N通过，所有比较尝试均有经济复盘。来源采用用户批准的留存版本可见口径，历史限制不变。用户已批准v39已验证FSTA范围有限默认采用。原8小时目标失败保留。当前按[五项整改记录](workflow-remediation-20261106.md)实施并验收新的公共入口。当前结果与最后时钟见[工程报告](../../reports/signal-formal-integration-20261105/README.md)。
 
 [生产准备收敛](../../reports/signal-readiness-20261105/README.md)、[抽象与扩展验证](../../reports/signal-abstraction-20261102/README.md)、[收敛验证](../../reports/signal-convergence-20261101/README.md)、[五例接手](../../reports/signal-adoption-20261101/README.md)、[50 个组合策略结果](../../reports/signal-composition-20261101/README.md)及原生回执、来源失败继续保留。旧优化门失败不改判通过，也不再单独阻断所有有限采用；信号精确、账户完整 N、优化目标、实际允许范围分别记录。
 
@@ -23,7 +23,8 @@
 新输入身份使用 `buffers-v2:`：JSON 原生子树整批编码，数值面板按原始 buffer；tuple、非字符串键、dtype、轴与对象列继续绑定。执行前后重新计算，不缓存可变输入的“通过”状态。旧无前缀和 `buffers-v1:` 规格仍按各自算法核对，输出指纹未改；未知前缀拒绝。同批混合旧新规格也逐种核验。启动解释器前设置 `PYTHONHASHSEED=0`；冻结入口同时核环境变量和实际 hash probe，在进程内补变量不能补救已启动的随机种子。
 
 ```python
-from quant_research_signals import adapter, aer, preparation
+from quant_research_signal_runtime import adapter
+from quant_research_signals import aer, preparation
 from quant_research_signals.model import SignalSpec
 
 # 下列输入来自本候选已冻结的研究合同，不是看回测后补填。
@@ -47,15 +48,15 @@ AER 例子的原始输入键为 `base/returns/observed/drought_release`；准备
 | 模块 | 实际职责 |
 | --- | --- |
 | `model` | `SignalSpec/AdmittedInput/Calculation/SignalBundle` |
-| `adapter` | 引用、文件、内存函数、参数、环境和输出核验；读取输入；股票/行业的现有 src 数据适配 |
+| `signal_runtime.adapter` | 引用、文件、内存函数、参数、环境和输出核验，读取输入及复用现有src来源适配 |
 | `preparation` | 财报可见日、形成网格、价格与风险面板；不读文件 |
 | `operators` | 原数值顺序的风险窗口、独立 Base 上限、全角色共同上限、绝对风险上限、残差、分组限额、面板取值 |
 | `aer` | 发布量、事件、Base 叠加；整仓轮换共用 `whole_base_rotation`，评分与发布源规则为具名函数 |
 | `equity/fire/sector/trend` | 财务与价格公式、共同选股与配权、月份/20 日/日频策略日历、实际控制和父策略 |
 | `native/pit` | 前一批原生组合及可见版本选择；保留原行为 |
-| `holdouts` | 各轮私有公式；保留原函数 AST，新公式组合公共能力。本轮新 10 项中 9 项通过冻结核心接入，A201 修复后回归通过但原留出失败；不是策略注册系统 |
+| `holdouts` | 历史导入名称，公式实现在所属lane模块，新定义使用所属lane的函数 |
 
-纯模块不得导入旧工程、数据库、账户、调度或 SDK，不得执行 `tools`，也不得通过动态加载或 CAS 恢复执行旧工具代码。IO 适配器复用当前 `src` 的 `stocks.annual_source`、FSTA 源特征及 `market_inputs.stock_actions`；这些现有模块必须进入 `source_identity(shared_preparation=True)`。金融计算不藏进测试 harness。
+纯模块不得导入旧工程、数据库、账户、调度或 SDK，不得执行 `tools`，也不得通过动态加载或 CAS 恢复执行旧工具代码。IO 适配器复用当前 `src` 的 `stocks.annual_source`、FSTA 源特征及 `market_inputs.stock_actions`；这些现有模块由运行适配层绑定到 `source_identity(shared_preparation=True)`。金融计算不藏进测试 harness。
 
 新增同类策略先定位下列组合，不复制准备、形成与回执循环：
 

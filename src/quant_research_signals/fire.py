@@ -250,3 +250,72 @@ def income_portfolio(frame, *, key, parent, budget='fixed', size_liquidity_only=
                       'participation': {'511010.SH': 'holding', '511260.SH': 'holding'}}
     return Calculation(targets, pd.DatetimeIndex(receipts['candidate'].formation_date), receipts, implementation,
                        {'feature': key, 'parent': parent}, {r: {'mode': 'formation60'} for r in targets})
+
+
+
+def cash_income(values, *, key):
+    from quant_research_signals.fire import income_portfolio
+    from quant_research_signals.model import require
+    require(key in ('debt_cash', 'physical_cash'), 'unknown cash coverage recipe')
+    f = values['features'].copy()
+    valid = (f.formation_date-f.end_date).dt.days.between(0, 550) & f.available_at.le(f.formation_date)
+    assets = f.total_assets.where(f.total_assets.gt(0))
+    if key == 'debt_cash':
+        debt = assets*f.debt_to_assets/100
+        value = (f.n_cashflow_act-f.c_pay_acq_const_fiolta)/debt.where(debt.gt(1e6))
+        parent, level = 'self_funded_capex', (f.n_cashflow_act-f.c_pay_acq_const_fiolta)/assets
+    else:
+        physical = f.fix_assets+f.cip
+        value = f.n_cashflow_act/physical.where(physical.gt(1e6))
+        parent, level = 'cash_on_assets', f.n_cashflow_act/assets
+    f[key], f[parent] = (x.where(valid).replace([np.inf, -np.inf], np.nan) for x in (value, level))
+    return income_portfolio(f, key=key, parent=parent)
+
+
+
+def financial_pair_pool(frame):
+    revenue = frame.revenue.combine_first(frame.total_revenue)
+    previous = frame.prior57_income_detail_revenue.combine_first(frame.prior57_income_detail_total_revenue)
+    assets = frame.prior_balance_total_assets.where(frame.prior_balance_total_assets.gt(0))
+    valid = ((frame.formation_date-frame.end_date).dt.days.between(0, 550) & frame.available_at.le(frame.formation_date)
+        & frame[['circ_mv', 'adv20', 'beta120', 'vol120']].notna().all(axis=1)
+        & frame.circ_mv.gt(0) & frame.adv20.gt(1e7) & frame.payout.gt(0)
+        & ~frame.industry_name.fillna('').str.contains('银行|证券|保险|多元金融')
+        & assets.notna() & revenue.gt(1e6) & previous.gt(1e6)
+        & frame.prior57_income_detail_visible.le(frame.formation_date)
+        & frame.prior57_balance_detail_visible.le(frame.formation_date))
+    return revenue-previous, assets, valid
+
+
+
+def customer_obligation(values):
+    from quant_research_signals.fire import factor_portfolio
+    f = values['features'].copy()
+    delta, assets, valid = financial_pair_pool(f)
+    contract = f.contract_liab.notna() & f.prior57_balance_detail_contract_liab.notna()
+    advance = f.adv_receipts.notna() & f.prior57_balance_detail_adv_receipts.notna()
+    current = f.contract_liab.where(contract, f.adv_receipts.where(advance))
+    prior = f.prior57_balance_detail_contract_liab.where(contract, f.prior57_balance_detail_adv_receipts.where(advance))
+    pool = valid & (contract | advance) & prior.gt(0) & delta.gt(0)
+    released = pool & current.lt(prior)
+    f['release'] = ((prior-current)/prior).where(released)
+    f['sales'] = (delta/assets).where(pool)
+    f['narrow_sales'] = (delta/assets).where(released)
+    f[['release', 'sales', 'narrow_sales']] = f[['release', 'sales', 'narrow_sales']].replace([np.inf, -np.inf], np.nan)
+    return factor_portfolio(values, f, {'candidate': 'release', 'control': 'sales', 'parent': 'narrow_sales', 'reverse': 'release'})
+
+
+
+def sales_after_capex(values):
+    from quant_research_signals.fire import factor_portfolio
+    f = values['features'].copy()
+    delta, assets, valid = financial_pair_pool(f)
+    capex = f.prior_cash_c_pay_acq_const_fiolta
+    pool = (valid & f.prior_balance_fix_assets.gt(0) & f.fix_assets.notna() & f.prior_cash_visible.le(f.formation_date)
+            & capex.ge(.01*assets) & f.fix_assets.gt(f.prior_balance_fix_assets) & delta.gt(0)
+            & f.n_cashflow_act.notna() & f.prior_cash_n_cashflow_act.notna())
+    f['capex_sales'] = (delta/capex).where(pool)
+    f['sales'] = (delta/assets).where(pool)
+    f['cash'] = ((f.n_cashflow_act-f.prior_cash_n_cashflow_act)/capex).where(pool)
+    f[['capex_sales', 'sales', 'cash']] = f[['capex_sales', 'sales', 'cash']].replace([np.inf, -np.inf], np.nan)
+    return factor_portfolio(values, f, {'candidate': 'capex_sales', 'control': 'sales', 'parent': 'cash', 'reverse': 'capex_sales'})

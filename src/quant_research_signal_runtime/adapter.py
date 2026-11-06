@@ -1,4 +1,4 @@
-"""Verified public boundary; IO is kept out of the calculation modules.
+"""Verified signal IO, source adaptation and execution boundary.
 
 Source loading uses continuity.execution.provider_dependencies. This module is
 candidate-frozen, not an extension of the shared financial runtime. No account,
@@ -96,9 +96,15 @@ def input_fingerprint(values, *, version='buffers-v2'):
 def source_identity(*, shared_preparation=False):
     """Freeze all current signal source, including this IO boundary."""
     from quant_research_signals import aer, model, native, operators, pit, preparation, trend, equity, fire, sector, holdouts
-    root = Path(__file__).parent
+    root = Path(model.__file__).parent
     result = {"quant_research_signals" + ("."+p.stem if p.stem != "__init__" else ""):
             hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(root.glob("*.py"))}
+    import quant_research_signal_runtime
+    from quant_research_signal_runtime import release
+    result.update({name: hashlib.sha256(Path(path).read_bytes()).hexdigest() for name, path in (
+        ('quant_research_signal_runtime', quant_research_signal_runtime.__file__),
+        ('quant_research_signal_runtime.adapter', __file__),
+        ('quant_research_signal_runtime.release', release.__file__))})
     if shared_preparation:
         from quant_research.lanes import stocks, fsta
         from quant_research.adapters import market_inputs
@@ -116,18 +122,20 @@ def verify_code(code_files, mechanism):
     """
     from quant_research_signals.model import require
     require(mechanism.__module__.startswith("quant_research_signals."), "unregistered mechanism module")
-    required = {"quant_research_signals", __name__, mechanism.__module__}
+    required = {"quant_research_signals", "quant_research_signal_runtime", __name__, mechanism.__module__}
     # In provider_call this file has an entrypoint alias; verify it against its
     # canonical code_files key as well as the enclosing provider's SHA.
     required.discard(__name__)
-    required.add("quant_research_signals.adapter")
+    required.add("quant_research_signal_runtime.adapter")
     require(required <= set(code_files), "missing mechanism/adapter/package identity")
     for name, digest in code_files.items():
         shared = name in ('quant_research.lanes.stocks', 'quant_research.lanes.fsta',
                           'quant_research.adapters.market_inputs')
-        require(name == "quant_research_signals" or name.startswith("quant_research_signals.") or shared, "unknown signal module")
+        runtime = name in ('quant_research_signal_runtime', 'quant_research_signal_runtime.adapter',
+                           'quant_research_signal_runtime.release')
+        require(name == "quant_research_signals" or name.startswith("quant_research_signals.") or shared or runtime, "unknown signal module")
         module = sys.modules.get(name)
-        if name == "quant_research_signals.adapter":
+        if name == "quant_research_signal_runtime.adapter":
             path = Path(__file__)
         else:
             require(module is not None and getattr(module, "__file__", None), f"dependency not loaded: {name}")
@@ -137,7 +145,7 @@ def verify_code(code_files, mechanism):
         # File bytes alone cannot identify a module already imported before an
         # edit. Refuse stale in-memory functions instead of certifying new disk
         # bytes for old running code. Frozen loading can then restore old bytes.
-        namespace = globals() if name == 'quant_research_signals.adapter' else vars(module)
+        namespace = globals() if name == 'quant_research_signal_runtime.adapter' else vars(module)
         tree = ast.parse(source)
         compiled = compile(tree, str(path), 'exec', dont_inherit=True)
         expected = {code.co_name: code for code in compiled.co_consts if isinstance(code, CodeType)}
@@ -147,17 +155,21 @@ def verify_code(code_files, mechanism):
         for node in ast.walk(tree):
             imports = ([a.name for a in node.names] if isinstance(node, ast.Import) else
                        [node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
-            if isinstance(node, ast.ImportFrom) and node.module == 'quant_research_signals':
+            if isinstance(node, ast.ImportFrom) and node.module in ('quant_research_signals', 'quant_research_signal_runtime'):
                 imports += [node.module+'.'+alias.name for alias in node.names]
             for target in imports:
-                if target.startswith("quant_research_signals"):
+                if target.startswith(("quant_research_signals", "quant_research_signal_runtime")):
                     require(target in code_files, f"unreported transitive dependency: {target}")
-                if name != "quant_research_signals.adapter" and not shared:
-                    require(not target.startswith(("quant_research.", "tools", "importlib", "subprocess", "os", "pathlib")),
+                if not runtime and not shared:
+                    require(not target.startswith(("quant_research.", "quant_research_signal_runtime", "tools", "importlib", "subprocess", "os", "pathlib")),
                             f"pure calculation imports IO/runtime: {target}")
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                require(name == "quant_research_signals.adapter" or shared or node.func.id not in ("open", "eval", "exec", "__import__"),
+                require(runtime or shared or node.func.id not in ("open", "eval", "exec", "__import__"),
                         "dynamic import or side effect in pure computation")
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and not runtime and not shared:
+                require(node.func.attr not in ('read_parquet', 'read_csv', 'read_json', 'read_bytes', 'read_text',
+                                               'write_text', 'write_bytes', 'to_parquet', 'connect'),
+                        'pure calculation performs IO')
     require(inspect.getsourcefile(mechanism) == sys.modules[mechanism.__module__].__file__, "mechanism origin differs")
 
 

@@ -18,7 +18,8 @@ from quant_research.adapters.storage import Snapshot, write_json, file_hash
 from quant_research.continuity.contracts import environment_identity
 from quant_research.continuity.execution import provider_dependencies
 from quant_research.lanes.adapters import Context
-from quant_research_signals import adapter, aer, native
+from quant_research_signal_runtime import adapter
+from quant_research_signals import aer, native
 from quant_research_signals.model import SignalSpec, AdmittedInput
 from signal_native import original, reference
 from signal_p1 import get_inputs, frozen_module, CLOCKS

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from quant_research_signals import adapter
+from quant_research_signal_runtime import adapter
 from composition_inventory import OUT, freeze_json
 from composition_release import verify_core
 

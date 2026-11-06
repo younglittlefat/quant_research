@@ -21,7 +21,8 @@ from quant_research.core.experiment import Experiment
 from quant_research.lanes.fsta import FSTAResearch, POLICY
 from quant_research.markets.weight_account import PreparedWeightMarket, locked_target_coverage
 from quant_research.markets.weight_integrity import validate_target_weight_contract
-from quant_research_signals import adapter, model
+from quant_research_signal_runtime import adapter
+from quant_research_signals import model
 
 
 LANE = 'financial_sector_tactical_allocation'
@@ -43,7 +44,7 @@ def _function(name):
     if name is None:
         return None
     module, function = name.rsplit('.', 1)
-    require(module.startswith('quant_research_signals.') and module in sys.modules,
+    require((module.startswith('quant_research_signals.') or module == 'quant_research_signal_runtime.adapter') and module in sys.modules,
             'signal function must be in a loaded frozen signal module')
     value = getattr(sys.modules[module], function, None)
     require(callable(value) and value.__module__ == module and value.__qualname__ == function,
@@ -76,7 +77,7 @@ def _scope(scope):
 
 
 def freeze(specs, view, *, snapshot_root, scope, destination, source_refs, cohorts, required_instruments=(),
-           market_ref=None):
+           market_ref=None, source_release=None):
     """Freeze an already defined batch, before generating targets or returns.
 
     Use the existing task's admitted source references. Freezing is not source
@@ -130,12 +131,12 @@ def freeze(specs, view, *, snapshot_root, scope, destination, source_refs, cohor
     destination.mkdir(parents=True)
     mappings = {}
     for name, digest in specs[0].code_files.items():
-        if not name.startswith('quant_research_signals'):
+        if not name.startswith(('quant_research_signals', 'quant_research_signal_runtime')):
             continue  # Shared financial modules remain under the runtime identity.
         source = Path(sys.modules[name].__file__)
         require(file_hash(source) == digest, 'signal changed during freeze')
         target = destination/'src'/Path(*name.split('.'))
-        target = target/'__init__.py' if name == 'quant_research_signals' else target.with_suffix('.py')
+        target = target/'__init__.py' if name in ('quant_research_signals', 'quant_research_signal_runtime') else target.with_suffix('.py')
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
         mappings[name] = reference(target)
@@ -166,6 +167,8 @@ def freeze(specs, view, *, snapshot_root, scope, destination, source_refs, cohor
               'account_implementation': declarations}
     if market_ref is not None:
         packet['market_ref'] = market_ref
+    if source_release is not None:
+        packet['source_release'] = source_release
     path = destination/'packet.json'
     path.write_text(json.dumps(packet, ensure_ascii=False, indent=2, allow_nan=False)+'\n', encoding='utf8')
     provider = {'entrypoint': reference(entry), 'function': 'prepare',
@@ -186,6 +189,24 @@ def load(request, *, item_id=None):
     started = time.perf_counter()
     packet = _read(request['config']['packet_ref'], request['workspace'])
     require(packet.get('schema') == SCHEMA, 'unknown signal provider packet')
+    if request.get('mandate', {}).get('purpose') == 'research':
+        require(packet.get('source_release'), 'committed execution source release required')
+        from quant_research_signal_runtime.release import verify_release, runtime_paths
+        frozen_sources = {'src/quant_research_signal_runtime/provider.py': __file__}
+        for name in packet['specifications'][0]['code_files']:
+            if name.startswith(('quant_research_signals', 'quant_research_signal_runtime')):
+                module = sys.modules[name]
+                relative = 'src/'+name.replace('.', '/')
+                relative += '/__init__.py' if hasattr(module, '__path__') else '.py'
+                frozen_sources[relative] = module.__file__
+        market_module = sys.modules.get('quant_research_signal_runtime.market')
+        if market_module is not None:
+            frozen_sources['src/quant_research_signal_runtime/market.py'] = market_module.__file__
+        required_paths = runtime_paths(request['workspace']) | {
+            Path(request['workspace'])/relative for relative in frozen_sources}
+        verify_release(packet.get('source_release', {}), request['workspace'],
+                       frozen_sources=frozen_sources, required_paths=required_paths,
+                       entry_file=getattr(sys.modules.get('__main__'), '__file__', ''))
     scope = _scope(packet['scope'])
     require(request['lane'] == scope['lane'] and request['execution']['initial_cash'] == scope['initial_cash'],
             'request leaves frozen lane or capital')

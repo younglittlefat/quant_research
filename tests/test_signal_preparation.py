@@ -7,7 +7,8 @@ import pandas as pd
 import pytest
 
 from quant_research.continuity.contracts import environment_identity
-from quant_research_signals import adapter, preparation, trend
+from quant_research_signal_runtime import adapter
+from quant_research_signals import preparation, trend
 from quant_research_signals.model import AdmittedInput, SignalSpec, Calculation
 from tests.test_signal_contracts import ref
 

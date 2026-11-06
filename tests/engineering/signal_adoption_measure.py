@@ -14,7 +14,7 @@ import traceback
 
 from quant_research.adapters.storage import file_hash
 from quant_research.continuity.contracts import environment_identity
-from quant_research_signals import adapter
+from quant_research_signal_runtime import adapter
 from composition_benchmark import monitored
 from composition_cost import Trace
 from composition_inventory import ROOT, freeze_json

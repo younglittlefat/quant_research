@@ -594,3 +594,94 @@ def announced_cash(values):
     receipt = pd.DataFrame(records)
     return Calculation(outputs, base.index, {r: receipt.copy() for r in roles},
                        values.get("implementation", {}), {"scope": "conditional retained announced schedules"})
+
+
+
+def gold_signal(visible):
+    if len(visible) != 1:
+        return None
+    row = visible.iloc[-1]
+    values = row[['quantity_10000_oz', 'previous_quantity_10000_oz', 'quantity_change_10000_oz']].to_numpy(float)
+    if not np.isfinite(values).all() or abs(values[0]-values[1]-values[2]) >= 1e-9:
+        return None
+    return {'gold_fraction': 1. if values[2] > 0 else 0., 'quantity_10000_oz': float(values[0]),
+        'previous_quantity_10000_oz': float(values[1]), 'quantity_change_10000_oz': float(values[2]),
+        'latest_observation_month': row.month, 'latest_available_at': row.available_at}
+
+
+
+def gold_quantity(values):
+    from quant_research_signals.aer import release_overlay
+    from quant_research_signals.aer import gold_signal
+    from quant_research_signals.model import require
+    require(not values['gold_quantity'].month.duplicated().any(), 'duplicate gold observation month')
+    return release_overlay(values, source='gold_quantity', source_rule=gold_signal, carriers=('518880.SH', '511260.SH'),
+        control='fixed_gold', fraction='gold_fraction', order=['month'], count=1, age=62, periodic=True)
+
+
+
+def reserve_signal(visible):
+    columns = ['reserve_balances_weekly_average', 'reserve_balances_published_week_change',
+               'reserve_balances_published_year_change', 'reserve_balances_wednesday_stock']
+    if len(visible) != 1 or not np.isfinite(visible[columns].to_numpy(float)).all():
+        return None
+    row = visible.iloc[-1]
+    change = float(row.reserve_balances_published_week_change)
+    return {'us_fraction': 1. if change > 0 else 0., 'published_reserve_week_change_million_usd': change,
+        'reported_reserve_average_million_usd': float(row.reserve_balances_weekly_average),
+        'source_available_at': row.available_at, 'source_release_date': row.explicit_release_date,
+        'source_report_date': row.report_date, 'source_sha256': row.source_sha256}
+
+
+
+def reserve_change(values):
+    from quant_research_signals.aer import release_overlay
+    from quant_research_signals.aer import reserve_signal
+    from quant_research_signals.model import require
+    releases = values['reserve_release']
+    require(releases.available_at.is_unique and releases.available_at.is_monotonic_increasing, 'unordered reserve clock')
+    require(releases.explicit_release_date.is_unique and not releases.explicit_release_date.eq('2025-01-02').any(),
+            'duplicate or quarantined reserve release')
+    return release_overlay(values, source='reserve_release', source_rule=reserve_signal, carriers=('513500.SH', '511260.SH'),
+        control='fixed_us', fraction='us_fraction', order=['available_at'], count=1, age=21)
+
+
+
+def retained_announced_cash(values):
+    from quant_research_signals.aer import announced_cash
+    from quant_research_signals.model import require
+    active = values['active'].copy()
+    active.formation_date = pd.to_datetime(active.formation_date)
+    raw = values['schedules']['schedules']
+    schedules = {row['schedule_id']: row for row in raw}
+    require(len(raw) == len(schedules), 'duplicate schedule definition')
+    calendar = pd.DatetimeIndex(sorted({pd.Timestamp(row['cal_date']) for row in values['calendar'] if row['is_open']}))
+    return announced_cash({**values, 'active': active, 'schedules': schedules, 'calendar': calendar})
+
+
+
+def loan_composition_signal(visible):
+    from quant_research_signals.model import require
+    rows = visible.sort_values('month').tail(3)
+    require(len(rows) == 3, 'three published credit months required')
+    last = pd.Period(rows.month.iloc[-1], 'M')
+    require(rows.month.tolist() == [str(p) for p in pd.period_range(last-2, last, freq='M')], 'nonadjacent credit months')
+    fields = ['corporate_long', 'corporate_short', 'corporate_bills']
+    require(np.isfinite(rows[fields].to_numpy(float)).all(), 'missing credit field')
+    long, short, bills = rows[fields].sum().to_numpy(float)
+    denominator = abs(long)+abs(short)+abs(bills)
+    composition = float(np.clip((long-bills)/denominator, -1., 1.)) if denominator > 1e-12 else 0.
+    return {'loan_composition': composition, 'equity_fraction': (1.+composition)/2.,
+            'latest_observation_month': str(last), 'source_months': 3, 'latest_available_at': rows.available_at.max(),
+            'long_flow_sum': float(long), 'short_flow_sum': float(short), 'bill_flow_sum': float(bills)}
+
+
+
+def loan_composition(values):
+    from quant_research_signals.aer import release_overlay
+    from quant_research_signals.model import require
+    require(not values['credit'].month.duplicated().any(), 'duplicate credit observation month')
+    return release_overlay(values, source='credit', source_rule=loan_composition_signal,
+        carriers=('510300.SH', '511260.SH'), control='fixed_mix', fraction='equity_fraction',
+        order=['month'], count=3, age=None, periodic=True, common=True,
+        minimum_releases=3, source_on_refresh=True)

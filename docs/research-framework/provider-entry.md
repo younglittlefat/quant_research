@@ -1,6 +1,6 @@
 # FSTA 冻结信号入口
 
-2026-11-06；本页对应 `quant_research_signal_runtime`。先读[框架 README](README.md)。中央v39已接入本入口及真实Base，第10轮五候选×8cohort已完成比较和复盘，整轮时限未达、尚未扩面。[早期接入](../../reports/signal-limited-adoption-20261105/README.md)与[本次进展](../../reports/signal-formal-integration-20261105/README.md)分别留史。
+2026-11-06；本页对应 `quant_research_signal_runtime`。先读[框架 README](README.md)。中央v39已接入本入口及真实Base，第10轮五候选×8cohort已完成比较和复盘，用户已批准同范围有限默认采用，原整轮超时留史。新公共批入口的整改验收见[实施记录](workflow-remediation-20261106.md)。[早期接入](../../reports/signal-limited-adoption-20261105/README.md)与[本次进展](../../reports/signal-formal-integration-20261105/README.md)分别留史。
 
 ## 职责与已验证范围
 
@@ -86,6 +86,38 @@ with session_scope(ledger):
 ```
 
 原生runner会执行task/历史/代表验证、真实Base、完整N和交付门。上例不设置私有`_ledger`来绕过门，也不另建时钟。当前任务冻结编排为NAS正式根的`dispatch_candidate.py`，配`provider-execution-admitted.json`；原`run_candidate.py`及失败尝试保留。先核同根progress/result与中央task，完成账户不重算。普通派发须给`--attempt`、`--provider`，恢复才增加`--recovery-ref`；不能用旧v37包搭配新内核。
+
+## 公共批入口
+
+新批入口由 `quant_research.cli research` 提供，Python接口位于 `quant_research_signal_runtime.workflow`。每个操作的 `--input` 都是JSON参数，引用包含实际path、sha256及接口要求的bytes。
+
+| action | JSON参数 | 结果 |
+| --- | --- | --- |
+| `batch-freeze` | `run_id, input_ref, destination` | 冻结provider与批计划，返回`plan_ref`和`provider_ref` |
+| `batch-run` | `plan_ref`，可选`item_ids` | 按原任务继续候选与cohort，核完成账户并补缺失阶段 |
+| `batch-inspect` | `run_id`，可选`item_ids` | 读取中央矩阵、恢复关系及保存账户，返回逐cohort状态 |
+| `batch-collect` | `run_id, output`，可选`item_ids` | 从原账户生成指标JSON，包含年度、连续和原周期分析 |
+| `batch-review` | `run_id, input_ref` | 生成研究者填写的复盘报告并调用原登记接口，已有登记按引用复核 |
+
+`batch-freeze`所读配置含`references/formats/limitations`、`snapshot_root/source_refs/market_ref`、`scope`、`specifications`、`item_ids`、`base_config/base_metadata`、`feasibility_refs`、`output_root/account_cache`。specifications逐项提供SignalSpec的研究定义、具名mechanism、parameters、clock、roles、limitations和preparation及其参数。输入指纹、源码和环境由入口生成。旧`quant_research_signals.adapter`的准备函数现在使用`quant_research_signal_runtime.adapter`。
+
+冻结前沿原task入口完成历史、来源及周期登记，机制与实际依赖先提交Git。Base配置使用`role=control, match_experiment=true`，元数据提供`strategy_id/reference_refs`。取得新provider后，通过原中央版本准入流程绑定真实Base和代表证据，再运行该批。来源可见时点、截止日、模型和资本由当次合同核定。
+
+feasibility_refs指向研究者填写的就绪卡。`effective_events`可预先声明实际计数或填null，由入口依据冻结评分的有效非恒定横截面计算并核对，probe单独保留。统计功效由研究者按原合同判断。
+
+`batch-review`输入含`run_id`和`reviews`数组。每项提供`comparison_id, classification, result_ref, analysis, evidence_refs, output`，以及已有`report_ref`。需要生成报告时，顶层提供`report_path/title/introduction`，每项提供`label`。analysis沿原经济复盘字段填写。已有报告与登记逐字或逐引用核对，重试接原记录。
+
+当前实际只读命令示例使用已结案任务。
+
+```powershell
+& $taskPython -B -m quant_research.cli research batch-inspect `
+  --lane financial_sector_tactical_allocation `
+  --input '\\FNOS\backtesting_archive\quant_research\tests\signal-workflow-remediation-20261106\inspect-input.json'
+```
+
+正式派发绑定Git提交、源码字节和冻结packet。新provider的正式路径要求`source_release`。旧冻结provider按其原字节恢复。研究输出归本任务NAS目录，工程只读采集输出归NAS tests目录。
+
+下一轮Root机械投入使用已有`research task-stage --phase root_mechanical`返回的span_id，在主动操作结束时用`research task-stage --span-id ...`关闭。等待区间单列，研究分析另记。计数、未知区间和整轮时间按整改记录R05披露。
 
 ## 账户与恢复
 

@@ -10,7 +10,8 @@ from quant_research.adapters.central import CentralStore
 from quant_research.adapters.storage import file_hash
 from quant_research.continuity.execution import provider_dependencies
 from quant_research.continuity.contracts import environment_identity
-from quant_research_signals import adapter, aer
+from quant_research_signal_runtime import adapter
+from quant_research_signals import aer
 from quant_research_signals.model import AdmittedInput, SignalSpec
 
 OUT = Path(r"\\FNOS\backtesting_archive\quant_research\tests\signal-layer-20261101")

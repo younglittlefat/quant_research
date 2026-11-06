@@ -4,7 +4,7 @@ import json
 import xml.etree.ElementTree as ET
 
 from quant_research.adapters.storage import file_hash
-from quant_research_signals import adapter
+from quant_research_signal_runtime import adapter
 from composition_inventory import OUT, freeze_json
 from composition_release import verify_core
 from composition_benchmark import LANES

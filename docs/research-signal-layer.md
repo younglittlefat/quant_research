@@ -1,10 +1,10 @@
 # 可组合研究信号层规格
 
-版本1.10，2026-11-06。有限采用及硬门见[总需求](research-signal-and-cohort-execution-requirements.md)。
+版本1.11，2026-11-06。有限采用及硬门见[总需求](research-signal-and-cohort-execution-requirements.md)。
 
 ## SIG-01 定义与机制
 
-已实现 `build_signal(spec, admitted_input_view) -> SignalBundle`；同视图批量用`build_signals`，沿用原合同。
+公开运行适配为 `quant_research_signal_runtime.adapter.build_signal(spec, admitted_input_view) -> SignalBundle`；同视图批量用`build_signals`，沿用原合同。
 
 身份用 `adapter.specification_identity` 构建；研究字段显式，执行重验。见[实测报告](../reports/signal-readiness-20261105/README.md)。
 

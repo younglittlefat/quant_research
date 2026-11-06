@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant_research_signals.holdouts import relative_path
+from quant_research_signals.trend import relative_path
 
 
 @pytest.mark.parametrize('model', ['path_efficiency', 'relief_downside', 'relief_direction'])

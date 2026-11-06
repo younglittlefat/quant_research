@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant_research_signals import adapter
+from quant_research_signal_runtime import adapter
 from tests.test_signal_contracts import admitted
 
 

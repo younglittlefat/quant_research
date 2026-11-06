@@ -16,7 +16,7 @@ from statistics import median
 import sys
 
 from quant_research.adapters.storage import file_hash
-from quant_research_signals import adapter
+from quant_research_signal_runtime import adapter
 from composition_inventory import OUT, ROOT, freeze_json
 
 

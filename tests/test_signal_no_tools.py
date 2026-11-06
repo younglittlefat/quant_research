@@ -1,23 +1,30 @@
 """New signal execution must stand alone from tools and old provider loaders."""
 import ast
 import builtins
+from collections import Counter
 from dataclasses import replace
+import json
 from pathlib import Path
 
 from quant_research.continuity import execution
-from quant_research_signals import adapter, native
+from quant_research_signal_runtime import adapter
+from quant_research_signals import native
 from tests.test_signal_contracts import admitted
 
 
 def test_signal_package_has_no_script_execution_bridge():
     forbidden = {'exec', 'eval', '__import__', 'import_module', 'spec_from_file_location',
                  'SourceFileLoader', 'exec_module', 'run_path', 'run_module',
-                 'provider_call', 'provider_dependencies'}
-    for path in Path(adapter.__file__).parent.glob('*.py'):
+                 'provider_call', 'provider_dependencies', 'open', 'read_parquet', 'read_csv',
+                 'read_json', 'read_bytes', 'read_text', 'write_text', 'write_bytes', 'to_parquet'}
+    for path in Path(native.__file__).parent.glob('*.py'):
         for node in ast.walk(ast.parse(path.read_text('utf-8'))):
             names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
                      else [node.module or ''] if isinstance(node, ast.ImportFrom) else [])
             assert not any(name == 'tools' or name.startswith('tools.') for name in names), path
+            assert not any(name.startswith(('quant_research.', 'quant_research_signal_runtime',
+                                            'pathlib', 'subprocess', 'importlib', 'os', 'socket',
+                                            'sqlite3', 'pymysql', 'requests')) for name in names), path
             if isinstance(node, ast.Call):
                 name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr if isinstance(node.func, ast.Attribute) else ''
                 assert name not in forbidden, (path, node.lineno, name)
@@ -42,3 +49,22 @@ def test_public_signal_works_with_tools_and_old_provider_execution_disabled(tmp_
     for bundle in bundles:
         assert len(bundle.decisions) > 0 and set(bundle.targets) == set(spec.roles)
         assert bundle.identity['executed_mechanism'].startswith('quant_research_signals.')
+
+
+def test_mechanism_selector_branches_do_not_grow():
+    allowed = json.loads((Path(__file__).parent/'fixtures/signal-selector-branches.json').read_bytes())
+    selectors = {'key', 'model', 'formula', 'parent', 'mechanism', 'recipe', 'name'}
+    for path in Path(native.__file__).parent.glob('*.py'):
+        observed = Counter()
+        tree = ast.parse(path.read_bytes())
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.If, ast.IfExp)):
+                test = node.test
+                if (any(isinstance(n, ast.Name) and n.id in selectors for n in ast.walk(test)) and
+                        any(isinstance(n, ast.Constant) and isinstance(n.value, str) for n in ast.walk(test))):
+                    observed[ast.unparse(test)] += 1
+        assert not observed-Counter(allowed.get(path.name, {})), path
+        if path.name == 'holdouts.py':
+            assert not any(isinstance(node, (ast.FunctionDef, ast.ClassDef)) for node in tree.body)
+
+

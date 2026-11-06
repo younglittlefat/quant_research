@@ -4,26 +4,60 @@ import numpy as np
 import pandas as pd
 
 
+def underwater_persistence(values):
+    close = values['close']
+    high = close.rolling(63, min_periods=40).max()
+    return -close.lt(high).astype(float).where(close.notna() & high.notna()).rolling(126, min_periods=84).mean()
+
+
+def signed_amount_pressure(values):
+    returns, amount = values['returns'], values['amount']
+    return (np.sign(returns)*amount).rolling(63, min_periods=42).sum()/amount.where(returns.notna()).rolling(63, min_periods=42).sum()
+
+
+def residual_predictable_pressure(values):
+    residual = values['residual']
+    return residual.rolling(63, min_periods=42).corr(residual.shift(1))*residual.rolling(21, min_periods=15).sum()
+
+
+def downside_impact_components(values):
+    returns, amount = values['returns'], values['amount']
+    impact = returns.abs()/amount.where(amount.gt(0))
+    down = impact.where(returns.lt(0)).rolling(126, min_periods=30).mean()
+    up = impact.where(returns.gt(0)).rolling(126, min_periods=30).mean()
+    return down, up
+
+
+def downside_impact_asymmetry(values):
+    down, up = downside_impact_components(values)
+    return -(down-up)
+
+
+def relative_downside_impact(values):
+    down, up = downside_impact_components(values)
+    return -(down-up)/(down+up).where((down+up).gt(0))
+
+
+def residual_downside_semideviation(values):
+    residual = values['residual']
+    return -np.sqrt(residual.clip(upper=0).pow(2).rolling(63, min_periods=40).mean())
+
+
+def positive_session_breadth(values):
+    returns = values['returns']
+    return returns.gt(0).astype(float).where(returns.notna()).rolling(126, min_periods=84).mean()
+
+
+PRICE_SCORES = {function.__name__: function for function in (
+    underwater_persistence, signed_amount_pressure, residual_predictable_pressure,
+    downside_impact_asymmetry, relative_downside_impact, residual_downside_semideviation,
+    positive_session_breadth)}
+
+
 def source_score(values, key):
     from quant_research_signals.model import require
-    close, returns, residual = values['close'], values['returns'], values['residual']
-    amount = values['amount']
-    if key == 'underwater_persistence':
-        high = close.rolling(63, min_periods=40).max()
-        return -close.lt(high).astype(float).where(close.notna() & high.notna()).rolling(126, min_periods=84).mean()
-    if key == 'signed_amount_pressure':
-        return (np.sign(returns)*amount).rolling(63, min_periods=42).sum()/amount.where(returns.notna()).rolling(63, min_periods=42).sum()
-    if key == 'residual_predictable_pressure':
-        return residual.rolling(63, min_periods=42).corr(residual.shift(1))*residual.rolling(21, min_periods=15).sum()
-    if key in ('downside_impact_asymmetry', 'relative_downside_impact'):
-        impact = returns.abs()/amount.where(amount.gt(0))
-        down = impact.where(returns.lt(0)).rolling(126, min_periods=30).mean()
-        up = impact.where(returns.gt(0)).rolling(126, min_periods=30).mean()
-        return -(down-up) if key == 'downside_impact_asymmetry' else -(down-up)/(down+up).where((down+up).gt(0))
-    if key == 'residual_downside_semideviation':
-        return -np.sqrt(residual.clip(upper=0).pow(2).rolling(63, min_periods=40).mean())
-    require(key == 'positive_session_breadth', 'unknown sector price score')
-    return returns.gt(0).astype(float).where(returns.notna()).rolling(126, min_periods=84).mean()
+    require(key in PRICE_SCORES, 'unknown sector price score')
+    return PRICE_SCORES[key](values)
 
 
 def annual_profitability(values):
@@ -77,23 +111,21 @@ def monthly_ranking(values, *, key, direct_parent=False, parent=None, implementa
     from quant_research_signals.operators import panel_at_rows
     score = (annual_profitability(values) if key == 'annual_profitability_level' else
              panel_at_rows(source_score(values, key).replace([np.inf, -np.inf], np.nan).shift(1), values['features']))
+    parent_score = (panel_at_rows(source_score(values, parent).replace([np.inf, -np.inf], np.nan).shift(1), values['features'])
+                    if parent in PRICE_SCORES else None)
     return ranked_monthly_result(values, key=key, score=score, direct_parent=direct_parent,
-                                 parent=parent, implementation=implementation)
+                                 parent=parent, implementation=implementation, parent_score=parent_score)
 
 
 def ranked_monthly_result(values, *, key, score, direct_parent=False, parent=None, implementation=None,
                           parent_score=None):
     from quant_research_signals import native
-    from quant_research_signals.sector import source_score
-    from quant_research_signals.operators import panel_at_rows
     features = values['features'].copy()
     features[key] = score
     if parent_score is not None:
         from quant_research_signals.model import require
         require(direct_parent and parent is not None, 'parent score needs an explicit direct-parent role')
         features[parent] = parent_score
-    elif parent == 'downside_impact_asymmetry':
-        features[parent] = panel_at_rows(source_score(values, parent).replace([np.inf, -np.inf], np.nan).shift(1), features)
     result = native.sector_rank({**values, 'features': features, 'implementation': implementation or {}}, key=key)
     targets, receipts, traces = dict(result.targets), dict(result.receipts), dict(result.explanation['trace'])
     if direct_parent:
@@ -156,3 +188,62 @@ def _price_comparison(values, key, score, *, parent=None):
         return panel_at_rows(panel.replace([np.inf, -np.inf], np.nan).shift(1), values['features'])
     return ranked_monthly_result(values, key=key, score=formed(score), direct_parent=parent is not None,
         parent=parent, parent_score=formed(source_score(values, parent)) if parent else None)
+
+
+
+def sector_ranking(values, *, key, direct_parent=False, parent=None, implementation=None):
+    from quant_research_signals.sector import ranked_monthly_result
+    from quant_research_signals.operators import panel_at_rows
+    from quant_research_signals.model import require
+    close, opening = values['close'], values['opening'].reindex_like(values['close'])
+    if key == 'overnight_intraday_disagreement':
+        score = -np.log(opening/close.shift(1)).rolling(63, min_periods=42).corr(close/opening-1)
+    else:
+        require(key == 'dividend_price_trap_filter', 'unknown sector holdout')
+        dividend, momentum = values['dividend'], close.div(close.shift(126))
+        score = (dividend.clip(0, 20)*momentum.ge(1).astype(float)).where(dividend.notna() & momentum.notna())
+    formed = panel_at_rows(score.replace([np.inf, -np.inf], np.nan).shift(1), values['features'])
+    return ranked_monthly_result(values, key=key, score=formed, direct_parent=direct_parent,
+                                 parent=parent, implementation=implementation)
+
+
+
+def downside_sector_beta(values):
+    from quant_research_signals.operators import panel_at_rows
+    from quant_research_signals.sector import ranked_monthly_result
+    close, sectors = values['close'], values['sectors']
+    returns = close.pct_change(fill_method=None)
+    score = pd.DataFrame(np.nan, index=close.index, columns=close.columns)
+    for name in ('broker', 'insurer', 'other_financial', 'bank'):
+        sector = returns.where(sectors.eq(name)).mean(axis=1)
+        down = sector.where(sector.lt(0))
+        covariance = returns.where(sectors.eq(name)).rolling(126, min_periods=40).cov(down)
+        beta = -covariance.div(down.rolling(126, min_periods=40).var(), axis=0)
+        score = score.where(~sectors.eq(name), beta)
+    score = score.replace([np.inf, -np.inf], np.nan).shift(1)
+    return ranked_monthly_result(values, key='downside_sector_beta', score=panel_at_rows(score, values['features']))
+
+
+
+def asset_growth(values):
+    from quant_research_signals.sector import ranked_monthly_result
+    source, calendar = values['balance_sheet'].copy(), values['close'].index
+    for name in ('ann_date', 'f_ann_date', 'end_date'):
+        source[name] = pd.to_datetime(source[name], format='%Y%m%d', errors='coerce')
+    source['visible_date'] = source[['ann_date', 'f_ann_date']].max(axis=1)
+    source = source[source.end_date.dt.month.eq(12) & source.end_date.dt.day.eq(31) & source.visible_date.notna()].copy()
+    source['available_at'] = source.visible_date.map(lambda day: calendar[calendar.searchsorted(day, side='right')]
+        if calendar.searchsorted(day, side='right') < len(calendar) else pd.NaT)
+    groups, scores = dict(tuple(source.groupby('ts_code'))), []
+    for day, code in zip(values['features'].formation_date, values['features'].ts_code):
+        group = groups.get(code)
+        visible = (group[group.available_at.le(day)].sort_values(['end_date', 'visible_date'])
+                   .drop_duplicates('end_date', keep='last')) if group is not None else pd.DataFrame()
+        score = np.nan
+        if len(visible) >= 2:
+            latest, previous = visible.iloc[-1], visible.iloc[-2]
+            current, prior = float(latest.total_assets), float(previous.total_assets)
+            if (day-latest.end_date).days <= 550 and np.isfinite(current) and np.isfinite(prior) and current > 0 and prior > 0:
+                score = current/prior-1
+        scores.append(score)
+    return ranked_monthly_result(values, key='asset_growth', score=scores)

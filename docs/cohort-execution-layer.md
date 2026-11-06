@@ -1,6 +1,6 @@
 # 统一多 cohort 回测执行层规格
 
-版本1.2，2026-11-01，设计阶段。记录共同管道、NAS重复IO和跨批重叠三项后续优化，均未实现/采用；不扩大当前信号层任务。范围、G/A/B验收见[总需求](research-signal-and-cohort-execution-requirements.md)，不新增生产授权。
+版本1.3，2026-11-06。最小批入口按[五项整改](research-framework/workflow-remediation-20261106.md)实施。记录共同管道、NAS重复IO和跨批重叠三项后续优化，均未实现/采用；不扩大当前信号层任务。范围、G/A/B验收见[总需求](research-signal-and-cohort-execution-requirements.md)，不新增生产授权。
 
 ## BT-01 批请求与结果
 

@@ -3,7 +3,8 @@ import pytest
 
 from quant_research.core.experiment import EvidenceError
 from quant_research.continuity.contracts import environment_identity
-from quant_research_signals import adapter, preparation, sector
+from quant_research_signal_runtime import adapter
+from quant_research_signals import preparation, sector
 from quant_research_signals.model import AdmittedInput, SignalError, SignalSpec
 
 

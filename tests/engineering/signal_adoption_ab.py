@@ -13,7 +13,8 @@ import pandas as pd
 from quant_research.adapters.storage import file_hash
 from quant_research.continuity.execution import provider_call, provider_dependencies
 from quant_research.core.experiment import canonical_hash
-from quant_research_signals import adapter, aer, equity, fire, preparation, sector, trend, holdouts
+from quant_research_signal_runtime import adapter
+from quant_research_signals import aer, equity, fire, preparation, sector, trend, holdouts
 from quant_research_signals.model import SignalSpec
 
 ROOT = Path(__file__).resolve().parents[2]

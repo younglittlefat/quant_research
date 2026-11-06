@@ -7,7 +7,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant_research_signals import adapter, model, native, operators, pit
+from quant_research_signal_runtime import adapter
+from quant_research_signals import model, native, operators, pit
 from quant_research.continuity.contracts import environment_identity
 from quant_research.continuity.execution import provider_call
 from quant_research.continuity.financial_identity import financial_runtime
@@ -31,7 +32,8 @@ def frozen(tmp_path, scale):
         target.write_text(raw, encoding="utf-8")
         mappings[name] = ref(target)
     entry = root / "entry.py"
-    entry.write_text("from quant_research_signals import adapter, operators\nimport numpy as np\n"
+    entry.write_text("from quant_research_signal_runtime import adapter\n"
+                     "from quant_research_signals import operators\nimport numpy as np\n"
                      "def prepare(request):\n"
                      "    adapter.verify_code(request['config']['code_files'], operators.covariance_sigma)\n"
                      "    return {'value': operators.covariance_sigma(np.array([1.]), np.array([[4.]]))}\n", encoding="utf-8")
@@ -52,15 +54,23 @@ def test_frozen_old_new_old_with_actual_provider_loader(tmp_path):
     assert operators.covariance_sigma(np.array([1.]), np.array([[4.]])) == 2.
 
 
-def test_missing_transitive_dependency_and_wrong_sha_refused(tmp_path):
+@pytest.mark.parametrize('missing', ['quant_research_signals.model', 'quant_research_signal_runtime.release'])
+def test_missing_transitive_dependency_and_wrong_sha_refused(tmp_path, missing):
     provider = frozen(tmp_path, 1)
-    provider["config"]["code_files"].pop("quant_research_signals.model")
+    provider["config"]["code_files"].pop(missing)
     with pytest.raises(ValueError, match="unreported transitive"):
         provider_call(provider, {"require_dependency_modules": True}, tmp_path)
     provider = frozen(tmp_path, 2)
     provider["config"]["code_files"]["quant_research_signals.operators"] = "0"*64
     with pytest.raises(ValueError, match="actual dependency differs"):
         provider_call(provider, {"require_dependency_modules": True}, tmp_path)
+
+
+def test_runtime_package_identity_is_mandatory(tmp_path):
+    provider = frozen(tmp_path, 1)
+    provider['config']['code_files'].pop('quant_research_signal_runtime')
+    with pytest.raises(ValueError, match='missing mechanism/adapter/package identity'):
+        provider_call(provider, {'require_dependency_modules': True}, tmp_path)
 
 
 def releases():

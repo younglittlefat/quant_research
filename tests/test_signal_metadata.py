@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from quant_research_signals import adapter
+from quant_research_signal_runtime import adapter
 
 
 @pytest.mark.parametrize('field,value', [

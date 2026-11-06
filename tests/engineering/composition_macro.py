@@ -12,7 +12,8 @@ from quant_research.adapters.central import CentralStore
 from quant_research.continuity.execution import provider_call, provider_dependencies
 from quant_research.core.experiment import canonical_hash
 from quant_research.runner import frame_identity
-from quant_research_signals import adapter, aer, preparation, trend, holdouts
+from quant_research_signal_runtime import adapter
+from quant_research_signals import aer, preparation, trend, holdouts
 from composition_inventory import OUT, ROOT, freeze_json
 from composition_validate import LIMITS, spec, frozen_original
 from signal_p1 import exact_saved

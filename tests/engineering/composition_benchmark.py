@@ -18,7 +18,7 @@ import traceback
 from quant_research.adapters.central import CentralStore
 from quant_research.adapters.storage import file_hash
 from quant_research.continuity.contracts import environment_identity
-from quant_research_signals import adapter
+from quant_research_signal_runtime import adapter
 from composition_inventory import OUT, ROOT, freeze_json
 from composition_validate import LIMITS
 from composition_native import old_module, recipe
@@ -28,63 +28,7 @@ LANES = ('adaptive_etf_rotation', 'trend_following', 'bank_fire_cashflow',
          'equity_market_neutral', 'financial_sector_tactical_allocation')
 
 
-class ProcessMemory:
-    """Read-only Windows monitor of this process and its actual descendants."""
-    class Entry(ctypes.Structure):
-        _fields_ = [('size', wintypes.DWORD), ('usage', wintypes.DWORD), ('pid', wintypes.DWORD),
-                    ('heap', ctypes.c_size_t), ('module', wintypes.DWORD), ('threads', wintypes.DWORD),
-                    ('parent', wintypes.DWORD), ('priority', wintypes.LONG), ('flags', wintypes.DWORD),
-                    ('name', wintypes.WCHAR*260)]
-    class Counters(ctypes.Structure):
-        _fields_ = [('cb', wintypes.DWORD), ('faults', wintypes.DWORD)]+[(name, ctypes.c_size_t) for name in
-            ('peak_ws', 'ws', 'peak_paged', 'paged', 'peak_nonpaged', 'nonpaged', 'pagefile', 'peak_pagefile')]
-
-    def __init__(self):
-        assert os.name == 'nt', 'this measured environment requires Windows native process counters'
-        self.kernel, self.psapi = ctypes.windll.kernel32, ctypes.windll.psapi
-        self.kernel.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-        self.kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-        for name in ('Process32FirstW', 'Process32NextW'):
-            getattr(self.kernel, name).argtypes = [wintypes.HANDLE, ctypes.POINTER(self.Entry)]
-        self.kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        self.kernel.OpenProcess.restype = wintypes.HANDLE
-        self.kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-        self.psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(self.Counters), wintypes.DWORD]
-
-    def read(self):
-        snapshot = self.kernel.CreateToolhelp32Snapshot(2, 0)
-        if snapshot == ctypes.c_void_p(-1).value:
-            raise OSError('process snapshot failed')
-        entry, parents = self.Entry(), {}
-        entry.size = ctypes.sizeof(entry)
-        try:
-            found = self.kernel.Process32FirstW(snapshot, ctypes.byref(entry))
-            while found:
-                parents[entry.pid] = entry.parent
-                found = self.kernel.Process32NextW(snapshot, ctypes.byref(entry))
-        finally:
-            self.kernel.CloseHandle(snapshot)
-        owned = {os.getpid()}
-        while True:
-            extended = owned | {pid for pid, parent in parents.items() if parent in owned}
-            if extended == owned:
-                break
-            owned = extended
-        self.last_owned = owned
-        total = 0
-        for pid in owned:
-            handle = self.kernel.OpenProcess(0x0400 | 0x0010, False, pid)
-            if not handle:
-                continue  # A child can exit between the snapshot and this read.
-            try:
-                counters = self.Counters()
-                counters.cb = ctypes.sizeof(counters)
-                if not self.psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
-                    raise OSError('owned process memory read failed')
-                total += counters.ws
-            finally:
-                self.kernel.CloseHandle(handle)
-        return total, len(owned)-1
+from quant_research_signal_runtime.observation import ProcessMemory
 
 
 def signature(result):
