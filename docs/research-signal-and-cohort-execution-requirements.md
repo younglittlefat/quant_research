@@ -1,6 +1,6 @@
 # 可组合研究信号层与多 cohort 回测执行层：总需求
 
-版本1.18，2026-11-06。v41接入FSTA第11轮。
+版本1.19，2026-11-06。v41接入FSTA第11轮；已收敛main，批输入检查见[收敛记录](research-framework/mainline-convergence-20261106.md)。
 
 ## 0 按任务接手
 
@@ -112,11 +112,11 @@ B6要求能只凭仓库与引用找到：假设/函数/参数；信息可见时�
 | P0 | 50清单、金样、依赖、基线、预算冻结 | 已执行；人工生命周期基线未知 |
 | P1 | A200/A210及跨资产趋势纵向链、账户N | 三纵链通过；完整N单列 |
 | P2 | 历史迁移、留出及优化实绩 | 75定义/313角色exact，131测试；AST降6.5%、有效行增11.8%；留出9/10；旧口径未验收 |
-| P3 | 统一cohort批执行、恢复、完整N和B3 | FSTA40组/584账户及复盘完成，B3待验证 |
+| P3 | 统一cohort批执行、恢复、完整N和B3 | FSTA批入口及派发前输入检查；B3待验证 |
 | P4 | profile证明必要才试编译内核，核心准入及B4 | 可选，未启动 |
-| P5/P6 | 接入、首轮研究后扩面 | v41准入、FSTA11交付完成；扩面待验 |
+| P5/P6 | 接入、首轮研究后扩面 | FSTA11交付；main已含，其他lane续接待做；扩面待验 |
 
-按[工作流整改](research-framework/workflow-remediation-20261106.md)的R01—R05逐项验收。第11轮交付、效率及剩余项见[报告](../reports/research-fsta-workflow-20261106/README.md)。
+R01—R05见[工作流整改](research-framework/workflow-remediation-20261106.md)，第11轮见[报告](../reports/research-fsta-workflow-20261106/README.md)。
 
 报告列身份、预算/实耗、逐lane核验/收益、失败/未知及回滚；实现/安装/验收/采用分列。Root审摘要/异常，不冒称完整手审全账户。
 

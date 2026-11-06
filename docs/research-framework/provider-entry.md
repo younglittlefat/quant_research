@@ -104,6 +104,15 @@ with session_scope(ledger):
 | `batch-inspect` | `run_id`，可选`item_ids` | 读取中央矩阵、恢复关系及保存账户，返回逐cohort状态 |
 | `batch-collect` | `run_id, output`，可选`item_ids` | 从原账户生成指标JSON，包含年度、连续和原周期分析 |
 | `batch-review` | `run_id, input_ref` | 生成研究者填写的复盘报告并调用原登记接口，已有登记按引用复核 |
+| `batch-review-template` | `run_id, collection_ref, output_root, destination`，可选`item_ids, report_path` | 从已登记campaign与保存采集写复盘输入草稿：编号、分类、result_ref、evidence_refs和输出路径由入口给出，六个analysis段留空，未填写的草稿会被batch-review拒绝 |
+
+每个`batch-*`在调用接口前先运行`quant_research_signal_runtime.batch_inputs`检查：参数名（如把`plan_ref`写成`ref`会给出正确名称）、引用是否指向该文件（把RunStore.freeze返回的内容哈希当文件sha256会单独指出）、bytes、冻结配置键及Base设置、就绪卡、具名函数、输出目录已存在、代表参照与请求cohort/本金、复盘六段与报告来源。全部问题一次列出，不加载数据面板、不派发账户、不写中央。派发前也可单独检查，引用用`ref`生成，缺bytes且SHA正确的旧引用用`resolve`补齐，替代手写哈希代码：
+
+```powershell
+& $taskPython -B -m quant_research_signal_runtime.batch_inputs check --action batch-freeze --input freeze-args.json
+& $taskPython -B -m quant_research_signal_runtime.batch_inputs ref PATH [PATH ...]
+& $taskPython -B -m quant_research_signal_runtime.batch_inputs resolve --input old.json --output new.json
+```
 
 `batch-freeze`所读配置含`references/formats/limitations`、`snapshot_root/source_refs/market_ref`、`scope`、`specifications`、`item_ids`、`base_config/base_metadata`、`feasibility_refs`、`output_root/account_cache`。specifications逐项提供SignalSpec的研究定义、具名mechanism、parameters、clock、roles、limitations和preparation及其参数。输入指纹、源码和环境由入口生成。旧`quant_research_signals.adapter`的准备函数现在使用`quant_research_signal_runtime.adapter`。
 
@@ -117,7 +126,7 @@ with session_scope(ledger):
 
 feasibility_refs指向研究者填写的就绪卡。`effective_events`可预先声明实际计数或填null，由入口依据冻结评分的有效非恒定横截面计算并核对，probe单独保留。统计功效由研究者按原合同判断。
 
-`batch-review`输入含`run_id`和`reviews`数组。每项提供`comparison_id, classification, result_ref, analysis, evidence_refs, output`，以及已有`report_ref`。`status`默认为`completed`，失败尝试明确填写`blocked`并引用其原失败交付。需要生成报告时，顶层提供`report_path/title/introduction`，每项提供`label`。analysis沿原经济复盘字段填写。已有报告与登记逐字或逐引用核对，重试接原记录。
+`batch-review`输入可由`batch-review-template`生成后只填写analysis。输入含`run_id`和`reviews`数组。每项提供`comparison_id, classification, result_ref, analysis, evidence_refs, output`，以及已有`report_ref`。`status`默认为`completed`，失败尝试明确填写`blocked`并引用其原失败交付。需要生成报告时，顶层提供`report_path/title/introduction`，每项提供`label`。analysis沿原经济复盘字段填写。已有报告与登记逐字或逐引用核对，重试接原记录。
 
 `batch-run`复用已登记比较前核对完整定义及冻结Base provider，来源或实现不同须有相应新身份。`batch-collect`保留恢复前的`prior_attempts`及失败账户观察，重复采集会重新核证据和指标，匹配时返回原文件引用，本次耗时单列在返回值中。
 

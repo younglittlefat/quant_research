@@ -11,7 +11,8 @@ def configure(sub):
     p.add_argument('action', choices=['init','revise','direction','decide','converge','plan','claim','heartbeat',
         'finish','fail','abandon','reflect','expose','seal-data','recover','import-history','run','status','handoff','learn','preflight','resume-publish','source-preflight','run-sources','annotate-work',
         'task','continue','task-stage','task-review','task-validation','task-delivery','task-evidence','task-progress','task-period-plan','task-period-scope','task-definition-bindings','economic-review','target-check','closeout',
-        'batch-market','batch-freeze','batch-validate','batch-run','batch-inspect','batch-collect','batch-review'])
+        'batch-market','batch-freeze','batch-validate','batch-run','batch-inspect','batch-collect','batch-review',
+        'batch-review-template'])
     target = p.add_mutually_exclusive_group(required=True)
     target.add_argument('--ledger', type=Path, help='SQLite engineering fixture only')
     target.add_argument('--lane', help='Shared MySQL research lane')
@@ -49,12 +50,10 @@ def dispatch(args):
     require(args.input is not None, 'this action requires --input JSON')
     data = read_json(args.input)
     if args.action.startswith('batch-'):
-        from quant_research_signal_runtime import workflow
-        actions = {'batch-market': workflow.assemble_batch_market, 'batch-freeze': workflow.freeze_batch,
-                   'batch-validate': workflow.validate_batch, 'batch-run': workflow.run_batch,
-                   'batch-inspect': workflow.inspect_batch, 'batch-collect': workflow.collect_batch,
-                   'batch-review': workflow.register_reviews}
-        return actions[args.action](ledger, **data)
+        from quant_research_signal_runtime import batch_inputs
+        # Reject known input mistakes before data loading, accounts or central writes.
+        batch_inputs.require_valid(args.action, data, ledger.workspace)
+        return batch_inputs.operations()[args.action](ledger, **data)
     if args.action == 'target-check':
         import pandas as pd
         from .contracts import verify_ref

@@ -422,3 +422,53 @@ def register_reviews(ledger, *, run_id, input_ref):
                           'result_ref': entry['result_ref'], 'economic_review_ref': review})
     rows = session.record_deliveries(ledger, deliveries=proposals) if proposals else []
     return {'run_id': run_id, 'registered': len(rows), 'reused': len(request['reviews'])-len(rows)}
+
+
+def review_template(ledger, *, run_id, collection_ref, output_root, destination, item_ids=None, report_path=None):
+    """Write a batch-review draft from registered results; researchers write every analysis section.
+
+    Identities, classifications, result and evidence references come from the
+    task and the saved collection. Analysis stays empty, so batch-review rejects
+    an unedited draft. Superseded attempts are counted for a separate blocked review.
+    """
+    from quant_research.adapters.storage import write_json
+    from quant_research.continuity.delivery import ANALYSIS_FIELDS
+
+    body = task(ledger, run_id)
+    _research_paths(ledger, body, [output_root, destination])
+    _, windows = period_windows(body, ledger.workspace)
+    collection = read_json(verify_ref(collection_ref, ledger.workspace))
+    require(collection['run_id'] == run_id and collection['period_plan_ref'] == body['period_plan_ref'],
+            'collection belongs to another task or period plan')
+    selected = item_ids or list(collection['items'])
+    require(selected and len(set(selected)) == len(selected) and set(selected) <= set(collection['items']),
+            'review draft items must be distinct collected items')
+    delivered = {row['item_id']: row for row in body.get('deliveries', [])}
+    reviews = []
+    for (item, cohort), spec in comparisons(body, windows, selected).items():
+        require(spec is not None and Path(spec['result_path']).is_file(),
+                'cannot draft a review for a missing or incomplete cohort', item=item, cohort=cohort)
+        metrics = collection['items'][item].get(cohort)
+        require(metrics is not None and metrics['comparison_id'] == spec['comparison_id'],
+                'collection lacks the registered comparison', item=item, cohort=cohort)
+        result_ref = reference(spec['result_path'])
+        require(metrics['result_ref'] == result_ref, 'collected result differs from the saved result', item=item, cohort=cohort)
+        campaign = delivered.get(spec['comparison_id'])
+        require(campaign is not None and campaign['status'] == 'completed' and
+                campaign['result_ref']['sha256'] == result_ref['sha256'],
+                'register the completed campaign with batch-run before drafting its review', item=item, cohort=cohort)
+        reviews.append({'label': f'{item} {cohort}', 'comparison_id': spec['comparison_id'], 'status': 'completed',
+                        'classification': campaign['classification'], 'result_ref': result_ref,
+                        'analysis': {field: '' for field in ANALYSIS_FIELDS}, 'evidence_refs': [collection_ref],
+                        'output': str(Path(output_root)/item/cohort/'economic-review.json'),
+                        'facts': {'window': metrics['window'], 'sessions': metrics['sessions'],
+                                  'normal': metrics['normal']}})
+    draft = {'run_id': run_id, 'reviews': reviews}
+    if report_path is not None:
+        draft.update(report_path=str(report_path), title='', introduction='')
+    path = Path(destination)
+    require(not path.exists(), 'review draft already exists; keep the researcher-edited file')
+    write_json(path, draft)
+    prior = [row for row in collection.get('prior_attempts', []) if row]
+    return {'draft_ref': reference(path), 'reviews': len(reviews),
+            'sections_to_write': len(reviews)*len(ANALYSIS_FIELDS), 'superseded_attempts': len(prior)}
