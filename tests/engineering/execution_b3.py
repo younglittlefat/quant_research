@@ -64,8 +64,14 @@ def freeze_provider(destination):
     market_ref = config.get('market_ref')
     if market_ref is not None and 'bytes' not in market_ref:
         market_ref = signal_provider.reference(verify_ref(market_ref, Path.cwd()))
+    # Engineering campaigns run offline, so account workers cannot recover a deleted local
+    # reference from CAS. Point such a reference at main's byte-identical copy and record it.
+    relocations = []
+    source_refs = relocate_history({'history_refs': config['source_refs']}, relocations)['history_refs']
+    destination.mkdir(parents=True)
+    write_json(destination/'source-relocations.json', relocations)
     frozen = signal_provider.freeze(specs, view, snapshot_root=config['snapshot_root'], scope=config['scope'],
-        destination=destination/'provider', source_refs=config['source_refs'], cohorts=windows,
+        destination=destination/'provider', source_refs=source_refs, cohorts=windows,
         required_instruments=config.get('required_instruments', ()), market_ref=market_ref, source_release=release)
     frozen['config'].update(config['base_config'])
     frozen.update(config['base_metadata'])
