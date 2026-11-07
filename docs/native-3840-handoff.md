@@ -1,5 +1,7 @@
 # 原生480定义／3840格：暂停交接
 
+> **已退役（2026-11-07）**：用户关闭原生480定义／3840格补录。本文只作历史，不授权、也不约束任何新研究或历史策略的重新回测、复盘；这些工作按[AGENTS](../AGENTS.md)走普通 research 或 historical_diagnostic 任务。四个补录任务已在中央标记为 retired，见[收敛记录](research-framework/mainline-convergence-20261106.md)第3.2节。文中仍被现行代码采用的机制（如金融核心与管道身份分离、NAS直存）以现行代码和AGENTS为准。
+
 截至2026-10-31，用户明确要求停止研究、更新进度与方法、提交并清理。**任务已暂停，不自动续跑；2548/3840格已机器核验闭合，剩余1292格。** 阻塞保留分母，闭合不等于科学合格，Backtesting/imported75仍延后。
 
 本页为人工交接入口；唯一机器投影为 [native-period-status.json](../reports/native-period-status.json)，NAS中央账本与不可变回执为权威。旧README时点数字不是当前进度。更新前文档、状态和用户原文已按字节保全，引用见 [暂停证据索引](../reports/round13-production-integration-20261021/pause-20261031/evidence-index.json)。

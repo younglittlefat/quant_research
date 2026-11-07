@@ -40,10 +40,10 @@ main 是分支的直接祖先，按 fast-forward 收敛，不改写分支历史�
 | 任务 | 合并后的状态 | 恢复前须做 |
 | --- | --- | --- |
 | FSTA 新研究 | v41 已绑定 c63529bb6 的同一金融身份 | 下一轮按 R04 冻结新 provider 和 source_release，并完成该轮中央版本准入 |
-| 3840 补录（AER、趋势、股票、FIRE） | 暂停；冻结请求的 runtime 不再匹配；AER 生效版本已于 11-07 改为 v197，见 3.1 | 用户明确恢复后，按[3840 执行契约](../native-3840-execution-contract.md)做原技术续接；对受影响的共用路径（session 的来源预检条件、period_coverage、runner 恢复分支）跑定向回归，加固定保存金样全部账表 exact；再在 main 实际入口空跑。本次收敛不是该任务的管道安装验收 |
+| 3840 补录（AER、趋势、股票、FIRE） | 2026-11-07 已退役，四个补录任务标记为 retired，见 3.2 | 不再恢复；其契约和交接只作历史 |
 | FIRE 研究任务、其他 lane 的活动任务 | 版本预检会拒绝 | 恢复前同样做技术续接；FIRE 另须覆盖共享继承股审计（`share_exchange_audit`）在有换股事件样本上的回归 |
 
-3840 契约要求 continuous 期间冻结管道。本次在暂停期间按用户决定收敛，恢复时仍按契约逐项验收，不把本文件当作已验收。
+收敛时 3840 处于暂停期，3840 契约要求 continuous 期间冻结管道；该补录随后于 2026-11-07 退役，契约不再约束任何研究。
 
 ### 3.1 其他 lane 重新准入（2026-11-07）
 
@@ -60,9 +60,27 @@ main 是分支的直接祖先，按 fast-forward 收敛，不改写分支历史�
 
 三条阻塞 lane 缺的文件按 SHA 都在 CAS 中（首层 FIRE 10、趋势 2、EMN 11），可按原路径逐字节恢复，但这等于重建三个已删除的本地文件夹，待用户决定。EMN、趋势的失败尝试与日志保留在各自证据目录的 `failure.json`、`verify-attempt01.log`。
 
-AER 的 3840 任务 `research-period-aer-20261006` 未被 continue，中央记录未改，但其 `mandate_sha256` 现指向 v196；恢复 3840 时须先经明确授权的 continue 重新绑定。FSTA v41 preflight 仍通过。定向回归 28 个文件 272 通过、1 失败；失败用例 `test_fire_pipeline_refresh.py` 把输出写到本地临时目录而代码只允许 NAS，在收敛前 main 上同样失败。
+AER 的 3840 任务 `research-period-aer-20261006` 未被 continue；该任务同日随 3840 退役，见 3.2。FSTA v41 preflight 仍通过。定向回归 28 个文件 272 通过、1 失败；失败用例 `test_fire_pipeline_refresh.py` 把输出写到本地临时目录而代码只允许 NAS，在收敛前 main 上同样失败。
 
 按 lane 计算金融身份（每个 lane 只哈希自己实际导入的文件）可以避免一个 lane 的核心改动让所有 lane 一起失效。这属于身份机制的金融核心变更，尚未实施，待用户决定。
+
+### 3.2 3840 补录退役（2026-11-07）
+
+用户要求关闭原生 480 定义／3840 格补录，且不再影响任何研究，包括新研究及对历史策略的重新回测、复盘；随后确认按方案执行。授权原文见 `\FNOSacktesting_archive\quant_research\maintenance
+ative-3840-retirement-20261107uthorization.json`。
+
+原代码中任务只能 completed 结案，而补录覆盖未完成，结案会被拒绝。新增管道模块 `continuity/task_retirement.py` 和 `research task-retire`（提交 5dcbe161b，金融身份不变）：只接受 active 的 `historical_supplement` 任务，写退役回执并归档回读，登记 `operational_review/<lane>/<run_id>/retirement`，以 `retired` 状态结束任务时钟，再把任务状态改为 `retired`。不声称完成，不发布 closeout，保留全部比较、交付、账户、结果、失败和时钟记录。
+
+| Lane | 任务 | 比较 | 交付 | 状态 |
+| --- | --- | ---: | ---: | --- |
+| AER | `research-period-aer-20261006` | 1543 | 4093 | retired |
+| FIRE | `research-period-fire-20261009` | 872 | 1748 | retired |
+| EMN | `research-period-emn-20261006` | 723 | 1668 | retired |
+| 趋势 | `research-period-trend-20261006` | 1107 | 2927 | retired |
+
+退役后中央已无 active 的 `historical_supplement` 任务；AER、FIRE 的本地活动指针指向 retired 任务，新建任务不再被 "unfinished task exists" 拒绝。AGENTS、文档路由、总需求和执行层规格不再路由到 3840 契约；3840 契约、交接、Round12/13、周期覆盖需求和接手页顶部加了退役说明，只作历史。代码中 `historical_supplement` 分支只对该 scope 的任务生效；新研究及历史策略重测、复盘走普通 `research` 或 `historical_diagnostic` 任务，不受 480/3840 分母、冻结管道、owner 锁、预算和 STOP 规则约束。
+
+未改动：3840 模型代码（`period_aer*`、`period_fire*` 等在金融身份内，删除会让所有 lane 指纹再失效，宜并入下一次计划内的金融核心变更）；四个 lane 的生效版本与合同（它们是补录期的合同，Base provider 引用已删除的本地文件夹，某 lane 开新研究时按其合同重设 Base）；FIRE 的普通研究任务 `research-57d530878e7d46c8849c0d64e6d5929c`（FIRE79 第 1 轮，2026-10-06 起仍为 active，不属于 3840）。
 
 ## 4 一次性恢复分支的过期条件
 

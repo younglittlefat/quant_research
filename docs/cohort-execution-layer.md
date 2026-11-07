@@ -56,7 +56,7 @@ CohortSpec含原period_plan/日历引用、feature_history_start、account_start
 - 进程/worker状态不明：保留unresolved，不能把文件缺失当从未执行。
 - 中断使用新NAS目录引用旧成功阶段，不覆盖原失败、不重置时钟、不自动重复同错。
 
-只有实际涉及3840载体时读取[专属契约](native-3840-execution-contract.md)及FIRE047反例，不能用本建设自动补其生产尾部。
+原生3840补录已于2026-11-07退役，本建设不承接其生产尾部；[原契约](native-3840-execution-contract.md)及FIRE047反例只作历史。
 
 ## BT-07 完整核验与评价
 

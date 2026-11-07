@@ -11,10 +11,9 @@
 | 多cohort执行层开发 | 同一总需求及其中执行层路由 |
 | 一轮或持续lane研究 | [共同研究skill](.agents/skills/continuous-lane-research/SKILL.md)、对应lane合同；从REGISTRY确认lane |
 | 趋势lane研究 | 另读[趋势skill](.agents/skills/trend-following-research/SKILL.md) |
-| 原生480定义／3840格补录、恢复或修改其生产管道 | [该任务执行契约](docs/native-3840-execution-contract.md)，按其中步骤读取交接与Round13当前有效条款 |
 | NAS引用、归档或恢复 | [统一存储用法](docs/unified-storage-usage.md)的对应操作 |
 
-只跟随当前任务明确要求的阅读路径；参考链接不是全文必读清单。生产任务的阶段、资源与冻结窗口只约束该任务及实际受影响路径。新任务不得自动恢复已暂停任务。
+只跟随当前任务明确要求的阅读路径；参考链接不是全文必读清单。生产任务的阶段、资源与冻结窗口只约束该任务及实际受影响路径。新任务不得自动恢复已暂停任务。原生480定义／3840格补录已于2026-11-07退役，其契约、交接与Round12/13仅作历史，不约束新研究或历史策略重测、复盘。
 
 ## 研究正确性
 

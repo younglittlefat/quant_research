@@ -1,5 +1,7 @@
 # 原生历史周期覆盖：当前需求
 
+> **已退役（2026-11-07）**：用户关闭原生480定义／3840格补录。本文只作历史，不授权、也不约束任何新研究或历史策略的重新回测、复盘；这些工作按[AGENTS](../AGENTS.md)走普通 research 或 historical_diagnostic 任务。四个补录任务已在中央标记为 retired，见[收敛记录](research-framework/mainline-convergence-20261106.md)第3.2节。文中仍被现行代码采用的机制（如金融核心与管道身份分离、NAS直存）以现行代码和AGENTS为准。
+
 用户已授权按 [Round12流程优化与同输入A/B](research-efficiency-round12-requirements.md) 继续全部剩余原生任务。先完成当前版本必要技术续接、原Gate接入与中断核查；未通过验收的模型不扩量。进度唯一可检索投影为 [native-period-status.json](../reports/native-period-status.json)；中央合同、原账户和实际PUBLIC仍为权威，投影不证明全局fresh。
 
 ## 范围与正确性

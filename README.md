@@ -1,5 +1,7 @@
 # Quant Research
 
+2026-11-07 原生3840补录已按用户要求退役：四个补录任务在中央标记为 retired，账户、结果、失败和时钟全部保留，不计完成；其文档只作历史，不约束任何研究。见[收敛记录](docs/research-framework/mainline-convergence-20261106.md)第3.2节。
+
 2026-10-31 原生3840任务已按用户要求暂停：机器核验闭合2548/3840，剩余1292。FIRE047的9格M/N、Root及PUBLIC已保存，原生闭合尾部未完成、不加数。进度、剩余、决策和恢复方法见 [当前交接](docs/native-3840-handoff.md) 与 [唯一状态](reports/native-period-status.json)。本批后台任务均已停止并禁用；不自动恢复。以下日期段落保留历史时点，不代表当前进度。
 
 2026-10-15T09:26:27.662720+08:00 本阶段仍为原生480定义/3840格，当前关联1848、余1992；股票84格均缺真实每日Base，已知可验收账户上限1764，Gap2024未currentaccepted。185项定向QA后四lane已实际完成缓存代表七步和同经济runtime接续：AER181/FIRE52/趋势89/股票68，FSTA36完成保持；原run/start/经济定义/资金/历史/失败/曝光不变，新增资金及覆盖0。AER89scope/444角色保存源值读完，1240条诊断false为读器漏原缺整列补列，待定点补核；股票四码46必要报价已由原SQL19条和保存尾部27条恢复，仍待单位/ADV及权益与真实Base准入。全历史PUBLIC复核已保留中断并移批次收尾，未取得新PUBLIC进度或给Gap加数；当前趋势89元数据相等仅为轻量实际读。157份证据及Main前图已NAS异目录回读；四处pytest缓存119521B移D盘cleanup，同D释放0、永久删除0。仅做quant_research原生阶段，Backtesting恢复及imported75延后不自动开始，其余周期、资本、真实Base、控制、1872、科学门和生产保持。 [实际接续、源恢复及更新前原文](reports/all-lane-period-coverage-20261006/native-progress-actual-runtimes-and-source-recovery-20261015/README.md)。以下旧段保留其原时点。

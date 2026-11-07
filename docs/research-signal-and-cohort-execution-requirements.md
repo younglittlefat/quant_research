@@ -1,12 +1,12 @@
 # 可组合研究信号层与多 cohort 回测执行层：总需求
 
-版本1.21，2026-11-06。收敛与内联治理见[收敛记录](research-framework/mainline-convergence-20261106.md)。
+版本1.22，2026-11-07。收敛、内联治理与3840退役见[收敛记录](research-framework/mainline-convergence-20261106.md)。
 
 ## 0 按任务接手
 
 - 必读：根[AGENTS](../AGENTS.md)、本文件及当前层的[信号规格](research-signal-layer.md)或[执行规格](cohort-execution-layer.md)。信号路径目标≤25000 UTF-8字节，不以预算删金融要求。
 - [README](research-framework/README.md)供接手；有限采用读[执行计划](research-framework/composition-remediation.md)。设计命令不冒充实现。
-- 影响3840生产入口、金融身份或恢复路径才读[其契约](native-3840-execution-contract.md)。单Root，无subagent，纯工程不创建研究task。
+- 单Root，无subagent，纯工程不创建研究task。
 
 ## 1 背景、问题与方案
 
@@ -37,7 +37,7 @@
 
 P0按SIG-02验证依赖及旧版恢复；身份机制变更单列金融变更，工程提交不更新生产版本。
 
-P0冻结本项目预算/停止条件；3840额度/窗口不自动套用，实际承接其旧问题仍继承原预算/授权，不换名重置。
+P0冻结本项目预算/停止条件。
 
 ## 4 G：必要关口
 

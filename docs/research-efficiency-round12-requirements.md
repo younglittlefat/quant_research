@@ -1,5 +1,7 @@
 # Round12 实施与同输入A/B结论（2026-10-21）
 
+> **已退役（2026-11-07）**：用户关闭原生480定义／3840格补录。本文只作历史，不授权、也不约束任何新研究或历史策略的重新回测、复盘；这些工作按[AGENTS](../AGENTS.md)走普通 research 或 historical_diagnostic 任务。四个补录任务已在中央标记为 retired，见[收敛记录](research-framework/mainline-convergence-20261106.md)第3.2节。文中仍被现行代码采用的机制（如金融核心与管道身份分离、NAS直存）以现行代码和AGENTS为准。
+
 **实测有提升。** 已落实并测量7项建议中当前可验证的流程优化；正式接入的未验收项列于下表。上述A/B时正式回测暂停。用户现已授权按优化流程继续全部剩余原生任务；先完成中断核查及当前版本接入，原STOP、失败/恢复/基准、金融/科学门及Backtesting/imported75延期保持。进度只读 [唯一状态投影](../reports/native-period-status.json)，本文不复制进度前缀。
 
 正式接续已使用固定cell入口、NAS批目录回读、Root单人复核及当前原生provider。AER已闭合原24305恢复格，并进入24401正常整格试点；来源/Pure与追加绑定的共享准备、失败和修复另存完整计时。跨5组常驻3worker的工程A/B尚未接到正式AER跨格流程，原guard31不能把研究worker列作无关进程放行。因此当前未证明生产维持该复用粒度或整体2.122倍，正常整格首五未齐前不以组件结果扩量。实际账表、原元数据STOP修复及秒数见 [生产接续记录](../reports/native-round12-production-resume-20261021/README.md)。

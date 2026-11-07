@@ -1,5 +1,7 @@
 # 当前接手入口
 
+> **已退役（2026-11-07）**：用户关闭原生480定义／3840格补录。本文只作历史，不授权、也不约束任何新研究或历史策略的重新回测、复盘；这些工作按[AGENTS](../AGENTS.md)走普通 research 或 historical_diagnostic 任务。四个补录任务已在中央标记为 retired，见[收敛记录](research-framework/mainline-convergence-20261106.md)第3.2节。文中仍被现行代码采用的机制（如金融核心与管道身份分离、NAS直存）以现行代码和AGENTS为准。
+
 2026-10-31用户明确要求停止研究、更新文档、提交并清理；**当前暂停，不自动续跑。** 原生480定义／3840格中，已机器核验闭合2548格，剩余1292格，阻塞保留分母。
 
 先读 [3840任务交接](native-3840-handoff.md)、[唯一状态投影](../reports/native-period-status.json)、[AGENTS](../AGENTS.md) 与 [Round13第46节](research-efficiency-round13-requirements.md#46-2026-10-31-暂停交接与最新执行规则)。NAS中央账本及不可变回执是权威；旧README历史数字不作为当前进度。
