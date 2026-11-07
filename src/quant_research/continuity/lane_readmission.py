@@ -89,6 +89,22 @@ def _missing_reference(error):
     return None
 
 
+def _byte_identical_source(ledger, ref, workspace):
+    """CAS by SHA, or the main checkout's byte-identical copy of a file from a removed worktree of this repository."""
+    from ..core.experiment import EvidenceError
+    try:
+        return Path(ledger.store.resolve(ref['sha256'])), 'cas'
+    except EvidenceError:
+        pass
+    parts = Path(ref['path']).parts
+    for index, part in enumerate(parts[:-1]):
+        if part.lower().startswith('quant-research'):
+            copy = Path(workspace).joinpath(*parts[index+1:])
+            if copy.is_file() and file_hash(copy) == ref['sha256']:
+                return copy, 'main-checkout'
+    require(False, 'no byte-identical source for a missing file', path=ref['path'], sha256=ref['sha256'])
+
+
 def restore_pinned(ledger, *, spec_ref, output, limit=64):
     """Put back files a frozen provider reads by absolute path, byte for byte from CAS (EP-7).
 
@@ -121,11 +137,13 @@ def restore_pinned(ledger, *, spec_ref, output, limit=64):
             require(ref is not None, 'a missing file has no SHA-bound reference to restore', path=str(error.filename))
             target = Path(ref['path'])
             require(not target.exists(), 'restore target already exists', path=str(target))
+            source, origin = _byte_identical_source(ledger, ref, workspace)
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ledger.store.resolve(ref['sha256']), target)
+            shutil.copyfile(source, target)
             require(file_hash(target) == ref['sha256'] and ('bytes' not in ref or target.stat().st_size == ref['bytes']),
                     'restored file differs from its reference', path=str(target))
-            restored.append({'path': str(target), 'sha256': ref['sha256'], 'bytes': target.stat().st_size})
+            restored.append({'path': str(target), 'sha256': ref['sha256'], 'bytes': target.stat().st_size,
+                             'source': origin, 'source_path': str(source)})
             write_json(output/'restored-files.json', {'lane': state['lane'], 'files': restored})
     else:
         require(False, 'restore limit reached', restored=len(restored))
