@@ -76,7 +76,7 @@ def relocate_history(card, relocations):
 
 def stage_profile(root):
     stages, nested, results = collections.defaultdict(float), collections.defaultdict(float), collections.Counter()
-    for events in Path(root).rglob('events-*.jsonl'):
+    for events in Path(root).rglob('events*.jsonl'):  # events.jsonl without a task context
         rows = [json.loads(line) for line in events.read_text(encoding='utf-8').splitlines() if line.strip()]
         start = {row['span_id']: row for row in rows if row.get('phase') == 'started'}
         for row in rows:
@@ -89,21 +89,45 @@ def stage_profile(root):
     return {'top_level': dict(stages), 'nested': dict(nested), 'account_results': dict(results)}
 
 
-def compare_accounts(cache, production):
-    compared, mismatched = 0, []
+def _signature(identity):
+    return json.dumps([identity.get(key) for key in ('targets', 'cost', 'delay', 'withdrawal', 'decision_dates',
+                                                    'account_window', 'initial_cash')], sort_keys=True)
+
+
+def compare_accounts(cache, production_roots):
+    """Match each new account to the production account of the same targets, costs and window.
+
+    Account addresses differ by design (the v41 packet hash and the research-only
+    implementation check enter the identity), so tables are compared through the
+    existing representative comparison, which maps only verified account addresses.
+    """
+    from quant_research.continuity.representative import compare_account_tables
+    production = {}
+    for root in production_roots:
+        for manifest_path in sorted((Path(root)/'accounts').glob('*/manifest.json')):
+            production.setdefault(_signature(read_json(manifest_path)['identity']), (root, manifest_path.parent.name))
+    exact, mismatched, unmatched, fields = 0, [], [], collections.Counter()
     for manifest_path in sorted((Path(cache)/'accounts').glob('*/manifest.json')):
-        aid = manifest_path.parent.name
-        identity = read_json(manifest_path)['identity']
+        aid, identity = manifest_path.parent.name, read_json(manifest_path)['identity']
+        match = production.get(_signature(identity))
+        if match is None:
+            unmatched.append(aid)
+            continue
+        root, pid = match
+        original_identity = read_json(Path(root)/'accounts'/pid/'manifest.json')['identity']
+        for key in set(identity) | set(original_identity):
+            if identity.get(key) != original_identity.get(key):
+                fields[key] += 1
         books, _ = RunStore(cache).load_account(aid, identity, required=True)
-        original, _ = RunStore(production).load_account(aid, identity, required=True)
+        original, _ = RunStore(root).load_account(pid, original_identity, required=True)
         try:
-            assert set(books) == set(original)
-            for name in books:
-                pd.testing.assert_frame_equal(books[name], original[name], check_exact=True)
-            compared += 1
-        except AssertionError as error:
-            mismatched.append({'account_id': aid, 'error': str(error)[:300]})
-    return {'accounts': compared + len(mismatched), 'exact': compared, 'mismatched': mismatched}
+            compare_account_tables(books, original, account_id=aid, identity=identity,
+                                   reference_id=pid, reference_identity=original_identity)
+            exact += 1
+        except (AssertionError, ValueError) as error:
+            mismatched.append({'account_id': aid, 'production_id': pid, 'error': str(error)[:300]})
+    return {'accounts': exact+len(mismatched)+len(unmatched), 'exact': exact, 'mismatched': mismatched,
+            'unmatched': unmatched, 'identity_fields_differing': dict(fields)}
 
 
 def run(protocol_path, package, label, profile):
@@ -141,8 +165,10 @@ def run(protocol_path, package, label, profile):
             assert not hasattr(prepared['adapter'], 'context'), 'engineering run must not carry a research context'
             observation = source_observation(prepared)
             t1 = time.perf_counter()
+            # The research task sets the descriptive comparison protocol; pass it as the task would.
             run_campaign(prepared['adapter'], root/row['item']/row['cohort'], feasibility={row['item']: card},
-                         account_cache=str(cache), engineering_fixture=True)
+                         account_cache=str(cache), comparison_protocol='descriptive_comparison_v1',
+                         engineering_fixture=True)
             t2 = time.perf_counter()
             if profiler: profiler.disable()
             rows.append({'item': row['item'], 'cohort': row['cohort'], 'prepare_seconds': t1-t0, 'campaign_seconds': t2-t1,
@@ -155,7 +181,8 @@ def run(protocol_path, package, label, profile):
               'history_relocations': relocations,
               'cohorts': rows, 'stages': stage_profile(root), 'measurement': measured,
               'old_tools_executions': len(guard.rejected),
-              'exactness': compare_accounts(cache, protocol['production_account_cache']),
+              'exactness': compare_accounts(cache, [Path(plan['output_root'])/row['item']/row['cohort']/'_accounts'
+                                                    for row in work['cohorts']]),
               'finished_at': datetime.now(timezone.utc).isoformat()}
     if profiler:
         profiler.dump_stats(root/'profile.pstats')
