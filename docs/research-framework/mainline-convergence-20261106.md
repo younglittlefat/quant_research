@@ -188,3 +188,24 @@ B 的返工来自参数名（2）、就绪卡枚举与 bytes（5）、两次代�
 逐文件映射、SHA/bytes 和旧指针内容见 `D:\cleanup\signal-worktree-cleanup-20261106\cleanup-plan.json`。中央任务记录和 NAS 归档回执仍写着原工作树路径（timing_path、session 路径、归档来源路径），这些是历史出处，不改写；同样的字节可在上表的新位置和 NAS 结案归档中找到。
 
 分支 `codex/signal-cohort-requirements` 保留在 `5f34c9c43`，已全部包含于 main。已合入 main 的 `codex/terra-signal-adoption` 工作树和空的上级目录 `C:\Users\zijunliu\.codex\worktrees\signal-cohort-requirements` 不在本次清理范围内。
+
+## 8 B3 同负载对照（进行中）
+
+2026-11-07 按用户要求开始。工程根 `\FNOSacktesting_archive\quant_research	ests3-execution-20261107`，入口 [execution_b3.py](../../tests/engineering/execution_b3.py)。每次运行在新目录、空工程账户缓存中，对 FSTA11 冻结请求重做 batch-run 的 prepare、来源观察和 run_campaign；不写中央、不写生产缓存，逐账户按目标、成本、窗口与生产 campaign 账户配对，用 `compare_account_tables` 比账表。
+
+前四次在任何账户写入前或首个 cohort 后被既有门拒绝，原因与修正逐一留在根目录 `W1-A*-failure.json`：冻结 provider 的研究专用发布门（改为声明 `engineering_fixture` 目的）；派发时 provider 早于周期编号修复（改用 v41 的同规格 provider）；就绪卡引用已删除工作树的 plan.md（仅在 SHA 相同时改指 main 副本）；研究任务传入的描述性比较协议（按任务同样传入）。
+
+协议 v5（提交 b5f98dfa1）下的 W1 基线：FSTA11-02 × continuous、cash_start_2024，冷缓存，30 个账户全部新算。
+
+| 项 | 实测 |
+| --- | ---: |
+| 整体墙钟 | 1301.2 秒 |
+| 父进程 CPU | 1235.8 秒（单进程，CPU 受限） |
+| 峰值进程树 RSS | 1.309 GiB |
+| prepare（含来源观察） | continuous 54.2 秒，2024 44.7 秒 |
+| campaign | continuous 1009.2 秒，2024 191.6 秒 |
+| 账户回放与审计 | 1147.1 秒，占整体 88.2% |
+| 写入、回读、缓存发布、查找 | 11.1、8.8、17.4、0.7 秒 |
+| 与生产账表 | 30/30 exact；身份仅 packet 哈希（30）与研究专用实施检查字段（10）不同 |
+
+不计入：研究专用的发布校验与中央交付登记。关键路径是单进程逐账户回放与完整审计，NAS 读写不是瓶颈。正式 A 基线用 W8（同一候选 × 8 cohort），尚未运行；B 方案与配对对照待定。
