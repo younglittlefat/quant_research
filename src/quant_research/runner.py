@@ -1,7 +1,7 @@
 from __future__ import annotations
 from pathlib import Path
 from datetime import datetime,timezone
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import hashlib,json,time
 import numpy as np
 import pandas as pd
@@ -193,14 +193,64 @@ def compute_accounts_parallel(adapter, pending, workers):
     return results
 
 
+class _AccountVerification:
+    """Ordered background readback and shared-cache publish of saved accounts (EP-4).
+
+    The write and its manifest stay synchronous. The durable readback check and the
+    shared-cache publish of each newly computed account run in submission order on one
+    thread while the next account is computed. The campaign waits for all of them before
+    it compares or delivers anything, an account is looked up again only after its own
+    work finished, and the first failure stops the campaign as before.
+    """
+
+    def __init__(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='qr-account-verify')
+        self._pending = {}
+
+    def submit(self, account_id, work):
+        import contextvars
+        self._raise_finished()
+        self._pending[account_id] = self._pool.submit(contextvars.copy_context().run, work)
+
+    def _raise_finished(self):
+        for key, future in list(self._pending.items()):
+            if future.done():
+                del self._pending[key]
+                future.result()
+
+    def wait(self, account_id=None):
+        keys = list(self._pending) if account_id is None else [account_id]
+        for key in keys:
+            future = self._pending.pop(key, None)
+            if future is not None:
+                future.result()
+
+    def close(self, *, raise_errors=True):
+        try:
+            for key in list(self._pending):
+                future = self._pending.pop(key)
+                try:
+                    future.result()
+                except BaseException:
+                    if raise_errors:
+                        raise
+        finally:
+            self._pool.shutdown(wait=True)
+
+
 def execute_account(adapter, cache, events, account_id, identity, targets, details, *, cost, delay,
-                    withdrawal, shared_cache=None, execution_recovery=None, precomputed=None):
+                    withdrawal, shared_cache=None, execution_recovery=None, precomputed=None,
+                    verification=None):
     """Audit complete books, durably verify them, then retain only daily evaluation data.
 
     ``precomputed`` carries books and audit replayed in a parallel account process
     from these exact inputs; lookup, write, readback, publish and the reference
-    are unchanged.
+    are unchanged. With ``verification`` the readback check and publish of a newly
+    computed account run in its ordered background queue (EP-4).
     """
+    if verification is not None:
+        verification.wait(account_id)
     if canonical_hash(identity) != account_id:
         raise EvidenceError('identity','account address differs from request')
     requested=account_identity(adapter,targets,details,cost=cost,delay=delay,withdrawal=withdrawal,
@@ -246,21 +296,30 @@ def execute_account(adapter, cache, events, account_id, identity, targets, detai
     if loaded is None:
         with events.timed('account_write',account_id=account_id):
             manifest=cache.save_account(account_id,tables,identity,audit)
-        with events.timed('account_readback',account_id=account_id):
-            readback,_=cache.load_account(account_id,identity,required=True)
-            persisted={name:frame for name,frame in tables.items() if isinstance(frame,pd.DataFrame)}
-            if set(readback)!=set(persisted):
-                raise EvidenceError('persistence','account readback table set differs')
-            for name,frame in readback.items():
-                # Parquet may restore an entirely schema-less 0x0 table with
-                # an empty object Index instead of RangeIndex. There are no
-                # column labels or cells in that case; all other schema and
-                # value checks remain exact, including named zero-row tables.
-                empty_schema=frame.shape==persisted[name].shape==(0,0)
-                pd.testing.assert_frame_equal(frame,persisted[name],check_exact=True,
-                                               check_column_type=False if empty_schema else 'equiv')
-            del readback,frame
-    if shared is not None and origin!='shared':
+
+        def verify_and_publish():
+            with events.timed('account_readback',account_id=account_id):
+                readback,_=cache.load_account(account_id,identity,required=True)
+                persisted={name:frame for name,frame in tables.items() if isinstance(frame,pd.DataFrame)}
+                if set(readback)!=set(persisted):
+                    raise EvidenceError('persistence','account readback table set differs')
+                for name,frame in readback.items():
+                    # Parquet may restore an entirely schema-less 0x0 table with
+                    # an empty object Index instead of RangeIndex. There are no
+                    # column labels or cells in that case; all other schema and
+                    # value checks remain exact, including named zero-row tables.
+                    empty_schema=frame.shape==persisted[name].shape==(0,0)
+                    pd.testing.assert_frame_equal(frame,persisted[name],check_exact=True,
+                                                   check_column_type=False if empty_schema else 'equiv')
+                del readback,frame
+            if shared is not None:
+                with events.timed('account_cache_publish',account_id=account_id):
+                    shared.copy_account_from(cache,account_id,identity)
+        if verification is None:
+            verify_and_publish()
+        else:
+            verification.submit(account_id, verify_and_publish)
+    elif shared is not None and origin!='shared':
         with events.timed('account_cache_publish',account_id=account_id):
             shared.copy_account_from(cache,account_id,identity)
     reference={'account_id':account_id,'identity':identity,'audit':audit,
@@ -312,9 +371,11 @@ def run_campaign(adapter, root, **options):
     try:
         from .continuity.provider_pool import _engineering_offline
         from .adapters.storage import event_streams
-        # Event journals stay open for this campaign only; each event is flushed at once (EP-4).
-        with _engineering_offline() if engineering_fixture else nullcontext(), event_streams():
-            return _run_campaign(adapter, root, _validated=validated, **options)
+        # Event journals stay open for this campaign only; each event is flushed at once, and
+        # newly saved accounts are verified and published in order in the background (EP-4).
+        with _engineering_offline() if engineering_fixture else nullcontext(), event_streams(), \
+                _verification_scope(options.get('execution_recovery_ref') is None) as verification:
+            return _run_campaign(adapter, root, _validated=validated, _verification=verification, **options)
     except BaseException as exc:
         error = type(exc).__name__+': '+str(exc)
         raise
@@ -349,7 +410,22 @@ def run_campaign(adapter, root, **options):
                         status='blocked',result_ref=reference(item_root/name))
 
 
-def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,feasibility=None,_validated=None,comparison_protocol=None,_ledger=None,_historical_admission=None,execution_recovery_ref=None,account_workers=None):
+@contextmanager
+def _verification_scope(enabled):
+    if not enabled:
+        yield None
+        return
+    verification = _AccountVerification()
+    completed = False
+    try:
+        yield verification
+        completed = True
+    finally:
+        # Always let queued checks finish; their failure is raised unless another already is.
+        verification.close(raise_errors=completed)
+
+
+def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,feasibility=None,_validated=None,comparison_protocol=None,_ledger=None,_historical_admission=None,execution_recovery_ref=None,account_workers=None,_verification=None):
     if account_workers is not None and not isinstance(account_workers, AccountWorkers):
         raise EvidenceError('execution', 'account workers must be started by the caller before the campaign')
     if account_workers is not None and execution_recovery_ref is not None:
@@ -601,7 +677,7 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                 else:
                     accounts[role],refs[role]=execute_account(adapter,cache,store,account_id,identity,targets,target_details,
                         cost=cost,delay=delay,withdrawal=withdrawal,shared_cache=account_cache,
-                        precomputed=precomputed.pop(account_id, None),
+                        precomputed=precomputed.pop(account_id, None), verification=_verification,
                         **({'execution_recovery':recovery} if recovery is not None else {}))
                 if delivery_spec:
                     _validate_campaign_account(cache, refs[role], accounts[role], delivery_spec)
@@ -618,8 +694,11 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                     base_daily[role], base_refs[role] = pooled[0][role], pooled[1][role]
                 else:
                     base_daily[role], base_refs[role] = execute_account(p['adapter'],cache,store,row['account_id'],row['identity'],
-                        p['targets'],p['details'],cost=job['cost'],delay=job['delay'],withdrawal=job['withdrawal'],shared_cache=account_cache)
+                        p['targets'],p['details'],cost=job['cost'],delay=job['delay'],withdrawal=job['withdrawal'],shared_cache=account_cache,
+                        verification=_verification)
                 _validate_campaign_account(cache, base_refs[role], base_daily[role], delivery_spec)
+        if _verification is not None:
+            _verification.wait()  # every saved account is verified and published before any comparison
         comparison=paired_metrics(daily(accounts['candidate']),daily(accounts['control']))
         cost_comparison=paired_metrics(daily(accounts['candidate_cost']),daily(accounts['control_cost']))
         delay_comparison=paired_metrics(daily(accounts['candidate_delay']),daily(accounts['control_delay']))

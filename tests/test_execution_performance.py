@@ -447,6 +447,69 @@ def test_concurrent_account_tables_commit_only_with_the_manifest(tmp_path, monke
         store.load_account('one', {'identity': 1}, required=True)
 
 
+def _tiny_job(index=0):
+    import parallel_accounts_fixture as fixture
+    from quant_research import runner
+    from quant_research.core.experiment import canonical_hash
+    adapter = fixture.TinyAdapter()
+    targets = pd.DataFrame({'formation_date': pd.to_datetime(['2024-01-01']*2), 'ts_code': ['A', 'B'],
+                            'target_weight': [0.5, 0.5]})
+    details = {'receipt': pd.DataFrame({'formation_date': pd.to_datetime(['2024-01-01']), 'source_qualified': [2]}),
+               'decisions': [pd.Timestamp('2024-01-01')]}
+    identity = runner.account_identity(adapter, targets, details, cost=1.+index, delay=1, withdrawal=False,
+                                       computation_files={'lanes/fixture.py': 'f'*64})
+    return adapter, canonical_hash(identity), identity, targets, details, dict(cost=1.+index, delay=1, withdrawal=False)
+
+
+def test_background_verification_keeps_books_reference_and_publish(tmp_path):
+    """EP-4: readback and publish run in order in the background, before any result is used."""
+    from quant_research import runner
+    from quant_research.adapters.storage import RunStore, event_streams
+    adapter, account_id, identity, targets, details, arguments = _tiny_job()
+    serial = runner.execute_account(adapter, RunStore(tmp_path/'serial'), RunStore(tmp_path/'e1'), account_id, identity,
+                                    targets, details, **arguments, shared_cache=str(tmp_path/'shared1'))
+    queue = runner._AccountVerification()
+    with event_streams():
+        queued = runner.execute_account(adapter, RunStore(tmp_path/'queued'), RunStore(tmp_path/'e2'), account_id, identity,
+                                        targets, details, **arguments, shared_cache=str(tmp_path/'shared2'),
+                                        verification=queue)
+        # A second job for the same account waits for its own check, then reads the saved book.
+        again = runner.execute_account(adapter, RunStore(tmp_path/'queued'), RunStore(tmp_path/'e2'), account_id, identity,
+                                       targets, details, **arguments, shared_cache=str(tmp_path/'shared2'),
+                                       verification=queue)
+        queue.close()
+    assert queued[1] == serial[1] and again[1]['cache_origin'] == 'run'
+    pd.testing.assert_frame_equal(queued[0]['daily_equity'], serial[0]['daily_equity'], check_exact=True)
+    assert (tmp_path/'shared2'/'accounts'/account_id/'manifest.json').is_file()
+    stages = [json.loads(x).get('stage') for x in (tmp_path/'e2'/'events.jsonl').read_text(encoding='utf-8').splitlines()]
+    assert {'account_readback', 'account_cache_publish'} <= set(stages)
+
+
+def test_background_readback_failure_stops_the_campaign(tmp_path, monkeypatch):
+    from quant_research import runner
+    from quant_research.adapters.storage import RunStore
+    from quant_research.core.experiment import EvidenceError
+    adapter, account_id, identity, targets, details, arguments = _tiny_job(1)
+    original = RunStore.load_account
+    def corrupt(self, name, identity=None, *, required=False):
+        loaded = original(self, name, identity, required=required)
+        if loaded is not None and required:  # the readback after a write
+            tables, manifest = loaded
+            tables['daily_equity'] = tables['daily_equity'].assign(nav=tables['daily_equity'].nav+1e-9)
+        return loaded
+    monkeypatch.setattr(RunStore, 'load_account', corrupt)
+    queue = runner._AccountVerification()
+    runner.execute_account(adapter, RunStore(tmp_path/'run'), RunStore(tmp_path/'events'), account_id, identity,
+                           targets, details, **arguments, verification=queue)
+    with pytest.raises(AssertionError):
+        queue.wait()
+    queue.close()
+    with runner._verification_scope(True) as scoped:
+        scoped.submit('x', lambda: (_ for _ in ()).throw(EvidenceError('persistence', 'late failure')))
+        with pytest.raises(EvidenceError, match='late failure'):
+            scoped.wait()
+
+
 def test_event_journal_stays_open_only_inside_its_scope(tmp_path):
     """EP-4: every event is on disk immediately; the journal closes when the scope ends."""
     from quant_research.adapters.storage import RunStore, event_streams

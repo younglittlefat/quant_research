@@ -81,6 +81,7 @@ _timing_context = ContextVar('research_task', default={})
 _timing_parent = ContextVar('research_span', default=None)
 _snapshot_scope = ContextVar('verified_snapshot_scope', default=None)
 _event_streams = ContextVar('open_event_journals', default=None)
+_event_lock = __import__('threading').Lock()
 
 
 @contextmanager
@@ -365,11 +366,12 @@ class RunStore:
             else:
                 # Inside event_streams the journal stays open; each event is still written
                 # and flushed at once, in order (EP-4).
-                stream = streams.get(path)
-                if stream is None:
-                    stream = streams[path] = path.open("a", encoding="utf-8")
-                stream.write(line)
-                stream.flush()
+                with _event_lock:  # background verification spans write from a second thread
+                    stream = streams.get(path)
+                    if stream is None:
+                        stream = streams[path] = path.open("a", encoding="utf-8")
+                    stream.write(line)
+                    stream.flush()
         except OSError as exc:
             if streams is not None:
                 stale = streams.pop(path, None)
