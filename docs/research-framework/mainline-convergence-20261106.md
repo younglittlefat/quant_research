@@ -62,6 +62,8 @@ main 是分支的直接祖先，按 fast-forward 收敛，不改写分支历史�
 
 AER 的 3840 任务 `research-period-aer-20261006` 未被 continue；该任务同日随 3840 退役，见 3.2。FSTA v41 preflight 仍通过。定向回归 28 个文件 272 通过、1 失败；失败用例 `test_fire_pipeline_refresh.py` 把输出写到本地临时目录而代码只允许 NAS，在收敛前 main 上同样失败。
 
+2026-11-07 B3 与 EP 核心改动后，FSTA、AER 再次被预检拒绝。这次改由公共入口 `research lane-readmit` 重新准入：FSTA v42 用重放方法，AER v198 用缓存方法。之后不再为每个 lane 写一次性准入脚本，见[执行性能记录 6.5](execution-performance-20261107.md)。
+
 按 lane 计算金融身份（每个 lane 只哈希自己实际导入的文件）可以避免一个 lane 的核心改动让所有 lane 一起失效。这属于身份机制的金融核心变更，尚未实施，待用户决定。
 
 ### 3.2 3840 补录退役（2026-11-07）

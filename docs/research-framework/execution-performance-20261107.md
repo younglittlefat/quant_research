@@ -226,7 +226,7 @@ H2-serial 分段：
 | EP-A4 | 通过。性能门、不变量只算一次、热路径 AST 规则、控制字符检查和缓存副本测试均在固定环境中通过 |
 | EP-A5 | 单进程通过：峰值 1.28–1.31 GiB，不高于原 A（1.32 GiB），余量很小，后续改动须复测。两进程峰值 2.06–2.08 GiB，按用户已接受的 B8 双进程例外处理，在 4 GiB 预算内 |
 | EP-A6 | 通过（流程），发现 13 处文档不明确，已补进 5.1，见 6.4 |
-| EP-A7 | 未做。金融身份已变化，FSTA 下一轮按常规冻结 provider 并在中央重新准入后，才可用于正式研究；AER 同样需要重新准入 |
+| EP-A7 | 通过（2026-11-07，见 6.5）。FSTA v41→v42（replay），AER v197→v198（cached），两条 lane 的 CLI 预检均通过 |
 
 ### 6.4 EP-A6：独立 subagent 流程验证
 
@@ -271,6 +271,21 @@ H2-serial 分段：
 13. 它运行期间，Root 对 `tests/engineering/README.md` 做了一行文档修改。这项改动不在 `src`，不影响运行时身份，它如实报告了。
 
 第 1–12 项已在 5.1 的细则和本节中补写或说明，第 13 项属实，记录在此。
+
+### 6.5 EP-A7：重新准入
+
+用户 2026-11-07 指示："你重新准入吧"。这已是第三次因核心改动做 lane 重新准入：先是周期修复，再是 B3，然后是 EP。按"同类问题第二次出现即进入机制"的规则，改由公共入口 `research lane-readmit` 完成（902ad4973，修正提交 716207b98），用法见 [provider 入口](provider-entry.md)。
+
+证据根为 `\\FNOS\backtesting_archive\quant_research\maintenance\lane-readmission-20261107-ep`，内含授权原文、各 lane 的 spec、日志、gate、七步代表与结果。verify 和 revise 两步都已归档。
+
+| Lane | 方法 | 结果 | 依据 |
+| --- | --- | --- | --- |
+| FSTA | replay | v41→v42 | 按第 11 轮批输入重冻 Base provider。新 packet 与 v41 只在 `runtime`、`source_release` 两个字段不同，规格与环境绑定完全相同。Base 代表账户重放后与 v41 代表 6 表 exact，七步通过，重放 1 次，用时 23.3 秒 |
+| AER | cached | v197→v198 | 同一 mandate。代表账户的经济代码身份（aer、etf、执行政策、admission）不含任何改动文件，禁止重放；7 表与独立副本 exact，七步通过，用时 3.9 秒。按登记环境运行 |
+
+第一次 FSTA verify 尝试在任何工作之前因读取 `ledger.lane` 失败：中央 ledger 的属性名是 `central_lane`。已改为从 ledger 状态读取 lane，日志保留为 `verify-01.err.log`。EMN、趋势、FIRE 仍未准入，原因见收敛记录 3.1。
+
+同时修正了一个缺口：signal provider 的 `_scope` 原来只接受 `concurrency == 1`，使两进程 batch-run 无法经冻结 provider 使用；现在接受 1 或 2，与 provider_binding 和 B8 双进程例外一致。v42 的 packet 仍为 1，第 12 轮冻结时可以取 2。
 
 ## 7 失败与留史
 

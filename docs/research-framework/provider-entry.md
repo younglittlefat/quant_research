@@ -108,6 +108,17 @@ with session_scope(ledger):
 | `batch-freeze-template` | `run_id, input_ref, destination, batch_destination` | 从研究者草稿（Base编号、候选声明/定义/就绪卡、`scope.budget_basis`）及`batch-market`结果写`batch-configuration.json`和`freeze-input.json`：共用字段取自模板provider，输入引用取自组装快照并带bytes；候选缺定义字段或沿用模板的公式/假设即拒绝；产物须通过batch-freeze检查 |
 | `batch-representative-template` | `run_id, plan_ref, reference_run_id, destination, output, reason, authorization_ref`，可选`cohort, cost, delay` | 写batch-validate输入、Base请求、候选mandate及revise输入。参照账户自动定位：参照任务validation回执中须恰有一个账户同cohort、同本金且使用冻结市场中该Base定义的估值来源；否则列出各账户窗口及其来源对应的定义编号 |
 
+金融身份变化后，lane 的生效版本用 `research lane-readmit` 重新准入，不再写一次性脚本。
+
+- **两次调用。**
+  - 先 `{"mode":"verify","spec_ref":…,"authorization_ref":…,"output":新目录}`：做核验并归档，不改中央。
+  - 再 `{"mode":"revise","output":同一目录,"reason":…}`：复核门槛以来没有变化后 revise，并要求预检通过。
+- **spec**（`lane_readmission_spec_v1`）选两种方法之一：
+  - `cached`：适用于代表账户身份不依赖改动代码的 lane。给出 `request_ref, preparation_ref, role, tables`，可选 `preload`。禁止重放；同一 mandate。
+  - `replay`：给出 `freeze_plan_ref, base_request_ref, representative_ref`。按原批输入重冻 Base provider，packet 只允许 runtime、environment、release 与代码绑定不同；Base 账户重放后与上次代表逐表 exact；mandate 只换 Base provider 绑定。
+- **拒绝条件。** 有 lease 或待定试验、src 未提交、环境与生效版本不同、runtime 未变化，都会在任何工作之前拒绝。
+- **运行环境。** 须在该 lane 版本登记的环境下运行。例如 AER 使用 `PYTHONHASHSEED=20261020`、数值线程为 1，并把 `tools\research\all-lane-period-coverage-20261006` 加入 `PYTHONPATH`。
+
 每个`batch-*`在调用接口前先运行`quant_research_signal_runtime.batch_inputs`检查：参数名（如把`plan_ref`写成`ref`会给出正确名称）、引用是否指向该文件（把RunStore.freeze返回的内容哈希当文件sha256会单独指出）、bytes、冻结配置键及Base设置、就绪卡、具名函数、输出目录已存在、代表参照与请求cohort/本金、复盘六段与报告来源。全部问题一次列出，不加载数据面板、不派发账户、不写中央。派发前也可单独检查，引用用`ref`生成，缺bytes且SHA正确的旧引用用`resolve`补齐，替代手写哈希代码：
 
 ```powershell
