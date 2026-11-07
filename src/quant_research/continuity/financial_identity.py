@@ -45,6 +45,17 @@ regression and review of what each check guarantees are still adoption gates.
     return hashlib.sha256(payload).hexdigest()
 
 
+_CHECKS = {}
+
+
+def _checks(source, functions):
+    """check_contract is a pure function of the source bytes; recompute only for new bytes (EP-2)."""
+    key = hashlib.sha256(source).hexdigest(), tuple(functions)
+    if key not in _CHECKS:
+        _CHECKS[key] = check_contract(source, functions)
+    return _CHECKS[key]
+
+
 def financial_runtime(root=None):
     root = Path(root) if root is not None else Path(__file__).resolve().parents[1]
     inventory = json.loads((root/'continuity/financial_core_scope.json').read_bytes())
@@ -63,5 +74,5 @@ def financial_runtime(root=None):
         raise ValueError('financial38 must remain whole-file identities')
     result = {name: hashlib.sha256((root/name).read_bytes()).hexdigest() for name in sorted(whole)}
     for name, functions in sorted(mixed.items()):
-        result['checks:' + name] = check_contract((root/name).read_bytes(), functions)
+        result['checks:' + name] = _checks((root/name).read_bytes(), functions)
     return result

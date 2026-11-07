@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from collections import OrderedDict, defaultdict
+from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -14,7 +14,10 @@ from quant_research.markets.weight_integrity import (
     ExecutionIntegrityError,
     build_execution_contract,
     build_execution_integrity_summary,
+    clear_invariant_cache,
+    content_identity,
     frame_fingerprint,
+    invariant,
     position_coverage_index,
     reconcile_portfolio_accounting,
     reconcile_position_accounting,
@@ -24,26 +27,6 @@ from quant_research.markets.weight_integrity import (
     validate_target_weight_contract,
     validate_noncash_transfers,
 )
-
-# EP-2: a view that depends only on admitted inputs is derived once per process per exact
-# content (keyed by content fingerprints, never by object, name or path). Mutable results are
-# handed out as deep copies, so no account can change what the next account receives.
-_INVARIANTS: OrderedDict = OrderedDict()
-_INVARIANT_LIMIT = 16
-
-
-def clear_invariant_cache():
-    _INVARIANTS.clear()
-
-
-def _invariant(key, build):
-    if key in _INVARIANTS:
-        _INVARIANTS.move_to_end(key)
-        return _INVARIANTS[key]
-    value = _INVARIANTS[key] = build()
-    while len(_INVARIANTS) > _INVARIANT_LIMIT:
-        _INVARIANTS.popitem(last=False)
-    return value
 
 
 @dataclass(frozen=True)
@@ -227,9 +210,9 @@ def prepare_locked_valuation(prices, rights=(), raw_quotes=None, cash_rights=())
     if (not rights or not isinstance(raw_quotes, pd.DataFrame) or
             not {'trade_date', 'ts_code', 'open', 'close'} <= set(raw_quotes)):
         return _derive_locked_valuation(prices, rights, raw_quotes, cash_rights)
-    key = ('locked_valuation', PreparedWeightMarket.identity(prices), rights,
-           PreparedWeightMarket.identity(raw_quotes), cash_rights)
-    return _invariant(key, lambda: _derive_locked_valuation(prices, rights, raw_quotes, cash_rights)).copy(deep=True)
+    key = (content_identity(prices), rights, content_identity(raw_quotes), cash_rights)
+    return invariant('locked_valuation', key,
+                     lambda: _derive_locked_valuation(prices, rights, raw_quotes, cash_rights)).copy(deep=True)
 
 
 def _derive_locked_valuation(prices, rights, raw_quotes, cash_rights):
@@ -394,17 +377,34 @@ def audit_locked_valuation(result, prices, rights, raw_quotes, cash_rights):
 
 
 def locked_target_coverage(prices, targets, valuation, rights):
-    """Retain missing-source guard, but label blocked delisted requests explicitly."""
-    result=validate_target_execution_coverage(valuation if rights else prices,targets,required_fields=('open',))
+    """Retain missing-source guard, but label blocked delisted requests explicitly.
+
+    Coverage depends only on the quote view and the targets: checked once per exact content per
+    process (EP-2); each call receives its own copy of the audit rows."""
+    frame = valuation if rights else prices
+    checked = invariant('target_coverage', (content_identity(frame), content_identity(targets)),
+                        lambda: validate_target_execution_coverage(frame, targets, required_fields=('open',)))
+    rows = [dict(row) for row in checked['audit_rows']]
+    copies = {id(old): new for old, new in zip(checked['audit_rows'], rows)}
+    result = {**checked, 'audit_rows': rows, 'missing_rows': [copies[id(row)] for row in checked['missing_rows']]}
     if rights:
         result['locked_request_policy']='valuation_quote_for_sizing_only; explicitly_expired; never_execution_authorization'
         result['execution_forbidden_rights']=[e.__dict__ for e in rights]
     return result
 
 def prepare_share_exchange_prices(prices, share_exchanges=()):
-    """Independent old-code rights marks; never suspend incumbent new shares."""
+    """Independent old-code rights marks; never suspend incumbent new shares.
+
+    The view depends only on the prices and frozen events: derived once per exact content per
+    process and handed out as a deep copy (EP-2)."""
     if not share_exchanges:
         return prices
+    share_exchanges = tuple(share_exchanges)
+    return invariant('share_exchange_prices', (content_identity(prices), share_exchanges),
+                     lambda: _derive_share_exchange_prices(prices, share_exchanges)).copy(deep=True)
+
+
+def _derive_share_exchange_prices(prices, share_exchanges):
     out = prices.copy(deep=True)
     out.trade_date = pd.to_datetime(out.trade_date)
     # Adding a rights row must not turn absent flags on unrelated symbols into
@@ -881,6 +881,28 @@ def _quotes_for_rows(rows: pd.DataFrame) -> dict[str, ExecutionQuote]:
     return quotes
 
 
+class _SessionRows(Mapping):
+    """``{session: rows.set_index('ts_code')}`` over the trading days, each built on first use.
+
+    The rows of a session are those its groupby group holds, in the same order (EP-3)."""
+
+    def __init__(self, price):
+        self._price = price
+        self._positions = {pd.Timestamp(day): rows for day, rows in price.groupby('trade_date').indices.items()}
+        self._rows = {}
+
+    def __getitem__(self, day):
+        if day not in self._rows:
+            self._rows[day] = self._price.take(self._positions[day]).set_index('ts_code')
+        return self._rows[day]
+
+    def __iter__(self):
+        return iter(sorted(self._positions))
+
+    def __len__(self):
+        return len(self._positions)
+
+
 class PreparedWeightMarket:
     """Private source copy and reusable day lookups; never contains account state."""
 
@@ -889,8 +911,7 @@ class PreparedWeightMarket:
         self._price = prices.copy(deep=True)
         self._price['trade_date'] = pd.to_datetime(self._price['trade_date'])
         self.calendar = pd.DatetimeIndex(sorted(self._price.trade_date.unique()))
-        self._days = {pd.Timestamp(day): group.set_index('ts_code')
-                      for day, group in self._price.groupby('trade_date')}
+        self._days = _SessionRows(self._price)
         self._quotes = {}
         self._marks = {}
         self._coverage = {}
@@ -899,9 +920,7 @@ class PreparedWeightMarket:
 
     @staticmethod
     def identity(prices):
-        import hashlib
-        return hashlib.sha256(pd.util.hash_pandas_object(prices, index=True).values.tobytes()
-            + str(list(zip(prices.columns, prices.dtypes.astype(str)))).encode()).hexdigest()
+        return content_identity(prices)
 
     def check(self, prices):
         if self.identity(prices) != self.fingerprint:
@@ -925,7 +944,9 @@ class PreparedWeightMarket:
         if day not in self._provenance:
             rows = self._days[day]
             names = ('valuation_open_source_date', 'valuation_close_source_date', 'valuation_stale_days')
-            values = zip(*(rows[name].tolist() for name in names))
+            # Same values; a source date equal to the session shares one Timestamp object.
+            columns = [[day if value == day else value for value in rows[name].tolist()] for name in names[:2]]
+            values = zip(*columns, rows[names[2]].tolist())
             self._provenance[day] = MappingProxyType(
                 {symbol: dict(zip(names, row)) for symbol, row in zip(rows.index, values)})
         return self._provenance[day]
@@ -941,8 +962,7 @@ class PreparedWeightMarket:
 
 def _valuation_market(valuation):
     """The locked valuation view's session lookups, built once per exact view (EP-2)."""
-    return _invariant(('valuation_market', PreparedWeightMarket.identity(valuation)),
-                      lambda: PreparedWeightMarket(valuation))
+    return invariant('valuation_market', content_identity(valuation), lambda: PreparedWeightMarket(valuation))
 
 
 def simulate_weight_target_portfolio(

@@ -157,6 +157,27 @@ def test_repeated_accounts_reuse_invariant_views_and_stay_exact(monkeypatch):
     assert (again.close >= 0).all() and len(calls) == 1
 
 
+def test_content_keyed_results_are_copies_and_follow_content():
+    from test_weight_locked_old_mark import market as board_market, event as board_event
+    prices, event = board_market(), board_event()
+    first = wa.prepare_share_exchange_prices(prices, [event])
+    first.loc[:, 'close'] = -1.
+    again = wa.prepare_share_exchange_prices(prices, [event])
+    assert (again.close >= 0).all()
+    marks = wi.validate_share_exchange_marks(again, [event])
+    marks['status'] = 'tampered'
+    assert wi.validate_share_exchange_marks(again, [event])['status'] == 'passed'
+    again.loc[again.ts_code.eq('OLD') & again.trade_date.eq(pd.Timestamp('2025-05-27')), 'close'] = 0.
+    with pytest.raises(wi.ExecutionIntegrityError, match='SHARE_EXCHANGE_MARK_AUDIT'):
+        wi.validate_share_exchange_marks(again, [event])  # changed content is checked afresh
+    synthetic_prices, targets, _ = synthetic(4, rights=False)
+    one = wa.locked_target_coverage(synthetic_prices, targets, synthetic_prices, ())
+    one['audit_rows'][0]['covered'] = 'tampered'
+    two = wa.locked_target_coverage(synthetic_prices, targets, synthetic_prices, ())
+    assert two['audit_rows'][0]['covered'] is True and two == wi.validate_target_execution_coverage(
+        synthetic_prices, targets, required_fields=('open',))
+
+
 def test_locked_valuation_view_matches_reference():
     prices, _, extra = synthetic(5, rights=True)
     ref = reference().account

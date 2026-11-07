@@ -7,6 +7,7 @@ import json
 import math
 import numpy as np
 
+from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
 
 from dataclasses import dataclass
@@ -14,6 +15,35 @@ from dataclasses import dataclass
 from typing import Any
 
 import pandas as pd
+
+# EP-2: a result that depends only on admitted inputs is derived once per process per exact
+# content (keyed by content fingerprints, never by object, name or path). Mutable results are
+# handed out as copies, so no account can change what the next account receives. Each kind
+# keeps only its few most recent entries.
+_INVARIANTS: dict[str, OrderedDict] = {}
+_INVARIANT_LIMITS = {'locked_valuation': 2, 'valuation_market': 2, 'share_exchange_prices': 2,
+                     'share_exchange_marks': 4, 'target_coverage': 24}
+
+
+def content_identity(frame: pd.DataFrame) -> str:
+    """Values, index, column names and dtypes of one frame."""
+    return hashlib.sha256(pd.util.hash_pandas_object(frame, index=True).values.tobytes()
+        + str(list(zip(frame.columns, frame.dtypes.astype(str)))).encode()).hexdigest()
+
+
+def clear_invariant_cache() -> None:
+    _INVARIANTS.clear()
+
+
+def invariant(kind: str, key: Any, build):
+    cache = _INVARIANTS.setdefault(kind, OrderedDict())
+    if key in cache:
+        cache.move_to_end(key)
+        return cache[key]
+    value = cache[key] = build()
+    while len(cache) > _INVARIANT_LIMITS[kind]:
+        cache.popitem(last=False)
+    return value
 
 EXECUTION_CONTRACT_SCHEMA_VERSION = "execution_contract.v1"
 
@@ -617,7 +647,20 @@ def reconcile_position_accounting(
 
 
 def validate_share_exchange_marks(prices: pd.DataFrame, events) -> dict[str, Any]:
-    """Independently check source-bound locked marks and release-unit mapping."""
+    """Independently check source-bound locked marks and release-unit mapping.
+
+    The result depends only on the price view and the frozen events, so a process checks each
+    exact content once (EP-2); every account still receives the check's own result."""
+    events = tuple(events)
+    try:
+        key = (content_identity(prices), events)
+        hash(key)
+    except TypeError:  # unhashable event records: check directly
+        return _validate_share_exchange_marks(prices, events)
+    return dict(invariant('share_exchange_marks', key, lambda: _validate_share_exchange_marks(prices, events)))
+
+
+def _validate_share_exchange_marks(prices: pd.DataFrame, events) -> dict[str, Any]:
     _require_columns(prices, ('trade_date', 'ts_code', 'open', 'close', 'is_suspended', 'is_delisted'), frame_name='exchange_prices')
     dates = pd.to_datetime(prices.trade_date)
     calendar = pd.DatetimeIndex(sorted(dates.unique()))
