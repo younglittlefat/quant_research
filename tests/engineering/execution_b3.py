@@ -174,7 +174,24 @@ def compare_accounts(cache, production_roots):
             'unmatched': unmatched, 'identity_fields_differing': dict(fields)}
 
 
+_TIMING_MUTEX = []
+
+
+def exclusive_timing():
+    """EP-7: one timing run per machine. A named mutex the OS releases when this process ends."""
+    if sys.platform != 'win32' or _TIMING_MUTEX:
+        return
+    import ctypes
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateMutexW.restype = ctypes.c_void_p
+    handle = kernel.CreateMutexW(None, True, 'Local\\quant-research-b3-timing')
+    if not handle or ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        raise SystemExit('another B3 timing run is active on this machine; run timings one at a time')
+    _TIMING_MUTEX.append(handle)
+
+
 def run(protocol_path, package, label, profile, account_workers=1):
+    exclusive_timing()
     try:
         from quant_research.adapters import placement
         placed = placement.apply()  # EP-1: both arms of a comparison run on the same core type
