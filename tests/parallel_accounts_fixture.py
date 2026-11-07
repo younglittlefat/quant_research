@@ -24,3 +24,17 @@ class TinyAdapter:
 def init(initial_cash):
     from quant_research import runner
     runner._ACCOUNT_WORKER['adapter'] = TinyAdapter(initial_cash)
+
+
+def init_weight(request, csv_path):
+    """Rebuild the campaign fixture's native weight adapter in a worker process."""
+    from quant_research import runner
+    from test_campaign_delivery import NativeCampaignWeight
+    frame = pd.read_csv(csv_path, index_col=0, parse_dates=True)
+    runner._ACCOUNT_WORKER['adapter'] = NativeCampaignWeight(request, frame)
+
+
+def init_adapter(adapter):
+    """Use an exact copy of the parent's prepared adapter, as the public prepare call yields."""
+    from quant_research import runner
+    runner._ACCOUNT_WORKER['adapter'] = adapter

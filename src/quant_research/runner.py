@@ -117,7 +117,12 @@ class AccountWorkers:
         self.ready = self.pool.submit(_account_worker_ready)  # spawns the worker now
 
     def check(self):
-        outcome = self.ready.result()
+        from concurrent.futures.process import BrokenProcessPool
+        try:
+            outcome = self.ready.result()
+        except BrokenProcessPool as exc:
+            raise EvidenceError('execution', 'account worker process could not start; run the entry as a module or script file',
+                                error=str(exc))
         if isinstance(outcome, dict):
             raise EvidenceError('execution', 'parallel account worker failed', error=outcome['error'])
         return outcome
@@ -158,7 +163,12 @@ def compute_accounts_parallel(adapter, pending, workers):
                 done, _ = wait(list(running), timeout=0 if queue else None, return_when=FIRST_COMPLETED)
                 for future in done:
                     job_id = running.pop(future)
-                    outcome = future.result()
+                    from concurrent.futures.process import BrokenProcessPool
+                    try:
+                        outcome = future.result()
+                    except BrokenProcessPool as exc:
+                        raise EvidenceError('execution', 'account worker process terminated',
+                                            account_id=job_id, error=str(exc))
                     if isinstance(outcome, dict):
                         raise EvidenceError('execution', 'parallel account worker failed',
                                             account_id=job_id, error=outcome['error'])
@@ -167,6 +177,17 @@ def compute_accounts_parallel(adapter, pending, workers):
     except BaseException:
         workers.close()
         raise
+    # One cohort replays one market panel. The parent replays at least one account
+    # itself, so every account's recorded panel fingerprints must agree across processes.
+    panels = {}
+    for account_id, (tables, audit, seconds, pid) in results.items():
+        contract = (audit.get('engine_integrity') or {}).get('execution_contract') or {}
+        key = (contract.get('execution_panel_fingerprint'), contract.get('valuation_panel_fingerprint'))
+        if any(key):
+            panels.setdefault(key, set()).add(pid)
+    if len(panels) > 1:
+        raise EvidenceError('execution', 'parallel account processes replayed different market panels',
+                            panels=[[list(key), sorted(pids)] for key, pids in panels.items()])
     return results
 
 

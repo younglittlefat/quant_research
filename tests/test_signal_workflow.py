@@ -3,6 +3,8 @@ from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from contextlib import nullcontext
+import json
+import os
 
 import pytest
 
@@ -278,3 +280,103 @@ def test_public_batch_resumes_native_accounts_and_delivery(tmp_path, monkeypatch
     monkeypatch.setattr(workflow, 'prepare', lambda *a, **k: pytest.fail('completed batch prepared'))
     assert workflow.run_batch(ledger, plan_ref=reference(store.root/'batch.json'))['dispatched_cohorts'] == 0
     assert session.load_session(ledger)[0] == before
+
+
+def _batch_case(tmp_path, monkeypatch, concurrency, worker='same'):
+    """The public batch fixture above, with a frozen account process count.
+
+    ``worker='same'`` gives the worker an exact copy of the parent's adapter, as
+    the public prepare call does over frozen inputs; ``'csv'`` rebuilds it from the
+    price file, whose panel differs in the last bits.
+    """
+    import parallel_accounts_fixture as fixture
+    import quant_research.runner as runner
+    from quant_research_signal_runtime import observation, release
+    from test_campaign_delivery import campaign_case
+
+    ledger, adapter, _ = campaign_case(tmp_path, monkeypatch, kind='weight')
+    mandate = deepcopy(ledger.mandate(ledger.status()['state']))
+    provider = mandate['benchmarks'][mandate['target']]
+    provider['dependency_modules'] = {}
+    window = {'start': str(adapter.calendar[0].date()), 'end': str(adapter.calendar[-1].date())}
+    store = RunStore(tmp_path/'batch-input')
+    store.freeze('packet.json', {'cohorts': {'continuous': window},
+                                'specifications': [{'definition': adapter.specs[0].to_dict()}],
+                                'scope': {'process_tree_rss_bytes': 4*2**30, 'concurrency': concurrency}})
+    provider['config']['packet_ref'] = reference(store.root/'packet.json')
+    ledger.revise({'mandate': mandate, 'reason': 'Public batch engineering fixture',
+                   'authorization_ref': session.reference(tmp_path/'prices.csv')})
+    store.freeze('provider.json', provider)
+    store.freeze('feasibility.json', {
+        'classification': 'variant', 'parent_mechanism': 'synthetic native fixture',
+        'history_refs': [session.reference(tmp_path/'prices.csv')],
+        'source_status': 'available', 'coverage': 'Complete deterministic fixture calendar',
+        'publication_frequency': 'Synthetic five-session formations', 'effective_events': 16,
+        'vintage_status': 'verified', 'question': 'Parallel accounts keep the serial books',
+        'decision': 'proceed_historical', 'reason': 'Engineering-only deterministic data',
+        'next_step': 'Compare serial and parallel account books'})
+    period_ref = reference(store.root/'packet.json')
+    store.freeze('batch.json', {'run_id': 'campaign-round', 'period_plan_ref': period_ref,
+                               'item_ids': ['C0'], 'provider_ref': reference(store.root/'provider.json'),
+                               'output_root': str(tmp_path/'batch-output'), 'account_cache': str(tmp_path/'account-cache'),
+                               'source_release': {'fixture': 'tested separately with actual Git'},
+                               'feasibility_refs': {'C0': reference(store.root/'feasibility.json')}})
+
+    def current_task(*args):
+        body, _, _ = session.load_session(ledger)
+        return {**body, 'period_plan_ref': period_ref}
+    adapter.context = {'purpose': 'engineering_fixture'}
+    request = {'lane': mandate['lane'], 'execution': mandate['execution'], 'workspace': str(tmp_path),
+               'data_refs': provider['reference_refs']}
+    monkeypatch.setattr(workflow, 'task', current_task)
+    monkeypatch.setattr(workflow, 'period_windows', lambda *a: ({}, {'continuous': window}))
+    monkeypatch.setattr(workflow, 'prepare', lambda *a, **k: {'adapter': adapter})
+    monkeypatch.setattr(workflow, 'source_observation', lambda *a: {'full_history_distinct_nonconstant_source_formations': 16})
+    worker_init = ((fixture.init_adapter, (adapter,)) if worker == 'same' else
+                   (fixture.init_weight, (request, str(tmp_path/'prices.csv'))))
+    monkeypatch.setattr(workflow, 'AccountWorkers', lambda count, spec: runner.AccountWorkers(
+        count, initializer=worker_init[0], initargs=worker_init[1]))
+    monkeypatch.setattr(session, 'guard_campaign', lambda *a, **k: current_task())
+    monkeypatch.setattr('quant_research.continuity.central_ledger.MySQLResearchLedger', lambda *a, **k: ledger)
+    monkeypatch.setattr(release, 'verify_release', lambda *a, **k: {'fixture': 'Git tests cover provenance'})
+    monkeypatch.setattr(release, 'runtime_paths', lambda *a: set())
+    monkeypatch.setattr(observation.Guard, 'install', lambda self: None)
+    return ledger, reference(store.root/'batch.json'), current_task
+
+
+def _books(tmp_path):
+    return {path.parent.name: path.read_bytes() for path in (tmp_path/'account-cache'/'accounts').glob('*/manifest.json')}
+
+
+def test_public_batch_with_two_account_processes_keeps_the_serial_books(tmp_path, monkeypatch):
+    ledger, plan_ref, _ = _batch_case(tmp_path/'serial', monkeypatch, 1)
+    assert workflow.run_batch(ledger, plan_ref=plan_ref)['status'] == 'completed'
+    serial = _books(tmp_path/'serial')
+    ledger, plan_ref, current_task = _batch_case(tmp_path/'parallel', monkeypatch, 2)
+    assert workflow.run_batch(ledger, plan_ref=plan_ref)['status'] == 'completed'
+    parallel = _books(tmp_path/'parallel')
+    assert serial and set(parallel) == set(serial) and parallel == serial
+    body = current_task()
+    assert len(body['comparisons']) == 1 and any(row['status'] == 'completed' for row in body['deliveries'])
+    events = [json.loads(line) for path in (tmp_path/'parallel'/'batch-output').rglob('events*.jsonl')
+              for line in path.read_text(encoding='utf-8').splitlines()]
+    workers = {row['worker_pid'] for row in events if row.get('phase') == 'account_parallel_replay_and_audit'}
+    assert workers and any(pid != os.getpid() for pid in workers)
+
+
+def test_dry_run_stops_at_the_dispatch_barrier_after_the_worker_prepares(tmp_path, monkeypatch):
+    ledger, plan_ref, current_task = _batch_case(tmp_path, monkeypatch, 2)
+    before = session.load_session(ledger)[0]
+    monkeypatch.setattr(workflow, 'prepare', lambda *a, **k: pytest.fail('dry run prepared in the parent'))
+    result = workflow.run_batch(ledger, plan_ref=plan_ref, dry_run=True)
+    assert result['status'] == 'dry_run_ready' and result['pending_cohorts'] == [['C0', 'continuous']]
+    assert result['account_processes'] == 2 and result['worker_ready_pid'] not in (None, os.getpid())
+    assert (result['accounts_computed'], result['central_writes']) == (0, 0)
+    assert session.load_session(ledger)[0] == before and not (tmp_path/'account-cache').exists()
+
+
+def test_a_worker_with_another_market_panel_is_stopped(tmp_path, monkeypatch):
+    ledger, plan_ref, current_task = _batch_case(tmp_path, monkeypatch, 2, worker='csv')
+    with pytest.raises(ValueError, match='different market panels'):
+        workflow.run_batch(ledger, plan_ref=plan_ref)
+    assert not (tmp_path/'account-cache').exists() or not any((tmp_path/'account-cache'/'accounts').iterdir())

@@ -392,8 +392,13 @@ def representative_template(ledger, *, run_id, plan_ref, reference_run_id, desti
             'reference_validation_ref': reference_body['validation_ref'], 'item_id': item, 'window': window}
 
 
-def run_batch(ledger, *, plan_ref, item_ids=None):
-    """Continue registered native campaigns and preserve their success records."""
+def run_batch(ledger, *, plan_ref, item_ids=None, dry_run=False):
+    """Continue registered native campaigns and preserve their success records.
+
+    ``dry_run`` runs every check up to the dispatch barrier through the actual
+    entry, including the frozen release and, with two account processes, the
+    worker's own preparation; it computes no account and writes nothing central.
+    """
     from quant_research_signal_runtime.release import verify_release, runtime_paths
     from quant_research_signal_runtime.observation import Guard, observe_process
     import uuid
@@ -432,6 +437,9 @@ def run_batch(ledger, *, plan_ref, item_ids=None):
                     'registered campaign delivery differs from saved result')
             continue
         require(body['status'] == 'active', 'closed task lacks its campaign delivery')
+        if dry_run:
+            registered += 1  # would register; a dry run writes nothing central
+            continue
         verify_release(plan['source_release'], ledger.workspace, required_paths=runtime_paths(ledger.workspace),
                        entry_file=getattr(sys.modules.get('__main__'), '__file__', ''))
         original_plan = read_json(verify_ref(spec['plan_ref'], ledger.workspace))
@@ -442,12 +450,36 @@ def run_batch(ledger, *, plan_ref, item_ids=None):
         registered += 1
     if not pending:
         return {'run_id': body['run_id'], 'status': 'completed', 'dispatched_cohorts': 0,
-                'registered_cohorts': registered}
+                ('cohorts_to_register' if dry_run else 'registered_cohorts'): registered}
     require(body['status'] == 'active', 'closed task has incomplete batch accounts')
     state = ledger.status()['state']
     ledger._preflight(state)
     mandate = ledger.mandate(state)
     require(mandate['benchmarks'][mandate['target']] == provider, 'batch provider differs from true Base')
+
+    def cohort_request(item, cohort):
+        candidate = deepcopy(provider)
+        candidate['config'].update(item_id=item, role='candidate', cohort=cohort)
+        candidate['config'].pop('match_experiment', None)
+        request = {'lane': LANE, 'window': windows[cohort], 'execution': mandate['execution'],
+                   'constraints': mandate['constraints'], 'mandate': mandate, 'runtime': runtime_identity(),
+                   'experiment': definitions[item], 'implementation_checks': True,
+                   'require_dependency_modules': True}
+        return candidate, request
+
+    processes = packet['scope'].get('concurrency', 1)
+    if dry_run:
+        entry = getattr(sys.modules.get('__main__'), '__file__', '')
+        verified = verify_release(plan['source_release'], ledger.workspace,
+                                  required_paths=runtime_paths(ledger.workspace), entry_file=entry)
+        worker_pid = None
+        if processes > 1:
+            candidate, request = cohort_request(*pending[0])
+            with AccountWorkers(processes, [candidate, request, str(ledger.workspace), 'candidate']) as workers:
+                worker_pid = workers.check()  # the worker prepared under its own entry and release check
+        return {'run_id': body['run_id'], 'status': 'dry_run_ready', 'pending_cohorts': [list(key) for key in pending],
+                'cohorts_to_register': registered, 'account_processes': processes, 'worker_ready_pid': worker_pid,
+                'entry_file': entry, 'release': verified, 'accounts_computed': 0, 'central_writes': 0}
     guard = Guard(provider)
     guard.install()
     observation_path = Path(plan['output_root'])/'observations'/(uuid.uuid4().hex+'.json')
@@ -457,13 +489,7 @@ def run_batch(ledger, *, plan_ref, item_ids=None):
                            entry_file=getattr(sys.modules.get('__main__'), '__file__', ''))
             spec = matrix[item, cohort]
             root = Path(spec['plan_ref']['path']).parent.parent if spec else Path(plan['output_root'])/item/cohort
-            candidate = deepcopy(provider)
-            candidate['config'].update(item_id=item, role='candidate', cohort=cohort)
-            candidate['config'].pop('match_experiment', None)
-            request = {'lane': LANE, 'window': windows[cohort], 'execution': mandate['execution'],
-                       'constraints': mandate['constraints'], 'mandate': mandate, 'runtime': runtime_identity(),
-                       'experiment': definitions[item], 'implementation_checks': True,
-                       'require_dependency_modules': True}
+            candidate, request = cohort_request(item, cohort)
             card = read_json(verify_ref(plan['feasibility_refs'][item], ledger.workspace))
             store = RunStore(root)
             store.freeze('request.json', {'provider': candidate, 'request': request})
@@ -473,7 +499,6 @@ def run_batch(ledger, *, plan_ref, item_ids=None):
             # Independent accounts of one cohort replay in the frozen number of processes; the
             # worker starts first and prepares while this process does. Central delivery stays
             # serial in this process. Recovery keeps its serial path.
-            processes = packet['scope'].get('concurrency', 1)
             workers = None if recovery or processes <= 1 else AccountWorkers(
                 processes, [candidate, request, str(ledger.workspace), 'candidate'])
             try:
