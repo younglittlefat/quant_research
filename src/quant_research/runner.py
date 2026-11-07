@@ -92,21 +92,60 @@ def _account_worker_replay(job):
         return {'error': type(exc).__name__+': '+str(exc)}
 
 
-def compute_accounts_parallel(adapter, pending, *, count, initializer, initargs):
-    """Replay independent accounts in ``count`` processes: the parent and ``count-1`` workers.
+def _account_worker_ready():
+    import os
+    return {'error': _ACCOUNT_WORKER['error']} if 'error' in _ACCOUNT_WORKER else os.getpid()
 
-    Workers take jobs from the front, the parent from the back, so the workers'
-    own preparation overlaps with the parent's first replays. Each account stays
-    isolated; nothing is written here and any failure stops the whole set.
+
+class AccountWorkers:
+    """Account worker processes started by the caller before its campaign.
+
+    Starting them first lets each worker prepare its own adapter while the parent
+    prepares, under the caller's storage access; the campaign then only sends
+    replay jobs. Limited to one worker plus the parent process.
+    """
+    def __init__(self, count, spec=None, *, initializer=None, initargs=None):
+        from concurrent.futures import ProcessPoolExecutor
+        import multiprocessing
+        if type(count) is not int or count != 2:
+            raise EvidenceError('execution', 'parallel accounts use exactly the parent and one worker process')
+        if (spec is None) == (initializer is None):
+            raise EvidenceError('execution', 'account workers need the public prepare request')
+        self.count = count
+        self.pool = ProcessPoolExecutor(max_workers=count-1, mp_context=multiprocessing.get_context('spawn'),
+            initializer=initializer or _account_worker_init, initargs=initargs or (tuple(spec),))
+        self.ready = self.pool.submit(_account_worker_ready)  # spawns the worker now
+
+    def check(self):
+        outcome = self.ready.result()
+        if isinstance(outcome, dict):
+            raise EvidenceError('execution', 'parallel account worker failed', error=outcome['error'])
+        return outcome
+
+    def close(self):
+        self.pool.shutdown(wait=True, cancel_futures=True)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def compute_accounts_parallel(adapter, pending, workers):
+    """Replay independent accounts in the parent and the started worker.
+
+    The worker takes jobs from the front, the parent from the back. Each account
+    stays isolated; nothing is written here and any failure stops the whole set.
     """
     from collections import deque
-    from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
-    import multiprocessing, os
-    if type(count) is not int or count < 2:
-        raise EvidenceError('execution', 'parallel accounts need at least two processes')
+    from concurrent.futures import FIRST_COMPLETED, wait
+    import os
+    if not isinstance(workers, AccountWorkers):
+        raise EvidenceError('execution', 'parallel accounts need started account workers')
+    count, pool = workers.count, workers.pool
+    workers.check()
     queue, results, running = deque(pending), {}, {}
-    pool = ProcessPoolExecutor(max_workers=count-1, mp_context=multiprocessing.get_context('spawn'),
-                               initializer=initializer, initargs=initargs)
     try:
         while queue or running:
             while queue and len(running) < count-1:
@@ -126,9 +165,8 @@ def compute_accounts_parallel(adapter, pending, *, count, initializer, initargs)
                     account_id, tables, audit, seconds, pid = outcome
                     results[account_id] = (tables, audit, seconds, pid)
     except BaseException:
-        pool.shutdown(wait=True, cancel_futures=True)
+        workers.close()
         raise
-    pool.shutdown(wait=True)
     return results
 
 
@@ -287,10 +325,9 @@ def run_campaign(adapter, root, **options):
 
 
 def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,feasibility=None,_validated=None,comparison_protocol=None,_ledger=None,_historical_admission=None,execution_recovery_ref=None,account_workers=None):
-    if account_workers is not None and (set(account_workers) != {'count', 'prepare'} or
-            type(account_workers['count']) is not int or account_workers['count'] < 1):
-        raise EvidenceError('execution', 'account workers need an integer count and the public prepare request')
-    if account_workers is not None and execution_recovery_ref is not None and account_workers['count'] > 1:
+    if account_workers is not None and not isinstance(account_workers, AccountWorkers):
+        raise EvidenceError('execution', 'account workers must be started by the caller before the campaign')
+    if account_workers is not None and execution_recovery_ref is not None:
         raise EvidenceError('execution', 'account recovery keeps its original serial path')
     store=RunStore(Path(root)/adapter.lane)
     jobs=getattr(adapter,'account_jobs',None)
@@ -511,7 +548,7 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             pooled = campaign_accounts(task, _ledger.mandate(pool_state), _ledger.workspace,
                 delivery_spec['comparison_id'], native_work, cache, item_dir, account_cache=account_cache)
         precomputed = {}
-        if account_workers is not None and account_workers['count'] > 1:
+        if account_workers is not None:
             if pooled is not None:
                 raise EvidenceError('execution', 'a bound provider pool already schedules these accounts')
             pending, seen = [], set()
@@ -527,9 +564,8 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                                 'cost': cost, 'delay': delay, 'withdrawal': withdrawal})
             if len(pending) > 1:
                 with store.timed('parallel_accounts', item=experiment.item_id, accounts=len(pending),
-                                 processes=account_workers['count']):
-                    precomputed = compute_accounts_parallel(adapter, pending, count=account_workers['count'],
-                        initializer=_account_worker_init, initargs=(tuple(account_workers['prepare']),))
+                                 processes=account_workers.count):
+                    precomputed = compute_accounts_parallel(adapter, pending, account_workers)
         for role,target_key,cost,delay,withdrawal in jobs:
             targets,target_details=target_sets[target_key]
             identity=native_inventory[role]['identity']

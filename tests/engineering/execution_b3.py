@@ -26,7 +26,7 @@ import pandas as pd
 from quant_research.adapters.storage import RunStore, file_hash, read_json, write_json
 from quant_research.continuity.contracts import environment_identity, runtime_identity, verify_ref
 from quant_research.continuity.execution import prepare
-from quant_research.runner import run_campaign
+from quant_research.runner import AccountWorkers, run_campaign
 from quant_research_signal_runtime.observation import Guard, observe_process
 from quant_research_signal_runtime.reporting import source_observation
 
@@ -204,16 +204,21 @@ def run(protocol_path, package, label, profile, account_workers=1):
                 {k: v for k, v in frozen['provider']['config'].items() if k != 'packet_ref'}, 'candidate config differs from dispatch'
             if profiler: profiler.enable()
             t0 = time.perf_counter()
-            prepared = prepare(candidate, request, Path.cwd(), role='candidate')
-            assert not hasattr(prepared['adapter'], 'context'), 'engineering run must not carry a research context'
-            observation = source_observation(prepared)
-            t1 = time.perf_counter()
-            # The research task sets the descriptive comparison protocol; pass it as the task would.
-            parallel = {} if account_workers <= 1 else {'account_workers': {
-                'count': account_workers, 'prepare': [candidate, request, str(Path.cwd()), 'candidate']}}
-            run_campaign(prepared['adapter'], root/row['item']/row['cohort'], feasibility={row['item']: card},
-                         account_cache=str(cache), comparison_protocol='descriptive_comparison_v1',
-                         engineering_fixture=True, **parallel)
+            # As batch-run: the worker starts first and prepares while this process does.
+            workers = None if account_workers <= 1 else AccountWorkers(
+                account_workers, [candidate, request, str(Path.cwd()), 'candidate'])
+            try:
+                prepared = prepare(candidate, request, Path.cwd(), role='candidate')
+                assert not hasattr(prepared['adapter'], 'context'), 'engineering run must not carry a research context'
+                observation = source_observation(prepared)
+                t1 = time.perf_counter()
+                # The research task sets the descriptive comparison protocol; pass it as the task would.
+                run_campaign(prepared['adapter'], root/row['item']/row['cohort'], feasibility={row['item']: card},
+                             account_cache=str(cache), comparison_protocol='descriptive_comparison_v1',
+                             engineering_fixture=True, **({'account_workers': workers} if workers else {}))
+            finally:
+                if workers is not None:
+                    workers.close()
             t2 = time.perf_counter()
             if profiler: profiler.disable()
             rows.append({'item': row['item'], 'cohort': row['cohort'], 'prepare_seconds': t1-t0, 'campaign_seconds': t2-t1,

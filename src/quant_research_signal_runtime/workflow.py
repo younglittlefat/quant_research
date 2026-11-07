@@ -10,7 +10,7 @@ from quant_research.continuity import session
 from quant_research.continuity.contracts import require, runtime_identity, verify_ref
 from quant_research.continuity.execution import prepare
 from quant_research.continuity.period_coverage import cohorts, load_plan
-from quant_research.runner import run_campaign
+from quant_research.runner import AccountWorkers, run_campaign
 from quant_research_signal_runtime.provider import LANE, reference
 from quant_research_signal_runtime.reporting import review_facts, source_observation
 
@@ -467,24 +467,29 @@ def run_batch(ledger, *, plan_ref, item_ids=None):
             card = read_json(verify_ref(plan['feasibility_refs'][item], ledger.workspace))
             store = RunStore(root)
             store.freeze('request.json', {'provider': candidate, 'request': request})
-            prepared = prepare(candidate, request, ledger.workspace, role='candidate')
-            observation = source_observation(prepared)
-            events = observation['full_history_distinct_nonconstant_source_formations']
-            require(card.get('effective_events') in (None, events), 'declared source observation count differs')
-            card = {**card, 'effective_events': events}
-            # Preparation times vary across retries. Keep each probe as separate evidence.
-            store.freeze('probe-'+uuid.uuid4().hex+'.json', observation)
-            store.freeze('feasibility.json', card)
             original_plan = read_json(verify_ref(spec['plan_ref'], ledger.workspace)) if spec else {}
             recovery = original_plan.get('execution_recovery_ref')
             recovery_options = {'execution_recovery_ref': recovery} if recovery else {}
-            # Independent accounts of one cohort replay in the frozen number of processes;
-            # central delivery stays serial in this process. Recovery keeps its serial path.
+            # Independent accounts of one cohort replay in the frozen number of processes; the
+            # worker starts first and prepares while this process does. Central delivery stays
+            # serial in this process. Recovery keeps its serial path.
             processes = packet['scope'].get('concurrency', 1)
-            parallel = {} if recovery or processes <= 1 else {'account_workers': {
-                'count': processes, 'prepare': [candidate, request, str(ledger.workspace), 'candidate']}}
-            run_campaign(prepared['adapter'], root, feasibility={item: card},
-                         account_cache=plan['account_cache'], **recovery_options, **parallel)
+            workers = None if recovery or processes <= 1 else AccountWorkers(
+                processes, [candidate, request, str(ledger.workspace), 'candidate'])
+            try:
+                prepared = prepare(candidate, request, ledger.workspace, role='candidate')
+                observation = source_observation(prepared)
+                events = observation['full_history_distinct_nonconstant_source_formations']
+                require(card.get('effective_events') in (None, events), 'declared source observation count differs')
+                card = {**card, 'effective_events': events}
+                # Preparation times vary across retries. Keep each probe as separate evidence.
+                store.freeze('probe-'+uuid.uuid4().hex+'.json', observation)
+                store.freeze('feasibility.json', card)
+                run_campaign(prepared['adapter'], root, feasibility={item: card}, account_cache=plan['account_cache'],
+                             **recovery_options, **({'account_workers': workers} if workers else {}))
+            finally:
+                if workers is not None:
+                    workers.close()
             require(not measured['observation_errors'] and
                     measured['peak_process_tree_rss_bytes'] <= packet['scope']['process_tree_rss_bytes'],
                     'batch process tree exceeded frozen resource budget')

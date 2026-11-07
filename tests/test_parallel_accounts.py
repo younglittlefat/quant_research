@@ -29,7 +29,8 @@ def _jobs(adapter, count=4):
 def test_parallel_replay_matches_the_serial_books_and_uses_a_worker():
     adapter = fixture.TinyAdapter()
     jobs = _jobs(adapter)
-    results = runner.compute_accounts_parallel(adapter, jobs, count=2, initializer=fixture.init, initargs=(100.0,))
+    with runner.AccountWorkers(2, initializer=fixture.init, initargs=(100.0,)) as workers:
+        results = runner.compute_accounts_parallel(adapter, jobs, workers)
     assert set(results) == {job['account_id'] for job in jobs}
     pids = {pid for *_, pid in results.values()}
     assert any(pid != os.getpid() for pid in pids), 'the first job always goes to the worker'
@@ -43,11 +44,12 @@ def test_parallel_replay_matches_the_serial_books_and_uses_a_worker():
 def test_a_worker_with_other_inputs_stops_the_whole_set():
     adapter = fixture.TinyAdapter()
     with pytest.raises(EvidenceError, match='parallel account worker inputs differ'):
-        runner.compute_accounts_parallel(adapter, _jobs(adapter, 3), count=2, initializer=fixture.init,
-                                         initargs=(200.0,))
-    with pytest.raises(EvidenceError, match='at least two processes'):
-        runner.compute_accounts_parallel(adapter, _jobs(adapter, 2), count=1, initializer=fixture.init,
-                                         initargs=(100.0,))
+        with runner.AccountWorkers(2, initializer=fixture.init, initargs=(200.0,)) as workers:
+            runner.compute_accounts_parallel(adapter, _jobs(adapter, 3), workers)
+    with pytest.raises(EvidenceError, match='parent and one worker'):
+        runner.AccountWorkers(3, initializer=fixture.init, initargs=(100.0,))
+    with pytest.raises(EvidenceError, match='started account workers'):
+        runner.compute_accounts_parallel(adapter, _jobs(adapter, 2), {'count': 2})
 
 
 def test_precomputed_books_keep_the_serial_write_readback_and_reference(tmp_path):
@@ -69,15 +71,16 @@ def test_precomputed_books_keep_the_serial_write_readback_and_reference(tmp_path
 
 
 def test_campaign_rejects_unclear_or_recovery_parallel_options(tmp_path):
-    with pytest.raises(EvidenceError, match='integer count'):
-        runner._run_campaign(fixture.TinyAdapter(), tmp_path, account_workers={'count': '2', 'prepare': []})
-    with pytest.raises(EvidenceError, match='original serial path'):
-        runner._run_campaign(fixture.TinyAdapter(), tmp_path, execution_recovery_ref={'path': 'x', 'sha256': 'y'},
-                             account_workers={'count': 2, 'prepare': []})
+    with pytest.raises(EvidenceError, match='started by the caller'):
+        runner._run_campaign(fixture.TinyAdapter(), tmp_path, account_workers={'count': 2, 'prepare': []})
+    with runner.AccountWorkers(2, initializer=fixture.init, initargs=(100.0,)) as workers:
+        with pytest.raises(EvidenceError, match='original serial path'):
+            runner._run_campaign(fixture.TinyAdapter(), tmp_path, execution_recovery_ref={'path': 'x', 'sha256': 'y'},
+                                 account_workers=workers)
 
 
 def test_a_worker_that_cannot_prepare_reports_why():
     adapter = fixture.TinyAdapter()
     with pytest.raises(EvidenceError, match='worker preparation failed'):
-        runner.compute_accounts_parallel(adapter, _jobs(adapter, 3), count=2, initializer=runner._account_worker_init,
-                                         initargs=(({'entrypoint': {}}, {}, '.', 'candidate'),))
+        with runner.AccountWorkers(2, ({'entrypoint': {}}, {}, '.', 'candidate')) as workers:
+            runner.compute_accounts_parallel(adapter, _jobs(adapter, 3), workers)
