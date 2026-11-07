@@ -83,13 +83,30 @@ def _restore_account(store, manifest_ref, account_id, root):
 def _missing_reference(error):
     """The ``{path, sha256}`` reference whose file was missing, from the frames that were reading it."""
     missing = str(Path(error.filename)).lower()
+
+    def search(value, depth):
+        if isinstance(value, dict):
+            if isinstance(value.get('path'), str) and isinstance(value.get('sha256'), str) and \
+                    str(Path(value['path'])).lower() == missing:
+                return value
+            items = value.values()
+        elif isinstance(value, (list, tuple)):
+            items = value
+        else:
+            return None
+        if depth:
+            for item in items:
+                found = search(item, depth-1)
+                if found is not None:
+                    return found
+        return None
+
     trace = error.__traceback__
     while trace is not None:
         for value in trace.tb_frame.f_locals.values():
-            for candidate in (value if isinstance(value, (list, tuple)) else [value]):
-                if isinstance(candidate, dict) and isinstance(candidate.get('path'), str) and \
-                        isinstance(candidate.get('sha256'), str) and str(Path(candidate['path'])).lower() == missing:
-                    return candidate
+            found = search(value, 4)
+            if found is not None:
+                return found
         trace = trace.tb_next
     return None
 

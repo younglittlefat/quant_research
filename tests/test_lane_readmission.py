@@ -100,6 +100,12 @@ def test_missing_reference_is_read_from_the_failing_frame(tmp_path):
         checked(reference)
     except FileNotFoundError as error:
         assert readmission._missing_reference(error) == reference
+    def bind(protocol):  # the reference sits inside another structure, as in frozen trend code
+        return open(protocol['signal_ref']['path'], 'rb')
+    try:
+        bind({'signal_ref': reference, 'other': [1, 2]})
+    except FileNotFoundError as error:
+        assert readmission._missing_reference(error) == reference
     try:
         open(tmp_path/'other.json', 'rb')
     except FileNotFoundError as error:
