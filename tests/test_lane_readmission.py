@@ -81,6 +81,31 @@ def test_only_the_target_base_binding_may_change(tmp_path, committed, monkeypatc
     assert not (tmp_path/'out'/'candidate-mandate.json').exists()
 
 
+def test_environment_transition_only_adds_the_missing_process_field():
+    current = environment_identity()
+    older = {k: v for k, v in current.items() if k != 'process'}
+    spec = {'environment_transition': 'process_field_added'}
+    assert readmission._environment_ok(spec, older, current)
+    assert not readmission._environment_ok({}, older, current)
+    assert not readmission._environment_ok(spec, {**older, 'python': 'other'}, current)
+    assert not readmission._environment_ok(spec, current, {**current, 'process': {'python_hash_seed': 'x'}})
+
+
+def test_missing_reference_is_read_from_the_failing_frame(tmp_path):
+    reference = {'path': str(tmp_path/'gone'/'fixed-inputs.json'), 'sha256': 'a'*64, 'bytes': 3}
+
+    def checked(r):
+        return open(r['path'], 'rb')
+    try:
+        checked(reference)
+    except FileNotFoundError as error:
+        assert readmission._missing_reference(error) == reference
+    try:
+        open(tmp_path/'other.json', 'rb')
+    except FileNotFoundError as error:
+        assert readmission._missing_reference(error) is None
+
+
 def test_provider_scope_runs_one_or_two_account_processes():
     from quant_research_signal_runtime.provider import _scope
     base = {'rule': 'signal_limited_adoption_v1', 'lane': LANE, 'capability': 'weights',

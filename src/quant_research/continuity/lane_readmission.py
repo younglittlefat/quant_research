@@ -54,6 +54,86 @@ def runtime_delta(old_runtime, runtime):
     return sorted(k for k in set(old_runtime) | set(runtime) if old_runtime.get(k) != runtime.get(k))
 
 
+def _environment_ok(spec, recorded, environment):
+    """The recorded environment, or one recorded before the ``process`` field existed (explicit in the spec)."""
+    if spec.get('environment_transition') == 'process_field_added':
+        return recorded.get('process') is None and \
+            {k: v for k, v in recorded.items() if k != 'process'} == {k: v for k, v in environment.items() if k != 'process'}
+    return recorded == environment
+
+
+def _restore_account(store, manifest_ref, account_id, root):
+    """Copy one saved account from CAS by its manifest SHA; every table SHA is checked when it is loaded."""
+    import shutil
+    target = Path(root)/'accounts'/account_id
+    require(not target.exists(), 'restored account directory already exists')
+    target.mkdir(parents=True)
+    shutil.copyfile(store.resolve(manifest_ref['sha256']), target/'manifest.json')
+    require(file_hash(target/'manifest.json') == manifest_ref['sha256'], 'restored manifest differs')
+    for table in read_json(target/'manifest.json')['tables'].values():
+        shutil.copyfile(store.resolve(table['sha256']), target/table['file'])
+    return str(Path(root))
+
+
+def _missing_reference(error):
+    """The ``{path, sha256}`` reference whose file was missing, from the frames that were reading it."""
+    missing = str(Path(error.filename)).lower()
+    trace = error.__traceback__
+    while trace is not None:
+        for value in trace.tb_frame.f_locals.values():
+            for candidate in (value if isinstance(value, (list, tuple)) else [value]):
+                if isinstance(candidate, dict) and isinstance(candidate.get('path'), str) and \
+                        isinstance(candidate.get('sha256'), str) and str(Path(candidate['path'])).lower() == missing:
+                    return candidate
+        trace = trace.tb_next
+    return None
+
+
+def restore_pinned(ledger, *, spec_ref, output, limit=64):
+    """Put back files a frozen provider reads by absolute path, byte for byte from CAS (EP-7).
+
+    Prepares the saved representative with replay forbidden; on each missing file, the reference
+    the provider was checking (path and SHA) is restored at its original path and verified. Stops
+    at a missing file without a SHA-bound reference. Every restored file is recorded."""
+    import shutil
+    from .execution import prepare
+    workspace = Path(ledger.workspace)
+    spec = read_json(verify_ref(spec_ref, workspace))
+    status, state, old = _gate_state(ledger)
+    require(spec.get('schema') == SPEC and spec.get('lane') == state['lane'], 'unknown or foreign re-admission spec')
+    require(_environment_ok(spec, old['environment'], environment_identity()), 'run under the environment of the active version')
+    output = Path(output)
+    require(not output.exists(), 'use a new restore directory')
+    output.mkdir(parents=True)
+    if spec.get('preload'):
+        __import__(spec['preload'])
+    prep = read_json(verify_ref(spec['preparation_ref'], workspace))
+    provider = read_json(verify_ref(prep['provider_ref'], workspace))
+    request = {**read_json(verify_ref(spec['request_ref'], workspace)), 'runtime': runtime_identity()}
+    restored = []
+    for _ in range(limit):
+        try:
+            with Snapshot.reuse_scope():
+                prepared = prepare(provider, request, workspace, role=spec['role'])
+            break
+        except FileNotFoundError as error:
+            ref = _missing_reference(error)
+            require(ref is not None, 'a missing file has no SHA-bound reference to restore', path=str(error.filename))
+            target = Path(ref['path'])
+            require(not target.exists(), 'restore target already exists', path=str(target))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ledger.store.resolve(ref['sha256']), target)
+            require(file_hash(target) == ref['sha256'] and ('bytes' not in ref or target.stat().st_size == ref['bytes']),
+                    'restored file differs from its reference', path=str(target))
+            restored.append({'path': str(target), 'sha256': ref['sha256'], 'bytes': target.stat().st_size})
+            write_json(output/'restored-files.json', {'lane': state['lane'], 'files': restored})
+    else:
+        require(False, 'restore limit reached', restored=len(restored))
+    del prepared
+    write_json(output/'restored-files.json', {'lane': state['lane'], 'files': restored, 'prepare': 'passed'})
+    return {'lane': state['lane'], 'status': 'restored', 'files': len(restored), 'output': str(output)}
+
+
 def verify(ledger, *, spec_ref, output, authorization_ref):
     workspace = Path(ledger.workspace)
     spec = read_json(verify_ref(spec_ref, workspace))
@@ -64,7 +144,7 @@ def verify(ledger, *, spec_ref, output, authorization_ref):
     verify_ref(authorization_ref, workspace)
     require(_git(workspace, 'status', '--porcelain', '--', 'src') == '', 'commit src before re-admission')
     runtime, environment = runtime_identity(), environment_identity()
-    require(old['environment'] == environment, 'run under the environment recorded by the active version',
+    require(_environment_ok(spec, old['environment'], environment), 'run under the environment recorded by the active version',
             recorded=old['environment'])
     delta = runtime_delta(old['runtime'], runtime)
     require(delta, 'nothing to re-admit: the runtime identity is unchanged')
@@ -125,8 +205,17 @@ def _cached(ledger, spec, mandate, old, delta, output, workspace):
     require(all(code.get(name) == sha for name, sha in economic.items()) and not set(delta) & set(economic),
             'the saved account identity depends on changed code; use the replay method')
     account_id = prep['account_id']
-    reference_manifest = read_json(verify_ref(prep['reference_manifest_ref'], workspace))
     reference_id = prep.get('reference_account_id', account_id)
+    saved_root, reference_root = prep['current_saved_account_root'], prep['reference_root']
+    if spec.get('restore_accounts'):
+        # Both saved books sit in removed local folders: restore them from CAS by manifest SHA.
+        saved_root = _restore_account(ledger.store, prep['current_saved_account_manifest_ref'], account_id,
+                                      output/'restored'/'saved')
+        reference_root = _restore_account(ledger.store, prep['reference_manifest_ref'], reference_id,
+                                          output/'restored'/'reference')
+        reference_manifest = read_json(Path(reference_root)/'accounts'/reference_id/'manifest.json')
+    else:
+        reference_manifest = read_json(verify_ref(prep['reference_manifest_ref'], workspace))
     updated = {**deepcopy(request), 'runtime': runtime_identity()}
     write_json(output/'current-runtime-request.json', updated)
 
@@ -140,8 +229,8 @@ def _cached(ledger, spec, mandate, old, delta, output, workspace):
         identity = json_value(runner.account_identity(adapter, prepared['targets'], prepared['details'],
                                                       cost=1.0, delay=1, withdrawal=False))
         require(identity == expected and canonical_hash(identity) == account_id, 'saved representative identity changed')
-        books, manifest = RunStore(prep['current_saved_account_root']).load_account(account_id, identity, required=True)
-        independent, other = RunStore(prep['reference_root']).load_account(
+        books, manifest = RunStore(saved_root).load_account(account_id, identity, required=True)
+        independent, other = RunStore(reference_root).load_account(
             reference_id, reference_manifest['identity'], required=True)
         require(set(books) == set(independent) == set(adapter.account_tables) and len(books) == spec['tables'],
                 'saved representative table set differs')
@@ -150,7 +239,7 @@ def _cached(ledger, spec, mandate, old, delta, output, workspace):
         audit = adapter.audit(books, prepared['targets'], 1.0)
         require(audit['status'] == 'passed', 'saved representative audit failed')
         RunStore(output/'delivery'/'accounts').save_account(account_id, books, identity, audit)
-        receipt_ref = validate_delivery(lambda: prepared, root=output/'delivery', reference_root=prep['reference_root'],
+        receipt_ref = validate_delivery(lambda: prepared, root=output/'delivery', reference_root=reference_root,
             reference_account={'account_id': reference_id, 'identity': reference_manifest['identity'],
                                'manifest_sha256': prep['reference_manifest_ref']['sha256']},
             cost=1.0, delay=1, store=ledger.store,
@@ -237,7 +326,9 @@ def revise(ledger, *, output, reason):
 
 
 def dispatch(ledger, *, mode, output, spec_ref=None, authorization_ref=None, reason=None):
-    require(mode in ('verify', 'revise'), 'lane-readmit mode is verify or revise')
+    require(mode in ('restore', 'verify', 'revise'), 'lane-readmit mode is restore, verify or revise')
+    if mode == 'restore':
+        return restore_pinned(ledger, spec_ref=spec_ref, output=output)
     if mode == 'verify':
         return verify(ledger, spec_ref=spec_ref, output=output, authorization_ref=authorization_ref)
     require(isinstance(reason, str) and reason.strip(), 'revision needs a reason')
