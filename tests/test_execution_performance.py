@@ -185,6 +185,67 @@ def test_share_exchange_fixtures_match_reference():
             equal(new, old)
 
 
+def _outcome(call):
+    try:
+        return 'passed', json.dumps(call(), sort_keys=True, default=str)
+    except Exception as error:  # the same failure: type, message and context
+        return type(error).__name__, str(error), repr(getattr(error, 'args', ()))
+
+
+def test_locked_valuation_audit_matches_reference_on_tampered_books():
+    from copy import deepcopy
+    ref = reference().account
+    prices, targets, extra = synthetic(13, rights=True)
+    new_kw, old_kw = kwargs(wa, extra), kwargs(ref, extra)
+    daily, holdings, trades, integrity = wa.simulate_weight_target_portfolio(
+        prices, targets, cost_bps=20, declared_aum=1e8, return_integrity=True, **new_kw)
+    book = {'daily_equity': daily, 'holdings': holdings, 'trade_ledger': trades,
+            'segregated_cash_rights': integrity['segregated_cash_rights']}
+    cases = [book]
+    scaled = deepcopy(book)  # marks stay consistent, so only quantity conservation can fail
+    row = scaled['holdings'].index[scaled['holdings'].ts_code.ne(extra['codes'][0])][50]
+    scaled['holdings'].loc[row, ['shares', 'market_value']] *= 1.001
+    cases.append(scaled)
+    filled = deepcopy(book)
+    traded = filled['trade_ledger'].index[filled['trade_ledger'].fill_quantity.ne(0)][3]
+    filled['trade_ledger'].loc[traded, 'fill_quantity'] *= 1.5
+    cases.append(filled)
+    repeated = deepcopy(book)
+    repeated['holdings'] = pd.concat([repeated['holdings'], repeated['holdings'].iloc[[60]]], ignore_index=True)
+    cases.append(repeated)
+    outcomes = []
+    for case in cases:
+        new = _outcome(lambda: wa.audit_locked_valuation(case, prices, *new_kw.values()))
+        old = _outcome(lambda: ref.audit_locked_valuation(case, prices, *old_kw.values()))
+        assert new == old
+        outcomes.append(new[0])
+    assert outcomes[0] == 'passed' and outcomes[1:3] == ['ExecutionIntegrityError']*2 and outcomes[3] != 'passed'
+
+
+def test_shared_successor_audit_matches_reference_on_tampered_books():
+    from copy import deepcopy
+    from test_fsta_shared_successor import example
+    import quant_research.core.share_exchange_audit as successor
+    ref = reference().successor
+    account, book, _, _ = example()
+    cases = [book]
+    for field in ('position_adjustment', 'noncash_transfer_cny', 'shares'):
+        changed = deepcopy(book)
+        held = changed['holdings']
+        held.loc[held.trade_date.eq(pd.Timestamp('2026-10-29')) & held.ts_code.eq('NEW'), field] *= .5
+        cases.append(changed)
+    filled = deepcopy(book)
+    filled['trade_ledger'].loc[filled['trade_ledger'].fill_quantity.ne(0).idxmax(), 'fill_quantity'] *= 1.5
+    cases.append(filled)
+    outcomes = []
+    for case in cases:
+        new = _outcome(lambda: successor.audit_weight_shared_successor(case, account.prices, account.share_exchanges))
+        old = _outcome(lambda: ref.audit_weight_shared_successor(case, account.prices, account.share_exchanges))
+        assert new == old
+        outcomes.append(new[0])
+    assert outcomes[0] == 'passed' and all(o != 'passed' for o in outcomes[1:])
+
+
 def _ledgers():
     (daily, _, trades, _), *_ = both(3, rights=False)
     yield trades, daily.cash_weight
@@ -274,6 +335,7 @@ def test_account_kernel_is_at_least_three_times_faster_than_reference():
 HOT = {
     'src/quant_research/markets/weight_account.py': {'simulate_weight_target_portfolio', '_derive_locked_valuation',
                                                      'validate_one_shot_ledger', 'audit_locked_valuation'},
+    'src/quant_research/core/share_exchange_audit.py': {'audit_weight_shared_successor'},
     'src/quant_research/markets/weight_integrity.py': {'require_position_price_coverage', 'validate_target_execution_coverage'},
     'src/quant_research_signal_runtime/market.py': {'board_execution_marks'},
 }

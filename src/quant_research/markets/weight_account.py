@@ -309,6 +309,36 @@ def _derive_locked_valuation(prices, rights, raw_quotes, cash_rights):
     return out
 
 
+def _quantities_conserved(h, orders, calendar):
+    """Every held symbol: q - q.shift(fill 0) - signed fills - adjustment within 1e-8 on each session.
+
+    One session x symbol matrix per quantity replaces the per-symbol reindexing (EP-3); each
+    cell is the same symbol/session value, and a fill sum covers the same rows in the same
+    order. A repeated holding row keeps the original per-symbol path and its errors."""
+    if h.empty:
+        return True
+    if h.duplicated(['trade_date', 'ts_code']).any():
+        own_orders = dict(tuple(orders.groupby('ts_code', sort=False)))
+        no_orders = orders.iloc[:0]
+        for symbol,g in h.groupby('ts_code'):
+            q = g.set_index('trade_date').shares.reindex(calendar,fill_value=0.)
+            fills = own_orders.get(symbol, no_orders).groupby('trade_date').fill_quantity.sum().reindex(calendar,fill_value=0.)
+            adjustment = g.set_index('trade_date').position_adjustment.reindex(calendar,fill_value=0.) if 'position_adjustment' in g else 0.
+            if not (q-q.shift(fill_value=0.)-fills-adjustment).abs().le(1e-8).all():
+                return False
+        return True
+    held = h.dropna(subset=['ts_code']).set_index(['trade_date', 'ts_code'])
+    def matrix(values):
+        return values.unstack('ts_code', fill_value=0.).reindex(calendar, fill_value=0.)
+    q = matrix(held.shares)
+    if orders.empty:
+        fills = pd.DataFrame(0., index=q.index, columns=q.columns)
+    else:
+        fills = matrix(orders.groupby(['trade_date', 'ts_code']).fill_quantity.sum()).reindex(columns=q.columns, fill_value=0.)
+    adjustment = matrix(held.position_adjustment) if 'position_adjustment' in h else 0.
+    return bool((q-q.shift(fill_value=0.)-fills-adjustment).abs().le(1e-8).all().all())
+
+
 def audit_locked_valuation(result, prices, rights, raw_quotes, cash_rights):
     """Independent saved-table audit: recompute marks, record units, claims and no fills."""
     valuation = prepare_locked_valuation(prices, rights, raw_quotes, cash_rights)
@@ -325,18 +355,19 @@ def audit_locked_valuation(result, prices, rights, raw_quotes, cash_rights):
     try: pd.testing.assert_frame_equal(h[fields].reset_index(drop=True),expected_flags[fields].reset_index(drop=True),check_dtype=False)
     except AssertionError as exc: raise ExecutionIntegrityError('LOCKED_STALE_FLAG_AUDIT','saved mark provenance differs') from exc
     by_symbol = {e.old_symbol:e for e in rights}
+    order_days, held_days = pd.to_datetime(orders.trade_date), pd.to_datetime(h.trade_date)
     for e in rights:
-        invalid = orders.ts_code.isin([e.old_symbol,e.successor_symbol]) & pd.to_datetime(orders.trade_date).ge(e.lock_date) & orders.fill_quantity.ne(0)
+        invalid = orders.ts_code.isin([e.old_symbol,e.successor_symbol]) & order_days.ge(e.lock_date) & orders.fill_quantity.ne(0)
         if invalid.any():
             raise ExecutionIntegrityError('LOCKED_EXECUTION_AUDIT', 'locked asset traded')
-        if 'position_adjustment' in h and h.loc[h.ts_code.isin([e.old_symbol,e.successor_symbol]) & pd.to_datetime(h.trade_date).ge(e.lock_date),'position_adjustment'].fillna(0.).ne(0).any():
+        if 'position_adjustment' in h and h.loc[h.ts_code.isin([e.old_symbol,e.successor_symbol]) & held_days.ge(e.lock_date),'position_adjustment'].fillna(0.).ne(0).any():
             raise ExecutionIntegrityError('LOCKED_QUANTITY_AUDIT', 'locked units cannot be released or adjusted')
     calendar = pd.DatetimeIndex(pd.to_datetime(daily.trade_date))
     expected=[]
     for e in cash_rights:
         if pd.Timestamp(e.ex_date) not in calendar:
             continue  # Engine activates only on an actual current-calendar ex session.
-        record = h.loc[h.ts_code.eq(e.old_symbol) & pd.to_datetime(h.trade_date).eq(e.record_date)]
+        record = h.loc[h.ts_code.eq(e.old_symbol) & held_days.eq(e.record_date)]
         q = float(record.shares.sum())
         units = q * by_symbol[e.old_symbol].fixed_factor
         for day in calendar[calendar >= pd.Timestamp(e.ex_date)]:
@@ -356,15 +387,8 @@ def audit_locked_valuation(result, prices, rights, raw_quotes, cash_rights):
     if not pd.Series(daily.segregated_claim_cny.to_numpy()-values).abs().le(1e-5).all():
         raise ExecutionIntegrityError('SEGREGATED_RIGHT_AUDIT', 'daily claim differs')
     # Independently check q conservation, not only marks or the engine receipt.
-    # Each symbol's own ledger rows, grouped once in original order (EP-3).
-    own_orders = dict(tuple(orders.groupby('ts_code', sort=False)))
-    no_orders = orders.iloc[:0]
-    for symbol,g in h.groupby('ts_code'):
-        q = g.set_index('trade_date').shares.reindex(calendar,fill_value=0.)
-        fills = own_orders.get(symbol, no_orders).groupby('trade_date').fill_quantity.sum().reindex(calendar,fill_value=0.)
-        adjustment = g.set_index('trade_date').position_adjustment.reindex(calendar,fill_value=0.) if 'position_adjustment' in g else 0.
-        if not (q-q.shift(fill_value=0.)-fills-adjustment).abs().le(1e-8).all():
-            raise ExecutionIntegrityError('LOCKED_QUANTITY_AUDIT','quantity differs from signed fills')
+    if not _quantities_conserved(h, orders, calendar):
+        raise ExecutionIntegrityError('LOCKED_QUANTITY_AUDIT','quantity differs from signed fills')
     return {'status':'passed','rights':len(rights),'cash_events':len(cash_rights),'cash_released':0.,
             'valuation_fingerprint':PreparedWeightMarket.identity(valuation)}
 

@@ -18,13 +18,14 @@ def _source(path):
     return subprocess.check_output(['git', 'show', f'{REFERENCE_COMMIT}:{path}'], cwd=ROOT).decode('utf-8')
 
 
-def _module(name, path, replacements=()):
+def _module(name, path, replacements=(), package=None):
     text = _source(path)
     for old, new in replacements:
         assert old in text, (path, old)
         text = text.replace(old, new)
     module = types.ModuleType(name)
     module.__file__ = f'{REFERENCE_COMMIT[:9]}:{path}'
+    module.__package__ = package  # relative imports resolve to the current helper modules
     sys.modules[name] = module
     exec(compile(text, module.__file__, 'exec'), module.__dict__)
     return module
@@ -37,4 +38,6 @@ def reference():
                       [('from quant_research.markets.weight_integrity import (',
                         'from ep_reference_weight_integrity import (')])
     market = _module('ep_reference_signal_market', 'src/quant_research_signal_runtime/market.py')
-    return types.SimpleNamespace(integrity=integrity, account=account, market=market)
+    successor = _module('ep_reference_share_exchange_audit', 'src/quant_research/core/share_exchange_audit.py',
+                        package='quant_research.core')
+    return types.SimpleNamespace(integrity=integrity, account=account, market=market, successor=successor)

@@ -143,7 +143,11 @@ def provider_call(provider, request, workspace):
 
 
 def prepare(provider, request, workspace, *, role=None):
-    result = provider_call(provider, request, workspace)
+    from ..adapters.central import read_evidence_operation
+    # One evidence read connection for the whole preparation (EP-4); every resolve still
+    # queries the catalog and verifies all bytes, and nothing is cached.
+    with read_evidence_operation():
+        result = provider_call(provider, request, workspace)
     require(isinstance(result, dict) and {'adapter','targets','details','sessions'} <= set(result), 'provider must return adapter, targets, details and sessions')
     if 'source_preflight' in result:
         require(result['source_preflight']['execution_inputs_ready'], 'source preflight has unresolved execution inputs',

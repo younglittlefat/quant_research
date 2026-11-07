@@ -297,10 +297,20 @@ def validate_target_execution_coverage(
         )
 
     calendar = pd.Index(sorted(pd.Timestamp(day) for day in price[trade_date_column].unique()))
-    # Keys are unique (checked above): locate each (session, symbol) row once and read the
-    # same scalars the former MultiIndex lookup returned (EP-3).
-    row_of = dict(zip(zip(price[trade_date_column], price[symbol_column]), range(len(price))))
+    # Keys are unique (checked above): locate (session, symbol) rows only for the execution
+    # sessions actually needed and read the same scalars the former MultiIndex lookup
+    # returned (EP-3).
+    rows_by_session = price.groupby(trade_date_column, sort=False).indices
+    symbol_values = price[symbol_column].to_numpy()
     field_values = {field: price[field].array for field in required_fields if field in price}
+    located: dict[pd.Timestamp, dict[Any, int]] = {}
+
+    def row_of(session, symbol):
+        table = located.get(session)
+        if table is None:
+            rows = rows_by_session.get(session)
+            table = located[session] = {} if rows is None else dict(zip(symbol_values[rows].tolist(), rows.tolist()))
+        return table.get(symbol)
     rejected: set[tuple[pd.Timestamp, str]] = set()
     if missing_execution_price_policy == "do_not_trade" and rejected_orders is not None:
         _require_columns(rejected_orders, (trade_date_column, symbol_column, "status",
@@ -338,7 +348,7 @@ def validate_target_execution_coverage(
         for row in group.itertuples(index=False):
             symbol = str(getattr(row, symbol_column))
             weight = float(getattr(row, target_weight_column))
-            position = row_of.get((execution_date, symbol)) if execution_date is not None else None
+            position = row_of(execution_date, symbol) if execution_date is not None else None
             for field in required_fields:
                 covered = False
                 actual_value: Any = None

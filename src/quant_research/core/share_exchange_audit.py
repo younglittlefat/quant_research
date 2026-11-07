@@ -46,6 +46,39 @@ def audit_weight_shared_successor(result, prices, events):
             pairs.append({'trade_date': day, 'event_id': event.event_id, 'ts_code': symbol,
                           'position_adjustment': units, 'noncash_transfer_cny': amount, 'cash_delta': 0.})
     symbols = set(held.ts_code) | set(orders.ts_code) | {s for _, s in expected_q}
+    if held.empty or held.duplicated(['trade_date', 'ts_code']).any() or not days.is_unique:
+        _per_symbol_transitions(symbols, quantity, fills, held, days, expected_q, expected_value, require)
+        return validate_noncash_transfers(pd.DataFrame(pairs))
+    # Session x symbol columns built once (EP-3); each check compares the same per-symbol
+    # session vectors as before, in the same symbol order.
+    zeros = np.zeros(len(days))
+    traded = fills.unstack('ts_code', fill_value=0.).reindex(days, fill_value=0.) if len(fills) else None
+    saved = held.set_index(['trade_date', 'ts_code'])[['position_adjustment', 'noncash_transfer_cny']]
+    saved_q = saved.position_adjustment.unstack('ts_code').reindex(days)
+    saved_value = saved.noncash_transfer_cny.unstack('ts_code').reindex(days)
+    position = {day: i for i, day in enumerate(days)}
+    expected_units, expected_amounts = {}, {}
+    for (day, symbol), units in expected_q.items():
+        expected_units.setdefault(symbol, zeros.copy())[position[day]] = units
+    for (day, symbol), amount in expected_value.items():
+        expected_amounts.setdefault(symbol, zeros.copy())[position[day]] = amount
+    for symbol in symbols:
+        q = quantity[symbol].to_numpy() if symbol in quantity else zeros
+        trade = traded[symbol].to_numpy() if traded is not None and symbol in traded else zeros
+        expected = expected_units.get(symbol, zeros)
+        actual = saved_q[symbol].fillna(0.).to_numpy() if symbol in saved_q else zeros
+        moved = q - np.concatenate(([0.], q[:-1])) - trade
+        require(np.allclose(actual, expected, rtol=1e-12, atol=1e-8) and
+                np.allclose(moved, expected, rtol=1e-12, atol=1e-8),
+                'noncash position transition differs', symbol=symbol)
+        value = saved_value[symbol].fillna(0.).to_numpy() if symbol in saved_value else zeros
+        require(np.allclose(value, expected_amounts.get(symbol, zeros), rtol=0, atol=1e-5),
+                'noncash value attribution differs', symbol=symbol)
+    return validate_noncash_transfers(pd.DataFrame(pairs))
+
+
+def _per_symbol_transitions(symbols, quantity, fills, held, days, expected_q, expected_value, require):
+    """The original per-symbol form, kept for repeated holding rows or sessions."""
     for symbol in symbols:
         q = quantity.get(symbol, pd.Series(0., index=days))
         trade = (fills.xs(symbol, level='ts_code').reindex(days, fill_value=0.)
@@ -59,7 +92,6 @@ def audit_weight_shared_successor(result, prices, events):
         values = pd.Series([expected_value.get((d, symbol), 0.) for d in days], index=days)
         require(np.allclose(saved.noncash_transfer_cny.fillna(0.), values, rtol=0, atol=1e-5),
                 'noncash value attribution differs', symbol=symbol)
-    return validate_noncash_transfers(pd.DataFrame(pairs))
 
 
 def _stock_record_acquired(result, market, event, q, require):
