@@ -60,6 +60,20 @@ def freeze(output, package, item, cohorts, budget_seconds):
     return protocol
 
 
+def relocate_history(card, relocations):
+    """Point a history reference whose original worktree path was removed at main's byte-identical copy."""
+    refs = []
+    for item in card['history_refs']:
+        path = Path(item['path'])
+        if not path.is_file() and 'quant-research' in path.parts:
+            copy = Path.cwd().joinpath(*path.parts[path.parts.index('quant-research')+1:])
+            assert copy.is_file() and file_hash(copy) == item['sha256'], 'no byte-identical copy of history evidence'
+            relocations.append({'original': item['path'], 'copy': str(copy), 'sha256': item['sha256']})
+            item = {**item, 'path': str(copy)}
+        refs.append(item)
+    return {**card, 'history_refs': refs}
+
+
 def stage_profile(root):
     stages, nested, results = collections.defaultdict(float), collections.defaultdict(float), collections.Counter()
     for events in Path(root).rglob('events-*.jsonl'):
@@ -100,7 +114,7 @@ def run(protocol_path, package, label, profile):
     assert not root.exists(), 'each run uses a new directory and a cold engineering cache'
     root.mkdir()
     cache = root/'account-cache'
-    rows, started, cpu = [], time.perf_counter(), time.process_time()
+    rows, relocations, started, cpu = [], [], time.perf_counter(), time.process_time()
     profiler = cProfile.Profile() if profile else None
     plan = read_json(verify_ref(protocol['plan_ref'], Path.cwd()))
     # The v41 Base provider: same specifications and cohorts as the dispatch-time provider,
@@ -111,7 +125,7 @@ def run(protocol_path, package, label, profile):
     with observe_process(output=root/'observation.json') as measured:
         for row in work['cohorts']:
             frozen = read_json(verify_ref(row['request_ref'], Path.cwd()))
-            card = read_json(verify_ref(row['feasibility_ref'], Path.cwd()))
+            card = relocate_history(read_json(verify_ref(row['feasibility_ref'], Path.cwd())), relocations)
             # Declared engineering purpose: the research-only release, Base-binding and task guards
             # do not run; the computation is the same and is checked exactly against production.
             request = {**frozen['request'], 'runtime': runtime_identity(),
@@ -138,6 +152,7 @@ def run(protocol_path, package, label, profile):
     wall, cpu_seconds = time.perf_counter()-started, time.process_time()-cpu
     result = {'label': label, 'package': package, 'profiled': profile, 'wall_seconds': wall, 'parent_cpu_seconds': cpu_seconds,
               'excluded_from_timing': 'research-only release verification and central delivery registration',
+              'history_relocations': relocations,
               'cohorts': rows, 'stages': stage_profile(root), 'measurement': measured,
               'old_tools_executions': len(guard.rejected),
               'exactness': compare_accounts(cache, protocol['production_account_cache']),
