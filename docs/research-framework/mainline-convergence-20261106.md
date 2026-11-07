@@ -226,7 +226,7 @@ cohort 级并行不可行：研究模式下各 cohort 的 campaign 在运行中�
 
 - B3（主要负载中位 B/A≤0.80）：中位 0.6542，最大 0.6868，**通过**。W1 两 cohort 抽查为 780 对 1301 秒。
 - B5：六次运行各 120 个账户全部与生产账表 exact；六次产生的 120 个账户地址与 manifest SHA 完全相同，并行不改变任何账表或审计。
-- B8（同负载总峰值 RSS B/A≤1.10）：约 1.51–1.55，**未过**；绝对值 2.05 GiB 在冻结的 4 GiB 预算内。总需求把执行层 B8 列为硬门，进程级并行必然多一份市场数据，是否接受需用户裁决。
+- B8（同负载总峰值 RSS B/A≤1.10）：约 1.51–1.55，**未过**；绝对值 2.05 GiB 在冻结的 4 GiB 预算内。进程级并行必然多一份市场数据。用户 2026-11-07 裁决按例外接受：仅适用于本方案（父进程加一个账户 worker，冻结 `concurrency` 为 2），4 GiB 绝对预算及每批派发后的进程树内存检查不变；原未过的比例照实留史，不改判为通过。
 - 未验证：真实研究模式 batch-run 以 `concurrency=2` 派发（worker 在 `python -m quant_research.cli` 下的发布入口检查、中央串行写入），首次使用前须在实际入口空跑。
 
 证据：工程根 `pair-summary.json`、各次 `result.json` 与日志，归档回执 `\FNOSacktesting_archive\quant_research	ests3-execution-20261107-archive.json`。
