@@ -66,8 +66,7 @@ AER 的 3840 任务 `research-period-aer-20261006` 未被 continue；该任务�
 
 ### 3.2 3840 补录退役（2026-11-07）
 
-用户要求关闭原生 480 定义／3840 格补录，且不再影响任何研究，包括新研究及对历史策略的重新回测、复盘；随后确认按方案执行。授权原文见 `\FNOSacktesting_archive\quant_research\maintenance
-ative-3840-retirement-20261107uthorization.json`。
+用户要求关闭原生 480 定义／3840 格补录，且不再影响任何研究，包括新研究及对历史策略的重新回测、复盘；随后确认按方案执行。授权原文见 `\\FNOS\backtesting_archive\quant_research\maintenance\native-3840-retirement-20261107\authorization.json`。
 
 原代码中任务只能 completed 结案，而补录覆盖未完成，结案会被拒绝。新增管道模块 `continuity/task_retirement.py` 和 `research task-retire`（提交 5dcbe161b，金融身份不变）：只接受 active 的 `historical_supplement` 任务，写退役回执并归档回读，登记 `operational_review/<lane>/<run_id>/retirement`，以 `retired` 状态结束任务时钟，再把任务状态改为 `retired`。不声称完成，不发布 closeout，保留全部比较、交付、账户、结果、失败和时钟记录。
 
@@ -191,7 +190,7 @@ B 的返工来自参数名（2）、就绪卡枚举与 bytes（5）、两次代�
 
 ## 8 B3 同负载对照（进行中）
 
-2026-11-07 按用户要求开始。工程根 `\FNOSacktesting_archive\quant_research	ests3-execution-20261107`，入口 [execution_b3.py](../../tests/engineering/execution_b3.py)。每次运行在新目录、空工程账户缓存中，对 FSTA11 冻结请求重做 batch-run 的 prepare、来源观察和 run_campaign；不写中央、不写生产缓存，逐账户按目标、成本、窗口与生产 campaign 账户配对，用 `compare_account_tables` 比账表。
+2026-11-07 按用户要求开始。工程根 `\\FNOS\backtesting_archive\quant_research\tests\b3-execution-20261107`，入口 [execution_b3.py](../../tests/engineering/execution_b3.py)。每次运行在新目录、空工程账户缓存中，对 FSTA11 冻结请求重做 batch-run 的 prepare、来源观察和 run_campaign；不写中央、不写生产缓存，逐账户按目标、成本、窗口与生产 campaign 账户配对，用 `compare_account_tables` 比账表。
 
 前四次在任何账户写入前或首个 cohort 后被既有门拒绝，原因与修正逐一留在根目录 `W1-A*-failure.json`：冻结 provider 的研究专用发布门（改为声明 `engineering_fixture` 目的）；派发时 provider 早于周期编号修复（改用 v41 的同规格 provider）；就绪卡引用已删除工作树的 plan.md（仅在 SHA 相同时改指 main 副本）；研究任务传入的描述性比较协议（按任务同样传入）。
 
@@ -229,7 +228,7 @@ cohort 级并行不可行：研究模式下各 cohort 的 campaign 在运行中�
 - B8（同负载总峰值 RSS B/A≤1.10）：约 1.51–1.55，**未过**；绝对值 2.05 GiB 在冻结的 4 GiB 预算内。进程级并行必然多一份市场数据。用户 2026-11-07 裁决按例外接受：仅适用于本方案（父进程加一个账户 worker，冻结 `concurrency` 为 2），4 GiB 绝对预算及每批派发后的进程树内存检查不变；原未过的比例照实留史，不改判为通过。
 - 未验证：真实研究模式 batch-run 以 `concurrency=2` 派发（worker 在 `python -m quant_research.cli` 下的发布入口检查、中央串行写入），首次使用前须在实际入口空跑。
 
-证据：工程根 `pair-summary.json`、各次 `result.json` 与日志，归档回执 `\FNOSacktesting_archive\quant_research	ests3-execution-20261107-archive.json`。
+证据：工程根 `pair-summary.json`、各次 `result.json` 与日志，归档回执 `\\FNOS\backtesting_archive\quant_research\tests\b3-execution-20261107-archive.json`。
 
 ### 8.3 后果
 

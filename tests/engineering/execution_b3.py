@@ -14,6 +14,7 @@ import collections
 import cProfile
 import io
 import json
+import os
 import pstats
 import subprocess
 import sys
@@ -174,6 +175,11 @@ def compare_accounts(cache, production_roots):
 
 
 def run(protocol_path, package, label, profile, account_workers=1):
+    try:
+        from quant_research.adapters import placement
+        placed = placement.apply()  # EP-1: both arms of a comparison run on the same core type
+    except ImportError:  # code measured from before EP-1: the launcher pins the process instead
+        placed = {'status': 'external_launcher_affinity', 'pid': os.getpid()}
     protocol = read_json(protocol_path)
     assert (runtime_identity(), environment_identity()) == (protocol['runtime_identity'], protocol['environment_identity'])
     work = protocol['packages'][package]
@@ -227,7 +233,7 @@ def run(protocol_path, package, label, profile, account_workers=1):
             assert time.perf_counter()-started <= work['budget_seconds'], 'measurement budget exceeded'
     wall, cpu_seconds = time.perf_counter()-started, time.process_time()-cpu
     result = {'label': label, 'package': package, 'profiled': profile, 'account_processes': account_workers,
-              'wall_seconds': wall, 'parent_cpu_seconds': cpu_seconds,
+              'placement': placed, 'wall_seconds': wall, 'parent_cpu_seconds': cpu_seconds,
               'excluded_from_timing': 'research-only release verification and central delivery registration',
               'history_relocations': relocations,
               'cohorts': rows, 'stages': stage_profile(root), 'measurement': measured,
@@ -246,7 +252,7 @@ def run(protocol_path, package, label, profile, account_workers=1):
     write_json(root/'result.json', result)
     return {k: result[k] for k in ('label', 'wall_seconds', 'parent_cpu_seconds', 'cohorts', 'stages')} | {
         'exact': result['exactness']['exact'], 'accounts': result['exactness']['accounts'],
-        'peak_rss': measured['peak_process_tree_rss_bytes']}
+        'peak_rss': measured['peak_process_tree_rss_bytes'], 'placement': placed.get('status')}
 
 
 def main(argv=None):

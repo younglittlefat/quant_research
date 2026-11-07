@@ -5,6 +5,7 @@ original source admission functions still verify units, witnesses and scope.
 """
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from quant_research.adapters.storage import read_json
@@ -24,6 +25,9 @@ def board_execution_marks(prices, events, history, *, end):
     dates = pd.DatetimeIndex(sorted(out.trade_date.unique()))
     adds, notes = [], []
     require(not out.duplicated(['trade_date', 'ts_code']).any(), 'duplicate execution quote')
+    # (session, symbol) keys are unique: locate rows once instead of two full-frame masks per
+    # session (EP-3). Writes keep the same values and are applied per event, in order.
+    row_of = dict(zip(zip(out.trade_date, out.ts_code), range(len(out))))
     for event in events:
         if event['kind'] != 'board':
             continue
@@ -32,22 +36,22 @@ def board_execution_marks(prices, events, history, *, end):
         bars = bars.loc[bars.trade_date.le(end)].sort_values('trade_date')
         require(len(bars) > 0 and not bars.trade_date.duplicated().any(), 'missing or duplicate board history')
         require(bars.trade_date.iloc[0] == pd.Timestamp(event['release_date']), 'board release witness differs')
-        bars = bars.set_index('trade_date')
+        prints = dict(zip(bars.trade_date, zip(bars.open_cny_raw_share.tolist(), bars.close_cny_raw_share.tolist())))
         last = float(event['last_known_old_raw_close'])
         source = pd.Timestamp(event['last_known_old_raw_date'])
         ratio = float(event['old_factor'])*float(event['ratio'])/float(event['new_factor'])
+        rows, opens, closes = [], [], []
         for day in dates[dates >= pd.Timestamp(event['effective_date'])]:
-            old = out.trade_date.eq(day) & out.ts_code.eq(event['old_symbol'])
-            require(old.sum() == 1, 'old board quote must be unique', symbol=event['old_symbol'], day=str(day))
-            exists = (out.trade_date.eq(day) & out.ts_code.eq(event['new_symbol'])).any()
+            old = row_of.get((day, event['old_symbol']))
+            require(old is not None, 'old board quote must be unique', symbol=event['old_symbol'], day=str(day))
+            exists = (day, event['new_symbol']) in row_of
             require(not exists, 'incumbent successor requires separate exact identity')
             if day < pd.Timestamp(event['release_date']):
                 op = cl = last
                 grade = 'explicit_old_locked_anchor'
             else:
-                if day in bars.index:
-                    row = bars.loc[day]
-                    op, cl = float(row.open_cny_raw_share), float(row.close_cny_raw_share)
+                if day in prints:
+                    op, cl = (float(value) for value in prints[day])
                     require(op > 0 and cl > 0 and pd.notna(op) and pd.notna(cl), 'invalid board print')
                     last, source, grade = cl, day, 'same_day_actual_vendor_print'
                 else:
@@ -56,12 +60,19 @@ def board_execution_marks(prices, events, history, *, end):
                 adds.append({'trade_date': day, 'ts_code': event['new_symbol'], 'open': op, 'close': cl,
                     'is_suspended': True, 'is_delisted': False, 'up_limit': float('inf'),
                     'down_limit': -float('inf'), 'adv20': float('nan')})
-            out.loc[old, ['open', 'close']] = [op*ratio, cl*ratio]
-            out.loc[old, 'is_suspended'] = True
-            out.loc[old, 'is_delisted'] = False
+            rows.append(old)
+            opens.append(op*ratio)
+            closes.append(cl*ratio)
             notes.append({'trade_date': day, 'old_symbol': event['old_symbol'], 'new_symbol': event['new_symbol'],
                 'source_date': source, 'grade': grade, 'execution_allowed': False,
                 'amount_capacity_confirmation_tax_cash': 'unknown'})
+        if rows:
+            selected = np.zeros(len(out), dtype=bool)
+            selected[rows] = True
+            out.iloc[rows, out.columns.get_loc('open')] = opens
+            out.iloc[rows, out.columns.get_loc('close')] = closes
+            out.loc[selected, 'is_suspended'] = True
+            out.loc[selected, 'is_delisted'] = False
     if adds:
         out = pd.concat([out, pd.DataFrame(adds)], ignore_index=True)
     return out, pd.DataFrame(notes)

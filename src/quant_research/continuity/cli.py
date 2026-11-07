@@ -31,6 +31,8 @@ def dispatch(args):
     from . import session
     if args.action not in ('handoff', 'status'):
         session.verify_workspace_runtime(args.workspace)
+        from ..adapters import placement
+        placement.apply()  # EP-1: every research action computes on performance cores
     if args.lane:
         from .central_ledger import MySQLResearchLedger
         ledger = MySQLResearchLedger(args.lane, workspace=args.workspace)

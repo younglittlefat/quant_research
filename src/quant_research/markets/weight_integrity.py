@@ -240,6 +240,14 @@ def validate_target_weight_contract(
         "rows": rows,
     }
 
+def _numeric_scalar(value: Any) -> Any:
+    """``pd.to_numeric(pd.Series([value]), errors='coerce').iloc[0]`` without a Series for numbers."""
+    if isinstance(value, (float, np.floating)) or (
+            isinstance(value, (int, np.integer)) and not isinstance(value, (bool, np.bool_))):
+        return value
+    return pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
+
+
 def validate_target_execution_coverage(
     prices: pd.DataFrame,
     targets: pd.DataFrame,
@@ -289,7 +297,10 @@ def validate_target_execution_coverage(
         )
 
     calendar = pd.Index(sorted(pd.Timestamp(day) for day in price[trade_date_column].unique()))
-    price_indexed = price.set_index(price_keys).sort_index()
+    # Keys are unique (checked above): locate each (session, symbol) row once and read the
+    # same scalars the former MultiIndex lookup returned (EP-3).
+    row_of = dict(zip(zip(price[trade_date_column], price[symbol_column]), range(len(price))))
+    field_values = {field: price[field].array for field in required_fields if field in price}
     rejected: set[tuple[pd.Timestamp, str]] = set()
     if missing_execution_price_policy == "do_not_trade" and rejected_orders is not None:
         _require_columns(rejected_orders, (trade_date_column, symbol_column, "status",
@@ -327,12 +338,13 @@ def validate_target_execution_coverage(
         for row in group.itertuples(index=False):
             symbol = str(getattr(row, symbol_column))
             weight = float(getattr(row, target_weight_column))
+            position = row_of.get((execution_date, symbol)) if execution_date is not None else None
             for field in required_fields:
                 covered = False
                 actual_value: Any = None
-                if execution_date is not None and (execution_date, symbol) in price_indexed.index:
-                    actual_value = price_indexed.loc[(execution_date, symbol), field]
-                    numeric = pd.to_numeric(pd.Series([actual_value]), errors="coerce").iloc[0]
+                if position is not None:
+                    actual_value = field_values[field][position]
+                    numeric = _numeric_scalar(actual_value)
                     covered = bool(pd.notna(numeric) and math.isfinite(float(numeric)))
                     if field in {"open", "close", "execution_price", "valuation_price"}:
                         covered = covered and float(numeric) > 0
@@ -396,7 +408,37 @@ def require_position_price_coverage(
     trade_date: pd.Timestamp,
     quantity_tolerance: float = 1e-12,
 ) -> dict[str, Any]:
-    if price_field not in rows:
+    return require_indexed_position_coverage(position_coverage_index(rows, (price_field,)), positions,
+                                             price_field=price_field, trade_date=trade_date,
+                                             quantity_tolerance=quantity_tolerance)
+
+
+def position_coverage_index(rows: pd.DataFrame, fields: Sequence[str]) -> dict[str, Any]:
+    """One session's symbols and the symbols whose mark fails the holding coverage rule.
+
+    A valid mark is numeric, finite and positive, or zero for a formally delisted row. The
+    rule is evaluated once per session and field instead of once per check (EP-3)."""
+    invalid = {}
+    for field in fields:
+        if field not in rows:
+            continue
+        values = pd.to_numeric(rows[field], errors='coerce')
+        zero_recovery = values.eq(0) & (rows['is_delisted'].fillna(False).astype(bool) if 'is_delisted' in rows else False)
+        valid = values.notna() & values.map(math.isfinite) & (values.gt(0)|zero_recovery)
+        invalid[field] = frozenset(values.index[~valid].tolist())
+    return {'symbols': frozenset(rows.index), 'invalid': invalid,
+            'rows': rows if rows.index.has_duplicates else None}
+
+
+def require_indexed_position_coverage(
+    index: Mapping[str, Any],
+    positions: Mapping[str, float],
+    *,
+    price_field: str,
+    trade_date: pd.Timestamp,
+    quantity_tolerance: float = 1e-12,
+) -> dict[str, Any]:
+    if price_field not in index['invalid']:
         raise ExecutionIntegrityError(
             "HOLDING_SYMBOL_MISSING_VALUATION_PANEL",
             "valuation frame lacks the required price field",
@@ -408,12 +450,18 @@ def require_position_price_coverage(
         for symbol, quantity in positions.items()
         if abs(float(quantity)) > quantity_tolerance
     ]
-    missing = [symbol for symbol in required if symbol not in rows.index]
-    present = [symbol for symbol in required if symbol in rows.index]
-    values = pd.to_numeric(rows.loc[present,price_field],errors='coerce')
-    zero_recovery = values.eq(0) & (rows.loc[present,'is_delisted'].fillna(False).astype(bool) if 'is_delisted' in rows else False)
-    valid = values.notna() & values.map(math.isfinite) & (values.gt(0)|zero_recovery)
-    missing.extend(values.index[~valid].tolist())
+    missing = [symbol for symbol in required if symbol not in index['symbols']]
+    if index['rows'] is not None:
+        # A repeated symbol in one session keeps the original per-row reporting.
+        rows = index['rows']
+        present = [symbol for symbol in required if symbol in rows.index]
+        values = pd.to_numeric(rows.loc[present,price_field],errors='coerce')
+        zero_recovery = values.eq(0) & (rows.loc[present,'is_delisted'].fillna(False).astype(bool) if 'is_delisted' in rows else False)
+        valid = values.notna() & values.map(math.isfinite) & (values.gt(0)|zero_recovery)
+        missing.extend(values.index[~valid].tolist())
+    else:
+        bad = index['invalid'][price_field]
+        missing.extend(symbol for symbol in required if symbol in index['symbols'] and symbol in bad)
     if missing:
         raise ExecutionIntegrityError(
             "HOLDING_SYMBOL_MISSING_VALUATION_PANEL",

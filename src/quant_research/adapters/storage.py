@@ -58,6 +58,17 @@ def read_json(path: Path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def _parallel(function, items):
+    """Independent per-file NAS steps run concurrently; results, or the first error, in input order."""
+    items = list(items)
+    if len(items) <= 1:
+        return [function(item) for item in items]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(8, len(items)), thread_name_prefix='qr-account-file') as pool:
+        futures = [pool.submit(function, item) for item in items]
+    return [future.result() for future in futures]
+
+
 def file_hash(path: Path) -> str:
     h = sha256()
     with Path(path).open("rb") as f:
@@ -356,9 +367,9 @@ class RunStore:
             raise EvidenceError('identity','refuse overwriting completed account; use a new run or verified checkpoint',account=name)
         folder.mkdir(parents=True, exist_ok=True)
         manifest = {"identity": identity, "audit": audit, "tables": {}}
-        for key, frame in tables.items():
-            if not isinstance(frame, pd.DataFrame):
-                continue
+
+        def write(item):
+            key, frame = item
             target = folder/(key+".parquet")
             temporary = target.with_suffix(".parquet.writing")
             default_index = (isinstance(frame.index, pd.RangeIndex)
@@ -378,7 +389,11 @@ class RunStore:
                 finally:
                     payload.release()
             temporary.replace(target)
-            manifest["tables"][key] = {"file": target.name, "sha256": digest, "rows": len(frame), "columns": list(frame.columns)}
+            return key, {"file": target.name, "sha256": digest, "rows": len(frame), "columns": list(frame.columns)}
+        # Independent table files are written concurrently straight to their root (EP-4); the
+        # manifest keeps table order and is written last, so an incomplete account has none.
+        frames = [(key, frame) for key, frame in tables.items() if isinstance(frame, pd.DataFrame)]
+        manifest["tables"].update(_parallel(write, frames))
         write_json(folder/"manifest.json", manifest)
         return manifest
 
@@ -396,19 +411,25 @@ class RunStore:
             raise EvidenceError("identity", "account checkpoint differs from request", account=name)
         if not isinstance(manifest.get('tables'), dict) or not manifest['tables']:
             raise EvidenceError('persistence', 'empty account table manifest', account=name)
-        tables = {}
-        for key, ref in manifest["tables"].items():
+
+        def read(item):
+            key, ref = item
             table_path = (folder/ref['file']).resolve()
             if not table_path.is_relative_to(folder.resolve()):
                 raise EvidenceError('persistence', 'table path leaves account', account=name, table=key)
             if not table_path.is_file():
                 raise EvidenceError('persistence', 'completed account table missing', account=name, table=key)
-            if file_hash(table_path) != ref["sha256"]:
+            # One read serves both the byte check and the decode of those same bytes.
+            from io import BytesIO
+            data = table_path.read_bytes()
+            if sha256(data).hexdigest() != ref["sha256"]:
                 raise EvidenceError("persistence", "account table corrupted", account=name, table=key)
-            tables[key] = pd.read_parquet(table_path)
-            if len(tables[key]) != ref['rows'] or list(tables[key].columns) != ref['columns']:
+            frame = pd.read_parquet(BytesIO(data))
+            if len(frame) != ref['rows'] or list(frame.columns) != ref['columns']:
                 raise EvidenceError('persistence', 'account schema or row count differs', account=name, table=key)
-        return tables, manifest
+            return key, frame
+        # Tables are read concurrently (EP-4); the first failure in manifest order is raised.
+        return dict(_parallel(read, manifest["tables"].items())), manifest
 
     def copy_account_from(self, source: 'RunStore', name: str, identity: dict):
         """Publish an independent copy atomically. A competing writer fails closed."""
@@ -432,12 +453,12 @@ class RunStore:
                         raise EvidenceError('identity', 'same account identity has different durable content', account=name)
                     return
                 temporary.mkdir()
-                for ref in manifest['tables'].values():
-                    shutil.copy2(source.root/'accounts'/name/ref['file'], temporary/ref['file'])
+                refs = list(manifest['tables'].values())
+                _parallel(lambda ref: shutil.copy2(source.root/'accounts'/name/ref['file'], temporary/ref['file']), refs)
                 shutil.copy2(source.root/'accounts'/name/'manifest.json', temporary/'manifest.json')
                 # Validate the copied bytes before making the manifest discoverable.
-                for ref in manifest['tables'].values():
-                    if file_hash(temporary/ref['file']) != ref['sha256']:
+                for ref, digest in zip(refs, _parallel(lambda ref: file_hash(temporary/ref['file']), refs)):
+                    if digest != ref['sha256']:
                         raise EvidenceError('persistence', 'shared account copy corrupted', account=name)
                 temporary.rename(destination)
         finally:
@@ -463,13 +484,27 @@ class RunStore:
             raise EvidenceError('identity', 'account checkpoint differs from request', account=name)
         if not isinstance(manifest.get('tables'), dict) or not manifest['tables']:
             raise EvidenceError('persistence', 'empty account table manifest', account=name)
-        for key, ref in manifest['tables'].items():
+
+        def fetch(ref):
+            # NAS reads of all tables run concurrently (EP-4); every check below keeps its order.
             target = (folder/ref['file']).resolve()
             if not target.is_relative_to(folder.resolve()) or not target.is_file():
+                return None
+            digest = file_hash(target)
+            try:
+                return digest, parquet.read_metadata(target), None
+            except Exception as exc:  # reported only after the byte check, as before
+                return digest, None, exc
+        fetched = _parallel(fetch, manifest['tables'].values())
+        for (key, ref), found in zip(manifest['tables'].items(), fetched):
+            target = (folder/ref['file']).resolve()
+            if found is None:
                 raise EvidenceError('persistence', 'account table missing or outside account', table=key)
-            if file_hash(target) != ref['sha256']:
+            if found[0] != ref['sha256']:
                 raise EvidenceError('persistence', 'account table corrupted', table=key)
-            metadata = parquet.read_metadata(target)
+            if found[2] is not None:
+                raise found[2]
+            metadata = found[1]
             schema = metadata.schema.to_arrow_schema()
             columns = schema.names
             try:

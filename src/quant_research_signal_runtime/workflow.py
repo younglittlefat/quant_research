@@ -401,8 +401,10 @@ def run_batch(ledger, *, plan_ref, item_ids=None, dry_run=False):
     """
     from quant_research_signal_runtime.release import verify_release, runtime_paths
     from quant_research_signal_runtime.observation import Guard, observe_process
+    from quant_research.adapters import placement
     import uuid
 
+    placed = placement.apply()  # EP-1, recorded with the dispatch result
     plan = read_json(verify_ref(plan_ref, ledger.workspace))
     body = task(ledger, plan['run_id'])
     _research_paths(ledger, body, [plan['output_root'], plan['account_cache']])
@@ -479,7 +481,8 @@ def run_batch(ledger, *, plan_ref, item_ids=None, dry_run=False):
                 worker_pid = workers.check()  # the worker prepared under its own entry and release check
         return {'run_id': body['run_id'], 'status': 'dry_run_ready', 'pending_cohorts': [list(key) for key in pending],
                 'cohorts_to_register': registered, 'account_processes': processes, 'worker_ready_pid': worker_pid,
-                'entry_file': entry, 'release': verified, 'accounts_computed': 0, 'central_writes': 0}
+                'entry_file': entry, 'release': verified, 'placement': placed,
+                'accounts_computed': 0, 'central_writes': 0}
     guard = Guard(provider)
     guard.install()
     observation_path = Path(plan['output_root'])/'observations'/(uuid.uuid4().hex+'.json')
@@ -521,7 +524,7 @@ def run_batch(ledger, *, plan_ref, item_ids=None, dry_run=False):
             del prepared
             gc.collect()
     return {'run_id': body['run_id'], 'status': 'completed', 'dispatched_cohorts': len(pending),
-            'measurement': measured, 'old_tools_executions': len(guard.rejected)}
+            'measurement': measured, 'placement': placed, 'old_tools_executions': len(guard.rejected)}
 
 
 def collect_batch(ledger, *, run_id, output, item_ids=None):

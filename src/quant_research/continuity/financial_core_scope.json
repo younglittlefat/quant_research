@@ -153,6 +153,7 @@
     "adapters/cas_io.py",
     "adapters/central_learning.py",
     "adapters/learning.py",
+    "adapters/placement.py",
     "adapters/research_efficiency.py",
     "adapters/storage_cli.py",
     "cli.py",

@@ -9,6 +9,7 @@
 | 普通文档或局部代码修改 | 本文件及直接相关代码/规格；不启动研究任务 |
 | 信号层开发与工程验证 | [框架总需求](docs/research-signal-and-cohort-execution-requirements.md)及其中信号层路由 |
 | 多cohort执行层开发 | 同一总需求及其中执行层路由 |
+| 计时、提速或批量回测 | 总需求§8 |
 | 一轮或持续lane研究 | [共同研究skill](.agents/skills/continuous-lane-research/SKILL.md)、对应lane合同；从REGISTRY确认lane |
 | 趋势lane研究 | 另读[趋势skill](.agents/skills/trend-following-research/SKILL.md) |
 | NAS引用、归档或恢复 | [统一存储用法](docs/unified-storage-usage.md)的对应操作 |

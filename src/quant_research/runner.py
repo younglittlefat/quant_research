@@ -74,6 +74,8 @@ _ACCOUNT_WORKER = {}
 def _account_worker_init(spec):
     """Each worker prepares its own adapter through the same public provider call."""
     try:
+        from .adapters import placement
+        placement.apply()  # EP-1: the worker computes on the same core type as its parent
         from .continuity.execution import prepare
         provider, request, workspace, role = spec
         _ACCOUNT_WORKER['adapter'] = prepare(provider, request, Path(workspace), role=role)['adapter']

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import math
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from quant_research.markets.weight_integrity import (
@@ -13,13 +15,35 @@ from quant_research.markets.weight_integrity import (
     build_execution_contract,
     build_execution_integrity_summary,
     frame_fingerprint,
+    position_coverage_index,
     reconcile_portfolio_accounting,
     reconcile_position_accounting,
+    require_indexed_position_coverage,
     require_position_price_coverage,
     validate_target_execution_coverage,
     validate_target_weight_contract,
     validate_noncash_transfers,
 )
+
+# EP-2: a view that depends only on admitted inputs is derived once per process per exact
+# content (keyed by content fingerprints, never by object, name or path). Mutable results are
+# handed out as deep copies, so no account can change what the next account receives.
+_INVARIANTS: OrderedDict = OrderedDict()
+_INVARIANT_LIMIT = 16
+
+
+def clear_invariant_cache():
+    _INVARIANTS.clear()
+
+
+def _invariant(key, build):
+    if key in _INVARIANTS:
+        _INVARIANTS.move_to_end(key)
+        return _INVARIANTS[key]
+    value = _INVARIANTS[key] = build()
+    while len(_INVARIANTS) > _INVARIANT_LIMIT:
+        _INVARIANTS.popitem(last=False)
+    return value
 
 
 @dataclass(frozen=True)
@@ -195,7 +219,20 @@ class SegregatedCashRight:
 
 
 def prepare_locked_valuation(prices, rights=(), raw_quotes=None, cash_rights=()):
-    """Derive valuation view only. Keep execution bytes, q coordinate and default exact."""
+    """Derive valuation view only. Keep execution bytes, q coordinate and default exact.
+
+    The view depends only on these inputs. A process derives it once per exact content and the
+    engine and the independent audit each receive their own deep copy (EP-2)."""
+    rights, cash_rights = tuple(rights), tuple(cash_rights)
+    if (not rights or not isinstance(raw_quotes, pd.DataFrame) or
+            not {'trade_date', 'ts_code', 'open', 'close'} <= set(raw_quotes)):
+        return _derive_locked_valuation(prices, rights, raw_quotes, cash_rights)
+    key = ('locked_valuation', PreparedWeightMarket.identity(prices), rights,
+           PreparedWeightMarket.identity(raw_quotes), cash_rights)
+    return _invariant(key, lambda: _derive_locked_valuation(prices, rights, raw_quotes, cash_rights)).copy(deep=True)
+
+
+def _derive_locked_valuation(prices, rights, raw_quotes, cash_rights):
     rights, cash_rights = tuple(rights), tuple(cash_rights)
     if not rights:
         if raw_quotes is not None or cash_rights:
@@ -225,6 +262,9 @@ def prepare_locked_valuation(prices, rights=(), raw_quotes=None, cash_rights=())
     for name in ('valuation_open_source_date','valuation_close_source_date'):
         out[name] = out.trade_date
     out['valuation_stale_days'] = 0
+    positions = []
+    updates = {name: [] for name in ('open', 'close', 'valuation_open_source_date',
+               'valuation_close_source_date', 'valuation_stale_days', 'is_delisted')}
     for e in rights:
         history = raw.loc[raw.ts_code.eq(e.successor_symbol)].sort_values('trade_date')
         if history.trade_date.lt(pd.Timestamp(e.lock_date)).any():
@@ -236,29 +276,31 @@ def prepare_locked_valuation(prices, rights=(), raw_quotes=None, cash_rights=())
             raise ExecutionIntegrityError('LOCKED_VALUATION_ROW_MISSING', 'old valuation row missing')
         # Locate original positions once. Positional writes also preserve a
         # nonunique external index without touching unrelated symbols.
-        old_positions = [i for i, present in enumerate(old_mask) if present]
+        old_positions = np.flatnonzero(old_mask.to_numpy()).tolist()
         by_date = dict(zip(out.trade_date.iloc[old_positions], old_positions))
-        positions = []
-        updates = {name: [] for name in ('open', 'close', 'valuation_open_source_date',
-                   'valuation_close_source_date', 'valuation_stale_days', 'is_delisted')}
-        for day in active:
-            before = history.loc[history.trade_date.lt(day)]
-            known = history.loc[history.trade_date.le(day)]
-            same = history.loc[history.trade_date.eq(day)]
-            op = float(same.open.iloc[0]) if len(same) else (float(before.close.iloc[-1]) if len(before) else e.anchor_raw_close)
-            cl = float(known.close.iloc[-1]) if len(known) else e.anchor_raw_close
-            od = day if len(same) else (before.trade_date.iloc[-1] if len(before) else pd.Timestamp(e.anchor_date))
-            cd = known.trade_date.iloc[-1] if len(known) else pd.Timestamp(e.anchor_date)
+        # The successor history is unique per session (checked above) and sorted, so the
+        # last print on/before and strictly before each session are located once (EP-3).
+        dates = history.trade_date.to_numpy(dtype='datetime64[ns]')
+        opens, closes = history.open.to_numpy(), history.close.to_numpy()
+        sessions = active.to_numpy(dtype='datetime64[ns]')
+        known_at = (np.searchsorted(dates, sessions, side='right')-1).tolist()
+        before_at = (np.searchsorted(dates, sessions, side='left')-1).tolist()
+        for day, session, k, b in zip(active, sessions, known_at, before_at):
+            same = k >= 0 and dates[k] == session
+            op = float(opens[k]) if same else (float(closes[b]) if b >= 0 else e.anchor_raw_close)
+            cl = float(closes[k]) if k >= 0 else e.anchor_raw_close
+            od = day if same else (pd.Timestamp(dates[b]) if b >= 0 else pd.Timestamp(e.anchor_date))
+            cd = pd.Timestamp(dates[k]) if k >= 0 else pd.Timestamp(e.anchor_date)
             positions.append(by_date[day])
             for name, value in zip(updates, (e.fixed_factor * op, e.fixed_factor * cl,
                     od, cd, (day-cd).days, False)):
                 updates[name].append(value)
-        # Same independent daily mark calculation, six writes per right rather
-        # than six full-frame boolean writes per right/session. Execution rows
-        # and original index/order are otherwise unchanged.
-        if positions:
-            for name, values in updates.items():
-                out.iloc[positions, out.columns.get_loc(name)] = values
+    # Same independent daily mark calculation; rights touch disjoint old-symbol rows, so one
+    # positional write per column replaces per-right/session writes. Execution rows and the
+    # original index/order are otherwise unchanged.
+    if positions:
+        for name, values in updates.items():
+            out.iloc[positions, out.columns.get_loc(name)] = values
     for e in cash_rights:
         for date in (e.record_date,e.ex_date):
             d = pd.Timestamp(date)
@@ -314,9 +356,12 @@ def audit_locked_valuation(result, prices, rights, raw_quotes, cash_rights):
     if not pd.Series(daily.segregated_claim_cny.to_numpy()-values).abs().le(1e-5).all():
         raise ExecutionIntegrityError('SEGREGATED_RIGHT_AUDIT', 'daily claim differs')
     # Independently check q conservation, not only marks or the engine receipt.
+    # Each symbol's own ledger rows, grouped once in original order (EP-3).
+    own_orders = dict(tuple(orders.groupby('ts_code', sort=False)))
+    no_orders = orders.iloc[:0]
     for symbol,g in h.groupby('ts_code'):
         q = g.set_index('trade_date').shares.reindex(calendar,fill_value=0.)
-        fills = orders.loc[orders.ts_code.eq(symbol)].groupby('trade_date').fill_quantity.sum().reindex(calendar,fill_value=0.)
+        fills = own_orders.get(symbol, no_orders).groupby('trade_date').fill_quantity.sum().reindex(calendar,fill_value=0.)
         adjustment = g.set_index('trade_date').position_adjustment.reindex(calendar,fill_value=0.) if 'position_adjustment' in g else 0.
         if not (q-q.shift(fill_value=0.)-fills-adjustment).abs().le(1e-8).all():
             raise ExecutionIntegrityError('LOCKED_QUANTITY_AUDIT','quantity differs from signed fills')
@@ -687,43 +732,49 @@ def validate_one_shot_ledger(
     remaining_notional_matches = []
     terminal_open_order_count = 0
     terminal_statuses = {"superseded", "expired", "cancelled"}
-    for _, group in grouped:
+    # Row values by position; each order's rows in original order (EP-3). Same per-row
+    # arithmetic and tolerances as the former row-by-row iteration.
+    column = {name: trades[name].tolist() for name in (
+        "fill_quantity", "cumulative_fill_quantity", "cancelled_quantity", "status",
+        "remaining_quantity", "requested_quantity", "fill_notional", "remaining_notional")}
+    prices = trades["price"].tolist() if "price" in trades else [None] * len(trades)
+    for rows in grouped.indices.values():
         cumulative_fill = 0.0
-        for _, row in group.iterrows():
-            fill_quantity = float(row["fill_quantity"])
+        for i in rows:
+            fill_quantity = float(column["fill_quantity"][i])
             cumulative_fill += fill_quantity
             cumulative_matches.append(
                 math.isclose(
-                    float(row["cumulative_fill_quantity"]),
+                    float(column["cumulative_fill_quantity"][i]),
                     cumulative_fill,
                     rel_tol=1e-12,
                     abs_tol=1e-10,
                 )
             )
             accounted = cumulative_fill + float(
-                row["cancelled_quantity"]
-                if row["status"] in terminal_statuses
-                else row["remaining_quantity"]
+                column["cancelled_quantity"][i]
+                if column["status"][i] in terminal_statuses
+                else column["remaining_quantity"][i]
             )
             conservation.append(
                 math.isclose(
-                    float(row["requested_quantity"]),
+                    float(column["requested_quantity"][i]),
                     accounted,
                     rel_tol=1e-12,
                     abs_tol=1e-10,
                 )
             )
-            price = row.get("price")
+            price = prices[i]
             if pd.isna(price):
                 fill_notional_matches.append(
                     abs(fill_quantity) <= 1e-14
-                    and abs(float(row["fill_notional"])) <= 1e-14
+                    and abs(float(column["fill_notional"][i])) <= 1e-14
                 )
-                remaining_notional_matches.append(pd.isna(row["remaining_notional"]))
+                remaining_notional_matches.append(pd.isna(column["remaining_notional"][i]))
             else:
                 fill_notional_matches.append(
                     math.isclose(
-                        float(row["fill_notional"]),
+                        float(column["fill_notional"][i]),
                         fill_quantity * float(price),
                         rel_tol=1e-12,
                         abs_tol=1e-10,
@@ -731,13 +782,13 @@ def validate_one_shot_ledger(
                 )
                 remaining_notional_matches.append(
                     math.isclose(
-                        float(row["remaining_notional"]),
-                        float(row["remaining_quantity"]) * float(price),
+                        float(column["remaining_notional"][i]),
+                        float(column["remaining_quantity"][i]) * float(price),
                         rel_tol=1e-12,
                         abs_tol=1e-10,
                     )
                 )
-        if abs(float(group.iloc[-1]["remaining_quantity"])) > 1e-10:
+        if abs(float(column["remaining_quantity"][rows[-1]])) > 1e-10:
             terminal_open_order_count += 1
     checks["cumulative_fill_matches"] = all(cumulative_matches)
     checks["quantity_conservation"] = all(conservation)
@@ -818,6 +869,9 @@ class PreparedWeightMarket:
                       for day, group in self._price.groupby('trade_date')}
         self._quotes = {}
         self._marks = {}
+        self._coverage = {}
+        self._provenance = {}
+        self._delisted = {}
 
     @staticmethod
     def identity(prices):
@@ -836,6 +890,35 @@ class PreparedWeightMarket:
             self._quotes[day] = MappingProxyType(_quotes_for_rows(rows))
             self._marks[day] = (MappingProxyType(rows.open.to_dict()), MappingProxyType(rows.close.to_dict()))
         return rows, self._quotes[day], self._marks[day]
+
+    # Session lookups read once and reused by every account (EP-3); values are the session's own.
+    def coverage(self, day):
+        if day not in self._coverage:
+            self._coverage[day] = position_coverage_index(self._days[day], ('open', 'close'))
+        return self._coverage[day]
+
+    def provenance(self, day):
+        if day not in self._provenance:
+            rows = self._days[day]
+            names = ('valuation_open_source_date', 'valuation_close_source_date', 'valuation_stale_days')
+            values = zip(*(rows[name].tolist() for name in names))
+            self._provenance[day] = MappingProxyType(
+                {symbol: dict(zip(names, row)) for symbol, row in zip(rows.index, values)})
+        return self._provenance[day]
+
+    def delisted(self, day, symbol):
+        """``bool(rows.loc[symbol].get('is_delisted', False))`` for this session."""
+        if day not in self._delisted:
+            rows = self._days[day]
+            self._delisted[day] = MappingProxyType(rows['is_delisted'].to_dict()) if 'is_delisted' in rows else None
+        flags = self._delisted[day]
+        return bool(flags[symbol]) if flags is not None else False
+
+
+def _valuation_market(valuation):
+    """The locked valuation view's session lookups, built once per exact view (EP-2)."""
+    return _invariant(('valuation_market', PreparedWeightMarket.identity(valuation)),
+                      lambda: PreparedWeightMarket(valuation))
 
 
 def simulate_weight_target_portfolio(
@@ -871,7 +954,7 @@ def simulate_weight_target_portfolio(
         prepared.check(prices)
     price = prepared._price
     valuation = prepare_locked_valuation(price, valuation_rights, valuation_quotes, segregated_cash_rights)
-    valuation_market = PreparedWeightMarket(valuation) if valuation_rights else prepared
+    valuation_market = _valuation_market(valuation) if valuation_rights else prepared
     target = targets.copy()
     target["formation_date"] = pd.to_datetime(target["formation_date"])
     if not isinstance(execution_lag, int) or execution_lag < 1:
@@ -955,8 +1038,8 @@ def simulate_weight_target_portfolio(
                     noncash_rows.append({'trade_date': day, 'ts_code': symbol,
                         'event_id': event.event_id, 'position_adjustment': aq[symbol],
                         'noncash_transfer_cny': value, 'cash_delta': 0.0})
-        open_coverage = require_position_price_coverage(
-            valuation_rows,
+        open_coverage = require_indexed_position_coverage(
+            valuation_market.coverage(day),
             positions,
             price_field="open",
             trade_date=day,
@@ -999,7 +1082,7 @@ def simulate_weight_target_portfolio(
                 # A formally delisted security can be conservatively marked at
                 # zero recovery. Worthless units remain in the position book;
                 # there is no fictitious sale or cash credit.
-                if open_price == 0 and bool(rows.loc[symbol].get('is_delisted', False)) and float(target_weight) == 0:
+                if open_price == 0 and prepared.delisted(day, symbol) and float(target_weight) == 0:
                     continue
                 quantity = (
                     float(target_weight) * open_nav / open_price
@@ -1099,8 +1182,8 @@ def simulate_weight_target_portfolio(
             turnover = result.fill_notional / max(open_nav, 1e-12)
             total_cost = result.cost
 
-        close_coverage = require_position_price_coverage(
-            valuation_rows,
+        close_coverage = require_indexed_position_coverage(
+            valuation_market.coverage(day),
             positions,
             price_field="close",
             trade_date=day,
@@ -1159,6 +1242,7 @@ def simulate_weight_target_portfolio(
             }
         )
         total_exposure = sum(close_values.values()) / nav if nav else 0.0
+        provenance = valuation_market.provenance(day) if valuation_rights else None
         for symbol in (sorted(set(close_values) | set(transfers)) if share_exchanges else close_values):
             value = close_values.get(symbol, 0.0)
             holding_rows.append(
@@ -1169,7 +1253,7 @@ def simulate_weight_target_portfolio(
                     "market_value": value,
                     "weight": value / nav if nav else 0.0,
                     "total_exposure": total_exposure,
-                    **({name:valuation_rows.loc[symbol,name] for name in ("valuation_open_source_date","valuation_close_source_date","valuation_stale_days")} if valuation_rights else {}),
+                    **(provenance[symbol] if valuation_rights else {}),
                     **({'position_adjustment': adjustments[symbol], 'noncash_transfer_cny': transfers[symbol]} if share_exchanges else {}),
                 }
             )
