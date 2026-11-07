@@ -109,9 +109,12 @@ def run(protocol_path, package, label, profile):
         for row in work['cohorts']:
             frozen = read_json(verify_ref(row['request_ref'], Path.cwd()))
             card = read_json(verify_ref(row['feasibility_ref'], Path.cwd()))
+            # Declared engineering purpose: the research-only release, Base-binding and task guards
+            # do not run; the computation is the same and is checked exactly against production.
+            request = {**frozen['request'], 'mandate': {**frozen['request']['mandate'], 'purpose': 'engineering_fixture'}}
             if profiler: profiler.enable()
             t0 = time.perf_counter()
-            prepared = prepare(frozen['provider'], frozen['request'], Path.cwd(), role='candidate')
+            prepared = prepare(frozen['provider'], request, Path.cwd(), role='candidate')
             assert not hasattr(prepared['adapter'], 'context'), 'engineering run must not carry a research context'
             observation = source_observation(prepared)
             t1 = time.perf_counter()
@@ -125,6 +128,7 @@ def run(protocol_path, package, label, profile):
             assert time.perf_counter()-started <= work['budget_seconds'], 'measurement budget exceeded'
     wall, cpu_seconds = time.perf_counter()-started, time.process_time()-cpu
     result = {'label': label, 'package': package, 'profiled': profile, 'wall_seconds': wall, 'parent_cpu_seconds': cpu_seconds,
+              'excluded_from_timing': 'research-only release verification and central delivery registration',
               'cohorts': rows, 'stages': stage_profile(root), 'measurement': measured,
               'old_tools_executions': len(guard.rejected),
               'exactness': compare_accounts(cache, protocol['production_account_cache']),
