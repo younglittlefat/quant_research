@@ -311,7 +311,9 @@ def run_campaign(adapter, root, **options):
     validated = set()
     try:
         from .continuity.provider_pool import _engineering_offline
-        with _engineering_offline() if engineering_fixture else nullcontext():
+        from .adapters.storage import event_streams
+        # Event journals stay open for this campaign only; each event is flushed at once (EP-4).
+        with _engineering_offline() if engineering_fixture else nullcontext(), event_streams():
             return _run_campaign(adapter, root, _validated=validated, **options)
     except BaseException as exc:
         error = type(exc).__name__+': '+str(exc)

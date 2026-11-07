@@ -80,6 +80,30 @@ def file_hash(path: Path) -> str:
 _timing_context = ContextVar('research_task', default={})
 _timing_parent = ContextVar('research_span', default=None)
 _snapshot_scope = ContextVar('verified_snapshot_scope', default=None)
+_event_streams = ContextVar('open_event_journals', default=None)
+
+
+@contextmanager
+def event_streams():
+    """Keep event journals open for one synchronous operation (EP-4).
+
+    Opening and closing a NAS journal per event costs about 7 ms; inside this scope each
+    journal is opened once, every event is written and flushed immediately, and all journals
+    are closed on exit, so the run folder can be moved or archived afterwards."""
+    if _event_streams.get() is not None:
+        yield
+        return
+    streams = {}
+    token = _event_streams.set(streams)
+    try:
+        yield
+    finally:
+        _event_streams.reset(token)
+        for stream in streams.values():
+            try:
+                stream.close()
+            except OSError:
+                pass
 
 
 def observation_error(owner, error):
@@ -332,10 +356,28 @@ class RunStore:
         # A bound task may have multiple workers. Each owns a separate journal.
         filename = f"events-{os.getpid()}.jsonl" if context else 'events.jsonl'
         register_timing_log(self, self.root/filename, context)
+        path, streams = self.root/filename, _event_streams.get()
         try:
-            with (self.root/filename).open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps(json_value(row), ensure_ascii=False, allow_nan=False)+"\n")
+            line = json.dumps(json_value(row), ensure_ascii=False, allow_nan=False)+"\n"
+            if streams is None:
+                with path.open("a", encoding="utf-8") as stream:
+                    stream.write(line)
+            else:
+                # Inside event_streams the journal stays open; each event is still written
+                # and flushed at once, in order (EP-4).
+                stream = streams.get(path)
+                if stream is None:
+                    stream = streams[path] = path.open("a", encoding="utf-8")
+                stream.write(line)
+                stream.flush()
         except OSError as exc:
+            if streams is not None:
+                stale = streams.pop(path, None)
+                if stale is not None:
+                    try:
+                        stale.close()
+                    except OSError:
+                        pass
             observation_error(self, exc)
 
     @contextmanager

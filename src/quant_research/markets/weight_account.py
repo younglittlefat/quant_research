@@ -867,16 +867,21 @@ _LEGACY_LEDGER_COLUMNS = [
 
 
 def _quotes_for_rows(rows: pd.DataFrame) -> dict[str, ExecutionQuote]:
+    # Column lists hold the same scalars row iteration yields; absent fields keep their defaults (EP-3).
+    def column(name, default):
+        return rows[name].tolist() if name in rows.columns else [default] * len(rows)
     quotes = {}
-    for row in rows.itertuples():
-        price = float(row.open)
-        quotes[str(row.Index)] = ExecutionQuote(
+    for symbol, opening, up, down, suspended, adv in zip(
+            rows.index, rows['open'].tolist(), column('up_limit', float('inf')),
+            column('down_limit', -float('inf')), column('is_suspended', False), column('adv20', 0.0)):
+        price = float(opening)
+        quotes[str(symbol)] = ExecutionQuote(
             execution_price=price,
             limit_check_price=price,
-            up_limit=float(getattr(row,"up_limit",float('inf'))),
-            down_limit=float(getattr(row,"down_limit",-float('inf'))),
-            is_suspended=bool(getattr(row,"is_suspended",False)),
-            adv20=float(getattr(row,"adv20",0.0)),
+            up_limit=float(up),
+            down_limit=float(down),
+            is_suspended=bool(suspended),
+            adv20=float(adv),
         )
     return quotes
 

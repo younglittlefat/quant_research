@@ -447,6 +447,32 @@ def test_concurrent_account_tables_commit_only_with_the_manifest(tmp_path, monke
         store.load_account('one', {'identity': 1}, required=True)
 
 
+def test_event_journal_stays_open_only_inside_its_scope(tmp_path):
+    """EP-4: every event is on disk immediately; the journal closes when the scope ends."""
+    from quant_research.adapters.storage import RunStore, event_streams
+    store = RunStore(tmp_path/'run')
+    store.event('outside', n=0)
+    with event_streams():
+        with event_streams():  # nested scopes share the outer journals
+            for n in range(1, 4):
+                store.event('inside', n=n)
+                lines = (tmp_path/'run/events.jsonl').read_text(encoding='utf-8').splitlines()
+                assert json.loads(lines[-1])['n'] == n  # flushed before the next event
+    store.event('after', n=4)
+    rows = [json.loads(x) for x in (tmp_path/'run/events.jsonl').read_text(encoding='utf-8').splitlines()]
+    assert [r['n'] for r in rows] == [0, 1, 2, 3, 4]
+    (tmp_path/'run').rename(tmp_path/'moved')  # no handle is left open
+
+
+def test_quotes_match_reference_with_and_without_optional_fields():
+    ref = reference().account
+    prices, _, _ = synthetic(2, rights=False)
+    rows = prices[prices.trade_date.eq(prices.trade_date.iloc[0])].set_index('ts_code')
+    for frame in (rows, rows.drop(columns=['up_limit', 'adv20']), rows.assign(adv20=np.nan)):
+        assert wa._quotes_for_rows(frame) == ref._quotes_for_rows(frame) or \
+            repr(wa._quotes_for_rows(frame)) == repr(ref._quotes_for_rows(frame))
+
+
 def test_tracked_text_has_no_control_characters():
     """Interpreted backslash escapes once corrupted UNC paths in docs; frozen tools history is exempt."""
     files = subprocess.check_output(['git', 'ls-files', 'AGENTS.md', 'README.md', 'docs', 'src', 'tests', 'reports'],
