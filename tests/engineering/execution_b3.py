@@ -1,0 +1,171 @@
+"""B3 same-load measurement of the batch execution path on a frozen FSTA work package.
+
+Each run is one fresh process: for every cohort it repeats batch-run's work on the
+frozen production request (prepare, source observation, run_campaign) in an
+independent NAS engineering root with its own empty account cache. No task ledger,
+no central write and no production cache write. Every new account is compared
+exactly with the production saved account of the same identity.
+
+    python -B tests/engineering/execution_b3.py freeze --output ROOT/protocol.json --package W1 --item ITEM --cohort C ...
+    python -B tests/engineering/execution_b3.py run --protocol ROOT/protocol.json --package W1 --label A1 [--profile]
+"""
+import argparse
+import collections
+import cProfile
+import io
+import json
+import pstats
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pandas as pd
+
+from quant_research.adapters.storage import RunStore, file_hash, read_json, write_json
+from quant_research.continuity.contracts import environment_identity, runtime_identity, verify_ref
+from quant_research.continuity.execution import prepare
+from quant_research.runner import run_campaign
+from quant_research_signal_runtime.observation import Guard, observe_process
+from quant_research_signal_runtime.reporting import source_observation
+
+RESEARCH = Path(r'\\fnos\backtesting_archive\quant_research\research\research-fsta-workflow-20261106')
+PLAN = RESEARCH/'batch-period-identity'/'batch.json'
+
+
+def ref(path):
+    path = Path(path)
+    return {'path': str(path), 'sha256': file_hash(path), 'bytes': path.stat().st_size}
+
+
+def freeze(output, package, item, cohorts, budget_seconds):
+    output = Path(output)
+    plan = read_json(PLAN)
+    assert item in plan['item_ids']
+    rows = []
+    for cohort in cohorts:
+        root = Path(plan['output_root'])/item/cohort
+        rows.append({'item': item, 'cohort': cohort, 'request_ref': ref(root/'request.json'),
+                     'feasibility_ref': ref(root/'feasibility.json')})
+    protocol = read_json(output) if output.exists() else {
+        'schema': 'b3_execution_protocol_v1', 'created_at': datetime.now(timezone.utc).isoformat(),
+        'main_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
+        'runtime_identity': runtime_identity(), 'environment_identity': environment_identity(),
+        'plan_ref': ref(PLAN), 'production_account_cache': plan['account_cache'], 'packages': {}}
+    assert package not in protocol['packages'], 'a frozen package is never replaced'
+    protocol['packages'][package] = {'cohorts': rows, 'budget_seconds': budget_seconds}
+    output.parent.mkdir(parents=True, exist_ok=True)
+    write_json(output, protocol)
+    return protocol
+
+
+def stage_profile(root):
+    stages, nested, results = collections.defaultdict(float), collections.defaultdict(float), collections.Counter()
+    for events in Path(root).rglob('events-*.jsonl'):
+        rows = [json.loads(line) for line in events.read_text(encoding='utf-8').splitlines() if line.strip()]
+        start = {row['span_id']: row for row in rows if row.get('phase') == 'started'}
+        for row in rows:
+            if row.get('phase') == 'completed' and row['span_id'] in start:
+                begin = start[row['span_id']]
+                seconds = (datetime.fromisoformat(row['at'])-datetime.fromisoformat(begin['at'])).total_seconds()
+                (stages if begin.get('parent_span_id') is None else nested)[begin.get('stage')] += seconds
+            if row.get('phase') == 'account_result':
+                results[row.get('cache_origin')] += 1
+    return {'top_level': dict(stages), 'nested': dict(nested), 'account_results': dict(results)}
+
+
+def compare_accounts(cache, production):
+    compared, mismatched = 0, []
+    for manifest_path in sorted((Path(cache)/'accounts').glob('*/manifest.json')):
+        aid = manifest_path.parent.name
+        identity = read_json(manifest_path)['identity']
+        books, _ = RunStore(cache).load_account(aid, identity, required=True)
+        original, _ = RunStore(production).load_account(aid, identity, required=True)
+        try:
+            assert set(books) == set(original)
+            for name in books:
+                pd.testing.assert_frame_equal(books[name], original[name], check_exact=True)
+            compared += 1
+        except AssertionError as error:
+            mismatched.append({'account_id': aid, 'error': str(error)[:300]})
+    return {'accounts': compared + len(mismatched), 'exact': compared, 'mismatched': mismatched}
+
+
+def run(protocol_path, package, label, profile):
+    protocol = read_json(protocol_path)
+    assert (runtime_identity(), environment_identity()) == (protocol['runtime_identity'], protocol['environment_identity'])
+    work = protocol['packages'][package]
+    root = Path(protocol_path).parent/label
+    assert not root.exists(), 'each run uses a new directory and a cold engineering cache'
+    root.mkdir()
+    cache = root/'account-cache'
+    rows, started, cpu = [], time.perf_counter(), time.process_time()
+    profiler = cProfile.Profile() if profile else None
+    first = read_json(verify_ref(work['cohorts'][0]['request_ref'], Path.cwd()))
+    guard = Guard(first['provider'])
+    guard.install()
+    with observe_process(output=root/'observation.json') as measured:
+        for row in work['cohorts']:
+            frozen = read_json(verify_ref(row['request_ref'], Path.cwd()))
+            card = read_json(verify_ref(row['feasibility_ref'], Path.cwd()))
+            if profiler: profiler.enable()
+            t0 = time.perf_counter()
+            prepared = prepare(frozen['provider'], frozen['request'], Path.cwd(), role='candidate')
+            assert not hasattr(prepared['adapter'], 'context'), 'engineering run must not carry a research context'
+            observation = source_observation(prepared)
+            t1 = time.perf_counter()
+            run_campaign(prepared['adapter'], root/row['item']/row['cohort'], feasibility={row['item']: card},
+                         account_cache=str(cache), engineering_fixture=True)
+            t2 = time.perf_counter()
+            if profiler: profiler.disable()
+            rows.append({'item': row['item'], 'cohort': row['cohort'], 'prepare_seconds': t1-t0, 'campaign_seconds': t2-t1,
+                         'source_formations': observation['full_history_distinct_nonconstant_source_formations']})
+            del prepared
+            assert time.perf_counter()-started <= work['budget_seconds'], 'measurement budget exceeded'
+    wall, cpu_seconds = time.perf_counter()-started, time.process_time()-cpu
+    result = {'label': label, 'package': package, 'profiled': profile, 'wall_seconds': wall, 'parent_cpu_seconds': cpu_seconds,
+              'cohorts': rows, 'stages': stage_profile(root), 'measurement': measured,
+              'old_tools_executions': len(guard.rejected),
+              'exactness': compare_accounts(cache, protocol['production_account_cache']),
+              'finished_at': datetime.now(timezone.utc).isoformat()}
+    if profiler:
+        profiler.dump_stats(root/'profile.pstats')
+        text = io.StringIO()
+        pstats.Stats(profiler, stream=text).sort_stats('cumulative').print_stats(45)
+        (root/'profile-cumulative.txt').write_text(text.getvalue(), encoding='utf-8')
+        text = io.StringIO()
+        pstats.Stats(profiler, stream=text).sort_stats('tottime').print_stats(45)
+        (root/'profile-tottime.txt').write_text(text.getvalue(), encoding='utf-8')
+    write_json(root/'result.json', result)
+    return {k: result[k] for k in ('label', 'wall_seconds', 'parent_cpu_seconds', 'cohorts', 'stages')} | {
+        'exact': result['exactness']['exact'], 'accounts': result['exactness']['accounts'],
+        'peak_rss': measured['peak_process_tree_rss_bytes']}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest='command', required=True)
+    freezing = commands.add_parser('freeze')
+    freezing.add_argument('--output', type=Path, required=True)
+    freezing.add_argument('--package', required=True)
+    freezing.add_argument('--item', required=True)
+    freezing.add_argument('--cohort', action='append', required=True)
+    freezing.add_argument('--budget-seconds', type=float, default=5400.)
+    running = commands.add_parser('run')
+    running.add_argument('--protocol', type=Path, required=True)
+    running.add_argument('--package', required=True)
+    running.add_argument('--label', required=True)
+    running.add_argument('--profile', action='store_true')
+    args = parser.parse_args(argv)
+    if args.command == 'freeze':
+        result = freeze(args.output, args.package, args.item, args.cohort, args.budget_seconds)
+        result = {'packages': result['packages'], 'main_commit': result['main_commit']}
+    else:
+        result = run(args.protocol, args.package, args.label, args.profile)
+    print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
