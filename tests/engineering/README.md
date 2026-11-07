@@ -10,7 +10,7 @@
 | composition_closeout.py | 历史阶段工具 | Archive actual engineering evidence, not ordinary Git documentation. |
 | composition_cost.py | 历史阶段工具 | Conservative, actual-caller amortisation of maintained calculation functions. |
 | composition_cost_reconcile.py | 历史阶段工具 | Count an unchanged shared function once across frozen module file versions. |
-| execution_b3.py | 当前工程核验 | B3同负载执行测量：冻结FSTA请求，独立NAS工程根与空账户缓存，零中央写入，逐账户与生产账表exact |
+| execution_b3.py | 当前工程核验 | B3/EP同负载执行测量：冻结FSTA请求，独立NAS工程根与空账户缓存，零中央写入，逐账户与生产账表exact；自动固定性能核并记录放置，全机同一时间只许一个计时；步骤见[执行性能记录§5.1](../../docs/research-framework/execution-performance-20261107.md) |
 | composition_golden_metadata.py | 当前工程核验 | 保存账户实施元数据反例，test_signal_metadata调用 |
 | composition_inputs.py | 历史阶段工具 | Recover frozen data references; all B-side transformations live in src. |
 | composition_inventory.py | 历史阶段工具 | Read-only discovery of the actual tools calculations; no research execution. |
