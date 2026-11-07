@@ -12,7 +12,7 @@ def configure(sub):
         'finish','fail','abandon','reflect','expose','seal-data','recover','import-history','run','status','handoff','learn','preflight','resume-publish','source-preflight','run-sources','annotate-work',
         'task','continue','task-stage','task-review','task-validation','task-delivery','task-evidence','task-progress','task-period-plan','task-period-scope','task-definition-bindings','economic-review','target-check','closeout',
         'batch-market','batch-freeze','batch-validate','batch-run','batch-inspect','batch-collect','batch-review',
-        'batch-review-template','batch-representative-template','batch-freeze-template'])
+        'batch-review-template','batch-representative-template','batch-freeze-template','task-retire'])
     target = p.add_mutually_exclusive_group(required=True)
     target.add_argument('--ledger', type=Path, help='SQLite engineering fixture only')
     target.add_argument('--lane', help='Shared MySQL research lane')
@@ -68,6 +68,9 @@ def dispatch(args):
                'task-review': session.record_review, 'task-validation': session.record_validation,
                'task-delivery': session.record_delivery, 'task-evidence': session.record_evidence,
                'closeout': session.close_session, 'economic-review': session.economic_review}
+    if args.action == 'task-retire':
+        from .task_retirement import retire_session
+        return retire_session(ledger, **data)
     if args.action in actions: return actions[args.action](ledger, **data)
     state = ledger.status()['state'] if args.action != 'init' else None
     if state and ledger.mandate(state)['purpose'] == 'research' and args.action in ('run','run-sources','source-preflight','resume-publish','finish'):
