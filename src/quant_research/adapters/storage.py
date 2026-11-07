@@ -436,7 +436,8 @@ class RunStore:
         """Publish an independent copy atomically. A competing writer fails closed."""
         if canonical_hash(identity) != name:
             raise EvidenceError('identity', 'shared account address differs from identity')
-        manifest = source.verify_account_files(name, identity)
+        payloads = {}
+        manifest = source.verify_account_files(name, identity, payloads=payloads)
         accounts = self.root/'accounts'
         accounts.mkdir(parents=True, exist_ok=True)
         destination = accounts/name
@@ -455,7 +456,8 @@ class RunStore:
                     return
                 temporary.mkdir()
                 refs = list(manifest['tables'].values())
-                _parallel(lambda ref: shutil.copy2(source.root/'accounts'/name/ref['file'], temporary/ref['file']), refs)
+                # Write exactly the verified source bytes; the copies are hashed again below.
+                _parallel(lambda ref: (temporary/ref['file']).write_bytes(payloads[ref['file']]), refs)
                 shutil.copy2(source.root/'accounts'/name/'manifest.json', temporary/'manifest.json')
                 # Validate the copied bytes before making the manifest discoverable.
                 for ref, digest in zip(refs, _parallel(lambda ref: file_hash(temporary/ref['file']), refs)):
@@ -467,12 +469,15 @@ class RunStore:
                 shutil.rmtree(temporary)
             lock.unlink(missing_ok=True)
 
-    def verify_account_files(self, name: str, identity: dict):
+    def verify_account_files(self, name: str, identity: dict, *, payloads: dict | None = None):
         """Check complete immutable bytes and Parquet schema without decoding books.
 
         Account consumers still load and financially audit all required tables.
         Copying needs the same file/schema checks, not another DataFrame allocation.
+        ``payloads`` receives the verified bytes of every table, so a copy writes exactly
+        the bytes that were checked (EP-4).
         """
+        import pyarrow as arrow
         import pyarrow.parquet as parquet
         folder = self.root/'accounts'/name
         if not folder.resolve().is_relative_to((self.root/'accounts').resolve()):
@@ -487,15 +492,17 @@ class RunStore:
             raise EvidenceError('persistence', 'empty account table manifest', account=name)
 
         def fetch(ref):
-            # NAS reads of all tables run concurrently (EP-4); every check below keeps its order.
+            # NAS reads of all tables run concurrently, one read per table serving the byte
+            # check and the footer (EP-4); every check below keeps its order.
             target = (folder/ref['file']).resolve()
             if not target.is_relative_to(folder.resolve()) or not target.is_file():
                 return None
-            digest = file_hash(target)
+            data = target.read_bytes()
+            digest = sha256(data).hexdigest()
             try:
-                return digest, parquet.read_metadata(target), None
+                return digest, parquet.read_metadata(arrow.BufferReader(data)), None, data
             except Exception as exc:  # reported only after the byte check, as before
-                return digest, None, exc
+                return digest, None, exc, data
         fetched = _parallel(fetch, manifest['tables'].values())
         for (key, ref), found in zip(manifest['tables'].items(), fetched):
             target = (folder/ref['file']).resolve()
@@ -550,4 +557,6 @@ class RunStore:
                     raise EvidenceError('persistence', 'pandas data columns differ from physical schema', table=key)
             if metadata.num_rows != ref['rows'] or columns != ref['columns']:
                 raise EvidenceError('persistence', 'account schema or row count differs', table=key)
+        if payloads is not None:
+            payloads.update({ref['file']: found[3] for ref, found in zip(manifest['tables'].values(), fetched)})
         return manifest

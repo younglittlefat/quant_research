@@ -881,6 +881,9 @@ def _quotes_for_rows(rows: pd.DataFrame) -> dict[str, ExecutionQuote]:
     return quotes
 
 
+_PROVENANCE = ('valuation_open_source_date', 'valuation_close_source_date', 'valuation_stale_days')
+
+
 class _SessionRows(Mapping):
     """``{session: rows.set_index('ts_code')}`` over the trading days, each built on first use.
 
@@ -927,28 +930,32 @@ class PreparedWeightMarket:
             raise ValueError('Prepared market differs from requested prices')
 
     def day(self, day):
-        from types import MappingProxyType
         rows = self._days[day]
         if day not in self._quotes:
             self._quotes[day] = MappingProxyType(_quotes_for_rows(rows))
-            self._marks[day] = (MappingProxyType(rows.open.to_dict()), MappingProxyType(rows.close.to_dict()))
-        return rows, self._quotes[day], self._marks[day]
+        return rows, self._quotes[day], self.marks(day)
 
     # Session lookups read once and reused by every account (EP-3); values are the session's own.
+    def marks(self, day):
+        """The session's open/close marks, without execution quotes a valuation view never uses."""
+        if day not in self._marks:
+            rows = self._days[day]
+            self._marks[day] = (MappingProxyType(rows.open.to_dict()), MappingProxyType(rows.close.to_dict()))
+        return self._marks[day]
+
     def coverage(self, day):
         if day not in self._coverage:
             self._coverage[day] = position_coverage_index(self._days[day], ('open', 'close'))
         return self._coverage[day]
 
     def provenance(self, day):
+        """Symbol -> (open source date, close source date, stale days) for this session."""
         if day not in self._provenance:
             rows = self._days[day]
-            names = ('valuation_open_source_date', 'valuation_close_source_date', 'valuation_stale_days')
             # Same values; a source date equal to the session shares one Timestamp object.
-            columns = [[day if value == day else value for value in rows[name].tolist()] for name in names[:2]]
-            values = zip(*columns, rows[names[2]].tolist())
+            columns = [[day if value == day else value for value in rows[name].tolist()] for name in _PROVENANCE[:2]]
             self._provenance[day] = MappingProxyType(
-                {symbol: dict(zip(names, row)) for symbol, row in zip(rows.index, values)})
+                dict(zip(rows.index, zip(*columns, rows[_PROVENANCE[2]].tolist()))))
         return self._provenance[day]
 
     def delisted(self, day, symbol):
@@ -1049,7 +1056,7 @@ def simulate_weight_target_portfolio(
     for day_value in calendar:
         day = pd.Timestamp(day_value)
         rows, quotes, _ = prepared.day(day)
-        valuation_rows, _, (open_marks, close_marks) = valuation_market.day(day)
+        open_marks, close_marks = valuation_market.marks(day)
         claim_accrual = 0.0
         for e in segregated_cash_rights:
             if day == pd.Timestamp(e.ex_date):
@@ -1297,7 +1304,7 @@ def simulate_weight_target_portfolio(
                     "market_value": value,
                     "weight": value / nav if nav else 0.0,
                     "total_exposure": total_exposure,
-                    **(provenance[symbol] if valuation_rights else {}),
+                    **(dict(zip(_PROVENANCE, provenance[symbol])) if valuation_rights else {}),
                     **({'position_adjustment': adjustments[symbol], 'noncash_transfer_cny': transfers[symbol]} if share_exchanges else {}),
                 }
             )
