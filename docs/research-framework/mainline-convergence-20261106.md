@@ -33,15 +33,34 @@ main 是分支的直接祖先，按 fast-forward 收敛，不改写分支历史�
 
 收敛后 main 的 `financial_runtime()` 与收敛前相差 12 项：新增 `adapters/fsta_source_tail.py`、`adapters/locked_valuation_admission.py`、`continuity/campaign_recovery.py`；变更 `continuity/campaign_delivery.py`、`continuity/delivery.py`、`continuity/period_coverage.py`、`core/share_exchange_audit.py`、`lanes/fsta.py`、`markets/weight_account.py`、`runner.py` 及 `session.py`、`provider_binding.py` 的检查表达式。本次新增的管道与运行适配改动不改变这 12 项。
 
-`ledger._preflight` 和 `continuity/execution.py` 按整份身份字典比较。因此在 main 上，除 FSTA v41 以外，各 lane 已冻结版本和 3840 补录的冻结请求都会报 "frozen evaluator/runtime changed"，在派发前拒绝，不会写账户或中央。这是预期的失败保护，不是故障。
+`ledger._preflight` 和 `continuity/execution.py` 按整份身份字典比较，`_preflight` 还要求进程环境身份相同。因此在 main 上，除 FSTA v41 以外，各 lane 已冻结版本和 3840 补录的冻结请求都会报 "frozen evaluator/runtime changed"，在派发前拒绝，不会写账户或中央。这是预期的失败保护，不是故障。
+
+原因并不只是上述 12 项。2026-11-07 核对各 lane 生效版本：FIRE v62 与收敛前 main 完全相同，只差这 12 项；AER v196（10-26）、趋势 v90 与 EMN v70（10-16）登记于 10-29 指纹收窄（`2944ee7d7`）之前，与收敛前 main 已差 70–76 项。趋势与 EMN 的环境身份也早于 `process` 字段。
 
 | 任务 | 合并后的状态 | 恢复前须做 |
 | --- | --- | --- |
 | FSTA 新研究 | v41 已绑定 c63529bb6 的同一金融身份 | 下一轮按 R04 冻结新 provider 和 source_release，并完成该轮中央版本准入 |
-| 3840 补录（AER、趋势、股票、FIRE） | 暂停；冻结请求的 runtime 不再匹配 | 用户明确恢复后，按[3840 执行契约](../native-3840-execution-contract.md)做原技术续接；对受影响的共用路径（session 的来源预检条件、period_coverage、runner 恢复分支）跑定向回归，加固定保存金样全部账表 exact；再在 main 实际入口空跑。本次收敛不是该任务的管道安装验收 |
+| 3840 补录（AER、趋势、股票、FIRE） | 暂停；冻结请求的 runtime 不再匹配；AER 生效版本已于 11-07 改为 v197，见 3.1 | 用户明确恢复后，按[3840 执行契约](../native-3840-execution-contract.md)做原技术续接；对受影响的共用路径（session 的来源预检条件、period_coverage、runner 恢复分支）跑定向回归，加固定保存金样全部账表 exact；再在 main 实际入口空跑。本次收敛不是该任务的管道安装验收 |
 | FIRE 研究任务、其他 lane 的活动任务 | 版本预检会拒绝 | 恢复前同样做技术续接；FIRE 另须覆盖共享继承股审计（`share_exchange_audit`）在有换股事件样本上的回归 |
 
 3840 契约要求 continuous 期间冻结管道。本次在暂停期间按用户决定收敛，恢复时仍按契约逐项验收，不把本文件当作已验收。
+
+### 3.1 其他 lane 重新准入（2026-11-07）
+
+用户要求按最小改动重新准入其他 lane，并在被告知 revise 会使各 lane 暂停中的 3840 任务版本绑定过期后，仍选择现在准入、逐个 lane 继续。授权原文、范围和接受的后果见证据根 `\\FNOS\backtesting_archive\quant_research\maintenance\lane-readmission-20261107\authorization.json`。
+
+方法沿 `period_aer.technical_continue` 的检查，但不经 3840 owner、不 continue 3840 任务：用该 lane 上次准入的请求与保存代表，在当前 main 上禁止重放地重新准备；完整账户身份相同、全部账表与独立副本 exact、审计和代表七步通过后，同一合同 `research revise`，再跑 preflight。执行脚本逐 lane 存于证据根 `executed-readmission.py`，不进仓库。
+
+| Lane | 结果 | 依据 |
+| --- | --- | --- |
+| AER | 已准入：v196 → v197，preflight 通过 | 86 项运行时身份变化均不在代表账户的经济代码身份内；完整 NI `8c12c629…` 不变，7 表 exact，七步通过，重放 0，22.7 秒。按原 3840 进程环境（`PYTHONHASHSEED=20261020`、数值线程 1）运行与登记，此后 AER 派发须用同一环境 |
+| EMN | 未准入，版本不变 | 冻结 provider 按硬编码路径读取已删除文件夹 `quant-research-period-pilot-stock-20261008` 中的 `fixed-inputs.json`；该文件在 CAS，但它又引用 11 个已删除的本地文件 |
+| 趋势 | 未准入，版本不变 | 冻结 provider 配置按路径和 SHA 钉住 `quant-research-period-history-scopes-20261006` 中的 `representative-binding.json` 等 2 个已删除文件 |
+| FIRE | 未尝试，版本不变 | Base 配置钉住的本地文件有 10 个已删除，位于 `pilot-stock-20261008`、`history-scopes-20261006`、`pilot-gaps-20261008` 等文件夹；且代表账户身份含已改的 `share_exchange_audit.py`，须真实重放并 exact 比对 |
+
+三条阻塞 lane 缺的文件按 SHA 都在 CAS 中（首层 FIRE 10、趋势 2、EMN 11），可按原路径逐字节恢复，但这等于重建三个已删除的本地文件夹，待用户决定。EMN、趋势的失败尝试与日志保留在各自证据目录的 `failure.json`、`verify-attempt01.log`。
+
+AER 的 3840 任务 `research-period-aer-20261006` 未被 continue，中央记录未改，但其 `mandate_sha256` 现指向 v196；恢复 3840 时须先经明确授权的 continue 重新绑定。FSTA v41 preflight 仍通过。定向回归 28 个文件 272 通过、1 失败；失败用例 `test_fire_pipeline_refresh.py` 把输出写到本地临时目录而代码只允许 NAS，在收敛前 main 上同样失败。
 
 按 lane 计算金融身份（每个 lane 只哈希自己实际导入的文件）可以避免一个 lane 的核心改动让所有 lane 一起失效。这属于身份机制的金融核心变更，尚未实施，待用户决定。
 
