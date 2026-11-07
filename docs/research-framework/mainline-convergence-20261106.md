@@ -64,6 +64,8 @@ AER 的 3840 任务 `research-period-aer-20261006` 未被 continue；该任务�
 
 2026-11-07 B3 与 EP 核心改动后，FSTA、AER 再次被预检拒绝。这次改由公共入口 `research lane-readmit` 重新准入：FSTA v42 用重放方法，AER v198 用缓存方法。之后不再为每个 lane 写一次性准入脚本，见[执行性能记录 6.5](execution-performance-20261107.md)。
 
+用户随后要求先准入 EMN、趋势、FIRE。上表所列阻塞都已解除：缺失文件由 `lane-readmit` 的 restore 方式按 SHA 放回原路径，并逐个记录（EMN 9 个、趋势 5 个、FIRE 0 个）；EMN v71、趋势 v91 为缓存准入，FIRE v63 为真实重放准入，10 表 exact，身份只在 `share_exchange_audit.py` 一项不同。但该代表账户（以及同一 cell 的 21 个账户）没有换股事件，所以这次重放没有覆盖上表 FIRE 一行要求的"有换股事件样本上的回归"；换股路径目前只由 EP-A3 的合成换股 fixture 与改造前 oracle 的比对覆盖，有真实换股事件的 FIRE 样本仍待在后续重放中出现时核对。五条 lane 的预检均已通过。FIRE79 研究任务仍绑定 v62，未续接。
+
 按 lane 计算金融身份（每个 lane 只哈希自己实际导入的文件）可以避免一个 lane 的核心改动让所有 lane 一起失效。这属于身份机制的金融核心变更，尚未实施，待用户决定。
 
 ### 3.2 3840 补录退役（2026-11-07）

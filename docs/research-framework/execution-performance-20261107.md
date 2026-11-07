@@ -159,6 +159,11 @@ W8 实测 59.9 秒，CPU 59.7 秒。W8 后台运行很可能被调度在能效�
 - **未写中央的依据。** 入口以 `engineering_fixture` 在离线上下文中运行，该上下文拒绝中央与网络访问。可以额外比对生产账户缓存在运行前后的目录列表。
 - **归档。** 工程证据由 Root 收尾时用 `closeout archive-readback` 归档并回读，测量任务本身不做归档。
 
+**旧冻结 provider 的 lane（EMN、趋势、FIRE、AER）。** execution_b3 只服务 signal runtime 的 FSTA 包。其他 lane 用 [legacy_cell_timing.py](../../tests/engineering/legacy_cell_timing.py)：
+- 以该 lane 保存代表的 preparation（provider 与请求）定一个 cell；prepare 一次后按 campaign 的逐 item 账户作业重放全部账户，写入独立 NAS 工程根和空缓存，不写中央。旧 lane 的 adapter 都带数据 `context`，`run_campaign` 会把它当研究任务，因此入口按 campaign 的账户循环执行，并打开所测代码上 `run_campaign` 会打开的范围（EP-4 的事件日志与后台按序核验只在 EP 之后存在）。研究专用步骤在新旧代码上都不计入。
+- 旧代码用 `git archive <commit> src` 取到 `D:\cleanup` 下，不建 worktree；`PYTHONPATH` 指向该 src，并核对结果中的 `code_root`。EP-1 之前的代码没有放置模块，由启动器设性能核掩码（0xFFFF），结果记为 `external_launcher_affinity`。
+- 每条 lane 按旧、新、新、旧（AB/BA）严格逐个运行，环境用该 lane 登记的环境；与 execution_b3 共用全机互斥锁。之后用 `compare` 把新代码各账户与旧代码的同一账户逐表 exact 比较（按目标、费用、窗口匹配，账户地址可因改动文件不同）。
+
 后续阶段（本轮不做）：
 - 现在单进程 W8 的关键路径约为：prepare 47 秒，回放与审计约 106 秒，写入约 12 秒。continuous 首个账户还要另建会话缓存（约 7 秒）。下一步可做：
   - 跨 cohort 共享已核验的全史信号与编译市场工件（`build_signals` 现明文"不做跨运行缓存"，改动需另行决定）；
@@ -226,7 +231,7 @@ H2-serial 分段：
 | EP-A4 | 通过。性能门、不变量只算一次、热路径 AST 规则、控制字符检查和缓存副本测试均在固定环境中通过 |
 | EP-A5 | 单进程通过：峰值 1.28–1.31 GiB，不高于原 A（1.32 GiB），余量很小，后续改动须复测。两进程峰值 2.06–2.08 GiB，按用户已接受的 B8 双进程例外处理，在 4 GiB 预算内 |
 | EP-A6 | 通过（流程），发现 13 处文档不明确，已补进 5.1，见 6.4 |
-| EP-A7 | 通过（2026-11-07，见 6.5）。FSTA v41→v42（replay），AER v197→v198（cached），两条 lane 的 CLI 预检均通过 |
+| EP-A7 | 通过（2026-11-07/08，见 6.5）。FSTA v41→v42（replay），AER v197→v198、EMN v70→v71、趋势 v90→v91（cached），FIRE v62→v63（rerun），五条 lane 的 CLI 预检均通过 |
 
 ### 6.4 EP-A6：独立 subagent 流程验证
 
@@ -282,10 +287,55 @@ H2-serial 分段：
 | --- | --- | --- | --- |
 | FSTA | replay | v41→v42 | 按第 11 轮批输入重冻 Base provider。新 packet 与 v41 只在 `runtime`、`source_release` 两个字段不同，规格与环境绑定完全相同。Base 代表账户重放后与 v41 代表 6 表 exact，七步通过，重放 1 次，用时 23.3 秒 |
 | AER | cached | v197→v198 | 同一 mandate。代表账户的经济代码身份（aer、etf、执行政策、admission）不含任何改动文件，禁止重放；7 表与独立副本 exact，七步通过，用时 3.9 秒。按登记环境运行 |
+| EMN | cached | v70→v71 | 先 restore：冻结 provider 读取的 9 个文件（在已删除的 `pilot-stock-20261008`、`history-scopes-20261006` 中）按 SHA 放回原路径，8 个取自 CAS，1 个 README 不在 CAS、取 main 中逐字节相同的副本。保存账户与独立副本从 CAS 按 manifest SHA 恢复。第一次 verify 因身份缺 `implementation_check` 被拒：该检查由原 campaign 计划形成，单独 prepare 不形成；改用 `carry_implementation_check`，其余身份字段全等，9 表 exact，七步通过，禁止重放，31.6 秒。版本早于环境 `process` 字段，本次 revise 补记 |
+| 趋势 | cached | v90→v91 | 冻结 provider 需 `tools\research\all-lane-period-coverage-20261006` 在 `PYTHONPATH`。restore 两次共放回 5 个文件（`history-scopes-20261006`、`period-coverage-20261006`）；第二次缺失的 parquet 引用嵌在另一个结构中，`_missing_reference` 改为递归查找。身份全等（实施检查由 prepare 重新形成），8 表 exact，七步通过，禁止重放，7.1 秒。同样补记 `process` 字段 |
+| FIRE | rerun | v62→v63 | 代表账户身份含已改的 `core/share_exchange_audit.py`，而旧冻结 provider 不能重冻，因此新增 `rerun` 方法（63ed8e172）。代表取 v62 技术续接的七步代表（账户 `7bb62f69…`，NAS 上 10 表），请求取该次续接写出的当前运行时请求（runtime、mandate 等于 v62）。restore 无需放回文件（EMN、趋势已恢复共用文件夹）。在当前代码上真实重放 1 次，身份只在 `share_exchange_audit.py` 一项不同，10 表与 v62 保存账表 exact，审计与七步通过，11.3 秒。该账户没有换股事件，换股路径的回归仍只由 EP-A3 的合成 fixture 覆盖 |
 
-第一次 FSTA verify 尝试在任何工作之前因读取 `ledger.lane` 失败：中央 ledger 的属性名是 `central_lane`。已改为从 ledger 状态读取 lane，日志保留为 `verify-01.err.log`。EMN、趋势、FIRE 仍未准入，原因见收敛记录 3.1。
+第一次 FSTA verify 尝试在任何工作之前因读取 `ledger.lane` 失败：中央 ledger 的属性名是 `central_lane`。已改为从 ledger 状态读取 lane，日志保留为 `verify-01.err.log`。
+
+EMN、趋势、FIRE 的授权原文见证据根 `authorization-emn-trend-fire.json`：不改 mandate、门槛、计数、本金、cohort 和 Source，不续接也不结束 FIRE 的活动研究任务 FIRE79，不新建研究任务或派发。FIRE79（`research-57d530878e7d46c8849c0d64e6d5929c`）仍绑定旧版本，须另经明确授权的 continue 才能恢复。五条 lane 在各自登记环境下的 CLI 预检均已通过：FSTA v42、EMN v71、趋势 v91、AER v198、FIRE v63。
 
 同时修正了一个缺口：signal provider 的 `_scope` 原来只接受 `concurrency == 1`，使两进程 batch-run 无法经冻结 provider 使用；现在接受 1 或 2，与 provider_binding 和 B8 双进程例外一致。v42 的 packet 仍为 1，第 12 轮冻结时可以取 2。
+
+### 6.6 EMN、趋势、FIRE 的同负载计时（2026-11-08）
+
+用户 2026-11-07 问：这三条 lane 是否还有研究回测耗时数据；优化之后，它们的回测是否也变快了。
+
+**已有数据。** 普通研究轮的任务时钟已在 closeout 中归档，但它把 agent 的阅读、设计、复盘与回测混在一起，分不出回测本身的时间。例如 FIRE70–74 每轮任务墙钟为 4869–5955 秒，新算账户 105–131 个；EMN56 的 `candidate_execution` 共 7 段 336.8 秒。各轮本地任务日志大多随 worktree 删除。保留最完整的是已退役 3840 补录任务的计时日志，在 NAS `storage-nas-first-20261018\live-research-sessions` 下：
+
+| Lane | 阶段 | 段数 | 平均墙钟 | 合计 |
+| --- | --- | ---: | ---: | ---: |
+| 趋势 | `period_campaign` | 1101 | 113.3 秒 | 34.6 小时 |
+| EMN | `legacy_stock_period_campaign` | 384 | 133.6 秒 | 14.2 小时 |
+| EMN | `period_campaign` | 296 | 28.2 秒 | 2.3 小时 |
+| FIRE | `fire_historical_period_account` | 218 | 34.7 秒 | 2.1 小时 |
+
+这些段包含研究专用步骤（计划、交付登记、Base 配对、中央写入、归档），运行时可能有多个 worker 并行，核型也没有记录，因此只作描述，不能与下表直接相比。
+
+**同负载对比。** 工程根为 `\\FNOS\backtesting_archive\quant_research\tests\legacy-lane-timing-20261108`，入口与步骤见 5.1。整个根已用 `closeout archive-readback` 归档：2,144 个文件、47.3 MB，回读到 `D:\cleanup\legacy-lane-timing-20261108-readback`，逐个核对 bytes 与 SHA；回执为同目录的 `legacy-lane-timing-20261108-archive.json`（SHA c66eaffa…）。每条 lane 取保存代表所在的 cell：
+- FIRE 是 2025 年 cell，21 个账户；
+- EMN 是 2020 年 cell，10 个账户；
+- 趋势是 2022 年 cell，9 个账户。
+
+旧代码为 EP 之前的 15f8603c3（`git archive` 到 `D:\cleanup\ep-baseline-15f8603c3`），新代码为当前 main。两者都在性能核上运行（旧代码由启动器设掩码 0xFFFF，新代码自行放置），按 A1、B1、B2、A2 的顺序严格逐个运行，冷缓存。下表为两次平均：
+
+| Lane | 旧墙钟 | 新墙钟 | 新/旧 | prepare 旧→新 | 回放与审计 旧→新 | 写入 旧→新 | 峰值 RSS |
+| --- | ---: | ---: | ---: | --- | --- | --- | ---: |
+| FIRE | 23.9 秒 | 14.1 秒 | 0.59 | 3.0→2.3 | 8.1→9.0 | 5.7→2.1 | 0.56 GiB |
+| EMN | 36.7 秒 | 32.1 秒 | 0.875 | 21.1→20.2 | 9.9→10.4 | 2.4→0.9 | 2.2–2.4 GiB |
+| 趋势 | 34.9 秒 | 31.6 秒 | 0.905 | 1.5→1.0 | 26.9→27.0 | 1.9→0.8 | 0.40–0.45 GiB |
+
+新代码的回读在后台线程中与回放重叠（EP-4），所以分段相加不等于墙钟。正确性：
+- 两个新代码运行都与对应的旧代码运行逐表 exact（FIRE 21/21、EMN 10/10、趋势 9/9）；
+- FIRE 的 21 个账户还与生产保存账表（`Root-FIRE70-Source51-representative-Root-actual-20261014`）逐表 exact；
+- EMN、趋势的生产代表各 1 个账户 exact，其余账户在生产中没有保存副本。
+- 身份差异：FIRE 只差 `computation_files`（`share_exchange_audit.py`），与生产相比另有 5 个账户差研究专用的 `implementation_check`；EMN 与趋势新旧代码的身份完全相同。
+
+**结论。**
+- 这三条 lane 有提速，但远小于 FSTA。提速几乎都来自 EP-4 的账户写入与回读：写入快 2.5–2.8 倍，回读移到后台。另有 prepare 的少量节省（prepare 内的证据读取共用一条连接）。
+- 账户回放本身没有变快；新代码的回放与审计分段还略长（FIRE 8.1→9.0 秒），因为后台回读线程与它同时运行。EP-2/EP-3 改的是 FSTA 权重引擎（`weight_account`、`weight_integrity`），这三条 lane 用的是现金账户、股票和 ETF 引擎；EMN 的 prepare（20 秒）也是旧冻结 provider 自己的代码，都未改动。
+- 后续要再提速，应分别处理：趋势的账户回放（每账户约 3 秒）和 EMN 的 prepare。两者都在金融身份内，须另行设计，并重新准入。
+- 不含核型因素：W8 测得能效核慢约 1.7 倍（第 3.4 节），EP-1 的放置对后台运行的这三条 lane 同样适用，但本次两臂都在性能核上，没有单独测量这部分。
 
 ## 7 失败与留史
 
@@ -294,4 +344,5 @@ H2-serial 分段：
 - **W8-G 系列作废（代码 33f16b4c1）。** 启动脚本的输出被 `Select-Object -First 1` 截断，脚本在 `WaitForExit` 之前就返回，于是四次计时同时启动，互相争用性能核。发现后已停止这四个工程进程及其 worker，部分目录作为证据保留，不计入结果；随后按严格顺序重测为 W8-H 系列。这是同类错误第二次出现（第一次是运行中改动 src），因此在 B3 入口加入全机互斥锁：同一时间只允许一个计时，进程结束时由操作系统释放。
 - **W8-E2-serial 失败（代码 045522325）。** 该次在 cash_start_2020 第 3 个账户写入时失败：并发写入的各表先写临时文件，再改名为正式文件，同一新建 NAS 账户目录里的这些并发改名被 SMB 客户端报告为"找不到文件"，而两个 `.writing` 文件实际都在。continuous 的 15 个账户已完成，用时 71.9 秒（基线为 525.6 秒）。修正在 bf5b1684b：各表直接写正式文件名，仍以最后写入的 manifest 为提交点，读取方按 manifest 逐表核对字节。失败目录作为证据保留。
 - **全量测试有既有收集错误。** 全量 pytest 有 21 个收集错误，来自已删除的 `tools` 目录模块和未安装的 `backtesting` 包，与本轮无关，按既有情况保留。
+- **PowerShell 变量不区分大小写（6.6）。** 首两次 FIRE 冒烟运行在同一命令里先用 `$T` 存工程根、再用 `$t` 存计时器，后者覆盖了前者，输出写进了仓库下的 `System.Diagnostics.Stopwatch\` 目录。已整体移到 `D:\cleanup\legacy-timing-smoke-misplaced-20261108`，不计入结果；启动脚本改用不重名的变量。另有一次 `git archive | tar` 在 PowerShell 管道中失败（管道按文本处理二进制流），改为先写归档文件再解包。
 - **W8 实际核型未记录。** 原 W8 计时没有记录核型，因此原 A/B 的绝对耗时混有调度因素。该比较仍在同一机器上进行，B3 配对结论不变。

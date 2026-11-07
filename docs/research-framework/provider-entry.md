@@ -110,14 +110,23 @@ with session_scope(ledger):
 
 金融身份变化后，lane 的生效版本用 `research lane-readmit` 重新准入，不再写一次性脚本。
 
-- **两次调用。**
-  - 先 `{"mode":"verify","spec_ref":…,"authorization_ref":…,"output":新目录}`：做核验并归档，不改中央。
-  - 再 `{"mode":"revise","output":同一目录,"reason":…}`：复核门槛以来没有变化后 revise，并要求预检通过。
-- **spec**（`lane_readmission_spec_v1`）选两种方法之一：
-  - `cached`：适用于代表账户身份不依赖改动代码的 lane。给出 `request_ref, preparation_ref, role, tables`，可选 `preload`。禁止重放；同一 mandate。
+- **调用。**
+  - 可选先 `{"mode":"restore","spec_ref":…,"output":新目录}`：冻结 provider 按绝对路径读取的文件若在已删除的本地文件夹中，按其引用的 SHA 从 CAS（或 main 中逐字节相同的副本）放回原路径，逐个核对并记入 `restored-files.json`；遇到没有 SHA 引用的缺失文件即停止。
+  - 再 `{"mode":"verify","spec_ref":…,"authorization_ref":…,"output":新目录}`：做核验并归档，不改中央。
+  - 最后 `{"mode":"revise","output":同一目录,"reason":…}`：复核门槛以来没有变化后 revise，并要求预检通过。
+- **spec**（`lane_readmission_spec_v1`）选三种方法之一：
+  - `cached`：适用于代表账户身份不依赖改动代码的 lane。给出 `request_ref, preparation_ref, role, tables`。禁止重放；同一 mandate。可选：
+    - `preload`：冻结 provider 需先加载的模块；
+    - `restore_accounts: true`：保存账户与独立副本都在已删除的本地文件夹时，按 manifest SHA 从 CAS 恢复到证据目录；
+    - `carry_implementation_check: true`：原 campaign 计划形成的实施检查在 prepare 中不再形成时沿用保存身份中的值；其余身份字段仍须全等，参与检查在保存账表上重跑；
+    - `environment_transition: "process_field_added"`：版本登记早于环境 `process` 字段时，只允许多出该字段，其他环境字段仍须全等。
   - `replay`：给出 `freeze_plan_ref, base_request_ref, representative_ref`。按原批输入重冻 Base provider，packet 只允许 runtime、environment、release 与代码绑定不同；Base 账户重放后与上次代表逐表 exact；mandate 只换 Base provider 绑定。
+  - `rerun`：适用于不能重冻的旧冻结 provider，且代表账户身份依赖改动代码。给出 `request_ref`（runtime 与 mandate 等于生效版本）、`preparation_ref`、`representative_ref`（生效版本的代表）、`role`，可选 `target_direction`、`implementation_check: "recompute_from_request"`。同一 mandate 与 provider，在当前代码上真实重放代表账户；身份只允许 `computation_files` 中已改的文件不同，各表与保存账表 exact。
 - **拒绝条件。** 有 lease 或待定试验、src 未提交、环境与生效版本不同、runtime 未变化，都会在任何工作之前拒绝。
-- **运行环境。** 须在该 lane 版本登记的环境下运行。例如 AER 使用 `PYTHONHASHSEED=20261020`、数值线程为 1，并把 `tools\research\all-lane-period-coverage-20261006` 加入 `PYTHONPATH`。
+- **运行环境。** 须在该 lane 版本登记的环境下运行：
+  - FSTA、EMN、趋势：`PYTHONHASHSEED=0`；
+  - AER、FIRE：`PYTHONHASHSEED=20261020`，数值线程为 1；
+  - AER、趋势、FIRE 的冻结 provider 还要把 `tools\research\all-lane-period-coverage-20261006` 加入 `PYTHONPATH`。
 
 每个`batch-*`在调用接口前先运行`quant_research_signal_runtime.batch_inputs`检查：参数名（如把`plan_ref`写成`ref`会给出正确名称）、引用是否指向该文件（把RunStore.freeze返回的内容哈希当文件sha256会单独指出）、bytes、冻结配置键及Base设置、就绪卡、具名函数、输出目录已存在、代表参照与请求cohort/本金、复盘六段与报告来源。全部问题一次列出，不加载数据面板、不派发账户、不写中央。派发前也可单独检查，引用用`ref`生成，缺bytes且SHA正确的旧引用用`resolve`补齐，替代手写哈希代码：
 

@@ -11,6 +11,7 @@
 | composition_cost.py | 历史阶段工具 | Conservative, actual-caller amortisation of maintained calculation functions. |
 | composition_cost_reconcile.py | 历史阶段工具 | Count an unchanged shared function once across frozen module file versions. |
 | execution_b3.py | 当前工程核验 | B3/EP同负载执行测量：冻结FSTA请求，独立NAS工程根与空账户缓存，零中央写入，逐账户与生产账表exact；自动固定性能核并记录放置，全机同一时间只许一个计时；步骤见[执行性能记录§5.1](../../docs/research-framework/execution-performance-20261107.md) |
+| legacy_cell_timing.py | 当前工程核验 | 旧冻结provider lane（EMN、趋势、FIRE、AER）的同负载计时：保存代表的provider与请求定一个cell，prepare一次后按campaign逐账户作业重放到独立NAS工程根与空缓存，零中央写入；可在git archive取出的旧src与当前src上分别运行，compare逐表exact；与execution_b3共用全机计时互斥锁，见[执行性能记录§5.1](../../docs/research-framework/execution-performance-20261107.md) |
 | composition_golden_metadata.py | 当前工程核验 | 保存账户实施元数据反例，test_signal_metadata调用 |
 | composition_inputs.py | 历史阶段工具 | Recover frozen data references; all B-side transformations live in src. |
 | composition_inventory.py | 历史阶段工具 | Read-only discovery of the actual tools calculations; no research execution. |
@@ -39,4 +40,4 @@
 | signal_report.py | 历史阶段工具 | Summarise the fixed experiment; never rerun or select faster measurements. |
 | signal_source_extension.py | 当前工程核验 | 有限FSTA来源版本扩展的工程检查 |
 
-33个脚本全部登记。原阶段命令及证据由对应报告定位，当前公共入口直接调用src。文件移动和历史冻结副本在维护量中分别记录。
+35个脚本全部登记（2026-11-06基线后新增execution_b3.py与legacy_cell_timing.py）。原阶段命令及证据由对应报告定位，当前公共入口直接调用src。文件移动和历史冻结副本在维护量中分别记录。
