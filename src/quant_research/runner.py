@@ -51,9 +51,95 @@ def account_identity(adapter, targets, details, *, cost, delay, withdrawal, comp
     return result
 
 
+def _replay_account(adapter, job):
+    """Replay and fully audit one account from the parent's exact inputs; nothing is written."""
+    started = time.perf_counter()
+    identity = job['identity']
+    requested = account_identity(adapter, job['targets'], job['details'], cost=job['cost'], delay=job['delay'],
+                                 withdrawal=job['withdrawal'], computation_files=identity['computation_files'])
+    if json_value(requested) != json_value(identity):
+        raise EvidenceError('identity', 'parallel account worker inputs differ from the parent account identity',
+                            account_id=job['account_id'])
+    tables, audit = adapter.replay(job['targets'], job['details'], cost=job['cost'], delay=job['delay'],
+                                   withdrawal=job['withdrawal'], account_id=job['account_id'])
+    if identity.get('implementation_check'):
+        from .continuity.implementation import inspect_participation
+        audit['implementation'] = inspect_participation(tables, identity['implementation_check'], job['delay'])
+    return job['account_id'], tables, audit, time.perf_counter()-started
+
+
+_ACCOUNT_WORKER = {}
+
+
+def _account_worker_init(spec):
+    """Each worker prepares its own adapter through the same public provider call."""
+    try:
+        from .continuity.execution import prepare
+        provider, request, workspace, role = spec
+        _ACCOUNT_WORKER['adapter'] = prepare(provider, request, Path(workspace), role=role)['adapter']
+    except BaseException as exc:
+        # Raised errors do not cross processes intact; the parent raises with this text.
+        _ACCOUNT_WORKER['error'] = 'worker preparation failed: '+type(exc).__name__+': '+str(exc)
+
+
+def _account_worker_replay(job):
+    import os
+    if 'error' in _ACCOUNT_WORKER:
+        return {'error': _ACCOUNT_WORKER['error']}
+    try:
+        return (*_replay_account(_ACCOUNT_WORKER['adapter'], job), os.getpid())
+    except BaseException as exc:
+        return {'error': type(exc).__name__+': '+str(exc)}
+
+
+def compute_accounts_parallel(adapter, pending, *, count, initializer, initargs):
+    """Replay independent accounts in ``count`` processes: the parent and ``count-1`` workers.
+
+    Workers take jobs from the front, the parent from the back, so the workers'
+    own preparation overlaps with the parent's first replays. Each account stays
+    isolated; nothing is written here and any failure stops the whole set.
+    """
+    from collections import deque
+    from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+    import multiprocessing, os
+    if type(count) is not int or count < 2:
+        raise EvidenceError('execution', 'parallel accounts need at least two processes')
+    queue, results, running = deque(pending), {}, {}
+    pool = ProcessPoolExecutor(max_workers=count-1, mp_context=multiprocessing.get_context('spawn'),
+                               initializer=initializer, initargs=initargs)
+    try:
+        while queue or running:
+            while queue and len(running) < count-1:
+                job = queue.popleft()
+                running[pool.submit(_account_worker_replay, job)] = job['account_id']
+            if queue:
+                job = queue.pop()
+                results[job['account_id']] = (*_replay_account(adapter, job)[1:], os.getpid())
+            if running:
+                done, _ = wait(list(running), timeout=0 if queue else None, return_when=FIRST_COMPLETED)
+                for future in done:
+                    job_id = running.pop(future)
+                    outcome = future.result()
+                    if isinstance(outcome, dict):
+                        raise EvidenceError('execution', 'parallel account worker failed',
+                                            account_id=job_id, error=outcome['error'])
+                    account_id, tables, audit, seconds, pid = outcome
+                    results[account_id] = (tables, audit, seconds, pid)
+    except BaseException:
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    pool.shutdown(wait=True)
+    return results
+
+
 def execute_account(adapter, cache, events, account_id, identity, targets, details, *, cost, delay,
-                    withdrawal, shared_cache=None, execution_recovery=None):
-    """Audit complete books, durably verify them, then retain only daily evaluation data."""
+                    withdrawal, shared_cache=None, execution_recovery=None, precomputed=None):
+    """Audit complete books, durably verify them, then retain only daily evaluation data.
+
+    ``precomputed`` carries books and audit replayed in a parallel account process
+    from these exact inputs; lookup, write, readback, publish and the reference
+    are unchanged.
+    """
     if canonical_hash(identity) != account_id:
         raise EvidenceError('identity','account address differs from request')
     requested=account_identity(adapter,targets,details,cost=cost,delay=delay,withdrawal=withdrawal,
@@ -87,12 +173,16 @@ def execute_account(adapter, cache, events, account_id, identity, targets, detai
             if identity.get('implementation_check'):
                 from .continuity.implementation import inspect_participation
                 audit['implementation'] = inspect_participation(tables, identity['implementation_check'], delay)
+    elif precomputed is not None:
+        tables, audit, seconds, pid = precomputed
+        events.event('account_parallel_replay_and_audit', account_id=account_id, seconds=seconds, worker_pid=pid)
     else:
         with events.timed('account_replay_and_audit',account_id=account_id):
             tables,audit=adapter.replay(targets,details,cost=cost,delay=delay,withdrawal=withdrawal,account_id=account_id)
             if identity.get('implementation_check'):
                 from .continuity.implementation import inspect_participation
                 audit['implementation'] = inspect_participation(tables, identity['implementation_check'], delay)
+    if loaded is None:
         with events.timed('account_write',account_id=account_id):
             manifest=cache.save_account(account_id,tables,identity,audit)
         with events.timed('account_readback',account_id=account_id):
@@ -196,7 +286,12 @@ def run_campaign(adapter, root, **options):
                         status='blocked',result_ref=reference(item_root/name))
 
 
-def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,feasibility=None,_validated=None,comparison_protocol=None,_ledger=None,_historical_admission=None,execution_recovery_ref=None):
+def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,feasibility=None,_validated=None,comparison_protocol=None,_ledger=None,_historical_admission=None,execution_recovery_ref=None,account_workers=None):
+    if account_workers is not None and (set(account_workers) != {'count', 'prepare'} or
+            type(account_workers['count']) is not int or account_workers['count'] < 1):
+        raise EvidenceError('execution', 'account workers need an integer count and the public prepare request')
+    if account_workers is not None and execution_recovery_ref is not None and account_workers['count'] > 1:
+        raise EvidenceError('execution', 'account recovery keeps its original serial path')
     store=RunStore(Path(root)/adapter.lane)
     jobs=getattr(adapter,'account_jobs',None)
     if jobs is None:
@@ -415,6 +510,26 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                     native_work[role] = {**base_work[role]['prepared'], 'identity': row['identity']}
             pooled = campaign_accounts(task, _ledger.mandate(pool_state), _ledger.workspace,
                 delivery_spec['comparison_id'], native_work, cache, item_dir, account_cache=account_cache)
+        precomputed = {}
+        if account_workers is not None and account_workers['count'] > 1:
+            if pooled is not None:
+                raise EvidenceError('execution', 'a bound provider pool already schedules these accounts')
+            pending, seen = [], set()
+            for role,target_key,cost,delay,withdrawal in jobs:
+                account_id = native_inventory[role]['account_id']
+                if account_id in seen or (cache.root/'accounts'/account_id/'manifest.json').exists() or (
+                        account_cache is not None and (Path(account_cache)/'accounts'/account_id).exists()):
+                    continue
+                seen.add(account_id)
+                targets, target_details = target_sets[target_key]
+                pending.append({'account_id': account_id, 'identity': native_inventory[role]['identity'],
+                                'targets': targets, 'details': target_details,
+                                'cost': cost, 'delay': delay, 'withdrawal': withdrawal})
+            if len(pending) > 1:
+                with store.timed('parallel_accounts', item=experiment.item_id, accounts=len(pending),
+                                 processes=account_workers['count']):
+                    precomputed = compute_accounts_parallel(adapter, pending, count=account_workers['count'],
+                        initializer=_account_worker_init, initargs=(tuple(account_workers['prepare']),))
         for role,target_key,cost,delay,withdrawal in jobs:
             targets,target_details=target_sets[target_key]
             identity=native_inventory[role]['identity']
@@ -425,6 +540,7 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                 else:
                     accounts[role],refs[role]=execute_account(adapter,cache,store,account_id,identity,targets,target_details,
                         cost=cost,delay=delay,withdrawal=withdrawal,shared_cache=account_cache,
+                        precomputed=precomputed.pop(account_id, None),
                         **({'execution_recovery':recovery} if recovery is not None else {}))
                 if delivery_spec:
                     _validate_campaign_account(cache, refs[role], accounts[role], delivery_spec)

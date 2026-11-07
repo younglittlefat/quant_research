@@ -478,8 +478,13 @@ def run_batch(ledger, *, plan_ref, item_ids=None):
             original_plan = read_json(verify_ref(spec['plan_ref'], ledger.workspace)) if spec else {}
             recovery = original_plan.get('execution_recovery_ref')
             recovery_options = {'execution_recovery_ref': recovery} if recovery else {}
+            # Independent accounts of one cohort replay in the frozen number of processes;
+            # central delivery stays serial in this process. Recovery keeps its serial path.
+            processes = packet['scope'].get('concurrency', 1)
+            parallel = {} if recovery or processes <= 1 else {'account_workers': {
+                'count': processes, 'prepare': [candidate, request, str(ledger.workspace), 'candidate']}}
             run_campaign(prepared['adapter'], root, feasibility={item: card},
-                         account_cache=plan['account_cache'], **recovery_options)
+                         account_cache=plan['account_cache'], **recovery_options, **parallel)
             require(not measured['observation_errors'] and
                     measured['peak_process_tree_rss_bytes'] <= packet['scope']['process_tree_rss_bytes'],
                     'batch process tree exceeded frozen resource budget')

@@ -287,7 +287,7 @@ def _limited_signal_serial(body, mandate, workspace, *, dispatch):
             scope.get('rule') == 'signal_limited_adoption_v1' and scope.get('lane') == body['lane'] and
             scope.get('account_model') == 'fsta_adjusted_units' and scope.get('capability') == 'weights' and
             scope.get('initial_cash') == mandate['execution']['initial_cash'] == 100_000_000 and
-            scope.get('concurrency') == 1, 'limited serial mode needs its frozen signal/account scope')
+            scope.get('concurrency') in (1, 2), 'limited serial mode needs its frozen signal/account scope')
     for field in ('task_seconds', 'prepare_seconds', 'process_tree_rss_bytes', 'max_rows', 'max_sessions', 'max_definitions'):
         value = scope.get(field)
         require(type(value) in (int, float) and 0 < value < float('inf'),
