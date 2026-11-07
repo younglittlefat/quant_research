@@ -39,7 +39,41 @@ def ref(path):
     return {'path': str(path), 'sha256': file_hash(path), 'bytes': path.stat().st_size}
 
 
-def freeze(output, package, item, cohorts, budget_seconds):
+def freeze_provider(destination):
+    """Freeze the v41 batch input again under the current committed code, as batch-freeze does without a task."""
+    import quant_research_signals.sector  # noqa: F401 - frozen functions must be loaded
+    from quant_research_signal_runtime import adapter, provider as signal_provider
+    from quant_research_signal_runtime.release import freeze_release, runtime_paths
+    from quant_research_signals.model import SignalSpec
+    destination = Path(destination)
+    assert not destination.exists()
+    plan = read_json(PLAN)
+    config = read_json(verify_ref(plan['input_ref'], Path.cwd()))
+    original = read_json(verify_ref(plan['provider_ref'], Path.cwd()))
+    windows = read_json(verify_ref(original['config']['packet_ref'], Path.cwd()))['cohorts']
+    view = adapter.read_inputs(config['references'], config['formats'], config['limitations'])
+    binding = adapter.specification_identity(view, shared_preparation=True)
+    specs = []
+    for declaration in config['specifications']:
+        declaration = dict(declaration)
+        declaration['mechanism'] = signal_provider._function(declaration['mechanism'])
+        declaration['preparation'] = signal_provider._function(declaration.get('preparation'))
+        specs.append(SignalSpec(**declaration, **binding))
+    paths = runtime_paths(Path.cwd()) | {Path(sys.modules[name].__file__) for name in binding['code_files']}
+    release = freeze_release(Path.cwd(), paths)
+    market_ref = config.get('market_ref')
+    if market_ref is not None and 'bytes' not in market_ref:
+        market_ref = signal_provider.reference(verify_ref(market_ref, Path.cwd()))
+    frozen = signal_provider.freeze(specs, view, snapshot_root=config['snapshot_root'], scope=config['scope'],
+        destination=destination/'provider', source_refs=config['source_refs'], cohorts=windows,
+        required_instruments=config.get('required_instruments', ()), market_ref=market_ref, source_release=release)
+    frozen['config'].update(config['base_config'])
+    frozen.update(config['base_metadata'])
+    RunStore(destination).freeze('provider.json', frozen)
+    return ref(destination/'provider.json')
+
+
+def freeze(output, package, item, cohorts, budget_seconds, provider_ref=None):
     output = Path(output)
     plan = read_json(PLAN)
     assert item in plan['item_ids']
@@ -53,6 +87,9 @@ def freeze(output, package, item, cohorts, budget_seconds):
         'main_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
         'runtime_identity': runtime_identity(), 'environment_identity': environment_identity(),
         'plan_ref': ref(PLAN), 'production_account_cache': plan['account_cache'], 'packages': {}}
+    if provider_ref is not None:
+        assert protocol.get('provider_ref', provider_ref) == provider_ref, 'one protocol uses one provider'
+        protocol['provider_ref'] = provider_ref
     assert package not in protocol['packages'], 'a frozen package is never replaced'
     protocol['packages'][package] = {'cohorts': rows, 'budget_seconds': budget_seconds}
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -130,7 +167,7 @@ def compare_accounts(cache, production_roots):
             'unmatched': unmatched, 'identity_fields_differing': dict(fields)}
 
 
-def run(protocol_path, package, label, profile):
+def run(protocol_path, package, label, profile, account_workers=1):
     protocol = read_json(protocol_path)
     assert (runtime_identity(), environment_identity()) == (protocol['runtime_identity'], protocol['environment_identity'])
     work = protocol['packages'][package]
@@ -143,7 +180,7 @@ def run(protocol_path, package, label, profile):
     plan = read_json(verify_ref(protocol['plan_ref'], Path.cwd()))
     # The v41 Base provider: same specifications and cohorts as the dispatch-time provider,
     # re-frozen after the period-label fix, so its runtime equals current main.
-    provider = read_json(verify_ref(plan['provider_ref'], Path.cwd()))
+    provider = read_json(verify_ref(protocol.get('provider_ref') or plan['provider_ref'], Path.cwd()))
     guard = Guard(provider)
     guard.install()
     with observe_process(output=root/'observation.json') as measured:
@@ -166,9 +203,11 @@ def run(protocol_path, package, label, profile):
             observation = source_observation(prepared)
             t1 = time.perf_counter()
             # The research task sets the descriptive comparison protocol; pass it as the task would.
+            parallel = {} if account_workers <= 1 else {'account_workers': {
+                'count': account_workers, 'prepare': [candidate, request, str(Path.cwd()), 'candidate']}}
             run_campaign(prepared['adapter'], root/row['item']/row['cohort'], feasibility={row['item']: card},
                          account_cache=str(cache), comparison_protocol='descriptive_comparison_v1',
-                         engineering_fixture=True)
+                         engineering_fixture=True, **parallel)
             t2 = time.perf_counter()
             if profiler: profiler.disable()
             rows.append({'item': row['item'], 'cohort': row['cohort'], 'prepare_seconds': t1-t0, 'campaign_seconds': t2-t1,
@@ -176,7 +215,8 @@ def run(protocol_path, package, label, profile):
             del prepared
             assert time.perf_counter()-started <= work['budget_seconds'], 'measurement budget exceeded'
     wall, cpu_seconds = time.perf_counter()-started, time.process_time()-cpu
-    result = {'label': label, 'package': package, 'profiled': profile, 'wall_seconds': wall, 'parent_cpu_seconds': cpu_seconds,
+    result = {'label': label, 'package': package, 'profiled': profile, 'account_processes': account_workers,
+              'wall_seconds': wall, 'parent_cpu_seconds': cpu_seconds,
               'excluded_from_timing': 'research-only release verification and central delivery registration',
               'history_relocations': relocations,
               'cohorts': rows, 'stages': stage_profile(root), 'measurement': measured,
@@ -207,17 +247,24 @@ def main(argv=None):
     freezing.add_argument('--item', required=True)
     freezing.add_argument('--cohort', action='append', required=True)
     freezing.add_argument('--budget-seconds', type=float, default=5400.)
+    freezing.add_argument('--provider', type=Path, help='provider.json frozen under the measured code')
+    providing = commands.add_parser('provider')
+    providing.add_argument('--destination', type=Path, required=True)
     running = commands.add_parser('run')
     running.add_argument('--protocol', type=Path, required=True)
     running.add_argument('--package', required=True)
     running.add_argument('--label', required=True)
     running.add_argument('--profile', action='store_true')
+    running.add_argument('--account-workers', type=int, default=1, help='account processes per cohort (B)')
     args = parser.parse_args(argv)
-    if args.command == 'freeze':
-        result = freeze(args.output, args.package, args.item, args.cohort, args.budget_seconds)
+    if args.command == 'provider':
+        result = freeze_provider(args.destination)
+    elif args.command == 'freeze':
+        result = freeze(args.output, args.package, args.item, args.cohort, args.budget_seconds,
+                        ref(args.provider) if args.provider else None)
         result = {'packages': result['packages'], 'main_commit': result['main_commit']}
     else:
-        result = run(args.protocol, args.package, args.label, args.profile)
+        result = run(args.protocol, args.package, args.label, args.profile, args.account_workers)
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
     return 0
 
