@@ -102,8 +102,11 @@ def run(protocol_path, package, label, profile):
     cache = root/'account-cache'
     rows, started, cpu = [], time.perf_counter(), time.process_time()
     profiler = cProfile.Profile() if profile else None
-    first = read_json(verify_ref(work['cohorts'][0]['request_ref'], Path.cwd()))
-    guard = Guard(first['provider'])
+    plan = read_json(verify_ref(protocol['plan_ref'], Path.cwd()))
+    # The v41 Base provider: same specifications and cohorts as the dispatch-time provider,
+    # re-frozen after the period-label fix, so its runtime equals current main.
+    provider = read_json(verify_ref(plan['provider_ref'], Path.cwd()))
+    guard = Guard(provider)
     guard.install()
     with observe_process(output=root/'observation.json') as measured:
         for row in work['cohorts']:
@@ -111,10 +114,16 @@ def run(protocol_path, package, label, profile):
             card = read_json(verify_ref(row['feasibility_ref'], Path.cwd()))
             # Declared engineering purpose: the research-only release, Base-binding and task guards
             # do not run; the computation is the same and is checked exactly against production.
-            request = {**frozen['request'], 'mandate': {**frozen['request']['mandate'], 'purpose': 'engineering_fixture'}}
+            request = {**frozen['request'], 'runtime': runtime_identity(),
+                       'mandate': {**frozen['request']['mandate'], 'purpose': 'engineering_fixture'}}
+            candidate = json.loads(json.dumps(provider))
+            candidate['config'].update(item_id=row['item'], role='candidate', cohort=row['cohort'])
+            candidate['config'].pop('match_experiment', None)
+            assert {k: v for k, v in candidate['config'].items() if k != 'packet_ref'} == \
+                {k: v for k, v in frozen['provider']['config'].items() if k != 'packet_ref'}, 'candidate config differs from dispatch'
             if profiler: profiler.enable()
             t0 = time.perf_counter()
-            prepared = prepare(frozen['provider'], request, Path.cwd(), role='candidate')
+            prepared = prepare(candidate, request, Path.cwd(), role='candidate')
             assert not hasattr(prepared['adapter'], 'context'), 'engineering run must not carry a research context'
             observation = source_observation(prepared)
             t1 = time.perf_counter()
