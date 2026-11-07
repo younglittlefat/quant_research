@@ -112,6 +112,73 @@ def test_missing_reference_is_read_from_the_failing_frame(tmp_path):
         assert readmission._missing_reference(error) is None
 
 
+def _rerun_files(tmp_path, *, request_runtime=None, account_identity=None):
+    from quant_research.core.experiment import canonical_hash
+    state = _state()
+    old, mandate = state['versions'][0], state['versions'][0]['mandate']
+    expected = {'computation_files': {'core/share_exchange_audit.py': 'old', 'lanes/fire.py': 'same'}, 'targets': 't'}
+
+    def put(name, value):
+        (tmp_path/name).write_text(json.dumps(value), encoding='utf-8')
+        return readmission._ref(tmp_path/name)
+    provider = mandate['benchmarks']['research_base']
+    held = account_identity or expected
+    prep = put('prep.json', {'provider_ref': put('provider.json', provider), 'identity_ref': put('identity.json', expected),
+                             'account_id': canonical_hash(expected)})
+    spec = {'role': 'deployed',
+            'request_ref': put('request.json', {'runtime': request_runtime or old['runtime'], 'mandate': mandate}),
+            'preparation_ref': prep,
+            'representative_ref': put('representative.json', {'account_refs': [
+                {'account_id': canonical_hash(held), 'identity': held, 'root': str(tmp_path)}]})}
+    (tmp_path/'gate.json').write_text('{}', encoding='utf-8')
+    return spec, mandate, old, expected
+
+
+def test_rerun_refuses_a_request_or_account_of_another_version(tmp_path):
+    spec, mandate, old, expected = _rerun_files(tmp_path, request_runtime={'runner.py': 'other'})
+    with pytest.raises(EvidenceError, match='request differs'):
+        readmission._rerun(None, spec, mandate, old, [], tmp_path, tmp_path)
+    other = tmp_path/'other'
+    other.mkdir()
+    spec, mandate, old, expected = _rerun_files(other, account_identity={**expected, 'targets': 'x'})
+    with pytest.raises(EvidenceError, match='another account'):
+        readmission._rerun(None, spec, mandate, old, [], other, other)
+
+
+@pytest.mark.parametrize('replayed,delta,match', [
+    ({'computation_files': {'core/share_exchange_audit.py': 'new', 'lanes/fire.py': 'same'}, 'targets': 't'},
+     ['core/share_exchange_audit.py'], None),
+    ({'computation_files': {'core/share_exchange_audit.py': 'new', 'lanes/fire.py': 'same'}, 'targets': 'other'},
+     ['core/share_exchange_audit.py'], 'beyond changed code'),
+    ({'computation_files': {'core/share_exchange_audit.py': 'new', 'lanes/fire.py': 'moved'}, 'targets': 't'},
+     ['core/share_exchange_audit.py'], 'beyond changed code'),
+])
+def test_rerun_identity_may_differ_only_in_changed_code(tmp_path, monkeypatch, replayed, delta, match):
+    from quant_research import runner
+    from quant_research.continuity import execution, representative, session
+    from quant_research.core.experiment import canonical_hash
+    spec, mandate, old, expected = _rerun_files(tmp_path)
+
+    class Adapter:
+        keys = ['k']
+    monkeypatch.setattr(execution, 'prepare', lambda *a, **k: {'adapter': Adapter(), 'targets': 'T', 'details': {}, 'sessions': []})
+    monkeypatch.setattr(runner, 'account_identity', lambda *a, **k: replayed)
+
+    def delivery(prepare, **kwargs):
+        prepare()
+        return {'path': 'receipt'}
+    monkeypatch.setattr(representative, 'validate_delivery', delivery)
+    monkeypatch.setattr(session, 'validate_representative', lambda ref, workspace: {
+        'account_refs': [{'cache_origin': 'computed', 'account_id': canonical_hash(replayed)}]})
+    ledger = type('L', (), {'store': None})()
+    if match:
+        with pytest.raises(EvidenceError, match=match):
+            readmission._rerun(ledger, spec, mandate, old, delta, tmp_path, tmp_path)
+    else:
+        steps = readmission._rerun(ledger, spec, mandate, old, delta, tmp_path, tmp_path)
+        assert steps['changed_computation_files'] == delta and steps['financial_replays'] == 1
+
+
 def test_provider_scope_runs_one_or_two_account_processes():
     from quant_research_signal_runtime.provider import _scope
     base = {'rule': 'signal_limited_adoption_v1', 'lane': LANE, 'capability': 'weights',

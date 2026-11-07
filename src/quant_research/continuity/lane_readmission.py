@@ -11,6 +11,9 @@ representative is shown to be unchanged on the current committed code:
   committed code (only runtime, environment, release and code bindings may differ), the Base
   account is replayed through the seven-step representative and compared table by table with
   the previous representative, and the mandate changes only its Base provider binding.
+- ``rerun``: same mandate and the same frozen provider (one that cannot be re-frozen); the
+  previous representative's account is replayed on the current code. Its identity may differ
+  from the saved one only in changed code files, and every table must equal the saved books.
 
 ``verify`` writes evidence and archives it but never revises; ``revise`` re-checks that nothing
 moved since the gate, revises, and requires the preflight to pass. A lease, a pending trial,
@@ -179,7 +182,7 @@ def verify(ledger, *, spec_ref, output, authorization_ref):
     spec = read_json(verify_ref(spec_ref, workspace))
     status, state, old = _gate_state(ledger)
     lane = state['lane']
-    require(spec.get('schema') == SPEC and spec.get('lane') == lane and spec.get('method') in ('cached', 'replay'),
+    require(spec.get('schema') == SPEC and spec.get('lane') == lane and spec.get('method') in ('cached', 'replay', 'rerun'),
             'unknown or foreign re-admission spec')
     verify_ref(authorization_ref, workspace)
     require(_git(workspace, 'status', '--porcelain', '--', 'src') == '', 'commit src before re-admission')
@@ -204,6 +207,8 @@ def verify(ledger, *, spec_ref, output, authorization_ref):
     started, cpu = time.perf_counter(), time.process_time()
     if spec['method'] == 'cached':
         candidate, steps = mandate, _cached(ledger, spec, mandate, old, delta, output, workspace)
+    elif spec['method'] == 'rerun':
+        candidate, steps = mandate, _rerun(ledger, spec, mandate, old, delta, output, workspace)
     else:
         candidate, steps = _replay(ledger, spec, mandate, output, workspace)
     changed = sorted(k for k in set(mandate) | set(candidate) if mandate.get(k) != candidate.get(k))
@@ -297,6 +302,72 @@ def _cached(ledger, spec, mandate, old, delta, output, workspace):
     return {'representative_ref': receipt_ref, 'original_full_NI': account_id, 'tables': len(books), 'implementation_check': check,
             'tables_exact': True, 'audit': audit['status'], 'financial_replays': 0,
             'original_manifest': manifest, 'independent_manifest': other}
+
+
+def _without_code(identity):
+    return {k: v for k, v in identity.items() if k != 'computation_files'}
+
+
+def _rerun(ledger, spec, mandate, old, delta, output, workspace):
+    """Same mandate and provider; the previous representative is replayed on the current code."""
+    from .. import runner
+    from .execution import prepare
+    from .representative import validate_delivery
+    from .session import validate_representative
+    if spec.get('preload'):
+        __import__(spec['preload'])
+    request = read_json(verify_ref(spec['request_ref'], workspace))
+    require(request['runtime'] == old['runtime'] and request['mandate'] == mandate,
+            'saved representative request differs from the active version')
+    prep = read_json(verify_ref(spec['preparation_ref'], workspace))
+    provider = read_json(verify_ref(prep['provider_ref'], workspace))
+    require(provider == mandate['benchmarks'][mandate['target']], 'the saved preparation holds another Base provider')
+    expected = read_json(verify_ref(prep['identity_ref'], workspace))
+    previous = read_json(verify_ref(spec['representative_ref'], workspace))
+    require(len(previous.get('account_refs', [])) == 1, 'previous representative must hold exactly one account')
+    account = previous['account_refs'][0]
+    require(account['identity'] == expected and account['account_id'] == prep['account_id'] == canonical_hash(expected),
+            'the previous representative holds another account')
+    economic = expected['computation_files']
+    updated = _prepared_request(spec, deepcopy(request))
+    write_json(output/'current-runtime-request.json', updated)
+    formed = {}
+
+    def prepared():
+        result = prepare(provider, updated, workspace, role=spec['role'])
+        adapter = result['adapter']
+        if spec.get('target_direction'):
+            # The provider's saved representative used this direction of its own adapter.
+            targets, details = adapter.targets(adapter.keys[0], adapter.target_directions[spec['target_direction']])
+            result = {**result, 'targets': targets, 'details': details}
+        if spec.get('implementation_check') == 'recompute_from_request':
+            from .implementation import prepare_check
+            check = prepare_check(adapter, result['targets'], result['details'], result['sessions'],
+                                  updated['constraints'], historical_admission=updated.get('historical_admission'))
+            require(check.get('status') == 'passed', 'implementation check failed on the current code')
+            result['details']['_implementation_check'] = check
+        identity = json_value(runner.account_identity(adapter, result['targets'], result['details'],
+                                                      cost=1.0, delay=1, withdrawal=False))
+        moved = sorted(k for k in set(identity['computation_files']) | set(economic)
+                       if identity['computation_files'].get(k) != economic.get(k))
+        require(_without_code(identity) == _without_code(expected) and set(moved) <= set(delta),
+                'the replayed account differs from the saved one beyond changed code', moved=moved)
+        formed.update(account_id=canonical_hash(identity), changed_computation_files=moved)
+        return result
+
+    with Snapshot.reuse_scope():
+        receipt_ref = validate_delivery(prepared, root=output/'delivery', reference_root=account['root'],
+            reference_account={k: v for k, v in account.items() if k != 'root'}, cost=1.0, delay=1, store=ledger.store,
+            bindings={'gate_ref': _ref(output/'gate.json'), 'request': _ref(output/'current-runtime-request.json'),
+                      'previous_representative_ref': spec['representative_ref'], 'same_complete_mandate': True})
+    receipt = validate_representative(receipt_ref, workspace)
+    replayed = receipt['account_refs'][0]
+    require(len(receipt['account_refs']) == 1 and replayed['cache_origin'] == 'computed' and
+            replayed['account_id'] == formed.get('account_id'), 'a rerun must replay the previous representative')
+    return {'representative_ref': receipt_ref, 'previous_representative_ref': spec['representative_ref'],
+            'original_full_NI': account['account_id'], 'replayed_account': replayed['account_id'],
+            'changed_computation_files': formed['changed_computation_files'], 'tables_exact': True,
+            'financial_replays': 1}
 
 
 def _replay(ledger, spec, mandate, output, workspace):
