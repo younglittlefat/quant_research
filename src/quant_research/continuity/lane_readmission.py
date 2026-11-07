@@ -57,11 +57,12 @@ def runtime_delta(old_runtime, runtime):
 def verify(ledger, *, spec_ref, output, authorization_ref):
     workspace = Path(ledger.workspace)
     spec = read_json(verify_ref(spec_ref, workspace))
-    require(spec.get('schema') == SPEC and spec.get('lane') == ledger.lane and spec.get('method') in ('cached', 'replay'),
+    status, state, old = _gate_state(ledger)
+    lane = state['lane']
+    require(spec.get('schema') == SPEC and spec.get('lane') == lane and spec.get('method') in ('cached', 'replay'),
             'unknown or foreign re-admission spec')
     verify_ref(authorization_ref, workspace)
     require(_git(workspace, 'status', '--porcelain', '--', 'src') == '', 'commit src before re-admission')
-    status, state, old = _gate_state(ledger)
     runtime, environment = runtime_identity(), environment_identity()
     require(old['environment'] == environment, 'run under the environment recorded by the active version',
             recorded=old['environment'])
@@ -74,7 +75,7 @@ def verify(ledger, *, spec_ref, output, authorization_ref):
     mandate = deepcopy(ledger.mandate(state))
     write_json(output/'runtime-delta.json', {'entries': delta, 'old_runtime': old['runtime'], 'new_runtime': runtime,
                                              'environment': environment, 'main_commit': head})
-    gate = {'schema': 'lane_readmission_gate_v1', 'lane': ledger.lane, 'method': spec['method'], 'main_commit': head,
+    gate = {'schema': 'lane_readmission_gate_v1', 'lane': lane, 'method': spec['method'], 'main_commit': head,
             'before_version': state['active_version'], 'before_head': status['sha256'],
             'before_sequence': status['sequence'], 'active_mandate_sha256': canonical_hash(mandate),
             'changed_runtime_entries': len(delta), 'runtime_delta_ref': _ref(output/'runtime-delta.json'),
@@ -101,7 +102,7 @@ def verify(ledger, *, spec_ref, output, authorization_ref):
     with ledger.store.batch_connections():
         archived = ledger.store.archive_evidence(refs, workspace)
     write_json(output/'verify-archive.json', {'refs': refs, 'archive': archived})
-    return {'lane': ledger.lane, 'status': 'verified', 'method': spec['method'], 'changed_runtime_entries': len(delta),
+    return {'lane': lane, 'status': 'verified', 'method': spec['method'], 'changed_runtime_entries': len(delta),
             'changed_mandate_fields': changed, 'seconds': round(steps['seconds'], 1)}
 
 
@@ -223,7 +224,7 @@ def revise(ledger, *, output, reason):
             new['environment'] == environment_identity(), 'revised version differs from the verified candidate')
     preflight = ledger._preflight(ledger.status()['state'])
     require(preflight['status'] == 'passed', 'preflight failed after re-admission')
-    result = {'status': 'readmitted', 'lane': ledger.lane, 'method': gate['method'],
+    result = {'status': 'readmitted', 'lane': state['lane'], 'method': gate['method'],
               'before_version': state['active_version'], 'after_version': new_state['active_version'],
               'after_head': changed['sha256'], 'after_sequence': changed['sequence'], 'preflight': preflight,
               'representative_ref': steps['representative_ref'], 'gate_ref': _ref(output/'gate.json'),

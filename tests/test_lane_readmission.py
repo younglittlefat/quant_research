@@ -12,7 +12,7 @@ LANE = 'financial_sector_tactical_allocation'
 
 
 class Ledger:
-    lane = LANE
+    """Like the central ledger, it exposes the lane only through its state."""
 
     def __init__(self, workspace, state):
         self.workspace, self.state = workspace, state
@@ -27,7 +27,7 @@ class Ledger:
 def _state(*, runtime=None, environment=None, lease=None, trials=None):
     mandate = {'lane': LANE, 'target': 'research_base', 'objective': 'same',
                'benchmarks': {'research_base': {'config': {'packet_ref': 'old'}}, 'mechanism_control': {'config': {}}}}
-    return {'lease': lease, 'trials': trials or {}, 'active_version': 0,
+    return {'lane': LANE, 'lease': lease, 'trials': trials or {}, 'active_version': 0,
             'versions': [{'mandate': mandate, 'runtime': runtime if runtime is not None else {'runner.py': 'old'},
                           'environment': environment if environment is not None else environment_identity()}]}
 
