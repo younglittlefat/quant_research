@@ -161,6 +161,7 @@
     "continuity/cell_clock.py",
     "continuity/cli.py",
     "continuity/documents.py",
+    "continuity/lane_readmission.py",
     "continuity/learning.py",
     "continuity/models/__init__.py",
     "continuity/models/period_archive.py",

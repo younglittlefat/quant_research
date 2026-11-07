@@ -1,0 +1,93 @@
+"""EP-7 technical re-admission: refusals before any work and the only allowed mandate change."""
+import json
+from copy import deepcopy
+
+import pytest
+
+from quant_research.continuity import lane_readmission as readmission
+from quant_research.continuity.contracts import environment_identity, runtime_identity
+from quant_research.core.experiment import EvidenceError
+
+LANE = 'financial_sector_tactical_allocation'
+
+
+class Ledger:
+    lane = LANE
+
+    def __init__(self, workspace, state):
+        self.workspace, self.state = workspace, state
+
+    def status(self):
+        return {'state': self.state, 'sha256': 'head', 'sequence': 7}
+
+    def mandate(self, state):
+        return state['versions'][state['active_version']]['mandate']
+
+
+def _state(*, runtime=None, environment=None, lease=None, trials=None):
+    mandate = {'lane': LANE, 'target': 'research_base', 'objective': 'same',
+               'benchmarks': {'research_base': {'config': {'packet_ref': 'old'}}, 'mechanism_control': {'config': {}}}}
+    return {'lease': lease, 'trials': trials or {}, 'active_version': 0,
+            'versions': [{'mandate': mandate, 'runtime': runtime if runtime is not None else {'runner.py': 'old'},
+                          'environment': environment if environment is not None else environment_identity()}]}
+
+
+def _files(tmp_path, method='replay'):
+    spec, authorization = tmp_path/'spec.json', tmp_path/'authorization.json'
+    spec.write_text(json.dumps({'schema': readmission.SPEC, 'lane': LANE, 'method': method}), encoding='utf-8')
+    authorization.write_text('{"text": "re-admit"}', encoding='utf-8')
+    return readmission._ref(spec), readmission._ref(authorization)
+
+
+@pytest.fixture
+def committed(monkeypatch):
+    monkeypatch.setattr(readmission, '_git', lambda workspace, *args: '' if args[0] == 'status' else 'abc')
+
+
+@pytest.mark.parametrize('state,match', [
+    (lambda: _state(lease={'owner': 'x'}), 'lease'),
+    (lambda: _state(trials={'t': {'status': 'running'}}), 'pending trials'),
+    (lambda: _state(runtime=runtime_identity()), 'nothing to re-admit'),
+    (lambda: _state(environment={'python': 'other'}), 'environment'),
+])
+def test_gate_refuses_before_any_work(tmp_path, committed, state, match):
+    spec, authorization = _files(tmp_path)
+    with pytest.raises(EvidenceError, match=match):
+        readmission.verify(Ledger(tmp_path, state()), spec_ref=spec, output=tmp_path/'out', authorization_ref=authorization)
+    assert not (tmp_path/'out').exists()
+
+
+def test_uncommitted_src_refuses(tmp_path, monkeypatch):
+    monkeypatch.setattr(readmission, '_git', lambda workspace, *args: ' M src/x.py' if args[0] == 'status' else 'abc')
+    spec, authorization = _files(tmp_path)
+    with pytest.raises(EvidenceError, match='commit src'):
+        readmission.verify(Ledger(tmp_path, _state()), spec_ref=spec, output=tmp_path/'out', authorization_ref=authorization)
+
+
+@pytest.mark.parametrize('change,match', [
+    (lambda m: m.update(objective='other'), 'only the Base provider binding'),
+    (lambda m: m['benchmarks']['mechanism_control'].update(config={'x': 1}), 'only the target Base provider'),
+])
+def test_only_the_target_base_binding_may_change(tmp_path, committed, monkeypatch, change, match):
+    spec, authorization = _files(tmp_path)
+
+    def replay(ledger, spec, mandate, output, workspace):
+        candidate = deepcopy(mandate)
+        change(candidate)
+        return candidate, {'representative_ref': spec}
+    monkeypatch.setattr(readmission, '_replay', replay)
+    with pytest.raises(EvidenceError, match=match):
+        readmission.verify(Ledger(tmp_path, _state()), spec_ref=spec, output=tmp_path/'out', authorization_ref=authorization)
+    assert not (tmp_path/'out'/'candidate-mandate.json').exists()
+
+
+def test_provider_scope_runs_one_or_two_account_processes():
+    from quant_research_signal_runtime.provider import _scope
+    base = {'rule': 'signal_limited_adoption_v1', 'lane': LANE, 'capability': 'weights',
+            'account_model': 'fsta_adjusted_units', 'initial_cash': 100_000_000, 'budget_basis': 'b',
+            'stop_rule': 's', 'limitations': ['l'], 'prepare_seconds': 120, 'task_seconds': 1,
+            'process_tree_rss_bytes': 1, 'max_rows': 1, 'max_sessions': 1, 'max_definitions': 1}
+    for count in (1, 2):
+        assert _scope({**base, 'concurrency': count})['concurrency'] == count
+    with pytest.raises(EvidenceError, match='one or two'):
+        _scope({**base, 'concurrency': 3})

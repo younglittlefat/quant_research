@@ -66,7 +66,8 @@ def _scope(scope):
             and scope.get('capability') == 'weights', 'unsupported signal adoption scope')
     require(scope.get('account_model') == 'fsta_adjusted_units' and scope.get('initial_cash') == 100_000_000,
             'FSTA account model or capital differs')
-    require(scope.get('concurrency') == 1, 'this provider scope is serial')
+    # One account process, or the parent plus one account worker (B8 exception accepted 2026-11-07).
+    require(scope.get('concurrency') in (1, 2), 'this provider scope runs one or two account processes')
     require(scope.get('budget_basis') and scope.get('stop_rule') and scope.get('limitations'),
             'scope needs resource basis, stop rule and source limitations')
     for key in ('prepare_seconds', 'task_seconds', 'process_tree_rss_bytes', 'max_rows', 'max_sessions', 'max_definitions'):

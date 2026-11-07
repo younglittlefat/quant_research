@@ -12,7 +12,7 @@ def configure(sub):
         'finish','fail','abandon','reflect','expose','seal-data','recover','import-history','run','status','handoff','learn','preflight','resume-publish','source-preflight','run-sources','annotate-work',
         'task','continue','task-stage','task-review','task-validation','task-delivery','task-evidence','task-progress','task-period-plan','task-period-scope','task-definition-bindings','economic-review','target-check','closeout',
         'batch-market','batch-freeze','batch-validate','batch-run','batch-inspect','batch-collect','batch-review',
-        'batch-review-template','batch-representative-template','batch-freeze-template','task-retire'])
+        'batch-review-template','batch-representative-template','batch-freeze-template','task-retire','lane-readmit'])
     target = p.add_mutually_exclusive_group(required=True)
     target.add_argument('--ledger', type=Path, help='SQLite engineering fixture only')
     target.add_argument('--lane', help='Shared MySQL research lane')
@@ -51,6 +51,9 @@ def dispatch(args):
         return session.stage_session(ledger, phase=args.phase, span_id=args.span_id, status=args.status)
     require(args.input is not None, 'this action requires --input JSON')
     data = read_json(args.input)
+    if args.action == 'lane-readmit':
+        from . import lane_readmission
+        return lane_readmission.dispatch(ledger, **data)
     if args.action.startswith('batch-'):
         from quant_research_signal_runtime import batch_inputs
         # Reject known input mistakes before data loading, accounts or central writes.

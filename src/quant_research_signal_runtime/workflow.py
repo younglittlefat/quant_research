@@ -272,6 +272,60 @@ def freeze_template(ledger, *, run_id, input_ref, destination, batch_destination
             'base_item': base_item, 'warnings': checked['warnings']}
 
 
+def refreeze_batch_provider(workspace, *, plan_ref, destination):
+    """Freeze a batch's provider again from its own frozen input under the current committed code.
+
+    Used to re-admit a lane after a financial-identity change (EP-7). Specifications, inputs,
+    snapshot, scope, cohorts, market and source references are the batch's own; only the
+    runtime, environment, release and code bindings may differ, and anything else refuses.
+    Returns the provider and the packet fields that differ.
+    """
+    from quant_research_signal_runtime import adapter, provider as signal_provider
+    from quant_research_signal_runtime.release import freeze_release, runtime_paths
+    from quant_research_signals import aer, native, operators, pit, preparation, trend, equity, fire, sector, holdouts  # noqa: F401
+    from quant_research_signals.model import SignalSpec
+
+    workspace = Path(workspace)
+    plan = read_json(verify_ref(plan_ref, workspace))
+    old = read_json(verify_ref(plan['provider_ref'], workspace))
+    old_packet = read_json(verify_ref(old['config']['packet_ref'], workspace))
+    config = read_json(verify_ref(plan['input_ref'], workspace))
+    view = adapter.read_inputs(config['references'], config['formats'], config['limitations'])
+    binding = adapter.specification_identity(view, shared_preparation=True)
+    specs = []
+    for declaration in config['specifications']:
+        declaration = dict(declaration)
+        declaration['mechanism'] = signal_provider._function(declaration['mechanism'])
+        declaration['preparation'] = signal_provider._function(declaration.get('preparation'))
+        specs.append(SignalSpec(**declaration, **binding))
+    paths = runtime_paths(workspace) | {Path(sys.modules[name].__file__) for name in binding['code_files']}
+    release = freeze_release(workspace, paths)
+    market_ref = config.get('market_ref')
+    if market_ref is not None and 'bytes' not in market_ref:
+        market_ref = signal_provider.reference(verify_ref(market_ref, workspace))
+    root = Path(destination)
+    require(not root.exists(), 'refreeze destination already exists')
+    frozen = signal_provider.freeze(specs, view, snapshot_root=config['snapshot_root'], scope=config['scope'],
+                                    destination=root/'provider', source_refs=config['source_refs'],
+                                    cohorts=old_packet['cohorts'], required_instruments=config.get('required_instruments', ()),
+                                    market_ref=market_ref, source_release=release)
+    frozen['config'].update(config['base_config'])
+    frozen.update(config['base_metadata'])
+    RunStore(root).freeze('provider.json', frozen)
+    packet = read_json(root/'provider'/'packet.json')
+    differing = sorted(k for k in set(old_packet) | set(packet) if old_packet.get(k) != packet.get(k))
+    require(set(differing) <= {'runtime', 'environment', 'source_release', 'specifications'},
+            'refrozen packet differs beyond its runtime binding', fields=differing)
+    unbound = lambda rows: [{k: v for k, v in row.items() if k not in binding} for row in rows]
+    require(unbound(packet['specifications']) == unbound(old_packet['specifications']),
+            'refrozen specifications differ beyond their code and input binding')
+    require({k: v for k, v in frozen['config'].items() if k != 'packet_ref'} ==
+            {k: v for k, v in old['config'].items() if k != 'packet_ref'} and
+            all(frozen.get(k) == old.get(k) for k in config['base_metadata']),
+            'refrozen Base configuration differs')
+    return frozen, differing
+
+
 def validate_batch(ledger, *, plan_ref, request_ref, output, reference_root, reference_account, cost=1., delay=1):
     """Validate the frozen Base through the existing seven-step account delivery."""
     from quant_research.continuity.representative import validate_delivery
