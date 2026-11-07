@@ -399,6 +399,33 @@ def test_hot_paths_have_no_row_wise_pandas():
     assert not bad, bad
 
 
+def test_concurrent_account_tables_commit_only_with_the_manifest(tmp_path, monkeypatch):
+    """EP-4: tables are written concurrently under final names; the manifest is the commit point."""
+    from quant_research.adapters.storage import RunStore
+    from quant_research.core.experiment import EvidenceError
+    tables = {name: pd.DataFrame({'x': np.arange(5.)+i}) for i, name in enumerate(('a', 'b', 'c', 'd'))}
+    store = RunStore(tmp_path/'cache')
+    manifest = store.save_account('one', tables, {'identity': 1}, {'status': 'passed'})
+    assert list(manifest['tables']) == list(tables)
+    loaded, _ = store.load_account('one', {'identity': 1}, required=True)
+    for name, frame in tables.items():
+        pd.testing.assert_frame_equal(loaded[name], frame, check_exact=True)
+    original_open = type(tmp_path).open
+    def failing(path, *args, **kwargs):
+        if path.name == 'c.parquet':
+            raise OSError('NAS write unavailable')
+        return original_open(path, *args, **kwargs)
+    monkeypatch.setattr(type(tmp_path), 'open', failing)
+    with pytest.raises(OSError, match='NAS write unavailable'):
+        store.save_account('two', tables, {'identity': 2}, {'status': 'passed'})
+    monkeypatch.undo()
+    assert not (store.root/'accounts/two/manifest.json').exists()
+    assert store.load_account('two', {'identity': 2}) is None
+    (store.root/'accounts/one/b.parquet').write_bytes(b'partial')
+    with pytest.raises(EvidenceError, match='corrupted'):
+        store.load_account('one', {'identity': 1}, required=True)
+
+
 def test_tracked_text_has_no_control_characters():
     """Interpreted backslash escapes once corrupted UNC paths in docs; frozen tools history is exempt."""
     files = subprocess.check_output(['git', 'ls-files', 'AGENTS.md', 'README.md', 'docs', 'src', 'tests', 'reports'],

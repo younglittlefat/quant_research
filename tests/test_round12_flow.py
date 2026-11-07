@@ -145,7 +145,8 @@ def test_resume_never_reinvokes_a_started_stage_without_a_success_receipt(tmp_pa
 def test_write_failure_preserves_io_error_and_never_publishes_manifest(tmp_path, monkeypatch):
     original_open = Path.open
     def failing_open(path, *args, **kwargs):
-        if str(path).endswith('.parquet.writing'):
+        # Account tables are written directly; the manifest written last is the commit point.
+        if str(path).endswith('.parquet') and 'w' in (args[0] if args else kwargs.get('mode', 'r')):
             raise OSError('NAS write unavailable')
         return original_open(path, *args, **kwargs)
     monkeypatch.setattr(Path, 'open', failing_open)

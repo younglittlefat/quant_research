@@ -371,7 +371,6 @@ class RunStore:
         def write(item):
             key, frame = item
             target = folder/(key+".parquet")
-            temporary = target.with_suffix(".parquet.writing")
             default_index = (isinstance(frame.index, pd.RangeIndex)
                              and frame.index.name is None
                              and frame.index.start == 0 and frame.index.stop == len(frame)
@@ -384,14 +383,16 @@ class RunStore:
                 payload = encoded.getbuffer()
                 try:
                     digest = sha256(payload).hexdigest()
-                    with temporary.open('wb') as output:
+                    with target.open('wb') as output:
                         output.write(payload)
                 finally:
                     payload.release()
-            temporary.replace(target)
             return key, {"file": target.name, "sha256": digest, "rows": len(frame), "columns": list(frame.columns)}
-        # Independent table files are written concurrently straight to their root (EP-4); the
-        # manifest keeps table order and is written last, so an incomplete account has none.
+        # Independent table files are written concurrently straight to their root (EP-4). The
+        # manifest is the commit point: it keeps table order, is written only after every table
+        # completed, and every reader checks each table's bytes against it, so an interrupted
+        # account has no manifest and a partial table can never verify. (Concurrent per-table
+        # renames in one new NAS folder were refused by the SMB client as missing files.)
         frames = [(key, frame) for key, frame in tables.items() if isinstance(frame, pd.DataFrame)]
         manifest["tables"].update(_parallel(write, frames))
         write_json(folder/"manifest.json", manifest)
