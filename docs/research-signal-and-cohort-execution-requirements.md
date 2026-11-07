@@ -1,6 +1,6 @@
 # 可组合研究信号层与多 cohort 回测执行层：总需求
 
-版本1.23，2026-11-07。收敛、内联治理与3840退役见[收敛记录](research-framework/mainline-convergence-20261106.md)；执行性能见§8。
+版本1.24，2026-11-08。收敛、内联治理与3840退役见[收敛记录](research-framework/mainline-convergence-20261106.md)；执行性能见§8。
 
 ## 0 按任务接手
 
@@ -153,3 +153,13 @@ R01—R05见[工作流整改](research-framework/workflow-remediation-20261106.m
 | EP-A7 | 金融身份变化按既有机制重新准入后才用于正式研究 |
 
 进度：六轮实施在33f16b4c1。W8单进程184秒（A中位0.088），两进程169–171秒（0.081），全部120账户exact；EP-A1–A5通过，其中A5单进程余量小；EP-A6独立subagent按仓库路由完成单cohort计时、流程无偏离，指出的13处不明确已补写；EP-A7已由research lane-readmit完成，五条lane预检通过（FSTA v42重放exact；AER v198、EMN v71、趋势v91缓存exact；FIRE v63以rerun真实重放exact）；逐项证据见执行性能记录§6。
+
+第二阶段（2026-11-08用户采纳，未实施）：EMN、趋势、FIRE等legacy lane的机器部分。研究轮中机器工作占6–14%（FIRE、EMN）与44–58%（趋势），整轮不能靠机器快10倍，目标限机器部分；W8收益未传到这些lane，因为账户执行有三条路径、并行只在FSTA路径且写死2进程、EP-7只覆盖权重引擎、趋势引擎在tools。新增标准：
+
+| ID | 标准（第二阶段，实施后由公共入口和测试强制） |
+| --- | --- |
+| EP-8 | 账户并行：现有AccountWorkers/compute_accounts_parallel从写死2进程推广到按执行性能记录§8.6选定的N个，三条执行路径（含continuity compute与evaluate）都用；只在单个campaign或trial内并行，worker经公共prepare各准备一次；结果与进程数无关，进程数写入回执 |
+| EP-9 | 引擎规则：重写引擎加入现有HOT清单并设相对oracle的性能门；新研究provider的账户引擎代码必须在src下；execute_account只经账户并行入口调用；EP-2、EP-3适用于全部账户引擎和prepare加载器 |
+| EP-10 | 收尾回执的overview含机器占比、每账户耗时与进程数 |
+
+验收EP-B1–B7、测量、方案、落地顺序及过度设计复核（§8.10，删去NAS prepare工件、跨trial合批、新执行器层、引擎注册表、基线退化标记、历史实测库与软阈值、EMN内存瘦身）见执行性能记录§8。进程数策略已采纳（§8.6）：写死的只是性能核与内存预算上限，上限内按运行内实测的单worker内存与prepare开销选进程数，Job Object内存上限只作安全网；放宽4GiB预算或多于2进程须在第1步实测后另行裁决，之前按现行EP-5与B8。
