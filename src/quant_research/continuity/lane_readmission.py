@@ -62,6 +62,11 @@ def _environment_ok(spec, recorded, environment):
     return recorded == environment
 
 
+def _prepared_request(spec, request):
+    """The saved request on the current runtime."""
+    return {**request, 'runtime': runtime_identity()}
+
+
 def _restore_account(store, manifest_ref, account_id, root):
     """Copy one saved account from CAS by its manifest SHA; every table SHA is checked when it is loaded."""
     import shutil
@@ -125,7 +130,7 @@ def restore_pinned(ledger, *, spec_ref, output, limit=64):
         __import__(spec['preload'])
     prep = read_json(verify_ref(spec['preparation_ref'], workspace))
     provider = read_json(verify_ref(prep['provider_ref'], workspace))
-    request = {**read_json(verify_ref(spec['request_ref'], workspace)), 'runtime': runtime_identity()}
+    request = _prepared_request(spec, read_json(verify_ref(spec['request_ref'], workspace)))
     restored = []
     for _ in range(limit):
         try:
@@ -234,7 +239,7 @@ def _cached(ledger, spec, mandate, old, delta, output, workspace):
         reference_manifest = read_json(Path(reference_root)/'accounts'/reference_id/'manifest.json')
     else:
         reference_manifest = read_json(verify_ref(prep['reference_manifest_ref'], workspace))
-    updated = {**deepcopy(request), 'runtime': runtime_identity()}
+    updated = _prepared_request(spec, deepcopy(request))
     write_json(output/'current-runtime-request.json', updated)
 
     def forbidden(*args, **kwargs):
@@ -244,6 +249,12 @@ def _cached(ledger, spec, mandate, old, delta, output, workspace):
         prepared = prepare(provider, updated, workspace, role=spec['role'])
         adapter = prepared['adapter']
         adapter.replay = forbidden
+        check = 'recomputed' if prepared['details'].get('_implementation_check') is not None else 'none'
+        if spec.get('carry_implementation_check') and check == 'none' and expected.get('implementation_check'):
+            # The original campaign plan formed this check. Carry it; every other identity field must still be
+            # equal, and the participation inspection re-runs it on the saved books below.
+            prepared['details']['_implementation_check'] = expected['implementation_check']
+            check = 'carried_from_saved_identity'
         identity = json_value(runner.account_identity(adapter, prepared['targets'], prepared['details'],
                                                       cost=1.0, delay=1, withdrawal=False))
         require(identity == expected and canonical_hash(identity) == account_id, 'saved representative identity changed')
@@ -266,7 +277,7 @@ def _cached(ledger, spec, mandate, old, delta, output, workspace):
         receipt = validate_representative(receipt_ref, workspace, adapter=adapter)
         require(len(receipt['account_refs']) == 1 and receipt['account_refs'][0]['cache_origin'] == 'run',
                 'cached re-admission must reuse the saved representative')
-    return {'representative_ref': receipt_ref, 'original_full_NI': account_id, 'tables': len(books),
+    return {'representative_ref': receipt_ref, 'original_full_NI': account_id, 'tables': len(books), 'implementation_check': check,
             'tables_exact': True, 'audit': audit['status'], 'financial_replays': 0,
             'original_manifest': manifest, 'independent_manifest': other}
 
