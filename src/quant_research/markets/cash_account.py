@@ -12,7 +12,8 @@ import math
 
 import numpy as np
 import pandas as pd
-from quant_research.markets.execution_policy import apply_daily_signal_execution_policy, build_execution_policy_history_entries, merge_execution_policy_history
+from quant_research.markets.execution_policy import (_history_row_is_deferred, _history_row_is_executed, _normalize_action,
+    _normalize_order, _normalize_symbol, _row_shares, apply_daily_signal_execution_policy, build_execution_policy_history_entries)
 from quant_research.markets.trading_units import LEGACY, units, target_quantity, buy_quantity, sale_quantity
 from quant_research.markets.share_exchange import ShareExchangeState, StockShareExchange601989, LEDGER_COLUMNS
 
@@ -44,6 +45,74 @@ class Lot:
     taxable_per_share: float = 0.
 
 
+class ExecutionPolicyHistory:
+    """Repeated execution_policy.merge_execution_policy_history over one account, kept incrementally (EP-3).
+
+    Each merge returns the same rows in the same order as
+    merge_execution_policy_history(previous result, new_entries). The kept rows are
+    normalized once and their keys cached, so the rows must not be mutated afterwards.
+    """
+
+    def __init__(self, *, max_entries=200):
+        self.max_entries = max_entries
+        self._entries: list[tuple[dict[str, Any], tuple, tuple, tuple, bool]] = []
+
+    @staticmethod
+    def _entry(row: dict[str, Any]) -> tuple[dict[str, Any], tuple, tuple, tuple, bool]:
+        strategy, date = str(row.get("strategy_id") or ""), str(row.get("as_of_date") or "")
+        symbol, action = _normalize_symbol(row), _normalize_action(row)
+        return (row, (strategy, date, symbol, action, _row_shares(row)), (date, symbol),
+                (strategy, symbol, action), _history_row_is_deferred(row))
+
+    @property
+    def rows(self) -> list[dict[str, Any]]:
+        return [entry[0] for entry in self._entries]
+
+    def merge(self, new_entries: Iterable[Any]) -> list[dict[str, Any]]:
+        incoming = [self._entry(_normalize_order(row)) for row in list(new_entries or [])]
+        executed_keys = {entry[3] for entry in incoming if _history_row_is_executed(entry[0])}
+        entries = ([entry for entry in self._entries if not (entry[4] and entry[3] in executed_keys)]
+                   if executed_keys else list(self._entries))
+        entries.extend(incoming)
+        keyed: dict[tuple, tuple] = {}
+        for entry in entries:
+            keyed[entry[1]] = entry
+        self._entries = sorted(keyed.values(), key=lambda entry: entry[2], reverse=True)[:self.max_entries]
+        return self.rows
+
+
+class _Books(dict):
+    """Lot books by code, created on first use like a defaultdict(list), with running totals (EP-3).
+
+    ``totals`` is each book's lot quantity sum, kept at every place a lot is added or reduced, and
+    ``positive`` the codes whose sum is positive. ``held`` gives what summing every lot of every
+    book gave, in the books' first-use order, without visiting closed books or open lots."""
+
+    def __init__(self):
+        super().__init__()
+        self.rank, self.totals, self.positive = {}, {}, set()
+
+    def __missing__(self, code):
+        self.rank[code], self.totals[code] = len(self.rank), 0
+        book = self[code] = []
+        return book
+
+    def add(self, code, quantity):
+        self[code]
+        self.totals[code] += quantity
+        (self.positive.add if self.totals[code] > 0 else self.positive.discard)(code)
+
+    def recount(self, codes):
+        """Resum books changed outside this module; never creates a book."""
+        for code in codes:
+            if code in self:
+                self.totals[code] = 0
+                self.add(code, sum(lot.quantity for lot in self[code]))
+
+    def held(self):
+        return {code: self.totals[code] for code in sorted(self.positive, key=self.rank.__getitem__)}
+
+
 def replay(market, policy, *, initial_cash=50000., start="20190102", end="20251231",
            cost_multiple=1., withdrawal=False, delay=1, execution_units=LEGACY,
            liquidity_mode="adv20_1pct", share_exchange=None):
@@ -63,8 +132,14 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
     units('', execution_units)
     cash, last_nav, receivable = float(initial_cash), float(initial_cash), 0.
     reserve = initial_cash*.08 if withdrawal else 0.
-    lots, last_marks = defaultdict(list), {}
-    events = {row["event_id"]: dict(row, entitlement=0., recognized=False, paid=False, record_lots=[]) for row in market.actions}
+    lots, last_marks = _Books(), {}
+    # Only an action with a record, ex or payment session inside the account window can act on it
+    # or be read by the exchange guard (its record lots stay empty otherwise), so only those are
+    # copied, after the same last-row-wins choice per event id (EP-3).
+    first, last = days[0], days[-1]
+    events = {eid: dict(row, entitlement=0., recognized=False, paid=False, record_lots=[])
+              for eid, row in {row["event_id"]: row for row in market.actions}.items()
+              if first <= row["record_date"] <= last or first <= row["ex_date"] <= last or first <= row["pay_session"] <= last}
     by_record, by_ex, by_pay = defaultdict(list), defaultdict(list), defaultdict(list)
     for event in events.values():
         by_record[event["record_date"]].append(event)
@@ -77,9 +152,9 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
         if issue.get("ex_date"):
             issues_by_day[pd.Timestamp(issue["ex_date"])].append(issue)
     previous_month = None
-    execution_history = []
+    history = ExecutionPolicyHistory()
     for day in days:
-        before = {code: sum(lot.quantity for lot in book) for code, book in lots.items() if sum(lot.quantity for lot in book) > 0}
+        before = lots.held()
         for issue in issues_by_day[day]:
             if before.get(issue["ts_code"],0):
                 raise RuntimeError("Held corporate action unresolved: "+str(issue))
@@ -87,6 +162,8 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
         settlement = costs = signed_notional = posted = forced_sales = 0.
         adjustments, fills, attribution = defaultdict(int), defaultdict(int), defaultdict(float)
         transfers = exchange.open(day, lots, events, adjustments) if exchange is not None else {}
+        if exchange is not None:
+            lots.recount((exchange.event.old_code, exchange.event.new_code))
         # Non-session payments become available at the next opening. Session
         # payments are deliberately posted at close, after the day's purchases.
         for event in by_pay[day]:
@@ -111,10 +188,11 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
             new_quantity = int(math.floor(new_exact+1e-9))
             if new_quantity:
                 lots[code].append(Lot(code, new_quantity, day, event["share_available_date"]))
+                lots.add(code, new_quantity)
                 adjustments[code] += new_quantity
             if record_quantity:
                 actions.append({"trade_date": day, "event_id": event["event_id"], "ts_code": code, "phase": "ex_entitlement", "cash": event["entitlement"], "shares": new_quantity, "fractional_share_lower_bound_loss": max(0., new_exact-new_quantity)})
-        quantities = {code: sum(lot.quantity for lot in book) for code, book in lots.items() if sum(lot.quantity for lot in book) > 0}
+        quantities = lots.held()
         formation = market.prior_session(day, delay)
         requests = policy.requests(formation, day, quantities)
         if liquidity_mode == "theoretical_treasury" and (set(requests) | set(quantities)) - {"511010.SH"}:
@@ -173,12 +251,12 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
             if delta is None:
                 reason = reason or "missing_execution_quote"
             if not reason and delta:
-                active_slots = sum(any(lot.quantity > 0 for lot in book) for book in lots.values())
-                if delta>0 and old==0 and active_slots>=getattr(policy,"slot_limit",100000):
+                # Counted only for an opening buy, the one case that reads it.
+                if delta>0 and old==0 and len(lots.positive)>=getattr(policy,"slot_limit",100000):
                     reason = "occupied_position_slots"
             if not reason and delta:
                 intent = {"symbol":code,"action":"buy" if delta>0 else "sell","shares":abs(delta),"estimated_value":abs(delta)*price,"execution_price":price,"reason":"target_out_exit" if delta<0 and (request.get("target_weight")==0 or request.get("forced")) else "rebalance"}
-                policy_check = apply_daily_signal_execution_policy([intent],as_of_date=day.strftime("%Y-%m-%d"),strategy_id="common_fire_account",history_orders=execution_history,config={"min_notional":500})
+                policy_check = apply_daily_signal_execution_policy([intent],as_of_date=day.strftime("%Y-%m-%d"),strategy_id="common_fire_account",history_orders=history.rows,config={"min_notional":500})
                 if policy_check["deferred_orders"]:
                     reason = policy_check["deferred_orders"][0]["defer_reason"]
             target_id = f"{day:%Y%m%d}:{code}"
@@ -200,6 +278,7 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
                     filled = max(0, quantity)
                     if filled:
                         lots[code].append(Lot(code, filled, day, market.next_session(day)))
+                        lots.add(code, filled)
                 else:
                     available = sum(lot.quantity for lot in lots[code] if lot.available <= day)
                     quantity = sale_quantity(min(-delta, capacity), available, code, execution_units)
@@ -219,6 +298,9 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
                         lot.quantity -= used
                         remaining -= used
                     filled = -(quantity-remaining)
+                    lots.add(code, filled)
+                    # Emptied lots carry nothing further; dropping them keeps the book order.
+                    lots[code] = [lot for lot in lots[code] if lot.quantity]
                 if filled:
                     fee = transaction_cost(abs(filled)*price, day, code in market.stocks, filled < 0, cost_multiple)
                     cash -= filled*price+fee+tax
@@ -229,12 +311,13 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
                     forced_sales += int(filled < 0 and request.get("forced", False))
                     filled_intent = dict(intent,shares=abs(filled),estimated_value=abs(filled)*price)
                     entries = build_execution_policy_history_entries([filled_intent],as_of_date=day.strftime("%Y-%m-%d"),strategy_id="common_fire_account")
-                    execution_history = merge_execution_policy_history(execution_history,entries)
+                    history.merge(entries)
                 reason = "filled" if filled == delta else "partial_capacity_or_cash" if filled else "lot_cash_or_t1"
             elif not reason:
                 reason = "no_quantity_change"
             orders.append({"target_id": target_id, "trade_date": day, "formation": formation, "ts_code": code, "old_quantity": old, "requested_quantity": delta, "fill_quantity": filled, "execution_price": price, "fee_cny": fee, "dividend_tax_cny": tax, "cash_after": cash, "status": reason, "reason": request["reason"], "adv20_cny": quote["adv20"]})
-            policy.on_fill(code, day, filled, sum(lot.quantity for lot in lots[code]))
+            lots[code]  # the book exists from here on, as when its quantities were summed here
+            policy.on_fill(code, day, filled, lots.totals[code])
         for event in by_pay[day]:
             if event["recognized"] and not event["paid"]:
                 cash += event["entitlement"]
@@ -250,7 +333,7 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
             all_withdrawals += posted
         market_value = 0.
         security_market_value = 0.
-        current = {code: sum(lot.quantity for lot in book) for code, book in lots.items() if sum(lot.quantity for lot in book) > 0}
+        current = lots.held()
         valuation_codes = set(before)|set(current)|set(fills)|set(adjustments)
         # Preserve frozen legacy behavior. New board-aware accounts must have
         # identical table order and accumulation order across Python processes.

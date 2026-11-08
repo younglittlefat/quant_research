@@ -13,8 +13,8 @@ from ctypes import wintypes
 _STATE = {}
 
 
-def _cpu_sets():
-    """(logical processor, efficiency class) for processor group 0 via GetSystemCpuSetInformation."""
+def _cpu_sets(*, cores=False):
+    """(logical processor, efficiency class[, core index]) for processor group 0 via GetSystemCpuSetInformation."""
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     needed = wintypes.ULONG(0)
     kernel.GetSystemCpuSetInformation(None, 0, ctypes.byref(needed), None, 0)
@@ -27,12 +27,12 @@ def _cpu_sets():
         # SYSTEM_CPU_SET_INFORMATION: Size, Type, Id, Group(2), LogicalProcessorIndex, CoreIndex,
         # LastLevelCacheIndex, NumaNodeIndex, EfficiencyClass, ...
         group = int.from_bytes(raw[offset+12:offset+14], 'little')
-        rows.append((group, raw[offset+14], raw[offset+18]))
+        rows.append((group, raw[offset+14], raw[offset+18], raw[offset+15]))
         offset += size
-    groups = {group for group, _, _ in rows}
+    groups = {row[0] for row in rows}
     if groups != {0}:
         raise OSError(0, f'multiple processor groups {sorted(groups)} are not supported')
-    return [(cpu, efficiency) for _, cpu, efficiency in rows]
+    return [(cpu, efficiency, core) if cores else (cpu, efficiency) for _, cpu, efficiency, core in rows]
 
 
 class _PowerThrottling(ctypes.Structure):
@@ -86,3 +86,118 @@ def apply(*, environ=os.environ):
             record.update(status='failed', error=str(error))
     _STATE.update(pid=os.getpid(), record=record)
     return dict(record)
+
+
+def performance_cores():
+    """Physical cores of the highest efficiency class, the EP-5 cap on computing processes.
+
+    Hyper-threaded siblings share a core: the EP phase 2 probe measured one trend account at about
+    3 s alone and about 6 s with nine processes on eight such cores (record section 8.3)."""
+    if sys.platform != 'win32':
+        return os.cpu_count() or 1
+    rows = _cpu_sets(cores=True)
+    best = max(efficiency for _, efficiency, _ in rows)
+    return len({core for _, efficiency, core in rows if efficiency == best})
+
+
+class _MemoryCounters(ctypes.Structure):
+    _fields_ = [('cb', wintypes.DWORD), ('faults', wintypes.DWORD)]+[(name, ctypes.c_size_t) for name in
+        ('peak_ws', 'ws', 'peak_paged', 'paged', 'peak_nonpaged', 'nonpaged', 'commit', 'peak_commit')]
+
+
+def process_memory(pid):
+    """Working set and committed private memory of one process in bytes (Windows), else None."""
+    if sys.platform != 'win32':
+        return None
+    kernel, psapi = ctypes.WinDLL('kernel32', use_last_error=True), ctypes.WinDLL('psapi', use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MemoryCounters), wintypes.DWORD]
+    handle = kernel.OpenProcess(0x1000 | 0x0010, False, pid)  # QUERY_LIMITED_INFORMATION | VM_READ
+    if not handle:
+        return None
+    try:
+        counters = _MemoryCounters()
+        counters.cb = ctypes.sizeof(counters)
+        if not psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            return None
+        return {'working_set': counters.ws, 'commit': counters.commit}
+    finally:
+        kernel.CloseHandle(handle)
+
+
+class _BasicLimits(ctypes.Structure):
+    _fields_ = [('PerProcessUserTimeLimit', ctypes.c_int64), ('PerJobUserTimeLimit', ctypes.c_int64),
+                ('LimitFlags', wintypes.DWORD), ('MinimumWorkingSetSize', ctypes.c_size_t),
+                ('MaximumWorkingSetSize', ctypes.c_size_t), ('ActiveProcessLimit', wintypes.DWORD),
+                ('Affinity', ctypes.c_size_t), ('PriorityClass', wintypes.DWORD), ('SchedulingClass', wintypes.DWORD)]
+
+
+class _IoCounters(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_uint64) for name in ('ReadOperationCount', 'WriteOperationCount', 'OtherOperationCount',
+                                                       'ReadTransferCount', 'WriteTransferCount', 'OtherTransferCount')]
+
+
+class _ExtendedLimits(ctypes.Structure):
+    _fields_ = [('BasicLimitInformation', _BasicLimits), ('IoInfo', _IoCounters), ('ProcessMemoryLimit', ctypes.c_size_t),
+                ('JobMemoryLimit', ctypes.c_size_t), ('PeakProcessMemoryUsed', ctypes.c_size_t),
+                ('PeakJobMemoryUsed', ctypes.c_size_t)]
+
+
+class MemoryGuard:
+    """EP-5 safety net: account workers share one job object with a committed-memory limit.
+
+    A worker that would pass the limit fails its allocation and the campaign stops with that
+    error, instead of the machine paging. Closing the guard after the workers have exited ends the
+    job; workers still alive then are terminated with it. Without job objects the status says so
+    and the campaign runs unguarded; the status is recorded with the measurement."""
+
+    def __init__(self, limit_bytes):
+        self.limit, self.members, self.status, self.peak, self._job = int(limit_bytes), set(), 'unsupported', None, None
+        if sys.platform != 'win32':
+            return
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        kernel.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                                     ctypes.c_void_p]
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        self._kernel, self._job = kernel, kernel.CreateJobObjectW(None, None)
+        if not self._job:
+            self.status = 'failed: CreateJobObject error '+str(ctypes.get_last_error())
+            return
+        info = _ExtendedLimits()
+        info.BasicLimitInformation.LimitFlags = 0x200 | 0x2000  # JOB_MEMORY | KILL_ON_JOB_CLOSE
+        info.JobMemoryLimit = self.limit
+        if not kernel.SetInformationJobObject(self._job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+            self.status = 'failed: SetInformationJobObject error '+str(ctypes.get_last_error())
+            return
+        self.status = 'applied'
+
+    def add(self, pid):
+        if self.status != 'applied' or pid in self.members:
+            return
+        handle = self._kernel.OpenProcess(0x0100 | 0x0001, False, pid)  # SET_QUOTA | TERMINATE
+        if not handle or not self._kernel.AssignProcessToJobObject(self._job, handle):
+            self.status = f'failed: assign {pid} error '+str(ctypes.get_last_error())
+        else:
+            self.members.add(pid)
+        if handle:
+            self._kernel.CloseHandle(handle)
+
+    def close(self):
+        if self._job:
+            info = _ExtendedLimits()
+            if self._kernel.QueryInformationJobObject(self._job, 9, ctypes.byref(info), ctypes.sizeof(info), None):
+                self.peak = info.PeakJobMemoryUsed
+            self._kernel.CloseHandle(self._job)
+            self._job = None
+
+    def record(self):
+        return {'status': self.status, 'limit_bytes': self.limit, 'members': len(self.members),
+                'peak_job_commit_bytes': self.peak}

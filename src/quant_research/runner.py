@@ -72,10 +72,16 @@ _ACCOUNT_WORKER = {}
 
 
 def _account_worker_init(spec):
-    """Each worker prepares its own adapter through the same public provider call."""
+    """Each worker prepares its own adapter through the same public provider call.
+
+    ``spec`` is one (provider, request, workspace, role) prepared now, or a mapping of roles to
+    such specs (a trial's candidate, Base and controls); a role is then prepared on its first job."""
     try:
         from .adapters import placement
         placement.apply()  # EP-1: the worker computes on the same core type as its parent
+        if isinstance(spec, dict):
+            _ACCOUNT_WORKER.update(specs=dict(spec), adapters={})
+            return
         from .continuity.execution import prepare
         provider, request, workspace, role = spec
         _ACCOUNT_WORKER['adapter'] = prepare(provider, request, Path(workspace), role=role)['adapter']
@@ -84,12 +90,23 @@ def _account_worker_init(spec):
         _ACCOUNT_WORKER['error'] = 'worker preparation failed: '+type(exc).__name__+': '+str(exc)
 
 
+def _worker_adapter(job):
+    if 'specs' not in _ACCOUNT_WORKER:
+        return _ACCOUNT_WORKER['adapter']
+    role, adapters = job['role'], _ACCOUNT_WORKER['adapters']
+    if role not in adapters:
+        from .continuity.execution import prepare
+        provider, request, workspace, name = _ACCOUNT_WORKER['specs'][role]
+        adapters[role] = prepare(provider, request, Path(workspace), role=name)['adapter']
+    return adapters[role]
+
+
 def _account_worker_replay(job):
     import os
     if 'error' in _ACCOUNT_WORKER:
         return {'error': _ACCOUNT_WORKER['error']}
     try:
-        return (*_replay_account(_ACCOUNT_WORKER['adapter'], job), os.getpid())
+        return (*_replay_account(_worker_adapter(job), job), os.getpid())
     except BaseException as exc:
         return {'error': type(exc).__name__+': '+str(exc)}
 
@@ -99,26 +116,50 @@ def _account_worker_ready():
     return {'error': _ACCOUNT_WORKER['error']} if 'error' in _ACCOUNT_WORKER else os.getpid()
 
 
-class AccountWorkers:
-    """Account worker processes started by the caller before its campaign.
+# EP-5 / B8: research uses at most two account processes (the parent included) until the user rules
+# on more (execution-performance record section 8.6). Engineering measurements may pass a larger count.
+ACCOUNT_PROCESSES_ALLOWED = 2
+ACCOUNT_PROCESS_LIMIT = 16
+ACCOUNT_MEMORY_BUDGET = 4 << 30  # EP-A5: peak process-tree memory of one campaign
 
-    Starting them first lets each worker prepare its own adapter while the parent
-    prepares, under the caller's storage access; the campaign then only sends
-    replay jobs. Limited to one worker plus the parent process.
+
+def account_process_count(pending, *, allowed, cores, budget, parent_bytes, worker_bytes):
+    """Processes for one campaign's pending accounts, the parent included (record section 8.6).
+
+    The hard caps come first: the allowed count and the physical performance cores. Within them the
+    measured memory of the prepared parent decides, since each worker prepares the same adapter.
+    Without a memory reading the campaign stays serial."""
+    if pending < 2 or not worker_bytes:
+        return 1
+    by_memory = 1+int(max(0, budget-parent_bytes)//worker_bytes)
+    return max(1, min(allowed, cores, pending, by_memory))
+
+
+class AccountWorkers:
+    """Account worker processes for a campaign, sized by EP-5 (record section 8.6).
+
+    ``count`` is the most processes allowed, the parent included. With ``start`` the first worker
+    spawns now and prepares while the parent prepares (the FSTA batch entry). Otherwise workers
+    spawn when the campaign submits its first jobs, after the parent has prepared and measured
+    itself. ``plan`` fixes the process count once from that measurement; the workers then share a
+    job object whose committed-memory limit is the safety net, never the scheduler.
     """
-    def __init__(self, count, spec=None, *, initializer=None, initargs=None):
+    def __init__(self, count, spec=None, *, initializer=None, initargs=None, start=True, budget=ACCOUNT_MEMORY_BUDGET):
         from concurrent.futures import ProcessPoolExecutor
         import multiprocessing
-        if type(count) is not int or count != 2:
-            raise EvidenceError('execution', 'parallel accounts use exactly the parent and one worker process')
+        if type(count) is not int or not 2 <= count <= ACCOUNT_PROCESS_LIMIT:
+            raise EvidenceError('execution', f'parallel accounts use 2 to {ACCOUNT_PROCESS_LIMIT} processes, the parent included')
         if (spec is None) == (initializer is None):
             raise EvidenceError('execution', 'account workers need the public prepare request')
-        self.count = count
+        self.count, self.budget, self.active, self.plan_record, self.guard = count, budget, None, None, None
         self.pool = ProcessPoolExecutor(max_workers=count-1, mp_context=multiprocessing.get_context('spawn'),
-            initializer=initializer or _account_worker_init, initargs=initargs or (tuple(spec),))
-        self.ready = self.pool.submit(_account_worker_ready)  # spawns the worker now
+            initializer=initializer or _account_worker_init,
+            initargs=initargs or (dict(spec) if isinstance(spec, dict) else tuple(spec),))
+        self.ready = self.pool.submit(_account_worker_ready) if start else None  # spawns the first worker now
 
     def check(self):
+        if self.ready is None:
+            return None
         from concurrent.futures.process import BrokenProcessPool
         try:
             outcome = self.ready.result()
@@ -129,8 +170,39 @@ class AccountWorkers:
             raise EvidenceError('execution', 'parallel account worker failed', error=outcome['error'])
         return outcome
 
+    def plan(self, pending):
+        """Processes for these pending accounts; the count is fixed at the first call."""
+        import os
+        from .adapters import placement
+        self.check()
+        if self.active is None:
+            memory = placement.process_memory(os.getpid()) or {}
+            measured = max(memory.get('working_set', 0), memory.get('commit', 0))
+            cores = placement.performance_cores()
+            self.active = account_process_count(pending, allowed=self.count, cores=cores, budget=self.budget,
+                                                parent_bytes=measured, worker_bytes=measured)
+            if self.active > 1:
+                # Slightly above what the workers are expected to hold together.
+                self.guard = placement.MemoryGuard(max(self.budget-measured, measured)*5//4)
+                self.enlist()
+            self.plan_record = {'allowed': self.count, 'performance_cores': cores, 'budget_bytes': self.budget,
+                                'prepared_parent_bytes': measured, 'processes': self.active}
+        return max(1, min(self.active, pending))
+
+    def enlist(self):
+        """Put every spawned worker into the memory guard."""
+        if self.guard is not None:
+            for pid in list(getattr(self.pool, '_processes', None) or {}):
+                self.guard.add(pid)
+
     def close(self):
-        self.pool.shutdown(wait=True, cancel_futures=True)
+        try:
+            self.pool.shutdown(wait=True, cancel_futures=True)
+        finally:
+            if self.guard is not None:
+                self.guard.close()
+                if self.plan_record is not None:
+                    self.plan_record['memory_guard'] = self.guard.record()
 
     def __enter__(self):
         return self
@@ -140,27 +212,31 @@ class AccountWorkers:
 
 
 def compute_accounts_parallel(adapter, pending, workers):
-    """Replay independent accounts in the parent and the started worker.
+    """Replay independent accounts in the parent and the planned workers.
 
-    The worker takes jobs from the front, the parent from the back. Each account
-    stays isolated; nothing is written here and any failure stops the whole set.
+    Workers take jobs from the front, the parent from the back. Each account stays
+    isolated; nothing is written here and any failure stops the whole set. With a
+    mapping of roles to adapters every job names its role (the workers then need
+    the matching mapping of prepare specs).
     """
     from collections import deque
     from concurrent.futures import FIRST_COMPLETED, wait
     import os
     if not isinstance(workers, AccountWorkers):
         raise EvidenceError('execution', 'parallel accounts need started account workers')
-    count, pool = workers.count, workers.pool
-    workers.check()
+    pool = workers.pool
+    count = workers.plan(len(pending))
     queue, results, running = deque(pending), {}, {}
     try:
         while queue or running:
             while queue and len(running) < count-1:
                 job = queue.popleft()
                 running[pool.submit(_account_worker_replay, job)] = job['account_id']
+                workers.enlist()
             if queue:
                 job = queue.pop()
-                results[job['account_id']] = (*_replay_account(adapter, job)[1:], os.getpid())
+                own = adapter[job['role']] if isinstance(adapter, dict) else adapter
+                results[job['account_id']] = (*_replay_account(own, job)[1:], os.getpid())
             if running:
                 done, _ = wait(list(running), timeout=0 if queue else None, return_when=FIRST_COMPLETED)
                 for future in done:
@@ -368,9 +444,17 @@ def run_campaign(adapter, root, **options):
 
     error = None
     validated = set()
+    automatic = None
     try:
         from .continuity.provider_pool import _engineering_offline
         from .adapters.storage import event_streams
+        # EP-8: an adapter from the public prepare gets account workers by default; each worker
+        # prepares the same request, and the process count follows EP-5 (record section 8.6).
+        if (options.get('account_workers') is None and options.get('execution_recovery_ref') is None
+                and getattr(adapter, 'prepare_spec', None) is not None):
+            automatic = AccountWorkers(ACCOUNT_PROCESSES_ALLOWED, adapter.prepare_spec, start=False)
+            automatic.automatic = True
+            options['account_workers'] = automatic
         # Event journals stay open for this campaign only; each event is flushed at once, and
         # newly saved accounts are verified and published in order in the background (EP-4).
         with _engineering_offline() if engineering_fixture else nullcontext(), event_streams(), \
@@ -380,6 +464,8 @@ def run_campaign(adapter, root, **options):
         error = type(exc).__name__+': '+str(exc)
         raise
     finally:
+        if automatic is not None:
+            automatic.close()
         folder = Path(root)/adapter.lane
         if (folder/'plan.json').exists():
             frozen_plan = read_json(folder/'plan.json')
@@ -649,7 +735,7 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             pooled = campaign_accounts(task, _ledger.mandate(pool_state), _ledger.workspace,
                 delivery_spec['comparison_id'], native_work, cache, item_dir, account_cache=account_cache)
         precomputed = {}
-        if account_workers is not None:
+        if account_workers is not None and not (pooled is not None and getattr(account_workers, 'automatic', False)):
             if pooled is not None:
                 raise EvidenceError('execution', 'a bound provider pool already schedules these accounts')
             pending, seen = [], set()
@@ -663,9 +749,9 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                 pending.append({'account_id': account_id, 'identity': native_inventory[role]['identity'],
                                 'targets': targets, 'details': target_details,
                                 'cost': cost, 'delay': delay, 'withdrawal': withdrawal})
-            if len(pending) > 1:
+            if len(pending) > 1 and (processes := account_workers.plan(len(pending))) > 1:
                 with store.timed('parallel_accounts', item=experiment.item_id, accounts=len(pending),
-                                 processes=account_workers.count):
+                                 processes=processes, plan=account_workers.plan_record):
                     precomputed = compute_accounts_parallel(adapter, pending, account_workers)
         for role,target_key,cost,delay,withdrawal in jobs:
             targets,target_details=target_sets[target_key]

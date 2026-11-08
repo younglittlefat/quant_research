@@ -9,6 +9,15 @@ import re
 from .storage import read_json, write_json
 
 
+# EP-10 (execution-performance record section 8): machine work in a task is the union of these
+# stages; agent reading, design, review and waiting are the rest of its wall time.
+MACHINE_STAGES = frozenset({
+    'account', 'parallel_accounts', 'account_replay_and_audit', 'account_write', 'account_readback', 'account_lookup',
+    'account_audit', 'account_cache_publish', 'shared_prepare', 'input_prepare', 'representative_prepare',
+    'history_prepare', 'target_preflight', 'frozen_target_precheck', 'worker_compute', 'worker_evaluation'})
+ACCOUNT_STAGES = frozenset({'account', 'parallel_accounts'})
+
+
 def union_seconds(intervals):
     total = 0.0
     end = None
@@ -97,7 +106,7 @@ def summarize(paths, *, lanes=(), task_links=None):
                             'pid': row.get('pid'), 'status': status, 'wall_seconds': seconds,
                             'comparison_key': row.get('comparison_key'), 'rework_reason': row.get('rework_reason'),
                             'code_ref': row.get('code_ref'), 'input_ref': row.get('input_ref'),
-                            'cpu_seconds': row.get('cpu_seconds'), 'start': a, 'end': b,
+                            'cpu_seconds': row.get('cpu_seconds'), 'start': a, 'end': b, 'processes': row.get('processes'),
                             'account_id': row.get('account_id'), 'role': row.get('role'),
                             'counters': row.get('counters', {}), 'source': str(path),
                             'original_run_id': original_run, 'original_lane': original_lane,
@@ -139,6 +148,15 @@ def summarize(paths, *, lanes=(), task_links=None):
         targets = [timestamp(r.get('at')) for r in outcomes[key]
                    if r.get('event', r.get('phase')) == 'evidence_available' and r.get('evidence_kind') == 'targets']
         targets = [t for t in targets if t is not None and a is not None and t >= a]
+        def stage_union(names):
+            spans = [(r['start'], r['end']) for r in rows if r['stage'] in names and r['start'] is not None and r['end'] is not None]
+            if elapsed is not None:
+                spans = [(max(a, x), min(b, y)) for x, y in spans if y >= a and x <= b]
+            return union_seconds(spans) if spans else None
+        machine, account_wall = stage_union(MACHINE_STAGES), stage_union(ACCOUNT_STAGES)
+        wall = elapsed if elapsed is not None else (observed_end-a if a is not None else None)
+        processes = [r['processes'] for r in rows if isinstance(r.get('processes'), int)]
+
         def account_count(name):
             if accounts:
                 return sum(r[name] for r in accounts) if all(name in r for r in accounts) else None
@@ -163,7 +181,12 @@ def summarize(paths, *, lanes=(), task_links=None):
                          'expected_seconds': starts[0].get('expected_seconds') if len(starts) == 1 else None,
                          'new_mechanisms': starts[0].get('new_mechanisms') if len(starts) == 1 else None,
                          'inherited_mechanisms': starts[0].get('inherited_mechanisms') if len(starts) == 1 else None,
-                         'task_clock_valid': elapsed is not None})
+                         'task_clock_valid': elapsed is not None,
+                         'machine_seconds': machine, 'machine_fraction': machine/wall if machine is not None and wall else None,
+                         'account_seconds': account_wall,
+                         'seconds_per_new_account': account_wall/overview_new if account_wall is not None
+                             and (overview_new := account_count('new_accounts')) else None,
+                         'account_processes': max(processes) if processes else None})
         stage_rows = defaultdict(list)
         for row in rows:
             stage_rows[row['stage']].append(row)

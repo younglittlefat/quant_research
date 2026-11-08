@@ -348,6 +348,10 @@ EMN、趋势、FIRE 的授权原文见证据根 `authorization-emn-trend-fire.js
 - **W8 实际核型未记录。** 原 W8 计时没有记录核型，因此原 A/B 的绝对耗时混有调度因素。该比较仍在同一机器上进行，B3 配对结论不变。
 - **Bash heredoc 再次折叠反斜杠（8.2）。** 第二阶段调研中，用 Bash heredoc 写的一次 Python 字符串替换因 `\\` 被折成 `\` 而没有匹配，scratch 脚本未被修改，随后改用编辑工具。这次没有写入仓库或证据，受控文本检查（EP-7）仍是对仓库文件的防线。
 - **启动脚本又接到了 `Select-Object -First 1`（8.2）。** 三次 cProfile 运行的批命令把启动脚本接到了 `Select-Object -First 1`，与 W8-G 的做法相同。该脚本在 `WaitForExit` 之后才输出，三个 profile 文件的时间戳为 07:13、07:14、07:15，确为先后运行，B3 互斥锁也会拒绝并发。结果有效，但这种写法以后不再使用。
+- **行尾被整文件改写（8.11）。** 仓库按 `.gitattributes` 逐字节保存文件（冻结身份按字节哈希），部分 src 文件在 HEAD 中逐行混用 LF 与 CRLF。编辑工具和脚本写回把整文件统一成一种行尾，使 `runner.py` 等出现上千行差异。已按 HEAD 逐行恢复：未改动的行保留原字节，新行取该文件在 HEAD 中占多数的行尾；之后每次改动都先核对再继续。
+- **第一版现金账户几乎没有变快（8.11）。** 第一版只移出数量为零的批次。FIRE 每日小额补仓，旧批次很少卖空，回放与审计仍为 9.3 秒（改前 9.0 秒）。改为在每处增减批次时维护各代码的数量合计后降到约 4.7 秒。
+- **第一版趋势引擎反而变慢（8.11）。** 趋势 provider 的报价表是 16.2 万行、33 列的全史，第一版每次回放和审计都把整张表转成字典，单 cell 从 31.6 秒变成 60.5 秒。改为只转换账户会话的行和引擎读取的 10 个字段。
+- **试验 worker 的规格被拆散（8.11）。** `AccountWorkers` 用 `tuple(spec)` 包装规格，把"角色→规格"的映射变成了角色名的元组，worker 准备时报错。全量测试中 continuity、交付与复盘相关的 34 个用例因此失败；修正后这些文件的 96 个用例全部通过。
 
 ## 8 第二阶段：EMN、趋势、FIRE 的机器部分加速与框架融合（2026-11-08）
 
@@ -499,3 +503,24 @@ EMN 不为并行做内存瘦身（8.10），按 1–2 个进程运行。
 | 7 | 为让 EMN 并行而做内存瘦身 | EMN 一轮的账户回放约 116 秒（约占整轮 4%），prepare 有 290 秒 | 不做瘦身；EMN 只做 prepare 提速与 `cash_account` 修正，跑 1–2 个进程 |
 
 保留不变的部分：趋势引擎收进 `src` 并以旧文件作 oracle；`cash_account` 增量记账；去掉同进程重复审计，评估进程的审计保留并提速；账户级 N 进程并行覆盖三条路径；性能核与内存硬上限；与 oracle exact 后重新准入。预期收益基本不变，删去的部分都落在收益很小的地方。
+
+### 8.11 实施（2026-11-08）
+
+用户要求"直接把全部步骤做完，一次性告诉我所有结论"。四步全部实施，闸门与回执随步落地；每处改动都以旧实现为 oracle 做 exact 比较。
+
+| 步骤 | 位置 | 内容 |
+| --- | --- | --- |
+| 1 账户并行（EP-8） | `runner.py`、`continuity/execution.py`、`adapters/placement.py` | `AccountWorkers` 接受 2–16 个进程；`start=False` 时 worker 在提交首批账户时才产生，进程数在父进程 prepare 之后按 8.6 计算；worker 共享一个 Job Object 内存上限。`compute_accounts_parallel` 按计划进程数派发，并接受"角色→adapter"映射。公开 prepare 在 adapter 上记下 `prepare_spec`，`run_campaign` 对这类 adapter 默认启用 worker；`continuity/execution.compute` 对试验的全部角色账户同样并行。研究路径的允许进程数仍为 2（`ACCOUNT_PROCESSES_ALLOWED`），多于 2 待用户裁决 |
+| 2 趋势引擎（EP-2/EP-3） | 新建 `markets/trend_account.py`（登记为整文件身份）；oracle 为 `tools/trend_account.py` | 报价改为按日字典，只转换账户会话与引擎读取的 10 个字段；每日只访问能作用于当日的公司行动，原顺序不变；审计的按日分组改为一次遍历 |
+| 3 现金账户（EP-3） | `markets/cash_account.py` | 账本类 `_Books` 维护每个代码的数量合计与正持仓集合，按首次使用顺序给出持仓；清空的批次移出账本；持仓槽位直接计数；公司行动只复制落在账户窗口内的（同 id 仍取最后一行）；执行历史改为增量类 `ExecutionPolicyHistory`。该类放在 `cash_account.py`，使 `execution_policy.py` 保持原字节，AER 的计算身份不变 |
+| 4 EMN prepare（EP-3） | `adapters/market_inputs.py` | `stock_actions` 用分组 `nunique`/`first` 一次算出逐组的"不同非缺失值个数"和"首个非缺失值"；七个报价网格按位置填充 |
+| 闸门（EP-9） | `tests/test_execution_performance.py`、`tests/test_execution_performance_lanes.py` | HOT 清单加入三处引擎；相对 oracle 的性能门（现金账户 ≥1.5 倍、趋势 ≥3 倍、`stock_actions` ≥3 倍）；`tools` 下不得新增账户引擎（现有 4 个冻结）；`execute_account` 的调用点冻结为 4 处 |
+| 回执（EP-10） | `adapters/research_efficiency.py` | overview 增加 `machine_seconds`、`machine_fraction`、`account_seconds`、`seconds_per_new_account`、`account_processes` |
+
+与 8.5–8.8 的偏差（实施时发现，均在看新代码计时结果之前确定）：
+- **进程数的内存估计用父进程，不另开试探 worker。** worker 重复的是同一个公开 prepare，父进程 prepare 之后的内存（工作集与提交内存取大）就是每个 worker 的估计，比试探 worker 少一次 prepare 的等待；EMN 这类单进程已近预算的 lane 也不会先多占一份内存。8.6 的"剔除分到的计算量不明显大于其 prepare 的进程"未实现：首个账户算完之前不知道每账户耗时，而 8.3 的探针中每个 worker 只分到一个账户时仍有收益。
+- **评估进程（`evaluate`）的重审计仍串行。** 计划中的账户并行只覆盖到 `compute`；`evaluate` 逐账户读回并用固定 Base 审计器重审计，需要另一种 worker 任务，留待后续。
+- **"新 provider 的账户引擎必须在 src 下"改为仓库闸门。** 历史 provider 按 SHA 绑定 `tools` 下 4 个引擎文件的 13 个历史版本，在运行时拒绝会使历史重放失败；因此改为测试：`tools` 下不得出现新的账户引擎模块（同时定义 `replay` 与 `audit`）。
+- **趋势引擎尚未进入研究路径。** 趋势 lane 的冻结桥接（`tools/trend_provider.py`）和执行准入门按 SHA 绑定 `tools/trend_account.py`，桥接本身也冻结（同一审计每账户跑两次即在桥接中）。新引擎要用于正式研究，须以新引擎作执行准入、发布新的 provider 版本并 revise 该 lane，这改动 lane 的执行绑定，须用户另行决定。本次只在工程计时中替换引擎对象测其收益（8.12 的 S 臂），账户身份仍写冻结引擎，这些账本不作研究证据。
+- **L2 未建立。** 现有冻结准备每份只对应一个 cell：趋势的代表 provider 断言 T42-12/cash_start_2022，FIRE 与 EMN 的配置绑定各自的 cell 目录；同一 cell 重复运行会命中内容寻址缓存。8.10 简化后并行只在单个 campaign 内，一个 cell 正是一个 campaign，研究轮是若干 cell 依次运行，所以 L1 的单 cell 比值就是研究轮中账户部分的比值。整轮的推算见 8.12 表 5，属推算而非实测。
+- **基线重测。** 计时开始时机器上另一项目（`mxd_yolo3` 环境的 Python 进程）持续占用约 4–5 个核，不受本项目控制，也未干预。为使比较公平，旧代码 A 与当前 main M 在同一批次中与新代码交替重测，两轮顺序相反；6.6 的前一日数字只作参考。

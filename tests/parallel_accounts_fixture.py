@@ -38,3 +38,10 @@ def init_adapter(adapter):
     """Use an exact copy of the parent's prepared adapter, as the public prepare call yields."""
     from quant_research import runner
     runner._ACCOUNT_WORKER['adapter'] = adapter
+
+
+def init_roles(initial_cash):
+    """A trial worker whose role adapters are already prepared (the public prepare is tested elsewhere)."""
+    from quant_research import runner
+    runner._ACCOUNT_WORKER.update(specs={'a': None, 'b': None},
+                                  adapters={'a': TinyAdapter(initial_cash), 'b': TinyAdapter(initial_cash)})

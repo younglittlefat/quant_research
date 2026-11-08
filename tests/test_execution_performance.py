@@ -359,6 +359,10 @@ HOT = {
     'src/quant_research/core/share_exchange_audit.py': {'audit_weight_shared_successor'},
     'src/quant_research/markets/weight_integrity.py': {'require_position_price_coverage', 'validate_target_execution_coverage'},
     'src/quant_research_signal_runtime/market.py': {'board_execution_marks'},
+    # EP phase 2 (record section 8): the cash, trend and stock-input engines.
+    'src/quant_research/markets/cash_account.py': {'replay', 'held', 'recount'},
+    'src/quant_research/markets/trend_account.py': {'replay', 'audit', '_quote_records', '_event_days', '_rows_by'},
+    'src/quant_research/adapters/market_inputs.py': {'stock_actions', 'load_stock_market'},
 }
 
 

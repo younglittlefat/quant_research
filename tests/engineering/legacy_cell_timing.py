@@ -68,8 +68,11 @@ def _campaign_scopes(stack):
     return verification, opened
 
 
-def _accounts(adapter, root, verification):
-    """As runner._run_campaign per item, without the research-only steps."""
+def _accounts(adapter, root, verification, workers=None):
+    """As runner._run_campaign per item, without the research-only steps.
+
+    With ``workers`` (EP-8, code after EP phase 2) the item's pending accounts are replayed in the
+    planned processes first, exactly as the campaign does, then written one by one."""
     jobs = getattr(adapter, 'account_jobs', None) or DEFAULT_JOBS+(FIRE_JOBS if adapter.is_fire else [])
     directions = getattr(adapter, 'target_directions', {'candidate': 1, 'control': 0, 'reverse': -1})
     store, cache, rows = RunStore(root/'campaign'), RunStore(root/'account-cache'), []
@@ -79,19 +82,55 @@ def _accounts(adapter, root, verification):
             target_sets = {name: adapter.targets(key, direction) for name, direction in directions.items()}
         for targets, details in target_sets.values():
             adapter.preflight(targets, details)
+        planned = []
         for role, target_key, cost, delay, withdrawal in jobs:
             targets, details = target_sets[target_key]
             identity = runner.account_identity(adapter, targets, details, cost=cost, delay=delay,
                                                withdrawal=withdrawal, computation_files=computation_files)
-            account_id = canonical_hash(identity)
+            planned.append((role, targets, details, cost, delay, withdrawal, identity, canonical_hash(identity)))
+        precomputed = {}
+        if workers is not None:
+            pending, seen = [], set()
+            for role, targets, details, cost, delay, withdrawal, identity, account_id in planned:
+                if account_id in seen or (cache.root/'accounts'/account_id/'manifest.json').exists():
+                    continue
+                seen.add(account_id)
+                pending.append({'account_id': account_id, 'identity': identity, 'targets': targets, 'details': details,
+                                'cost': cost, 'delay': delay, 'withdrawal': withdrawal})
+            if len(pending) > 1 and (processes := workers.plan(len(pending))) > 1:
+                with store.timed('parallel_accounts', item=experiment.item_id, accounts=len(pending),
+                                 processes=processes, plan=workers.plan_record):
+                    precomputed = runner.compute_accounts_parallel(adapter, pending, workers)
+        for role, targets, details, cost, delay, withdrawal, identity, account_id in planned:
             with store.timed('account', item=experiment.item_id, role=role, account_id=account_id):
                 runner.execute_account(adapter, cache, store, account_id, identity, targets, details, cost=cost,
-                    delay=delay, withdrawal=withdrawal, **({'verification': verification} if verification else {}))
+                    delay=delay, withdrawal=withdrawal, **({'verification': verification} if verification else {}),
+                    **({'precomputed': precomputed.pop(account_id)} if account_id in precomputed else {}))
             rows.append({'item': experiment.item_id, 'role': role, 'account_id': account_id})
     return rows
 
 
-def run(preparation, role, output, preload=None):
+SUBSTITUTIONS = {
+    # Engineering only: the frozen trend bridge loads tools/trend_account.py by SHA. This replaces
+    # that engine object in the parent and every worker with markets/trend_account.py, the EP phase 2
+    # engine exact against it, to measure what a provider bound to the new engine would gain. The
+    # account identities still name the frozen engine, so these books are never research evidence.
+    'trend-src': 'quant_research.markets.trend_account',
+}
+
+
+def _substitute(adapter, substitution):
+    import importlib
+    adapter.engine = importlib.import_module(SUBSTITUTIONS[substitution])
+
+
+def _substituting_worker_init(spec, substitution):
+    runner._account_worker_init(spec)
+    if 'adapter' in runner._ACCOUNT_WORKER:
+        _substitute(runner._ACCOUNT_WORKER['adapter'], substitution)
+
+
+def run(preparation, role, output, preload=None, processes=1, substitution=None):
     exclusive_timing()
     try:
         from quant_research.adapters import placement
@@ -112,16 +151,27 @@ def run(preparation, role, output, preload=None):
     with observe_process(output=output/'observation.json') as measured:
         with Snapshot.reuse_scope():
             prepared = prepare(provider, request, Path.cwd(), role=role)
+            if substitution:
+                _substitute(prepared['adapter'], substitution)
             prepared_at = time.perf_counter()
+            workers = None
             with ExitStack() as stack:
                 verification, scopes = _campaign_scopes(stack)
-                accounts = _accounts(prepared['adapter'], output, verification)
+                if processes > 1:  # the most processes allowed; the plan may choose fewer (record section 8.6)
+                    spec = prepared['adapter'].prepare_spec
+                    workers = stack.enter_context(runner.AccountWorkers(processes, start=False, **(
+                        {'initializer': _substituting_worker_init, 'initargs': (tuple(spec), substitution)}
+                        if substitution else {'spec': spec})))
+                accounts = _accounts(prepared['adapter'], output, verification, workers)
             finished = time.perf_counter()  # queued background checks finish before the scope closes
         del prepared
     result = {'schema': 'legacy_cell_timing_v1', 'lane': saved['lane'], 'window': saved['window'],
               'preparation': str(preparation), 'role': role, 'code_root': str(Path(quant_research.__file__).parent),
               'runtime_identity_sha256': canonical_hash(runtime_identity()), 'environment': environment_identity(),
               'placement': placed, 'campaign_scopes': scopes, 'accounts': accounts,
+              'processes_allowed': processes, 'process_plan': workers.plan_record if workers is not None else None,
+              'engine_substitution': substitution and {'name': substitution, 'module': SUBSTITUTIONS[substitution],
+                                                       'scope': 'engineering only; identities name the frozen engine'},
               'wall_seconds': finished-started, 'prepare_seconds': prepared_at-started,
               'campaign_seconds': finished-prepared_at, 'parent_cpu_seconds': time.process_time()-cpu,
               'stages': stage_profile(output), 'measurement': measured,
@@ -148,13 +198,16 @@ def main(argv=None):
     running.add_argument('--role', required=True, help='prepare role the saved representative used')
     running.add_argument('--output', type=Path, required=True)
     running.add_argument('--preload', help='module a frozen provider needs loaded first')
+    running.add_argument('--substitute', choices=sorted(SUBSTITUTIONS), help='engineering-only engine substitution')
+    running.add_argument('--processes', type=int, default=1,
+                         help='most account processes, the parent included (EP-8; code after EP phase 2)')
     comparing = commands.add_parser('compare')
     comparing.add_argument('--run', type=Path, required=True)
     comparing.add_argument('--against', type=Path, action='append', required=True,
                            help='a root holding accounts/<id>/manifest.json, e.g. another run\'s account-cache')
     args = parser.parse_args(argv)
     if args.command == 'run':
-        result = run(args.preparation, args.role, args.output, args.preload)
+        result = run(args.preparation, args.role, args.output, args.preload, args.processes, args.substitute)
     else:
         result = compare(args.run, args.against)
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))

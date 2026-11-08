@@ -154,6 +154,11 @@ def prepare(provider, request, workspace, *, role=None):
                 unresolved_cells=result['source_preflight']['unresolved_input_cells'])
     adapter, targets, details = result['adapter'], result['targets'], result['details']
     require(adapter.lane == request['lane'] and adapter.initial_cash == request['execution']['initial_cash'], 'provider changed lane or capital')
+    # EP-8: account workers repeat exactly this public preparation.
+    try:
+        adapter.prepare_spec = (provider, request, str(workspace), role)
+    except AttributeError:
+        pass
     require(adapter.sources, 'provider must identify frozen sources')
     adapter.preflight(targets, details)
     sessions = pd.DatetimeIndex(result['sessions'])
@@ -284,6 +289,31 @@ def _compute_with_pool(request, root, workspace, prepared, work, store):
     return refs
 
 
+def _parallel_trial_accounts(request, workspace, prepared, work, store, shared_cache):
+    """EP-8: replay a trial's pending accounts in planned worker processes; empty when serial.
+
+    Every worker repeats the public preparation of the roles it is given, and each book is
+    still looked up, written, read back and published by execute_account in the parent."""
+    from ..runner import ACCOUNT_PROCESSES_ALLOWED, AccountWorkers, compute_accounts_parallel
+    pending, seen = [], set()
+    for role, variant, cost, delay, identity, account_id in work:
+        if account_id in seen or (store.root/'accounts'/account_id/'manifest.json').exists() or (
+                shared_cache is not None and (Path(shared_cache)/'accounts'/account_id).exists()):
+            continue
+        seen.add(account_id)
+        pending.append({'role': role, 'account_id': account_id, 'identity': identity, 'targets': prepared[role]['targets'],
+                        'details': prepared[role]['details'], 'cost': cost, 'delay': delay, 'withdrawal': False})
+    if len(pending) < 2:
+        return {}
+    specs = {role: (provider, request, str(workspace), role) for role, provider in definitions(request).items()}
+    with AccountWorkers(ACCOUNT_PROCESSES_ALLOWED, specs, start=False) as workers:
+        processes = workers.plan(len(pending))
+        if processes < 2:
+            return {}
+        with store.timed('parallel_accounts', accounts=len(pending), processes=processes, plan=workers.plan_record):
+            return compute_accounts_parallel({role: p['adapter'] for role, p in prepared.items()}, pending, workers)
+
+
 def compute(request, root, workspace):
     from ..adapters.storage import Snapshot
     require(runtime_identity() == request['runtime'], 'worker runtime differs from frozen evaluator')
@@ -346,12 +376,14 @@ def compute(request, root, workspace):
     else:
         require(not request['mandate'].get('efficiency_policy', {}).get('require_provider_pool'),
                 'native provider pool binding is required before account dispatch')
+        precomputed = _parallel_trial_accounts(request, workspace, prepared, work, store, shared_cache)
         for role, variant, cost, delay, identity, account_id in work:
             p = prepared[role]
             with store.timed('account', role=role+':'+variant, account_id=account_id,
                              parent_mechanism=request['trial'].get('direction_id')) as counters:
                 _, refs[role+':'+variant] = execute_account(p['adapter'], store, store, account_id, identity,
-                    p['targets'], p['details'], cost=cost, delay=delay, withdrawal=False, shared_cache=shared_cache)
+                    p['targets'], p['details'], cost=cost, delay=delay, withdrawal=False, shared_cache=shared_cache,
+                    **({'precomputed': precomputed.pop(account_id)} if account_id in precomputed else {}))
                 counters.update(new_accounts=int(not refs[role+':'+variant]['reused']),
                                 reused_accounts=int(refs[role+':'+variant]['reused']))
     write_json(Path(root)/'accounts.json', {'plan_hash': request['trial']['plan_hash'],

@@ -41,3 +41,18 @@ def reference():
     successor = _module('ep_reference_share_exchange_audit', 'src/quant_research/core/share_exchange_audit.py',
                         package='quant_research.core')
     return types.SimpleNamespace(integrity=integrity, account=account, market=market, successor=successor)
+
+
+@lru_cache(maxsize=None)
+def lane_reference():
+    """EP phase 2 oracles: the cash account and market inputs as of REFERENCE_COMMIT (unchanged until phase 2).
+
+    The reference cash account calls the reference execution-policy module, so the
+    incremental policy history is checked against the original merge as well.
+    """
+    policy = _module('ep_reference_execution_policy', 'src/quant_research/markets/execution_policy.py')
+    cash = _module('ep_reference_cash_account', 'src/quant_research/markets/cash_account.py',
+                   [('from quant_research.markets.execution_policy import ', 'from ep_reference_execution_policy import ')])
+    inputs = _module('ep_reference_market_inputs', 'src/quant_research/adapters/market_inputs.py',
+                     [('from .storage import', 'from quant_research.adapters.storage import')])
+    return types.SimpleNamespace(policy=policy, cash=cash, inputs=inputs)

@@ -32,16 +32,22 @@ def stock_actions(raw: pd.DataFrame, calendar, codes: set[str]):
         f[name] = pd.to_numeric(f[name], errors="coerce")
     events, issues = [], []
     identity = ["ts_code", "end_date", "record_date", "ex_date"]
-    for key, group in f.groupby(identity, dropna=False, sort=False):
+    fields = numeric+["pay_date", "div_listdate"]
+    # Per group and field: the count of distinct non-missing values and the first of them in row
+    # order, which is what dropna().unique() gave group by group (EP-3).
+    grouped = f.groupby(identity, dropna=False, sort=False)[fields]
+    distinct, first = grouped.nunique(), grouped.first()
+    if not distinct.index.equals(first.index):
+        raise RuntimeError("fiscal-event groups differ between aggregations")
+    for key, counts, firsts in zip(distinct.index, distinct.to_numpy().tolist(), first.itertuples(index=False)):
         code, fiscal, record, ex = key
         eid = ":".join(map(str, key))
         try:
             values = {}
-            for name in numeric+["pay_date", "div_listdate"]:
-                unique = group[name].dropna().unique()
-                if len(unique) > 1:
+            for name, count, value in zip(fields, counts, firsts):
+                if count > 1:
                     raise ValueError("conflicting native fiscal-event field "+name)
-                values[name] = unique[0] if len(unique) else np.nan
+                values[name] = value if count else np.nan
             cash, ratio, bonus, transfer = (float(values[c]) for c in numeric)
             if not np.isfinite(cash) or not np.isfinite(ratio) or cash < 0 or ratio < 0:
                 raise ValueError("missing or invalid native distribution amount")
@@ -87,8 +93,13 @@ def load_stock_market(snapshot: Snapshot) -> CashMarket:
         raise ValueError("Overlapping quote snapshots")
     calendar = pd.DatetimeIndex(sorted(q.trade_date.unique()))
     codes = sorted(q.ts_code.unique())
-    arrays = {field: q.pivot(index="trade_date", columns="ts_code", values=field).reindex(index=calendar, columns=codes).to_numpy(float)
-              for field in ("open", "close", "pre_close", "volume", "adv20", "up_limit", "down_limit")}
+    # The same session x instrument grids the per-field pivot and reindex gave, filled by position.
+    rows, columns = calendar.get_indexer(q.trade_date), pd.Index(codes).get_indexer(q.ts_code)
+    arrays = {}
+    for field in ("open", "close", "pre_close", "volume", "adv20", "up_limit", "down_limit"):
+        values = np.full((len(calendar), len(codes)), np.nan)
+        values[rows, columns] = q[field].to_numpy(float)
+        arrays[field] = values
     actions, issues = stock_actions(snapshot.table("dividend"), calendar, set(codes))
     suspended = {(r.trade_date, r.ts_code) for r in q[q.is_suspended.astype(bool)].itertuples()}
     return CashMarket(calendar, codes, set(codes), arrays, actions, issues, suspended, {}, {})

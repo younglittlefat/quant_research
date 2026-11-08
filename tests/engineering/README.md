@@ -11,7 +11,7 @@
 | composition_cost.py | 历史阶段工具 | Conservative, actual-caller amortisation of maintained calculation functions. |
 | composition_cost_reconcile.py | 历史阶段工具 | Count an unchanged shared function once across frozen module file versions. |
 | execution_b3.py | 当前工程核验 | B3/EP同负载执行测量：冻结FSTA请求，独立NAS工程根与空账户缓存，零中央写入，逐账户与生产账表exact；自动固定性能核并记录放置，全机同一时间只许一个计时；步骤见[执行性能记录§5.1](../../docs/research-framework/execution-performance-20261107.md) |
-| legacy_cell_timing.py | 当前工程核验 | 旧冻结provider lane（EMN、趋势、FIRE、AER）的同负载计时：保存代表的provider与请求定一个cell，prepare一次后按campaign逐账户作业重放到独立NAS工程根与空缓存，零中央写入；可在git archive取出的旧src与当前src上分别运行，compare逐表exact；与execution_b3共用全机计时互斥锁，见[执行性能记录§5.1](../../docs/research-framework/execution-performance-20261107.md) |
+| legacy_cell_timing.py | 当前工程核验 | 旧冻结provider lane（EMN、趋势、FIRE、AER）的同负载计时：保存代表的provider与请求定一个cell，prepare一次后按campaign逐账户作业重放到独立NAS工程根与空缓存，零中央写入；可在git archive取出的旧src与当前src上分别运行，compare逐表exact；`--processes N`经与campaign相同的账户worker并行（EP-8，第二阶段代码），`--substitute trend-src`只在工程计时中把趋势引擎换成`markets/trend_account.py`（身份仍写冻结引擎，账本不作研究证据）；与execution_b3共用全机计时互斥锁，见[执行性能记录§5.1与§8](../../docs/research-framework/execution-performance-20261107.md) |
 | composition_golden_metadata.py | 当前工程核验 | 保存账户实施元数据反例，test_signal_metadata调用 |
 | composition_inputs.py | 历史阶段工具 | Recover frozen data references; all B-side transformations live in src. |
 | composition_inventory.py | 历史阶段工具 | Read-only discovery of the actual tools calculations; no research execution. |

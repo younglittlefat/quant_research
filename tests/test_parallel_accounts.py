@@ -46,8 +46,9 @@ def test_a_worker_with_other_inputs_stops_the_whole_set():
     with pytest.raises(EvidenceError, match='parallel account worker inputs differ'):
         with runner.AccountWorkers(2, initializer=fixture.init, initargs=(200.0,)) as workers:
             runner.compute_accounts_parallel(adapter, _jobs(adapter, 3), workers)
-    with pytest.raises(EvidenceError, match='parent and one worker'):
-        runner.AccountWorkers(3, initializer=fixture.init, initargs=(100.0,))
+    for count in (1, runner.ACCOUNT_PROCESS_LIMIT+1, 2.0):
+        with pytest.raises(EvidenceError, match='parallel accounts use 2 to'):
+            runner.AccountWorkers(count, initializer=fixture.init, initargs=(100.0,))
     with pytest.raises(EvidenceError, match='started account workers'):
         runner.compute_accounts_parallel(adapter, _jobs(adapter, 2), {'count': 2})
 
@@ -84,3 +85,46 @@ def test_a_worker_that_cannot_prepare_reports_why():
     with pytest.raises(EvidenceError, match='worker preparation failed'):
         with runner.AccountWorkers(2, ({'entrypoint': {}}, {}, '.', 'candidate')) as workers:
             runner.compute_accounts_parallel(adapter, _jobs(adapter, 3), workers)
+
+
+def test_process_count_follows_the_caps_and_measured_memory():
+    gib = 1 << 30
+    count = lambda pending, **kw: runner.account_process_count(pending, **{
+        'allowed': 8, 'cores': 8, 'budget': 4*gib, 'parent_bytes': gib//2, 'worker_bytes': gib//2, **kw})
+    assert count(1) == 1 and count(0) == 1
+    assert count(21) == 8                                                 # cores and the allowance bind
+    assert count(21, allowed=2) == 2 and count(21, cores=3) == 3 and count(5) == 5
+    assert count(21, parent_bytes=int(.58*gib), worker_bytes=int(.58*gib)) == 6   # FIRE-sized processes
+    assert count(10, parent_bytes=int(2.3*gib), worker_bytes=int(2.3*gib)) == 1   # EMN-sized: stays serial
+    assert count(10, worker_bytes=0) == 1                                 # no memory reading: serial
+
+
+def test_more_than_two_processes_spawn_late_stay_exact_and_are_guarded():
+    adapter = fixture.TinyAdapter()
+    jobs = _jobs(adapter, 7)
+    # A large budget, so the memory of a long test process cannot lower the planned count.
+    with runner.AccountWorkers(4, initializer=fixture.init, initargs=(100.0,), start=False, budget=1 << 40) as workers:
+        assert workers.check() is None and not workers.pool._processes, 'no worker before the plan'
+        results = runner.compute_accounts_parallel(adapter, jobs, workers)
+        plan, guard = workers.plan_record, workers.guard
+    assert plan['processes'] == min(4, plan['performance_cores']) and plan['prepared_parent_bytes'] > 0
+    assert plan['memory_guard']['status'] == 'applied' and plan['memory_guard']['members'] == plan['processes']-1
+    assert guard.limit >= plan['prepared_parent_bytes']
+    # All planned workers spawned and joined the guard; which of them took jobs depends on start-up order.
+    assert any(pid != os.getpid() for *_, pid in results.values())
+    for job in jobs:
+        _, serial, serial_audit, _ = runner._replay_account(adapter, job)
+        tables, audit, _, _ = results[job['account_id']]
+        pd.testing.assert_frame_equal(tables['daily_equity'], serial['daily_equity'], check_exact=True)
+        assert audit == serial_audit
+
+
+def test_trial_jobs_name_their_role_in_parent_and_workers():
+    adapters = {'a': fixture.TinyAdapter(), 'b': fixture.TinyAdapter()}
+    jobs = [dict(job, role='ab'[k % 2]) for k, job in enumerate(_jobs(adapters['a'], 6))]
+    with runner.AccountWorkers(3, initializer=fixture.init_roles, initargs=(100.0,), start=False) as workers:
+        results = runner.compute_accounts_parallel(adapters, jobs, workers)
+    assert set(results) == {job['account_id'] for job in jobs}
+    for job in jobs:
+        _, serial, _, _ = runner._replay_account(adapters[job['role']], job)
+        pd.testing.assert_frame_equal(results[job['account_id']][0]['daily_equity'], serial['daily_equity'], check_exact=True)
