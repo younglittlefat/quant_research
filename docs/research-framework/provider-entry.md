@@ -121,7 +121,10 @@ with session_scope(ledger):
     - `carry_implementation_check: true`：原 campaign 计划形成的实施检查在 prepare 中不再形成时沿用保存身份中的值；其余身份字段仍须全等，参与检查在保存账表上重跑；
     - `environment_transition: "process_field_added"`：版本登记早于环境 `process` 字段时，只允许多出该字段，其他环境字段仍须全等。
   - `replay`：给出 `freeze_plan_ref, base_request_ref, representative_ref`。按原批输入重冻 Base provider，packet 只允许 runtime、environment、release 与代码绑定不同；Base 账户重放后与上次代表逐表 exact；mandate 只换 Base provider 绑定。
+    - 生效 Base provider 已是上一次 replay 重冻的结果、没有冻结计划持有它时，另给 `previous_readmission: {spec_ref, candidate_mandate_ref, result_ref}`：上一次须以同一冻结计划 replay、已 revise，且其候选 mandate 的 Base provider 等于生效的那个；`base_request_ref` 与 `representative_ref` 取上一次的输出。
   - `rerun`：适用于不能重冻的旧冻结 provider，且代表账户身份依赖改动代码。给出 `request_ref`（runtime 与 mandate 等于生效版本）、`preparation_ref`、`representative_ref`（生效版本的代表）、`role`，可选 `target_direction`、`implementation_check: "recompute_from_request"`。同一 mandate 与 provider，在当前代码上真实重放代表账户；身份只允许 `computation_files` 中已改的文件不同，各表与保存账表 exact。
+    - 生效代表来自更早一次 cached 或 rerun（不是该准备的原始 Base 账户）时，另给 `previous_readmission: {spec_ref, result_ref}`：上一次须同一 lane、同一 `preparation_ref`、已 revise，且登记的代表就是本次的 `representative_ref`；重放身份与该代表相比只允许已改代码不同。
+    - `implementation_check: "carry_from_previous"`：与 cached 的 `carry_implementation_check` 相同，原 campaign 计划形成的实施检查在保存请求中不再形成时沿用代表身份中的值，参与检查在重放账表上重跑。
 - **拒绝条件。** 有 lease 或待定试验、src 未提交、环境与生效版本不同、runtime 未变化，都会在任何工作之前拒绝。
 - **运行环境。** 须在该 lane 版本登记的环境下运行：
   - FSTA、EMN、趋势：`PYTHONHASHSEED=0`；

@@ -354,6 +354,12 @@ def _rerun(ledger, spec, mandate, old, delta, output, workspace):
                                   updated['constraints'], historical_admission=updated.get('historical_admission'))
             require(check.get('status') == 'passed', 'implementation check failed on the current code')
             result['details']['_implementation_check'] = check
+        elif (spec.get('implementation_check') == 'carry_from_previous' and
+              result['details'].get('_implementation_check') is None and account['identity'].get('implementation_check')):
+            # As the cached option: the original campaign plan formed this check and the saved request no
+            # longer forms it. Every other identity field must still be equal, and the participation
+            # inspection re-runs it on the replayed books.
+            result['details']['_implementation_check'] = account['identity']['implementation_check']
         identity = json_value(runner.account_identity(adapter, result['targets'], result['details'],
                                                       cost=1.0, delay=1, withdrawal=False))
         moved = sorted(k for k in set(identity['computation_files']) | set(economic)

@@ -244,3 +244,42 @@ def test_a_second_rerun_starts_from_the_earlier_readmissions_representative(tmp_
     steps = readmission._rerun(type('L', (), {'store': None})(), {**spec, 'lane': LANE, 'previous_readmission': earlier},
                                mandate, old, ['markets/cash_account.py'], tmp_path, tmp_path)
     assert steps['changed_computation_files'] == ['markets/cash_account.py']
+
+
+@pytest.mark.parametrize('option,match', [('carry_from_previous', None), (None, 'beyond changed code')])
+def test_rerun_may_carry_the_campaign_formed_implementation_check(tmp_path, monkeypatch, option, match):
+    from quant_research import runner
+    from quant_research.continuity import execution, representative, session
+    from quant_research.core.experiment import canonical_hash
+    held = {'computation_files': {'core/share_exchange_audit.py': 'old', 'lanes/fire.py': 'same'}, 'targets': 't',
+            'implementation_check': {'formed_by': 'campaign plan'}}
+    spec, mandate, old, expected = _rerun_files(tmp_path)
+    expected_path = json.loads((tmp_path/'prep.json').read_text(encoding='utf-8'))['identity_ref']['path']
+    open(expected_path, 'w', encoding='utf-8').write(json.dumps(held))
+    (tmp_path/'representative.json').write_text(json.dumps({'account_refs': [
+        {'account_id': canonical_hash(held), 'identity': held, 'root': str(tmp_path)}]}), encoding='utf-8')
+    prep = json.loads((tmp_path/'prep.json').read_text(encoding='utf-8'))
+    prep['identity_ref'] = readmission._ref(expected_path); prep['account_id'] = canonical_hash(held)
+    (tmp_path/'prep.json').write_text(json.dumps(prep), encoding='utf-8')
+    spec = {**spec, 'preparation_ref': readmission._ref(tmp_path/'prep.json'),
+            'representative_ref': readmission._ref(tmp_path/'representative.json'),
+            **({'implementation_check': option} if option else {})}
+
+    class Adapter:
+        keys = ['k']
+    monkeypatch.setattr(execution, 'prepare', lambda *a, **k: {'adapter': Adapter(), 'targets': 'T', 'details': {}, 'sessions': []})
+    formed = lambda adapter, targets, details, **k: {
+        'computation_files': {'core/share_exchange_audit.py': 'new', 'lanes/fire.py': 'same'}, 'targets': 't',
+        **({'implementation_check': details['_implementation_check']} if '_implementation_check' in details else {})}
+    monkeypatch.setattr(runner, 'account_identity', formed)
+    monkeypatch.setattr(representative, 'validate_delivery', lambda prepare, **kwargs: (prepare(), {'path': 'r'})[1])
+    replayed = formed(None, None, {'_implementation_check': held['implementation_check']})
+    monkeypatch.setattr(session, 'validate_representative', lambda ref, workspace: {
+        'account_refs': [{'cache_origin': 'computed', 'account_id': canonical_hash(replayed)}]})
+    run = lambda: readmission._rerun(type('L', (), {'store': None})(), spec, mandate, old, ['core/share_exchange_audit.py'],
+                                     tmp_path, tmp_path)
+    if match:
+        with pytest.raises(EvidenceError, match=match):
+            run()
+    else:
+        assert run()['changed_computation_files'] == ['core/share_exchange_audit.py']
