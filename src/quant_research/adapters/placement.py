@@ -106,7 +106,7 @@ class _MemoryCounters(ctypes.Structure):
 
 
 def process_memory(pid):
-    """Working set and committed private memory of one process in bytes (Windows), else None."""
+    """Working set and committed private memory of one process, now and at its peak, in bytes (Windows), else None."""
     if sys.platform != 'win32':
         return None
     kernel, psapi = ctypes.WinDLL('kernel32', use_last_error=True), ctypes.WinDLL('psapi', use_last_error=True)
@@ -122,7 +122,8 @@ def process_memory(pid):
         counters.cb = ctypes.sizeof(counters)
         if not psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
             return None
-        return {'working_set': counters.ws, 'commit': counters.commit}
+        return {'working_set': counters.ws, 'commit': counters.commit,
+                'peak_working_set': counters.peak_ws, 'peak_commit': counters.peak_commit}
     finally:
         kernel.CloseHandle(handle)
 

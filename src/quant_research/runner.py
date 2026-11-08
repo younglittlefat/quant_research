@@ -177,16 +177,19 @@ class AccountWorkers:
         self.check()
         if self.active is None:
             memory = placement.process_memory(os.getpid()) or {}
-            measured = max(memory.get('working_set', 0), memory.get('commit', 0))
+            held = max(memory.get('working_set', 0), memory.get('commit', 0))
+            # A worker repeats the parent's preparation, so it needs what the parent needed at its
+            # peak, transient preparation arrays included, not only what the parent holds now.
+            peak = max(held, memory.get('peak_working_set', 0), memory.get('peak_commit', 0))
             cores = placement.performance_cores()
             self.active = account_process_count(pending, allowed=self.count, cores=cores, budget=self.budget,
-                                                parent_bytes=measured, worker_bytes=measured)
+                                                parent_bytes=held, worker_bytes=peak)
             if self.active > 1:
-                # Slightly above what the workers are expected to hold together.
-                self.guard = placement.MemoryGuard(max(self.budget-measured, measured)*5//4)
+                # Slightly above what the workers are expected to need together.
+                self.guard = placement.MemoryGuard(max(self.budget-held, peak)*5//4)
                 self.enlist()
             self.plan_record = {'allowed': self.count, 'performance_cores': cores, 'budget_bytes': self.budget,
-                                'prepared_parent_bytes': measured, 'processes': self.active}
+                                'prepared_parent_bytes': held, 'worker_estimate_bytes': peak, 'processes': self.active}
         return max(1, min(self.active, pending))
 
     def enlist(self):
