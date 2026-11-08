@@ -1,0 +1,393 @@
+"""Trend weights -> the src trend account engine and the continuity provider interface.
+
+An IO boundary like provider.py (FSTA): outside the pure signal package and the shared
+financial runtime. It never loads a tools bridge, a tools engine or a per-round provider.
+Weights roles replay through quant_research.markets.trend_account; the stateful native Base
+reads its admitted saved accounts by SHA and is re-audited by the same engine. Freezing is
+not source or execution admission, and nothing here revises a mandate or publishes a result.
+"""
+from dataclasses import asdict
+import json
+import math
+from pathlib import Path
+import shutil
+import sys
+import time
+
+import numpy as np
+import pandas as pd
+
+from quant_research.adapters.storage import file_hash
+from quant_research.continuity.contracts import environment_identity, require, runtime_identity, verify_ref
+from quant_research.core.experiment import Experiment, canonical_hash
+from quant_research.lanes.capital import initial_cash_for
+from quant_research.markets import trend_account
+from quant_research_signal_runtime import adapter
+from quant_research_signals import model
+
+
+LANE = 'trend_following'
+SCHEMA = 'signal_trend_provider_v1'
+INPUTS = ('admission', 'runtime', 'quotes', 'events', 'calendar', 'event_proofs')
+VARIANTS = {'normal': (1., 1), 'cost': (2., 1), 'delay': (1., 2)}
+BASE_TABLES = ('corporate_actions', 'daily_account', 'daily_equity', 'decisions', 'execution_contract',
+               'fills', 'positions', 'targets')
+
+
+def reference(path):
+    path = Path(path).resolve()
+    return {'path': str(path), 'sha256': file_hash(path), 'bytes': path.stat().st_size}
+
+
+def _read(ref, workspace):
+    path = verify_ref(ref, workspace)
+    require(path.stat().st_size == ref.get('bytes'), 'provider reference bytes missing or changed')
+    return json.loads(path.read_bytes())
+
+
+def _function(name):
+    if name is None:
+        return None
+    module, function = name.rsplit('.', 1)
+    require((module.startswith('quant_research_signals.') or module == 'quant_research_signal_runtime.adapter')
+            and module in sys.modules, 'signal function must be in a loaded frozen signal module')
+    value = getattr(sys.modules[module], function, None)
+    require(callable(value) and value.__module__ == module and value.__qualname__ == function,
+            'signal function declaration differs')
+    return value
+
+
+def specification(body):
+    body = dict(body)
+    for key in ('mechanism', 'preparation'):
+        body[key] = _function(body.get(key))
+    for key in ('roles', 'limitations'):
+        body[key] = tuple(body[key])
+    return model.SignalSpec(**body)
+
+
+def _scope(scope):
+    require(scope.get('rule') == 'signal_limited_adoption_v1' and scope.get('lane') == LANE
+            and scope.get('capability') == 'weights' and scope.get('account_model') == 'trend_etf_cash',
+            'unsupported trend adoption scope')
+    require(scope.get('initial_cash') == initial_cash_for(LANE), 'trend capital differs from the lane settings')
+    # One account process, or the parent plus one account worker (B8 exception accepted 2026-11-07).
+    require(scope.get('concurrency') in (1, 2), 'this provider scope runs one or two account processes')
+    require(scope.get('budget_basis') and scope.get('stop_rule') and scope.get('limitations'),
+            'scope needs resource basis, stop rule and source limitations')
+    for key in ('prepare_seconds', 'process_tree_rss_bytes', 'max_rows', 'max_sessions', 'max_definitions'):
+        value = scope.get(key)
+        require(type(value) in (int, float) and math.isfinite(value) and value > 0,
+                'finite positive adoption budget required', field=key)
+    return scope
+
+
+def _validated(specs, view):
+    first = next(iter(specs.values()))
+    for role, spec in specs.items():
+        require(len(spec.roles) == 1, 'each trend role is one declared arm', role=role)
+        require(spec.definition['lane'] == LANE and spec.capability == 'weights', 'definition leaves scope', role=role)
+        require(spec.preparation is adapter.prepare_trend_inputs, 'trend roles use the admitted trend preparation',
+                role=role)
+        require(spec.code_files == first.code_files and spec.input_hashes == first.input_hashes
+                and spec.environment == environment_identity(), 'batch identity differs', role=role)
+        Experiment(**spec.definition)
+        prepared = spec.input_hashes['prepared_values']
+        adapter._validate_spec(spec, view, environment_identity(), adapter.input_fingerprint(
+            view.values, version=prepared.split(':')[0] if ':' in prepared else 'legacy'))
+        adapter.verify_code(spec.code_files, spec.mechanism)
+
+
+def freeze(specs, view, *, scope, destination, source_refs, base_accounts, source_release=None,
+           execution_admission_ref=None):
+    """Freeze one trial's roles before generating any target or return.
+
+    specs maps the candidate and every control to a single-arm SignalSpec on one admitted
+    trend view; base_accounts maps normal/cost/delay to the admitted saved Base tables.
+    Returns a frozen provider per role, plus 'base' for the stateful native Base.
+    """
+    specs = dict(specs)
+    _scope(scope)
+    require(specs and len(specs) <= scope['max_definitions'] and 'candidate' in specs and 'base' not in specs,
+            'trend roles need one candidate and no reserved Base name')
+    require(set(view.references) == set(INPUTS), 'trend input declaration differs')
+    require(source_refs, 'source admission evidence is required')
+    for ref in [*source_refs, *view.references.values()]:
+        verify_ref(ref, Path.cwd())
+    _validated(specs, view)
+    require(all(spec.preparation_parameters.get('initial_cash') == scope['initial_cash'] for spec in specs.values()),
+            'trend role capital differs from the frozen scope')
+    require(set(base_accounts) == set(VARIANTS) and all(set(tables) == set(BASE_TABLES)
+                                                         for tables in base_accounts.values()),
+            'native Base needs every admitted table of every execution variant')
+    base_refs = [ref for tables in base_accounts.values() for ref in tables.values()]
+    for ref in base_refs:
+        require(verify_ref(ref, Path.cwd()).stat().st_size == ref.get('bytes'), 'Base table bytes missing or changed')
+    if execution_admission_ref is not None:
+        verify_ref(execution_admission_ref, Path.cwd())
+    destination = Path(destination).resolve()
+    require(not destination.exists(), 'frozen provider destination already exists')
+    destination.mkdir(parents=True)
+    mappings = {}
+    for name, digest in next(iter(specs.values())).code_files.items():
+        if not name.startswith(('quant_research_signals', 'quant_research_signal_runtime')):
+            continue  # Shared financial modules remain under the runtime identity.
+        source = Path(sys.modules[name].__file__)
+        require(file_hash(source) == digest, 'signal changed during freeze')
+        target = destination/'src'/Path(*name.split('.'))
+        target = target/'__init__.py' if name in ('quant_research_signals', 'quant_research_signal_runtime') else target.with_suffix('.py')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        mappings[name] = reference(target)
+    entry = destination/'provider.py'
+    shutil.copyfile(__file__, entry)
+    roles = {}
+    for role, spec in specs.items():
+        body = asdict(spec)
+        for key in ('mechanism', 'preparation'):
+            fn = getattr(spec, key)
+            body[key] = fn.__module__+'.'+fn.__qualname__ if fn else None
+        roles[role] = body
+    packet = {'schema': SCHEMA, 'scope': scope, 'roles': roles, 'references': view.references,
+              'formats': view.values['_input_formats'], 'limitations': list(view.limitations),
+              'source_refs': source_refs, 'base_accounts': base_accounts,
+              'engine': {'module': trend_account.__name__, 'sha256': file_hash(trend_account.__file__)},
+              'runtime': runtime_identity(), 'environment': environment_identity()}
+    if source_release is not None:
+        packet['source_release'] = source_release
+    if execution_admission_ref is not None:
+        packet['execution_admission_ref'] = execution_admission_ref
+    path = destination/'packet.json'
+    path.write_text(json.dumps(packet, ensure_ascii=False, indent=2, allow_nan=False)+'\n', encoding='utf8')
+    dependencies = [*mappings.values(), reference(path), *view.references.values(), *source_refs]
+    if execution_admission_ref is not None:
+        dependencies.append(execution_admission_ref)
+    # Only the native Base reads the saved Base tables; weights roles do not depend on them.
+    return {role: {'entrypoint': reference(entry), 'function': 'prepare', 'dependency_mode': 'frozen',
+                   'dependency_modules': mappings, 'dependencies': dependencies+(base_refs if role == 'base' else []),
+                   'config': {'packet_ref': reference(path), 'role': role}}
+            for role in [*roles, 'base']}
+
+
+def _verify_research(packet, request):
+    """Formal research needs this provider's Base, an execution admission of this exact engine
+    and committed sources."""
+    mandate = request['mandate']
+    base = mandate['benchmarks'][mandate['target']]
+    require(base.get('function') == 'prepare' and base['entrypoint']['sha256'] == file_hash(__file__)
+            and base['config'].get('role') == 'base'
+            and base['config'].get('packet_ref') == request['config']['packet_ref'],
+            'formal Base is not bound to this frozen trend provider; legacy tools cannot execute')
+    require(packet.get('execution_admission_ref'), 'the src trend engine lacks an execution admission')
+    admission = _read(packet['execution_admission_ref'], request['workspace'])
+    require(admission.get('status') == 'passed' and admission.get('engine') == packet['engine']
+            and admission.get('source_gate_sha256') == packet['references']['admission']['sha256'],
+            'execution admission does not cover this engine and source gate')
+    require(packet.get('source_release'), 'committed execution source release required')
+    from quant_research_signal_runtime.release import verify_release, runtime_paths
+    frozen_sources = {'src/quant_research_signal_runtime/trend_provider.py': __file__}
+    for name in next(iter(packet['roles'].values()))['code_files']:
+        if name.startswith(('quant_research_signals', 'quant_research_signal_runtime')):
+            module = sys.modules[name]
+            relative = 'src/'+name.replace('.', '/')
+            relative += '/__init__.py' if hasattr(module, '__path__') else '.py'
+            frozen_sources[relative] = module.__file__
+    required_paths = runtime_paths(request['workspace']) | {
+        Path(request['workspace'])/relative for relative in frozen_sources}
+    verify_release(packet['source_release'], request['workspace'], frozen_sources=frozen_sources,
+                   required_paths=required_paths, entry_file=getattr(sys.modules.get('__main__'), '__file__', ''))
+
+
+class SignalTrend:
+    """The trend ETF cash account on frozen signal targets or the admitted native Base.
+
+    preflight and audit keep the historical bridge's checks; replay calls the src engine,
+    whose replay already returns its full audit, so an account is audited once per process.
+    """
+    lane = LANE
+    is_fire = False
+    computation_dependencies = ()
+
+    def __init__(self, packet, view, config, workspace):
+        self.workspace = workspace
+        self.config = dict(config)
+        self.initial_cash = packet['scope']['initial_cash']
+        values = view.values
+        gate, runtime = values['admission'], values['runtime']
+        require(gate['status'] == 'passed' and gate['source_gate_before_candidate_design'],
+                'source and executable-data admission must precede strategy design')
+        require(gate.get('initial_cash') == self.initial_cash, 'capital differs from the execution admission')
+        self.sources = {name: ref['sha256'] for name, ref in runtime['sources'].items()}
+        self.sources['native_runtime'] = gate['runtime_ref']['sha256']
+        self.source_gate = packet['references']['admission']['sha256']
+        roles = packet['roles']
+        scope = next(iter(roles.values()))['preparation_parameters']
+        require(all(body['preparation_parameters']['assets'] == scope['assets'] and
+                    body['preparation_parameters']['window'] == scope['window'] for body in roles.values()),
+                'trend roles differ in admitted scope')
+        self.assets = list(scope['assets'])
+        require(set(self.assets) <= set(gate['ready_symbols']), 'requested assets were not admitted')
+        quotes = values['quotes']
+        quotes = quotes[quotes.source_admitted].copy()
+        quotes['trade_date'] = pd.to_datetime(quotes.trade_date)
+        self.quotes = quotes[quotes.ts_code.isin(self.assets)]
+        require(len(self.quotes) <= packet['scope']['max_rows'], 'input row budget exceeded')
+        assets = set(self.assets)
+        self.events = [e for e in values['events'] if e['symbol'] in assets]
+        self.sessions = pd.DatetimeIndex(pd.to_datetime(runtime['dates']))
+        require(len(self.sessions) <= packet['scope']['max_sessions'], 'session budget exceeded')
+        require(scope['window'] == {'start': str(self.sessions[0].date()), 'end': str(self.sessions[-1].date())},
+                'this provider requires the complete empty-start admitted window; no account slicing')
+        self.session = {'calendar': pd.DataFrame({'trade_date': self.sessions}),
+            'quotes': self.sources['quotes'], 'events': self.sources['events'],
+            'initial_positions': {}, 'initial_cash': self.initial_cash}
+        self.base_accounts = packet['base_accounts']
+        self.mode = 'native' if config['role'] == 'base' else 'weights'
+
+    def preflight(self, targets, details):
+        require(targets.index.equals(self.sessions), 'target calendar differs from admitted sessions')
+        if self.mode == 'native':
+            require(len(targets.columns) == 0 and details.get('decision_mode') == 'stateful_native',
+                    'native Base cannot pretend to have predetermined target weights')
+        else:
+            require(set(targets.columns) <= set(self.assets), 'target assets leave admitted scope')
+            values = targets.to_numpy(float)
+            require(np.isfinite(values).all() and (values >= 0).all(), 'invalid target weights')
+            require((values.sum(axis=1) <= 1.+1e-9).all(), 'target gross exceeds cash account')
+            active = targets.stack()
+            active = active[active > 0]
+            # Every positive (day, code) target has an admitted quote: the historical subset test, vectorized.
+            available = pd.MultiIndex.from_arrays([self.quotes.trade_date, self.quotes.ts_code])
+            require(bool(active.index.isin(available).all()), 'positive target lacks actual formation price')
+        return {'status': 'passed', 'decision_mode': details['decision_mode'],
+            'source_gate': self.source_gate, 'native_full_account_constraints_audited': True}
+
+    def _check(self, tables, targets):
+        require(set(tables['targets'].ts_code) <= set(self.assets), 'realized targets leave mandate')
+        require(pd.DatetimeIndex(pd.to_datetime(tables['daily_account'].trade_date)).equals(self.sessions),
+                'account calendar differs from admitted request')
+        if len(targets.columns):
+            expected = targets.iloc[:-1].stack()
+            actual = tables['targets'].copy()
+            actual['formation_date'] = pd.to_datetime(actual.formation_date)
+            actual = actual.set_index(['formation_date', 'ts_code']).target_weight
+            require(set(actual.index) == set(expected.index), 'account targets differ from frozen policy')
+            np.testing.assert_allclose(actual.sort_index().to_numpy(float), expected.sort_index().to_numpy(float),
+                                       rtol=0, atol=1e-12)
+
+    def _closes(self):
+        """Raw formation closes by (day, code); account-invariant, built once per adapter (EP-2).
+
+        The engine asserts unique (trade_date, ts_code) quotes before any decision is made.
+        """
+        if getattr(self, '_close', None) is None:
+            keys = zip(self.quotes.trade_date.dt.strftime('%Y-%m-%d'), self.quotes.ts_code)
+            self._close = dict(zip(keys, self.quotes.close.to_numpy().tolist()))
+        return self._close
+
+    def audit(self, tables, targets, cost=1.):
+        self._check(tables, targets)
+        return trend_account.audit(tables, self.quotes, self.events, cost=cost, initial_cash=self.initial_cash)
+
+    def replay(self, targets, details, *, cost, delay, withdrawal, account_id):
+        require(not withdrawal and delay in (1, 2) and cost in (1., 2.), 'execution leaves admitted variants')
+        if self.mode == 'native':
+            name = 'delay' if delay == 2 else ('cost' if cost == 2. else 'normal')
+            require(not (delay == 2 and cost == 2.), 'combined untested stress path is unavailable')
+            tables = {table: pd.read_parquet(verify_ref(ref, self.workspace))
+                      for table, ref in self.base_accounts[name].items()}
+            require(tables['execution_contract'].iloc[0].delay == delay and
+                    tables['execution_contract'].iloc[0].cost == cost, 'cached native execution variant differs')
+            return tables, self.audit(tables, targets, cost)
+        dates = self.sessions.strftime('%Y-%m-%d').tolist()
+        columns = list(targets.columns)
+        rows = dict(zip(targets.index.strftime('%Y-%m-%d'), targets.to_numpy().tolist()))
+        rebalance = set(pd.DatetimeIndex(details['decisions']).strftime('%Y-%m-%d'))
+        close = self._closes()
+
+        def decide(day, portfolio):
+            weights = dict(zip(columns, rows[day]))
+            # Preserve every declared numerical weight, including cash-policy
+            # zeros. The complete target grid makes the independent comparison
+            # exact and avoids an untyped, empty target column.
+            target_positions = {s: {'target_weight': float(w)} for s, w in weights.items()}
+            orders = []
+            if day in rebalance:
+                for symbol in sorted(set(target_positions) | set(portfolio['holdings'])):
+                    old = int(portfolio['holdings'].get(symbol, {}).get('shares', 0))
+                    weight = float(weights.get(symbol, 0.))
+                    if weight == 0. and old == 0:
+                        continue
+                    raw_close = float(close[day, symbol])
+                    wanted = int(weight*portfolio['total_value']/raw_close//100)*100
+                    delta = wanted-old
+                    forced_exit = weight == 0. and old > 0
+                    if delta and (forced_exit or abs(delta)*raw_close >= 500.):
+                        orders.append({'symbol': symbol, 'action': 'buy' if delta > 0 else 'sell',
+                                       'shares': abs(delta), 'reason': 'target_exit' if forced_exit else 'declared_rebalance'})
+            return {'orders': orders, 'target_portfolio': {'target_positions': target_positions},
+                    'decision_model': 'declared_close_target_policy', 'decision_date': day}
+        tables, audit = trend_account.replay(self.quotes, self.events, dates, decide, cost=cost, delay=delay,
+                                             initial_cash=self.initial_cash)
+        self._check(tables, targets)
+        return tables, audit
+
+
+def load(request):
+    """Verify the frozen graph and read the admitted trend view, with no account run."""
+    from quant_research_signals import aer, native, operators, pit, preparation, trend, equity, fire, sector, holdouts
+    packet = _read(request['config']['packet_ref'], request['workspace'])
+    require(packet.get('schema') == SCHEMA, 'unknown trend signal provider packet')
+    scope = _scope(packet['scope'])
+    if request.get('mandate', {}).get('purpose') == 'research':
+        _verify_research(packet, request)
+    require(request['lane'] == LANE and request['execution']['initial_cash'] == scope['initial_cash'],
+            'request leaves frozen lane or capital')
+    require(packet['runtime'] == runtime_identity() and packet['environment'] == environment_identity(),
+            'frozen account runtime or environment changed')
+    require(packet['engine'] == {'module': trend_account.__name__, 'sha256': file_hash(trend_account.__file__)},
+            'trend account engine changed after freeze')
+    for ref in packet['source_refs']:
+        verify_ref(ref, request['workspace'])
+    view = adapter.read_inputs(packet['references'], packet['formats'], packet['limitations'])
+    return packet, view
+
+
+def prepare(request):
+    """Continuity's ordinary provider entry. It never calls another provider."""
+    started = time.perf_counter()
+    config = dict(request['config'])
+    role = config.get('role')
+    require(config.get('packet_ref') and role, 'provider needs a frozen packet and a role')
+    packet, view = load(request)
+    require(role == 'base' or role in packet['roles'], 'role absent from the frozen trend provider')
+    account = SignalTrend(packet, view, config, request['workspace'])
+    require(request.get('window') == {'start': str(account.sessions[0].date()), 'end': str(account.sessions[-1].date())},
+            'request differs from the frozen admitted window')
+    require(list(request['constraints']['assets']) == account.assets, 'request leaves the frozen asset scope')
+    measured = {}
+    if role == 'base':
+        targets = pd.DataFrame(index=account.sessions)
+        mode = 'stateful_native'
+        details = {'decisions': account.sessions[:-1], 'decision_mode': mode,
+                   'receipt': pd.DataFrame({'formation_date': account.sessions, 'decision_mode': mode,
+                       'policy_config_sha256': canonical_hash(config),
+                       'source_gate_sha256': packet['references']['admission']['sha256']})}
+        identity = None
+    else:
+        spec = specification(packet['roles'][role])
+        bundle = adapter.build_signal(spec, view)
+        targets, details = adapter.legacy_output(bundle, spec.roles[0])
+        targets = targets.reindex(account.sessions)
+        require(set(details['decisions']) <= set(account.sessions[:-1]), 'formation dates leave evaluation window')
+        require(details.get('decision_mode') == 'declared_target_policy', 'trend weights must be a declared target policy')
+        identity = bundle.identity
+    # execution.prepare runs the adapter preflight on every returned role, once.
+    measured['total_prepare_seconds'] = time.perf_counter()-started
+    require(measured['total_prepare_seconds'] <= packet['scope']['prepare_seconds'],
+            'account preparation exceeded frozen time budget')
+    result = {'adapter': account, 'targets': targets, 'details': details, 'sessions': account.sessions,
+              'signal_preparation': measured}
+    if identity is not None:
+        result['signal_identity'] = identity
+    return result

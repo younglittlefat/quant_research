@@ -312,3 +312,146 @@ def cross_asset_gate(values, *, arm, model, policy_config_sha256, source_gate_sh
     return replace(result, receipts={arm: receipt},
         implementation={'version': 2, 'signal_start': str(values['sessions'][0].date()), 'required_instruments': [], 'participation': {}},
         details={arm: {'decision_mode': 'declared_target_policy', 'formation_trace': pd.DataFrame(records)}})
+
+
+def session_quotes(values, fields):
+    """Admitted raw quote panels on the price panel's dates and columns (the bridge's filter and pivot)."""
+    quotes = values['quotes']
+    quotes = quotes[quotes.source_admitted & quotes.ts_code.isin(values['assets'])].copy()
+    quotes['trade_date'] = pd.to_datetime(quotes.trade_date)
+    symbols = list(values['prices'].columns)
+    return {field: quotes.pivot(index='trade_date', columns='ts_code', values=field)[symbols].sort_index()
+            for field in fields}
+
+
+def session_selection(values, *, arm, model, rule, policy_config_sha256, source_gate_sha256):
+    """Round 61 lifecycle: every 20th session a named rule selects a conditional subset of the carriers.
+
+    ``rule(day, valid, history, score)`` returns (valid, selected, reverse, simple, signal, score) from
+    T-close data. Allocation is inverse volatility (or the rule's score) through the shared
+    weighted_target and live_risk_cap. Controls: reverse/simple subsets, cash, and the gross-matched
+    no_trend allocation over all valid carriers. Holdings are whole-account; T close to next raw open.
+    """
+    from dataclasses import replace
+    from quant_research_signals.model import require
+    from quant_research_signals.trend import allocation_policy, weighted_target, live_risk_cap
+    require(arm in ('trend', 'no_trend', 'cash', 'reverse', 'simple'), 'unknown session selection arm')
+    returns, sigma = values['returns'], values['sigma']
+    symbols = list(values['prices'].columns)
+    records = []
+
+    def allocate(view, day, chosen, score):
+        require(score.loc[chosen].notna().all() and score.loc[chosen].gt(0).all(), 'allocation unavailable')
+        return weighted_target(view, day, chosen, score.loc[chosen])
+
+    def target_rule(view, day, role, formula):
+        history = returns.loc[:day, symbols].tail(63)
+        require(len(history) == 63 and history.notna().all().all(), 'full return history unavailable')
+        valid, selected, reverse, simple, signal, score = rule(day, sigma.loc[day].gt(0), history, 1 / sigma.loc[day])
+        chosen = reverse if role == 'reverse' else simple if role == 'simple' else selected
+        weight = allocate(view, day, chosen, score)
+        if role == 'cash':
+            weight *= 0
+        elif role == 'no_trend':
+            neutral = allocate(view, day, valid, score)
+            weight = (live_risk_cap((neutral * weight.sum() / neutral.sum()).clip(upper=.1875), view, day)
+                      if neutral.sum() > 0 else neutral)
+        records.append({'date': day, 'target_gross': float(weight.sum()), 'selected_assets': int((weight > 0).sum()),
+                        'valid_assets': int(valid.sum()), 'signal': signal.to_dict(), 'weights': weight.to_dict()})
+        return valid, weight
+    result = allocation_policy(values, arm=arm, model=model, policy_config_sha256=policy_config_sha256,
+        source_gate_sha256=source_gate_sha256, target_rule=target_rule, trace=True)
+    receipt = result.receipts[arm].copy()
+    receipt['signal_clock'] = 'T close to next raw open'
+    receipt['optional_assets_reason'] = ('All seven carriers are conditional choices; no single asset or mandatory '
+                                         'fixed leg is required by these hypotheses.')
+    return replace(result, receipts={arm: receipt},
+        implementation={'version': 2, 'signal_start': str(values['sessions'][0].date()),
+                        'required_instruments': [], 'participation': {}},
+        details={arm: {'decision_mode': 'declared_target_policy', 'formation_trace': pd.DataFrame(records)}})
+
+
+def coloss_budget(values, *, arm, policy_config_sha256, source_gate_sha256):
+    """Below-median mean absolute correlation; inverse volatility divided by joint downside frequency."""
+    from quant_research_signals.trend import session_selection
+    width = len(values['prices'].columns)
+
+    def rule(day, valid, history, score):
+        corr = history.corr().abs().where(~np.eye(width, dtype=bool)).mean(axis=1)
+        selected = valid & corr.lt(corr.loc[valid].median())
+        negative = history.lt(0).astype(float)
+        joint = negative.T.dot(negative) / len(history)
+        signal = joint.where(~np.eye(len(joint), dtype=bool)).mean(axis=1)
+        return valid, selected, valid & corr.gt(corr.loc[valid].median()), selected, signal, score / (1 + signal)
+    return session_selection(values, arm=arm, model='coloss_budget', rule=rule,
+                             policy_config_sha256=policy_config_sha256, source_gate_sha256=source_gate_sha256)
+
+
+def path_jackknife(values, *, arm, policy_config_sha256, source_gate_sha256):
+    """63-session path efficiency without the largest single gain, above the valid median."""
+    from quant_research_signals.trend import session_selection
+    returns = values['returns']
+    largest_gain = returns.rolling(63, min_periods=63).max().clip(lower=0)
+    denominator = returns.abs().rolling(63, min_periods=63).sum() - largest_gain
+    jackknife = (returns.rolling(63, min_periods=63).sum() - largest_gain) / denominator.where(denominator > 0)
+
+    def rule(day, valid, history, score):
+        value = jackknife.loc[day]
+        valid = valid & value.notna()
+        signal = value - value.loc[valid].median()
+        return valid, valid & signal.gt(0), valid & signal.lt(0), valid & signal.gt(0), signal, score
+    return session_selection(values, arm=arm, model='path_jackknife', rule=rule,
+                             policy_config_sha256=policy_config_sha256, source_gate_sha256=source_gate_sha256)
+
+
+def liquidity_recovery(values, *, arm, policy_config_sha256, source_gate_sha256):
+    """Recent21 mean |return|/amount below the prior nonoverlapping 63; simple control uses |return| only."""
+    from quant_research_signals.trend import session_quotes, session_selection
+    returns = values['returns']
+    illiquidity = returns.abs() / session_quotes(values, ('amount_cny',))['amount_cny']
+    liquidity = (illiquidity.shift(21).rolling(63, min_periods=63).mean()
+                 - illiquidity.rolling(21, min_periods=21).mean())
+    relief = (returns.abs().shift(21).rolling(63, min_periods=63).mean()
+              - returns.abs().rolling(21, min_periods=21).mean())
+
+    def rule(day, valid, history, score):
+        signal = liquidity.loc[day]
+        valid = valid & (signal.notna() & relief.loc[day].notna())
+        return valid, valid & signal.gt(0), valid & signal.lt(0), valid & relief.loc[day].gt(0), signal, score
+    return session_selection(values, arm=arm, model='liquidity_recovery', rule=rule,
+                             policy_config_sha256=policy_config_sha256, source_gate_sha256=source_gate_sha256)
+
+
+def gap_risk(values, *, arm, policy_config_sha256, source_gate_sha256):
+    """Below-median 63-session squared overnight-gap share of squared gap plus intraday log returns."""
+    from quant_research_signals.trend import session_quotes, session_selection
+    prices = values['prices']
+    raw = session_quotes(values, ('open', 'close'))
+    adjusted_open = raw['open'] * prices / raw['close']
+    gap = np.log(adjusted_open / prices.shift(1))
+    intraday = np.log(raw['close'] / raw['open'])
+    gap_sum = gap.pow(2).rolling(63, min_periods=63).sum()
+    intraday_sum = intraday.pow(2).rolling(63, min_periods=63).sum()
+    share = gap_sum / (gap_sum + intraday_sum).where(gap_sum + intraday_sum > 0)
+
+    def rule(day, valid, history, score):
+        value = share.loc[day]
+        valid = valid & value.notna()
+        signal = value - value.loc[valid].median()
+        return valid, valid & signal.lt(0), valid & signal.gt(0), valid, signal, score
+    return session_selection(values, arm=arm, model='gap_risk', rule=rule,
+                             policy_config_sha256=policy_config_sha256, source_gate_sha256=source_gate_sha256)
+
+
+def close_vwap(values, *, arm, policy_config_sha256, source_gate_sha256):
+    """Positive 63-session mean log(raw close / (amount / volume)); full-day inputs known after close."""
+    from quant_research_signals.trend import session_quotes, session_selection
+    raw = session_quotes(values, ('close', 'amount_cny', 'volume_shares'))
+    acceptance = np.log(raw['close'] / (raw['amount_cny'] / raw['volume_shares'])).rolling(63, min_periods=63).mean()
+
+    def rule(day, valid, history, score):
+        signal = acceptance.loc[day]
+        valid = valid & signal.notna()
+        return valid, valid & signal.gt(0), valid & signal.lt(0), valid, signal, score
+    return session_selection(values, arm=arm, model='close_vwap', rule=rule,
+                             policy_config_sha256=policy_config_sha256, source_gate_sha256=source_gate_sha256)

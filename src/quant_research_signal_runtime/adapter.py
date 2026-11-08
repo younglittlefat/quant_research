@@ -294,6 +294,17 @@ def _validate_spec(spec, admitted_input_view, environment, value_hash):
                     p['config'].get('arm') == params.get('arm') and
                     p['config']['admission_ref']['sha256'] == refs['admission']['sha256'] == params.get('source_gate_sha256')
                     for p in providers), 'trend policy config or admission identity differs')
+    if spec.preparation is prepare_trend_inputs:
+        require({'admission', 'runtime', 'quotes', 'events', 'calendar', 'event_proofs'} <= set(refs) and
+                'request' not in refs, 'trend admission references missing')
+        values = admitted_input_view.values
+        gate, runtime = values['admission'], values['runtime']
+        require(gate['runtime_ref']['sha256'] == refs['runtime']['sha256'] and
+                all(runtime['sources'][key]['sha256'] == refs[key]['sha256']
+                    for key in ('quotes', 'events', 'calendar', 'event_proofs')),
+                'trend input lineage differs')
+        require(spec.parameters.get('source_gate_sha256') == refs['admission']['sha256'],
+                'trend admission identity differs')
     require(set(spec.input_hashes) == {*refs, "prepared_values"}, "input declaration differs")
     for key, ref in refs.items():
         require(ref["sha256"] == spec.input_hashes[key], "input reference differs")
@@ -591,6 +602,21 @@ def prepare_trend_session(values, *, symbols):
     require(isinstance(values['events'], list) and all('symbol' in row for row in values['events']),
             'trend event source differs')
     return trend_prices(values, symbols=symbols, features=('session_absorption',))
+
+
+def prepare_trend_inputs(values, *, symbols, assets, window, initial_cash, features=()):
+    """Admitted trend sources with the frozen scope; a new definition needs no trial request.
+
+    The scope (admitted assets, window, capital) is frozen with the definition, and
+    the shared trend_prices checks it against the source/execution admission.
+    """
+    from quant_research_signals.model import require
+    from quant_research_signals.preparation import trend_prices
+    require(isinstance(values['events'], list) and all('symbol' in row for row in values['events']),
+            'trend event source differs')
+    scope = {'constraints': {'assets': list(assets)}, 'execution': {'initial_cash': initial_cash},
+             'window': dict(window)}
+    return trend_prices({**values, 'request': scope}, symbols=symbols, features=tuple(features))
 
 
 def diagnostics(targets, decisions, base=None):

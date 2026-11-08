@@ -1,0 +1,262 @@
+"""Trend pilot provider: frozen single-arm signal roles replayed by the src trend engine.
+
+The historical bridge tools/trend_provider.py with tools/trend_account.py is the oracle: the
+same targets give the same tables and audit, and the native Base reads its saved tables.
+"""
+import ast
+import json
+from pathlib import Path
+import sys
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from quant_research.adapters.storage import file_hash
+from quant_research.core.experiment import EvidenceError
+from quant_research.markets import trend_account
+from quant_research_signal_runtime import adapter, trend_provider
+from quant_research_signals import trend
+from quant_research_signals.model import SignalSpec
+
+ROOT = Path(__file__).resolve().parents[1]
+SYMBOLS = ['AAA.SH', 'BBB.SZ', 'CCC.SH', 'DDD.SZ', 'EEE.SZ']
+CASH = 100_000.
+DEFINITION = {'item_id': 'fixture', 'lane': 'trend_following', 'round_number': 1, 'mechanism': 'fixture only',
+              'hypothesis': 'fixture only', 'falsifier': 'fixture only',
+              'formula': 'close versus transaction-weighted price', 'formula_key': 'fixture:close_vwap',
+              'sources': ('synthetic quotes',), 'timing': 'T close to next raw open', 'universe': 'five synthetic ETFs',
+              'comparison': 'same inputs', 'historical_delta': 'none', 'holding_sessions': 20, 'minimum_effect': .01,
+              'max_volatility_increment': .02, 'max_drawdown_increment': .02}
+CLOCK = {'timezone': 'Asia/Shanghai', 'information_cutoff': '23:59', 'execution': 'T+1 09:30'}
+FORMATS = {'admission': {'format': 'json'}, 'runtime': {'format': 'json'}, 'quotes': {'format': 'parquet'},
+           'events': {'format': 'json'}, 'calendar': {'format': 'json'}, 'event_proofs': {'format': 'json'}}
+
+
+def ref(path):
+    return trend_provider.reference(path)
+
+
+def write(path, value):
+    path.write_text(json.dumps(value), encoding='utf-8')
+    return ref(path)
+
+
+def market(seed=3, days=230, sessions=110):
+    rng = np.random.default_rng(seed)
+    dates = pd.bdate_range('2023-01-02', periods=days)
+    rows = []
+    for code in SYMBOLS:
+        close = 10*np.exp(np.cumsum(rng.normal(.0004, .015, days)))
+        for i, day in enumerate(dates):
+            pre = close[i-1] if i else close[0]
+            open_ = pre*(1+rng.normal(0, .006))
+            volume = float(rng.integers(5, 40)*1e5)
+            rows.append({'trade_date': day, 'ts_code': code, 'open': open_, 'close': close[i],
+                         'high': max(open_, close[i])*1.01, 'low': min(open_, close[i])*.99, 'pre_close': pre,
+                         'volume_shares': volume, 'amount_cny': volume*(open_+close[i])/2, 'adjusted_close': close[i],
+                         'valuation_only': False, 'up_limit': pre*1.1, 'down_limit': pre*.9, 'source_admitted': True})
+    quotes = pd.DataFrame(rows)
+    window = dates[-sessions:].strftime('%Y-%m-%d').tolist()
+    events = [{'symbol': 'BBB.SZ', 'kind': 'cash_dividend', 'record_date': window[30], 'ex_date': window[31],
+               'pay_date': window[35], 'cash_per_share': .12},
+              {'symbol': 'CCC.SH', 'kind': 'split', 'ex_date': window[60], 'share_ratio': '2', 'rounding': 'exact_integer'}]
+    return quotes, events, window
+
+
+def base_tables(quotes, events, window, root):
+    """Genuine engine accounts standing in for the admitted stateful native Base."""
+    def decide(day, portfolio):
+        weights = {'AAA.SH': .3, 'DDD.SZ': .3}
+        orders = []
+        if window.index(day) % 20 == 0:
+            closes = quotes[quotes.trade_date == pd.Timestamp(day)].set_index('ts_code').close
+            for symbol in sorted(set(weights) | set(portfolio['holdings'])):
+                old = portfolio['holdings'].get(symbol, {}).get('shares', 0)
+                wanted = int(weights.get(symbol, 0.)*portfolio['total_value']/closes[symbol]//100)*100
+                if wanted != old:
+                    orders.append({'symbol': symbol, 'action': 'buy' if wanted > old else 'sell', 'shares': abs(wanted-old)})
+        return {'orders': orders, 'target_portfolio': {'target_positions': {s: {'target_weight': w} for s, w in weights.items()}}}
+    accounts = {}
+    for variant, (cost, delay) in trend_provider.VARIANTS.items():
+        tables, _ = trend_account.replay(quotes, events, window, decide, cost=cost, delay=delay, initial_cash=CASH)
+        folder = root/('base-'+variant)
+        folder.mkdir()
+        accounts[variant] = {}
+        for name in trend_provider.BASE_TABLES:
+            tables[name].to_parquet(folder/(name+'.parquet'))
+            accounts[variant][name] = ref(folder/(name+'.parquet'))
+    return accounts
+
+
+@pytest.fixture
+def admitted(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    quotes, events, window = market()
+    quotes.to_parquet(tmp_path/'quotes.parquet')
+    sources = {'quotes': ref(tmp_path/'quotes.parquet'), 'events': write(tmp_path/'events.json', events),
+               'calendar': write(tmp_path/'calendar.json', {'sessions': window}),
+               'event_proofs': write(tmp_path/'proofs.json', {})}
+    runtime = write(tmp_path/'runtime.json', {'dates': window, 'sources': sources})
+    tools_engine = ref(ROOT/'tools/trend_account.py')
+    gate = write(tmp_path/'admission.json', {'status': 'passed', 'source_gate_before_candidate_design': True,
+                                              'initial_cash': CASH, 'ready_symbols': SYMBOLS, 'runtime_ref': runtime,
+                                              'account_code_refs': [tools_engine]})
+    view = adapter.read_inputs({'admission': gate, 'runtime': runtime, **sources}, FORMATS, ('synthetic fixture',))
+    bound = adapter.specification_identity(view)
+    scope_window = {'start': window[0], 'end': window[-1]}
+    preparation = {'symbols': SYMBOLS, 'assets': SYMBOLS, 'window': scope_window, 'initial_cash': CASH, 'features': ()}
+
+    def spec(mechanism, arm, **parameters):
+        return SignalSpec(DEFINITION, mechanism, {'arm': arm, 'policy_config_sha256': 'fixture-'+arm,
+                                                  'source_gate_sha256': gate['sha256'], **parameters},
+                          clock=CLOCK, roles=(arm,), limitations=('synthetic fixture',), **bound,
+                          preparation=adapter.prepare_trend_inputs, preparation_parameters=preparation)
+    specs = {'candidate': spec(trend.close_vwap, 'trend'),
+             'reverse': spec(trend.close_vwap, 'reverse'),
+             'no_trend': spec(trend.close_vwap, 'no_trend'),
+             'parent': spec(trend.absolute_momentum, 'trend')}
+    scope = {'rule': 'signal_limited_adoption_v1', 'lane': 'trend_following', 'capability': 'weights',
+             'account_model': 'trend_etf_cash', 'initial_cash': CASH, 'concurrency': 2, 'budget_basis': 'fixture',
+             'stop_rule': 'fixture', 'limitations': ['synthetic fixture'], 'prepare_seconds': 120,
+             'process_tree_rss_bytes': 4*2**30, 'max_rows': 10_000, 'max_sessions': 500, 'max_definitions': 10}
+    base = base_tables(quotes, events, window, tmp_path)
+    providers = trend_provider.freeze(specs, view, scope=scope, destination=tmp_path/'frozen',
+                                      source_refs=[gate], base_accounts=base)
+    request = {'lane': 'trend_following', 'window': scope_window, 'execution': {'initial_cash': CASH},
+               'constraints': {'assets': SYMBOLS}, 'mandate': {'purpose': 'engineering_fixture'},
+               'workspace': str(tmp_path)}
+    return {'root': tmp_path, 'providers': providers, 'request': request, 'gate': gate, 'tools_engine': tools_engine,
+            'base': base, 'specs': specs, 'view': view, 'scope': scope}
+
+
+def prepare(fixture, role):
+    provider = fixture['providers'][role]
+    return trend_provider.prepare({**fixture['request'], 'config': provider['config']})
+
+
+def bridge():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('tools_trend_provider_oracle', ROOT/'tools/trend_provider.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def bridge_request(fixture, **config):
+    return {**fixture['request'], 'config': {'admission_ref': fixture['gate'], 'account_code_ref': fixture['tools_engine'],
+                                             **config}}
+
+
+def same(new, old):
+    assert set(new) == set(old)
+    for name in old:
+        pd.testing.assert_frame_equal(new[name], old[name], check_exact=True)
+
+
+@pytest.mark.parametrize('cost,delay', list(trend_provider.VARIANTS.values()))
+@pytest.mark.parametrize('role', ['candidate', 'reverse', 'no_trend', 'parent'])
+def test_weights_role_replays_exactly_as_the_tools_bridge(admitted, role, cost, delay):
+    new = prepare(admitted, role)
+    assert new['targets'].to_numpy().sum() > 0 or role == 'parent'
+    old = bridge().assemble(bridge_request(admitted, mode='weights'), new['targets'], new['details']['decisions'])
+    new_tables, new_audit = new['adapter'].replay(new['targets'], new['details'], cost=cost, delay=delay,
+                                                  withdrawal=False, account_id='fixture')
+    old_tables, old_audit = old['adapter'].replay(old['targets'], old['details'], cost=cost, delay=delay,
+                                                  withdrawal=False, account_id='fixture')
+    same(new_tables, old_tables)
+    assert new_audit == old_audit and new_audit['status'] == 'passed'
+    assert new['adapter'].sources == old['adapter'].sources
+    assert new['adapter'].preflight(new['targets'], new['details']) == old['adapter'].preflight(old['targets'], old['details'])
+
+
+def test_replay_audits_each_account_once(admitted, monkeypatch):
+    new = prepare(admitted, 'candidate')
+    calls = []
+    original = trend_account.audit
+    monkeypatch.setattr(trend_account, 'audit', lambda *a, **k: calls.append(1) or original(*a, **k))
+    new['adapter'].replay(new['targets'], new['details'], cost=1., delay=1, withdrawal=False, account_id='fixture')
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('cost,delay', list(trend_provider.VARIANTS.values()))
+def test_native_base_reads_and_audits_the_admitted_saved_tables(admitted, cost, delay):
+    new = prepare(admitted, 'base')
+    variant = next(name for name, value in trend_provider.VARIANTS.items() if value == (cost, delay))
+    old = bridge().assemble(bridge_request(admitted, mode='native', base_accounts=admitted['base']))
+    new_tables, new_audit = new['adapter'].replay(new['targets'], new['details'], cost=cost, delay=delay,
+                                                  withdrawal=False, account_id='fixture')
+    old_tables, old_audit = old['adapter'].replay(old['targets'], old['details'], cost=cost, delay=delay,
+                                                  withdrawal=False, account_id='fixture')
+    same(new_tables, old_tables)
+    assert new_audit == old_audit and new_audit['status'] == 'passed'
+    assert new['targets'].columns.empty and new['details']['decision_mode'] == 'stateful_native'
+    for name, table in new_tables.items():
+        pd.testing.assert_frame_equal(table, pd.read_parquet(admitted['base'][variant][name]['path']), check_exact=True)
+    candidate = prepare(admitted, 'candidate')
+    assert new['adapter'].sources == candidate['adapter'].sources and new['adapter'].session.keys() == candidate['adapter'].session.keys()
+
+
+def test_preflight_rejects_unquoted_or_unadmitted_targets(admitted):
+    new = prepare(admitted, 'candidate')
+    targets = new['targets'].copy()
+    targets.iloc[5, 0] = .1
+    adapter_ = new['adapter']
+    adapter_.quotes = adapter_.quotes[~((adapter_.quotes.trade_date == targets.index[5]) &
+                                        (adapter_.quotes.ts_code == targets.columns[0]))]
+    with pytest.raises(EvidenceError, match='lacks actual formation price'):
+        adapter_.preflight(targets, new['details'])
+    with pytest.raises(EvidenceError, match='leave admitted scope'):
+        adapter_.preflight(targets.assign(ZZZ=0.), new['details'])
+
+
+def test_research_purpose_needs_this_providers_base_and_engine_admission(admitted):
+    provider = admitted['providers']['candidate']
+    mandate = {'purpose': 'research', 'target': 'deployed',
+               'benchmarks': {'deployed': {'function': 'prepare', 'entrypoint': ref(ROOT/'tools/trend_provider.py'),
+                                           'config': {'mode': 'native'}}}}
+    request = {**admitted['request'], 'config': provider['config'], 'mandate': mandate}
+    with pytest.raises(EvidenceError, match='legacy tools cannot execute'):
+        trend_provider.prepare(request)
+    mandate['benchmarks']['deployed'] = admitted['providers']['base']
+    with pytest.raises(EvidenceError, match='lacks an execution admission'):
+        trend_provider.prepare(request)
+
+
+def test_freeze_refuses_other_preparations_and_incomplete_base(admitted):
+    specs = dict(admitted['specs'])
+    from dataclasses import replace
+    from quant_research_signals import preparation
+    specs['candidate'] = replace(specs['candidate'], preparation=preparation.trend_prices,
+                                 preparation_parameters={'symbols': SYMBOLS})
+    with pytest.raises(EvidenceError, match='admitted trend preparation'):
+        trend_provider.freeze(specs, admitted['view'], scope=admitted['scope'], destination=admitted['root']/'x',
+                              source_refs=[admitted['gate']], base_accounts=admitted['base'])
+    base = {variant: dict(tables) for variant, tables in admitted['base'].items()}
+    base['delay'].pop('fills')
+    with pytest.raises(EvidenceError, match='every admitted table'):
+        trend_provider.freeze(admitted['specs'], admitted['view'], scope=admitted['scope'],
+                              destination=admitted['root']/'y', source_refs=[admitted['gate']], base_accounts=base)
+
+
+def test_frozen_provider_changes_are_refused(admitted):
+    provider = admitted['providers']['candidate']
+    packet = Path(provider['config']['packet_ref']['path'])
+    body = json.loads(packet.read_bytes())
+    body['roles']['candidate']['parameters']['arm'] = 'reverse'
+    packet.write_text(json.dumps(body), encoding='utf-8')
+    with pytest.raises(EvidenceError, match='missing or changed'):
+        prepare(admitted, 'candidate')
+
+
+def test_provider_never_loads_tools_code():
+    source = (ROOT/'src/quant_research_signal_runtime/trend_provider.py').read_text(encoding='utf-8')
+    tree = ast.parse(source)
+    imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+    imported |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+    assert all(name.split('.')[0] in {'dataclasses', 'json', 'math', 'pathlib', 'shutil', 'sys', 'time', 'numpy',
+                                      'pandas', 'quant_research', 'quant_research_signal_runtime',
+                                      'quant_research_signals'} for name in imported), imported
+    calls = {node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+    assert not calls & {'exec', 'eval', 'compile', '__import__'}
+    assert 'tools' not in {part for name in imported for part in name.split('.')} and 'importlib' not in source

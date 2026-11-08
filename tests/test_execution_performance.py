@@ -363,6 +363,8 @@ HOT = {
     'src/quant_research/markets/cash_account.py': {'replay', 'held', 'recount'},
     'src/quant_research/markets/trend_account.py': {'replay', 'audit', '_quote_records', '_event_days', '_rows_by'},
     'src/quant_research/adapters/market_inputs.py': {'stock_actions', 'load_stock_market'},
+    # Trend pilot (docs/research-framework/trend-pilot-20261108.md): the public trend provider.
+    'src/quant_research_signal_runtime/trend_provider.py': {'replay', 'preflight', '_check', '_closes'},
 }
 
 
