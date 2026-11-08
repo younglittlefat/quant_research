@@ -189,3 +189,25 @@ def test_provider_scope_runs_one_or_two_account_processes():
         assert _scope({**base, 'concurrency': count})['concurrency'] == count
     with pytest.raises(EvidenceError, match='one or two'):
         _scope({**base, 'concurrency': 3})
+
+
+def test_a_second_replay_needs_the_earlier_refreeze_of_the_same_plan(tmp_path, monkeypatch):
+    def put(name, value):
+        (tmp_path/name).write_text(json.dumps(value), encoding='utf-8')
+        return readmission._ref(tmp_path/name)
+    original, refrozen = {'config': {'packet_ref': 'v41'}}, {'config': {'packet_ref': 'v42'}}
+    mandate = {'target': 'research_base', 'benchmarks': {'research_base': refrozen}}
+    plan = put('plan.json', {'provider_ref': put('provider.json', original)})
+    earlier = {'spec_ref': put('earlier-spec.json', {'method': 'replay', 'lane': LANE, 'freeze_plan_ref': plan}),
+               'candidate_mandate_ref': put('earlier-mandate.json', mandate),
+               'result_ref': put('earlier-result.json', {'status': 'readmitted', 'lane': LANE})}
+    spec = {'lane': LANE, 'method': 'replay', 'freeze_plan_ref': plan}
+    with pytest.raises(EvidenceError, match='does not hold the active Base provider'):
+        readmission._replay(None, spec, mandate, tmp_path/'out', tmp_path)
+    stranger = {**earlier, 'candidate_mandate_ref': put('other-mandate.json', {**mandate, 'benchmarks': {'research_base': original}})}
+    with pytest.raises(EvidenceError, match='not an earlier re-freeze'):
+        readmission._replay(None, {**spec, 'previous_readmission': stranger}, mandate, tmp_path/'out', tmp_path)
+    import quant_research_signal_runtime.workflow as workflow
+    monkeypatch.setattr(workflow, 'refreeze_batch_provider', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('refreeze reached')))
+    with pytest.raises(RuntimeError, match='refreeze reached'):
+        readmission._replay(None, {**spec, 'previous_readmission': earlier}, mandate, tmp_path/'out', tmp_path)

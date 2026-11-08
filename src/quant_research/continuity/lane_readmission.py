@@ -370,6 +370,23 @@ def _rerun(ledger, spec, mandate, old, delta, output, workspace):
             'financial_replays': 1}
 
 
+def _require_earlier_refreeze(spec, active_provider, workspace):
+    """A lane re-admitted by replay before runs a re-frozen Base provider that no freeze plan holds.
+
+    ``previous_readmission`` names that earlier re-admission (its spec, candidate mandate and
+    result); it must have re-frozen this same plan, been revised, and hold the active provider."""
+    previous = spec.get('previous_readmission')
+    require(previous is not None, 'the freeze plan does not hold the active Base provider')
+    earlier = read_json(verify_ref(previous['spec_ref'], workspace))
+    candidate = read_json(verify_ref(previous['candidate_mandate_ref'], workspace))
+    result = read_json(verify_ref(previous['result_ref'], workspace))
+    require(earlier.get('method') == 'replay' and earlier.get('lane') == spec.get('lane') and
+            earlier['freeze_plan_ref']['sha256'] == spec['freeze_plan_ref']['sha256'] and
+            result.get('status') == 'readmitted' and result.get('lane') == spec.get('lane') and
+            candidate['benchmarks'][candidate['target']] == active_provider,
+            'the active Base provider is not an earlier re-freeze of this freeze plan')
+
+
 def _replay(ledger, spec, mandate, output, workspace):
     """Re-freeze the Base provider, replay the representative and compare it exactly with the previous one."""
     from .execution import prepare
@@ -379,8 +396,8 @@ def _replay(ledger, spec, mandate, output, workspace):
     from quant_research_signal_runtime.workflow import refreeze_batch_provider
     plan = read_json(verify_ref(spec['freeze_plan_ref'], workspace))
     old_provider = mandate['benchmarks'][mandate['target']]
-    require(read_json(verify_ref(plan['provider_ref'], workspace)) == old_provider,
-            'the freeze plan does not hold the active Base provider')
+    if read_json(verify_ref(plan['provider_ref'], workspace)) != old_provider:
+        _require_earlier_refreeze(spec, old_provider, workspace)
     provider, differing = refreeze_batch_provider(workspace, plan_ref=spec['freeze_plan_ref'], destination=output/'base')
     candidate = deepcopy(mandate)
     candidate['benchmarks'][candidate['target']] = provider
