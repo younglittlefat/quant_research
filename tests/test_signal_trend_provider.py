@@ -260,3 +260,57 @@ def test_provider_never_loads_tools_code():
     calls = {node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
     assert not calls & {'exec', 'eval', 'compile', '__import__'}
     assert 'tools' not in {part for name in imported for part in name.split('.')} and 'importlib' not in source
+
+
+def _mechanism_runs(call):
+    """Count executions of the shared round 61 lifecycle while ``call`` runs."""
+    runs = []
+
+    def profile(frame, event, arg):
+        if event == 'call' and frame.f_code is trend.session_selection.__code__:
+            runs.append(1)
+    sys.setprofile(profile)
+    try:
+        result = call()
+    finally:
+        sys.setprofile(None)
+    return result, len(runs)
+
+
+def test_build_signal_once_reuses_only_an_identical_verified_computation(admitted):
+    adapter._ONCE.clear()
+    spec, view = admitted['specs']['candidate'], admitted['view']
+    first, runs = _mechanism_runs(lambda: adapter.build_signal_once(spec, view))
+    assert runs == 1
+    reference = adapter.build_signal(spec, view)
+    pd.testing.assert_frame_equal(first.targets['trend'], reference.targets['trend'], check_exact=True)
+    first.targets['trend'].iloc[:, :] = 9.  # a caller's mutation never reaches the reused bundle
+    second, runs = _mechanism_runs(lambda: adapter.build_signal_once(spec, view))
+    assert runs == 0
+    pd.testing.assert_frame_equal(second.targets['trend'], reference.targets['trend'], check_exact=True)
+    pd.testing.assert_frame_equal(second.receipts['trend'], reference.receipts['trend'], check_exact=True)
+    pd.testing.assert_frame_equal(second.details['trend']['formation_trace'], reference.details['trend']['formation_trace'],
+                                  check_exact=True)
+    assert pd.DatetimeIndex(second.decisions).equals(reference.decisions) and second.identity == reference.identity
+    _, runs = _mechanism_runs(lambda: adapter.build_signal_once(admitted['specs']['reverse'], view))
+    assert runs == 1  # another declaration is another computation
+
+
+def test_build_signal_once_still_refuses_changed_inputs(admitted):
+    adapter._ONCE.clear()
+    spec, view = admitted['specs']['candidate'], admitted['view']
+    adapter.build_signal_once(spec, view)
+    view.values['quotes'].loc[view.values['quotes'].index[3], 'close'] *= 1.01
+    with pytest.raises(Exception, match='prepared input changed'):
+        adapter.build_signal_once(spec, view)
+
+
+def test_evaluate_preparation_reuses_the_compute_signal_in_the_same_process(admitted):
+    adapter._ONCE.clear()
+    first, runs = _mechanism_runs(lambda: prepare(admitted, 'candidate'))
+    assert runs == 1
+    second, runs = _mechanism_runs(lambda: prepare(admitted, 'candidate'))
+    assert runs == 0
+    pd.testing.assert_frame_equal(first['targets'], second['targets'], check_exact=True)
+    pd.testing.assert_frame_equal(first['details']['receipt'], second['details']['receipt'], check_exact=True)
+    assert first['signal_identity'] == second['signal_identity']

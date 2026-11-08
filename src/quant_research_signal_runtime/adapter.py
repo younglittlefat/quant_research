@@ -192,6 +192,43 @@ def build_signal(spec, admitted_input_view):
     return build_signals((spec,), admitted_input_view)[0]
 
 
+_ONCE = {}
+_ONCE_LIMIT = 64
+
+
+def _declaration(spec):
+    from dataclasses import asdict
+    body = asdict(spec)
+    for key in ('mechanism', 'preparation'):
+        function = getattr(spec, key)
+        body[key] = function.__module__+'.'+function.__qualname__ if function else None
+    return body
+
+
+def build_signal_once(spec, admitted_input_view):
+    """build_signal computed once per process for one exact spec on exactly the same admitted inputs (EP-2).
+
+    One trial's worker process prepares every role for compute and again for evaluate. Every
+    call still runs the full boundary before any reuse: environment, input bytes and SHA,
+    the decoded-input fingerprint, the spec and the loaded code closure. Only the complete
+    spec declaration, the input references, the current input fingerprint and the
+    environment form the key, never an object, name or path alone; a hit returns a deep
+    copy of the bundle the verified computation produced, never the cached objects.
+    """
+    import copy
+    from quant_research.core.experiment import canonical_hash
+    environment, value_hashes, versions = _verify_batch((spec,), admitted_input_view)
+    key = canonical_hash({'declaration': _declaration(spec), 'references': admitted_input_view.references,
+                          'values': value_hashes[versions[0]], 'environment': environment})
+    if key not in _ONCE:
+        bundle = _compute_batch((spec,), admitted_input_view, value_hashes)[0]
+        if len(_ONCE) >= _ONCE_LIMIT:
+            _ONCE.pop(next(iter(_ONCE)))
+        _ONCE[key] = copy.deepcopy(bundle)
+        return bundle
+    return copy.deepcopy(_ONCE[key])
+
+
 def build_signals(specs, admitted_input_view):
     """Compose definitions sharing ONE admitted immutable view.
 
@@ -199,9 +236,15 @@ def build_signals(specs, admitted_input_view):
     verify input immutability before returning any bundle. No cross-run cache,
     account reuse, candidate selection or return-based filtering is involved.
     """
+    specs = tuple(specs)
+    value_hashes = _verify_batch(specs, admitted_input_view)[1]
+    return _compute_batch(specs, admitted_input_view, value_hashes)
+
+
+def _verify_batch(specs, admitted_input_view):
+    """The boundary every computation passes first: inputs, specs and loaded code."""
     from quant_research_signals.model import require
     from quant_research.continuity.contracts import verify_ref, environment_identity
-    specs = tuple(specs)
     require(bool(specs), 'empty signal batch')
     environment = environment_identity()
     versions = [spec.input_hashes.get('prepared_values', '').partition(':')[0]
@@ -224,6 +267,11 @@ def build_signals(specs, admitted_input_view):
             module = sys.modules.get(spec.mechanism.__module__)
             require(module is not None and getattr(module, spec.mechanism.__name__, None) is spec.mechanism,
                     'mechanism is not the verified module function')
+    return environment, value_hashes, versions
+
+
+def _compute_batch(specs, admitted_input_view, value_hashes):
+    from quant_research_signals.model import require
     prepared, prepared_hashes = {}, {}
     bundles = []
     for spec in specs:

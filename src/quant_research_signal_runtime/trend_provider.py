@@ -376,7 +376,8 @@ def prepare(request):
         identity = None
     else:
         spec = specification(packet['roles'][role])
-        bundle = adapter.build_signal(spec, view)
+        # compute and evaluate prepare every role in the same worker process (EP-2).
+        bundle = adapter.build_signal_once(spec, view)
         targets, details = adapter.legacy_output(bundle, spec.roles[0])
         targets = targets.reindex(account.sessions)
         require(set(details['decisions']) <= set(account.sessions[:-1]), 'formation dates leave evaluation window')
