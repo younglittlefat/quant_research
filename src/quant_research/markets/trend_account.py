@@ -9,6 +9,7 @@ tools/trend_account.py, which stays frozen as the oracle. Quotes are read from p
 dictionaries instead of per-value pandas lookups, and each day visits only the corporate
 actions that can act on it, in the original order; every value, sum and order is unchanged.
 """
+import hashlib
 import json
 import math
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, localcontext
@@ -62,13 +63,33 @@ def entitlement_shares(quantity, event):
 QUOTE_FIELDS = ('open', 'close', 'high', 'low', 'pre_close', 'volume', 'volume_shares', 'valuation_only', 'up_limit', 'down_limit')
 
 
+_RECORDS = {}
+_RECORDS_LIMIT = 2
+
+
 def _quote_records(quotes, dates):
     """(trade_date, ts_code) -> that quote's fields as a plain mapping, as .loc gave them value by value.
 
-    Only the account's sessions are ever looked up, so only their rows are converted."""
+    Only the account's sessions are ever looked up, so only their rows are converted. Every
+    account of a trial converts the same rows, so the conversion is kept once per process (EP-2):
+    a content hash selects the entry and an exact frame comparison (labels, dtypes, values and
+    order) admits it, never an object, name or path. Replay and audit only read these quotes, and
+    the mappings are read-only, so a reused entry cannot be changed by any account."""
+    from types import MappingProxyType
     frame = quotes[quotes.trade_date.isin(set(dates))]
     frame = frame[['trade_date', 'ts_code', *[name for name in QUOTE_FIELDS if name in frame.columns]]]
-    return {(record.pop('trade_date'), record.pop('ts_code')): record for record in frame.to_dict('records')}
+    key = (tuple(frame.columns), tuple(str(dtype) for dtype in frame.dtypes), len(frame),
+           hashlib.sha256(pd.util.hash_pandas_object(frame, index=True).to_numpy().tobytes()).hexdigest())
+    entry = _RECORDS.get(key)
+    if entry is not None and entry[0].equals(frame) and entry[0].index.equals(frame.index):
+        return entry[1]
+    records = MappingProxyType({(record.pop('trade_date'), record.pop('ts_code')): MappingProxyType(record)
+                                for record in frame.to_dict('records')})
+    _RECORDS.pop(key, None)
+    if len(_RECORDS) >= _RECORDS_LIMIT:
+        _RECORDS.pop(next(iter(_RECORDS)))
+    _RECORDS[key] = (frame.copy(), records)
+    return records
 
 
 def _event_days(events, dates):
@@ -104,7 +125,22 @@ def _splits(events):
     return by_symbol
 
 
-def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=None, progress=None, open_target_policy=None):
+class PreparedQuotes:
+    """The account-invariant quote view of one session list, built once per account adapter (EP-2),
+    as FSTA's PreparedWeightMarket is: replay's duplicate check, the per-session quote records and
+    the quoted codes, derived exactly as replay and audit derive them from the same quotes."""
+
+    def __init__(self, quotes, dates):
+        frame = quotes.copy()
+        frame['trade_date'] = pd.to_datetime(frame.trade_date).dt.strftime('%Y-%m-%d')
+        assert not frame.duplicated(['trade_date', 'ts_code']).any()
+        self.dates = tuple(str(d)[:10] for d in dates)
+        self.records = _quote_records(frame, list(self.dates))
+        self.codes = frozenset(frame.ts_code)
+
+
+def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=None, progress=None, open_target_policy=None,
+           prepared=None):
     assert delay in (1, 2) and cost in (1., 2.)
     initial_cash=initial_cash_for('trend_following',initial_cash)
     if open_target_policy is not None:
@@ -112,12 +148,18 @@ def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=No
         assert np.isfinite(open_target_policy['minimum_order_notional']) and open_target_policy['minimum_order_notional']>=0
         assert type(open_target_policy['preserve_odd_lot_residue']) is bool
         assert open_target_policy['symbol_order'] and len(open_target_policy['symbol_order'])==len(set(open_target_policy['symbol_order']))
-    quotes = quotes.copy()
-    quotes['trade_date'] = pd.to_datetime(quotes.trade_date).dt.strftime('%Y-%m-%d')
-    assert not quotes.duplicated(['trade_date', 'ts_code']).any()
+    if prepared is None:
+        quotes = quotes.copy()
+        quotes['trade_date'] = pd.to_datetime(quotes.trade_date).dt.strftime('%Y-%m-%d')
+        assert not quotes.duplicated(['trade_date', 'ts_code']).any()
     dates = [str(d)[:10] for d in dates]
+    if prepared is None:
+        records = _quote_records(quotes, dates)
+    else:
+        assert prepared.dates == tuple(dates), 'prepared quotes belong to other sessions'
+        records = prepared.records
     by_date = {}
-    for (day, code), record in _quote_records(quotes, dates).items():
+    for (day, code), record in records.items():
         by_date.setdefault(day, {})[code] = record
     assert dates == sorted(set(dates))
     acting, closing, accruing = _event_days(events, dates)
@@ -272,10 +314,10 @@ def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=No
     if open_target_policy is not None:
         tables['execution_contract']['open_target_policy_json']=json.dumps(open_target_policy,sort_keys=True)
         tables['execution_contract']['engine_version']='trend_cash_share_v3_open_target'
-    return tables, audit(tables, quotes, events, cost=cost, initial_cash=initial_cash)
+    return tables, audit(tables, quotes, events, cost=cost, initial_cash=initial_cash, prepared=prepared)
 
 
-def audit(tables, quotes, events, *, cost, initial_cash=None):
+def audit(tables, quotes, events, *, cost, initial_cash=None, prepared=None):
     """Rebuild balances independently, checking actual sources and decisions."""
     account, fills, positions = [tables[n] for n in ('daily_account', 'fills', 'positions')]
     contract = tables['execution_contract'].iloc[0]
@@ -286,9 +328,13 @@ def audit(tables, quotes, events, *, cost, initial_cash=None):
     assert len(dates) >= 2 and dates == sorted(set(dates))
     delay = int(contract.delay)
     execution = dict(zip(dates[:-delay], dates[delay:]))
-    source = quotes.copy()
-    source['trade_date'] = pd.to_datetime(source.trade_date).dt.strftime('%Y-%m-%d')
-    source = _quote_records(source, dates)
+    if prepared is not None and prepared.dates == tuple(dates):
+        source, codes = prepared.records, prepared.codes
+    else:
+        source = quotes.copy()
+        source['trade_date'] = pd.to_datetime(source.trade_date).dt.strftime('%Y-%m-%d')
+        source = _quote_records(source, dates)
+        codes = set(quotes.ts_code)
     acting, _, accruing = _event_days(events, dates)
     splits = _splits(events)
     actual_orders = _rows_by(fills, 'formation_date')
@@ -411,7 +457,7 @@ def audit(tables, quotes, events, *, cost, initial_cash=None):
     assert sorted(expected_targets) == sorted((r.formation_date, r.ts_code, r.target_weight) for r in targets.itertuples())
     assert np.isfinite(targets.target_weight).all() and targets.target_weight.ge(0).all()
     assert targets.groupby('formation_date').target_weight.sum().le(1.+1e-8).all()
-    assert set(targets.ts_code) <= set(quotes.ts_code)
+    assert set(targets.ts_code) <= codes
     return {'status': 'passed', 'days': len(account), 'orders': len(fills), 'max_cash_nav_error': worst,
         'delay_sessions': delay, 'all_in_window_orders_accounted': True,
         'scope': 'raw daily-bar simulation with conservative limits; opening depth and historical first release remain uncertified'}

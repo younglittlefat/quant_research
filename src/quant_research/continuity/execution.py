@@ -314,6 +314,23 @@ def _parallel_trial_accounts(request, workspace, prepared, work, store, shared_c
             return compute_accounts_parallel({role: p['adapter'] for role, p in prepared.items()}, pending, workers)
 
 
+def _parallel_evaluation_audits(store, auditor, jobs, workers):
+    """EP-8: audit a trial's saved accounts in planned worker processes; empty when serial.
+
+    Each worker prepares only the fixed auditor's role through the public prepare and must
+    match the parent auditor; evaluate applies every check to the results in its own order.
+    The auditor's preparation is far less than this parent's, so the probe worker's measured
+    memory sizes the plan."""
+    from ..runner import audit_accounts_parallel
+    if len(jobs) < 2:
+        return {}
+    processes = workers.plan(len(jobs), probe={'role': jobs[0]['role']})
+    if processes < 2:
+        return {}
+    with store.timed('parallel_audits', accounts=len(jobs), processes=processes, plan=workers.plan_record):
+        return audit_accounts_parallel(auditor, jobs, workers)
+
+
 def compute(request, root, workspace):
     from ..adapters.storage import Snapshot
     require(runtime_identity() == request['runtime'], 'worker runtime differs from frozen evaluator')
@@ -390,22 +407,11 @@ def compute(request, root, workspace):
         'mandate_sha256': request['mandate_sha256'], 'accounts': refs})
 
 
-def evaluate(request, root, workspace):
-    """Rebuild identity and audit through the frozen Base, never submitted metrics."""
-    require(runtime_identity() == request['runtime'], 'fixed evaluator changed')
-    require(environment_identity() == request['environment'], 'fixed evaluator environment changed')
-    require(canonical_hash(request['mandate']) == request['mandate_sha256'], 'frozen mandate changed')
-    for ref in request['data_refs']: verify_ref(ref, workspace)
-    root = Path(root); store = RunStore(root); bundle = read_json(root/'accounts.json')
-    require(bundle['plan_hash'] == request['trial']['plan_hash'] and bundle['mandate_sha256'] == request['mandate_sha256'], 'account bundle belongs to a different trial/Base')
-    providers = definitions(request)
-    from ..adapters.storage import Snapshot
-    with Snapshot.reuse_scope():
-        prepared = {role: prepare(p, request, workspace) for role,p in providers.items()}
-    target = request['mandate']['target']; auditor = prepared[target]['adapter']
+def _evaluation_accounts(request, root, store, bundle, providers, prepared, target, auditor, workers):
+    """Every account's identity, manifest and fixed-auditor audit, in the original order of checks."""
     expected_roles = {role+':'+variant for role in providers for variant in variants(request['execution'])}
     require(set(bundle['accounts']) == expected_roles, 'account roles missing or unexpected')
-    daily = {}; audits = {}
+    daily = {}; audits = {}; jobs = []
     for role, provider in providers.items():
         p = prepared[role]
         require(p['adapter'].sources == auditor.sources and p['sessions'].equals(prepared[target]['sessions']), 'comparison conditions differ')
@@ -415,14 +421,46 @@ def evaluate(request, root, workspace):
             identity = account_request(request, provider, p, cost, delay)
             require(identity == ref['identity'] and canonical_hash(identity) == ref['account_id'], 'account does not match frozen strategy/Base', role=key)
             require(file_hash(root/'accounts'/ref['account_id']/'manifest.json') == ref['manifest_sha256'], 'account manifest changed')
-            tables, _ = store.load_account(ref['account_id'], identity, required=True)
-            audit = auditor.audit(tables, p['targets'], cost)
-            require(audit.get('status') == 'passed', 'fixed Base auditor did not pass', role=key)
-            audits[key] = audit
-            frame = tables['daily_equity'].copy(); frame['trade_date'] = pd.to_datetime(frame['trade_date'])
-            frame = frame.set_index('trade_date')
-            require(frame.index.equals(p['sessions']), 'daily account has gaps, duplicates or extra sample')
-            daily[key] = frame.daily_return
+            jobs.append({'key': key, 'role': target, 'source_role': role, 'account_id': ref['account_id'],
+                         'identity': identity, 'root': str(root), 'targets': p['targets'], 'cost': cost})
+    # EP-8: the same load and fixed-auditor audit of every account, in planned processes.
+    audited = _parallel_evaluation_audits(store, auditor, jobs, workers)
+    for job in jobs:
+        key, p = job['key'], prepared[job['source_role']]
+        if key in audited:
+            audit, daily_equity, _ = audited[key]
+        else:
+            tables, _ = store.load_account(job['account_id'], job['identity'], required=True)
+            audit, daily_equity = auditor.audit(tables, p['targets'], job['cost']), tables['daily_equity']
+        require(audit.get('status') == 'passed', 'fixed Base auditor did not pass', role=key)
+        audits[key] = audit
+        frame = daily_equity.copy(); frame['trade_date'] = pd.to_datetime(frame['trade_date'])
+        frame = frame.set_index('trade_date')
+        require(frame.index.equals(p['sessions']), 'daily account has gaps, duplicates or extra sample')
+        daily[key] = frame.daily_return
+    return audits, daily
+
+
+def evaluate(request, root, workspace):
+    """Rebuild identity and audit through the frozen Base, never submitted metrics."""
+    require(runtime_identity() == request['runtime'], 'fixed evaluator changed')
+    require(environment_identity() == request['environment'], 'fixed evaluator environment changed')
+    require(canonical_hash(request['mandate']) == request['mandate_sha256'], 'frozen mandate changed')
+    for ref in request['data_refs']: verify_ref(ref, workspace)
+    root = Path(root); store = RunStore(root); bundle = read_json(root/'accounts.json')
+    require(bundle['plan_hash'] == request['trial']['plan_hash'] and bundle['mandate_sha256'] == request['mandate_sha256'], 'account bundle belongs to a different trial/Base')
+    providers = definitions(request)
+    target = request['mandate']['target']
+    from ..adapters.storage import Snapshot
+    from ..runner import ACCOUNT_PROCESSES_ALLOWED, AccountWorkers
+    # EP-8: audit workers prepare only the fixed auditor; one starts now, overlapping the parent's preparation.
+    with AccountWorkers(ACCOUNT_PROCESSES_ALLOWED, {target: (providers[target], request, str(workspace), target)},
+                        start=False) as workers:
+        workers.start_probe({'role': target})
+        with Snapshot.reuse_scope():
+            prepared = {role: prepare(p, request, workspace) for role,p in providers.items()}
+        auditor = prepared[target]['adapter']
+        audits, daily = _evaluation_accounts(request, root, store, bundle, providers, prepared, target, auditor, workers)
     m = request['mandate']; stat = m['statistics']; c = m['criteria']; checks = {}; comparisons = {}
     checks['enough_sessions'] = len(daily['candidate:normal']) >= stat['min_sessions']
     for role in m['benchmarks']:

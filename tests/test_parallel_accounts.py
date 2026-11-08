@@ -128,3 +128,59 @@ def test_trial_jobs_name_their_role_in_parent_and_workers():
     for job in jobs:
         _, serial, _, _ = runner._replay_account(adapters[job['role']], job)
         pd.testing.assert_frame_equal(results[job['account_id']][0]['daily_equity'], serial['daily_equity'], check_exact=True)
+
+
+def _saved(tmp_path, adapter, count=5):
+    store = RunStore(tmp_path/'run')
+    jobs = []
+    for k, job in enumerate(_jobs(adapter, count)):
+        runner.execute_account(adapter, store, RunStore(tmp_path/'events'), job['account_id'], job['identity'],
+                               job['targets'], job['details'], cost=job['cost'], delay=job['delay'], withdrawal=False)
+        jobs.append({'key': f'role{k}:normal', 'role': 'a', 'account_id': job['account_id'], 'identity': job['identity'],
+                     'root': str(store.root), 'targets': job['targets'], 'cost': job['cost']})
+    return store, jobs
+
+
+def test_parallel_audits_match_the_serial_audits_and_use_a_worker(tmp_path):
+    adapter = fixture.TinyAdapter()
+    store, jobs = _saved(tmp_path, adapter)
+    with runner.AccountWorkers(2, initializer=fixture.init_roles, initargs=(100.0,), start=False) as workers:
+        results = runner.audit_accounts_parallel(adapter, jobs, workers)
+    assert set(results) == {job['key'] for job in jobs}
+    assert any(pid != os.getpid() for *_, pid in results.values())
+    for job in jobs:
+        tables, _ = store.load_account(job['account_id'], job['identity'], required=True)
+        audit, daily, _ = results[job['key']]
+        assert audit == adapter.audit(tables, job['targets'], job['cost'])
+        pd.testing.assert_frame_equal(daily, tables['daily_equity'], check_exact=True)
+
+
+def test_parallel_audits_refuse_another_auditor_or_changed_books(tmp_path):
+    adapter = fixture.TinyAdapter()
+    store, jobs = _saved(tmp_path, adapter)
+    with pytest.raises(EvidenceError, match='worker auditor differs'):
+        with runner.AccountWorkers(2, initializer=fixture.init_roles, initargs=(200.0,), start=False) as workers:
+            runner.audit_accounts_parallel(adapter, jobs, workers)
+    target = next((store.root/'accounts'/jobs[0]['account_id']).glob('daily_equity*'))
+    target.write_bytes(target.read_bytes()+b'x')
+    with pytest.raises(EvidenceError):
+        with runner.AccountWorkers(2, initializer=fixture.init_roles, initargs=(100.0,), start=False) as workers:
+            runner.audit_accounts_parallel(adapter, jobs, workers)
+
+
+def test_a_probe_worker_sizes_the_plan_from_its_own_measured_memory():
+    with runner.AccountWorkers(2, initializer=fixture.init_roles, initargs=(100.0,), start=False, budget=1 << 40) as workers:
+        processes = workers.plan(6, probe={'role': 'a'})
+        plan = workers.plan_record
+    assert processes == 2 and plan['worker_measured'] and 0 < plan['worker_estimate_bytes']
+    assert plan['memory_guard']['status'] == 'applied' and plan['memory_guard']['members'] == 1
+    with pytest.raises(EvidenceError, match='account worker preparation failed'):
+        with runner.AccountWorkers(2, initializer=fixture.init_roles, initargs=(100.0,), start=False) as workers:
+            workers.plan(6, probe={'role': 'missing'})
+
+
+def test_no_probe_worker_spawns_when_a_parent_sized_worker_would_not_fit():
+    with runner.AccountWorkers(2, initializer=fixture.init_roles, initargs=(100.0,), start=False, budget=1) as workers:
+        assert workers.start_probe({'role': 'a'}) is None
+        assert workers.plan(6, probe={'role': 'a'}) == 1
+        assert not workers.pool._processes and workers.guard is None

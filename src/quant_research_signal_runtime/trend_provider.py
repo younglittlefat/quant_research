@@ -285,9 +285,16 @@ class SignalTrend:
             self._close = dict(zip(keys, self.quotes.close.to_numpy().tolist()))
         return self._close
 
+    def _prepared(self):
+        """The engine's account-invariant quote view of these sessions, built once per adapter (EP-2)."""
+        if getattr(self, '_prepared_quotes', None) is None:
+            self._prepared_quotes = trend_account.PreparedQuotes(self.quotes, self.sessions.strftime('%Y-%m-%d').tolist())
+        return self._prepared_quotes
+
     def audit(self, tables, targets, cost=1.):
         self._check(tables, targets)
-        return trend_account.audit(tables, self.quotes, self.events, cost=cost, initial_cash=self.initial_cash)
+        return trend_account.audit(tables, self.quotes, self.events, cost=cost, initial_cash=self.initial_cash,
+                                   prepared=self._prepared())
 
     def replay(self, targets, details, *, cost, delay, withdrawal, account_id):
         require(not withdrawal and delay in (1, 2) and cost in (1., 2.), 'execution leaves admitted variants')
@@ -328,7 +335,7 @@ class SignalTrend:
             return {'orders': orders, 'target_portfolio': {'target_positions': target_positions},
                     'decision_model': 'declared_close_target_policy', 'decision_date': day}
         tables, audit = trend_account.replay(self.quotes, self.events, dates, decide, cost=cost, delay=delay,
-                                             initial_cash=self.initial_cash)
+                                             initial_cash=self.initial_cash, prepared=self._prepared())
         self._check(tables, targets)
         return tables, audit
 

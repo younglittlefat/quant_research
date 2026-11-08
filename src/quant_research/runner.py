@@ -111,6 +111,20 @@ def _account_worker_replay(job):
         return {'error': type(exc).__name__+': '+str(exc)}
 
 
+def _account_worker_measure(job):
+    """Prepare the job's role in this worker, then report this worker's measured memory."""
+    import os
+    if 'error' in _ACCOUNT_WORKER:
+        return {'error': _ACCOUNT_WORKER['error']}
+    try:
+        _worker_adapter(job)
+        from .adapters import placement
+        memory = placement.process_memory(os.getpid()) or {}
+        return {'pid': os.getpid(), 'bytes': max(memory.values(), default=0)}
+    except BaseException as exc:
+        return {'error': type(exc).__name__+': '+str(exc)}
+
+
 def _account_worker_ready():
     import os
     return {'error': _ACCOUNT_WORKER['error']} if 'error' in _ACCOUNT_WORKER else os.getpid()
@@ -152,6 +166,7 @@ class AccountWorkers:
         if (spec is None) == (initializer is None):
             raise EvidenceError('execution', 'account workers need the public prepare request')
         self.count, self.budget, self.active, self.plan_record, self.guard = count, budget, None, None, None
+        self._probe = None
         self.pool = ProcessPoolExecutor(max_workers=count-1, mp_context=multiprocessing.get_context('spawn'),
             initializer=initializer or _account_worker_init,
             initargs=initargs or (dict(spec) if isinstance(spec, dict) else tuple(spec),))
@@ -170,8 +185,12 @@ class AccountWorkers:
             raise EvidenceError('execution', 'parallel account worker failed', error=outcome['error'])
         return outcome
 
-    def plan(self, pending):
-        """Processes for these pending accounts; the count is fixed at the first call."""
+    def plan(self, pending, *, probe=None):
+        """Processes for these pending accounts; the count is fixed at the first call.
+
+        With ``probe`` (a job naming one role) one worker prepares that role first, inside the
+        memory guard, and its measured memory sizes the workers instead of the parent's peak:
+        for workers that prepare much less than the parent did (record section 8.6)."""
         import os
         from .adapters import placement
         self.check()
@@ -181,16 +200,47 @@ class AccountWorkers:
             # A worker repeats the parent's preparation, so it needs what the parent needed at its
             # peak, transient preparation arrays included, not only what the parent holds now.
             peak = max(held, memory.get('peak_working_set', 0), memory.get('peak_commit', 0))
+            worker = peak
+            if probe is not None:
+                started = self.start_probe(probe)
+                if started is None:
+                    worker = self.budget  # no probe fits: plan one process
+                else:
+                    outcome = started.result()
+                    if 'error' in outcome:
+                        raise EvidenceError('execution', 'account worker preparation failed', error=outcome['error'])
+                    worker = outcome['bytes']
             cores = placement.performance_cores()
             self.active = account_process_count(pending, allowed=self.count, cores=cores, budget=self.budget,
-                                                parent_bytes=held, worker_bytes=peak)
+                                                parent_bytes=held, worker_bytes=worker)
             if self.active > 1:
-                # Slightly above what the workers are expected to need together.
-                self.guard = placement.MemoryGuard(max(self.budget-held, peak)*5//4)
+                if self.guard is None:
+                    # Slightly above what the workers are expected to need together.
+                    self.guard = placement.MemoryGuard(max(self.budget-held, peak)*5//4)
                 self.enlist()
             self.plan_record = {'allowed': self.count, 'performance_cores': cores, 'budget_bytes': self.budget,
-                                'prepared_parent_bytes': held, 'worker_estimate_bytes': peak, 'processes': self.active}
+                                'prepared_parent_bytes': held, 'worker_estimate_bytes': worker,
+                                'worker_measured': probe is not None, 'processes': self.active}
         return max(1, min(self.active, pending))
+
+    def start_probe(self, job):
+        """Spawn one worker now, inside the memory guard, to prepare ``job``'s role; ``plan`` measures it.
+
+        Started before the parent's own preparation, the worker's start-up overlaps it."""
+        import os
+        from .adapters import placement
+        if self._probe is None:
+            memory = placement.process_memory(os.getpid()) or {}
+            held = max(memory.get('working_set', 0), memory.get('commit', 0))
+            peak = max(held, memory.get('peak_working_set', 0), memory.get('peak_commit', 0))
+            if held+peak > self.budget:
+                # Not even a worker as large as this parent fits the budget: stay serial, spawn nothing.
+                self._probe = False
+            else:
+                self.guard = placement.MemoryGuard(max(self.budget-held, peak)*5//4)
+                self._probe = self.pool.submit(_account_worker_measure, job)
+                self.enlist()
+        return self._probe or None
 
     def enlist(self):
         """Put every spawned worker into the memory guard."""
@@ -269,6 +319,80 @@ def compute_accounts_parallel(adapter, pending, workers):
     if len(panels) > 1:
         raise EvidenceError('execution', 'parallel account processes replayed different market panels',
                             panels=[[list(key), sorted(pids)] for key, pids in panels.items()])
+    return results
+
+
+def auditor_fingerprint(adapter):
+    """What a fixed auditor audits against: its engine, sources, execution session and capital."""
+    session = getattr(adapter, 'session', None)
+    return json_value({'engine': type(adapter).__name__, 'lane': adapter.lane, 'sources': adapter.sources,
+                       'initial_cash': adapter.initial_cash,
+                       'execution_session': None if session is None else {
+                           k: frame_identity(v) if isinstance(v, pd.DataFrame) else v for k, v in session.items()}})
+
+
+def _audit_saved_account(auditor, job):
+    """Load one saved account with its identity check and audit it with the fixed auditor."""
+    tables, _ = RunStore(job['root']).load_account(job['account_id'], job['identity'], required=True)
+    return auditor.audit(tables, job['targets'], job['cost']), tables['daily_equity']
+
+
+def _account_worker_audit(job):
+    import os
+    if 'error' in _ACCOUNT_WORKER:
+        return {'error': _ACCOUNT_WORKER['error']}
+    try:
+        auditor = _worker_adapter(job)
+        if auditor_fingerprint(auditor) != job['auditor']:
+            raise EvidenceError('identity', 'worker auditor differs from the parent auditor')
+        return (job['key'], *_audit_saved_account(auditor, job), os.getpid())
+    except BaseException as exc:
+        return {'error': type(exc).__name__+': '+str(exc)}
+
+
+def audit_accounts_parallel(auditor, jobs, workers):
+    """Audit saved accounts with the fixed auditor in the parent and the planned workers.
+
+    The same checks as one serial loop: each worker prepares the auditor's role through the
+    public prepare, must match the parent auditor exactly, loads each book with its identity
+    check and runs the same audit. Nothing is written; any failure stops the whole set.
+    Returns key -> (audit, daily_equity, pid); the caller applies every check in its own order.
+    """
+    from collections import deque
+    from concurrent.futures import FIRST_COMPLETED, wait
+    import os
+    if not isinstance(workers, AccountWorkers):
+        raise EvidenceError('execution', 'parallel audits need started account workers')
+    pool = workers.pool
+    count = workers.plan(len(jobs))
+    fingerprint = auditor_fingerprint(auditor)
+    queue, results, running = deque({**job, 'auditor': fingerprint} for job in jobs), {}, {}
+    try:
+        while queue or running:
+            while queue and len(running) < count-1:
+                job = queue.popleft()
+                running[pool.submit(_account_worker_audit, job)] = job['key']
+                workers.enlist()
+            if queue:
+                job = queue.pop()
+                results[job['key']] = (*_audit_saved_account(auditor, job), os.getpid())
+            if running:
+                done, _ = wait(list(running), timeout=0 if queue else None, return_when=FIRST_COMPLETED)
+                for future in done:
+                    key = running.pop(future)
+                    from concurrent.futures.process import BrokenProcessPool
+                    try:
+                        outcome = future.result()
+                    except BrokenProcessPool as exc:
+                        raise EvidenceError('execution', 'audit worker process terminated', account=key, error=str(exc))
+                    if isinstance(outcome, dict):
+                        raise EvidenceError('execution', 'parallel audit worker failed', account=key, error=outcome['error'])
+                    results[outcome[0]] = outcome[1:]
+    except BaseException:
+        workers.close()
+        raise
+    if set(results) != {job['key'] for job in jobs}:
+        raise EvidenceError('execution', 'parallel audits lost or duplicated an account')
     return results
 
 

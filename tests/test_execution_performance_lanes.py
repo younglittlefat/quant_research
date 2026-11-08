@@ -280,6 +280,63 @@ def test_trend_fixtures_reach_the_rewritten_paths():
     assert {'split', 'dividend_ex', 'dividend_pay'} <= kinds
 
 
+
+
+@pytest.mark.parametrize('seed', range(4))
+@pytest.mark.parametrize('cost,delay,open_target', [(1., 1, False), (2., 1, False), (1., 2, False), (2., 2, True)])
+def test_trend_engine_with_prepared_quotes_matches_tools_oracle(seed, cost, delay, open_target):
+    """The adapter's once-built PreparedQuotes gives the oracle's books, audit and tampering verdicts."""
+    from quant_research.markets import trend_account
+    oracle = _tools_trend()
+    dates, quotes, events = trend_market(seed)
+    prepared = trend_account.PreparedQuotes(quotes, dates)
+    options = dict(cost=cost, delay=delay, initial_cash=100000., open_target_policy=OPEN_POLICY if open_target else None)
+    new_tables, new_audit = trend_account.replay(quotes, events, dates, trend_rule(seed, open_target), prepared=prepared, **options)
+    old_tables, old_audit = oracle.replay(quotes, events, dates, trend_rule(seed, open_target), **options)
+    same(new_tables, old_tables)
+    assert new_audit == old_audit
+    assert trend_account.audit(new_tables, quotes, events, cost=cost, initial_cash=100000., prepared=prepared) == old_audit
+    for name, column, delta in (('fills', 'execution_price', 1e-6), ('positions', 'close', .01), ('daily_account', 'cash_after', 1.)):
+        broken = {k: v.copy() for k, v in new_tables.items()}
+        if broken[name].empty:
+            continue
+        broken[name].loc[broken[name].index[len(broken[name])//2], column] += delta
+        with pytest.raises(AssertionError):
+            trend_account.audit(broken, quotes, events, cost=cost, initial_cash=100000., prepared=prepared)
+    with pytest.raises(AssertionError, match='other sessions'):
+        trend_account.replay(quotes, events, dates[:-1], trend_rule(seed, open_target), prepared=prepared, **options)
+
+
+def test_trend_quote_records_are_reused_only_for_identical_quotes():
+    """EP-2 in the engine: one conversion per process, admitted only by an exact frame comparison."""
+    from types import MappingProxyType
+    from quant_research.markets import trend_account
+    oracle = _tools_trend()
+    dates, quotes, events = trend_market(5)
+    options = dict(cost=1., delay=1, initial_cash=100000.)
+    trend_account._RECORDS.clear()
+    first, first_audit = trend_account.replay(quotes, events, dates, trend_rule(5, False), **options)
+    entries = len(trend_account._RECORDS)
+    again, again_audit = trend_account.replay(quotes, events, dates, trend_rule(5, False), **options)
+    same(again, first)
+    assert again_audit == first_audit and len(trend_account._RECORDS) == entries
+    for changed in (quotes.assign(close=quotes.close*1.01), quotes.sample(frac=1, random_state=3)):
+        new_tables, new_audit = trend_account.replay(changed, events, dates, trend_rule(5, False), **options)
+        old_tables, old_audit = oracle.replay(changed, events, dates, trend_rule(5, False), **options)
+        same(new_tables, old_tables)
+        assert new_audit == old_audit
+    assert not new_tables['positions'].empty
+    priced = quotes.copy()
+    priced['trade_date'] = pd.to_datetime(priced.trade_date).dt.strftime('%Y-%m-%d')
+    records = trend_account._quote_records(priced, dates)
+    assert isinstance(records, MappingProxyType)
+    key = next(iter(records))
+    with pytest.raises(TypeError):
+        records[key]['close'] = 0.
+    with pytest.raises(TypeError):
+        records[key] = {}
+
+
 # ---------------------------------------------------------------- EP-B5: performance gates against the oracles
 def _best(call, repeat=2):
     """Least CPU time of a few calls with the cyclic collector paused, so neither other machine load
