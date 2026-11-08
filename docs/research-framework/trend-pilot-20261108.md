@@ -59,3 +59,53 @@ oracle：
 - **全局身份未变。** 本试点只改 `quant_research_signals` 与 `quant_research_signal_runtime`，两者都不在全局金融身份内；改动后五条 lane 预检通过，runtime SHA 仍为 `80faec32…`。
 
 开发冒烟（工程根 `dev/`，不计入结论）：5 个试验全部角色的目标、决策日、回执、实施声明与形成轨迹 exact；CLOSE-VWAP 的 B 臂 21/21 账户与评价 exact，墙钟 60 秒。
+
+## 6 结果（代码 3acda4984）
+
+**条件。** 工程根 `run1`，代码为已提交且无未提交改动的 3acda4984。先对 5 个试验正式冻结并做目标对照，再按试验依次跑 A1、B1、B2、A2：严格逐个、冷缓存、性能核（放置均为 applied）、两臂都用研究现行的 2 个账户进程；最后逐账户对照。批次 14:36 至 15:45，共 69 分钟。A 是当前 main 上的原路径（归档 provider、tools 桥接与 tools 引擎），不是 EP 之前的 15f8603c3。
+
+**表 1　每个试验的机器时间（两次均值，秒）**
+
+| 试验 | 账户 | A：compute / evaluate / 合计 | B：compute / evaluate / 合计 | B/A |
+| --- | ---: | --- | --- | ---: |
+| COLOSS-BUDGET-REPAIR1 | 21 | 170.0 / 135.2 / 305.1 | 33.2 / 24.2 / 57.4 | 0.188 |
+| PATH-JACKKNIFE | 21 | 168.0 / 135.0 / 303.0 | 32.8 / 24.9 / 57.7 | 0.191 |
+| LIQUIDITY-RECOVERY | 24 | 224.0 / 164.6 / 388.6 | 43.6 / 32.8 / 76.4 | 0.196 |
+| GAP-RISK | 21 | 170.5 / 139.7 / 310.1 | 33.9 / 24.6 / 58.5 | 0.189 |
+| CLOSE-VWAP | 21 | 182.8 / 137.3 / 320.1 | 34.9 / 26.9 / 61.8 | 0.193 |
+| 合计 | 108 | 1627.0 | 311.8 | **0.192** |
+
+compute 分段的每次运行均值（秒）：
+- 角色准备：A 6.5，B 9.6。新路径每个角色多了规格与代码闭包核验，并在公共信号层计算目标。
+- 账户回放与审计（2 个进程）：A 169.4，B 18.8。B 用 src 引擎，且去掉了桥接里的第二次审计。
+- 写入：A 6.3，B 6.4。
+
+evaluate 中，A 用 tools 引擎逐账户重审计；B 的重审计用 src 引擎。
+
+**正确性。**
+- 5 个试验共 36 个角色的目标、决策日、回执、实施声明与形成轨迹，与原 provider exact。Base 的回执只有 `policy_config_sha256` 一列按设计不同，它记录的是各自 provider 的配置。
+- 20 次运行共 432 次账户对照（108 个账户 × 4 次），8 张表全部与归档 exact；A 的两次也逐表复现了归档。
+- 20 次运行的 status、checks、comparisons、inference 与 qualification checks，都与归档 `evaluation.json` exact。
+- 进程树峰值 RSS 两臂都是 1.70 GiB。
+
+**验收（对照 §4）。**
+
+| 项 | 结论 |
+| --- | --- |
+| 正确性 | 通过 |
+| 新路径边界 | 通过：候选与 Base 的准备和回放不导入、不执行 tools，有测试与 AST 检查；每个账户在同一进程只审计一次。evaluate 仍调用 mandate 的固定评价 `tools/trend_qualification.py`，它属 lane 评价，两臂相同，本试点未改 |
+| 计时 | 完成：试验级机器时间为 A 的 0.192（约 5.2 倍） |
+| 资源 | 峰值 1.70 GiB ≤ 4 GiB；工程计时 69 分钟 ≤ 3 小时 |
+| 停止 | 未触发 |
+| 评价并行 | 规则已触发，未实施，见第 5 节 |
+
+**整轮推算（推算，不是实测）。** 第 61 轮共 4101 秒，其中机器工作 1801 秒（执行性能记录 8.3）。机器部分乘 0.192 后约 346 秒，整轮约 2646 秒，为原来的 0.645。agent 的阅读、设计与复盘时间假定不变。
+
+**证据归档。** 整个工程根（oracle、dev、run1）用 `closeout archive-readback` 归档：5,709 个文件、474.7 MB，逐个核对 bytes 与 SHA，回读到 `D:\cleanup\trend-pilot-20261108-readback`。回执为 `\FNOS\backtesting_archive\quant_research\tests\trend-pilot-20261108-archive.json`（SHA 89662af1…）。
+
+## 7 剩余步骤（须用户授权）
+
+1. **以新引擎作执行准入。** 写一份执行准入记录，覆盖 `markets/trend_account.py` 的 SHA 与源准入，证据是本试点的逐表对照与 Base 审计。provider 在研究用途下要求这份记录。
+2. **发布新 provider 版本并 revise 趋势 lane。** mandate 的 Base 要改为本 provider 的 `base` 角色。注意：第 61 轮（v57）的 deployed Base 就是缓存的原生账户，本试点已核对 exact；但当前生效的 v92，其 deployed 是 `Source85_complete_fallback_plus_original_T42_12_2021` 路由链。revise 之前要先确定这条路由链在连续窗口上对应的已准入保存账户，或者另行决定新一轮的 Base。
+3. **首轮正式研究。** 按趋势 skill 至少做 5 个不同候选，实测整轮机器与 agent 时间，再决定是否默认采用。
+4. **评价重审计并行。** 要改 `continuity/execution.py`，触发五条 lane 重新准入；宜与按 lane 计算金融身份一并决定。
