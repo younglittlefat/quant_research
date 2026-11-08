@@ -114,7 +114,7 @@ B6要求能只凭仓库与引用找到：假设/函数/参数；信息可见时�
 | P2 | 历史迁移、留出及优化实绩 | 75定义/313角色exact，131测试；AST降6.5%、有效行增11.8%；留出9/10；旧口径未验收 |
 | P3 | 统一cohort批执行、恢复、完整N和B3 | FSTA批入口、输入检查、批模板、收尾命令及账户级并行；B3中位0.654通过；B8内存比约1.53未过，用户例外接受；EP见§8 |
 | P4 | profile证明必要才试编译内核，核心准入及B4 | 可选，未启动 |
-| P5/P6 | 接入、首轮研究后扩面 | FSTA11交付；趋势有限试点工程部分完成：第61轮5试验108账户经公共趋势provider与src引擎逐表exact，试验级机器时间为原路径0.192；执行准入、新provider版本、revise与首轮研究待授权，见[趋势试点记录](research-framework/trend-pilot-20261108.md)；其他lane扩面待做 |
+| P5/P6 | 接入、首轮研究后扩面 | FSTA11交付；趋势有限试点工程部分完成：第61轮5试验108账户经公共趋势provider与src引擎逐表exact，试验级机器时间先为原路径0.192，经引擎行情预处理只做一次与evaluate并行重审计后约0.11（同批C/A 0.135，A亦受益），1/10未达，多于2进程待B8裁决；五条lane同日一次重新准入（FSTA v44、AER v200、EMN v73、趋势v93、FIRE v65）；执行准入、新provider版本、revise与首轮研究待授权，见[趋势试点记录](research-framework/trend-pilot-20261108.md)；其他lane扩面待做 |
 
 R01—R05见[工作流整改](research-framework/workflow-remediation-20261106.md)，第11轮见[报告](../reports/research-fsta-workflow-20261106/README.md)。
 

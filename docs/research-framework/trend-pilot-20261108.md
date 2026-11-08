@@ -164,3 +164,58 @@ evaluate 中，A 用 tools 引擎逐账户重审计；B 的重审计用 src 引�
 按 lane 计算金融身份只对引擎那一项有效。`runner.py` 与 `continuity/execution.py` 在每条 lane 的路径上，任何 lane 的身份都必须包含它们；而且 `runner.py` 属于代码锁定的 financial38，只能整文件哈希。所以其余各项无论如何都要五条 lane 重新准入。可选做法有两种，都需用户决定：
 - 把这些改动攒成一批，只做一次重新准入；
 - 改身份机制本身：按 lane 计算身份，并把 `continuity/execution.py` 改为只哈希检查表达式与指定金融函数的混合模块。这属于治理层面的金融核心变更。
+
+## 9 动身份的一批改动与一次重新准入（2026-11-08）
+
+用户选择把改变全局金融身份的提速改动攒成一批，最后只做一次五条 lane 的重新准入，并要求正确性有绝对保障。研究仍按 B8 用 2 个账户进程。代码为 7d6f087dc。
+
+**改动。**
+
+| 位置 | 内容 |
+| --- | --- |
+| `markets/trend_account.py` | `PreparedQuotes`：在每个账户适配器上只做一次回放原有的查重、按会话的报价记录和报价代码集合，推导与回放、审计原来的方式完全相同；按会话的报价记录还在进程内按内容只保留一份，先以内容哈希定位，再用 `DataFrame.equals` 与索引逐值比对确认，返回只读映射，任何账户都改不动；不传 `PreparedQuotes` 时引擎与原来逐行一致 |
+| `quant_research_signal_runtime/trend_provider.py` | 适配器在回放与审计中使用同一个 `PreparedQuotes` |
+| `continuity/execution.py` | evaluate 照原顺序做完每个账户的身份与 manifest 检查，再在计划的进程中加载保存账户、用固定审计器审计，最后仍按原顺序逐个检查结果 |
+| `runner.py` | `audit_accounts_parallel`：worker 经公共 prepare 只准备审计器角色，必须与父进程的审计器指纹（引擎、来源、执行会话、资本）完全相同才开始审计；进程数按一个探测 worker 准备之后的实测内存决定（8.6 采纳的规则），探测 worker 与父进程的准备同时启动，并且从启动起就在内存守护内；连一个与父进程同样大的 worker 都放不进 4 GiB 预算时，不启动任何 worker，保持串行 |
+
+**闸门。**
+- 引擎在使用与不使用 `PreparedQuotes` 两种情况下，账表、审计以及对篡改账表的判定都与 tools 引擎 exact。
+- 只有完全相同的行情才复用缓存，值或行序变化都会重新计算；缓存的映射不可修改。
+- 并行审计与串行逐项相同；审计器不同或账表被篡改时整批拒绝；探测 worker 用的是实测内存，预算不足时串行。
+- 全量测试 48 个失败，全部是已有失败，是 main 基线的子集。
+
+**不做的两项（风险大于收益）。**
+- worker 自己写账户：会改变 `execute_account` 中新算与复用的记账，并多一次重审计，每个试验只省约 2.5 秒。
+- worker 只建账户适配器：每个试验约省 1 秒。
+- 另外，每次准备都对冻结 provider 的约 57 个引用重新核对 SHA，代码闭包也重新核验，这些是正确性保障；按 R-12 的规定，也不能凭路径或修改时间跳过。FSTA 的正式冻结 provider 同样放在 NAS，所以这部分开销是真实的。
+
+**实测（run3，代码 7d6f087dc）。** 5 个试验按 A1、C1、C2、A2 交替，A 为原路径（归档 provider、tools 桥接与 tools 引擎），C 为新冻结的 provider：
+
+| 试验 | A（compute / evaluate） | C（compute / evaluate） | C/A |
+| --- | --- | --- | ---: |
+| COLOSS-BUDGET-REPAIR1 | 232.08（157.41 / 74.68） | 31.69（20.37 / 11.32） | 0.137 |
+| PATH-JACKKNIFE | 230.91（156.21 / 74.70） | 32.78（20.82 / 11.95） | 0.142 |
+| LIQUIDITY-RECOVERY | 285.60（192.58 / 93.01） | 37.98（24.90 / 13.08） | 0.133 |
+| GAP-RISK | 231.38（156.06 / 75.31） | 30.55（19.63 / 10.92） | 0.132 |
+| CLOSE-VWAP | 262.89（176.60 / 86.29） | 34.84（22.36 / 12.48） | 0.133 |
+| 合计 | 1242.9 | 167.8 | **0.135** |
+
+- **正确性**：C 的 5 个试验全部角色的目标 exact；20 次运行共 432 次账户逐表对照、全部评价都与归档 exact；峰值 RSS 为 A 1.73 GiB、C 1.67 GiB。
+- **A 也变快了**：evaluate 的并行重审计属于共享执行层，A 的旧 provider 一并受益，其 evaluate 合计从 run1 的约 712 秒降到 404 秒。所以同批的 0.135 低估了总提速。
+- **与改动之前的原路径比**：run1 的 A 为 1627.0 秒，两批 A 的 compute（未改动）之比为 838.9 / 915.3 = 0.917；按此折算，改动之前的原路径在本批负载下约 1492 秒，C 约为它的 **0.112**。这是推算，不是同批实测。
+- **结论**：1/10 未达到，差约 10%。剩下的可行手段是多于 2 个进程（需用户的 B8 裁决）；其余手段或已排除，或需要放弃已采纳的核验。
+- **证据**：run3 与 dev 已归档并回读到 `D:\cleanup\trend-pilot-20261108-run3-readback`，共 5,729 个文件，回执 `\FNOS\backtesting_archive\quant_research\tests\trend-pilot-20261108-run3-archive.json`（SHA ef8bc0a3…）。
+
+**一次重新准入**（证据根 `\fnos\backtesting_archive\quant_research\maintenance\lane-readmission-20261108-ep3`）：
+
+| Lane | 版本 | 方法 |
+| --- | --- | --- |
+| 趋势 | v92 → v93 | cached |
+| AER | v199 → v200 | cached |
+| FSTA | v43 → v44 | replay，接续上一次重新准入；mandate 只换 Base provider 绑定 |
+| EMN | v72 → v73 | rerun，接续上一次 |
+| FIRE | v64 → v65 | rerun，接续上一次 |
+
+- 每条 lane 都只变了 3 项 runtime 条目，除 FSTA 的 Base 绑定外 mandate 不变；全部按登记环境预检通过，新的 runtime SHA 为 `c7578c9e…`。
+- 授权与不授权的事项见证据根的 `authorization.json`：不改 mandate 的其他部分，不续接 FIRE79，研究仍用 2 个进程，不把趋势 lane 绑到新的趋势 provider。
+- 证据根已归档并回读到 `D:\cleanup\lane-readmission-20261108-ep3-readback`，共 308 个文件，回执 SHA e0557a2a…。FIRE79 仍绑定 v62，未续接。
