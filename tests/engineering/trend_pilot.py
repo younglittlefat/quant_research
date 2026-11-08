@@ -181,12 +181,18 @@ def targets(trial, providers_path, output):
             'failed': {role: row for role, row in result.items() if not row['exact']}}
 
 
-def run(trial, arm, output, providers_path=None, processes=2):
+def run(trial, arm, output, providers_path=None, processes=2, budget_gib=None):
     exclusive_timing()
     from quant_research.adapters import placement
     from quant_research import runner
     placed = placement.apply()
-    assert processes == runner.ACCOUNT_PROCESSES_ALLOWED, 'both arms use the research account process limit'
+    budget = runner.AccountWorkers.__init__.__kwdefaults__['budget']
+    if processes != runner.ACCOUNT_PROCESSES_ALLOWED or budget_gib is not None:
+        # Engineering only, to inform the B8 ruling: research keeps ACCOUNT_PROCESSES_ALLOWED and the
+        # 4 GiB budget (record section 8.6). Only this timing process and its workers see the override.
+        runner.ACCOUNT_PROCESSES_ALLOWED = processes
+        if budget_gib is not None:
+            budget = runner.AccountWorkers.__init__.__kwdefaults__['budget'] = int(budget_gib*2**30)
     output = Path(output)
     assert not output.exists(), 'each run uses a new directory and a cold engineering cache'
     assert arm in ('A', 'B') and (arm == 'A') == (providers_path is None), 'B needs the frozen new providers'
@@ -202,14 +208,26 @@ def run(trial, arm, output, providers_path=None, processes=2):
     write_json(output/'evaluation.json', evaluation)
     result = {'schema': 'trend_pilot_run_v1', 'trial': trial, 'arm': arm, 'code_root': str(Path(execution.__file__).parents[1]),
               'runtime_identity_sha256': canonical_hash(runtime_identity()), 'environment': environment_identity(),
-              'placement': placed, 'processes_allowed': processes, 'wall_seconds': finished-started,
+              'placement': placed, 'processes_allowed': processes, 'budget_bytes': budget,
+              'plans': plans(output), 'wall_seconds': finished-started,
               'compute_seconds': computed-started, 'evaluate_seconds': finished-computed,
               'parent_cpu_seconds': time.process_time()-cpu, 'stages': stage_profile(output), 'measurement': measured,
               'finished_at': datetime.now(timezone.utc).isoformat()}
     write_json(output/'result.json', result)
     return {k: result[k] for k in ('trial', 'arm', 'wall_seconds', 'compute_seconds', 'evaluate_seconds')} | {
+        'plans': {stage: plan['processes'] for stage, plan in result['plans'].items()},
         'peak_rss': measured['peak_process_tree_rss_bytes'], 'status': evaluation['status'],
         'placement': placed.get('status'), 'account_results': result['stages']['account_results']}
+
+
+def plans(root):
+    """The process plan each parallel stage recorded (compute's accounts, evaluate's audits)."""
+    found = {}
+    for line in (Path(root)/'events.jsonl').read_text(encoding='utf-8').splitlines():
+        row = json.loads(line) if line.strip() else {}
+        if row.get('phase') == 'started' and row.get('stage') in ('parallel_accounts', 'parallel_audits'):
+            found[row['stage']] = row['plan']
+    return found
 
 
 def compare(trial, run_root):
@@ -253,7 +271,9 @@ def main(argv=None):
             command.add_argument('--providers', type=Path, required=name == 'targets')
         if name == 'run':
             command.add_argument('--arm', choices=('A', 'B'), required=True)
-            command.add_argument('--processes', type=int, default=2)
+            command.add_argument('--processes', type=int, default=2,
+                                 help='most account processes, engineering only (research keeps the B8 limit)')
+            command.add_argument('--budget-gib', type=float, help='engineering-only account memory budget')
         if name == 'compare':
             command.add_argument('--run', type=Path, required=True)
     args = parser.parse_args(argv)
@@ -262,7 +282,7 @@ def main(argv=None):
     elif args.command == 'targets':
         result = targets(args.trial, args.providers, args.output)
     elif args.command == 'run':
-        result = run(args.trial, args.arm, args.output, args.providers, args.processes)
+        result = run(args.trial, args.arm, args.output, args.providers, args.processes, args.budget_gib)
     else:
         result = compare(args.trial, args.run)
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
