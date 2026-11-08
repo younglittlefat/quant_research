@@ -285,3 +285,48 @@ evaluate 中，A 用 tools 引擎逐账户重审计；B 的重审计用 src 引�
 7. 报告维护量净增行数，与"复制一份 FSTA 批入口"比较。
 
 **预算与停止。** 工程计时总机器时间 ≤ 6 小时；进程树峰值 ≤ 4 GiB；研究仍用 2 个账户进程。任一项不 exact 即停止该路径，保留失败，只修受影响的代码，不换样本，不放宽判据。阶段 2 中凡涉及研究语义的映射，例如趋势哪个对照对应 campaign 的 control 方向、"至少 12 次独立形成干预"的门槛如何适用，先停下请用户决定，不自行设定。
+
+## 12 方案 A 阶段 1：一个 provider 服务 8 个 cohort（2026-11-08 至 11-09）
+
+**改动（只在 `quant_research_signal_runtime` 与测试）。**
+- `trend_provider.freeze` 改为接收 `{cohort: {view, specs, base_accounts}}`：同一试验的全部角色在每个 cohort 上各冻结一份，packet schema 升为 `signal_trend_provider_v2`。冻结时要求各 cohort 角色相同、信号代码相同、窗口互不相同、资金与范围一致，Base 每个情景的 8 张表按 bytes 与 SHA 核对。
+- 请求的窗口选出唯一一个冻结 cohort；不在 packet 中的窗口拒绝。每个 cohort 从自己的边界起算会话相位，读自己的准入、会话日历与保存的 Base。
+- 研究用途的执行准入须覆盖每个 cohort 的准入 SHA（`source_gates`），不再只认一个。
+- 测试新增两项：两个 cohort 各自从起点形成、账户与 tools 桥接 exact、Base 读各自的表；角色不同或窗口重复时拒绝。provider 测试 26/26 通过。
+
+**oracle 的构造（工程 harness `tests/engineering/trend_pilot.py`）。**
+- `freeze-period` 按期间目标生成器 `tools/research/all-lane-period-coverage-20261006/prepare_trend_period_targets.py` 的规则重建每个 cohort 原 prepare 收到的配置（归档引用换成本地物化字节、该 cohort 的准入、门中的账户代码引用），206 条已准备记录的 `config_identity` 全部与重建结果相同后才冻结；回执中的 `policy_config_sha256` 即此值，`source_gate_sha256` 为该 cohort 准入。
+- `targets-period` 让新输出走生成器自己的保存变换（目标带 `formation_date` 列、回执以无索引 parquet、其余细节经 `json_value`），再与保存的字节比较。
+- `accounts-period` 按 `PeriodTrend` 的方式构造 tools 桥接（cohort 准入、门中准入的 tools 引擎 89659f2e、ready 资产），在保存的期间目标上重放；新 provider 用 src 引擎重放自己的目标。Base 两边读同一组保存的表，分别用 src 与 tools 审计。
+
+**结果（全部 exact，未加 epsilon）。** 批次 2026-11-08 22:54 至 11-09 00:37，共 103 分钟，代码 35481038c 加本节的未提交改动（三文件）。
+
+| 试验 | 已准备角色×cohort | 记录的缺口 | Base cohort | 账户（8 表＋审计） | 单窗口复现 |
+| --- | --- | --- | --- | --- | --- |
+| CLOSE-VWAP | 40/40 | 8/8 同因拒绝 | 8/8 | 144/144 | 目标 exact，21/21，评价 exact |
+| COLOSS-BUDGET-REPAIR1 | 40/40 | 8/8 | 8/8 | 144/144 | 目标 exact，21/21，评价 exact |
+| GAP-RISK | 40/40 | 8/8 | 8/8 | 144/144 | 目标 exact，21/21，评价 exact |
+| LIQUIDITY-RECOVERY | 46/46 | 10/10 | 8/8 | 162/162 | 目标 exact，24/24，评价 exact |
+| PATH-JACKKNIFE | 40/40 | 8/8 | 8/8 | 144/144 | 目标 exact，21/21，评价 exact |
+| 合计 | 206/206 | 42/42 | 40/40 | 738/738 | 108/108 |
+
+- 已准备记录逐项 exact：目标、回执、决策日、决策模式、实施声明以及完整细节（126 条有实施声明，80 条原本没有，新路径同样没有）。
+- 账户 738 个＝206×3 个情景＋每个试验 8 个 cohort×3 个 Base 情景；Base 的 src 审计全部 passed，且与 tools 审计逐项相同。
+- 单窗口复现在新 schema 的 provider 上重做，计算 22–29 秒、评价 12–17 秒，峰值 1.55–1.78 GB。期间命令本身没有测进程树峰值。
+
+**偏差与记录（不掩盖）。**
+- 缺口的拒绝：42 条缺口全部被拒绝，原因文字与保存的相同（38 条 full return history unavailable，4 条 correlation window unavailable）；但新内核抛 `SignalError(原因)`，原 prepare 抛 `EvidenceError("continuity: 原因; {}")`，异常类不同，逐条记为 `same_exception_class: false`。阶段 2 的批入口若按异常类区分缺口，须按原因处理，不得把它当成新失败。
+- formation trace 不在期间 oracle 内：生成器曾把 trace 写在目标旁边，但目录记录不引用它、`PeriodTrend` 从不读取、本地目录已清理、中央也未按路径登记，无法取回。冻结判据第 1 条不含 trace；trace 的相等仍由单窗口复现对照在线原 provider 覆盖（本次同样 exact）。
+- 第一次 CLOSE-VWAP 的 `targets-period` 按本地目录找 trace，凡有 trace 的角色都报"一侧存在"，异常类也按严格相等判；该结果保留为 `targets-attempt1.json`，没有覆盖。
+- Git Bash 把第一次冻结的 NAS 输出路径转成了本地 `D:\FNOS\…`；该目录（未被任何运行使用）已移到 `D:\cleanup\trend-pilot-20261108-period1-misplaced-freeze` 并留映射，`D:\FNOS` 原有的他人内容未动。之后所有运行改用 PowerShell。
+- 测试：信号与趋势测试 231 通过；2 个失败（`test_trend_funded_packages`）与 3 个收集错误（缺 `backtesting` 模块）都在不导入本次改动的 tools 模块中，属既有问题。
+
+**证据。** 工程根 `\\FNOS\backtesting_archive\quant_research\tests\trend-pilot-20261108\period1`（每个试验的 packet、`targets.json`、`accounts.json`，单窗口复现，批次脚本与日志）已用 `closeout archive-readback` 归档：1,221 个文件、94.6 MB，逐个核对 bytes 与 SHA，回读到 `D:\cleanup\trend-pilot-20261108-period1-readback`。回执 `\\FNOS\backtesting_archive\quant_research\tests\trend-pilot-20261108-period1-archive.json`（SHA be9e786a…）。工程机器时间累计约 1.8 小时，在 6 小时预算内。
+
+**阶段 2 须用户决定的研究语义（只看目标差异，未看收益）。** campaign 的 `control` 方向承担主配对比较、成本与延迟比较、块推断、逐年窗口以及"至少 12 次独立形成干预"的门槛（候选与 control 目标不同的形成日个数）；`reverse` 方向只给反向比较。FSTA 把真 Base 放在 `control`。趋势的事实：
+- 候选在每个整年 cohort 上形成 13 次，2026 年只有 9 次，因此在 `cash_start_2026` 上无论选哪个对照都过不了 12 次门槛。
+- 候选对 `direct_parent`（经济上最接近的对照）的干预：PATH-JACKKNIFE 每年 1–3 次，COLOSS-BUDGET-REPAIR1 每年 7–9 次；对其余对照在整年 cohort 上多为 12–13 次，个别为 10–11 次。
+- `continuous` 与 `cash_start_2020` 上全部 TREND61 候选都是记录的缺口，没有候选账户。
+- 真 Base 是有状态的原生账户，没有目标表，按现行公式算不出对它的干预。
+- 现行 v93 期间路线（`PeriodTrend`）按列表位置填槽：第一个对照放 `control`，第二个放 `reverse`，并声明不主张经济含义；对 CLOSE-VWAP 即 `control`＝cash、`reverse`＝no_trend。
+明细见工程根下 `interventions-targets-only.json`。

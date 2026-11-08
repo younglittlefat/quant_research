@@ -27,7 +27,7 @@ from quant_research_signals import model
 
 
 LANE = 'trend_following'
-SCHEMA = 'signal_trend_provider_v1'
+SCHEMA = 'signal_trend_provider_v2'
 INPUTS = ('admission', 'runtime', 'quotes', 'events', 'calendar', 'event_proofs')
 VARIANTS = {'normal': (1., 1), 'cost': (2., 1), 'delay': (1., 2)}
 BASE_TABLES = ('corporate_actions', 'daily_account', 'daily_equity', 'decisions', 'execution_contract',
@@ -98,38 +98,61 @@ def _validated(specs, view):
         adapter.verify_code(spec.code_files, spec.mechanism)
 
 
-def freeze(specs, view, *, scope, destination, source_refs, base_accounts, source_release=None,
-           execution_admission_ref=None):
-    """Freeze one trial's roles before generating any target or return.
+def _body(spec):
+    body = asdict(spec)
+    for key in ('mechanism', 'preparation'):
+        fn = getattr(spec, key)
+        body[key] = fn.__module__+'.'+fn.__qualname__ if fn else None
+    return body
 
-    specs maps the candidate and every control to a single-arm SignalSpec on one admitted
-    trend view; base_accounts maps normal/cost/delay to the admitted saved Base tables.
+
+def freeze(cohorts, *, scope, destination, source_refs, source_release=None, execution_admission_ref=None):
+    """Freeze one trial's roles on every cohort before generating any target or return.
+
+    ``cohorts`` maps each cohort name to its admitted trend ``view``, its ``specs`` (the
+    candidate and every control, each a single-arm SignalSpec on that view) and its
+    ``base_accounts`` (normal/cost/delay -> the admitted saved Base tables). Every cohort
+    has the same roles and code; windows are distinct, so a request's window selects one.
     Returns a frozen provider per role, plus 'base' for the stateful native Base.
     """
-    specs = dict(specs)
     _scope(scope)
-    require(specs and len(specs) <= scope['max_definitions'] and 'candidate' in specs and 'base' not in specs,
-            'trend roles need one candidate and no reserved Base name')
-    require(set(view.references) == set(INPUTS), 'trend input declaration differs')
+    require(cohorts, 'trend provider needs at least one cohort')
+    roles = None
+    windows, code_files = [], None
+    for name, cohort in cohorts.items():
+        specs, view, base_accounts = dict(cohort['specs']), cohort['view'], cohort['base_accounts']
+        require(specs and len(specs) <= scope['max_definitions'] and 'candidate' in specs and 'base' not in specs,
+                'trend roles need one candidate and no reserved Base name', cohort=name)
+        require(roles is None or set(specs) == roles, 'every cohort freezes the same trend roles', cohort=name)
+        roles = set(specs)
+        require(set(view.references) == set(INPUTS), 'trend input declaration differs', cohort=name)
+        for ref in view.references.values():
+            verify_ref(ref, Path.cwd())
+        _validated(specs, view)
+        first = next(iter(specs.values()))
+        require(code_files is None or first.code_files == code_files, 'cohorts differ in signal code', cohort=name)
+        code_files = first.code_files
+        require(all(spec.preparation_parameters.get('initial_cash') == scope['initial_cash'] for spec in specs.values()),
+                'trend role capital differs from the frozen scope', cohort=name)
+        windows.append(first.preparation_parameters['window'])
+        require(set(base_accounts) == set(VARIANTS) and all(set(tables) == set(BASE_TABLES)
+                                                             for tables in base_accounts.values()),
+                'native Base needs every admitted table of every execution variant', cohort=name)
+        for tables in base_accounts.values():
+            for ref in tables.values():
+                require(verify_ref(ref, Path.cwd()).stat().st_size == ref.get('bytes'),
+                        'Base table bytes missing or changed', cohort=name)
+    require(len({json.dumps(w, sort_keys=True) for w in windows}) == len(windows), 'cohort windows must be distinct')
     require(source_refs, 'source admission evidence is required')
-    for ref in [*source_refs, *view.references.values()]:
+    for ref in source_refs:
         verify_ref(ref, Path.cwd())
-    _validated(specs, view)
-    require(all(spec.preparation_parameters.get('initial_cash') == scope['initial_cash'] for spec in specs.values()),
-            'trend role capital differs from the frozen scope')
-    require(set(base_accounts) == set(VARIANTS) and all(set(tables) == set(BASE_TABLES)
-                                                         for tables in base_accounts.values()),
-            'native Base needs every admitted table of every execution variant')
-    base_refs = [ref for tables in base_accounts.values() for ref in tables.values()]
-    for ref in base_refs:
-        require(verify_ref(ref, Path.cwd()).stat().st_size == ref.get('bytes'), 'Base table bytes missing or changed')
     if execution_admission_ref is not None:
         verify_ref(execution_admission_ref, Path.cwd())
     destination = Path(destination).resolve()
     require(not destination.exists(), 'frozen provider destination already exists')
     destination.mkdir(parents=True)
     mappings = {}
-    for name, digest in next(iter(specs.values())).code_files.items():
+    for name, digest in code_files.items():
         if not name.startswith(('quant_research_signals', 'quant_research_signal_runtime')):
             continue  # Shared financial modules remain under the runtime identity.
         source = Path(sys.modules[name].__file__)
@@ -141,16 +164,14 @@ def freeze(specs, view, *, scope, destination, source_refs, base_accounts, sourc
         mappings[name] = reference(target)
     entry = destination/'provider.py'
     shutil.copyfile(__file__, entry)
-    roles = {}
-    for role, spec in specs.items():
-        body = asdict(spec)
-        for key in ('mechanism', 'preparation'):
-            fn = getattr(spec, key)
-            body[key] = fn.__module__+'.'+fn.__qualname__ if fn else None
-        roles[role] = body
-    packet = {'schema': SCHEMA, 'scope': scope, 'roles': roles, 'references': view.references,
-              'formats': view.values['_input_formats'], 'limitations': list(view.limitations),
-              'source_refs': source_refs, 'base_accounts': base_accounts,
+    frozen = {}
+    for name, cohort in cohorts.items():
+        view, specs = cohort['view'], cohort['specs']
+        frozen[name] = {'window': next(iter(specs.values())).preparation_parameters['window'],
+                        'references': view.references, 'formats': view.values['_input_formats'],
+                        'limitations': list(view.limitations), 'roles': {role: _body(spec) for role, spec in specs.items()},
+                        'base_accounts': cohort['base_accounts']}
+    packet = {'schema': SCHEMA, 'scope': scope, 'cohorts': frozen, 'source_refs': source_refs,
               'engine': {'module': trend_account.__name__, 'sha256': file_hash(trend_account.__file__)},
               'runtime': runtime_identity(), 'environment': environment_identity()}
     if source_release is not None:
@@ -159,14 +180,25 @@ def freeze(specs, view, *, scope, destination, source_refs, base_accounts, sourc
         packet['execution_admission_ref'] = execution_admission_ref
     path = destination/'packet.json'
     path.write_text(json.dumps(packet, ensure_ascii=False, indent=2, allow_nan=False)+'\n', encoding='utf8')
-    dependencies = [*mappings.values(), reference(path), *view.references.values(), *source_refs]
-    if execution_admission_ref is not None:
-        dependencies.append(execution_admission_ref)
+
+    def unique(refs):
+        seen, out = set(), []
+        for ref in refs:
+            key = (ref['path'], ref['sha256'])
+            if key not in seen:
+                seen.add(key)
+                out.append(ref)
+        return out
+    inputs = [ref for cohort in frozen.values() for ref in cohort['references'].values()]
+    dependencies = unique([*mappings.values(), reference(path), *inputs, *source_refs,
+                           *([execution_admission_ref] if execution_admission_ref is not None else [])])
+    base_refs = unique([ref for cohort in frozen.values() for tables in cohort['base_accounts'].values()
+                        for ref in tables.values()])
     # Only the native Base reads the saved Base tables; weights roles do not depend on them.
     return {role: {'entrypoint': reference(entry), 'function': 'prepare', 'dependency_mode': 'frozen',
                    'dependency_modules': mappings, 'dependencies': dependencies+(base_refs if role == 'base' else []),
                    'config': {'packet_ref': reference(path), 'role': role}}
-            for role in [*roles, 'base']}
+            for role in [*sorted(roles, key=lambda r: (r != 'candidate', r)), 'base']}
 
 
 def _verify_research(packet, request):
@@ -180,13 +212,14 @@ def _verify_research(packet, request):
             'formal Base is not bound to this frozen trend provider; legacy tools cannot execute')
     require(packet.get('execution_admission_ref'), 'the src trend engine lacks an execution admission')
     admission = _read(packet['execution_admission_ref'], request['workspace'])
+    gates = {cohort['references']['admission']['sha256'] for cohort in packet['cohorts'].values()}
     require(admission.get('status') == 'passed' and admission.get('engine') == packet['engine']
-            and admission.get('source_gate_sha256') == packet['references']['admission']['sha256'],
-            'execution admission does not cover this engine and source gate')
+            and gates <= set(admission.get('source_gates', ())),
+            'execution admission does not cover this engine and every cohort source gate')
     require(packet.get('source_release'), 'committed execution source release required')
     from quant_research_signal_runtime.release import verify_release, runtime_paths
     frozen_sources = {'src/quant_research_signal_runtime/trend_provider.py': __file__}
-    for name in next(iter(packet['roles'].values()))['code_files']:
+    for name in next(iter(next(iter(packet['cohorts'].values()))['roles'].values()))['code_files']:
         if name.startswith(('quant_research_signals', 'quant_research_signal_runtime')):
             module = sys.modules[name]
             relative = 'src/'+name.replace('.', '/')
@@ -208,8 +241,10 @@ class SignalTrend:
     is_fire = False
     computation_dependencies = ()
 
-    def __init__(self, packet, view, config, workspace):
+    def __init__(self, packet, cohort, view, config, workspace):
         self.workspace = workspace
+        self.cohort = cohort
+        frozen = packet['cohorts'][cohort]
         self.config = dict(config)
         self.initial_cash = packet['scope']['initial_cash']
         values = view.values
@@ -219,8 +254,8 @@ class SignalTrend:
         require(gate.get('initial_cash') == self.initial_cash, 'capital differs from the execution admission')
         self.sources = {name: ref['sha256'] for name, ref in runtime['sources'].items()}
         self.sources['native_runtime'] = gate['runtime_ref']['sha256']
-        self.source_gate = packet['references']['admission']['sha256']
-        roles = packet['roles']
+        self.source_gate = frozen['references']['admission']['sha256']
+        roles = frozen['roles']
         scope = next(iter(roles.values()))['preparation_parameters']
         require(all(body['preparation_parameters']['assets'] == scope['assets'] and
                     body['preparation_parameters']['window'] == scope['window'] for body in roles.values()),
@@ -241,7 +276,7 @@ class SignalTrend:
         self.session = {'calendar': pd.DataFrame({'trade_date': self.sessions}),
             'quotes': self.sources['quotes'], 'events': self.sources['events'],
             'initial_positions': {}, 'initial_cash': self.initial_cash}
-        self.base_accounts = packet['base_accounts']
+        self.base_accounts = frozen['base_accounts']
         self.mode = 'native' if config['role'] == 'base' else 'weights'
 
     def preflight(self, targets, details):
@@ -340,8 +375,19 @@ class SignalTrend:
         return tables, audit
 
 
+def _cohort(packet, config, window):
+    """The frozen cohort a request names, else the one whose window it asks for."""
+    if config.get('cohort') is not None:
+        require(config['cohort'] in packet['cohorts'], 'cohort absent from the frozen trend provider')
+        require(packet['cohorts'][config['cohort']]['window'] == window, 'request differs from the frozen cohort window')
+        return config['cohort']
+    matches = [name for name, cohort in packet['cohorts'].items() if cohort['window'] == window]
+    require(len(matches) == 1, 'request must select one frozen cohort window')
+    return matches[0]
+
+
 def load(request):
-    """Verify the frozen graph and read the admitted trend view, with no account run."""
+    """Verify the frozen graph and read the requested cohort's admitted trend view, with no account run."""
     from quant_research_signals import aer, native, operators, pit, preparation, trend, equity, fire, sector, holdouts
     packet = _read(request['config']['packet_ref'], request['workspace'])
     require(packet.get('schema') == SCHEMA, 'unknown trend signal provider packet')
@@ -356,8 +402,10 @@ def load(request):
             'trend account engine changed after freeze')
     for ref in packet['source_refs']:
         verify_ref(ref, request['workspace'])
-    view = adapter.read_inputs(packet['references'], packet['formats'], packet['limitations'])
-    return packet, view
+    cohort = _cohort(packet, request['config'], request.get('window'))
+    frozen = packet['cohorts'][cohort]
+    view = adapter.read_inputs(frozen['references'], frozen['formats'], frozen['limitations'])
+    return packet, cohort, view
 
 
 def prepare(request):
@@ -366,9 +414,10 @@ def prepare(request):
     config = dict(request['config'])
     role = config.get('role')
     require(config.get('packet_ref') and role, 'provider needs a frozen packet and a role')
-    packet, view = load(request)
-    require(role == 'base' or role in packet['roles'], 'role absent from the frozen trend provider')
-    account = SignalTrend(packet, view, config, request['workspace'])
+    packet, cohort, view = load(request)
+    frozen = packet['cohorts'][cohort]
+    require(role == 'base' or role in frozen['roles'], 'role absent from the frozen trend provider')
+    account = SignalTrend(packet, cohort, view, config, request['workspace'])
     require(request.get('window') == {'start': str(account.sessions[0].date()), 'end': str(account.sessions[-1].date())},
             'request differs from the frozen admitted window')
     require(list(request['constraints']['assets']) == account.assets, 'request leaves the frozen asset scope')
@@ -379,10 +428,10 @@ def prepare(request):
         details = {'decisions': account.sessions[:-1], 'decision_mode': mode,
                    'receipt': pd.DataFrame({'formation_date': account.sessions, 'decision_mode': mode,
                        'policy_config_sha256': canonical_hash(config),
-                       'source_gate_sha256': packet['references']['admission']['sha256']})}
+                       'source_gate_sha256': frozen['references']['admission']['sha256']})}
         identity = None
     else:
-        spec = specification(packet['roles'][role])
+        spec = specification(frozen['roles'][role])
         # compute and evaluate prepare every role in the same worker process (EP-2).
         bundle = adapter.build_signal_once(spec, view)
         targets, details = adapter.legacy_output(bundle, spec.roles[0])
