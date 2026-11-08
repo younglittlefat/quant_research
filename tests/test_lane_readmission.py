@@ -211,3 +211,36 @@ def test_a_second_replay_needs_the_earlier_refreeze_of_the_same_plan(tmp_path, m
     monkeypatch.setattr(workflow, 'refreeze_batch_provider', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('refreeze reached')))
     with pytest.raises(RuntimeError, match='refreeze reached'):
         readmission._replay(None, {**spec, 'previous_readmission': earlier}, mandate, tmp_path/'out', tmp_path)
+
+
+def test_a_second_rerun_starts_from_the_earlier_readmissions_representative(tmp_path, monkeypatch):
+    from quant_research import runner
+    from quant_research.continuity import execution, representative, session
+    from quant_research.core.experiment import canonical_hash
+    rerun = {'computation_files': {'core/share_exchange_audit.py': 'v63', 'lanes/fire.py': 'same'}, 'targets': 't'}
+    spec, mandate, old, expected = _rerun_files(tmp_path, account_identity=rerun)
+    with pytest.raises(EvidenceError, match='another account'):  # without its earlier re-admission
+        readmission._rerun(None, spec, mandate, old, [], tmp_path, tmp_path)
+
+    def put(name, value):
+        (tmp_path/name).write_text(json.dumps(value), encoding='utf-8')
+        return readmission._ref(tmp_path/name)
+    earlier = {'spec_ref': put('earlier-spec.json', {'method': 'rerun', 'lane': LANE, 'preparation_ref': spec['preparation_ref']}),
+               'result_ref': put('earlier-result.json', {'status': 'readmitted', 'lane': LANE,
+                                                        'representative_ref': spec['representative_ref']})}
+    stale = {**earlier, 'result_ref': put('stale-result.json', {'status': 'readmitted', 'lane': LANE,
+                                                               'representative_ref': spec['preparation_ref']})}
+    with pytest.raises(EvidenceError, match='does not lead to this representative'):
+        readmission._rerun(None, {**spec, 'lane': LANE, 'previous_readmission': stale}, mandate, old, [], tmp_path, tmp_path)
+    replayed = {**rerun, 'computation_files': {**rerun['computation_files'], 'markets/cash_account.py': 'new'}}
+
+    class Adapter:
+        keys = ['k']
+    monkeypatch.setattr(execution, 'prepare', lambda *a, **k: {'adapter': Adapter(), 'targets': 'T', 'details': {}, 'sessions': []})
+    monkeypatch.setattr(runner, 'account_identity', lambda *a, **k: replayed)
+    monkeypatch.setattr(representative, 'validate_delivery', lambda prepare, **kwargs: (prepare(), {'path': 'r'})[1])
+    monkeypatch.setattr(session, 'validate_representative', lambda ref, workspace: {
+        'account_refs': [{'cache_origin': 'computed', 'account_id': canonical_hash(replayed)}]})
+    steps = readmission._rerun(type('L', (), {'store': None})(), {**spec, 'lane': LANE, 'previous_readmission': earlier},
+                               mandate, old, ['markets/cash_account.py'], tmp_path, tmp_path)
+    assert steps['changed_computation_files'] == ['markets/cash_account.py']

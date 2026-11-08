@@ -321,14 +321,22 @@ def _rerun(ledger, spec, mandate, old, delta, output, workspace):
             'saved representative request differs from the active version')
     prep = read_json(verify_ref(spec['preparation_ref'], workspace))
     provider = read_json(verify_ref(prep['provider_ref'], workspace))
-    require(provider == mandate['benchmarks'][mandate['target']], 'the saved preparation holds another Base provider')
     expected = read_json(verify_ref(prep['identity_ref'], workspace))
     previous = read_json(verify_ref(spec['representative_ref'], workspace))
     require(len(previous.get('account_refs', [])) == 1, 'previous representative must hold exactly one account')
     account = previous['account_refs'][0]
-    require(account['identity'] == expected and account['account_id'] == prep['account_id'] == canonical_hash(expected),
-            'the previous representative holds another account')
-    economic = expected['computation_files']
+    if spec.get('previous_readmission') is None:
+        require(provider == mandate['benchmarks'][mandate['target']], 'the saved preparation holds another Base provider')
+        require(account['identity'] == expected and account['account_id'] == prep['account_id'] == canonical_hash(expected),
+                'the previous representative holds another account')
+    else:
+        # The active representative came from an earlier re-admission of this lane from this same
+        # preparation (cached, or a rerun whose identity already names its changed code).
+        _require_earlier_readmission(spec, ('cached', 'rerun'), 'preparation_ref', workspace)
+        require(account['account_id'] == canonical_hash(account['identity']) and
+                _without_code(account['identity']) == _without_code(expected),
+                'the previous representative holds another account')
+    economic = account['identity']['computation_files']
     updated = _prepared_request(spec, deepcopy(request))
     write_json(output/'current-runtime-request.json', updated)
     formed = {}
@@ -350,7 +358,7 @@ def _rerun(ledger, spec, mandate, old, delta, output, workspace):
                                                       cost=1.0, delay=1, withdrawal=False))
         moved = sorted(k for k in set(identity['computation_files']) | set(economic)
                        if identity['computation_files'].get(k) != economic.get(k))
-        require(_without_code(identity) == _without_code(expected) and set(moved) <= set(delta),
+        require(_without_code(identity) == _without_code(account['identity']) and set(moved) <= set(delta),
                 'the replayed account differs from the saved one beyond changed code', moved=moved)
         formed.update(account_id=canonical_hash(identity), changed_computation_files=moved)
         return result
@@ -368,6 +376,21 @@ def _rerun(ledger, spec, mandate, old, delta, output, workspace):
             'original_full_NI': account['account_id'], 'replayed_account': replayed['account_id'],
             'changed_computation_files': formed['changed_computation_files'], 'tables_exact': True,
             'financial_replays': 1}
+
+
+def _require_earlier_readmission(spec, methods, input_name, workspace):
+    """The earlier re-admission named by the spec: same lane and input, revised, and it registered
+    the representative this spec starts from. Returns its spec and result."""
+    previous = spec.get('previous_readmission')
+    require(previous is not None, 'the spec names no earlier re-admission')
+    earlier = read_json(verify_ref(previous['spec_ref'], workspace))
+    result = read_json(verify_ref(previous['result_ref'], workspace))
+    require(earlier.get('method') in methods and earlier.get('lane') == spec.get('lane') and
+            earlier[input_name]['sha256'] == spec[input_name]['sha256'] and
+            result.get('status') == 'readmitted' and result.get('lane') == spec.get('lane') and
+            ('representative_ref' not in spec or result['representative_ref']['sha256'] == spec['representative_ref']['sha256']),
+            'the named earlier re-admission does not lead to this representative')
+    return earlier, result
 
 
 def _require_earlier_refreeze(spec, active_provider, workspace):
