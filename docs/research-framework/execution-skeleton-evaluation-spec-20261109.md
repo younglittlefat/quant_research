@@ -1,6 +1,6 @@
 # 共用执行骨架与各 lane 评价规格：设计（2026-11-09）
 
-状态：设计稿。方向由用户 2026-11-09 选定；除第 5 节第 1 步外均未实施。第 3 步起会改变全局身份，须用户另行授权并重新准入。上游：[总需求](../research-signal-and-cohort-execution-requirements.md)、[执行层规格](../cohort-execution-layer.md)、[趋势试点记录](trend-pilot-20261108.md) §11–§14。
+状态：方向由用户 2026-11-09 选定；用户 2026-11-10 授权开始实施。第 5 节第 1 步与第 3a 步已完成（第 7 节），其余未实施。第 3 步起改变全局身份，各 lane 须在第 3 步做完后一次重新准入。上游：[总需求](../research-signal-and-cohort-execution-requirements.md)、[执行层规格](../cohort-execution-layer.md)、[趋势试点记录](trend-pilot-20261108.md) §11–§14。
 
 ## 1 决定
 
@@ -101,3 +101,48 @@ campaign 已经能由 adapter 注入角色。没注入的是门槛、比较和�
 - 改动面覆盖四条 lane 正在用的路径。所以先做 3a 的纯抽取，结果逐字节相等后再动骨架；每一步单独回归，不合并验收。
 - 计时与回归运行期间不改 src（runtime 身份）。
 - 趋势的机器时间取决于它声明的角色集合：保留"对照全部对照"时，每个 cohort 仍约 20–25 秒（估算）。这是语义选择的成本，骨架省不掉。
+
+## 7 实施记录
+
+### 7.1 第 3a 步：抽出评价函数（f2d0b3a2e，2026-11-10）
+
+**改动。**
+- 两段评价原样移入 `quant_research.core.evaluation`：
+  - `target_interventions` 与 `campaign_gate_v1`：12 次门槛；
+  - `campaign_v1`：control、cost、delay、reverse 比较，块推断，逐年窗口，资格记录，真 Base 比较，FIRE 家庭结果；
+  - `benchmark_trial_v1`：mandate 基准判定、对照比较、资格 provider、确认交接、推断与状态。资格 provider 和交接核验以函数注入，评价函数本身不做 IO。
+- `runner._run_campaign` 与 `continuity.execution.evaluate` 改为调用它们；`runner.daily` 保留为 `daily_returns` 的别名。
+- 账户身份涉及的文件（各 adapter 的 `computation_dependencies`）都没有改，账户地址不变，保存的账户照常复用。运行时身份变了，所以各 lane 须在第 3 步做完后重新准入。在那之前，各 lane 不能用新代码开研究。
+
+**oracle。** `tests/engineering/evaluator_oracle.py` 逐字保存 782981d73 的原内联代码，外层只包装自由变量。新函数必须与它逐字段相等。
+
+**验收（全部 exact）。**
+
+| 检查 | 范围 | 结果 |
+| --- | --- | --- |
+| 单元差分（`tests/test_evaluators.py`） | 合成账户 36 例：覆盖描述性与非描述性协议、块不足、单日年度切片、历史缺席、未激活规则、状态型输入、真 Base、FIRE，以及门槛的宽表、长表与报错；普通试验覆盖探索与确认、研究与工程、有无资格 provider、交接、样本不足 | 36/36 |
+| 真实数据重算（`tests/engineering/evaluator_replay.py`） | 从保存账户按 SHA 读回，原代码与新函数各算一遍，再对照保存文件：FSTA 第 11 轮 40 个；期间覆盖工作根中 AER 242、FIRE 210、EMN 11、FSTA 65 个 | 568/568 新＝原＝保存 |
+| 同上，普通试验 | TREND61 的 5 个试验：状态、判定、比较、推断、资格 | 5/5 新＝原＝保存 |
+| 端到端 FSTA（`execution_b3.py`） | W8（FSTA11-02 × 8 cohort）走 `run_campaign` | 120/120 账户与生产 exact；8/8 cohort 的评价字段与生产 `result.json` exact；186.6 秒 |
+| 端到端趋势（`trend_pilot.py run/compare`） | TREND61 单窗口走 compute/evaluate，5 个试验 | 108/108 账户；评价的状态、判定、比较、推断与资格判定 exact |
+| 已有测试 | 与 campaign、试验评价相关的 43 个测试文件 | 除 5 项外全部通过。这 5 项在改动前的代码上同样失败：测试把输出写到本机临时目录，而代码要求 NAS UNC 路径，与本改动无关 |
+
+**范围与遗留。**
+- 工作根里 19 个趋势结果都是早先 QA 留下的测试夹具。其中 2 个是故意损坏账户的夹具，读不出账户，记为错误；其余 17 个 exact。
+- 真实数据里没有历史缺席、未激活规则或状态型输入的结果，这三个分支只由合成差分覆盖。
+- 发现一个工程脚手架问题（与本改动无关）。W8 的冻结生产请求引用了两个已清理工作树中的本地文件（81 个引用中 26 个）：
+  - 父进程在离线范围之外准备，能从 CAS 恢复这些文件；
+  - `run_campaign` 在离线范围内自动启动的账户 worker 不能恢复，报 "offline evidence is missing"。
+  - 所以 `execution_b3.py run` 的默认单进程方式在 EP-8（bed13ceeb）之后已无法运行，本次 W8 改用 `--account-workers 2`：worker 在进入离线范围前启动。
+  - 失败的两次运行（`W8-3a-serial`、`W8-3a-serial-r2`）保留在工程根。
+  - 第 3b 步改骨架时一并修正：自动 worker 要么继承父进程的离线证据映射，要么在离线范围前启动。
+
+**证据。** 工程根 `\\FNOS\backtesting_archive\quant_research\tests\execution-skeleton-20261110` 含 provider、协议、W8 两次失败与一次成功的运行、TREND61 单窗口、重算报告、测试日志与批次脚本。已用 `closeout archive-readback` 归档：2,906 个文件、333 MB，回读到 `D:\cleanup\execution-skeleton-20261110-readback`。回执为 `\\FNOS\backtesting_archive\quant_research\tests\execution-skeleton-20261110-archive.json`（SHA 2e920a04…）。
+
+**下一步（第 3b 步）。** 骨架：
+- `run_batch` 泛化为与 lane 无关；
+- 分目标、门槛、账户、评价四个阶段；
+- 评价规格进入计划与身份，默认规格逐字节复现现行 campaign；
+- 修正上面的自动 worker 离线问题。
+
+做完后与第 3c 步的提速一起，按第 3d 步做四条 lane 回归，再做一次重新准入。
