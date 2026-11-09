@@ -24,6 +24,12 @@ the tools bridge with the tools engine on the same cohort admission:
     accounts-period --trial T --providers P --output FILE [--cohort C]
                                            every prepared role x variant: new provider (src engine) against
                                            the tools bridge on the saved target; native Base tables and audit
+    golden-period   --output DIR           once, on the phase 1 code: every distinct provider x cohort x variant
+                                           account (proven equal to the tools bridge) saved with SHA, plus the
+                                           Base's src audits; the oracle for later regressions (section 13)
+    check-period    --trial T --providers P --golden DIR --output FILE
+                                           one pass, no tools oracle: targets as targets-period, then every
+                                           account's tables and audit against the golden accounts
 
 No ledger, no central write, no production cache, no research task. A run holds the machine
 timing mutex of execution_b3 and pins itself to performance cores (EP-1).
@@ -301,6 +307,74 @@ def _new_role(provider, request):
     return prepared
 
 
+def _role_targets(provider, request, record):
+    """Prepare one role once; its row against the saved period record. Returns (prepared or None, row)."""
+    try:
+        new, error = _new_role(provider, request), None
+    except Exception as exc:  # recorded either way; a prepared record never accepts one
+        new, error = None, exc
+    if record['status'] != 'prepared':
+        # The saved gap is the original's EvidenceError text "<layer>: <reason>; <context>". The signal
+        # kernel raises SignalError(<reason>); the same reason with no context is the same refusal, and
+        # the differing exception class is recorded, not hidden.
+        layer, rest = record['error'].split(': ', 1)
+        reason, context = rest.rsplit('; ', 1)
+        reason_new = getattr(error, 'reason', str(error)) if error is not None else None
+        row = {'saved': record['status'], 'saved_error': record['error'], 'saved_error_type': record['error_type'],
+               'error_type': type(error).__name__ if error else None, 'error': str(error) if error else None,
+               'same_reason': reason_new == reason and context == '{}' and not getattr(error, 'context', None),
+               'same_exception_class': error is not None and type(error).__name__ == record['error_type']}
+        row['exact'] = error is not None and row['same_reason']
+        return None, row
+    if error is not None:
+        return None, {'saved': 'prepared', 'error_type': type(error).__name__, 'error': str(error), 'exact': False}
+    targets, details = new['targets'], new['details']
+    saved_targets = pd.read_parquet(verify_ref(record['target_ref'], REPO))
+    saved_receipt = pd.read_parquet(verify_ref(record['receipt_ref'], REPO))
+    saved_details = read_json(verify_ref(record['details_ref'], REPO))
+    rest = {key: value for key, value in details.items()
+            if key not in ('receipt', 'decisions') and not isinstance(value, pd.DataFrame)}
+    stored = json.loads(json.dumps(json_value({**rest, 'decisions': list(details['decisions'])}), allow_nan=False))
+    # The generator wrote any formation trace beside the target, but the catalog record references no
+    # trace, PeriodTrend never reads one, and the folders were cleaned: it is outside the period oracle
+    # (frozen criterion 1). Trace equality stays covered by the single-window check against the live
+    # original provider.
+    has_trace = isinstance(details.get('formation_trace'), pd.DataFrame)
+    row = {'saved': 'prepared',
+           'targets': _frames_equal(_parquet_form(targets.rename_axis('formation_date').reset_index()), saved_targets),
+           'receipt': _frames_equal(_parquet_form(details['receipt']), saved_receipt),
+           'decisions': stored['decisions'] == saved_details['decisions'],
+           'decision_mode': stored.get('decision_mode') == saved_details.get('decision_mode'),
+           'implementation': stored.get('implementation') == saved_details.get('implementation'),
+           'details': stored == saved_details,
+           'trace': 'not in the period oracle (no saved reference)', 'new_trace': has_trace,
+           'implementation_declared': 'implementation' in saved_details}
+    row['exact'] = all(row[key] is True for key in ('targets', 'receipt', 'decisions', 'decision_mode',
+                                                    'implementation', 'details'))
+    return new, row
+
+
+def _base_targets_row(base, native):
+    """The native Base plans nothing: empty targets on the cohort sessions, one decision per session but the last."""
+    keep = [column for column in native['details']['receipt'].columns if column != 'policy_config_sha256']
+    row = {'targets': _frames_equal(base['targets'], native['targets']),
+           'decisions': bool(pd.DatetimeIndex(base['details']['decisions']).equals(native['details']['decisions'])),
+           'decision_mode': base['details']['decision_mode'] == native['details']['decision_mode'],
+           'receipt': _frames_equal(base['details']['receipt'][keep], native['details']['receipt'][keep]),
+           'receipt_note': 'policy_config_sha256 names each provider configuration'}
+    row['exact'] = all(row[key] is True for key in ('targets', 'decisions', 'decision_mode', 'receipt'))
+    return row
+
+
+def _target_counts(result):
+    roles = [row for rows in result.values() for role, row in rows.items() if role != 'base']
+    return {'prepared_exact': sum(row['exact'] for row in roles if row['saved'] == 'prepared'),
+            'prepared': sum(row['saved'] == 'prepared' for row in roles),
+            'gaps_refused_same': sum(row['exact'] for row in roles if row['saved'] != 'prepared'),
+            'gaps': sum(row['saved'] != 'prepared' for row in roles),
+            'base_exact': sum(rows['base']['exact'] for rows in result.values()), 'cohorts': len(result)}
+
+
 def targets_period(trial, providers_path, output):
     """Phase 1 criterion 1: every role on every cohort against the saved period target, field by field.
 
@@ -319,71 +393,11 @@ def targets_period(trial, providers_path, output):
         cohort_request = period_request(request, cohort, gate)
         rows = {}
         for role, pid in item['providers'].items():
-            record = cohort['providers'][pid]
-            try:
-                new, error = _new_role(providers[role], cohort_request), None
-            except Exception as exc:  # recorded either way; a prepared record never accepts one
-                new, error = None, exc
-            if record['status'] != 'prepared':
-                # The saved gap is the original's EvidenceError text "<layer>: <reason>; <context>". The signal
-                # kernel raises SignalError(<reason>); the same reason with no context is the same refusal, and
-                # the differing exception class is recorded, not hidden.
-                layer, rest = record['error'].split(': ', 1)
-                reason, context = rest.rsplit('; ', 1)
-                reason_new = getattr(error, 'reason', str(error)) if error is not None else None
-                row = {'saved': record['status'], 'saved_error': record['error'], 'saved_error_type': record['error_type'],
-                       'error_type': type(error).__name__ if error else None, 'error': str(error) if error else None,
-                       'same_reason': reason_new == reason and context == '{}' and not getattr(error, 'context', None),
-                       'same_exception_class': error is not None and type(error).__name__ == record['error_type']}
-                row['exact'] = error is not None and row['same_reason']
-                rows[role] = row
-                continue
-            if error is not None:
-                rows[role] = {'saved': 'prepared', 'error_type': type(error).__name__, 'error': str(error), 'exact': False}
-                continue
-            targets, details = new['targets'], new['details']
-            saved_targets = pd.read_parquet(verify_ref(record['target_ref'], REPO))
-            saved_receipt = pd.read_parquet(verify_ref(record['receipt_ref'], REPO))
-            saved_details = read_json(verify_ref(record['details_ref'], REPO))
-            rest = {key: value for key, value in details.items()
-                    if key not in ('receipt', 'decisions') and not isinstance(value, pd.DataFrame)}
-            stored = json.loads(json.dumps(json_value({**rest, 'decisions': list(details['decisions'])}), allow_nan=False))
-            # The generator wrote any formation trace beside the target, but the catalog record references no
-            # trace, PeriodTrend never reads one, and the folders were cleaned: it is outside the period oracle
-            # (frozen criterion 1). Trace equality stays covered by the single-window check against the live
-            # original provider.
-            has_trace = isinstance(details.get('formation_trace'), pd.DataFrame)
-            row = {'saved': 'prepared',
-                   'targets': _frames_equal(_parquet_form(targets.rename_axis('formation_date').reset_index()), saved_targets),
-                   'receipt': _frames_equal(_parquet_form(details['receipt']), saved_receipt),
-                   'decisions': stored['decisions'] == saved_details['decisions'],
-                   'decision_mode': stored.get('decision_mode') == saved_details.get('decision_mode'),
-                   'implementation': stored.get('implementation') == saved_details.get('implementation'),
-                   'details': stored == saved_details,
-                   'trace': 'not in the period oracle (no saved reference)', 'new_trace': has_trace,
-                   'implementation_declared': 'implementation' in saved_details}
-            row['exact'] = all(row[key] is True for key in ('targets', 'receipt', 'decisions', 'decision_mode',
-                                                            'implementation', 'details'))
-            rows[role] = row
-        # The native Base plans nothing: empty targets on the cohort sessions, one decision per session but the last.
+            new, rows[role] = _role_targets(providers[role], cohort_request, cohort['providers'][pid])
         base = _new_role(providers['base'], cohort_request)
-        native = tools.assemble(_bridge_request(cohort, gate, catalog, mode='native'))
-        keep = [column for column in native['details']['receipt'].columns if column != 'policy_config_sha256']
-        row = {'targets': _frames_equal(base['targets'], native['targets']),
-               'decisions': bool(pd.DatetimeIndex(base['details']['decisions']).equals(native['details']['decisions'])),
-               'decision_mode': base['details']['decision_mode'] == native['details']['decision_mode'],
-               'receipt': _frames_equal(base['details']['receipt'][keep], native['details']['receipt'][keep]),
-               'receipt_note': 'policy_config_sha256 names each provider configuration'}
-        row['exact'] = all(row[key] is True for key in ('targets', 'decisions', 'decision_mode', 'receipt'))
-        rows['base'] = row
+        rows['base'] = _base_targets_row(base, tools.assemble(_bridge_request(cohort, gate, catalog, mode='native')))
         result[name] = rows
-    counts = {'prepared_exact': sum(row['exact'] for rows in result.values() for role, row in rows.items()
-                                    if role != 'base' and row['saved'] == 'prepared'),
-              'prepared': sum(row['saved'] == 'prepared' for rows in result.values() for role, row in rows.items() if role != 'base'),
-              'gaps_refused_same': sum(row['exact'] for rows in result.values() for role, row in rows.items()
-                                       if role != 'base' and row['saved'] != 'prepared'),
-              'gaps': sum(row['saved'] != 'prepared' for rows in result.values() for role, row in rows.items() if role != 'base'),
-              'base_exact': sum(rows['base']['exact'] for rows in result.values()), 'cohorts': len(result)}
+    counts = _target_counts(result)
     summary = {'schema': 'trend_pilot_period_targets_v1', 'trial': trial, 'catalog_ref': CATALOG, 'cohorts': result,
                'counts': counts, 'exact': all(row['exact'] for rows in result.values() for row in rows.values()),
                'seconds': time.perf_counter()-started, 'code': {'runtime_sha256': canonical_hash(runtime_identity())},
@@ -491,6 +505,131 @@ def accounts_period(trial, providers_path, output, only=None):
                                            for key, row in rows.items() if not row['exact']}}
 
 
+TRIALS = ('TREND61-CLOSE-VWAP', 'TREND61-COLOSS-BUDGET-REPAIR1', 'TREND61-GAP-RISK', 'TREND61-LIQUIDITY-RECOVERY',
+          'TREND61-PATH-JACKKNIFE')
+PHASE1 = {'commit': '9df1c2b72', 'archive_receipt_sha256': 'be9e786aa5184c7ebaeaa457b65c089322b3d5278e360dc2686a0d51d039189a'}
+
+
+def _jsonish(value):
+    return json.loads(json.dumps(json_value(value), sort_keys=True, allow_nan=False))
+
+
+def _golden_name(cohort, pid, variant):
+    return f'{cohort}--{pid[:32]}--{variant}'
+
+
+def golden_period(output):
+    """Phase 2's account oracle, written once with the phase 1 code (record section 13).
+
+    The phase 1 frozen packets under ROOT/period1 replay every distinct provider x cohort x variant with the
+    src engine; record section 12 proved these accounts exact against the tools bridge. Tables and audit are
+    saved through RunStore (bytes and SHA per table). Accounts carry no role name, so one copy serves every
+    trial using that provider. The Base keeps the saved catalog tables; its src audit is saved per cohort.
+    """
+    output = Path(output)
+    require(not output.exists(), 'golden root already exists')
+    catalog, _ = period_catalog()
+    pids = {pid for trial in TRIALS for pid in catalog['items'][trial]['providers'].values()}
+    require(len({pid[:32] for pid in pids}) == len(pids), 'golden account names collide')
+    store = RunStore(output)
+    accounts, base_audits, started = {}, {}, time.perf_counter()
+    for trial in TRIALS:
+        providers, request, item = read_json(ROOT/'period1'/trial/'providers.json'), archived_request(trial), catalog['items'][trial]
+        for name in PERIOD_COHORTS:
+            cohort = catalog['cohorts'][name]
+            gate = read_json(verify_ref(cohort['admission_ref'], REPO))
+            cohort_request = period_request(request, cohort, gate)
+            for role, pid in item['providers'].items():
+                if cohort['providers'][pid]['status'] != 'prepared' or f'{name}/{pid}' in accounts:
+                    continue
+                new = _new_role(providers[role], cohort_request)
+                names = {}
+                for variant, (cost, delay) in trend_provider.VARIANTS.items():
+                    tables, audit = new['adapter'].replay(new['targets'], new['details'], cost=cost, delay=delay,
+                                                          withdrawal=False, account_id=role)
+                    names[variant] = _golden_name(name, pid, variant)
+                    store.save_account(names[variant], tables, {'cohort': name, 'provider_id': pid, 'variant': variant,
+                                                                'window': cohort['window']}, audit)
+                accounts[f'{name}/{pid}'] = {'cohort': name, 'provider_id': pid, 'first_trial': trial, 'role': role,
+                                             'accounts': names}
+            if name not in base_audits:
+                base = _new_role(providers['base'], cohort_request)
+                base_audits[name] = {variant: _jsonish(base['adapter'].replay(
+                    base['targets'], base['details'], cost=cost, delay=delay, withdrawal=False, account_id='base')[1])
+                    for variant, (cost, delay) in trend_provider.VARIANTS.items()}
+    manifest = {'schema': 'trend_pilot_period_golden_v1', 'catalog_ref': CATALOG, 'phase1': PHASE1,
+                'basis': 'Phase 1 code and frozen packets; these accounts were proven exact against the tools bridge '
+                         'with the tools engine (record section 12). Same code and inputs replay identically.',
+                'providers': {trial: trend_provider.reference(ROOT/'period1'/trial/'providers.json') for trial in TRIALS},
+                'runtime_sha256': canonical_hash(runtime_identity()), 'accounts': accounts, 'base_audits': base_audits,
+                'seconds': time.perf_counter()-started, 'finished_at': datetime.now(timezone.utc).isoformat()}
+    write_json(output/'golden.json', manifest)
+    return {'accounts': len(accounts)*3, 'distinct_provider_cohorts': len(accounts), 'base_cohorts': len(base_audits),
+            'seconds': manifest['seconds'], 'golden_ref': trend_provider.reference(output/'golden.json')}
+
+
+def check_period(trial, providers_path, golden, output):
+    """Phase 1's criteria in one pass against the golden accounts, with no tools oracle (record section 13).
+
+    Every role on every cohort is prepared once: targets against the saved period record (or the same
+    refusal), then each variant's 8 tables and audit against the golden account. The Base: targets as
+    the bridge declares them, the frozen table SHAs equal to the catalog's, and the src audit to the golden.
+    """
+    request, providers = archived_request(trial), read_json(providers_path)
+    catalog, _ = period_catalog()
+    item, tools = catalog['items'][trial], _tools_bridge()
+    root = Path(golden)
+    manifest, store = read_json(root/'golden.json'), RunStore(root)
+    require(manifest['catalog_ref'] == CATALOG and manifest['phase1'] == PHASE1, 'golden accounts belong to another oracle')
+    result, accounts, seconds = {}, {}, {}
+    for name in PERIOD_COHORTS:
+        started = time.perf_counter()
+        cohort = catalog['cohorts'][name]
+        gate = read_json(verify_ref(cohort['admission_ref'], REPO))
+        cohort_request = period_request(request, cohort, gate)
+        rows, account_rows = {}, {}
+        for role, pid in item['providers'].items():
+            new, rows[role] = _role_targets(providers[role], cohort_request, cohort['providers'][pid])
+            if new is None:
+                continue
+            golden_row = manifest['accounts'][f'{name}/{pid}']
+            for variant, (cost, delay) in trend_provider.VARIANTS.items():
+                tables, audit = new['adapter'].replay(new['targets'], new['details'], cost=cost, delay=delay,
+                                                      withdrawal=False, account_id=role)
+                gold, gold_manifest = store.load_account(golden_row['accounts'][variant], required=True)
+                row = _tables_row(tables, gold)
+                row['audit'] = _jsonish(audit) == gold_manifest['audit']
+                row['exact'] = all(value is True for value in row.values())
+                account_rows[f'{role}:{variant}'] = row
+        base = _new_role(providers['base'], cohort_request)
+        rows['base'] = _base_targets_row(base, tools.assemble(_bridge_request(cohort, gate, catalog, mode='native')))
+        for variant, (cost, delay) in trend_provider.VARIANTS.items():
+            tables, audit = base['adapter'].replay(base['targets'], base['details'], cost=cost, delay=delay,
+                                                   withdrawal=False, account_id='base')
+            frozen, saved = base['adapter'].base_accounts[variant], cohort['base_accounts'][variant]
+            row = {'tables': sorted(tables) == sorted(TABLES) == sorted(frozen) == sorted(saved),
+                   'table_sha': all(frozen[table]['sha256'] == saved[table]['sha256'] for table in TABLES),
+                   'audit': _jsonish(audit) == manifest['base_audits'][name][variant],
+                   'src_audit_passed': audit.get('status') == 'passed'}
+            row['exact'] = all(value is True for value in row.values())
+            account_rows[f'base:{variant}'] = row
+        result[name], accounts[name], seconds[name] = rows, account_rows, time.perf_counter()-started
+    flat = [row for rows in accounts.values() for row in rows.values()]
+    summary = {'schema': 'trend_pilot_period_check_v1', 'trial': trial, 'catalog_ref': CATALOG,
+               'golden_ref': trend_provider.reference(root/'golden.json'), 'targets': result, 'accounts': accounts,
+               'counts': {**_target_counts(result), 'exact_accounts': sum(row['exact'] for row in flat),
+                          'total_accounts': len(flat)},
+               'exact': all(row['exact'] for rows in result.values() for row in rows.values()) and
+                        all(row['exact'] for row in flat),
+               'seconds': seconds, 'code': {'runtime_sha256': canonical_hash(runtime_identity())},
+               'finished_at': datetime.now(timezone.utc).isoformat()}
+    write_json(Path(output), summary)
+    return {'trial': trial, 'exact': summary['exact'], 'counts': summary['counts'],
+            'seconds': round(sum(seconds.values()), 1),
+            'failed': {**{f'{n}:{r}': row for n, rows in result.items() for r, row in rows.items() if not row['exact']},
+                       **{f'{n}:{k}': row for n, rows in accounts.items() for k, row in rows.items() if not row['exact']}}}
+
+
 def run(trial, arm, output, providers_path=None, processes=2, budget_gib=None):
     exclusive_timing()
     from quant_research.adapters import placement
@@ -572,13 +711,17 @@ def compare(trial, run_root):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
-    for name in ('freeze', 'targets', 'run', 'compare', 'freeze-period', 'targets-period', 'accounts-period'):
+    for name in ('freeze', 'targets', 'run', 'compare', 'freeze-period', 'targets-period', 'accounts-period',
+                 'golden-period', 'check-period'):
         command = commands.add_parser(name)
-        command.add_argument('--trial', required=True)
+        if name != 'golden-period':
+            command.add_argument('--trial', required=True)
         if name != 'compare':
             command.add_argument('--output', type=Path, required=True)
-        if name in ('targets', 'run', 'targets-period', 'accounts-period'):
+        if name in ('targets', 'run', 'targets-period', 'accounts-period', 'check-period'):
             command.add_argument('--providers', type=Path, required=name != 'run')
+        if name == 'check-period':
+            command.add_argument('--golden', type=Path, required=True, help='root written by golden-period')
         if name == 'accounts-period':
             command.add_argument('--cohort', action='append', choices=PERIOD_COHORTS,
                                  help='only these cohorts (default: all 8)')
@@ -602,6 +745,10 @@ def main(argv=None):
         result = targets_period(args.trial, args.providers, args.output)
     elif args.command == 'accounts-period':
         result = accounts_period(args.trial, args.providers, args.output, args.cohort)
+    elif args.command == 'golden-period':
+        result = golden_period(args.output)
+    elif args.command == 'check-period':
+        result = check_period(args.trial, args.providers, args.golden, args.output)
     else:
         result = compare(args.trial, args.run)
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))

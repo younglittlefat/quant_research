@@ -355,3 +355,16 @@ evaluate 中，A 用 tools 引擎逐账户重审计；B 的重审计用 src 引�
 - 可做的结构性手段（估算）：依赖按 cohort 限定并减少核验中重复的 stat 与 realpath（仍逐字节哈希；后者改动 `adapters`，动全局身份，须重新准入）；一个试验的 8 个 cohort 在同一进程与同一组 worker 内跑完，摊薄启动与模块加载；跳过已记录缺口的 cohort。预计每个 cohort 约 20–25 秒，每试验约为现在的一半。
 - 写 NAS 与回读、evaluate 的固定统计、逐次准备的 SHA 核验（R-12）是正确性保障，不能去掉，所以 8 个 cohort 合计到不了单窗口一次的 1/10。
 - 连续窗口与 2020 年在 TREND61 上候选是缺口，普通路径直接报错（本次探针同样如此），批入口必须把它们登记为缺口而不是失败。
+
+**金标准账户与单遍对照（用户 2026-11-09 决定把提速并入阶段 2；实测）。**
+- `golden-period` 用阶段 1 的代码与冻结 packet（src 未改，HEAD 37d63ecd9），把每个不同的 provider×cohort×情景只算一次：142 组、426 个账户，8 张表与审计经 RunStore 按 SHA 保存；Base 仍用目录保存的表，另存每个 cohort 的 src 审计。用时 480 秒，一次性。清单 `golden1/golden.json`（SHA 82d5bf88…）。
+- `check-period` 每个角色×cohort 只准备一次：目标对照保存的期间目标（缺口须同因拒绝），账户逐表并连同审计对照金标准，Base 核冻结表 SHA 等于目录、src 审计等于金标准；全程不跑 tools 老引擎。5 个试验全部 exact：206/206 目标、42/42 缺口、40/40 Base、738/738 账户。
+- 用时：5 个试验共 899 秒，为阶段 1 目标加账户对照 5,722 秒的 0.157；连同单窗口复现为 0.185。没有到 1/10。剩下的主要是每次准备经 NAS 核验全部 cohort 的引用（每个试验约 56 次准备，占约 65%），其次是读取金标准账表与重放。
+- 金标准的审计以 JSON 形式比较（`json_value` 规范化），比阶段 1 的字典直接相等略弱：NaN 与 None 在 JSON 中不可区分。账表比较不变，仍逐表 exact。
+- 证据：工程根 `golden1`、`check1`、`dev/period-profile1`、`dev/cohort-probe1` 已用 `closeout archive-readback` 归档，4,047 个文件、49.8 MB，回读到 `D:\cleanup\trend-pilot-20261108-golden1-readback`，回执 `\\FNOS\backtesting_archive\quant_research\tests\trend-pilot-20261108-golden1-archive.json`（SHA 42966ff0…）。
+
+**阶段 2 并入的内容（只在 `quant_research_signals`、`quant_research_signal_runtime` 与测试内，不动全局身份）。**
+1. 趋势的验收改为对照金标准账户的单遍对照：金标准由阶段 1 已证明与 tools 相等的代码生成，相等可传递，不是放宽判据。只有在需要重新建立 oracle 时才再跑 tools。
+2. 依赖按 cohort 限定：一次准备只核验该 cohort 用到的引用（Base 194 张 → 24 张，输入约 36 个 → 约 10 个），仍逐字节核验。预计单遍对照降到约 0.13，研究时每个 cohort 的准备也同样受益；改后须用单遍对照证明与金标准 exact。
+3. 批入口在同一进程内依次跑一个试验的全部 cohort；记录的缺口登记为缺口，不当作失败。
+4. 不在阶段 2 内（会动全局身份，须另行授权并重新准入）：减少核验中重复的 stat 与 realpath（`adapters`），以及需要改 `runner` 才能做的跨 cohort 复用 worker。
