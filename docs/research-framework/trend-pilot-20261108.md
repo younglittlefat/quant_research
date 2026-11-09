@@ -368,3 +368,39 @@ evaluate 中，A 用 tools 引擎逐账户重审计；B 的重审计用 src 引�
 2. 依赖按 cohort 限定：一次准备只核验该 cohort 用到的引用（Base 194 张 → 24 张，输入约 36 个 → 约 10 个），仍逐字节核验。预计单遍对照降到约 0.13，研究时每个 cohort 的准备也同样受益；改后须用单遍对照证明与金标准 exact。
 3. 批入口在同一进程内依次跑一个试验的全部 cohort；记录的缺口登记为缺口，不当作失败。
 4. 不在阶段 2 内（会动全局身份，须另行授权并重新准入）：减少核验中重复的 stat 与 realpath（`adapters`），以及需要改 `runner` 才能做的跨 cohort 复用 worker。
+
+## 14 方案 A 阶段 2：按 cohort 限定依赖；执行层方向调整（2026-11-09 至 11-10）
+
+**方向。** 用户 2026-11-09 选定：五条 lane 共用一份执行骨架，评价（角色、比较、证据门槛、资格）由各 lane 合同声明，现行 campaign 行为作为默认规格逐字节复现。这取代 §11 "只给 FSTA 与趋势"的范围。设计与待决的趋势语义见[执行骨架与评价规格](execution-skeleton-evaluation-spec-20261109.md)。
+
+§13 阶段 2 的四项相应调整：
+- 第 1、2 项在本节完成；
+- 第 3 项（批入口在同一进程跑完一个试验的全部 cohort）并入骨架；
+- 第 4 项不变。
+
+后两项都改变全局身份，不在阶段 2 内。
+
+**实现（998f538c1，只改 `quant_research_signal_runtime` 与测试）。**
+- `trend_provider.freeze` 改为返回 `{cohort: {role: provider}}`。每个 provider 在配置里写明 cohort。
+- 依赖只含：代码、packet、执行准入、该 cohort 的输入与来源证据；Base 另含该 cohort 的保存表。
+- `load` 只核验该 cohort 的来源证据；请求窗口必须等于所写 cohort 的窗口。研究用途还要求 mandate 的 Base 与请求属于同一 cohort。
+- packet schema 不变。
+- 每次准备核验的依赖：候选从 36 个降到 22 个，Base 从 194 个降到 43–46 个。逐字节核验不变（R-12）。
+- 测试 27/27，新增一项：每个 cohort 的依赖只含本 cohort 读取的引用；另一 cohort 的准入被改，只拦下它自己。
+- 工程脚手架改读按 cohort 的 provider。`golden-period` 只能在阶段 1 的代码上运行，因为它读的旧 packet 早于本改动。
+
+**验收（新代码，HEAD 998f538c1，工作树干净）。**
+- 5 个试验用新代码重新冻结，各约 30 秒，输出在 `period2`。
+- 再对金标准账户做单遍对照，输出在 `check2`，全程不跑 tools 老引擎。
+- 结果全部 exact：206/206 目标，42/42 缺口同因拒绝，40/40 Base，738/738 账户（8 张表连同审计）。
+- 用时：
+  - 对照 696 秒（各试验 129–160 秒）；
+  - 改前同一对照为 899 秒（165–204 秒），降了 23%；
+  - 为阶段 1 目标加账户对照 5,722 秒的 0.122，与 §13 预计的约 0.13 相符。
+- 剩下的时间主要是读取金标准账表、重放，以及每次准备核验 22–46 个 NAS 引用的 stat 与 realpath 往返。最后这部分须改 `adapters`，会动全局身份，属骨架那一批。
+- 证据：工程根 `period2`（含批次脚本与日志）和 `check2` 已用 `closeout archive-readback` 归档。共 102 个文件、8.5 MB，逐个核对 bytes 与 SHA，回读到 `D:\cleanup\trend-pilot-20261108-period2-readback`。回执为 `\FNOS\backtesting_archive\quant_research\tests\trend-pilot-20261108-period2-archive.json`（SHA 1a67f883…）。
+
+**待用户决定与授权。**
+- 趋势评价规格：评价函数、角色集合，以及真 Base 用 Source85 路由链还是保存的原生表。
+- 证据门槛规则：计数对象、实质差异、合并层级、阈值。
+- 骨架实施：会动全局身份，须另行授权，并与 SMB 往返减少、跨 cohort 复用 worker 一起做一次重新准入。

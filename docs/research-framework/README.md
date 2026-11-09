@@ -4,6 +4,8 @@
 
 当前按[总需求 v1.18](../research-signal-and-cohort-execution-requirements.md)和[有限采用计划](composition-remediation.md)接手。中央v41已接入c63529bb6的公共入口，真实Base六表exact、完整N及归档回读通过。第11轮五个新候选×8cohort、584个原生账户及40份经济复盘在69a3342f3完成，旧tools执行0；结案发现的周期编号衔接由c63529bb6修复。来源采用用户批准的留存版本可见口径，历史限制继续记录。用户已批准的FSTA有限默认范围沿公开入口研究，其他lane扩面与完整执行层提速继续按证据判定。逐项效率、失败和收尾见[五项整改记录](workflow-remediation-20261106.md)及[第11轮报告](../../reports/research-fsta-workflow-20261106/README.md)。前轮v39结果和原8小时失败见[工程报告](../../reports/signal-formal-integration-20261105/README.md)。2026-11-06起main已快进收敛到本分支，金融身份过渡、一次性恢复分支过期条件、批输入检查与复盘草稿见[收敛记录](mainline-convergence-20261106.md)；其他lane恢复研究前须先做其中列出的续接；3840补录已退役。
 
+2026-11-09用户选定执行层方向：五条lane共用一份执行骨架（cohort、目标、证据门槛、账户、Base、核验、登记），角色、比较、证据门槛与资格由各lane合同声明；现行campaign行为作为默认规格须逐字节复现。设计与待决的趋势语义见[执行骨架与评价规格](execution-skeleton-evaluation-spec-20261109.md)，实施会改变全局身份，须另行授权并重新准入。
+
 [生产准备收敛](../../reports/signal-readiness-20261105/README.md)、[抽象与扩展验证](../../reports/signal-abstraction-20261102/README.md)、[收敛验证](../../reports/signal-convergence-20261101/README.md)、[五例接手](../../reports/signal-adoption-20261101/README.md)、[50 个组合策略结果](../../reports/signal-composition-20261101/README.md)及原生回执、来源失败继续保留。旧优化门失败不改判通过，也不再单独阻断所有有限采用；信号精确、账户完整 N、优化目标、实际允许范围分别记录。
 
 换股合流尾差修复及恢复已完成，65项相关测试和新代表六表exact通过；全部相关测试去重106项。02的2个成功账户按原NI回读，原失败/恢复均复盘，成功账户重放0。五项机制共35行，复用公共职责，但产品/验证总体净增1014/1127行，没有整体降幅或A/B提速证据。实际入口、当前CLI与恢复规则见[provider说明](provider-entry.md)，正式结果见[本轮报告](../../reports/research-fsta-signal-20261105/README.md)。
