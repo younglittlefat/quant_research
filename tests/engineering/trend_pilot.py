@@ -172,7 +172,8 @@ def freeze(trial, output):
     providers = trend_provider.freeze({'representative': {'view': view, 'specs': specs, 'base_accounts': _base_accounts(base)}},
                                       scope=SCOPE, destination=output/'provider', source_refs=[view.references['admission']])
     write_json(output/'providers.json', providers)
-    return {'trial': trial, 'roles': sorted(providers), 'packet': providers['base']['config']['packet_ref']}
+    roles = providers['representative']
+    return {'trial': trial, 'roles': sorted(roles), 'packet': roles['base']['config']['packet_ref']}
 
 
 def period_catalog():
@@ -236,8 +237,8 @@ def freeze_period(trial, output):
                                    source_refs=[cohort['view'].references['admission'] for cohort in cohorts.values()])
     write_json(output/'providers.json', frozen)
     write_json(output/'identities.json', {'catalog_ref': CATALOG, 'trial': trial, 'identities': identities})
-    return {'trial': trial, 'roles': sorted(frozen), 'cohorts': list(cohorts),
-            'packet': frozen['base']['config']['packet_ref']}
+    return {'trial': trial, 'roles': sorted(frozen[PERIOD_COHORTS[0]]), 'cohorts': list(frozen),
+            'packet': frozen[PERIOD_COHORTS[0]]['base']['config']['packet_ref']}
 
 
 def _frames_equal(a, b):
@@ -251,7 +252,7 @@ def _frames_equal(a, b):
 def targets(trial, providers_path, output):
     """A06: each role's original provider output against the new provider's, field by field."""
     request = engineering_request(archived_request(trial))
-    providers = read_json(providers_path)
+    providers = read_json(providers_path)['representative']
     new_request = engineering_request(archived_request(trial), providers)
     roles = {'candidate': (request['trial']['candidate'], providers['candidate']),
              **{name: (provider, providers[name]) for name, provider in request['trial']['controls'].items()},
@@ -393,8 +394,8 @@ def targets_period(trial, providers_path, output):
         cohort_request = period_request(request, cohort, gate)
         rows = {}
         for role, pid in item['providers'].items():
-            new, rows[role] = _role_targets(providers[role], cohort_request, cohort['providers'][pid])
-        base = _new_role(providers['base'], cohort_request)
+            new, rows[role] = _role_targets(providers[name][role], cohort_request, cohort['providers'][pid])
+        base = _new_role(providers[name]['base'], cohort_request)
         rows['base'] = _base_targets_row(base, tools.assemble(_bridge_request(cohort, gate, catalog, mode='native')))
         result[name] = rows
     counts = _target_counts(result)
@@ -459,7 +460,7 @@ def accounts_period(trial, providers_path, output, only=None):
             record = cohort['providers'][pid]
             if record['status'] != 'prepared':
                 continue  # refused in targets-period; there is no account to compare
-            new = _new_role(providers[role], cohort_request)
+            new = _new_role(providers[name][role], cohort_request)
             saved = pd.read_parquet(verify_ref(record['target_ref'], REPO)).set_index('formation_date')
             saved.index = pd.to_datetime(saved.index)
             saved = saved.reindex(bridge.sessions)
@@ -476,7 +477,7 @@ def accounts_period(trial, providers_path, output, only=None):
                 row['audit'] = new_audit == old_audit
                 row['exact'] = all(value is True for value in row.values())
                 rows[f'{role}:{variant}'] = row
-        base = _new_role(providers['base'], cohort_request)
+        base = _new_role(providers[name]['base'], cohort_request)
         native = tools.assemble(_bridge_request(cohort, gate, catalog, mode='native'))
         for variant, (cost, delay) in trend_provider.VARIANTS.items():
             new_tables, new_audit = base['adapter'].replay(base['targets'], base['details'], cost=cost, delay=delay,
@@ -525,6 +526,7 @@ def golden_period(output):
     src engine; record section 12 proved these accounts exact against the tools bridge. Tables and audit are
     saved through RunStore (bytes and SHA per table). Accounts carry no role name, so one copy serves every
     trial using that provider. The Base keeps the saved catalog tables; its src audit is saved per cohort.
+    It runs only on the phase 1 tree (2e18d5e97 or earlier): its packets predate per-cohort providers.
     """
     output = Path(output)
     require(not output.exists(), 'golden root already exists')
@@ -589,7 +591,7 @@ def check_period(trial, providers_path, golden, output):
         cohort_request = period_request(request, cohort, gate)
         rows, account_rows = {}, {}
         for role, pid in item['providers'].items():
-            new, rows[role] = _role_targets(providers[role], cohort_request, cohort['providers'][pid])
+            new, rows[role] = _role_targets(providers[name][role], cohort_request, cohort['providers'][pid])
             if new is None:
                 continue
             golden_row = manifest['accounts'][f'{name}/{pid}']
@@ -601,7 +603,7 @@ def check_period(trial, providers_path, golden, output):
                 row['audit'] = _jsonish(audit) == gold_manifest['audit']
                 row['exact'] = all(value is True for value in row.values())
                 account_rows[f'{role}:{variant}'] = row
-        base = _new_role(providers['base'], cohort_request)
+        base = _new_role(providers[name]['base'], cohort_request)
         rows['base'] = _base_targets_row(base, tools.assemble(_bridge_request(cohort, gate, catalog, mode='native')))
         for variant, (cost, delay) in trend_provider.VARIANTS.items():
             tables, audit = base['adapter'].replay(base['targets'], base['details'], cost=cost, delay=delay,
@@ -645,7 +647,8 @@ def run(trial, arm, output, providers_path=None, processes=2, budget_gib=None):
     output = Path(output)
     assert not output.exists(), 'each run uses a new directory and a cold engineering cache'
     assert arm in ('A', 'B') and (arm == 'A') == (providers_path is None), 'B needs the frozen new providers'
-    request = engineering_request(archived_request(trial), read_json(providers_path) if providers_path else None)
+    request = engineering_request(archived_request(trial),
+                                  read_json(providers_path)['representative'] if providers_path else None)
     output.mkdir(parents=True)
     write_json(output/'request.json', request)
     started, cpu = time.perf_counter(), time.process_time()

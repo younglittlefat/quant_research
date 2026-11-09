@@ -122,7 +122,7 @@ def admitted(tmp_path, monkeypatch):
              'process_tree_rss_bytes': 4*2**30, 'max_rows': 10_000, 'max_sessions': 500, 'max_definitions': 10}
     base = base_tables(quotes, events, window, tmp_path)
     providers = trend_provider.freeze({'whole': {'view': view, 'specs': specs, 'base_accounts': base}}, scope=scope,
-                                      destination=tmp_path/'frozen', source_refs=[gate])
+                                      destination=tmp_path/'frozen', source_refs=[gate])['whole']
     request = {'lane': 'trend_following', 'window': scope_window, 'execution': {'initial_cash': CASH},
                'constraints': {'assets': SYMBOLS}, 'mandate': {'purpose': 'engineering_fixture'},
                'workspace': str(tmp_path)}
@@ -344,7 +344,7 @@ def test_one_provider_serves_every_frozen_cohort_by_its_window(admitted):
         scope=admitted['scope'], destination=admitted['root']/'frozen-two', source_refs=[admitted['gate']])
     for name, window, gate in (('whole', admitted['request']['window'], admitted['gate']), ('late', late['window'], late['gate'])):
         request = {**admitted['request'], 'window': window}
-        new = trend_provider.prepare({**request, 'config': providers['candidate']['config']})
+        new = trend_provider.prepare({**request, 'config': providers[name]['candidate']['config']})
         assert new['adapter'].cohort == name and str(new['sessions'][0].date()) == window['start']
         assert pd.DatetimeIndex(new['details']['decisions'])[0] == new['sessions'][0], 'each cohort forms from its own start'
         old = bridge().assemble({**request, 'config': {'admission_ref': gate, 'account_code_ref': admitted['tools_engine'],
@@ -357,16 +357,49 @@ def test_one_provider_serves_every_frozen_cohort_by_its_window(admitted):
                                                           withdrawal=False, account_id='fixture')
             same(new_tables, old_tables)
             assert new_audit == old_audit
-        base = trend_provider.prepare({**request, 'config': providers['base']['config']})
+        base = trend_provider.prepare({**request, 'config': providers[name]['base']['config']})
         tables, audit = base['adapter'].replay(base['targets'], base['details'], cost=1., delay=1, withdrawal=False,
                                                account_id='fixture')
         expected = (admitted['base'] if name == 'whole' else late['base_accounts'])['normal']
         for table, frame in tables.items():
             pd.testing.assert_frame_equal(frame, pd.read_parquet(expected[table]['path']), check_exact=True)
         assert audit['status'] == 'passed' and base['adapter'].source_gate == gate['sha256']
-    with pytest.raises(EvidenceError, match='one frozen cohort window'):
+    with pytest.raises(EvidenceError, match='differs from the frozen cohort window'):
         trend_provider.prepare({**admitted['request'], 'window': {'start': admitted['window'][10], 'end': admitted['window'][-1]},
-                                'config': providers['candidate']['config']})
+                                'config': providers['whole']['candidate']['config']})
+    with pytest.raises(EvidenceError, match='differs from the frozen cohort window'):
+        trend_provider.prepare({**admitted['request'], 'config': providers['late']['candidate']['config']})
+    with pytest.raises(EvidenceError, match='cohort absent'):
+        trend_provider.prepare({**admitted['request'], 'config': {**providers['whole']['candidate']['config'],
+                                                                  'cohort': None}})
+
+
+def test_each_cohort_provider_depends_only_on_what_its_cohort_reads(admitted):
+    late = second_cohort(admitted)
+    providers = trend_provider.freeze(
+        {'whole': {'view': admitted['view'], 'specs': admitted['specs'], 'base_accounts': admitted['base']},
+         'late': {key: late[key] for key in ('view', 'specs', 'base_accounts')}},
+        scope=admitted['scope'], destination=admitted['root']/'frozen-scoped', source_refs=[admitted['gate'], late['gate']])
+
+    def paths(refs):
+        return {ref['path'] for ref in refs}
+    reads = {'whole': paths(admitted['view'].references.values()), 'late': paths(late['view'].references.values())}
+    bases = {'whole': paths(ref for tables in admitted['base'].values() for ref in tables.values()),
+             'late': paths(ref for tables in late['base_accounts'].values() for ref in tables.values())}
+    for name, other in (('whole', 'late'), ('late', 'whole')):
+        assert set(providers[name]) == {'candidate', 'reverse', 'no_trend', 'parent', 'base'}
+        for role, provider in providers[name].items():
+            assert provider['config']['cohort'] == name
+            dependencies = paths(provider['dependencies'])
+            assert reads[name] <= dependencies and not (reads[other]-reads[name]) & dependencies
+            assert (bases[name] <= dependencies) == (role == 'base') and not bases[other] & dependencies
+    # Another cohort's changed admission stops that cohort only.
+    Path(late['gate']['path']).write_text('{"changed": true}\n', encoding='utf8')
+    whole = trend_provider.prepare({**admitted['request'], 'config': providers['whole']['candidate']['config']})
+    assert whole['adapter'].cohort == 'whole'
+    with pytest.raises(EvidenceError):
+        trend_provider.prepare({**admitted['request'], 'window': late['window'],
+                                'config': providers['late']['candidate']['config']})
 
 
 def test_cohorts_must_share_roles_and_have_distinct_windows(admitted):

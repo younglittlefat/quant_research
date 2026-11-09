@@ -112,8 +112,10 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
     ``cohorts`` maps each cohort name to its admitted trend ``view``, its ``specs`` (the
     candidate and every control, each a single-arm SignalSpec on that view) and its
     ``base_accounts`` (normal/cost/delay -> the admitted saved Base tables). Every cohort
-    has the same roles and code; windows are distinct, so a request's window selects one.
-    Returns a frozen provider per role, plus 'base' for the stateful native Base.
+    has the same roles and code, and windows are distinct.
+    Returns {cohort: {role: frozen provider}}, with 'base' for the stateful native Base. Each
+    provider names its cohort and depends only on what that cohort reads, so a prepare
+    verifies those references and no other cohort's.
     """
     _scope(scope)
     require(cohorts, 'trend provider needs at least one cohort')
@@ -189,16 +191,31 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
                 seen.add(key)
                 out.append(ref)
         return out
-    inputs = [ref for cohort in frozen.values() for ref in cohort['references'].values()]
-    dependencies = unique([*mappings.values(), reference(path), *inputs, *source_refs,
-                           *([execution_admission_ref] if execution_admission_ref is not None else [])])
-    base_refs = unique([ref for cohort in frozen.values() for tables in cohort['base_accounts'].values()
-                        for ref in tables.values()])
-    # Only the native Base reads the saved Base tables; weights roles do not depend on them.
-    return {role: {'entrypoint': reference(entry), 'function': 'prepare', 'dependency_mode': 'frozen',
-                   'dependency_modules': mappings, 'dependencies': dependencies+(base_refs if role == 'base' else []),
-                   'config': {'packet_ref': reference(path), 'role': role}}
-            for role in [*sorted(roles, key=lambda r: (r != 'candidate', r)), 'base']}
+    entry_ref, packet_ref = reference(entry), reference(path)
+    common = [*mappings.values(), packet_ref, *([execution_admission_ref] if execution_admission_ref is not None else [])]
+    order = [*sorted(roles, key=lambda r: (r != 'candidate', r)), 'base']
+    providers = {}
+    for name, cohort in frozen.items():
+        # Per-prepare verification (R-12) stays complete for what this cohort reads; other cohorts'
+        # inputs and Base tables are not its dependencies (trend pilot record section 13).
+        dependencies = unique([*common, *cohort['references'].values(), *_cohort_sources(packet, name)])
+        # Only the native Base reads the saved Base tables; weights roles do not depend on them.
+        base_refs = unique([ref for tables in cohort['base_accounts'].values() for ref in tables.values()])
+        providers[name] = {role: {'entrypoint': entry_ref, 'function': 'prepare', 'dependency_mode': 'frozen',
+                                  'dependency_modules': mappings,
+                                  'dependencies': dependencies+(base_refs if role == 'base' else []),
+                                  'config': {'packet_ref': packet_ref, 'role': role, 'cohort': name}}
+                           for role in order}
+    return providers
+
+
+def _cohort_sources(packet, name):
+    """The source evidence a cohort's prepare verifies: its own, and any that no other cohort reads."""
+    def keys(cohort):
+        return {(ref['path'], ref['sha256']) for ref in cohort['references'].values()}
+    own = keys(packet['cohorts'][name])
+    others = set().union(*(keys(cohort) for other, cohort in packet['cohorts'].items() if other != name)) - own
+    return [ref for ref in packet['source_refs'] if (ref['path'], ref['sha256']) not in others]
 
 
 def _verify_research(packet, request):
@@ -208,7 +225,8 @@ def _verify_research(packet, request):
     base = mandate['benchmarks'][mandate['target']]
     require(base.get('function') == 'prepare' and base['entrypoint']['sha256'] == file_hash(__file__)
             and base['config'].get('role') == 'base'
-            and base['config'].get('packet_ref') == request['config']['packet_ref'],
+            and base['config'].get('packet_ref') == request['config']['packet_ref']
+            and base['config'].get('cohort') == request['config'].get('cohort'),
             'formal Base is not bound to this frozen trend provider; legacy tools cannot execute')
     require(packet.get('execution_admission_ref'), 'the src trend engine lacks an execution admission')
     admission = _read(packet['execution_admission_ref'], request['workspace'])
@@ -376,14 +394,11 @@ class SignalTrend:
 
 
 def _cohort(packet, config, window):
-    """The frozen cohort a request names, else the one whose window it asks for."""
-    if config.get('cohort') is not None:
-        require(config['cohort'] in packet['cohorts'], 'cohort absent from the frozen trend provider')
-        require(packet['cohorts'][config['cohort']]['window'] == window, 'request differs from the frozen cohort window')
-        return config['cohort']
-    matches = [name for name, cohort in packet['cohorts'].items() if cohort['window'] == window]
-    require(len(matches) == 1, 'request must select one frozen cohort window')
-    return matches[0]
+    """The frozen cohort a provider names; the request must ask for exactly its window."""
+    name = config.get('cohort')
+    require(name in packet['cohorts'], 'cohort absent from the frozen trend provider')
+    require(packet['cohorts'][name]['window'] == window, 'request differs from the frozen cohort window')
+    return name
 
 
 def load(request):
@@ -400,9 +415,9 @@ def load(request):
             'frozen account runtime or environment changed')
     require(packet['engine'] == {'module': trend_account.__name__, 'sha256': file_hash(trend_account.__file__)},
             'trend account engine changed after freeze')
-    for ref in packet['source_refs']:
-        verify_ref(ref, request['workspace'])
     cohort = _cohort(packet, request['config'], request.get('window'))
+    for ref in _cohort_sources(packet, cohort):
+        verify_ref(ref, request['workspace'])
     frozen = packet['cohorts'][cohort]
     view = adapter.read_inputs(frozen['references'], frozen['formats'], frozen['limitations'])
     return packet, cohort, view
