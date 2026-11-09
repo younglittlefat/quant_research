@@ -7,7 +7,8 @@ import numpy as np
 import pandas as pd
 from .adapters.storage import RunStore,write_json,read_json,file_hash,json_value
 from .core.experiment import canonical_hash,validate_campaign,EvidenceError
-from .core.evaluation import paired_metrics,block_evidence,holm
+from .core.evaluation import holm,campaign_gate_v1,campaign_v1,target_interventions
+from .core.evaluation import daily_returns as daily
 from .adapters.admission import admit_research
 
 
@@ -19,11 +20,6 @@ def code_identity():
 
 def frame_identity(frame):
     return hashlib.sha256(pd.util.hash_pandas_object(frame,index=True).values.tobytes()+str(list(frame.columns)).encode()).hexdigest()
-
-
-def daily(table):
-    f=table['daily_equity'].set_index('trade_date').sort_index()
-    return f.daily_return
 
 
 def computation_identity(adapter):
@@ -793,14 +789,9 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             # These are source observations. Calling them realized target
             # differences would confuse independent inputs with account state.
             interventions = 0
-        elif 'formation_date' in c:
-            cw=c.pivot(index='formation_date',columns='ts_code',values='target_weight').fillna(0)
-            bw=b.pivot(index='formation_date',columns='ts_code',values='target_weight').fillna(0)
-        else:cw,bw=c,b
-        if not stateful:
-            interventions=int(cw.sub(bw,fill_value=0).abs().sum(axis=1).reindex(details['decisions']).gt(1e-8).sum())
-        if interventions<12 and comparison_protocol != 'descriptive_comparison_v1':
-            raise EvidenceError('signal','fewer than 12 independent formation interventions',item=experiment.item_id,actual=interventions)
+        else:
+            interventions = target_interventions(c, b, details['decisions'])
+        campaign_gate_v1(interventions, comparison_protocol, item=experiment.item_id)
         write_json(item_dir/'admission.json',{'status':('descriptive_not_activated' if details.get('_implementation_check', {}).get('historical_inactive_rule') else 'passed'),'interventions':interventions,'source_identities':adapter.sources,'design_hash':experiment.design_hash,'source_min':int(details['receipt'].source_qualified.min()),'feasibility':feasibility,'return_observed':False,**({'original_rule_implementation_passed':False,'actual_rule_formations':0,'scientific_qualification':False} if details.get('_implementation_check', {}).get('historical_inactive_rule') else {})})
         store.event('evidence_available', item_id=experiment.item_id, evidence_kind='targets',
                     evidence_path=str(item_dir/'admission.json'))
@@ -912,50 +903,19 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                 _validate_campaign_account(cache, base_refs[role], base_daily[role], delivery_spec)
         if _verification is not None:
             _verification.wait()  # every saved account is verified and published before any comparison
-        comparison=paired_metrics(daily(accounts['candidate']),daily(accounts['control']))
-        cost_comparison=paired_metrics(daily(accounts['candidate_cost']),daily(accounts['control_cost']))
-        delay_comparison=paired_metrics(daily(accounts['candidate_delay']),daily(accounts['control_delay']))
-        reverse_comparison=paired_metrics(daily(accounts['candidate']),daily(accounts['reverse']))
-        enough_blocks = len(daily(accounts['candidate'])) >= 60
-        inference=(block_evidence(daily(accounts['candidate'])-daily(accounts['control']),block=20,draws=2000,seed=731)
-            if enough_blocks or comparison_protocol != 'descriptive_comparison_v1'
-            else {'status':'unavailable','reason':'Fewer than three 20-session blocks; no qualification evidence.'})
-        windows=[]
-        for year in sorted(daily(accounts['candidate']).index.year.unique()):
-            a=daily(accounts['candidate']);v=daily(accounts['control']);m=a.index.year==year
-            windows.append({'year':int(year),**(paired_metrics(a[m],v[m]) if int(m.sum()) >= 2
-                else {'status':'unavailable','reason':'Fewer than two observations in this annual slice.'})})
-        result={'item_id':experiment.item_id,'plan_id':plan_id,'design':experiment.to_dict(),'interventions':interventions,'accounts':refs,'comparison':comparison,
-                'cost_comparison':cost_comparison,'delay_comparison':delay_comparison,'reverse_comparison':reverse_comparison,'inference':inference,'year_windows':windows,
+        evaluation = campaign_v1(accounts, interventions=interventions, comparison_protocol=comparison_protocol,
+            implementation_check=details.get('_implementation_check', {}), stateful=stateful,
+            base_daily=base_daily if delivery_spec else None, fire=adapter.is_fire)
+        result={'item_id':experiment.item_id,'plan_id':plan_id,'design':experiment.to_dict(),'interventions':interventions,'accounts':refs,
+                **{name: evaluation[name] for name in ('comparison','cost_comparison','delay_comparison','reverse_comparison',
+                                                      'inference','year_windows')},
                 'status':'completed','deployment_allowed':False,'elapsed_seconds':time.perf_counter()-item_start}
-        result['qualification'] = {'target_interventions_passed': interventions >= 12,
-                                  'minimum_interventions': 12, 'enough_inference_blocks': enough_blocks,
-                                  'comparison_protocol': comparison_protocol}
-        absence = details.get('_implementation_check', {}).get('historical_absence')
-        if absence:
-            result['qualification'].update(original_required_participation_passed=False,
-                historical_absent_required_instruments=absence['required_instruments'],
-                historical_observation='Original participation requirement unmet in this period; descriptive supplement only.')
-        if stateful:
-            result['qualification']['target_interventions_status'] = 'unavailable_for_stateful_source_inputs'
-        inactive_rule = details.get('_implementation_check', {}).get('historical_inactive_rule')
-        if inactive_rule:
-            if interventions != 0:
-                raise EvidenceError('implementation', 'inactive rule unexpectedly has target interventions')
-            result['qualification'].update(implementation_status='descriptive_not_activated',
-                original_rule_implementation_passed=False, original_required_participation_passed=False,
-                actual_rule_formations=0, ordinary_new_candidate_admission=False,
-                scientific_qualification=False)
+        result['qualification'] = evaluation['qualification']
         if delivery_spec:
             result.update(delivery_comparison_id=delivery_spec['comparison_id'], base_accounts=base_refs,
-                base_equivalences=base_equivalences,
-                base_comparisons={role:paired_metrics(daily(accounts[role.removeprefix('base:')]),daily(table))
-                                  for role,table in base_daily.items()})
+                base_equivalences=base_equivalences, base_comparisons=evaluation['base_comparisons'])
         if adapter.is_fire:
-            result['household']={}
-            for role in ['candidate_withdrawal','control_withdrawal','candidate_withdrawal_cost','control_withdrawal_cost']:
-                frame=accounts[role]['daily_equity']
-                result['household'][role]={'withdrawal_cny':float(frame.withdrawal_cny.sum()),'unmet_withdrawal_cny':float(frame.unmet_withdrawal_cny.sum()),'forced_sales':int(frame.forced_sale_count.sum()),'reserve_breaches':int(frame.reserve_breach.sum()),'terminal_nav':float(frame.nav_cny.iloc[-1]),'total_wealth':float(frame.total_wealth_cny.iloc[-1])}
+            result['household'] = evaluation['household']
         write_json(item_dir/'result.json',result)
         if delivery_spec:
             from .continuity.session import record_delivery, reference

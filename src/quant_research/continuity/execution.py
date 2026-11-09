@@ -22,7 +22,7 @@ from .contracts import environment_identity, require, runtime_identity, verify_p
 from .ledger import ResearchLedger
 from ..adapters.admission import admit_research
 from ..adapters.storage import RunStore, ResearchTiming, timing_context, file_hash, read_json, write_json
-from ..core.evaluation import paired_metrics, block_evidence
+from ..core.evaluation import benchmark_trial_v1
 from ..core.experiment import Experiment, EvidenceError, canonical_hash
 from ..runner import account_identity, execute_account
 
@@ -461,61 +461,14 @@ def evaluate(request, root, workspace):
             prepared = {role: prepare(p, request, workspace) for role,p in providers.items()}
         auditor = prepared[target]['adapter']
         audits, daily = _evaluation_accounts(request, root, store, bundle, providers, prepared, target, auditor, workers)
-    m = request['mandate']; stat = m['statistics']; c = m['criteria']; checks = {}; comparisons = {}
-    checks['enough_sessions'] = len(daily['candidate:normal']) >= stat['min_sessions']
-    for role in m['benchmarks']:
-        comparisons[role] = {}
-        for variant in variants(request['execution']):
-            pair = paired_metrics(daily['candidate:'+variant], daily[role+':'+variant])
-            comparisons[role][variant] = pair
-            if role == 'mechanism_control': continue
-            prefix = role+':'+variant+':'
-            checks[prefix+'return'] = pair['annual_return_gap'] >= (c['min_annual_return_gap'] if variant == 'normal' else c['min_stress_return_gap'])
-            checks[prefix+'volatility'] = pair['volatility_increment'] <= c['max_volatility_increment']
-            checks[prefix+'drawdown'] = pair['drawdown_increment'] <= c['max_drawdown_increment']
-            if variant == 'normal':
-                a,b = pair['candidate']['sharpe'],pair['control']['sharpe']
-                checks[prefix+'sharpe'] = a is not None and b is not None and a-b >= c['min_sharpe_gap']
-    for role in providers:
-        if role.startswith('control:'):
-            comparisons[role] = {variant:paired_metrics(daily['candidate:'+variant], daily[role+':'+variant])
-                                 for variant in variants(request['execution'])}
-    qualification = {'checks': {}, 'limitations': ['No frozen lane execution qualification provider'], 'eligible': False}
-    if m.get('qualification') is not None:
-        qualification = provider_call(m['qualification'], {**request, 'accounts_root': str(root),
-            'accounts': bundle['accounts'], 'comparisons': comparisons, 'audits': audits}, workspace)
-    required_checks = ['point_in_time', 'execution', 'capacity', 'risk_exposure', 'negative_controls', 'switching']
-    if request['trial']['kind'] == 'confirmation': required_checks.append('shadow')
-    for name in required_checks:
-        checks['qualification:'+name] = qualification.get('checks', {}).get(name) is True
-    for name, passed_check in qualification.get('checks', {}).items():
-        checks['qualification:'+name] = passed_check is True
-    if request['trial']['kind'] == 'confirmation' and m['purpose'] == 'research':
-        for name in ['shadow', 'switching', 'rollback']:
-            ref = qualification.get('handoff_refs', {}).get(name)
-            checks['handoff:'+name] = ref is not None
-            if ref is not None: verify_ref(ref, workspace)
-    inference = {}
-    if checks['enough_sessions']:
-        for role in m['benchmarks']:
-            if role == 'mechanism_control': continue
-            evidence = block_evidence(daily['candidate:normal']-daily[role+':normal'],
-                block=stat['block_sessions'], draws=stat['bootstrap_draws'], seed=731)
-            # Fixed maximum number of confirmation looks across the whole lane
-            # ledger. This is not a correction for all exploratory data mining.
-            if request['trial']['kind'] == 'confirmation':
-                evidence['sample_status'] = 'registered prospective window; validity still depends on lane PIT and frozen implementation'
-                checks[role+':confirmation'] = evidence['one_sided_p'] <= stat['alpha']/stat['max_confirmations']
-            inference[role] = evidence
-    passed = all(checks.values())
-    if not passed:
-        if any(not v for k,v in checks.items() if k.startswith(('qualification:','handoff:'))): status = 'blocked_qualification'
-        elif not checks['enough_sessions']: status = 'inconclusive'
-        else: status = 'not_better'
-    elif request['trial']['kind'] == 'confirmation':
-        status = 'fixture_passed' if m['purpose'] == 'engineering_fixture' else 'review_ready'
-    else:
-        status = 'promising'
+    m = request['mandate']
+    judged = benchmark_trial_v1(daily, mandate=m, variants=variants(request['execution']), roles=list(providers),
+        trial_kind=request['trial']['kind'],
+        qualify=lambda comparisons: provider_call(m['qualification'], {**request, 'accounts_root': str(root),
+            'accounts': bundle['accounts'], 'comparisons': comparisons, 'audits': audits}, workspace),
+        verify_handoff=lambda ref: verify_ref(ref, workspace))
+    status, checks, comparisons = judged['status'], judged['checks'], judged['comparisons']
+    inference, qualification = judged['inference'], judged['qualification']
     result = {'status': status, 'checks': checks, 'comparisons': comparisons, 'inference': inference,
         'qualification': qualification, 'plan_hash': request['trial']['plan_hash'],
         'mandate_sha256': request['mandate_sha256'], 'runtime_sha256': canonical_hash(request['runtime']),

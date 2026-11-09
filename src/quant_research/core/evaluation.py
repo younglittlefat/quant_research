@@ -61,3 +61,161 @@ def holm(pvalues: list[float]) -> np.ndarray:
     out = np.empty(len(p))
     out[order] = np.minimum(1, np.maximum.accumulate(p[order]*(len(p)-np.arange(len(p)))))
     return out
+
+
+# Named evaluators (shared execution skeleton, docs/research-framework/execution-skeleton-evaluation-spec-20261109.md).
+# Each is an existing evaluation moved here unchanged: inputs are saved account tables or daily
+# returns, IO arrives as callables, and the outputs are the fields the callers already saved.
+
+CAMPAIGN_MINIMUM_INTERVENTIONS = 12
+DESCRIPTIVE_PROTOCOL = 'descriptive_comparison_v1'
+FIRE_HOUSEHOLD_ROLES = ('candidate_withdrawal', 'control_withdrawal', 'candidate_withdrawal_cost', 'control_withdrawal_cost')
+BENCHMARK_REQUIRED_QUALIFICATION = ('point_in_time', 'execution', 'capacity', 'risk_exposure', 'negative_controls', 'switching')
+
+
+def daily_returns(table):
+    """An account's daily return series by trade date."""
+    f = table['daily_equity'].set_index('trade_date').sort_index()
+    return f.daily_return
+
+
+def target_interventions(candidate, control, decisions):
+    """Formation dates on which the candidate's targets differ from the control's."""
+    if 'formation_date' in candidate:
+        cw = candidate.pivot(index='formation_date', columns='ts_code', values='target_weight').fillna(0)
+        bw = control.pivot(index='formation_date', columns='ts_code', values='target_weight').fillna(0)
+    else:
+        cw, bw = candidate, control
+    return int(cw.sub(bw, fill_value=0).abs().sum(axis=1).reindex(decisions).gt(1e-8).sum())
+
+
+def campaign_gate_v1(interventions, comparison_protocol, *, item):
+    """campaign_v1's evidence gate: fewer than 12 interventions stops the item before any account."""
+    if interventions < CAMPAIGN_MINIMUM_INTERVENTIONS and comparison_protocol != DESCRIPTIVE_PROTOCOL:
+        raise EvidenceError('signal', 'fewer than 12 independent formation interventions', item=item, actual=interventions)
+
+
+def campaign_v1(accounts, *, interventions, comparison_protocol, implementation_check, stateful,
+                base_daily=None, fire=False):
+    """The campaign result fields.
+
+    Candidate against control (normal, cost, delay) and against reverse, block inference, annual
+    windows and the qualification record; with ``base_daily`` (role -> saved true-Base tables)
+    each Base comparison; for FIRE the household outcome. ``accounts`` maps role -> tables.
+    """
+    daily = daily_returns
+    comparison = paired_metrics(daily(accounts['candidate']), daily(accounts['control']))
+    cost_comparison = paired_metrics(daily(accounts['candidate_cost']), daily(accounts['control_cost']))
+    delay_comparison = paired_metrics(daily(accounts['candidate_delay']), daily(accounts['control_delay']))
+    reverse_comparison = paired_metrics(daily(accounts['candidate']), daily(accounts['reverse']))
+    enough_blocks = len(daily(accounts['candidate'])) >= 60
+    inference = (block_evidence(daily(accounts['candidate'])-daily(accounts['control']), block=20, draws=2000, seed=731)
+                 if enough_blocks or comparison_protocol != DESCRIPTIVE_PROTOCOL
+                 else {'status': 'unavailable', 'reason': 'Fewer than three 20-session blocks; no qualification evidence.'})
+    windows = []
+    for year in sorted(daily(accounts['candidate']).index.year.unique()):
+        a = daily(accounts['candidate']); v = daily(accounts['control']); m = a.index.year == year
+        windows.append({'year': int(year), **(paired_metrics(a[m], v[m]) if int(m.sum()) >= 2
+                        else {'status': 'unavailable', 'reason': 'Fewer than two observations in this annual slice.'})})
+    qualification = {'target_interventions_passed': interventions >= CAMPAIGN_MINIMUM_INTERVENTIONS,
+                     'minimum_interventions': CAMPAIGN_MINIMUM_INTERVENTIONS, 'enough_inference_blocks': enough_blocks,
+                     'comparison_protocol': comparison_protocol}
+    absence = implementation_check.get('historical_absence')
+    if absence:
+        qualification.update(original_required_participation_passed=False,
+            historical_absent_required_instruments=absence['required_instruments'],
+            historical_observation='Original participation requirement unmet in this period; descriptive supplement only.')
+    if stateful:
+        qualification['target_interventions_status'] = 'unavailable_for_stateful_source_inputs'
+    if implementation_check.get('historical_inactive_rule'):
+        if interventions != 0:
+            raise EvidenceError('implementation', 'inactive rule unexpectedly has target interventions')
+        qualification.update(implementation_status='descriptive_not_activated',
+            original_rule_implementation_passed=False, original_required_participation_passed=False,
+            actual_rule_formations=0, ordinary_new_candidate_admission=False,
+            scientific_qualification=False)
+    result = {'comparison': comparison, 'cost_comparison': cost_comparison, 'delay_comparison': delay_comparison,
+              'reverse_comparison': reverse_comparison, 'inference': inference, 'year_windows': windows,
+              'qualification': qualification}
+    if base_daily is not None:
+        result['base_comparisons'] = {role: paired_metrics(daily(accounts[role.removeprefix('base:')]), daily(table))
+                                      for role, table in base_daily.items()}
+    if fire:
+        result['household'] = {}
+        for role in FIRE_HOUSEHOLD_ROLES:
+            frame = accounts[role]['daily_equity']
+            result['household'][role] = {'withdrawal_cny': float(frame.withdrawal_cny.sum()),
+                'unmet_withdrawal_cny': float(frame.unmet_withdrawal_cny.sum()),
+                'forced_sales': int(frame.forced_sale_count.sum()), 'reserve_breaches': int(frame.reserve_breach.sum()),
+                'terminal_nav': float(frame.nav_cny.iloc[-1]), 'total_wealth': float(frame.total_wealth_cny.iloc[-1])}
+    return result
+
+
+def benchmark_trial_v1(daily, *, mandate, variants, roles, trial_kind, qualify, verify_handoff):
+    """The ordinary trial judgment.
+
+    The candidate against every mandate benchmark under each execution variant (criteria from
+    the mandate), every trial control compared but not judged, the lane qualification provider's
+    checks, block inference and the status. ``daily`` maps 'role:variant' to daily returns;
+    ``roles`` are the trial's prepared roles; ``qualify(comparisons)`` calls the frozen
+    qualification provider; ``verify_handoff(ref)`` verifies a confirmation handoff reference.
+    """
+    m = mandate; stat = m['statistics']; c = m['criteria']; checks = {}; comparisons = {}
+    checks['enough_sessions'] = len(daily['candidate:normal']) >= stat['min_sessions']
+    for role in m['benchmarks']:
+        comparisons[role] = {}
+        for variant in variants:
+            pair = paired_metrics(daily['candidate:'+variant], daily[role+':'+variant])
+            comparisons[role][variant] = pair
+            if role == 'mechanism_control': continue
+            prefix = role+':'+variant+':'
+            checks[prefix+'return'] = pair['annual_return_gap'] >= (c['min_annual_return_gap'] if variant == 'normal' else c['min_stress_return_gap'])
+            checks[prefix+'volatility'] = pair['volatility_increment'] <= c['max_volatility_increment']
+            checks[prefix+'drawdown'] = pair['drawdown_increment'] <= c['max_drawdown_increment']
+            if variant == 'normal':
+                a, b = pair['candidate']['sharpe'], pair['control']['sharpe']
+                checks[prefix+'sharpe'] = a is not None and b is not None and a-b >= c['min_sharpe_gap']
+    for role in roles:
+        if role.startswith('control:'):
+            comparisons[role] = {variant: paired_metrics(daily['candidate:'+variant], daily[role+':'+variant])
+                                 for variant in variants}
+    qualification = {'checks': {}, 'limitations': ['No frozen lane execution qualification provider'], 'eligible': False}
+    if m.get('qualification') is not None:
+        qualification = qualify(comparisons)
+    required_checks = list(BENCHMARK_REQUIRED_QUALIFICATION)
+    if trial_kind == 'confirmation': required_checks.append('shadow')
+    for name in required_checks:
+        checks['qualification:'+name] = qualification.get('checks', {}).get(name) is True
+    for name, passed_check in qualification.get('checks', {}).items():
+        checks['qualification:'+name] = passed_check is True
+    if trial_kind == 'confirmation' and m['purpose'] == 'research':
+        for name in ['shadow', 'switching', 'rollback']:
+            ref = qualification.get('handoff_refs', {}).get(name)
+            checks['handoff:'+name] = ref is not None
+            if ref is not None: verify_handoff(ref)
+    inference = {}
+    if checks['enough_sessions']:
+        for role in m['benchmarks']:
+            if role == 'mechanism_control': continue
+            evidence = block_evidence(daily['candidate:normal']-daily[role+':normal'],
+                block=stat['block_sessions'], draws=stat['bootstrap_draws'], seed=731)
+            # Fixed maximum number of confirmation looks across the whole lane
+            # ledger. This is not a correction for all exploratory data mining.
+            if trial_kind == 'confirmation':
+                evidence['sample_status'] = 'registered prospective window; validity still depends on lane PIT and frozen implementation'
+                checks[role+':confirmation'] = evidence['one_sided_p'] <= stat['alpha']/stat['max_confirmations']
+            inference[role] = evidence
+    passed = all(checks.values())
+    if not passed:
+        if any(not v for k, v in checks.items() if k.startswith(('qualification:', 'handoff:'))): status = 'blocked_qualification'
+        elif not checks['enough_sessions']: status = 'inconclusive'
+        else: status = 'not_better'
+    elif trial_kind == 'confirmation':
+        status = 'fixture_passed' if m['purpose'] == 'engineering_fixture' else 'review_ready'
+    else:
+        status = 'promising'
+    return {'status': status, 'checks': checks, 'comparisons': comparisons, 'inference': inference,
+            'qualification': qualification}
+
+
+EVALUATORS = {'campaign_v1': campaign_v1, 'benchmark_trial_v1': benchmark_trial_v1}
