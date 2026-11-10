@@ -165,6 +165,32 @@ campaign 已经能由 adapter 注入角色。没注入的是门槛、比较和�
 | 3b-2 | 批入口与 lane 无关：`run_batch` 的通用循环（待做 cohort、发布核验、worker、观测与预算、已完成登记）抽出，lane 只提供绑定（某候选某 cohort 的 provider 请求、可行性卡）。FSTA 绑定逐字节复现现行行为 | `test_signal_workflow` 等；FSTA 批的 dry run |
 | 3b-3 | 趋势接入：趋势 provider 提供 campaign adapter。角色来自按 cohort 冻结的各角色 provider，真 Base 走交付合同的 `base:*`，评价为 `benchmark_trial_v1` 加趋势资格 provider；报告与复盘读新结果 | 8 个 cohort 的账户对照金标准 exact；单窗口的评价与普通试验路径 exact |
 | 3b-4 | 合并层级的证据门槛：批入口先算一个候选全部 cohort 的目标并计数，冻结门槛回执，再逐 cohort 跑 campaign；campaign 的门槛规则核对回执中本 cohort 的计数与自己重算的一致 | 合成夹具：合并通过、合并不过（一个账户都不跑）、计数不一致时拒绝 |
-| 3b-5 | W8 脚手架：冻结请求中指向已清理工作树的引用，按 SHA 改指 CAS 对象并记录映射（沿用脚手架已有的 relocation） | 默认单进程 W8 120/120 |
+| 3b-5 | W8 脚手架：运行改为必须用显式账户 worker（默认 2），worker 在离线范围之前启动（实测后的方案，见 §7.3） | W8 120/120 |
 
 3b-3 的评价语义（角色集合、门槛的计数对象与阈值、真 Base）仍待用户按第 4 节决定。3b-3 和 3b-4 只实现机制：先用中性夹具验收，趋势的具体参数在合同修订（第 4 步）时冻结。
+
+### 7.3 第 3b-1 步与 3b-5 步（8326d55b7，2026-11-10）
+
+**3b-1。** `run_campaign` 读取 adapter 可选的 `evaluation_spec`（`campaign_evaluation_spec_v1`：评价函数与门槛规则按名字给出，门槛参数只收该规则接受的），经 `CAMPAIGN_GATES`、`CAMPAIGN_EVALUATORS` 分派。
+- 声明的规格写入 `plan.json`。不声明时用默认规格（`campaign_v1` 加 `campaign_gate_v1`），计划字节不变，已有 campaign 照原样续跑。
+- 格式不对的规格在任何目标计算之前拒绝；评价函数不能写入 runner 自己的结果字段。
+- 新增测试 `tests/test_campaign_evaluation_spec.py`，共 11 项：
+  - 默认计划不含规格；
+  - 声明默认规格时，规格进入计划，结果字段与不声明完全相同；
+  - 7 种格式错误都在目标计算前拒绝；
+  - 已冻结、未声明规格的 campaign 不能带着规格续跑；
+  - 评价函数不能写 runner 的字段。
+
+**3b-5（与原计划不同）。** 原计划把冻结请求中指向已清理工作树的引用改指 CAS 对象。实测不够：worker 还会解析冻结输入文件内部引用的已清理文件（例如 `pilot-gaps/c286/.../three-rights-source.json`），不改冻结原件就无法改指。所以撤回了这个改法，没有提交。
+
+改为：`execution_b3.py run` 必须用显式账户 worker（默认 2，传 1 时直接拒绝并说明原因）。显式 worker 在离线范围之前启动，与生产 batch-run 一致。EP-8 之后的单进程默认方式在离线工程模式下本来就跑不通；B8 例外下，W8 的计时以两进程为准。
+
+**验收。**
+
+| 检查 | 结果 |
+| --- | --- |
+| 相关 43 个测试文件（含新增） | 636 通过；失败的 5 项与 §7.1 相同，在改动前的代码上同样失败 |
+| W8（显式 2 个 worker） | 120/120 账户与生产 exact；8/8 cohort 的评价字段 exact；193.4 秒 |
+| TREND61 单窗口 5 个试验 | 108/108 账户；评价 exact |
+
+**证据。** 工程根 `\\FNOS\backtesting_archive\quant_research\tests\execution-skeleton-3b-20261110`，含 W8 两次失败与一次成功的运行、worker 探针、TREND61 与测试日志。已用 `closeout archive-readback` 归档：2,902 个文件、333 MB，回读到 `D:\cleanup\execution-skeleton-3b-20261110-readback`。回执为 `\\FNOS\backtesting_archive\quant_research\tests\execution-skeleton-3b-20261110-archive.json`（SHA 6e9111ea…）。

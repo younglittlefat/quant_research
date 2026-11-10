@@ -118,30 +118,6 @@ def relocate_history(card, relocations):
     return {**card, 'history_refs': refs}
 
 
-CAS_OBJECTS = Path(r'\\fnos\backtesting_archive\quant_research\objects\sha256')
-
-
-def relocate_missing(value, relocations):
-    """Point every reference whose local file was removed at its content-addressed archive object.
-
-    The frozen production requests name files in worktrees cleaned since. A parent preparing outside
-    the engineering offline scope restores them from CAS; the campaign's automatic account worker
-    starts inside that scope and cannot (skeleton record section 7.1). The object is found by its
-    digest, its bytes are hashed again, and each mapping is recorded; nothing is copied.
-    """
-    if isinstance(value, dict):
-        if {'path', 'sha256'} <= set(value) and isinstance(value['path'], str) and not Path(value['path']).is_file():
-            digest = value['sha256']
-            target = CAS_OBJECTS/digest[:2]/digest[2:4]/digest
-            assert target.is_file() and file_hash(target) == digest, 'removed evidence has no archived object'
-            relocations.append({'original': value['path'], 'copy': str(target), 'sha256': digest})
-            return {**value, 'path': str(target)}
-        return {key: relocate_missing(item, relocations) for key, item in value.items()}
-    if isinstance(value, list):
-        return [relocate_missing(item, relocations) for item in value]
-    return value
-
-
 def stage_profile(root):
     stages, nested, results = collections.defaultdict(float), collections.defaultdict(float), collections.Counter()
     for events in Path(root).rglob('events*.jsonl'):  # events.jsonl without a task context
@@ -214,7 +190,12 @@ def exclusive_timing():
     _TIMING_MUTEX.append(handle)
 
 
-def run(protocol_path, package, label, profile, account_workers=1):
+def run(protocol_path, package, label, profile, account_workers=2):
+    # Since EP-8 (bed13ceeb) a campaign without explicit workers starts its own inside the engineering
+    # offline scope. Those cannot restore evidence the frozen W8 inputs name in worktrees cleaned
+    # since (some only inside frozen input files), so that mode fails on every cohort. Explicit
+    # workers start before the scope, as batch-run's do (skeleton record section 7.3).
+    assert account_workers >= 2, 'run W8 with explicit account workers (--account-workers 2); see record 7.3'
     exclusive_timing()
     try:
         from quant_research.adapters import placement
@@ -244,7 +225,6 @@ def run(protocol_path, package, label, profile, account_workers=1):
             # do not run; the computation is the same and is checked exactly against production.
             request = {**frozen['request'], 'runtime': runtime_identity(),
                        'mandate': {**frozen['request']['mandate'], 'purpose': 'engineering_fixture'}}
-            request = relocate_missing(request, relocations)
             candidate = json.loads(json.dumps(provider))
             candidate['config'].update(item_id=row['item'], role='candidate', cohort=row['cohort'])
             candidate['config'].pop('match_experiment', None)
@@ -314,7 +294,8 @@ def main(argv=None):
     running.add_argument('--package', required=True)
     running.add_argument('--label', required=True)
     running.add_argument('--profile', action='store_true')
-    running.add_argument('--account-workers', type=int, default=1, help='account processes per cohort (B)')
+    running.add_argument('--account-workers', type=int, default=2,
+                         help='account processes per cohort, at least 2 (explicit workers; record 7.3)')
     args = parser.parse_args(argv)
     if args.command == 'provider':
         result = freeze_provider(args.destination)
