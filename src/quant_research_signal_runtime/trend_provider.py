@@ -257,7 +257,10 @@ class SignalTrend:
     """
     lane = LANE
     is_fire = False
-    computation_dependencies = ()
+    # A campaign account binds the account engine it replays with (an ordinary trial binds the whole
+    # runtime and its provider instead); every table of a book is required (skeleton record 7.4).
+    computation_dependencies = ('markets/trend_account.py',)
+    account_tables = BASE_TABLES
 
     def __init__(self, packet, cohort, view, config, workspace):
         self.workspace = workspace

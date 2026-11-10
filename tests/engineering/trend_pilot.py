@@ -31,6 +31,20 @@ the tools bridge with the tools engine on the same cohort admission:
                                            one pass, no tools oracle: targets as targets-period, then every
                                            account's tables and audit against the golden accounts
 
+Execution skeleton 3b-3/3b-4 (skeleton record section 7.4): the trial as campaigns through the
+lane-neutral cohort batch, each cohort one ProviderCampaign over its frozen role providers:
+
+    campaign         --trial T --providers P --output DIR      the single window (P from freeze)
+    campaign-period  --trial T --providers P --output DIR [--level pooled]
+                                           every v93 cohort (P from freeze-period); pooled freezes the
+                                           batch gate receipt first
+    ordinary-period  --trial T --providers P --output DIR      compute and evaluate on each prepared cohort
+    compare-campaign --trial T --campaign DIR --run DIR         books and evaluation against the ordinary path
+    check-campaign-period --trial T --campaign DIR --golden G   books against the golden accounts, gate counts
+                                           against the saved targets-only counts
+
+The engineering gate has minimum 0: it records counts and stops nothing (an ordinary trial has no gate).
+
 No ledger, no central write, no production cache, no research task. A run holds the machine
 timing mutex of execution_b3 and pins itself to performance cores (EP-1).
 """
@@ -711,9 +725,321 @@ def compare(trial, run_root):
             'failed': {key: row for key, row in accounts.items() if not row['exact']}}
 
 
+# Execution skeleton 3b-3/3b-4 (skeleton record section 7.4): the same trial through the lane-neutral cohort
+# batch and runner.run_campaign, each cohort one ProviderCampaign over its frozen role providers.
+
+GATE_COHORTS = PERIOD_COHORTS[1:]  # the seven non-overlapping empty-start years; 'continuous' overlaps them
+
+
+def _gate_pair(request):
+    controls = request['trial']['controls']
+    return 'control:'+('direct_parent' if 'direct_parent' in controls else 'parent7')
+
+
+def engineering_spec(request, level):
+    """Engineering only, not a research decision: the ordinary trial has no evidence gate, so the
+    minimum is 0 and every count is recorded without stopping anything. The pair is the declared
+    direct parent where the trial has one, else parent7; pooled over the seven cash-start years."""
+    from quant_research.core import evaluation
+    gate = {'rule': evaluation.TARGET_DIFFERENCE_GATE, 'pair': ['candidate', _gate_pair(request)], 'minimum': 0,
+            'above': 1e-8, 'level': level, 'on_shortfall': 'stop'}
+    if level == 'pooled':
+        gate['cohorts'] = list(GATE_COHORTS)
+    return {'schema': evaluation.CAMPAIGN_SPEC_SCHEMA, 'evaluator': 'benchmark_trial_v1', 'gate': gate}
+
+
+def campaign_request(trial, providers, cohort=None):
+    """The archived trial on the new frozen providers as an engineering fixture; on a period cohort when named."""
+    request = engineering_request(archived_request(trial), providers)
+    if cohort is not None:
+        catalog, _ = period_catalog()
+        row = catalog['cohorts'][cohort]
+        gate = read_json(verify_ref(row['admission_ref'], REPO))
+        request['window'] = dict(row['window'])
+        request['constraints'] = {**request['constraints'], 'assets': list(gate['ready_symbols'])}
+    return request
+
+
+class TrendBatch:
+    """The engineering trend binding of quant_research.continuity.cohort_batch: no ledger, no release check."""
+
+    def __init__(self, trial, providers, spec, *, period):
+        self.trial, self.providers, self.spec, self.period = trial, providers, spec, period
+        self.item = archived_request(trial)['experiment']['item_id']
+        self.catalog = period_catalog()[0] if period else None
+        self.rows, self._units = {}, {}
+
+    def request(self, cohort):
+        return campaign_request(self.trial, self.providers[cohort], cohort if self.period else None)
+
+    def gap(self, cohort):
+        """A recorded candidate gap, refused again for the same reason; None when the candidate prepares."""
+        if not self.period:
+            return None
+        pid = self.catalog['items'][self.trial]['providers']['candidate']
+        record = self.catalog['cohorts'][cohort]['providers'][pid]
+        if record['status'] == 'prepared':
+            return None
+        _, row = _role_targets(self.providers[cohort]['candidate'], self.request(cohort), record)
+        require(row['exact'], 'a recorded gap was not refused for the same reason', cohort=cohort, row=row)
+        return record['status']
+
+    def verify(self):
+        return None
+
+    def root(self, key, spec):
+        return self.output/key[1]
+
+    def unit(self, key):
+        request = self.request(key[1])
+        roles = execution.definitions(request)
+        self._units[key] = (request, roles)
+        return ({'providers': roles, 'request': request},
+                {role: (provider, request, str(REPO), role) for role, provider in roles.items()})
+
+    def options(self, key, spec):
+        return {'engineering_fixture': True}
+
+    def prepare(self, key, store):
+        from quant_research.continuity.provider_campaign import ProviderCampaign
+        request, roles = self._units.pop(key)
+        started = time.perf_counter()
+        adapter = ProviderCampaign(roles, request, REPO, evaluation_spec=self.spec, trial_kind=request['trial']['kind'])
+        self.rows.setdefault(key[1], {})['prepare_seconds'] = time.perf_counter()-started
+        return adapter, None
+
+    def gate_count(self, key):
+        from quant_research.core import evaluation
+        request = self.request(key[1])
+        gap = self.gap(key[1])
+        if gap is not None:
+            return {'window': request['window'], 'gap': gap}
+        rule = self.spec['gate']
+        roles = execution.definitions(request)
+        started = time.perf_counter()
+        targets = {}
+        for role in rule['pair']:
+            prepared = execution.prepare(roles[role], request, REPO, role=role)
+            targets[role] = (prepared['targets'], prepared['details'])
+        count = evaluation.CAMPAIGN_GATES[rule['rule']][0](targets, targets['candidate'][1]['decisions'], rule)
+        self.rows.setdefault(key[1], {})['gate_count_seconds'] = time.perf_counter()-started
+        return {'window': request['window'], 'count': count}
+
+    def receipt_root(self, item):
+        return self.output/'gate'
+
+
+def run_campaigns(trial, providers_path, output, *, period, level='per_cohort', processes=2):
+    """The trial's campaigns through the lane-neutral batch: every period cohort, or the single window."""
+    exclusive_timing()
+    from quant_research.adapters import placement
+    from quant_research.continuity import cohort_batch
+    from quant_research.runner import AccountWorkers, run_campaign
+    placed = placement.apply()
+    output = Path(output)
+    assert not output.exists(), 'each run uses a new directory and a cold engineering cache'
+    output.mkdir(parents=True)
+    providers = read_json(providers_path)
+    spec = engineering_spec(archived_request(trial), level)
+    binding = TrendBatch(trial, providers, spec, period=period)
+    binding.output = output
+    keys = [(binding.item, cohort) for cohort in (PERIOD_COHORTS if period else ('representative',))]
+    started, cpu = time.perf_counter(), time.process_time()
+    receipts, gaps = None, {}
+    if level == 'pooled':
+        receipts = cohort_batch.pooled_receipts(keys, binding, spec['gate'])
+        gaps = {cohort: row['gap'] for cohort, row in receipts[binding.item]['receipt']['cohorts'].items() if 'gap' in row}
+        pending = keys
+    else:
+        gaps = {cohort: gap for _, cohort in keys if (gap := binding.gap(cohort)) is not None}
+        pending = [key for key in keys if key[1] not in gaps]
+    gated = time.perf_counter()
+
+    def campaign(adapter, root, **options):
+        began = time.perf_counter()
+        result = run_campaign(adapter, root, **options)
+        binding.rows.setdefault(Path(root).name, {})['campaign_seconds'] = time.perf_counter()-began
+        return result
+    measured = cohort_batch.dispatch(pending, {}, binding, processes=processes,
+                                     observe=lambda: observe_process(output=output/'observation.json'),
+                                     budget_bytes=SCOPE['process_tree_rss_bytes'], workers=AccountWorkers,
+                                     campaign=campaign, receipts=receipts)
+    finished = time.perf_counter()
+    summary = {'schema': 'trend_pilot_campaign_v1', 'trial': trial, 'item': binding.item, 'period': period,
+               'evaluation_spec': spec, 'providers_ref': trend_provider.reference(providers_path),
+               'code_root': str(Path(execution.__file__).parents[1]),
+               'runtime_identity_sha256': canonical_hash(runtime_identity()), 'placement': placed,
+               'account_processes': processes, 'gaps': gaps, 'cohorts': binding.rows,
+               'gate': cohort_batch.receipt_decisions(receipts) if receipts else None,
+               'gate_seconds': gated-started, 'wall_seconds': finished-started,
+               'parent_cpu_seconds': time.process_time()-cpu, 'stages': stage_profile(output), 'measurement': measured,
+               'finished_at': datetime.now(timezone.utc).isoformat()}
+    write_json(output/'result.json', summary)
+    return {k: summary[k] for k in ('trial', 'wall_seconds', 'gate_seconds', 'gaps', 'gate')} | {
+        'campaigns': sum('campaign_seconds' in row for row in binding.rows.values()),
+        'peak_rss': measured['peak_process_tree_rss_bytes'], 'placement': placed.get('status')}
+
+
+def ordinary_period(trial, providers_path, output):
+    """The ordinary trial path (compute, evaluate) on each prepared period cohort: the oracle and the baseline."""
+    exclusive_timing()
+    from quant_research.adapters import placement
+    placed = placement.apply()
+    output = Path(output)
+    assert not output.exists(), 'each run uses a new directory and a cold engineering cache'
+    providers = read_json(providers_path)
+    binding = TrendBatch(trial, providers, None, period=True)
+    output.mkdir(parents=True)
+    rows, started = {}, time.perf_counter()
+    with observe_process(output=output/'observation.json') as measured:
+        for cohort in PERIOD_COHORTS:
+            if binding.gap(cohort) is not None:
+                continue
+            request = binding.request(cohort)
+            root = output/cohort
+            root.mkdir()
+            write_json(root/'request.json', request)
+            began = time.perf_counter()
+            execution.compute(request, root, REPO)
+            computed = time.perf_counter()
+            write_json(root/'evaluation.json', execution.evaluate(request, root, REPO))
+            rows[cohort] = {'compute_seconds': computed-began, 'evaluate_seconds': time.perf_counter()-computed}
+    summary = {'schema': 'trend_pilot_ordinary_period_v1', 'trial': trial, 'providers_ref': trend_provider.reference(providers_path),
+               'runtime_identity_sha256': canonical_hash(runtime_identity()), 'placement': placed, 'cohorts': rows,
+               'wall_seconds': time.perf_counter()-started, 'stages': stage_profile(output), 'measurement': measured,
+               'finished_at': datetime.now(timezone.utc).isoformat()}
+    write_json(output/'result.json', summary)
+    return {'trial': trial, 'wall_seconds': summary['wall_seconds'], 'cohorts': rows,
+            'peak_rss': measured['peak_process_tree_rss_bytes']}
+
+
+def _campaign_result(root, item):
+    return read_json(Path(root)/trend_provider.LANE/'items'/item/'result.json')
+
+
+def _campaign_books(root, ref):
+    return RunStore(Path(root)/'_accounts').load_account(ref['account_id'], ref['identity'], required=True)[0]
+
+
+def compare_campaign(trial, campaign_root, run_root):
+    """Every campaign against the ordinary trial on the same providers: books, judgment, checks, comparisons,
+    inference and qualification, exact. ``run_root`` is a single-window ``run`` or an ``ordinary-period`` root."""
+    campaign_root, run_root = Path(campaign_root), Path(run_root)
+    summary = read_json(campaign_root/'result.json')
+    item, rows, exact = summary['item'], {}, True
+    for cohort in sorted(summary['cohorts']):
+        if cohort in summary['gaps']:
+            continue
+        ordinary_root = run_root/cohort if summary['period'] else run_root
+        result = _campaign_result(campaign_root/cohort, item)
+        old_eval, old_refs = read_json(ordinary_root/'evaluation.json'), read_json(ordinary_root/'accounts.json')['accounts']
+        row = {'judgment': result['judgment'] == old_eval['status'],
+               **{name: _jsonish(result[name]) == _jsonish(old_eval[name])
+                  for name in ('checks', 'comparisons', 'inference', 'qualification')},
+               'roles': sorted(result['accounts']) == sorted(old_refs)}
+        books = 0
+        if row['roles']:
+            store = RunStore(ordinary_root)
+            for name, ref in result['accounts'].items():
+                old, _ = store.load_account(old_refs[name]['account_id'], old_refs[name]['identity'], required=True)
+                table_row = _tables_row(_campaign_books(campaign_root/cohort, ref), old)
+                books += all(value is True for value in table_row.values())
+            # Each account's full audit, participation receipt included, as the ordinary compute saved it.
+            row['audits'] = all(_jsonish(ref['audit']) == _jsonish(old_refs[name]['audit'])
+                                for name, ref in result['accounts'].items())
+        row['books'] = f'{books}/{len(result["accounts"])}'
+        row['exact'] = all(value is True for key, value in row.items() if key != 'books') and books == len(result['accounts'])
+        exact &= row['exact']
+        rows[cohort] = row
+    out = {'schema': 'trend_pilot_campaign_compare_v1', 'trial': trial, 'campaign': str(campaign_root),
+           'ordinary': str(run_root), 'cohorts': rows, 'exact': exact and bool(rows),
+           'finished_at': datetime.now(timezone.utc).isoformat()}
+    write_json(campaign_root/'compare-ordinary.json', out)
+    return {'trial': trial, 'exact': out['exact'], 'cohorts': {k: v['books'] for k, v in rows.items()},
+            'failed': {k: v for k, v in rows.items() if not v['exact']}}
+
+
+def check_campaign_period(trial, campaign_root, golden):
+    """The period campaigns' books against the golden accounts (weights roles) and the catalog's saved Base
+    tables with the golden Base audit; the gate counts against the saved targets-only intervention counts."""
+    campaign_root, root = Path(campaign_root), Path(golden)
+    summary = read_json(campaign_root/'result.json')
+    catalog, _ = period_catalog()
+    manifest, store = read_json(root/'golden.json'), RunStore(root)
+    require(manifest['catalog_ref'] == CATALOG and manifest['phase1'] == PHASE1, 'golden accounts belong to another oracle')
+    pids, item = catalog['items'][trial]['providers'], summary['item']
+    target = archived_request(trial)['mandate']['target']
+    accounts, flat = {}, []
+    for cohort in PERIOD_COHORTS:
+        if cohort in summary['gaps']:
+            continue
+        result = _campaign_result(campaign_root/cohort, item)
+        rows = {}
+        for name, ref in result['accounts'].items():
+            role, variant = name.rsplit(':', 1)
+            tables = _campaign_books(campaign_root/cohort, ref)
+            if role == target:
+                saved = {table: pd.read_parquet(verify_ref(table_ref, REPO))
+                         for table, table_ref in catalog['cohorts'][cohort]['base_accounts'][variant].items()}
+                row = _tables_row(tables, saved)
+                row['audit'] = _jsonish(ref['audit']) == manifest['base_audits'][cohort][variant]
+            else:
+                golden_row = manifest['accounts'][f'{cohort}/{pids[role.removeprefix("control:")]}']
+                gold, gold_manifest = store.load_account(golden_row['accounts'][variant], required=True)
+                row = _tables_row(tables, gold)
+                # A campaign (like an ordinary trial's execute_account) adds the candidate's new-rule
+                # participation receipt to the replay audit; the golden accounts hold the replay audit only.
+                audit = _jsonish(ref['audit'])
+                participation = audit.pop('implementation', None)
+                row['audit'] = audit == gold_manifest['audit']
+                if 'implementation_check' in ref['identity']:
+                    row['participation_passed'] = participation is not None and participation['status'] == 'passed'
+                else:
+                    row['no_participation_receipt'] = participation is None
+            row['exact'] = all(value is True for value in row.values())
+            rows[name] = row
+            flat.append(row)
+        accounts[cohort] = rows
+    counts = {}
+    # The saved counts file was written with a UTF-8 byte order mark.
+    saved = json.loads((ROOT/'period1'/'interventions-targets-only.json').read_bytes().decode('utf-8-sig'))[trial]['cohorts']
+    control = summary['evaluation_spec']['gate']['pair'][1].removeprefix('control:')
+    if summary['gate']:
+        receipt = read_json(verify_ref(summary['gate'][item]['receipt_ref'], REPO))
+        for cohort, row in receipt['cohorts'].items():
+            expected = saved[cohort]
+            counts[cohort] = (('gap' in row) == isinstance(expected, str) and
+                              ('gap' in row or row['count'] == expected[control]))
+    out = {'schema': 'trend_pilot_campaign_period_check_v1', 'trial': trial, 'campaign': str(campaign_root),
+           'golden_ref': trend_provider.reference(root/'golden.json'), 'accounts': accounts, 'gate_counts': counts,
+           'exact_accounts': sum(row['exact'] for row in flat), 'total_accounts': len(flat),
+           'exact': bool(flat) and all(row['exact'] for row in flat) and all(counts.values()),
+           'finished_at': datetime.now(timezone.utc).isoformat()}
+    write_json(campaign_root/'check-golden.json', out)
+    return {'trial': trial, 'exact': out['exact'], 'accounts': f"{out['exact_accounts']}/{len(flat)}",
+            'gate_counts': counts, 'failed': {f'{c}:{k}': row for c, rows in accounts.items()
+                                              for k, row in rows.items() if not row['exact']}}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
+    for name in ('campaign', 'campaign-period', 'ordinary-period'):
+        command = commands.add_parser(name)
+        command.add_argument('--trial', required=True)
+        command.add_argument('--providers', type=Path, required=True)
+        command.add_argument('--output', type=Path, required=True)
+        if name != 'ordinary-period':
+            command.add_argument('--level', choices=('per_cohort', 'pooled'), default='per_cohort')
+            command.add_argument('--processes', type=int, default=2)
+    for name in ('compare-campaign', 'check-campaign-period'):
+        command = commands.add_parser(name)
+        command.add_argument('--trial', required=True)
+        command.add_argument('--campaign', type=Path, required=True)
+        if name == 'compare-campaign':
+            command.add_argument('--run', type=Path, required=True)
+        else:
+            command.add_argument('--golden', type=Path, required=True)
     for name in ('freeze', 'targets', 'run', 'compare', 'freeze-period', 'targets-period', 'accounts-period',
                  'golden-period', 'check-period'):
         command = commands.add_parser(name)
@@ -736,7 +1062,16 @@ def main(argv=None):
         if name == 'compare':
             command.add_argument('--run', type=Path, required=True)
     args = parser.parse_args(argv)
-    if args.command == 'freeze':
+    if args.command in ('campaign', 'campaign-period'):
+        result = run_campaigns(args.trial, args.providers, args.output, period=args.command == 'campaign-period',
+                               level=args.level, processes=args.processes)
+    elif args.command == 'ordinary-period':
+        result = ordinary_period(args.trial, args.providers, args.output)
+    elif args.command == 'compare-campaign':
+        result = compare_campaign(args.trial, args.campaign, args.run)
+    elif args.command == 'check-campaign-period':
+        result = check_campaign_period(args.trial, args.campaign, args.golden)
+    elif args.command == 'freeze':
         result = freeze(args.trial, args.output)
     elif args.command == 'targets':
         result = targets(args.trial, args.providers, args.output)

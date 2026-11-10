@@ -47,6 +47,19 @@ def account_identity(adapter, targets, details, *, cost, delay, withdrawal, comp
     return result
 
 
+def role_adapter(adapter, target_key):
+    """The adapter that prepared, identifies and replays ``target_key``'s targets.
+
+    A campaign adapter over independent frozen role providers declares ``role_adapters``; any
+    other campaign adapter produces every target set itself."""
+    adapters = getattr(adapter, 'role_adapters', None)
+    if adapters is None:
+        return adapter
+    if target_key not in adapters:
+        raise EvidenceError('identity', 'campaign target has no prepared role adapter', role=target_key)
+    return adapters[target_key]
+
+
 def _replay_account(adapter, job):
     """Replay and fully audit one account from the parent's exact inputs; nothing is written."""
     started = time.perf_counter()
@@ -88,6 +101,11 @@ def _account_worker_init(spec):
 
 def _worker_adapter(job):
     if 'specs' not in _ACCOUNT_WORKER:
+        if job.get('role') is not None:
+            # One prepared adapter cannot stand in for another role's provider: the account
+            # identity does not name the provider mode that replays it (record 7.4).
+            raise EvidenceError('execution', 'a role account job needs workers started with role prepare specs',
+                                role=job['role'])
         return _ACCOUNT_WORKER['adapter']
     role, adapters = job['role'], _ACCOUNT_WORKER['adapters']
     if role not in adapters:
@@ -634,7 +652,7 @@ def _verification_scope(enabled):
         verification.close(raise_errors=completed)
 
 
-def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,feasibility=None,_validated=None,comparison_protocol=None,_ledger=None,_historical_admission=None,execution_recovery_ref=None,account_workers=None,_verification=None):
+def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,feasibility=None,_validated=None,comparison_protocol=None,_ledger=None,_historical_admission=None,execution_recovery_ref=None,account_workers=None,_verification=None,gate_receipt=None):
     if account_workers is not None and not isinstance(account_workers, AccountWorkers):
         raise EvidenceError('execution', 'account workers must be started by the caller before the campaign')
     if account_workers is not None and execution_recovery_ref is not None:
@@ -660,6 +678,20 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
     evaluation_spec=campaign_spec(declared_spec)
     if declared_spec is not None:
         plan['evaluation_spec']=evaluation_spec
+    # Skeleton 3b-3/3b-4: what a declared evaluator judges against, and a pooled gate's frozen batch
+    # receipt (its reference and this campaign's cohort), are part of the campaign identity.
+    if getattr(adapter,'evaluation_identity',None) is not None:
+        if declared_spec is None:
+            raise EvidenceError('design','evaluation inputs need their declared evaluation spec')
+        plan['evaluation_inputs']=json_value(adapter.evaluation_identity)
+    pooled_gate = evaluation_spec['gate'].get('level') == 'pooled'
+    if (gate_receipt is not None) != pooled_gate:
+        raise EvidenceError('design','a pooled evidence gate and its batch receipt go together',
+                            level=evaluation_spec['gate'].get('level'))
+    if gate_receipt is not None:
+        if set(gate_receipt) != {'ref','cohort'}:
+            raise EvidenceError('design','gate receipt names its frozen reference and this cohort')
+        plan['evidence_gate_receipt']=json_value(gate_receipt)
     if comparison_protocol is not None:
         if comparison_protocol != 'descriptive_comparison_v1':
             raise EvidenceError('design','unknown comparison protocol')
@@ -756,7 +788,7 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
         with store.timed('target_preflight',item=experiment.item_id):
             for name,direction in directions.items():
                 target_sets[name]=adapter.targets(key,direction)
-        c,details=target_sets['candidate'];b,_=target_sets['control']
+        c,details=target_sets['candidate']
         if plan.get('delivery_contract', {}).get('implementation_checks'):
             from .continuity.implementation import prepare_check
             from .continuity.campaign_delivery import verify_contract
@@ -781,9 +813,9 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                             target_details, adapter.evaluation_sessions, constraints,
                             historical_admission=_historical_admission, historical_inactive_rule=evidence)
             else:
-                details['_implementation_check'] = prepare_check(adapter, c, details,
+                details['_implementation_check'] = prepare_check(role_adapter(adapter, 'candidate'), c, details,
                     adapter.evaluation_sessions, constraints, historical_admission=_historical_admission)
-        feasibility={name:adapter.preflight(t,d) for name,(t,d) in target_sets.items()}
+        feasibility={name:role_adapter(adapter,name).preflight(t,d) for name,(t,d) in target_sets.items()}
         stateful = details.get('implementation', {}).get('version') == 3
         if stateful:
             from .continuity.session import load_session
@@ -795,23 +827,32 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             # These are source observations. Calling them realized target
             # differences would confuse independent inputs with account state.
             interventions = 0
-        else:
-            interventions = target_interventions(c, b, details['decisions'])
-        gate, _ = CAMPAIGN_GATES[evaluation_spec['gate']['rule']]
-        gate(interventions, comparison_protocol, item=experiment.item_id, rule=evaluation_spec['gate'])
-        write_json(item_dir/'admission.json',{'status':('descriptive_not_activated' if details.get('_implementation_check', {}).get('historical_inactive_rule') else 'passed'),'interventions':interventions,'source_identities':adapter.sources,'design_hash':experiment.design_hash,'source_min':int(details['receipt'].source_qualified.min()),'feasibility':feasibility,'return_observed':False,**({'original_rule_implementation_passed':False,'actual_rule_formations':0,'scientific_qualification':False} if details.get('_implementation_check', {}).get('historical_inactive_rule') else {})})
+        gate_count, gate_check, _ = CAMPAIGN_GATES[evaluation_spec['gate']['rule']]
+        if not stateful:
+            interventions = gate_count(target_sets, details['decisions'], evaluation_spec['gate'])
+        receipt = None
+        if gate_receipt is not None:
+            from .continuity.contracts import verify_ref
+            receipt = read_json(verify_ref(gate_receipt['ref'], _ledger.workspace if _ledger is not None else Path.cwd()))
+        gate_record = gate_check(interventions, comparison_protocol, item=experiment.item_id, rule=evaluation_spec['gate'],
+                                 receipt=receipt, cohort=None if gate_receipt is None else gate_receipt['cohort'])
+        # A receipt column is the lane's own; a campaign over providers without it records none.
+        source_min = (int(details['receipt'].source_qualified.min()) if 'source_qualified' in details['receipt']
+                      else None)
+        write_json(item_dir/'admission.json',{'status':('descriptive_not_activated' if details.get('_implementation_check', {}).get('historical_inactive_rule') else 'passed'),'interventions':interventions,'source_identities':adapter.sources,'design_hash':experiment.design_hash,'source_min':source_min,'feasibility':feasibility,'return_observed':False,**({'original_rule_implementation_passed':False,'actual_rule_formations':0,'scientific_qualification':False} if details.get('_implementation_check', {}).get('historical_inactive_rule') else {}),**({'evidence_gate':gate_record} if gate_record is not None else {})})
         store.event('evidence_available', item_id=experiment.item_id, evidence_kind='targets',
                     evidence_path=str(item_dir/'admission.json'))
         accounts={};refs={}
         if computation_files is None:computation_files=computation_identity(adapter)
         from .adapters.research_efficiency import workload_rows
-        def identify(targets, target_details, cost, delay, withdrawal):
-            identity = account_identity(adapter, targets, target_details, cost=cost, delay=delay,
+        def identify(target_key, cost, delay, withdrawal):
+            targets, target_details = target_sets[target_key]
+            identity = account_identity(role_adapter(adapter, target_key), targets, target_details, cost=cost, delay=delay,
                                         withdrawal=withdrawal, computation_files=computation_files)
             return identity, canonical_hash(identity)
         native_inventory = {role: {'identity': identity, 'account_id': account_id}
             for role,target_key,cost,delay,withdrawal in jobs
-            for identity,account_id in [identify(*target_sets[target_key],cost,delay,withdrawal)]}
+            for identity,account_id in [identify(target_key,cost,delay,withdrawal)]}
         current_inventory = native_inventory
         if recovery is not None:
             from .continuity.campaign_recovery import reuse
@@ -821,7 +862,7 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             identity, account_id = identify(*args)
             row = selected[account_id]
             return row['identity'], row['account_id']
-        workload = workload_rows(adapter.lane, experiment.item_id, target_sets, jobs, identify_selected)
+        workload = workload_rows(adapter.lane, experiment.item_id, jobs, identify_selected)
         base_inventory = {}; base_work = {}; base_equivalences = {}; delivery_spec = None
         if _ledger is not None:
             from .continuity.campaign_delivery import prepare_base
@@ -871,13 +912,17 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                     continue
                 seen.add(account_id)
                 targets, target_details = target_sets[target_key]
-                pending.append({'account_id': account_id, 'identity': native_inventory[role]['identity'],
-                                'targets': targets, 'details': target_details,
-                                'cost': cost, 'delay': delay, 'withdrawal': withdrawal})
+                job = {'account_id': account_id, 'identity': native_inventory[role]['identity'],
+                       'targets': targets, 'details': target_details,
+                       'cost': cost, 'delay': delay, 'withdrawal': withdrawal}
+                if getattr(adapter, 'role_adapters', None) is not None:
+                    job['role'] = target_key  # workers prepare that role's own provider
+                pending.append(job)
             if len(pending) > 1 and (processes := account_workers.plan(len(pending))) > 1:
                 with store.timed('parallel_accounts', item=experiment.item_id, accounts=len(pending),
                                  processes=processes, plan=account_workers.plan_record):
-                    precomputed = compute_accounts_parallel(adapter, pending, account_workers)
+                    precomputed = compute_accounts_parallel(getattr(adapter, 'role_adapters', None) or adapter,
+                                                            pending, account_workers)
         for role,target_key,cost,delay,withdrawal in jobs:
             targets,target_details=target_sets[target_key]
             identity=native_inventory[role]['identity']
@@ -886,7 +931,7 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                 if pooled is not None:
                     accounts[role], refs[role] = pooled[0][role], pooled[1][role]
                 else:
-                    accounts[role],refs[role]=execute_account(adapter,cache,store,account_id,identity,targets,target_details,
+                    accounts[role],refs[role]=execute_account(role_adapter(adapter,target_key),cache,store,account_id,identity,targets,target_details,
                         cost=cost,delay=delay,withdrawal=withdrawal,shared_cache=account_cache,
                         precomputed=precomputed.pop(account_id, None), verification=_verification,
                         **({'execution_recovery':recovery} if recovery is not None else {}))
@@ -910,10 +955,12 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                 _validate_campaign_account(cache, base_refs[role], base_daily[role], delivery_spec)
         if _verification is not None:
             _verification.wait()  # every saved account is verified and published before any comparison
+        # A declared evaluator may need what the adapter froze (mandate, roles, qualification call).
+        context = (adapter.evaluation_context(refs, cache.root) if hasattr(adapter, 'evaluation_context') else None)
         evaluation = CAMPAIGN_EVALUATORS[evaluation_spec['evaluator']]({
             'accounts': accounts, 'interventions': interventions, 'comparison_protocol': comparison_protocol,
             'implementation_check': details.get('_implementation_check', {}), 'stateful': stateful,
-            'base_daily': base_daily if delivery_spec else None, 'fire': adapter.is_fire})
+            'base_daily': base_daily if delivery_spec else None, 'fire': adapter.is_fire, 'context': context})
         if CAMPAIGN_RESULT_RESERVED & set(evaluation):
             raise EvidenceError('evaluation', 'evaluator returned a runner-owned result field',
                                 fields=sorted(CAMPAIGN_RESULT_RESERVED & set(evaluation)))
@@ -922,6 +969,8 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                 **{name: value for name, value in evaluation.items() if name not in late},
                 'status':'completed','deployment_allowed':False,'elapsed_seconds':time.perf_counter()-item_start}
         result['qualification'] = evaluation['qualification']
+        if gate_record is not None:
+            result['evidence_gate'] = gate_record
         if delivery_spec:
             result.update(delivery_comparison_id=delivery_spec['comparison_id'], base_accounts=base_refs,
                 base_equivalences=base_equivalences, base_comparisons=evaluation['base_comparisons'])

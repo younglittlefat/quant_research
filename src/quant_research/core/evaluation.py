@@ -79,14 +79,26 @@ def daily_returns(table):
     return f.daily_return
 
 
-def target_interventions(candidate, control, decisions):
-    """Formation dates on which the candidate's targets differ from the control's."""
+def session_returns(daily_equity, sessions):
+    """An ordinary trial's daily return series: by trade date, on exactly the evaluation sessions."""
+    frame = daily_equity.copy(); frame['trade_date'] = pd.to_datetime(frame['trade_date'])
+    frame = frame.set_index('trade_date')
+    if not frame.index.equals(sessions):
+        raise EvidenceError('continuity', 'daily account has gaps, duplicates or extra sample')
+    return frame.daily_return
+
+
+def target_interventions(candidate, control, decisions, *, above=1e-8):
+    """Formation dates on which the candidate's targets differ from the control's.
+
+    A date counts when the total absolute weight difference exceeds ``above``; the default is
+    any numerical difference."""
     if 'formation_date' in candidate:
         cw = candidate.pivot(index='formation_date', columns='ts_code', values='target_weight').fillna(0)
         bw = control.pivot(index='formation_date', columns='ts_code', values='target_weight').fillna(0)
     else:
         cw, bw = candidate, control
-    return int(cw.sub(bw, fill_value=0).abs().sum(axis=1).reindex(decisions).gt(1e-8).sum())
+    return int(cw.sub(bw, fill_value=0).abs().sum(axis=1).reindex(decisions).gt(above).sum())
 
 
 def campaign_gate_v1(interventions, comparison_protocol, *, item):
@@ -221,16 +233,143 @@ def benchmark_trial_v1(daily, *, mandate, variants, roles, trial_kind, qualify, 
 EVALUATORS = {'campaign_v1': campaign_v1, 'benchmark_trial_v1': benchmark_trial_v1}
 
 
-# Campaign evaluation spec (skeleton step 3b-1). A lane adapter may declare ``evaluation_spec``; the
-# runner then dispatches the evidence gate and the evaluator by name and freezes the spec in the
-# campaign plan. Without a declaration the default below applies and the plan is unchanged.
+# Campaign evaluation spec (skeleton steps 3b-1, 3b-3, 3b-4). A lane adapter may declare
+# ``evaluation_spec``; the runner then dispatches the evidence gate and the evaluator by name and
+# freezes the spec in the campaign plan. Without a declaration the default below applies and the
+# plan is unchanged.
 
 CAMPAIGN_SPEC_SCHEMA = 'campaign_evaluation_spec_v1'
 DEFAULT_CAMPAIGN_SPEC = {'schema': CAMPAIGN_SPEC_SCHEMA, 'evaluator': 'campaign_v1', 'gate': {'rule': 'campaign_gate_v1'}}
+TARGET_DIFFERENCE_GATE = 'target_difference_gate_v1'
+GATE_RECEIPT_SCHEMA = 'campaign_gate_receipt_v1'
 
 
-def _campaign_gate(interventions, comparison_protocol, *, item, rule):
+def _campaign_gate_count(target_sets, decisions, rule):
+    return target_interventions(target_sets['candidate'][0], target_sets['control'][0], decisions)
+
+
+def _campaign_gate(interventions, comparison_protocol, *, item, rule, receipt=None, cohort=None):
+    if receipt is not None:
+        raise EvidenceError('design', 'campaign_gate_v1 counts one cohort and takes no batch receipt', item=item)
     campaign_gate_v1(interventions, comparison_protocol, item=item)
+    return None
+
+
+def _no_parameters(gate):
+    extra = set(gate) - {'rule'}
+    if extra:
+        raise EvidenceError('design', 'campaign evidence gate parameter not accepted by its rule', rule=gate['rule'],
+                            parameters=sorted(extra))
+
+
+def _difference_parameters(gate):
+    """target_difference_gate_v1 takes every parameter explicitly; nothing has a default."""
+    level = gate.get('level')
+    required = {'rule', 'pair', 'minimum', 'above', 'level', 'on_shortfall'} | ({'cohorts'} if level == 'pooled' else set())
+    if set(gate) != required:
+        raise EvidenceError('design', 'target difference gate needs exactly pair, minimum, above, level, on_shortfall '
+                            'and, when pooled, cohorts', parameters=sorted(gate))
+    pair = gate['pair']
+    if not (isinstance(pair, list) and len(pair) == 2 and pair[0] == 'candidate' and isinstance(pair[1], str)
+            and pair[1] not in ('', 'candidate')):
+        raise EvidenceError('design', 'the gate pair is the candidate and one declared comparison role', pair=pair)
+    if type(gate['minimum']) is not int or gate['minimum'] < 0:
+        raise EvidenceError('design', 'the gate minimum is a non-negative whole count', minimum=gate['minimum'])
+    if type(gate['above']) not in (int, float) or not gate['above'] > 0:
+        raise EvidenceError('design', 'the gate weight-difference threshold must be positive', above=gate['above'])
+    if level not in ('per_cohort', 'pooled'):
+        raise EvidenceError('design', 'unknown gate level', level=level)
+    if gate['on_shortfall'] not in ('stop', 'descriptive'):
+        raise EvidenceError('design', 'unknown gate shortfall action', on_shortfall=gate['on_shortfall'])
+    if level == 'pooled':
+        names = gate['cohorts']
+        if not (isinstance(names, list) and names and all(isinstance(name, str) and name for name in names)
+                and len(set(names)) == len(names)):
+            raise EvidenceError('design', 'a pooled gate names its distinct cohorts', cohorts=names)
+
+
+def _difference_count(target_sets, decisions, rule):
+    first, second = rule['pair']
+    if second not in target_sets:
+        raise EvidenceError('design', 'gate role is not a target of this campaign', role=second)
+    return target_interventions(target_sets[first][0], target_sets[second][0], decisions, above=rule['above'])
+
+
+def _difference_gate(count, comparison_protocol, *, item, rule, receipt=None, cohort=None):
+    """The declared pair's count at the declared level; a declared gate is not waived by the protocol."""
+    record = {'rule': rule['rule'], 'pair': rule['pair'], 'above': rule['above'], 'level': rule['level'],
+              'minimum': rule['minimum'], 'count': count}
+    if rule['level'] == 'per_cohort':
+        if receipt is not None:
+            raise EvidenceError('design', 'a per-cohort gate takes no batch receipt', item=item)
+        passed = count >= rule['minimum']
+    else:
+        if receipt is None:
+            raise EvidenceError('design', 'a pooled gate needs its frozen batch receipt', item=item)
+        verify_gate_receipt(receipt, item=item, rule=rule)
+        row = receipt['cohorts'].get(cohort)
+        if row is None or row.get('count') != count:
+            raise EvidenceError('signal', 'pooled gate receipt count differs from this cohort', item=item, cohort=cohort,
+                                receipt=None if row is None else row.get('count'), actual=count)
+        passed = receipt['pooled']['passed']
+        record.update(cohort=cohort, pooled_cohorts=receipt['pooled']['cohorts'], pooled_total=receipt['pooled']['total'])
+    record['passed'] = passed
+    if not passed and rule['on_shortfall'] == 'stop':
+        raise EvidenceError('signal', 'declared evidence gate not met', item=item, level=rule['level'],
+                            count=record.get('pooled_total', count), minimum=rule['minimum'])
+    record['descriptive_only'] = not passed
+    return record
+
+
+def pooled_gate_receipt(item, rule, cohorts):
+    """A pooled gate's batch count, frozen before any account of the candidate.
+
+    ``cohorts`` maps every dispatched cohort to ``{'window': {'start', 'end'}, 'count': n}``, or for a
+    recorded gap ``{'window': ..., 'gap': reason}``. The declared cohorts that are not gaps are
+    pooled. Their windows must not overlap, so no formation date is counted twice."""
+    import json
+    rule = gate_rule(rule)
+    if rule['rule'] != TARGET_DIFFERENCE_GATE or rule['level'] != 'pooled':
+        raise EvidenceError('design', 'only a pooled gate has a batch receipt', rule=rule['rule'])
+    try:
+        rows = json.loads(json.dumps(cohorts, allow_nan=False))
+    except (TypeError, ValueError) as error:
+        raise EvidenceError('design', 'gate counts must be plain JSON', error=str(error))
+    if not isinstance(rows, dict):
+        raise EvidenceError('design', 'gate counts map each cohort to its count')
+    for name, row in rows.items():
+        window = row.get('window') if isinstance(row, dict) else None
+        if not (isinstance(window, dict) and set(window) == {'start', 'end'} and
+                pd.Timestamp(window['start']) <= pd.Timestamp(window['end'])):
+            raise EvidenceError('design', 'gate cohort needs its window', cohort=name)
+        if set(row) == {'window', 'count'}:
+            if type(row['count']) is not int or row['count'] < 0:
+                raise EvidenceError('design', 'gate cohort count must be a non-negative whole number', cohort=name)
+        elif not (set(row) == {'window', 'gap'} and isinstance(row['gap'], str) and row['gap']):
+            raise EvidenceError('design', 'gate cohort has either a count or a recorded gap', cohort=name)
+    missing = [name for name in rule['cohorts'] if name not in rows]
+    if missing:
+        raise EvidenceError('design', 'pooled gate cohort was not dispatched', cohorts=missing)
+    counted = [name for name in rule['cohorts'] if 'count' in rows[name]]
+    spans = sorted((pd.Timestamp(rows[name]['window']['start']), pd.Timestamp(rows[name]['window']['end']), name)
+                   for name in counted)
+    for (_, end, first), (start, _, second) in zip(spans, spans[1:]):
+        if start <= end:
+            raise EvidenceError('design', 'pooled gate cohorts overlap', cohorts=[first, second])
+    total = sum(rows[name]['count'] for name in counted)
+    return {'schema': GATE_RECEIPT_SCHEMA, 'item_id': item, 'rule': rule, 'cohorts': rows,
+            'pooled': {'cohorts': counted, 'gaps': [name for name in rule['cohorts'] if 'gap' in rows[name]],
+                       'total': total, 'minimum': rule['minimum'], 'passed': total >= rule['minimum']}}
+
+
+def verify_gate_receipt(receipt, *, item, rule):
+    """A receipt is exactly what its own counts give for this candidate and rule."""
+    if not isinstance(receipt, dict) or receipt.get('schema') != GATE_RECEIPT_SCHEMA:
+        raise EvidenceError('design', 'unknown gate receipt')
+    if receipt.get('item_id') != item or receipt.get('rule') != gate_rule(rule):
+        raise EvidenceError('signal', 'gate receipt belongs to another candidate or rule', item=item)
+    if pooled_gate_receipt(item, rule, receipt.get('cohorts')) != receipt:
+        raise EvidenceError('signal', 'gate receipt total or decision differs from its own counts', item=item)
 
 
 def _campaign_evaluation(item):
@@ -239,13 +378,52 @@ def _campaign_evaluation(item):
                        base_daily=item['base_daily'], fire=item['fire'])
 
 
-# rule -> (gate function, parameters the rule accepts besides its name)
-CAMPAIGN_GATES = {'campaign_gate_v1': (_campaign_gate, frozenset())}
-CAMPAIGN_EVALUATORS = {'campaign_v1': _campaign_evaluation}
+def _benchmark_campaign_evaluation(item):
+    """benchmark_trial_v1 on a campaign's accounts, named 'role:variant' as in an ordinary trial.
+
+    The campaign adapter's ``context`` supplies the frozen mandate, variants, roles, trial kind
+    and sessions, and the qualification and handoff calls. Daily returns are built exactly as an
+    ordinary trial's evaluation builds them. The trial status is returned as ``judgment``; the
+    campaign's own ``status`` stays the runner's."""
+    context = item['context']
+    if context is None:
+        raise EvidenceError('evaluation', 'benchmark_trial_v1 needs its campaign adapter evaluation context')
+    daily = {name: session_returns(tables['daily_equity'], context['sessions']) for name, tables in item['accounts'].items()}
+    judged = benchmark_trial_v1(daily, mandate=context['mandate'], variants=context['variants'], roles=context['roles'],
+                                trial_kind=context['trial_kind'], qualify=context['qualify'],
+                                verify_handoff=context['verify_handoff'])
+    result = {'judgment': judged['status'], 'checks': judged['checks'], 'comparisons': judged['comparisons'],
+              'inference': judged['inference'], 'qualification': judged['qualification']}
+    if item['base_daily'] is not None:
+        result['base_comparisons'] = {role: paired_metrics(daily_returns(item['accounts'][role.removeprefix('base:')]),
+                                                           daily_returns(table))
+                                      for role, table in item['base_daily'].items()}
+    return result
+
+
+# rule -> (count(target_sets, decisions, rule), check(count, protocol, *, item, rule, receipt, cohort) -> record or
+# None, validate(gate)). Each evaluator names the gate rules its qualification record is defined for.
+CAMPAIGN_GATES = {'campaign_gate_v1': (_campaign_gate_count, _campaign_gate, _no_parameters),
+                  TARGET_DIFFERENCE_GATE: (_difference_count, _difference_gate, _difference_parameters)}
+CAMPAIGN_EVALUATORS = {'campaign_v1': _campaign_evaluation, 'benchmark_trial_v1': _benchmark_campaign_evaluation}
+CAMPAIGN_EVALUATOR_GATES = {'campaign_v1': {'campaign_gate_v1'}, 'benchmark_trial_v1': {TARGET_DIFFERENCE_GATE}}
 # Fields the runner itself writes into a campaign result; an evaluator never returns them.
 CAMPAIGN_RESULT_RESERVED = frozenset({'item_id', 'plan_id', 'design', 'interventions', 'accounts', 'status',
                                       'deployment_allowed', 'elapsed_seconds', 'delivery_comparison_id',
-                                      'base_accounts', 'base_equivalences'})
+                                      'base_accounts', 'base_equivalences', 'evidence_gate'})
+
+
+def gate_rule(gate):
+    """A validated evidence gate declaration."""
+    import json
+    try:
+        gate = json.loads(json.dumps(gate, allow_nan=False))
+    except (TypeError, ValueError) as error:
+        raise EvidenceError('design', 'campaign evaluation spec must be plain JSON', error=str(error))
+    if not isinstance(gate, dict) or gate.get('rule') not in CAMPAIGN_GATES:
+        raise EvidenceError('design', 'unknown campaign evidence gate', gate=gate)
+    CAMPAIGN_GATES[gate['rule']][2](gate)
+    return gate
 
 
 def campaign_spec(declared=None):
@@ -261,11 +439,8 @@ def campaign_spec(declared=None):
         raise EvidenceError('design', 'campaign evaluation spec needs exactly its schema, evaluator and gate')
     if spec['evaluator'] not in CAMPAIGN_EVALUATORS:
         raise EvidenceError('design', 'unknown campaign evaluator', evaluator=spec['evaluator'])
-    gate = spec['gate']
-    if not isinstance(gate, dict) or gate.get('rule') not in CAMPAIGN_GATES:
-        raise EvidenceError('design', 'unknown campaign evidence gate', gate=gate)
-    extra = set(gate) - {'rule'} - CAMPAIGN_GATES[gate['rule']][1]
-    if extra:
-        raise EvidenceError('design', 'campaign evidence gate parameter not accepted by its rule', rule=gate['rule'],
-                            parameters=sorted(extra))
+    spec['gate'] = gate_rule(spec['gate'])
+    if spec['gate']['rule'] not in CAMPAIGN_EVALUATOR_GATES[spec['evaluator']]:
+        raise EvidenceError('design', 'evidence gate does not define this evaluator qualification',
+                            evaluator=spec['evaluator'], rule=spec['gate']['rule'])
     return spec

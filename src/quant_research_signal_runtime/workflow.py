@@ -1,7 +1,6 @@
 """Public FSTA batch operations over the existing research task and native runner."""
 from copy import deepcopy
 from pathlib import Path
-import gc
 import sys
 import time
 
@@ -446,6 +445,82 @@ def representative_template(ledger, *, run_id, plan_ref, reference_run_id, desti
             'reference_validation_ref': reference_body['validation_ref'], 'item_id': item, 'window': window}
 
 
+class _FSTABatch:
+    """FSTA's binding for the lane-neutral cohort batch (execution skeleton 3b-2).
+
+    The batch stages live in ``quant_research.continuity.cohort_batch``; this names only what
+    FSTA freezes: its packet's definitions, the true-Base provider bound to each candidate and
+    cohort, the feasibility card and its source observation probe."""
+
+    def __init__(self, ledger, plan, provider, definitions, windows):
+        self.ledger, self.plan, self.provider = ledger, plan, provider
+        self.definitions, self.windows, self.mandate = definitions, windows, None
+        self._units = {}
+
+    def verify(self):
+        from quant_research_signal_runtime.release import verify_release, runtime_paths
+        return verify_release(self.plan['source_release'], self.ledger.workspace,
+                              required_paths=runtime_paths(self.ledger.workspace),
+                              entry_file=getattr(sys.modules.get('__main__'), '__file__', ''))
+
+    def _original(self, spec):
+        return read_json(verify_ref(spec['plan_ref'], self.ledger.workspace))
+
+    def check_registered(self, key, spec):
+        original_plan = self._original(spec)
+        original_definitions = {row['item_id']: row for row in original_plan['experiments']}
+        require(original_definitions.get(key[0]) == self.definitions[key[0]],
+                'registered batch definition differs from requested definition', item=key[0])
+        require(original_plan['delivery_contract']['base_provider'] == self.provider,
+                'registered batch provider differs from requested provider', item=key[0])
+
+    def completed(self, spec):
+        return _completed(spec, self.ledger.workspace)
+
+    def reference(self, path):
+        return reference(path)
+
+    def classification(self, key, spec):
+        return self._original(spec)['feasibility'][key[0]]['classification']
+
+    def request(self, item, cohort):
+        candidate = deepcopy(self.provider)
+        candidate['config'].update(item_id=item, role='candidate', cohort=cohort)
+        candidate['config'].pop('match_experiment', None)
+        mandate = self.mandate
+        request = {'lane': LANE, 'window': self.windows[cohort], 'execution': mandate['execution'],
+                   'constraints': mandate['constraints'], 'mandate': mandate, 'runtime': runtime_identity(),
+                   'experiment': self.definitions[item], 'implementation_checks': True,
+                   'require_dependency_modules': True}
+        return candidate, request
+
+    def root(self, key, spec):
+        return Path(spec['plan_ref']['path']).parent.parent if spec else Path(self.plan['output_root'])/key[0]/key[1]
+
+    def unit(self, key):
+        candidate, request = self.request(*key)
+        card = read_json(verify_ref(self.plan['feasibility_refs'][key[0]], self.ledger.workspace))
+        self._units[key] = (candidate, request, card)
+        return {'provider': candidate, 'request': request}, [candidate, request, str(self.ledger.workspace), 'candidate']
+
+    def options(self, key, spec):
+        recovery = (self._original(spec) if spec else {}).get('execution_recovery_ref')
+        return {'account_cache': self.plan['account_cache'], **({'execution_recovery_ref': recovery} if recovery else {})}
+
+    def prepare(self, key, store):
+        import uuid
+        candidate, request, card = self._units.pop(key)
+        prepared = prepare(candidate, request, self.ledger.workspace, role='candidate')
+        observation = source_observation(prepared)
+        events = observation['full_history_distinct_nonconstant_source_formations']
+        require(card.get('effective_events') in (None, events), 'declared source observation count differs')
+        card = {**card, 'effective_events': events}
+        # Preparation times vary across retries. Keep each probe as separate evidence.
+        store.freeze('probe-'+uuid.uuid4().hex+'.json', observation)
+        store.freeze('feasibility.json', card)
+        return prepared['adapter'], card
+
+
 def run_batch(ledger, *, plan_ref, item_ids=None, dry_run=False):
     """Continue registered native campaigns and preserve their success records.
 
@@ -453,7 +528,7 @@ def run_batch(ledger, *, plan_ref, item_ids=None, dry_run=False):
     entry, including the frozen release and, with two account processes, the
     worker's own preparation; it computes no account and writes nothing central.
     """
-    from quant_research_signal_runtime.release import verify_release, runtime_paths
+    from quant_research.continuity import cohort_batch
     from quant_research_signal_runtime.observation import Guard, observe_process
     from quant_research.adapters import placement
     import uuid
@@ -473,37 +548,8 @@ def run_batch(ledger, *, plan_ref, item_ids=None, dry_run=False):
     definitions = {entry['definition']['item_id']: entry['definition'] for entry in packet['specifications']}
     require(set(plan['item_ids']) <= set(definitions), 'batch candidate missing from provider')
     matrix = comparisons(body, windows, selected)
-    pending, registered = [], 0
-    delivered = {row['item_id']: row for row in body.get('deliveries', [])}
-    for key, spec in matrix.items():
-        if spec is not None:
-            original_plan = read_json(verify_ref(spec['plan_ref'], ledger.workspace))
-            original_definitions = {row['item_id']: row for row in original_plan['experiments']}
-            require(original_definitions.get(key[0]) == definitions[key[0]],
-                    'registered batch definition differs from requested definition', item=key[0])
-            require(original_plan['delivery_contract']['base_provider'] == provider,
-                    'registered batch provider differs from requested provider', item=key[0])
-        if not _completed(spec, ledger.workspace):
-            pending.append(key)
-            continue
-        prior = delivered.get(spec['comparison_id'])
-        if prior is not None:
-            require(prior['status'] == 'completed' and
-                    prior['result_ref']['sha256'] == file_hash(spec['result_path']),
-                    'registered campaign delivery differs from saved result')
-            continue
-        require(body['status'] == 'active', 'closed task lacks its campaign delivery')
-        if dry_run:
-            registered += 1  # would register; a dry run writes nothing central
-            continue
-        verify_release(plan['source_release'], ledger.workspace, required_paths=runtime_paths(ledger.workspace),
-                       entry_file=getattr(sys.modules.get('__main__'), '__file__', ''))
-        original_plan = read_json(verify_ref(spec['plan_ref'], ledger.workspace))
-        classification = original_plan['feasibility'][key[0]]['classification']
-        session.record_delivery(ledger, item_id=spec['comparison_id'], comparison_id=spec['comparison_id'],
-                                classification=classification, status='completed',
-                                result_ref=reference(spec['result_path']))
-        registered += 1
+    binding = _FSTABatch(ledger, plan, provider, definitions, windows)
+    pending, registered = cohort_batch.settle(ledger, body, matrix, binding, dry_run=dry_run)
     if not pending:
         return {'run_id': body['run_id'], 'status': 'completed', 'dispatched_cohorts': 0,
                 ('cohorts_to_register' if dry_run else 'registered_cohorts'): registered}
@@ -512,25 +558,15 @@ def run_batch(ledger, *, plan_ref, item_ids=None, dry_run=False):
     ledger._preflight(state)
     mandate = ledger.mandate(state)
     require(mandate['benchmarks'][mandate['target']] == provider, 'batch provider differs from true Base')
-
-    def cohort_request(item, cohort):
-        candidate = deepcopy(provider)
-        candidate['config'].update(item_id=item, role='candidate', cohort=cohort)
-        candidate['config'].pop('match_experiment', None)
-        request = {'lane': LANE, 'window': windows[cohort], 'execution': mandate['execution'],
-                   'constraints': mandate['constraints'], 'mandate': mandate, 'runtime': runtime_identity(),
-                   'experiment': definitions[item], 'implementation_checks': True,
-                   'require_dependency_modules': True}
-        return candidate, request
+    binding.mandate = mandate
 
     processes = packet['scope'].get('concurrency', 1)
     if dry_run:
         entry = getattr(sys.modules.get('__main__'), '__file__', '')
-        verified = verify_release(plan['source_release'], ledger.workspace,
-                                  required_paths=runtime_paths(ledger.workspace), entry_file=entry)
+        verified = binding.verify()
         worker_pid = None
         if processes > 1:
-            candidate, request = cohort_request(*pending[0])
+            candidate, request = binding.request(*pending[0])
             with AccountWorkers(processes, [candidate, request, str(ledger.workspace), 'candidate']) as workers:
                 worker_pid = workers.check()  # the worker prepared under its own entry and release check
         return {'run_id': body['run_id'], 'status': 'dry_run_ready', 'pending_cohorts': [list(key) for key in pending],
@@ -540,43 +576,11 @@ def run_batch(ledger, *, plan_ref, item_ids=None, dry_run=False):
     guard = Guard(provider)
     guard.install()
     observation_path = Path(plan['output_root'])/'observations'/(uuid.uuid4().hex+'.json')
-    with session.session_scope(ledger), observe_process(output=observation_path) as measured:
-        for item, cohort in pending:
-            verify_release(plan['source_release'], ledger.workspace, required_paths=runtime_paths(ledger.workspace),
-                           entry_file=getattr(sys.modules.get('__main__'), '__file__', ''))
-            spec = matrix[item, cohort]
-            root = Path(spec['plan_ref']['path']).parent.parent if spec else Path(plan['output_root'])/item/cohort
-            candidate, request = cohort_request(item, cohort)
-            card = read_json(verify_ref(plan['feasibility_refs'][item], ledger.workspace))
-            store = RunStore(root)
-            store.freeze('request.json', {'provider': candidate, 'request': request})
-            original_plan = read_json(verify_ref(spec['plan_ref'], ledger.workspace)) if spec else {}
-            recovery = original_plan.get('execution_recovery_ref')
-            recovery_options = {'execution_recovery_ref': recovery} if recovery else {}
-            # Independent accounts of one cohort replay in the frozen number of processes; the
-            # worker starts first and prepares while this process does. Central delivery stays
-            # serial in this process. Recovery keeps its serial path.
-            workers = None if recovery or processes <= 1 else AccountWorkers(
-                processes, [candidate, request, str(ledger.workspace), 'candidate'])
-            try:
-                prepared = prepare(candidate, request, ledger.workspace, role='candidate')
-                observation = source_observation(prepared)
-                events = observation['full_history_distinct_nonconstant_source_formations']
-                require(card.get('effective_events') in (None, events), 'declared source observation count differs')
-                card = {**card, 'effective_events': events}
-                # Preparation times vary across retries. Keep each probe as separate evidence.
-                store.freeze('probe-'+uuid.uuid4().hex+'.json', observation)
-                store.freeze('feasibility.json', card)
-                run_campaign(prepared['adapter'], root, feasibility={item: card}, account_cache=plan['account_cache'],
-                             **recovery_options, **({'account_workers': workers} if workers else {}))
-            finally:
-                if workers is not None:
-                    workers.close()
-            require(not measured['observation_errors'] and
-                    measured['peak_process_tree_rss_bytes'] <= packet['scope']['process_tree_rss_bytes'],
-                    'batch process tree exceeded frozen resource budget')
-            del prepared
-            gc.collect()
+    with session.session_scope(ledger):
+        measured = cohort_batch.dispatch(pending, matrix, binding, processes=processes,
+                                         observe=lambda: observe_process(output=observation_path),
+                                         budget_bytes=packet['scope']['process_tree_rss_bytes'],
+                                         workers=AccountWorkers, campaign=run_campaign)
     return {'run_id': body['run_id'], 'status': 'completed', 'dispatched_cohorts': len(pending),
             'measurement': measured, 'placement': placed, 'old_tools_executions': len(guard.rejected)}
 

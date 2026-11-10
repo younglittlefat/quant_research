@@ -22,7 +22,7 @@ from .contracts import environment_identity, require, runtime_identity, verify_p
 from .ledger import ResearchLedger
 from ..adapters.admission import admit_research
 from ..adapters.storage import RunStore, ResearchTiming, timing_context, file_hash, read_json, write_json
-from ..core.evaluation import benchmark_trial_v1
+from ..core.evaluation import benchmark_trial_v1, session_returns
 from ..core.experiment import Experiment, EvidenceError, canonical_hash
 from ..runner import account_identity, execute_account
 
@@ -434,10 +434,7 @@ def _evaluation_accounts(request, root, store, bundle, providers, prepared, targ
             audit, daily_equity = auditor.audit(tables, p['targets'], job['cost']), tables['daily_equity']
         require(audit.get('status') == 'passed', 'fixed Base auditor did not pass', role=key)
         audits[key] = audit
-        frame = daily_equity.copy(); frame['trade_date'] = pd.to_datetime(frame['trade_date'])
-        frame = frame.set_index('trade_date')
-        require(frame.index.equals(p['sessions']), 'daily account has gaps, duplicates or extra sample')
-        daily[key] = frame.daily_return
+        daily[key] = session_returns(daily_equity, p['sessions'])
     return audits, daily
 
 

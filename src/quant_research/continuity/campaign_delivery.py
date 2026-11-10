@@ -73,8 +73,11 @@ def prepare_base(ledger, adapter, plan, experiment, native_accounts, *, current_
     for ref in request['data_refs']: verify_ref(ref, ledger.workspace)
     prepared = prepare(provider, request, ledger.workspace)
     require(prepared['sessions'].equals(sessions), 'campaign Base has a different complete cohort')
+    # Over independent role providers the candidate's own adapter is the native execution engine.
+    from ..runner import role_adapter
+    engine = role_adapter(adapter, 'candidate')
     require(prepared['adapter'].sources == adapter.sources and
-            type(prepared['adapter']).__name__ == type(adapter).__name__,
+            type(prepared['adapter']).__name__ == type(engine).__name__,
             'campaign Base source or execution engine differs from native accounts')
     accounts = {}; work = {}; equivalences = {}
     for role, target, cost, delay, withdrawal in plan['account_jobs']:
@@ -117,6 +120,9 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
     require(set(native) == {row[0] for row in jobs}, 'campaign native roles differ from frozen account jobs')
     candidate_roles = [role for role,target,*_ in jobs if target == 'candidate']
     require(set(bases) == {'base:'+role for role in candidate_roles}, 'campaign lacks actual Base scenarios')
+    # A native campaign's candidate account is 'candidate'; over role providers it is the first
+    # candidate job, its normal execution ('candidate:normal').
+    candidate_role = 'candidate' if 'candidate' in native else candidate_roles[0]
     for role,target,cost,delay,withdrawal in jobs:
         row = native[role]; identity = row['identity']
         require(canonical_hash(identity) == row['account_id'], 'campaign account address differs')
@@ -157,10 +163,10 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
             'mandate_sha256': binding['mandate_sha256'],
             'campaign_id': plan_id, 'item_id': item['item_id'], 'plan_ref': plan_ref, 'workload_ref': workload_ref,
             'candidate_id': candidate_identity(item), 'formula_key': item['formula_key'], 'name': item['mechanism'],
-            'provider_id': canonical_hash({'lane': plan['lane'], 'engine': native['candidate']['identity']['engine'],
+            'provider_id': canonical_hash({'lane': plan['lane'], 'engine': native[candidate_role]['identity']['engine'],
                 'strategy_key': plan['strategy_keys'][item['item_id']]}),
             'account_root': str(Path(account_root).resolve()), 'accounts': {**native, **bases},
-            'candidate_role': 'candidate', 'candidate_accounts': candidate_roles,
+            'candidate_role': candidate_role, 'candidate_accounts': candidate_roles,
             'base_role': binding['base_role'], 'pairs': pairs,
             'window': {'start': binding['sessions'][0], 'end': binding['sessions'][-1]},
             'sessions': binding['sessions'], 'required_tables': binding['required_tables'],

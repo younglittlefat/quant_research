@@ -251,12 +251,11 @@ def export(summary, destination):
     return out/'efficiency.json'
 
 
-def workload_rows(lane, item, prepared, roles, identity_factory):
+def workload_rows(lane, item, roles, identity_factory):
     """Freeze real account addresses before returns; roles are not new mechanisms."""
     rows = []
     for role, target_key, cost, delay, withdrawal in roles:
-        targets, details = prepared[target_key]
-        identity, account_id = identity_factory(targets, details, cost, delay, withdrawal)
+        identity, account_id = identity_factory(target_key, cost, delay, withdrawal)
         rows.append({'lane': lane, 'item_id': item, 'role': role, 'account_id': account_id,
                      'target_key': target_key, 'cost': cost, 'delay': delay, 'withdrawal': withdrawal,
                      'initial_cash': identity['initial_cash']})

@@ -139,10 +139,48 @@ def collect_attempt(spec, deliveries, period, workspace):
             'observed': inspect_accounts(spec, workspace=workspace, period_plan=period)}
 
 
+def collect_benchmark(spec, result, workspace):
+    """A benchmark_trial_v1 campaign result, recomputed from its registered saved accounts.
+
+    Every account's manifest and audit are checked, every comparison of the candidate with each
+    benchmark and control, and with each actual Base account, is recomputed from the saved daily
+    books and must equal the saved result. The facts keep the result's own names and units."""
+    from quant_research.core.evaluation import session_returns
+    refs = final_result(spec, workspace, result=result)
+    require(set(refs) == set(spec['accounts']), 'saved result role inventory differs')
+    cache = RunStore(Path(spec['account_root']))
+    sessions = pd.DatetimeIndex(spec['sessions'])
+    daily = {}
+    for role, ref in refs.items():
+        require(ref['account_id'] == spec['accounts'][role]['account_id'] and
+                ref['identity'] == spec['accounts'][role]['identity'], 'saved account identity differs')
+        book, manifest = cache.load_account(ref['account_id'], ref['identity'], required=True)
+        require(file_hash(cache.root/'accounts'/ref['account_id']/'manifest.json') == ref['manifest_sha256'] and
+                manifest['audit']['status'] == 'passed', 'saved account manifest or audit differs')
+        daily[role] = session_returns(book['daily_equity'], sessions)
+    variants = sorted({name.rsplit(':', 1)[1] for name in result['accounts'] if name.startswith('candidate:')})
+    comparisons = {role: {variant: paired_metrics(daily['candidate:'+variant], daily[role+':'+variant])
+                          for variant in variants}
+                   for role in result['comparisons']}
+    require(comparisons == result['comparisons'], 'saved benchmark comparisons differ from the saved accounts')
+    base = {name: paired_metrics(daily[name.removeprefix('base:')], daily[name]) for name in result['base_accounts']}
+    require(base == result['base_comparisons'], 'saved actual Base comparisons differ from the saved accounts')
+    return {'window': spec['window'], 'sessions': len(sessions), 'comparison_id': spec['comparison_id'],
+            'result_ref': reference(spec['result_path']), 'evaluator': 'benchmark_trial_v1',
+            'judgment': result['judgment'], 'failed_checks': sorted(k for k, v in result['checks'].items() if not v),
+            'annual_return_gap': {role: {variant: row['annual_return_gap'] for variant, row in rows.items()}
+                                  for role, rows in comparisons.items()},
+            'base_annual_return_gap': {name: row['annual_return_gap'] for name, row in base.items()},
+            'inference': result['inference'], 'qualification_checks': result['qualification'].get('checks', {}),
+            'evidence_gate': result.get('evidence_gate'), 'interventions': result['interventions']}
+
+
 def collect_comparison(spec, period, workspace, *, cohort):
     """Resolve through the registered comparison, including reviewed recovery paths."""
     result_path = Path(spec['result_path'])
     result = read_json(result_path)
+    if 'judgment' in result:
+        return collect_benchmark(spec, result, workspace)  # the benchmark_trial_v1 evaluator (skeleton 3b-3)
     refs = final_result(spec, workspace, result=result)
     require(set(refs) == set(spec['accounts']), 'saved result role inventory differs')
     cache = RunStore(Path(spec['account_root']))

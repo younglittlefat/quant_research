@@ -190,6 +190,52 @@ def exclusive_timing():
     _TIMING_MUTEX.append(handle)
 
 
+class W8Batch:
+    """The engineering binding of the lane-neutral cohort batch: the frozen production request on the
+    measured code with a declared engineering purpose (the research-only release, Base-binding and task
+    guards do not run; the computation is the same and is checked exactly against production), and the
+    descriptive comparison protocol as the research task sets it."""
+
+    def __init__(self, provider, cohorts, root, cache, relocations, rows):
+        self.provider, self.output, self.cache, self.relocations, self.rows = provider, root, cache, relocations, rows
+        self.cohorts = {(row['item'], row['cohort']): row for row in cohorts}
+        self._units = {}
+
+    def verify(self):
+        return None
+
+    def root(self, key, spec):
+        return self.output/key[0]/key[1]
+
+    def unit(self, key):
+        row = self.cohorts[key]
+        started = time.perf_counter()
+        frozen = read_json(verify_ref(row['request_ref'], Path.cwd()))
+        card = relocate_history(read_json(verify_ref(row['feasibility_ref'], Path.cwd())), self.relocations)
+        request = {**frozen['request'], 'runtime': runtime_identity(),
+                   'mandate': {**frozen['request']['mandate'], 'purpose': 'engineering_fixture'}}
+        candidate = json.loads(json.dumps(self.provider))
+        candidate['config'].update(item_id=key[0], role='candidate', cohort=key[1])
+        candidate['config'].pop('match_experiment', None)
+        assert {k: v for k, v in candidate['config'].items() if k != 'packet_ref'} == \
+            {k: v for k, v in frozen['provider']['config'].items() if k != 'packet_ref'}, 'candidate config differs from dispatch'
+        self._units[key] = (candidate, request, card, started)
+        return {'provider': candidate, 'request': request}, [candidate, request, str(Path.cwd()), 'candidate']
+
+    def options(self, key, spec):
+        return {'account_cache': str(self.cache), 'comparison_protocol': 'descriptive_comparison_v1',
+                'engineering_fixture': True}
+
+    def prepare(self, key, store):
+        candidate, request, card, started = self._units.pop(key)
+        prepared = prepare(candidate, request, Path.cwd(), role='candidate')
+        assert not hasattr(prepared['adapter'], 'context'), 'engineering run must not carry a research context'
+        observation = source_observation(prepared)
+        self.rows.append({'item': key[0], 'cohort': key[1], 'prepare_seconds': time.perf_counter()-started,
+                          'source_formations': observation['full_history_distinct_nonconstant_source_formations']})
+        return prepared['adapter'], card
+
+
 def run(protocol_path, package, label, profile, account_workers=2):
     # Since EP-8 (bed13ceeb) a campaign without explicit workers starts its own inside the engineering
     # offline scope. Those cannot restore evidence the frozen W8 inputs name in worktrees cleaned
@@ -215,44 +261,27 @@ def run(protocol_path, package, label, profile, account_workers=2):
     # The v41 Base provider: same specifications and cohorts as the dispatch-time provider,
     # re-frozen after the period-label fix, so its runtime equals current main.
     provider = read_json(verify_ref(protocol.get('provider_ref') or plan['provider_ref'], Path.cwd()))
+    packet = read_json(verify_ref(provider['config']['packet_ref'], Path.cwd()))
     guard = Guard(provider)
     guard.install()
-    with observe_process(output=root/'observation.json') as measured:
-        for row in work['cohorts']:
-            frozen = read_json(verify_ref(row['request_ref'], Path.cwd()))
-            card = relocate_history(read_json(verify_ref(row['feasibility_ref'], Path.cwd())), relocations)
-            # Declared engineering purpose: the research-only release, Base-binding and task guards
-            # do not run; the computation is the same and is checked exactly against production.
-            request = {**frozen['request'], 'runtime': runtime_identity(),
-                       'mandate': {**frozen['request']['mandate'], 'purpose': 'engineering_fixture'}}
-            candidate = json.loads(json.dumps(provider))
-            candidate['config'].update(item_id=row['item'], role='candidate', cohort=row['cohort'])
-            candidate['config'].pop('match_experiment', None)
-            assert {k: v for k, v in candidate['config'].items() if k != 'packet_ref'} == \
-                {k: v for k, v in frozen['provider']['config'].items() if k != 'packet_ref'}, 'candidate config differs from dispatch'
-            if profiler: profiler.enable()
-            t0 = time.perf_counter()
-            # As batch-run: the worker starts first and prepares while this process does.
-            workers = None if account_workers <= 1 else AccountWorkers(
-                account_workers, [candidate, request, str(Path.cwd()), 'candidate'])
-            try:
-                prepared = prepare(candidate, request, Path.cwd(), role='candidate')
-                assert not hasattr(prepared['adapter'], 'context'), 'engineering run must not carry a research context'
-                observation = source_observation(prepared)
-                t1 = time.perf_counter()
-                # The research task sets the descriptive comparison protocol; pass it as the task would.
-                run_campaign(prepared['adapter'], root/row['item']/row['cohort'], feasibility={row['item']: card},
-                             account_cache=str(cache), comparison_protocol='descriptive_comparison_v1',
-                             engineering_fixture=True, **({'account_workers': workers} if workers else {}))
-            finally:
-                if workers is not None:
-                    workers.close()
-            t2 = time.perf_counter()
-            if profiler: profiler.disable()
-            rows.append({'item': row['item'], 'cohort': row['cohort'], 'prepare_seconds': t1-t0, 'campaign_seconds': t2-t1,
-                         'source_formations': observation['full_history_distinct_nonconstant_source_formations']})
-            del prepared
-            assert time.perf_counter()-started <= work['budget_seconds'], 'measurement budget exceeded'
+    from quant_research.continuity import cohort_batch
+    # Skeleton 3b-2: the cohorts run through the lane-neutral batch stage that batch-run uses, with
+    # this engineering binding in place of FSTA's research binding.
+    binding = W8Batch(provider, work['cohorts'], root, cache, relocations, rows)
+    pending = [(row['item'], row['cohort']) for row in work['cohorts']]
+
+    def campaign(adapter, cohort_root, **options):
+        began = time.perf_counter()
+        result = run_campaign(adapter, cohort_root, **options)
+        rows[-1]['campaign_seconds'] = time.perf_counter()-began
+        assert time.perf_counter()-started <= work['budget_seconds'], 'measurement budget exceeded'
+        return result
+    if profiler: profiler.enable()
+    measured = cohort_batch.dispatch(pending, {}, binding, processes=account_workers,
+                                     observe=lambda: observe_process(output=root/'observation.json'),
+                                     budget_bytes=packet['scope']['process_tree_rss_bytes'],
+                                     workers=AccountWorkers, campaign=campaign)
+    if profiler: profiler.disable()
     wall, cpu_seconds = time.perf_counter()-started, time.process_time()-cpu
     result = {'label': label, 'package': package, 'profiled': profile, 'account_processes': account_workers,
               'placement': placed, 'wall_seconds': wall, 'parent_cpu_seconds': cpu_seconds,

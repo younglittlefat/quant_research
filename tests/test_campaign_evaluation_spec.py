@@ -70,10 +70,11 @@ def test_a_declared_evaluator_runs_and_cannot_write_runner_fields(tmp_path, monk
         seen.append(sorted(item))
         return {'qualification': {}, 'status': 'promising'}
     monkeypatch.setitem(evaluation.CAMPAIGN_EVALUATORS, 'fixture_owned', owned)
+    monkeypatch.setitem(evaluation.CAMPAIGN_EVALUATOR_GATES, 'fixture_owned', {'campaign_gate_v1'})
     ledger, adapter, root = campaign_case(tmp_path, monkeypatch)
     adapter.evaluation_spec = {'schema': SCHEMA, 'evaluator': 'fixture_owned', 'gate': {'rule': 'campaign_gate_v1'}}
     with pytest.raises(EvidenceError, match='runner-owned result field'):
         run(ledger, adapter, root)
-    assert seen == [['accounts', 'base_daily', 'comparison_protocol', 'fire', 'implementation_check', 'interventions',
-                     'stateful']]
+    assert seen == [['accounts', 'base_daily', 'comparison_protocol', 'context', 'fire', 'implementation_check',
+                     'interventions', 'stateful']]
     assert read_json(root/adapter.lane/'plan.json')['evaluation_spec']['evaluator'] == 'fixture_owned'
