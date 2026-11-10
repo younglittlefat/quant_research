@@ -1,6 +1,6 @@
 # 共用执行骨架与各 lane 评价规格：设计（2026-11-09）
 
-状态：方向由用户 2026-11-09 选定；用户 2026-11-10 授权开始实施。第 5 节第 1 步与第 3a 步已完成（第 7 节），其余未实施。第 3 步起改变全局身份，各 lane 须在第 3 步做完后一次重新准入。上游：[总需求](../research-signal-and-cohort-execution-requirements.md)、[执行层规格](../cohort-execution-layer.md)、[趋势试点记录](trend-pilot-20261108.md) §11–§14。
+状态：方向由用户 2026-11-09 选定；用户 2026-11-10 授权开始实施。第 5 节第 1 步、第 3a 步与第 3b 步（3b-1 至 3b-5）已完成（第 7 节）；第 3c 步（提速）与第 3d 步（回归与重新准入）未实施。第 3 步起改变全局身份，各 lane 须在第 3 步做完后一次重新准入。上游：[总需求](../research-signal-and-cohort-execution-requirements.md)、[执行层规格](../cohort-execution-layer.md)、[趋势试点记录](trend-pilot-20261108.md) §11–§14。
 
 ## 1 决定
 
@@ -194,3 +194,110 @@ campaign 已经能由 adapter 注入角色。没注入的是门槛、比较和�
 | TREND61 单窗口 5 个试验 | 108/108 账户；评价 exact |
 
 **证据。** 工程根 `\\FNOS\backtesting_archive\quant_research\tests\execution-skeleton-3b-20261110`，含 W8 两次失败与一次成功的运行、worker 探针、TREND61 与测试日志。已用 `closeout archive-readback` 归档：2,902 个文件、333 MB，回读到 `D:\cleanup\execution-skeleton-3b-20261110-readback`。回执为 `\\FNOS\backtesting_archive\quant_research\tests\execution-skeleton-3b-20261110-archive.json`（SHA 6e9111ea…）。
+
+### 7.4 第 3b-2、3b-3、3b-4 步（2026-11-10）
+
+**3b-2：批入口与 lane 无关。** 新模块 `quant_research.continuity.cohort_batch` 有三个阶段，lane 只提供绑定对象：
+- `settle`：已登记且结果完整的 cohort 交付一次，其余待做，按矩阵顺序；
+- `pooled_receipts`：只在合并层级门槛时运行，见 3b-4；
+- `dispatch`：每个待做 cohort 一次 campaign，依次是发布核验、冻结请求、启动账户 worker、准备、campaign、资源预算检查。
+
+绑定提供的是 lane 自己的部分：发布核验、已登记尝试的定义核对、完成判定、证据引用形式、可行性分类、cohort 根目录、冻结请求与 worker 准备规格、准备（返回 campaign adapter 与可行性卡）、其余 campaign 选项。
+- FSTA 的 `workflow.run_batch` 改用 `_FSTABatch` 绑定。每一步检查与写入的顺序、内容都没变，dry run 也不变。
+- W8 脚手架（`execution_b3.py run`）改用同一个 `dispatch` 加工程绑定，FSTA 在真实数据上也走这条循环。
+
+**3b-3：趋势接入。**
+- **`quant_research.continuity.provider_campaign.ProviderCampaign`**，与 lane 无关。一个候选在一个 cohort 上，每个角色由自己的冻结 provider 准备一次：
+  - 角色是 `candidate`、mandate 的全部 benchmark 和 `control:*`，顺序与普通试验的 `definitions` 相同；
+  - 角色之间的比较条件与 `compute` 相同：来源、日历、引擎类型、执行会话一致，另加资金与账户代码一致；
+  - 账户任务名为 `角色:情景`（normal、cost、delay），资格 provider 看到的名字与普通试验相同；
+  - 评价输入写入 `plan.json` 的 `evaluation_inputs`，进入身份：mandate SHA、角色、情景、试验类型、各角色 provider 的哈希。
+- **runner 按角色取 adapter（`runner.role_adapter`）。** 准备检查、账户身份、回放、并行任务都用本角色自己的 adapter；其他 adapter 不受影响。
+  - 并行任务带上角色名，worker 按角色准备。
+  - 只准备了单一 adapter 的 worker 收到带角色的任务会直接拒绝。原因是账户身份不记录 provider 的回放模式（例如原生 Base 读保存表），换错 adapter 时身份核对查不出来。
+- **评价。** `benchmark_trial_v1` 加入 campaign 评价函数表：
+  - 日收益的构造与普通试验的 evaluate 完全相同，`session_returns` 现由两边共用；
+  - 资格 provider 用原 mandate 的，请求字段与 evaluate 相同；
+  - 试验状态记为 `judgment`，campaign 自己的 `status` 仍由 runner 写；
+  - 有交付合同时另算 `base_comparisons`。
+- **真 Base 走交付合同的 `base:*`。**
+  - `prepare_base` 用候选角色的 adapter 核对引擎类型；
+  - `comparison_spec` 的候选账户是 `candidate`，没有它时取第一个候选任务（`candidate:normal`），现有 campaign 不变；
+  - 账本夹具上，`base:*` 三个情景都等价到 mandate Base 角色自己的账本，不另算账户。
+- **趋势 provider。**
+  - `SignalTrend` 声明账户代码依赖 `markets/trend_account.py` 与 8 张账表。
+  - 普通试验的账户身份显式绑定整个运行时和 provider，不读这两个字段，所以不受影响。
+- **报告。** `reporting.collect_comparison` 遇到 `benchmark_trial_v1` 的结果时转给 `collect_benchmark`：核对每个账户的 manifest 与审计，从保存账本重算全部比较（含 `base:*`），与保存结果逐项相等，再给出复盘事实。
+- **与普通试验的有意差别。**
+  - **账户地址不同。** campaign 的账户身份绑定目标、形成收据、决策日、来源、引擎类、执行会话、资金、成本与延迟、账户代码，不绑定整个运行时与 provider 哈希。所以账户地址与普通试验不同。输入完全相同的两个角色共用一本账，例如夹具里与 Base 同目标的现金对照；趋势各角色的收据带各自配置的哈希，不会重合。
+  - **资格 provider 收到的审计不同。** 收到的是 `execute_account` 的审计（回放审计加新规则参与检查），不是 evaluate 用固定审计者对每本账的再审计。各角色 adapter 的审计者指纹已要求一致；趋势的资格 provider 只读审计状态。
+
+**3b-4：合并层级的证据门槛。** 新门槛规则 `target_difference_gate_v1`，每个参数都必须显式给出，没有默认值：
+- `pair`：候选和一个对照角色；
+- `minimum`：非负整数；
+- `above`：算一次差异的最小总权重差，必须为正；
+- `level`：`per_cohort` 或 `pooled`；
+- `on_shortfall`：`stop` 或 `descriptive`；
+- `cohorts`：仅合并层级需要，参与合并的 cohort。
+
+其他规则：
+- 声明了的门槛不因描述性协议而豁免。
+- `campaign_v1` 只接受 `campaign_gate_v1`，`benchmark_trial_v1` 只接受新规则，因为各自的资格记录按自己的门槛定义。
+
+合并层级的过程：
+1. 批入口先对候选的每个 cohort（含已完成的，续跑时冻结出同一份回执）只准备计数对的两个角色并计数，记录的缺口记为缺口。
+2. 冻结 `gate-receipt.json`。参与合并的 cohort 窗口不得重叠，以免同一形成日计两次。
+3. 合并不足时，这个候选一个账户都不跑。
+4. 否则每个 cohort 的 campaign 自己重算计数，必须等于回执中本 cohort 的数，并核对回执就是由它自己的计数算出的。回执引用与本 cohort 名写入 `plan.json`。
+
+**验收（全部 exact；src 为 3d8d04d75，运行期间不改 src；1cd4f7738 只给工程检查加了每个 campaign 自己门槛记录的核对）。**
+
+| 检查 | 范围 | 结果 |
+| --- | --- | --- |
+| 已有与新增测试 | 相关 71 个测试文件，含新增 `tests/test_provider_campaign.py` 28 项：普通路径与 campaign 账本和判定相等、各角色用自己的 adapter 回放、逐 cohort 不足即停（一个账户都不算）、描述性不足照记、续跑时评价输入变了拒绝、角色集合校验、账本夹具上的 `base:*` 交付与报告（伪造结果拒绝）、单一 adapter 的 worker 拒绝带角色的任务、13 种门槛参数错误、评价函数与门槛的配对、合并回执（通过、不足、计数不一致） | 886 通过、30 跳过。14 项失败与 1 个收集错误在改动前的代码（181457eb1 的导出副本）上同样出现：§7.1 的 5 项，`test_round12_flow` 1 项，`test_round13_structural_fixture_storage` 8 项（需要 NAS 上 round13 的测试命名空间）；收集错误是 `test_trend_accounting_extension` 导入 tools/research 的脚本 |
+| W8：FSTA11-02 × 8 cohort 走 `cohort_batch.dispatch` | 冻结生产请求，工程绑定 | 新代码共跑 4 次（端到端 2 次、下面的 A/B 2 次），每次 120/120 账户与生产 exact，8/8 cohort 的评价字段（比较、成本、延迟、反向、推断、逐年窗口、干预数，以及去掉协议标记后的资格记录）与生产 `result.json` exact |
+| TREND61 单窗口，5 个试验 | 普通试验路径（compute/evaluate）对照归档 oracle；再用同一组 provider 跑 campaign，对照普通路径 | 普通路径：108/108 账户，评价的状态、判定、比较、推断与资格 exact。campaign：108/108 账本，判定、检查、比较、推断、资格与每本账的完整审计 exact |
+| TREND61 × v93 的 8 个 cohort，5 个试验，合并与逐 cohort 两种层级 | 每个试验 6 个 cohort 可准备；`continuous`、`cash_start_2020` 是候选缺口，按原记录的原因再次拒绝。账本对照金标准账户（`golden1`，SHA 82d5bf88），Base 角色对照目录里保存的 Base 账表与金标准 Base 审计；每个 cohort 再与同一 provider 上的普通试验路径对照 | 每种层级 648/648 账本对照金标准 exact（候选审计多出的新规则参与检查单独核对为 passed）；每种层级 30/30 个 cohort 的判定、检查、比较、推断、资格、账本与审计与普通路径 exact |
+| 同上，门槛计数 | 对照 period1 保存的仅目标计数（`interventions-targets-only.json`），计数对是 `direct_parent`（COLOSS、PATH-JACKKNIFE）或 `parent7` | 合并回执 40/40 行一致（30 个计数、10 个缺口）；两种层级下每个 campaign 自己的门槛记录 60/60 一致（规则、计数对、层级、计数、通过；合并层级另核本 cohort、合并总数与回执行）。合并总数：CLOSE-VWAP 73、COLOSS 50、GAP-RISK 74、LIQUIDITY-RECOVERY 74、PATH-JACKKNIFE 11 |
+| 计时用的普通试验运行 | 下面 A/B 中新代码的 20 次 TREND61 单窗口运行，对照归档 oracle | 20/20 exact |
+
+工程规格的门槛是 `minimum` 0：只记录计数，不挡任何东西。这是工程夹具，不是研究决定；趋势的计数对、阈值与层级仍待用户按第 4 节决定。
+
+**效率。** 本次运行期间，机器上其他项目的进程占用大量 CPU：每次运行前整机 CPU 为 54–69%（28 个逻辑核）。相隔十几分钟的绝对耗时可差 ±25%，例如同一份旧代码的 PATH-JACKKNIFE 先 36.1 秒、后 53.2 秒。所以下面只比相邻运行，不与 §7.1、§7.3 的绝对秒数比。所有运行都是两个进程，峰值内存都在 4 GiB 预算内。
+
+*3b 没有拖慢现有路径。* 旧代码 181457eb1 与新代码交替运行：主 checkout 只在两次运行之间切换，没有新建 worktree，两边各自冻结 provider。
+
+| 路径 | 方式 | 新 / 旧 |
+| --- | --- | --- |
+| TREND61 普通试验（单窗口 compute/evaluate） | 每个试验相邻 4 次，按新旧旧新或旧新新旧，起始一方按试验交替 | 每个试验每方取两次的平均，5 个试验合计 222.9 秒对 229.8 秒，为 0.97；逐试验 0.92–1.00，都在噪声内 |
+| W8（FSTA，旧代码为脚手架自己的循环，新代码为 `cohort_batch.dispatch`） | 新旧旧新 | 第一对相邻：新 233.4 秒、旧 241.9 秒。第二对的新一次（262.7 秒）落在负载升高的时段，同时段旧代码的趋势试验从 36 秒升到 53 秒；旧一次为 218.4 秒。代码未变的两段（账户回放与审计、缓存发布）新旧均值相等（1.01）。没有看到骨架的开销，但两对不足以排除 5% 以内的差别 |
+
+*新路径对普通试验路径。* 端到端运行中，每个试验先跑普通路径，紧接着跑 campaign，用同一组 provider。
+
+| 范围 | 普通路径 | campaign | 比值 |
+| --- | --- | --- | --- |
+| 单窗口，5 个试验 | 212.0 秒 | 140.3 秒 | 0.66（逐试验 0.64–0.68） |
+| 8 个 cohort（各 6 个可准备），5 个试验，逐 cohort 门槛 | 963.8 秒 | 611.9 秒 | 0.63 |
+| 同上，合并门槛 | 963.8 秒 | 673.7 秒，其中门槛阶段 93.1 秒（计数 70.7 秒，其余是缺口核验） | 0.70；不计门槛阶段为 0.60 |
+
+- 每个 cohort 的平均耗时：普通路径 32.1 秒（compute 19.5 秒、evaluate 11.8 秒），逐 cohort campaign 20.4 秒（准备 8.9 秒、campaign 9.9 秒）。普通路径的 evaluate 要重新准备，并对每本账再审计一遍；campaign 在同一次准备里回放、审计并评价。
+- 峰值内存：单窗口 campaign 1.52–1.75 GiB，普通路径 1.45–1.70 GiB；8 个 cohort 的各路径不超过 1.20 GiB；W8 不超过 2.10 GiB。
+- 剩余的大头，第 3c 步的对象：
+  - 账户在 NAS 上的写入与回读。合并层级每个试验回读 22–24 秒，普通路径 12–15 秒；写入两边都约 15 秒。
+  - 合并门槛阶段为计数，每个 cohort 再准备一次候选与对照，每个试验约 18 秒；campaign 随后又准备一遍。把计数阶段准备出的目标交给 campaign 复用，须先说明怎样保证 campaign 核对的仍是自己准备的目标，不能只为提速放松。
+- 3b 的目标是共用骨架，不是 1/10。campaign 约为普通路径的 0.6–0.7，1/10 仍未达到。
+
+**证据。** 工程根 `\\FNOS\backtesting_archive\quant_research\tests\execution-skeleton-3b-complete-20261110`：
+- `dev`：未提交代码上的 COLOSS 冒烟；
+- `w8`：provider、协议，以及两次运行和它们的评价字段对照；
+- `single`、`period`：TREND61 的冻结、普通路径、两种层级的 campaign 与全部对照；
+- `ab`：新旧代码各自的冻结与交替计时运行；
+- `scripts`：批次脚本、日志、测试日志、效率汇总。
+
+已用 `closeout archive-readback` 归档：41,905 个文件、2.78 GB，逐个核对 bytes 与 SHA，回读到 `D:\cleanup\execution-skeleton-3b-complete-20261110-readback`。回执为 `\\FNOS\backtesting_archive\quant_research\tests\execution-skeleton-3b-complete-20261110-archive.json`（SHA 2b2d44ac…）。
+
+**未做与原因。**
+- `provider_binding._limited_signal_serial`（FSTA 研究模式免除 provider 池的准入）没有改成"走骨架的 lane"。它逐项核对 FSTA 冻结包的 schema、Base 策略号、账户模型与资金；趋势对应的字段要等趋势研究合同（真 Base、包与预算）定下来，属于第 4 步。
+- 趋势的研究批入口（带任务与账本的绑定）同属第 4 步。机制已在账本夹具上验收：`base:*`、登记、交付与报告。
+- 合并层级下"单个 cohort 不足、仅描述"的标记没有实现。每个 cohort 的计数与合并总数已写入结果；是否加这一参数，等用户定趋势门槛时一并决定。
+- 第 3c 步的提速：SMB 往返、跨 cohort 复用 worker。

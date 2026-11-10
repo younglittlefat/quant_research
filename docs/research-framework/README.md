@@ -4,7 +4,7 @@
 
 当前按[总需求 v1.18](../research-signal-and-cohort-execution-requirements.md)和[有限采用计划](composition-remediation.md)接手。中央v41已接入c63529bb6的公共入口，真实Base六表exact、完整N及归档回读通过。第11轮五个新候选×8cohort、584个原生账户及40份经济复盘在69a3342f3完成，旧tools执行0；结案发现的周期编号衔接由c63529bb6修复。来源采用用户批准的留存版本可见口径，历史限制继续记录。用户已批准的FSTA有限默认范围沿公开入口研究，其他lane扩面与完整执行层提速继续按证据判定。逐项效率、失败和收尾见[五项整改记录](workflow-remediation-20261106.md)及[第11轮报告](../../reports/research-fsta-workflow-20261106/README.md)。前轮v39结果和原8小时失败见[工程报告](../../reports/signal-formal-integration-20261105/README.md)。2026-11-06起main已快进收敛到本分支，金融身份过渡、一次性恢复分支过期条件、批输入检查与复盘草稿见[收敛记录](mainline-convergence-20261106.md)；其他lane恢复研究前须先做其中列出的续接；3840补录已退役。
 
-2026-11-09用户选定执行层方向：五条lane共用一份执行骨架（cohort、目标、证据门槛、账户、Base、核验、登记），角色、比较、证据门槛与资格由各lane合同声明；现行campaign行为作为默认规格须逐字节复现。设计与待决的趋势语义见[执行骨架与评价规格](execution-skeleton-evaluation-spec-20261109.md)，实施会改变全局身份，须另行授权并重新准入。
+2026-11-09用户选定执行层方向：五条lane共用一份执行骨架（cohort、目标、证据门槛、账户、Base、核验、登记），角色、比较、证据门槛与资格由各lane合同声明；现行campaign行为作为默认规格须逐字节复现。设计与待决的趋势语义见[执行骨架与评价规格](execution-skeleton-evaluation-spec-20261109.md)，实施会改变全局身份，须另行授权并重新准入。2026-11-10用户授权实施；第3a步（评价函数抽取）与第3b步（与lane无关的cohort批入口`continuity.cohort_batch`、按角色provider的`continuity.provider_campaign`、目标差异门槛与合并回执）已完成并exact验收，记录见该文§7；第3c步提速与第3d步回归、重新准入未做，各lane在此之前不用新代码开研究。
 
 [生产准备收敛](../../reports/signal-readiness-20261105/README.md)、[抽象与扩展验证](../../reports/signal-abstraction-20261102/README.md)、[收敛验证](../../reports/signal-convergence-20261101/README.md)、[五例接手](../../reports/signal-adoption-20261101/README.md)、[50 个组合策略结果](../../reports/signal-composition-20261101/README.md)及原生回执、来源失败继续保留。旧优化门失败不改判通过，也不再单独阻断所有有限采用；信号精确、账户完整 N、优化目标、实际允许范围分别记录。
 
