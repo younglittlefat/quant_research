@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 from .adapters.storage import RunStore,write_json,read_json,file_hash,json_value
 from .core.experiment import canonical_hash,validate_campaign,EvidenceError
-from .core.evaluation import holm,campaign_gate_v1,campaign_v1,target_interventions
+from .core.evaluation import holm,target_interventions,campaign_spec,CAMPAIGN_GATES,CAMPAIGN_EVALUATORS,CAMPAIGN_RESULT_RESERVED
 from .core.evaluation import daily_returns as daily
 from .adapters.admission import admit_research
 
@@ -654,6 +654,12 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
           'quota':validate_campaign(adapter.specs,minimum=1,maximum=max(25,len(adapter.specs))),'source_identities':adapter.sources,'code_files':code_identity(),
           'initial_cash':adapter.initial_cash,'statistical_plan':{'block_sessions':20,'bootstrap_draws':2000,'seed':731,'holm_family':len(designs),'historical_sample_reused':True},
           'roles':[j[0] for j in jobs]}
+    # Skeleton 3b-1: the gate and evaluator follow the adapter's declared spec, frozen in the plan;
+    # without a declaration the default applies and the plan keeps its earlier bytes.
+    declared_spec=getattr(adapter,'evaluation_spec',None)
+    evaluation_spec=campaign_spec(declared_spec)
+    if declared_spec is not None:
+        plan['evaluation_spec']=evaluation_spec
     if comparison_protocol is not None:
         if comparison_protocol != 'descriptive_comparison_v1':
             raise EvidenceError('design','unknown comparison protocol')
@@ -791,7 +797,8 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             interventions = 0
         else:
             interventions = target_interventions(c, b, details['decisions'])
-        campaign_gate_v1(interventions, comparison_protocol, item=experiment.item_id)
+        gate, _ = CAMPAIGN_GATES[evaluation_spec['gate']['rule']]
+        gate(interventions, comparison_protocol, item=experiment.item_id, rule=evaluation_spec['gate'])
         write_json(item_dir/'admission.json',{'status':('descriptive_not_activated' if details.get('_implementation_check', {}).get('historical_inactive_rule') else 'passed'),'interventions':interventions,'source_identities':adapter.sources,'design_hash':experiment.design_hash,'source_min':int(details['receipt'].source_qualified.min()),'feasibility':feasibility,'return_observed':False,**({'original_rule_implementation_passed':False,'actual_rule_formations':0,'scientific_qualification':False} if details.get('_implementation_check', {}).get('historical_inactive_rule') else {})})
         store.event('evidence_available', item_id=experiment.item_id, evidence_kind='targets',
                     evidence_path=str(item_dir/'admission.json'))
@@ -903,18 +910,22 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                 _validate_campaign_account(cache, base_refs[role], base_daily[role], delivery_spec)
         if _verification is not None:
             _verification.wait()  # every saved account is verified and published before any comparison
-        evaluation = campaign_v1(accounts, interventions=interventions, comparison_protocol=comparison_protocol,
-            implementation_check=details.get('_implementation_check', {}), stateful=stateful,
-            base_daily=base_daily if delivery_spec else None, fire=adapter.is_fire)
+        evaluation = CAMPAIGN_EVALUATORS[evaluation_spec['evaluator']]({
+            'accounts': accounts, 'interventions': interventions, 'comparison_protocol': comparison_protocol,
+            'implementation_check': details.get('_implementation_check', {}), 'stateful': stateful,
+            'base_daily': base_daily if delivery_spec else None, 'fire': adapter.is_fire})
+        if CAMPAIGN_RESULT_RESERVED & set(evaluation):
+            raise EvidenceError('evaluation', 'evaluator returned a runner-owned result field',
+                                fields=sorted(CAMPAIGN_RESULT_RESERVED & set(evaluation)))
+        late = ('qualification', 'base_comparisons', 'household')
         result={'item_id':experiment.item_id,'plan_id':plan_id,'design':experiment.to_dict(),'interventions':interventions,'accounts':refs,
-                **{name: evaluation[name] for name in ('comparison','cost_comparison','delay_comparison','reverse_comparison',
-                                                      'inference','year_windows')},
+                **{name: value for name, value in evaluation.items() if name not in late},
                 'status':'completed','deployment_allowed':False,'elapsed_seconds':time.perf_counter()-item_start}
         result['qualification'] = evaluation['qualification']
         if delivery_spec:
             result.update(delivery_comparison_id=delivery_spec['comparison_id'], base_accounts=base_refs,
                 base_equivalences=base_equivalences, base_comparisons=evaluation['base_comparisons'])
-        if adapter.is_fire:
+        if 'household' in evaluation:
             result['household'] = evaluation['household']
         write_json(item_dir/'result.json',result)
         if delivery_spec:

@@ -219,3 +219,53 @@ def benchmark_trial_v1(daily, *, mandate, variants, roles, trial_kind, qualify, 
 
 
 EVALUATORS = {'campaign_v1': campaign_v1, 'benchmark_trial_v1': benchmark_trial_v1}
+
+
+# Campaign evaluation spec (skeleton step 3b-1). A lane adapter may declare ``evaluation_spec``; the
+# runner then dispatches the evidence gate and the evaluator by name and freezes the spec in the
+# campaign plan. Without a declaration the default below applies and the plan is unchanged.
+
+CAMPAIGN_SPEC_SCHEMA = 'campaign_evaluation_spec_v1'
+DEFAULT_CAMPAIGN_SPEC = {'schema': CAMPAIGN_SPEC_SCHEMA, 'evaluator': 'campaign_v1', 'gate': {'rule': 'campaign_gate_v1'}}
+
+
+def _campaign_gate(interventions, comparison_protocol, *, item, rule):
+    campaign_gate_v1(interventions, comparison_protocol, item=item)
+
+
+def _campaign_evaluation(item):
+    return campaign_v1(item['accounts'], interventions=item['interventions'], comparison_protocol=item['comparison_protocol'],
+                       implementation_check=item['implementation_check'], stateful=item['stateful'],
+                       base_daily=item['base_daily'], fire=item['fire'])
+
+
+# rule -> (gate function, parameters the rule accepts besides its name)
+CAMPAIGN_GATES = {'campaign_gate_v1': (_campaign_gate, frozenset())}
+CAMPAIGN_EVALUATORS = {'campaign_v1': _campaign_evaluation}
+# Fields the runner itself writes into a campaign result; an evaluator never returns them.
+CAMPAIGN_RESULT_RESERVED = frozenset({'item_id', 'plan_id', 'design', 'interventions', 'accounts', 'status',
+                                      'deployment_allowed', 'elapsed_seconds', 'delivery_comparison_id',
+                                      'base_accounts', 'base_equivalences'})
+
+
+def campaign_spec(declared=None):
+    """The validated campaign evaluation spec; ``None`` is the default, today's campaign behavior."""
+    import json
+    if declared is None:
+        return json.loads(json.dumps(DEFAULT_CAMPAIGN_SPEC))
+    try:
+        spec = json.loads(json.dumps(declared, allow_nan=False))
+    except (TypeError, ValueError) as error:
+        raise EvidenceError('design', 'campaign evaluation spec must be plain JSON', error=str(error))
+    if not isinstance(spec, dict) or set(spec) != {'schema', 'evaluator', 'gate'} or spec['schema'] != CAMPAIGN_SPEC_SCHEMA:
+        raise EvidenceError('design', 'campaign evaluation spec needs exactly its schema, evaluator and gate')
+    if spec['evaluator'] not in CAMPAIGN_EVALUATORS:
+        raise EvidenceError('design', 'unknown campaign evaluator', evaluator=spec['evaluator'])
+    gate = spec['gate']
+    if not isinstance(gate, dict) or gate.get('rule') not in CAMPAIGN_GATES:
+        raise EvidenceError('design', 'unknown campaign evidence gate', gate=gate)
+    extra = set(gate) - {'rule'} - CAMPAIGN_GATES[gate['rule']][1]
+    if extra:
+        raise EvidenceError('design', 'campaign evidence gate parameter not accepted by its rule', rule=gate['rule'],
+                            parameters=sorted(extra))
+    return spec

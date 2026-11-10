@@ -146,3 +146,25 @@ campaign 已经能由 adapter 注入角色。没注入的是门槛、比较和�
 - 修正上面的自动 worker 离线问题。
 
 做完后与第 3c 步的提速一起，按第 3d 步做四条 lane 回归，再做一次重新准入。
+
+### 7.2 第 3b 步的拆分（2026-11-10，读代码后确定，开工前写下）
+
+**读代码后的事实。**
+- `run_campaign` 已是各 lane 共用的"每个 cohort 一次 campaign"内核：目标、实施检查、门槛、账户、真 Base、评价与登记。它被两种批方式调用：
+  - FSTA 的 `workflow.run_batch`：逐个 (候选, cohort) 准备 provider，再调 `run_campaign`。这个入口写死 FSTA：`LANE`、packet 布局，以及 provider 配置里的 item、role、cohort。
+  - AER、EMN、FIRE 走 provider 池：`campaign_accounts` 在 `run_campaign` 里代算账户。它们的信号层 provider 还没有（D4），所以在扩面之前继续用池。它们与骨架共用的是 `run_campaign`、评价函数与评价规格。
+- campaign 的角色已能由 adapter 注入（`account_jobs`、`target_directions`），门槛与评价还没有。
+- 换成另一个评价函数时，下游也要跟着改：信号层报告读 `base_comparisons` 等字段，经济复盘的事实也从结果里取。这些随趋势接入一起改。
+- W8 脚手架默认方式失败（§7.1），只影响工程运行：生产 batch-run 不在离线范围内，自动 worker 能从 CAS 恢复文件。所以修在脚手架，不改中央存储的离线语义。
+
+**拆分（每步单独回归、提交）。**
+
+| 子步 | 内容 | 验收 |
+| --- | --- | --- |
+| 3b-1 | `run_campaign` 的门槛与评价改由评价规格分派。规格来自 adapter 的 `evaluation_spec`，不声明即默认（现行行为）；声明时规格写入 `plan.json`，进入身份，不声明则计划字节不变。未知或多余字段在任何目标计算之前拒绝 | 现有测试；默认计划逐字节不变；声明默认规格时结果与不声明完全相同；W8 |
+| 3b-2 | 批入口与 lane 无关：`run_batch` 的通用循环（待做 cohort、发布核验、worker、观测与预算、已完成登记）抽出，lane 只提供绑定（某候选某 cohort 的 provider 请求、可行性卡）。FSTA 绑定逐字节复现现行行为 | `test_signal_workflow` 等；FSTA 批的 dry run |
+| 3b-3 | 趋势接入：趋势 provider 提供 campaign adapter。角色来自按 cohort 冻结的各角色 provider，真 Base 走交付合同的 `base:*`，评价为 `benchmark_trial_v1` 加趋势资格 provider；报告与复盘读新结果 | 8 个 cohort 的账户对照金标准 exact；单窗口的评价与普通试验路径 exact |
+| 3b-4 | 合并层级的证据门槛：批入口先算一个候选全部 cohort 的目标并计数，冻结门槛回执，再逐 cohort 跑 campaign；campaign 的门槛规则核对回执中本 cohort 的计数与自己重算的一致 | 合成夹具：合并通过、合并不过（一个账户都不跑）、计数不一致时拒绝 |
+| 3b-5 | W8 脚手架：冻结请求中指向已清理工作树的引用，按 SHA 改指 CAS 对象并记录映射（沿用脚手架已有的 relocation） | 默认单进程 W8 120/120 |
+
+3b-3 的评价语义（角色集合、门槛的计数对象与阈值、真 Base）仍待用户按第 4 节决定。3b-3 和 3b-4 只实现机制：先用中性夹具验收，趋势的具体参数在合同修订（第 4 步）时冻结。
