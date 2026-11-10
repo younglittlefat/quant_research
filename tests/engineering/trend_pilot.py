@@ -1010,15 +1010,30 @@ def check_campaign_period(trial, campaign_root, golden):
             expected = saved[cohort]
             counts[cohort] = (('gap' in row) == isinstance(expected, str) and
                               ('gap' in row or row['count'] == expected[control]))
+    # Each campaign's own gate record, at either level: the declared pair, the saved count, passed.
+    rule = summary['evaluation_spec']['gate']
+    recorded = {}
+    for cohort in PERIOD_COHORTS:
+        if cohort in summary['gaps']:
+            continue
+        gate, expected = _campaign_result(campaign_root/cohort, item)['evidence_gate'], saved[cohort]
+        recorded[cohort] = (not isinstance(expected, str) and gate['rule'] == rule['rule'] and gate['pair'] == rule['pair']
+                            and gate['level'] == rule['level'] and gate['count'] == expected[control] and gate['passed'] is True)
+        if rule['level'] == 'pooled':
+            receipt_row = receipt['cohorts'][cohort]
+            recorded[cohort] &= (gate['cohort'] == cohort and gate['pooled_total'] == receipt['pooled']['total']
+                                 and receipt_row.get('count') == gate['count'])
     out = {'schema': 'trend_pilot_campaign_period_check_v1', 'trial': trial, 'campaign': str(campaign_root),
            'golden_ref': trend_provider.reference(root/'golden.json'), 'accounts': accounts, 'gate_counts': counts,
+           'campaign_gate_counts': recorded,
            'exact_accounts': sum(row['exact'] for row in flat), 'total_accounts': len(flat),
-           'exact': bool(flat) and all(row['exact'] for row in flat) and all(counts.values()),
+           'exact': bool(flat) and all(row['exact'] for row in flat) and all(counts.values()) and bool(recorded)
+                    and all(recorded.values()),
            'finished_at': datetime.now(timezone.utc).isoformat()}
     write_json(campaign_root/'check-golden.json', out)
     return {'trial': trial, 'exact': out['exact'], 'accounts': f"{out['exact_accounts']}/{len(flat)}",
-            'gate_counts': counts, 'failed': {f'{c}:{k}': row for c, rows in accounts.items()
-                                              for k, row in rows.items() if not row['exact']}}
+            'gate_counts': counts, 'campaign_gate_counts': recorded,
+            'failed': {f'{c}:{k}': row for c, rows in accounts.items() for k, row in rows.items() if not row['exact']}}
 
 
 def main(argv=None):
