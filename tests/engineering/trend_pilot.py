@@ -1036,9 +1036,82 @@ def check_campaign_period(trial, campaign_root, golden):
             'failed': {f'{c}:{k}': row for c, rows in accounts.items() for k, row in rows.items() if not row['exact']}}
 
 
+def base_chain(output):
+    """Skeleton record section 8, step 1c: the trend mandate's current deployed Base (the Source85 router chain)
+    on every v93 cohort and scenario, against the catalog's saved Base tables that the new provider's base role
+    reads. Reads the central mandate only; writes nothing central. The audit equality to the golden src audit is
+    recorded but not required: the chain may audit with its own engine."""
+    import shutil
+    from quant_research.continuity.central_ledger import MySQLResearchLedger
+    from quant_research.continuity.lane_readmission import _byte_identical_source, _missing_reference
+    output = Path(output)
+    assert not output.exists(), 'each check uses a new directory'
+    output.mkdir(parents=True)
+    ledger = MySQLResearchLedger(trend_provider.LANE, workspace=REPO)
+    restored = []
+
+    def prepare_restoring(provider, request, role):
+        # As lane-readmit restore (EP-7): a file the frozen chain reads by absolute path and that a removed
+        # worktree no longer holds is put back at its original path, byte for byte by SHA, and recorded.
+        for _ in range(64):
+            try:
+                return execution.prepare(provider, request, REPO, role=role)
+            except FileNotFoundError as error:
+                ref = _missing_reference(error)
+                require(ref is not None, 'a missing file has no SHA-bound reference', path=str(error.filename))
+                path = Path(ref['path'])
+                require(not path.exists(), 'restore target already exists', path=str(path))
+                source, origin = _byte_identical_source(ledger, ref, REPO)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, path)
+                require(file_hash(path) == ref['sha256'], 'restored file differs from its reference', path=str(path))
+                restored.append({'path': str(path), 'sha256': ref['sha256'], 'bytes': path.stat().st_size,
+                                 'source': origin, 'source_path': str(source)})
+                write_json(output/'restored-files.json', restored)
+        require(False, 'restore limit reached', restored=len(restored))
+    mandate = ledger.mandate(ledger.status()['state'])
+    target = mandate['target']
+    catalog, _ = period_catalog()
+    manifest = read_json(ROOT/'golden1'/'golden.json')
+    template = archived_request('TREND61-CLOSE-VWAP')
+    rows, exact = {}, True
+    for name in PERIOD_COHORTS:
+        cohort = catalog['cohorts'][name]
+        gate = read_json(verify_ref(cohort['admission_ref'], REPO))
+        request = period_request(template, cohort, gate)
+        request['mandate'] = {**copy.deepcopy(mandate), 'purpose': 'engineering_fixture'}
+        request['mandate_sha256'] = canonical_hash(request['mandate'])
+        try:
+            prepared = prepare_restoring(mandate['benchmarks'][target], request, target)
+        except Exception as exc:  # recorded; an unprepared cohort is not exact
+            import traceback
+            rows[name], exact = {'prepared': False, 'error': f'{type(exc).__name__}: {exc}'[:800],
+                                 'traceback': traceback.format_exc()[-3000:]}, False
+            continue
+        adapter, variants = prepared['adapter'], {}
+        for variant, (cost, delay) in execution.variants(request['execution']).items():
+            tables, audit = adapter.replay(prepared['targets'], prepared['details'], cost=cost, delay=delay,
+                                           withdrawal=False, account_id=f'base-chain-{name}-{variant}')
+            saved = {table: pd.read_parquet(verify_ref(ref, REPO)) for table, ref in cohort['base_accounts'][variant].items()}
+            row = _tables_row(tables, saved)
+            row['exact'] = all(value is True for value in row.values())
+            row['audit_equals_golden_src_audit'] = _jsonish(audit) == manifest['base_audits'][name][variant]
+            exact &= row['exact']
+            variants[variant] = row
+        rows[name] = {'prepared': True, 'adapter': type(adapter).__module__+'.'+type(adapter).__name__,
+                      'strategy_id': mandate['benchmarks'][target].get('strategy_id'), 'variants': variants}
+    out = {'schema': 'trend_base_chain_check_v1', 'mandate_sha256': canonical_hash(mandate), 'target': target,
+           'catalog_ref': CATALOG, 'restored_files': restored, 'cohorts': rows, 'exact': exact,
+           'finished_at': datetime.now(timezone.utc).isoformat()}
+    write_json(output/'base-chain.json', out)
+    return {'exact': exact, 'cohorts': {name: (row['prepared'] and all(v['exact'] for v in row['variants'].values()))
+                                        if row['prepared'] else row['error'] for name, row in rows.items()}}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
+    commands.add_parser('base-chain').add_argument('--output', type=Path, required=True)
     for name in ('campaign', 'campaign-period', 'ordinary-period'):
         command = commands.add_parser(name)
         command.add_argument('--trial', required=True)
@@ -1077,7 +1150,9 @@ def main(argv=None):
         if name == 'compare':
             command.add_argument('--run', type=Path, required=True)
     args = parser.parse_args(argv)
-    if args.command in ('campaign', 'campaign-period'):
+    if args.command == 'base-chain':
+        result = base_chain(args.output)
+    elif args.command in ('campaign', 'campaign-period'):
         result = run_campaigns(args.trial, args.providers, args.output, period=args.command == 'campaign-period',
                                level=args.level, processes=args.processes)
     elif args.command == 'ordinary-period':
