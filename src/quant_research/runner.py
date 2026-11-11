@@ -102,15 +102,6 @@ def _account_worker_init(spec):
         _ACCOUNT_WORKER['error'] = 'worker preparation failed: '+type(exc).__name__+': '+str(exc)
 
 
-def _account_worker_reset(spec):
-    """Between completed cohorts, discard every prior adapter before public preparation."""
-    import gc
-    _ACCOUNT_WORKER.clear()
-    gc.collect()
-    _account_worker_init(spec)
-    return _account_worker_ready()
-
-
 def _worker_adapter(job):
     if 'specs' not in _ACCOUNT_WORKER:
         if job.get('role') is not None:
@@ -210,19 +201,6 @@ class AccountWorkers:
         if isinstance(outcome, dict):
             raise EvidenceError('execution', 'parallel account worker failed', error=outcome['error'])
         return outcome
-
-    def reset(self, spec):
-        """Reuse the sole child after a completed campaign; prepare the new cohort afresh.
-
-        More than one child would require a broadcast/barrier protocol and is deliberately
-        unsupported. No account or adapter state is carried into the next cohort.
-        """
-        if self.count != 2:
-            raise EvidenceError('execution', 'cohort worker reuse requires exactly one child')
-        self.check()
-        self.ready = self.pool.submit(_account_worker_reset, spec)
-        self.check()
-        self.active, self.plan_record, self._probe = None, None, None
 
     def plan(self, pending, *, probe=None):
         """Processes for these pending accounts; the count is fixed at the first call.

@@ -38,7 +38,6 @@ def validate(config):
                 'candidate signal definition differs from the registered economic definition')
         campaign_spec(item['evaluation_spec'])
         require(item.get('feasibility_ref'), 'batch item needs its frozen feasibility card')
-    require(type(config.get('reuse_account_worker', False)) is bool, 'worker reuse is an explicit boolean')
 
 
 def research_evidence_contract(items, windows, mandate):
@@ -117,11 +116,9 @@ def freeze(ledger, *, run_id, input_ref, destination):
             type(scope['task_seconds']) in (int, float) and math.isfinite(scope['task_seconds']) and
             scope['task_seconds'] > 0,
             'batch exceeds adopted process or memory scope')
-    reuse_worker = config.get('reuse_account_worker', False)
-    require(not reuse_worker or scope['concurrency'] == 2, 'worker reuse requires one parent and one child')
     manifest = {'schema': SCHEMA, 'lane': body['lane'], 'items': items, 'windows': windows,
                 'target': mandate['target'], 'base_strategy_id': mandate['benchmarks'][mandate['target']]['strategy_id'],
-                'source_release': release, 'scope': scope, 'reuse_account_worker': reuse_worker}
+                'source_release': release, 'scope': scope}
     store = RunStore(root)
     store.freeze('roles.json', manifest)
     manifest_ref = reference(root/'roles.json')
@@ -323,7 +320,7 @@ def run(ledger, *, plan_ref, item_ids=None, dry_run=False):
             processes=manifest['scope']['concurrency'],
             observe=lambda: observe_process(output=Path(plan['output_root'])/'observations'/(uuid.uuid4().hex+'.json')),
             budget_bytes=manifest['scope']['process_tree_rss_bytes'], workers=AccountWorkers,
-            campaign=run_campaign, receipts=receipts, reuse_worker=manifest.get('reuse_account_worker', False))
+            campaign=run_campaign, receipts=receipts)
     return {'run_id': body['run_id'], 'status': 'completed' if all(r['receipt']['pooled']['passed'] for r in receipts.values())
             else 'insufficient_evidence', 'gate_decisions': cohort_batch.receipt_decisions(receipts),
             'measurement': measured, 'placement': placed, 'old_tools_executions': len(guard.rejected)}

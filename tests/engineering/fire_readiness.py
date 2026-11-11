@@ -25,7 +25,6 @@ from quant_research_signal_runtime import adapter, fire_provider
 from quant_research_signal_runtime.observation import Guard, observe_process
 from quant_research_signal_runtime.release import freeze_release, runtime_paths
 from quant_research_signals import fire
-from quant_research_signals.model import SignalSpec
 from quant_research import runner
 
 
@@ -114,13 +113,11 @@ def freeze(label):
     saved = json.loads(Path(discovery['inputs']['result']['path']).read_bytes())
     plan = json.loads(Path(discovery['inputs']['plan']['path']).read_bytes())
     references = {name: discovery['inputs'][name] for name in ('features', 'actions')}
-    view = adapter.read_inputs(references, {name: {'format': 'parquet'} for name in references}, LIMITATIONS)
-    binding = adapter.specification_identity(view)
     definition = saved['design']
-    spec = SignalSpec(definition, fire.goodwill_balance, {'start': '2022-01-04', 'end': '2025-12-31'},
-        binding['input_hashes'], binding['code_files'],
-        {'timezone': 'Asia/Shanghai', 'information_cutoff': '23:59', 'execution': 'T+1'},
-        ('candidate', 'control', 'parent', 'extra', 'reverse'), LIMITATIONS, environment=environment_identity())
+    spec = {'definition': definition, 'mechanism': 'quant_research_signals.fire.goodwill_balance',
+        'parameters': {'start': '2022-01-04', 'end': '2025-12-31'},
+        'clock': {'timezone': 'Asia/Shanghai', 'information_cutoff': '23:59', 'execution': 'T+1'},
+        'roles': ['candidate', 'control', 'parent', 'extra', 'reverse'], 'limitations': list(LIMITATIONS)}
     roles = {'candidate': 'candidate', 'control:control': 'control', 'control:parent': 'parent',
              'control:extra': 'extra', 'reverse': 'reverse'}
     scope = {'rule': 'signal_limited_adoption_v1', 'lane': fire_provider.LANE, 'capability': 'weights',
@@ -134,10 +131,16 @@ def freeze(label):
     for package in ('quant_research_signals', 'quant_research_signal_runtime'):
         paths |= set((ROOT/'src'/package).glob('*.py'))
     release = freeze_release(ROOT, paths)
-    providers = fire_provider.freeze({'original': {'view': view, 'specs': {role: spec for role in roles},
-        'signal_roles': roles, 'snapshot_root': BASE/'inputs',
-        'window': {'start': '2022-01-04', 'end': '2025-12-31'}}}, scope=scope,
-        destination=BASE/label/'frozen', source_refs=[discovery['inputs']['plan']], source_release=release)
+    declaration = {'scope': scope, 'source_refs': [discovery['inputs']['plan']], 'source_release': release,
+        'cohorts': {'original': {
+            'view': {'references': references, 'formats': {name: {'format': 'parquet'} for name in references},
+                     'limitations': list(LIMITATIONS)},
+            'specifications': {role: spec for role in roles}, 'signal_roles': roles,
+            'snapshot_root': str(BASE/'inputs'), 'window': {'start': '2022-01-04', 'end': '2025-12-31'}}}}
+    RunStore(BASE/label).freeze('provider-input.json', declaration)
+    frozen = fire_provider.freeze_declaration(json.loads((BASE/label/'provider-input.json').read_bytes()),
+        workspace=ROOT, destination=BASE/label/'frozen')
+    providers = frozen['providers']
     from quant_research.continuity.central_ledger import MySQLResearchLedger
     ledger = MySQLResearchLedger(fire_provider.LANE, workspace=ROOT)
     state = ledger.status()['state']

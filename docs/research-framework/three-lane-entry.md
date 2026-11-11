@@ -22,7 +22,7 @@
 - `feasibility_ref`：已有来源/分类可行性卡的文件引用。
 - 趋势另需 `pooled_evaluation={evaluator:annual_benchmark_v1,annual_cohorts:[cash_start_2020,…,cash_start_2026],continuous_cohort:continuous}`，这里省略号表示实际 JSON 必须列满七项。
 
-`provider_input.scope` 是原有限范围，包含账户模型、资金、进程/内存、行数/会话/定义数上限、prepare_seconds、task_seconds、预算依据、停止规则和限制。当前最多两个账户进程、4 GiB；未知测量不填零。`reuse_account_worker` 默认 false，只有最终性能证据支持时才能采用。
+`provider_input.scope` 是原有限范围，包含账户模型、资金、进程/内存、行数/会话/定义数上限、prepare_seconds、task_seconds、预算依据、停止规则和限制。当前最多两个账户进程、4 GiB；未知测量不填零。跨 cohort 工作进程复用的 ABBA 耗时比为 0.9804，未达到 0.80；该实验功能已移除，沿用每 cohort 独立准备和派发。
 
 趋势输入还带原 `deployed_base` 和每 cohort 的 Base 账表引用；AER 带 `base_config/window`；FIRE 带 `snapshot_root/window/signal_roles`。具体字段由各 provider.freeze_declaration 校验。真实可读的工程声明见本次需求文档证据索引中的 trend/public-fixture/input.json、AER provider-input.json、FIRE 冻结输入；它们是历史工程载荷，不能换个 run_id 就冒充最新研究输入。
 

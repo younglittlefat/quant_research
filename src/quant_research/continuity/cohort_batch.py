@@ -83,8 +83,7 @@ def pooled_receipts(keys, binding, rule):
     return receipts
 
 
-def dispatch(pending, matrix, binding, *, processes, observe, budget_bytes, workers, campaign, receipts=None,
-             reuse_worker=False):
+def dispatch(pending, matrix, binding, *, processes, observe, budget_bytes, workers, campaign, receipts=None):
     """Stage 3: one campaign per pending cohort, in order; returns the process observation.
 
     ``workers(count, spec)`` starts account workers that prepare while this process does;
@@ -92,9 +91,7 @@ def dispatch(pending, matrix, binding, *, processes, observe, budget_bytes, work
     did not pass runs nothing and a recorded gap cohort is skipped; every other campaign checks
     its own recount against its candidate's receipt."""
     receipts = receipts or {}
-    persistent = None
-    try:
-      with observe() as measured:
+    with observe() as measured:
         for key in pending:
             item, cohort = key
             gate = receipts.get(item)
@@ -113,32 +110,19 @@ def dispatch(pending, matrix, binding, *, processes, observe, budget_bytes, work
             # Independent accounts of one cohort replay in the frozen number of processes; the
             # worker starts first and prepares while this process does. Central delivery stays
             # serial in this process. Recovery keeps its serial path.
-            started = None
-            if not options.get('execution_recovery_ref') and processes > 1:
-                if reuse_worker:
-                    require(processes == 2, 'cohort worker reuse supports one child only')
-                    if persistent is None:
-                        persistent = workers(processes, worker_spec)
-                    else:
-                        persistent.reset(worker_spec)
-                    started = persistent
-                else:
-                    started = workers(processes, worker_spec)
+            started = None if options.get('execution_recovery_ref') or processes <= 1 else workers(processes, worker_spec)
             adapter = None
             try:
                 adapter, card = binding.prepare(key, store)
                 campaign(adapter, root, **({'feasibility': {item: card}} if card is not None else {}), **options,
                          **({'account_workers': started} if started is not None else {}))
             finally:
-                if started is not None and started is not persistent:
+                if started is not None:
                     started.close()
             require(not measured['observation_errors'] and measured['peak_process_tree_rss_bytes'] <= budget_bytes,
                     'batch process tree exceeded frozen resource budget')
             del adapter
             gc.collect()
-    finally:
-        if persistent is not None:
-            persistent.close()
     return measured
 
 
