@@ -283,3 +283,78 @@ def test_rerun_may_carry_the_campaign_formed_implementation_check(tmp_path, monk
             run()
     else:
         assert run()['changed_computation_files'] == ['core/share_exchange_audit.py']
+
+
+def test_bootstrap_cold_import_recovers_pinned_input_and_rolls_modules_back(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from quant_research.continuity import execution
+
+    period, previous = 'readmission_z_period', 'readmission_a_previous'
+    for name in (period, previous):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+    def put(name, value):
+        path = tmp_path/name
+        path.write_text(json.dumps(value), encoding='utf-8')
+        return readmission._ref(path)
+
+    period_file = tmp_path/'period.py'
+    period_file.write_text("from pathlib import Path\ndef read_pinned(ref):\n    return Path(ref['path']).read_text(encoding='utf-8')\n",
+                           encoding='utf-8')
+    previous_file = tmp_path/'previous.py'
+    previous_file.write_text('from '+period+' import read_pinned\ndef prepare(request):\n'
+                             "    return {'value': read_pinned(request['config']['input_ref'])}\n", encoding='utf-8')
+    entry = tmp_path/'provider.py'
+    entry.write_text('from '+previous+' import prepare\n', encoding='utf-8')
+    source = tmp_path/'cas-input.txt'
+    source.write_text('pinned source bytes', encoding='utf-8')
+    target = tmp_path/'removed'/'input.txt'
+    input_ref = {**readmission._ref(source), 'path': str(target)}
+    mapped = {previous: readmission._ref(previous_file), period: readmission._ref(period_file)}
+    provider = {'entrypoint': readmission._ref(entry), 'function': 'prepare', 'config': {'input_ref': input_ref},
+                'dependency_mode': 'frozen', 'dependency_modules': mapped, 'dependencies': list(mapped.values())}
+    request = {'require_dependency_modules': True}
+    with pytest.raises(ModuleNotFoundError, match=period):
+        execution.provider_call(provider, request, tmp_path)
+    assert previous not in sys.modules and period not in sys.modules
+
+    state = _state()
+    ledger = Ledger(tmp_path, state)
+    restored = []
+
+    def resolve(digest):
+        assert previous not in sys.modules and period not in sys.modules
+        assert digest == input_ref['sha256']
+        restored.append(digest)
+        return source
+    ledger.store = SimpleNamespace(resolve=resolve)
+    values = []
+
+    def actual_cold_prepare(provider, request, workspace, **kwargs):
+        assert period in sys.modules and previous not in sys.modules
+        result = execution.provider_call(provider, request, workspace)
+        values.append(result['value'])
+        return result
+    monkeypatch.setattr(execution, 'prepare', actual_cold_prepare)
+    prep = put('preparation.json', {'provider_ref': put('declared-provider.json', provider)})
+    spec = put('readmission.json', {'schema': readmission.SPEC, 'lane': LANE, 'role': 'deployed',
+        'preparation_ref': prep, 'request_ref': put('request.json', request), 'bootstrap_modules': [period]})
+    result = readmission.restore_pinned(ledger, spec_ref=spec, output=tmp_path/'restore')
+    assert result['files'] == 1 and result['status'] == 'restored'
+    assert restored == [input_ref['sha256']] and values == ['pinned source bytes']
+    assert target.read_bytes() == source.read_bytes()
+    assert previous not in sys.modules and period not in sys.modules
+    assert json.loads((tmp_path/'declared-provider.json').read_bytes()) == provider
+
+
+@pytest.mark.parametrize('mode,names', [('frozen', ['undeclared_module']), ('verify', ['declared_module'])])
+def test_bootstrap_refuses_modules_outside_original_frozen_mapping(tmp_path, mode, names):
+    module = tmp_path/'dependency.py'
+    module.write_text("raise AssertionError('invalid bootstrap must not execute')\n", encoding='utf-8')
+    ref = readmission._ref(module)
+    provider = {'entrypoint': ref, 'function': 'prepare', 'config': {}, 'dependencies': [ref],
+                'dependency_mode': mode, 'dependency_modules': {'declared_module': ref}}
+    with pytest.raises(EvidenceError, match='original frozen provider'):
+        with readmission._provider_bootstrap({'bootstrap_modules': names}, provider, tmp_path):
+            pytest.fail('invalid bootstrap entered its context')

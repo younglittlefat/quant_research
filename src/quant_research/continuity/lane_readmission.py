@@ -22,6 +22,7 @@ This replaces the per-lane re-admission scripts of convergence record 3.1.
 """
 import subprocess
 import time
+from contextlib import nullcontext
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
@@ -68,6 +69,23 @@ def _environment_ok(spec, recorded, environment):
 def _prepared_request(spec, request):
     """The saved request on the current runtime."""
     return {**request, 'runtime': runtime_identity()}
+
+
+def _provider_bootstrap(spec, provider, workspace):
+    """Mount an explicitly ordered subset of the original frozen provider's mapped modules."""
+    if 'bootstrap_modules' not in spec:
+        return nullcontext()
+    from .contracts import verify_provider
+    from .execution import provider_dependencies
+    names = spec['bootstrap_modules']
+    declared = provider.get('dependency_modules', {})
+    require(isinstance(names, list) and all(isinstance(name, str) and name for name in names)
+            and len(names) == len(set(names)), 'bootstrap_modules must be a list of distinct module names')
+    require(provider.get('dependency_mode') == 'frozen' and isinstance(declared, dict)
+            and set(names) <= set(declared), 'bootstrap modules must be declared by the original frozen provider')
+    verify_provider(provider, workspace)
+    bootstrap = {**provider, 'dependency_modules': {name: declared[name] for name in names}, 'dependencies': []}
+    return provider_dependencies(bootstrap, workspace)
 
 
 def _restore_account(store, manifest_ref, account_id, root):
@@ -154,7 +172,7 @@ def restore_pinned(ledger, *, spec_ref, output, limit=64):
     restored = []
     for _ in range(limit):
         try:
-            with Snapshot.reuse_scope():
+            with _provider_bootstrap(spec, provider, workspace), Snapshot.reuse_scope():
                 prepared = prepare(provider, request, workspace, role=spec['role'])
             break
         except FileNotFoundError as error:
@@ -267,7 +285,7 @@ def _cached(ledger, spec, mandate, old, delta, output, workspace):
     def forbidden(*args, **kwargs):
         raise AssertionError('READMISSION_REPLAY_FORBIDDEN')
 
-    with Snapshot.reuse_scope():
+    with _provider_bootstrap(spec, provider, workspace), Snapshot.reuse_scope():
         prepared = prepare(provider, updated, workspace, role=spec['role'])
         adapter = prepared['adapter']
         adapter.replay = forbidden
@@ -369,7 +387,7 @@ def _rerun(ledger, spec, mandate, old, delta, output, workspace):
         formed.update(account_id=canonical_hash(identity), changed_computation_files=moved)
         return result
 
-    with Snapshot.reuse_scope():
+    with _provider_bootstrap(spec, provider, workspace), Snapshot.reuse_scope():
         receipt_ref = validate_delivery(prepared, root=output/'delivery', reference_root=account['root'],
             reference_account={k: v for k, v in account.items() if k != 'root'}, cost=1.0, delay=1, store=ledger.store,
             bindings={'gate_ref': _ref(output/'gate.json'), 'request': _ref(output/'current-runtime-request.json'),
