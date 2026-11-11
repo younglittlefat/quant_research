@@ -42,10 +42,17 @@ lane-neutral cohort batch, each cohort one ProviderCampaign over its frozen role
     compare-campaign --trial T --campaign DIR --run DIR         books and evaluation against the ordinary path
     check-campaign-period --trial T --campaign DIR --golden G   books against the golden accounts, gate counts
                                            against the saved targets-only counts
+    public-campaign --output DIR [--golden G] [--processes 2]
+                                           the real CLOSE-VWAP/2023 public declaration, Source85 Base and
+                                           qualification on a NAS SQLite engineering ledger; 21 books
+                                           against golden1, three Base NI aliases, then zero-replay resume
 
 The engineering gate has minimum 0: it records counts and stops nothing (an ordinary trial has no gate).
 
-No ledger, no central write, no production cache, no research task. A run holds the machine
+The public-campaign command uses an isolated SQLite ledger and API-compatible research-scoped
+session whose mandate purpose is engineering_fixture. It proves one historical cohort's campaign
+registration and delivery; it does not establish the formal eight-cohort research admission.
+Other pilot commands use no ledger. No command writes central state or production cache. A run holds the machine
 timing mutex of execution_b3 and pins itself to performance cores (EP-1).
 """
 import argparse
@@ -1362,6 +1369,196 @@ def public_declaration(trial, output, names):
             'scope': 'Engineering reproduction. Latest-session research is not ready: Source85 books end 2026-09-30.'}
 
 
+@contextmanager
+def public_replay_observation():
+    """Observe replay calls without replacing the account engine or its public entry."""
+    calls = []
+    previous = sys.getprofile()
+
+    def profile(frame, event, arg):
+        if event == 'call' and frame.f_code.co_name == 'replay' and type(frame.f_locals.get('self')).__name__ == 'SignalTrend':
+            calls.append(frame.f_locals.get('account_id'))
+    sys.setprofile(profile)
+    try:
+        yield calls
+    finally:
+        sys.setprofile(previous)
+
+
+def public_campaign_golden(trial, cohort, campaign_root, result, golden):
+    """The existing golden-period comparison, limited to this command's declared cohort."""
+    catalog, _ = period_catalog()
+    manifest, store = read_json(Path(golden)/'golden.json'), RunStore(golden)
+    require(manifest['catalog_ref'] == CATALOG and manifest['phase1'] == PHASE1, 'public campaign golden identity differs')
+    pids, rows = catalog['items'][trial]['providers'], {}
+    for name, ref in result['accounts'].items():
+        role, variant = name.rsplit(':', 1)
+        tables = _campaign_books(campaign_root, ref)
+        if role == 'deployed':
+            expected = {table: pd.read_parquet(verify_ref(table_ref, REPO))
+                        for table, table_ref in catalog['cohorts'][cohort]['base_accounts'][variant].items()}
+            row = _tables_row(tables, expected)
+            row['audit'] = _jsonish(ref['audit']) == manifest['base_audits'][cohort][variant]
+        else:
+            record = manifest['accounts'][cohort+'/'+pids[role.removeprefix('control:')]]
+            expected, saved = store.load_account(record['accounts'][variant], required=True)
+            row = _tables_row(tables, expected)
+            audit = _jsonish(ref['audit'])
+            participation = audit.pop('implementation', None)
+            row['audit'] = audit == saved['audit']
+            row['implementation'] = ((participation is not None and participation['status'] == 'passed')
+                if 'implementation_check' in ref['identity'] else participation is None)
+        row['exact'] = all(value is True for value in row.values())
+        rows[name] = row
+    return {'accounts': rows, 'exact': len(rows) == 21 and all(row['exact'] for row in rows.values()),
+            'golden_ref': trend_provider.reference(Path(golden)/'golden.json')}
+
+
+def public_campaign(output, golden, processes):
+    """One real public cohort through native campaign registration, delivery and checkpoint recovery.
+
+    The SQLite session uses the registration API's required scope=research, with
+    purpose=engineering_fixture and a source-less NAS workspace. Its copied mandate
+    omits production transport/period obligations for this finite engineering sample.
+    The financial definition, capital, criteria, statistics and scenarios are retained.
+    """
+    from quant_research.adapters import placement
+    from quant_research.continuity import session
+    from quant_research.continuity.ledger import ResearchLedger
+    from quant_research.continuity.provider_campaign import ProviderCampaign
+    from quant_research.continuity.provider_pool import _engineering_offline
+    from quant_research.core.nas_paths import resolved_nas_unc
+    from quant_research.runner import run_campaign
+    from quant_research_signal_runtime import trend_qualification
+    from quant_research_signal_runtime.observation import Guard
+    from quant_research_signal_runtime.release import freeze_release, runtime_paths, verify_release
+    import shutil
+    exclusive_timing()
+    require(processes in (1, 2), 'public trend pilot uses one or two account processes')
+    output = Path(output).resolve()
+    nas = resolved_nas_unc(output)
+    require(nas is not None and 'tests' in nas.parts and not output.exists(), 'public pilot needs a new independent NAS tests directory')
+    placed, started = placement.apply(), time.perf_counter()
+    paths = runtime_paths(REPO)
+    for package in ('quant_research_signals', 'quant_research_signal_runtime'):
+        paths |= set((REPO/'src'/package).glob('*.py'))
+    release = freeze_release(REPO, paths)
+    output.mkdir(parents=True)
+    write_json(output/'source-release.json', release)
+    trial, cohort = 'TREND61-CLOSE-VWAP', 'cash_start_2023'
+    public_declaration(trial, output/'declaration', [cohort])
+    declaration = read_json(output/'declaration/input.json')['items'][trial]
+    config = {**declaration['provider_input'], 'source_release': release}
+    config['scope'] = {**config['scope'], 'concurrency': processes}
+    frozen = trend_provider.freeze_declaration(config, workspace=REPO, destination=output/'provider')
+    raw = frozen['providers'][cohort]
+    providers = {('deployed' if role == 'base' else role if role == 'candidate' else 'control:'+role): provider
+                 for role, provider in raw.items()}
+    write_json(output/'providers.json', frozen['providers'])
+    entry = output/'qualification.py'
+    shutil.copyfile(trend_qualification.__file__, entry)
+    qualification_ref = trend_provider.reference(entry)
+    qualification = {'entrypoint': qualification_ref, 'function': 'qualify', 'config': {}, 'dependency_mode': 'frozen',
+                     'dependency_modules': {trend_qualification.__name__: qualification_ref}, 'dependencies': [qualification_ref]}
+    request = read_json(output/'declaration/original-request-template.json')
+    mandate = copy.deepcopy(request['mandate'])
+    original_policy = {key: copy.deepcopy(mandate[key]) for key in ('execution', 'statistics', 'criteria')}
+    mandate.update(purpose='engineering_fixture', benchmarks={'deployed': providers['deployed']}, qualification=qualification)
+    omitted = {'period_coverage_policy': mandate.pop('period_coverage_policy', None)}
+    efficiency = mandate.get('efficiency_policy', {})
+    for key in ('execution_mode', 'require_provider_pool', 'require_session'):
+        if key in efficiency:
+            omitted[key] = efficiency.pop(key)
+    require(all(mandate[key] == value for key, value in original_policy.items()), 'engineering pilot changed financial policy')
+    request.update(window=config['cohorts'][cohort]['specifications']['candidate']['preparation_parameters']['window'],
+                   mandate=mandate, mandate_sha256=canonical_hash(mandate), execution=mandate['execution'],
+                   require_dependency_modules=True, implementation_checks=True)
+    request['trial']['candidate'] = providers['candidate']
+    request['trial']['controls'] = {role.removeprefix('control:'): provider for role, provider in providers.items()
+                                  if role.startswith('control:')}
+    write_json(output/'request.json', {'providers': providers, 'request': request})
+    workspace = output/'workspace'
+    workspace.mkdir()
+    ledger = ResearchLedger(output/'engineering.sqlite', workspace=workspace)
+    guard = Guard(providers['deployed'])
+    guard.allowed.add(qualification_ref['sha256'])
+    guard.install()
+    declared = declaration['evaluation_spec']
+    campaign_root = output/'campaign'
+    card = read_json(declaration['feasibility_ref']['path'])
+    options = {'_ledger': ledger, 'comparison_protocol': 'descriptive_comparison_v1',
+               'feasibility': {trial: card}, 'account_processes': processes}
+    verify_release(release, REPO, required_paths=runtime_paths(REPO), entry_file=__file__)
+    # Central descriptor/CAS reads and freezing above are complete before the
+    # existing engineering boundary denies MySQL and network construction.
+    with _engineering_offline():
+        ledger.create(mandate)
+        task = session.prepare_session(ledger, run_id='trend-public-campaign-2023', scope='research',
+            goal='Engineering reproduction of the frozen CLOSE-VWAP/2023 public campaign.',
+            round_scope='One exposed historical cohort, every original role and scenario, real Source85 Base; no new research result.')
+        write_json(output/'engineering-scope.json', {'purpose': mandate['purpose'], 'session_scope': task['scope'],
+            'source_workspace': str(REPO), 'sqlite_workspace': str(workspace), 'omitted_production_obligations': omitted,
+            'formal_eight_cohort_admission': False, 'production_session_created': False,
+            'network_boundary': 'provider_pool._engineering_offline'})
+        with observe_process(output=output/'first-observation.json') as measured:
+            adapter = ProviderCampaign(providers, request, REPO, evaluation_spec=declared, trial_kind='exploration')
+            with session.session_scope(ledger):
+                results = run_campaign(adapter, campaign_root, **options)
+    require(len(results) == 1 and len(results[0]['accounts']) == 21, 'public campaign role denominator differs')
+    result = results[0]
+    equivalences = result['base_equivalences']
+    require(set(equivalences) == {'base:candidate:'+variant for variant in trend_provider.VARIANTS},
+            'true Source85 Base was not proven equivalent under every scenario')
+    for variant in trend_provider.VARIANTS:
+        name, native = 'base:candidate:'+variant, 'deployed:'+variant
+        require(equivalences[name]['native_role'] == native and result['base_accounts'][name] == result['accounts'][native],
+                'delivery Base did not reuse its exact native Source85 account')
+    with _engineering_offline():
+        body, _, _ = session.load_session(ledger)
+    require(len(body['comparisons']) == 1 and any(row['comparison_id'] == result['delivery_comparison_id']
+            and row['status'] == 'completed' for row in body['deliveries']), 'public campaign delivery was not registered')
+    registered = body['comparisons'][0]
+    expected_sources = {role: value['adapter'].sources for role, value in adapter.prepared.items()}
+    plan = read_json(registered['plan_ref']['path'])
+    require(plan['role_source_identities'] == expected_sources and all('execution_sources' in ref['identity']
+            for ref in result['accounts'].values()), 'public campaign lost role or execution source identity')
+    compare = public_campaign_golden(trial, cohort, campaign_root, result, golden)
+    write_json(output/'golden-compare.json', compare)
+    require(compare['exact'], 'public campaign differs from the frozen golden books or complete audits')
+    with _engineering_offline():
+        qualifications = execution.provider_call(qualification, {**request, 'accounts_root': str(campaign_root/'_accounts'),
+            'accounts': result['accounts'], 'comparisons': result['comparisons'],
+            'audits': {name: ref['audit'] for name, ref in result['accounts'].items()}}, REPO)
+    require(_jsonish(qualifications) == _jsonish(result['qualification']), 'public campaign qualification changed')
+    cache = campaign_root/'_accounts/accounts'
+    manifests = {ref['account_id']: file_hash(cache/ref['account_id']/'manifest.json') for ref in result['accounts'].values()}
+    resumed_at = time.perf_counter()
+    verify_release(release, REPO, required_paths=runtime_paths(REPO), entry_file=__file__)
+    with _engineering_offline():
+        adapter = ProviderCampaign(providers, request, REPO, evaluation_spec=declared, trial_kind='exploration')
+        # Any unexpected resume replay now executes in the observed parent.
+        with public_replay_observation() as replays, session.session_scope(ledger):
+            resumed = run_campaign(adapter, campaign_root, **{**options, 'account_processes': 1})
+        after, _, _ = session.load_session(ledger)
+    require(not replays and _jsonish(resumed) == _jsonish(results) and body == after,
+            'completed public campaign replayed or changed its registered task')
+    require(all(file_hash(cache/account_id/'manifest.json') == digest for account_id, digest in manifests.items()),
+            'completed public account manifest changed on resume')
+    require(not guard.rejected and measured['peak_process_tree_rss_bytes'] <= SCOPE['process_tree_rss_bytes'],
+            'public campaign left its source or memory scope')
+    summary = {'schema': 'trend_public_campaign_check_v1', 'trial': trial, 'cohort': cohort, 'accounts': 21,
+        'base_aliases': equivalences, 'golden_exact': compare['exact'], 'qualification_exact': True,
+        'comparison_id': result['delivery_comparison_id'], 'registered_delivery': True, 'resume_replays': replays,
+        'resume_account_processes': 1,
+        'resume_seconds': time.perf_counter()-resumed_at, 'old_tools_executions': len(guard.rejected),
+        'source_release': release, 'placement': placed, 'measurement': measured,
+        'wall_seconds': time.perf_counter()-started, 'formal_eight_cohort_admission': False,
+        'result_ref': trend_provider.reference(registered['result_path'])}
+    write_json(output/'public-campaign.json', summary)
+    return {'exact': True, 'accounts': 21, 'base_aliases': len(equivalences), 'resume_replays': len(replays),
+            'wall_seconds': summary['wall_seconds'], 'source_commit': release['commit']}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -1371,6 +1568,10 @@ def main(argv=None):
     declaration.add_argument('--trial', default='TREND61-CLOSE-VWAP')
     declaration.add_argument('--cohort', action='append', choices=PERIOD_COHORTS)
     declaration.add_argument('--output', type=Path, required=True)
+    public = commands.add_parser('public-campaign')
+    public.add_argument('--output', type=Path, required=True)
+    public.add_argument('--golden', type=Path, default=ROOT/'golden1')
+    public.add_argument('--processes', type=int, choices=(1, 2), default=2)
     source85 = commands.add_parser('source85')
     source85.add_argument('--output', type=Path, required=True)
     source85.add_argument('--prepare-only', action='store_true')
@@ -1420,6 +1621,8 @@ def main(argv=None):
         result = qualification_check(args.output)
     elif args.command == 'public-declaration':
         result = public_declaration(args.trial, args.output, args.cohort or ['cash_start_2023'])
+    elif args.command == 'public-campaign':
+        result = public_campaign(args.output, args.golden, args.processes)
     elif args.command in ('campaign', 'campaign-period'):
         result = run_campaigns(args.trial, args.providers, args.output, period=args.command == 'campaign-period',
                                level=args.level, processes=args.processes)
