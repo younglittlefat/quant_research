@@ -145,6 +145,13 @@ def _load(data, key, workspace, report):
 
 
 def _freeze(config, data, workspace, report):
+    from . import role_batch
+    if config.get('schema') == role_batch.SCHEMA:
+        try:
+            role_batch.validate(config)
+        except (ValueError, KeyError, TypeError) as error:
+            report.error('input_ref', str(error))
+        return
     from quant_research.adapters.admission import assess_feasibility
     from quant_research_signal_runtime import provider
     missing = sorted(FREEZE_KEYS - set(config))

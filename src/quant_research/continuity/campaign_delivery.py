@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 
 from .contracts import require, verify_ref, runtime_identity
-from .execution import prepare
+from .execution import prepare, execution_sources, session_identity
 from ..adapters.storage import read_json, file_hash
 from ..core.experiment import canonical_hash
 
@@ -76,9 +76,11 @@ def prepare_base(ledger, adapter, plan, experiment, native_accounts, *, current_
     # Over independent role providers the candidate's own adapter is the native execution engine.
     from ..runner import role_adapter
     engine = role_adapter(adapter, 'candidate')
-    require(prepared['adapter'].sources == adapter.sources and
+    require(execution_sources(prepared['adapter']) == execution_sources(engine) and
             type(prepared['adapter']).__name__ == type(engine).__name__,
             'campaign Base source or execution engine differs from native accounts')
+    require(session_identity(prepared) == session_identity({'adapter': engine}),
+            'campaign Base execution session differs from native accounts')
     accounts = {}; work = {}; equivalences = {}
     for role, target, cost, delay, withdrawal in plan['account_jobs']:
         if target != 'candidate': continue
@@ -126,7 +128,8 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
     for role,target,cost,delay,withdrawal in jobs:
         row = native[role]; identity = row['identity']
         require(canonical_hash(identity) == row['account_id'], 'campaign account address differs')
-        require(identity['sources'] == plan['source_identities'] and identity['initial_cash'] == plan['initial_cash'] and
+        sources = plan.get('role_source_identities', {}).get(target, plan['source_identities'])
+        require(identity['sources'] == sources and identity['initial_cash'] == plan['initial_cash'] and
                 (identity['cost'], identity['delay'], identity['withdrawal']) == (cost,delay,withdrawal),
                 'campaign native execution differs from frozen job', role=role)
         current_identity = current_native[role]['identity']
@@ -152,8 +155,9 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
                     {k:v for k,v in current_native[alias['native_role']]['identity'].items() if k != 'computation_files'} ==
                     {k:v for k,v in prepared_identity.items() if k != 'computation_files'},
                     'campaign control equivalence to Base was not demonstrated')
+        source_key = 'execution_sources' if 'execution_sources' in identity else 'sources'
         require(all(identity.get(k) == native[role]['identity'].get(k)
-                    for k in ('sources','engine','initial_cash','cost','delay','withdrawal','execution_session',
+                    for k in (source_key,'engine','initial_cash','cost','delay','withdrawal','execution_session',
                               'execution_units','slot_limit','account_window')),
                 'campaign Base and candidate execution conditions differ')
         pairs[name] = [role, name]

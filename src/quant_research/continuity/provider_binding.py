@@ -268,6 +268,8 @@ def _limited_signal_serial(body, mandate, workspace, *, dispatch):
     mode = mandate.get('efficiency_policy', {}).get('execution_mode')
     if mode is None:
         return False
+    if mode == 'signal_role_batch_v1':
+        return _role_signal_serial(body, mandate, workspace, dispatch=dispatch)
     require(mode == 'signal_limited_serial_v1', 'unknown research execution mode')
     require(mandate.get('purpose') == 'research' and body.get('scope') == 'research' and
             body.get('lane') == mandate.get('lane') == 'financial_sector_tactical_allocation' and
@@ -303,6 +305,35 @@ def _limited_signal_serial(body, mandate, workspace, *, dispatch):
         require(started.tzinfo is not None and
                 0 <= (datetime.now(timezone.utc)-started).total_seconds() <= scope['task_seconds'],
                 'limited serial task time budget exhausted')
+    return True
+
+
+def _role_signal_serial(body, mandate, workspace, *, dispatch):
+    """A declared public batch, with its actual frozen Base and finite execution scope."""
+    from quant_research_signal_runtime import role_batch
+    SCHEMA = role_batch.SCHEMA
+    require(mandate['purpose'] == body['scope'] == 'research' and body['lane'] == mandate['lane'] and
+            not mandate['efficiency_policy'].get('require_provider_pool') and
+            body.get('provider_execution_ref') is None, 'public role batch conflicts with task or pool')
+    base = mandate['benchmarks'][mandate['target']]
+    verify_provider(base, workspace)
+    require(base['function'] == 'prepare_base' and base.get('dependency_mode') == 'frozen',
+            'role batch requires its frozen Base dispatcher')
+    require(base['entrypoint']['sha256'] == file_hash(role_batch.__file__),
+            'role batch dispatcher differs from the committed public entry')
+    manifest = _read(base['config']['manifest_ref'], workspace)
+    require(manifest['schema'] == SCHEMA and manifest['lane'] == body['lane'] and
+            manifest['target'] == mandate['target'] and manifest['base_strategy_id'] == base['strategy_id'],
+            'role batch Base identity differs')
+    from quant_research_signal_runtime.release import verify_release, runtime_paths
+    verify_release(manifest['source_release'], workspace, required_paths=runtime_paths(workspace))
+    scope = manifest['scope']
+    require(scope['concurrency'] in (1, 2) and 0 < scope['process_tree_rss_bytes'] <= 4 << 30 and
+            type(scope['task_seconds']) in (int, float) and 0 < scope['task_seconds'] < float('inf'),
+            'role batch resource scope is invalid')
+    if dispatch:
+        elapsed = (datetime.now(timezone.utc)-datetime.fromisoformat(body['started_at'])).total_seconds()
+        require(0 <= elapsed <= scope['task_seconds'], 'role batch task time budget exhausted')
     return True
 
 

@@ -200,6 +200,14 @@ def session_identity(prepared):
     return None if session is None else {k:frame_identity(v) if isinstance(v,pd.DataFrame) else v for k,v in session.items()}
 
 
+def execution_sources(adapter):
+    """Market inputs must match; role-specific signal provenance stays in full account sources."""
+    sources = getattr(adapter, 'execution_sources', adapter.sources)
+    require(sources and all(adapter.sources.get(key) == value for key, value in sources.items()),
+            'execution sources are not backed by the actual account source identity')
+    return sources
+
+
 def account_request(request, provider, prepared, cost, delay):
     # Package, candidate and benchmark dependencies are all part of computation
     # identity. This protects the adapter bridge without modifying core runners.

@@ -150,6 +150,7 @@ def test_collection_retries_preserve_frozen_metrics_and_failed_attempts(tmp_path
     metrics = {'normal': {'annual_return_gap': 0.01}}
     monkeypatch.setattr(reporting, 'collect_comparison', lambda *args, **kwargs: deepcopy(metrics))
     monkeypatch.setattr(reporting, 'collect_attempt', lambda spec, *args: {'comparison_id': spec['comparison_id'], 'status': 'blocked'})
+    monkeypatch.setattr(reporting, 'collect_annual_evidence', lambda *args: {})
     ledger = SimpleNamespace(workspace=tmp_path)
     output = tmp_path/'metrics.json'
     first = workflow.collect_batch(ledger, run_id='fixture', output=output)

@@ -1,0 +1,170 @@
+"""Causal formulas, original event-block activity and frozen public-provider boundaries."""
+from copy import deepcopy
+import ast
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from quant_research.core import aer_evaluation
+from quant_research.core.experiment import EvidenceError
+from quant_research_signal_runtime import aer_provider
+from quant_research_signals import aer
+
+
+def values():
+    days = pd.bdate_range('2024-01-02', periods=220)
+    codes = ['159980.SZ', '159981.SZ', '159985.SZ', '511260.SH', '518880.SH',
+             '159919.SZ', '159920.SZ', '512800.SH', '512880.SH', '511010.SH']
+    rng = np.random.default_rng(254)
+    returns = pd.DataFrame(rng.normal(0., .01, (len(days), len(codes))), index=days, columns=codes)
+    base = pd.DataFrame(.1, index=days[100:190], columns=codes)
+    source = pd.DataFrame({'trade_date': days, 'available_at': days.tz_localize('Asia/Shanghai')+pd.Timedelta(hours=20),
+        'y5_nominal': 3.+np.arange(len(days))*.001, 'y10_nominal': 3.5-np.arange(len(days))*.001,
+        'rate_on': 2.+np.sin(np.arange(len(days))/8), 'rzye': 100., 'rzmre': 10.+rng.random(len(days)),
+        'rzche': 9.+rng.random(len(days))})
+    return {'base': base, 'returns': returns, 'observed': returns.notna(),
+            'panels': {'eligible': returns.notna(), 'treasury': source, 'margin': source, 'shibor': source}}
+
+
+@pytest.mark.parametrize('function', [aer.commodity_common_residual_reversal, aer.us_nominal_curve_shape,
+    aer.cross_venue_lagged_response, aer.financing_recycling_intensity, aer.shibor_directional_quadratic_variation])
+def test_five_named_mechanisms_preserve_past_and_full_base_risk_cap(function):
+    inputs = values()
+    before = deepcopy(inputs)
+    result = function(inputs)
+    cropped = {**inputs, 'base': inputs['base'].iloc[:40]}
+    prefix = function(cropped)
+    pd.testing.assert_frame_equal(prefix.targets['information'], result.targets['information'].iloc[:40], check_exact=True)
+    pd.testing.assert_frame_equal(prefix.receipts['information'], result.receipts['information'].iloc[:40], check_exact=True)
+    target = result.targets['information']
+    assert target.index.equals(inputs['base'].index) and target.columns.equals(inputs['base'].columns)
+    assert (target >= 0).all().all() and target.sum(axis=1).le(1.).all()
+    receipt = result.receipts['information']
+    assert receipt.final_variance.le(receipt.base_variance+1e-12).all()
+    pd.testing.assert_frame_equal(inputs['base'], before['base'], check_exact=True)
+    pd.testing.assert_frame_equal(inputs['returns'], before['returns'], check_exact=True)
+
+
+def test_event_activity_retains_twenty_session_spacing_and_strict_weight_boundary():
+    days = pd.bdate_range('2024-01-02', periods=65)
+    candidate = pd.DataFrame({'A': .5}, index=days)
+    control = candidate.copy()
+    candidate.iloc[0:20, 0] += .125
+    candidate.iloc[20:40, 0] += .25
+    candidate.iloc[40:, 0] += .5
+    criteria = {'minimum_weight_gap': .125, 'minimum_interventions': 12, 'activity_definition': 'event_blocks_v2'}
+    assert list(aer_evaluation.target_events(candidate, control, criteria)) == [days[40]]
+    activity = aer_evaluation.target_activity(candidate, control, criteria)
+    assert activity['interventions'] == 1 and not activity['target_interventions_passed']
+
+
+def test_delayed_fills_link_to_formation_event_across_block_boundary():
+    days = pd.bdate_range('2024-01-02', periods=65)
+    target = pd.DataFrame({'A': 0.}, index=days)
+    target.iloc[19:, 0] = .5
+    zero = target*0.
+    orders = pd.DataFrame({'signal_date': [days[19]], 'trade_date': [days[21]], 'ts_code': ['A'], 'filled_shares': [100]})
+    empty = orders.iloc[:0].copy()
+    assert aer_evaluation._event_effectiveness({'order_ledger': orders}, {'order_ledger': empty}, target, zero,
+                                               {'minimum_weight_gap': .01}) == (1, 1)
+
+
+def test_nullable_missing_eligibility_preserves_actual_base_fallback():
+    inputs = values()
+    inputs['panels']['eligible'] = inputs['panels']['eligible'].astype('boolean')
+    date = inputs['base'].index[7]
+    inputs['panels']['eligible'].loc[date, '511260.SH'] = pd.NA
+    result = aer.us_nominal_curve_shape(inputs)
+    pd.testing.assert_series_equal(result.targets['information'].loc[date], inputs['base'].loc[date], check_exact=True)
+    row = result.receipts['information'].set_index('formation_date').loc[date]
+    assert row.base_fallback and not row.risk_ready
+
+
+def test_unordered_risk_history_cannot_expose_future_rows():
+    inputs = values()
+    inputs['returns'] = inputs['returns'].iloc[::-1]
+    with pytest.raises(ValueError, match='unique and ordered'):
+        aer.us_nominal_curve_shape(inputs)
+
+
+def test_scope_capital_and_concurrency_are_lane_specific():
+    scope = {'rule': 'signal_limited_adoption_v1', 'lane': aer_provider.LANE, 'capability': 'weights',
+        'account_model': 'aer_actual_daily_etf', 'initial_cash': 100000., 'concurrency': 1}
+    with pytest.raises(EvidenceError, match='capital'):
+        aer_provider._scope(scope)
+    scope.update(initial_cash=50000., concurrency=3)
+    with pytest.raises(EvidenceError, match='two account'):
+        aer_provider._scope(scope)
+
+
+def test_original_dated_quote_subset_remains_bound_to_actual_execution_values():
+    days = pd.bdate_range('2024-01-02', periods=5)
+    quotes = pd.DataFrame({'trade_date': days, 'ts_code': 'ETF', 'raw_close': [1., 2., 3., 4., 5.]})
+    subset = quotes.iloc[1:4].copy()
+    aer_provider._quote_subset(subset, quotes)
+    changed = subset.copy()
+    changed.iloc[1, changed.columns.get_loc('raw_close')] = 9.
+    with pytest.raises(AssertionError):
+        aer_provider._quote_subset(changed, quotes)
+    with pytest.raises(EvidenceError, match='duplicate keys'):
+        aer_provider._quote_subset(pd.concat([subset, subset.iloc[[0]]]), quotes)
+
+
+def test_public_provider_and_evaluation_have_no_tools_dependency():
+    for module in (aer_provider, aer_evaluation):
+        tree = ast.parse(Path(module.__file__).read_bytes())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                assert all(not alias.name.startswith('tools') for alias in node.names)
+            if isinstance(node, ast.ImportFrom):
+                assert not (node.module or '').startswith('tools')
+
+
+def test_aer_campaign_spec_uses_original_event_definition_for_both_contrasts():
+    from quant_research.core.evaluation import CAMPAIGN_GATES, campaign_spec
+    criteria = {'minimum_weight_gap': .125, 'minimum_interventions': 12, 'activity_definition': 'event_blocks_v2'}
+    spec = {'schema': 'campaign_evaluation_spec_v1', 'evaluator': 'aer_descriptive_v1',
+            'gate': {'rule': 'aer_event_activity_v1', 'base': 'deployed', 'control': 'control:matched',
+                     'criteria': criteria, 'group_contract': None}}
+    validated = campaign_spec(spec)
+    days = pd.bdate_range('2024-01-02', periods=80)
+    candidate = pd.DataFrame({'A': np.repeat([.25, .5, .75, .25], 20)}, index=days)
+    zero = candidate*0.
+    target_sets = {'candidate': (candidate, {}), 'deployed': (zero, {}), 'control:matched': (candidate.copy(), {})}
+    count, gate, _ = CAMPAIGN_GATES[validated['gate']['rule']]
+    actual = count(target_sets, days, validated['gate'])
+    assert actual == 0
+    assert gate(actual, 'descriptive_comparison_v1', item='fixture', rule=validated['gate'])['descriptive_only']
+    with pytest.raises(EvidenceError, match='original minimum'):
+        gate(actual, None, item='fixture', rule=validated['gate'])
+    wrong = deepcopy(spec)
+    wrong['gate']['criteria']['activity_definition'] = 'trend_daily_l1'
+    with pytest.raises(EvidenceError, match='activity definition'):
+        campaign_spec(wrong)
+
+
+@pytest.mark.parametrize('role', ['candidate', 'base', 'control:matched'])
+def test_independent_prepare_cannot_relabel_a_frozen_candidate(tmp_path, role):
+    from quant_research.continuity.contracts import environment_identity, runtime_identity
+    definition = {'item_id': 'AER-fixture', 'lane': aer_provider.LANE, 'round_number': 1, 'mechanism': 'fixture',
+        'hypothesis': 'fixture', 'falsifier': 'wrong output', 'formula': 'fixed fixture formula', 'formula_key': 'fixture',
+        'sources': ['fixture'], 'timing': 'one session lag', 'universe': 'fixture', 'comparison': 'fixture Base',
+        'historical_delta': 'engineering fixture', 'holding_sessions': 20, 'minimum_effect': .01,
+        'max_volatility_increment': 0., 'max_drawdown_increment': 0.}
+    window = {'start': '2024-01-02', 'end': '2024-01-31'}
+    scope = {'rule': 'signal_limited_adoption_v1', 'lane': aer_provider.LANE, 'capability': 'weights',
+        'account_model': 'aer_actual_daily_etf', 'initial_cash': 50000., 'concurrency': 1,
+        'budget_basis': 'fixture', 'stop_rule': 'fixture', 'limitations': ['fixture'], 'prepare_seconds': 30,
+        'task_seconds': 60, 'process_tree_rss_bytes': 2**30, 'max_rows': 100, 'max_sessions': 30, 'max_definitions': 2}
+    packet = {'schema': aer_provider.SCHEMA, 'scope': scope, 'runtime': runtime_identity(), 'environment': environment_identity(),
+        'cohorts': {'fixture': {'window': window, 'roles': {'candidate': {'definition': definition}, 'control:matched': {}}}}}
+    path = tmp_path/'packet.json'
+    path.write_text(json.dumps(packet), encoding='utf8')
+    request = {'workspace': str(tmp_path), 'lane': aer_provider.LANE, 'execution': {'initial_cash': 50000.},
+        'window': window, 'experiment': {**definition, 'formula': 'a different economic claim'},
+        'config': {'packet_ref': aer_provider.reference(path), 'cohort': 'fixture', 'role': role}}
+    with pytest.raises(EvidenceError, match='frozen candidate definition'):
+        aer_provider.prepare(request)

@@ -1,4 +1,4 @@
-"""Public FSTA batch operations over the existing research task and native runner."""
+"""Public signal batches over the existing research task and native runner."""
 from copy import deepcopy
 from pathlib import Path
 import sys
@@ -19,7 +19,8 @@ def task(ledger, run_id):
         body, _ = ledger.store.get('research_session', ledger.central_lane+'/'+run_id)
     else:
         body, _, _ = session.load_session(ledger, materialize_accounts=False)
-    require(body['run_id'] == run_id and body['lane'] == LANE, 'batch task identity differs')
+    lane = getattr(ledger, 'central_lane', None) or ledger.status()['state']['lane']
+    require(body['run_id'] == run_id and body['lane'] == lane, 'batch task identity differs')
     return session.materialize_session_body(body, ledger.workspace)
 
 
@@ -45,7 +46,8 @@ def _verify_task_release(ledger):
         from quant_research_signal_runtime.release import verify_release, runtime_paths
         mandate = ledger.mandate(ledger.status()['state'])
         provider = mandate['benchmarks'][mandate['target']]
-        packet = read_json(verify_ref(provider['config']['packet_ref'], ledger.workspace))
+        config = provider['config']
+        packet = read_json(verify_ref(config.get('manifest_ref') or config['packet_ref'], ledger.workspace))
         return verify_release(packet.get('source_release', {}), ledger.workspace,
                               required_paths=runtime_paths(ledger.workspace),
                               entry_file=getattr(sys.modules.get('__main__'), '__file__', ''))
@@ -119,6 +121,9 @@ def assemble_batch_market(ledger, *, run_id, input_ref, output):
 
 def freeze_batch(ledger, *, run_id, input_ref, destination):
     """Freeze declarative specs and committed dependencies before generating targets."""
+    from . import role_batch
+    if read_json(verify_ref(input_ref, ledger.workspace)).get('schema') == role_batch.SCHEMA:
+        return role_batch.freeze(ledger, run_id=run_id, input_ref=input_ref, destination=destination)
     from quant_research_signal_runtime import adapter, provider
     from quant_research_signal_runtime.release import freeze_release, runtime_paths
     from quant_research_signals.model import SignalSpec
@@ -339,6 +344,20 @@ def validate_batch(ledger, *, plan_ref, request_ref, output, reference_root, ref
             'closed task cannot acquire a new representative account')
     provider = read_json(verify_ref(plan['provider_ref'], ledger.workspace))
     request = read_json(verify_ref(request_ref, ledger.workspace))
+    if plan.get('schema') == 'signal_role_batch_v1':
+        from . import role_batch
+        require(provider['function'] == 'prepare_base', 'representative must use the actual Base dispatcher')
+        require(reference_account['identity'].get('account_window') == request['window'] and
+                reference_account['identity']['initial_cash'] == request['execution']['initial_cash'],
+                'representative reference cohort or capital differs from the request')
+        verify_release(plan['source_release'], ledger.workspace, required_paths=runtime_paths(ledger.workspace),
+                       entry_file=getattr(sys.modules.get('__main__'), '__file__', ''))
+        role_batch.execution_guard(plan, ledger.workspace).install()
+        return validate_delivery(lambda: prepare(provider, request, ledger.workspace, role=request['mandate']['target']),
+            root=output, reference_root=reference_root, reference_account=reference_account,
+            cost=cost, delay=delay, store=getattr(ledger, 'store', None),
+            computation_files={**runtime_identity(), 'provider': canonical_hash(provider)},
+            bindings={'provider': plan['provider_ref'], 'request': request_ref})
     require(provider['config']['role'] == 'control', 'representative must use the frozen Base')
     require(reference_account['identity'].get('account_window') == request['window'] and
             reference_account['identity']['initial_cash'] == request['execution']['initial_cash'],
@@ -381,6 +400,11 @@ def representative_template(ledger, *, run_id, plan_ref, reference_run_id, desti
     from quant_research_signal_runtime import batch_inputs
 
     plan = read_json(verify_ref(plan_ref, ledger.workspace))
+    if plan.get('schema') == 'signal_role_batch_v1':
+        from . import role_batch
+        return role_batch.representative_template(ledger, run_id=run_id, plan_ref=plan_ref,
+            reference_run_id=reference_run_id, destination=destination, output=output, reason=reason,
+            authorization_ref=authorization_ref, cohort=cohort, cost=cost, delay=delay)
     require(plan['run_id'] == run_id, 'batch plan belongs to another task')
     body = task(ledger, run_id)
     require(body['status'] == 'active', 'representative inputs need an active task')
@@ -528,6 +552,9 @@ def run_batch(ledger, *, plan_ref, item_ids=None, dry_run=False):
     entry, including the frozen release and, with two account processes, the
     worker's own preparation; it computes no account and writes nothing central.
     """
+    from . import role_batch
+    if read_json(verify_ref(plan_ref, ledger.workspace)).get('schema') == role_batch.SCHEMA:
+        return role_batch.run(ledger, plan_ref=plan_ref, item_ids=item_ids, dry_run=dry_run)
     from quant_research.continuity import cohort_batch
     from quant_research_signal_runtime.observation import Guard, observe_process
     from quant_research.adapters import placement
@@ -586,7 +613,7 @@ def run_batch(ledger, *, plan_ref, item_ids=None, dry_run=False):
 
 
 def collect_batch(ledger, *, run_id, output, item_ids=None):
-    from quant_research_signal_runtime.reporting import collect_comparison, collect_attempt
+    from quant_research_signal_runtime.reporting import collect_comparison, collect_attempt, collect_annual_evidence
 
     body = task(ledger, run_id)
     if getattr(ledger, 'store', None):
@@ -618,6 +645,9 @@ def collect_batch(ledger, *, run_id, output, item_ids=None):
     for spec in body.get('comparisons', []):
         if spec.get('item_id') in selected and spec['comparison_id'] not in terminal_ids:
             result['prior_attempts'].append(collect_attempt(spec, body['deliveries'], period, ledger.workspace))
+    annual = collect_annual_evidence(rows, ledger.workspace)
+    if annual:
+        result['annual_evidence'] = annual
     seconds = time.perf_counter()-started
     path = Path(output)
     reused = path.is_file()
@@ -733,6 +763,15 @@ def review_template(ledger, *, run_id, collection_ref, output_root, destination,
                         'analysis': {field: '' for field in ANALYSIS_FIELDS}, 'evidence_refs': [collection_ref],
                         'output': str(Path(output_root)/item/cohort/'economic-review.json'),
                         'facts': review_facts(metrics)})
+        annual = collection.get('annual_evidence', {}).get(item)
+        if annual:
+            reviews[-1]['facts']['annual_primary_evidence'] = {
+                'judgment': annual['judgment'], 'deployment_allowed': annual['deployment_allowed'],
+                'failed_checks': sorted(k for k, passed in annual['checks'].items() if not passed),
+                'qualification': annual['qualification'],
+                'comparisons': {role: {variant: {k: row[k] for k in
+                    ('weighted', 'sessions', 'worst_annual_drawdown', 'continuous')}
+                    for variant, row in variants.items()} for role, variants in annual['comparisons'].items()}}
     draft = {'run_id': run_id, 'reviews': reviews}
     if report_path is not None:
         draft.update(report_path=str(report_path), title='', introduction='')

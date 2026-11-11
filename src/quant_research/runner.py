@@ -40,6 +40,9 @@ def account_identity(adapter, targets, details, *, cost, delay, withdrawal, comp
     for name in ('execution_units', 'slot_limit', 'account_window'):
         if hasattr(adapter, name):
             result[name] = getattr(adapter, name)
+    if hasattr(adapter, 'execution_sources'):
+        from .continuity.execution import execution_sources
+        result['execution_sources'] = execution_sources(adapter)
     if details.get('asset_classes') is not None:
         result['asset_classes'] = details['asset_classes']
     if details.get('_implementation_check') is not None:
@@ -97,6 +100,15 @@ def _account_worker_init(spec):
     except BaseException as exc:
         # Raised errors do not cross processes intact; the parent raises with this text.
         _ACCOUNT_WORKER['error'] = 'worker preparation failed: '+type(exc).__name__+': '+str(exc)
+
+
+def _account_worker_reset(spec):
+    """Between completed cohorts, discard every prior adapter before public preparation."""
+    import gc
+    _ACCOUNT_WORKER.clear()
+    gc.collect()
+    _account_worker_init(spec)
+    return _account_worker_ready()
 
 
 def _worker_adapter(job):
@@ -199,6 +211,19 @@ class AccountWorkers:
             raise EvidenceError('execution', 'parallel account worker failed', error=outcome['error'])
         return outcome
 
+    def reset(self, spec):
+        """Reuse the sole child after a completed campaign; prepare the new cohort afresh.
+
+        More than one child would require a broadcast/barrier protocol and is deliberately
+        unsupported. No account or adapter state is carried into the next cohort.
+        """
+        if self.count != 2:
+            raise EvidenceError('execution', 'cohort worker reuse requires exactly one child')
+        self.check()
+        self.ready = self.pool.submit(_account_worker_reset, spec)
+        self.check()
+        self.active, self.plan_record, self._probe = None, None, None
+
     def plan(self, pending, *, probe=None):
         """Processes for these pending accounts; the count is fixed at the first call.
 
@@ -251,7 +276,8 @@ class AccountWorkers:
                 # Not even a worker as large as this parent fits the budget: stay serial, spawn nothing.
                 self._probe = False
             else:
-                self.guard = placement.MemoryGuard(max(self.budget-held, peak)*5//4)
+                if self.guard is None:
+                    self.guard = placement.MemoryGuard(max(self.budget-held, peak)*5//4)
                 self._probe = self.pool.submit(_account_worker_measure, job)
                 self.enlist()
         return self._probe or None
@@ -586,14 +612,20 @@ def run_campaign(adapter, root, **options):
     error = None
     validated = set()
     automatic = None
+    declared_processes = options.pop('account_processes', None)
+    allowed = ACCOUNT_PROCESSES_ALLOWED if declared_processes is None else declared_processes
+    if type(allowed) is not int or not 1 <= allowed <= ACCOUNT_PROCESSES_ALLOWED:
+        raise EvidenceError('execution', 'campaign process count leaves the adopted account scope')
+    if declared_processes is not None and options.get('account_workers') is not None and options['account_workers'].count > allowed:
+        raise EvidenceError('execution', 'supplied account workers exceed the declared process count')
     try:
         from .continuity.provider_pool import _engineering_offline
         from .adapters.storage import event_streams
         # EP-8: an adapter from the public prepare gets account workers by default; each worker
         # prepares the same request, and the process count follows EP-5 (record section 8.6).
-        if (options.get('account_workers') is None and options.get('execution_recovery_ref') is None
+        if (allowed > 1 and options.get('account_workers') is None and options.get('execution_recovery_ref') is None
                 and getattr(adapter, 'prepare_spec', None) is not None):
-            automatic = AccountWorkers(ACCOUNT_PROCESSES_ALLOWED, adapter.prepare_spec, start=False)
+            automatic = AccountWorkers(allowed, adapter.prepare_spec, start=False)
             automatic.automatic = True
             options['account_workers'] = automatic
         # Event journals stay open for this campaign only; each event is flushed at once, and
@@ -684,6 +716,8 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
         if declared_spec is None:
             raise EvidenceError('design','evaluation inputs need their declared evaluation spec')
         plan['evaluation_inputs']=json_value(adapter.evaluation_identity)
+    if hasattr(adapter, 'role_source_identities'):
+        plan['role_source_identities'] = json_value(adapter.role_source_identities)
     pooled_gate = evaluation_spec['gate'].get('level') == 'pooled'
     if (gate_receipt is not None) != pooled_gate:
         raise EvidenceError('design','a pooled evidence gate and its batch receipt go together',

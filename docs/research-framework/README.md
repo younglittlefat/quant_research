@@ -1,6 +1,6 @@
 # 研究信号框架：使用与接手
 
-2026-11-11，FIRE、AER、趋势接入的当前开发入口为[三条 lane 开发需求与验收](fire-aer-trend-research-readiness-20261111.md)。其中区分已验证的共享骨架、尚未通过的真实 Base/研究绑定，以及正式启用条件；目前仅提交文档和已有工程探针，等待用户讨论，未启动后续实施。下文 v41 等记录为对应历史里程碑，实际生效合同从中央读取。
+FIRE、AER、趋势接入正在按[三条 lane 开发需求与验收](fire-aer-trend-research-readiness-20261111.md)实施与验收。公开声明、命令、年度主评价及恢复方法见[三条 lane 使用入口](three-lane-entry.md)；完成状态与采用边界以需求文档进度为准。下文 v41 等记录为对应历史里程碑，实际生效合同从中央读取。
 
 纯信号位于 `src/quant_research_signals`，公开适配、冻结与批编排位于 `src/quant_research_signal_runtime`。代码已在 main，原 `codex/signal-cohort-requirements` 工作树已清理；账户、费用、成交、提款、完整独立核验和研究交付沿用原工程。[多 cohort 执行层](../cohort-execution-layer.md)的FSTA基础批入口已实现，工程验收见[整改记录](workflow-remediation-20261106.md)。
 

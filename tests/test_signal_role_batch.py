@@ -1,0 +1,201 @@
+"""Public role-batch lifecycle on SQLite fixtures and real native ETF books."""
+from copy import deepcopy
+
+import pytest
+
+from quant_research import runner
+from quant_research.adapters.storage import RunStore, read_json
+from quant_research.continuity import session
+from quant_research.continuity.delivery import ANALYSIS_FIELDS
+from quant_research.core.experiment import EvidenceError
+from quant_research_signal_runtime import observation, release, reporting, role_batch, trend_provider, workflow
+from quant_research_signal_runtime.provider import reference
+from test_campaign_delivery import NativeCampaignETF, campaign_case, prepare_campaign_fixture
+from test_provider_campaign import spec as evaluation_spec
+
+
+def prepare_role_fixture(request):
+    """The existing real native fixture with its input carried by provider config."""
+    prepared = prepare_campaign_fixture({**request, 'data_refs': [request['config']['price_ref']]})
+    prepared['adapter'].account_window = dict(request['window'])
+    prepared['details']['implementation'] = {'version': 2,
+        'signal_start': str(prepared['sessions'][0].date()), 'required_instruments': [], 'participation': {}}
+    return prepared
+
+
+def role_case(tmp_path, monkeypatch):
+    ledger, native, _ = campaign_case(tmp_path, monkeypatch)
+    mandate = deepcopy(ledger.mandate(ledger.status()['state']))
+    mandate['constraints']['assets'] = list(native.quotes['close'].columns)
+    base = mandate['benchmarks'][mandate['target']]
+    base.update(entrypoint=reference(__file__), function='prepare_role_fixture')
+    base['config']['price_ref'] = base['reference_refs'][0]
+    base['strategy_id'] = 'native-role-batch-fixture'
+    ledger.revise({'mandate': mandate, 'reason': 'Explicit fixture Base strategy identity',
+                   'authorization_ref': reference(tmp_path/'prices.csv')})
+    window = {'start': str(native.evaluation_sessions[0].date()),
+              'end': str(native.evaluation_sessions[-1].date())}
+    store = RunStore(tmp_path/'role-input')
+    store.freeze('period.json', {'windows': {'continuous': window}})
+    period_ref = reference(store.root/'period.json')
+
+    def current_task(*args):
+        body, _, _ = session.load_session(ledger)
+        return {**body, 'period_plan_ref': period_ref}
+
+    monkeypatch.setattr(workflow, 'task', current_task)
+    monkeypatch.setattr(workflow, 'period_windows', lambda *args: ({'strategy_ids': ['C0']}, {'continuous': window}))
+    monkeypatch.setattr(release, 'runtime_paths', lambda *args: set())
+    monkeypatch.setattr(release, 'freeze_release', lambda *args: {'fixture': 'Actual Git provenance tested separately'})
+    monkeypatch.setattr(release, 'verify_release', lambda *args, **kwargs: {'fixture': 'Actual Git provenance tested separately'})
+    monkeypatch.setattr(observation.Guard, 'install', lambda self: None)
+    providers = {'candidate': {**deepcopy(base), 'config': {**base['config'], 'instrument': 'A0'}},
+                 'base': deepcopy(base),
+                 'control:parent': {**deepcopy(base), 'config': {**base['config'], 'instrument': 'RISK'}}}
+    freeze_calls = []
+
+    def fixture_freeze(config, *, workspace, destination):
+        freeze_calls.append((config, workspace, destination))
+        return {'providers': {'continuous': deepcopy(providers)},
+                'scope': {'concurrency': 1, 'process_tree_rss_bytes': 4 << 30, 'task_seconds': 300}}
+
+    monkeypatch.setattr(trend_provider, 'freeze_declaration', fixture_freeze)
+    monkeypatch.setattr(trend_provider, 'LANE', mandate['lane'])
+    store.freeze('feasibility.json', {
+        'classification': 'variant', 'parent_mechanism': 'Synthetic native account fixture',
+        'history_refs': [reference(tmp_path/'prices.csv')], 'source_status': 'available',
+        'coverage': 'Complete deterministic fixture calendar', 'publication_frequency': 'Every twenty fixture sessions',
+        'effective_events': 4, 'vintage_status': 'verified', 'question': 'Keep explicit role identity across continuation',
+        'decision': 'proceed_historical', 'reason': 'Engineering-only deterministic account data',
+        'next_step': 'Exercise the common batch lifecycle'})
+    definition = native.specs[0].to_dict()
+    store.freeze('declaration.json', {'schema': role_batch.SCHEMA,
+        'output_root': str(tmp_path/'role-output'), 'account_cache': str(tmp_path/'role-cache'),
+        'items': {'C0': {'definition': definition, 'provider_module': trend_provider.__name__,
+            'provider_input': {'cohorts': {'continuous': {'specifications': {'candidate': {'definition': definition}}}},
+                               'fixture': 'Only provider freeze is substituted'},
+            'evaluation_spec': evaluation_spec(), 'feasibility_ref': reference(store.root/'feasibility.json')}}})
+    frozen = workflow.freeze_batch(ledger, run_id='campaign-round',
+        input_ref=reference(store.root/'declaration.json'), destination=tmp_path/'frozen-role-batch')
+    assert len(freeze_calls) == 1
+    assert freeze_calls[0][0]['source_release'] == {'fixture': 'Actual Git provenance tested separately'}
+    manifest = read_json(tmp_path/'frozen-role-batch'/'roles.json')
+    roles = manifest['items']['C0']['providers']['continuous']
+    assert next(iter(roles)) == 'candidate' and set(roles) == {
+        'candidate', 'research_champion', 'control:parent'}
+    admitted = deepcopy(ledger.mandate(ledger.status()['state']))
+    admitted['benchmarks'][admitted['target']] = read_json(tmp_path/'frozen-role-batch'/'provider.json')
+    ledger.revise({'mandate': admitted, 'reason': 'Admit the fixture public role-batch Base',
+                   'authorization_ref': reference(tmp_path/'prices.csv')})
+    return ledger, frozen['plan_ref'], current_task, store
+
+
+def test_public_role_batch_runs_collects_reviews_and_reuses_success(tmp_path, monkeypatch):
+    ledger, plan_ref, current_task, store = role_case(tmp_path, monkeypatch)
+    replay = NativeCampaignETF.replay
+    replayed = []
+
+    def tracked(self, *args, **kwargs):
+        replayed.append(kwargs['account_id'])
+        return replay(self, *args, **kwargs)
+
+    monkeypatch.setattr(NativeCampaignETF, 'replay', tracked)
+    preview = workflow.run_batch(ledger, plan_ref=plan_ref, dry_run=True)
+    assert preview['status'] == 'dry_run_ready' and preview['accounts_computed'] == 0 and replayed == []
+    result = workflow.run_batch(ledger, plan_ref=plan_ref)
+    assert result['status'] == 'completed'
+    body = current_task()
+    assert len(body['comparisons']) == 1
+    registered = body['comparisons'][0]
+    saved = read_json(registered['result_path'])
+    assert len(saved['accounts']) == 9 and len(saved['base_accounts']) == 3
+    assert set(name.rsplit(':', 1)[0] for name in saved['accounts']) == {
+        'candidate', 'research_champion', 'control:parent'}
+    assert replayed and len(replayed) == len(set(replayed))
+    calls = list(replayed)
+    collected = workflow.collect_batch(ledger, run_id='campaign-round', output=tmp_path/'metrics.json')
+    metrics = read_json(tmp_path/'metrics.json')['items']['C0']['continuous']
+    assert metrics['evaluator'] == 'benchmark_trial_v1'
+    assert metrics['result_ref'] == reference(registered['result_path'])
+    assert metrics['annual_return_gap']['control:parent']['normal'] == saved['comparisons'][
+        'control:parent']['normal']['annual_return_gap']
+    assert reporting.review_facts(metrics)['sessions'] == len(registered['sessions'])
+    report = tmp_path/'review.md'
+    report.write_text('Synthetic native role comparison and saved account evidence.', encoding='utf8')
+    review = {'comparison_id': registered['comparison_id'], 'classification': 'variant', 'status': 'completed',
+        'result_ref': reference(registered['result_path']), 'report_ref': reference(report),
+        'analysis': {field: 'Fixture native-account interpretation for '+field for field in ANALYSIS_FIELDS},
+        'evidence_refs': [collected['result_ref']], 'output': str(tmp_path/'economic-review.json')}
+    store.freeze('review-input.json', {'run_id': 'campaign-round', 'reviews': [review]})
+    assert workflow.register_reviews(ledger, run_id='campaign-round', input_ref=reference(
+        store.root/'review-input.json'))['registered'] == 1
+    before = session.load_session(ledger)[0]
+    repeated = workflow.run_batch(ledger, plan_ref=plan_ref)
+    assert repeated['dispatched_cohorts'] == 0 and replayed == calls
+    assert session.load_session(ledger)[0] == before
+    assert workflow.collect_batch(ledger, run_id='campaign-round', output=tmp_path/'metrics.json')['reused']
+    assert workflow.register_reviews(ledger, run_id='campaign-round', input_ref=reference(
+        store.root/'review-input.json'))['reused'] == 1
+
+
+def test_public_role_batch_refuses_changed_provider_identity_on_resume(tmp_path, monkeypatch):
+    ledger, plan_ref, _, _ = role_case(tmp_path, monkeypatch)
+    workflow.run_batch(ledger, plan_ref=plan_ref)
+    plan = read_json(plan_ref['path'])
+    manifest = read_json(plan['manifest_ref']['path'])
+    changed = deepcopy(manifest)
+    changed['items']['C0']['providers']['continuous']['control:parent']['config']['instrument'] = 'BASE'
+    store = RunStore(tmp_path/'changed-identity')
+    store.freeze('roles.json', changed)
+    store.freeze('batch.json', {**plan, 'manifest_ref': reference(store.root/'roles.json')})
+    monkeypatch.setattr(NativeCampaignETF, 'replay', lambda *args, **kwargs: pytest.fail('changed identity replayed'))
+    with pytest.raises(EvidenceError, match='registered provider or evaluator differs'):
+        workflow.run_batch(ledger, plan_ref=reference(store.root/'batch.json'))
+
+
+def test_public_role_batch_rejects_a_different_signal_definition_before_freeze(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    definition = {'item_id': 'candidate', 'lane': 'trend_following', 'formula': 'registered mechanism'}
+    store = RunStore(tmp_path/'mismatch')
+    store.freeze('declaration.json', {'schema': role_batch.SCHEMA,
+        'output_root': str(tmp_path/'output'), 'account_cache': str(tmp_path/'cache'),
+        'items': {'candidate': {'definition': definition, 'provider_module': trend_provider.__name__,
+            'provider_input': {'cohorts': {'continuous': {'specifications': {
+                'candidate': {'definition': {**definition, 'formula': 'different mechanism'}}}}}},
+            'evaluation_spec': evaluation_spec(), 'feasibility_ref': {'path': 'unused', 'sha256': '0'*64}}}})
+    monkeypatch.setattr(workflow, 'task', lambda *args: pytest.fail('mismatched definition reached task setup'))
+    with pytest.raises(EvidenceError, match='signal definition differs'):
+        workflow.freeze_batch(SimpleNamespace(workspace=tmp_path), run_id='fixture',
+            input_ref=reference(store.root/'declaration.json'), destination=tmp_path/'frozen')
+    assert not (tmp_path/'frozen').exists()
+
+
+@pytest.mark.parametrize('purpose', ['research', 'engineering_fixture'])
+@pytest.mark.parametrize('change', [None, 'omit_main_evaluation', 'per_cohort', 'threshold', 'minimum', 'missing_2020'])
+def test_formal_trend_evidence_contract_keeps_annual_pool_and_main_evaluation(purpose, change):
+    years = ['cash_start_'+str(year) for year in range(2020, 2027)]
+    windows = {name: {'start': name.removeprefix('cash_start_')+'-01-02',
+                      'end': name.removeprefix('cash_start_')+'-12-31'} for name in years}
+    windows['continuous'] = {'start': '2020-01-02', 'end': '2026-11-11'}
+    gate = {'rule': 'target_difference_gate_v1', 'pair': ['candidate', 'control:parent7'],
+            'minimum': 12, 'above': .05, 'level': 'pooled', 'cohorts': list(years), 'on_shortfall': 'stop'}
+    item = {'evaluation_spec': {'schema': 'campaign_evaluation_spec_v1', 'evaluator': 'benchmark_trial_v1',
+                                'gate': gate},
+            'pooled_evaluation': {'evaluator': 'annual_benchmark_v1', 'annual_cohorts': list(years),
+                                  'continuous_cohort': 'continuous'}}
+    if change == 'omit_main_evaluation':
+        del item['pooled_evaluation']
+    elif change == 'per_cohort':
+        gate['level'] = 'per_cohort'
+    elif change == 'threshold':
+        gate['above'] = .049999999
+    elif change == 'minimum':
+        gate['minimum'] = 11
+    elif change == 'missing_2020':
+        del windows['cash_start_2020']
+    mandate = {'purpose': purpose, 'lane': 'trend_following'}
+    if purpose == 'research' and change is not None:
+        with pytest.raises(EvidenceError, match='trend research requires|formal trend batch differs'):
+            role_batch.research_evidence_contract({'candidate': item}, windows, mandate)
+    else:
+        assert role_batch.research_evidence_contract({'candidate': item}, windows, mandate) is None

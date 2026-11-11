@@ -1,0 +1,266 @@
+"""Frozen FIRE signals and the deployed daily Base on the native household book.
+
+The existing FIRE adapter owns cash, reserves, integer fills, entitlements,
+FIFO dividend taxes and withdrawals. This boundary owns frozen inputs and roles.
+"""
+from dataclasses import asdict
+import json
+import math
+from pathlib import Path
+import shutil
+import sys
+import time
+
+from quant_research.adapters.storage import Snapshot, file_hash
+from quant_research.continuity.contracts import environment_identity, require, runtime_identity, verify_ref
+from quant_research.core.experiment import Experiment
+from quant_research.lanes.adapters import Context
+from quant_research.lanes.capital import initial_cash_for
+from quant_research.lanes.fire_complements import FIRERound6
+from quant_research_signal_runtime import adapter
+from quant_research_signals import model
+
+
+LANE = 'bank_fire_cashflow'
+SCHEMA = 'signal_fire_provider_v1'
+VARIANTS = {'normal': (1., 1, False), 'cost': (2., 1, False), 'delay': (1., 2, False),
+            'withdrawal': (1., 1, True), 'withdrawal_cost': (2., 1, True)}
+
+
+def reference(path):
+    path = Path(path).resolve()
+    return {'path': str(path), 'sha256': file_hash(path), 'bytes': path.stat().st_size}
+
+
+def _read(ref, workspace):
+    path = verify_ref(ref, workspace)
+    require(path.stat().st_size == ref.get('bytes'), 'FIRE reference bytes missing or changed')
+    return json.loads(path.read_bytes())
+
+
+def _function(name):
+    if name is None:
+        return None
+    module, function = name.rsplit('.', 1)
+    require((module.startswith('quant_research_signals.') or module == adapter.__name__) and module in sys.modules,
+            'FIRE signal function must belong to a loaded frozen signal module')
+    value = getattr(sys.modules[module], function, None)
+    require(callable(value) and value.__module__ == module and value.__qualname__ == function,
+            'FIRE signal function declaration differs')
+    return value
+
+
+def specification(body):
+    body = dict(body)
+    for key in ('mechanism', 'preparation'):
+        body[key] = _function(body.get(key))
+    for key in ('roles', 'limitations'):
+        body[key] = tuple(body[key])
+    return model.SignalSpec(**body)
+
+
+def _body(spec):
+    body = asdict(spec)
+    for key in ('mechanism', 'preparation'):
+        fn = getattr(spec, key)
+        body[key] = fn.__module__+'.'+fn.__qualname__ if fn else None
+    return body
+
+
+def _scope(scope):
+    require(scope.get('rule') == 'signal_limited_adoption_v1' and scope.get('lane') == LANE
+            and scope.get('capability') == 'weights' and scope.get('account_model') == 'fire_raw_cash',
+            'unsupported FIRE adoption scope')
+    require(scope.get('initial_cash') == initial_cash_for(LANE), 'FIRE lane capital differs')
+    require(scope.get('concurrency') in (1, 2), 'FIRE scope allows one or two account processes')
+    require(scope.get('budget_basis') and scope.get('stop_rule') and scope.get('limitations'),
+            'FIRE scope needs resource basis, stop rule and limitations')
+    for key in ('prepare_seconds', 'task_seconds', 'process_tree_rss_bytes', 'max_rows', 'max_sessions', 'max_definitions'):
+        value = scope.get(key)
+        require(type(value) in (int, float) and math.isfinite(value) and value > 0,
+                'finite positive FIRE adoption budget required', field=key)
+    return scope
+
+
+def _snapshots(root):
+    """Verify every account input, including files absent from a signal view."""
+    return {name: Snapshot(Path(root)/name) for name in ('fire', 'stocks')}
+
+
+def freeze(cohorts, *, scope, destination, source_refs, source_release=None, execution_admission_ref=None):
+    """Freeze role SignalSpecs, admitted views and FIRE/stock snapshots per cohort.
+
+    Each cohort declares ``window``, ``view``, ``specs`` (campaign role -> spec),
+    ``signal_roles`` (campaign role -> arm in that spec), and ``snapshot_root``.
+    A spec can expose all its controls together, sharing the preparation cache.
+    The deployed Base always comes from the same frozen native FIRE snapshot.
+    """
+    _scope(scope)
+    require(cohorts and source_refs, 'FIRE cohorts and source admission evidence required')
+    for ref in source_refs:
+        _read(ref, Path.cwd()) if str(ref['path']).endswith('.json') else verify_ref(ref, Path.cwd())
+    if execution_admission_ref is not None:
+        _read(execution_admission_ref, Path.cwd())
+    frozen, roles, code_files, windows = {}, None, None, set()
+    for name, cohort in cohorts.items():
+        view, specs, arms = cohort['view'], dict(cohort['specs']), cohort['signal_roles']
+        require(specs and len(specs) <= scope['max_definitions'] and 'candidate' in specs and 'base' not in specs,
+                'FIRE roles need a candidate and reserve the Base name', cohort=name)
+        require(set(arms) == set(specs) and (roles is None or set(specs) == roles),
+                'FIRE cohorts must declare the same roles and their signal arms', cohort=name)
+        roles = set(specs)
+        window = dict(cohort['window'])
+        require(set(window) == {'start', 'end'} and window['start'] < window['end'], 'invalid FIRE cohort window')
+        key = json.dumps(window, sort_keys=True)
+        require(key not in windows, 'duplicate FIRE cohort window')
+        windows.add(key)
+        first = next(iter(specs.values()))
+        for role, spec in specs.items():
+            require(spec.definition['lane'] == LANE and spec.capability == 'weights' and arms[role] in spec.roles,
+                    'FIRE role leaves the frozen definition', role=role)
+            require(spec.code_files == first.code_files and spec.input_hashes == first.input_hashes,
+                    'FIRE role input or code identity differs', role=role)
+            Experiment(**spec.definition)
+            prepared = spec.input_hashes['prepared_values']
+            adapter._validate_spec(spec, view, environment_identity(), adapter.input_fingerprint(
+                view.values, version=prepared.split(':')[0] if ':' in prepared else 'legacy'))
+            adapter.verify_code(spec.code_files, spec.mechanism)
+        require(code_files is None or code_files == first.code_files, 'FIRE cohorts differ in signal code')
+        code_files = first.code_files
+        snapshots = _snapshots(cohort['snapshot_root'])
+        frozen[name] = {'window': window, 'references': view.references, 'formats': view.values['_input_formats'],
+            'limitations': list(view.limitations), 'roles': {role: _body(spec) for role, spec in specs.items()},
+            'signal_roles': dict(arms), 'snapshot_root': str(Path(cohort['snapshot_root']).resolve()),
+            'snapshot_manifests': {domain: reference(snap.root/'manifest.json') for domain, snap in snapshots.items()},
+            'source_identities': {domain: snap.identity for domain, snap in snapshots.items()}}
+    destination = Path(destination).resolve()
+    require(not destination.exists(), 'frozen FIRE provider destination already exists')
+    destination.mkdir(parents=True)
+    mappings = {}
+    for name, digest in code_files.items():
+        if not name.startswith(('quant_research_signals', 'quant_research_signal_runtime')):
+            continue
+        source = Path(sys.modules[name].__file__)
+        require(file_hash(source) == digest, 'FIRE signal changed during freeze')
+        target = destination/'src'/Path(*name.split('.'))
+        target = target/'__init__.py' if name in ('quant_research_signals', 'quant_research_signal_runtime') else target.with_suffix('.py')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        mappings[name] = reference(target)
+    entry = destination/'provider.py'
+    shutil.copyfile(__file__, entry)
+    packet = {'schema': SCHEMA, 'scope': scope, 'cohorts': frozen, 'source_refs': source_refs,
+              'runtime': runtime_identity(), 'environment': environment_identity()}
+    if source_release is not None:
+        packet['source_release'] = source_release
+    if execution_admission_ref is not None:
+        packet['execution_admission_ref'] = execution_admission_ref
+    path = destination/'packet.json'
+    path.write_text(json.dumps(packet, ensure_ascii=False, indent=2, allow_nan=False)+'\n', encoding='utf8')
+    packet_ref = reference(path)
+    providers = {}
+    for name, cohort in frozen.items():
+        dependencies = [*mappings.values(), packet_ref, *cohort['references'].values(),
+                        *cohort['snapshot_manifests'].values(), *source_refs]
+        if execution_admission_ref is not None:
+            dependencies.append(execution_admission_ref)
+        order = [*sorted(roles, key=lambda role: (role != 'candidate', role)), 'base']
+        providers[name] = {role: {'entrypoint': reference(entry), 'function': 'prepare', 'dependency_mode': 'frozen',
+            'dependency_modules': mappings, 'dependencies': dependencies,
+            'config': {'packet_ref': packet_ref, 'cohort': name, 'role': role}} for role in order}
+    return providers
+
+
+class SignalFire(FIRERound6):
+    """The existing native household book, with explicit campaign scenario obligations."""
+
+    @staticmethod
+    def required_account_jobs(roles, variants=None):
+        require(variants is None or variants == {name: (cost, delay) for name, (cost, delay, _) in VARIANTS.items()
+                                               if name in ('normal', 'cost', 'delay')},
+                'FIRE execution variants differ from the native household contract')
+        reverse = 'control:reverse' if 'control:reverse' in roles else 'reverse'
+        require('candidate' in roles and ('base' in roles or 'deployed' in roles) and reverse in roles,
+                'FIRE campaign requires candidate, deployed Base and reverse')
+        return [(role+':'+variant, role, cost, delay, withdrawal)
+                for role in roles for variant, (cost, delay, withdrawal) in VARIANTS.items()
+                if role != reverse or variant == 'normal']
+
+
+def _verify_research(packet, request):
+    base = request['mandate']['benchmarks'][request['mandate']['target']]
+    require(base.get('function') == 'prepare' and base['entrypoint']['sha256'] == file_hash(__file__)
+            and base['config'] == {**request['config'], 'role': 'base'},
+            'formal FIRE Base must use this frozen native provider')
+    require(packet.get('execution_admission_ref'), 'FIRE public provider requires execution admission')
+    admission = _read(packet['execution_admission_ref'], request['workspace'])
+    require(admission.get('status') == 'passed' and admission.get('runtime') == packet['runtime']
+            and admission.get('provider_sha256') == file_hash(__file__),
+            'FIRE execution admission does not cover the frozen provider and runtime')
+    from quant_research_signal_runtime.release import verify_release, runtime_paths
+    frozen_sources = {'src/quant_research_signal_runtime/fire_provider.py': __file__}
+    for name in next(iter(next(iter(packet['cohorts'].values()))['roles'].values()))['code_files']:
+        if name.startswith(('quant_research_signals', 'quant_research_signal_runtime')):
+            module = sys.modules[name]
+            suffix = '/__init__.py' if Path(module.__file__).name == '__init__.py' else '.py'
+            frozen_sources['src/'+name.replace('.', '/')+suffix] = module.__file__
+    verify_release(packet.get('source_release', {}), request['workspace'], frozen_sources=frozen_sources,
+                   required_paths=runtime_paths(request['workspace']))
+
+
+def prepare(request):
+    """Prepare one frozen role through continuity's ordinary provider entry."""
+    from quant_research_signals import aer, equity, fire, holdouts, native, operators, pit, preparation, sector, trend
+    started = time.perf_counter()
+    config = request['config']
+    packet = _read(config['packet_ref'], request['workspace'])
+    require(packet.get('schema') == SCHEMA, 'unknown FIRE provider packet')
+    scope = _scope(packet['scope'])
+    require(request['lane'] == LANE and request['execution']['initial_cash'] == scope['initial_cash'],
+            'request leaves frozen FIRE lane or capital')
+    require(packet['runtime'] == runtime_identity() and packet['environment'] == environment_identity(),
+            'frozen FIRE account runtime or environment changed')
+    if request.get('mandate', {}).get('purpose') == 'research':
+        _verify_research(packet, request)
+    require(config.get('cohort') in packet['cohorts'], 'FIRE cohort absent from frozen provider')
+    frozen = packet['cohorts'][config['cohort']]
+    require(request['window'] == frozen['window'], 'request differs from frozen FIRE cohort')
+    require(Experiment(**request['experiment']).design_hash ==
+            Experiment(**frozen['roles']['candidate']['definition']).design_hash,
+            'FIRE request experiment differs from the frozen candidate definition')
+    role = config.get('role')
+    require(role == 'base' or role in frozen['roles'], 'FIRE role absent from frozen provider')
+    for ref in [*frozen['snapshot_manifests'].values(), *packet['source_refs']]:
+        verify_ref(ref, request['workspace'])
+    context = Context(frozen['snapshot_root'], initial_cash=scope['initial_cash'])
+    account = SignalFire(context, **frozen['window'])
+    require(account.sources == frozen['source_identities'], 'frozen FIRE account sources changed')
+    sessions = account.evaluation_sessions
+    require(len(sessions) <= scope['max_sessions'] and
+            request['window'] == {'start': str(sessions[0].date()), 'end': str(sessions[-1].date())},
+            'FIRE requires the complete admitted cohort calendar')
+    require(len(account.market.calendar)*len(account.market.codes) <= scope['max_rows'], 'FIRE row budget exceeded')
+    view = adapter.read_inputs(frozen['references'], frozen['formats'], frozen['limitations'])
+    result = {}
+    if role == 'base':
+        targets, details = account.base_targets()
+    else:
+        spec = specification(frozen['roles'][role])
+        bundle = adapter.build_signal_once(spec, view)
+        targets, details = adapter.legacy_output(bundle, frozen['signal_roles'][role])
+        require(details.get('mode') == 'formation60', 'FIRE weights require the native formation policy')
+        result['signal_identity'] = bundle.identity
+    seconds = time.perf_counter()-started
+    require(seconds <= scope['prepare_seconds'], 'FIRE preparation exceeded frozen time budget')
+    return {**result, 'adapter': account, 'targets': targets, 'details': details, 'sessions': sessions,
+            'signal_preparation': {'total_prepare_seconds': seconds}}
+
+
+def freeze_declaration(config, *, workspace, destination):
+    """JSON declaration entry used by the shared batch freezer."""
+    from quant_research_signal_runtime.declarations import signal_cohorts
+    cohorts = signal_cohorts(config, workspace)
+    providers = freeze(cohorts, scope=config['scope'], destination=destination,
+        source_refs=config['source_refs'], source_release=config.get('source_release'),
+        execution_admission_ref=config.get('execution_admission_ref'))
+    return {'providers': providers, 'scope': config['scope']}

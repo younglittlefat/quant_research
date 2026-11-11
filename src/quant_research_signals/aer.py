@@ -685,3 +685,258 @@ def loan_composition(values):
         carriers=('510300.SH', '511260.SH'), control='fixed_mix', fraction='equity_fraction',
         order=['month'], count=3, age=None, periodic=True, common=True,
         minimum_releases=3, source_on_refresh=True)
+
+
+def _visible_daily(source, date, count, age):
+    cutoff = date.tz_localize('Asia/Shanghai')+pd.Timedelta(hours=23, minutes=59)
+    visible = source.loc[source.available_at.le(cutoff) & source.trade_date.le(date)]
+    visible = visible.sort_values(['trade_date', 'available_at']).drop_duplicates('trade_date', keep='last').tail(count)
+    fresh = (len(visible) == count and 0 <= (date-visible.trade_date.iloc[-1]).days <= age and
+             0 <= (cutoff-visible.available_at.iloc[-1]).total_seconds() <= age*86400)
+    return visible, fresh
+
+
+def _commodity_residual_signal(date, panels, risk, history):
+    codes = ('159980.SZ', '159981.SZ', '159985.SZ')
+    window = np.log1p(history.loc[:, codes].tail(83))
+    train, test = window.iloc[:63], window.iloc[63:]
+    common, current = train.mean(axis=1).to_numpy(), test.mean(axis=1).to_numpy()
+    design = np.column_stack((np.ones(63), common))
+    if float(np.var(common, ddof=1)) <= 1e-28 or np.linalg.matrix_rank(design, tol=1e-12) != 2:
+        return False, {}, {'source_reason': 'common_commodity_train63_rank_variance'}
+    errors, coefficients, raw = {}, {}, test.sum()
+    for code in codes:
+        alpha, beta = np.linalg.lstsq(design, train[code].to_numpy(), rcond=None)[0]
+        errors[code] = float(np.mean(test[code].to_numpy()-alpha-beta*current))
+        coefficients[code] = {'alpha': float(alpha), 'beta': float(beta)}
+    picks = {'information': sorted(codes, key=lambda c: (errors[c], c))[0],
+             'matched': sorted(codes, key=lambda c: (float(raw[c]), c))[0],
+             'momentum': sorted(codes, key=lambda c: (-float(raw[c]), c))[0]}
+    return True, picks, {'train_start': str(train.index[0].date()), 'train_end': str(train.index[-1].date()),
+        'test_start': str(test.index[0].date()), 'test_end': str(test.index[-1].date()),
+        'commodity_train_coefficients': json.dumps(coefficients, sort_keys=True),
+        'commodity_test_residual_mean': json.dumps(errors, sort_keys=True),
+        'commodity20_log_returns': json.dumps(raw.to_dict(), sort_keys=True)}
+
+
+def _nominal_curve_signal(date, panels, risk, history):
+    rows, fresh = _visible_daily(panels['treasury'], date, 22, 10)
+    if not fresh or not np.isfinite(rows[['y5_nominal', 'y10_nominal']].to_numpy(float)).all():
+        return False, {}, {'source_reason': 'US_nominal22_finite_age10'}
+    quotes = {code: [Decimal(str(value)) for value in rows[code]] for code in ('y5_nominal', 'y10_nominal')}
+    from quant_research_signals.model import require
+    require(all(value.is_finite() for series in quotes.values() for value in series), 'nonfinite nominal Decimal')
+    first, last = quotes['y10_nominal'][0]-quotes['y5_nominal'][0], quotes['y10_nominal'][-1]-quotes['y5_nominal'][-1]
+    delta, level = last-first, quotes['y10_nominal'][-1]-quotes['y10_nominal'][0]
+    return True, {'information': .1*float(delta < 0), 'matched': .1*float(level < 0)}, {
+        'nominal_slope_first_pp': str(first), 'nominal_slope_last_pp': str(last),
+        'nominal_slope_change_pp': str(delta), 'nominal10_level_change_pp': str(level),
+        'source_first_underlying': str(rows.trade_date.iloc[0].date()),
+        'source_last_underlying': str(rows.trade_date.iloc[-1].date()),
+        'source_available_at': str(rows.available_at.iloc[-1]), 'numeric_sign_rule': 'Decimal original quotes exact; zero TEN'}
+
+
+def _cross_venue_signal(date, panels, risk, history):
+    cn, hk = '159919.SZ', '159920.SZ'
+    window = history.loc[:, (cn, hk)].tail(64)
+    relative = (window[hk]-window[cn]).to_numpy()
+    design = np.column_stack((np.ones(63), window[cn].to_numpy()[:-1], window[hk].to_numpy()[:-1]))
+    autoregressive = np.column_stack((np.ones(63), relative[:-1]))
+    if np.linalg.matrix_rank(design, tol=1e-12) != 3 or np.linalg.matrix_rank(autoregressive, tol=1e-12) != 2:
+        return False, {}, {'source_reason': 'lagged_pairs63_common_rank'}
+    coefficients = np.linalg.lstsq(design, relative[1:], rcond=None)[0]
+    own = np.linalg.lstsq(autoregressive, relative[1:], rcond=None)[0]
+    prediction = float(np.array([1., window[cn].iloc[-1], window[hk].iloc[-1]])@coefficients)
+    own_prediction = float(np.array([1., relative[-1]])@own)
+    price = float(np.log1p(window[hk].tail(20)).sum()-np.log1p(window[cn].tail(20)).sum())
+    return True, {'information': hk if prediction > 0 else cn, 'matched': hk if own_prediction > 0 else cn,
+                  'price': hk if price > 0 else cn}, {
+        'lagged_prediction_close_to_close_proxy': prediction, 'own_relative_AR_prediction': own_prediction,
+        'relative_log20': price, 'information_coefficients': json.dumps(coefficients.tolist()),
+        'AR_coefficients': json.dumps(own.tolist()), 'source_first_underlying': str(window.index[0].date()),
+        'source_last_underlying': str(window.index[-1].date()),
+        'adoption_rule': 'daily latest close; T1 open cannot receive elapsed overnight'}
+
+
+def _financing_recycling_signal(date, panels, risk, history):
+    rows, fresh = _visible_daily(panels['margin'], date, 83, 10)
+    if (not fresh or not np.isfinite(rows[['rzye', 'rzmre', 'rzche']].to_numpy(float)).all() or
+            not rows.rzye.gt(0).all() or not rows[['rzmre', 'rzche']].ge(0).all().all()):
+        return False, {}, {'source_reason': 'margin83_positive_balance_nonnegative_flows_age10'}
+    values = 2*np.minimum(rows.rzmre.to_numpy(float), rows.rzche.to_numpy(float))/rows.rzye.to_numpy(float)
+    recent, prior = float(np.mean(values[-20:])), float(np.mean(values[:63]))
+    net = float((rows.rzmre-rows.rzche).tail(20).sum())
+    return True, {'information': '512880.SH' if recent > prior else '512800.SH',
+                  'matched': '512880.SH' if net > 0 else '512800.SH'}, {
+        'recycling_recent20_mean': recent, 'recycling_prior63_mean': prior, 'recycling_increment': recent-prior,
+        'net_financing20_source_unit': net, 'source_first_underlying': str(rows.trade_date.iloc[0].date()),
+        'source_last_underlying': str(rows.trade_date.iloc[-1].date()),
+        'source_available_at': str(rows.available_at.iloc[-1]),
+        'unit': 'same monetary unit cancels in v; net competition is not exact A19606 replication'}
+
+
+def _directional_variation_signal(date, panels, risk, history):
+    from quant_research_signals.model import require
+    rows, fresh = _visible_daily(panels['shibor'], date, 64, 7)
+    if not fresh or not np.isfinite(rows.rate_on).all():
+        return False, {}, {'source_reason': 'SHIBOR64_finite_age7'}
+    quotes = [Decimal(str(value)) for value in rows.rate_on]
+    require(all(value.is_finite() for value in quotes), 'nonfinite rate Decimal')
+    changes = [b-a for a, b in zip(quotes, quotes[1:])]
+    up = sum((max(value, Decimal(0))**2 for value in changes), Decimal(0))
+    down = sum((max(-value, Decimal(0))**2 for value in changes), Decimal(0))
+    net = quotes[-1]-quotes[0]
+    changes = np.diff(rows.rate_on.to_numpy(float))
+    recent, prior = float(np.std(changes[-21:], ddof=1)), float(np.std(changes[:42], ddof=1))
+    return True, {'information': '511010.SH' if up > down else '511260.SH',
+                  'matched': '511010.SH' if net > 0 else '511260.SH',
+                  'parent': '511010.SH' if recent > prior else '511260.SH'}, {
+        'upward_quadratic_variation_pp2': str(up), 'downward_quadratic_variation_pp2': str(down),
+        'signed_net63_pp': str(net), 'parent_recent21_std_pp': recent, 'parent_prior42_std_pp': prior,
+        'source_first_underlying': str(rows.trade_date.iloc[0].date()),
+        'source_last_underlying': str(rows.trade_date.iloc[-1].date()),
+        'source_available_at': str(rows.available_at.iloc[-1]),
+        'sign_rule': 'original Decimal quotes; U=D TEN; source quote directions are not financing shocks'}
+
+
+def _bond_core_weights(selected):
+    return {selected: .1, '511260.SH': .9}
+
+
+def _gold_core_weights(fraction):
+    return {'511260.SH': 1-fraction, **({'518880.SH': fraction} if fraction > 0 else {})}
+
+
+def _duration_weights(selected):
+    return {selected: 1.}
+
+
+def _periodic_base_cap(values, *, role, label, source_codes, source_rule, allocation, fixed,
+                       participation, source_rows=63, daily=False, separate_history=True):
+    """Common causal source gate, retained selection and independent full-Base covariance cap."""
+    from quant_research_signals.model import Calculation, require
+    require(role in participation, 'unknown declared AER role')
+    base, returns, observed, panels = (values[name] for name in ('base', 'returns', 'observed', 'panels'))
+    require(all(frame.index.is_unique and frame.index.is_monotonic_increasing for frame in (base, returns, observed)),
+            'AER Base, return and observation calendars must be unique and ordered')
+    output, columns = base*0., list(base.columns)
+    indices = {code: i for i, code in enumerate(columns)}
+    origin, pending, weights, adopted, metadata, rows = None, False, None, None, {}, []
+    for position, date in enumerate(base.index):
+        before = base.loc[date].to_numpy(float)
+        risk = returns.loc[:date].tail(63).reindex(columns=columns)
+        history = returns.loc[:date].tail(source_rows).reindex(columns=columns)
+        needed = set(source_codes) | set(base.columns[before > 1e-12])
+        source = list(source_codes)
+        ready = (len(risk) == 63 and len(history) == source_rows and np.isfinite(risk.to_numpy()).all() and
+            np.isfinite(history[source].to_numpy()).all() and history[source].gt(-1).all().all() and
+            observed.reindex(index=risk.index, columns=sorted(needed)).fillna(False).all().all())
+        if separate_history:
+            ready = ready and observed.reindex(index=history.index, columns=source).fillna(False).all().all()
+        ready = bool(ready and panels['eligible'].reindex(index=[date], columns=sorted(needed))
+                     .eq(True).fillna(False).iloc[0].all())
+        signal, facts = {}, {}
+        if ready:
+            ready, signal, facts = source_rule(date, panels, risk, history)
+        reset = origin is not None and (position-origin) % 20 == 0
+        row = {'formation_date': date, 'kind': label, 'role': role, 'base_gross': float(before.sum()),
+            'risk_ready': bool(ready), 'base_fallback': not ready, 'selected': 'fallback',
+            'scheduled_reset': bool(reset and not daily), 'origin_position': origin, **facts}
+        if not ready:
+            if reset and not daily:
+                pending = True
+            output.loc[date] = before
+            row.update(fallback_reason=facts.get('source_reason', 'risk_observation_or_formation_eligibility'),
+                       selection_updated=False, pending_selection=pending)
+            rows.append(row)
+            continue
+        if origin is None:
+            origin = position
+            row['origin_position'] = position
+        raw = before*0.
+        refresh = weights is None or reset or pending or daily
+        if role in fixed:
+            active, refresh = fixed[role], False
+        else:
+            if refresh:
+                weights = allocation(signal[role])
+            active = weights
+        for code, weight in active.items():
+            raw[indices[code]] = weight
+        if refresh:
+            adopted, metadata = date, facts.copy()
+        covariance = risk.cov().to_numpy(float)
+        ceiling, variance = max(0., float(before@covariance@before)), max(0., float(raw@covariance@raw))
+        factor = min(1., np.sqrt(ceiling/variance)) if variance > 1e-28 else 0.
+        target = raw*factor
+        require(np.isfinite(target).all() and target.min() >= -1e-12 and target.sum() <= 1+1e-10 and
+                float(target@covariance@target) <= ceiling+1e-12, 'full44 Base cap broken')
+        output.loc[date], pending = target, False
+        row.update(selected='|'.join(sorted(code for code, weight in active.items() if weight > 1e-12)),
+            selection_updated=bool(refresh), raw_estimation_date=str(adopted.date()) if adopted is not None else None,
+            adopted_estimation_metadata=json.dumps(metadata, sort_keys=True, default=str),
+            raw_weights=json.dumps(active, sort_keys=True), raw_vs_base_l1=float(abs(raw-before).sum()),
+            risk_scale=factor, base_variance=ceiling, final_variance=float(target@covariance@target),
+            target_gross=float(target.sum()), raw_gross=float(raw.sum()), pending_selection=False)
+        rows.append(row)
+    receipt = pd.DataFrame(rows)
+    ready_dates = receipt.loc[receipt.risk_ready, 'formation_date']
+    require(len(ready_dates) > 0, 'no source-ready signal')
+    required = participation[role]
+    declaration = {'version': 2, 'signal_start': str(pd.Timestamp(ready_dates.iloc[0]).date()),
+                   'required_instruments': list(required), 'participation': dict(required)}
+    return Calculation({role: output}, base.index, {role: receipt}, declaration,
+                       {'scope': 'source-visible retained allocation and full Base downward covariance cap'})
+
+
+def commodity_common_residual_reversal(values, *, role='information'):
+    ten, commodities = '511260.SH', ('159980.SZ', '159981.SZ', '159985.SZ')
+    return _periodic_base_cap(values, role=role, label='commodity_common_residual_reversal',
+        source_codes=(*commodities, ten), source_rule=_commodity_residual_signal, allocation=_bond_core_weights,
+        fixed={'fixed': {ten: .9, **{code: .1/3 for code in commodities}}, 'ten': {ten: 1.}},
+        participation={'information': {ten: 'holding'}, 'matched': {ten: 'holding'}, 'momentum': {ten: 'holding'},
+                       'fixed': {code: 'holding' for code in (*commodities, ten)}, 'ten': {ten: 'holding'}},
+        source_rows=83)
+
+
+def us_nominal_curve_shape(values, *, role='information'):
+    ten, gold = '511260.SH', '518880.SH'
+    return _periodic_base_cap(values, role=role, label='us_nominal_curve_shape', source_codes=(ten, gold),
+        source_rule=_nominal_curve_signal, allocation=_gold_core_weights,
+        fixed={'fixed': {gold: .1, ten: .9}, 'gold': {gold: 1.}, 'ten': {ten: 1.}},
+        participation={'information': {ten: 'holding', gold: 'new_trade'}, 'matched': {ten: 'holding', gold: 'new_trade'},
+                       'fixed': {ten: 'holding', gold: 'holding'}, 'gold': {gold: 'holding'}, 'ten': {ten: 'holding'}})
+
+
+def cross_venue_lagged_response(values, *, role='information'):
+    cn, hk, ten = '159919.SZ', '159920.SZ', '511260.SH'
+    return _periodic_base_cap(values, role=role, label='cross_venue_lagged_response', source_codes=(cn, hk, ten),
+        source_rule=_cross_venue_signal, allocation=_bond_core_weights,
+        fixed={'fixed': {cn: .05, hk: .05, ten: .9}, 'cn': {cn: .1, ten: .9},
+               'hk': {hk: .1, ten: .9}, 'ten': {ten: 1.}},
+        participation={'information': {ten: 'holding'}, 'matched': {ten: 'holding'}, 'price': {ten: 'holding'},
+            'fixed': {cn: 'holding', hk: 'holding', ten: 'holding'}, 'cn': {ten: 'holding', cn: 'holding'},
+            'hk': {ten: 'holding', hk: 'holding'}, 'ten': {ten: 'holding'}}, source_rows=64,
+        daily=role in ('information', 'matched', 'price'))
+
+
+def financing_recycling_intensity(values, *, role='information'):
+    bank, security, ten = '512800.SH', '512880.SH', '511260.SH'
+    return _periodic_base_cap(values, role=role, label='financing_recycling_intensity',
+        source_codes=(bank, security, ten), source_rule=_financing_recycling_signal, allocation=_bond_core_weights,
+        fixed={'fixed': {security: .05, bank: .05, ten: .9}, 'bank': {bank: .1, ten: .9},
+               'sec': {security: .1, ten: .9}, 'ten': {ten: 1.}},
+        participation={'information': {ten: 'holding'}, 'matched': {ten: 'holding'},
+            'fixed': {bank: 'holding', security: 'holding', ten: 'holding'}, 'bank': {ten: 'holding', bank: 'holding'},
+            'sec': {ten: 'holding', security: 'holding'}, 'ten': {ten: 'holding'}})
+
+
+def shibor_directional_quadratic_variation(values, *, role='information'):
+    ten, five = '511260.SH', '511010.SH'
+    return _periodic_base_cap(values, role=role, label='shibor_directional_quadratic_variation',
+        source_codes=(ten, five), source_rule=_directional_variation_signal, allocation=_duration_weights,
+        fixed={'fixed': {ten: .5, five: .5}, 'five': {five: 1.}, 'ten': {ten: 1.}},
+        participation={'information': {ten: 'new_trade', five: 'new_trade'},
+            'matched': {ten: 'new_trade', five: 'new_trade'}, 'parent': {ten: 'new_trade', five: 'new_trade'},
+            'fixed': {ten: 'holding', five: 'holding'}, 'five': {five: 'holding'}, 'ten': {ten: 'holding'}},
+        separate_history=False)

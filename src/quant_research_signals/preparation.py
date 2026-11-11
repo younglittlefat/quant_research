@@ -87,6 +87,31 @@ def aer_panels(values, *, execution_codes, window, output_columns=None, implemen
     return result
 
 
+def aer_research_panels(values, *, execution_codes, window):
+    """Daily Base, full risk history and publication-clock inputs for AER research."""
+    result = aer_panels(values, execution_codes=execution_codes, window=window)
+    quotes = values['quotes'].copy()
+    quotes.trade_date = pd.to_datetime(quotes.trade_date)
+    panels = {'eligible': quotes.pivot(index='trade_date', columns='ts_code', values='eligible').sort_index()}
+    extra = values['base_quotes'].copy()
+    extra.trade_date = pd.to_datetime(extra.trade_date)
+    for code, group in extra.groupby('ts_code'):
+        if code not in panels['eligible']:
+            group = group.set_index('trade_date')
+            panels['eligible'][code] = (np.isfinite(group.open) & group.open.gt(0) &
+                np.isfinite(group.close) & group.close.gt(0) & np.isfinite(group.volume) & group.volume.gt(0))
+    for name in ('treasury', 'margin', 'shibor'):
+        if name in values:
+            source = values[name].copy()
+            source.trade_date = pd.to_datetime(source.trade_date).dt.normalize()
+            stamps = pd.DatetimeIndex(pd.to_datetime(source.available_at))
+            source.available_at = (stamps.tz_localize('Asia/Shanghai') if stamps.tz is None else
+                                   stamps.tz_convert('Asia/Shanghai'))
+            panels[name] = source.sort_values(['trade_date', 'available_at'])
+    result['panels'] = panels
+    return result
+
+
 def sector_panels(values, *, price_fields=('close',), basic_fields=(), sources=()):
     """One monthly Base and explicitly requested, aligned source panels."""
     from quant_research_signals.model import require

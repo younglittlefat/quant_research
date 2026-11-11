@@ -50,6 +50,7 @@ timing mutex of execution_b3 and pins itself to performance cores (EP-1).
 """
 import argparse
 import copy
+from contextlib import contextmanager
 import io
 import json
 import sys
@@ -1108,10 +1109,271 @@ def base_chain(output):
                                         if row['prepared'] else row['error'] for name, row in rows.items()}}
 
 
+def source85_cases(provider):
+    """Freeze coverage from the actual Source85 predicates before inspecting any account."""
+    from quant_research.continuity.delivery import candidate_identity
+    read = lambda ref: read_json(verify_ref(ref, REPO))
+    cfg = provider['config']
+    annual = read(cfg['annual_record_ref'])
+    source83 = read(cfg['old_provider_ref'])['config']
+    router = read(source83['source83_binding_ref'])['original_deployed_provider']['config']
+    gap = read(read(router['gap_provider_ref'])['config']['proposal_ref'])
+    intraday = read(read(router['c292_provider_ref'])['config']['proposal_ref'])
+    fallback = read(router['fallback_provider_ref'])['config']
+    catalogs = {kind: read(fallback[kind]['catalog_ref']) for kind in ('native', 'legacy', 'imported')}
+
+    def definition(catalog, cid):
+        return next(item['experiment'] for item in catalog['items'].values()
+                    if candidate_identity(item['experiment']) == cid)
+
+    template = archived_request('TREND61-CLOSE-VWAP')
+    cases = {f'native/{name}': {'route': 'native', 'experiment': template['experiment'], 'window': row['window']}
+             for name, row in catalogs['native']['cohorts'].items() if name in PERIOD_COHORTS}
+    cases['annual_2021'] = {'route': 'annual_2021', 'experiment': definition(read(annual['catalog_ref']), annual['candidate_id']),
+                            'window': annual['job']['window']}
+    for job in read(source83['selected_jobs_ref'])['jobs']:
+        cases['native_signal/'+job['item']+'/'+job['cohort']] = {'route': 'native_signal',
+            'experiment': definition(catalogs['imported'], job['candidate_id']), 'window': job['window']}
+    cases['gap_2024'] = {'route': 'gap_2024', 'experiment': gap['original_experiment'], 'window': gap['window']}
+    for item, cid in intraday['candidate_ids'].items():
+        for name, window in intraday['windows'].items():
+            cases['intraday/'+item+'/'+name] = {'route': 'intraday',
+                'experiment': definition(catalogs['native'], cid), 'window': window}
+    for kind in ('legacy', 'imported'):
+        cid = next(iter(fallback[kind+'_design_hashes']))
+        cases[kind] = {'route': kind, 'experiment': definition(catalogs[kind], cid),
+                       'window': catalogs[kind]['cohorts']['cash_start_2023']['window']}
+    return cases
+
+
+@contextmanager
+def source85_src_guard():
+    """Observe the src path's executed code, rejecting any old provider or tools frame."""
+    from quant_research_signal_runtime import trend_base
+    old_code = {getattr(trend_base, name) for name in ('SOURCE85', 'SOURCE83', 'SOURCE_ROUTER', 'ANNUAL',
+                                                       'NATIVE_SIGNAL', 'GAP', 'INTRADAY', 'DISPATCH')}
+    executed = set()
+
+    def profile(frame, event, arg):
+        if event != 'call':
+            return
+        path = frame.f_code.co_filename.replace('\\', '/')
+        require(not ('/git/quant-research' in path.lower() and '/tools/' in path.lower())
+                and Path(path).name not in old_code, 'src Base executed a legacy provider', path=path)
+        if '/src/quant_research' in path:
+            executed.add(path)
+    previous = sys.getprofile()
+    sys.setprofile(profile)
+    try:
+        yield executed
+    finally:
+        sys.setprofile(previous)
+
+
+def source85_check(output, *, accounts=True):
+    """Every Source85 branch against the untouched frozen router, then src Base books and full audits.
+
+    Only this engineering command enables the original tools import directory.
+    Its coverage includes every fixed CID/window cell and each fallback catalog.
+    """
+    from quant_research.continuity.central_ledger import MySQLResearchLedger
+    from quant_research.continuity.lane_readmission import _byte_identical_source, _missing_reference
+    from quant_research_signal_runtime import trend_base
+    import shutil
+    import traceback
+    output = Path(output)
+    require(not output.exists(), 'each Source85 check uses a new engineering directory')
+    output.mkdir(parents=True)
+    ledger = MySQLResearchLedger(trend_provider.LANE, workspace=REPO)
+    mandate = ledger.mandate(ledger.status()['state'])
+    provider = mandate['benchmarks'][mandate['target']]
+    cases = source85_cases(provider)
+    write_json(output/'coverage.json', {'provider': provider, 'cases': cases, 'accounts': accounts,
+                                      'runtime': runtime_identity(), 'environment': environment_identity(),
+                                      'src_provider': trend_provider.reference(trend_provider.__file__),
+                                      'src_base': trend_provider.reference(trend_base.__file__)})
+    original_path = str(Path(r'D:\git\quant-research-period-coverage-20261006')/'tools/research/all-lane-period-coverage-20261006')
+    sys.path.insert(0, original_path)
+    rows, restored, started = {}, [], time.perf_counter()
+    for key, case in cases.items():
+        began = time.perf_counter()
+        try:
+            template = engineering_request(archived_request('TREND61-CLOSE-VWAP'))
+            request = {**template, 'experiment': case['experiment'], 'window': case['window']}
+            with source85_src_guard() as resolved_files:
+                binding = trend_base.resolve(provider, case['experiment'], case['window'], REPO)
+            # Frozen source_entry derives its data root from __file__, and its
+            # ref() compares resolved paths. Restore those exact locations before
+            # loading the engineering oracle, retaining every existing link.
+            for ref in binding['provenance_refs']:
+                path = Path(ref['path'])
+                if path.suffix not in ('.py', '.json') or path.is_file() and not path.is_symlink():
+                    continue
+                source = verify_ref(ref, REPO)
+                raw = source.read_bytes()
+                retained = None
+                if path.is_symlink():
+                    retained = path.with_name(path.name+'.engineering-retained-link-20261111')
+                    require(not retained.exists(), 'Source85 retained link already exists')
+                    path.rename(retained)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(raw)
+                require(file_hash(path) == ref['sha256'], 'Source85 exact-path restore changed bytes')
+                restored.append({'reference': ref, 'source_path': str(source), 'retained_link': str(retained) if retained else None})
+                write_json(output/'restored.json', restored)
+            for _ in range(128):
+                try:
+                    old = execution.prepare(provider, request, REPO, role='deployed')
+                    break
+                except FileNotFoundError as error:
+                    ref = _missing_reference(error)
+                    require(ref is not None, 'Source85 oracle missing file has no frozen reference', path=str(error.filename))
+                    path = Path(ref['path'])
+                    require(not path.exists(), 'Source85 restore target already exists')
+                    source, origin = _byte_identical_source(ledger, ref, REPO)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(source, path)
+                    require(file_hash(path) == ref['sha256'], 'Source85 restored oracle differs')
+                    restored.append({'reference': ref, 'source': origin, 'source_path': str(source)})
+                    write_json(output/'restored.json', restored)
+            else:
+                raise RuntimeError('Source85 oracle restore limit reached')
+            with source85_src_guard() as prepared_files:
+                new = trend_base.prepare(binding, SCOPE, REPO, account_type=trend_provider.SignalTrend)
+                new_preflight = new['adapter'].preflight(new['targets'], new['details'])
+            require(binding['route'] == case['route'], 'Source85 selected the wrong frozen branch')
+            row = {'route': binding['route'], 'catalog_ref': binding['catalog_ref'],
+                   'targets': _frames_equal(new['targets'], old['targets']),
+                   'receipt': _frames_equal(new['details']['receipt'], old['details']['receipt']),
+                   'decisions': bool(pd.DatetimeIndex(new['details']['decisions']).equals(old['details']['decisions'])),
+                   'preflight': new_preflight == old['adapter'].preflight(old['targets'], old['details']),
+                   'legacy_executions': 0, 'variants': {}}
+            src_files = resolved_files | prepared_files
+            if accounts:
+                for variant, (cost, delay) in trend_provider.VARIANTS.items():
+                    with source85_src_guard() as account_files:
+                        new_tables, new_audit = new['adapter'].replay(new['targets'], new['details'], cost=cost,
+                            delay=delay, withdrawal=False, account_id=key+'/'+variant)
+                    src_files |= account_files
+                    old_tables, old_audit = old['adapter'].replay(old['targets'], old['details'], cost=cost,
+                        delay=delay, withdrawal=False, account_id=key+'/'+variant)
+                    checks = _tables_row(new_tables, old_tables)
+                    checks['audit'] = _jsonish(new_audit) == _jsonish(old_audit)
+                    checks['exact'] = all(value is True for value in checks.values())
+                    row['variants'][variant] = checks
+            row['executed_src_files'] = sorted(src_files)
+            row['exact'] = all(row[name] is True for name in ('targets', 'receipt', 'decisions', 'preflight')) and all(
+                variant['exact'] for variant in row['variants'].values())
+        except Exception as error:
+            row = {'exact': False, 'error': str(error), 'traceback': traceback.format_exc()}
+        row['seconds'] = time.perf_counter()-began
+        rows[key] = row
+        write_json(output/'source85.json', {'cases': rows, 'exact': len(rows) == len(cases) and all(r['exact'] for r in rows.values()),
+            'wall_seconds': time.perf_counter()-started, 'coverage_ref': trend_provider.reference(output/'coverage.json')})
+        print(json.dumps({'case': key, 'exact': row['exact'], 'seconds': row['seconds'], 'error': row.get('error')}), flush=True)
+    return {'exact': all(row['exact'] for row in rows.values()), 'cases': len(rows),
+            'accounts': sum(len(row.get('variants', {})) for row in rows.values()),
+            'wall_seconds': time.perf_counter()-started, 'failed': {key: row for key, row in rows.items() if not row['exact']}}
+
+
+def qualification_check(output):
+    """The src qualification against both the frozen callback and its five saved results."""
+    from quant_research_signal_runtime import trend_qualification
+    rows = {}
+    started = time.perf_counter()
+    for root in sorted((ROOT/'oracle').iterdir()):
+        if not (root/'request.json').exists():
+            continue
+        request, saved = read_json(root/'request.json'), read_json(root/'evaluation.json')
+        accounts = read_json(root/'accounts.json')['accounts']
+        request = {**request, 'accounts_root': str(root), 'accounts': accounts,
+                   'comparisons': saved['comparisons'], 'audits': {name: ref['audit'] for name, ref in accounts.items()}}
+        old = execution.provider_call(request['mandate']['qualification'], request, REPO)
+        new_provider = {'entrypoint': trend_provider.reference(trend_qualification.__file__), 'function': 'qualify',
+                        'config': {}, 'dependencies': []}
+        with source85_src_guard():
+            new = execution.provider_call(new_provider, request, REPO)
+        old_payload, new_payload, saved_payload = (dict(value) for value in (old, new, saved['qualification']))
+        receipts = {name: value.pop('_dependency_receipt') for name, value in
+                    (('old', old_payload), ('new', new_payload), ('saved', saved_payload))}
+        rows[root.name] = {'callback_exact': _jsonish(new) == _jsonish(old),
+                           'saved_payload_exact': _jsonish(new_payload) == _jsonish(saved_payload),
+                           'current_dependency_receipt_exact': receipts['new'] == receipts['old'],
+                           'saved_runtime_receipt_equal': receipts['new'] == receipts['saved'],
+                           'saved_runtime_receipt': receipts['saved'], 'current_runtime_receipt': receipts['new']}
+    result = {'trials': rows, 'exact': bool(rows) and all(all(row[key] for key in
+              ('callback_exact', 'saved_payload_exact', 'current_dependency_receipt_exact')) for row in rows.values()),
+              'receipt_scope': 'Both callbacks use the same current PUBLIC loader. The saved runtime receipt retains its original code identity.',
+              'wall_seconds': time.perf_counter()-started, 'source': trend_provider.reference(trend_qualification.__file__)}
+    write_json(output, result)
+    return result
+
+
+def public_declaration(trial, output, names):
+    """A JSON-only shared-entry fixture using the admitted period inputs and true Source85 Base."""
+    from quant_research.continuity.central_ledger import MySQLResearchLedger
+    output = Path(output)
+    require(not output.exists(), 'each declaration uses a new engineering output directory')
+    output.mkdir(parents=True)
+    original = archived_request(trial)
+    catalog, native = period_catalog()
+    ledger = MySQLResearchLedger(trend_provider.LANE, workspace=REPO)
+    mandate = ledger.mandate(ledger.status()['state'])
+    cohorts, source_refs, source_events = {}, [], 0
+    for name in names:
+        period = catalog['cohorts'][name]
+        gate, view = admitted_view(period['admission_ref'])
+        roles = archived_providers(original)
+        identities = {role: canonical_hash(period_config(provider, period, gate, native)) for role, provider in roles.items()}
+        specs = role_specs(original['experiment'], roles, view, window=period['window'], assets=gate['ready_symbols'],
+            initial_cash=gate['initial_cash'], identities=identities, source_gate=period['admission_ref']['sha256'])
+        declarations = {}
+        for role, spec in specs.items():
+            body = trend_provider._body(spec)
+            for key in ('code_files', 'input_hashes', 'environment'):
+                body.pop(key)
+            declarations[role] = body
+        cohorts[name] = {'view': {'references': view.references, 'formats': FORMATS, 'limitations': list(LIMITS)},
+                         'specifications': declarations, 'base_accounts': _base_accounts(period['base_accounts'])}
+        source_refs.append(view.references['admission'])
+        source_events += len(view.values['runtime']['dates'])
+    card = {'parent_mechanism': original['experiment']['mechanism'],
+            'classification': 'inherited', 'history_refs': [trend_provider.reference(oracle(trial)/'request.json')],
+            'source_status': 'available', 'coverage': 'Only the explicitly selected admitted historical engineering cohorts.',
+            'publication_frequency': 'Daily observed price closes. Source event count uses admitted sessions.',
+            'effective_events': source_events, 'vintage_status': 'conditional',
+            'question': 'Does the unchanged TREND61 declaration complete the shared lifecycle with its true Source85 Base?',
+            'decision': 'proceed_historical', 'reason': 'Frozen engineering reproduction with original source limitations.',
+            'next_step': 'Verify every account, evaluation and recovery through the public entry.'}
+    write_json(output/'feasibility.json', card)
+    body = {'schema': 'signal_role_batch_v1', 'output_root': str(output/'results'), 'account_cache': str(output/'cache'),
+            'items': {trial: {'definition': original['experiment'], 'provider_module': trend_provider.__name__,
+                'feasibility_ref': trend_provider.reference(output/'feasibility.json'),
+                'evaluation_spec': engineering_spec(original, 'per_cohort'),
+                'provider_input': {'scope': {**SCOPE, 'task_seconds': 1800}, 'cohorts': cohorts,
+                    'source_refs': source_refs, 'deployed_base': mandate['benchmarks'][mandate['target']]}}}}
+    write_json(output/'input.json', body)
+    request = engineering_request(original)
+    request['mandate']['qualification'] = {'entrypoint': trend_provider.reference(
+        REPO/'src/quant_research_signal_runtime/trend_qualification.py'), 'function': 'qualify',
+        'config': {}, 'dependencies': [], 'dependency_mode': 'verify', 'dependency_modules': {}}
+    write_json(output/'original-request-template.json', request)
+    return {'input_ref': trend_provider.reference(output/'input.json'), 'cohorts': list(cohorts),
+            'scope': 'Engineering reproduction. Latest-session research is not ready: Source85 books end 2026-09-30.'}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('base-chain').add_argument('--output', type=Path, required=True)
+    commands.add_parser('qualification-check').add_argument('--output', type=Path, required=True)
+    declaration = commands.add_parser('public-declaration')
+    declaration.add_argument('--trial', default='TREND61-CLOSE-VWAP')
+    declaration.add_argument('--cohort', action='append', choices=PERIOD_COHORTS)
+    declaration.add_argument('--output', type=Path, required=True)
+    source85 = commands.add_parser('source85')
+    source85.add_argument('--output', type=Path, required=True)
+    source85.add_argument('--prepare-only', action='store_true')
     for name in ('campaign', 'campaign-period', 'ordinary-period'):
         command = commands.add_parser(name)
         command.add_argument('--trial', required=True)
@@ -1152,6 +1414,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == 'base-chain':
         result = base_chain(args.output)
+    elif args.command == 'source85':
+        result = source85_check(args.output, accounts=not args.prepare_only)
+    elif args.command == 'qualification-check':
+        result = qualification_check(args.output)
+    elif args.command == 'public-declaration':
+        result = public_declaration(args.trial, args.output, args.cohort or ['cash_start_2023'])
     elif args.command in ('campaign', 'campaign-period'):
         result = run_campaigns(args.trial, args.providers, args.output, period=args.command == 'campaign-period',
                                level=args.level, processes=args.processes)

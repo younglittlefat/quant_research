@@ -1,0 +1,65 @@
+# FIRE、AER、趋势：同一公开研究入口
+
+本页对应[开发需求](fire-aer-trend-research-readiness-20261111.md)。实现快照正在验收；实际采用范围、最终提交与中央版本以该文进度为准。不能把本页或工程 fixture 当作新研究授权。
+
+## 定义一次，按合同展开
+
+三条 lane 都使用现有 `quant_research.cli research batch-*`，声明 schema 为 `signal_role_batch_v1`。`role_batch` 只把各 lane 的 provider 绑定到现有 `cohort_batch`、`ProviderCampaign`、runner 和研究账本，不另建任务、调度器或评价脚本。
+
+| lane | provider_module | 机制及原评价 |
+| --- | --- | --- |
+| `trend_following` | `quant_research_signal_runtime.trend_provider` | `signals.trend`；`benchmark_trial_v1`，年度主评价 `annual_benchmark_v1` |
+| `adaptive_etf_rotation` | `quant_research_signal_runtime.aer_provider` | `signals.aer`；`aer_descriptive_v1`，原事件块及功效 |
+| `bank_fire_cashflow` | `quant_research_signal_runtime.fire_provider` | `signals.fire`；`fire_household_v1`，原家庭账户及资格 |
+
+研究者填写一份声明，不编写 provider、派发、账户映射、恢复、评价或收尾脚本。新机制写在所属纯信号模块，组合现有 preparation 和算子；不得导入 tools，也不得把旧轮次脚本复制到 NAS/CAS 后执行。
+
+声明的最外层字段是 `schema/output_root/account_cache/items`。`items` 以候选 item_id 为键，每项包含：
+
+- `definition`：完整原 Experiment。必须逐 cohort 等于实际 candidate SignalSpec.definition，不能借用别的候选标签。
+- `provider_module`、`provider_input`：上表模块及其输入。输入按 `cohorts[name]` 提供 `view={references,formats,limitations}`、`specifications={role:spec}` 及 lane 的 Base 配置。函数采用完整具名路径；身份由实际文件计算，不能手填 code_files 或 input_hashes。
+- `evaluation_spec`：`schema=campaign_evaluation_spec_v1`、`evaluator` 和 lane 的原 `gate`。AER 的 criteria 必须等于生效合同，必需袖套资本可行性在账户前检查。
+- `feasibility_ref`：已有来源/分类可行性卡的文件引用。
+- 趋势另需 `pooled_evaluation={evaluator:annual_benchmark_v1,annual_cohorts:[cash_start_2020,…,cash_start_2026],continuous_cohort:continuous}`，这里省略号表示实际 JSON 必须列满七项。
+
+`provider_input.scope` 是原有限范围，包含账户模型、资金、进程/内存、行数/会话/定义数上限、prepare_seconds、task_seconds、预算依据、停止规则和限制。当前最多两个账户进程、4 GiB；未知测量不填零。`reuse_account_worker` 默认 false，只有最终性能证据支持时才能采用。
+
+趋势输入还带原 `deployed_base` 和每 cohort 的 Base 账表引用；AER 带 `base_config/window`；FIRE 带 `snapshot_root/window/signal_roles`。具体字段由各 provider.freeze_declaration 校验。真实可读的工程声明见本次需求文档证据索引中的 trend/public-fixture/input.json、AER provider-input.json、FIRE 冻结输入；它们是历史工程载荷，不能换个 run_id 就冒充最新研究输入。
+
+## 周期、角色和资格
+
+先按 lane 研究合同完成历史检索、来源准入、task/continue、周期计划、定义和可行性卡。FIRE79 必须 continue 原任务及原时钟；本次工程没有继续它的经济回测。
+
+新研究列满 2020–2026 各独立年度、连续账户和原合同其他日期组合。每个年度以合同资金空仓起账。2026 截止日应为冻结时可验证的最新官方交易日。Source85 新旧 provider 均仅支持已准入 catalog；当前历史工程截至 2026-09-30，不能据此宣称 11 月新截止已经可用。
+
+每个 cohort 的角色需包括 candidate、真实 Base、全部 mandate benchmarks 及必要 controls。配置中的 `base` 自动映射到 mandate.target；普通控制加 `control:` 前缀。FIRE 普通角色必须包含 normal/cost/delay/withdrawal/withdrawal_cost，反向控制按原合同只取 normal，缺项拒绝。
+
+正式趋势批强制：绝对目标权重差严格大于 0.05，整年合计至少 12 次，最近直接父策略为 `control:direct_parent`，无此控制时采用已批准的 `control:parent7`。不足不运行账户。年度收益、波动及 Sharpe 差按有效交易日加权；统计块不跨独立年度，功效只用年度内部完整块，弃尾日期留在证据中。逐年及最差年度回撤单列，连续账户独立检查回撤和 ES。单年功效不足不会再次变成年度合并判定的逐年否决；PIT、容量、确认等原资格限制保留。
+
+## 同一组命令
+
+在实际 checkout 设置 PYTHONPATH 为该目录的 src，启动解释器前设置 PYTHONHASHSEED=0，并沿当前合同的数值线程配置。下面 `$run`、`$lane`、`$root` 指已准备的任务、lane 及该任务 NAS 研究根。输入文件首次创建后不覆盖；修复另存并保留原失败。
+
+```powershell
+python -m quant_research_signal_runtime.batch_inputs input --action batch-freeze --output "$root/freeze-command.json" "run_id=$run" "input_ref=@$root/declaration.json" "destination=$root/frozen"
+python -m quant_research.cli research batch-freeze --lane $lane --input "$root/freeze-command.json"
+```
+
+冻结要求可执行源码已提交。随后使用 `batch-representative-template` 生成真实 Base 请求、七步验证输入及具体 revise 输入，经 `batch-validate` 和原准入流程处理，不手写准入通过标记。任务 validation、定义绑定和原流程义务照常执行。代表金样必须同来源、周期、资金及情景，不能用相近收益代替。
+
+```powershell
+python -m quant_research_signal_runtime.batch_inputs input --action batch-run --output "$root/dry-run.json" "plan_ref=@$root/frozen/batch.json" 'dry_run=true'
+python -m quant_research.cli research batch-run --lane $lane --input "$root/dry-run.json"
+python -m quant_research_signal_runtime.batch_inputs input --action batch-run --output "$root/run.json" "plan_ref=@$root/frozen/batch.json"
+python -m quant_research.cli research batch-run --lane $lane --input "$root/run.json"
+python -m quant_research_signal_runtime.batch_inputs input --action batch-collect --output "$root/collect.json" "run_id=$run" "output=$root/collected.json"
+python -m quant_research.cli research batch-collect --lane $lane --input "$root/collect.json"
+```
+
+实际按候选推进可在 run/collect 输入加 `item_ids` JSON 数组。每个已回测候选及时做经济复盘，不等整轮机器工作结束才写解释。`batch-review-template` 从已登记结果和 collected 引用生成草稿，研究者填写原 ANALYSIS_FIELDS 后通过 `batch-review`；框架不会替研究者生成经济结论。趋势 collected 另有 annual_evidence，复盘草稿引用年度主证据。最后 task-progress 必须确认原交付完整，再走原 closeout 和 archive-readback。
+
+## 中断时
+
+用原 run_id、原 period_plan 和原 batch.json 再运行同一 batch-run。已成功账户先核完整 manifest/账表再复用；评价/登记后的中断补登记，collect/review 重试复用原结果。输出路径不能自行更换成新任务，不能重置 FIRE79 原时钟。身份、源码或来源变更拒绝混用；真正执行恢复沿原 recovery_ref，不覆写被冻结的请求。
+
+缺来源、候选定义不覆盖周期、预算超限或资格失败都保留真实原因。工程正确、历史研究完成、科学替代资格和正式采用分别报告；普通文档在 Git 留史，不另做 NAS 文档归档。

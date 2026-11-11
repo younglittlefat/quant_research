@@ -220,7 +220,7 @@ def test_research_purpose_needs_this_providers_base_and_engine_admission(admitte
     with pytest.raises(EvidenceError, match='legacy tools cannot execute'):
         trend_provider.prepare(request)
     mandate['benchmarks']['deployed'] = admitted['providers']['base']
-    with pytest.raises(EvidenceError, match='lacks an execution admission'):
+    with pytest.raises(EvidenceError, match='requires the deployed Source85 Base binding'):
         trend_provider.prepare(request)
 
 
@@ -261,6 +261,118 @@ def test_provider_never_loads_tools_code():
     calls = {node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
     assert not calls & {'exec', 'eval', 'compile', '__import__'}
     assert 'tools' not in {part for name in imported for part in name.split('.')} and 'importlib' not in source
+
+
+def source85_fixture(fixture, monkeypatch):
+    """Small real reference graph with the deployed native-fallback routing structure."""
+    from quant_research_signal_runtime import trend_base
+    root = fixture['root']
+    code = root/'old-provider.py'
+    code.write_text('raise AssertionError("old code must never execute")', encoding='utf8')
+    code_ref = ref(code)
+    for name in ('SOURCE85', 'SOURCE83', 'SOURCE_ROUTER', 'GAP', 'INTRADAY', 'DISPATCH'):
+        monkeypatch.setattr(trend_base, name, code_ref['sha256'])
+
+    def provider(config):
+        return {'entrypoint': code_ref, 'function': 'prepare', 'config': config, 'dependencies': []}
+
+    window = fixture['request']['window']
+    protocol = write(root/'base-protocol.json', {'rule': 'fixture native account'})
+    catalog = write(root/'catalog.json', {'cohorts': {'whole': {'window': window,
+        'admission_ref': fixture['gate'], 'base_accounts': fixture['base']}},
+        'account_code_ref': fixture['tools_engine'], 'base_protocol_ref': protocol})
+    gap = write(root/'gap.json', provider({'proposal_ref': write(root/'gap-proposal.json', {
+        'original_catalog_ref': catalog, 'original_experiment': {**DEFINITION, 'formula': 'another mechanism'}})}))
+    intraday = write(root/'intraday.json', provider({'proposal_ref': write(root/'intraday-proposal.json', {
+        'candidate_ids': {}})}))
+    fallback = write(root/'fallback.json', provider({'native': {'catalog_ref': catalog},
+        'imported_design_hashes': {}, 'legacy_design_hashes': {}}))
+    source = provider({'gap_provider_ref': gap, 'c292_provider_ref': intraday, 'fallback_provider_ref': fallback})
+    baseline = write(root/'baseline.json', {'original_deployed_provider': source})
+    jobs = write(root/'jobs.json', {'jobs': [{'candidate_id': 'unrelated', 'window': window} for _ in range(6)]})
+    previous = write(root/'previous.json', provider({'source83_binding_ref': baseline, 'selected_jobs_ref': jobs}))
+    annual = write(root/'annual.json', {'candidate_id': 'unrelated', 'job': {'window': window}})
+    return provider({'annual_record_ref': annual, 'old_provider_ref': previous})
+
+
+def test_deployed_source85_freezes_route_and_reaudits_each_saved_book(admitted, monkeypatch):
+    from quant_research_signal_runtime import trend_base
+    deployed = source85_fixture(admitted, monkeypatch)
+    frozen = trend_provider.freeze({'whole': {'view': admitted['view'], 'specs': admitted['specs'],
+        'base_accounts': admitted['base']}}, scope=admitted['scope'], destination=admitted['root']/'deployed-frozen',
+        source_refs=[admitted['gate']], deployed_base=deployed)['whole']
+    request = {**admitted['request'], 'experiment': DEFINITION, 'config': frozen['base']['config']}
+    new = trend_provider.prepare(request)
+    assert new['source85_route']['route'] == 'native'
+    assert new['details']['receipt'].source_qualified.eq(1).all()
+    assert 'base_protocol_sha256' in new['details']['receipt']
+    for variant, (cost, delay) in trend_provider.VARIANTS.items():
+        tables, audit = new['adapter'].replay(new['targets'], new['details'], cost=cost, delay=delay,
+                                             withdrawal=False, account_id='source85-fixture')
+        for name, frame in tables.items():
+            pd.testing.assert_frame_equal(frame, pd.read_parquet(admitted['base'][variant][name]['path']), check_exact=True)
+        assert audit['status'] == 'passed'
+    with pytest.raises(EvidenceError, match='economic definition differs'):
+        trend_provider.prepare({**request, 'experiment': {**DEFINITION, 'hypothesis': 'changed after freeze'}})
+    with pytest.raises(EvidenceError, match='no unique admitted cohort'):
+        trend_base.resolve(deployed, DEFINITION, {**request['window'], 'end': '2024-01-01'}, admitted['root'])
+    assert 'quant_research_signal_runtime.trend_base' in frozen['base']['dependency_modules']
+
+
+@pytest.mark.parametrize('role', ['candidate', 'base'])
+def test_direct_prepare_refuses_a_different_economic_definition(admitted, role):
+    request = {**admitted['request'], 'config': admitted['providers'][role]['config'],
+               'experiment': {**DEFINITION, 'hypothesis': 'changed after freeze'}}
+    with pytest.raises(EvidenceError, match='economic definition differs'):
+        trend_provider.prepare(request)
+
+
+def test_campaign_keeps_role_provenance_and_refuses_changed_execution_quotes(admitted, monkeypatch):
+    from quant_research.continuity import provider_campaign
+    from quant_research.continuity.execution import execution_sources
+    providers = {'candidate': admitted['providers']['candidate'], 'deployed': admitted['providers']['base'],
+                 'control:parent': admitted['providers']['parent']}
+    request = {**admitted['request'], 'experiment': admitted['specs']['candidate'].definition,
+        'execution': {'initial_cash': CASH, 'cost_multiple': 1.,
+        'stress_cost_multiple': 2., 'delay_sessions': 1, 'stress_delay_sessions': 2},
+        'constraints': {'assets': SYMBOLS, 'max_gross': 1.},
+        'mandate': {'purpose': 'engineering_fixture', 'target': 'deployed', 'benchmarks': {'deployed': providers['deployed']}}}
+    declared = {'schema': 'campaign_evaluation_spec_v1', 'evaluator': 'benchmark_trial_v1',
+                'gate': {'rule': 'target_difference_gate_v1', 'pair': ['candidate', 'control:parent'],
+                         'minimum': 0, 'above': 1e-8, 'level': 'per_cohort', 'on_shortfall': 'stop'}}
+    original = provider_campaign.prepare
+    change_quote = False
+
+    def prepared(provider, req, workspace, *, role=None):
+        value = original(provider, req, workspace, role=role)
+        if role == 'deployed':
+            account = value['adapter']
+            account.sources['signal_provenance'] = 'fixture deployed route'
+            if change_quote:
+                account.sources['quotes'] = 'changed execution quotes'
+                account.execution_sources['quotes'] = 'changed execution quotes'
+        return value
+
+    monkeypatch.setattr(provider_campaign, 'prepare', prepared)
+    campaign = provider_campaign.ProviderCampaign(providers, request, admitted['root'],
+                                                  evaluation_spec=declared, trial_kind='exploration')
+    assert campaign.role_source_identities['deployed']['signal_provenance'] == 'fixture deployed route'
+    assert execution_sources(campaign.role_adapters['candidate']) == execution_sources(campaign.role_adapters['deployed'])
+    change_quote = True
+    with pytest.raises(EvidenceError, match='different execution sources'):
+        provider_campaign.ProviderCampaign(providers, request, admitted['root'],
+                                           evaluation_spec=declared, trial_kind='exploration')
+
+
+@pytest.mark.parametrize('module', ['trend_base', 'trend_qualification'])
+def test_deployed_base_and_qualification_have_no_legacy_execution(module):
+    source = (ROOT/'src/quant_research_signal_runtime'/f'{module}.py').read_text(encoding='utf8')
+    tree = ast.parse(source)
+    imports = [node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
+    imports += [alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names]
+    assert all('tools' not in name.split('.') and not name.startswith(('importlib', 'subprocess')) for name in imports)
+    calls = {node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+    assert not calls.intersection({'exec', 'eval', 'compile', '__import__'})
 
 
 def _mechanism_runs(call):

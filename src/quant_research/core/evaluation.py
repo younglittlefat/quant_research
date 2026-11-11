@@ -405,8 +405,42 @@ def _benchmark_campaign_evaluation(item):
 # None, validate(gate)). Each evaluator names the gate rules its qualification record is defined for.
 CAMPAIGN_GATES = {'campaign_gate_v1': (_campaign_gate_count, _campaign_gate, _no_parameters),
                   TARGET_DIFFERENCE_GATE: (_difference_count, _difference_gate, _difference_parameters)}
-CAMPAIGN_EVALUATORS = {'campaign_v1': _campaign_evaluation, 'benchmark_trial_v1': _benchmark_campaign_evaluation}
-CAMPAIGN_EVALUATOR_GATES = {'campaign_v1': {'campaign_gate_v1'}, 'benchmark_trial_v1': {TARGET_DIFFERENCE_GATE}}
+def _fire_campaign_evaluation(item):
+    from .fire_evaluation import fire_household_v1
+    return fire_household_v1(item)
+
+
+def _aer_campaign_evaluation(item):
+    from .aer_evaluation import aer_descriptive_v1
+    context = item['context']
+    if context is None:
+        raise EvidenceError('evaluation', 'AER descriptive evaluation needs its frozen provider context')
+    rule = context['evaluation_spec']['gate']
+    from .aer_evaluation import ACCOUNT_TABLES
+    accounts = {name: tables if set(ACCOUNT_TABLES) <= set(tables) else context['load_account'](name)
+                for name, tables in item['accounts'].items()}
+    judged = aer_descriptive_v1(accounts, prepared=context['prepared'], mandate=context['mandate'],
+        variants=context['variants'], control=rule['control'], base=rule['base'],
+        comparison_protocol=item['comparison_protocol'], group_contract=rule['group_contract'],
+        identities={name: ref['identity'] for name, ref in context['account_refs'].items()})
+    judged['qualification'] = {'status': judged['judgment'], 'target_activity': judged['target_activity'],
+        'gates': judged['gates'], 'deployment_qualified': False, 'power_family': judged['power_family']}
+    if item['base_daily'] is not None:
+        judged['base_comparisons'] = {role: paired_metrics(daily_returns(item['accounts'][role.removeprefix('base:')]),
+                                                           daily_returns(table))
+                                      for role, table in item['base_daily'].items()}
+    return judged
+
+
+from .aer_evaluation import CAMPAIGN_GATE as AER_CAMPAIGN_GATE
+from .aer_evaluation import campaign_gate as _aer_gate, campaign_gate_count as _aer_gate_count
+from .aer_evaluation import campaign_gate_parameters as _aer_gate_parameters
+
+CAMPAIGN_GATES[AER_CAMPAIGN_GATE] = (_aer_gate_count, _aer_gate, _aer_gate_parameters)
+CAMPAIGN_EVALUATORS = {'campaign_v1': _campaign_evaluation, 'benchmark_trial_v1': _benchmark_campaign_evaluation,
+                       'fire_household_v1': _fire_campaign_evaluation, 'aer_descriptive_v1': _aer_campaign_evaluation}
+CAMPAIGN_EVALUATOR_GATES = {'campaign_v1': {'campaign_gate_v1'}, 'benchmark_trial_v1': {TARGET_DIFFERENCE_GATE},
+                           'fire_household_v1': {'campaign_gate_v1'}, 'aer_descriptive_v1': {AER_CAMPAIGN_GATE}}
 # Fields the runner itself writes into a campaign result; an evaluator never returns them.
 CAMPAIGN_RESULT_RESERVED = frozenset({'item_id', 'plan_id', 'design', 'interventions', 'accounts', 'status',
                                       'deployment_allowed', 'elapsed_seconds', 'delivery_comparison_id',

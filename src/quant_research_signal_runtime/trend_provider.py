@@ -22,7 +22,7 @@ from quant_research.continuity.contracts import environment_identity, require, r
 from quant_research.core.experiment import Experiment, canonical_hash
 from quant_research.lanes.capital import initial_cash_for
 from quant_research.markets import trend_account
-from quant_research_signal_runtime import adapter
+from quant_research_signal_runtime import adapter, trend_base
 from quant_research_signals import model
 
 
@@ -106,7 +106,8 @@ def _body(spec):
     return body
 
 
-def freeze(cohorts, *, scope, destination, source_refs, source_release=None, execution_admission_ref=None):
+def freeze(cohorts, *, scope, destination, source_refs, source_release=None, execution_admission_ref=None,
+           deployed_base=None, workspace=None):
     """Freeze one trial's roles on every cohort before generating any target or return.
 
     ``cohorts`` maps each cohort name to its admitted trend ``view``, its ``specs`` (the
@@ -118,8 +119,10 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
     verifies those references and no other cohort's.
     """
     _scope(scope)
+    workspace = Path(workspace) if workspace is not None else Path.cwd()
     require(cohorts, 'trend provider needs at least one cohort')
     roles = None
+    base_policies = {}
     windows, code_files = [], None
     for name, cohort in cohorts.items():
         specs, view, base_accounts = dict(cohort['specs']), cohort['view'], cohort['base_accounts']
@@ -129,7 +132,7 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
         roles = set(specs)
         require(set(view.references) == set(INPUTS), 'trend input declaration differs', cohort=name)
         for ref in view.references.values():
-            verify_ref(ref, Path.cwd())
+            verify_ref(ref, workspace)
         _validated(specs, view)
         first = next(iter(specs.values()))
         require(code_files is None or first.code_files == code_files, 'cohorts differ in signal code', cohort=name)
@@ -137,19 +140,22 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
         require(all(spec.preparation_parameters.get('initial_cash') == scope['initial_cash'] for spec in specs.values()),
                 'trend role capital differs from the frozen scope', cohort=name)
         windows.append(first.preparation_parameters['window'])
+        if deployed_base is not None:
+            base_policies[name] = trend_base.resolve(deployed_base, first.definition,
+                first.preparation_parameters['window'], workspace)
         require(set(base_accounts) == set(VARIANTS) and all(set(tables) == set(BASE_TABLES)
                                                              for tables in base_accounts.values()),
                 'native Base needs every admitted table of every execution variant', cohort=name)
         for tables in base_accounts.values():
             for ref in tables.values():
-                require(verify_ref(ref, Path.cwd()).stat().st_size == ref.get('bytes'),
+                require(verify_ref(ref, workspace).stat().st_size == ref.get('bytes'),
                         'Base table bytes missing or changed', cohort=name)
     require(len({json.dumps(w, sort_keys=True) for w in windows}) == len(windows), 'cohort windows must be distinct')
     require(source_refs, 'source admission evidence is required')
     for ref in source_refs:
-        verify_ref(ref, Path.cwd())
+        verify_ref(ref, workspace)
     if execution_admission_ref is not None:
-        verify_ref(execution_admission_ref, Path.cwd())
+        verify_ref(execution_admission_ref, workspace)
     destination = Path(destination).resolve()
     require(not destination.exists(), 'frozen provider destination already exists')
     destination.mkdir(parents=True)
@@ -164,6 +170,11 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
         mappings[name] = reference(target)
+    if deployed_base is not None:
+        target = destination/'src/quant_research_signal_runtime/trend_base.py'
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(trend_base.__file__, target)
+        mappings[trend_base.__name__] = reference(target)
     entry = destination/'provider.py'
     shutil.copyfile(__file__, entry)
     frozen = {}
@@ -173,9 +184,13 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
                         'references': view.references, 'formats': view.values['_input_formats'],
                         'limitations': list(view.limitations), 'roles': {role: _body(spec) for role, spec in specs.items()},
                         'base_accounts': cohort['base_accounts']}
+        if deployed_base is not None:
+            frozen[name]['base_policy'] = base_policies[name]
     packet = {'schema': SCHEMA, 'scope': scope, 'cohorts': frozen, 'source_refs': source_refs,
               'engine': {'module': trend_account.__name__, 'sha256': file_hash(trend_account.__file__)},
               'runtime': runtime_identity(), 'environment': environment_identity()}
+    if deployed_base is not None:
+        packet['deployed_base'] = deployed_base
     if source_release is not None:
         packet['source_release'] = source_release
     if execution_admission_ref is not None:
@@ -201,12 +216,27 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
         dependencies = unique([*common, *cohort['references'].values(), *_cohort_sources(packet, name)])
         # Only the native Base reads the saved Base tables; weights roles do not depend on them.
         base_refs = unique([ref for tables in cohort['base_accounts'].values() for ref in tables.values()])
+        if 'base_policy' in cohort:
+            # Old source files are provenance only. The selected src module implements
+            # the routing and reads its complete verified data graph itself.
+            policy = cohort['base_policy']
+            base_refs = unique([ref for ref in policy['provenance_refs'] if Path(ref['path']).suffix != '.py'])
         providers[name] = {role: {'entrypoint': entry_ref, 'function': 'prepare', 'dependency_mode': 'frozen',
                                   'dependency_modules': mappings,
                                   'dependencies': dependencies+(base_refs if role == 'base' else []),
                                   'config': {'packet_ref': packet_ref, 'role': role, 'cohort': name}}
                            for role in order}
     return providers
+
+
+def freeze_declaration(config, *, workspace, destination):
+    """Freeze the shared JSON view/spec declarations through the ordinary trend API."""
+    from quant_research_signal_runtime.declarations import signal_cohorts
+    providers = freeze(signal_cohorts(config, workspace), scope=config['scope'], destination=destination,
+                       source_refs=config['source_refs'], source_release=config.get('source_release'),
+                       execution_admission_ref=config.get('execution_admission_ref'),
+                       deployed_base=config.get('deployed_base'), workspace=workspace)
+    return {'providers': providers, 'scope': config['scope']}
 
 
 def _cohort_sources(packet, name):
@@ -228,15 +258,18 @@ def _verify_research(packet, request):
             and base['config'].get('packet_ref') == request['config']['packet_ref']
             and base['config'].get('cohort') == request['config'].get('cohort'),
             'formal Base is not bound to this frozen trend provider; legacy tools cannot execute')
+    require(packet.get('deployed_base'), 'formal trend research requires the deployed Source85 Base binding')
     require(packet.get('execution_admission_ref'), 'the src trend engine lacks an execution admission')
     admission = _read(packet['execution_admission_ref'], request['workspace'])
-    gates = {cohort['references']['admission']['sha256'] for cohort in packet['cohorts'].values()}
+    gates = {ref['sha256'] for cohort in packet['cohorts'].values() for ref in
+             (cohort['references']['admission'], cohort['base_policy']['references']['admission'])}
     require(admission.get('status') == 'passed' and admission.get('engine') == packet['engine']
             and gates <= set(admission.get('source_gates', ())),
             'execution admission does not cover this engine and every cohort source gate')
     require(packet.get('source_release'), 'committed execution source release required')
     from quant_research_signal_runtime.release import verify_release, runtime_paths
     frozen_sources = {'src/quant_research_signal_runtime/trend_provider.py': __file__}
+    frozen_sources['src/quant_research_signal_runtime/trend_base.py'] = trend_base.__file__
     for name in next(iter(next(iter(packet['cohorts'].values()))['roles'].values()))['code_files']:
         if name.startswith(('quant_research_signals', 'quant_research_signal_runtime')):
             module = sys.modules[name]
@@ -275,6 +308,7 @@ class SignalTrend:
         require(gate.get('initial_cash') == self.initial_cash, 'capital differs from the execution admission')
         self.sources = {name: ref['sha256'] for name, ref in runtime['sources'].items()}
         self.sources['native_runtime'] = gate['runtime_ref']['sha256']
+        self.execution_sources = self.sources.copy()
         self.source_gate = frozen['references']['admission']['sha256']
         roles = frozen['roles']
         scope = next(iter(roles.values()))['preparation_parameters']
@@ -301,6 +335,7 @@ class SignalTrend:
         self.mode = 'native' if config['role'] == 'base' else 'weights'
 
     def preflight(self, targets, details):
+        self._base_invariant()
         require(targets.index.equals(self.sessions), 'target calendar differs from admitted sessions')
         if self.mode == 'native':
             require(len(targets.columns) == 0 and details.get('decision_mode') == 'stateful_native',
@@ -316,7 +351,8 @@ class SignalTrend:
             available = pd.MultiIndex.from_arrays([self.quotes.trade_date, self.quotes.ts_code])
             require(bool(active.index.isin(available).all()), 'positive target lacks actual formation price')
         return {'status': 'passed', 'decision_mode': details['decision_mode'],
-            'source_gate': self.source_gate, 'native_full_account_constraints_audited': True}
+            'source_gate': self.source_gate, 'native_full_account_constraints_audited': True,
+            **getattr(self, 'base_preflight_fields', {})}
 
     def _check(self, tables, targets):
         require(set(tables['targets'].ts_code) <= set(self.assets), 'realized targets leave mandate')
@@ -348,9 +384,17 @@ class SignalTrend:
         return self._prepared_quotes
 
     def audit(self, tables, targets, cost=1.):
+        self._base_invariant()
         self._check(tables, targets)
-        return trend_account.audit(tables, self.quotes, self.events, cost=cost, initial_cash=self.initial_cash,
-                                   prepared=self._prepared())
+        result = trend_account.audit(tables, self.quotes, self.events, cost=cost, initial_cash=self.initial_cash,
+                                     prepared=self._prepared())
+        self._base_invariant()
+        return result
+
+    def _base_invariant(self):
+        if hasattr(self, 'base_execution_quotes'):
+            pd.testing.assert_frame_equal(self.quotes, self.base_execution_quotes, check_exact=True)
+            require(self.sources['quotes'] == self.session['quotes'], 'Source85 executable quote identity changed')
 
     def replay(self, targets, details, *, cost, delay, withdrawal, account_id):
         require(not withdrawal and delay in (1, 2) and cost in (1., 2.), 'execution leaves admitted variants')
@@ -435,6 +479,21 @@ def prepare(request):
     packet, cohort, view = load(request)
     frozen = packet['cohorts'][cohort]
     require(role == 'base' or role in frozen['roles'], 'role absent from the frozen trend provider')
+    require(request.get('experiment') is not None or request.get('mandate', {}).get('purpose') != 'research',
+            'formal trend preparation requires its frozen economic definition')
+    if request.get('experiment') is not None:
+        require(canonical_hash(request['experiment']) == canonical_hash(frozen['roles']['candidate']['definition']),
+                'request economic definition differs from the frozen trend candidate')
+    if role == 'base' and packet.get('deployed_base'):
+        require(request.get('item') is None and request.get('cohort') is None,
+                'Source85 benchmark request cannot select a candidate callback')
+        policy = trend_base.resolve(packet['deployed_base'], request['experiment'], request['window'], request['workspace'])
+        require(policy == frozen['base_policy'], 'deployed Base route differs from its frozen trial and cohort')
+        result = trend_base.prepare(policy, packet['scope'], request['workspace'], account_type=SignalTrend)
+        elapsed = time.perf_counter()-started
+        require(elapsed <= packet['scope']['prepare_seconds'], 'account preparation exceeded frozen time budget')
+        result['signal_preparation'] = {'total_prepare_seconds': elapsed}
+        return result
     account = SignalTrend(packet, cohort, view, config, request['workspace'])
     require(request.get('window') == {'start': str(account.sessions[0].date()), 'end': str(account.sessions[-1].date())},
             'request differs from the frozen admitted window')

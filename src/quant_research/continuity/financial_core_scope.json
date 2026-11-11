@@ -41,6 +41,9 @@
     "runner.py"
   ],
   "whole_files": [
+    "core/aer_evaluation.py",
+    "core/cohort_evaluation.py",
+    "core/fire_evaluation.py",
     "adapters/admission.py",
     "adapters/fsta_source_tail.py",
     "adapters/locked_valuation_admission.py",

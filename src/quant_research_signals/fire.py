@@ -319,3 +319,81 @@ def sales_after_capex(values):
     f['cash'] = ((f.n_cashflow_act-f.prior_cash_n_cashflow_act)/capex).where(pool)
     f[['capex_sales', 'sales', 'cash']] = f[['capex_sales', 'sales', 'cash']].replace([np.inf, -np.inf], np.nan)
     return factor_portfolio(values, f, {'candidate': 'capex_sales', 'control': 'sales', 'parent': 'cash', 'reverse': 'capex_sales'})
+
+
+def goodwill_balance(values, *, start, end):
+    """Positive goodwill intensity and its direct same-pool financial controls.
+
+    Frozen annual observations keep their own visibility clocks and explicit
+    zero/missing distinctions. Formation receipts retain the paid-yield template
+    used by the historical comparison, including its original denominator.
+    """
+    from quant_research_signals.model import Calculation, require
+    from quant_research_signals.native import _financial_selection
+    from quant_research_signals.operators import capped_selection
+    frame, events = values['features'], values['actions']
+    require(frame.formation_date.between(start, end).any(),
+            'FIRE goodwill source has no formation in the declared window')
+    template = _financial_selection({'features': frame}, key='paid_price_common', start=start, end=end,
+        stride=12, equity_weight=.075, require_payout=True,
+        fixed_sleeves=(('511010.SH', .175), ('511260.SH', .075)), roles=(('selected', 1),))
+    roles = ('candidate', 'control', 'parent', 'extra', 'reverse')
+    pieces = {role: [] for role in roles}
+    for day, original in template.targets['selected'].groupby('formation_date', sort=True):
+        group = frame[frame.formation_date.eq(day)]
+        valid = (group.paid_price_common.notna() & group.momentum_price_common.notna()
+                 & group[['circ_mv', 'adv20', 'beta120', 'vol120']].notna().all(axis=1)
+                 & group.circ_mv.gt(0) & group.adv20.gt(1e7) & group.payout.gt(0)
+                 & (group.formation_date-group.end_date).dt.days.between(0, 550) & group.available_at.le(day))
+        pool = group[valid].copy()
+        pool = pool[pool.groupby('industry').ts_code.transform('size').ge(4)].copy()
+        require(len(pool) >= 40, 'insufficient FIRE common financial pool')
+        unknown = events[events.share_ratio.ne(0) & events.ex_date.isna()
+            & (events.record_date.lt(day) | events.pay_date.lt(day) | events.share_available_date.le(day))]
+        split = events[events.share_ratio.ne(0) & events.ex_date.eq(day)]
+        pool = pool[~pool.ts_code.isin(set(unknown.ts_code) | set(split.ts_code))
+                    & pool.close_price.gt(0) & pool.close_price.mul(100).le(38000.)].copy()
+        fields = ['balance78_goodwill', 'balance78_intan_assets', 'balance78_total_assets',
+                  'cash76_n_cashflow_act', 'prior64_balance_total_assets']
+        valid = (pool[fields].notna().all(axis=1) & pool.balance78_goodwill.gt(0)
+            & pool.balance78_intan_assets.ge(0) & pool.balance78_total_assets.gt(0)
+            & pool.prior64_balance_total_assets.gt(0)
+            & ~pool.industry_name.fillna('').str.contains('银行|证券|保险|非银金融|多元金融|信托')
+            & pool.balance78_comp_type.eq(1) & pool.cash76_comp_type.astype(str).eq('1')
+            & pool.balance78_visible.lt(day) & pool.balance78_available.le(day)
+            & pool.cash76_visible.lt(day) & pool.cash76_available.le(day)
+            & pool.prior64_balance_visible.lt(day)
+            & pool.prior64_balance_fiscal_end.eq(pool.end_date-pd.DateOffset(years=1))
+            & pool.available_at.le(day) & (day-pool.end_date).dt.days.between(0, 550))
+        pool = pool[valid].copy()
+        scores = {'candidate': -pool.balance78_goodwill/pool.balance78_total_assets,
+                  'control': -pool.balance78_intan_assets/pool.balance78_total_assets,
+                  'parent': pool.cash76_n_cashflow_act/pool.prior64_balance_total_assets,
+                  'extra': pool.paid_yield_1y}
+        require(len(pool) >= 40 and int(pool.groupby('industry').size().clip(upper=2).sum()) >= 8,
+                'insufficient FIRE goodwill source or industry capacity')
+        require(np.isfinite(pd.DataFrame(scores).to_numpy(float)).all(), 'nonfinite FIRE goodwill score')
+        for role in roles:
+            scored = pool.assign(score=scores['candidate' if role == 'reverse' else role])
+            scored = scored.sort_values(['score', 'ts_code'], ascending=[role == 'reverse', True])
+            selected = capped_selection(scored.index, scored.industry, 8, 2)
+            require(len(selected) == 8, 'cannot fill FIRE goodwill stock sleeves')
+            stocks = scored.loc[selected, ['ts_code', 'available_at', 'industry', 'score',
+                                          'beta120', 'circ_mv', 'adv20']].rename(columns={'score': 'feature'})
+            stocks.insert(0, 'formation_date', day)
+            stocks.insert(2, 'target_weight', .0625)
+            stocks['available_at'] = scored.loc[selected,
+                ['available_at', 'balance78_available', 'cash76_available']].max(axis=1)
+            bonds = original[original.ts_code.isin(['511010.SH', '511260.SH'])].copy()
+            bonds.loc[bonds.ts_code.eq('511010.SH'), 'target_weight'] = .25
+            bonds.loc[bonds.ts_code.eq('511260.SH'), 'target_weight'] = .15
+            pieces[role].append(pd.concat([stocks, bonds], ignore_index=True))
+    targets = {role: pd.concat(parts).sort_values(['formation_date', 'ts_code']).reset_index(drop=True)
+               for role, parts in pieces.items()}
+    receipt = template.receipts['selected']
+    implementation = {'version': 2, 'signal_start': str(template.decisions[0].date()),
+        'required_instruments': ['511010.SH', '511260.SH'],
+        'participation': {'511010.SH': 'holding', '511260.SH': 'holding'}}
+    return Calculation(targets, template.decisions, {role: receipt.copy() for role in roles}, implementation,
+        {'feature': 'positive_goodwill_to_assets', 'controls': ['intangible_to_assets', 'cfo_to_prior_assets', 'paid_yield']},
+        {role: {'mode': 'formation60'} for role in roles})

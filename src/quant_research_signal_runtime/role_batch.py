@@ -1,0 +1,374 @@
+"""Declared role providers on the existing task/campaign/cohort lifecycle.
+
+This is the binding for the public batch actions, not another scheduler or ledger.
+Lane modules freeze their signals; this module owns requests, Base selection and
+the identity that must remain unchanged on resume.
+"""
+from copy import deepcopy
+from importlib import import_module
+from pathlib import Path
+import shutil
+import sys
+import uuid
+import math
+
+from quant_research.adapters.storage import RunStore, read_json, file_hash
+from quant_research.continuity.contracts import require, verify_ref, runtime_identity, verify_provider
+from quant_research.continuity.delivery import candidate_identity
+from quant_research.continuity.execution import prepare
+from quant_research.core.experiment import canonical_hash
+from quant_research.core.evaluation import campaign_spec, CAMPAIGN_GATES, TARGET_DIFFERENCE_GATE
+from quant_research_signal_runtime.provider import reference
+
+SCHEMA = 'signal_role_batch_v1'
+MODULES = ('quant_research_signal_runtime.trend_provider', 'quant_research_signal_runtime.aer_provider',
+           'quant_research_signal_runtime.fire_provider')
+
+
+def validate(config):
+    require(config.get('schema') == SCHEMA, 'unknown role batch schema')
+    require(config.get('items') and config.get('output_root') and config.get('account_cache'),
+            'role batch needs items and output/account roots')
+    for key, item in config['items'].items():
+        require(key == item['definition']['item_id'], 'batch item differs from its economic definition')
+        require(item['provider_module'] in MODULES, 'batch provider must be a public lane adapter')
+        cohorts = item['provider_input'].get('cohorts', {})
+        require(cohorts and all(row.get('specifications', {}).get('candidate', {}).get('definition') ==
+                               item['definition'] for row in cohorts.values()),
+                'candidate signal definition differs from the registered economic definition')
+        campaign_spec(item['evaluation_spec'])
+        require(item.get('feasibility_ref'), 'batch item needs its frozen feasibility card')
+    require(type(config.get('reuse_account_worker', False)) is bool, 'worker reuse is an explicit boolean')
+
+
+def research_evidence_contract(items, windows, mandate):
+    """Keep the user-approved trend rule mandatory at the formal boundary."""
+    if mandate.get('purpose') != 'research' or mandate['lane'] != 'trend_following':
+        return
+    years = [name for name in windows if name.startswith('cash_start_')]
+    require(set(years) == {'cash_start_'+str(year) for year in range(2020, 2027)} and 'continuous' in windows,
+            'trend research requires all seven annual cohorts and its continuous risk account')
+    expected = {'evaluator': 'annual_benchmark_v1', 'annual_cohorts': years, 'continuous_cohort': 'continuous'}
+    for item in items.values():
+        gate = item['evaluation_spec']['gate']
+        require(item.get('pooled_evaluation') == expected and
+                item['evaluation_spec']['evaluator'] == 'benchmark_trial_v1' and
+                gate.get('rule') == TARGET_DIFFERENCE_GATE and gate.get('level') == 'pooled' and
+                gate.get('above') == .05 and gate.get('minimum') == 12 and gate.get('cohorts') == years and
+                gate.get('on_shortfall') == 'stop' and gate.get('pair', [None])[0] == 'candidate' and
+                gate['pair'][1] in ('control:direct_parent', 'control:parent7'),
+                'formal trend batch differs from its frozen pooled evidence contract')
+
+
+def freeze(ledger, *, run_id, input_ref, destination):
+    from . import workflow
+    from .release import freeze_release, runtime_paths
+    from quant_research.adapters.admission import assess_feasibility
+    config = read_json(verify_ref(input_ref, ledger.workspace))
+    validate(config)
+    body = workflow.task(ledger, run_id)
+    require(body['status'] == 'active', 'freeze requires an active task')
+    period, windows = workflow.period_windows(body, ledger.workspace)
+    require(not period.get('strategy_ids') or set(config['items']) == set(period['strategy_ids']),
+            'batch items differ from frozen period denominator')
+    workflow._research_paths(ledger, body, [destination, config['output_root'], config['account_cache']])
+    state = ledger.status()['state']
+    mandate = ledger.mandate(state)
+    research_evidence_contract(config['items'], windows, mandate)
+    paths = runtime_paths(ledger.workspace)
+    for package in ('quant_research_signals', 'quant_research_signal_runtime'):
+        paths |= set((Path(ledger.workspace)/'src'/package).glob('*.py'))
+    release = freeze_release(ledger.workspace, paths)
+    root = Path(destination)
+    require(not root.exists(), 'batch freeze destination already exists')
+    items, scope = {}, None
+    for key, item in config['items'].items():
+        require(item['definition']['lane'] == body['lane'], 'batch definition belongs to another lane')
+        card = read_json(verify_ref(item['feasibility_ref'], ledger.workspace))
+        assess_feasibility(card, workspace=ledger.workspace)
+        declaration = {**item['provider_input'], 'source_release': release}
+        module = import_module(item['provider_module'])
+        require(module.LANE == body['lane'], 'provider module belongs to another lane')
+        frozen = module.freeze_declaration(
+            declaration, workspace=ledger.workspace, destination=root/key)
+        require(set(frozen['providers']) == set(windows), 'public provider lacks complete cohort matrix')
+        current = frozen['scope']
+        budget = {k: current[k] for k in ('concurrency', 'process_tree_rss_bytes', 'task_seconds')}
+        require(scope is None or scope == budget, 'batch candidates have different resource budgets')
+        scope = budget
+        providers = {}
+        for cohort, raw in frozen['providers'].items():
+            require('candidate' in raw and 'base' in raw, 'provider lacks candidate or true Base')
+            roles = {}
+            for role, provider in raw.items():
+                name = (mandate['target'] if role == 'base' else role if role == 'candidate' or
+                        role in mandate['benchmarks'] or role.startswith('control:') else 'control:'+role)
+                require(name not in roles, 'provider roles collide after naming')
+                roles[name] = provider
+            providers[cohort] = {'candidate': roles.pop('candidate'), **roles}
+        items[key] = {'definition': item['definition'], 'providers': providers,
+                      'evaluation_spec': item['evaluation_spec'], 'feasibility_ref': item['feasibility_ref']}
+        if item.get('pooled_evaluation') is not None:
+            require(item['pooled_evaluation'] == {'evaluator': 'annual_benchmark_v1',
+                'annual_cohorts': [n for n in windows if n.startswith('cash_start_')],
+                'continuous_cohort': 'continuous'}, 'unsupported annual evidence specification')
+            items[key]['pooled_evaluation'] = item['pooled_evaluation']
+    require(scope['concurrency'] in (1, 2) and 0 < scope['process_tree_rss_bytes'] <= 4 << 30 and
+            type(scope['task_seconds']) in (int, float) and math.isfinite(scope['task_seconds']) and
+            scope['task_seconds'] > 0,
+            'batch exceeds adopted process or memory scope')
+    reuse_worker = config.get('reuse_account_worker', False)
+    require(not reuse_worker or scope['concurrency'] == 2, 'worker reuse requires one parent and one child')
+    manifest = {'schema': SCHEMA, 'lane': body['lane'], 'items': items, 'windows': windows,
+                'target': mandate['target'], 'base_strategy_id': mandate['benchmarks'][mandate['target']]['strategy_id'],
+                'source_release': release, 'scope': scope, 'reuse_account_worker': reuse_worker}
+    store = RunStore(root)
+    store.freeze('roles.json', manifest)
+    manifest_ref = reference(root/'roles.json')
+    shutil.copyfile(__file__, root/'base_provider.py')
+    entry = reference(root/'base_provider.py')
+    base = {'entrypoint': entry, 'function': 'prepare_base', 'dependency_mode': 'frozen',
+            'dependency_modules': {__name__: entry}, 'dependencies': [entry, manifest_ref],
+            'strategy_id': manifest['base_strategy_id'], 'config': {'manifest_ref': manifest_ref}}
+    store.freeze('provider.json', base)
+    plan = {'schema': SCHEMA, 'run_id': run_id, 'lane': body['lane'], 'item_ids': list(items),
+            'manifest_ref': manifest_ref, 'provider_ref': reference(root/'provider.json'),
+            'period_plan_ref': body['period_plan_ref'], 'input_ref': input_ref, 'source_release': release,
+            'output_root': config['output_root'], 'account_cache': config['account_cache']}
+    if body['lane'] == 'trend_following':
+        from . import trend_qualification
+        shutil.copyfile(trend_qualification.__file__, root/'qualification.py')
+        entry = reference(root/'qualification.py')
+        plan['qualification'] = {'entrypoint': entry, 'function': 'qualify', 'dependency_mode': 'frozen',
+            'dependency_modules': {trend_qualification.__name__: entry}, 'dependencies': [entry], 'config': {}}
+    store.freeze('batch.json', plan)
+    return {'plan_ref': reference(root/'batch.json'), 'provider_ref': reference(root/'provider.json')}
+
+
+def _manifest(ref, workspace):
+    data = read_json(verify_ref(ref, workspace))
+    require(data.get('schema') == SCHEMA, 'unknown frozen role manifest')
+    return data
+
+
+def execution_guard(plan, workspace):
+    from .observation import Guard
+    manifest = _manifest(plan['manifest_ref'], workspace)
+    guard = Guard(read_json(verify_ref(plan['provider_ref'], workspace)))
+    for item in manifest['items'].values():
+        for providers in item['providers'].values():
+            for provider in providers.values():
+                verify_provider(provider, workspace)
+                guard.allowed.update([provider['entrypoint']['sha256'],
+                                      *(ref['sha256'] for ref in provider.get('dependency_modules', {}).values())])
+    if plan.get('qualification'):
+        verify_provider(plan['qualification'], workspace)
+        guard.allowed.add(plan['qualification']['entrypoint']['sha256'])
+    return guard
+
+
+def prepare_base(request):
+    """Resolve the true Base by full economic identity and exact cohort, with no old code."""
+    manifest = _manifest(request['config']['manifest_ref'], request['workspace'])
+    require(manifest['lane'] == request['lane'], 'Base manifest belongs to another lane')
+    names = [name for name, window in manifest['windows'].items() if window == request['window']]
+    items = [item for item in manifest['items'].values()
+             if candidate_identity(item['definition']) == candidate_identity(request['experiment'])]
+    require(len(names) == len(items) == 1, 'Base requires one exact definition and cohort')
+    provider = items[0]['providers'][names[0]][manifest['target']]
+    mandate = deepcopy(request['mandate'])
+    mandate['benchmarks'][mandate['target']] = provider
+    return prepare(provider, {**request, 'mandate': mandate}, request['workspace'], role=manifest['target'])
+
+
+class Binding:
+    def __init__(self, ledger, plan, manifest, mandate):
+        self.ledger, self.plan, self.manifest, self.mandate = ledger, plan, manifest, mandate
+
+    def verify(self):
+        from .release import verify_release, runtime_paths
+        return verify_release(self.plan['source_release'], self.ledger.workspace,
+                              required_paths=runtime_paths(self.ledger.workspace),
+                              entry_file=getattr(sys.modules.get('__main__'), '__file__', ''))
+
+    def check_registered(self, key, spec):
+        original = read_json(verify_ref(spec['plan_ref'], self.ledger.workspace))
+        item, cohort = key
+        row = self.manifest['items'][item]
+        require(original['experiments'] == [row['definition']], 'registered definition differs')
+        require(original.get('evaluation_spec') == row['evaluation_spec'] and
+                original['evaluation_inputs']['providers'] ==
+                {role: canonical_hash(p) for role, p in row['providers'][cohort].items()},
+                'registered provider or evaluator differs')
+        require(original['delivery_contract']['base_provider'] ==
+                read_json(verify_ref(self.plan['provider_ref'], self.ledger.workspace)), 'registered true Base differs')
+
+    def completed(self, spec):
+        from .workflow import _completed
+        return _completed(spec, self.ledger.workspace)
+
+    reference = staticmethod(reference)
+
+    def classification(self, key, spec):
+        row = self.manifest['items'][key[0]]
+        return read_json(verify_ref(row['feasibility_ref'], self.ledger.workspace))['classification']
+
+    def root(self, key, spec):
+        return Path(spec['plan_ref']['path']).parent.parent if spec else Path(self.plan['output_root'])/key[0]/key[1]
+
+    def request(self, key):
+        item, cohort = key
+        row = self.manifest['items'][item]
+        providers = row['providers'][cohort]
+        mandate = deepcopy(self.mandate)
+        mandate['benchmarks'] = {role: providers[role] for role in mandate['benchmarks']}
+        request = {'lane': self.manifest['lane'], 'window': self.manifest['windows'][cohort],
+                   'execution': mandate['execution'], 'constraints': mandate['constraints'], 'mandate': mandate,
+                   'runtime': runtime_identity(), 'experiment': row['definition'], 'implementation_checks': True,
+                   'require_dependency_modules': True}
+        return providers, request
+
+    def unit(self, key):
+        providers, request = self.request(key)
+        return {'providers': providers, 'request': request}, {
+            role: (provider, request, str(self.ledger.workspace), role) for role, provider in providers.items()}
+
+    def options(self, key, spec):
+        options = {'_ledger': self.ledger, 'account_cache': self.plan['account_cache'],
+                   'comparison_protocol': 'descriptive_comparison_v1'}
+        if spec:
+            recovery = read_json(verify_ref(spec['plan_ref'], self.ledger.workspace)).get('execution_recovery_ref')
+            if recovery:
+                options['execution_recovery_ref'] = recovery
+        return options
+
+    def prepare(self, key, store):
+        from quant_research.continuity.provider_campaign import ProviderCampaign
+        providers, request = self.request(key)
+        row = self.manifest['items'][key[0]]
+        card = read_json(verify_ref(row['feasibility_ref'], self.ledger.workspace))
+        store.freeze('feasibility.json', card)
+        return ProviderCampaign(providers, request, self.ledger.workspace,
+                                evaluation_spec=row['evaluation_spec'], trial_kind='exploration'), card
+
+    def gate_count(self, key):
+        providers, request = self.request(key)
+        rule = self.manifest['items'][key[0]]['evaluation_spec']['gate']
+        targets = {}
+        for role in rule['pair']:
+            row = prepare(providers[role], request, self.ledger.workspace, role=role)
+            targets[role] = (row['targets'], row['details'])
+        count, _, _ = CAMPAIGN_GATES[rule['rule']]
+        return {'window': request['window'], 'count': count(targets, targets['candidate'][1]['decisions'], rule)}
+
+    def receipt_root(self, item):
+        return Path(self.plan['output_root'])/item/'gate'
+
+
+def run(ledger, *, plan_ref, item_ids=None, dry_run=False):
+    from . import workflow
+    from .observation import Guard, observe_process
+    from quant_research.continuity import cohort_batch, session
+    from quant_research.runner import AccountWorkers, run_campaign
+    from quant_research.adapters import placement
+    placed = placement.apply()
+    plan = read_json(verify_ref(plan_ref, ledger.workspace))
+    manifest = _manifest(plan['manifest_ref'], ledger.workspace)
+    body = workflow.task(ledger, plan['run_id'])
+    workflow._research_paths(ledger, body, [plan['output_root'], plan['account_cache']])
+    _, windows = workflow.period_windows(body, ledger.workspace)
+    require(plan['period_plan_ref'] == body['period_plan_ref'] and manifest['windows'] == windows,
+            'role batch period matrix changed')
+    selected = item_ids or plan['item_ids']
+    require(selected and len(set(selected)) == len(selected) and set(selected) <= set(manifest['items']),
+            'unknown or repeated batch selection')
+    state = ledger.status()['state']
+    mandate = ledger.mandate(state)
+    require(manifest['lane'] == body['lane'] == mandate['lane'], 'role batch belongs to another lane')
+    research_evidence_contract(manifest['items'], windows, mandate)
+    binding = Binding(ledger, plan, manifest, mandate)
+    matrix = workflow.comparisons(body, windows, selected)
+    pending, registered = cohort_batch.settle(ledger, body, matrix, binding, dry_run=dry_run)
+    if not pending:
+        return {'run_id': body['run_id'], 'status': 'completed', 'dispatched_cohorts': 0,
+                'registered_cohorts': registered}
+    require(body['status'] == 'active', 'closed task has incomplete batch')
+    ledger._preflight(state)
+    base = read_json(verify_ref(plan['provider_ref'], ledger.workspace))
+    require(mandate['benchmarks'][mandate['target']] == base, 'batch differs from admitted true Base')
+    binding.verify()
+    guard = execution_guard(plan, ledger.workspace)
+    guard.install()
+    if dry_run:
+        for key in pending:
+            binding.prepare(key, RunStore(Path(plan['output_root'])/'preflight'/key[0]/key[1]))
+        worker_pid = None
+        if manifest['scope']['concurrency'] == 2:
+            _, worker_spec = binding.unit(pending[0])
+            with AccountWorkers(2, worker_spec) as workers:
+                probe = workers.start_probe({'role': 'candidate'})
+                if probe is not None:
+                    measured = probe.result()
+                    require('error' not in measured, 'worker public preparation failed', observation=measured)
+                    worker_pid = measured['pid']
+        return {'run_id': body['run_id'], 'status': 'dry_run_ready', 'pending_cohorts': pending,
+                'worker_ready_pid': worker_pid, 'placement': placed, 'accounts_computed': 0, 'central_writes': 0}
+    receipts = {}
+    for item in selected:
+        rule = manifest['items'][item]['evaluation_spec']['gate']
+        if rule.get('level') == 'pooled':
+            receipts.update(cohort_batch.pooled_receipts([(item, c) for c in windows], binding, rule))
+    with session.session_scope(ledger):
+        measured = cohort_batch.dispatch(pending, matrix, binding,
+            processes=manifest['scope']['concurrency'],
+            observe=lambda: observe_process(output=Path(plan['output_root'])/'observations'/(uuid.uuid4().hex+'.json')),
+            budget_bytes=manifest['scope']['process_tree_rss_bytes'], workers=AccountWorkers,
+            campaign=run_campaign, receipts=receipts, reuse_worker=manifest.get('reuse_account_worker', False))
+    return {'run_id': body['run_id'], 'status': 'completed' if all(r['receipt']['pooled']['passed'] for r in receipts.values())
+            else 'insufficient_evidence', 'gate_decisions': cohort_batch.receipt_decisions(receipts),
+            'measurement': measured, 'placement': placed, 'old_tools_executions': len(guard.rejected)}
+
+
+def representative_template(ledger, *, run_id, plan_ref, reference_run_id, destination, output,
+                            reason, authorization_ref, cohort='continuous', cost=1., delay=1):
+    """Use the existing representative/revise flow for the batch's actual Base."""
+    from . import workflow
+    plan = read_json(verify_ref(plan_ref, ledger.workspace))
+    require(plan['run_id'] == run_id, 'batch plan belongs to another task')
+    body = workflow.task(ledger, run_id)
+    require(body['status'] == 'active', 'representative inputs need an active task')
+    workflow._research_paths(ledger, body, [destination, output])
+    root = Path(destination)
+    require(not root.exists(), 'representative input directory already exists')
+    manifest = _manifest(plan['manifest_ref'], ledger.workspace)
+    require(cohort in manifest['windows'], 'unknown representative cohort')
+    mandate = deepcopy(ledger.mandate(ledger.status()['state']))
+    mandate['benchmarks'][mandate['target']] = read_json(verify_ref(plan['provider_ref'], ledger.workspace))
+    if plan.get('qualification'):
+        mandate['qualification'] = plan['qualification']
+    mandate.setdefault('efficiency_policy', {}).update(execution_mode=SCHEMA, require_provider_pool=False)
+    # A representative is one actual Base account. The manifest still binds every candidate/cohort.
+    binding = Binding(ledger, plan, manifest, mandate)
+    _, request = binding.request((plan['item_ids'][0], cohort))
+    request['mandate'] = mandate
+    provider = mandate['benchmarks'][mandate['target']]
+    prepared = prepare(provider, request, ledger.workspace, role=mandate['target'])
+    from quant_research.continuity.execution import execution_sources
+    market = execution_sources(prepared['adapter'])
+    previous = workflow.task(ledger, reference_run_id)
+    receipt = read_json(verify_ref(previous['validation_ref'], ledger.workspace))
+    matches = [a for a in receipt.get('account_refs', []) if
+        a['identity'].get('account_window') == request['window'] and
+        a['identity']['initial_cash'] == mandate['execution']['initial_cash'] and
+        all(a['identity'].get('execution_sources', a['identity']['sources']).get(k) == v
+            for k, v in market.items())]
+    require(len(matches) == 1, 'reference task lacks one exact Base source/calendar/capital account')
+    account, store = matches[0], RunStore(root)
+    store.freeze('candidate-mandate.json', mandate)
+    store.freeze('base-request.json', request)
+    store.freeze('representative-input.json', {'plan_ref': plan_ref, 'request_ref': reference(root/'base-request.json'),
+        'output': str(output), 'reference_root': account['root'],
+        'reference_account': {k: v for k, v in account.items() if k != 'root'}, 'cost': cost, 'delay': delay})
+    store.freeze('revise-input.json', {'mandate': mandate, 'reason': reason, 'authorization_ref': authorization_ref})
+    return {'representative_input': str(root/'representative-input.json'), 'revise_input': str(root/'revise-input.json'),
+            'reference_account': account['account_id'], 'reference_validation_ref': previous['validation_ref']}

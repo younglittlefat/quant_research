@@ -1,4 +1,4 @@
-"""FSTA research metrics from registered, saved native accounts."""
+"""Research facts recomputed from registered, saved native accounts."""
 from pathlib import Path
 
 import numpy as np
@@ -73,6 +73,9 @@ def review_facts(metrics, *, ranked=3):
     Original units and names are kept; this adds no metric or threshold. Period
     rows are overlapping descriptive windows. Missing parts stay None.
     """
+    if metrics.get('evaluator') in ('aer_descriptive_v1', 'fire_household_v1', 'benchmark_trial_v1'):
+        # These evaluators already return the lane's own economic units and names.
+        return {k: v for k, v in metrics.items() if k not in ('result_ref', 'comparison_id')}
     normal = metrics.get('normal', {})
     candidate = _at(metrics, 'accounts', 'candidate') or {}
     control = _at(metrics, 'accounts', 'control') or {}
@@ -179,6 +182,9 @@ def collect_comparison(spec, period, workspace, *, cohort):
     """Resolve through the registered comparison, including reviewed recovery paths."""
     result_path = Path(spec['result_path'])
     result = read_json(result_path)
+    plan = read_json(verify_ref(spec['plan_ref'], workspace))
+    if plan.get('evaluation_spec', {}).get('evaluator') in ('aer_descriptive_v1', 'fire_household_v1'):
+        return collect_provider_comparison(spec, result, plan, workspace)
     if 'judgment' in result:
         return collect_benchmark(spec, result, workspace)  # the benchmark_trial_v1 evaluator (skeleton 3b-3)
     refs = final_result(spec, workspace, result=result)
@@ -253,3 +259,107 @@ def collect_comparison(spec, period, workspace, *, cohort):
                 'status': 'unavailable', 'annual_return_gap': None,
                 'reason': 'No original2017-2019 book in this frozen2020+cohort; never replace missing history by zero.'}
     return data
+
+
+def saved_books(spec, workspace, *, result=None):
+    """Verify every role and all its tables before exposing evidence to a collector."""
+    refs = final_result(spec, workspace, result=result)
+    require(set(refs) == set(spec['accounts']), 'saved result role inventory differs')
+    cache = RunStore(Path(spec['account_root']))
+    books = {}
+    for role, ref in refs.items():
+        require(ref['account_id'] == spec['accounts'][role]['account_id'] and
+                ref['identity'] == spec['accounts'][role]['identity'], 'saved account identity differs')
+        books[role], manifest = cache.load_account(ref['account_id'], ref['identity'], required=True)
+        require(file_hash(cache.root/'accounts'/ref['account_id']/'manifest.json') == ref['manifest_sha256'] and
+                manifest['audit']['status'] == 'passed', 'saved account manifest or audit differs')
+    return refs, books
+
+
+def collect_provider_comparison(spec, result, plan, workspace):
+    """Re-run the declared pure evaluator on verified books; never replay an account."""
+    from quant_research.adapters.storage import json_value
+    from quant_research.continuity.provider_campaign import ProviderCampaign
+    from quant_research.core.evaluation import CAMPAIGN_EVALUATORS
+
+    refs, books = saved_books(spec, workspace, result=result)
+    frozen = read_json(Path(spec['plan_ref']['path']).parent.parent/'request.json')
+    adapter = ProviderCampaign(frozen['providers'], frozen['request'], workspace,
+        evaluation_spec=plan['evaluation_spec'], trial_kind=plan['evaluation_inputs']['trial_kind'])
+    require(json_value(adapter.evaluation_identity) == plan['evaluation_inputs'],
+            'collection providers differ from the registered evaluation inputs')
+    actual = CAMPAIGN_EVALUATORS[plan['evaluation_spec']['evaluator']]({
+        'accounts': {role: books[role] for role in result['accounts']},
+        'interventions': result['interventions'], 'comparison_protocol': plan.get('comparison_protocol'),
+        'implementation_check': adapter.prepared['candidate']['details'].get('_implementation_check', {}),
+        'stateful': False, 'fire': adapter.is_fire,
+        'base_daily': {role: books[role] for role in result['base_accounts']},
+        'context': adapter.evaluation_context(refs, spec['account_root'])})
+    require(all(json_value(value) == result.get(key) for key, value in actual.items()),
+            'saved lane evaluation differs from verified accounts and frozen request')
+    return {'window': spec['window'], 'sessions': len(spec['sessions']),
+            'comparison_id': spec['comparison_id'], 'result_ref': reference(spec['result_path']),
+            'evaluator': plan['evaluation_spec']['evaluator'], 'interventions': result['interventions'],
+            'evidence_gate': result.get('evidence_gate'), **json_value(actual)}
+
+
+def collect_annual_evidence(rows, workspace):
+    """The frozen annual rule judges verified books, alongside the descriptive cohort facts."""
+    from quant_research.core.cohort_evaluation import annual_benchmark_v1
+    from quant_research.core.evaluation import session_returns
+    from quant_research.core.experiment import canonical_hash
+    output = {}
+    for (item, cohort), spec in rows.items():
+        plan = read_json(verify_ref(spec['plan_ref'], workspace))
+        config = plan.get('delivery_contract', {}).get('base_provider', {}).get('config', {})
+        if 'manifest_ref' not in config:
+            continue
+        manifest = read_json(verify_ref(config['manifest_ref'], workspace))
+        rule = manifest['items'][item].get('pooled_evaluation')
+        if not rule:
+            continue
+        group = output.setdefault(item, {'rule': rule, 'cohorts': {}, 'qualifications': {},
+                                       'mandate': None, 'variants': None, 'roles': None,
+                                       'normal_books': {}, 'audits': {}, 'initial_cash': None})
+        require(group['rule'] == rule, 'annual evaluation changed across cohorts')
+        frozen = read_json(Path(spec['plan_ref']['path']).parent.parent/'request.json')
+        mandate = frozen['request']['mandate']
+        require(canonical_hash(mandate) == plan['evaluation_inputs']['mandate_sha256'] and
+                frozen['request']['experiment'] in plan['experiments'] and
+                frozen['request']['window'] == spec['window'] and
+                {role: canonical_hash(provider) for role, provider in frozen['providers'].items()} ==
+                plan['evaluation_inputs']['providers'], 'annual request differs from its registered evaluation identity')
+        # Provider refs vary by cohort; financial policy must not.
+        policy = {k: mandate[k] for k in ('statistics', 'criteria')}
+        require(group['mandate'] is None or group['mandate'] == policy,
+                'annual financial policy changed across cohorts')
+        group['mandate'] = policy
+        capital = frozen['request']['execution']['initial_cash']
+        require(group['initial_cash'] is None or group['initial_cash'] == capital, 'annual capital changed')
+        group['initial_cash'] = capital
+        for key in ('variants', 'roles'):
+            value = plan['evaluation_inputs'][key]
+            require(group[key] is None or group[key] == value, 'annual role/scenario matrix changed')
+            group[key] = value
+        result = read_json(spec['result_path'])
+        refs, books = saved_books(spec, workspace, result=result)
+        sessions = pd.DatetimeIndex(spec['sessions'])
+        group['cohorts'][cohort] = {role: session_returns(book['daily_equity'], sessions)
+                                    for role, book in books.items()}
+        group['qualifications'][cohort] = result['qualification']
+        group['normal_books'][cohort] = {role: book for role, book in books.items()
+                                         if role.endswith(':normal') and not role.startswith('base:')}
+        group['audits'][cohort] = {role: ref['audit'] for role, ref in refs.items()}
+    from .trend_qualification import qualify_annual
+    results = {}
+    for item, row in output.items():
+        results[item] = annual_benchmark_v1(row['cohorts'], annual_names=row['rule']['annual_cohorts'],
+            continuous_name=row['rule']['continuous_cohort'], mandate=row['mandate'], variants=row['variants'],
+            roles=row['roles'], qualifications=row['qualifications'],
+            qualify=lambda comparisons: qualify_annual(
+                {name: row['normal_books'][name] for name in
+                 (*row['rule']['annual_cohorts'], row['rule']['continuous_cohort'])}, mandate=row['mandate'],
+                comparisons=comparisons, audits_by_cohort={name: row['audits'][name] for name in
+                    (*row['rule']['annual_cohorts'], row['rule']['continuous_cohort'])}, initial_cash=row['initial_cash'],
+                continuous_name=row['rule']['continuous_cohort']))
+    return results
