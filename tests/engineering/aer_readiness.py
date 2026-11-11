@@ -82,7 +82,7 @@ def inputs(store, plan, bundle, row):
 
 
 def replay_saved(campaign, *, row, plan, original_tables, original_identities, original_result,
-                 original_audits, original_config, original_metrics, original_comparisons, output):
+                 original_audits, original_config, original_metrics, original_comparisons, output, account_cache=None):
     """Replay a fixed original-role manifest, comparing every original ledger column exactly.
 
     The current account identity binds the current runtime. The old account's item_id
@@ -91,7 +91,7 @@ def replay_saved(campaign, *, row, plan, original_tables, original_identities, o
     """
     from quant_research.adapters import placement
     from quant_research.adapters.storage import RunStore
-    from quant_research.runner import computation_identity, run_campaign
+    from quant_research.runner import account_identity, computation_identity, run_campaign
     from quant_research_signal_runtime.observation import observe_process
     assert row['item_id'] == 'AER254-06' and len(row['accounts']) == 21
     assert len(campaign.account_jobs) == 21 and len(campaign.evaluation_sessions) == 609
@@ -104,9 +104,16 @@ def replay_saved(campaign, *, row, plan, original_tables, original_identities, o
         'scope': 'Original full609-session window, independently empty-started roles and original three execution scenarios.',
         'item_id_mapping': {}, 'identity_migration': {}, 'table_checks': {}, 'placement': placed}
     try:
+        if account_cache is not None:
+            shared = RunStore(account_cache)
+            for _, role, cost, delay, withdrawal in campaign.account_jobs:
+                source = campaign.prepared[role]
+                identity = account_identity(source['adapter'], source['targets'], source['details'],
+                    cost=cost, delay=delay, withdrawal=withdrawal)
+                shared.load_account(canonical_hash(identity), identity, required=True)
         with observe_process(output=output/'replay-observation.json') as observation:
             results = run_campaign(campaign, root, engineering_fixture=True,
-                comparison_protocol=plan['comparison_protocol'], account_processes=2)
+                comparison_protocol=plan['comparison_protocol'], account_processes=2, account_cache=account_cache)
         assert len(results) == 1
         result = results[0]
         assert not observation['observation_errors'], 'native replay resource observation failed'
@@ -122,12 +129,14 @@ def replay_saved(campaign, *, row, plan, original_tables, original_identities, o
             role, variant = path.rsplit(':', 1)
             current_path = role_names[role]+':'+variant
             ref = result['accounts'][current_path]
-            assert not ref['reused'], 'golden replay must use a fresh native account root'
+            assert ref['reused'] == (account_cache is not None), 'native account reuse differs from the requested scope'
             current, manifest = cache.load_account(ref['account_id'], ref['identity'], required=True)
             assert canonical_hash(original_identities[path]) == saved['account_id']
             assert canonical_hash(ref['identity']) == ref['account_id']
             for field in exact_fields:
-                assert canonical_hash(json_value(ref['identity'][field])) == canonical_hash(original_identities[path][field]), field
+                assert (field in ref['identity']) == (field in original_identities[path]), field+' presence'
+                if field in ref['identity']:
+                    assert canonical_hash(json_value(ref['identity'][field])) == canonical_hash(original_identities[path][field]), field
             expected_code = computation_identity(campaign.role_adapters[role_names[role]])
             assert ref['identity']['computation_files'] == expected_code
             old_refs = {key: original_config[key] for key in ('decisions_ref', 'batch_result_ref', 'calendar_ref')}
@@ -189,6 +198,9 @@ def replay_saved(campaign, *, row, plan, original_tables, original_identities, o
     finally:
         receipt['elapsed_seconds'] = time.perf_counter()-started
         receipt['completed_account_paths'] = list(result['accounts']) if result is not None else []
+        receipt['account_cache'] = str(account_cache) if account_cache is not None else None
+        receipt['new_accounts'] = sum(not ref['reused'] for ref in result['accounts'].values()) if result is not None else None
+        receipt['reused_accounts'] = sum(ref['reused'] for ref in result['accounts'].values()) if result is not None else None
         write_json(output/'replay-comparison.json', receipt)
     return receipt
 
@@ -375,9 +387,11 @@ def check(args):
                     replay = replay_saved(campaign, row=row, plan=plan, original_tables=tables,
                         original_identities=identity_rows, original_result=saved_result, original_audits=audit_rows,
                         original_config=plan['candidate']['config'], output=out/item,
+                        account_cache=args.account_cache,
                         original_metrics=json.loads(store.resolve(bundle['files']['development-metrics.json']['sha256']).read_bytes()),
                         original_comparisons=json.loads(store.resolve(bundle['files']['comparisons.json']['sha256']).read_bytes()))
-                    receipt['account_replays'] = len(replay['completed_account_paths'])
+                    receipt['account_replays'] = replay['new_accounts']
+                    receipt['reused_accounts'] = replay['reused_accounts']
                 receipt['checks'][item] = {'role_paths_exact': len(row['accounts']), 'signal_roles': len(specs),
                     'target_activity': 'exact', 'four_power_gates': 'exact', 'participation_and_group': 'exact',
                     'financial_review': 'exact', 'public_evaluator': 'exact', 'public_frozen_provider': bool(providers)}
@@ -400,6 +414,9 @@ if __name__ == '__main__':
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--providers', action='store_true')
     parser.add_argument('--replay-saved-item', choices=('AER254-06',))
+    parser.add_argument('--account-cache', type=Path)
     args = parser.parse_args()
+    if args.account_cache and not args.replay_saved_item:
+        parser.error('--account-cache requires --replay-saved-item')
     args.providers = args.providers or bool(args.replay_saved_item)
     check(args)
