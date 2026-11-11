@@ -1414,6 +1414,76 @@ def public_campaign_golden(trial, cohort, campaign_root, result, golden):
             'golden_ref': trend_provider.reference(Path(golden)/'golden.json')}
 
 
+def public_offline_references(request, providers, qualification, output):
+    """Check the complete declared call and frozen packet graph before denying CAS access."""
+    references = {}
+
+    def walk(value, origin):
+        if isinstance(value, dict):
+            if {'path', 'sha256'} <= set(value):
+                key = (value['path'], value['sha256'])
+                row = references.setdefault(key, {'reference': value, 'origins': []})
+                row['origins'].append(origin)
+            else:
+                for key, item in value.items():
+                    walk(item, origin+'/'+key)
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                walk(item, origin+'/'+str(index))
+    walk({'request': request, 'providers': providers, 'qualification': qualification}, 'call')
+    packets = {provider['config']['packet_ref']['path']: provider['config']['packet_ref']
+               for provider in providers.values()}
+    for name, ref in packets.items():
+        walk(read_json(verify_ref(ref, REPO)), 'packet/'+name)
+    rows = []
+    for row in references.values():
+        ref = row['reference']
+        requested = REPO/ref['path']
+        row['offline_readable'] = requested.is_file()
+        try:
+            actual = verify_ref(ref, REPO)
+            size = actual.stat().st_size
+            require(ref.get('bytes', size) == size, 'offline reference bytes differ')
+            require(actual.resolve() == requested.resolve(), 'offline reference still needs CAS fallback')
+            row.update(actual_path=str(actual), bytes=size, sha256=ref['sha256'])
+        except Exception as error:
+            row.update(offline_readable=False, error=str(error))
+        rows.append(row)
+    inventory = {'schema': 'trend_public_offline_references_v1', 'references': rows,
+                 'complete': all(row['offline_readable'] for row in rows),
+                 'missing': [row for row in rows if not row['offline_readable']]}
+    write_json(output, inventory)
+    require(inventory['complete'], 'public campaign has unresolved offline references',
+            inventory=str(output), missing=len(inventory['missing']))
+    return inventory
+
+
+def public_request_locations(request, original_ref, output):
+    """Locate archived request evidence while retaining executable and economic declarations."""
+    locations = {}
+
+    def locate(value, origin):
+        if isinstance(value, dict):
+            if {'path', 'sha256'} <= set(value):
+                key = (value['path'], value['sha256'])
+                row = locations.setdefault(key, {'original_reference': value, 'origins': []})
+                if 'located_reference' not in row:
+                    row['located_reference'] = _reference(value)
+                row['origins'].append(origin)
+                return row['located_reference']
+            return {key: locate(item, origin+'/'+key) for key, item in value.items()}
+        if isinstance(value, list):
+            return [locate(item, origin+'/'+str(index)) for index, item in enumerate(value)]
+        return value
+    request = copy.deepcopy(request)
+    request['data_refs'] = locate(request.get('data_refs', []), 'request/data_refs')
+    trial = request['trial']
+    for key in set(trial)-{'candidate', 'controls', 'experiment'}:
+        trial[key] = locate(trial[key], 'request/trial/'+key)
+    write_json(output, {'original_request_ref': original_ref, 'locations': list(locations.values())})
+    return request
+
+
 def public_campaign(output, golden, processes):
     """One real public cohort through native campaign registration, delivery and checkpoint recovery.
 
@@ -1460,7 +1530,9 @@ def public_campaign(output, golden, processes):
     qualification_ref = trend_provider.reference(entry)
     qualification = {'entrypoint': qualification_ref, 'function': 'qualify', 'config': {}, 'dependency_mode': 'frozen',
                      'dependency_modules': {trend_qualification.__name__: qualification_ref}, 'dependencies': [qualification_ref]}
-    request = read_json(output/'declaration/original-request-template.json')
+    original_request = output/'declaration/original-request-template.json'
+    request = public_request_locations(read_json(original_request), trend_provider.reference(original_request),
+                                       output/'request-reference-locations.json')
     mandate = copy.deepcopy(request['mandate'])
     original_policy = {key: copy.deepcopy(mandate[key]) for key in ('execution', 'statistics', 'criteria')}
     mandate.update(purpose='engineering_fixture', benchmarks={'deployed': providers['deployed']}, qualification=qualification)
@@ -1477,6 +1549,7 @@ def public_campaign(output, golden, processes):
     request['trial']['controls'] = {role.removeprefix('control:'): provider for role, provider in providers.items()
                                   if role.startswith('control:')}
     write_json(output/'request.json', {'providers': providers, 'request': request})
+    inventory = public_offline_references(request, providers, qualification, output/'offline-references.json')
     workspace = output/'workspace'
     workspace.mkdir()
     ledger = ResearchLedger(output/'engineering.sqlite', workspace=workspace)
@@ -1552,6 +1625,7 @@ def public_campaign(output, golden, processes):
         'resume_account_processes': 1,
         'resume_seconds': time.perf_counter()-resumed_at, 'old_tools_executions': len(guard.rejected),
         'source_release': release, 'placement': placed, 'measurement': measured,
+        'offline_reference_inventory': {'references': len(inventory['references']), 'complete': inventory['complete']},
         'wall_seconds': time.perf_counter()-started, 'formal_eight_cohort_admission': False,
         'result_ref': trend_provider.reference(registered['result_path'])}
     write_json(output/'public-campaign.json', summary)
