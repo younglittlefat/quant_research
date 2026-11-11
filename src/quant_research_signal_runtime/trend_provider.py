@@ -483,13 +483,14 @@ def prepare(request):
     require(role == 'base' or role in frozen['roles'], 'role absent from the frozen trend provider')
     require(request.get('experiment') is not None or request.get('mandate', {}).get('purpose') != 'research',
             'formal trend preparation requires its frozen economic definition')
+    frozen_definition = frozen['roles']['candidate']['definition']
     if request.get('experiment') is not None:
-        require(canonical_hash(request['experiment']) == canonical_hash(frozen['roles']['candidate']['definition']),
+        require(Experiment(**request['experiment']).design_hash == Experiment(**frozen_definition).design_hash,
                 'request economic definition differs from the frozen trend candidate')
     if role == 'base' and packet.get('deployed_base'):
         require(request.get('item') is None and request.get('cohort') is None,
                 'Source85 benchmark request cannot select a candidate callback')
-        policy = trend_base.resolve(packet['deployed_base'], request['experiment'], request['window'], request['workspace'])
+        policy = trend_base.resolve(packet['deployed_base'], frozen_definition, request['window'], request['workspace'])
         require(policy == frozen['base_policy'], 'deployed Base route differs from its frozen trial and cohort')
         result = trend_base.prepare(policy, packet['scope'], request['workspace'], account_type=SignalTrend)
         elapsed = time.perf_counter()-started

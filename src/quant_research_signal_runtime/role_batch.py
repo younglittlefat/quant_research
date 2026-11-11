@@ -16,7 +16,7 @@ from quant_research.adapters.storage import RunStore, read_json, file_hash
 from quant_research.continuity.contracts import require, verify_ref, runtime_identity, verify_provider
 from quant_research.continuity.delivery import candidate_identity
 from quant_research.continuity.execution import prepare
-from quant_research.core.experiment import canonical_hash
+from quant_research.core.experiment import Experiment, canonical_hash
 from quant_research.core.evaluation import campaign_spec, CAMPAIGN_GATES, TARGET_DIFFERENCE_GATE
 from quant_research_signal_runtime.provider import reference
 
@@ -170,7 +170,8 @@ def prepare_base(request):
     require(manifest['lane'] == request['lane'], 'Base manifest belongs to another lane')
     names = [name for name, window in manifest['windows'].items() if window == request['window']]
     items = [item for item in manifest['items'].values()
-             if candidate_identity(item['definition']) == candidate_identity(request['experiment'])]
+             if candidate_identity(Experiment(**item['definition']).to_dict()) ==
+                candidate_identity(Experiment(**request['experiment']).to_dict())]
     require(len(names) == len(items) == 1, 'Base requires one exact definition and cohort')
     provider = items[0]['providers'][names[0]][manifest['target']]
     mandate = deepcopy(request['mandate'])
@@ -192,7 +193,8 @@ class Binding:
         original = read_json(verify_ref(spec['plan_ref'], self.ledger.workspace))
         item, cohort = key
         row = self.manifest['items'][item]
-        require(original['experiments'] == [row['definition']], 'registered definition differs')
+        require([Experiment(**value).to_dict() for value in original['experiments']] ==
+                [Experiment(**row['definition']).to_dict()], 'registered definition differs')
         require(original.get('evaluation_spec') == row['evaluation_spec'] and
                 original['evaluation_inputs']['providers'] ==
                 {role: canonical_hash(p) for role, p in row['providers'][cohort].items()},
@@ -221,7 +223,8 @@ class Binding:
         mandate['benchmarks'] = {role: providers[role] for role in mandate['benchmarks']}
         request = {'lane': self.manifest['lane'], 'window': self.manifest['windows'][cohort],
                    'execution': mandate['execution'], 'constraints': mandate['constraints'], 'mandate': mandate,
-                   'runtime': runtime_identity(), 'experiment': row['definition'], 'implementation_checks': True,
+                   'runtime': runtime_identity(), 'experiment': Experiment(**row['definition']).to_dict(),
+                   'implementation_checks': True,
                    'require_dependency_modules': True}
         return providers, request
 

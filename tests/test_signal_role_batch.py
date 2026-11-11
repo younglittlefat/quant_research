@@ -69,6 +69,10 @@ def role_case(tmp_path, monkeypatch):
         'decision': 'proceed_historical', 'reason': 'Engineering-only deterministic account data',
         'next_step': 'Exercise the common batch lifecycle'})
     definition = native.specs[0].to_dict()
+    # Historical declarations omit these defaults; runner registration expands
+    # them. Base lookup and continuation must preserve the same economic study.
+    for name in ('timezone', 'decision_time', 'execution_time'):
+        definition.pop(name)
     store.freeze('declaration.json', {'schema': role_batch.SCHEMA,
         'output_root': str(tmp_path/'role-output'), 'account_cache': str(tmp_path/'role-cache'),
         'items': {'C0': {'definition': definition, 'provider_module': trend_provider.__name__,

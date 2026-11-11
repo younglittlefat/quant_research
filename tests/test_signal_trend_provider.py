@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 
 from quant_research.adapters.storage import file_hash
-from quant_research.core.experiment import EvidenceError
+from quant_research.core.experiment import EvidenceError, Experiment, canonical_hash
 from quant_research.markets import trend_account
 from quant_research_signal_runtime import adapter, trend_provider
 from quant_research_signals import trend
@@ -304,6 +304,10 @@ def test_deployed_source85_freezes_route_and_reaudits_each_saved_book(admitted, 
     request = {**admitted['request'], 'experiment': DEFINITION, 'config': frozen['base']['config']}
     new = trend_provider.prepare(request)
     assert new['source85_route']['route'] == 'native'
+    explicit_defaults = trend_provider.prepare({**request, 'experiment': Experiment(**DEFINITION).to_dict()})
+    assert explicit_defaults['source85_route'] == new['source85_route']
+    assert new['source85_route']['experiment_sha256'] == canonical_hash(DEFINITION)
+    pd.testing.assert_frame_equal(explicit_defaults['details']['receipt'], new['details']['receipt'], check_exact=True)
     assert new['details']['receipt'].source_qualified.eq(1).all()
     assert 'base_protocol_sha256' in new['details']['receipt']
     for variant, (cost, delay) in trend_provider.VARIANTS.items():
@@ -325,6 +329,28 @@ def test_direct_prepare_refuses_a_different_economic_definition(admitted, role):
                'experiment': {**DEFINITION, 'hypothesis': 'changed after freeze'}}
     with pytest.raises(EvidenceError, match='economic definition differs'):
         trend_provider.prepare(request)
+
+
+@pytest.mark.parametrize('explicit_frozen_defaults', [False, True])
+def test_prepare_normalizes_default_fields_and_refuses_changed_clocks(admitted, explicit_frozen_defaults):
+    from dataclasses import replace
+    explicit = Experiment(**DEFINITION).to_dict()
+    providers = admitted['providers']
+    if explicit_frozen_defaults:
+        specs = {role: replace(spec, definition=explicit) for role, spec in admitted['specs'].items()}
+        providers = trend_provider.freeze({'whole': {'view': admitted['view'], 'specs': specs,
+            'base_accounts': admitted['base']}}, scope=admitted['scope'], destination=admitted['root']/'explicit-defaults',
+            source_refs=[admitted['gate']])['whole']
+    for role in ('candidate', 'base'):
+        request = {**admitted['request'], 'config': providers[role]['config']}
+        omitted = trend_provider.prepare({**request, 'experiment': DEFINITION})
+        declared = trend_provider.prepare({**request, 'experiment': explicit})
+        pd.testing.assert_frame_equal(omitted['targets'], declared['targets'], check_exact=True)
+        pd.testing.assert_frame_equal(omitted['details']['receipt'], declared['details']['receipt'], check_exact=True)
+        assert pd.DatetimeIndex(omitted['details']['decisions']).equals(declared['details']['decisions'])
+        for key, value in (('decision_time', '15:00'), ('execution_time', '10:00'), ('timezone', 'UTC')):
+            with pytest.raises(EvidenceError, match='economic definition differs'):
+                trend_provider.prepare({**request, 'experiment': {**explicit, key: value}})
 
 
 def test_campaign_keeps_role_provenance_and_refuses_changed_execution_quotes(admitted, monkeypatch):

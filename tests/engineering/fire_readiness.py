@@ -149,7 +149,8 @@ def freeze(label):
     request = {'lane': fire_provider.LANE, 'execution': mandate['execution'], 'constraints': mandate['constraints'],
         'window': {'start': '2022-01-04', 'end': '2025-12-31'},
         'require_dependency_modules': True, 'mandate': {**mandate, 'purpose': 'engineering_fixture'},
-        'experiment': definition, 'implementation_checks': True}
+        'experiment': definition, 'implementation_checks': True,
+        'comparison_protocol': plan['comparison_protocol']}
     write_json(BASE/label/'providers.json', providers['original'])
     write_json(BASE/label/'request.json', request)
     return {'provider_roles': list(providers['original']), 'definition': definition['item_id']}
@@ -276,7 +277,10 @@ def accounts(label, *, account_cache=None):
                              'gate': {'rule': 'campaign_gate_v1'}},
             trial_kind='exploration')
         completed = runner.run_campaign(campaign, root, engineering_fixture=True, account_processes=1,
-                                        account_cache=account_cache)
+                                        account_cache=account_cache,
+                                        comparison_protocol=request['comparison_protocol'])
+        account_jobs = list(campaign.account_jobs)
+        del campaign
         result = completed[0]
         discovery = json.loads((BASE/'discovery.json').read_bytes())
         saved = json.loads(Path(discovery['inputs']['result']['path']).read_bytes())
@@ -285,7 +289,7 @@ def accounts(label, *, account_cache=None):
         cache = RunStore(root/'_accounts')
         # The runner's engineering cache is rooted next to the lane directory.
         with store.batch_connections():
-            for name, role, cost, delay, withdrawal in campaign.account_jobs:
+            for name, role, cost, delay, withdrawal in account_jobs:
                 variant = name.removeprefix(role+':')
                 old_name = ('base:candidate' if role == 'deployed' else role.removeprefix('control:'))
                 old_name += '' if variant == 'normal' else '_'+variant
@@ -301,8 +305,13 @@ def accounts(label, *, account_cache=None):
                 assert actual_manifest['audit'] == expected['audit'], (name, 'audit differs from saved oracle')
                 rows.append({'role': name, 'oracle_role': old_name, 'comparison': compared, 'audit': 'exact'})
             for field in ('comparison', 'cost_comparison', 'delay_comparison', 'reverse_comparison',
-                          'inference', 'year_windows', 'qualification', 'base_comparisons', 'household'):
+                          'inference', 'year_windows', 'qualification', 'household'):
                 assert result[field] == saved[field], field
+            base_comparisons = {'base:candidate'+('' if variant == 'normal' else '_'+variant):
+                                result['comparisons']['deployed'][variant] for variant in fire_provider.VARIANTS}
+            assert base_comparisons == saved['base_comparisons']
+            original_metrics = json.loads(Path(discovery['inputs']['metrics']['path']).read_bytes())
+            assert result['native_qualification'] == original_metrics['qualification']
         assert not observation['observation_errors'] and observation['peak_process_tree_rss_bytes'] <= 4*1024**3
     receipt = {'status': 'passed', 'accounts': rows, 'account_count': len(rows),
         'tables_exact': sum(row['comparison']['tables'] for row in rows), 'placement': placement_record,

@@ -247,11 +247,14 @@ def prepare(request):
             request['window'] == {'start': str(sessions[0].date()), 'end': str(sessions[-1].date())},
             'FIRE requires the complete admitted cohort calendar')
     require(len(account.market.calendar)*len(account.market.codes) <= scope['max_rows'], 'FIRE row budget exceeded')
-    view = adapter.read_inputs(frozen['references'], frozen['formats'], frozen['limitations'])
     result = {}
     if role == 'base':
+        for ref in frozen['references'].values():
+            require(verify_ref(ref, request['workspace']).stat().st_size == ref.get('bytes'),
+                    'FIRE signal reference bytes missing or changed')
         targets, details = account.base_targets()
     else:
+        view = adapter.read_inputs(frozen['references'], frozen['formats'], frozen['limitations'])
         spec = specification(frozen['roles'][role])
         bundle = adapter.build_signal_once(spec, view)
         targets, details = adapter.legacy_output(bundle, frozen['signal_roles'][role])
