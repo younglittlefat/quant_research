@@ -256,7 +256,7 @@ def saved_evaluation(label):
     return receipt
 
 
-def accounts(label):
+def accounts(label, *, account_cache=None):
     """Run the shared public campaign and compare every table with the saved oracle."""
     from quant_research.adapters import placement
     placement_record = placement.apply()
@@ -275,7 +275,8 @@ def accounts(label):
             evaluation_spec={'schema': 'campaign_evaluation_spec_v1', 'evaluator': 'fire_household_v1',
                              'gate': {'rule': 'campaign_gate_v1'}},
             trial_kind='exploration')
-        completed = runner.run_campaign(campaign, root, engineering_fixture=True, account_processes=1)
+        completed = runner.run_campaign(campaign, root, engineering_fixture=True, account_processes=1,
+                                        account_cache=account_cache)
         result = completed[0]
         discovery = json.loads((BASE/'discovery.json').read_bytes())
         saved = json.loads(Path(discovery['inputs']['result']['path']).read_bytes())
@@ -305,22 +306,28 @@ def accounts(label):
         assert not observation['observation_errors'] and observation['peak_process_tree_rss_bytes'] <= 4*1024**3
     receipt = {'status': 'passed', 'accounts': rows, 'account_count': len(rows),
         'tables_exact': sum(row['comparison']['tables'] for row in rows), 'placement': placement_record,
+        'account_cache': str(account_cache) if account_cache is not None else None,
+        'reused_accounts': sum(ref['reused'] for ref in result['accounts'].values()),
+        'new_accounts': sum(not ref['reused'] for ref in result['accounts'].values()),
         'observation': observation, 'runtime': runtime_identity(), 'tools_executions': len(guard.rejected),
         'executed_sources': sorted(guard.files),
         'reference_account_replays': 0,
         'source_release': json.loads(Path(providers['candidate']['config']['packet_ref']['path']).read_bytes())['source_release']}
     write_json(BASE/label/'account-validation.json', receipt)
-    return {key: receipt[key] for key in ('status', 'account_count', 'tables_exact', 'observation')}
+    return {key: receipt[key] for key in ('status', 'account_count', 'tables_exact', 'reused_accounts',
+                                         'new_accounts', 'observation')}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['discover', 'materialize', 'freeze', 'signal', 'saved-evaluation', 'accounts'])
     parser.add_argument('--label', default='provider-01')
+    parser.add_argument('--account-cache', type=Path)
     args = parser.parse_args()
     fn = {'discover': discover, 'materialize': materialize,
           'freeze': lambda: freeze(args.label), 'signal': lambda: validate_signal(args.label),
-          'saved-evaluation': lambda: saved_evaluation(args.label), 'accounts': lambda: accounts(args.label)}[args.action]
+          'saved-evaluation': lambda: saved_evaluation(args.label),
+          'accounts': lambda: accounts(args.label, account_cache=args.account_cache)}[args.action]
     try:
         print(json.dumps(fn(), ensure_ascii=False, indent=2, default=str))
     except Exception:
