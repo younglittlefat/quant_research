@@ -450,6 +450,8 @@ def _cohort(packet, config, window):
 
 def load(request):
     """Verify the frozen graph and read the requested cohort's admitted trend view, with no account run."""
+    from quant_research.lanes import stocks, fsta
+    from quant_research.adapters import market_inputs
     from quant_research_signals import aer, native, operators, pit, preparation, trend, equity, fire, sector, holdouts
     packet = _read(request['config']['packet_ref'], request['workspace'])
     require(packet.get('schema') == SCHEMA, 'unknown trend signal provider packet')

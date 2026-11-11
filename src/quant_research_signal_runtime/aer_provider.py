@@ -231,6 +231,8 @@ def _verify_research(packet, request):
 
 
 def prepare(request):
+    from quant_research.lanes import stocks, fsta
+    from quant_research.adapters import market_inputs
     """Ordinary continuity provider entry, with every role on the true Base's account adapter."""
     from quant_research_signals import aer, native, operators, pit, preparation, trend, equity, fire, sector, holdouts
     started = time.perf_counter()

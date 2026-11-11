@@ -210,6 +210,8 @@ def _verify_research(packet, request):
 
 def prepare(request):
     """Prepare one frozen role through continuity's ordinary provider entry."""
+    from quant_research.lanes import stocks, fsta
+    from quant_research.adapters import market_inputs
     from quant_research_signals import aer, equity, fire, holdouts, native, operators, pit, preparation, sector, trend
     started = time.perf_counter()
     config = request['config']
