@@ -146,9 +146,9 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
         base_config = dict(cohort['base_config'])
         snapshot = Snapshot(workspace/base_config['snapshot_root'])
         require(snapshot.identity == base_config['snapshot_identity'], 'AER execution snapshot changed')
-        for name, table in (('quotes', 'etf_quotes'), ('base_quotes', 'base_quotes')):
-            if name in view.references:
-                _quote_subset(view.values[name], snapshot.table(table))
+        for quote_name, table in (('quotes', 'etf_quotes'), ('base_quotes', 'base_quotes')):
+            if quote_name in view.references:
+                _quote_subset(view.values[quote_name], snapshot.table(table))
         refs = [*view.references.values(), *_references(base_config), reference(snapshot.root/'manifest.json')]
         refs.extend(reference(snapshot.root/entry['file']) for entry in snapshot.manifest['entries'].values())
         refs = _unique(refs)
