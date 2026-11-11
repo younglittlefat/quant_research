@@ -5,9 +5,7 @@ changed. The default performs no account replay and never executes historical to
 """
 import argparse
 import json
-import os
 from pathlib import Path
-import subprocess
 import sys
 import time
 import traceback
@@ -16,10 +14,11 @@ import pandas as pd
 
 from quant_research.adapters.central import CentralStore
 from quant_research.adapters.storage import Snapshot, file_hash, json_value, write_json
-from quant_research.continuity.contracts import environment_identity, runtime_identity
-from quant_research.continuity.execution import prepare, variants
+from quant_research.continuity.contracts import runtime_identity
+from quant_research.continuity.execution import variants
 from quant_research.continuity.implementation import prepare_check
 from quant_research.core import aer_evaluation
+from quant_research.core.experiment import canonical_hash
 from quant_research_signal_runtime import adapter, aer_provider
 from quant_research_signals import aer, model, preparation
 
@@ -82,6 +81,118 @@ def inputs(store, plan, bundle, row):
     return config, view
 
 
+def replay_saved(campaign, *, row, plan, original_tables, original_identities, original_result,
+                 original_audits, original_config, original_metrics, original_comparisons, output):
+    """Replay a fixed original-role manifest, comparing every original ledger column exactly.
+
+    The current account identity binds the current runtime. The old account's item_id
+    is mapped explicitly to its corresponding new account_id, and every other table
+    value, dtype, order and missing value remains under the exact comparison.
+    """
+    from quant_research.adapters import placement
+    from quant_research.adapters.storage import RunStore
+    from quant_research.runner import computation_identity, run_campaign
+    from quant_research_signal_runtime.observation import observe_process
+    assert row['item_id'] == 'AER254-06' and len(row['accounts']) == 21
+    assert len(campaign.account_jobs) == 21 and len(campaign.evaluation_sessions) == 609
+    placed = placement.apply()
+    root = output/'native-replay'
+    started = time.perf_counter()
+    result = None
+    receipt = {'status': 'running', 'selected_item': row['item_id'], 'role_paths': len(row['accounts']),
+        'initial_cash': 50000., 'window': plan['window'], 'sessions': len(campaign.evaluation_sessions),
+        'scope': 'Original full609-session window, independently empty-started roles and original three execution scenarios.',
+        'item_id_mapping': {}, 'identity_migration': {}, 'table_checks': {}, 'placement': placed}
+    try:
+        with observe_process(output=output/'replay-observation.json') as observation:
+            results = run_campaign(campaign, root, engineering_fixture=True,
+                comparison_protocol=plan['comparison_protocol'], account_processes=2)
+        assert len(results) == 1
+        result = results[0]
+        assert not observation['observation_errors'], 'native replay resource observation failed'
+        assert observation['peak_process_tree_rss_bytes'] <= 4*2**30, 'native replay exceeded the frozen4GiB budget'
+        cache = RunStore(root/'_accounts')
+        role_names = {role: 'candidate' if role == 'information' else 'deployed' if role == 'deployed' else 'control:'+role
+                      for role in dict.fromkeys(key.rsplit(':', 1)[0] for key in row['accounts'])}
+        expected_paths = {role_names[key.rsplit(':', 1)[0]]+':'+key.rsplit(':', 1)[1] for key in row['accounts']}
+        assert set(result['accounts']) == expected_paths
+        exact_fields = ('cost', 'decision_dates', 'delay', 'engine', 'fire', 'formation_receipt',
+                        'implementation_check', 'initial_cash', 'targets', 'withdrawal')
+        for path, saved in row['accounts'].items():
+            role, variant = path.rsplit(':', 1)
+            current_path = role_names[role]+':'+variant
+            ref = result['accounts'][current_path]
+            assert not ref['reused'], 'golden replay must use a fresh native account root'
+            current, manifest = cache.load_account(ref['account_id'], ref['identity'], required=True)
+            assert canonical_hash(original_identities[path]) == saved['account_id']
+            assert canonical_hash(ref['identity']) == ref['account_id']
+            for field in exact_fields:
+                assert canonical_hash(json_value(ref['identity'][field])) == canonical_hash(original_identities[path][field]), field
+            expected_code = computation_identity(campaign.role_adapters[role_names[role]])
+            assert ref['identity']['computation_files'] == expected_code
+            old_refs = {key: original_config[key] for key in ('decisions_ref', 'batch_result_ref', 'calendar_ref')}
+            packet_path = Path(campaign.providers[role_names[role]]['config']['packet_ref']['path'])
+            packet = json.loads(packet_path.read_bytes())
+            frozen_config = packet['cohorts']['development']['base_config']
+            new_refs = {key: frozen_config[key] for key in old_refs}
+            assert {key: value['sha256'] for key, value in old_refs.items()} == {
+                key: value['sha256'] for key, value in new_refs.items()}
+            assert original_identities[path]['sources']['daily_signal_inputs'] == canonical_hash(old_refs)
+            assert ref['identity']['sources']['daily_signal_inputs'] == canonical_hash(new_refs)
+            assert original_identities[path]['sources']['etf'] == ref['identity']['sources']['etf']
+            receipt['identity_migration'][path] = {'old': original_identities[path], 'new': ref['identity'],
+                'exact_fields': list(exact_fields), 'input_refs_sha256_equivalent': True,
+                'original_source_refs': old_refs, 'current_source_refs': new_refs,
+                'computation_files': 'Original full runtime identity -> current actual engine dependency closure.'}
+            receipt['item_id_mapping'][path] = {'original': saved['account_id'], 'current': ref['account_id']}
+            assert set(current) == set(original_tables[path]) == set(aer_provider.ACCOUNT_TABLES)
+            for table, actual in current.items():
+                expected = original_tables[path][table].copy()
+                if 'item_id' in expected:
+                    assert expected.item_id.eq(saved['account_id']).all()
+                    assert actual.item_id.eq(ref['account_id']).all()
+                    expected['item_id'] = ref['account_id']
+                pd.testing.assert_frame_equal(actual, expected, check_exact=True)
+            assert json_value(ref['audit']) == original_audits[path], 'saved native audit differs at '+path
+            receipt['table_checks'][path] = {'tables': list(aer_provider.ACCOUNT_TABLES), 'exact': True,
+                'audit_exact': True, 'item_id_only_rebound': True}
+        assert result['judgment'] == original_result['status']
+        assert result['full_candidate_replay_allowed'] == original_result['full_candidate_replay_allowed']
+        assert result['descriptive_comparison_complete'] == original_result['descriptive_comparison_complete']
+        for role in ('deployed', 'matched'):
+            assert json_value(result['target_activity'][role_names[role]]) == original_result['target_activity'][role]
+            for variant in ('normal', 'cost'):
+                assert json_value(result['gates'][role_names[role]+':'+variant]) == original_result['gates'][role+':'+variant]
+        for key, expected in original_metrics.items():
+            role, variant = key.rsplit(':', 1)
+            assert json_value(result['development_metrics'][role_names[role]+':'+variant]) == expected
+        for key, expected in original_comparisons.items():
+            role, variant = key.rsplit(':', 1)
+            assert json_value(result['comparisons'][role_names[role]+':'+variant]) == expected
+        old_public_tables = {role_names[key.rsplit(':', 1)[0]]+':'+key.rsplit(':', 1)[1]: tables
+                             for key, tables in original_tables.items()}
+        gate = campaign.evaluation_spec['gate']
+        expected = aer_evaluation.aer_descriptive_v1(old_public_tables, prepared=campaign.prepared,
+            mandate=campaign.request['mandate'], variants=campaign.variants, control=gate['control'],
+            base=gate['base'], comparison_protocol=plan['comparison_protocol'], group_contract=gate['group_contract'],
+            identities={path: ref['identity'] for path, ref in result['accounts'].items()})
+        for field in expected:
+            assert json_value(result[field]) == json_value(expected[field]), 'native evaluator differs at '+field
+        receipt.update(status='passed', exact_role_paths=len(receipt['table_checks']),
+            native_evaluation='exact', observation=observation,
+            identity_scope='Ten financial identity fields exact. Source ref path/bytes metadata and actual code closure migrations recorded in full.',
+            review_identity_scope='Account-summary identity hashes use the independently verified current identities on both original and replayed ledgers.')
+    except Exception:
+        receipt.update(status='failed', failure=traceback.format_exc(),
+                       completed_account_paths=list(result['accounts']) if result is not None else [])
+        raise
+    finally:
+        receipt['elapsed_seconds'] = time.perf_counter()-started
+        receipt['completed_account_paths'] = list(result['accounts']) if result is not None else []
+        write_json(output/'replay-comparison.json', receipt)
+    return receipt
+
+
 def check(args):
     out = Path(args.out).resolve()
     out.relative_to(OUT.resolve())
@@ -99,12 +210,17 @@ def check(args):
     paths = sum(len(row['accounts']) for row in matrix['rows'])
     unique = {account['account_id'] for row in matrix['rows'] for account in row['accounts'].values()}
     assert paths == receipt['saved_role_paths'] and len(unique) == receipt['saved_unique_account_ids']
+    selected = [row for row in matrix['rows'] if not args.replay_saved_item or row['item_id'] == args.replay_saved_item]
+    receipt['selected_manifest'] = {row['item_id']: row['accounts'] for row in selected}
+    receipt['selected_role_paths'] = sum(len(row['accounts']) for row in selected)
+    receipt['selection'] = 'Original 21-path full-window representative' if args.replay_saved_item else 'All original 102 saved paths'
+    write_json(out/'selected-manifest.json', receipt['selected_manifest'])
     mandate = json.loads(store.resolve(MANDATE_SHA).read_bytes())
     request_base = {'workspace': str(ROOT), 'lane': aer_provider.LANE, 'execution': mandate['execution'],
                     'constraints': mandate['constraints']}
     try:
         with store.batch_connections():
-            for row in matrix['rows']:
+            for row in selected:
                 item = row['item_id']
                 bundle = json.loads(store.resolve(row['bundle']['sha256']).read_bytes())
                 plan = json.loads(store.resolve(bundle['files']['registered-plan.json']['sha256']).read_bytes())
@@ -114,7 +230,7 @@ def check(args):
                 function = getattr(aer, kind)
                 params = {'execution_codes': config['execution_codes'], 'window': plan['window']}
                 values = preparation.aer_research_panels(view.values, **params)
-                specs, outputs, identity_rows = {}, {}, {}
+                specs, outputs, identity_rows, audit_rows = {}, {}, {}, {}
                 signal_identity = adapter.specification_identity(view)
                 original_roles = list(dict.fromkeys(key.rsplit(':', 1)[0] for key in row['accounts']))
                 request = {**request_base, 'window': plan['window']}
@@ -188,6 +304,7 @@ def check(args):
                     if role != 'deployed':
                         assert detail['implementation'] == manifest['identity']['implementation_check']['declaration']
                     identity_rows[path] = manifest['identity']
+                    audit_rows[path] = manifest['audit']
                 tables = {path: {name: saved_table(store, bundle, account, name) for name in aer_provider.ACCOUNT_TABLES}
                           for path, account in row['accounts'].items()}
                 activity = {role: aer_evaluation.target_activity(outputs['information']['targets'], outputs[role]['targets'],
@@ -253,6 +370,14 @@ def check(args):
                     assert shared_judgment['judgment'] == judged['judgment']
                     assert json_value(shared_judgment['gates']) == json_value(judged['gates'])
                     assert gate_record['passed'] == all(value['target_interventions_passed'] for value in activity.values())
+                if args.replay_saved_item == item:
+                    receipt['account_replays'] = None
+                    replay = replay_saved(campaign, row=row, plan=plan, original_tables=tables,
+                        original_identities=identity_rows, original_result=saved_result, original_audits=audit_rows,
+                        original_config=plan['candidate']['config'], output=out/item,
+                        original_metrics=json.loads(store.resolve(bundle['files']['development-metrics.json']['sha256']).read_bytes()),
+                        original_comparisons=json.loads(store.resolve(bundle['files']['comparisons.json']['sha256']).read_bytes()))
+                    receipt['account_replays'] = len(replay['completed_account_paths'])
                 receipt['checks'][item] = {'role_paths_exact': len(row['accounts']), 'signal_roles': len(specs),
                     'target_activity': 'exact', 'four_power_gates': 'exact', 'participation_and_group': 'exact',
                     'financial_review': 'exact', 'public_evaluator': 'exact', 'public_frozen_provider': bool(providers)}
@@ -270,190 +395,11 @@ def check(args):
         write_json(out/'receipt.json', receipt)
 
 
-class BenchmarkBatch:
-    """Engineering binding for the public cohort dispatcher on one frozen AER representative."""
-    def __init__(self, manifest, output):
-        self.manifest, self.output = manifest, output
-
-    def verify(self):
-        from quant_research_signal_runtime.release import verify_release
-        verify_release(self.manifest['source_release'], ROOT, required_paths=release_paths(), entry_file=__file__)
-        assert runtime_identity() == self.manifest['runtime'], 'benchmark source changed after freeze'
-        assert environment_identity() == self.manifest['environment'], 'benchmark environment changed after freeze'
-
-    def root(self, key, spec):
-        return self.output/key[1]
-
-    def unit(self, key):
-        row = self.manifest['cohorts'][key[1]]
-        return row, {role: (provider, row['request'], str(ROOT), role) for role, provider in row['providers'].items()}
-
-    def prepare(self, key, store):
-        from quant_research.continuity.provider_campaign import ProviderCampaign
-        row = self.manifest['cohorts'][key[1]]
-        return ProviderCampaign(row['providers'], row['request'], ROOT,
-            evaluation_spec=self.manifest['evaluation_spec'], trial_kind='diagnostic'), None
-
-    def options(self, key, spec):
-        return {'engineering_fixture': True, 'comparison_protocol': 'descriptive_comparison_v1'}
-
-
-def benchmark_freeze(output):
-    """Freeze the same two actual annual empty-start cohorts before either timing arm."""
-    from quant_research_signal_runtime.release import freeze_release
-    source_release = freeze_release(ROOT, release_paths())
-    store = CentralStore()
-    matrix = json.loads((ROOT/'reports'/RUN/'receipts/economic-matrix.json').read_bytes())
-    selected = next(row for row in matrix['rows'] if row['item_id'] == 'AER254-06')
-    bundle = json.loads(store.resolve(selected['bundle']['sha256']).read_bytes())
-    plan = json.loads(store.resolve(bundle['files']['registered-plan.json']['sha256']).read_bytes())
-    mandate = json.loads(store.resolve(MANDATE_SHA).read_bytes())
-    config, view = inputs(store, plan, bundle, selected)
-    base_config = {key: value for key, value in config.items() if key not in
-                   ('kind', 'role', 'risk_returns_ref', 'observed_ref', 'quote_ref', 'shibor_ref')}
-    calendar = json.loads(Path(config['calendar_ref']['path']).read_bytes())['rows']
-    cohorts = {}
-    for year in (2022, 2023):
-        dates = sorted(pd.Timestamp(row['cal_date']) for row in calendar if row['is_open'] and
-                       pd.Timestamp(row['cal_date']).year == year)
-        window = {'start': str(dates[0].date()), 'end': str(dates[-1].date())}
-        roles = ('information', 'matched', 'parent', 'fixed', 'five', 'ten')
-        specifications = {('candidate' if role == 'information' else 'control:'+role): {
-            'definition': plan['experiment'], 'mechanism': 'quant_research_signals.aer.shibor_directional_quadratic_variation',
-            'parameters': {'role': role}, 'roles': [role], 'limitations': list(view.limitations),
-            'clock': {'timezone': 'Asia/Shanghai', 'information_cutoff': '23:59', 'execution': 'T+1'},
-            'preparation': 'quant_research_signals.preparation.aer_research_panels',
-            'preparation_parameters': {'execution_codes': config['execution_codes'], 'window': window}} for role in roles}
-        cohorts['cash_start_'+str(year)] = {'window': window, 'base_config': base_config,
-            'view': {'references': view.references, 'formats': view.values['_input_formats'], 'limitations': list(view.limitations)},
-            'specifications': specifications}
-    scope = {'rule': 'signal_limited_adoption_v1', 'lane': aer_provider.LANE, 'capability': 'weights',
-        'account_model': 'aer_actual_daily_etf', 'initial_cash': 50000., 'concurrency': 2,
-        'prepare_seconds': 120, 'task_seconds': 720, 'process_tree_rss_bytes': 4*2**30,
-        'max_rows': 200000, 'max_sessions': 2000, 'max_definitions': 10,
-        'budget_basis': 'Two actual annual AER254-06 cohorts, 42 accounts per cold arm, ABBA.',
-        'stop_rule': '180 seconds per arm, 4GiB, stop on any correctness or input failure.', 'limitations': list(view.limitations)}
-    declaration = {'scope': scope, 'cohorts': cohorts, 'source_refs': [aer_provider.reference(store.resolve(MANDATE_SHA))],
-                   'source_release': source_release}
-    write_json(output/'provider-input.json', declaration)
-    providers = aer_provider.freeze_declaration(declaration, workspace=ROOT, destination=output/'frozen')['providers']
-    rows = {}
-    for name, raw in providers.items():
-        roles = {'candidate': raw['candidate'], 'deployed': raw['base'],
-                 **{role: provider for role, provider in raw.items() if role.startswith('control:')}}
-        current = {**mandate, 'purpose': 'engineering_fixture', 'benchmarks': {'deployed': raw['base']}}
-        request = {'lane': aer_provider.LANE, 'execution': current['execution'], 'constraints': current['constraints'],
-            'mandate': current, 'window': cohorts[name]['window'], 'experiment': plan['experiment']}
-        rows[name] = {'providers': roles, 'request': request}
-    commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-    manifest = {'schema': 'aer_worker_reuse_benchmark_v1', 'cohorts': rows, 'item_id': 'AER254-06',
-        'evaluation_spec': {'schema': 'campaign_evaluation_spec_v1', 'evaluator': 'aer_descriptive_v1',
-            'gate': {'rule': 'aer_event_activity_v1', 'base': 'deployed', 'control': 'control:matched',
-                     'criteria': mandate['criteria'], 'group_contract': group_contract('AER254-06', config['kind'])}},
-        'runtime': runtime_identity(), 'environment': environment_identity(), 'commit': commit, 'scope': scope,
-        'source_release': source_release,
-        'arms': ['A', 'B', 'B', 'A'], 'accounts_per_arm': 42, 'arm_seconds_budget': 180,
-        'timing_boundary': 'Fresh interpreter, public dispatch preparation, 42 independent account replays, full audit and NAS readback; source freeze is common.',
-        'cold_cache': 'Every arm uses a fresh interpreter and new account/output roots; OS and NAS caches are uncontrolled.'}
-    write_json(output/'benchmark.json', manifest)
-    return manifest
-
-
-def benchmark_arm(args):
-    from quant_research.adapters import placement
-    from quant_research.continuity import cohort_batch
-    from quant_research.runner import AccountWorkers, run_campaign
-    from quant_research_signal_runtime.observation import observe_process
-    manifest = json.loads(Path(args.manifest).read_bytes())
-    from quant_research_signal_runtime.release import verify_release
-    verify_release(manifest['source_release'], ROOT, required_paths=release_paths(), entry_file=__file__)
-    output = Path(args.out).resolve()
-    output.relative_to(OUT.resolve())
-    assert not output.exists(), 'each performance arm needs a cold output/account root'
-    output.mkdir(parents=True)
-    binding = BenchmarkBatch(manifest, output)
-    placed = placement.apply()
-    started = time.perf_counter()
-    observation = cohort_batch.dispatch([(manifest['item_id'], name) for name in manifest['cohorts']], {}, binding,
-        processes=2, observe=lambda: observe_process(output=output/'observation.json'),
-        budget_bytes=4*2**30, workers=AccountWorkers, campaign=run_campaign, reuse_worker=args.benchmark_arm == 'B')
-    elapsed = time.perf_counter()-started
-    write_json(output/'arm.json', {'arm': args.benchmark_arm, 'seconds': elapsed, 'placement': placed,
-        'observation': observation, 'runtime': runtime_identity(), 'within_time_budget': elapsed <= manifest['arm_seconds_budget']})
-    assert elapsed <= manifest['arm_seconds_budget'], 'benchmark arm exceeded its frozen time budget'
-
-
-def benchmark(args):
-    from quant_research.adapters.storage import RunStore
-    from quant_research_signal_runtime.observation import observe_process
-    import numpy as np
-    output = Path(args.out).resolve()
-    output.relative_to(OUT.resolve())
-    output.mkdir(parents=True, exist_ok=False)
-    manifest = benchmark_freeze(output)
-    receipts = []
-    with observe_process(output=output/'driver-observation.json') as observation:
-        for ordinal, arm in enumerate(manifest['arms']):
-            folder = output/(str(ordinal+1)+'-'+arm)
-            command = [sys.executable, '-B', str(Path(__file__)), '--manifest', str(output/'benchmark.json'),
-                       '--benchmark-arm', arm, '--out', str(folder)]
-            started = time.perf_counter()
-            with (output/(str(ordinal+1)+'-'+arm+'.stdout.txt')).open('w', encoding='utf8') as stdout, \
-                 (output/(str(ordinal+1)+'-'+arm+'.stderr.txt')).open('w', encoding='utf8') as stderr:
-                result = subprocess.run(command, cwd=ROOT, stdout=stdout, stderr=stderr,
-                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
-            elapsed = time.perf_counter()-started
-            receipts.append({'arm': arm, 'returncode': result.returncode, 'root': str(folder), 'seconds': elapsed})
-            write_json(output/'attempts.json', receipts)
-            assert result.returncode == 0, 'performance arm failed; stdout/stderr and original output retained'
-            assert elapsed <= manifest['arm_seconds_budget'], 'fresh-process arm exceeded its frozen time budget'
-    assert not observation['observation_errors'] and observation['peak_process_tree_rss_bytes'] <= 4*2**30
-    comparisons = []
-    first = Path(receipts[0]['root'])
-    for attempt in receipts[1:]:
-        current = Path(attempt['root'])
-        count = 0
-        for cohort in manifest['cohorts']:
-            left, right = (root/cohort/aer_provider.LANE for root in (first, current))
-            a = json.loads((left/'items/AER254-06/result.json').read_bytes())
-            b = json.loads((right/'items/AER254-06/result.json').read_bytes())
-            for role, ref in a['accounts'].items():
-                assert ref['identity'] == b['accounts'][role]['identity'] and ref['audit'] == b['accounts'][role]['audit']
-                old, _ = RunStore(left.parent/'_accounts').load_account(ref['account_id'], ref['identity'], required=True)
-                new, _ = RunStore(right.parent/'_accounts').load_account(b['accounts'][role]['account_id'], ref['identity'], required=True)
-                assert set(old) == set(new) == set(aer_provider.ACCOUNT_TABLES)
-                for table in old:
-                    pd.testing.assert_frame_equal(old[table], new[table], check_exact=True)
-                count += 1
-            for field in ('judgment', 'target_activity', 'gates', 'development_metrics', 'comparisons',
-                          'development_review', 'required_sleeve_participation', 'required_sleeve_feasibility', 'qualification'):
-                assert a[field] == b[field], 'benchmark evaluation differs at '+field
-        comparisons.append({'root': str(current), 'exact_accounts': count})
-    times = {arm: [row['seconds'] for row in receipts if row['arm'] == arm]
-             for arm in ('A', 'B')}
-    memory = {arm: [json.loads((Path(row['root'])/'arm.json').read_bytes())['observation']['peak_process_tree_rss_bytes']
-                    for row in receipts if row['arm'] == arm] for arm in ('A', 'B')}
-    ratio = float(np.median(times['B'])/np.median(times['A']))
-    memory_ratio = float(np.median(memory['B'])/np.median(memory['A']))
-    write_json(output/'comparison.json', {'schema': manifest['schema'], 'accounts_per_arm': 42, 'arms': receipts,
-        'comparisons': comparisons, 'seconds': times, 'median_B_over_A': ratio,
-        'paired_B_over_A': [times['B'][0]/times['A'][0], times['B'][1]/times['A'][1]],
-        'peak_process_tree_rss_bytes': memory, 'median_RSS_B_over_A': memory_ratio, 'B8_passed': memory_ratio <= 1.1,
-        'B3_passed': ratio <= .8, 'other_supported_load_limit_passed': ratio <= 1.1,
-        'adopt_reuse_worker': ratio <= .8 and memory_ratio <= 1.1, 'observation': observation})
-
-
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--providers', action='store_true')
-    parser.add_argument('--benchmark', action='store_true')
-    parser.add_argument('--benchmark-arm', choices=('A', 'B'))
-    parser.add_argument('--manifest', type=Path)
+    parser.add_argument('--replay-saved-item', choices=('AER254-06',))
     args = parser.parse_args()
-    if args.benchmark_arm:
-        benchmark_arm(args)
-    elif args.benchmark:
-        benchmark(args)
-    else:
-        check(args)
+    args.providers = args.providers or bool(args.replay_saved_item)
+    check(args)

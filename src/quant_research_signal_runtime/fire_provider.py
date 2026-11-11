@@ -237,6 +237,11 @@ def prepare(request):
     context = Context(frozen['snapshot_root'], initial_cash=scope['initial_cash'])
     account = SignalFire(context, **frozen['window'])
     require(account.sources == frozen['source_identities'], 'frozen FIRE account sources changed')
+    # The completed union market owns its quote buffers. Release this private
+    # construction cache before reading the signal frame. Snapshot objects stay
+    # available for the dated-universe check and the deployed Base targets.
+    context.snapshot('stocks').frames.clear()
+    context.objects.clear()
     sessions = account.evaluation_sessions
     require(len(sessions) <= scope['max_sessions'] and
             request['window'] == {'start': str(sessions[0].date()), 'end': str(sessions[-1].date())},
