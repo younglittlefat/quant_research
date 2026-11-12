@@ -373,9 +373,31 @@ def verify_gate_receipt(receipt, *, item, rule):
 
 
 def _campaign_evaluation(item):
-    return campaign_v1(item['accounts'], interventions=item['interventions'], comparison_protocol=item['comparison_protocol'],
+    accounts, base_daily = item['accounts'], item['base_daily']
+    context = item.get('context') or {}
+    if 'roles' in context or 'candidate:normal' in accounts:
+        roles = context.get('roles', ())
+        control = 'control' if 'control' in roles else 'control:control'
+        reverse = 'reverse' if 'reverse' in roles else 'control:reverse'
+        base = context.get('mandate', {}).get('target')
+        variants = ('normal', 'cost', 'delay')
+        if not {'candidate', control, reverse, base} <= set(roles):
+            raise EvidenceError('evaluation', 'campaign evaluation needs candidate, mechanism control, reverse and true Base')
+        if not set(variants) <= set(context.get('variants', ())):
+            raise EvidenceError('evaluation', 'campaign evaluation needs normal, cost and delay variants')
+        required = {role+':'+variant for role in ('candidate', control, reverse, base) for variant in variants}
+        if not required <= set(accounts):
+            raise EvidenceError('evaluation', 'campaign evaluation lacks declared account scenarios',
+                                missing=sorted(required-set(accounts)))
+        accounts = {name+('' if variant == 'normal' else '_'+variant): accounts[role+':'+variant]
+                    for role, name in (('candidate', 'candidate'), (control, 'control'), (reverse, 'reverse'))
+                    for variant in variants}
+        base_daily = {'base:'+name: item['accounts'][base+':'+variant]
+                      for name, variant in (('candidate', 'normal'), ('candidate_cost', 'cost'),
+                                            ('candidate_delay', 'delay'))}
+    return campaign_v1(accounts, interventions=item['interventions'], comparison_protocol=item['comparison_protocol'],
                        implementation_check=item['implementation_check'], stateful=item['stateful'],
-                       base_daily=item['base_daily'], fire=item['fire'])
+                       base_daily=base_daily, fire=item['fire'])
 
 
 def _benchmark_campaign_evaluation(item):

@@ -3,6 +3,74 @@ import numpy as np
 import pandas as pd
 
 
+def crop_coherent_frame(frame, calendar, *, start, end):
+    """Retain the original FIRE stream's two-session entry margin and end cut."""
+    from quant_research_signals.model import require
+    calendar = pd.DatetimeIndex(calendar)
+    require(calendar.is_unique and calendar.is_monotonic_increasing, 'invalid FIRE source calendar')
+    require(calendar[0] <= pd.Timestamp(start) < pd.Timestamp(end) <= calendar[-1],
+            'FIRE cohort exceeds the coherent source calendar')
+    index = calendar.searchsorted(pd.Timestamp(start))
+    first = calendar[max(0, index-2)]
+    dates = pd.to_datetime(frame.formation_date)
+    return frame[dates.ge(first) & dates.lt(end)].sort_values(
+        'formation_date', kind='stable').reset_index(drop=True)
+
+
+def coherent_stream(values, *, item, candidate_id, start, end):
+    """Assemble admitted historical targets without recomputing their features.
+
+    Catalog targets, receipts, gaps and the global formation phase retain the
+    original period provider's source vintage. Each independent account uses
+    that stream's first eligible formation, including its prior-session case.
+    """
+    from copy import deepcopy
+    from quant_research_signals.model import Calculation, require
+    catalog = values['catalog']
+    row = catalog['items'][item]
+    require(catalog.get('coherent_streams') is True and row['candidate_id'] == candidate_id,
+            'FIRE coherent catalog identity differs')
+    calendar = pd.DatetimeIndex(values['calendar'])
+    index = calendar.searchsorted(pd.Timestamp(start))
+    first = calendar[max(0, index-2)]
+    prior = calendar[index-1] if index else None
+    expected = pd.DatetimeIndex(catalog['global_formations'])
+    expected = expected[(expected >= first) & (expected < end)]
+    targets, receipts, details, declarations = {}, {}, {}, {}
+    for role, direction in row['target_directions'].items():
+        source = row['directions'][str(direction)]
+        require(source.get('coherent_stream') is True and
+                source['status'] == 'coherent_source_targets_prepared_pending_native_admission',
+                'FIRE source lacks a complete coherent stream')
+        gaps = [gap for gap in source['source_gaps'] if str(first.date()) <= gap['date'] < end]
+        require(not gaps, 'missing original FIRE formation inputs')
+        target = crop_coherent_frame(values['targets_'+role], calendar, start=start, end=end)
+        receipt = crop_coherent_frame(values['receipt_'+role], calendar, start=start, end=end)
+        dates = pd.DatetimeIndex(sorted(pd.to_datetime(target.formation_date).unique()))
+        receipt_dates = pd.DatetimeIndex(sorted(pd.to_datetime(receipt.formation_date).unique()))
+        require(len(dates) > 0 and dates.equals(expected) and receipt_dates.equals(expected),
+                'FIRE full required formation schedule is incomplete')
+        original = deepcopy(source.get('implementation')) or {
+            'signal_start': str(pd.Timestamp((source.get('expected_dates') or catalog['global_formations'])[0]).date()),
+            'required_instruments': ['511010.SH', '511260.SH']}
+        eligible = dates[dates >= pd.Timestamp(original['signal_start'])]
+        eligible = eligible[(eligible >= start) | (eligible == prior)]
+        require(len(eligible) > 0, 'original FIRE mechanism has no active formation in cohort')
+        declaration = deepcopy(original)
+        declaration['signal_start'] = str(eligible[0].date())
+        if eligible[0] < pd.Timestamp(start) and declaration.get('version', 1) == 1:
+            declaration.update(version=2, participation={
+                code: 'new_trade' for code in declaration['required_instruments']})
+        targets[role], receipts[role], declarations[role] = target, receipt, declaration
+        details[role] = {'mode': 'formation60', 'original_implementation': original,
+            'source_version_targets_ref': source['targets_ref'],
+            'source_version_receipt_ref': source['receipt_ref'],
+            'original_target_ref': source['original_target_ref'], 'coherent_stream': True}
+    return Calculation(targets, expected, receipts, {},
+        {'source': 'admitted coherent target/receipt stream', 'item': item,
+         'feature_recomputation': False}, details, declarations)
+
+
 def income_features(values):
     f = values['features'].copy()
     valid = (f.formation_date-f.end_date).dt.days.between(0, 550) & f.available_at.le(f.formation_date)

@@ -73,7 +73,7 @@ def review_facts(metrics, *, ranked=3):
     Original units and names are kept; this adds no metric or threshold. Period
     rows are overlapping descriptive windows. Missing parts stay None.
     """
-    if metrics.get('evaluator') in ('aer_descriptive_v1', 'fire_household_v1', 'benchmark_trial_v1'):
+    if metrics.get('evaluator') in ('aer_descriptive_v1', 'fire_household_v1', 'benchmark_trial_v1', 'campaign_v1'):
         # These evaluators already return the lane's own economic units and names.
         return {k: v for k, v in metrics.items() if k not in ('result_ref', 'comparison_id')}
     normal = metrics.get('normal', {})
@@ -183,7 +183,9 @@ def collect_comparison(spec, period, workspace, *, cohort):
     result_path = Path(spec['result_path'])
     result = read_json(result_path)
     plan = read_json(verify_ref(spec['plan_ref'], workspace))
-    if plan.get('evaluation_spec', {}).get('evaluator') in ('aer_descriptive_v1', 'fire_household_v1'):
+    evaluator = plan.get('evaluation_spec', {}).get('evaluator')
+    if evaluator in ('aer_descriptive_v1', 'fire_household_v1') or (
+            evaluator == 'campaign_v1' and 'candidate:normal' in result['accounts']):
         return collect_provider_comparison(spec, result, plan, workspace)
     if 'judgment' in result:
         return collect_benchmark(spec, result, workspace)  # the benchmark_trial_v1 evaluator (skeleton 3b-3)

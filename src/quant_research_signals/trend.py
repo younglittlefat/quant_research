@@ -3,6 +3,76 @@ import numpy as np
 import pandas as pd
 
 
+def confirmation_inputs(values, *, symbols, assets, window, initial_cash, features):
+    """Original imported trend panels, with warm-up separate from the cash account."""
+    from quant_research_signals.model import require
+    require(set(features) <= {'credit_confirmation', 'hedge_break'} and features,
+            'unsupported historical trend confirmation feature')
+    gate, runtime = values['admission'], values['runtime']
+    require(gate['status'] == 'passed' and gate['source_gate_before_candidate_design'],
+            'trend execution sources were not admitted')
+    require(gate['initial_cash'] == initial_cash and set(assets) <= set(gate['ready_symbols']),
+            'historical trend capital or assets differ from admission')
+    sessions = pd.DatetimeIndex(pd.to_datetime(runtime['dates']))
+    require(window == {'start': str(sessions[0].date()), 'end': str(sessions[-1].date())},
+            'historical trend account window differs')
+    q = values['signal_quotes'].copy()
+    q.trade_date = pd.to_datetime(q.trade_date)
+    require(not q.duplicated(['trade_date', 'ts_code']).any(), 'duplicate historical signal quote')
+    calendar = pd.DatetimeIndex(sorted(q.trade_date.unique()))
+    codes = sorted(q.ts_code.unique())
+    require(codes == sorted(symbols) and set(codes) <= set(assets), 'historical signal universe differs')
+    require(sessions.isin(calendar).all(), 'signal history omits account sessions')
+    def pivot(field):
+        return q.pivot(index='trade_date', columns='ts_code', values=field).reindex(index=calendar, columns=codes)
+    total = pivot('total_return_index')
+    returns = total.pct_change(fill_method=None)
+    momentum = total/total.shift(63)-1
+    volatility = returns.rolling(63, min_periods=40).std()*np.sqrt(252)
+    eligible = pivot('eligible').eq(True) & momentum.notna() & pivot('adv20_cny').gt(1e6)
+    family = q.groupby('ts_code').family.first().reindex(codes)
+    result = {'calendar': calendar, 'codes': codes, 'family': family, 'features': {}, 'eligible': eligible,
+              'mom': momentum, 'mom126': total/total.shift(126)-1,
+              'score': momentum/volatility.clip(lower=.03)}
+    if 'credit_confirmation' in features:
+        source = values['margin']
+        def aligned(field):
+            frame = source[['available_at', field]].dropna().copy()
+            frame.available_at = pd.to_datetime(frame.available_at)
+            frame = frame.sort_values('available_at').drop_duplicates('available_at', keep='last')
+            left = pd.DataFrame({'cutoff': calendar+pd.Timedelta(hours=23, minutes=59)})
+            joined = pd.merge_asof(left, frame, left_on='cutoff', right_on='available_at', direction='backward')
+            stale = (joined.cutoff-joined.available_at) > pd.Timedelta(days=10)
+            return pd.Series(joined[field].mask(stale).to_numpy(float), index=calendar)
+        credit = (aligned('rzmre')-aligned('rzche')).rolling(20).sum()/aligned('rzye')
+        foreign = {'de_equity', 'fr_equity', 'us_equity', 'jp_equity', 'hk_equity', 'gold',
+                   'govt_10y', 'govt_5y', 'soymeal_futures', 'industrial_futures', 'energy_chem_futures'}
+        exposure = {name: .25 for name in family.unique() if name not in foreign and name not in ('broker', 'bank')}
+        exposure.update(broker=1., bank=.5)
+        result['features']['credit_confirmation'] = pd.DataFrame(
+            np.outer(credit.to_numpy(), family.map(exposure).fillna(0).to_numpy()), index=calendar, columns=codes)
+    if 'hedge_break' in features:
+        broad = returns.loc[:, family.eq('cn_large300').to_numpy()].mean(axis=1)
+        result['features']['hedge_break'] = -returns.rolling(63, min_periods=40).corr(broad)
+    return result
+
+
+def confirmation_allocation(values, *, key, direction, start, end):
+    """One original five-session confirmation role through the shared pure selection."""
+    from dataclasses import replace
+    from quant_research_signals.model import require
+    from quant_research_signals.native import trend_confirmation
+    require(key in ('credit_confirmation', 'hedge_break') and direction in (-1, 0, 1),
+            'unsupported historical trend confirmation role')
+    role = {1: 'candidate', 0: 'control', -1: 'reverse'}[direction]
+    calculation = trend_confirmation(values, key=key, roles=((role, direction),), start=start, end=end)
+    require('510190.SH' not in calculation.targets[role] or calculation.targets[role]['510190.SH'].eq(0).all(),
+            'unquoted original carrier can be held')
+    return replace(calculation, details={role: {'decision_mode': 'declared_target_policy'}},
+                   implementation={'version': 2, 'signal_start': str(calculation.decisions[0].date()),
+                                   'required_instruments': [], 'participation': {}})
+
+
 def eligibility(values, day, arm):
     from quant_research_signals.model import require
     require(arm in ('trend', 'cash', 'no_trend'), 'unknown trend arm')

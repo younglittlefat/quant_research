@@ -83,12 +83,26 @@ def _scope(scope):
 
 
 def _validated(specs, view):
+    from quant_research_signals import trend
     first = next(iter(specs.values()))
     for role, spec in specs.items():
         require(len(spec.roles) == 1, 'each trend role is one declared arm', role=role)
         require(spec.definition['lane'] == LANE and spec.capability == 'weights', 'definition leaves scope', role=role)
-        require(spec.preparation is adapter.prepare_trend_inputs, 'trend roles use the admitted trend preparation',
+        require(spec.preparation in (adapter.prepare_trend_inputs, trend.confirmation_inputs),
+                'trend roles use the admitted trend preparation',
                 role=role)
+        require(spec.preparation is first.preparation, 'trend roles differ in preparation', role=role)
+        if spec.preparation is trend.confirmation_inputs:
+            require(spec.mechanism is trend.confirmation_allocation and
+                    spec.parameters['key'] == spec.definition['formula_key'].split(':')[1] and
+                    spec.parameters['start'] == spec.preparation_parameters['window']['start'] and
+                    spec.parameters['end'] == spec.preparation_parameters['window']['end'],
+                    'historical confirmation differs from its frozen definition or window')
+            gate, runtime = view.values['admission'], view.values['runtime']
+            require(gate['runtime_ref']['sha256'] == view.references['runtime']['sha256'] and
+                    all(runtime['sources'][key]['sha256'] == view.references[key]['sha256']
+                        for key in ('quotes', 'events', 'calendar', 'event_proofs')),
+                    'historical confirmation execution lineage differs')
         require(spec.code_files == first.code_files and spec.input_hashes == first.input_hashes
                 and spec.environment == environment_identity(), 'batch identity differs', role=role)
         Experiment(**spec.definition)
@@ -130,7 +144,14 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
                 'trend roles need one candidate and no reserved Base name', cohort=name)
         require(roles is None or set(specs) == roles, 'every cohort freezes the same trend roles', cohort=name)
         roles = set(specs)
-        require(set(view.references) == set(INPUTS), 'trend input declaration differs', cohort=name)
+        from quant_research_signals import trend
+        expected_inputs = set(INPUTS)
+        first = next(iter(specs.values()))
+        if first.preparation is trend.confirmation_inputs:
+            expected_inputs.add('signal_quotes')
+            if 'credit_confirmation' in first.preparation_parameters['features']:
+                expected_inputs.add('margin')
+        require(set(view.references) == expected_inputs, 'trend input declaration differs', cohort=name)
         for ref in view.references.values():
             verify_ref(ref, workspace)
         _validated(specs, view)
@@ -309,6 +330,7 @@ class SignalTrend:
         self.sources = {name: ref['sha256'] for name, ref in runtime['sources'].items()}
         self.sources['native_runtime'] = gate['runtime_ref']['sha256']
         self.execution_sources = self.sources.copy()
+        self.sources.update({name: ref['sha256'] for name, ref in frozen['references'].items() if name not in INPUTS})
         self.source_gate = frozen['references']['admission']['sha256']
         roles = frozen['roles']
         scope = next(iter(roles.values()))['preparation_parameters']
@@ -516,7 +538,9 @@ def prepare(request):
         bundle = adapter.build_signal_once(spec, view)
         targets, details = adapter.legacy_output(bundle, spec.roles[0])
         targets = targets.reindex(account.sessions)
-        require(set(details['decisions']) <= set(account.sessions[:-1]), 'formation dates leave evaluation window')
+        from quant_research_signals import trend
+        formation_sessions = account.sessions if spec.preparation is trend.confirmation_inputs else account.sessions[:-1]
+        require(set(details['decisions']) <= set(formation_sessions), 'formation dates leave evaluation window')
         require(details.get('decision_mode') == 'declared_target_policy', 'trend weights must be a declared target policy')
         identity = bundle.identity
     # execution.prepare runs the adapter preflight on every returned role, once.

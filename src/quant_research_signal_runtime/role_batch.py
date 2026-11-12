@@ -40,8 +40,10 @@ def validate(config):
         require(item.get('feasibility_ref'), 'batch item needs its frozen feasibility card')
 
 
-def research_evidence_contract(items, windows, mandate):
+def research_evidence_contract(items, windows, mandate, *, scope='research'):
     """Keep the user-approved trend rule mandatory at the formal boundary."""
+    if scope == 'historical_supplement':
+        return  # Original definitions/evaluation are bound separately by supplement_admission.
     if mandate.get('purpose') != 'research' or mandate['lane'] != 'trend_following':
         return
     years = [name for name in windows if name.startswith('cash_start_')]
@@ -68,12 +70,20 @@ def freeze(ledger, *, run_id, input_ref, destination):
     body = workflow.task(ledger, run_id)
     require(body['status'] == 'active', 'freeze requires an active task')
     period, windows = workflow.period_windows(body, ledger.workspace)
-    require(not period.get('strategy_ids') or set(config['items']) == set(period['strategy_ids']),
-            'batch items differ from frozen period denominator')
+    historical = body.get('scope') == 'historical_supplement'
+    if historical:
+        from quant_research.continuity.period_coverage import supplement_admission
+        admitted = supplement_admission([Experiment(**row['definition']).to_dict()
+                                         for row in config['items'].values()], body, ledger.workspace)
+        require(set(admitted['definitions'].values()) <= set(period['strategy_ids']),
+                'batch definitions leave selected historical inventory')
+    else:
+        require(not period.get('strategy_ids') or set(config['items']) == set(period['strategy_ids']),
+                'batch items differ from frozen period denominator')
     workflow._research_paths(ledger, body, [destination, config['output_root'], config['account_cache']])
     state = ledger.status()['state']
     mandate = ledger.mandate(state)
-    research_evidence_contract(config['items'], windows, mandate)
+    research_evidence_contract(config['items'], windows, mandate, scope=body.get('scope', 'research'))
     paths = runtime_paths(ledger.workspace)
     for package in ('quant_research_signals', 'quant_research_signal_runtime'):
         paths |= set((Path(ledger.workspace)/'src'/package).glob('*.py'))
@@ -90,7 +100,10 @@ def freeze(ledger, *, run_id, input_ref, destination):
         require(module.LANE == body['lane'], 'provider module belongs to another lane')
         frozen = module.freeze_declaration(
             declaration, workspace=ledger.workspace, destination=root/key)
-        require(set(frozen['providers']) == set(windows), 'public provider lacks complete cohort matrix')
+        require(bool(frozen['providers']) and
+                (set(frozen['providers']) <= set(windows) if historical else
+                 set(frozen['providers']) == set(windows)),
+                'public provider lacks the declared cohort matrix')
         current = frozen['scope']
         budget = {k: current[k] for k in ('concurrency', 'process_tree_rss_bytes', 'task_seconds')}
         require(scope is None or scope == budget, 'batch candidates have different resource budgets')
@@ -117,6 +130,7 @@ def freeze(ledger, *, run_id, input_ref, destination):
             scope['task_seconds'] > 0,
             'batch exceeds adopted process or memory scope')
     manifest = {'schema': SCHEMA, 'lane': body['lane'], 'items': items, 'windows': windows,
+                'task_scope': body.get('scope', 'research'),
                 'target': mandate['target'], 'base_strategy_id': mandate['benchmarks'][mandate['target']]['strategy_id'],
                 'source_release': release, 'scope': scope}
     store = RunStore(root)
@@ -132,7 +146,8 @@ def freeze(ledger, *, run_id, input_ref, destination):
             'manifest_ref': manifest_ref, 'provider_ref': reference(root/'provider.json'),
             'period_plan_ref': body['period_plan_ref'], 'input_ref': input_ref, 'source_release': release,
             'output_root': config['output_root'], 'account_cache': config['account_cache']}
-    if body['lane'] == 'trend_following':
+    if body['lane'] == 'trend_following' and any(
+            row['evaluation_spec']['evaluator'] == 'benchmark_trial_v1' for row in items.values()):
         from . import trend_qualification
         shutil.copyfile(trend_qualification.__file__, root/'qualification.py')
         entry = reference(root/'qualification.py')
@@ -180,8 +195,9 @@ def prepare_base(request):
 
 
 class Binding:
-    def __init__(self, ledger, plan, manifest, mandate):
+    def __init__(self, ledger, plan, manifest, mandate, body=None):
         self.ledger, self.plan, self.manifest, self.mandate = ledger, plan, manifest, mandate
+        self.body = body
 
     def verify(self):
         from .release import verify_release, runtime_paths
@@ -236,6 +252,10 @@ class Binding:
     def options(self, key, spec):
         options = {'_ledger': self.ledger, 'account_cache': self.plan['account_cache'],
                    'comparison_protocol': 'descriptive_comparison_v1'}
+        if self.body is not None and self.body.get('scope') == 'historical_supplement':
+            from quant_research.continuity.period_coverage import supplement_admission
+            definition = Experiment(**self.manifest['items'][key[0]]['definition']).to_dict()
+            options['_historical_admission'] = supplement_admission([definition], self.body, self.ledger.workspace)
         if spec:
             recovery = read_json(verify_ref(spec['plan_ref'], self.ledger.workspace)).get('execution_recovery_ref')
             if recovery:
@@ -285,15 +305,32 @@ def run(ledger, *, plan_ref, item_ids=None, dry_run=False):
     state = ledger.status()['state']
     mandate = ledger.mandate(state)
     require(manifest['lane'] == body['lane'] == mandate['lane'], 'role batch belongs to another lane')
-    research_evidence_contract(manifest['items'], windows, mandate)
-    binding = Binding(ledger, plan, manifest, mandate)
+    require(manifest.get('task_scope', body.get('scope', 'research')) == body.get('scope', 'research'),
+            'batch task scope changed')
+    research_evidence_contract(manifest['items'], windows, mandate, scope=body.get('scope', 'research'))
+    binding = Binding(ledger, plan, manifest, mandate, body)
     matrix = workflow.comparisons(body, windows, selected)
+    if body.get('scope') == 'historical_supplement':
+        # Selection limits this batch's work, never the task's full coverage denominator.
+        matrix = {key: spec for key, spec in matrix.items()
+                  if key[1] in manifest['items'][key[0]]['providers']}
     pending, registered = cohort_batch.settle(ledger, body, matrix, binding, dry_run=dry_run)
     if not pending:
         return {'run_id': body['run_id'], 'status': 'completed', 'dispatched_cohorts': 0,
                 'registered_cohorts': registered}
     require(body['status'] == 'active', 'closed task has incomplete batch')
     ledger._preflight(state)
+    if mandate.get('purpose') == 'research':
+        # ProviderCampaign has no native adapter.context. Bind its task/history
+        # before dispatch just as the ordinary campaign path does.
+        session.require_session(ledger, state, batch=True)
+        for item in selected:
+            card = read_json(verify_ref(manifest['items'][item]['feasibility_ref'], ledger.workspace))
+            session._require_selection_history(ledger, state, card)
+            require(card.get('classification') in ('inherited', 'duplicate') if
+                    body.get('scope') == 'historical_supplement' else
+                    card.get('classification') not in ('duplicate', 'unknown'),
+                    'batch classification differs from its research task scope')
     base = read_json(verify_ref(plan['provider_ref'], ledger.workspace))
     require(mandate['benchmarks'][mandate['target']] == base, 'batch differs from admitted true Base')
     binding.verify()
@@ -317,7 +354,7 @@ def run(ledger, *, plan_ref, item_ids=None, dry_run=False):
     for item in selected:
         rule = manifest['items'][item]['evaluation_spec']['gate']
         if rule.get('level') == 'pooled':
-            receipts.update(cohort_batch.pooled_receipts([(item, c) for c in windows], binding, rule))
+            receipts.update(cohort_batch.pooled_receipts([key for key in matrix if key[0] == item], binding, rule))
     with session.session_scope(ledger):
         measured = cohort_batch.dispatch(pending, matrix, binding,
             processes=manifest['scope']['concurrency'],

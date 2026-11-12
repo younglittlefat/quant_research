@@ -203,3 +203,67 @@ def test_formal_trend_evidence_contract_keeps_annual_pool_and_main_evaluation(pu
             role_batch.research_evidence_contract({'candidate': item}, windows, mandate)
     else:
         assert role_batch.research_evidence_contract({'candidate': item}, windows, mandate) is None
+
+
+def test_historical_evidence_keeps_original_rule_without_weakening_new_research():
+    mandate = {'purpose': 'research', 'lane': 'trend_following'}
+    historical = {'old': {'evaluation_spec': evaluation_spec()}}
+    windows = {'cash_start_2021': {'start': '2021-01-04', 'end': '2021-12-31'}}
+    role_batch.research_evidence_contract(historical, windows, mandate, scope='historical_supplement')
+    with pytest.raises(EvidenceError, match='all seven annual cohorts'):
+        role_batch.research_evidence_contract(historical, windows, mandate, scope='research')
+
+
+def test_historical_batch_executes_selected_cohort_and_keeps_missing_coverage(tmp_path, monkeypatch):
+    from quant_research.continuity import period_coverage
+    from quant_research.continuity.delivery import candidate_identity
+    from quant_research.core.experiment import Experiment
+
+    ledger, _, original_task, store = role_case(tmp_path, monkeypatch)
+    original_period, original_windows = workflow.period_windows({}, tmp_path)
+    declaration = read_json(store.root/'declaration.json')
+    definition = Experiment(**declaration['items']['C0']['definition']).to_dict()
+    cid = candidate_identity(definition)
+    store.freeze('inventory.json', {'strategies': [{'candidate_id': cid, 'experiment': definition}]})
+    period = {'strategy_ids': [cid], 'historical_inventory_ref': reference(store.root/'inventory.json')}
+    windows = {**original_windows, 'cash_start_2020': {'start': '2020-01-02', 'end': '2020-12-31'}}
+    current_task = lambda *args: {**original_task(), 'scope': 'historical_supplement'}
+    monkeypatch.setattr(workflow, 'task', current_task)
+    monkeypatch.setattr(workflow, 'period_windows', lambda *args: (period, windows))
+    # Native definition matching itself has the real period-plan tests; this
+    # fixture uses a tiny synthetic calendar to exercise dispatch and books.
+    monkeypatch.setattr(period_coverage, 'supplement_admission',
+                        lambda designs, *args: {'definitions': {d['item_id']: candidate_identity(d) for d in designs}})
+    frozen = workflow.freeze_batch(ledger, run_id='campaign-round',
+        input_ref=reference(store.root/'declaration.json'), destination=tmp_path/'historical-batch')
+    mandate = deepcopy(ledger.mandate(ledger.status()['state']))
+    mandate['benchmarks'][mandate['target']] = read_json(tmp_path/'historical-batch'/'provider.json')
+    ledger.revise({'mandate': mandate, 'reason': 'Admit the selected historical fixture cohort',
+                   'authorization_ref': reference(tmp_path/'prices.csv')})
+    replay, calls = NativeCampaignETF.replay, []
+
+    def tracked(self, *args, **kwargs):
+        calls.append(kwargs['account_id'])
+        return replay(self, *args, **kwargs)
+
+    monkeypatch.setattr(NativeCampaignETF, 'replay', tracked)
+    assert workflow.run_batch(ledger, plan_ref=frozen['plan_ref'])['status'] == 'completed'
+    assert len(current_task()['comparisons']) == 1
+    before = list(calls)
+    collected = workflow.collect_batch(ledger, run_id='campaign-round', output=tmp_path/'historical-metrics.json')
+    content = read_json(collected['result_ref']['path'])
+    assert content['unexecuted_cohorts'] == [{'item_id': 'C0', 'cohort': 'cash_start_2020',
+                                             'window': windows['cash_start_2020']}]
+    assert list(content['items']['C0']) == ['continuous']
+    draft = workflow.review_template(ledger, run_id='campaign-round', collection_ref=collected['result_ref'],
+        output_root=tmp_path/'historical-reviews', destination=tmp_path/'historical-review-input.json')
+    assert draft['reviews'] == 1
+    assert workflow.run_batch(ledger, plan_ref=frozen['plan_ref'])['dispatched_cohorts'] == 0
+    assert calls == before
+    # A public review must never silently omit a missing cohort.
+    content['unexecuted_cohorts'] = []
+    store.freeze('incomplete-collection.json', content)
+    with pytest.raises(EvidenceError, match='omitted its missing cohort'):
+        workflow.review_template(ledger, run_id='campaign-round',
+            collection_ref=reference(store.root/'incomplete-collection.json'),
+            output_root=tmp_path/'bad-reviews', destination=tmp_path/'bad-draft.json')

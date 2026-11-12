@@ -30,6 +30,20 @@ def period_windows(body, workspace):
     return period, windows
 
 
+def period_items(body, period, workspace):
+    """Resolve historical canonical identities to their original public item labels."""
+    if body.get('scope') != 'historical_supplement':
+        return period.get('strategy_ids') or list(dict.fromkeys(
+            row['item_id'] for row in body.get('comparisons', []) if row.get('kind') == 'campaign'))
+    inventory = read_json(verify_ref(period['historical_inventory_ref'], workspace))
+    labels = {row['candidate_id']: (row.get('experiment', {}).get('item_id') or row.get('original_id'))
+              for row in inventory['strategies']}
+    selected = [labels[cid] for cid in period['strategy_ids']]
+    require(all(selected) and len(set(selected)) == len(selected),
+            'historical batch needs distinct resolved original item labels')
+    return selected
+
+
 def _research_paths(ledger, body, paths):
     if getattr(ledger, 'store', None):
         from quant_research.core.nas_paths import resolved_nas_unc
@@ -87,8 +101,7 @@ def _completed(spec, workspace):
 def inspect_batch(ledger, *, run_id, item_ids=None):
     body = task(ledger, run_id)
     period, windows = period_windows(body, ledger.workspace)
-    items = item_ids or period.get('strategy_ids') or list(dict.fromkeys(
-        row['item_id'] for row in body.get('comparisons', []) if row.get('kind') == 'campaign'))
+    items = item_ids or period_items(body, period, ledger.workspace)
     require(items and len(set(items)) == len(items), 'distinct batch items required')
     rows, accounts = [], set()
     for (item, cohort), spec in comparisons(body, windows, items).items():
@@ -626,13 +639,17 @@ def collect_batch(ledger, *, run_id, output, item_ids=None):
         else:
             require(destination.is_relative_to(archive/'tests'), 'metric output leaves research and engineering roots')
     period, windows = period_windows(body, ledger.workspace)
-    known = period.get('strategy_ids') or list(dict.fromkeys(
-        row['item_id'] for row in body.get('comparisons', []) if row.get('kind') == 'campaign'))
+    known = period_items(body, period, ledger.workspace)
     selected = item_ids or known
     require(selected and len(set(selected)) == len(selected) and set(selected) <= set(known),
             'unknown or repeated metric selection')
     rows = comparisons(body, windows, selected)
     result = {'run_id': run_id, 'period_plan_ref': body['period_plan_ref'], 'items': {}, 'prior_attempts': []}
+    if body.get('scope') == 'historical_supplement':
+        result['unexecuted_cohorts'] = [{'item_id': item, 'cohort': cohort, 'window': windows[cohort]}
+                                      for (item, cohort), spec in rows.items() if spec is None]
+        rows = {key: spec for key, spec in rows.items() if spec is not None}
+        require(rows, 'cannot collect a supplement without registered comparisons')
     started = time.perf_counter()
     for (item, cohort), spec in rows.items():
         require(spec is not None, 'cannot collect missing cohort', item=item, cohort=cohort)
@@ -747,6 +764,11 @@ def review_template(ledger, *, run_id, collection_ref, output_root, destination,
     delivered = {row['item_id']: row for row in body.get('deliveries', [])}
     reviews = []
     for (item, cohort), spec in comparisons(body, windows, selected).items():
+        if body.get('scope') == 'historical_supplement' and spec is None:
+            require({'item_id': item, 'cohort': cohort, 'window': windows[cohort]} in
+                    collection.get('unexecuted_cohorts', []),
+                    'supplement collection omitted its missing cohort')
+            continue
         require(spec is not None and Path(spec['result_path']).is_file(),
                 'cannot draft a review for a missing or incomplete cohort', item=item, cohort=cohort)
         metrics = collection['items'][item].get(cohort)

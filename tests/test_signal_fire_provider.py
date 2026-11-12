@@ -9,6 +9,7 @@ from quant_research.core.fire_evaluation import REQUIRED_ROLES, assess_native, f
 from quant_research_signal_runtime.fire_provider import SignalFire, _scope
 from quant_research_signal_runtime import fire_provider
 from quant_research_signals.fire import goodwill_balance
+from quant_research_signals.fire import coherent_stream
 from quant_research_signals.model import SignalError
 
 
@@ -63,6 +64,78 @@ def test_goodwill_missing_cohort_sources_fail_before_targets():
     with pytest.raises(SignalError, match='no formation in the declared window'):
         goodwill_balance({'features': pd.DataFrame({'formation_date': pd.to_datetime(['2022-01-04'])}),
                           'actions': pd.DataFrame()}, start='2020-01-02', end='2020-12-31')
+
+
+def coherent_fixture():
+    days = pd.bdate_range('2020-12-29', '2021-01-08')
+    formations = pd.to_datetime(['2020-12-30', '2020-12-31', '2021-01-05', '2021-01-08'])
+    target = pd.DataFrame({'formation_date': formations, 'ts_code': ['511010.SH']*4,
+                           'target_weight': [.35]*4})
+    receipt = pd.DataFrame({'formation_date': formations, 'source_qualified': [40]*4})
+    source = {'coherent_stream': True, 'status': 'coherent_source_targets_prepared_pending_native_admission',
+        'source_gaps': [], 'implementation': {'signal_start': '2020-12-30',
+            'required_instruments': ['511010.SH']}, 'targets_ref': {}, 'receipt_ref': {}, 'original_target_ref': {}}
+    row = {'candidate_id': 'frozen-candidate', 'target_directions': {'candidate': 1}, 'directions': {'1': source}}
+    return {'calendar': days, 'catalog': {'coherent_streams': True,
+        'global_formations': [str(day.date()) for day in formations], 'items': {'FIRE65-01': row}},
+        'targets_candidate': target, 'receipt_candidate': receipt}
+
+
+def test_coherent_stream_preserves_two_session_margin_end_cut_and_prior_session_start():
+    values = coherent_fixture()
+    original = copy.deepcopy(values)
+    result = coherent_stream(values, item='FIRE65-01', candidate_id='frozen-candidate',
+                             start='2021-01-01', end='2021-01-08')
+    pd.testing.assert_frame_equal(result.targets['candidate'], values['targets_candidate'].iloc[:3])
+    assert result.role_implementation['candidate'] == {'version': 2, 'signal_start': '2020-12-31',
+        'required_instruments': ['511010.SH'], 'participation': {'511010.SH': 'new_trade'}}
+    pd.testing.assert_frame_equal(values['targets_candidate'], original['targets_candidate'])
+    assert values['catalog'] == original['catalog']
+
+
+@pytest.mark.parametrize('change,message', [('gap', 'missing original FIRE'), ('receipt', 'schedule is incomplete'),
+                                          ('identity', 'catalog identity differs')])
+def test_coherent_stream_rejects_changed_source_contract(change, message):
+    values = coherent_fixture()
+    source = values['catalog']['items']['FIRE65-01']['directions']['1']
+    if change == 'gap':
+        source['source_gaps'] = [{'date': '2021-01-05'}]
+    elif change == 'receipt':
+        values['receipt_candidate'] = values['receipt_candidate'].iloc[:2]
+    else:
+        values['catalog']['items']['FIRE65-01']['candidate_id'] = 'changed'
+    with pytest.raises(SignalError, match=message):
+        coherent_stream(values, item='FIRE65-01', candidate_id='frozen-candidate',
+                        start='2021-01-01', end='2021-01-08')
+
+
+def test_native_coherent_account_binds_exchange_source_and_window(monkeypatch):
+    from types import SimpleNamespace
+    from quant_research.markets.share_exchange import ShareExchange601989
+    event = ShareExchange601989()
+    descriptor = {'event': {'event_id': event.event_id, 'old_code': event.old_code, 'new_code': event.new_code,
+        'record_date': str(event.record_date.date()), 'effective_date': str(event.effective_date.date()),
+        'release_date': str(event.release_date.date()), 'ratio_numerator': 1339, 'ratio_denominator': 10000,
+        'endpoint': event.endpoint, 'protocol_sha': event.protocol_sha, 'source_sha': event.source_sha,
+        'locked_rights_valuation': 'same_day_successor_raw_close',
+        'quantity_status': 'research_integer_endpoint_not_broker_allocation'},
+        'protocol_ref': {'sha256': event.protocol_sha}, 'source_ref': {'sha256': event.source_sha},
+        'market_admission_ref': {}}
+    def initialize(account, context, **window):
+        account.sources = {'fire': 'fire-source'}
+        account.session = dict(window)
+        account.market = SimpleNamespace(codes=[event.new_code], stocks={event.new_code})
+    monkeypatch.setattr(fire_provider.FIREReference, '__init__', initialize)
+    monkeypatch.setattr(fire_provider, '_read', lambda *args: descriptor)
+    monkeypatch.setattr(fire_provider, 'verify_ref', lambda *args: None)
+    context = SimpleNamespace(snapshot=lambda name: SimpleNamespace(identity='stock-source'))
+    window = {'start': '2023-01-03', 'end': '2023-12-29'}
+    account = SignalFire.from_coherent_source(context, window,
+        {'mode': 'native_coherent_stream', 'share_exchange_ref': {'sha256': 'exchange-source'}}, '.')
+    assert account.sources == {'fire': 'fire-source', 'stocks': 'stock-source', 'share_exchange': 'exchange-source'}
+    assert account.account_window == window
+    assert account.session['share_exchange'] == descriptor['event']
+    assert account.account_tables[-1] == 'share_exchange_ledger'
 
 
 def test_native_household_qualification_keeps_original_boundaries_and_exposure():

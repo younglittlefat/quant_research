@@ -1633,11 +1633,230 @@ def public_campaign(output, golden, processes):
             'wall_seconds': summary['wall_seconds'], 'source_commit': release['commit']}
 
 
+def confirmation_prepare(output, research_root):
+    """Prepare selected original T42 source gaps and JSON declarations, without accounts."""
+    import ctypes
+    from quant_research.adapters.admission import assess_feasibility
+    from quant_research.continuity.central_ledger import MySQLResearchLedger
+    from quant_research.core.evaluation import target_interventions
+    from quant_research_signal_runtime import trend_base
+    output, research_root = Path(output), Path(research_root)
+    require(str(output).lower().startswith('\\\\fnos\\backtesting_archive\\quant_research\\tests\\'),
+            'confirmation preparation evidence belongs in the independent NAS tests root')
+    require(str(research_root).lower().startswith('\\\\fnos\\backtesting_archive\\quant_research\\research\\'),
+            'declaration needs the selected NAS research root')
+    require(not output.exists(), 'confirmation preparation output already exists')
+    output.mkdir(parents=True)
+    class IOCounters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_ulonglong) for name in
+                    ('read_operations', 'write_operations', 'other_operations',
+                     'read_bytes', 'write_bytes', 'other_bytes')]
+    kernel = ctypes.windll.kernel32
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel.GetProcessIoCounters.argtypes = [ctypes.c_void_p, ctypes.POINTER(IOCounters)]
+    def io_counts():
+        counters = IOCounters()
+        require(bool(kernel.GetProcessIoCounters(kernel.GetCurrentProcess(), ctypes.byref(counters))),
+                'process IO observation failed')
+        return {name: getattr(counters, name) for name, _ in counters._fields_}
+    stages = []
+    def measured(name, function):
+        wall, cpu, before = time.perf_counter(), time.process_time(), io_counts()
+        value = function()
+        after = io_counts()
+        stages.append({'stage': name, 'wall_seconds': time.perf_counter()-wall,
+                       'cpu_seconds': time.process_time()-cpu,
+                       'io': {key: after[key]-before[key] for key in before}})
+        return value
+    def read(ref):
+        return read_json(verify_ref(ref, REPO))
+    imported_ref = {'path': r'D:\git\quant-research-period-coverage-20261006\artifacts\all-lane-period-coverage-20261006\imported-trend-period-delivery\catalog.json',
+                    'sha256': '10855a0bd9693ddc223ab9fd184b9b58912794cc56e1481240856e49c5063077'}
+    with observe_process(output=output/'observation.json') as observation:
+        catalog = measured('read_original_catalog', lambda: read(imported_ref))
+        manifest = read(catalog['native_inputs_ref'])
+        snapshot_ref = manifest['snapshot_ref']
+        snapshot = read(snapshot_ref)
+        def snapshot_entry(name):
+            entry = snapshot['entries'][name]
+            return {'path': str(Path(snapshot_ref['path']).parent/entry['file']), 'sha256': entry['sha256']}
+        ledger = MySQLResearchLedger('trend_following', workspace=REPO)
+        state = measured('read_central_source_binding', lambda: ledger.status()['state'])
+        def nas_reference(ref):
+            return trend_provider.reference(ledger.store.resolve(ref['sha256']))
+        mandate = ledger.mandate(state)
+        deployed = mandate['benchmarks'][mandate['target']]
+        source83 = read(deployed['config']['old_provider_ref'])
+        selected_jobs_ref = source83['config']['selected_jobs_ref']
+        native_provider = read(source83['config']['c477_provider_ref'])
+        native_catalog = read(native_provider['config']['catalog_ref'])
+        protocol_ref = native_catalog['signal_native_protocol_ref']
+        protocol = read(protocol_ref)
+        require(protocol['original_formula_ref']['sha256'] == manifest['source_ref']['sha256'],
+                'native source projection changed the original imported formula')
+        old_quote_ref, margin_ref = snapshot_entry('etf_quotes'), snapshot_entry('margin')
+        old_quotes = measured('read_old_signal_quotes', lambda: pd.read_parquet(verify_ref(old_quote_ref, REPO)))
+        native_quotes = measured('read_native_signal_quotes', lambda: pd.read_parquet(verify_ref(protocol['signal_ref'], REPO)))
+        margin = measured('read_margin_publications', lambda: pd.read_parquet(verify_ref(margin_ref, REPO)))
+        sources = {'original_catalog': nas_reference(imported_ref), 'original_formula': nas_reference(manifest['source_ref']),
+                   'original_targets_manifest': nas_reference(catalog['native_inputs_ref']),
+                   'old_signal_quotes': nas_reference(old_quote_ref), 'signal_quotes': nas_reference(protocol['signal_ref']),
+                   'margin': nas_reference(margin_ref), 'native_signal_protocol': nas_reference(protocol_ref),
+                   'original_selected_source_jobs': nas_reference(selected_jobs_ref)}
+        write_json(output/'source-references.json', sources)
+        cohort_cache = {}
+        def cohort_data(name):
+            if name not in cohort_cache:
+                period = catalog['cohorts'][name]
+                gate = read(period['admission_ref'])
+                runtime = read(gate['runtime_ref'])
+                cohort_cache[name] = period, gate, runtime
+            return cohort_cache[name]
+        symbols = sorted(old_quotes.ts_code.unique())
+        limits = ('Original 42 ETF pool, formula and five-session formation phase; exposed historical supplement.',
+                  'Retained current-vintage sources; first-publication PIT, opening depth and deployment qualification remain unverified.')
+        items, checks, parity, source_changes = {}, [], [], []
+        selected = ('cash_start_2020', 'cash_start_2021', 'continuous')
+        for item, key in [('T42-09', 'credit_confirmation'), ('T42-15', 'hedge_break')]:
+            row, declared_cohorts = catalog['items'][item], {}
+            for name in PERIOD_COHORTS:
+                period, gate, runtime = cohort_data(name)
+                window = period['window']
+                parameters = {'symbols': symbols, 'assets': gate['ready_symbols'], 'window': window,
+                              'initial_cash': 100000., 'features': [key]}
+                values = {'admission': gate, 'runtime': runtime, 'signal_quotes': native_quotes, 'margin': margin}
+                prepared = measured(item+'/'+name+'/prepare', lambda: trend.confirmation_inputs(values, **parameters))
+                results = {role: trend.confirmation_allocation(prepared, key=key, direction=direction, **window)
+                           for role, direction in [('candidate', 1), ('control', 0), ('reverse', -1)]}
+                first = results['candidate'].receipts['candidate'].iloc[0]
+                checks.append({'item': item, 'cohort': name, 'window': window,
+                               'formations': len(results['candidate'].decisions),
+                               'first_formation': str(first.formation_date.date()),
+                               'first_source_qualified': int(first.source_qualified),
+                               'minimum_source_qualified': int(results['candidate'].receipts['candidate'].source_qualified.min()),
+                               'last_formation': str(results['candidate'].decisions[-1].date()),
+                               'target_interventions': target_interventions(results['candidate'].targets['candidate'],
+                                   results['control'].targets['control'], results['candidate'].decisions),
+                               'unquoted_carrier_always_zero': all(x.targets[r]['510190.SH'].eq(0).all() for r, x in results.items())})
+                if name not in ('continuous', 'cash_start_2020'):
+                    old_values = {**values, 'signal_quotes': old_quotes}
+                    old_prepared = trend.confirmation_inputs(old_values, **parameters)
+                    record = next(r for r in manifest['records'] if r['lane'] == 'trend_following' and
+                                  r['item'] == item and r['cohort'] == name)
+                    for role, direction in [('candidate', 1), ('control', 0), ('reverse', -1)]:
+                        old = trend.confirmation_allocation(old_prepared, key=key, direction=direction, **window)
+                        target = pd.read_parquet(verify_ref(record['roles'][role]['target_ref'], REPO)).set_index('formation_date')
+                        target.index = pd.DatetimeIndex(target.index)
+                        target = target.rename_axis(None)
+                        receipt = pd.read_parquet(verify_ref(record['roles'][role]['receipt_ref'], REPO))
+                        pd.testing.assert_frame_equal(old.targets[role], target, check_exact=True)
+                        pd.testing.assert_frame_equal(old.receipts[role], receipt, check_exact=True)
+                        parity.append({'item': item, 'cohort': name, 'role': role, 'target_and_receipt_exact': True,
+                                       'target_ref': record['roles'][role]['target_ref'],
+                                       'receipt_ref': record['roles'][role]['receipt_ref']})
+                        difference = results[role].targets[role]-target
+                        changes = difference.stack()
+                        changes = changes[changes.ne(0)]
+                        difference_ref = None
+                        if len(changes):
+                            table = pd.DataFrame({'old_weight': target.stack().reindex(changes.index),
+                                                  'new_weight': results[role].targets[role].stack().reindex(changes.index),
+                                                  'delta': changes})
+                            path = output/'source-differences'/item/name/(role+'.parquet')
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            table.rename_axis(['formation_date', 'symbol']).reset_index().to_parquet(path, index=False)
+                            difference_ref = trend_provider.reference(path)
+                        source_changes.append({'item': item, 'cohort': name, 'role': role,
+                                               'changed_cells': int(difference.ne(0).to_numpy().sum()),
+                                               'max_absolute_change': float(difference.abs().to_numpy().max()),
+                                               'differences_ref': difference_ref})
+                if item == 'T42-15' and name in ('cash_start_2020', 'continuous'):
+                    original = native_catalog['cohorts'][name]['providers']
+                    for role, calculation in results.items():
+                        record = original[row['providers'][role]]
+                        target = pd.read_parquet(verify_ref(record['target_ref'], REPO)).set_index('formation_date')
+                        target.index = pd.DatetimeIndex(target.index)
+                        target = target.rename_axis(None)
+                        receipt = pd.read_parquet(verify_ref(record['receipt_ref'], REPO))
+                        pd.testing.assert_frame_equal(calculation.targets[role], target, check_exact=True)
+                        pd.testing.assert_frame_equal(calculation.receipts[role], receipt, check_exact=True)
+                        parity.append({'item': item, 'cohort': name, 'role': role, 'target_and_receipt_exact': True,
+                                       'target_ref': record['target_ref'], 'receipt_ref': record['receipt_ref']})
+                if name not in selected:
+                    continue
+                policy = measured(item+'/'+name+'/Source85_Base_binding',
+                                  lambda: trend_base.resolve(deployed, row['experiment'], window, REPO))
+                references = {**{k: nas_reference(v) for k, v in policy['references'].items()},
+                              'signal_quotes': sources['signal_quotes']}
+                formats = {**FORMATS, 'signal_quotes': {'format': 'parquet'}}
+                if key == 'credit_confirmation':
+                    references['margin'], formats['margin'] = sources['margin'], {'format': 'parquet'}
+                declarations = {}
+                for role, direction in [('candidate', 1), ('control', 0), ('reverse', -1)]:
+                    calculation = results[role]
+                    folder = output/item/name
+                    folder.mkdir(parents=True, exist_ok=True)
+                    calculation.targets[role].rename_axis('formation_date').reset_index().to_parquet(folder/(role+'-targets.parquet'), index=False)
+                    calculation.receipts[role].to_parquet(folder/(role+'-receipt.parquet'), index=False)
+                    declarations[role] = {'definition': row['experiment'],
+                        'mechanism': 'quant_research_signals.trend.confirmation_allocation',
+                        'parameters': {'key': key, 'direction': direction, **window}, 'clock': CLOCK,
+                        'roles': [role], 'limitations': list(limits),
+                        'preparation': 'quant_research_signals.trend.confirmation_inputs',
+                        'preparation_parameters': parameters}
+                declared_cohorts[name] = {'view': {'references': references, 'formats': formats,
+                                                  'limitations': list(limits)},
+                                          'specifications': declarations, 'base_accounts': policy['base_accounts']}
+            scope = {**SCOPE, 'limitations': list(limits), 'task_seconds': 3600,
+                     'budget_basis': 'Selected T42 historical source preparation; at most two processes and 4 GiB; no account timing claimed.'}
+            coverage = [value for value in checks if value['item'] == item and value['cohort'] in selected]
+            card = {'parent_mechanism': row['experiment']['mechanism'], 'classification': 'inherited',
+                    'history_refs': [sources['original_catalog'], sources['original_formula'],
+                                     sources['original_targets_manifest'], sources['native_signal_protocol']],
+                    'source_status': 'available',
+                    'coverage': json.dumps(coverage, ensure_ascii=False),
+                    'publication_frequency': 'Five actual sessions per original formation; margin is visible through its original available_at and ten-calendar-day freshness.',
+                    'effective_events': min(value['target_interventions'] for value in coverage),
+                    'vintage_status': 'conditional', 'question': row['experiment']['hypothesis'],
+                    'decision': 'proceed_historical',
+                    'reason': 'Complete retained source fields and original controls are available. effective_events is the minimum per-cohort count of candidate/control target L1 differences strictly above 1e-8, calculated by the original campaign evaluator; it is neither the formation grid nor an independent statistical sample.',
+                    'next_step': 'Root source/execution admission and committed batch freeze, then only the three missing cohorts with original descriptive_comparison_v1; preserve PIT/capacity/future and old exposure limitations.'}
+            card_path = output/item/'feasibility.json'
+            write_json(card_path, card)
+            write_json(output/item/'feasibility-check.json', assess_feasibility(card, workspace=REPO))
+            items[item] = {'definition': row['experiment'], 'provider_module': 'quant_research_signal_runtime.trend_provider',
+                           'provider_input': {'cohorts': declared_cohorts, 'scope': scope,
+                                              'source_refs': list(sources.values()), 'deployed_base': deployed},
+                           'evaluation_spec': {'schema': 'campaign_evaluation_spec_v1', 'evaluator': 'campaign_v1',
+                                               'gate': {'rule': 'campaign_gate_v1'}},
+                           'feasibility_ref': trend_provider.reference(card_path)}
+        write_json(output/'source-checks.json', checks)
+        write_json(output/'golden-parity.json', parity)
+        write_json(output/'source-target-differences.json', source_changes)
+        write_json(output/'declaration-template.json', {'schema': 'signal_role_batch_v1',
+                   'output_root': str(research_root/'campaigns'), 'account_cache': str(research_root/'accounts'), 'items': items})
+        summary = {'schema': 'selected_trend_confirmation_preparation_v1', 'source_version': state['active_version'],
+                   'items': list(items), 'selected_cohorts': list(selected), 'preparation_checks': checks,
+                   'old_golden_roles_exact': len(parity), 'source_target_changes': source_changes,
+                   'declaration_pending': ['Root source review', 'src execution admission', 'committed shared release'],
+                   'accounts_executed': 0, 'central_writes': 0, 'old_tools_executed': 0,
+                   'stages': stages, 'raw_source_refs': sources,
+                   'code_files': {name: file_hash(REPO/name) for name in
+                       ['src/quant_research_signals/trend.py', 'src/quant_research_signal_runtime/trend_provider.py',
+                        'tests/engineering/trend_pilot.py']}}
+        write_json(output/'preparation.json', summary)
+    return {'prepared_cohorts': len(selected)*len(items), 'old_golden_roles_exact': len(parity),
+            'accounts_executed': 0, 'wall_seconds': observation['wall_seconds']}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('base-chain').add_argument('--output', type=Path, required=True)
     commands.add_parser('qualification-check').add_argument('--output', type=Path, required=True)
+    confirmation = commands.add_parser('confirmation-prepare')
+    confirmation.add_argument('--output', type=Path, required=True)
+    confirmation.add_argument('--research-root', type=Path, required=True)
     declaration = commands.add_parser('public-declaration')
     declaration.add_argument('--trial', default='TREND61-CLOSE-VWAP')
     declaration.add_argument('--cohort', action='append', choices=PERIOD_COHORTS)
@@ -1693,6 +1912,8 @@ def main(argv=None):
         result = source85_check(args.output, accounts=not args.prepare_only)
     elif args.command == 'qualification-check':
         result = qualification_check(args.output)
+    elif args.command == 'confirmation-prepare':
+        result = confirmation_prepare(args.output, args.research_root)
     elif args.command == 'public-declaration':
         result = public_declaration(args.trial, args.output, args.cohort or ['cash_start_2023'])
     elif args.command == 'public-campaign':

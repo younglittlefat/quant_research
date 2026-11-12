@@ -17,6 +17,7 @@ from quant_research.core.experiment import Experiment
 from quant_research.lanes.adapters import Context
 from quant_research.lanes.capital import initial_cash_for
 from quant_research.lanes.fire_complements import FIRERound6
+from quant_research.lanes.fire_reference import FIREReference
 from quant_research_signal_runtime import adapter
 from quant_research_signals import model
 
@@ -133,6 +134,13 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
             'signal_roles': dict(arms), 'snapshot_root': str(Path(cohort['snapshot_root']).resolve()),
             'snapshot_manifests': {domain: reference(snap.root/'manifest.json') for domain, snap in snapshots.items()},
             'source_identities': {domain: snap.identity for domain, snap in snapshots.items()}}
+        if cohort.get('account_source') is not None:
+            source = dict(cohort['account_source'])
+            require(set(source) == {'mode', 'share_exchange_ref'} and source['mode'] == 'native_coherent_stream',
+                    'unsupported FIRE historical account source')
+            _read(source['share_exchange_ref'], Path.cwd())
+            frozen[name]['account_source'] = source
+            frozen[name]['source_identities']['share_exchange'] = source['share_exchange_ref']['sha256']
     destination = Path(destination).resolve()
     require(not destination.exists(), 'frozen FIRE provider destination already exists')
     destination.mkdir(parents=True)
@@ -162,6 +170,8 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
     for name, cohort in frozen.items():
         dependencies = [*mappings.values(), packet_ref, *cohort['references'].values(),
                         *cohort['snapshot_manifests'].values(), *source_refs]
+        if cohort.get('account_source'):
+            dependencies.append(cohort['account_source']['share_exchange_ref'])
         if execution_admission_ref is not None:
             dependencies.append(execution_admission_ref)
         order = [*sorted(roles, key=lambda role: (role != 'candidate', role)), 'base']
@@ -173,6 +183,52 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
 
 class SignalFire(FIRERound6):
     """The existing native household book, with explicit campaign scenario obligations."""
+
+    @classmethod
+    def from_coherent_source(cls, context, window, source, workspace):
+        """Recover the admitted period book without adding the stock union market."""
+        from quant_research.markets.share_exchange import ShareExchange601989
+        account = cls.__new__(cls)
+        FIREReference.__init__(account, context, **window)
+        account.sources['stocks'] = context.snapshot('stocks').identity
+        descriptor = _read(source['share_exchange_ref'], workspace)
+        event = ShareExchange601989(endpoint=descriptor['event']['endpoint'])
+        event.validate()
+        expected = {'event_id': event.event_id, 'old_code': event.old_code, 'new_code': event.new_code,
+            'record_date': str(event.record_date.date()), 'effective_date': str(event.effective_date.date()),
+            'release_date': str(event.release_date.date()), 'ratio_numerator': 1339, 'ratio_denominator': 10000,
+            'endpoint': event.endpoint, 'protocol_sha': event.protocol_sha, 'source_sha': event.source_sha,
+            'locked_rights_valuation': 'same_day_successor_raw_close',
+            'quantity_status': 'research_integer_endpoint_not_broker_allocation'}
+        require(descriptor['event'] == expected, 'FIRE share exchange descriptor changed')
+        for key, digest in (('protocol_ref', event.protocol_sha), ('source_ref', event.source_sha)):
+            require(descriptor[key]['sha256'] == digest, 'FIRE share exchange reference changed')
+            verify_ref(descriptor[key], workspace)
+        verify_ref(descriptor['market_admission_ref'], workspace)
+        require(event.new_code in account.market.codes and event.new_code in account.market.stocks,
+                'FIRE exchange successor lacks its actual stock market source')
+        account.share_exchange = event
+        account.sources['share_exchange'] = source['share_exchange_ref']['sha256']
+        account.session.update(source_mode='native_coherent_stream', share_exchange=expected)
+        account.account_window = dict(window)
+        account.account_tables = (*account.account_tables, 'share_exchange_ledger')
+        account.computation_dependencies = (*account.computation_dependencies, 'lanes/fire_complements.py',
+            'markets/share_exchange.py', 'core/share_exchange_audit.py', 'core/audit.py', 'core/source_audit.py')
+        account._coherent_stream = True
+        return account
+
+    def base_targets(self):
+        targets, details = super().base_targets()
+        if getattr(self, '_coherent_stream', False):
+            import pandas as pd
+            from quant_research_signals.fire import crop_coherent_frame
+            targets = crop_coherent_frame(targets, self.market.calendar, start=self.start, end=self.end)
+            receipt = targets.groupby('formation_date', as_index=False).agg(
+                source_qualified=('ts_code', 'size'), target_gross=('target_weight', 'sum'))
+            receipt['economic_policy'] = 'deployed_daily_carry'
+            details = {'receipt': receipt, 'decisions': pd.DatetimeIndex(receipt.formation_date),
+                       'mode': 'deployed_daily_carry'}
+        return targets, details
 
     @staticmethod
     def required_account_jobs(roles, variants=None):
@@ -235,7 +291,8 @@ def prepare(request):
     for ref in [*frozen['snapshot_manifests'].values(), *packet['source_refs']]:
         verify_ref(ref, request['workspace'])
     context = Context(frozen['snapshot_root'], initial_cash=scope['initial_cash'])
-    account = SignalFire(context, **frozen['window'])
+    account = (SignalFire.from_coherent_source(context, frozen['window'], frozen['account_source'], request['workspace'])
+               if frozen.get('account_source') else SignalFire(context, **frozen['window']))
     require(account.sources == frozen['source_identities'], 'frozen FIRE account sources changed')
     # The completed union market owns its quote buffers. Release this private
     # construction cache before reading the signal frame. Snapshot objects stay

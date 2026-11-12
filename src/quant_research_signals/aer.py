@@ -807,6 +807,20 @@ def _gold_core_weights(fraction):
     return {'511260.SH': 1-fraction, **({'518880.SH': fraction} if fraction > 0 else {})}
 
 
+def _bond_bad_gold_signal(date, panels, risk, history):
+    bad = risk['511260.SH'].lt(0)
+    good = ~bad
+    if int(bad.sum()) < 8 or int(good.sum()) < 8:
+        return False, {}, {'source_reason': 'TEN_bad_good_each_min8_in63'}
+    conditional = float(risk.loc[bad, '518880.SH'].mean())
+    unconditional = float(risk['518880.SH'].mean())
+    increment = conditional-unconditional
+    return True, {'information': .1*float(increment > 0), 'matched': .1*float(unconditional > 0)}, {
+        'TEN_negative_days': int(bad.sum()), 'TEN_nonnegative_days': int(good.sum()),
+        'GOLD_conditional_mean': conditional, 'GOLD_unconditional_mean': unconditional,
+        'conditional_increment': increment}
+
+
 def _duration_weights(selected):
     return {selected: 1.}
 
@@ -906,6 +920,92 @@ def us_nominal_curve_shape(values, *, role='information'):
         fixed={'fixed': {gold: .1, ten: .9}, 'gold': {gold: 1.}, 'ten': {ten: 1.}},
         participation={'information': {ten: 'holding', gold: 'new_trade'}, 'matched': {ten: 'holding', gold: 'new_trade'},
                        'fixed': {ten: 'holding', gold: 'holding'}, 'gold': {gold: 'holding'}, 'ten': {ten: 'holding'}})
+
+
+def bond_bad_gold_response(values, *, role='information'):
+    """Retained 63-session conditional GOLD response and its original fixed controls."""
+    ten, gold = '511260.SH', '518880.SH'
+    return _periodic_base_cap(values, role=role, label='bond_bad_gold_response', source_codes=(ten, gold),
+        source_rule=_bond_bad_gold_signal, allocation=_gold_core_weights,
+        fixed={'fixed': {gold: .1, ten: .9}, 'gold': {gold: 1.}, 'ten': {ten: 1.}},
+        participation={'information': {ten: 'holding', gold: 'new_trade'}, 'matched': {ten: 'holding', gold: 'new_trade'},
+                       'fixed': {ten: 'holding', gold: 'holding'}, 'gold': {gold: 'holding'}, 'ten': {ten: 'holding'}})
+
+
+def style_estimated_continuation(values, *, role='information', fixed_reference=False):
+    """Daily 63-session market fit followed by the disjoint 20-session style error."""
+    from quant_research_signals.model import Calculation, require
+    require(role in ('information', 'matched') and (not fixed_reference or role == 'matched'),
+            'unknown style-continuation role')
+    base, returns, observed = (values[name] for name in ('base', 'returns', 'observed'))
+    require(all(frame.index.is_unique and frame.index.is_monotonic_increasing for frame in (base, returns, observed)),
+            'AER Base, return and observation calendars must be unique and ordered')
+    cn, mid, red = '159919.SZ', '510500.SH', '510880.SH'
+    source_codes, columns = (cn, mid, red), list(base.columns)
+    indices = {code: columns.index(code) for code in source_codes}
+    output, rows = base*0., []
+    for date in base.index:
+        before = base.loc[date].to_numpy(float)
+        risk = returns.loc[:date].tail(63).reindex(columns=columns)
+        needed = set(source_codes) | set(base.columns[before > 0])
+        seen = observed.reindex(index=risk.index, columns=sorted(needed)).fillna(False)
+        history = returns.loc[:date, list(source_codes)].tail(83)
+        ready = (len(risk) == 63 and np.isfinite(risk.to_numpy()).all() and seen.all().all() and
+                 len(history) == 83 and np.isfinite(history.to_numpy()).all() and
+                 observed.reindex(index=history.index, columns=list(source_codes)).fillna(False).all().all())
+        fits = {}
+        if ready:
+            train, signal = history.iloc[:63], history.iloc[63:]
+            x = train[cn].to_numpy(float)
+            denominator = float(np.sum((x-x.mean())**2))
+            ready = denominator > 1e-28
+            if ready:
+                for code in (mid, red):
+                    y = train[code].to_numpy(float)
+                    beta = float(np.sum((x-x.mean())*(y-y.mean()))/denominator)
+                    fits[code] = (float(y.mean()-beta*x.mean()), beta)
+        row = {'formation_date': date, 'risk_ready': bool(ready), 'base_fallback': not ready,
+               'base_gross': float(before.sum()),
+               'kind': 'style_fixed_reference' if fixed_reference else 'style_estimated_continuation', 'role': role}
+        if not ready:
+            output.loc[date] = before
+            rows.append(row)
+            continue
+        errors, raw_returns = {}, {}
+        for code in (mid, red):
+            alpha, beta = fits[code]
+            errors[code] = float((signal[code]-alpha-beta*signal[cn]).sum())
+            raw_returns[code] = float(np.prod(1.+signal[code])-1.)
+            row.update({code+'_alpha': alpha, code+'_beta': beta,
+                        code+'_error20': errors[code], code+'_raw20': raw_returns[code]})
+        scores = errors if role == 'information' else raw_returns
+        difference = scores[mid]-scores[red]
+        share = .5 if abs(difference) <= 1e-12 else .7 if difference > 0 else .3
+        if fixed_reference:
+            share = .5
+        raw = before*0.
+        raw[indices[mid]], raw[indices[red]] = float(before.sum())*share, float(before.sum())*(1.-share)
+        covariance = risk.cov().to_numpy(float)
+        ceiling, variance = max(0., float(before@covariance@before)), max(0., float(raw@covariance@raw))
+        factor = min(1., np.sqrt(ceiling/variance)) if variance > 1e-28 else 0.
+        target = raw*factor
+        require(np.isfinite(target).all() and target.min() >= -1e-12 and
+                target.sum() <= before.sum()+1e-10 and float(target@covariance@target) <= ceiling+1e-12,
+                'Base risk/gross cap broken')
+        output.loc[date] = target
+        row.update(mid_share=share, selected='mid' if share > .5 else 'red' if share < .5 else 'fixed',
+                   risk_scale=float(factor), base_variance=ceiling,
+                   target_gross=float(target.sum()), raw_gross=float(raw.sum()))
+        rows.append(row)
+    receipt = pd.DataFrame(rows)
+    receipt['information_clock'] = 'Retained T-close prefix; first-vintage/opening depth uncertified'
+    ready_dates = receipt.loc[receipt.risk_ready, 'formation_date']
+    require(len(ready_dates) > 0, 'no source-ready formation')
+    participation = {mid: 'holding', red: 'holding'} if fixed_reference else {mid: 'new_trade', red: 'new_trade'}
+    declaration = {'version': 2, 'signal_start': str(pd.Timestamp(ready_dates.iloc[0]).date()),
+                   'required_instruments': list(participation), 'participation': participation}
+    return Calculation({role: output}, base.index, {role: receipt}, declaration,
+                       {'scope': 'Original disjoint training and error windows, daily adoption and full Base cap'})
 
 
 def cross_venue_lagged_response(values, *, role='information'):

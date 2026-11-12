@@ -58,6 +58,14 @@ python -m quant_research.cli research batch-collect --lane $lane --input "$root/
 
 实际按候选推进可在 run/collect 输入加 `item_ids` JSON 数组。每个已回测候选及时做经济复盘，不等整轮机器工作结束才写解释。`batch-review-template` 从已登记结果和 collected 引用生成草稿，研究者填写原 ANALYSIS_FIELDS 后通过 `batch-review`；框架不会替研究者生成经济结论。趋势 collected 另有 annual_evidence，复盘草稿引用年度主证据。最后 task-progress 必须确认原交付完整，再走原 closeout 和 archive-readback。
 
+## 选定历史策略的缺格补录
+
+用户授权的旧策略补录使用独立 `historical_supplement` task，冻结选定原 CID 清单与原周期；旧研究任务和已退役项目不因此恢复。公开声明仍使用原 item_id，入口经 `supplement_admission` 对照完整原 Experiment，并将其解析为清单中的经济身份。
+
+历史批次允许只提供可执行候选及其缺失 cohort；任务完整清单与八周期分母保持。`batch-collect` 明列 `unexecuted_cohorts`，只对本任务已注册比较生成复盘草稿。已有旧完成证据仍在原中央任务中，不能把未在本任务执行的格标成新完成。普通新研究继续要求完整周期；历史补录使用原评价声明，不能借历史 scope 修改公式或降低原门槛。`campaign_v1` 的统一角色名经显式映射进入原评价函数，数值计算不改。
+
+2026-11-12 首次选定八策略的实际记录见[补录与压力实测](../../reports/selected-history-backfill-20261112/README.md)。它不替代最新截止日来源准入，也不将历史结果升级为正式策略替代资格。
+
 ## 中断时
 
 用原 run_id、原 period_plan 和原 batch.json 再运行同一 batch-run。已成功账户先核完整 manifest/账表再复用；评价/登记后的中断补登记，collect/review 重试复用原结果。输出路径不能自行更换成新任务，不能重置 FIRE79 原时钟。身份、源码或来源变更拒绝混用；真正执行恢复沿原 recovery_ref，不覆写被冻结的请求。
