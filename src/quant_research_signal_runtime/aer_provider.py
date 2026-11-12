@@ -106,6 +106,91 @@ def _quote_subset(actual, expected):
     pd.testing.assert_frame_equal(actual, expected.loc[actual.index, actual.columns], check_exact=True)
 
 
+def _account_schema(schema, targets, receipt, snapshot, workspace):
+    """Validate a saved account's exact wire schema against the original math inputs."""
+    require(set(schema) == {'schema', 'base_targets_ref', 'base_receipt_ref',
+                            'execution_marks_ref', 'capacity_amounts_ref'} and
+            schema['schema'] == 'aer_saved_account_schema_v1', 'unknown AER account schema')
+    saved_targets = pd.read_parquet(verify_ref(schema['base_targets_ref'], workspace)).set_index('formation_date')
+    require(saved_targets.columns.is_unique and set(targets.columns) <= set(saved_targets.columns),
+            'saved AER account omits an original math carrier')
+    extras = saved_targets.columns.difference(targets.columns)
+    require(saved_targets[extras].eq(0).all().all() and
+            all(saved_targets[code].dtype == 'float64' for code in extras),
+            'saved AER account extra carriers must be exact float64 zeros')
+    pd.testing.assert_frame_equal(targets.rename_axis('formation_date'),
+        saved_targets.loc[:, targets.columns], check_exact=True)
+    saved_receipt = pd.read_parquet(verify_ref(schema['base_receipt_ref'], workspace))
+    omitted = set(receipt.columns)-set(saved_receipt.columns)
+    require(omitted <= {'instruction_status', 'actual_target_event'},
+            'saved AER account omits an unknown Base receipt field')
+    require(set(saved_receipt.columns)-set(receipt.columns) <= {'source_qualified'},
+            'saved AER account adds an unknown Base receipt field')
+    serialized = receipt.copy()
+    if 'source_qualified' not in serialized and 'source_qualified' in saved_receipt:
+        require(saved_receipt.source_qualified.dtype == 'int64' and saved_receipt.source_qualified.eq(1).all(),
+                'saved AER source qualification must be the original constant one')
+        serialized['source_qualified'] = 1
+    serialized = serialized.loc[:, saved_receipt.columns]
+    pd.testing.assert_frame_equal(serialized, saved_receipt, check_exact=True)
+    for name in ('execution_marks', 'capacity_amounts'):
+        ref = schema[name+'_ref']
+        require(name in snapshot.manifest['entries'] and
+                ref['sha256'] == snapshot.manifest['entries'][name]['sha256'],
+                'AER account market table differs from the frozen execution snapshot', table=name)
+        verify_ref(ref, workspace)
+    require(set(saved_targets.columns) <= set(snapshot.table('base_quotes').ts_code),
+            'saved AER account carrier lacks original quotes')
+    return {'columns': list(saved_targets.columns), 'receipt': serialized,
+            'omitted_receipt_fields': sorted(omitted)}
+
+
+def _serialize_account(prepared, schema, validated, base_config, request, *, base):
+    """Project after calculation, retaining the frozen original execution marks."""
+    from quant_research.lanes.aer_source_preflight import quote_preflight
+    from quant_research.markets.etf_session import session_quotes
+    old = prepared['adapter']
+    targets = prepared['targets'].reindex(columns=validated['columns'], fill_value=0.)
+    source_refs = {key: base_config[key] for key in ('decisions_ref', 'batch_result_ref', 'calendar_ref')}
+    account = aer_actual.ActualDailyETF(old.snapshot, targets, old.initial_cash, source_refs)
+    marks = old.snapshot.table('execution_marks').copy()
+    marks.trade_date = pd.to_datetime(marks.trade_date)
+    require(not marks.duplicated(['trade_date', 'ts_code']).any(), 'duplicate AER execution marks')
+    def panel(field):
+        return marks.pivot(index='trade_date', columns='ts_code', values=field).reindex(
+            index=targets.index, columns=targets.columns)
+    account.session = {'clock': 'first_tradable_print', 'eligible': panel('eligible').eq(True),
+                       'valuation_open': panel('valuation_open'), 'valuation_close': panel('valuation_close')}
+    require(request['execution'].get('clock', 'first_tradable_print') == account.session['clock'],
+            'saved AER account execution clock differs')
+    if getattr(old, 'session', None) is not None:
+        for key, frame in old.session.items():
+            if isinstance(frame, pd.DataFrame):
+                pd.testing.assert_frame_equal(frame, account.session[key].loc[:, frame.columns], check_exact=True)
+            else:
+                require(frame == account.session[key], 'saved AER session changes the original clock')
+    session_quotes(account.quotes, account.session)
+    amounts = old.snapshot.table('capacity_amounts').copy()
+    amounts.trade_date = pd.to_datetime(amounts.trade_date)
+    require(not amounts.duplicated(['trade_date', 'ts_code']).any(), 'duplicate AER capacity observations')
+    account.adv = amounts.pivot(index='trade_date', columns='ts_code', values='amount').sort_index().rolling(
+        20, min_periods=20).mean()*1000.
+    account.account_tables = ACCOUNT_TABLES
+    account.account_window = dict(request['window'])
+    account.execution_sources = {'etf': old.snapshot.identity}
+    details = dict(prepared['details'])
+    if base:
+        details['source_receipt'] = details['receipt']
+        details['receipt'] = validated['receipt']
+    report = quote_preflight(account.quotes, sources=account.sources, clock=account.session['clock'],
+        permissions=base_config.get('permission_receipts', []), session=account.session)
+    return {**prepared, 'adapter': account, 'targets': targets, 'details': details, 'source_preflight': report,
+            'account_schema_provenance': {'declaration': schema,
+                'original_math_columns': list(prepared['targets'].columns),
+                'unserialized_base_receipt_fields': validated['omitted_receipt_fields'],
+                'finite_c889_representation': base_config.get('finite_c889_representation')}}
+
+
 def freeze(cohorts, *, scope, destination, source_refs, source_release=None, execution_admission_ref=None,
            workspace=None):
     """Freeze cohort -> {view, specs, base_config, window}, returning cohort -> role -> provider.
@@ -149,7 +234,15 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
         for quote_name, table in (('quotes', 'etf_quotes'), ('base_quotes', 'base_quotes')):
             if quote_name in view.references:
                 _quote_subset(view.values[quote_name], snapshot.table(table))
-        refs = [*view.references.values(), *_references(base_config), reference(snapshot.root/'manifest.json')]
+        account_schema = cohort.get('account_schema')
+        if account_schema is not None:
+            base_targets, base_receipt = aer_actual.load_prefixes(base_config, workspace)
+            base_targets = base_targets.loc[cohort['window']['start']:cohort['window']['end']].reindex(
+                columns=base_config['execution_codes'], fill_value=0.)
+            base_receipt = base_receipt[base_receipt.formation_date.isin(base_targets.index)].reset_index(drop=True)
+            _account_schema(account_schema, base_targets, base_receipt, snapshot, workspace)
+        refs = [*view.references.values(), *_references(base_config), *_references(account_schema),
+                reference(snapshot.root/'manifest.json')]
         refs.extend(reference(snapshot.root/entry['file']) for entry in snapshot.manifest['entries'].values())
         refs = _unique(refs)
         for ref in refs:
@@ -159,6 +252,8 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
         frozen[name] = {'window': window, 'references': view.references, 'formats': view.values['_input_formats'],
             'limitations': list(view.limitations), 'roles': {role: _body(spec) for role, spec in specs.items()},
             'base_config': base_config, 'dependencies': refs}
+        if account_schema is not None:
+            frozen[name]['account_schema'] = account_schema
     require(len({json.dumps(window, sort_keys=True) for window in windows}) == len(windows),
             'AER cohort windows must be distinct')
     for ref in [*source_refs, *([execution_admission_ref] if execution_admission_ref is not None else [])]:
@@ -259,6 +354,11 @@ def prepare(request):
     if request.get('mandate', {}).get('purpose') == 'research':
         _verify_research(packet, request)
     prepared = aer_actual.prepare({**request, 'config': frozen['base_config']})
+    account_schema = frozen.get('account_schema')
+    validated_schema = None
+    if account_schema is not None:
+        validated_schema = _account_schema(account_schema, prepared['targets'], prepared['details']['receipt'],
+                                            prepared['adapter'].snapshot, request['workspace'])
     prepared['adapter'].account_tables = ACCOUNT_TABLES
     require(len(prepared['sessions']) <= scope['max_sessions'], 'AER session budget exceeded')
     view = adapter.read_inputs(frozen['references'], frozen['formats'], frozen['limitations'])
@@ -277,6 +377,9 @@ def prepare(request):
         details['_implementation_check'] = prepare_check(prepared['adapter'], targets, details,
                                                          prepared['sessions'], request['constraints'])
         prepared.update(targets=targets, details=details, signal_identity=bundle.identity)
+    if account_schema is not None:
+        prepared = _serialize_account(prepared, account_schema, validated_schema, frozen['base_config'], request,
+                                      base=role == 'base')
     prepared['signal_preparation'] = {'total_prepare_seconds': time.perf_counter()-started}
     require(prepared['signal_preparation']['total_prepare_seconds'] <= scope['prepare_seconds'],
             'AER preparation exceeded frozen time budget')
