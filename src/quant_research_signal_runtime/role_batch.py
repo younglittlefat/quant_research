@@ -237,11 +237,19 @@ class Binding:
         item, cohort = key
         row = self.manifest['items'][item]
         providers = row['providers'][cohort]
+        definition = Experiment(**row['definition']).to_dict()
         mandate = deepcopy(self.mandate)
         mandate['benchmarks'] = {role: providers[role] for role in mandate['benchmarks']}
+        constraints = mandate['constraints']
+        if self.manifest.get('task_scope') == 'historical_supplement':
+            from quant_research.continuity.period_coverage import implementation_constraints
+            require(self.body is not None and self.body.get('scope') == 'historical_supplement',
+                    'historical provider preparation needs its actual task scope')
+            constraints = implementation_constraints(mandate, self.body, candidate_identity(definition),
+                self.ledger.workspace, experiment=row['definition'])
         request = {'lane': self.manifest['lane'], 'window': self.manifest['windows'][cohort],
-                   'execution': mandate['execution'], 'constraints': mandate['constraints'], 'mandate': mandate,
-                   'runtime': runtime_identity(), 'experiment': Experiment(**row['definition']).to_dict(),
+                   'execution': mandate['execution'], 'constraints': constraints, 'mandate': mandate,
+                   'runtime': runtime_identity(), 'experiment': definition,
                    'implementation_checks': True,
                    'require_dependency_modules': True}
         return providers, request
@@ -387,7 +395,7 @@ def representative_template(ledger, *, run_id, plan_ref, reference_run_id, desti
         mandate['qualification'] = plan['qualification']
     mandate.setdefault('efficiency_policy', {}).update(execution_mode=SCHEMA, require_provider_pool=False)
     # A representative is one actual Base account. The manifest still binds every candidate/cohort.
-    binding = Binding(ledger, plan, manifest, mandate)
+    binding = Binding(ledger, plan, manifest, mandate, body)
     _, request = binding.request((plan['item_ids'][0], cohort))
     request['mandate'] = mandate
     provider = mandate['benchmarks'][mandate['target']]

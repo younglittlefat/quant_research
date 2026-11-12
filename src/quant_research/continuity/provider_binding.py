@@ -312,7 +312,8 @@ def _role_signal_serial(body, mandate, workspace, *, dispatch):
     """A declared public batch, with its actual frozen Base and finite execution scope."""
     from quant_research_signal_runtime import role_batch
     SCHEMA = role_batch.SCHEMA
-    require(mandate['purpose'] == body['scope'] == 'research' and body['lane'] == mandate['lane'] and
+    require(mandate['purpose'] == 'research' and body['scope'] in ('research', 'historical_supplement')
+            and body['lane'] == mandate['lane'] and
             not mandate['efficiency_policy'].get('require_provider_pool') and
             body.get('provider_execution_ref') is None, 'public role batch conflicts with task or pool')
     base = mandate['benchmarks'][mandate['target']]
@@ -325,6 +326,12 @@ def _role_signal_serial(body, mandate, workspace, *, dispatch):
     require(manifest['schema'] == SCHEMA and manifest['lane'] == body['lane'] and
             manifest['target'] == mandate['target'] and manifest['base_strategy_id'] == base['strategy_id'],
             'role batch Base identity differs')
+    require(manifest.get('task_scope', 'research') == body['scope'], 'role batch task scope differs')
+    if body['scope'] == 'historical_supplement':
+        from .period_coverage import supplement_admission
+        from ..core.experiment import Experiment
+        supplement_admission([Experiment(**item['definition']).to_dict()
+                              for item in manifest['items'].values()], body, workspace)
     from quant_research_signal_runtime.release import verify_release, runtime_paths
     verify_release(manifest['source_release'], workspace, required_paths=runtime_paths(workspace))
     scope = manifest['scope']

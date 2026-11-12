@@ -254,6 +254,26 @@ def test_historical_batch_executes_selected_cohort_and_keeps_missing_coverage(tm
     mandate['benchmarks'][mandate['target']] = read_json(tmp_path/'historical-batch'/'provider.json')
     ledger.revise({'mandate': mandate, 'reason': 'Admit the selected historical fixture cohort',
                    'authorization_ref': reference(tmp_path/'prices.csv')})
+    from quant_research.continuity import provider_binding
+    research_mandate = {**mandate, 'purpose': 'research', 'efficiency_policy': {
+        'execution_mode': role_batch.SCHEMA, 'require_provider_pool': False}}
+    assert provider_binding._role_signal_serial(current_task(), research_mandate, tmp_path, dispatch=True)
+    with pytest.raises(EvidenceError, match='task scope differs'):
+        provider_binding._role_signal_serial({**current_task(), 'scope': 'research'},
+                                            research_mandate, tmp_path, dispatch=True)
+    plan = read_json(frozen['plan_ref']['path'])
+    manifest = read_json(plan['manifest_ref']['path'])
+    expected_constraints = {**mandate['constraints'], 'assets': [*mandate['constraints']['assets'], 'OLD_ZERO']}
+    def original_constraints(actual_mandate, body, actual_cid, workspace, *, experiment):
+        assert actual_cid == cid and experiment == declaration['items']['C0']['definition']
+        assert body['scope'] == 'historical_supplement' and workspace == ledger.workspace
+        return expected_constraints
+    with monkeypatch.context() as local:
+        local.setattr(period_coverage, 'implementation_constraints', original_constraints)
+        binding = role_batch.Binding(ledger, plan, manifest, mandate, current_task())
+        _, request = binding.request(('C0', 'continuous'))
+        assert request['constraints'] == expected_constraints
+        assert request['mandate']['constraints'] == mandate['constraints']
     replay, calls = NativeCampaignETF.replay, []
 
     def tracked(self, *args, **kwargs):
