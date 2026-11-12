@@ -265,18 +265,14 @@ def collect_comparison(spec, period, workspace, *, cohort):
 
 def saved_books(spec, workspace, *, result=None):
     """Verify every role and all its tables before exposing evidence to a collector."""
-    from collections import Counter
-    from quant_research.core.experiment import canonical_hash
     refs = final_result(spec, workspace, result=result)
     require(set(refs) == set(spec['accounts']), 'saved result role inventory differs')
     cache = RunStore(Path(spec['account_root']))
     books = {}
-    repeated = Counter(canonical_hash(ref['identity']) for ref in refs.values())
     for role, ref in refs.items():
         require(ref['account_id'] == spec['accounts'][role]['account_id'] and
                 ref['identity'] == spec['accounts'][role]['identity'], 'saved account identity differs')
-        books[role], manifest = cache.load_account(ref['account_id'], ref['identity'], required=True,
-            reuse_decoded=repeated[canonical_hash(ref['identity'])] > 1)
+        books[role], manifest = cache.load_account(ref['account_id'], ref['identity'], required=True)
         require(file_hash(cache.root/'accounts'/ref['account_id']/'manifest.json') == ref['manifest_sha256'] and
                 manifest['audit']['status'] == 'passed', 'saved account manifest or audit differs')
     return refs, books

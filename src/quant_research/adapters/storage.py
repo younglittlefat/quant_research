@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from copy import deepcopy
 from contextlib import contextmanager
 from contextvars import ContextVar
 import os
@@ -61,13 +60,13 @@ def content_cache(kind):
 
 
 @contextmanager
-def collection_reuse(*, components=('source', 'market', 'account')):
+def collection_reuse(*, components=('source', 'market')):
     """Nested callers inherit the explicit outer scope and its memory budget."""
     existing = _current.get()
     if existing is not None:
         yield existing
         return
-    limits = {'source': 16 << 20, 'market': 512 << 20, 'account': 48 << 20}
+    limits = {'source': 16 << 20, 'market': 512 << 20}
     scope = {kind: ContentCache(limits[kind]) for kind in components}
     token = _current.set(scope)
     try:
@@ -503,7 +502,7 @@ class RunStore:
         write_json(folder/"manifest.json", manifest)
         return manifest
 
-    def load_account(self, name: str, identity: dict | None = None, *, required=False, reuse_decoded=False):
+    def load_account(self, name: str, identity: dict | None = None, *, required=False):
         folder = self.root/"accounts"/name
         if not folder.resolve().is_relative_to((self.root/'accounts').resolve()):
             raise EvidenceError('persistence', 'account path leaves root', account=name)
@@ -518,10 +517,6 @@ class RunStore:
         if not isinstance(manifest.get('tables'), dict) or not manifest['tables']:
             raise EvidenceError('persistence', 'empty account table manifest', account=name)
 
-        cache = content_cache('account') if reuse_decoded else None
-        account_identity = canonical_hash(manifest['identity']) if cache else None
-        manifest_identity = canonical_hash(manifest) if cache else None
-
         def read(item):
             key, ref = item
             table_path = (folder/ref['file']).resolve()
@@ -534,21 +529,9 @@ class RunStore:
             data = table_path.read_bytes()
             if sha256(data).hexdigest() != ref["sha256"]:
                 raise EvidenceError("persistence", "account table corrupted", account=name, table=key)
-            cache_key = (account_identity, manifest_identity, key, ref['sha256'], ref['rows'], tuple(ref['columns']))
-            frame = cache.get(cache_key) if cache else None
-            if frame is None:
-                frame = pd.read_parquet(BytesIO(data))
-                if cache:
-                    # Cached frames never escape; consumers receive independent
-                    # buffers and may mutate a role without contaminating aliases.
-                    cache.put(cache_key, frame, int(frame.memory_usage(index=True, deep=True).sum()))
+            frame = pd.read_parquet(BytesIO(data))
             if len(frame) != ref['rows'] or list(frame.columns) != ref['columns']:
                 raise EvidenceError('persistence', 'account schema or row count differs', account=name, table=key)
-            if cache:
-                frame = frame.copy(deep=True)
-                for column in frame.select_dtypes(include=['object']):
-                    frame[column] = pd.Series([deepcopy(value) for value in frame[column]],
-                                              index=frame.index, dtype=object)
             return key, frame
         # Tables are read concurrently (EP-4); the first failure in manifest order is raised.
         return dict(_parallel(read, manifest["tables"].items())), manifest

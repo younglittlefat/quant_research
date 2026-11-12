@@ -10,7 +10,7 @@ from quant_research_signal_runtime.release import _import_closure
 
 
 def test_scope_bound_eviction_and_cleanup():
-    with collection_reuse(components=('account',)) as scope:
+    with collection_reuse(components=('source',)) as scope:
         with collection_reuse() as nested:
             assert nested is scope
         cache = ContentCache(10)
@@ -18,8 +18,8 @@ def test_scope_bound_eviction_and_cleanup():
         assert cache.get('a') is None and cache.bytes == 6
         cache.put('large', 'large', 11)
         assert len(cache.entries) == 1
-    assert content_cache('account') is None
-    assert not scope['account'].entries
+    assert content_cache('source') is None
+    assert not scope['source'].entries
 
 
 def test_closure_rechecks_bytes_inventory_and_returns_copy(tmp_path):
@@ -40,16 +40,17 @@ def test_account_alias_copy_and_corruption_with_restored_stat(tmp_path):
     identity={'NI':'fixture'}
     store.save_account('one',{'daily':pd.DataFrame({'nav':[1.,2.], 'nested':[[1,2],[3,4]]})},identity,{'status':'passed'})
     with collection_reuse():
-        a, _=store.load_account('one',identity,required=True,reuse_decoded=True)
+        a, _=store.load_account('one',identity,required=True)
         a['daily'].loc[0,'nav']=99
-        a['daily'].iloc[0]['nested'][0]=99
-        b, _=store.load_account('one',identity,required=True,reuse_decoded=True)
+        if a['daily'].iloc[0]['nested'].flags.writeable:
+            a['daily'].iloc[0]['nested'][0]=99
+        b, _=store.load_account('one',identity,required=True)
         assert b['daily'].nav.tolist() == [1.,2.]
         assert b['daily'].iloc[0]['nested'][0] == 1
         path=tmp_path/'accounts/one/daily.parquet';stat=path.stat();raw=path.read_bytes()
         path.write_bytes(raw[:-1]+bytes([raw[-1]^1]));os.utime(path,ns=(stat.st_atime_ns,stat.st_mtime_ns))
         with pytest.raises(Exception,match='corrupted'):
-            store.load_account('one',identity,required=True,reuse_decoded=True)
+            store.load_account('one',identity,required=True)
 
 
 def test_fire_arrays_immutable_metadata_isolated_and_content_changes(tmp_path):
@@ -79,32 +80,3 @@ def test_market_cache_preserves_utf8_only_reader(tmp_path):
     with collection_reuse(), pytest.raises(UnicodeDecodeError):
         load_fire_market(snapshot)
 
-
-def test_account_cache_preserves_decoder_object_dtype(tmp_path, monkeypatch):
-    store=RunStore(tmp_path)
-    identity={'NI':'object-dtype-fixture'}
-    store.save_account('one',{'daily':pd.DataFrame({'value':[1,2]})},identity,{'status':'passed'})
-    decoded=pd.DataFrame({'value':pd.Series([1,2],dtype=object)})
-    monkeypatch.setattr(pd,'read_parquet',lambda *args,**kwargs:decoded.copy(deep=True))
-    with collection_reuse():
-        for _ in range(2):
-            actual,_=store.load_account('one',identity,required=True,reuse_decoded=True)
-            pd.testing.assert_frame_equal(actual['daily'],decoded,check_exact=True)
-
-
-def test_account_reuse_is_opt_in_and_bound_to_ni_and_manifest(tmp_path):
-    store=RunStore(tmp_path);frame=pd.DataFrame({'nav':[1.,2.]})
-    cases=[('one',{'NI':1},{'status':'passed'}),
-           ('two',{'NI':2},{'status':'passed'}),
-           ('three',{'NI':1},{'status':'passed','source':'different'})]
-    for name,identity,audit in cases:store.save_account(name,{'daily':frame},identity,audit)
-    with collection_reuse() as scope:
-        store.load_account('one',{'NI':1},required=True)
-        assert scope['account'].entries == {}  # unique callers keep original decode path
-        for name,identity,audit in cases:
-            actual,manifest=store.load_account(name,identity,required=True,reuse_decoded=True)
-            pd.testing.assert_frame_equal(actual['daily'],frame,check_exact=True)
-            assert manifest['audit']==audit
-        assert scope['account'].hits==0 and scope['account'].misses==3
-        store.load_account('one',{'NI':1},required=True,reuse_decoded=True)
-        assert scope['account'].hits==1
