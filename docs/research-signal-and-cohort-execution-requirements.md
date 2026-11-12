@@ -2,6 +2,8 @@
 
 版本1.25，2026-11-08。收敛、内联治理与3840退役见[收敛记录](research-framework/mainline-convergence-20261106.md)；执行性能见§8。
 
+2026-11-13 的只读研究看板与三处收集热点A/B见[独立实施记录](research-framework/observatory-performance-20261113.md)。按用户本次授权在隔离worktree、由subagent协作验证；不改变本文原金融合同或历史研究资格。
+
 ## 0 按任务接手
 
 - 必读：根[AGENTS](../AGENTS.md)、本文件及当前层的[信号规格](research-signal-layer.md)或[执行规格](cohort-execution-layer.md)。信号路径目标≤25000 UTF-8字节（§8仅执行路径必读，不计入），不以预算删金融要求。

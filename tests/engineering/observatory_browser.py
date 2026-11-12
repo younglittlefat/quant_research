@@ -112,6 +112,13 @@ def run(base_url, output, annual=False):
             page.locator('.detail-body').wait_for(timeout=60000)
             check('detail_opens', page.locator('#strategy-dialog').is_visible())
             check('detail_has_actual_nav', page.locator('.nav-chart path').count() >= 1)
+            actual_detail = context.request.get(base_url+f'/api/strategies/{lane_id}/{chosen["id"]}?cohort=continuous').json()
+            expected_points = [sum(isinstance(point.get(key),(float,int)) for point in actual_detail['nav'])
+                               for key in ('strategy','base','treasury','csi300','nasdaq100')]
+            rendered_points = page.locator('.nav-chart path').evaluate_all(
+                '(nodes)=>nodes.map(node=>(node.getAttribute("d").match(/[ML]/g)||[]).length)')
+            check('nav_keeps_every_daily_point', rendered_points == [n for n in expected_points if n],
+                  rendered_points=rendered_points, expected_points=expected_points)
             check('detail_has_four_references', page.locator('.comparison-table tbody tr').count() == 4)
             check('candidate_not_inferred_live', '本候选实盘待核验' in page.locator('#detail-content').inner_text())
             check('detail_relative_capital_wording', '相对起账资金' in page.locator('#detail-content').inner_text())
