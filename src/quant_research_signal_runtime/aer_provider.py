@@ -94,16 +94,39 @@ def _body(spec):
     return body
 
 
-def _quote_subset(actual, expected):
+def _quote_subset(actual, expected, *, fallback_base_quotes=None, fallback_execution_marks=None):
     """An admitted history may be a strict dated subset of the execution snapshot."""
     actual, expected = actual.copy(), expected.copy()
     for frame in (actual, expected):
         frame.trade_date = pd.to_datetime(frame.trade_date)
         require(not frame.duplicated(['trade_date', 'ts_code']).any(), 'AER quote source has duplicate keys')
     actual, expected = (frame.set_index(['trade_date', 'ts_code']) for frame in (actual, expected))
-    require(set(actual.columns) <= set(expected.columns) and actual.index.isin(expected.index).all(),
-            'AER signal quote keys or fields leave the execution snapshot')
-    pd.testing.assert_frame_equal(actual, expected.loc[actual.index, actual.columns], check_exact=True)
+    require(set(actual.columns) <= set(expected.columns), 'AER signal quote fields leave the execution snapshot')
+    shared = actual.index.isin(expected.index)
+    pd.testing.assert_frame_equal(actual.loc[shared], expected.loc[actual.index[shared], actual.columns], check_exact=True)
+    additional = actual.loc[~shared]
+    if not len(additional):
+        return
+    require(fallback_base_quotes is not None, 'AER signal quote keys leave the execution snapshot')
+    base = fallback_base_quotes.copy()
+    base.trade_date = pd.to_datetime(base.trade_date)
+    require(not base.duplicated(['trade_date', 'ts_code']).any(), 'AER Base quote source has duplicate keys')
+    base = base.set_index(['trade_date', 'ts_code'])
+    fields = {'raw_open': 'open', 'raw_close': 'close', 'raw_pre_close': 'pre_close',
+              'raw_volume': 'volume', 'observed_quote': 'observed_quote'}
+    require(set(fields) <= set(additional.columns) and set(fields.values()) <= set(base.columns) and
+            additional.index.isin(base.index).all(), 'AER additional quotes lack frozen Base source coverage')
+    pd.testing.assert_frame_equal(additional[list(fields)].rename(columns=fields),
+                                  base.loc[additional.index, list(fields.values())], check_exact=True)
+    require(fallback_execution_marks is not None and 'eligible' in additional,
+            'AER additional quotes lack frozen formation eligibility')
+    marks = fallback_execution_marks.copy()
+    marks.trade_date = pd.to_datetime(marks.trade_date)
+    require(not marks.duplicated(['trade_date', 'ts_code']).any(), 'duplicate AER execution eligibility keys')
+    marks = marks.set_index(['trade_date', 'ts_code'])
+    require('eligible' in marks and additional.index.isin(marks.index).all(),
+            'AER additional quote eligibility leaves the frozen snapshot')
+    pd.testing.assert_series_equal(additional.eligible, marks.loc[additional.index, 'eligible'], check_exact=True)
 
 
 def _account_schema(schema, targets, receipt, snapshot, workspace):
@@ -233,7 +256,9 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
         require(snapshot.identity == base_config['snapshot_identity'], 'AER execution snapshot changed')
         for quote_name, table in (('quotes', 'etf_quotes'), ('base_quotes', 'base_quotes')):
             if quote_name in view.references:
-                _quote_subset(view.values[quote_name], snapshot.table(table))
+                _quote_subset(view.values[quote_name], snapshot.table(table),
+                    fallback_base_quotes=snapshot.table('base_quotes') if quote_name == 'quotes' else None,
+                    fallback_execution_marks=snapshot.table('execution_marks') if quote_name == 'quotes' else None)
         account_schema = cohort.get('account_schema')
         if account_schema is not None:
             base_targets, base_receipt = aer_actual.load_prefixes(base_config, workspace)
@@ -354,6 +379,7 @@ def prepare(request):
     if request.get('mandate', {}).get('purpose') == 'research':
         _verify_research(packet, request)
     prepared = aer_actual.prepare({**request, 'config': frozen['base_config']})
+    prepared['targets'] = prepared['targets'].rename_axis(None)
     account_schema = frozen.get('account_schema')
     validated_schema = None
     if account_schema is not None:

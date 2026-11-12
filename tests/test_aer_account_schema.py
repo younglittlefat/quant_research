@@ -79,12 +79,45 @@ def test_market_reference_must_name_the_original_snapshot_entry(saved_schema):
         aer_provider._account_schema(schema, f.targets, f.receipt, f.snapshot, f.root)
 
 
+def test_additional_quote_keys_require_exact_frozen_base_quotes():
+    days = pd.DatetimeIndex(pd.bdate_range('2024-01-02', periods=3).tolist())
+    quotes = pd.DataFrame({'trade_date': days, 'ts_code': 'ETF', 'raw_open': [1., 2., 3.],
+        'raw_close': [1., 2., 3.], 'raw_pre_close': [1., 2., 3.], 'raw_volume': [100., 200., 300.],
+        'observed_quote': True, 'eligible': True})
+    base = quotes.rename(columns={'raw_open': 'open', 'raw_close': 'close',
+                                 'raw_pre_close': 'pre_close', 'raw_volume': 'volume'}).drop(columns='eligible')
+    marks = quotes[['trade_date', 'ts_code', 'eligible']].copy()
+    before = quotes.copy(deep=True)
+    aer_provider._quote_subset(quotes, quotes.iloc[:1], fallback_base_quotes=base, fallback_execution_marks=marks)
+    pd.testing.assert_frame_equal(quotes, before, check_exact=True)
+    with pytest.raises(EvidenceError, match='keys leave'):
+        aer_provider._quote_subset(quotes, quotes.iloc[:1])
+    wrong = base.copy()
+    wrong.loc[1, 'open'] += 1e-15
+    with pytest.raises(AssertionError):
+        aer_provider._quote_subset(quotes, quotes.iloc[:1], fallback_base_quotes=wrong, fallback_execution_marks=marks)
+    with pytest.raises(EvidenceError, match='source coverage'):
+        aer_provider._quote_subset(quotes, quotes.iloc[:1], fallback_base_quotes=base.iloc[:1], fallback_execution_marks=marks)
+    changed_shared = quotes.copy()
+    changed_shared.loc[0, 'eligible'] = False
+    with pytest.raises(AssertionError):
+        aer_provider._quote_subset(changed_shared, quotes.iloc[:1], fallback_base_quotes=base, fallback_execution_marks=marks)
+    changed_extra = quotes.copy()
+    changed_extra.loc[1, 'eligible'] = False
+    with pytest.raises(AssertionError):
+        aer_provider._quote_subset(changed_extra, quotes.iloc[:1], fallback_base_quotes=base, fallback_execution_marks=marks)
+    with pytest.raises(EvidenceError, match='formation eligibility'):
+        aer_provider._quote_subset(quotes, quotes.iloc[:1], fallback_base_quotes=base)
+
+
 @pytest.mark.parametrize('use_schema', [False, True])
-def test_public_base_prepare_applies_schema_after_the_original_inputs(saved_schema, monkeypatch, use_schema):
+@pytest.mark.parametrize('role', ['base', 'candidate'])
+def test_public_prepare_applies_schema_after_the_original_inputs(saved_schema, monkeypatch, use_schema, role):
     f = saved_schema
     receipt = f.receipt.assign(instruction_status='RETURNED_ORIGINAL_TARGET', actual_target_event=True)
     old = SimpleNamespace(snapshot=f.snapshot, initial_cash=50000.)
-    prepared = {'adapter': old, 'targets': f.targets, 'details': {'decisions': f.days, 'receipt': receipt},
+    native_targets = f.targets.rename_axis('formation_date')
+    prepared = {'adapter': old, 'targets': native_targets, 'details': {'decisions': f.days, 'receipt': receipt},
                 'sessions': f.days}
     calls = []
     def account(snapshot, targets, initial_cash, refs):
@@ -96,6 +129,13 @@ def test_public_base_prepare_applies_schema_after_the_original_inputs(saved_sche
     monkeypatch.setattr(aer_provider.aer_actual, 'ActualDailyETF', account)
     monkeypatch.setattr(aer_provider.aer_actual, 'prepare', lambda request: deepcopy(prepared))
     monkeypatch.setattr(aer_provider.adapter, 'read_inputs', lambda *args: SimpleNamespace(values={}))
+    monkeypatch.setattr(aer_provider, 'specification', lambda body: SimpleNamespace(
+        preparation=lambda values, **kwargs: {'base': f.targets.copy()}, preparation_parameters={}, roles=('information',)))
+    monkeypatch.setattr(aer_provider.adapter, 'build_signal_once', lambda *args: SimpleNamespace(identity={}))
+    monkeypatch.setattr(aer_provider.adapter, 'legacy_output', lambda *args: (
+        f.targets.copy(), {'decisions': f.days, 'receipt': f.receipt.copy()}))
+    from quant_research.continuity import implementation
+    monkeypatch.setattr(implementation, 'prepare_check', lambda *args: {'status': 'passed'})
     scope = {'rule': 'signal_limited_adoption_v1', 'lane': aer_provider.LANE, 'capability': 'weights',
         'account_model': 'aer_actual_daily_etf', 'initial_cash': 50000., 'concurrency': 1,
         'budget_basis': 'fixture', 'stop_rule': 'fixture', 'limitations': ['fixture'], 'prepare_seconds': 30,
@@ -104,7 +144,7 @@ def test_public_base_prepare_applies_schema_after_the_original_inputs(saved_sche
     config = {key: {'path': key, 'sha256': 'frozen'} for key in
               ('decisions_ref', 'batch_result_ref', 'calendar_ref')}
     config['finite_c889_representation'] = {'base_preparation_ref': {'path': 'original-proof', 'sha256': 'frozen'}}
-    cohort = {'window': window, 'base_config': config, 'roles': {}, 'dependencies': [],
+    cohort = {'window': window, 'base_config': config, 'roles': {'candidate': {}}, 'dependencies': [],
               'references': {}, 'formats': {}, 'limitations': []}
     if use_schema:
         cohort['account_schema'] = f.schema
@@ -113,19 +153,23 @@ def test_public_base_prepare_applies_schema_after_the_original_inputs(saved_sche
     path = f.root/'packet.json'
     path.write_text(json.dumps(packet), encoding='utf8')
     request = {'workspace': str(f.root), 'lane': aer_provider.LANE, 'execution': {'initial_cash': 50000.},
-        'window': window, 'config': {'packet_ref': aer_provider.reference(path), 'cohort': 'fixture', 'role': 'base'}}
+        'window': window, 'constraints': {},
+        'config': {'packet_ref': aer_provider.reference(path), 'cohort': 'fixture', 'role': role}}
     result = aer_provider.prepare(request)
-    pd.testing.assert_frame_equal(f.targets, prepared['targets'], check_exact=True)
+    pd.testing.assert_frame_equal(prepared['targets'], native_targets, check_exact=True)
     if use_schema:
         assert len(calls) == 1 and list(result['targets']) == ['A', 'B']
         assert result['targets'].B.eq(0).all()
         pd.testing.assert_frame_equal(result['targets'][['A']], f.targets, check_exact=True)
-        pd.testing.assert_frame_equal(result['details']['receipt'], f.receipt.assign(source_qualified=1), check_exact=True)
-        pd.testing.assert_frame_equal(result['details']['source_receipt'], receipt, check_exact=True)
+        if role == 'base':
+            pd.testing.assert_frame_equal(result['details']['receipt'], f.receipt.assign(source_qualified=1), check_exact=True)
+            pd.testing.assert_frame_equal(result['details']['source_receipt'], receipt, check_exact=True)
+        else:
+            pd.testing.assert_frame_equal(result['details']['receipt'], f.receipt, check_exact=True)
         assert result['account_schema_provenance']['finite_c889_representation'] == config['finite_c889_representation']
         assert result['adapter'].execution_sources == {'etf': f.snapshot.identity}
         assert result['adapter'].adv.iloc[-1].eq(1000000.).all()
     else:
         assert not calls
         pd.testing.assert_frame_equal(result['targets'], f.targets, check_exact=True)
-        pd.testing.assert_frame_equal(result['details']['receipt'], receipt, check_exact=True)
+        pd.testing.assert_frame_equal(result['details']['receipt'], receipt if role == 'base' else f.receipt, check_exact=True)
