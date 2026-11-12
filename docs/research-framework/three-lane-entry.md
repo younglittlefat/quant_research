@@ -64,6 +64,10 @@ python -m quant_research.cli research batch-collect --lane $lane --input "$root/
 
 历史批次允许只提供可执行候选及其缺失 cohort；任务完整清单与八周期分母保持。`batch-collect` 明列 `unexecuted_cohorts`，只对本任务已注册比较生成复盘草稿。已有旧完成证据仍在原中央任务中，不能把未在本任务执行的格标成新完成。普通新研究继续要求完整周期；历史补录使用原评价声明，不能借历史 scope 修改公式或降低原门槛。`campaign_v1` 的统一角色名经显式映射进入原评价函数，数值计算不改。
 
+AER 旧账表如存在计算列与序列化列不同，可在 cohort 显式提供 `account_schema`，其 `schema=aer_saved_account_schema_v1`，另含 `base_targets_ref/base_receipt_ref/execution_marks_ref/capacity_amounts_ref`。四件原件必须覆盖当前窗口；市场两表必须属于 Base 的原 Snapshot。额外载体必须被原账表证明始终精确为零，原计算列和规则不扩容。仅独立空仓起账、完整执行源首次有效报价前、历史目标始终严格零的缺价前缀允许按旧账户语义保留；报告继续列出缺价和缺键，不生成价格或交易。该选项不适用于修复真实持仓缺价，也不改变纯信号风险输入的可行性要求。
+
+迁移旧来源时，先让每个实际 cohort 的 Base、候选和控制经过公开 `execution.prepare` 的无账户验证，再冻结用于真实代表及批量派发的最终提交。只验证纯公式或 `freeze_declaration` 无法覆盖执行会话、源预检与账户序列化。最终仍需实际代表账户全表精确比较；无账户检查不计为回测结果。
+
 2026-11-12 首次选定八策略的实际记录见[补录与压力实测](../../reports/selected-history-backfill-20261112/README.md)。它不替代最新截止日来源准入，也不将历史结果升级为正式策略替代资格。
 
 ## 中断时

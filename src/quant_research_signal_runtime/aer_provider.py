@@ -7,6 +7,7 @@ import shutil
 import sys
 import time
 
+import numpy as np
 import pandas as pd
 
 from quant_research.adapters.storage import Snapshot, file_hash
@@ -168,9 +169,49 @@ def _account_schema(schema, targets, receipt, snapshot, workspace):
             'omitted_receipt_fields': sorted(omitted)}
 
 
+def _unheld_prefix(snapshot, targets, execution):
+    """Use full source history and strict zero targets from the independent empty start."""
+    require(execution.get('initial_positions', {}) == {}, 'AER saved schema requires an empty account start')
+    raw = snapshot.table('base_quotes').copy()
+    raw.trade_date = pd.to_datetime(raw.trade_date)
+    prices = raw[['open', 'close', 'pre_close']]
+    valid = raw.observed_quote.eq(True) & (np.isfinite(prices) & prices.gt(0)).any(axis=1)
+    first = raw.loc[valid].groupby('ts_code').trade_date.min()
+    require(set(targets.columns) <= set(first.index), 'AER missing-prefix proof lacks a real first quote')
+    before_first = pd.DataFrame({code: targets.index < first[code] for code in targets.columns}, index=targets.index)
+    return before_first & targets.eq(0).cummin()
+
+
+def _account_source_preflight(account, targets, permissions, execution):
+    """Retain missing prices while proving an empty account cannot need a prefix cell."""
+    from quant_research.lanes.aer_source_preflight import quote_preflight
+    from quant_research.markets.etf_session import session_quotes
+    report = quote_preflight(account.quotes, sources=account.sources, clock=account.session['clock'],
+                             permissions=permissions, session=account.session)
+    projected, eligible = session_quotes(account.quotes, account.session)
+    unheld_prefix = _unheld_prefix(account.snapshot, targets, execution) & ~eligible
+    missing, unresolved = {}, 0
+    for field, frame in projected.items():
+        invalid = ~np.isfinite(frame) | (frame.lt(0) if field == 'volume' else frame.le(0))
+        if field == 'volume':
+            invalid &= eligible
+        ignored = invalid & unheld_prefix
+        unresolved += int((invalid & ~unheld_prefix).to_numpy().sum())
+        missing[field] = {code: [str(day.date()) for day in frame.index[ignored[code]]]
+                          for code in frame.columns if ignored[code].any()}
+    report['original_unresolved_input_cells'] = report['unresolved_input_cells']
+    report['unresolved_input_cells'] = unresolved
+    report['execution_inputs_ready'] = unresolved == 0
+    report['provably_unheld_missing_prefix'] = {'cells': sum(len(days) for values in missing.values() for days in values.values()),
+        'fields': missing,
+        'scope': 'Empty initial positions, before every original effective price and before any nonzero target, with explicit unavailable session. Missing prices remain missing. First quote is not a listing-date or PIT certificate.'}
+    if not unresolved and report['original_unresolved_input_cells']:
+        report['backtest_readiness'] = 'replayable_with_disclosed_unheld_missing_prefix'
+    return report
+
+
 def _serialize_account(prepared, schema, validated, base_config, request, *, base):
     """Project after calculation, retaining the frozen original execution marks."""
-    from quant_research.lanes.aer_source_preflight import quote_preflight
     from quant_research.markets.etf_session import session_quotes
     old = prepared['adapter']
     targets = prepared['targets'].reindex(columns=validated['columns'], fill_value=0.)
@@ -179,10 +220,24 @@ def _serialize_account(prepared, schema, validated, base_config, request, *, bas
     marks = old.snapshot.table('execution_marks').copy()
     marks.trade_date = pd.to_datetime(marks.trade_date)
     require(not marks.duplicated(['trade_date', 'ts_code']).any(), 'duplicate AER execution marks')
+    require(marks.eligible.dtype.kind in ('b', 'i', 'u') and not marks.eligible.isna().any() and
+            marks.eligible.isin([0, 1]).all(), 'saved AER source eligibility must be explicit boolean or binary integer')
     def panel(field):
         return marks.pivot(index='trade_date', columns='ts_code', values=field).reindex(
             index=targets.index, columns=targets.columns)
-    account.session = {'clock': 'first_tradable_print', 'eligible': panel('eligible').eq(True),
+    eligibility = panel('eligible')
+    requested_keys = pd.MultiIndex.from_product([targets.index, targets.columns])
+    source_keys = pd.MultiIndex.from_frame(marks[['trade_date', 'ts_code']])
+    absent = pd.DataFrame((~requested_keys.isin(source_keys)).reshape(targets.shape),
+                          index=targets.index, columns=targets.columns)
+    raw_missing = pd.DataFrame(True, index=targets.index, columns=targets.columns)
+    for field in ('open', 'close', 'pre_close'):
+        raw_missing &= account.quotes[field].isna()
+    permitted_absence = _unheld_prefix(old.snapshot, targets, request['execution']) & raw_missing
+    require(not (absent & ~permitted_absence).any().any(),
+            'saved AER session key is absent outside a provably unheld missing-price prefix')
+    eligibility = eligibility.mask(absent, False).astype(bool)
+    account.session = {'clock': 'first_tradable_print', 'eligible': eligibility,
                        'valuation_open': panel('valuation_open'), 'valuation_close': panel('valuation_close')}
     require(request['execution'].get('clock', 'first_tradable_print') == account.session['clock'],
             'saved AER account execution clock differs')
@@ -205,8 +260,12 @@ def _serialize_account(prepared, schema, validated, base_config, request, *, bas
     if base:
         details['source_receipt'] = details['receipt']
         details['receipt'] = validated['receipt']
-    report = quote_preflight(account.quotes, sources=account.sources, clock=account.session['clock'],
-        permissions=base_config.get('permission_receipts', []), session=account.session)
+    report = _account_source_preflight(account, targets, base_config.get('permission_receipts', []), request['execution'])
+    report['absent_session_keys_projected_unavailable'] = {
+        'keys': int(absent.to_numpy().sum()),
+        'dates': {code: [str(day.date()) for day in targets.index[absent[code]]]
+                  for code in targets.columns if absent[code].any()},
+        'scope': 'Only source-absent keys with all three raw prices missing and the same empty zero-target prefix proof. Original recorded eligibility values and valuation marks remain unchanged.'}
     return {**prepared, 'adapter': account, 'targets': targets, 'details': details, 'source_preflight': report,
             'account_schema_provenance': {'declaration': schema,
                 'original_math_columns': list(prepared['targets'].columns),

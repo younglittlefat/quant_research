@@ -26,7 +26,8 @@ def saved_schema(tmp_path):
                            for date in history for code in ('A', 'B')])
     tables = {'base_targets': saved_targets, 'base_receipt': saved_receipt,
               'execution_marks': marks, 'capacity_amounts': amounts,
-              'base_quotes': marks[['trade_date', 'ts_code']]}
+              'base_quotes': marks[['trade_date', 'ts_code']].assign(
+                  open=10., close=10., pre_close=10., volume=1000., observed_quote=True)}
     refs = {}
     for name, frame in tables.items():
         path = tmp_path/(name+'.parquet')
@@ -108,6 +109,117 @@ def test_additional_quote_keys_require_exact_frozen_base_quotes():
         aer_provider._quote_subset(changed_extra, quotes.iloc[:1], fallback_base_quotes=base, fallback_execution_marks=marks)
     with pytest.raises(EvidenceError, match='formation eligibility'):
         aer_provider._quote_subset(quotes, quotes.iloc[:1], fallback_base_quotes=base)
+
+
+@pytest.mark.parametrize('case', ['valid_prefix', 'nonempty', 'positive', 'earlier_positive',
+                                'after_quote', 'earlier_snapshot_quote', 'eligible'])
+def test_public_source_boundary_only_accepts_provably_unheld_missing_prefix(case, monkeypatch):
+    from quant_research.continuity import execution
+    days = pd.DatetimeIndex(pd.bdate_range('2024-01-02', periods=4).tolist())
+    targets = pd.DataFrame({'A': [0., 0., .5, .5]}, index=days)
+    price = pd.DataFrame({'A': [float('nan'), float('nan'), 10., 10.]}, index=days)
+    eligible = pd.DataFrame({'A': [False, False, True, True]}, index=days)
+    initial_positions = {}
+    if case == 'nonempty':
+        initial_positions = {'A': 100}
+    if case == 'positive':
+        targets.iloc[1, 0] = 1e-15
+    if case == 'earlier_positive':
+        targets.iloc[0, 0] = .01
+    if case == 'after_quote':
+        price.iloc[0, 0] = 10.
+    if case == 'eligible':
+        eligible.iloc[0, 0] = True
+    raw = pd.DataFrame({'trade_date': days, 'ts_code': 'A', 'open': price.A.to_numpy(),
+        'close': price.A.to_numpy(), 'pre_close': price.A.to_numpy(), 'observed_quote': price.A.notna().to_numpy()})
+    if case == 'earlier_snapshot_quote':
+        raw = pd.concat([raw, pd.DataFrame({'trade_date': [pd.Timestamp('2023-12-29')], 'ts_code': ['A'],
+            'open': [10.], 'close': [10.], 'pre_close': [10.], 'observed_quote': [True]})], ignore_index=True)
+    quotes = {key: price.copy() for key in ('open', 'close', 'pre_close')}
+    quotes['volume'] = pd.DataFrame(1000., index=days, columns=['A'])
+    account = SimpleNamespace(lane=aer_provider.LANE, initial_cash=50000., sources={'etf': 'frozen'},
+        snapshot=SimpleNamespace(table=lambda name: raw), quotes=quotes, preflight=lambda *args: {},
+        session={'clock': 'first_tradable_print', 'eligible': eligible,
+                 'valuation_open': price.copy(), 'valuation_close': price.copy()})
+    request = {'lane': aer_provider.LANE, 'window': {'start': '2024-01-02', 'end': '2024-01-05'},
+        'execution': {'initial_cash': 50000., 'initial_positions': initial_positions}, 'constraints': {'max_gross': 1.}}
+    def provider_call(provider, actual_request, workspace):
+        report = aer_provider._account_source_preflight(account, targets, [], actual_request['execution'])
+        return {'adapter': account, 'targets': targets, 'details': {}, 'sessions': days, 'source_preflight': report}
+    monkeypatch.setattr(execution, 'provider_call', provider_call)
+    if case != 'valid_prefix':
+        with pytest.raises(EvidenceError, match='empty account|unresolved execution inputs'):
+            execution.prepare({}, request, '.', role='base')
+        return
+    result = execution.prepare({}, request, '.', role='base')
+    report = result['source_preflight']
+    assert report['execution_inputs_ready'] and not report['quote_complete']
+    assert report['original_unresolved_input_cells'] == 6 and report['unresolved_input_cells'] == 0
+    assert report['provably_unheld_missing_prefix']['cells'] == 6
+    assert sum(row['count'] for row in report['missing']) == 6
+    assert price.iloc[:2].isna().all().all() and targets.iloc[:2].eq(0).all().all()
+
+
+@pytest.mark.parametrize('case', ['prefix_absent', 'later_absent', 'source_nan', 'nonbinary', 'string', 'integer'])
+def test_public_prepare_distinguishes_absent_keys_from_invalid_source_flags(saved_schema, monkeypatch, case):
+    from quant_research.continuity import execution
+    f = saved_schema
+    tables = {name: f.snapshot.table(name).copy() for name in f.refs}
+    marks, raw = tables['execution_marks'], tables['base_quotes']
+    first_b = marks.ts_code.eq('B') & marks.trade_date.eq(f.days[0])
+    if case == 'prefix_absent':
+        tables['execution_marks'] = marks.loc[~first_b].copy()
+        raw_b = raw.ts_code.eq('B') & raw.trade_date.eq(f.days[0])
+        raw.loc[raw_b, ['open', 'close', 'pre_close']] = float('nan')
+        raw.loc[raw_b, 'observed_quote'] = False
+    if case == 'later_absent':
+        tables['execution_marks'] = marks.loc[~(marks.ts_code.eq('B') & marks.trade_date.eq(f.days[1]))].copy()
+    if case == 'source_nan':
+        marks['eligible'] = marks.eligible.astype(object)
+        marks.loc[first_b, 'eligible'] = None
+    if case in ('nonbinary', 'integer'):
+        marks['eligible'] = marks.eligible.astype('int64')
+        if case == 'nonbinary':
+            marks.loc[first_b, 'eligible'] = 2
+    if case == 'string':
+        marks['eligible'] = marks.eligible.astype(str)
+    refs = {}
+    for name in ('execution_marks', 'capacity_amounts'):
+        path = f.root/(case+'-'+name+'.parquet')
+        tables[name].to_parquet(path, index=False)
+        refs[name] = aer_provider.reference(path)
+    snapshot = SimpleNamespace(identity='original-snapshot', table=tables.__getitem__,
+        manifest={'entries': {name: {'sha256': ref['sha256']} for name, ref in refs.items()}})
+    schema = {**f.schema, **{name+'_ref': ref for name, ref in refs.items()}}
+    validated = aer_provider._account_schema(schema, f.targets, f.receipt, snapshot, f.root)
+    def account(actual_snapshot, targets, initial_cash, source_refs):
+        quote_frame = actual_snapshot.table('base_quotes')
+        quotes = {field: quote_frame.pivot(index='trade_date', columns='ts_code', values=field).reindex(
+            index=targets.index, columns=targets.columns) for field in ('open', 'close', 'pre_close', 'volume')}
+        return SimpleNamespace(snapshot=actual_snapshot, quotes=quotes, initial_cash=initial_cash,
+            lane=aer_provider.LANE, sources={'etf': actual_snapshot.identity}, preflight=lambda *args: {})
+    monkeypatch.setattr(aer_provider.aer_actual, 'ActualDailyETF', account)
+    prepared = {'adapter': SimpleNamespace(snapshot=snapshot, initial_cash=50000.), 'targets': f.targets,
+                'details': {'receipt': f.receipt}, 'sessions': f.days}
+    config = {key: {'path': key, 'sha256': 'frozen'} for key in
+              ('decisions_ref', 'batch_result_ref', 'calendar_ref')}
+    request = {'lane': aer_provider.LANE, 'window': {'start': '2024-01-02', 'end': '2024-01-04'},
+               'execution': {'initial_cash': 50000.}, 'constraints': {'max_gross': 1.}}
+    monkeypatch.setattr(execution, 'provider_call', lambda provider, actual_request, workspace:
+        aer_provider._serialize_account(prepared, schema, validated, config, actual_request, base=True))
+    if case not in ('prefix_absent', 'integer'):
+        with pytest.raises(EvidenceError, match='source eligibility|session key is absent'):
+            execution.prepare({}, request, f.root, role='base')
+        return
+    result = execution.prepare({}, request, f.root, role='base')
+    report = result['source_preflight']
+    assert all(dtype == bool for dtype in result['adapter'].session['eligible'].dtypes)
+    if case == 'prefix_absent':
+        assert report['absent_session_keys_projected_unavailable']['keys'] == 1
+        assert not result['adapter'].session['eligible'].at[f.days[0], 'B']
+        assert pd.isna(result['adapter'].quotes['open'].at[f.days[0], 'B'])
+    else:
+        assert report['absent_session_keys_projected_unavailable']['keys'] == 0
 
 
 @pytest.mark.parametrize('use_schema', [False, True])
