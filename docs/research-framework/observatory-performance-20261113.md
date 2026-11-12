@@ -6,6 +6,8 @@
 
 工作树：`D:/git/quant-research-worktrees/research-observatory-20261112`；分支：`codex/research-observatory-20261112`；原始对照：`14e048891`。不恢复旧研究任务、不重新登记成功账户、不更换金融公式或判定。看板是现有 NAS MySQL 与已归档证据的只读投影，不另建研究账本。
 
+2026-11-13 用户批准合入主干：`main` 已快进合并验收版本 `880f44623`，当前运行目录为 `D:/git/quant-research`。本轮开发 worktree、两套 A/B worktree 及已合并分支均已清理；上段路径仅记录实施历史。看板已切到主干，同地址与 300 秒刷新配置，原金融验收版本和证据保留。
+
 ## 冻结的验收方法
 
 ### 三个机器热点
@@ -60,7 +62,7 @@ python -B -m quant_research_observatory.refresh_evidence --out '<新的NAS工程
 
 ## 实现与使用
 
-入口：`python -m quant_research_observatory --port 8788`，浏览器 `http://127.0.0.1:8788`。环境沿用现有 MYSQL / NAS 配置，凭据不进入页面或日志；从本 worktree 设置 `PYTHONPATH=.../src`。安装额外 Web 依赖可用 `pip install -e '.[dashboard]'`。
+入口：`python -m quant_research_observatory --port 8788`，浏览器 `http://127.0.0.1:8788`。环境沿用现有 MYSQL / NAS 配置，凭据不进入页面或日志；当前主干使用 `PYTHONPATH=D:/git/quant-research/src`，从该目录启动或显式指定 `--workspace D:/git/quant-research`。安装额外 Web 依赖可用 `pip install -e '.[dashboard]'`。
 
 - `src/quant_research_observatory/data.py`：中心最新 head 的字段投影、定义身份与冻结周期解析、指标和净值引用。
 - `benchmarks.py`：共享市场数据、严格日历匹配、版本绑定且有界的参考曲线缓存。
@@ -101,4 +103,4 @@ HTTP：`GET /api/overview`、`/api/lanes/{lane}`、`/api/strategies/{lane}/{cid}
 
 最终完整 collect 为独立冷进程 ABBA×3，共 12 臂；三块 B/A 为 0.68153、0.67577、0.68022，不声称清空操作系统/NAS 文件缓存。全部 12 份评价与原生产结果 exact，24 次 prepare 目标/receipt exact，代表 Base 的 10 张完整账表 exact。实际完整读取核验 104 个唯一账户、124 个含别名引用，不称作重新回放了 104 个账户。组件与整段工作重叠，收益不能相加。32.22% 仅是这组 FIRE 收集/核验路径的改善，不是所有 lane 或完整金融回测的提速；AER254 原内存超限仍未解决。
 
-暖响应 p95：总览 31.15ms、lane 182.17ms、详情 64.55ms，均通过原门。首次加载时间如上单列。完整交付、边界、源数据修复、失败尝试和验证投入见[交付报告](../../reports/research-observatory-20261112/README.md)及[性能报告](../../reports/research-observatory-20261112/performance.md)。临时测试缓存与两套 A/B worktree 采用可逆移动清理，映射见[清理记录](../../reports/research-observatory-20261112/cleanup-map.json)；NAS 正反结果证据与历史研究不删除。最终看板使用默认 300 秒自动刷新，运行信息留存在证据根的 `dashboard-server-final-process.json`。
+暖响应 p95：总览 31.15ms、lane 182.17ms、详情 64.55ms，均通过原门。首次加载时间如上单列。完整交付、边界、源数据修复、失败尝试和验证投入见[交付报告](../../reports/research-observatory-20261112/README.md)及[性能报告](../../reports/research-observatory-20261112/performance.md)。临时测试缓存与两套 A/B worktree 最初可逆移动，合并主干后保留未跟踪文件并注销删除本轮三套 worktree；映射见[清理记录](../../reports/research-observatory-20261112/cleanup-map.json)。NAS 正反结果证据与历史研究不删除。主干看板使用默认 300 秒自动刷新，运行信息和启动核验留存在证据根的 `dashboard-server-main-process.json`、`dashboard-main-startup-check.json`，原 worktree 启动记录仍保留。

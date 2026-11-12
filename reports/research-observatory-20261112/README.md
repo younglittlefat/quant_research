@@ -65,4 +65,6 @@
 
 浏览器复验入口：`tests/engineering/observatory_browser.py --url http://127.0.0.1:8788 --output <NAS工程目录> --annual`。API真实复验入口：`tests/engineering/observatory_acceptance.py --output <NAS工程JSON>`。这些是可审阅、可重复的验收工具，不代替产品实现或研究编排。
 
-最终运行进程、部署提交与300秒自动刷新配置见NAS证据根 `dashboard-server-final-process.json`；源代码、验收驱动与本报告在本worktree提交，主分支未切换。清理明细见 [cleanup-map.json](cleanup-map.json)：测试缓存与两套A/B worktree可逆移动，正式NAS证据和旧研究原件保持。pytest跨卷移动遇到临时链接，自动审查拒绝删除链接且未给详细原因；改为同卷整体移动并保留链接完成清理，余件位置如映射所示。
+初次交付运行记录见NAS证据根 `dashboard-server-final-process.json`。2026-11-13按用户后续授权，`main` 已快进合并 `880f44623`，看板切到 `D:/git/quant-research` 运行，仍为本机8788端口、300秒自动刷新。主干导入路径、真实总览、5个lane及每日信号来源核验通过，见 `dashboard-server-main-process.json` 与 `dashboard-main-startup-check.json`。这是原验收代码的无冲突快进，未重新派发金融回测。
+
+清理明细见 [cleanup-map.json](cleanup-map.json)：本轮开发、A/B两套共三个worktree已用非强制 `git worktree remove` 注销删除，已合并分支删除；其他任务worktree不动。删除前将未跟踪的共同源码库存与缓存单独移到D盘cleanup并核对逐文件SHA，正式NAS证据和旧研究原件保持。早先pytest跨卷移动遇到临时链接，自动审查拒绝删除链接且未给详细原因；当时改为同卷整体移动并保留链接完成清理，余件位置如映射所示。
