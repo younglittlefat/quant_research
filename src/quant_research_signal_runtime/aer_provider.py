@@ -458,13 +458,15 @@ def prepare(request):
         require(targets.index.equals(prepared['sessions']) and targets.columns.equals(prepared['targets'].columns),
                 'AER target axes differ from the true Base')
         require(details['decisions'].isin(prepared['sessions']).all(), 'AER decisions leave cohort')
-        from quant_research.continuity.implementation import prepare_check
-        details['_implementation_check'] = prepare_check(prepared['adapter'], targets, details,
-                                                         prepared['sessions'], request['constraints'])
         prepared.update(targets=targets, details=details, signal_identity=bundle.identity)
     if account_schema is not None:
         prepared = _serialize_account(prepared, account_schema, validated_schema, frozen['base_config'], request,
                                       base=role == 'base')
+    if role != 'base':
+        from quant_research.continuity.implementation import prepare_check
+        prepared['details']['_implementation_check'] = prepare_check(
+            prepared['adapter'], prepared['targets'], prepared['details'],
+            prepared['sessions'], request['constraints'])
     prepared['signal_preparation'] = {'total_prepare_seconds': time.perf_counter()-started}
     require(prepared['signal_preparation']['total_prepare_seconds'] <= scope['prepare_seconds'],
             'AER preparation exceeded frozen time budget')

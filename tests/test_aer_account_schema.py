@@ -6,9 +6,10 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from quant_research.core.experiment import EvidenceError
+from quant_research.core.experiment import EvidenceError, canonical_hash
 from quant_research.continuity.contracts import environment_identity, runtime_identity
 from quant_research_signal_runtime import aer_provider
+from quant_research.runner import frame_identity
 
 
 @pytest.fixture
@@ -223,11 +224,32 @@ def test_public_prepare_distinguishes_absent_keys_from_invalid_source_flags(save
 
 
 @pytest.mark.parametrize('use_schema', [False, True])
-@pytest.mark.parametrize('role', ['base', 'candidate'])
+@pytest.mark.parametrize('role', ['base', 'candidate', 'control:matched'])
 def test_public_prepare_applies_schema_after_the_original_inputs(saved_schema, monkeypatch, use_schema, role):
     f = saved_schema
+    math_columns = ['A', *[f'MATH_{number:02d}' for number in range(43)]]
+    account_columns = [*math_columns, 'B', *[f'SERIAL_{number:02d}' for number in range(6)]]
+    f.targets = f.targets.reindex(columns=math_columns, fill_value=0.)
+    tables, market_refs = {}, {}
+    for name in ('base_quotes', 'execution_marks', 'capacity_amounts'):
+        source = f.snapshot.table(name)
+        template = source.loc[source.ts_code.eq('A')]
+        tables[name] = pd.concat([template.assign(ts_code=code) for code in account_columns], ignore_index=True)
+        path = f.root/('wire51-'+name+'.parquet')
+        tables[name].to_parquet(path, index=False)
+        market_refs[name] = aer_provider.reference(path)
+    saved_targets = f.targets.reindex(columns=account_columns, fill_value=0.)
+    path = f.root/'wire51-base-targets.parquet'
+    saved_targets.rename_axis('formation_date').reset_index().to_parquet(path, index=False)
+    f.schema = {**f.schema, 'base_targets_ref': aer_provider.reference(path),
+        **{name+'_ref': market_refs[name] for name in ('execution_marks', 'capacity_amounts')}}
+    f.snapshot = SimpleNamespace(identity='frozen-snapshot-51', table=tables.__getitem__,
+        manifest={'entries': {name: {'sha256': ref['sha256']} for name, ref in market_refs.items()}})
+    declaration = {'version': 2, 'signal_start': str(f.days[0].date()),
+                   'required_instruments': ['A'], 'participation': {'A': 'new_trade'}}
+    constraints = {'assets': math_columns, 'holding_sessions': [1, 252], 'max_gross': 1.}
     receipt = f.receipt.assign(instruction_status='RETURNED_ORIGINAL_TARGET', actual_target_event=True)
-    old = SimpleNamespace(snapshot=f.snapshot, initial_cash=50000.)
+    old = SimpleNamespace(snapshot=f.snapshot, initial_cash=50000., lane=aer_provider.LANE)
     native_targets = f.targets.rename_axis('formation_date')
     prepared = {'adapter': old, 'targets': native_targets, 'details': {'decisions': f.days, 'receipt': receipt},
                 'sessions': f.days}
@@ -237,7 +259,7 @@ def test_public_prepare_applies_schema_after_the_original_inputs(saved_schema, m
         quotes = {name: pd.DataFrame(10., index=targets.index, columns=targets.columns)
                   for name in ('open', 'close', 'pre_close', 'volume')}
         return SimpleNamespace(snapshot=snapshot, quotes=quotes, initial_cash=initial_cash,
-                               sources={'etf': snapshot.identity})
+                               lane=aer_provider.LANE, sources={'etf': snapshot.identity})
     monkeypatch.setattr(aer_provider.aer_actual, 'ActualDailyETF', account)
     monkeypatch.setattr(aer_provider.aer_actual, 'prepare', lambda request: deepcopy(prepared))
     monkeypatch.setattr(aer_provider.adapter, 'read_inputs', lambda *args: SimpleNamespace(values={}))
@@ -245,9 +267,8 @@ def test_public_prepare_applies_schema_after_the_original_inputs(saved_schema, m
         preparation=lambda values, **kwargs: {'base': f.targets.copy()}, preparation_parameters={}, roles=('information',)))
     monkeypatch.setattr(aer_provider.adapter, 'build_signal_once', lambda *args: SimpleNamespace(identity={}))
     monkeypatch.setattr(aer_provider.adapter, 'legacy_output', lambda *args: (
-        f.targets.copy(), {'decisions': f.days, 'receipt': f.receipt.copy()}))
-    from quant_research.continuity import implementation
-    monkeypatch.setattr(implementation, 'prepare_check', lambda *args: {'status': 'passed'})
+        f.targets.copy(), {'decisions': f.days, 'receipt': f.receipt.copy(),
+                           'implementation': deepcopy(declaration)}))
     scope = {'rule': 'signal_limited_adoption_v1', 'lane': aer_provider.LANE, 'capability': 'weights',
         'account_model': 'aer_actual_daily_etf', 'initial_cash': 50000., 'concurrency': 1,
         'budget_basis': 'fixture', 'stop_rule': 'fixture', 'limitations': ['fixture'], 'prepare_seconds': 30,
@@ -256,7 +277,8 @@ def test_public_prepare_applies_schema_after_the_original_inputs(saved_schema, m
     config = {key: {'path': key, 'sha256': 'frozen'} for key in
               ('decisions_ref', 'batch_result_ref', 'calendar_ref')}
     config['finite_c889_representation'] = {'base_preparation_ref': {'path': 'original-proof', 'sha256': 'frozen'}}
-    cohort = {'window': window, 'base_config': config, 'roles': {'candidate': {}}, 'dependencies': [],
+    cohort = {'window': window, 'base_config': config,
+              'roles': {'candidate': {}, 'control:matched': {}}, 'dependencies': [],
               'references': {}, 'formats': {}, 'limitations': []}
     if use_schema:
         cohort['account_schema'] = f.schema
@@ -265,14 +287,15 @@ def test_public_prepare_applies_schema_after_the_original_inputs(saved_schema, m
     path = f.root/'packet.json'
     path.write_text(json.dumps(packet), encoding='utf8')
     request = {'workspace': str(f.root), 'lane': aer_provider.LANE, 'execution': {'initial_cash': 50000.},
-        'window': window, 'constraints': {},
+        'window': window, 'constraints': constraints,
         'config': {'packet_ref': aer_provider.reference(path), 'cohort': 'fixture', 'role': role}}
     result = aer_provider.prepare(request)
     pd.testing.assert_frame_equal(prepared['targets'], native_targets, check_exact=True)
     if use_schema:
-        assert len(calls) == 1 and list(result['targets']) == ['A', 'B']
+        assert len(calls) == 1 and list(result['targets']) == account_columns
+        assert result['targets'].shape[1] == 51
         assert result['targets'].B.eq(0).all()
-        pd.testing.assert_frame_equal(result['targets'][['A']], f.targets, check_exact=True)
+        pd.testing.assert_frame_equal(result['targets'][math_columns], f.targets, check_exact=True)
         if role == 'base':
             pd.testing.assert_frame_equal(result['details']['receipt'], f.receipt.assign(source_qualified=1), check_exact=True)
             pd.testing.assert_frame_equal(result['details']['source_receipt'], receipt, check_exact=True)
@@ -285,3 +308,14 @@ def test_public_prepare_applies_schema_after_the_original_inputs(saved_schema, m
         assert not calls
         pd.testing.assert_frame_equal(result['targets'], f.targets, check_exact=True)
         pd.testing.assert_frame_equal(result['details']['receipt'], receipt if role == 'base' else f.receipt, check_exact=True)
+    assert f.targets.shape[1] == 44 and request['constraints'] == constraints
+    assert set(request['constraints']['assets']) == set(math_columns)
+    assert not set(account_columns[44:]).intersection(request['constraints']['assets'])
+    if role != 'base':
+        check = result['details']['_implementation_check']
+        assert check['status'] == 'passed' and check['declaration'] == declaration
+        assert check['targets_sha256'] == frame_identity(result['targets'])
+        assert check['receipt_sha256'] == frame_identity(result['details']['receipt'])
+        assert check['constraints_sha256'] == canonical_hash(constraints)
+        assert check['required_target_schedule']['A'] == [
+            [str(day.date()), float(weight)] for day, weight in f.targets.A.items()]

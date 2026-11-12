@@ -307,8 +307,20 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
             from .trend54_original42_contract import pair_inputs
             a, b = pair_inputs(spec, key, a, b, workspace or '.')
         else:
-            if not a.index.equals(b.index) or any(ia.get(k) != ib.get(k)
-                    for k in ('sources','engine','initial_cash','cost','delay','withdrawal','execution_session',
+            if 'execution_sources' in ia or 'execution_sources' in ib:
+                candidate_sources = ia.get('execution_sources')
+                base_sources = ib.get('execution_sources')
+                sources_match = (
+                    isinstance(candidate_sources, dict) and bool(candidate_sources)
+                    and isinstance(base_sources, dict) and bool(base_sources)
+                    and candidate_sources == base_sources
+                    and isinstance(ia.get('sources'), dict) and isinstance(ib.get('sources'), dict)
+                    and all(ia['sources'].get(k) == v for k, v in candidate_sources.items())
+                    and all(ib['sources'].get(k) == v for k, v in base_sources.items()))
+            else:
+                sources_match = ia.get('sources') == ib.get('sources')
+            if not a.index.equals(b.index) or not sources_match or any(ia.get(k) != ib.get(k)
+                    for k in ('engine','initial_cash','cost','delay','withdrawal','execution_session',
                               'execution_units','slot_limit','account_window')):
                 errors.append({'role': key, 'reason': 'candidate and comparison conditions differ'}); continue
         comparisons[key] = paired_metrics(a,b)

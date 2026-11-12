@@ -4,7 +4,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from quant_research.adapters.storage import read_json, write_json
+from quant_research.adapters.storage import RunStore, read_json, write_json
 from quant_research.continuity import session
 from quant_research.continuity.delivery import COMPLETION_CONTRACT, ANALYSIS_FIELDS
 from quant_research.continuity.execution import (request_for, prepare, definitions, variants,
@@ -211,6 +211,69 @@ def test_summary_tampering_is_rejected_while_frozen_legacy_review_remains_readab
     original.pop('summary_version');original.pop('account_summary')
     legacy=tmp_path/'legacy-review.json';write_json(legacy,original)
     assert verify_review(session.reference(legacy),spec,observed,tmp_path)
+
+
+def test_review_compares_explicit_execution_sources_and_keeps_legacy_sources_exact(tmp_path):
+    from quant_research.continuity.delivery import inspect_accounts
+
+    ledger, dates = native_round(tmp_path)
+    run_candidate(ledger, dates, 0, review=False)
+    body, _, _ = session.load_session(ledger)
+    original = body['comparisons'][0]
+    pair_name = next(name for name in original['pairs'] if name.endswith(':normal'))
+    candidate_role, base_role = original['pairs'][pair_name]
+    spec = deepcopy(original)
+    spec['accounts'] = {role: original['accounts'][role] for role in (candidate_role, base_role)}
+    spec['pairs'] = {pair_name: [candidate_role, base_role]}
+    spec['candidate_accounts'] = [candidate_role]
+    baseline = inspect_accounts(spec)
+    assert baseline['complete']
+
+    original_store = RunStore(original['account_root'])
+    books = {role: original_store.load_account(row['account_id'], row['identity'], required=True)
+             for role, row in spec['accounts'].items()}
+    shared = {'quotes': next(iter(original['accounts'][candidate_role]['identity']['sources'].values()))}
+    candidate_sources = {**shared, 'signal_input': 'a'*64}
+    base_sources = {**shared, 'source85_route': 'b'*64}
+    changed_quotes = {'quotes': 'c'*64}
+    missing = object()
+    cases = [
+        ('legacy_equal', shared, shared, missing, missing, True),
+        ('legacy_different', candidate_sources, base_sources, missing, missing, False),
+        ('role_provenance', candidate_sources, base_sources, shared, shared, True),
+        ('left_missing', candidate_sources, base_sources, missing, shared, False),
+        ('right_missing', candidate_sources, base_sources, shared, missing, False),
+        ('left_empty', candidate_sources, base_sources, {}, shared, False),
+        ('right_empty', candidate_sources, base_sources, shared, {}, False),
+        ('both_empty', candidate_sources, base_sources, {}, {}, False),
+        ('quote_changed', candidate_sources, {**base_sources, **changed_quotes}, shared, changed_quotes, False),
+        ('non_dictionary', candidate_sources, base_sources, list(shared), list(shared), False),
+        ('null_declaration', candidate_sources, base_sources, None, shared, False),
+        ('unbacked_sources', candidate_sources, base_sources, changed_quotes, changed_quotes, False),
+    ]
+    for label, left_sources, right_sources, left_execution, right_execution, expected in cases:
+        store = RunStore(tmp_path/'source-comparisons'/label)
+        accounts = {}
+        for role, sources, execution in ((candidate_role, left_sources, left_execution),
+                                          (base_role, right_sources, right_execution)):
+            identity = deepcopy(original['accounts'][role]['identity'])
+            identity.pop('execution_sources', None)
+            identity['sources'] = sources
+            if execution is not missing:
+                identity['execution_sources'] = execution
+            account_id = canonical_hash(identity)
+            tables, manifest = books[role]
+            store.save_account(account_id, tables, identity, manifest['audit'])
+            accounts[role] = {'account_id': account_id, 'identity': identity}
+        observed = inspect_accounts({**spec, 'account_root': str(store.root), 'accounts': accounts})
+        assert observed['backtested'], label
+        assert observed['complete'] is expected, label
+        if expected:
+            assert observed['comparisons'] == baseline['comparisons'], label
+        else:
+            assert observed['comparisons'] == {}, label
+            assert observed['errors'] == [{'role': pair_name,
+                'reason': 'candidate and comparison conditions differ'}], label
 
 
 def test_trend_native_summary_reconciles_real_book_layout():
