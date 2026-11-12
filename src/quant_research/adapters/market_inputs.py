@@ -26,7 +26,7 @@ def load_fire_market(snapshot: Snapshot) -> CashMarket:
         key = (sha256(raw_market).hexdigest(), sha256(raw_quotes).hexdigest(), snapshot.identity)
         found = cache.get(key) if cache else None
         if found is None:
-            obj = json.loads(raw_market)
+            obj = json.loads(raw_market.decode('utf-8'))
             with np.load(BytesIO(raw_quotes), allow_pickle=False) as loaded:
                 arrays = {}
                 for name in loaded.files:

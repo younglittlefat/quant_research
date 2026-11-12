@@ -546,7 +546,8 @@ class RunStore:
             if cache:
                 frame = frame.copy(deep=True)
                 for column in frame.select_dtypes(include=['object']):
-                    frame[column] = frame[column].map(deepcopy)
+                    frame[column] = pd.Series([deepcopy(value) for value in frame[column]],
+                                              index=frame.index, dtype=object)
             return key, frame
         # Tables are read concurrently (EP-4); the first failure in manifest order is raised.
         return dict(_parallel(read, manifest["tables"].items())), manifest

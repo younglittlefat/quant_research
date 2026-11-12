@@ -66,3 +66,27 @@ def test_fire_arrays_immutable_metadata_isolated_and_content_changes(tmp_path):
         np.savez_compressed(tmp_path/'quotes.npz',close=np.array([[2.]]))
         assert load_fire_market(snapshot).arrays['close'][0,0] == 2
         with pytest.raises(Exception,match='hash mismatch'): Snapshot(tmp_path)
+
+
+def test_market_cache_preserves_utf8_only_reader(tmp_path):
+    from types import SimpleNamespace
+    # json.loads(bytes) would silently accept UTF-16, unlike the original reader.
+    (tmp_path/'market.json').write_bytes('{"calendar": []}'.encode('utf-16'))
+    np.savez_compressed(tmp_path/'quotes.npz', close=np.zeros((0, 0)))
+    snapshot = SimpleNamespace(root=tmp_path, identity='utf16-fixture')
+    with pytest.raises(UnicodeDecodeError):
+        load_fire_market(snapshot)
+    with collection_reuse(), pytest.raises(UnicodeDecodeError):
+        load_fire_market(snapshot)
+
+
+def test_account_cache_preserves_decoder_object_dtype(tmp_path, monkeypatch):
+    store=RunStore(tmp_path)
+    identity={'NI':'object-dtype-fixture'}
+    store.save_account('one',{'daily':pd.DataFrame({'value':[1,2]})},identity,{'status':'passed'})
+    decoded=pd.DataFrame({'value':pd.Series([1,2],dtype=object)})
+    monkeypatch.setattr(pd,'read_parquet',lambda *args,**kwargs:decoded.copy(deep=True))
+    with collection_reuse():
+        for _ in range(2):
+            actual,_=store.load_account('one',identity,required=True)
+            pd.testing.assert_frame_equal(actual['daily'],decoded,check_exact=True)
