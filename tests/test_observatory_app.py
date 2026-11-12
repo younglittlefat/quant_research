@@ -1,0 +1,75 @@
+from copy import deepcopy
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+import pandas as pd
+import pytest
+
+from quant_research_observatory.app import DashboardService, create_app, normalized_nav
+from quant_research_observatory.benchmarks import BenchmarkStore
+
+
+class Reader:
+    store = object()
+    def build_snapshot(self):
+        raise OSError('Unavailable source with private connection details')
+
+
+def service():
+    return DashboardService(reader=Reader(), benchmarks=BenchmarkStore(object()),
+                            live_loader=lambda: {'strategies': []})
+
+
+def test_initial_unknown_not_fabricated_and_read_only_routes():
+    svc = service()
+    with TestClient(create_app(svc, start=False)) as client:
+        body = client.get('/api/overview').json()
+        assert body['stats'] == {} and body['generated_at'] is None
+        assert len(body['lanes']) == 5
+        assert all(not lane['stats'] for lane in body['lanes'])
+        assert client.get('/api/lanes/trend_following').status_code == 503
+        assert client.post('/api/refresh', headers={'Origin': 'https://external.invalid'}).status_code == 403
+        assert client.get('/', headers={'Host': 'external.invalid'}).status_code == 400
+        assert client.get('/api/strategies/unknown/../../pyproject.toml').status_code == 404
+        assert client.get('/static/../../pyproject.toml').status_code == 404
+        assert client.get('/').status_code == 200
+        assert client.post('/api/trade').status_code == 404
+
+
+def test_refresh_error_retains_last_success_and_does_not_leak_exception():
+    svc = service()
+    original = {'source_revision': 'original', 'generated_at': 'yesterday'}
+    svc._snapshot = deepcopy(original)
+    svc._pending.add('refresh')
+    svc._refresh()
+    assert svc._snapshot == original
+    assert not svc._pending
+    assert 'private' not in svc._error
+    svc.close()
+
+
+def test_nav_compounds_actual_returns_and_rejects_invalid_calendar():
+    dates, curve = normalized_nav(pd.DataFrame({'date': ['2020-01-02','2020-01-03'],
+                                                'daily_return': [-.001, .10], 'nav': [99.9, 209.89]}))
+    # NAV money can contain a capital flow; recorded returns are the authority.
+    assert curve == pytest.approx([.999, 1.0989])
+    assert dates == ['2020-01-02','2020-01-03']
+    for frame in [pd.DataFrame({'date': ['2020-01-02'] * 2, 'daily_return': [0., .1]}),
+                  pd.DataFrame({'date': dates, 'daily_return': [0., float('nan')]}),
+                  pd.DataFrame({'date': dates[::-1], 'daily_return': [0., .1]})]:
+        with pytest.raises(ValueError):
+            normalized_nav(frame)
+
+
+def test_selected_period_never_inherits_continuous_metrics():
+    svc = service()
+    svc._snapshot = dict(source_revision='one', generated_at='today', source={}, activity=[],
+        comparisons=[], lanes=[dict(id='trend_following', stats={})],
+        strategies=[dict(id='cid', lane='trend_following', name='test', periods=[],
+                         metrics={'annual_return': .50}, qualified=True)])
+    view = svc.lane('trend_following', 'cash_start_2020')
+    assert view['strategies'][0]['metrics']['annual_return'] is None
+    assert view['strategies'][0]['qualified'] is None
+    assert view['loading'] is False
+    assert not svc._pending
+    svc.close()

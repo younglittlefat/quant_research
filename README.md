@@ -1,5 +1,7 @@
 # Quant Research
 
+- [研究看板与机器提速：使用、口径及验收](docs/research-framework/observatory-performance-20261113.md) — 本机入口 `http://127.0.0.1:8788`，按现有中心证据查看五条 lane。
+
 2026-11-07 原生3840补录已按用户要求退役：四个补录任务在中央标记为 retired，账户、结果、失败和时钟全部保留，不计完成；其文档只作历史，不约束任何研究。见[收敛记录](docs/research-framework/mainline-convergence-20261106.md)第3.2节。
 
 2026-10-31 原生3840任务已按用户要求暂停：机器核验闭合2548/3840，剩余1292。FIRE047的9格M/N、Root及PUBLIC已保存，原生闭合尾部未完成、不加数。进度、剩余、决策和恢复方法见 [当前交接](docs/native-3840-handoff.md) 与 [唯一状态](reports/native-period-status.json)。本批后台任务均已停止并禁用；不自动恢复。以下日期段落保留历史时点，不代表当前进度。

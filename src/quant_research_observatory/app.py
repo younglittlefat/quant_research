@@ -1,0 +1,384 @@
+"""Small read-only HTTP application over disposable research projections."""
+from collections import OrderedDict, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from copy import deepcopy
+from pathlib import Path
+import logging
+import subprocess
+import threading
+import time
+
+import numpy as np
+import pandas as pd
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from .benchmarks import BenchmarkStore, CATALOG, METHOD
+from .data import ObservatoryData, LANE_NAMES, metrics, now
+from .live import fetch_live
+
+LOG = logging.getLogger(__name__)
+STATIC = Path(__file__).parent / 'static'
+
+
+def finite_delta(left, right):
+    return left - right if isinstance(left, (float, int)) and isinstance(right, (float, int)) else None
+
+
+def normalized_nav(frame):
+    """Use recorded daily returns, preserving deposits/withdrawals accounting."""
+    date_column = 'date' if 'date' in frame else 'trade_date'
+    days = pd.to_datetime(frame[date_column]).dt.strftime('%Y-%m-%d').tolist()
+    returns = pd.to_numeric(frame['daily_return'], errors='raise').to_numpy(dtype=float)
+    if len(set(days)) != len(days) or days != sorted(days) or not np.isfinite(returns).all() or (returns <= -1).any():
+        raise ValueError('Invalid recorded NAV calendar or returns')
+    return days, np.cumprod(1. + returns).tolist()
+
+
+class DashboardService:
+    def __init__(self, workspace=None, reader=None, benchmarks=None, live_loader=None, refresh_seconds=300):
+        self.workspace = Path(workspace or Path(__file__).resolve().parents[2])
+        self.reader = reader or ObservatoryData()
+        self.benchmarks = benchmarks or BenchmarkStore(self.reader.store)
+        self.live_loader = live_loader or (lambda: fetch_live(self.reader.store))
+        self._lock = threading.RLock()
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='observatory')
+        self._pending = set()
+        self._loaded = set()
+        self._detail_cache = OrderedDict()
+        self._market_cache = OrderedDict()
+        self._snapshot = None
+        self._live = {'status': 'loading', 'label': '实盘证据读取中', 'strategies': []}
+        self._error = None
+        self._last_refresh = 0.
+        self._index_token = None
+        self._full_index_at = 0.
+        self.refresh_seconds = refresh_seconds
+        self._stop = threading.Event()
+
+    def start(self):
+        self.refresh()
+        if self.refresh_seconds <= 0:
+            return
+        def periodic():
+            while not self._stop.wait(self.refresh_seconds):
+                self.refresh()
+        threading.Thread(target=periodic, daemon=True, name='observatory-refresh').start()
+
+    def close(self):
+        self._stop.set()
+        self._worker.shutdown(wait=False, cancel_futures=True)
+
+    def refresh(self):
+        with self._lock:
+            if 'refresh' in self._pending or time.monotonic() - self._last_refresh < 15:
+                return False
+            self._pending.add('refresh')
+            self._last_refresh = time.monotonic()
+        self._worker.submit(self._refresh)
+        return True
+
+    def _refresh(self):
+        try:
+            token = self.reader.revision_token() if hasattr(self.reader, 'revision_token') else None
+            with self._lock:
+                reuse_index = (self._snapshot is not None and token is not None
+                               and token == self._index_token
+                               and time.monotonic() - self._full_index_at < 3600)
+                previous = self._snapshot
+            if reuse_index:
+                fresh = deepcopy(previous)
+                fresh['generated_at'] = now()
+            else:
+                fresh = self.reader.build_snapshot()
+                self._full_index_at = time.monotonic()
+            # Publish the index before slower verified result reads complete.
+            with self._lock:
+                previous = self._snapshot
+                same = previous and previous['source_revision'] == fresh['source_revision']
+                if same:
+                    kept = deepcopy(previous)
+                    kept['generated_at'] = fresh['generated_at']
+                    kept['source'].update(query_cost=fresh['source']['query_cost'], checked_at=now())
+                    self._snapshot = kept
+                else:
+                    self._snapshot = fresh
+                # Immutable identities can survive a temporary NAS outage.
+                # A refresh must retry unavailable results even without new heads.
+                self._loaded.clear()
+                self._detail_cache.clear()
+                self._index_token = token
+                self._error = ('部分来源引用不可读；统计仅涵盖已核验证据。'
+                               if fresh['source'].get('errors') else None)
+            try:
+                self.benchmarks.refresh()
+            except Exception:
+                LOG.exception('Market reference refresh failed')
+                self.benchmarks.source = {**self.benchmarks.source, 'stale': True,
+                                          'error': '市场参考读取失败；保留最后成功版本。'}
+                with self._lock:
+                    self._error = '市场参考读取失败；研究指标继续读取。'
+            live = self.live_loader()
+            with self._lock:
+                self._live = live
+            for lane in LANE_NAMES:
+                self._hydrate(lane, 'continuous')
+        except Exception:
+            LOG.exception('Research projection refresh failed')
+            with self._lock:
+                self._error = '来源读取失败；保留最后成功快照，详情见服务日志。'
+        finally:
+            with self._lock:
+                self._pending.discard('refresh')
+
+    def ensure_period(self, lane, cohort):
+        key = (lane, cohort)
+        with self._lock:
+            if not self._snapshot or key in self._loaded or key in self._pending:
+                return
+            # An arbitrary query cannot create unbounded tasks or read paths.
+            if not any(r['lane'] == lane and r['cohort'] == cohort for r in self._snapshot['comparisons']):
+                return
+            self._pending.add(key)
+        self._worker.submit(self._hydrate, lane, cohort)
+
+    def _hydrate(self, lane, cohort):
+        key = (lane, cohort)
+        try:
+            with self._lock:
+                if key in self._loaded or self._snapshot is None:
+                    return
+                snapshot = deepcopy(self._snapshot)
+            self.reader.hydrate_metrics(snapshot, lane=lane, cohort=cohort)
+            for row in snapshot['comparisons']:
+                if row['lane'] == lane and row['cohort'] == cohort and row.get('metrics_available'):
+                    row['market_references'] = self._market_projection(row)
+            with self._lock:
+                self._snapshot = snapshot
+                self._loaded.add(key)
+        except Exception:
+            LOG.exception('Period projection failed: %s %s', lane, cohort)
+        finally:
+            with self._lock:
+                self._pending.discard(key)
+
+    def _market_projection(self, row):
+        """Read each actual account calendar once per immutable market revision."""
+        account = row.get('candidate_account') or {}
+        key = (account.get('manifest_sha256'), self.benchmarks.source['revision'],
+               row.get('start'), row.get('end'), row.get('metrics', {}).get('sessions'))
+        if not key[0] or not key[1]:
+            return []
+        with self._lock:
+            if key in self._market_cache:
+                self._market_cache.move_to_end(key)
+                return self._market_cache[key]
+        try:
+            descriptor = self.reader._account_ref(row, account)
+            path = self.reader.resolve_ref(descriptor['nav_ref'])
+            days, _ = normalized_nav(pd.read_parquet(path))
+            if not days or days[0] != row['start'] or days[-1] != row['end'] or len(days) != row['metrics']['sessions']:
+                raise ValueError('Market reference calendar does not match recorded metrics')
+            result = self.benchmarks.for_dates(days)['items']
+        except Exception:
+            # Missing evidence stays missing and is retried on explicit refresh.
+            return []
+        with self._lock:
+            self._market_cache[key] = result
+            while len(self._market_cache) > 2048:
+                self._market_cache.popitem(last=False)
+        return result
+
+    def snapshot(self):
+        with self._lock:
+            if self._snapshot is None:
+                raise HTTPException(503, self._error or '正在读取研究目录，请稍候刷新。')
+            return self._snapshot
+
+    def live(self, lane=None):
+        with self._lock:
+            out = deepcopy(self._live)
+        if lane:
+            out['strategies'] = [s for s in out['strategies'] if s.get('lane_id') == lane]
+            confirmed = any(s['status'] == 'live_evidence' for s in out['strategies'])
+            out.update(status='live_evidence' if confirmed else out['status'],
+                       label='有实盘账本证据' if confirmed else '查看信号与实盘状态',
+                       scope='lane', candidate_mapping='unverified')
+        return out
+
+    def overview(self):
+        with self._lock:
+            snapshot = self._snapshot
+            if snapshot is None:
+                return dict(schema='research_observatory_v1', generated_at=None, refreshing=bool(self._pending),
+                    stale=True, error=self._error, stats={}, source={}, live=self.live(),
+                    lanes=[dict(id=k, name=v, stats={}) for k, v in LANE_NAMES.items()], benchmark_catalog=CATALOG)
+            lanes = [{**l, 'live': self.live(l['id'])} for l in snapshot['lanes']]
+            stats = dict(snapshot['stats'])
+            stats.update(strategies=stats['strategy_count'],
+                with_results=sum(l['stats']['with_results'] for l in lanes),
+                full_periods=sum(l['stats']['full_periods'] for l in lanes),
+                qualified=None if any(l['stats']['qualified'] is None for l in lanes) else sum(l['stats']['qualified'] for l in lanes))
+            return dict(schema='research_observatory_v1', generated_at=snapshot['generated_at'],
+                source_revision=snapshot['source_revision'], refreshing=bool(self._pending), stale=bool(self._error),
+                error=self._error, stats=stats, lanes=lanes, live=self.live(), activity=self.activity(snapshot),
+                source={**snapshot['source'], 'label':'NAS MySQL · 只读研究投影',
+                        'note':'按真实定义ID去重；参数、账户角色、cohort和重试不另计策略。'}, benchmark_catalog=CATALOG)
+
+    @staticmethod
+    def activity(snapshot, lane=None):
+        events = [a for a in snapshot['activity'] if not lane or a.get('stream_key') == 'lane:' + lane]
+        return [{**a, 'title': a.get('operation') or '研究状态更新',
+                 'lane': a.get('stream_key', '').removeprefix('lane:')} for a in events[:24]]
+
+    def lane(self, lane, cohort='continuous', benchmark='csi300'):
+        snapshot = self.snapshot()
+        if lane not in LANE_NAMES:
+            raise HTTPException(404, '未知研究 lane')
+        self.ensure_period(lane, cohort)
+        rows = defaultdict(list)
+        for row in snapshot['comparisons']:
+            if row['lane'] == lane and row['cohort'] == cohort:
+                rows[row['candidate_id']].append(row)
+        strategies = []
+        selected_rows = []
+        for source in snapshot['strategies']:
+            if source['lane'] != lane:
+                continue
+            candidates = sorted(rows[source['id']], key=lambda r: (r.get('started_at') or '', r.get('comparison_id') or ''), reverse=True)
+            selected = next((r for r in candidates if r.get('metrics_loaded')), candidates[0] if candidates else {})
+            if selected.get('comparison_group') and selected.get('comparability') == 'same_cohort_base':
+                selected_rows.append(selected)
+            item = {k: source.get(k) for k in ('id','candidate_id','name','item_id','periods','coverage','full_period_coverage','origin')}
+            item.update({k: selected.get(k) for k in ('qualified','comparison_group','start','end','initial_cash','status','comparison_id')})
+            item.update(cohort=cohort, metrics=selected.get('metrics') or metrics(),
+                        base_metrics=selected.get('base_metrics') or metrics(), excess_market=None,
+                        scenario='normal')
+            item['excess_base'] = finite_delta(item['metrics'].get('annual_return'), item['base_metrics'].get('annual_return'))
+            market = next((r for r in selected.get('market_references', []) if r['id'] == benchmark), {})
+            item['excess_market'] = finite_delta(item['metrics'].get('annual_return'), (market.get('metrics') or {}).get('annual_return'))
+            item['market_note'] = METHOD if market else '实际账户日历或市场参考尚不可读。'
+            strategies.append(item)
+        lane_data = dict(next(l for l in snapshot['lanes'] if l['id'] == lane))
+        groups = defaultdict(list)
+        for row in selected_rows:
+            if row['metrics'].get('annual_return') is not None:
+                groups[row['comparison_group']].append(row)
+        rankings = []
+        for group, group_rows in groups.items():
+            top = max(group_rows, key=lambda r: r['metrics']['annual_return'])
+            rankings.append(dict(comparison_group=group, start=top['start'], end=top['end'],
+                initial_cash=top['initial_cash'], scenario='normal', candidate_count=len(group_rows),
+                best={k: top.get(k) for k in ('candidate_id','item_id','metrics','qualified','comparison_id')}))
+        lane_data.update(rankings=rankings, best=rankings[0]['best'] if len(rankings) == 1 else None)
+        with self._lock:
+            loading = (lane, cohort) not in self._loaded and any(rows.values())
+        return dict(lane=lane_data, cohort=cohort, strategies=strategies, live=self.live(lane),
+                    activity=self.activity(snapshot, lane), source=snapshot['source'],
+                    generated_at=snapshot['generated_at'], source_revision=snapshot['source_revision'],
+                    loading=loading, stale=bool(self._error), error=self._error)
+
+    def _detail_status(self, detail):
+        out = deepcopy(detail)
+        out.update(stale=bool(self._error), error=self._error, live=self.live(out['lane']),
+                   benchmark_source=dict(self.benchmarks.source))
+        return out
+
+    def detail(self, lane, cid, cohort='continuous', benchmark='csi300'):
+        snapshot = self.snapshot()
+        key = (snapshot['source_revision'], lane, cid, cohort, self.benchmarks.source['revision'])
+        with self._lock:
+            if key in self._detail_cache:
+                self._detail_cache.move_to_end(key)
+                return self._detail_status(self._detail_cache[key])
+        try:
+            detail = self.reader.strategy_detail(snapshot, lane, cid, cohort)
+        except KeyError:
+            raise HTTPException(404, '策略定义不存在') from None
+        nav, limits = {}, [METHOD, 'Sharpe沿用原研究定义（无风险利率为0），未以国债ETF回报重算。']
+        dates = []
+        for name in ('strategy', 'base'):
+            if name == 'base' and (detail.get('selected') or {}).get('comparability') != 'same_cohort_base':
+                continue
+            reference = (detail.get('account_refs') or {}).get(name) or {}
+            try:
+                if not reference.get('nav_ref'):
+                    raise ValueError('没有可核验的账户净值引用')
+                frame = pd.read_parquet(self.reader.resolve_ref(reference['nav_ref']))
+                days, values = normalized_nav(frame)
+                selected = detail.get('selected') or {}
+                if not days or days[0] != selected.get('start') or days[-1] != selected.get('end'):
+                    raise ValueError('账户净值日期与比较窗口不一致')
+                if name == 'strategy':
+                    dates = days
+                    nav = {d: {'date': d, 'strategy': v} for d, v in zip(days, values)}
+                elif dates != days:
+                    raise ValueError('Base与策略实际日历不一致')
+                else:
+                    for d, v in zip(days, values):
+                        nav[d]['base'] = v
+            except Exception as exc:
+                LOG.info('NAV unavailable %s %s: %s', cid, name, type(exc).__name__)
+                limits.append(('策略' if name == 'strategy' else 'Base') + '净值不可用：' + str(exc))
+        reference = self.benchmarks.for_dates(dates)
+        for point in reference['nav']:
+            nav[point['date']].update(point)
+        detail.update(nav=list(nav.values()), benchmarks=reference['items'],
+                      limitations=limits, live=self.live(lane), source=snapshot['source'],
+                      benchmark_source=self.benchmarks.source)
+        for entry in detail['benchmarks']:
+            entry['excess_annual_return'] = finite_delta((detail.get('metrics') or {}).get('annual_return'), (entry.get('metrics') or {}).get('annual_return'))
+            entry['note'] = entry['description'] + ' ' + entry.get('reason', METHOD) + ' ' + entry.get('valuation_note', '')
+        with self._lock:
+            self._detail_cache[key] = detail
+            while len(self._detail_cache) > 64:
+                self._detail_cache.popitem(last=False)
+        return self._detail_status(detail)
+
+    def commits(self):
+        try:
+            result = subprocess.run(['git','log','-15','--format=%H%x1f%aI%x1f%an%x1f%s'],
+                cwd=self.workspace, capture_output=True, text=True, encoding='utf-8', timeout=5,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), check=True)
+            rows = [dict(zip(('sha','date','author','subject'), line.split('\x1f', 3)))
+                    for line in result.stdout.splitlines() if line]
+            return {'commits': rows, 'source': '当前部署worktree的Git历史'}
+        except Exception:
+            return {'commits': [], 'error': 'Git历史暂不可读'}
+
+
+def create_app(service=None, *, start=True):
+    service = service or DashboardService()
+    @asynccontextmanager
+    async def lifespan(app):
+        if start:
+            service.start()
+        yield
+        service.close()
+    app = FastAPI(title='Research Observatory', docs_url=None, redoc_url=None, lifespan=lifespan)
+    app.state.service = service
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1','localhost','testserver'])
+    app.mount('/static', StaticFiles(directory=STATIC), name='static')
+    @app.get('/')
+    def index():
+        return FileResponse(STATIC / 'index.html', headers={'Cache-Control':'no-cache'})
+    @app.get('/api/overview')
+    def overview(): return service.overview()
+    @app.get('/api/lanes/{lane}')
+    def lane_view(lane: str, cohort: str='continuous', benchmark: str='csi300'):
+        return service.lane(lane, cohort, benchmark)
+    @app.get('/api/strategies/{lane}/{cid}')
+    def strategy(lane: str, cid: str, cohort: str='continuous', benchmark: str='csi300'):
+        return service.detail(lane, cid, cohort, benchmark)
+    @app.get('/api/commits')
+    def commits(): return service.commits()
+    @app.post('/api/refresh')
+    def refresh(request: Request):
+        origin = request.headers.get('origin')
+        if origin and origin.rstrip('/') != str(request.base_url).rstrip('/'):
+            raise HTTPException(403, '只接受同源刷新')
+        return {'scheduled': service.refresh(), 'refreshing': True}
+    return app

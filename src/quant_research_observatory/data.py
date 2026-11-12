@@ -1,0 +1,669 @@
+"""Read-only, revision-bound views of the existing research authority.
+
+No ledger ``status`` call, event-chain reconstruction, account replay or writes to
+research storage occur here.  Index queries transfer selected fields from heads
+only; result/NI files are verified and read on demand.  This is a disposable view,
+never a second research ledger.
+"""
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+import hashlib
+import json
+import math
+from pathlib import Path
+import time
+
+from quant_research.adapters.central import CentralStore
+from quant_research.lanes.adapters import REGISTRY
+
+
+LANE_NAMES = {
+    'adaptive_etf_rotation': '自适应 ETF 轮动',
+    'trend_following': '趋势跟随',
+    'bank_fire_cashflow': 'FIRE 现金流',
+    'equity_market_neutral': '股票市场中性',
+    'financial_sector_tactical_allocation': '金融板块战术配置',
+}
+METRIC_NAMES = {'annual_return': 'annual_return', 'annual_volatility': 'annual_volatility',
+                'max_drawdown': 'max_drawdown', 'sharpe': 'sharpe', 'total_return': 'total_return', 'sessions': 'sessions'}
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
+                                    separators=(',', ':')).encode()).hexdigest()
+
+
+def metrics(value=None):
+    value = value or {}
+    return {key: (float(value.get(source)) if isinstance(value.get(source), (int, float))
+                  and not isinstance(value.get(source), bool) and math.isfinite(value[source]) else None)
+            for key, source in METRIC_NAMES.items()}
+
+
+def cohort_name(start, end, planned=()):
+    for window in planned:
+        if start == window['start'] and end == window['end']:
+            return window['cohort']
+    return f'custom_{start}_{end}' if start and end else 'unknown'
+
+
+def comparable_group(row):
+    """Never mix capital, endpoints, scenario or execution market identities."""
+    identity = row.get('comparison_context') or {}
+    return digest({'lane': row['lane'], 'start': row.get('start'), 'end': row.get('end'),
+                   'initial_cash': row.get('initial_cash'), 'scenario': 'normal',
+                   'base_account_id': row.get('base_account_id'), 'context': identity})
+
+
+def _decode(value):
+    if value is None:
+        return None
+    return json.loads(value) if isinstance(value, (str, bytes)) else value
+
+
+class ObservatoryData:
+    def __init__(self, store=None):
+        self.store = store or CentralStore()
+        self._result_cache = {}
+        self._scope_cache = {}
+        self.query_cost = {'queries': 0, 'rows': 0, 'seconds': 0., 'projected_bytes': 0}
+
+    def _rows(self, cursor, sql, values=()):
+        started = time.perf_counter()
+        cursor.execute(sql, values)
+        names = [column[0] for column in cursor.description]
+        rows = [dict(zip(names, row)) for row in cursor.fetchall()]
+        self.query_cost['queries'] += 1
+        self.query_cost['rows'] += len(rows)
+        self.query_cost['seconds'] += time.perf_counter() - started
+        self.query_cost['projected_bytes'] += len(json.dumps(rows, default=str).encode())
+        return rows
+
+    def revision_token(self):
+        """Cheap change detector, sampled before building a new projection.
+
+        Reads head keys/revisions and the latest event signatures only. It is
+        deliberately independent of the derived-view source_revision and never
+        reads record/event bodies or reconstructs an event chain.
+        """
+        prefix = self.store.prefix
+        streams = ['lane:' + lane for lane in REGISTRY]
+        with self.store.connection() as con, con.cursor() as cursor:
+            cursor.execute('SET TRANSACTION READ ONLY')
+            cursor.execute('START TRANSACTION WITH CONSISTENT SNAPSHOT')
+            heads = self._rows(cursor, f"SELECT record_key,revision FROM {prefix}head "
+                               "WHERE kind='research_session' ORDER BY record_key")
+            events = self._rows(cursor, f"SELECT e.stream_key,e.seq,e.sha256 FROM {prefix}event e "
+                f"JOIN (SELECT stream_key,MAX(seq) AS seq FROM {prefix}event WHERE stream_key IN ("
+                + ','.join(['%s'] * len(streams)) + ") GROUP BY stream_key) h "
+                "ON e.stream_key=h.stream_key AND e.seq=h.seq ORDER BY e.stream_key", streams)
+        return digest({'heads': heads, 'events': events})
+
+    def resolve_ref(self, ref):
+        """Prefer exact original bytes, recover obsolete paths by their SHA only."""
+        if not isinstance(ref, dict) or len(ref.get('sha256', '')) != 64:
+            raise ValueError('reference has no SHA256 identity')
+        path = Path(ref.get('path') or '__missing_reference__')
+        if path.is_file():
+            h = hashlib.sha256()
+            with path.open('rb') as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b''):
+                    h.update(block)
+            if h.hexdigest() == ref['sha256']:
+                return path
+        return self.store.resolve(ref['sha256'])
+
+    def _json(self, ref, *, max_bytes=32 * 1024 * 1024):
+        path = self.resolve_ref(ref)
+        if path.stat().st_size > max_bytes:
+            raise ValueError('reference exceeds bounded JSON detail size')
+        return json.loads(path.read_text(encoding='utf-8-sig'))
+
+    def _session_index(self, cursor):
+        prefix = self.store.prefix
+        fields = [('lane', 'VARCHAR(80)'), ('run_id', 'VARCHAR(191)'), ('scope', 'VARCHAR(80)'),
+                  ('status', 'VARCHAR(80)'), ('started_at', 'VARCHAR(80)'), ('goal', 'TEXT'),
+                  ('round_number', 'INT'), ('period_scope_ref', 'JSON'), ('period_plan_ref', 'JSON'),
+                  ('closeout_ref', 'JSON'), ('retirement_ref', 'JSON'),
+                  ('historical_definition_bindings', 'JSON')]
+        columns = ','.join(f"{key} {typ} PATH '$.{key}' NULL ON EMPTY" for key, typ in fields)
+        rows = self._rows(cursor, f"SELECT h.record_key,h.revision,j.* FROM {prefix}head h "
+            f"JOIN {prefix}record r USING(kind,record_key,revision) "
+            f"JOIN JSON_TABLE(r.body,'$' COLUMNS({columns})) j "
+            "WHERE h.kind='research_session' AND j.scope IN ('research','historical_supplement') "
+            "ORDER BY h.record_key")
+        for row in rows:
+            for key, typ in fields:
+                if typ == 'JSON': row[key] = _decode(row[key])
+        return [row for row in rows if row['lane'] in REGISTRY]
+
+    def _array_index(self, cursor, tasks, field, fields):
+        prefix = self.store.prefix
+        rows = []
+        columns = ','.join(f"`{key}` {typ} PATH '{path}' NULL ON EMPTY" for key, typ, path in fields)
+        # Small batches cap server/client buffers; only immutable selected heads
+        # in the same consistent read transaction are visited.
+        for offset in range(0, len(tasks), 16):
+            keys = [row['record_key'] for row in tasks[offset:offset + 16]]
+            sql = (f"SELECT h.record_key,h.revision,j.* FROM {prefix}head h "
+                   f"JOIN {prefix}record r USING(kind,record_key,revision) "
+                   f"JOIN JSON_TABLE(r.body,'$.{field}[*]' COLUMNS({columns})) j "
+                   "WHERE h.kind='research_session' AND h.record_key IN (" + ','.join(['%s'] * len(keys)) + ')')
+            batch = self._rows(cursor, sql, keys)
+            for row in batch:
+                for key, typ, _ in fields:
+                    if typ == 'JSON': row[key] = _decode(row[key])
+            rows.extend(batch)
+        return rows
+
+    def _native_members(self, tasks, errors):
+        manifests = {}
+        for task in tasks:
+            ref = task.get('period_scope_ref')
+            if not ref: continue
+            try:
+                sha = ref['sha256']
+                if sha not in self._scope_cache: self._scope_cache[sha] = self._json(ref)
+                native = self._scope_cache[sha].get('native_manifest_ref')
+                if native: manifests[native['sha256']] = native
+            except Exception as exc:
+                errors.append({'source': 'native_scope', 'ref': ref, 'error': str(exc)})
+        members = []
+        for sha, ref in manifests.items():
+            try:
+                if sha not in self._scope_cache: self._scope_cache[sha] = self._json(ref)
+                members.extend({**m, 'manifest_ref': ref} for m in self._scope_cache[sha].get('members', []))
+            except Exception as exc:
+                errors.append({'source': 'native_manifest', 'ref': ref, 'error': str(exc)})
+        return members, list(manifests.values())
+
+    def _historical_aliases(self, tasks, errors):
+        from quant_research.continuity.delivery import candidate_identity
+        aliases = {}
+        for task in tasks:
+            for registered in task.get('historical_definition_bindings') or []:
+                ref = registered['binding_ref']
+                try:
+                    sha = ref['sha256']
+                    if sha not in self._scope_cache: self._scope_cache[sha] = self._json(ref)
+                    for binding in self._scope_cache[sha].get('bindings', []):
+                        cid = candidate_identity(binding['experiment'])
+                        aliases[(task['record_key'], cid)] = {
+                            'candidate_id': binding['inventory_candidate_id'], 'binding_ref': ref,
+                            'original_item_id': binding.get('original_item_id'),
+                            'original_run_id': binding.get('original_run_id')}
+                except Exception as exc:
+                    errors.append({'source': 'historical_binding', 'ref': ref, 'error': str(exc)})
+        return aliases
+
+    def _period_windows(self, tasks, errors):
+        from quant_research.continuity.period_coverage import cohorts
+        for task in tasks:
+            task['period_windows'] = []
+            task['period_strategy_ids'] = []
+            ref = task.get('period_plan_ref')
+            if not ref: continue
+            try:
+                for reference in (ref,):
+                    sha = reference['sha256']
+                    if sha not in self._scope_cache: self._scope_cache[sha] = self._json(reference)
+                plan = self._scope_cache[ref['sha256']]
+                if plan.get('schema') != 'period_coverage_plan_v1' or plan.get('lane') != task['lane']:
+                    raise ValueError('period plan schema or lane differs')
+                calendar_ref = plan['calendar_ref']
+                sha = calendar_ref['sha256']
+                if sha not in self._scope_cache: self._scope_cache[sha] = self._json(calendar_ref)
+                calendar = self._scope_cache[sha]
+                sessions = [r['date'] for r in calendar['rows'] if r['is_open'] and r['date'] <= plan['cutoff']]
+                if not sessions or sessions[-1] != plan['cutoff']:
+                    raise ValueError('frozen calendar cutoff differs')
+                task['period_windows'] = [{'cohort': name, 'start': dates[0], 'end': dates[-1],
+                                           'plan_sha256': ref['sha256']}
+                                          for name, dates in cohorts({'sessions': sessions}).items()]
+                task['period_strategy_ids'] = plan.get('strategy_ids', [])
+            except Exception as exc:
+                errors.append({'source': 'period_plan', 'ref': ref, 'error': str(exc)})
+
+    def build_snapshot(self, *, include_metrics=False):
+        started = time.perf_counter()
+        errors = []
+        self.query_cost = {'queries': 0, 'rows': 0, 'seconds': 0., 'projected_bytes': 0}
+        comparison_fields = [(name, 'VARCHAR(255)', '$.' + name) for name in
+            ['comparison_id', 'candidate_id', 'trial_id', 'kind', 'item_id', 'formula_key',
+             'candidate_role', 'base_role']]
+        comparison_fields += [('name', 'TEXT', '$.name'), ('start', 'VARCHAR(32)', '$.window.start'),
+             ('end', 'VARCHAR(32)', '$.window.end'), ('initial_cash', 'DOUBLE', '$.initial_cash'),
+             ('account_root', 'TEXT', '$.account_root'), ('result_path', 'TEXT', '$.result_path'),
+             ('workload_ref', 'JSON', '$.workload_ref'), ('plan_ref', 'JSON', '$.plan_ref')]
+        for role in ('candidate', 'information', 'deployed', 'research_base'):
+            comparison_fields.append((role + '_normal_id', 'VARCHAR(64)', '$.accounts."' + role + ':normal".account_id'))
+        delivery_fields = [(name, 'VARCHAR(255)', '$.' + name) for name in
+            ['comparison_id', 'trial_id', 'item_id', 'status', 'classification']]
+        delivery_fields += [(name, 'JSON', '$.' + name) for name in ['result_ref', 'economic_review_ref']]
+        delivery_fields += [('reason', 'TEXT', '$.reason')]
+        with self.store.connection() as con, con.cursor() as cursor:
+            cursor.execute('SET TRANSACTION READ ONLY')
+            cursor.execute('START TRANSACTION WITH CONSISTENT SNAPSHOT')
+            tasks = self._session_index(cursor)
+            comparisons = self._array_index(cursor, tasks, 'comparisons', comparison_fields)
+            deliveries = self._array_index(cursor, tasks, 'deliveries', delivery_fields)
+            activity = []
+            for lane in REGISTRY:
+                activity.extend(self._rows(cursor, f"SELECT stream_key,seq,sha256,"
+                    "JSON_UNQUOTE(JSON_EXTRACT(body,'$.at')) AS at,"
+                    "JSON_UNQUOTE(JSON_EXTRACT(body,'$.operation')) AS operation "
+                    f"FROM {self.store.prefix}event WHERE stream_key=%s ORDER BY seq DESC LIMIT 12", ('lane:' + lane,)))
+            legacy = self._rows(cursor, 'SELECT strategy_family AS lane,COUNT(*) AS registered_runs,'
+                'MAX(updated_at) AS updated_at FROM research_artifact_run WHERE strategy_family IN ('
+                + ','.join(['%s'] * len(REGISTRY)) + ') GROUP BY strategy_family', list(REGISTRY))
+        members, manifest_refs = self._native_members(tasks, errors)
+        aliases = self._historical_aliases(tasks, errors)
+        self._period_windows(tasks, errors)
+        for row in comparisons:
+            alias = aliases.get((row['record_key'], row['candidate_id']))
+            if alias:
+                row['economic_candidate_id'] = row['candidate_id']
+                row.update(alias)
+        snapshot = project_index(tasks, comparisons, deliveries, members, activity, legacy)
+        snapshot.update({'generated_at': now(), 'source_revision': digest({
+            'sessions': [(t['record_key'], t['revision']) for t in tasks],
+            'events': [(a['stream_key'], a['seq'], a['sha256']) for a in activity],
+            'manifests': [r['sha256'] for r in manifest_refs],
+            'legacy': [(r['lane'], r['registered_runs'], str(r['updated_at'])) for r in legacy]}), 'stale': False, 'error': None,
+            'source': {'authority': 'NAS MySQL qlib_data', 'projection': 'read_only',
+                'session_heads': len(tasks), 'native_manifest_refs': manifest_refs,
+                'errors': errors, 'query_cost': dict(self.query_cost),
+                'scope_note': 'CID identities from canonical native manifest and all registered research session heads. '
+                    'Legacy uncanonicalized database rows are reported separately and never counted as new strategies.',
+                'metric_status': 'not_loaded', 'wall_seconds': time.perf_counter() - started}})
+        if include_metrics: self.hydrate_metrics(snapshot)
+        return snapshot
+
+    def _result_projection(self, row):
+        ref = row.get('result_ref')
+        if not ref: return {}
+        sha = ref['sha256']
+        cache_key = (sha, row.get('candidate_role'), row.get('comparison_id'),
+                     row.get('start'), row.get('end'), row.get('initial_cash'))
+        if cache_key in self._result_cache: return self._result_cache[cache_key]
+        result = self._json(ref)
+        if result.get('delivery_comparison_id') and result['delivery_comparison_id'] != row.get('comparison_id'):
+            raise ValueError('result belongs to a different comparison identity')
+        role = row.get('candidate_role') or 'candidate'
+        accounts = {**result.get('accounts', {}), **result.get('base_accounts', {})}
+        candidate = accounts.get(role) or accounts.get(role + ':normal') or accounts.get('candidate') or accounts.get('candidate:normal') or {}
+        base_role = 'base:' + role
+        base = accounts.get(base_role) or accounts.get('base:candidate') or accounts.get('base:candidate:normal') or {}
+        base_pair = (result.get('base_comparisons', {}).get(base_role)
+                     or result.get('base_comparisons', {}).get('base:candidate') or {})
+        candidate_metrics = result.get('account_metrics', {}).get(role) or base_pair.get('candidate') or result.get('comparison', {}).get('candidate') or {}
+        base_metrics = result.get('account_metrics', {}).get(base_role) or base_pair.get('control') or {}
+        if not candidate and row.get('trial_id'):
+            # Older framework trials deliver an economic-analysis document,
+            # with exact manifest identities retained by the economic review.
+            review = self._json(row['economic_review_ref']) if row.get('economic_review_ref') else {}
+            if review.get('comparison_id') and review['comparison_id'] != row['comparison_id']:
+                raise ValueError('economic review belongs to another comparison')
+            candidate_id = row.get(role + '_normal_id')
+            actual_base_role = row.get('base_role')
+            base_id = row.get(str(actual_base_role) + '_normal_id')
+            def manifest_account(account_id):
+                if not account_id: return {}
+                ref = next((r for r in review.get('account_refs', [])
+                            if Path(r.get('path', '')).name == 'manifest.json'
+                            and Path(r['path']).parent.name == account_id), None)
+                if not ref: return {}
+                manifest = self._json(ref)
+                return {'account_id': account_id, 'identity': manifest.get('identity'),
+                        'audit': manifest.get('audit'), 'manifest_sha256': ref['sha256']}
+            candidate, base = manifest_account(candidate_id), manifest_account(base_id)
+            pair = review.get('comparisons', {}).get(str(actual_base_role) + ':normal') or {}
+            candidate_metrics = pair.get('candidate') or next((m for m in result.get('metrics', [])
+                if isinstance(m, dict) and m.get('role') == role + ':normal'), {})
+            base_metrics = pair.get('control') or {}
+        ci, bi = dict(candidate.get('identity') or {}), dict(base.get('identity') or {})
+        for identity in (ci, bi):
+            session = identity.get('execution_session') or {}
+            if not identity.get('account_window') and session.get('start') and session.get('end'):
+                identity['account_window'] = {'start': session['start'], 'end': session['end']}
+        # An actual same-period Base binding is required. A generic control is
+        # never relabelled as Base, nor is a legacy role name proof of live use.
+        compare_keys = ('initial_cash', 'account_window', 'cost', 'delay', 'withdrawal', 'engine')
+        exact = bool(candidate and base and ci and bi and all(ci.get(k) == bi.get(k) and ci.get(k) is not None for k in compare_keys))
+        source_key = 'execution_sources' if ci.get('execution_sources') and bi.get('execution_sources') else 'sources'
+        exact = exact and bool(ci.get(source_key)) and ci.get(source_key) == bi.get(source_key)
+        if source_key == 'execution_sources':
+            exact = exact and all((identity.get('sources') or {}).get(k) == v
+                                  for identity in (ci, bi) for k, v in identity[source_key].items())
+        exact = exact and ci.get('account_window') == {'start': row.get('start'), 'end': row.get('end')}
+        if row.get('initial_cash') is not None: exact = exact and ci.get('initial_cash') == row['initial_cash']
+        exact = exact and all(ci.get(k) == bi.get(k) for k in ('execution_session', 'execution_units', 'slot_limit'))
+        exact = exact and all((a.get('audit') or {}).get('status') == 'passed' for a in (candidate, base))
+        review_evidence = None
+        comparability_error = None
+        if not exact and candidate and base and row.get('economic_review_ref'):
+            # Some native result files retain original pre-binding identities.
+            # The registered economic review is the authoritative verification
+            # of the final frozen comparison; do not guess equivalent sources.
+            try:
+                review = self._json(row['economic_review_ref'])
+                review_id = row.get('economic_candidate_id', row['candidate_id'])
+                if review.get('comparison_id') != row['comparison_id'] or review.get('candidate_id') != review_id:
+                    raise ValueError('review economic identity differs')
+                names = ['base:' + role, 'base:candidate', str(row.get('base_role')) + ':normal']
+                pair_key = next((k for k in names if k in review.get('comparisons', {}) and k in review.get('cohorts', {})), None)
+                span = review.get('cohorts', {}).get(pair_key, {})
+                if review.get('complete') is True and pair_key and span.get('start') == row.get('start') and span.get('end') == row.get('end') and span.get('initial_cash') == row.get('initial_cash'):
+                    pair = review['comparisons'][pair_key]
+                    candidate_metrics, base_metrics = pair['candidate'], pair['control']
+                    exact = True
+                    review_evidence = row['economic_review_ref']
+            except Exception as exc:
+                comparability_error = str(exc)
+        qualification = result.get('native_qualification') or result.get('qualification') or {}
+        if not isinstance(qualification, dict): qualification = {'status': qualification}
+        qualified = qualification.get('eligible', result.get('deployment_allowed'))
+        if not isinstance(qualified, bool): qualified = None
+        def descriptor(account):
+            if not account: return None
+            identity = account.get('identity') or {}
+            return {'account_id': account.get('account_id'), 'manifest_sha256': account.get('manifest_sha256'),
+                    'identity': {k: identity.get(k) for k in (*compare_keys, source_key)},
+                    'audit_status': (account.get('audit') or {}).get('status')}
+        out = {'metrics': metrics(candidate_metrics), 'base_metrics': metrics(base_metrics) if exact else metrics(),
+               'qualified': qualified, 'qualification': qualification,
+               'comparability': 'same_cohort_base' if exact else 'unverified_base_identity',
+               'candidate_account': descriptor(candidate), 'base_account': descriptor(base),
+               'base_account_id': base.get('account_id'), 'result_status': result.get('status'),
+               'initial_cash': ci.get('initial_cash'),
+               'comparison_context': {k: ci.get(k) for k in (*compare_keys, source_key)},
+               'result_item_id': result.get('item_id'), 'result_comparison_id': result.get('delivery_comparison_id'),
+               'metrics_source': ref, 'metrics_loaded': True}
+        out['comparability_evidence'] = review_evidence or (ref if exact else None)
+        out['comparability_error'] = comparability_error
+        out['metrics_available'] = out['metrics']['annual_return'] is not None
+        original_status = str(result.get('status', '')).lower()
+        failure_reason = result.get('reason') if isinstance(result.get('reason'), str) else None
+        out['failure_reason'] = failure_reason
+        out['failure_kind'] = None
+        if original_status in ('stop', 'failed', 'error'):
+            out['status'] = 'failed'
+            out['failure_kind'] = 'execution'
+        elif original_status == 'source_blocked':
+            out['status'] = 'source_blocked'
+            out['failure_kind'] = 'source'
+        elif original_status == 'blocked':
+            # A generic blocked delivery is not proof of missing market/source
+            # data. Preserve its original reason and classify only explicit
+            # framework error categories, not heuristic strategy names.
+            out['status'] = 'blocked'
+            if failure_reason and failure_reason.startswith(('EvidenceError: implementation:', 'implementation:')):
+                out.update(status='failed', failure_kind='implementation')
+            elif failure_reason and failure_reason.startswith(('EvidenceError: source:', 'source:')):
+                out.update(status='source_blocked', failure_kind='source')
+        if not out['metrics_available']:
+            out['metrics_missing_reason'] = failure_reason or ('Stored result has no normal candidate metrics; '
+                                                               'no values are inferred from qualification or other scenarios.')
+        if out['metrics']['annual_return'] is not None and out['base_metrics']['annual_return'] is not None:
+            out['metrics']['excess_base'] = out['metrics']['annual_return'] - out['base_metrics']['annual_return']
+        else: out['metrics']['excess_base'] = None
+        self._result_cache[cache_key] = out
+        return out
+
+    def hydrate_metrics(self, snapshot, *, continuous_only=True, progress=None, lane=None, cohort=None):
+        started = time.perf_counter()
+        loaded = failed = 0
+        for row in snapshot['comparisons']:
+            if lane and row['lane'] != lane: continue
+            if cohort and row['cohort'] != cohort: continue
+            if not cohort and continuous_only and row['cohort'] != 'continuous': continue
+            if not row.get('result_ref'): continue
+            try:
+                row.update(self._result_projection(row))
+                row['comparison_group'] = comparable_group(row)
+                loaded += 1
+            except Exception as exc:
+                row['metrics_error'] = str(exc)
+                failed += 1
+            if progress: progress(loaded, failed)
+        summarize(snapshot)
+        snapshot['source'].update({'metric_status': 'partial_loaded' if lane or cohort else ('continuous_loaded' if continuous_only else 'all_loaded'),
+            'metrics_loaded': loaded, 'metrics_failed': failed, 'metrics_wall_seconds': time.perf_counter() - started})
+        return snapshot
+
+    def _account_ref(self, row, account):
+        if not account: return None
+        root = Path(row['account_root']) / 'accounts' / account['account_id']
+        ref = {'path': str(root / 'manifest.json'), 'sha256': account.get('manifest_sha256')}
+        descriptor = {**account, 'manifest_ref': ref, 'nav_ref': None}
+        if not ref['sha256']:
+            descriptor['error'] = 'result has no frozen manifest SHA'
+            return descriptor
+        try:
+            manifest = self._json(ref)
+            files = manifest.get('tables') or manifest.get('files') or {}
+            nav = files.get('daily_equity') or files.get('daily_equity.parquet')
+            if isinstance(nav, dict):
+                descriptor['nav_ref'] = {'path': str(root / (nav.get('file') or nav.get('path') or 'daily_equity.parquet')),
+                                         'sha256': nav.get('sha256')}
+            elif isinstance(nav, str):
+                descriptor['nav_ref'] = {'path': str(root / 'daily_equity.parquet'), 'sha256': nav}
+            if not descriptor['nav_ref']: descriptor['error'] = 'manifest has no daily_equity reference'
+        except Exception as exc:
+            descriptor['error'] = str(exc)
+        return descriptor
+
+    def strategy_detail(self, snapshot, lane, cid, cohort='continuous'):
+        strategy = next((s for s in snapshot['strategies'] if s['lane'] == lane and s['id'] == cid), None)
+        if strategy is None: raise KeyError((lane, cid))
+        comparisons = []
+        for source in snapshot['comparisons']:
+            if source['lane'] != lane or source['candidate_id'] != cid or (cohort and source['cohort'] != cohort): continue
+            row = dict(source)
+            try:
+                row.update(self._result_projection(row))
+                row['comparison_group'] = comparable_group(row)
+                row['account_refs'] = {'strategy': self._account_ref(row, row.get('candidate_account')),
+                                       'base': self._account_ref(row, row.get('base_account'))}
+            except Exception as exc: row['metrics_error'] = str(exc)
+            comparisons.append(row)
+        comparisons.sort(key=lambda r: (r.get('started_at') or '', r.get('comparison_id') or ''), reverse=True)
+        selected = next((r for r in comparisons if r.get('metrics_loaded')), comparisons[0] if comparisons else None)
+        return {'strategy': strategy, 'lane': lane, 'candidate_id': cid, 'cohort': cohort,
+                'periods': strategy['periods'], 'comparisons': comparisons, 'selected': selected,
+                'metrics': selected.get('metrics') if selected else metrics(),
+                'base_metrics': selected.get('base_metrics') if selected else metrics(),
+                'account_refs': selected.get('account_refs') if selected else {},
+                'generated_at': snapshot['generated_at'], 'source_revision': snapshot['source_revision'],
+                'stale': snapshot['stale'], 'error': None}
+
+
+def project_index(tasks, comparisons, deliveries, members, activity=(), legacy=()):
+    task_by_key = {t['record_key']: t for t in tasks}
+    delivery_by_comparison = defaultdict(list)
+    for d in deliveries:
+        key = d.get('comparison_id') or d.get('trial_id')
+        if key: delivery_by_comparison[(d['record_key'], key)].append(d)
+    strategies = {}
+    for member in members:
+        lane, cid = member.get('lane'), member.get('candidate_id')
+        if lane not in REGISTRY or not cid: continue
+        key = (lane, cid)
+        item = strategies.setdefault(key, {'id': cid, 'candidate_id': cid, 'lane': lane,
+            'item_id': (member.get('aliases') or [cid])[0], 'name': (member.get('aliases') or [cid])[0],
+            'aliases': [], 'formula_keys': [], 'origin': 'native_history', 'native_definition': True,
+            'definition_refs': [], 'historical_statuses': [], 'periods': [], 'task_ids': []})
+        item['aliases'] = sorted(set(item['aliases'] + member.get('aliases', [])))
+        item['formula_keys'] = sorted(set(item['formula_keys'] + member.get('formula_keys', [])))
+        item['definition_refs'].append(member.get('manifest_ref'))
+        item['historical_statuses'] = sorted(set(item['historical_statuses'] + [r['status'] for r in member.get('definition_records', []) if r.get('status')]))
+    normalized = []
+    seen = set()
+    for comparison in comparisons:
+        task = task_by_key[comparison['record_key']]
+        lane, cid = task['lane'], comparison.get('candidate_id')
+        if not cid: continue
+        identity = (lane, comparison.get('comparison_id') or comparison.get('trial_id'), comparison['record_key'])
+        if identity in seen: continue
+        seen.add(identity)
+        ds = delivery_by_comparison[(task['record_key'], comparison.get('comparison_id') or comparison.get('trial_id'))]
+        result_ref = next((d['result_ref'] for d in reversed(ds) if d.get('result_ref')), None)
+        review_ref = next((d['economic_review_ref'] for d in reversed(ds) if d.get('economic_review_ref')), None)
+        statuses = [d.get('status') for d in ds if not str(d.get('item_id', '')).endswith(':economic-review')]
+        status = 'completed' if result_ref and 'completed' in statuses else ('failed' if 'failed' in statuses else ('blocked' if 'blocked' in statuses else 'missing'))
+        row = {**comparison, 'lane': lane, 'run_id': task['run_id'], 'started_at': task.get('started_at'),
+            'cohort': cohort_name(comparison.get('start'), comparison.get('end'), task.get('period_windows', [])),
+            'cohort_label': str(comparison.get('start')) + ' — ' + str(comparison.get('end')), 'scenario': 'normal',
+            'status': status, 'economic_review': bool(review_ref), 'result_ref': result_ref,
+            'economic_review_ref': review_ref, 'metrics': metrics(), 'base_metrics': metrics(),
+            'qualified': None, 'metrics_loaded': False, 'comparability': 'not_loaded',
+            'classification': next((d['classification'] for d in ds if d.get('classification')), None)}
+        normalized.append(row)
+        key = (lane, cid)
+        item = strategies.setdefault(key, {'id': cid, 'candidate_id': cid, 'lane': lane,
+            'item_id': comparison.get('item_id') or cid, 'name': comparison.get('name') or comparison.get('item_id') or cid,
+            'aliases': [], 'formula_keys': [], 'origin': ('legacy_recovered' if comparison.get('binding_ref') else
+                ('historical_supplement' if task.get('scope') == 'historical_supplement' else 'framework_research')), 'native_definition': False,
+            'definition_refs': [], 'historical_statuses': [], 'periods': [], 'task_ids': []})
+        if comparison.get('item_id') and comparison['item_id'] not in item['aliases']: item['aliases'].append(comparison['item_id'])
+        if comparison.get('formula_key') and comparison['formula_key'] not in item['formula_keys']: item['formula_keys'].append(comparison['formula_key'])
+        if comparison.get('name'): item['name'] = comparison['name']
+        if task['run_id'] not in item['task_ids']: item['task_ids'].append(task['run_id'])
+    # Failed/blocked source deliveries without a comparison retain their own
+    # identity. They must not be fabricated into successful account rows.
+    registered = {(c['record_key'], c.get('comparison_id') or c.get('trial_id')) for c in comparisons}
+    unmatched = [{**d, 'lane': task_by_key[d['record_key']]['lane'],
+                  'run_id': task_by_key[d['record_key']]['run_id']} for d in deliveries
+                 if (d['record_key'], d.get('comparison_id') or d.get('trial_id')) not in registered]
+    blockers = []
+    for delivery in unmatched:
+        label = delivery.get('item_id') or ''
+        if delivery['status'] != 'blocked' or not label.startswith('source-gap:'): continue
+        _, alias, cohort = label.split(':', 2)
+        candidates = [s for s in strategies.values() if s['lane'] == delivery['lane'] and alias in s['aliases']]
+        blockers.append({**delivery, 'candidate_id': candidates[0]['id'] if len(candidates) == 1 else None,
+                         'cohort': cohort, 'status': 'source_blocked'})
+    for task in tasks:
+        task['comparison_count'] = sum(c['record_key'] == task['record_key'] for c in normalized)
+        task['delivery_count'] = sum(d['record_key'] == task['record_key'] for d in deliveries)
+    snapshot = {'tasks': tasks, 'strategies': list(strategies.values()), 'comparisons': normalized,
+        'unmatched_deliveries': unmatched, 'source_blockers': blockers,
+        'activity': sorted(activity, key=lambda a: a.get('at') or '', reverse=True),
+        'legacy': [{**r, 'updated_at': str(r.get('updated_at'))} for r in legacy], 'lanes': []}
+    summarize(snapshot)
+    return snapshot
+
+
+def summarize(snapshot):
+    by_strategy = defaultdict(list)
+    for row in snapshot['comparisons']: by_strategy[(row['lane'], row['candidate_id'])].append(row)
+    for item in snapshot['strategies']:
+        rows = by_strategy[(item['lane'], item['id'])]
+        periods = defaultdict(list)
+        for row in rows: periods[row['cohort']].append(row)
+        expected = {}
+        expected_groups = []
+        for task in snapshot['tasks']:
+            if task['lane'] != item['lane']: continue
+            if item['id'] in task.get('period_strategy_ids', []) or task['run_id'] in item['task_ids']:
+                expected_groups.append(task.get('period_windows', []))
+                for window in task.get('period_windows', []):
+                    expected.setdefault(window['cohort'], []).append((window['start'], window['end']))
+        item['periods'] = [{'cohort': name, 'status': 'completed' if any(r['status'] == 'completed' for r in rs) else rs[-1]['status'],
+                            'comparison_count': len(rs), 'economic_review': any(r['economic_review'] for r in rs
+                                if r['status'] == 'completed') if any(r['status'] == 'completed' for r in rs)
+                                else any(r['economic_review'] for r in rs),
+                            'windows': sorted({(r.get('start'), r.get('end')) for r in rs})}
+                           for name, rs in sorted(periods.items())]
+        item['periods'].extend({'cohort': name, 'status': 'missing', 'comparison_count': 0,
+                                'economic_review': False, 'windows': sorted(set(windows))}
+                               for name, windows in expected.items() if name not in periods)
+        for blocker in snapshot.get('source_blockers', []):
+            if blocker['lane'] == item['lane'] and blocker['candidate_id'] == item['id']:
+                for period in item['periods']:
+                    if period['cohort'] == blocker['cohort'] and period['status'] == 'missing':
+                        period['status'] = 'source_blocked'
+                        period['evidence_ref'] = blocker.get('result_ref')
+        required = {'continuous', *(f'cash_start_{year}' for year in range(2020, 2027))}
+        completed = {p['cohort'] for p in item['periods'] if p['status'] == 'completed' and p['economic_review']}
+        capitals = {r.get('initial_cash') for r in rows if r.get('initial_cash') is not None}
+        item['full_period_coverage'] = any(
+            required <= {w['cohort'] for w in windows} and all(
+                any(r['cohort'] == w['cohort'] and r.get('start') == w['start'] and r.get('end') == w['end']
+                    and r.get('initial_cash') == capital and r['status'] == 'completed' and r['economic_review']
+                    for r in rows) for w in windows if w['cohort'] in required)
+            for windows in expected_groups for capital in capitals)
+        item['coverage'] = {'required': len(expected) if expected else None,
+                            'completed_reviewed': len(completed & set(expected)),
+                            'missing': sorted(set(expected) - completed)}
+        continuous = [r for r in rows if r['cohort'] == 'continuous' and r.get('metrics_loaded')]
+        continuous.sort(key=lambda r: r.get('started_at') or '', reverse=True)
+        selected = continuous[0] if continuous else None
+        item.update({'comparison_count': len(rows), 'period_count': len(periods),
+            'item_ids': item['aliases'],
+            'metrics': selected['metrics'] if selected else metrics(),
+            'base_metrics': selected['base_metrics'] if selected else metrics(),
+            'qualified': selected.get('qualified') if selected else None,
+            'qualification_status': ('qualified' if selected.get('qualified') else 'not_qualified') if selected and selected.get('qualified') is not None else 'unknown',
+            'selected_comparison_id': selected.get('comparison_id') if selected else None,
+            'comparison_group': selected.get('comparison_group') if selected else None,
+            'status': 'completed' if any(r['status'] == 'completed' for r in rows) else ('registered' if rows else 'historical_only')})
+    lanes = []
+    for lane in REGISTRY:
+        strategies = [s for s in snapshot['strategies'] if s['lane'] == lane]
+        rows = [c for c in snapshot['comparisons'] if c['lane'] == lane]
+        tasks = sorted([t for t in snapshot['tasks'] if t['lane'] == lane], key=lambda t: t.get('started_at') or '', reverse=True)
+        groups = defaultdict(list)
+        for row in rows:
+            if row['cohort'] == 'continuous' and row.get('comparability') == 'same_cohort_base' and row['metrics'].get('annual_return') is not None:
+                groups[row['comparison_group']].append(row)
+        rankings = []
+        for group, candidates in groups.items():
+            # Multiple attempts of one CID occupy at most one ranking position.
+            unique = {}
+            for row in sorted(candidates, key=lambda r: r.get('started_at') or ''): unique[row['candidate_id']] = row
+            ordered = sorted(unique.values(), key=lambda r: r['metrics']['annual_return'], reverse=True)
+            top = ordered[0]
+            rankings.append({'comparison_group': group, 'start': top['start'], 'end': top['end'],
+                'initial_cash': top['initial_cash'], 'scenario': 'normal', 'candidate_count': len(ordered),
+                'best': {'candidate_id': top['candidate_id'], 'item_id': top['item_id'], 'metrics': top['metrics'],
+                         'qualified': top['qualified'], 'comparison_id': top['comparison_id']}})
+        lanes.append({'id': lane, 'lane': lane, 'name': LANE_NAMES[lane], 'stats': {
+            'strategies': len(strategies), 'with_results': sum(s['status'] == 'completed' for s in strategies),
+            'full_periods': sum(s['full_period_coverage'] for s in strategies),
+            'continuous_count': sum(any(p['cohort'] == 'continuous' and p['status'] == 'completed' for p in s['periods']) for s in strategies),
+            'qualified': sum(s['qualified'] is True for s in strategies) if strategies and all(s['qualified'] is not None for s in strategies) else None,
+            'strategy_count': len(strategies), 'native_definition_count': sum(s['native_definition'] for s in strategies),
+            'framework_additional_count': sum(s['origin'] == 'framework_research' for s in strategies),
+            'legacy_recovered_count': sum(s['origin'] == 'legacy_recovered' for s in strategies),
+            'historical_supplement_count': sum(s['origin'] == 'historical_supplement' for s in strategies),
+            'expected_period_cells': sum(s['coverage']['required'] or 0 for s in strategies),
+            'completed_reviewed_period_cells': sum(s['coverage']['completed_reviewed'] for s in strategies),
+            'missing_period_cells': sum(len(s['coverage']['missing']) for s in strategies),
+            'source_blocked_period_cells': sum(p['status'] == 'source_blocked' for s in strategies for p in s['periods']),
+            'failed_period_cells': sum(p['status'] == 'failed' for s in strategies for p in s['periods']),
+            'unmatched_blocked_deliveries': sum(d['status'] == 'blocked' and d['record_key'].startswith(lane + '/') for d in snapshot['unmatched_deliveries']),
+            'comparison_count': len(rows), 'completed_comparisons': sum(r['status'] == 'completed' for r in rows),
+            'reviewed_comparisons': sum(r['economic_review'] for r in rows),
+            'missing_comparisons': sum(r['status'] == 'missing' for r in rows),
+            'failed_comparisons': sum(r['status'] == 'failed' for r in rows),
+            'blocked_comparisons': sum(r['status'] == 'blocked' for r in rows),
+            'source_blocked_comparisons': sum(r['status'] == 'source_blocked' for r in rows),
+            'metrics_available': sum(r.get('metrics_available', False) for r in rows),
+            'metrics_loaded': sum(r.get('metrics_loaded', False) for r in rows), 'task_count': len(tasks)},
+            'latest_task': tasks[0] if tasks else None, 'rankings': rankings,
+            'coverage_reason': 'Counts are exact economic definition identities, not independent mechanism claims. '
+                'Unmapped legacy database rows, missing periods, blocked sources and unavailable result bytes remain explicit.',
+            'best': rankings[0]['best'] if len(rankings) == 1 else None,
+            'ranking_note': 'Continuous normal net annual return; compare only identical dates, capital and Base account. '
+                'Multiple comparable groups are ranked separately; historical lead does not imply qualification.',
+            'legacy': next((r for r in snapshot['legacy'] if r['lane'] == lane), None)})
+    snapshot['lanes'] = lanes
+    snapshot['stats'] = {'strategy_count': len(snapshot['strategies']), 'lane_count': len(lanes),
+                         'comparison_count': len(snapshot['comparisons']), 'task_count': len(snapshot['tasks'])}
