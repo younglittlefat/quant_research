@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 from quant_research.continuity.contracts import require, runtime_identity
+from quant_research.adapters.storage import content_cache
 
 
 def _git(workspace, *arguments, data=None):
@@ -48,6 +49,15 @@ def _import_closure(workspace, roots):
     for path in source.rglob('*.py'):
         name = path.relative_to(source).with_suffix('').as_posix().replace('/', '.')
         modules[name.removesuffix('.__init__')] = path
+    cache = content_cache('source')
+    # Re-read every byte and the module inventory. Added/removed imports and
+    # same-size edits (even with restored timestamps) cannot hit stale closure.
+    payloads = {path: path.read_bytes() for path in set(modules.values()) | set(roots)} if cache else {}
+    key = ('closure', tuple(sorted(str(path) for path in roots)),
+           tuple(sorted((str(path), hashlib.sha256(raw).hexdigest()) for path, raw in payloads.items())))
+    found = cache.get(key) if cache else None
+    if found is not None:
+        return set(found)
     pending, selected = list(roots), set()
     while pending:
         path = Path(pending.pop())
@@ -58,7 +68,7 @@ def _import_closure(workspace, roots):
         name = (path.relative_to(source).with_suffix('').as_posix().replace('/', '.')
                 if path.is_relative_to(source) else '__main__')
         package = name.removesuffix('.__init__') if path.name == '__init__.py' else name.rpartition('.')[0]
-        for node in ast.walk(ast.parse(path.read_bytes())):
+        for node in ast.walk(ast.parse(payloads[path] if cache else path.read_bytes())):
             imports = []
             if isinstance(node, ast.Import):
                 imports = [alias.name for alias in node.names]
@@ -69,6 +79,8 @@ def _import_closure(workspace, roots):
                 parts = imported.split('.')
                 pending.extend(modules[prefix] for index in range(1, len(parts)+1)
                                if (prefix := '.'.join(parts[:index])) in modules)
+    if cache:
+        cache.put(key, frozenset(selected), sum(len(str(p))*2 + 128 for p in payloads))
     return selected
 
 

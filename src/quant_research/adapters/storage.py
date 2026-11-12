@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from contextlib import contextmanager
 from contextvars import ContextVar
 import os
@@ -17,6 +18,66 @@ import numpy as np
 import pandas as pd
 
 from quant_research.core.experiment import EvidenceError, canonical_hash
+from collections import OrderedDict
+from threading import Lock
+
+_current = ContextVar('collection_content_reuse', default=None)
+
+
+class ContentCache:
+    def __init__(self, limit):
+        self.limit, self.bytes = limit, 0
+        self.entries = OrderedDict()
+        self.lock = Lock()
+        self.hits = self.misses = 0
+
+    def get(self, key):
+        with self.lock:
+            found = self.entries.get(key)
+            if found is None:
+                self.misses += 1
+                return None
+            self.entries.move_to_end(key)
+            self.hits += 1
+            return found[0]
+
+    def put(self, key, value, size):
+        with self.lock:
+            if size > self.limit:
+                return
+            old = self.entries.pop(key, None)
+            if old:
+                self.bytes -= old[1]
+            while self.entries and self.bytes + size > self.limit:
+                _, (_, removed) = self.entries.popitem(last=False)
+                self.bytes -= removed
+            self.entries[key] = value, size
+            self.bytes += size
+
+
+def content_cache(kind):
+    scope = _current.get()
+    return None if scope is None else scope.get(kind)
+
+
+@contextmanager
+def collection_reuse(*, components=('source', 'market', 'account')):
+    """Nested callers inherit the explicit outer scope and its memory budget."""
+    existing = _current.get()
+    if existing is not None:
+        yield existing
+        return
+    limits = {'source': 16 << 20, 'market': 512 << 20, 'account': 48 << 20}
+    scope = {kind: ContentCache(limits[kind]) for kind in components}
+    token = _current.set(scope)
+    try:
+        yield scope
+    finally:
+        _current.reset(token)
+        for cache in scope.values():
+            cache.entries.clear()
+            cache.bytes = 0
+
 
 
 def json_value(value: Any):
@@ -457,6 +518,9 @@ class RunStore:
         if not isinstance(manifest.get('tables'), dict) or not manifest['tables']:
             raise EvidenceError('persistence', 'empty account table manifest', account=name)
 
+        cache = content_cache('account')
+        account_identity = canonical_hash(manifest['identity'])
+
         def read(item):
             key, ref = item
             table_path = (folder/ref['file']).resolve()
@@ -469,9 +533,20 @@ class RunStore:
             data = table_path.read_bytes()
             if sha256(data).hexdigest() != ref["sha256"]:
                 raise EvidenceError("persistence", "account table corrupted", account=name, table=key)
-            frame = pd.read_parquet(BytesIO(data))
+            cache_key = (account_identity, key, ref['sha256'], ref['rows'], tuple(ref['columns']))
+            frame = cache.get(cache_key) if cache else None
+            if frame is None:
+                frame = pd.read_parquet(BytesIO(data))
+                if cache:
+                    # Cached frames never escape; consumers receive independent
+                    # buffers and may mutate a role without contaminating aliases.
+                    cache.put(cache_key, frame, int(frame.memory_usage(index=True, deep=True).sum()))
             if len(frame) != ref['rows'] or list(frame.columns) != ref['columns']:
                 raise EvidenceError('persistence', 'account schema or row count differs', account=name, table=key)
+            if cache:
+                frame = frame.copy(deep=True)
+                for column in frame.select_dtypes(include=['object']):
+                    frame[column] = frame[column].map(deepcopy)
             return key, frame
         # Tables are read concurrently (EP-4); the first failure in manifest order is raised.
         return dict(_parallel(read, manifest["tables"].items())), manifest

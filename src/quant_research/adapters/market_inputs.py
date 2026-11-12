@@ -1,21 +1,49 @@
 from __future__ import annotations
 
+from copy import deepcopy
+from hashlib import sha256
+from io import BytesIO
+import json
+
 import numpy as np
 import pandas as pd
 
 from quant_research.markets.book import CashMarket
 from .storage import Snapshot, read_json
+from .storage import content_cache
 from quant_research.core.experiment import EvidenceError
 
 
 def load_fire_market(snapshot: Snapshot) -> CashMarket:
-    obj = read_json(snapshot.root/"market.json")
+    cache = content_cache('market')
+    if cache is None:
+        obj = read_json(snapshot.root/'market.json')
+        with np.load(snapshot.root/'quotes.npz', allow_pickle=False) as loaded:
+            arrays = {name: loaded[name] for name in loaded.files}
+    else:
+        raw_market = (snapshot.root/'market.json').read_bytes()
+        raw_quotes = (snapshot.root/'quotes.npz').read_bytes()
+        key = (sha256(raw_market).hexdigest(), sha256(raw_quotes).hexdigest(), snapshot.identity)
+        found = cache.get(key) if cache else None
+        if found is None:
+            obj = json.loads(raw_market)
+            with np.load(BytesIO(raw_quotes), allow_pickle=False) as loaded:
+                arrays = {}
+                for name in loaded.files:
+                    values = loaded[name]
+                    # Decode one matrix at a time: never retain a second full
+                    # market while freezing its non-writeable bytes backing.
+                    arrays[name] = np.frombuffer(values.tobytes(), dtype=values.dtype).reshape(values.shape)
+                del values
+            cache.put(key, (obj, arrays), sum(a.nbytes for a in arrays.values()) + len(raw_market)*4)
+        else:
+            obj, arrays = found
+        obj = deepcopy(obj)
+        arrays = dict(arrays)
     actions = obj["actions"]
     for event in actions:
         for name in ("record_date", "ex_date", "pay_date", "pay_session", "share_available_date"):
             event[name] = pd.Timestamp(event[name])
-    with np.load(snapshot.root/"quotes.npz", allow_pickle=False) as loaded:
-        arrays = {name: loaded[name] for name in loaded.files}
     return CashMarket(pd.DatetimeIndex(obj["calendar"]), obj["codes"], set(obj["stocks"]), arrays, actions,
                       obj["action_issues"], {(pd.Timestamp(d), c) for d, c in obj["suspensions"]},
                       {k: pd.Timestamp(v) for k, v in obj["delisted"].items()}, {k: pd.Timestamp(v) for k, v in obj["pauses"].items()})

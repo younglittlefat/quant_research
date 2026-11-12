@@ -5,6 +5,7 @@ import sys
 import time
 
 from quant_research.adapters.storage import RunStore, file_hash, read_json
+from quant_research.adapters.storage import collection_reuse
 from quant_research.continuity import session
 from quant_research.continuity.contracts import require, runtime_identity, verify_ref
 from quant_research.continuity.execution import prepare
@@ -625,6 +626,7 @@ def run_batch(ledger, *, plan_ref, item_ids=None, dry_run=False):
             'measurement': measured, 'placement': placed, 'old_tools_executions': len(guard.rejected)}
 
 
+@collection_reuse()
 def collect_batch(ledger, *, run_id, output, item_ids=None):
     from quant_research_signal_runtime.reporting import collect_comparison, collect_attempt, collect_annual_evidence
 
