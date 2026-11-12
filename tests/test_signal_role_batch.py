@@ -142,6 +142,20 @@ def test_public_role_batch_runs_collects_reviews_and_reuses_success(tmp_path, mo
         store.root/'review-input.json'))['reused'] == 1
 
 
+def test_frozen_base_retains_evidence_required_by_research_mandate(tmp_path, monkeypatch):
+    from quant_research.continuity.contracts import validate_mandate
+    ledger, plan_ref, _, _ = role_case(tmp_path, monkeypatch)
+    mandate = deepcopy(ledger.mandate(ledger.status()['state']))
+    mandate['purpose'] = 'research'
+    provider = mandate['benchmarks'][mandate['target']]
+    previous = ledger.status()['state']['versions'][-2]['mandate']
+    assert provider['reference_refs'] == previous['benchmarks'][previous['target']]['reference_refs']
+    validate_mandate(mandate, tmp_path)
+    provider.pop('reference_refs')
+    with pytest.raises(EvidenceError, match='missing field'):
+        validate_mandate(mandate, tmp_path)
+
+
 def test_public_role_batch_refuses_changed_provider_identity_on_resume(tmp_path, monkeypatch):
     ledger, plan_ref, _, _ = role_case(tmp_path, monkeypatch)
     workflow.run_batch(ledger, plan_ref=plan_ref)

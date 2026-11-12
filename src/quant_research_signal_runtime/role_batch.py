@@ -140,7 +140,9 @@ def freeze(ledger, *, run_id, input_ref, destination):
     entry = reference(root/'base_provider.py')
     base = {'entrypoint': entry, 'function': 'prepare_base', 'dependency_mode': 'frozen',
             'dependency_modules': {__name__: entry}, 'dependencies': [entry, manifest_ref],
-            'strategy_id': manifest['base_strategy_id'], 'config': {'manifest_ref': manifest_ref}}
+            'strategy_id': manifest['base_strategy_id'],
+            'reference_refs': deepcopy(mandate['benchmarks'][mandate['target']].get('reference_refs', [])),
+            'config': {'manifest_ref': manifest_ref}}
     store.freeze('provider.json', base)
     plan = {'schema': SCHEMA, 'run_id': run_id, 'lane': body['lane'], 'item_ids': list(items),
             'manifest_ref': manifest_ref, 'provider_ref': reference(root/'provider.json'),
