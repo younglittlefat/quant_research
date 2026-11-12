@@ -33,8 +33,10 @@ def load_fire_market(snapshot: Snapshot) -> CashMarket:
                     values = loaded[name]
                     # Decode one matrix at a time: never retain a second full
                     # market while freezing its non-writeable bytes backing.
-                    arrays[name] = np.frombuffer(values.tobytes(), dtype=values.dtype).reshape(values.shape)
-                del values
+                    order = 'F' if values.flags.f_contiguous and not values.flags.c_contiguous else 'C'
+                    arrays[name] = np.frombuffer(values.tobytes(order=order), dtype=values.dtype).reshape(
+                        values.shape, order=order)
+                    del values
             cache.put(key, (obj, arrays), sum(a.nbytes for a in arrays.values()) + len(raw_market)*4)
         else:
             obj, arrays = found

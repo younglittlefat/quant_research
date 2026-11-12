@@ -80,3 +80,44 @@ def test_market_cache_preserves_utf8_only_reader(tmp_path):
     with collection_reuse(), pytest.raises(UnicodeDecodeError):
         load_fire_market(snapshot)
 
+
+
+@pytest.mark.parametrize('order', ['C', 'F'])
+@pytest.mark.parametrize('dtype', ['float64', '>f8'])
+def test_market_preserves_npy_layout_dtype_bits_and_reductions(tmp_path, order, dtype):
+    values=np.array([[1e16,1,1,1,1,1,1,-1e16]]*2+
+                    [[-0.,0.,np.nan,np.inf,1,1,1,1]],dtype=dtype,order=order)
+    write_json(tmp_path/'market.json',{'calendar':['2020-01-02','2020-01-03','2020-01-06'],
+        'codes':[str(i) for i in range(8)],'stocks':[], 'actions':[],
+        'action_issues':[{'nested':['original']}], 'suspensions':[], 'delisted':{},'pauses':{}})
+    np.savez_compressed(tmp_path/'quotes.npz',close=values)
+    write_json(tmp_path/'manifest.json',{'entries':{name:{'file':name,'sha256':file_hash(tmp_path/name)}
+        for name in ('market.json','quotes.npz')}})
+    snapshot=Snapshot(tmp_path);original=load_fire_market(snapshot)
+    expected=original.arrays['close']
+    with collection_reuse():
+        first=load_fire_market(snapshot)
+        first.action_issues[0]['nested'].append('mutated')
+        for actual in (first,load_fire_market(snapshot)):
+            current=actual.arrays['close']
+            assert current.dtype==expected.dtype and current.shape==expected.shape
+            assert current.strides==expected.strides
+            assert current.tobytes(order='A')==expected.tobytes(order='A')
+            assert not current.flags.writeable
+            with pytest.raises(ValueError):current.setflags(write=True)
+            np.testing.assert_array_equal(current.sum(axis=1),expected.sum(axis=1),strict=True)
+        assert load_fire_market(snapshot).action_issues==original.action_issues
+
+
+def test_empty_npz_preserves_original_loader_behavior(tmp_path):
+    from types import SimpleNamespace
+    write_json(tmp_path/'market.json',{'calendar':['2020-01-02'],'codes':['A'],'stocks':[],
+        'actions':[], 'action_issues':[], 'suspensions':[], 'delisted':{},'pauses':{}})
+    np.savez_compressed(tmp_path/'quotes.npz')
+    snapshot=SimpleNamespace(root=tmp_path,identity='empty-npz')
+    original=load_fire_market(snapshot)
+    with collection_reuse():
+        for _ in range(2):
+            cached=load_fire_market(snapshot)
+            assert cached.arrays==original.arrays=={}
+            assert cached.calendar.equals(original.calendar) and cached.codes==original.codes
