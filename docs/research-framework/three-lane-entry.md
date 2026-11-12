@@ -1,6 +1,6 @@
 # FIRE、AER、趋势：同一公开研究入口
 
-本页对应[开发需求](fire-aer-trend-research-readiness-20261111.md)。实现快照正在验收；实际采用范围、最终提交与中央版本以该文进度为准。不能把本页或工程 fixture 当作新研究授权。
+本页对应[开发需求](fire-aer-trend-research-readiness-20261111.md)。三条lane的公共入口及选定历史代表已通过工程验收；最新周期来源、正式批次绑定和首轮研究尚待完成，实际采用范围、最终提交与中央版本见该文§8。不能把本页或工程 fixture 当作新研究授权。
 
 ## 定义一次，按合同展开
 
@@ -22,9 +22,9 @@
 - `feasibility_ref`：已有来源/分类可行性卡的文件引用。
 - 趋势另需 `pooled_evaluation={evaluator:annual_benchmark_v1,annual_cohorts:[cash_start_2020,…,cash_start_2026],continuous_cohort:continuous}`，这里省略号表示实际 JSON 必须列满七项。
 
-`provider_input.scope` 是原有限范围，包含账户模型、资金、进程/内存、行数/会话/定义数上限、prepare_seconds、task_seconds、预算依据、停止规则和限制。当前最多两个账户进程、4 GiB；未知测量不填零。跨 cohort 工作进程复用的 ABBA 耗时比为 0.9804，未达到 0.80；该实验功能已移除，沿用每 cohort 独立准备和派发。
+`provider_input.scope` 是原有限范围，包含账户模型、资金、进程/内存、行数/会话/定义数上限、prepare_seconds、task_seconds、预算依据、停止规则和限制。当前框架最多两个账户进程、4 GiB；FIRE本次实际只验收单账户进程，冷运行距内存上限仅13.30MiB，首次采用保持1进程，更大输入或双进程须先核资源。未知测量不填零。跨 cohort 工作进程复用的 ABBA 耗时比为 0.9804，未达到 0.80；该实验功能已移除，沿用每 cohort 独立准备和派发。
 
-趋势输入还带原 `deployed_base` 和每 cohort 的 Base 账表引用；AER 带 `base_config/window`；FIRE 带 `snapshot_root/window/signal_roles`。具体字段由各 provider.freeze_declaration 校验。真实可读的工程声明见本次需求文档证据索引中的 trend/public-fixture/input.json、AER provider-input.json、FIRE 冻结输入；它们是历史工程载荷，不能换个 run_id 就冒充最新研究输入。
+趋势输入还带原 `deployed_base` 和每 cohort 的 Base 账表引用；AER 带 `base_config/window`；FIRE 带 `snapshot_root/window/signal_roles`。具体字段由各 provider.freeze_declaration 校验。正式声明还需 execution_admission_ref，当前实测有限范围记录见需求进度8.7；它不能替代新来源与完整周期准入。真实可读的工程声明见本次需求文档证据索引中的 trend/public-fixture/input.json、AER provider-input.json、FIRE 冻结输入；它们是历史工程载荷，不能换个 run_id 就冒充最新研究输入。
 
 ## 周期、角色和资格
 
@@ -38,7 +38,7 @@
 
 ## 同一组命令
 
-在实际 checkout 设置 PYTHONPATH 为该目录的 src，启动解释器前设置 PYTHONHASHSEED=0，并沿当前合同的数值线程配置。下面 `$run`、`$lane`、`$root` 指已准备的任务、lane 及该任务 NAS 研究根。输入文件首次创建后不覆盖；修复另存并保留原失败。
+在实际 checkout 设置 PYTHONPATH 为该目录的 src，启动解释器前设置生效版本记录的 PYTHONHASHSEED 和数值线程配置，不跨 lane 统一。当前 AER/FIRE 为种子 20261020、四项数值线程为1；趋势为种子0、四项线程环境变量未设置。以实时中央版本为准，不能在进程启动后补设种子。下面 `$run`、`$lane`、`$root` 指已准备的任务、lane 及该任务 NAS 研究根。输入文件首次创建后不覆盖；修复另存并保留原失败。
 
 ```powershell
 python -m quant_research_signal_runtime.batch_inputs input --action batch-freeze --output "$root/freeze-command.json" "run_id=$run" "input_ref=@$root/declaration.json" "destination=$root/frozen"

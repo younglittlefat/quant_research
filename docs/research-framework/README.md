@@ -1,12 +1,12 @@
 # 研究信号框架：使用与接手
 
-FIRE、AER、趋势接入正在按[三条 lane 开发需求与验收](fire-aer-trend-research-readiness-20261111.md)实施与验收。公开声明、命令、年度主评价及恢复方法见[三条 lane 使用入口](three-lane-entry.md)；完成状态与采用边界以需求文档进度为准。下文 v41 等记录为对应历史里程碑，实际生效合同从中央读取。
+FIRE、AER、趋势公共入口及选定历史代表已通过工程验收，结论见[三条 lane 开发需求与验收](fire-aer-trend-research-readiness-20261111.md)§8；最新周期输入、正式批次绑定与首轮研究仍须完成。公开声明、命令、年度主评价及恢复方法见[三条 lane 使用入口](three-lane-entry.md)；完成状态与采用边界以需求文档进度为准。下文 v41 等记录为对应历史里程碑，实际生效合同从中央读取。
 
 纯信号位于 `src/quant_research_signals`，公开适配、冻结与批编排位于 `src/quant_research_signal_runtime`。代码已在 main，原 `codex/signal-cohort-requirements` 工作树已清理；账户、费用、成交、提款、完整独立核验和研究交付沿用原工程。[多 cohort 执行层](../cohort-execution-layer.md)的FSTA基础批入口已实现，工程验收见[整改记录](workflow-remediation-20261106.md)。
 
-当前按[总需求 v1.18](../research-signal-and-cohort-execution-requirements.md)和[有限采用计划](composition-remediation.md)接手。中央v41已接入c63529bb6的公共入口，真实Base六表exact、完整N及归档回读通过。第11轮五个新候选×8cohort、584个原生账户及40份经济复盘在69a3342f3完成，旧tools执行0；结案发现的周期编号衔接由c63529bb6修复。来源采用用户批准的留存版本可见口径，历史限制继续记录。用户已批准的FSTA有限默认范围沿公开入口研究，其他lane扩面与完整执行层提速继续按证据判定。逐项效率、失败和收尾见[五项整改记录](workflow-remediation-20261106.md)及[第11轮报告](../../reports/research-fsta-workflow-20261106/README.md)。前轮v39结果和原8小时失败见[工程报告](../../reports/signal-formal-integration-20261105/README.md)。2026-11-06起main已快进收敛到本分支，金融身份过渡、一次性恢复分支过期条件、批输入检查与复盘草稿见[收敛记录](mainline-convergence-20261106.md)；其他lane恢复研究前须先做其中列出的续接；3840补录已退役。
+当前按[总需求](../research-signal-and-cohort-execution-requirements.md)和[有限采用计划](composition-remediation.md)接手。此前中央v41里程碑已接入c63529bb6的公共入口，真实Base六表exact、完整N及归档回读通过。第11轮五个新候选×8cohort、584个原生账户及40份经济复盘在69a3342f3完成，旧tools执行0；结案发现的周期编号衔接由c63529bb6修复。来源采用用户批准的留存版本可见口径，历史限制继续记录。用户已批准的FSTA有限默认范围沿公开入口研究，其他lane扩面与完整执行层提速继续按证据判定。逐项效率、失败和收尾见[五项整改记录](workflow-remediation-20261106.md)及[第11轮报告](../../reports/research-fsta-workflow-20261106/README.md)。前轮v39结果和原8小时失败见[工程报告](../../reports/signal-formal-integration-20261105/README.md)。2026-11-06起main已快进收敛到本分支，金融身份过渡、一次性恢复分支过期条件、批输入检查与复盘草稿见[收敛记录](mainline-convergence-20261106.md)；其他lane恢复研究前须先做其中列出的续接；3840补录已退役。
 
-2026-11-09用户选定执行层方向：五条lane共用一份执行骨架（cohort、目标、证据门槛、账户、Base、核验、登记），角色、比较、证据门槛与资格由各lane合同声明；现行campaign行为作为默认规格须逐字节复现。设计与待决的趋势语义见[执行骨架与评价规格](execution-skeleton-evaluation-spec-20261109.md)，实施会改变全局身份，须另行授权并重新准入。2026-11-10用户授权实施；第3a步（评价函数抽取）与第3b步（与lane无关的cohort批入口`continuity.cohort_batch`、按角色provider的`continuity.provider_campaign`、目标差异门槛与合并回执）已完成并exact验收，记录见该文§7；第3c步提速与第3d步回归、重新准入未做，各lane在此之前不用新代码开研究。
+2026-11-09用户选定执行层方向：五条lane共用一份执行骨架（cohort、目标、证据门槛、账户、Base、核验、登记），角色、比较、证据门槛与资格由各lane合同声明；现行campaign行为作为默认规格须逐字节复现。设计与待决的趋势语义见[执行骨架与评价规格](execution-skeleton-evaluation-spec-20261109.md)，实施会改变全局身份，须另行授权并重新准入。2026-11-10用户授权实施；第3a步（评价函数抽取）与第3b步（与lane无关的cohort批入口`continuity.cohort_batch`、按角色provider的`continuity.provider_campaign`、目标差异门槛与合并回执）已完成并exact验收，记录见该文§7；该历史节点的3c/3d尚未完成；2026-11-12有限提速实验及最终回归的最新状态见本文首段开发需求第8节，实际准入从中央读取。
 
 [生产准备收敛](../../reports/signal-readiness-20261105/README.md)、[抽象与扩展验证](../../reports/signal-abstraction-20261102/README.md)、[收敛验证](../../reports/signal-convergence-20261101/README.md)、[五例接手](../../reports/signal-adoption-20261101/README.md)、[50 个组合策略结果](../../reports/signal-composition-20261101/README.md)及原生回执、来源失败继续保留。旧优化门失败不改判通过，也不再单独阻断所有有限采用；信号精确、账户完整 N、优化目标、实际允许范围分别记录。
 
@@ -24,7 +24,7 @@ FIRE、AER、趋势接入正在按[三条 lane 开发需求与验收](fire-aer-t
 
 同批规格使用一次 `adapter.specification_identity(view, shared_preparation=...)` 绑定 `input_hashes/code_files/environment`，避免各策略复制身份脚手架。它只生成当前身份，不是通过证书；公开执行仍重验文件、内存函数、环境和输入突变。单定义用 `build_signal`，验证相同。不要把纯函数几毫秒的时间当完整公开路径性能。
 
-新输入身份使用 `buffers-v2:`：JSON 原生子树整批编码，数值面板按原始 buffer；tuple、非字符串键、dtype、轴与对象列继续绑定。执行前后重新计算，不缓存可变输入的“通过”状态。旧无前缀和 `buffers-v1:` 规格仍按各自算法核对，输出指纹未改；未知前缀拒绝。同批混合旧新规格也逐种核验。启动解释器前设置 `PYTHONHASHSEED=0`；冻结入口同时核环境变量和实际 hash probe，在进程内补变量不能补救已启动的随机种子。
+新输入身份使用 `buffers-v2:`：JSON 原生子树整批编码，数值面板按原始 buffer；tuple、非字符串键、dtype、轴与对象列继续绑定。执行前后重新计算，不缓存可变输入的“通过”状态。旧无前缀和 `buffers-v1:` 规格仍按各自算法核对，输出指纹未改；未知前缀拒绝。同批混合旧新规格也逐种核验。启动解释器前固定 `PYTHONHASHSEED` 为该 lane 生效版本的值（FSTA 示例为0；三条 lane 见专用入口）；冻结入口同时核环境变量和实际 hash probe，在进程内补变量不能补救已启动的随机种子。
 
 ```python
 from quant_research_signal_runtime import adapter
@@ -99,7 +99,7 @@ FSTA 的 `ranked_monthly_result` 对缺失因子保留原规则：分位排名�
 
 公共入口会拒绝缺/错 SHA、漏报依赖、过期内存函数、环境不符、缺时钟/角色、输入突变及不支持能力。它是可信 Python 工程边界，不是运行恶意插件的沙箱。研究假设是否成立仍需要研究者判断。
 
-上述金样比较适用于工程迁移。新机制没有旧 oracle 时，先做公式小例、因果与边界反例，再按 lane 合同完成真实 Base／控制、完整核验及经济复盘；迁移清单不算新研究。FSTA 当前正式来源/入口已迁到v39，首轮5个不同候选×8cohort已交付，见[接入报告](../../reports/signal-formal-integration-20261105/README.md)。参数、控制、cohort及重试不凑候选数。
+上述金样比较适用于工程迁移。新机制没有旧 oracle 时，先做公式小例、因果与边界反例，再按 lane 合同完成真实 Base／控制、完整核验及经济复盘；迁移清单不算新研究。该历史节点的 FSTA 正式来源/入口迁到v39，首轮5个不同候选×8cohort已交付，见[接入报告](../../reports/signal-formal-integration-20261105/README.md)。参数、控制、cohort及重试不凑候选数。
 
 历史工程接手发现的约束如下；冻结核心留出规则只约束当次留出实验，不能当作所有新机制永不扩展核心的要求：
 

@@ -3,6 +3,8 @@ import pandas as pd
 import pytest
 
 from quant_research.core.cohort_evaluation import annual_comparison, annual_block_evidence, annual_benchmark_v1
+from quant_research.core import evaluation
+from quant_research.core.experiment import EvidenceError
 
 
 STAT = {'min_sessions': 60, 'block_sessions': 20, 'bootstrap_draws': 100}
@@ -62,3 +64,30 @@ def test_missing_continuous_account_cannot_pass_risk_qualification():
 def test_bootstrap_rejects_invalid_evidence(values):
     with pytest.raises(ValueError):
         annual_block_evidence(values, block=20, draws=100)
+
+
+@pytest.mark.parametrize('weight,expected', [(np.nextafter(.05, 0.), 0), (.05, 0), (np.nextafter(.05, 1.), 1)])
+def test_annual_intervention_requires_strictly_more_than_five_percent(weight, expected):
+    decisions = pd.DatetimeIndex(['2020-01-02'])
+    candidate = pd.DataFrame({'asset': [weight]}, index=decisions)
+    control = pd.DataFrame({'asset': [0.]}, index=decisions)
+    assert evaluation.target_interventions(candidate, control, decisions, above=.05) == expected
+
+
+@pytest.mark.parametrize('total', [11, 12])
+def test_pooled_annual_gate_stops_at_eleven_and_passes_at_twelve(total):
+    rule = {'rule': evaluation.TARGET_DIFFERENCE_GATE, 'pair': ['candidate', 'control:direct_parent'],
+            'above': .05, 'minimum': 12, 'level': 'pooled', 'cohorts': ['2020', '2021'], 'on_shortfall': 'stop'}
+    counts = {'2020': {'window': {'start': '2020-01-02', 'end': '2020-12-31'}, 'count': 6},
+              '2021': {'window': {'start': '2021-01-04', 'end': '2021-12-31'}, 'count': total-6}}
+    receipt = evaluation.pooled_gate_receipt('candidate', rule, counts)
+    assert receipt['pooled']['total'] == total and receipt['pooled']['passed'] == (total == 12)
+    _, enforce, _ = evaluation.CAMPAIGN_GATES[evaluation.TARGET_DIFFERENCE_GATE]
+    for cohort, row in counts.items():
+        if total == 11:
+            with pytest.raises(EvidenceError, match='declared evidence gate not met'):
+                enforce(row['count'], 'descriptive_comparison_v1', item='candidate', rule=rule,
+                        receipt=receipt, cohort=cohort)
+        else:
+            assert enforce(row['count'], 'descriptive_comparison_v1', item='candidate', rule=rule,
+                           receipt=receipt, cohort=cohort)['passed'] is True
