@@ -40,16 +40,16 @@ def test_account_alias_copy_and_corruption_with_restored_stat(tmp_path):
     identity={'NI':'fixture'}
     store.save_account('one',{'daily':pd.DataFrame({'nav':[1.,2.], 'nested':[[1,2],[3,4]]})},identity,{'status':'passed'})
     with collection_reuse():
-        a, _=store.load_account('one',identity,required=True)
+        a, _=store.load_account('one',identity,required=True,reuse_decoded=True)
         a['daily'].loc[0,'nav']=99
         a['daily'].iloc[0]['nested'][0]=99
-        b, _=store.load_account('one',identity,required=True)
+        b, _=store.load_account('one',identity,required=True,reuse_decoded=True)
         assert b['daily'].nav.tolist() == [1.,2.]
         assert b['daily'].iloc[0]['nested'][0] == 1
         path=tmp_path/'accounts/one/daily.parquet';stat=path.stat();raw=path.read_bytes()
         path.write_bytes(raw[:-1]+bytes([raw[-1]^1]));os.utime(path,ns=(stat.st_atime_ns,stat.st_mtime_ns))
         with pytest.raises(Exception,match='corrupted'):
-            store.load_account('one',identity,required=True)
+            store.load_account('one',identity,required=True,reuse_decoded=True)
 
 
 def test_fire_arrays_immutable_metadata_isolated_and_content_changes(tmp_path):
@@ -88,5 +88,23 @@ def test_account_cache_preserves_decoder_object_dtype(tmp_path, monkeypatch):
     monkeypatch.setattr(pd,'read_parquet',lambda *args,**kwargs:decoded.copy(deep=True))
     with collection_reuse():
         for _ in range(2):
-            actual,_=store.load_account('one',identity,required=True)
+            actual,_=store.load_account('one',identity,required=True,reuse_decoded=True)
             pd.testing.assert_frame_equal(actual['daily'],decoded,check_exact=True)
+
+
+def test_account_reuse_is_opt_in_and_bound_to_ni_and_manifest(tmp_path):
+    store=RunStore(tmp_path);frame=pd.DataFrame({'nav':[1.,2.]})
+    cases=[('one',{'NI':1},{'status':'passed'}),
+           ('two',{'NI':2},{'status':'passed'}),
+           ('three',{'NI':1},{'status':'passed','source':'different'})]
+    for name,identity,audit in cases:store.save_account(name,{'daily':frame},identity,audit)
+    with collection_reuse() as scope:
+        store.load_account('one',{'NI':1},required=True)
+        assert scope['account'].entries == {}  # unique callers keep original decode path
+        for name,identity,audit in cases:
+            actual,manifest=store.load_account(name,identity,required=True,reuse_decoded=True)
+            pd.testing.assert_frame_equal(actual['daily'],frame,check_exact=True)
+            assert manifest['audit']==audit
+        assert scope['account'].hits==0 and scope['account'].misses==3
+        store.load_account('one',{'NI':1},required=True,reuse_decoded=True)
+        assert scope['account'].hits==1

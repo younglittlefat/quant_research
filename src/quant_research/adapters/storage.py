@@ -503,7 +503,7 @@ class RunStore:
         write_json(folder/"manifest.json", manifest)
         return manifest
 
-    def load_account(self, name: str, identity: dict | None = None, *, required=False):
+    def load_account(self, name: str, identity: dict | None = None, *, required=False, reuse_decoded=False):
         folder = self.root/"accounts"/name
         if not folder.resolve().is_relative_to((self.root/'accounts').resolve()):
             raise EvidenceError('persistence', 'account path leaves root', account=name)
@@ -518,8 +518,9 @@ class RunStore:
         if not isinstance(manifest.get('tables'), dict) or not manifest['tables']:
             raise EvidenceError('persistence', 'empty account table manifest', account=name)
 
-        cache = content_cache('account')
-        account_identity = canonical_hash(manifest['identity'])
+        cache = content_cache('account') if reuse_decoded else None
+        account_identity = canonical_hash(manifest['identity']) if cache else None
+        manifest_identity = canonical_hash(manifest) if cache else None
 
         def read(item):
             key, ref = item
@@ -533,7 +534,7 @@ class RunStore:
             data = table_path.read_bytes()
             if sha256(data).hexdigest() != ref["sha256"]:
                 raise EvidenceError("persistence", "account table corrupted", account=name, table=key)
-            cache_key = (account_identity, key, ref['sha256'], ref['rows'], tuple(ref['columns']))
+            cache_key = (account_identity, manifest_identity, key, ref['sha256'], ref['rows'], tuple(ref['columns']))
             frame = cache.get(cache_key) if cache else None
             if frame is None:
                 frame = pd.read_parquet(BytesIO(data))
