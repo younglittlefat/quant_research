@@ -2,6 +2,8 @@
 
 FIRE、AER、趋势公共入口及选定历史代表已通过工程验收，结论见[三条 lane 开发需求与验收](fire-aer-trend-research-readiness-20261111.md)§8；最新周期输入、正式批次绑定与首轮研究仍须完成。公开声明、命令、年度主评价及恢复方法见[三条 lane 使用入口](three-lane-entry.md)；完成状态与采用边界以需求文档进度为准。下文 v41 等记录为对应历史里程碑，实际生效合同从中央读取。
 
+2026-11-14完成三lane真实Base原生生成的本轮工程验收：17个新代表账户与最终0回放恢复通过，FIRE同输入纯计算耗时减少69.67%。源码用途、逐lane周期、AER来源版本差异、代码增量及下一步边界见[原生Base实施报告](../../reports/three-lane-native-base-20261113/README.md)。最新执行市场与正式批次采用仍按实际范围绑定，工程验证不冒充正式研究。
+
 纯信号位于 `src/quant_research_signals`，公开适配、冻结与批编排位于 `src/quant_research_signal_runtime`。代码已在 main，原 `codex/signal-cohort-requirements` 工作树已清理；账户、费用、成交、提款、完整独立核验和研究交付沿用原工程。[多 cohort 执行层](../cohort-execution-layer.md)的FSTA基础批入口已实现，工程验收见[整改记录](workflow-remediation-20261106.md)。
 
 当前按[总需求](../research-signal-and-cohort-execution-requirements.md)和[有限采用计划](composition-remediation.md)接手。此前中央v41里程碑已接入c63529bb6的公共入口，真实Base六表exact、完整N及归档回读通过。第11轮五个新候选×8cohort、584个原生账户及40份经济复盘在69a3342f3完成，旧tools执行0；结案发现的周期编号衔接由c63529bb6修复。来源采用用户批准的留存版本可见口径，历史限制继续记录。用户已批准的FSTA有限默认范围沿公开入口研究，其他lane扩面与完整执行层提速继续按证据判定。逐项效率、失败和收尾见[五项整改记录](workflow-remediation-20261106.md)及[第11轮报告](../../reports/research-fsta-workflow-20261106/README.md)。前轮v39结果和原8小时失败见[工程报告](../../reports/signal-formal-integration-20261105/README.md)。2026-11-06起main已快进收敛到本分支，金融身份过渡、一次性恢复分支过期条件、批输入检查与复盘草稿见[收敛记录](mainline-convergence-20261106.md)；其他lane恢复研究前须先做其中列出的续接；3840补录已退役。

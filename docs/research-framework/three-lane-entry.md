@@ -28,9 +28,27 @@
 
 ## 周期、角色和资格
 
+### 原生生成真实 Base（2026-11-13 开发）
+
+本次实现和验收进度见[原生 Base 报告](../../reports/three-lane-native-base-20261113/README.md)。下表说明入口，不表示全部来源和最新账户已经准入。候选仍按上面的 SignalSpec/角色声明；不要复制这些 Base 生成器到轮次脚本。
+
+| lane | 具名计算与来源边界 | 公共 provider 的声明 |
+| --- | --- | --- |
+| 趋势 | `signals.trend_components` 生成三个现行组件的状态信号，`trend_deployed` 处理打分、配权与风险，`trend_orders` 处理订单；`runtime.trend_deployed` 负责报价投影及当前账户状态桥接 | `deployed_base={schema:trend_deployed_base_v1,manifest_ref:REF}`；manifest 绑定当前配置、20只固定顺序池、实现验证及每个 cohort 的来源。原生方式的 `base_accounts` 为空；保留旧保存账表方式供历史恢复 |
+| FIRE | `signals.fire_deployed.i9a3_targets` 实现 I9A3；`runtime.fire_deployed` 留存8张源表、验证并生成每日目标 | 每个 cohort 可加 `deployed_base={source_ref:REF,validation_ref:REF}`。同一声明在一次 freeze 内只生成一份完整流，再供各 cohort 使用；账户仍由现有 FIRE 引擎负责 |
+| AER | `signals.aer_deployed.compute_decision` 运行真实每日模型；`aer_deployed_components` 保留该模型的实际运算；`runtime.aer_deployed` 留存25路来源并按物理前缀生成 | 先用 `runtime.aer_deployed.freeze_base` 生成一份已完整校验的 `base-manifest.json`，每个 cohort 用 `native_base_ref` 引用；`base_config` 继续声明执行 Snapshot、载体和会话来源。不同候选不要重新生成相同 Base 流 |
+
+趋势的组件信号可以复用报价输入，但最终目标和订单必须读取**本账户**持仓、现金与成交状态。独立年度、成本和延迟不能复用其他账户的决策或按比例缩放净值。FIRE 的部署目标有月度状态和逐日延续，源计算从原2015起点开始，起账日期只决定账户边界。AER 每日拟合/标签成熟/递归 shadow 使用当日前缀；不能用一次全史拟合替代逐前缀模型。
+
+用户本次批准的 C889 扩展仅适用于真实 AER Base：588000 上市前保留有类型空历史；2020-01-02至01-14原模型未成熟的九日保持 `NO_NEW_INSTRUCTION`，空账户继续现金，不生成预测或目标。该路径要求原政策引用及200日成功、9日失败的严格核对。它不改变新候选的数据要求、旧失败、历史暴露或晋级资格。`finite_c889_representation` 旧五 CID 分支保持原义；新流不能冒充旧保存账户证书。
+
+三条路径都保留来源版本、源码、配置和验证引用。纯计算不读DB或旧工程；旧代码只用于 Git 内的工程对照程序。完整流或账户尚未生成时不能只凭一个通过日期登记完成。生成中断沿同一来源、日期清单和源码身份续跑；修改来源或公式后需新冻结版本，不能覆盖已冻结原件。
+
+AER原生声明须省略`view.references.base`及其format，由provider从`native_base_ref`自动派生并共享；显式提供唯一且完整的`base_config.execution_codes`。不要同时给`account_schema`或`finite_c889_representation`。执行Snapshot仍须有真实`execution_marks`和`capacity_amounts`，新Base不豁免缺价、缺载体、成交容量或信息时点核验。`native_base_ref`是Base生成证据，不是最新执行市场准入证书。
+
 先按 lane 研究合同完成历史检索、来源准入、task/continue、周期计划、定义和可行性卡。FIRE79 必须 continue 原任务及原时钟；本次工程没有继续它的经济回测。
 
-新研究列满 2020–2026 各独立年度、连续账户和原合同其他日期组合。每个年度以合同资金空仓起账。2026 截止日应为冻结时可验证的最新官方交易日。Source85 新旧 provider 均仅支持已准入 catalog；当前历史工程截至 2026-09-30，不能据此宣称 11 月新截止已经可用。
+新研究列满 2020–2026 各独立年度、连续账户和原合同其他日期组合。每个年度以合同资金空仓起账。2026 截止日应为冻结时可验证的最新官方交易日。旧Source85保存账户截至2026-09-30；本轮原生路径另验证了20只实际Base池至11月13日的2026/连续六账户。该验证不覆盖94只候选池的最新来源，也不自动修订中央合同；候选所需完整市场仍按实际范围准入。
 
 每个 cohort 的角色需包括 candidate、真实 Base、全部 mandate benchmarks 及必要 controls。配置中的 `base` 自动映射到 mandate.target；普通控制加 `control:` 前缀。FIRE 普通角色必须包含 normal/cost/delay/withdrawal/withdrawal_cost，反向控制按原合同只取 normal，缺项拒绝。
 
