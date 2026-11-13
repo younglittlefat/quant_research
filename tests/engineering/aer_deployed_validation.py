@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import argparse
 from contextlib import ExitStack, nullcontext
+import ctypes
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import time
 from unittest.mock import patch
@@ -18,6 +20,51 @@ import pandas as pd
 from quant_research.adapters.storage import file_hash, write_json
 from quant_research.continuity.contracts import require, verify_ref
 from quant_research_signal_runtime import aer_deployed
+
+
+ORACLE_CLOSURE = (
+    "web_api/services/research_top1_signal_adaptive_etf.py",
+    "web_api/services/research_top1_signal_prices.py",
+    "web_api/services/research_top1_signal_utils.py",
+    "scripts/research/adaptive_etf_rotation/smoke/adaptive_etf_rotation_multi_window_backtest.py",
+    *("scripts/research/adaptive_etf_rotation/attribution/" + name + ".py" for name in (
+        "adaptive_etf_rotation_dynamic_risk_budget_audit",
+        "adaptive_etf_rotation_broad_universe_selector_audit",
+        "adaptive_etf_rotation_broad_universe_tail_risk_filter_audit",
+        "adaptive_etf_rotation_dynamic_budget_guard_stability_audit",
+        "adaptive_etf_rotation_dynamic_budget_relative_strength_guard_audit",
+        "adaptive_etf_rotation_macro_liquidity_gate_audit",
+        "adaptive_etf_rotation_single_external_signal_audit",
+        "adaptive_etf_rotation_state_model_stability_audit",
+        "adaptive_etf_rotation_state_model_walk_forward_audit",
+        "adaptive_etf_rotation_technical_state_machine_audit",
+    )),
+)
+
+
+def _peak_working_set_bytes():
+    if os.name != "nt":
+        return None
+    from ctypes import wintypes
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t)]
+    counters = Counters()
+    counters.cb = ctypes.sizeof(counters)
+    current = ctypes.windll.kernel32.GetCurrentProcess
+    current.restype = wintypes.HANDLE
+    query = ctypes.windll.psapi.GetProcessMemoryInfo
+    query.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+    query.restype = wintypes.BOOL
+    success = query(current(), ctypes.byref(counters), counters.cb)
+    return int(counters.PeakWorkingSetSize) if success else None
 
 
 def _query(sql, params):
@@ -62,6 +109,28 @@ def _difference(expected, actual, path=""):
     return None
 
 
+def _retain_oracle_closure(oracle_root, destination):
+    originals = {}
+    for name in ORACLE_CLOSURE:
+        source = Path(oracle_root) / name
+        target = destination / "oracle-source" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        require(file_hash(source) == file_hash(target),
+                "AER oracle source changed during retention", module=name)
+        originals[name] = {"source_path": str(source), "retained_path": str(target),
+                           "sha256": file_hash(source), "bytes": source.stat().st_size}
+    return originals
+
+
+def _verify_oracle_closure(closure):
+    for name, entry in closure.items():
+        require(file_hash(entry["source_path"]) == entry["sha256"] and
+                file_hash(entry["retained_path"]) == entry["sha256"] and
+                Path(entry["retained_path"]).stat().st_size == entry["bytes"],
+                "AER oracle source changed during comparison", module=name)
+
+
 def _legacy_calls(calls):
     names = {"shibor": "fetch_shibor", "hsgt": "fetch_hsgt",
              "yields": "fetch_yield_curve", "lpr": "fetch_lpr"}
@@ -76,13 +145,16 @@ def _legacy_calls(calls):
 
 def _run_c889(args, source_ref, summary, destination):
     """Engineering-only comparison against all archived early successes/failures."""
+    require(args.c889_calendar_ref and args.c889_stream_root and
+            1 <= args.c889_limit <= 209,
+            "AER C889 engineering calendar, stream or limit missing")
     proof_ref = json.loads(Path(args.c889_proof_ref).read_bytes())
     workspace = Path("D:/git/quant-research")
     proof = json.loads(verify_ref(proof_ref, workspace).read_bytes())
     require(proof.get("cohort") == "continuous" and
             proof.get("policy_ref", {}).get("sha256") == aer_deployed.C889_POLICY_SHA and
             proof.get("source_parts", {}).get("early_ref", {}).get("sha256") ==
-            "9b7de8296fe830d011cb32959248cf5dea7cf8ef640c284906f5b7f83c6e529c",
+            "9b7de8296fe830d011cb32959248cf5dea7cf8ef640c284906b5f7f83c6e529c",
             "AER C889 archived proof identity differs")
     aer_deployed._c889_policy(proof["policy_ref"], "continuous", workspace)
     early = [json.loads(line) for line in verify_ref(
@@ -163,6 +235,94 @@ def _run_c889(args, source_ref, summary, destination):
     return summary
 
 
+def _complete_c889_stream(args, source_ref, summary, destination):
+    """Resume the verified 209-row stream, compare saved history, then seal Base."""
+    workspace = Path("D:/git/quant-research")
+    proof_ref = json.loads(Path(args.c889_proof_ref).read_bytes())
+    proof = json.loads(verify_ref(proof_ref, workspace).read_bytes())
+    calendar_ref = json.loads(Path(args.c889_calendar_ref).read_bytes())
+    validation_ref = json.loads(Path(args.c889_validation_ref).read_bytes())
+    sessions = aer_deployed._c889_sessions(calendar_ref, args.end, workspace)
+    require(proof["cohort"] == "continuous" and len(sessions) == 1663 and
+            sessions[0] == "2020-01-02" and sessions[-1] == "2026-11-13",
+            "AER full C889 Base scope differs")
+    stream_root = Path(args.c889_stream_root)
+    prior = json.loads((stream_root / "stream.partial.json").read_bytes())
+    require(prior["completed_dates"] == 209 and
+            prior["identity"]["source_ref"] == source_ref and
+            prior["identity"]["calendar_ref"] == calendar_ref and
+            prior["identity"]["native_code_sha256"] == aer_deployed._native_code_hashes(),
+            "AER full C889 stream does not resume verified 209-row prefix")
+    _validation = aer_deployed._validate_base_evidence(
+        validation_ref, source_ref, aer_deployed._native_code_hashes(),
+        proof["policy_ref"], calendar_ref, workspace)
+    summary.update({"status": "generating", "proof_ref": proof_ref,
+                    "calendar_ref": calendar_ref, "validation_ref": validation_ref,
+                    "resume_completed_dates": 209, "expected_full_dates": len(sessions)})
+    write_json(destination / "receipt.json", summary)
+    generated_at, cpu_at = time.perf_counter(), time.process_time()
+    refs = aer_deployed.generate_c889_base_stream(
+        source_ref, sessions, stream_root, policy_ref=proof["policy_ref"],
+        calendar_ref=calendar_ref, cohort="continuous", workspace=workspace)
+    summary["generation_wall_seconds"] = time.perf_counter() - generated_at
+    summary["generation_cpu_seconds"] = time.process_time() - cpu_at
+    summary["generation_peak_working_set_bytes"] = _peak_working_set_bytes()
+    summary["stream_refs"] = refs
+    summary["status"] = "comparing_archived_history"
+    write_json(destination / "receipt.json", summary)
+    rows = [json.loads(line) for line in verify_ref(refs["decisions_ref"], workspace)
+            .read_text(encoding="utf-8").splitlines()]
+    observations = json.loads(verify_ref(
+        proof["no_new_instruction_observations_ref"], workspace).read_bytes())["rows"]
+    early = [json.loads(line) for line in verify_ref(
+        proof["source_parts"]["early_ref"], workspace).read_text(encoding="utf-8").splitlines()]
+    suffix = [json.loads(line) for line in verify_ref(
+        proof["source_parts"]["suffix_ref"], workspace).read_text(encoding="utf-8").splitlines()]
+    expected = [*observations, *early, *suffix]
+    require(len(rows) == 1663 and len(expected) == 1636 and len(suffix) == 1427,
+            "AER full saved Base row counts differ")
+    mismatches = []
+    for old, new in zip(expected, rows):
+        day = old.get("date") or old["as_of_date"]
+        old_calls = old.get("original_input_calls") or old["input_max_dates"]
+        old_calls = [{"name": call["name"], "code": call["code"], "rows": call["rows"],
+                      "max_date": call.get("max_date", call.get("max"))} for call in old_calls]
+        call_diff = _difference(old_calls, _legacy_calls(new["input_max_dates"]))
+        decision_diff = (_difference(old["original_error"], new.get("original_error"))
+                         if "date" in old else _difference(old["decision"], new["decision"]))
+        status_ok = (new["decision"] is None and new["instruction_status"] == "NO_NEW_INSTRUCTION"
+                     and new["actual_target_event"] is False) if "date" in old else (
+            new["decision"] is not None and new["instruction_status"] == "RETURNED_TARGET"
+            and new["actual_target_event"] is True)
+        if new["as_of_date"] != day or call_diff or decision_diff or not status_ok:
+            mismatches.append({"date": day, "actual_date": new["as_of_date"],
+                               "call_difference": call_diff,
+                               "decision_difference": decision_diff,
+                               "status_ok": status_ok})
+    summary["archived_comparison"] = {"saved_dates": 1636,
+        "exact_dates": 1636 - len(mismatches), "mismatch_count": len(mismatches),
+        "first_mismatch": mismatches[0] if mismatches else None,
+        "post_archive_dates": len(rows) - len(expected),
+        "last_date": rows[-1]["as_of_date"]}
+    if mismatches:
+        summary["status"] = "failed"
+        write_json(destination / "receipt.json", summary)
+        raise RuntimeError("AER full C889 Base differs from saved historical decisions")
+    manifest_path = destination / "base-manifest.json"
+    require(not manifest_path.exists(), "AER full Base manifest already exists")
+    write_json(manifest_path, {"schema": "aer_deployed_base_v1", "complete": True,
+        "mode": "c889_deployed_base_only", "source_ref": source_ref,
+        "calendar_ref": calendar_ref, "validation_ref": validation_ref,
+        "c889_policy_ref": proof["policy_ref"],
+        "code_files": aer_deployed._native_code_hashes(), **refs})
+    manifest_ref = aer_deployed._ref(manifest_path)
+    aer_deployed.load_base(manifest_ref, workspace=workspace)
+    summary["base_manifest_ref"] = manifest_ref
+    summary["status"] = "passed"
+    write_json(destination / "receipt.json", summary)
+    return summary
+
+
 def _frozen_oracle(compute, service, day, daily, macros):
     """Engineering oracle: old calculation, identical retained source frames."""
     from scripts.research.adaptive_etf_rotation.smoke import (
@@ -197,11 +357,14 @@ def main():
     parser.add_argument("--c889-calendar-ref")
     parser.add_argument("--c889-stream-root")
     parser.add_argument("--c889-limit", type=int, default=209)
+    parser.add_argument("--c889-validation-ref")
+    parser.add_argument("--complete-c889-stream", action="store_true")
     parser.add_argument("--frozen-oracle", action="store_true")
     args = parser.parse_args()
     destination = Path(args.destination)
     destination.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
+    started_cpu = time.process_time()
     if args.source_ref:
         source_ref = json.loads(Path(args.source_ref).read_bytes())
     else:
@@ -221,15 +384,33 @@ def main():
         "oracle_source_sha256": file_hash(
             Path(args.oracle_root) / "web_api/services/research_top1_signal_adaptive_etf.py"),
     }
+    if args.complete_c889_stream:
+        _complete_c889_stream(args, source_ref, summary, destination)
+        summary["seconds"] = time.perf_counter() - started
+        summary["cpu_seconds"] = time.process_time() - started_cpu
+        summary["peak_working_set_bytes"] = _peak_working_set_bytes()
+        write_json(destination / "receipt.json", summary)
+        print(json.dumps({"status": summary["status"],
+                          "archived_comparison": summary["archived_comparison"],
+                          "base_manifest_ref": summary["base_manifest_ref"],
+                          "seconds": summary["seconds"],
+                          "cpu_seconds": summary["cpu_seconds"],
+                          "peak_working_set_bytes": summary["peak_working_set_bytes"]},
+                         ensure_ascii=False))
+        return
     if args.c889_proof_ref:
         _run_c889(args, source_ref, summary, destination)
         summary["seconds"] = time.perf_counter() - started
+        summary["cpu_seconds"] = time.process_time() - started_cpu
+        summary["peak_working_set_bytes"] = _peak_working_set_bytes()
         write_json(destination / "receipt.json", summary)
         print(json.dumps({"status": summary["status"], "cases": len(summary["cases"]),
                           "first_difference": next((row for row in summary["cases"] if not row["exact"]), None),
                           "seconds": summary["seconds"]}, ensure_ascii=False))
         return
     if args.dates:
+        summary["oracle_closure"] = _retain_oracle_closure(args.oracle_root, destination)
+        write_json(destination / "receipt.json", summary)
         sys.path.insert(0, args.oracle_root)
         from web_api.services import research_top1_signal_adaptive_etf as service
         from web_api.services.research_top1_signal_adaptive_etf import _compute_adaptive_etf_true_top1_decision
@@ -262,7 +443,11 @@ def main():
             write_json(destination / "receipt.json", summary)
             if diff:
                 break
+        _verify_oracle_closure(summary["oracle_closure"])
+        summary["oracle_closure_stable"] = True
     summary["seconds"] = time.perf_counter() - started
+    summary["cpu_seconds"] = time.process_time() - started_cpu
+    summary["peak_working_set_bytes"] = _peak_working_set_bytes()
     write_json(destination / "receipt.json", summary)
     print(json.dumps({"source_ref": source_ref,
                       "cases": [{key: row[key] for key in ("date", "exact", "first_difference", "seconds",
