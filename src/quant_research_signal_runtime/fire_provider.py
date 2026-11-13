@@ -11,6 +11,8 @@ import shutil
 import sys
 import time
 
+import pandas as pd
+
 from quant_research.adapters.storage import Snapshot, file_hash
 from quant_research.continuity.contracts import environment_identity, require, runtime_identity, verify_ref
 from quant_research.core.experiment import Experiment
@@ -94,7 +96,9 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
     Each cohort declares ``window``, ``view``, ``specs`` (campaign role -> spec),
     ``signal_roles`` (campaign role -> arm in that spec), and ``snapshot_root``.
     A spec can expose all its controls together, sharing the preparation cache.
-    The deployed Base always comes from the same frozen native FIRE snapshot.
+    ``deployed_base`` optionally declares verified I9A3 sources and validation.
+    Its daily stream is generated once at freeze and shared across cohorts.
+    Without that declaration the original frozen FIRE snapshot remains the Base.
     """
     _scope(scope)
     require(cohorts and source_refs, 'FIRE cohorts and source admission evidence required')
@@ -144,8 +148,24 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
     destination = Path(destination).resolve()
     require(not destination.exists(), 'frozen FIRE provider destination already exists')
     destination.mkdir(parents=True)
+    generated = {}
+    for name, cohort in cohorts.items():
+        declaration = cohort.get('deployed_base')
+        if declaration is None:
+            continue
+        from quant_research_signal_runtime import fire_deployed
+        key = json.dumps(declaration, sort_keys=True)
+        if key not in generated:
+            end = max(row['window']['end'] for row in cohorts.values()
+                      if row.get('deployed_base') == declaration)
+            generated[key] = fire_deployed.freeze_base(declaration,
+                destination/'deployed_base'/str(len(generated)), end=end)
+        frozen[name]['deployed_base'] = generated[key]
     mappings = {}
-    for name, digest in code_files.items():
+    dependencies_code = dict(code_files)
+    if generated:
+        dependencies_code[fire_deployed.__name__] = file_hash(fire_deployed.__file__)
+    for name, digest in dependencies_code.items():
         if not name.startswith(('quant_research_signals', 'quant_research_signal_runtime')):
             continue
         source = Path(sys.modules[name].__file__)
@@ -172,6 +192,8 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
                         *cohort['snapshot_manifests'].values(), *source_refs]
         if cohort.get('account_source'):
             dependencies.append(cohort['account_source']['share_exchange_ref'])
+        if cohort.get('deployed_base'):
+            dependencies.extend(value for key, value in cohort['deployed_base'].items() if key.endswith('_ref'))
         if execution_admission_ref is not None:
             dependencies.append(execution_admission_ref)
         order = [*sorted(roles, key=lambda role: (role != 'candidate', role)), 'base']
@@ -218,9 +240,14 @@ class SignalFire(FIRERound6):
         return account
 
     def base_targets(self):
-        targets, details = super().base_targets()
+        if getattr(self, 'deployed_base', None):
+            base = self.deployed_base
+            targets = pd.read_parquet(verify_ref(base['targets_ref'], self.deployed_base_workspace))
+            receipt = pd.read_parquet(verify_ref(base['receipt_ref'], self.deployed_base_workspace))
+            details = {'decisions': pd.DatetimeIndex(receipt.formation_date), 'receipt': receipt}
+        else:
+            targets, details = super().base_targets()
         if getattr(self, '_coherent_stream', False):
-            import pandas as pd
             from quant_research_signals.fire import crop_coherent_frame
             targets = crop_coherent_frame(targets, self.market.calendar, start=self.start, end=self.end)
             receipt = targets.groupby('formation_date', as_index=False).agg(
@@ -255,6 +282,9 @@ def _verify_research(packet, request):
             'FIRE execution admission does not cover the frozen provider and runtime')
     from quant_research_signal_runtime.release import verify_release, runtime_paths
     frozen_sources = {'src/quant_research_signal_runtime/fire_provider.py': __file__}
+    if any(cohort.get('deployed_base') for cohort in packet['cohorts'].values()):
+        from quant_research_signal_runtime import fire_deployed
+        frozen_sources['src/quant_research_signal_runtime/fire_deployed.py'] = fire_deployed.__file__
     for name in next(iter(next(iter(packet['cohorts'].values()))['roles'].values()))['code_files']:
         if name.startswith(('quant_research_signals', 'quant_research_signal_runtime')):
             module = sys.modules[name]
@@ -294,6 +324,15 @@ def prepare(request):
     account = (SignalFire.from_coherent_source(context, frozen['window'], frozen['account_source'], request['workspace'])
                if frozen.get('account_source') else SignalFire(context, **frozen['window']))
     require(account.sources == frozen['source_identities'], 'frozen FIRE account sources changed')
+    if frozen.get('deployed_base'):
+        base = frozen['deployed_base']
+        for key, ref in base.items():
+            if key.endswith('_ref'):
+                verify_ref(ref, request['workspace'])
+        account.deployed_base = base
+        account.deployed_base_workspace = request['workspace']
+        account.sources['deployed_i9a3_targets'] = base['targets_ref']['sha256']
+        account.session['deployed_i9a3_source'] = base['source_ref']['sha256']
     # The completed union market owns its quote buffers. Release this private
     # construction cache before reading the signal frame. Snapshot objects stay
     # available for the dated-universe check and the deployed Base targets.

@@ -139,7 +139,7 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
     base_policies = {}
     windows, code_files = [], None
     for name, cohort in cohorts.items():
-        specs, view, base_accounts = dict(cohort['specs']), cohort['view'], cohort['base_accounts']
+        specs, view, base_accounts = dict(cohort['specs']), cohort['view'], cohort.get('base_accounts', {})
         require(specs and len(specs) <= scope['max_definitions'] and 'candidate' in specs and 'base' not in specs,
                 'trend roles need one candidate and no reserved Base name', cohort=name)
         require(roles is None or set(specs) == roles, 'every cohort freezes the same trend roles', cohort=name)
@@ -164,9 +164,11 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
         if deployed_base is not None:
             base_policies[name] = trend_base.resolve(deployed_base, first.definition,
                 first.preparation_parameters['window'], workspace)
-        require(set(base_accounts) == set(VARIANTS) and all(set(tables) == set(BASE_TABLES)
-                                                             for tables in base_accounts.values()),
-                'native Base needs every admitted table of every execution variant', cohort=name)
+        generated_base = base_policies.get(name, {}).get('native_decision') is not None
+        require((generated_base and not base_accounts) or (not generated_base and
+                set(base_accounts) == set(VARIANTS) and all(set(tables) == set(BASE_TABLES)
+                                                          for tables in base_accounts.values())),
+                'Base needs either the admitted native decision or all saved variant tables', cohort=name)
         for tables in base_accounts.values():
             for ref in tables.values():
                 require(verify_ref(ref, workspace).stat().st_size == ref.get('bytes'),
@@ -196,6 +198,12 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(trend_base.__file__, target)
         mappings[trend_base.__name__] = reference(target)
+    if any(policy.get('native_decision') is not None for policy in base_policies.values()):
+        for name, module in trend_base.native_modules().items():
+            target = destination/'src'/Path(*name.split('.')).with_suffix('.py')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(module.__file__, target)
+            mappings[name] = reference(target)
     entry = destination/'provider.py'
     shutil.copyfile(__file__, entry)
     frozen = {}
@@ -204,7 +212,7 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
         frozen[name] = {'window': next(iter(specs.values())).preparation_parameters['window'],
                         'references': view.references, 'formats': view.values['_input_formats'],
                         'limitations': list(view.limitations), 'roles': {role: _body(spec) for role, spec in specs.items()},
-                        'base_accounts': cohort['base_accounts']}
+                        'base_accounts': cohort.get('base_accounts', {})}
         if deployed_base is not None:
             frozen[name]['base_policy'] = base_policies[name]
     packet = {'schema': SCHEMA, 'scope': scope, 'cohorts': frozen, 'source_refs': source_refs,
@@ -291,6 +299,9 @@ def _verify_research(packet, request):
     from quant_research_signal_runtime.release import verify_release, runtime_paths
     frozen_sources = {'src/quant_research_signal_runtime/trend_provider.py': __file__}
     frozen_sources['src/quant_research_signal_runtime/trend_base.py'] = trend_base.__file__
+    if packet['deployed_base'].get('schema') == 'trend_deployed_base_v1':
+        frozen_sources.update({'src/'+name.replace('.', '/')+'.py': module.__file__
+                               for name, module in trend_base.native_modules().items()})
     for name in next(iter(next(iter(packet['cohorts'].values()))['roles'].values()))['code_files']:
         if name.startswith(('quant_research_signals', 'quant_research_signal_runtime')):
             module = sys.modules[name]
@@ -423,6 +434,18 @@ class SignalTrend:
         if self.mode == 'native':
             name = 'delay' if delay == 2 else ('cost' if cost == 2. else 'normal')
             require(not (delay == 2 and cost == 2.), 'combined untested stress path is unavailable')
+            if getattr(self, 'native_decision', None) is not None:
+                from quant_research_signal_runtime.trend_deployed import decision, prepare_market
+                config = self.native_decision['config']
+                market = prepare_market(self.quotes, self.native_decision['symbols'])
+                def decide(day, portfolio):
+                    return decision(day, portfolio, quotes=market,
+                                    symbols=self.native_decision['symbols'], config=config)
+                tables, audit = trend_account.replay(self.quotes, self.events,
+                    self.sessions.strftime('%Y-%m-%d').tolist(), decide, cost=cost, delay=delay,
+                    initial_cash=self.initial_cash, prepared=self._prepared())
+                self._check(tables, targets)
+                return tables, audit
             tables = {table: pd.read_parquet(verify_ref(ref, self.workspace))
                       for table, ref in self.base_accounts[name].items()}
             require(tables['execution_contract'].iloc[0].delay == delay and

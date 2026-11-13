@@ -73,6 +73,28 @@ def test_runtime_package_identity_is_mandatory(tmp_path):
         provider_call(provider, {'require_dependency_modules': True}, tmp_path)
 
 
+def test_new_declared_signal_member_loads_without_a_second_manual_import_list(monkeypatch):
+    import sys
+    identity = adapter.source_identity()
+    member = 'quant_research_signals.fire_deployed'
+    monkeypatch.delitem(sys.modules, member, raising=False)
+    adapter.verify_code(identity, native.trend_confirmation)
+    assert member in sys.modules
+
+
+@pytest.mark.parametrize('member', ['quant_research_signals.fire_deployed',
+                                  'quant_research_signals.missing_dependency',
+                                  'quant_research_signals...outside'])
+def test_lazy_member_rejects_changed_or_undeclared_bytes_before_import(monkeypatch, member):
+    import sys
+    identity = adapter.source_identity()
+    monkeypatch.delitem(sys.modules, member, raising=False)
+    identity[member] = '0'*64
+    with pytest.raises(ValueError, match='undeclared or changed signal dependency'):
+        adapter.verify_code(identity, native.trend_confirmation)
+    assert member not in sys.modules
+
+
 def releases():
     return pd.DataFrame({"asset": "X", "series": "claims", "period": pd.to_datetime([
         "2025-01-01", "2025-01-08", "2025-01-08"], utc=True), "release_id": ["a", "b", "b2"],

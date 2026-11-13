@@ -135,6 +135,18 @@ def verify_code(code_files, mechanism):
                            'quant_research_signal_runtime.release')
         require(name == "quant_research_signals" or name.startswith("quant_research_signals.") or shared or runtime, "unknown signal module")
         module = sys.modules.get(name)
+        if module is None and name.startswith('quant_research_signals.'):
+            # source_identity inventories every package file. New files need
+            # not be added to a second, hand-maintained import list. Verify the
+            # declared local bytes before loading this trusted package member.
+            from importlib import import_module
+            from quant_research_signals import model
+            member = name.removeprefix('quant_research_signals.')
+            path = Path(model.__file__).parent/(member+'.py')
+            require(member.isidentifier() and path.is_file()
+                    and hashlib.sha256(path.read_bytes()).hexdigest() == digest,
+                    f'undeclared or changed signal dependency: {name}')
+            module = import_module(name)
         if name == "quant_research_signal_runtime.adapter":
             path = Path(__file__)
         else:

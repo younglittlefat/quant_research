@@ -109,6 +109,8 @@ def resolve(provider, experiment, window, workspace):
     The original complete-Experiment check applies to imported and legacy
     fallback definitions. Names and role labels never determine a route.
     """
+    if provider.get('schema') == 'trend_deployed_base_v1':
+        return _native_binding(provider, experiment, window, workspace)
     reader = _Reader(workspace)
     reader.code(provider, SOURCE85)
     cfg = provider['config']
@@ -209,6 +211,8 @@ def prepare(binding, scope, workspace, *, account_type):
     account = account_type({'scope': scope, 'cohorts': {name: frozen}}, name, view, {'role': 'base'}, workspace)
     account.sources.update(binding['sources'], source85_route=canonical_hash({key: binding[key] for key in
                            ('route', 'catalog_ref', 'experiment_sha256', 'window')}))
+    if binding.get('native_decision') is not None:
+        account.native_decision = binding['native_decision']
     account.base_preflight_fields = binding['preflight_fields']
     if binding['prediction'] is not None:
         account.base_execution_quotes = account.quotes.copy(deep=True)
@@ -229,3 +233,60 @@ def prepare(binding, scope, workspace, *, account_type):
     details = {'decisions': account.sessions[:-1], 'decision_mode': mode, 'receipt': receipt}
     return {'adapter': account, 'targets': targets, 'details': details, 'sessions': account.sessions,
             'source85_route': {key: binding[key] for key in ('route', 'catalog_ref', 'cohort', 'experiment_sha256')}}
+
+
+def native_modules():
+    """The concrete deployed decision implementation, separate from candidate code."""
+    from quant_research_signal_runtime import trend_deployed
+    from quant_research_signals import trend_deployed as formula, trend_components, trend_orders
+    return {module.__name__: module for module in (trend_deployed, formula, trend_components, trend_orders)}
+
+
+def _native_binding(provider, experiment, window, workspace):
+    from quant_research.adapters.storage import file_hash
+    reader = _Reader(workspace)
+    manifest_ref = provider['manifest_ref']
+    manifest = reader.read(manifest_ref)
+    require(manifest.get('schema') == 'trend_deployed_base_v1'
+            and manifest.get('strategy_id') == 'trend_current_default_family_mix',
+            'unknown native trend deployed Base')
+    actual_code = {name: file_hash(module.__file__) for name, module in native_modules().items()}
+    require(manifest['code_files'] == actual_code, 'native trend decision source identity changed')
+    config_ref = manifest['config_ref']
+    config = reader.read(config_ref)
+    from quant_research_signal_runtime.trend_deployed import effective_config
+    effective_config(config)
+    validation = reader.read(manifest['validation_ref'])
+    require(validation.get('status') == 'passed' and validation.get('code_files') == actual_code
+            and validation.get('config_sha256') == config_ref['sha256']
+            and validation.get('symbols') == manifest['symbols'],
+            'native trend decision lacks exact implementation validation')
+    cohort = _cohort(manifest, window)
+    selected = manifest['cohorts'][cohort]
+    references = {key: {**ref, 'bytes': reader.path(ref).stat().st_size}
+                  for key, ref in selected['references'].items()}
+    require(set(references) == set(FORMATS), 'native trend Base source view differs')
+    gate, runtime = reader.read(references['admission']), reader.read(references['runtime'])
+    # Older admissions predate reference byte counts.  Both references are
+    # verified above/by the reader; compare content identity, not optional metadata.
+    def same_ref(first, second):
+        return first['sha256'] == second['sha256'] and reader.path(first) == reader.path(second)
+    require(gate.get('status') == 'passed' and same_ref(gate['runtime_ref'], references['runtime'])
+            and all(same_ref(runtime['sources'][key], references[key])
+                    for key in ('quotes', 'events', 'calendar', 'event_proofs')),
+            'native trend Base admission and source identities differ')
+    require(selected['assets'] == gate['ready_symbols'], 'native trend pool differs from admission')
+    require(manifest['symbols'] and len(set(manifest['symbols'])) == len(manifest['symbols'])
+            and set(manifest['symbols']) <= set(selected['assets']), 'native trend strategy pool is not admitted')
+    require({'start': runtime['dates'][0], 'end': runtime['dates'][-1]} == window,
+            'native trend Base calendar differs from requested cohort')
+    return {'schema': 'trend_deployed_base_v1', 'route': 'native_deployed', 'cohort': cohort,
+            'window': window, 'experiment_sha256': canonical_hash(experiment), 'catalog_ref': manifest_ref,
+            'references': references, 'base_accounts': {}, 'assets': manifest['symbols'],
+            'base_protocol_sha256': config_ref['sha256'], 'receipt_fields': {},
+            'sources': {'native_deployed_config': config_ref['sha256'],
+                        'native_deployed_code': canonical_hash(actual_code)},
+            'preflight_fields': {'native_deployed_base': True}, 'prediction': None,
+            'native_decision': {'config': config, 'config_ref': config_ref, 'code_files': actual_code,
+                                'symbols': manifest['symbols']},
+            'provenance_refs': reader.references}
