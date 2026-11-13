@@ -50,7 +50,8 @@ def test_six_frozen_daily_core_results_exact():
                 frozen.read(member))["production"]["manifest"]["family_mix_config"]
             symbols = pd.read_csv(io.BytesIO(frozen.read(f"{folder}/compatible_pool.csv"))).ts_code.tolist()
             actual = decision(day, portfolio, quotes=quotes, symbols=symbols, config=config)
-            assert actual == oracle["result"], day
+            assert json.dumps(actual, sort_keys=True, allow_nan=False) == json.dumps(
+                oracle["result"], sort_keys=True, allow_nan=False), day
 
 
 def test_source85_observed_signal_bars_and_csv_float_parsing(monkeypatch):
@@ -196,7 +197,7 @@ def audit_account(cohort: str, variant: str, output: Path):
     return result
 
 
-def latest_base(output: Path, *, run=False, resume=False):
+def latest_base(output: Path, *, run=False, resume=False, refreeze=False):
     """Exercise the public declaration/prepare and existing durable account runner.
 
     This engineering command freezes all eight periods, runs the six changed
@@ -249,7 +250,13 @@ def latest_base(output: Path, *, run=False, resume=False):
         frozen = trend_provider.freeze_declaration(declaration, workspace=Path.cwd(), destination=output/'provider')
         write_json(output/'providers.json', frozen)
         return {'status': 'frozen', 'cohorts': list(cohorts)}
-    manifest, frozen = read_json(output/'base.json'), read_json(output/'providers.json')
+    if refreeze:
+        assert resume, 'runtime-only refreeze must prove no account replay'
+        declaration = read_json(output/'declaration.json')
+        frozen = trend_provider.freeze_declaration(declaration, workspace=Path.cwd(), destination=output/'provider-final')
+        write_json(output/'providers-final.json', frozen)
+    manifest = read_json(output/'base.json')
+    frozen = read_json(output/('providers-final.json' if refreeze else 'providers.json'))
     cache, rows = RunStore(output/'accounts'), {}
     for name in ('cash_start_2026', 'continuous'):
         row = manifest['cohorts'][name]
@@ -257,7 +264,8 @@ def latest_base(output: Path, *, run=False, resume=False):
                    'constraints': {'assets': row['assets'], 'max_gross': 1.}, 'mandate': {'purpose': 'engineering_fixture'}}
         with observe_process() as observation:
             p = prepare(frozen['providers'][name]['base'], request, Path.cwd(), role='deployed')
-        write_json(output/(name+'-prepare.json'), observation)
+        write_json(output/(name+('-final-prepare.json' if refreeze else '-prepare.json')), observation)
+        assert observation['peak_process_tree_rss_bytes'] <= 8*2**30 and not observation['observation_errors']
         for variant, (cost, delay) in trend_provider.VARIANTS.items():
             engine, targets, details = p['adapter'], p['targets'], p['details']
             identity = account_identity(engine, targets, details, cost=cost, delay=delay, withdrawal=False)
@@ -274,7 +282,7 @@ def latest_base(output: Path, *, run=False, resume=False):
             if resume:
                 assert result['reused']
             rows[name+'/'+variant] = {'account': result, 'resources': measured}
-            write_json(output/('resume.json' if resume else 'accounts.json'), rows)
+            write_json(output/('resume-final.json' if refreeze else 'resume.json' if resume else 'accounts.json'), rows)
             print(json.dumps({'cohort': name, 'variant': variant, 'reused': result['reused'],
                               'seconds': measured['wall_seconds']}), flush=True)
     return {'status': 'passed', 'accounts': len(rows), 'resume': resume}
@@ -282,9 +290,10 @@ def latest_base(output: Path, *, run=False, resume=False):
 
 if __name__ == "__main__":
     import sys
-    if len(sys.argv)==3 and sys.argv[1] in ('--latest-freeze', '--latest-run', '--latest-resume'):
+    if len(sys.argv)==3 and sys.argv[1] in ('--latest-freeze', '--latest-run', '--latest-resume', '--latest-refreeze-resume'):
         print(json.dumps(latest_base(Path(sys.argv[2]), run=sys.argv[1]!='--latest-freeze',
-                                    resume=sys.argv[1]=='--latest-resume')))
+                                    resume=sys.argv[1] in ('--latest-resume', '--latest-refreeze-resume'),
+                                    refreeze=sys.argv[1]=='--latest-refreeze-resume')))
     elif len(sys.argv)==2:
         result=audit_saved_scans(Path(sys.argv[1]))
         print(json.dumps(result,ensure_ascii=False))

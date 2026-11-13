@@ -409,14 +409,138 @@ def check(args):
         write_json(out/'receipt.json', receipt)
 
 
+def native_base(out, manifest_path, *, resume=False):
+    """True native Base on the existing verified September 30 execution market.
+
+    Freeze all seven annual windows and the continuous window; replay 2020 and
+    continuous in each original scenario. The other six windows are prepared,
+    not falsely counted as newly replayed. No candidate or central task is run.
+    """
+    from copy import deepcopy
+    from quant_research.adapters.storage import RunStore, read_json
+    from quant_research.continuity.execution import prepare
+    from quant_research.runner import account_identity, execute_account
+    from quant_research_signal_runtime import aer_deployed
+    from quant_research_signal_runtime.observation import observe_process
+
+    out = out.resolve()
+    out.relative_to(Path('//FNOS/backtesting_archive/quant_research/tests/three-lane-native-base-20261113/aer').resolve())
+    original = Path('//FNOS/backtesting_archive/quant_research/research/research-selected-history-aer-20261112/inputs')
+    declaration_path = out/'declaration.json'
+    manifest_ref = aer_provider.reference(manifest_path)
+    native = aer_deployed.load_base(manifest_ref, workspace=ROOT)
+    current_code = {name: file_hash(ROOT/'src'/name) for name in native['code_files']}
+    assert current_code == native['code_files']
+    if not (out/'providers.json').exists():
+        assert not resume and not out.exists()
+        out.mkdir(parents=True)
+        old = read_json(original/'batch-corrected-declaration.json')['items']['AER245-05']['provider_input']
+        template = old['cohorts']['continuous']
+        calendar = read_json(Path(native['calendar_ref']['path']))['rows']
+        sessions = pd.DatetimeIndex(sorted({pd.Timestamp(row['cal_date']) for row in calendar
+            if row['is_open'] and '2020-01-01' <= str(pd.Timestamp(row['cal_date']).date()) <= '2026-09-30'}))
+        windows = {f'cash_start_{year}': sessions[sessions.year == year] for year in range(2020, 2027)}
+        windows['continuous'] = sessions
+        config = {key: deepcopy(old[key]) for key in ('scope', 'source_refs')}
+        config['scope'].update(process_tree_rss_bytes=8*2**30, concurrency=1,
+            budget_basis='Authorized 8 GiB serial engineering Base; frozen original execution market ends September 30.')
+        config['source_refs'].append(manifest_ref)
+        config['cohorts'] = {}
+        for name, days in windows.items():
+            row = deepcopy(template)
+            row.pop('account_schema', None)
+            row['base_config'].pop('finite_c889_representation', None)
+            row['native_base_ref'] = manifest_ref
+            row['window'] = {'start': str(days.min().date()), 'end': str(days.max().date())}
+            row['view']['references'].pop('base')
+            row['view']['formats'].pop('base')
+            for spec in row['specifications'].values():
+                spec['preparation_parameters']['window'] = row['window']
+            config['cohorts'][name] = row
+        write_json(declaration_path, config)
+        with observe_process() as resources:
+            frozen = aer_provider.freeze_declaration(config, workspace=ROOT, destination=out/'provider')
+        write_json(out/'freeze-resources.json', resources)
+        assert not resources['observation_errors'] and resources['peak_process_tree_rss_bytes'] <= 8*2**30
+        write_json(out/'providers.json', frozen)
+        request = read_json(original/'batch-corrected-base-request.json')
+        request['mandate']['purpose'] = 'engineering_fixture'
+        request['implementation_checks'] = False
+        request['runtime'] = runtime_identity()
+        write_json(out/'request.json', request)
+    config, frozen = read_json(declaration_path), read_json(out/'providers.json')
+    request_template = read_json(out/'request.json')
+    old_config = read_json(original/'batch-corrected-declaration.json')['items']['AER245-05']['provider_input']['cohorts']['continuous']['base_config']
+    from quant_research.lanes import aer_actual
+    expected, _ = aer_actual.load_prefixes(old_config, ROOT)
+    expected = expected.reindex(columns=old_config['execution_codes'], fill_value=0.).rename_axis(None)
+    cache, rows, preparations = RunStore(out/'accounts'), {}, {}
+    selected = ('cash_start_2020', 'continuous') if resume else tuple(config['cohorts'])
+    for name in selected:
+        row = config['cohorts'][name]
+        request = {**request_template, 'window': row['window'],
+                   'experiment': row['specifications']['candidate']['definition']}
+        with observe_process() as observed:
+            prepared = prepare(frozen['providers'][name]['base'], request, ROOT, role='deployed')
+        assert not observed['observation_errors'] and observed['peak_process_tree_rss_bytes'] <= 8*2**30
+        pd.testing.assert_frame_equal(prepared['targets'], expected.loc[row['window']['start']:row['window']['end']],
+                                      check_exact=True)
+        preparations[name] = {'resources': observed, 'sessions': len(prepared['sessions']),
+            'targets_exact': True, 'source_preflight': prepared['source_preflight']}
+        if name == 'cash_start_2024' and not resume:
+            with observe_process() as candidate_observed:
+                candidate = prepare(frozen['providers'][name]['candidate'], request, ROOT, role='candidate')
+            assert not candidate_observed['observation_errors'] and candidate_observed['peak_process_tree_rss_bytes'] <= 8*2**30
+            assert candidate['targets'].index.equals(prepared['targets'].index)
+            preparations[name]['existing_candidate_prepare'] = {
+                'resources': candidate_observed, 'sessions': len(candidate['sessions']),
+                'scope': 'Existing AER245-05 signal preparation uses the native Base; no candidate account or new research.'}
+        write_json(out/('resume-preparations.json' if resume else 'preparations.json'), preparations)
+        if name not in ('cash_start_2020', 'continuous'):
+            continue
+        engine, targets, details = prepared['adapter'], prepared['targets'], prepared['details']
+        if resume:
+            def forbidden(*args, **kwargs):
+                raise AssertionError('native AER successful accounts must not replay on resume')
+            engine.replay = forbidden
+        for variant, (cost, delay) in variants(request['execution']).items():
+            identity = account_identity(engine, targets, details, cost=cost, delay=delay, withdrawal=False)
+            with observe_process() as measured:
+                _, account = execute_account(engine, cache, cache, canonical_hash(identity), identity,
+                    targets, details, cost=cost, delay=delay, withdrawal=False)
+            assert account['audit']['status'] == 'passed'
+            tables, _ = cache.load_account(account['account_id'], identity, required=True)
+            assert set(tables) == set(aer_provider.ACCOUNT_TABLES)
+            assert not measured['observation_errors'] and measured['peak_process_tree_rss_bytes'] <= 8*2**30
+            if resume:
+                assert account['reused']
+            rows[name+'/'+variant] = {'account': account, 'resources': measured}
+            write_json(out/('resume.json' if resume else 'accounts.json'), rows)
+            print(json.dumps({'cohort': name, 'variant': variant, 'reused': account['reused'],
+                              'seconds': measured['wall_seconds']}), flush=True)
+    assert current_code == {name: file_hash(ROOT/'src'/name) for name in current_code}
+    result = {'status': 'passed', 'prepared_cohorts': len(preparations), 'account_paths': len(rows),
+              'resume': resume, 'native_base_ref': manifest_ref, 'runtime': runtime_identity(),
+              'scope': 'Actual native Base, old verified execution market through September30; no new candidate or latest-market admission.'}
+    write_json(out/('resume-summary.json' if resume else 'summary.json'), result)
+    return result
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--providers', action='store_true')
     parser.add_argument('--replay-saved-item', choices=('AER254-06',))
     parser.add_argument('--account-cache', type=Path)
+    parser.add_argument('--native-base', type=Path, help='Completed native Base manifest; uses current-task isolated output root')
+    parser.add_argument('--resume-native', action='store_true')
     args = parser.parse_args()
+    if args.resume_native and not args.native_base:
+        parser.error('--resume-native requires --native-base')
     if args.account_cache and not args.replay_saved_item:
         parser.error('--account-cache requires --replay-saved-item')
     args.providers = args.providers or bool(args.replay_saved_item)
-    check(args)
+    if args.native_base:
+        print(json.dumps(native_base(args.out, args.native_base, resume=args.resume_native)))
+    else:
+        check(args)

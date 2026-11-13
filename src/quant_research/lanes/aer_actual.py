@@ -122,11 +122,13 @@ class ActualDailyETF(ArchivedDeployedETF):
         return audit
 
 
-def prepare(request):
+def prepare(request, *, prefix_loader=None):
     config=request['config']; workspace=request['workspace']
     snapshot=Snapshot(Path(workspace)/config['snapshot_root'])
     require(snapshot.identity==config['snapshot_identity'],'execution snapshot changed')
-    targets,receipts=load_prefixes(config,workspace)
+    # The public native Base supplies its verified stream reader. Execution,
+    # calendars and source checks remain identical to the archived path.
+    targets,receipts=(prefix_loader or load_prefixes)(config,workspace)
     raw=snapshot.table('base_quotes'); codes=config.get('execution_codes',sorted(raw.ts_code.unique()))
     require(set(targets.columns)<=set(codes),'actual daily target has no audited execution carrier')
     start,end=map(pd.Timestamp,[request['window']['start'],request['window']['end']])

@@ -1,4 +1,7 @@
 {
+  "aer_deployed.py": {
+    "c889_prelisting and name == '588000.SH' and (date < pd.Timestamp('2020-11-16'))": 1
+  },
   "equity.py": {
     "direction != 2 and key == 'overnight_absorption'": 1,
     "direction != 2 and key == 'solvent_tangible'": 1,

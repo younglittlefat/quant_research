@@ -123,6 +123,69 @@ def test_public_provider_and_evaluation_have_no_tools_dependency():
                 assert not (node.module or '').startswith('tools')
 
 
+@pytest.mark.parametrize('mode', ['ordinary_deployed_base', 'c889_deployed_base_only'])
+def test_native_base_uses_verified_stream_and_keeps_c889_out_of_old_cid_route(monkeypatch, mode):
+    from quant_research_signal_runtime import aer_deployed
+    manifest = {'mode': mode, 'decisions_ref': {'sha256': 'decisions'},
+                'batch_result_ref': {'sha256': 'batch'}, 'calendar_ref': {'sha256': 'calendar'},
+                'c889_policy_ref': {'sha256': 'original-policy'}}
+    native_ref = {'sha256': 'native-base'}
+    def load(ref, *, workspace):
+        assert ref == native_ref and workspace == 'workspace'
+        return manifest
+    monkeypatch.setattr(aer_deployed, 'load_base', load)
+    seen = []
+    def c889(decisions, batch, **kwargs):
+        seen.append(('c889', decisions, batch, kwargs))
+        return 'targets', 'receipt'
+    def ordinary(config, workspace):
+        assert 'finite_c889_representation' not in config
+        seen.append(('ordinary', config, workspace))
+        return 'targets', 'receipt'
+    monkeypatch.setattr(aer_deployed, 'load_c889_base_prefixes', c889)
+    monkeypatch.setattr(aer_provider.aer_actual, 'load_prefixes', ordinary)
+    config = {key: manifest[key] for key in ('decisions_ref', 'batch_result_ref', 'calendar_ref')}
+    config['native_base_ref'] = native_ref
+    assert aer_provider._native_prefixes(config, 'workspace') == ('targets', 'receipt')
+    assert seen[0][0] == ('c889' if mode.startswith('c889') else 'ordinary')
+    if mode.startswith('c889'):
+        assert seen[0][3]['cohort'] == 'continuous'
+        assert seen[0][3]['policy_ref'] == manifest['c889_policy_ref']
+    config['decisions_ref'] = {'sha256': 'different'}
+    with pytest.raises(EvidenceError, match='refs differ'):
+        aer_provider._native_prefixes(config, 'workspace')
+    assert len(seen) == 1
+
+
+def test_native_declaration_derives_one_base_input_for_multiple_cohorts(tmp_path, monkeypatch):
+    from quant_research_signal_runtime import aer_deployed, declarations
+    target = pd.DataFrame({'A': [.5, .25]}, index=pd.to_datetime(['2024-01-02', '2024-01-03']))
+    calls, captured = [], {}
+    native = {key: {'sha256': key} for key in ('decisions_ref', 'batch_result_ref', 'calendar_ref')}
+    monkeypatch.setattr(aer_deployed, 'load_base', lambda *args, **kwargs: native)
+    def prefixes(*args):
+        calls.append(args)
+        return target, pd.DataFrame()
+    monkeypatch.setattr(aer_provider, '_native_prefixes', prefixes)
+    def decode(config, workspace):
+        captured.update(config)
+        return config['cohorts']
+    monkeypatch.setattr(declarations, 'signal_cohorts', decode)
+    monkeypatch.setattr(aer_provider, 'freeze', lambda *args, **kwargs: {})
+    row = {'native_base_ref': {'sha256': 'stream'}, 'base_config': {'execution_codes': ['A', 'B']},
+           'view': {'references': {}, 'formats': {}}}
+    config = {'scope': {}, 'source_refs': [], 'cohorts': {'first': deepcopy(row), 'second': deepcopy(row)}}
+    aer_provider.freeze_declaration(config, workspace=tmp_path, destination=tmp_path/'provider')
+    refs = [c['view']['references']['base'] for c in captured['cohorts'].values()]
+    assert len(calls) == 1 and refs[0] == refs[1]
+    actual = pd.read_parquet(refs[0]['path']).set_index('formation_date')
+    pd.testing.assert_frame_equal(actual, target.assign(B=0.).rename_axis('formation_date'), check_exact=True)
+    assert all('base' not in c['view']['references'] for c in config['cohorts'].values())
+    config['cohorts']['first']['view']['references']['base'] = {'sha256': 'another-base'}
+    with pytest.raises(EvidenceError, match='omit view.base'):
+        aer_provider.freeze_declaration(config, workspace=tmp_path, destination=tmp_path/'different')
+
+
 def test_aer_campaign_spec_uses_original_event_definition_for_both_contrasts():
     from quant_research.core.evaluation import CAMPAIGN_GATES, campaign_spec
     criteria = {'minimum_weight_gap': .125, 'minimum_interventions': 12, 'activity_definition': 'event_blocks_v2'}

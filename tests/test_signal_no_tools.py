@@ -52,6 +52,9 @@ def test_public_signal_works_with_tools_and_old_provider_execution_disabled(tmp_
 
 
 def test_mechanism_selector_branches_do_not_grow():
+    # The lexical detector also sees the variable `name` used for an asset.
+    # The one explicitly approved C889 prelisting guard is recorded exactly in
+    # the fixture; it is a source boundary, not a mechanism-name dispatcher.
     allowed = json.loads((Path(__file__).parent/'fixtures/signal-selector-branches.json').read_bytes())
     selectors = {'key', 'model', 'formula', 'parent', 'mechanism', 'recipe', 'name'}
     for path in Path(native.__file__).parent.glob('*.py'):

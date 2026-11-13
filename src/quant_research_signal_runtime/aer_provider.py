@@ -1,5 +1,6 @@
 """Frozen AER signal roles and the actual deployed daily Base on the native ETF account."""
 from dataclasses import asdict
+from copy import deepcopy
 import json
 import math
 from pathlib import Path
@@ -273,6 +274,19 @@ def _serialize_account(prepared, schema, validated, base_config, request, *, bas
                 'finite_c889_representation': base_config.get('finite_c889_representation')}}
 
 
+def _native_prefixes(config, workspace):
+    """One materialized model stream is shared by every independent cohort."""
+    from quant_research_signal_runtime import aer_deployed
+    native = aer_deployed.load_base(config['native_base_ref'], workspace=workspace)
+    require(all(config[key] == native[key] for key in ('decisions_ref', 'batch_result_ref', 'calendar_ref')),
+            'AER native Base refs differ from the declared stream')
+    if native['mode'] == 'c889_deployed_base_only':
+        return aer_deployed.load_c889_base_prefixes(native['decisions_ref'], native['batch_result_ref'],
+            policy_ref=native['c889_policy_ref'], calendar_ref=native['calendar_ref'],
+            cohort='continuous', workspace=workspace)
+    return aer_actual.load_prefixes(config, workspace)
+
+
 def freeze(cohorts, *, scope, destination, source_refs, source_release=None, execution_admission_ref=None,
            workspace=None):
     """Freeze cohort -> {view, specs, base_config, window}, returning cohort -> role -> provider.
@@ -311,6 +325,15 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
             require(spec.preparation is not None and spec.preparation_parameters.get('window') == cohort['window'],
                     'AER signal preparation must name its exact cohort', role=role)
         base_config = dict(cohort['base_config'])
+        if cohort.get('native_base_ref') is not None:
+            from quant_research_signal_runtime import aer_deployed
+            require('finite_c889_representation' not in base_config and cohort.get('account_schema') is None,
+                    'native AER Base cannot be relabelled as an old saved-account schema')
+            codes = base_config.get('execution_codes', [])
+            require(codes and len(set(codes)) == len(codes), 'native AER execution carriers must be explicit and unique')
+            native = aer_deployed.load_base(cohort['native_base_ref'], workspace=workspace)
+            base_config.update({key: native[key] for key in ('decisions_ref', 'batch_result_ref', 'calendar_ref')})
+            base_config['native_base_ref'] = cohort['native_base_ref']
         snapshot = Snapshot(workspace/base_config['snapshot_root'])
         require(snapshot.identity == base_config['snapshot_identity'], 'AER execution snapshot changed')
         for quote_name, table in (('quotes', 'etf_quotes'), ('base_quotes', 'base_quotes')):
@@ -327,6 +350,10 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
             _account_schema(account_schema, base_targets, base_receipt, snapshot, workspace)
         refs = [*view.references.values(), *_references(base_config), *_references(account_schema),
                 reference(snapshot.root/'manifest.json')]
+        if cohort.get('native_base_ref') is not None:
+            require({'execution_marks', 'capacity_amounts'} <= set(snapshot.manifest['entries']),
+                    'native AER Base needs original executable sessions and capacity observations')
+            refs.extend(_references(native))
         refs.extend(reference(snapshot.root/entry['file']) for entry in snapshot.manifest['entries'].values())
         refs = _unique(refs)
         for ref in refs:
@@ -346,7 +373,10 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
     require(not destination.exists(), 'frozen provider destination already exists')
     destination.mkdir(parents=True)
     mappings = {}
-    for name, digest in code_files.items():
+    dependencies_code = dict(code_files)
+    if any(row['base_config'].get('native_base_ref') for row in frozen.values()):
+        dependencies_code[aer_deployed.__name__] = file_hash(aer_deployed.__file__)
+    for name, digest in dependencies_code.items():
         if not name.startswith(('quant_research_signals', 'quant_research_signal_runtime')):
             continue
         source = Path(sys.modules[name].__file__)
@@ -377,6 +407,37 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
 
 def freeze_declaration(config, *, workspace, destination):
     from quant_research_signal_runtime.declarations import signal_cohorts
+    config = deepcopy(config)
+    generated = {}
+    for cohort in config['cohorts'].values():
+        native_ref = cohort.get('native_base_ref')
+        if native_ref is None:
+            continue
+        require('finite_c889_representation' not in cohort['base_config'] and cohort.get('account_schema') is None,
+                'native AER Base cannot be relabelled as an old saved-account schema')
+        # A declared native Base is the sole source of the candidate's Base
+        # input too. Researchers must not rebuild this wide frame in scripts.
+        refs = cohort['view']['references']
+        require('base' not in refs, 'native AER Base input is derived from native_base_ref; omit view.base')
+        codes = cohort['base_config'].get('execution_codes', [])
+        key = canonical_hash({'native_base_ref': native_ref, 'execution_codes': codes})
+        if key not in generated:
+            from quant_research_signal_runtime import aer_deployed
+            native = aer_deployed.load_base(native_ref, workspace=workspace)
+            binding = {**cohort['base_config'], 'native_base_ref': native_ref,
+                       **{name: native[name] for name in ('decisions_ref', 'batch_result_ref', 'calendar_ref')}}
+            targets, _ = _native_prefixes(binding, workspace)
+            require(codes and len(set(codes)) == len(codes) and set(targets.columns) <= set(codes),
+                    'native AER input lacks explicit unique execution carriers')
+            folder = Path(destination).with_name(Path(destination).name+'-native-base-inputs')
+            if not generated:
+                require(not folder.exists(), 'native AER input destination already exists')
+                folder.mkdir(parents=True)
+            path = folder/(key+'.parquet')
+            targets.reindex(columns=codes, fill_value=0.).rename_axis('formation_date').reset_index().to_parquet(path, index=False)
+            generated[key] = reference(path)
+        refs['base'] = generated[key]
+        cohort['view']['formats']['base'] = {'format': 'parquet'}
     cohorts = signal_cohorts(config, workspace)
     providers = freeze(cohorts, scope=config['scope'], destination=destination, source_refs=config['source_refs'],
         source_release=config.get('source_release'), execution_admission_ref=config.get('execution_admission_ref'),
@@ -399,6 +460,9 @@ def _verify_research(packet, request):
             'AER admission does not cover the actual provider and runtime')
     from quant_research_signal_runtime.release import runtime_paths, verify_release
     sources = {'src/quant_research_signal_runtime/aer_provider.py': __file__}
+    if any(row['base_config'].get('native_base_ref') for row in packet['cohorts'].values()):
+        from quant_research_signal_runtime import aer_deployed
+        sources['src/quant_research_signal_runtime/aer_deployed.py'] = aer_deployed.__file__
     for name in next(iter(next(iter(packet['cohorts'].values()))['roles'].values()))['code_files']:
         if name.startswith(('quant_research_signals', 'quant_research_signal_runtime')):
             module = sys.modules[name]
@@ -437,13 +501,26 @@ def prepare(request):
         verify_ref(ref, request['workspace'])
     if request.get('mandate', {}).get('purpose') == 'research':
         _verify_research(packet, request)
-    prepared = aer_actual.prepare({**request, 'config': frozen['base_config']})
+    native_stream = bool(frozen['base_config'].get('native_base_ref'))
+    require(not native_stream or request['execution'].get('initial_positions', {}) == {},
+            'native AER Base requires the declared independent empty start')
+    base_request = {**request, 'config': frozen['base_config']}
+    prepared = (aer_actual.prepare(base_request, prefix_loader=_native_prefixes) if native_stream
+                else aer_actual.prepare(base_request))
     prepared['targets'] = prepared['targets'].rename_axis(None)
     account_schema = frozen.get('account_schema')
     validated_schema = None
     if account_schema is not None:
         validated_schema = _account_schema(account_schema, prepared['targets'], prepared['details']['receipt'],
                                             prepared['adapter'].snapshot, request['workspace'])
+    elif native_stream:
+        # Reuse the verified snapshot's actual eligibility/valuation/ADV and
+        # the existing empty-prefix proof. No historical target receipt is
+        # substituted for a newly computed native model output.
+        account_schema = {'schema': 'aer_native_account_schema_v1',
+                          'native_base_ref': frozen['base_config']['native_base_ref']}
+        validated_schema = {'columns': list(prepared['targets'].columns),
+                            'receipt': prepared['details']['receipt'], 'omitted_receipt_fields': []}
     prepared['adapter'].account_tables = ACCOUNT_TABLES
     require(len(prepared['sessions']) <= scope['max_sessions'], 'AER session budget exceeded')
     view = adapter.read_inputs(frozen['references'], frozen['formats'], frozen['limitations'])

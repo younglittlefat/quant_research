@@ -235,7 +235,7 @@ def test_freeze_refuses_other_preparations_and_incomplete_base(admitted):
                               scope=admitted['scope'], destination=admitted['root']/'x', source_refs=[admitted['gate']])
     base = {variant: dict(tables) for variant, tables in admitted['base'].items()}
     base['delay'].pop('fills')
-    with pytest.raises(EvidenceError, match='every admitted table'):
+    with pytest.raises(EvidenceError, match='all saved variant tables'):
         trend_provider.freeze({'whole': {'view': admitted['view'], 'specs': admitted['specs'], 'base_accounts': base}},
                               scope=admitted['scope'], destination=admitted['root']/'y', source_refs=[admitted['gate']])
 
