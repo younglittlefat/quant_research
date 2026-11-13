@@ -335,7 +335,7 @@ def _role_signal_serial(body, mandate, workspace, *, dispatch):
     from quant_research_signal_runtime.release import verify_release, runtime_paths
     verify_release(manifest['source_release'], workspace, required_paths=runtime_paths(workspace))
     scope = manifest['scope']
-    require(scope['concurrency'] in (1, 2) and 0 < scope['process_tree_rss_bytes'] <= 4 << 30 and
+    require(scope['concurrency'] in (1, 2) and 0 < scope['process_tree_rss_bytes'] <= 8 << 30 and
             type(scope['task_seconds']) in (int, float) and 0 < scope['task_seconds'] < float('inf'),
             'role batch resource scope is invalid')
     if dispatch:

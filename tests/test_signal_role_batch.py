@@ -23,7 +23,7 @@ def prepare_role_fixture(request):
     return prepared
 
 
-def role_case(tmp_path, monkeypatch):
+def role_case(tmp_path, monkeypatch, *, memory_budget=4 << 30, concurrency=1):
     ledger, native, _ = campaign_case(tmp_path, monkeypatch)
     mandate = deepcopy(ledger.mandate(ledger.status()['state']))
     mandate['constraints']['assets'] = list(native.quotes['close'].columns)
@@ -57,7 +57,7 @@ def role_case(tmp_path, monkeypatch):
     def fixture_freeze(config, *, workspace, destination):
         freeze_calls.append((config, workspace, destination))
         return {'providers': {'continuous': deepcopy(providers)},
-                'scope': {'concurrency': 1, 'process_tree_rss_bytes': 4 << 30, 'task_seconds': 300}}
+                'scope': {'concurrency': concurrency, 'process_tree_rss_bytes': memory_budget, 'task_seconds': 300}}
 
     monkeypatch.setattr(trend_provider, 'freeze_declaration', fixture_freeze)
     monkeypatch.setattr(trend_provider, 'LANE', mandate['lane'])
@@ -92,6 +92,70 @@ def role_case(tmp_path, monkeypatch):
     ledger.revise({'mandate': admitted, 'reason': 'Admit the fixture public role-batch Base',
                    'authorization_ref': reference(tmp_path/'prices.csv')})
     return ledger, frozen['plan_ref'], current_task, store
+
+
+@pytest.mark.parametrize('memory_budget', [4 << 30, 8 << 30])
+def test_freeze_retains_explicit_memory_budget(tmp_path, monkeypatch, memory_budget):
+    from quant_research.continuity import provider_binding
+    ledger, plan_ref, current_task, _ = role_case(tmp_path, monkeypatch, memory_budget=memory_budget)
+    manifest = read_json(read_json(plan_ref['path'])['manifest_ref']['path'])
+    assert manifest['scope']['process_tree_rss_bytes'] == memory_budget
+    mandate = {**ledger.mandate(ledger.status()['state']), 'purpose': 'research',
+               'efficiency_policy': {'execution_mode': role_batch.SCHEMA, 'require_provider_pool': False}}
+    assert provider_binding._role_signal_serial(current_task(), mandate, tmp_path, dispatch=False)
+
+
+def test_freeze_rejects_memory_above_authorized_ceiling(tmp_path, monkeypatch):
+    with pytest.raises(EvidenceError, match='batch exceeds adopted process or memory scope'):
+        role_case(tmp_path, monkeypatch, memory_budget=(8 << 30) + 1)
+
+
+@pytest.mark.parametrize('memory_budget', [4 << 30, 8 << 30])
+def test_execution_uses_frozen_budget_not_new_ceiling(tmp_path, monkeypatch, memory_budget):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def measured_five_gib(**kwargs):
+        # Exercise budget enforcement without allocating artificial gigabytes.
+        yield {'peak_process_tree_rss_bytes': 5 << 30, 'observation_errors': []}
+
+    monkeypatch.setattr(observation, 'observe_process', measured_five_gib)
+    ledger, plan_ref, _, _ = role_case(tmp_path, monkeypatch, memory_budget=memory_budget)
+    if memory_budget == 4 << 30:
+        with pytest.raises(EvidenceError, match='batch process tree exceeded frozen resource budget'):
+            workflow.run_batch(ledger, plan_ref=plan_ref)
+    else:
+        assert workflow.run_batch(ledger, plan_ref=plan_ref)['status'] == 'completed'
+
+
+@pytest.mark.parametrize('memory_budget', [4 << 30, 8 << 30])
+def test_worker_budget_matches_batch_in_preflight_and_dispatch(tmp_path, monkeypatch, memory_budget):
+    budgets = []
+
+    class Workers:
+        def __init__(self, count, spec, *, budget):
+            assert count == 2
+            budgets.append(budget)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def start_probe(self, spec):
+            return None
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(runner, 'AccountWorkers', Workers)
+    # Actual native books are tested above; this test inspects worker creation only.
+    monkeypatch.setattr(runner, 'run_campaign', lambda *args, **kwargs: None)
+    ledger, plan_ref, _, _ = role_case(tmp_path, monkeypatch, memory_budget=memory_budget, concurrency=2)
+    assert workflow.run_batch(ledger, plan_ref=plan_ref, dry_run=True)['status'] == 'dry_run_ready'
+    assert workflow.run_batch(ledger, plan_ref=plan_ref)['status'] == 'completed'
+    assert budgets == [memory_budget, memory_budget]
 
 
 def test_public_role_batch_runs_collects_reviews_and_reuses_success(tmp_path, monkeypatch):

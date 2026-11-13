@@ -22,7 +22,7 @@
 - `feasibility_ref`：已有来源/分类可行性卡的文件引用。
 - 趋势另需 `pooled_evaluation={evaluator:annual_benchmark_v1,annual_cohorts:[cash_start_2020,…,cash_start_2026],continuous_cohort:continuous}`，这里省略号表示实际 JSON 必须列满七项。
 
-`provider_input.scope` 是原有限范围，包含账户模型、资金、进程/内存、行数/会话/定义数上限、prepare_seconds、task_seconds、预算依据、停止规则和限制。当前框架最多两个账户进程、4 GiB；FIRE本次实际只验收单账户进程，冷运行距内存上限仅13.30MiB，首次采用保持1进程，更大输入或双进程须先核资源。未知测量不填零。跨 cohort 工作进程复用的 ABBA 耗时比为 0.9804，未达到 0.80；该实验功能已移除，沿用每 cohort 独立准备和派发。
+`provider_input.scope` 是原有限范围，包含账户模型、资金、进程/内存、行数/会话/定义数上限、prepare_seconds、task_seconds、预算依据、停止规则和限制。2026-11-13 用户授权后，新声明的 `process_tree_rss_bytes` 可设为 `8589934592`（8 GiB）；仍最多两个账户进程，首次较大输入保持1进程并记录实际峰值。冻结、正式任务绑定、worker 预算和执行后检查使用同一声明值。旧清单继续执行原4 GiB预算，旧失败保留；通用账户入口默认预算未变。未知测量不填零。跨 cohort 工作进程复用的 ABBA 耗时比为 0.9804，未达到 0.80；该实验功能已移除，沿用每 cohort 独立准备和派发。最新输入准备及真实 Base 缺口见[2026-11-13记录](../../reports/three-lane-input-readiness-20261113/README.md)。
 
 趋势输入还带原 `deployed_base` 和每 cohort 的 Base 账表引用；AER 带 `base_config/window`；FIRE 带 `snapshot_root/window/signal_roles`。具体字段由各 provider.freeze_declaration 校验。正式声明还需 execution_admission_ref，当前实测有限范围记录见需求进度8.7；它不能替代新来源与完整周期准入。真实可读的工程声明见本次需求文档证据索引中的 trend/public-fixture/input.json、AER provider-input.json、FIRE 冻结输入；它们是历史工程载荷，不能换个 run_id 就冒充最新研究输入。
 
@@ -72,7 +72,7 @@ AER 旧账表如存在计算列与序列化列不同，可在 cohort 显式提�
 
 该批已完成 22 个新增金融比较及全部经济复盘，合并原有 38 格为 60/64；三格 AER 2020 来源不足、一格原 AER253/2023 实现失败保留。三个有限补录任务按 task-retire 保存证据并结束，不冒充全周期 ready。统一入口实际产生 398 个新唯一账户并核验复用 46 次，零派发续跑通过；这些是复用证据，不是同负载提速百分比。
 
-实际 AER254 continuous 峰值为 4,323,135,488 字节，超过冻结 4 GiB，原命令资源检查失败保留。账户在该末尾检查前已经完成并登记，后续 collect/review 只完成经济证据，不消除资源失败。后续采用必须同时读金融结果及资源 observation/task-review，不能用已登记或零派发续跑冒充内存达标。本次维持串行；扩面或增加并发前先减少重复载入、以相同输入确认原内存预算。FIRE 的冻结目标流裁剪速度不代表原始基本面信号的重新计算速度。
+实际 AER254 continuous 峰值为 4,323,135,488 字节，超过冻结 4 GiB，原命令资源检查失败保留。账户在该末尾检查前已经完成并登记，后续 collect/review 只完成经济证据，不消除资源失败。后续采用必须同时读金融结果及资源 observation/task-review，不能用已登记或零派发续跑冒充内存达标。2026-11-13起新输入可按上述8 GiB授权冻结预算，不再为通过旧4 GiB线先做额外瘦身；新输入的实际资源仍须测量。FIRE 的冻结目标流裁剪速度不代表原始基本面信号的重新计算速度。
 
 ## 中断时
 

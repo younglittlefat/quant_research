@@ -125,7 +125,9 @@ def freeze(ledger, *, run_id, input_ref, destination):
                 'annual_cohorts': [n for n in windows if n.startswith('cash_start_')],
                 'continuous_cohort': 'continuous'}, 'unsupported annual evidence specification')
             items[key]['pooled_evaluation'] = item['pooled_evaluation']
-    require(scope['concurrency'] in (1, 2) and 0 < scope['process_tree_rss_bytes'] <= 4 << 30 and
+    # New declarations may use the 2026-11-13 user-authorized 8 GiB ceiling.
+    # Dispatch still enforces each manifest's frozen budget, including old 4 GiB batches.
+    require(scope['concurrency'] in (1, 2) and 0 < scope['process_tree_rss_bytes'] <= 8 << 30 and
             type(scope['task_seconds']) in (int, float) and math.isfinite(scope['task_seconds']) and
             scope['task_seconds'] > 0,
             'batch exceeds adopted process or memory scope')
@@ -352,7 +354,7 @@ def run(ledger, *, plan_ref, item_ids=None, dry_run=False):
         worker_pid = None
         if manifest['scope']['concurrency'] == 2:
             _, worker_spec = binding.unit(pending[0])
-            with AccountWorkers(2, worker_spec) as workers:
+            with AccountWorkers(2, worker_spec, budget=manifest['scope']['process_tree_rss_bytes']) as workers:
                 probe = workers.start_probe({'role': 'candidate'})
                 if probe is not None:
                     measured = probe.result()
@@ -369,7 +371,8 @@ def run(ledger, *, plan_ref, item_ids=None, dry_run=False):
         measured = cohort_batch.dispatch(pending, matrix, binding,
             processes=manifest['scope']['concurrency'],
             observe=lambda: observe_process(output=Path(plan['output_root'])/'observations'/(uuid.uuid4().hex+'.json')),
-            budget_bytes=manifest['scope']['process_tree_rss_bytes'], workers=AccountWorkers,
+            budget_bytes=manifest['scope']['process_tree_rss_bytes'],
+            workers=lambda count, spec: AccountWorkers(count, spec, budget=manifest['scope']['process_tree_rss_bytes']),
             campaign=run_campaign, receipts=receipts)
     return {'run_id': body['run_id'], 'status': 'completed' if all(r['receipt']['pooled']['passed'] for r in receipts.values())
             else 'insufficient_evidence', 'gate_decisions': cohort_batch.receipt_decisions(receipts),
