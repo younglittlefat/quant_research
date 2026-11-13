@@ -9,6 +9,96 @@ import traceback
 from playwright.sync_api import sync_playwright
 
 
+def verify_polling(context, base_url, check):
+    """Real browser timers/DOM with controlled responses; no production writes."""
+    lane_id = 'financial_sector_tactical_allocation'
+    overview = context.request.get(base_url+'/api/overview').json()
+    lane = context.request.get(base_url+'/api/lanes/'+lane_id).json()
+    counters = dict(status=0, overview=0, lane=0)
+    version = ['browser-0']
+    fail_lane = [False]
+    def respond(route):
+        url = route.request.url
+        if '/api/status' in url:
+            counters['status'] += 1
+            route.fulfill(json=dict(view_revision=version[0], refreshing=False, stale=False, error=None))
+        elif '/api/overview' in url:
+            counters['overview'] += 1
+            route.fulfill(json={**overview, 'view_revision': version[0], 'refreshing': False})
+        elif '/api/lanes/' in url:
+            counters['lane'] += 1
+            if fail_lane[0]: route.fulfill(status=503, json={'detail': 'synthetic outage'})
+            else: route.fulfill(json={**lane, 'lane': {**lane['lane'], 'description': 'poll-version '+version[0]}, 'loading': False})
+        elif '/api/commits' in url: route.fulfill(json={'commits': []})
+        else: route.continue_()
+    page = context.new_page()
+    page.route('**/api/**', respond)
+    page.clock.install()
+    page.goto(base_url+'/#lane/'+lane_id)
+    page.locator('#strategy-search').wait_for()
+    page.clock.pause_at(datetime.now(timezone.utc))
+    initial = dict(counters)
+    page.clock.run_for(30001)
+    page.wait_for_function('document.querySelector("#strategy-search") !== null')
+    check('idle_checks_small_status_only', counters['status'] == initial['status'] + 1 and
+          counters['overview'] == initial['overview'] and counters['lane'] == initial['lane'])
+    page.locator('#strategy-search').fill('FSTA')
+    page.locator('#strategy-filter').select_option('results')
+    page.locator('[data-sort="annual_return"]').click()
+    if page.locator('[data-action="next-page"]:enabled').count():
+        page.locator('[data-action="next-page"]').click()
+    controls = '''() => ({query: document.querySelector('#strategy-search').value,
+        sort: document.querySelector('th[aria-sort]').textContent,
+        direction: document.querySelector('th[aria-sort]').getAttribute('aria-sort'),
+        scope: document.querySelector('[data-scope][aria-pressed="true"]').dataset.scope,
+        filter: document.querySelector('#strategy-filter').value,
+        page: document.querySelector('.pagination span')?.textContent,
+        cohort: document.querySelector('[data-control="cohort"]')?.value,
+        benchmark: document.querySelector('#benchmark-select').value})'''
+    context_before = page.evaluate(controls)
+    version[0] = 'browser-1'
+    page.clock.run_for(30001)
+    page.wait_for_function('document.querySelector(".page-description").textContent.includes("browser-1")')
+    page.wait_for_load_state('networkidle')
+    check('idle_page_discovers_new_version', counters['overview'] == initial['overview'] + 1)
+    check('automatic_update_preserves_controls', page.evaluate(controls) == context_before)
+    page.evaluate('Object.defineProperty(document,"hidden",{configurable:true,value:true});document.dispatchEvent(new Event("visibilitychange"))')
+    hidden = dict(counters)
+    version[0] = 'browser-2'; page.clock.run_for(300001)
+    check('hidden_page_stops_polling', counters == hidden)
+    page.evaluate('Object.defineProperty(document,"hidden",{configurable:true,value:false});document.dispatchEvent(new Event("visibilitychange"))')
+    page.clock.run_for(1)
+    page.wait_for_function('document.querySelector(".page-description").textContent.includes("browser-2")')
+    page.wait_for_load_state('networkidle')
+    check('visible_page_immediately_catches_up', counters['status'] == hidden['status'] + 1)
+    version[0] = 'browser-3'; fail_lane[0] = True
+    page.clock.run_for(30001)
+    page.wait_for_function('document.querySelector("#source-status").textContent.includes("自动更新失败")')
+    page.wait_for_load_state('networkidle')
+    check('failed_list_keeps_retry_pending', 'browser-2' in page.locator('.page-description').inner_text())
+    fail_lane[0] = False; page.clock.run_for(30001)
+    page.wait_for_function('document.querySelector(".page-description").textContent.includes("browser-3")')
+    check('automatic_retry_recovers_without_click', '自动更新失败' not in page.locator('#source-status').inner_text())
+    page.wait_for_load_state('networkidle')
+    # Hold a request across hide/show. Returning must retain the immediate check
+    # until the prior request completes, without overlapping poll loops.
+    held = []
+    page.route('**/api/status', lambda route: held.append(route))
+    page.evaluate('document.dispatchEvent(new Event("visibilitychange"))')
+    page.clock.run_for(1)
+    page.wait_for_timeout(50)
+    check('poll_in_flight_fixture', len(held) == 1, held_requests=len(held))
+    page.evaluate('Object.defineProperty(document,"hidden",{configurable:true,value:true});document.dispatchEvent(new Event("visibilitychange"));Object.defineProperty(document,"hidden",{configurable:true,value:false});document.dispatchEvent(new Event("visibilitychange"))')
+    version[0] = 'browser-4'
+    page.unroute('**/api/status')
+    held[0].fulfill(json=dict(view_revision='browser-3', refreshing=False, stale=False, error=None))
+    page.wait_for_load_state('networkidle')
+    page.clock.run_for(1)
+    page.wait_for_function('document.querySelector(".page-description").textContent.includes("browser-4")')
+    check('visible_during_request_preserves_immediate_check', True)
+    page.close()
+
+
 def run(base_url, output, annual=False):
     output.mkdir(parents=True, exist_ok=True)
     report = dict(started_at=datetime.now(timezone.utc).isoformat(), base_url=base_url,
@@ -42,7 +132,9 @@ def run(base_url, output, annual=False):
             page.screenshot(path=str(output/'browser-desktop-overview.png'), full_page=True)
             # Read-only overview calls do not enqueue research or refresh work.
             for _ in range(48):
-                overview = context.request.get(base_url+'/api/overview').json()
+                # Idle keep-alive sockets can close at the five-second boundary.
+                # Retry only connection resets for this idempotent readiness GET.
+                overview = context.request.get(base_url+'/api/overview', max_retries=2).json()
                 if not overview.get('refreshing'):
                     break
                 time.sleep(5)
@@ -178,6 +270,7 @@ def run(base_url, output, annual=False):
             check('no_console_errors', not report['console_errors'], errors=report['console_errors'])
             check('no_api_errors', not report['api_errors'], errors=report['api_errors'])
             check('no_refresh_requests', report['refresh_requests'] == 0)
+            verify_polling(context, base_url, check)
             report['passed'] = True
         except Exception as exc:
             report.update(passed=False,error=str(exc),traceback=traceback.format_exc())

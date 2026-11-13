@@ -123,7 +123,8 @@ def test_failed_market_reference_does_not_block_research_metrics(service):
         raise OSError('synthetic market source failure')
     service.benchmarks.refresh = unavailable
     service._refresh()
-    assert {lane for lane, _ in service.reader.hydrated} == set(LANE_NAMES)
+    assert service.reader.hydrated == [(None, 'continuous')]
+    assert service._loaded == {(lane, 'continuous') for lane in LANE_NAMES}
 
 
 def test_same_revision_refresh_retries_failed_period_projection(service):
@@ -131,4 +132,30 @@ def test_same_revision_refresh_retries_failed_period_projection(service):
     service._snapshot['comparisons'] = [{'lane': LANE, 'cohort': 'continuous',
                                        'metrics_error': 'temporarily inaccessible source'}]
     service._refresh()
-    assert (LANE, 'continuous') in service.reader.hydrated
+    assert (None, 'continuous') in service.reader.hydrated
+
+
+def test_refresh_does_not_mutate_published_snapshot_and_status_is_read_only(service):
+    from fastapi.testclient import TestClient
+    from quant_research_observatory.app import create_app
+    original = service._snapshot
+    saved = deepcopy(original)
+    before = service.status()
+    # This test exercises publication isolation, without market-reference work.
+    def hydrate(snapshot, **kwargs):
+        snapshot['strategies'].append({'id': 'new'})
+    service.reader.hydrate_metrics = hydrate
+    service._refresh()
+    assert original == saved
+    assert service._snapshot['strategies'] == [{'id': 'new'}]
+    assert service.status()['view_revision'] != before['view_revision']
+    with TestClient(create_app(service, start=False)) as client:
+        for _ in range(3):
+            response = client.get('/api/status')
+            assert response.json() == service.status()
+            assert response.headers['cache-control'] == 'no-store'
+            assert len(response.content) < 512
+        assert not service._pending
+    other = DashboardService(reader=OfflineReader(), benchmarks=OfflineBenchmarks())
+    assert other.status()['view_revision'] != before['view_revision']
+    other.close()

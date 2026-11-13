@@ -8,12 +8,13 @@ import logging
 import subprocess
 import threading
 import time
+import uuid
 from typing import Literal
 
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -61,6 +62,8 @@ class DashboardService:
         self._last_refresh = 0.
         self._index_token = None
         self._full_index_at = 0.
+        self._instance = uuid.uuid4().hex
+        self._view_version = 0
         self.refresh_seconds = refresh_seconds
         self._stop = threading.Event()
 
@@ -95,8 +98,7 @@ class DashboardService:
                                and time.monotonic() - self._full_index_at < 3600)
                 previous = self._snapshot
             if reuse_index:
-                fresh = deepcopy(previous)
-                fresh['generated_at'] = now()
+                fresh = {**previous, 'generated_at': now()}
             else:
                 fresh = self.reader.build_snapshot()
                 self._full_index_at = time.monotonic()
@@ -105,10 +107,9 @@ class DashboardService:
                 previous = self._snapshot
                 same = previous and previous['source_revision'] == fresh['source_revision']
                 if same:
-                    kept = deepcopy(previous)
-                    kept['generated_at'] = fresh['generated_at']
-                    kept['source'].update(query_cost=fresh['source']['query_cost'], checked_at=now())
-                    self._snapshot = kept
+                    self._snapshot = {**previous, 'generated_at': fresh['generated_at'],
+                        'source': {**previous['source'], 'query_cost': fresh['source']['query_cost'],
+                                   'checked_at': now()}}
                 else:
                     self._snapshot = fresh
                 # Immutable identities can survive a temporary NAS outage.
@@ -130,8 +131,7 @@ class DashboardService:
             live = self.live_loader()
             with self._lock:
                 self._live = live
-            for lane in LANE_NAMES:
-                self._hydrate(lane, 'continuous')
+            self._hydrate(None, 'continuous')
         except Exception:
             LOG.exception('Research projection refresh failed')
             with self._lock:
@@ -139,6 +139,14 @@ class DashboardService:
         finally:
             with self._lock:
                 self._pending.discard('refresh')
+                self._view_version += 1
+
+    def status(self):
+        """In-memory change notification; never reads SQL, files or Git."""
+        with self._lock:
+            return dict(view_revision=f'{self._instance}:{self._view_version}',
+                        refreshing=bool(self._pending), stale=bool(self._error),
+                        error=self._error)
 
     def ensure_period(self, lane, cohort):
         key = (lane, cohort)
@@ -153,19 +161,21 @@ class DashboardService:
 
     def _hydrate(self, lane, cohort):
         key = (lane, cohort)
+        keys = {(name, cohort) for name in LANE_NAMES} if lane is None else {key}
         try:
             with self._lock:
-                if key in self._loaded or self._snapshot is None:
+                if keys <= self._loaded or self._snapshot is None:
                     return
                 snapshot = deepcopy(self._snapshot)
             self.reader.hydrate_metrics(snapshot, lane=lane, cohort=cohort)
             for row in snapshot['comparisons']:
-                if row['lane'] == lane and row['cohort'] == cohort and row.get('metrics_available'):
+                if (lane is None or row['lane'] == lane) and row['cohort'] == cohort and row.get('metrics_available'):
                     row['market_references'] = self._market_projection(row)
             with self._lock:
                 self._snapshot = snapshot
                 self._scope_views.clear()
-                self._loaded.add(key)
+                self._loaded.update(keys)
+                self._view_version += 1
         except Exception:
             LOG.exception('Period projection failed: %s %s', lane, cohort)
         finally:
@@ -224,7 +234,7 @@ class DashboardService:
         with self._lock:
             snapshot = self._snapshot
             if snapshot is None:
-                return dict(schema='research_observatory_v1', generated_at=None, refreshing=bool(self._pending),
+                return dict(schema='research_observatory_v1', generated_at=None, view_revision=self.status()['view_revision'], refreshing=bool(self._pending),
                     stale=True, error=self._error, stats={}, source={}, live=self.live(),
                     lanes=[dict(id=k, name=v, stats={}) for k, v in LANE_NAMES.items()], benchmark_catalog=CATALOG)
             snapshot = self.snapshot(scope)
@@ -235,6 +245,7 @@ class DashboardService:
                 full_periods=sum(l['stats']['full_periods'] for l in lanes),
                 qualified=None if any(l['stats']['qualified'] is None for l in lanes) else sum(l['stats']['qualified'] for l in lanes))
             return dict(schema='research_observatory_v1', generated_at=snapshot['generated_at'],
+                view_revision=self.status()['view_revision'],
                 source_revision=snapshot['source_revision'], refreshing=bool(self._pending), stale=bool(self._error),
                 error=self._error, stats=stats, lanes=lanes, live=self.live(), activity=self.activity(snapshot),
                 research_scope=scope, scope_counts=snapshot.get('scope_counts', {}),
@@ -382,6 +393,8 @@ def create_app(service=None, *, start=True):
         return FileResponse(STATIC / 'index.html', headers={'Cache-Control':'no-cache'})
     @app.get('/api/overview')
     def overview(scope: ResearchScope='quant_research'): return service.overview(scope)
+    @app.get('/api/status')
+    def status(): return JSONResponse(service.status(), headers={'Cache-Control': 'no-store'})
     @app.get('/api/lanes/{lane}')
     def lane_view(lane: str, cohort: str='continuous', benchmark: str='csi300', scope: ResearchScope='quant_research'):
         return service.lane(lane, cohort, benchmark, scope)

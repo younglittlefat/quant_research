@@ -5,13 +5,14 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import threading
+import time
 
 import numpy as np
 import pandas as pd
 
 from quant_research.adapters.central import CentralStore
 from quant_research.core.evaluation import metrics
-from .benchmark_evidence import load_benchmark_evidence
+from .benchmark_evidence import MANIFEST_PATH, load_benchmark_evidence
 
 
 CATALOG = [
@@ -38,6 +39,8 @@ class BenchmarkStore:
         self._prices = {}
         self._marks = {}
         self._cache = OrderedDict()
+        self._evidence = None
+        self._evidence_checked_at = 0.
         self.source = {'status': 'loading', 'generated_at': None, 'revision': None}
 
     def refresh(self):
@@ -48,7 +51,14 @@ class BenchmarkStore:
                         'WHERE data_type=%s AND ts_code IN (%s,%s,%s) ORDER BY ts_code,trade_date',
                         ('etf', *codes))
             rows = cur.fetchall()
-        self.load_rows(rows, evidence=load_benchmark_evidence(self.store))
+        revision = hashlib.sha256(MANIFEST_PATH.read_bytes()).hexdigest()
+        if (self._evidence is None or self._evidence['source']['source_revision'] != revision
+                or time.monotonic() - self._evidence_checked_at >= 3600):
+            # Only fully verified objects enter this single-version cache.
+            evidence = load_benchmark_evidence(self.store)
+            self._evidence = evidence
+            self._evidence_checked_at = time.monotonic()
+        self.load_rows(rows, evidence=self._evidence)
 
     def load_rows(self, rows, *, evidence=None):
         prices, seen, serial = {}, set(), []
@@ -87,7 +97,8 @@ class BenchmarkStore:
         with self._lock:
             self._prices = prices
             self._marks = marks
-            self._cache.clear()
+            if self.source.get('revision') != revision:
+                self._cache.clear()
             self.source = dict(status='available', revision=revision,
                                generated_at=datetime.now(timezone.utc).isoformat(),
                                database_table='instrument_daily', row_count=len(serial),

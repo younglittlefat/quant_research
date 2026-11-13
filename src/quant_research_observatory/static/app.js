@@ -32,7 +32,7 @@ const cohortLabel = value => {
   return custom ? `${custom[1]} — ${custom[2]}` : value === 'unknown' ? '日期未确认窗口' : String(value);
 };
 const benchmarkNames = { treasury: '国债参考', csi300: '沪深300', nasdaq100: '纳斯达克100' };
-let pollTimer;
+let pollTimer, pollInFlight = false, pollAgain = false;
 
 const scopeNames = { quant_research: '本工程研究', historical_reference: '历史参考', unverified: '归属待核' };
 if (!scopeNames[state.scope]) state.scope = 'quant_research';
@@ -258,34 +258,58 @@ async function route() {
   catch (error) { if (version === state.routeVersion) renderError(page, error.message); }
   finally { if (version === state.routeVersion) page.setAttribute('aria-busy', 'false'); }
 }
-function schedulePoll() {
+function schedulePoll(immediate = false) {
   clearTimeout(pollTimer);
-  if (!state.overview?.refreshing && !state.lane?.refreshing && !state.lane?.loading) return;
+  if (document.hidden) return;
+  if (pollInFlight) { pollAgain ||= immediate; return; }
+  const busy = state.overview?.refreshing || state.lane?.loading;
   pollTimer = setTimeout(async () => {
+    if (document.hidden || pollInFlight) return;
+    pollInFlight = true;
     const version = state.routeVersion, cohort = state.cohort, lane = state.laneId;
     try {
+      const status = await api('/api/status');
+      if (version !== state.routeVersion || document.hidden) return;
+      if (status.view_revision === state.overview?.view_revision &&
+          status.refreshing === !!state.overview?.refreshing && !state.lane?.loading) {
+        sourceStatus();
+        return;
+      }
       const overview = await api('/api/overview');
       if (version !== state.routeVersion) return;
-      state.overview = overview; sourceStatus();
+      const scroll = [window.scrollX, window.scrollY];
+      const tableScroll = $('.table-container')?.scrollLeft || 0;
+      const focused = document.activeElement, focusId = focused?.id;
+      const selection = focused?.id === 'strategy-search' ? [focused.selectionStart, focused.selectionEnd] : null;
+      const openSections = [...page.querySelectorAll('details[open]')].map(item => item.className);
       if (lane) {
         const data = await api(`/api/lanes/${encodeURIComponent(lane)}?cohort=${encodeURIComponent(cohort)}&benchmark=${encodeURIComponent(state.benchmark)}`);
         if (version !== state.routeVersion || cohort !== state.cohort) return;
-        const focused = document.activeElement, focusId = focused?.id;
-        const selection = focused?.id === 'strategy-search' ? [focused.selectionStart, focused.selectionEnd] : null;
-        const openSections = [...page.querySelectorAll('details[open]')].map(item => item.className);
+        state.overview = overview;
         state.lane = { ...data, cohort }; renderLane();
-        for (const name of openSections) { const section = [...page.querySelectorAll('details')].find(item => item.className === name); if (section) section.open = true; }
-        if (focusId) { const input = document.getElementById(focusId); input?.focus({ preventScroll: true }); if (selection && input) input.setSelectionRange(...selection); }
-      } else renderOverview();
+      } else { state.overview = overview; renderOverview(); }
+      sourceStatus();
+      for (const name of openSections) { const section = [...page.querySelectorAll('details')].find(item => item.className === name); if (section) section.open = true; }
+      if (focusId) { const input = document.getElementById(focusId); input?.focus({ preventScroll: true }); if (selection && input) input.setSelectionRange(...selection); }
+      const table = $('.table-container'); if (table) table.scrollLeft = tableScroll;
+      window.scrollTo(...scroll);
       renderNavigation();
-      schedulePoll();
+      if (dialog.open && state.detailId) {
+        const detailScroll = dialog.scrollTop;
+        const details = [...dialog.querySelectorAll('details[open]')].map(item => item.className);
+        await openStrategy(state.detailId, true);
+        for (const name of details) { const section = [...dialog.querySelectorAll('details')].find(item => item.className === name); if (section) section.open = true; }
+        dialog.scrollTop = detailScroll;
+      }
+      await loadCommits();
     } catch (error) { $('#source-status').className = 'source-status error'; $('#source-status').textContent = '自动更新失败 · 可手动刷新'; }
-  }, 5000);
+    finally { pollInFlight = false; const immediate = pollAgain; pollAgain = false; schedulePoll(immediate); }
+  }, immediate ? 0 : busy ? 5000 : 30000);
 }
 async function boot() {
   page.setAttribute('aria-busy', 'true');
   try { state.overview = await api('/api/overview'); sourceStatus(); await route(); return true; }
-  catch (error) { $('#source-status').className = 'source-status error'; $('#source-status').textContent = '数据源连接失败'; renderError(page, error.message); page.setAttribute('aria-busy', 'false'); return false; }
+  catch (error) { $('#source-status').className = 'source-status error'; $('#source-status').textContent = '数据源连接失败'; renderError(page, error.message); page.setAttribute('aria-busy', 'false'); schedulePoll(); return false; }
 }
 async function loadCommits() { try { state.commits = await api('/api/commits'); } catch (error) { state.commits = { error: error.message }; } const target = $('#commits-content'); if (target) target.innerHTML = commitsHTML(); }
 async function refresh() {
@@ -325,6 +349,7 @@ document.addEventListener('change', event => { if (event.target.id === 'comparis
 dialog.addEventListener('click', event => { if (event.target === dialog) { const rect = dialog.getBoundingClientRect(); if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close(); } });
 dialog.addEventListener('close', () => { state.detailVersion += 1; state.detailId = null; });
 $('#refresh-button').addEventListener('click', refresh);
+document.addEventListener('visibilitychange', () => schedulePoll(true));
 window.addEventListener('hashchange', () => { if (state.overview) route(); });
 boot();
 loadCommits();

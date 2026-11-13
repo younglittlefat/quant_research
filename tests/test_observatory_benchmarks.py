@@ -62,3 +62,49 @@ def test_only_documented_halt_can_value_an_existing_holding():
     assert b.for_dates(['2022-01-12', '2022-01-14', '2022-01-17'])['items'][2]['status'] == 'unavailable'
     with pytest.raises(ValueError, match='contradicts'):
         b.load_rows(raw + [('513100.SH', '20220113', 1.0384, 1.)], evidence=evidence)
+
+
+def test_verified_evidence_reused_until_manifest_change_or_hourly_check(tmp_path, monkeypatch):
+    import hashlib
+    from contextlib import nullcontext
+    import quant_research_observatory.benchmarks as module
+    manifest = tmp_path / 'manifest.json'
+    manifest.write_bytes(b'first')
+    monkeypatch.setattr(module, 'MANIFEST_PATH', manifest)
+    clock = [100.]
+    monkeypatch.setattr(module.time, 'monotonic', lambda: clock[0])
+    calls = []
+    failed = [False]
+    def load(store):
+        calls.append(1)
+        if failed[0]: raise OSError('NAS unavailable')
+        return {'factors': {c['code']: {d: 1. for d in ['2020-01-02','2020-01-03','2020-01-06']}
+                            for c in CATALOG}, 'halts': {},
+                'source': {'source_revision': hashlib.sha256(manifest.read_bytes()).hexdigest()}}
+    monkeypatch.setattr(module, 'load_benchmark_evidence', load)
+    class Store:
+        def connection(self): return nullcontext(self)
+        def cursor(self): return nullcontext(self)
+        def execute(self, *args): pass
+        def fetchall(self): return rows()
+    b = BenchmarkStore(Store()); b.refresh()
+    dates = ['2020-01-02','2020-01-03','2020-01-06']
+    expected = b.for_dates(dates); cached = next(iter(b._cache.values()))
+    b.refresh()
+    assert len(calls) == 1 and next(iter(b._cache.values())) is cached
+    assert b.for_dates(dates) == expected
+    manifest.write_bytes(b'changed')
+    failed[0] = True
+    old_revision = b.source['revision']; old_checked = b._evidence_checked_at
+    with pytest.raises(OSError): b.refresh()
+    assert b.source['revision'] == old_revision and b._evidence_checked_at == old_checked
+    failed[0] = False; b.refresh()
+    assert len(calls) == 3 and b.source['revision'] != old_revision
+    assert not b._cache
+    clock[0] += 3601; failed[0] = True
+    with pytest.raises(OSError): b.refresh()
+    assert b._evidence_checked_at == old_checked
+    failed[0] = False; b.refresh()
+    assert len(calls) == 5 and b._evidence_checked_at == clock[0]
+    assert b.for_dates(dates)['nav'] == expected['nav']
+    assert [v['metrics'] for v in b.for_dates(dates)['items']] == [v['metrics'] for v in expected['items']]
