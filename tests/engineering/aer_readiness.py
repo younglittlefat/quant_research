@@ -436,9 +436,7 @@ def native_base(out, manifest_path, *, resume=False):
         out.mkdir(parents=True)
         old = read_json(original/'batch-corrected-declaration.json')['items']['AER245-05']['provider_input']
         template = old['cohorts']['continuous']
-        calendar = read_json(Path(native['calendar_ref']['path']))['rows']
-        sessions = pd.DatetimeIndex(sorted({pd.Timestamp(row['cal_date']) for row in calendar
-            if row['is_open'] and '2020-01-01' <= str(pd.Timestamp(row['cal_date']).date()) <= '2026-09-30'}))
+        sessions = pd.DatetimeIndex(aer_deployed._c889_sessions(native['calendar_ref'], '2026-09-30', ROOT))
         windows = {f'cash_start_{year}': sessions[sessions.year == year] for year in range(2020, 2027)}
         windows['continuous'] = sessions
         config = {key: deepcopy(old[key]) for key in ('scope', 'source_refs')}
@@ -469,6 +467,9 @@ def native_base(out, manifest_path, *, resume=False):
         request['runtime'] = runtime_identity()
         write_json(out/'request.json', request)
     config, frozen = read_json(declaration_path), read_json(out/'providers.json')
+    for roles in frozen['providers'].values():
+        for name, digest in native['code_files'].items():
+            assert roles['base']['dependency_modules'][name[:-3].replace('/', '.')]['sha256'] == digest
     request_template = read_json(out/'request.json')
     old_config = read_json(original/'batch-corrected-declaration.json')['items']['AER245-05']['provider_input']['cohorts']['continuous']['base_config']
     from quant_research.lanes import aer_actual

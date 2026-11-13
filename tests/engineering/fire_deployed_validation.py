@@ -279,7 +279,7 @@ def benchmark(root, end, *, closure=False, row_responses=False):
         print(json.dumps(record), flush=True)
 
 
-def public_base(root, *, resume=False):
+def public_base(root, *, resume=False, refreeze=False):
     """Native I9A3 through the shared provider and durable five-scenario runner.
 
     The frozen FIRE78 execution snapshot supplies the original 2022--2025
@@ -316,10 +316,16 @@ def public_base(root, *, resume=False):
         request = read_json(previous/'request.json')
         request['implementation_checks'] = False  # Base has no candidate intervention obligation.
         write_json(out/'request.json', request)
-    frozen, request = read_json(out/'providers.json'), read_json(out/'request.json')
+    if refreeze:
+        assert resume, 'runtime-only refreeze must prove no account replay'
+        config = read_json(out/'declaration.json')
+        frozen = fire_provider.freeze_declaration(config, workspace=Path.cwd(), destination=out/'provider-final')
+        write_json(out/'providers-final.json', frozen)
+    frozen = read_json(out/('providers-final.json' if refreeze else 'providers.json'))
+    request = read_json(out/'request.json')
     with observe_process() as preparation:
         prepared = prepare(frozen['providers']['original']['base'], request, Path.cwd(), role='deployed')
-    write_json(out/('resume-prepare.json' if resume else 'prepare.json'), preparation)
+    write_json(out/('resume-final-prepare.json' if refreeze else 'resume-prepare.json' if resume else 'prepare.json'), preparation)
     assert preparation['peak_process_tree_rss_bytes'] <= 8*2**30 and not preparation['observation_errors']
     target = prepared['targets']
     expected = pd.read_parquet(root/'oracle-targets.parquet')
@@ -343,14 +349,14 @@ def public_base(root, *, resume=False):
         if resume:
             assert result['reused']
         rows[variant] = {'account': result, 'resources': measured}
-        write_json(out/('resume.json' if resume else 'accounts.json'), rows)
+        write_json(out/('resume-final.json' if refreeze else 'resume.json' if resume else 'accounts.json'), rows)
         print(json.dumps({'variant': variant, 'reused': result['reused'], 'seconds': measured['wall_seconds']}), flush=True)
     return {'status': 'passed', 'accounts': len(rows), 'resume': resume}
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('phase', choices=['capture', 'compare', 'benchmark', 'closure', 'public', 'resume'])
+    parser.add_argument('phase', choices=['capture', 'compare', 'benchmark', 'closure', 'public', 'resume', 'refreeze-resume'])
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--legacy', type=Path, default=Path('D:/git/backtesting'))
     parser.add_argument('--end', default='2026-11-13')
@@ -360,8 +366,9 @@ if __name__ == '__main__':
         capture(arguments.root, arguments.legacy, arguments.end)
     elif arguments.phase == 'compare':
         compare(arguments.root, arguments.end)
-    elif arguments.phase in ('public', 'resume'):
-        print(json.dumps(public_base(arguments.root, resume=arguments.phase == 'resume')))
+    elif arguments.phase in ('public', 'resume', 'refreeze-resume'):
+        print(json.dumps(public_base(arguments.root, resume=arguments.phase != 'public',
+                                     refreeze=arguments.phase == 'refreeze-resume')))
     else:
         benchmark(arguments.root, arguments.end, closure=arguments.phase == 'closure',
                   row_responses=arguments.row_responses)

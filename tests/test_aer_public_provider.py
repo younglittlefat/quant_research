@@ -186,6 +186,36 @@ def test_native_declaration_derives_one_base_input_for_multiple_cohorts(tmp_path
         aer_provider.freeze_declaration(config, workspace=tmp_path, destination=tmp_path/'different')
 
 
+@pytest.mark.parametrize('assembled', [False, True])
+def test_native_calendar_retains_verified_official_cohort_edges(tmp_path, assembled):
+    from quant_research.adapters.storage import write_json
+    raw = tmp_path/'raw.json'
+    rows = [{'exchange': 'SSE', 'cal_date': day, 'is_open': opened, 'pretrade_date': ''}
+            for day, opened in [('20200102', 1), ('20200103', 1), ('20200104', 0), ('20200106', 1)]]
+    write_json(raw, {'endpoint': 'trade_cal', 'fields': ['exchange', 'cal_date', 'is_open', 'pretrade_date'], 'rows': rows})
+    selected = raw
+    if assembled:
+        parent, extension, selected = (tmp_path/name for name in ('parent.json', 'tail.json', 'calendar.json'))
+        write_json(parent, {'api_name': 'trade_cal', 'params': {'exchange': 'SSE'},
+            'source_ref': aer_provider.reference(raw),
+            'rows': [{'date': str(pd.Timestamp(r['cal_date']).date()), 'is_open': r['is_open']} for r in rows[:2]]})
+        write_json(extension, {'code': 0, 'data': {
+            'fields': ['exchange', 'cal_date', 'is_open', 'pretrade_date'],
+            'items': [[r[k] for k in ('exchange', 'cal_date', 'is_open', 'pretrade_date')] for r in rows[2:]]}})
+        write_json(selected, {'parent_ref': aer_provider.reference(parent), 'extension_ref': aer_provider.reference(extension),
+                             'sessions': ['2020-01-02', '2020-01-03', '2020-01-06']})
+    config = {'calendar_ref': aer_provider.reference(selected)}
+    result = aer_provider._native_calendar(config, tmp_path, pd.Timestamp('2020-01-03'), pd.Timestamp('2020-01-06'))
+    assert result.equals(pd.DatetimeIndex(['2020-01-03', '2020-01-06']))
+    if assembled:
+        changed = json.loads(selected.read_bytes())
+        changed['sessions'].insert(2, '2020-01-04')
+        write_json(selected, changed)
+        with pytest.raises(EvidenceError, match='sessions differ'):
+            aer_provider._native_calendar({'calendar_ref': aer_provider.reference(selected)}, tmp_path,
+                                          pd.Timestamp('2020-01-03'), pd.Timestamp('2020-01-06'))
+
+
 def test_aer_campaign_spec_uses_original_event_definition_for_both_contrasts():
     from quant_research.core.evaluation import CAMPAIGN_GATES, campaign_spec
     criteria = {'minimum_weight_gap': .125, 'minimum_interventions': 12, 'activity_definition': 'event_blocks_v2'}

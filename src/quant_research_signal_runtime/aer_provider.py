@@ -287,6 +287,14 @@ def _native_prefixes(config, workspace):
     return aer_actual.load_prefixes(config, workspace)
 
 
+def _native_calendar(config, workspace, start, end):
+    """Use the same verified raw/assembled calendar as the native model stream."""
+    from quant_research_signal_runtime import aer_deployed
+    sessions = pd.DatetimeIndex(aer_deployed._c889_sessions(
+        config['calendar_ref'], str(end.date()), workspace))
+    return sessions[sessions >= start]
+
+
 def freeze(cohorts, *, scope, destination, source_refs, source_release=None, execution_admission_ref=None,
            workspace=None):
     """Freeze cohort -> {view, specs, base_config, window}, returning cohort -> role -> provider.
@@ -375,7 +383,10 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
     mappings = {}
     dependencies_code = dict(code_files)
     if any(row['base_config'].get('native_base_ref') for row in frozen.values()):
-        dependencies_code[aer_deployed.__name__] = file_hash(aer_deployed.__file__)
+        # Also bind the Base's pure functions for callers using a minimal
+        # candidate spec rather than source_identity's full pure-package set.
+        dependencies_code.update({name[:-3].replace('/', '.'): digest
+                                  for name, digest in native['code_files'].items()})
     for name, digest in dependencies_code.items():
         if not name.startswith(('quant_research_signals', 'quant_research_signal_runtime')):
             continue
@@ -505,7 +516,8 @@ def prepare(request):
     require(not native_stream or request['execution'].get('initial_positions', {}) == {},
             'native AER Base requires the declared independent empty start')
     base_request = {**request, 'config': frozen['base_config']}
-    prepared = (aer_actual.prepare(base_request, prefix_loader=_native_prefixes) if native_stream
+    prepared = (aer_actual.prepare(base_request, prefix_loader=_native_prefixes,
+                                  calendar_loader=_native_calendar) if native_stream
                 else aer_actual.prepare(base_request))
     prepared['targets'] = prepared['targets'].rename_axis(None)
     account_schema = frozen.get('account_schema')

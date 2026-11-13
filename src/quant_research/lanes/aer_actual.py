@@ -122,7 +122,7 @@ class ActualDailyETF(ArchivedDeployedETF):
         return audit
 
 
-def prepare(request, *, prefix_loader=None):
+def prepare(request, *, prefix_loader=None, calendar_loader=None):
     config=request['config']; workspace=request['workspace']
     snapshot=Snapshot(Path(workspace)/config['snapshot_root'])
     require(snapshot.identity==config['snapshot_identity'],'execution snapshot changed')
@@ -132,8 +132,11 @@ def prepare(request, *, prefix_loader=None):
     raw=snapshot.table('base_quotes'); codes=config.get('execution_codes',sorted(raw.ts_code.unique()))
     require(set(targets.columns)<=set(codes),'actual daily target has no audited execution carrier')
     start,end=map(pd.Timestamp,[request['window']['start'],request['window']['end']])
-    rows=read_json(verify_ref(config['calendar_ref'],workspace))['rows']
-    calendar=pd.DatetimeIndex(sorted({pd.Timestamp(r['cal_date']) for r in rows if r['is_open'] and start<=pd.Timestamp(r['cal_date'])<=end}))
+    if calendar_loader is None:
+        rows=read_json(verify_ref(config['calendar_ref'],workspace))['rows']
+        calendar=pd.DatetimeIndex(sorted({pd.Timestamp(r['cal_date']) for r in rows if r['is_open'] and start<=pd.Timestamp(r['cal_date'])<=end}))
+    else:
+        calendar=pd.DatetimeIndex(calendar_loader(config,workspace,start,end))
     targets=targets.loc[targets.index.to_series().between(start,end)].reindex(columns=codes,fill_value=0.)
     require(targets.index.equals(calendar),'actual target stream differs from official cohort sessions')
     available=pd.DatetimeIndex(pd.to_datetime(raw.trade_date.unique()))
