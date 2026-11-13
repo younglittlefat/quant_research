@@ -62,12 +62,11 @@ def test_nav_compounds_actual_returns_and_rejects_invalid_calendar():
 
 
 def test_selected_period_never_inherits_continuous_metrics():
+    from test_observatory_data import fixture_index, LANE
     svc = service()
-    svc._snapshot = dict(source_revision='one', generated_at='today', source={}, activity=[],
-        comparisons=[], lanes=[dict(id='trend_following', stats={})],
-        strategies=[dict(id='cid', lane='trend_following', name='test', periods=[],
-                         metrics={'annual_return': .50}, qualified=True)])
-    view = svc.lane('trend_following', 'cash_start_2020')
+    svc._snapshot = {**fixture_index(), 'source_revision': 'one', 'generated_at': 'today', 'source': {}}
+    svc._snapshot['strategies'][0].update(metrics={'annual_return': .50}, qualified=True)
+    view = svc.lane(LANE, 'cash_start_2022')
     assert view['strategies'][0]['metrics']['annual_return'] is None
     assert view['strategies'][0]['qualified'] is None
     assert view['loading'] is False

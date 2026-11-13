@@ -12,13 +12,17 @@ LANE = 'bank_fire_cashflow'
 
 def fixture_index():
     task = {'record_key': LANE + '/run', 'revision': 'rev', 'lane': LANE, 'run_id': 'run',
-            'scope': 'historical_supplement', 'started_at': '2026-01-01', 'period_windows': [
+            'scope': 'historical_supplement', 'started_at': '2026-01-01', 'mandate_sha256': 'a' * 64,
+            'flow_identity': {k: 'a' * 64 for k in ('runner.py','continuity/session.py','adapters/storage.py')},
+            'period_windows': [
                 {'cohort': 'cash_start_2020', 'start': '2020-01-02', 'end': '2020-12-31'},
                 {'cohort': 'cash_start_2021', 'start': '2021-01-02', 'end': '2021-12-31'}]}
     member = {'lane': LANE, 'candidate_id': 'cid', 'aliases': ['ORIGINAL', 'RETRY'],
               'formula_keys': ['formula'], 'definition_records': [], 'manifest_ref': {'sha256': 'a' * 64}}
     comparisons = [{'record_key': task['record_key'], 'candidate_id': 'cid', 'comparison_id': 'c' + str(i),
                     'item_id': 'ORIGINAL', 'name': 'Original', 'formula_key': 'formula',
+                    'trial_id': 'trial', 'plan_hash': 'b' * 64, 'provider_id': 'c' * 64,
+                    'mandate_sha256': 'a' * 64, 'candidate_normal_id': 'd' * 64,
                     'start': str(year) + '-01-02', 'end': str(year) + '-12-31'}
                    for i, year in enumerate([2020, 2021])]
     deliveries = [{'record_key': task['record_key'], 'comparison_id': 'c0', 'status': 'completed',

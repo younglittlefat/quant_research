@@ -8,6 +8,7 @@ import logging
 import subprocess
 import threading
 import time
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -19,6 +20,9 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .benchmarks import BenchmarkStore, CATALOG, METHOD
 from .data import ObservatoryData, LANE_NAMES, metrics, now
 from .live import fetch_live
+from .scope import select_scope
+
+ResearchScope = Literal['quant_research', 'historical_reference', 'unverified']
 
 LOG = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / 'static'
@@ -51,6 +55,7 @@ class DashboardService:
         self._detail_cache = OrderedDict()
         self._market_cache = OrderedDict()
         self._snapshot = None
+        self._scope_views = {}
         self._live = {'status': 'loading', 'label': '实盘证据读取中', 'strategies': []}
         self._error = None
         self._last_refresh = 0.
@@ -110,6 +115,7 @@ class DashboardService:
                 # A refresh must retry unavailable results even without new heads.
                 self._loaded.clear()
                 self._detail_cache.clear()
+                self._scope_views.clear()
                 self._index_token = token
                 self._error = ('部分来源引用不可读；统计仅涵盖已核验证据。'
                                if fresh['source'].get('errors') else None)
@@ -158,6 +164,7 @@ class DashboardService:
                     row['market_references'] = self._market_projection(row)
             with self._lock:
                 self._snapshot = snapshot
+                self._scope_views.clear()
                 self._loaded.add(key)
         except Exception:
             LOG.exception('Period projection failed: %s %s', lane, cohort)
@@ -192,11 +199,15 @@ class DashboardService:
                 self._market_cache.popitem(last=False)
         return result
 
-    def snapshot(self):
+    def snapshot(self, scope=None):
         with self._lock:
             if self._snapshot is None:
                 raise HTTPException(503, self._error or '正在读取研究目录，请稍候刷新。')
-            return self._snapshot
+            if scope is None:
+                return self._snapshot
+            if scope not in self._scope_views:
+                self._scope_views[scope] = select_scope(self._snapshot, scope)
+            return self._scope_views[scope]
 
     def live(self, lane=None):
         with self._lock:
@@ -209,13 +220,14 @@ class DashboardService:
                        scope='lane', candidate_mapping='unverified')
         return out
 
-    def overview(self):
+    def overview(self, scope='quant_research'):
         with self._lock:
             snapshot = self._snapshot
             if snapshot is None:
                 return dict(schema='research_observatory_v1', generated_at=None, refreshing=bool(self._pending),
                     stale=True, error=self._error, stats={}, source={}, live=self.live(),
                     lanes=[dict(id=k, name=v, stats={}) for k, v in LANE_NAMES.items()], benchmark_catalog=CATALOG)
+            snapshot = self.snapshot(scope)
             lanes = [{**l, 'live': self.live(l['id'])} for l in snapshot['lanes']]
             stats = dict(snapshot['stats'])
             stats.update(strategies=stats['strategy_count'],
@@ -225,6 +237,7 @@ class DashboardService:
             return dict(schema='research_observatory_v1', generated_at=snapshot['generated_at'],
                 source_revision=snapshot['source_revision'], refreshing=bool(self._pending), stale=bool(self._error),
                 error=self._error, stats=stats, lanes=lanes, live=self.live(), activity=self.activity(snapshot),
+                research_scope=scope, scope_counts=snapshot.get('scope_counts', {}),
                 source={**snapshot['source'], 'label':'NAS MySQL · 只读研究投影',
                         'note':'按真实定义ID去重；参数、账户角色、cohort和重试不另计策略。'}, benchmark_catalog=CATALOG)
 
@@ -234,8 +247,8 @@ class DashboardService:
         return [{**a, 'title': a.get('operation') or '研究状态更新',
                  'lane': a.get('stream_key', '').removeprefix('lane:')} for a in events[:24]]
 
-    def lane(self, lane, cohort='continuous', benchmark='csi300'):
-        snapshot = self.snapshot()
+    def lane(self, lane, cohort='continuous', benchmark='csi300', scope='quant_research'):
+        snapshot = self.snapshot(scope)
         if lane not in LANE_NAMES:
             raise HTTPException(404, '未知研究 lane')
         self.ensure_period(lane, cohort)
@@ -252,7 +265,8 @@ class DashboardService:
             selected = next((r for r in candidates if r.get('metrics_loaded')), candidates[0] if candidates else {})
             if selected.get('comparison_group') and selected.get('comparability') == 'same_cohort_base':
                 selected_rows.append(selected)
-            item = {k: source.get(k) for k in ('id','candidate_id','name','item_id','periods','coverage','full_period_coverage','origin')}
+            item = {k: source.get(k) for k in ('id','candidate_id','name','item_id','periods','coverage','full_period_coverage','origin',
+                                              'research_scope','ownership_label','ownership_evidence')}
             item.update({k: selected.get(k) for k in ('qualified','comparison_group','start','end','initial_cash','status','comparison_id')})
             item.update(cohort=cohort, metrics=selected.get('metrics') or metrics(),
                         base_metrics=selected.get('base_metrics') or metrics(), excess_market=None,
@@ -277,6 +291,7 @@ class DashboardService:
         with self._lock:
             loading = (lane, cohort) not in self._loaded and any(rows.values())
         return dict(lane=lane_data, cohort=cohort, strategies=strategies, live=self.live(lane),
+                    research_scope=scope, scope_counts=snapshot.get('scope_counts', {}),
                     activity=self.activity(snapshot, lane), source=snapshot['source'],
                     generated_at=snapshot['generated_at'], source_revision=snapshot['source_revision'],
                     loading=loading, stale=bool(self._error), error=self._error)
@@ -287,9 +302,9 @@ class DashboardService:
                    benchmark_source=dict(self.benchmarks.source))
         return out
 
-    def detail(self, lane, cid, cohort='continuous', benchmark='csi300'):
-        snapshot = self.snapshot()
-        key = (snapshot['source_revision'], lane, cid, cohort, self.benchmarks.source['revision'])
+    def detail(self, lane, cid, cohort='continuous', benchmark='csi300', scope='quant_research'):
+        snapshot = self.snapshot(scope)
+        key = (snapshot['source_revision'], scope, lane, cid, cohort, self.benchmarks.source['revision'])
         with self._lock:
             if key in self._detail_cache:
                 self._detail_cache.move_to_end(key)
@@ -326,7 +341,7 @@ class DashboardService:
         reference = self.benchmarks.for_dates(dates)
         for point in reference['nav']:
             nav[point['date']].update(point)
-        detail.update(nav=list(nav.values()), benchmarks=reference['items'],
+        detail.update(nav=list(nav.values()), benchmarks=reference['items'], research_scope=scope,
                       limitations=limits, live=self.live(lane), source=snapshot['source'],
                       benchmark_source=self.benchmarks.source)
         for entry in detail['benchmarks']:
@@ -366,13 +381,13 @@ def create_app(service=None, *, start=True):
     def index():
         return FileResponse(STATIC / 'index.html', headers={'Cache-Control':'no-cache'})
     @app.get('/api/overview')
-    def overview(): return service.overview()
+    def overview(scope: ResearchScope='quant_research'): return service.overview(scope)
     @app.get('/api/lanes/{lane}')
-    def lane_view(lane: str, cohort: str='continuous', benchmark: str='csi300'):
-        return service.lane(lane, cohort, benchmark)
+    def lane_view(lane: str, cohort: str='continuous', benchmark: str='csi300', scope: ResearchScope='quant_research'):
+        return service.lane(lane, cohort, benchmark, scope)
     @app.get('/api/strategies/{lane}/{cid}')
-    def strategy(lane: str, cid: str, cohort: str='continuous', benchmark: str='csi300'):
-        return service.detail(lane, cid, cohort, benchmark)
+    def strategy(lane: str, cid: str, cohort: str='continuous', benchmark: str='csi300', scope: ResearchScope='quant_research'):
+        return service.detail(lane, cid, cohort, benchmark, scope)
     @app.get('/api/commits')
     def commits(): return service.commits()
     @app.post('/api/refresh')

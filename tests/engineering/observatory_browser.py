@@ -48,6 +48,26 @@ def run(base_url, output, annual=False):
                 time.sleep(5)
             report['source'] = {key: overview.get(key) for key in ('generated_at','source_revision','refreshing','stats','error')}
             check('initial_evidence_loading_completed', not overview.get('refreshing'))
+            check('default_scope_is_project', overview.get('research_scope') == 'quant_research')
+            fonts = page.locator('body,.summary-hint,.nav-link,.lane-title h3').evaluate_all(
+                '(nodes)=>nodes.map(n=>parseFloat(getComputedStyle(n).fontSize))')
+            check('desktop_readable_type', min(fonts) >= 14, font_sizes=fonts)
+            for scope in ('historical_reference', 'unverified', 'quant_research'):
+                page.locator(f'[data-scope="{scope}"]').click()
+                page.locator(f'[data-scope="{scope}"][aria-pressed="true"]').wait_for()
+                scoped = context.request.get(base_url+'/api/overview?scope='+scope).json()
+                displayed = page.locator('.summary-number').first.inner_text().replace(',', '')
+                check('scope_counts_'+scope, int(displayed) == scoped['stats']['strategy_count'])
+                check('scope_preserves_live_'+scope, scoped['live'] == overview['live'])
+            page.locator('[data-scope="historical_reference"]').click()
+            page.locator('[data-scope="historical_reference"][aria-pressed="true"]').wait_for()
+            page.locator('#navigation a[href="#lane/trend_following"]').click()
+            page.locator('.strategy-name').first.wait_for()
+            check('historical_reference_searchable', 'TREND-RISK-RECENT-54' in page.locator('#strategy-table').inner_text())
+            page.locator('[data-scope="quant_research"]').click()
+            page.locator('[data-scope="quant_research"][aria-pressed="true"]').wait_for()
+            page.locator('#navigation a[href="#overview"]').click()
+            page.locator('.lane-ledger-row').first.wait_for()
             lane_ids = [lane['id'] for lane in overview['lanes']]
             lane_names = {lane['id']:lane['name'] for lane in overview['lanes']}
             def navigate(lane_id):
@@ -136,11 +156,17 @@ def run(base_url, output, annual=False):
             check('source_time_visible', bool(page.locator('#source-status').inner_text()))
             page.screenshot(path=str(output/'browser-desktop-overview.png'), full_page=True)
             page.set_viewport_size({'width':390,'height':844})
+            mobile_fonts = page.locator('body,.summary-hint,.nav-link,.lane-title h3,.research-scope button').evaluate_all(
+                '(nodes)=>nodes.map(n=>parseFloat(getComputedStyle(n).fontSize))')
+            check('mobile_readable_type', min(mobile_fonts) >= 14, font_sizes=mobile_fonts)
             check('mobile_overview_no_document_overflow', page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
             page.screenshot(path=str(output/'browser-mobile-overview.png'), full_page=True)
             navigate(lane_id)
             check('mobile_lane_no_document_overflow', page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
             check('mobile_table_scrolls_inside_region', page.locator('#strategy-table .table-container').evaluate('(node)=>node.scrollWidth > node.clientWidth'))
+            table_fonts = page.locator('#strategy-table td,.strategy-name,.strategy-code,.ownership-label').evaluate_all(
+                '(nodes)=>nodes.map(n=>parseFloat(getComputedStyle(n).fontSize))')
+            check('table_readable_type', min(table_fonts) >= 14, font_sizes=sorted(set(table_fonts)))
             page.screenshot(path=str(output/'browser-mobile-lane.png'), full_page=True)
             page.locator('#strategy-search').fill(chosen['id'])
             page.locator('.strategy-name').first.click()

@@ -131,7 +131,8 @@ class ObservatoryData:
                   ('status', 'VARCHAR(80)'), ('started_at', 'VARCHAR(80)'), ('goal', 'TEXT'),
                   ('round_number', 'INT'), ('period_scope_ref', 'JSON'), ('period_plan_ref', 'JSON'),
                   ('closeout_ref', 'JSON'), ('retirement_ref', 'JSON'),
-                  ('historical_definition_bindings', 'JSON')]
+                  ('historical_definition_bindings', 'JSON'), ('flow_identity', 'JSON'),
+                  ('origin_workspace', 'TEXT'), ('mandate_sha256', 'VARCHAR(64)')]
         columns = ','.join(f"{key} {typ} PATH '$.{key}' NULL ON EMPTY" for key, typ in fields)
         rows = self._rows(cursor, f"SELECT h.record_key,h.revision,j.* FROM {prefix}head h "
             f"JOIN {prefix}record r USING(kind,record_key,revision) "
@@ -236,7 +237,7 @@ class ObservatoryData:
         self.query_cost = {'queries': 0, 'rows': 0, 'seconds': 0., 'projected_bytes': 0}
         comparison_fields = [(name, 'VARCHAR(255)', '$.' + name) for name in
             ['comparison_id', 'candidate_id', 'trial_id', 'kind', 'item_id', 'formula_key',
-             'candidate_role', 'base_role']]
+             'candidate_role', 'base_role', 'provider_id', 'plan_hash']]
         comparison_fields += [('name', 'TEXT', '$.name'), ('start', 'VARCHAR(32)', '$.window.start'),
              ('end', 'VARCHAR(32)', '$.window.end'), ('initial_cash', 'DOUBLE', '$.initial_cash'),
              ('account_root', 'TEXT', '$.account_root'), ('result_path', 'TEXT', '$.result_path'),
@@ -556,6 +557,8 @@ def project_index(tasks, comparisons, deliveries, members, activity=(), legacy=(
         'unmatched_deliveries': unmatched, 'source_blockers': blockers,
         'activity': sorted(activity, key=lambda a: a.get('at') or '', reverse=True),
         'legacy': [{**r, 'updated_at': str(r.get('updated_at'))} for r in legacy], 'lanes': []}
+    from .scope import assign_ownership
+    assign_ownership(snapshot)
     summarize(snapshot)
     return snapshot
 

@@ -1,7 +1,7 @@
 @charset "UTF-8";
 :root {
   --ink: #233b3d;
-  --muted: #7b8583;
+  --muted: #596d69;
   --teal: #237864;
   --teal-dark: #155644;
   --teal-wash: #e8f2ed;
@@ -28,7 +28,7 @@ body {
   margin: 0;
   background: var(--paper);
   color: var(--ink);
-  font: 13px/1.65 var(--sans);
+  font: 1rem/1.7 var(--sans);
   -webkit-font-smoothing: antialiased
 }
 
@@ -68,20 +68,20 @@ h1,h2,h3,p {
 }
 
 h1 {
-  font-size: 31px;
+  font-size: 1.9375rem;
   letter-spacing: -1.1px;
   line-height: 1.3;
   font-weight: 600
 }
 
 h2 {
-  font-size: 17px;
+  font-size: 1.25rem;
   letter-spacing: -.4px;
   font-weight: 600
 }
 
 h3 {
-  font-size: 14px;
+  font-size: 1.0625rem;
   font-weight: 600
 }
 
@@ -90,7 +90,7 @@ svg {
 }
 
 small {
-  font-size: 11px
+  font-size: 0.9375rem
 }
 
 .skip-link {
@@ -130,7 +130,7 @@ small {
   align-items: center;
   margin: 0 3px 43px;
   color: #eff5ef;
-  font-size: 17px;
+  font-size: 1.25rem;
   letter-spacing: .5px;
   line-height: 1.4;
   font-weight: 600
@@ -139,7 +139,7 @@ small {
 .brand small {
   display: block;
   margin-top: 6px;
-  font: 8px/1.2 var(--mono);
+  font: 0.875rem/1.2 var(--mono);
   letter-spacing: 1.5px;
   color: #859e99
 }
@@ -174,7 +174,7 @@ small {
 
 .sidebar-label {
   padding: 0 12px;
-  font: 9px var(--mono);
+  font: 0.875rem var(--mono);
   letter-spacing: 1.4px;
   color: #66847e;
   margin-bottom: 14px
@@ -182,7 +182,7 @@ small {
 
 .sidebar-label span {
   display: block;
-  font: 10px var(--sans);
+  font: 0.875rem var(--sans);
   letter-spacing: 1px;
   margin-top: 7px
 }
@@ -193,7 +193,7 @@ small {
   align-items: center;
   padding: 12px;
   margin-bottom: 5px;
-  font-size: 12px;
+  font-size: 1rem;
   color: #a9beb7;
   transition: background .15s,color .15s;
   border: 1px solid transparent;
@@ -214,7 +214,7 @@ small {
 
 .nav-icon {
   width: 18px;
-  font: 15px var(--mono);
+  font: 0.9375rem var(--mono);
   color: #80a79b
 }
 
@@ -223,7 +223,7 @@ small {
 }
 
 .nav-number {
-  font: 9px var(--mono);
+  font: 0.875rem var(--mono);
   color: #72948a;
   margin-left: auto
 }
@@ -235,7 +235,7 @@ small {
 
 .nav-section-label {
   margin: 20px 12px 10px;
-  font-size: 10px;
+  font-size: 0.875rem;
   color: #6f8a83;
   letter-spacing: 1.5px
 }
@@ -249,7 +249,7 @@ small {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11px;
+  font-size: 0.9375rem;
   color: #a2b9af
 }
 
@@ -263,7 +263,7 @@ small {
 }
 
 .sidebar-bottom p {
-  font-size: 10px;
+  font-size: 0.875rem;
   line-height: 1.9;
   color: #6d8b82;
   margin-top: 12px
@@ -272,7 +272,7 @@ small {
 .sidebar-version {
   display: block;
   margin-top: 28px;
-  font: 8px var(--mono);
+  font: 0.875rem var(--mono);
   letter-spacing: 1px;
   color: #56776e
 }
@@ -297,7 +297,7 @@ small {
   display: flex;
   align-items: center;
   gap: 12px;
-  font-size: 11px;
+  font-size: 0.9375rem;
   color: #8a9490
 }
 
@@ -313,7 +313,7 @@ small {
 }
 
 .source-status {
-  font-size: 10px;
+  font-size: 0.875rem;
   color: var(--muted);
   display: flex;
   align-items: center;
@@ -349,7 +349,7 @@ small {
   background: var(--white);
   color: var(--ink);
   padding: 7px 12px;
-  font-size: 11px;
+  font-size: 0.9375rem;
   line-height: 1.5;
   transition: background .15s
 }
@@ -389,7 +389,7 @@ small {
   border: 0;
   padding: 0;
   color: var(--teal);
-  font-size: 11px;
+  font-size: 0.9375rem;
   text-align: left
 }
 
@@ -412,14 +412,14 @@ main {
 }
 
 .eyebrow {
-  font: 9px/1.4 var(--mono);
+  font: 0.875rem/1.4 var(--mono);
   letter-spacing: 2px;
   color: var(--teal);
   margin-bottom: 11px
 }
 
 .page-description {
-  font-size: 12px;
+  font-size: 1rem;
   color: var(--muted);
   margin-top: 10px;
   line-height: 1.8
@@ -431,12 +431,12 @@ main {
   flex-direction: column;
   text-align: right;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 0.875rem;
   white-space: nowrap
 }
 
 .edition strong {
-  font: 14px var(--mono);
+  font: 0.875rem var(--mono);
   color: #526760;
   margin-bottom: 6px
 }
@@ -461,12 +461,12 @@ main {
 }
 
 .summary-label {
-  font-size: 11px;
+  font-size: 0.9375rem;
   color: #7a8880
 }
 
 .summary-number {
-  font: 36px/1.2 var(--serif);
+  font: 2.25rem/1.2 var(--serif);
   font-variant-numeric: tabular-nums;
   letter-spacing: -1px;
   margin: 8px 0 5px;
@@ -474,19 +474,19 @@ main {
 }
 
 .summary-number small {
-  font: 11px var(--sans);
+  font: 0.9375rem var(--sans);
   color: var(--muted);
   margin-left: 8px;
   letter-spacing: 0
 }
 
 .summary-hint {
-  font-size: 10px;
+  font-size: 0.875rem;
   color: #97a096
 }
 
 .summary-number.text-number {
-  font: 18px/1.5 var(--sans);
+  font: 1.125rem/1.5 var(--sans);
   letter-spacing: 0;
   min-height: 43px;
   display: flex;
@@ -502,14 +502,14 @@ main {
 }
 
 .section-heading h2 span {
-  font: 9px var(--mono);
+  font: 0.875rem var(--mono);
   color: #a0aaa0;
   letter-spacing: 1.2px;
   margin-left: 10px
 }
 
 .section-heading>p,.section-note {
-  font-size: 10px;
+  font-size: 0.875rem;
   color: var(--muted)
 }
 
@@ -526,7 +526,7 @@ main {
 }
 
 .lane-ledger-head {
-  font-size: 10px;
+  font-size: 0.875rem;
   color: #879387;
   padding: 12px 18px;
   border-bottom: 1px solid var(--line)
@@ -550,35 +550,35 @@ main {
 }
 
 .lane-index {
-  font: 10px var(--mono);
+  font: 0.875rem var(--mono);
   color: #96a798
 }
 
 .lane-title h3 {
-  font-size: 13px
+  font-size: 1rem
 }
 
 .lane-title p {
-  font: 9px var(--mono);
+  font: 0.875rem var(--mono);
   color: #8f9d91;
   margin-top: 5px;
   letter-spacing: .2px
 }
 
 .ledger-number {
-  font: 20px var(--serif);
+  font: 1.25rem var(--serif);
   font-variant-numeric: tabular-nums;
   color: #455e50
 }
 
 .ledger-arrow {
-  font-size: 20px;
+  font-size: 1.25rem;
   color: #719784;
   text-align: right
 }
 
 .badge {
-  font-size: 10px;
+  font-size: 0.875rem;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -612,7 +612,7 @@ main {
   background: #edf2eb;
   border-left: 2px solid #8fa990;
   padding: 12px 16px;
-  font-size: 11px;
+  font-size: 0.9375rem;
   color: #6f7f6c;
   line-height: 1.9;
   margin-bottom: 28px
@@ -663,13 +663,13 @@ main {
 }
 
 .activity-item h3 {
-  font-size: 11px;
+  font-size: 0.9375rem;
   font-weight: 500;
   overflow-wrap: anywhere
 }
 
 .activity-item p {
-  font-size: 10px;
+  font-size: 0.875rem;
   color: var(--muted);
   margin-top: 5px;
   overflow-wrap: anywhere
@@ -678,7 +678,7 @@ main {
 .activity-meta {
   display: flex;
   gap: 10px;
-  font: 9px/1.7 var(--mono);
+  font: 0.875rem/1.7 var(--mono);
   color: #9aab9d;
   margin-top: 4px;
   flex-wrap: wrap
@@ -699,31 +699,31 @@ main {
 }
 
 .commit-sha {
-  font: 10px var(--mono);
+  font: 0.875rem var(--mono);
   color: var(--teal);
   padding-top: 1px
 }
 
 .commit-message {
-  font-size: 11px;
+  font-size: 0.9375rem;
   overflow-wrap: anywhere
 }
 
 .commit-date {
-  font-size: 9px;
+  font-size: 0.875rem;
   color: #95a18f;
   margin-top: 4px
 }
 
 .text-empty {
-  font-size: 11px;
+  font-size: 0.9375rem;
   color: var(--muted);
   padding: 25px 0
 }
 
 .source-details {
   margin-top: 24px;
-  font-size: 10px;
+  font-size: 0.875rem;
   color: var(--muted);
   border-top: 1px solid var(--line);
   padding-top: 12px
@@ -742,7 +742,7 @@ main {
 
 .source-details code {
   font-family: var(--mono);
-  font-size: 10px
+  font-size: 0.875rem
 }
 
 .footer {
@@ -751,11 +751,11 @@ main {
   gap: 20px;
   padding: 18px 40px 22px;
   color: #9ca69a;
-  font-size: 9px
+  font-size: 0.875rem
 }
 
 .footer>span:first-child {
-  font: 8px var(--mono);
+  font: 0.875rem var(--mono);
   letter-spacing: 1.5px
 }
 
@@ -772,12 +772,12 @@ main {
 }
 
 .empty-state h3,.error-state h3 {
-  font-size: 16px;
+  font-size: 1.125rem;
   color: var(--ink)
 }
 
 .empty-state p,.error-state p {
-  font-size: 12px;
+  font-size: 1rem;
   max-width: 500px;
   overflow-wrap: anywhere
 }
@@ -832,7 +832,7 @@ main {
   padding: 8px 10px 8px 33px;
   border: 1px solid var(--line);
   background: #fff;
-  font-size: 11px;
+  font-size: 0.9375rem;
   color: var(--ink)
 }
 
@@ -844,7 +844,7 @@ input::placeholder {
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 10px;
+  font-size: 0.875rem;
   color: var(--muted)
 }
 
@@ -853,7 +853,7 @@ select {
   padding: 7px 25px 7px 8px;
   background: #fff;
   color: #5a705e;
-  font-size: 11px;
+  font-size: 0.9375rem;
   max-width: 190px
 }
 
@@ -871,7 +871,7 @@ select {
   background: transparent;
   color: #83907e;
   padding: 5px 12px;
-  font-size: 11px
+  font-size: 0.9375rem
 }
 
 .segmented button[aria-pressed="true"] {
@@ -892,7 +892,7 @@ select {
 table {
   border-collapse: collapse;
   width: 100%;
-  font-size: 11px;
+  font-size: 0.9375rem;
   white-space: nowrap
 }
 
@@ -901,7 +901,7 @@ th {
   background: #f0f3ed;
   color: #7d8c78;
   font-weight: 400;
-  font-size: 10px;
+  font-size: 0.875rem;
   border-bottom: 1px solid var(--line);
   padding: 12px 14px
 }
@@ -930,7 +930,7 @@ td {
   text-align: right;
   font-variant-numeric: tabular-nums;
   font-family: var(--mono);
-  font-size: 11px
+  font-size: 0.9375rem
 }
 
 tbody tr:last-child td {
@@ -943,7 +943,7 @@ tbody tr:hover {
 
 .strategy-name {
   display: block;
-  font: 600 11px/1.6 var(--sans);
+  font: 600 0.9375rem/1.6 var(--sans);
   color: #3a5945;
   max-width: 270px;
   overflow: hidden;
@@ -960,7 +960,7 @@ tbody tr:hover {
 }
 
 .strategy-code {
-  font: 9px/1.7 var(--mono);
+  font: 0.875rem/1.7 var(--mono);
   color: #9ca795;
   display: block;
   margin-top: 3px;
@@ -982,7 +982,7 @@ tbody tr:hover {
 }
 
 .coverage-cell {
-  font: 10px var(--sans);
+  font: 0.875rem var(--sans);
   color: #839277
 }
 
@@ -992,7 +992,7 @@ tbody tr:hover {
   gap: 18px;
   flex-wrap: wrap;
   padding: 12px 0;
-  font-size: 10px;
+  font-size: 0.875rem;
   color: #8b9784
 }
 
@@ -1015,13 +1015,13 @@ tbody tr:hover {
   padding: 15px 0;
   cursor: pointer;
   border-top: 1px solid var(--line);
-  font-size: 12px;
+  font-size: 1rem;
   color: #56705a
 }
 
 .lane-detail-summary summary::after {
   content: "+";
-  font-size: 18px;
+  font-size: 1.25rem;
   color: #8fa187
 }
 
@@ -1040,7 +1040,7 @@ tbody tr:hover {
   border-radius: 6px;
   box-shadow: 0 8px 28px #18342a24;
   z-index: 90;
-  font-size: 12px;
+  font-size: 1rem;
   max-width: calc(100vw - 32px)
 }
 
@@ -1086,13 +1086,13 @@ tbody tr:hover {
 }
 
 .detail-header h2 {
-  font-size: 23px;
+  font-size: 1.4375rem;
   line-height: 1.4;
   overflow-wrap: anywhere
 }
 
 .detail-code {
-  font: 10px/1.5 var(--mono);
+  font: 0.875rem/1.5 var(--mono);
   color: #8d9e88;
   margin-top: 8px;
   overflow-wrap: anywhere
@@ -1112,12 +1112,12 @@ tbody tr:hover {
 }
 
 .detail-metric-label {
-  font-size: 10px;
+  font-size: 0.875rem;
   color: #87957e
 }
 
 .detail-metric-value {
-  font: 22px/1.4 var(--serif);
+  font: 1.375rem/1.4 var(--serif);
   font-variant-numeric: tabular-nums;
   margin-top: 7px
 }
@@ -1135,11 +1135,11 @@ tbody tr:hover {
   justify-content: space-between;
   gap: 10px;
   align-items: center;
-  font-size: 12px
+  font-size: 1rem
 }
 
 .chart-title span {
-  font-size: 9px;
+  font-size: 0.875rem;
   color: #9aa58f
 }
 
@@ -1148,7 +1148,7 @@ tbody tr:hover {
   gap: 15px;
   flex-wrap: wrap;
   margin: 14px 0;
-  font-size: 10px;
+  font-size: 0.875rem;
   color: #87987d
 }
 
@@ -1171,7 +1171,7 @@ tbody tr:hover {
 }
 
 .chart-axis {
-  font: 10px var(--mono);
+  font: 0.875rem var(--mono);
   fill: #9baa91
 }
 
@@ -1182,7 +1182,7 @@ tbody tr:hover {
   align-items: center;
   text-align: center;
   color: #9ba68e;
-  font-size: 11px;
+  font-size: 0.9375rem;
   padding: 25px
 }
 
@@ -1203,7 +1203,7 @@ tbody tr:hover {
 }
 
 .comparison-note {
-  font-size: 10px;
+  font-size: 0.875rem;
   color: #9aa78e;
   margin-top: 9px
 }
@@ -1211,7 +1211,7 @@ tbody tr:hover {
 .limitation-list {
   margin: 9px 0 0;
   padding-left: 17px;
-  font-size: 11px;
+  font-size: 0.9375rem;
   color: #859276;
   line-height: 1.9
 }
@@ -1220,7 +1220,7 @@ tbody tr:hover {
   display: grid;
   grid-template-columns: 85px minmax(0,1fr);
   gap: 9px 12px;
-  font-size: 10px;
+  font-size: 0.875rem;
   color: #8a9780
 }
 
@@ -1234,7 +1234,7 @@ tbody tr:hover {
 }
 
 .reference-list code {
-  font: 10px/1.8 var(--mono)
+  font: 0.875rem/1.8 var(--mono)
 }
 
 .sr-only {
@@ -1250,7 +1250,7 @@ tbody tr:hover {
 }
 
 .history-warning {
-  font-size: 10px;
+  font-size: 0.875rem;
   color: #9c956f;
   margin-top: 10px
 }
@@ -1260,7 +1260,7 @@ tbody tr:hover {
 }
 
 .stat-subtle {
-  font: 11px var(--sans);
+  font: 0.9375rem var(--sans);
   color: #8d9c85
 }
 
@@ -1290,12 +1290,12 @@ tbody tr:hover {
 }
 
 .period-tag {
-  font: 10px var(--mono);
+  font: 0.875rem var(--mono);
   color: #7e9476
 }
 
 .live-note {
-  font-size: 10px;
+  font-size: 0.875rem;
   line-height: 1.7;
   color: #8b977d
 }
@@ -1370,11 +1370,11 @@ tbody tr:hover {
     grid-template-columns: 175px minmax(0,1fr)
   }
   .brand {
-    font-size: 15px;
+    font-size: 1.125rem;
     gap: 7px
   }
   .brand small {
-    font-size: 6px;
+    font-size: 0.875rem;
     letter-spacing: 1px
   }
   .brand-mark {
@@ -1382,7 +1382,7 @@ tbody tr:hover {
   }
   .nav-link {
     padding: 10px 8px;
-    font-size: 11px;
+    font-size: 0.9375rem;
     gap: 8px
   }
   .nav-number {
@@ -1399,7 +1399,7 @@ tbody tr:hover {
     border: 0
   }
   .summary-number {
-    font-size: 31px
+    font-size: 1.9375rem
   }
   .lane-ledger-head,.lane-ledger-row {
     grid-template-columns: minmax(150px,1.5fr) repeat(2,minmax(55px,.55fr)) minmax(75px,.8fr) 16px
@@ -1430,11 +1430,11 @@ tbody tr:hover {
   }
   .brand {
     margin: 0 0 18px;
-    font-size: 17px;
+    font-size: 1.25rem;
     gap: 10px
   }
   .brand small {
-    font-size: 7px;
+    font-size: 0.875rem;
     letter-spacing: 1.4px
   }
   .sidebar-label,.sidebar-bottom,.nav-section-label,.nav-divider {
@@ -1450,12 +1450,12 @@ tbody tr:hover {
   }
   .nav-link {
     padding: 8px 11px;
-    font-size: 11px;
+    font-size: 0.9375rem;
     flex-shrink: 0;
     margin-bottom: 0
   }
   .nav-icon {
-    font-size: 12px;
+    font-size: 1rem;
     width: auto
   }
   .topbar {
@@ -1466,12 +1466,12 @@ tbody tr:hover {
     gap: 8px
   }
   .breadcrumb {
-    font-size: 10px;
+    font-size: 0.875rem;
     gap: 8px
   }
   .button {
     padding: 6px 9px;
-    font-size: 10px
+    font-size: 0.875rem
   }
   main {
     padding: 28px 21px 15px
@@ -1481,14 +1481,14 @@ tbody tr:hover {
     margin-bottom: 22px
   }
   h1 {
-    font-size: 28px
+    font-size: 1.75rem
   }
   .page-description {
-    font-size: 11px;
+    font-size: 0.9375rem;
     line-height: 1.9
   }
   .eyebrow {
-    font-size: 8px;
+    font-size: 0.875rem;
     letter-spacing: 1.7px
   }
   .summary-strip {
@@ -1500,22 +1500,22 @@ tbody tr:hover {
     padding: 0 17px
   }
   .summary-label {
-    font-size: 10px
+    font-size: 0.875rem
   }
   .summary-number {
-    font-size: 32px
+    font-size: 2rem
   }
   .summary-hint {
-    font-size: 9px
+    font-size: 0.875rem
   }
   .section-heading {
     margin-bottom: 12px
   }
   h2 {
-    font-size: 15px
+    font-size: 1.125rem
   }
   .section-heading>p {
-    font-size: 9px
+    font-size: 0.875rem
   }
   .lane-ledger-head,.lane-ledger-row {
     grid-template-columns: minmax(125px,1fr) 44px 44px 64px 12px;
@@ -1524,7 +1524,7 @@ tbody tr:hover {
     padding-right: 0
   }
   .lane-ledger-head {
-    font-size: 8px
+    font-size: 0.875rem
   }
   .lane-ledger-row {
     padding-top: 18px;
@@ -1534,32 +1534,32 @@ tbody tr:hover {
     gap: 7px
   }
   .lane-index {
-    font-size: 8px
+    font-size: 0.875rem
   }
   .lane-title h3 {
-    font-size: 11px
+    font-size: 0.9375rem
   }
   .lane-title p {
-    font-size: 7px;
+    font-size: 0.875rem;
     max-width: 116px;
     overflow: hidden;
     text-overflow: ellipsis
   }
   .ledger-number {
-    font-size: 19px
+    font-size: 1.1875rem
   }
   .badge {
-    font-size: 8px;
+    font-size: 0.875rem;
     padding: 3px 4px
   }
   .lane-ledger-head>*:nth-child(5),.lane-ledger-row>*:nth-child(5) {
     text-align: center
   }
   .ledger-arrow {
-    font-size: 16px
+    font-size: 1.125rem
   }
   .evidence-note {
-    font-size: 10px;
+    font-size: 0.875rem;
     padding: 12px;
     margin-bottom: 24px
   }
@@ -1573,10 +1573,10 @@ tbody tr:hover {
     padding: 24px 21px;
     flex-direction: column;
     gap: 7px;
-    font-size: 8px
+    font-size: 0.875rem
   }
   .footer>span:first-child {
-    font-size: 7px
+    font-size: 0.875rem
   }
   .toolbar {
     gap: 12px;
@@ -1587,7 +1587,7 @@ tbody tr:hover {
   }
   .search-box input {
     width: 100%;
-    font-size: 11px
+    font-size: 0.9375rem
   }
   .search-box {
     flex: 1;
@@ -1597,28 +1597,28 @@ tbody tr:hover {
     width: 100%
   }
   .select-wrap {
-    font-size: 9px
+    font-size: 0.875rem
   }
   select {
     padding: 7px 18px 7px 7px;
-    font-size: 10px;
+    font-size: 0.875rem;
     max-width: 145px
   }
   .segmented button {
     padding: 5px 9px;
-    font-size: 10px
+    font-size: 0.875rem
   }
   .table-container {
     margin-left: -1px;
     margin-right: -1px
   }
   .table-footnote {
-    font-size: 9px
+    font-size: 0.875rem
   }
   .scroll-hint {
     display: block;
     color: #97a38c;
-    font-size: 9px;
+    font-size: 0.875rem;
     margin-bottom: 8px
   }
   td,th {
@@ -1634,7 +1634,7 @@ tbody tr:hover {
     padding: 22px 21px 18px
   }
   .detail-header h2 {
-    font-size: 20px
+    font-size: 1.25rem
   }
   .detail-body {
     padding: 20px 21px
@@ -1648,24 +1648,24 @@ tbody tr:hover {
     padding: 15px 12px
   }
   .chart-title {
-    font-size: 11px
+    font-size: 0.9375rem
   }
   .chart-legend {
     gap: 10px;
-    font-size: 9px
+    font-size: 0.875rem
   }
   .chart-axis {
-    font-size: 11px
+    font-size: 0.9375rem
   }
   .reference-list {
     grid-template-columns: 66px minmax(0,1fr)
   }
   .notice {
     bottom: 15px;
-    font-size: 11px
+    font-size: 0.9375rem
   }
   .comparison-table {
-    font-size: 10px
+    font-size: 0.875rem
   }
   .comparison-table td,.comparison-table th {
     padding: 9px
@@ -1674,7 +1674,7 @@ tbody tr:hover {
     padding: 30px 15px
   }
   .text-empty {
-    font-size: 10px
+    font-size: 0.875rem
   }
 }
 
@@ -1695,7 +1695,7 @@ tbody tr:hover {
   border-bottom: 1px solid var(--line);
   padding: 13px 0;
   margin: -5px 0 27px;
-  font-size: 11px;
+  font-size: 0.9375rem;
   color: #819078
 }
 
@@ -1708,7 +1708,7 @@ tbody tr:hover {
 }
 
 .live-summary-label {
-  font-size: 10px;
+  font-size: 0.875rem;
   color: #96a18d;
   margin-left: 14px
 }
@@ -1719,7 +1719,7 @@ tbody tr:hover {
 }
 
 .live-evidence-source {
-  font: 10px/1.8 var(--mono);
+  font: 0.875rem/1.8 var(--mono);
   overflow-wrap: anywhere
 }
 
@@ -1752,7 +1752,7 @@ tbody tr:hover {
     display: none
   }
   .live-evidence {
-    font-size: 10px
+    font-size: 0.875rem
   }
 }
 
@@ -1773,7 +1773,7 @@ tbody tr:hover {
 
 .pagination .button {
   padding: 3px 8px;
-  font-size: 11px
+  font-size: 0.9375rem
 }
 
 .pagination .button:disabled {
@@ -1791,7 +1791,7 @@ tbody tr:hover {
 
 .period-dates {
   flex-basis: 100%;
-  font: 9px/1.6 var(--mono);
+  font: 0.875rem/1.6 var(--mono);
   color: #6c7a65;
   margin: 1px 0 0 2px
 }
@@ -1809,7 +1809,7 @@ tbody tr:hover {
 }
 
 .comparison-context p {
-  font-size: 10px;
+  font-size: 0.875rem;
   color: #6c7a65
 }
 
@@ -1820,7 +1820,7 @@ tbody tr:hover {
 
 .comparison-group-badge {
   display: inline-block;
-  font: 9px/1.5 var(--mono);
+  font: 0.875rem/1.5 var(--mono);
   color: #587461;
   background: #edf3e9;
   border-radius: 3px;
@@ -1829,7 +1829,7 @@ tbody tr:hover {
 
 .comparison-window {
   display: block;
-  font: 9px/1.7 var(--mono);
+  font: 0.875rem/1.7 var(--mono);
   color: #62765e;
   margin-top: 4px;
   max-width: 245px;
@@ -1838,7 +1838,7 @@ tbody tr:hover {
 
 .comparison-capital {
   display: block;
-  font: 9px/1.6 var(--sans);
+  font: 0.875rem/1.6 var(--sans);
   color: #74836a;
   margin-top: 2px
 }
@@ -1872,7 +1872,7 @@ tbody tr:hover {
 
 .ranking-evidence {
   margin: 0 0 16px;
-  font-size: 10px;
+  font-size: 0.875rem;
   color: #697b62
 }
 
@@ -1886,7 +1886,7 @@ tbody tr:hover {
 
 .ranking-evidence summary::before {
   content: '+';
-  font-size: 15px
+  font-size: 1.125rem
 }
 
 .ranking-evidence[open] summary::before {
@@ -1908,7 +1908,7 @@ tbody tr:hover {
 .benchmark-notes {
   margin-top: 12px;
   color: #6c7a65;
-  font-size: 10px
+  font-size: 0.875rem
 }
 
 .benchmark-notes summary {
@@ -1941,7 +1941,7 @@ tbody tr:hover {
     gap: 8px
   }
   .comparison-context p {
-    font-size: 9px
+    font-size: 0.875rem
   }
   .comparison-window {
     max-width: 190px
@@ -1950,7 +1950,7 @@ tbody tr:hover {
     max-width: 245px
   }
   .ranking-evidence {
-    font-size: 9px
+    font-size: 0.875rem
   }
 }
 
@@ -1964,7 +1964,7 @@ tbody tr:hover {
 
 .reference-gap {
   display: block;
-  font-size: 9px;
+  font-size: 0.875rem;
   color: #987946;
   margin-top: 2px
 }
@@ -1992,7 +1992,7 @@ tbody tr:hover {
 }
 
 .recent-task-heading a {
-  font-size: 12px;
+  font-size: 1rem;
   color: #3a6048;
   font-weight: 500
 }
@@ -2002,13 +2002,13 @@ tbody tr:hover {
 }
 
 .recent-task-heading a>span {
-  font-size: 12px;
+  font-size: 1rem;
   color: #8da084;
   margin-left: 5px
 }
 
 .recent-task-goal {
-  font-size: 11px;
+  font-size: 0.9375rem;
   line-height: 1.8;
   color: #6b7964;
   margin-top: 8px;
@@ -2024,7 +2024,7 @@ tbody tr:hover {
   gap: 12px;
   flex-wrap: wrap;
   margin-top: 7px;
-  font-size: 9px;
+  font-size: 0.875rem;
   color: #7c8b73
 }
 
@@ -2033,20 +2033,20 @@ tbody tr:hover {
 }
 
 .recent-task-id,.latest-task-id {
-  font: 9px/1.7 var(--mono);
+  font: 0.875rem/1.7 var(--mono);
   color: #839178;
   margin-top: 5px;
   overflow-wrap: anywhere
 }
 
 .task-count-note {
-  font-size: 9px;
+  font-size: 0.875rem;
   color: #7e8c74;
   margin-top: 11px
 }
 
 .event-details {
-  font-size: 10px;
+  font-size: 0.875rem;
   color: #71846a;
   margin-top: 14px
 }
@@ -2079,7 +2079,7 @@ tbody tr:hover {
 }
 
 .latest-task-state time {
-  font-size: 9px;
+  font-size: 0.875rem;
   color: #829078
 }
 
@@ -2091,14 +2091,14 @@ tbody tr:hover {
 }
 
 .latest-task-goal {
-  font-size: 12px;
+  font-size: 1rem;
   line-height: 1.9;
   color: #536c50;
   overflow-wrap: anywhere
 }
 
 .latest-task-id {
-  font-size: 9px;
+  font-size: 0.875rem;
   margin-top: 7px
 }
 
@@ -2111,14 +2111,14 @@ tbody tr:hover {
 }
 
 .latest-task-counts dt {
-  font-size: 10px;
+  font-size: 0.875rem;
   color: #86937c;
   white-space: nowrap
 }
 
 .latest-task-counts dd {
   margin: 4px 0 0;
-  font: 27px/1.3 var(--serif);
+  font: 1.6875rem/1.3 var(--serif);
   color: #426147;
   font-variant-numeric: tabular-nums
 }
@@ -2127,7 +2127,7 @@ tbody tr:hover {
   margin-top: 16px;
   padding-top: 12px;
   border-top: 1px solid var(--line);
-  font-size: 9px;
+  font-size: 0.875rem;
   color: #7e8d72
 }
 
@@ -2139,7 +2139,7 @@ tbody tr:hover {
 }
 
 .task-exception-counts strong {
-  font: 11px var(--mono);
+  font: 0.9375rem var(--mono);
   font-weight: 400;
   color: #58724f;
   margin-left: 6px
@@ -2163,7 +2163,7 @@ tbody tr:hover {
     gap: 8px
   }
   .latest-task-state time {
-    font-size: 8px
+    font-size: 0.875rem
   }
 }
 
@@ -2173,7 +2173,7 @@ tbody tr:hover {
     margin-bottom: 24px
   }
   .latest-task-goal {
-    font-size: 11px
+    font-size: 0.9375rem
   }
   .latest-task-state {
     flex-wrap: wrap;
@@ -2181,16 +2181,16 @@ tbody tr:hover {
     gap: 4px 8px
   }
   .latest-task-state time {
-    font-size: 8px
+    font-size: 0.875rem
   }
   .latest-task-counts dd {
-    font-size: 25px
+    font-size: 1.5625rem
   }
   .task-exception-counts {
     gap: 8px 17px
   }
   .recent-task-goal {
-    font-size: 10px
+    font-size: 0.875rem
   }
   .recent-task-meta {
     gap: 7px 11px
@@ -2199,9 +2199,50 @@ tbody tr:hover {
     margin-left: 0
   }
   .recent-task-id {
-    font-size: 8px
+    font-size: 0.875rem
   }
   .latest-task-footer {
-    font-size: 8px
+    font-size: 0.875rem
   }
+}
+
+/* Research ownership and readable type across desktop/mobile. */
+.research-scope { margin-bottom: 1.75rem; }
+.research-scope .segmented { flex-wrap: wrap; max-width: 100%; }
+.research-scope button { min-height: 44px; font-size: 1rem; }
+.research-scope button span { margin-left: .4rem; font-variant-numeric: tabular-nums; }
+.research-scope p { margin-top: .65rem; color: var(--muted); font-size: .875rem; }
+.ownership-label { display: block; color: var(--teal-dark); font-size: .875rem; margin-top: .35rem; }
+table, td { font-size: 1rem; }
+.strategy-name, .search-box input, select { font-size: 1rem; }
+.nav-link { font-size: 1rem; }
+.button, .segmented button { min-height: 40px; }
+.brand small { letter-spacing: .04em; }
+.reference-list { grid-template-columns: 7rem minmax(0, 1fr); }
+.latest-task-counts { flex-wrap: wrap; }
+@media(max-width:700px) {
+  .research-scope .segmented { display: grid; grid-template-columns: 1fr; width: 100%; }
+  .research-scope button { text-align: left; }
+  .lane-ledger-head { display: none; }
+  .lane-ledger-row { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 1rem .5rem; padding: 1.25rem 0; }
+  .lane-title { grid-column: 1 / -1; }
+  .lane-title h3 { font-size: 1.125rem; }
+  .lane-title p { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .lane-ledger-row > :nth-child(4), .lane-ledger-row > :nth-child(6) { display: block; }
+  .lane-ledger-row > :nth-child(5), .lane-ledger-row > :nth-child(6) { grid-column: 1 / -1; text-align: left; }
+  .ledger-number::before { display: block; color: var(--muted); font: .875rem/1.7 var(--sans); }
+  .lane-ledger-row > :nth-child(2)::before { content: '策略定义'; }
+  .lane-ledger-row > :nth-child(3)::before { content: '已有结果'; }
+  .lane-ledger-row > :nth-child(4)::before { content: '完整周期'; }
+  .lane-ledger-row > :nth-child(5)::before { content: '正式资格 '; font-size: .875rem; }
+  .lane-ledger-row > :nth-child(6)::before { content: '实盘状态 '; font-size: .875rem; }
+  .ledger-arrow { display: none; }
+  .section-heading { flex-wrap: wrap; gap: .5rem; }
+  .summary-item { padding: 0 .7rem; }
+  .summary-hint { overflow-wrap: anywhere; }
+  .toolbar-group { flex-wrap: wrap; }
+  .topbar { min-height: 62px; height: auto; gap: .5rem; }
+  .breadcrumb { flex-wrap: wrap; }
+  .chart-panel { overflow-x: auto; }
+  .nav-chart { min-width: 900px; }
 }
