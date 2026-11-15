@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from dataclasses import dataclass
+from pathlib import Path
 from io import StringIO
 from typing import Callable, Mapping
 
@@ -17,6 +18,7 @@ from quant_research_signals.trend_orders import trade_orders, execution_policy, 
 class PreparedTrendMarket:
     symbols: tuple[str, ...]
     frames: dict[str, pd.DataFrame]
+    scan_identity: str | None = None
 
 
 def prepare_market(quotes: pd.DataFrame, symbols: list[str]) -> PreparedTrendMarket:
@@ -84,7 +86,12 @@ def prepare_market(quotes: pd.DataFrame, symbols: list[str]) -> PreparedTrendMar
             frame.loc[reversed_hl,"low"] = highs
         if not frame.empty:
             result[symbol] = frame
-    return PreparedTrendMarket(tuple(symbols),result)
+    from quant_research.adapters.storage import file_hash
+    from quant_research.core.experiment import canonical_hash
+    from quant_research_signals import trend_components, trend_deployed
+    identity = canonical_hash({name: file_hash(Path(module.__file__)) for name, module in
+        (('components', trend_components), ('dependencies', trend_deployed))})
+    return PreparedTrendMarket(tuple(symbols),result,identity)
 
 
 def market_frames(quotes: pd.DataFrame | PreparedTrendMarket, symbols: list[str], day: str) -> dict[str, pd.DataFrame]:
@@ -103,11 +110,37 @@ def decision(day: str, portfolio: Mapping, *, quotes: pd.DataFrame | PreparedTre
     """Use the supplied account's current holdings, cash and NAV for this formation."""
     config = effective_config(config)
     frames = market_frames(quotes, symbols, day)
+    from quant_research.adapters.storage import content_cache
+    cache = content_cache('signal') if isinstance(quotes, PreparedTrendMarket) and quotes.scan_identity else None
+    # Explicit scanner injection may change semantics. Only the native scanner
+    # with its complete frozen source identity participates in shared reuse.
+    if scan_component is not native_scan_component:
+        cache = None
+    fingerprints = {}
+    if cache is not None:
+        from quant_research.runner import frame_identity
+        fingerprints = {symbol: (frame_identity(frame), tuple(map(str, frame.dtypes)),
+                                  str(frame.index.dtype), tuple(frame.index.names))
+                        for symbol, frame in frames.items()}
+
+    def scan(symbol, frame, component):
+        if cache is None:
+            return int(scan_component(component['strategy'], frame, day, component))
+        from quant_research.core.experiment import canonical_hash
+        key = canonical_hash({'implementation': quotes.scan_identity, 'frame': fingerprints[symbol],
+                              'day': day, 'component': component})
+        value = cache.get(key)
+        if value is None:
+            value = int(scan_component(component['strategy'], frame, day, component))
+            # Scalar signals are immutable. Account orders/holdings never enter
+            # this cache; keys use content, not paths or Python object identity.
+            cache.put(key, value, 256)
+        return value
     components = config["production"]["manifest"]["family_mix_config"]["components"]
     scanned = {}
     for component in components:
         scanned[component["component_id"]] = {
-            symbol: int(scan_component(component["strategy"], frame, day, component))
+            symbol: scan(symbol, frame, component)
             for symbol, frame in frames.items()
         }
     return complete_decision(day, portfolio, frames=frames, component_signals=scanned, config=config)

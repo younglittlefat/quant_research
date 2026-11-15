@@ -24,19 +24,22 @@ def _supertrend(high, low, close, period: int, multiplier: float) -> np.ndarray:
     atr.iloc[:period-1]=np.nan
     middle=(high+low)/2.0
     upper,lower=middle+multiplier*atr,middle-multiplier*atr
+    # Preserve pandas' ATR and arithmetic exactly; scalar indexing in the
+    # recursive band loop does not need pandas' index dispatch on every bar.
+    upper,lower,close,middle=(x.to_numpy() for x in (upper,lower,close,middle))
     final_upper=np.full(len(close),np.nan);final_lower=np.full(len(close),np.nan)
     direction=np.full(len(close),np.nan)
     first=period-1
     if len(close)<=first:return direction
-    final_upper[first]=upper.iloc[first];final_lower[first]=lower.iloc[first]
-    direction[first]=1.0 if close.iloc[first]>=middle.iloc[first] else -1.0
+    final_upper[first]=upper[first];final_lower[first]=lower[first]
+    direction[first]=1.0 if close[first]>=middle[first] else -1.0
     for i in range(first+1,len(close)):
-        final_upper[i]=upper.iloc[i] if upper.iloc[i]<final_upper[i-1] or close.iloc[i-1]>final_upper[i-1] else final_upper[i-1]
-        final_lower[i]=lower.iloc[i] if lower.iloc[i]>final_lower[i-1] or close.iloc[i-1]<final_lower[i-1] else final_lower[i-1]
+        final_upper[i]=upper[i] if upper[i]<final_upper[i-1] or close[i-1]>final_upper[i-1] else final_upper[i-1]
+        final_lower[i]=lower[i] if lower[i]>final_lower[i-1] or close[i-1]<final_lower[i-1] else final_lower[i-1]
         if direction[i-1]>0:
-            direction[i]=-1.0 if close.iloc[i]<final_lower[i] else 1.0
+            direction[i]=-1.0 if close[i]<final_lower[i] else 1.0
         else:
-            direction[i]=1.0 if close.iloc[i]>final_upper[i] else -1.0
+            direction[i]=1.0 if close[i]>final_upper[i] else -1.0
     return direction
 
 

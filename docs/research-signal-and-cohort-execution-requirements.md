@@ -128,6 +128,8 @@ R01—R05见[工作流整改](research-framework/workflow-remediation-20261106.m
 
 ## 8 EP：执行性能标准
 
+本轮通用机器提速、组件复用和持续纠正的实施及验收见[优化需求](research-framework/machine-performance-evolution-20261116.md)，不改变下述历史失败或冻结研究资格。
+
 2026-11-07起适用于执行层、账户内核、批量回测及其计时；问题、调研流程、测量、实施清单与进度见[执行性能记录](research-framework/execution-performance-20261107.md)。
 
 2026-11-13 范围更新：用户同意8 GiB以内的内存使用。三lane公开 `signal_role_batch_v1` 新声明可冻结最多8 GiB，仍按声明值限制进程树并向 worker 传递预算；旧冻结批次及下述历史性能实验继续保留原4 GiB判据，其他账户入口默认值不改。首次新输入串行，不因预算增加自动扩并发，也不重跑旧成功账户来改写资源失败。实施与最新来源准备见[输入准备记录](../reports/three-lane-input-readiness-20261113/README.md)。

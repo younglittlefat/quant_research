@@ -10,11 +10,12 @@ from .storage import read_json, write_json
 
 
 # EP-10 (execution-performance record section 8): machine work in a task is the union of these
-# stages; agent reading, design, review and waiting are the rest of its wall time.
+# stages; unobserved time is unknown, not automatically agent time or waiting.
 MACHINE_STAGES = frozenset({
     'account', 'parallel_accounts', 'account_replay_and_audit', 'account_write', 'account_readback', 'account_lookup',
     'account_audit', 'account_cache_publish', 'shared_prepare', 'input_prepare', 'representative_prepare',
-    'history_prepare', 'target_preflight', 'frozen_target_precheck', 'worker_compute', 'worker_evaluation'})
+    'history_prepare', 'target_preflight', 'frozen_target_precheck', 'worker_compute', 'worker_evaluation',
+    'batch_dispatch', 'batch_collect', 'batch_review'})
 ACCOUNT_STAGES = frozenset({'account', 'parallel_accounts'})
 
 
@@ -223,8 +224,50 @@ def summarize(paths, *, lanes=(), task_links=None):
                              and e.get('shared_key') == row['shared_key'] and e.get('run_id') == row['run_id']}
             shared.append({**row, 'benefiting_lanes': sorted(c for c in consumers if c)})
     return {'schema': 2, 'overview': overview, 'phases': phases, 'attempts': records, 'shared_preparation': shared,
+            'performance_diagnostics': performance_diagnostics(records),
             'incomplete': incomplete, 'outcomes': [r for group in outcomes.values() for r in group],
             'scope': 'Observed tasks only; absent observations do not mean paused or zero cost. Phase work is inclusive; never sum parent and child as task elapsed.'}
+
+
+def performance_diagnostics(records):
+    """Soft evidence for the next optimization; never an execution/admission gate."""
+    grouped = defaultdict(list)
+    for row in records:
+        grouped[row['lane'],row['run_id']].append(row)
+    results = []
+    for (lane,run), rows in grouped.items():
+        stages = defaultdict(list)
+        for row in rows:
+            stages[row['stage']].append(row)
+        def duration(selected):
+            intervals = [(r['start'],r['end']) for r in selected if r['start'] is not None and r['end'] is not None]
+            return union_seconds(intervals) if intervals else None
+        operations = [r for r in rows if r['stage'] in ('batch_dispatch','batch_collect','batch_review')]
+        dispatch = duration(stages['batch_dispatch'])
+        replay = duration(stages['account_replay_and_audit'])
+        # Only clips belonging to observed dispatch intervals are comparable.
+        replay_inside = []
+        for a in stages['batch_dispatch']:
+            for b in stages['account_replay_and_audit']:
+                if all(x is not None for x in (a['start'],a['end'],b['start'],b['end'])):
+                    lo,hi=max(a['start'],b['start']),min(a['end'],b['end'])
+                    if hi>=lo:replay_inside.append((lo,hi))
+        replay_share = union_seconds(replay_inside)/dispatch if dispatch and replay is not None else None
+        top = sorted(({'stage':key,'calls':len(values),'wall_union_seconds':duration(values),
+                        'inclusive_work_seconds':(sum(r['wall_seconds'] for r in values)
+                            if all(r['wall_seconds'] is not None for r in values) else None),
+                        'failed':sum(r['status']=='failed' for r in values)} for key,values in stages.items() if values),
+                     key=lambda r:r['wall_union_seconds'] or 0,reverse=True)[:8]
+        results.append({'lane':lane,'run_id':run,'machine_operation_seconds':duration(operations),
+            'dispatch_seconds':dispatch,'replay_seconds':replay,'replay_fraction_of_dispatch':replay_share,
+            'resources':[{'stage':r['stage'],**r['counters']['resources']} for r in operations
+                         if r['counters'].get('resources')],
+            'investigate':('outside_account_replay' if replay_share is not None and replay_share<.2 else
+                           'account_replay' if replay_share is not None and replay_share>.7 else 'inspect_top_stages'),
+            'top_stages':top,'reuse':[{'stage':r['stage'],**r['counters']['content_reuse']} for r in operations
+                                    if r['counters'].get('content_reuse')],
+            'scope':'Advisory only. Stage unions overlap; never sum them. Missing intervals remain unknown.'})
+    return results
 
 
 def export(summary, destination):
@@ -247,6 +290,9 @@ def export(summary, destination):
             return f'{value:.3f}' if value is not None else '未知'
         lines.append(f"| {row['lane']} | {row.get('run_id') or '—'} | {row['status']} | {fmt('task_wall_seconds')} | {fmt('uncovered_seconds')} |")
     lines += ['', f"未闭合或异常记录：{len(summary['incomplete'])}。详见 efficiency.json 和三份明细 CSV。", '']
+    for row in summary.get('performance_diagnostics', []):
+        lines += [f"机器诊断 {row['lane']} / {row['run_id']}：{row['investigate']}（仅提示，不阻止研究）。",
+                  '热点阶段：'+', '.join(r['stage'] for r in row['top_stages']), '']
     (out/'README.md').write_text('\n'.join(lines), encoding='utf-8')
     return out/'efficiency.json'
 

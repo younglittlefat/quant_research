@@ -16,6 +16,8 @@ FIRE、AER、趋势公共入口及选定历史代表已通过工程验收，结�
 
 ## 实际工作流
 
+机器慢时先看统一入口产生的 `machine.jsonl`（自动加入原 timing-links）和 `python -m quant_research.cli efficiency --logs ... --out ...` 的 `performance_diagnostics`。它分别列完整操作、账户回放占比、热点与内容复用计数，不把未覆盖时间算成人工工时，也不新增研究阻断。已验证复用和严格A/B的范围见[机器优化需求](machine-performance-evolution-20261116.md)。
+
 冻结定义和准入数据 → `read_inputs` → 显式 preparation → 纯机制与公共算子 → `SignalBundle` → `legacy_output` → 原账户入口。
 
 `read_inputs(references, formats, limitations)` 只读已准入的 parquet/JSON，核 SHA 和 bytes；读法、日期列及 JSON key 也进入输入指纹。它不证明来源准入、首次发布 PIT 或真实成交能力。来自当前修订版本的数据继续保留原限制。

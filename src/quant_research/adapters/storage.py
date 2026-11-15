@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import wraps
 import os
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -60,13 +61,13 @@ def content_cache(kind):
 
 
 @contextmanager
-def collection_reuse(*, components=('source', 'market')):
+def collection_reuse(*, components=('source', 'market', 'signal')):
     """Nested callers inherit the explicit outer scope and its memory budget."""
     existing = _current.get()
     if existing is not None:
         yield existing
         return
-    limits = {'source': 16 << 20, 'market': 512 << 20}
+    limits = {'source': 16 << 20, 'market': 512 << 20, 'signal': 64 << 20}
     scope = {kind: ContentCache(limits[kind]) for kind in components}
     token = _current.set(scope)
     try:
@@ -343,6 +344,52 @@ class ResearchTiming:
                          'cpu_scope': 'this process', 'aggregation': 'inclusive; do not sum parents and children',
                          'counters': counters})
             _timing_parent.reset(mark)
+
+
+def observe_machine_operation(stage):
+    """Observe the entire public operation without another authoritative read.
+
+    The validated task still owns execution. Its existing local timing-link
+    journal owns these observations; absent task clocks stay unobserved.
+    """
+    def decorate(function):
+        @wraps(function)
+        def observed(ledger, *args, **kwargs):
+            run_id = kwargs.get('run_id')
+            if not run_id and kwargs.get('plan_ref'):
+                try:
+                    run_id = read_json(kwargs['plan_ref']['path']).get('run_id')
+                except (OSError, ValueError, KeyError):
+                    pass  # The actual entry still performs its original validation.
+            import re
+            if not isinstance(run_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', run_id):
+                return function(ledger, *args, **kwargs)
+            root = ledger.workspace/'artifacts'/'research-sessions'/run_id
+            if not root.is_dir():
+                return function(ledger, *args, **kwargs)
+            lane = getattr(ledger, 'central_lane', None) or timing_context().get('lane', 'unknown')
+            timer = ResearchTiming(root/'machine.jsonl',run_id=run_id,lane=lane,
+                root_run_id=run_id,root_lane=lane,session_path=str(root/'session.json'))
+            caches = _current.get() or {}
+            before = {k:(v.hits,v.misses) for k,v in caches.items()}
+            with timer.stage(stage, code_ref={'path':function.__code__.co_filename,
+                             'sha256':file_hash(Path(function.__code__.co_filename))},
+                             input_ref=kwargs.get('plan_ref') or kwargs.get('input_ref')) as counters:
+                counters['dry_run'] = bool(kwargs.get('dry_run', False))
+                try:
+                    result = function(ledger, *args, **kwargs)
+                    if isinstance(result, dict):
+                        counters.update({k:result[k] for k in ('dispatched_cohorts','cohorts','registered','reused')
+                                         if isinstance(result.get(k), (int,bool))})
+                        measurement = result.get('measurement') or {}
+                        counters['resources'] = {k:measurement[k] for k in
+                            ('peak_process_tree_rss_bytes','parent_cpu_seconds','wall_seconds') if k in measurement}
+                    return result
+                finally:
+                    counters['content_reuse'] = {k:{'hits':v.hits-before[k][0], 'misses':v.misses-before[k][1],
+                        'resident_bytes':v.bytes,'limit_bytes':v.limit} for k,v in caches.items()}
+        return observed
+    return decorate
 
 
 class Snapshot:

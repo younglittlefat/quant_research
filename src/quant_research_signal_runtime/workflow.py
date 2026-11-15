@@ -5,7 +5,7 @@ import sys
 import time
 
 from quant_research.adapters.storage import RunStore, file_hash, read_json
-from quant_research.adapters.storage import collection_reuse
+from quant_research.adapters.storage import collection_reuse, observe_machine_operation
 from quant_research.continuity import session
 from quant_research.continuity.contracts import require, runtime_identity, verify_ref
 from quant_research.continuity.execution import prepare
@@ -559,6 +559,8 @@ class _FSTABatch:
         return prepared['adapter'], card
 
 
+@collection_reuse()
+@observe_machine_operation('batch_dispatch')
 def run_batch(ledger, *, plan_ref, item_ids=None, dry_run=False):
     """Continue registered native campaigns and preserve their success records.
 
@@ -627,6 +629,7 @@ def run_batch(ledger, *, plan_ref, item_ids=None, dry_run=False):
 
 
 @collection_reuse()
+@observe_machine_operation('batch_collect')
 def collect_batch(ledger, *, run_id, output, item_ids=None):
     from quant_research_signal_runtime.reporting import collect_comparison, collect_attempt, collect_annual_evidence
 
@@ -691,6 +694,8 @@ def _review_delivery_id(entry):
     return entry['comparison_id']+':economic-review'+suffix
 
 
+@collection_reuse()
+@observe_machine_operation('batch_review')
 def register_reviews(ledger, *, run_id, input_ref):
     """Register researcher-written analyses through the original economic review API."""
     body = task(ledger, run_id)
@@ -719,7 +724,7 @@ def register_reviews(ledger, *, run_id, input_ref):
         for entry in request['reviews']:
             require('report_ref' not in entry, 'choose one explicit report source')
             entry['report_ref'] = reference(report)
-    proposals = []
+    proposals, pending_reviews = [], []
     for entry in request['reviews']:
         identifier = _review_delivery_id(entry)
         status = entry.get('status', 'completed')
@@ -734,12 +739,14 @@ def register_reviews(ledger, *, run_id, input_ref):
                     'registered economic review changed')
             continue
         require(body['status'] == 'active', 'completed task cannot acquire new reviews')
-        review = session.economic_review(
-            ledger, comparison_id=entry['comparison_id'], report_ref=entry['report_ref'],
-            analysis=entry['analysis'], evidence_refs=entry['evidence_refs'], output=entry['output'])
+        pending_reviews.append({key: entry[key] for key in
+            ('comparison_id', 'report_ref', 'analysis', 'evidence_refs', 'output')})
         proposals.append({'item_id': identifier, 'comparison_id': entry['comparison_id'],
                           'classification': entry['classification'], 'status': status,
-                          'result_ref': entry['result_ref'], 'economic_review_ref': review})
+                          'result_ref': entry['result_ref']})
+    if pending_reviews:
+        for proposal, review in zip(proposals, session.economic_reviews(ledger, reviews=pending_reviews)):
+            proposal['economic_review_ref'] = review
     rows = session.record_deliveries(ledger, deliveries=proposals) if proposals else []
     return {'run_id': run_id, 'registered': len(rows), 'reused': len(request['reviews'])-len(rows)}
 

@@ -1047,13 +1047,38 @@ def _comparison(body, *, trial_id=None, comparison_id=None):
 
 
 def economic_review(ledger, *, trial_id=None, comparison_id=None, report_ref, analysis, evidence_refs, output):
+    return economic_reviews(ledger, reviews=[dict(trial_id=trial_id, comparison_id=comparison_id,
+        report_ref=report_ref, analysis=analysis, evidence_refs=evidence_refs, output=output)])[0]
+
+
+def economic_reviews(ledger, *, reviews):
+    """Build a finite read-only batch from one authenticated state.
+
+    This does not register anything or lend authority to a later mutation.
+    record_deliveries independently revalidates the current state and CAS.
+    """
     from .delivery import build_review, inspect_comparison
-    body, _, _ = load_session(ledger)
-    require(trial_id or comparison_id, 'economic review needs a registered comparison identity')
-    spec = _comparison(body, trial_id=trial_id, comparison_id=comparison_id)
-    observed, _, _ = inspect_comparison(spec, body, ledger.status()['state'], ledger.workspace)
-    return build_review(spec, report_ref=report_ref, analysis=analysis, evidence_refs=evidence_refs,
-                        output=output, workspace=ledger.workspace, observed=observed)
+    # The public batch entry already validates a finite, nonempty JSON list.
+    # A direct empty sequence is a no-op, just like zero pending deliveries.
+    if not reviews:
+        return []
+    with readonly_session_reads():
+        state = ledger.status()['state']
+        body, _, _ = load_session(ledger, state=state)
+        period = None
+        if body.get('period_coverage_policy') and body.get('period_plan_ref'):
+            from .period_coverage import load_plan
+            period = load_plan(body['period_plan_ref'], ledger.workspace,
+                               lane=body['lane'], started_at=body['started_at'])
+        results = []
+        for entry in reviews:
+            trial_id, comparison_id = entry.get('trial_id'), entry.get('comparison_id')
+            require(trial_id or comparison_id, 'economic review needs a registered comparison identity')
+            spec = _comparison(body, trial_id=trial_id, comparison_id=comparison_id)
+            observed, _, _ = inspect_comparison(spec, body, state, ledger.workspace, loaded_period_plan=period)
+            results.append(build_review(spec, **{key: entry[key] for key in
+                ('report_ref', 'analysis', 'evidence_refs', 'output')}, workspace=ledger.workspace, observed=observed))
+        return results
 
 
 def record_delivery(ledger, *, item_id, classification, status, result_ref, trial_id=None, comparison_id=None, economic_review_ref=None):

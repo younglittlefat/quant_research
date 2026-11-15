@@ -204,6 +204,13 @@ class ArchiveFixture:
     """No SQL substitute for production; bounded CAS behavior for recovery faults."""
     def __init__(self, root):
         self.root=root; self.root.mkdir(); self.frozen=0; self.records={}
+        # The real readonly inventory path asks its store for a reader factory.
+        # This file-backed fixture has no SQL connection to clone.
+        self.measurements={'connections':0}
+        self.inventory_read_factory=lambda:self
+    def batch_connections(self):
+        from contextlib import nullcontext
+        return nullcontext(self)
     def stage_object(self,path,expected=None):
         import shutil
         ref=session.reference(path); dest=self.root/ref['sha256']
