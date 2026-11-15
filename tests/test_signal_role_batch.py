@@ -292,7 +292,8 @@ def test_historical_evidence_keeps_original_rule_without_weakening_new_research(
         role_batch.research_evidence_contract(historical, windows, mandate, scope='research')
 
 
-def test_historical_batch_executes_selected_cohort_and_keeps_missing_coverage(tmp_path, monkeypatch):
+@pytest.mark.parametrize('legacy_binding', [False, True])
+def test_historical_batch_executes_selected_cohort_and_keeps_missing_coverage(tmp_path, monkeypatch, legacy_binding):
     from quant_research.continuity import period_coverage
     from quant_research.continuity.delivery import candidate_identity
     from quant_research.core.experiment import Experiment
@@ -302,16 +303,19 @@ def test_historical_batch_executes_selected_cohort_and_keeps_missing_coverage(tm
     declaration = read_json(store.root/'declaration.json')
     definition = Experiment(**declaration['items']['C0']['definition']).to_dict()
     cid = candidate_identity(definition)
-    store.freeze('inventory.json', {'strategies': [{'candidate_id': cid, 'experiment': definition}]})
-    period = {'strategy_ids': [cid], 'historical_inventory_ref': reference(store.root/'inventory.json')}
+    inventory_id = 'legacy:original-provenance' if legacy_binding else cid
+    store.freeze('inventory.json', {'strategies': [{'candidate_id': inventory_id, 'experiment': definition}]})
+    period = {'strategy_ids': [inventory_id], 'historical_inventory_ref': reference(store.root/'inventory.json')}
     windows = {**original_windows, 'cash_start_2020': {'start': '2020-01-02', 'end': '2020-12-31'}}
     current_task = lambda *args: {**original_task(), 'scope': 'historical_supplement'}
     monkeypatch.setattr(workflow, 'task', current_task)
     monkeypatch.setattr(workflow, 'period_windows', lambda *args: (period, windows))
     # Native definition matching itself has the real period-plan tests; this
     # fixture uses a tiny synthetic calendar to exercise dispatch and books.
+    links = {'C0': {'inventory_candidate_id': inventory_id}} if legacy_binding else {}
     monkeypatch.setattr(period_coverage, 'supplement_admission',
-                        lambda designs, *args: {'definitions': {d['item_id']: candidate_identity(d) for d in designs}})
+                        lambda designs, *args: {'definitions': {d['item_id']: candidate_identity(d) for d in designs},
+                                               'definition_bindings': links})
     frozen = workflow.freeze_batch(ledger, run_id='campaign-round',
         input_ref=reference(store.root/'declaration.json'), destination=tmp_path/'historical-batch')
     mandate = deepcopy(ledger.mandate(ledger.status()['state']))

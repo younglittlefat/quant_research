@@ -13,6 +13,24 @@ from quant_research_signals.fire import coherent_stream
 from quant_research_signals.model import SignalError
 
 
+def test_native_base_keeps_daily_carry_and_cohort_entry_margin(monkeypatch):
+    days = pd.bdate_range('2020-12-28', '2021-01-08')
+    targets = pd.DataFrame({'formation_date': days, 'ts_code': '511010.SH', 'target_weight': .85})
+    receipt = pd.DataFrame({'formation_date': days, 'target_gross': .85})
+    monkeypatch.setattr(fire_provider, 'verify_ref', lambda ref, workspace: ref['path'])
+    monkeypatch.setattr(pd, 'read_parquet', lambda path: (targets if path == 'targets' else receipt).copy())
+    account = object.__new__(SignalFire)
+    account.deployed_base = {'targets_ref': {'path': 'targets'}, 'receipt_ref': {'path': 'receipt'}}
+    account.deployed_base_workspace = '.'
+    account.market = type('Market', (), {'calendar': days})()
+    account.start, account.end = '2021-01-04', '2021-01-08'
+    actual, details = account.base_targets()
+    assert actual.formation_date.tolist() == days[3:-1].tolist()
+    assert details['mode'] == 'deployed_daily_carry'
+    assert details['receipt'].economic_policy.eq('deployed_daily_carry').all()
+    assert details['decisions'].equals(pd.DatetimeIndex(actual.formation_date))
+
+
 def test_household_jobs_preserve_five_cases_and_one_reverse():
     roles = ['candidate', 'deployed', 'control:control', 'control:parent', 'control:extra', 'control:reverse']
     jobs = SignalFire.required_account_jobs(roles)

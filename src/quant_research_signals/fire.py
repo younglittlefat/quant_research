@@ -3,6 +3,54 @@ import numpy as np
 import pandas as pd
 
 
+def fixed_sleeve_allocation(values, *, start, end, allocations):
+    """Look through a deployed target stream and add fixed, tradable sleeves.
+
+    A blend of daily portfolio returns is not an executable target.  Here each
+    role declares its Base fraction and actual fund weights; the ordinary FIRE
+    book rebalances the resulting targets, including drift, lots and costs.
+    Uninvested cash in the Base remains cash rather than being normalized away.
+    """
+    from quant_research_signals.model import Calculation, require
+
+    base = crop_daily_carry_frame(values['base_targets'], values['calendar'], start=start, end=end)
+    require({'formation_date', 'ts_code', 'target_weight'} <= set(base), 'incomplete FIRE Base targets')
+    require(not base.duplicated(['formation_date', 'ts_code']).any(), 'duplicate FIRE Base target')
+    require(len(base) > 0 and allocations, 'empty FIRE allocation inputs')
+    weights = base.target_weight.to_numpy(dtype=float)
+    require(np.isfinite(weights).all() and (weights >= 0).all(), 'invalid FIRE Base weight')
+    gross = base.groupby('formation_date', sort=True).target_weight.sum()
+    require(gross.le(1.).all(), 'leveraged FIRE Base targets')
+    decisions = pd.DatetimeIndex(gross.index)
+    targets, receipts, implementations = {}, {}, {}
+    for role, allocation in allocations.items():
+        require(set(allocation) == {'base_weight', 'sleeves'}, 'unknown fixed-allocation fields')
+        fraction, sleeves = allocation['base_weight'], allocation['sleeves']
+        require(isinstance(sleeves, dict) and all(isinstance(code, str) and code for code in sleeves),
+                'invalid fixed sleeve identifiers')
+        amounts = np.asarray([fraction, *sleeves.values()], dtype=float)
+        require(np.isfinite(amounts).all() and (amounts >= 0).all() and amounts.sum() <= 1.,
+                'fixed allocation must be finite, long-only and fully funded')
+        frame = base[['formation_date', 'ts_code', 'target_weight']].copy()
+        frame.target_weight = frame.target_weight * fraction
+        additions = pd.DataFrame([
+            {'formation_date': day, 'ts_code': code, 'target_weight': weight}
+            for day in decisions for code, weight in sleeves.items() if weight > 0])
+        if len(additions):
+            frame = pd.concat([frame, additions], ignore_index=True)
+        frame = frame.groupby(['formation_date', 'ts_code'], as_index=False, sort=True).target_weight.sum()
+        receipt = frame.groupby('formation_date', as_index=False).agg(target_gross=('target_weight', 'sum'))
+        receipt['economic_policy'] = 'deployed_daily_carry'
+        targets[role], receipts[role] = frame, receipt
+        required = [code for code, weight in sleeves.items() if weight > 0]
+        implementations[role] = {'version': 2, 'signal_start': str(decisions[0].date()),
+            'required_instruments': required, 'participation': {code: 'holding' for code in required}}
+    return Calculation(targets, decisions, receipts, {},
+        {'policy': 'look_through_base_plus_fixed_sleeves', 'allocations': allocations,
+         'return_proxy_equivalence_claimed': False},
+        {role: {'mode': 'deployed_daily_carry'} for role in allocations}, implementations)
+
+
 def crop_coherent_frame(frame, calendar, *, start, end):
     """Retain the original FIRE stream's two-session entry margin and end cut."""
     from quant_research_signals.model import require
@@ -15,6 +63,24 @@ def crop_coherent_frame(frame, calendar, *, start, end):
     dates = pd.to_datetime(frame.formation_date)
     return frame[dates.ge(first) & dates.lt(end)].sort_values(
         'formation_date', kind='stable').reset_index(drop=True)
+
+
+def crop_daily_carry_frame(frame, calendar, *, start, end):
+    """Keep the last known target needed by T+1/T+2 at a cash-start boundary.
+
+    The deployed loader can have gaps in its source calendar. Daily carry must
+    retain the preceding known target even when it is older than two sessions.
+    This does not synthesize observations or reset the original signal phase.
+    """
+    selected = crop_coherent_frame(frame, calendar, start=start, end=end)
+    calendar = pd.DatetimeIndex(calendar)
+    first = calendar[max(0, calendar.searchsorted(pd.Timestamp(start))-2)]
+    dates = pd.to_datetime(frame.formation_date)
+    earlier = dates[dates < first]
+    if len(earlier) and not dates.eq(first).any():
+        prior = frame.loc[dates.eq(earlier.max())]
+        selected = pd.concat([prior, selected], ignore_index=True)
+    return selected.sort_values('formation_date', kind='stable').reset_index(drop=True)
 
 
 def coherent_stream(values, *, item, candidate_id, start, end):

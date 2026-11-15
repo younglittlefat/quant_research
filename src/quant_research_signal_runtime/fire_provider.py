@@ -206,6 +206,10 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
 class SignalFire(FIRERound6):
     """The existing native household book, with explicit campaign scenario obligations."""
 
+    def __init__(self, context, **window):
+        super().__init__(context, **window)
+        self.account_window = {'start': self.start, 'end': self.end}
+
     @classmethod
     def from_coherent_source(cls, context, window, source, workspace):
         """Recover the admitted period book without adding the stock union market."""
@@ -247,9 +251,10 @@ class SignalFire(FIRERound6):
             details = {'decisions': pd.DatetimeIndex(receipt.formation_date), 'receipt': receipt}
         else:
             targets, details = super().base_targets()
-        if getattr(self, '_coherent_stream', False):
-            from quant_research_signals.fire import crop_coherent_frame
-            targets = crop_coherent_frame(targets, self.market.calendar, start=self.start, end=self.end)
+        if getattr(self, 'deployed_base', None) or getattr(self, '_coherent_stream', False):
+            from quant_research_signals.fire import crop_coherent_frame, crop_daily_carry_frame
+            crop = crop_daily_carry_frame if getattr(self, 'deployed_base', None) else crop_coherent_frame
+            targets = crop(targets, self.market.calendar, start=self.start, end=self.end)
             receipt = targets.groupby('formation_date', as_index=False).agg(
                 source_qualified=('ts_code', 'size'), target_gross=('target_weight', 'sum'))
             receipt['economic_policy'] = 'deployed_daily_carry'
@@ -354,7 +359,8 @@ def prepare(request):
         spec = specification(frozen['roles'][role])
         bundle = adapter.build_signal_once(spec, view)
         targets, details = adapter.legacy_output(bundle, frozen['signal_roles'][role])
-        require(details.get('mode') == 'formation60', 'FIRE weights require the native formation policy')
+        require(details.get('mode') in ('formation60', 'deployed_daily_carry'),
+                'FIRE weights require a supported native rebalance policy')
         result['signal_identity'] = bundle.identity
     seconds = time.perf_counter()-started
     require(seconds <= scope['prepare_seconds'], 'FIRE preparation exceeded frozen time budget')

@@ -83,12 +83,12 @@ def _scope(scope):
 
 
 def _validated(specs, view):
-    from quant_research_signals import trend
+    from quant_research_signals import trend, trend_fundamental
     first = next(iter(specs.values()))
     for role, spec in specs.items():
         require(len(spec.roles) == 1, 'each trend role is one declared arm', role=role)
         require(spec.definition['lane'] == LANE and spec.capability == 'weights', 'definition leaves scope', role=role)
-        require(spec.preparation in (adapter.prepare_trend_inputs, trend.confirmation_inputs),
+        require(spec.preparation in (adapter.prepare_trend_inputs, trend.confirmation_inputs, trend_fundamental.inputs),
                 'trend roles use the admitted trend preparation',
                 role=role)
         require(spec.preparation is first.preparation, 'trend roles differ in preparation', role=role)
@@ -103,6 +103,22 @@ def _validated(specs, view):
                     all(runtime['sources'][key]['sha256'] == view.references[key]['sha256']
                         for key in ('quotes', 'events', 'calendar', 'event_proofs')),
                     'historical confirmation execution lineage differs')
+        if spec.preparation is trend_fundamental.inputs:
+            require(spec.mechanism is trend_fundamental.allocation and
+                    spec.parameters.get('arm') in ('original', 'sign', 'identity', 'type', 'lag20', 'direct_parent') and
+                    tuple(spec.roles) == (spec.parameters['arm'],), 'fundamental mechanism/role differs')
+            require({'quant_research_signals.trend_fundamental', 'quant_research_signals.trend_comparable',
+                     'quant_research_signals.trend_components'} <= set(spec.code_files),
+                    'fundamental calculation source identity missing')
+            gate, runtime = view.values['admission'], view.values['runtime']
+            require(gate['runtime_ref']['sha256'] == view.references['runtime']['sha256'] and
+                    all(runtime['sources'][key]['sha256'] == view.references[key]['sha256']
+                        for key in ('quotes', 'events', 'calendar', 'event_proofs')),
+                    'fundamental execution lineage differs')
+            source = view.values['reconstruction']
+            require(all(source['calculation_inputs'][key]['sha256'] == view.references[key]['sha256']
+                        for key in ('component_quotes', 'acceleration_states', 'parent_features', 'comparable_config')),
+                    'fundamental input lineage differs')
         require(spec.code_files == first.code_files and spec.input_hashes == first.input_hashes
                 and spec.environment == environment_identity(), 'batch identity differs', role=role)
         Experiment(**spec.definition)
@@ -144,13 +160,16 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
                 'trend roles need one candidate and no reserved Base name', cohort=name)
         require(roles is None or set(specs) == roles, 'every cohort freezes the same trend roles', cohort=name)
         roles = set(specs)
-        from quant_research_signals import trend
+        from quant_research_signals import trend, trend_fundamental
         expected_inputs = set(INPUTS)
         first = next(iter(specs.values()))
         if first.preparation is trend.confirmation_inputs:
             expected_inputs.add('signal_quotes')
             if 'credit_confirmation' in first.preparation_parameters['features']:
                 expected_inputs.add('margin')
+        if first.preparation is trend_fundamental.inputs:
+            expected_inputs.update(('component_quotes', 'acceleration_states', 'parent_features',
+                                    'reconstruction', 'comparable_config'))
         require(set(view.references) == expected_inputs, 'trend input declaration differs', cohort=name)
         for ref in view.references.values():
             verify_ref(ref, workspace)

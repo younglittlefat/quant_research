@@ -75,7 +75,10 @@ def freeze(ledger, *, run_id, input_ref, destination):
         from quant_research.continuity.period_coverage import supplement_admission
         admitted = supplement_admission([Experiment(**row['definition']).to_dict()
                                          for row in config['items'].values()], body, ledger.workspace)
-        require(set(admitted['definitions'].values()) <= set(period['strategy_ids']),
+        legacy_links = admitted.get('definition_bindings', {})
+        inventory_ids = {legacy_links.get(item, {}).get('inventory_candidate_id', cid)
+                         for item, cid in admitted['definitions'].items()}
+        require(inventory_ids <= set(period['strategy_ids']),
                 'batch definitions leave selected historical inventory')
     else:
         require(not period.get('strategy_ids') or set(config['items']) == set(period['strategy_ids']),
