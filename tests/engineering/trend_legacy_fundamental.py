@@ -22,7 +22,6 @@ from quant_research_signal_runtime.trend_fundamental import (reference, retain_s
     extend_parent_benchmarks, materialize_reconstruction, apply_stock_tail)
 from quant_research_signal_runtime.trend_fundamental import extend_parent_weights
 from quant_research_signal_runtime.trend_fundamental import provider_cohort_declarations
-from quant_research_signal_runtime.trend_fundamental import adjudicate_parent_warmup
 from quant_research_signal_runtime import adapter, trend_provider
 from quant_research_signal_runtime.declarations import signal_cohorts
 from quant_research.core.experiment import Experiment
@@ -584,7 +583,7 @@ def validate_preparation(root, inputs_root):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("oracle", "parent-oracle", "comparable-oracle", "coverage", "api-probe", "block-tail", "retain-denominators", "retain-parent", "benchmark-tail", "benchmark-replay", "benchmark-overlap", "stock-tail", "apply-stock-tail", "weight-probe", "weight-history", "apply-weight-history", "index-inception", "materialize", "adjudicate-warmup", "validate"))
+    parser.add_argument("action", choices=("oracle", "parent-oracle", "comparable-oracle", "coverage", "api-probe", "block-tail", "retain-denominators", "retain-parent", "benchmark-tail", "benchmark-replay", "benchmark-overlap", "stock-tail", "apply-stock-tail", "weight-probe", "weight-history", "apply-weight-history", "index-inception", "materialize", "validate"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--token-file", type=Path, default=Path("D:/git/backtesting/doc/tushare_token.txt"))
     args = parser.parse_args()
@@ -625,12 +624,6 @@ if __name__ == "__main__":
         result = extend_parent_weights(reference(root/"stock-tail-application-v2/parent-manifest.json"),
             reference(root/"weight-history-v1/manifest.json"), args.output)
         print(json.dumps(result), flush=True)
-        raise SystemExit(0)
-    if args.action == "adjudicate-warmup":
-        root = args.output.parent
-        result = adjudicate_parent_warmup(reference(root/"reconstruction-inputs-v4/cohort-inputs.json"),
-            reference(root/"parent-warmup-before-returns-v1.json"), args.output)
-        print(json.dumps({"source_ref": result["source_ref"], "cohorts": list(result["cohorts"])}), flush=True)
         raise SystemExit(0)
     args.output.mkdir(parents=True, exist_ok=False)
     if args.action == "oracle":

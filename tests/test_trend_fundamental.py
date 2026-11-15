@@ -133,3 +133,17 @@ def test_pure_reconstruction_modules_have_no_external_io_imports():
         imported += [alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names]
         assert not any(module.startswith(("tools", "scripts", "backtesting", "quant_research_signal_runtime"))
                        for module in imported)
+
+
+def test_parent_readiness_keeps_warmup_but_rejects_missing_current_feature():
+    from quant_research_signal_runtime.trend_fundamental import parent_feature_readiness
+    dates = pd.bdate_range("2020-01-01", periods=30)
+    features = pd.DataFrame({"formation_date": dates[:-1], "ts_code": "a",
+                             "premium_absorption20": 0.})
+    closes = pd.DataFrame({"a": 10.}, index=dates[[0, 25, 26, 29]])
+    gaps, warmups = parent_feature_readiness(features, closes, ["a"])
+    assert gaps[0]["dates"] == [str(dates[29].date())]
+    assert warmups[0]["dates"] == [str(dates[i].date()) for i in (0, 25)]
+    base = pd.DataFrame({"a": .4}, index=dates[[0, 25]])
+    actual = signal.premium_absorption_parent(base, features, base.notna())
+    pd.testing.assert_frame_equal(actual, base, check_exact=True)

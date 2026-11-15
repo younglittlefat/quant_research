@@ -395,6 +395,26 @@ def extend_parent_weights(parent_ref, history_ref, destination, *, workspace=Non
     return receipt
 
 
+def parent_feature_readiness(features, closes, symbols):
+    """Separate unavailable current inputs from the original threshold warmup."""
+    gaps, warmups = [], []
+    formations = closes.index
+    for symbol in symbols:
+        own = features.loc[features.ts_code.eq(symbol)].set_index("formation_date").sort_index()
+        counts = own.premium_absorption20.rolling(52, min_periods=1).count().shift(1)
+        active = closes[symbol].notna()
+        available = own.premium_absorption20.reindex(formations).notna()
+        for missing, destination, reason in (
+            (active & ~available, gaps, "parent current feature unavailable"),
+            (active & available & ~counts.reindex(formations).ge(26), warmups,
+             "original parent threshold warmup; no new premium admission"),
+        ):
+            if missing.any():
+                destination.append({"reason": reason, "symbol": symbol,
+                                    "dates": formations[missing].strftime("%Y-%m-%d").tolist()})
+    return gaps, warmups
+
+
 def materialize_reconstruction(declaration, destination, *, workspace=None):
     """Prepare audited calculation inputs and the existing cohort execution views."""
     from quant_research_signal_runtime.trend_deployed import prepare_market
@@ -405,9 +425,12 @@ def materialize_reconstruction(declaration, destination, *, workspace=None):
     symbols = execution["symbols"]
     prepared = prepare_market(quotes, symbols)
     calendar = pd.DatetimeIndex(sorted(set().union(*(set(frame.index) for frame in prepared.frames.values()))))
-    calendar = calendar[(calendar >= "2020-01-02") & (calendar <= "2026-11-13")]
     anchor = int(calendar.get_loc(pd.Timestamp("2020-08-14")))
-    formations = calendar[(np.arange(len(calendar))-anchor) % 5 == 0][:-1]
+    window = execution["cohorts"]["continuous"]["window"]
+    phased = calendar[(np.arange(len(calendar))-anchor) % 5 == 0]
+    phased = phased[(phased >= window["start"]) & (phased <= window["end"])]
+    require(len(phased) > 1, "reconstruction window has insufficient formations")
+    formations = phased[:-1]
     parent_manifest = json.loads(verify_ref(declaration["parent_source_ref"], workspace).read_bytes())
     parent_calendar = pd.read_parquet(verify_ref(parent_manifest["tables"]["calendar"]["ref"], workspace))
     history = pd.DatetimeIndex(pd.to_datetime(parent_calendar.trade_date.astype(str), format="%Y%m%d"))
@@ -417,7 +440,7 @@ def materialize_reconstruction(declaration, destination, *, workspace=None):
         declaration["block_tail_ref"], feature_formations, workspace=workspace)
     states, state_receipt = generate_states(declaration["denominator_source_ref"], workspace=workspace)
     gaps = []
-    require(states.index.max() == pd.Timestamp("2026-11-13"), "acceleration source cutoff differs")
+    require(states.index.max() >= pd.Timestamp(window["end"]), "acceleration source cutoff insufficient")
     if not formations.isin(states.index).all():
         gaps.append({"reason": "acceleration formation sessions missing",
                      "dates": formations[~formations.isin(states.index)].strftime("%Y-%m-%d").tolist()})
@@ -429,14 +452,8 @@ def materialize_reconstruction(declaration, destination, *, workspace=None):
     component_quotes = pd.concat([frame.loc[:, source_columns].rename_axis("trade_date").reset_index().assign(ts_code=symbol)
                                   for symbol, frame in prepared.frames.items()], ignore_index=True)
     closes = component_quotes.pivot(index="trade_date", columns="ts_code", values="raw_close").reindex(index=formations, columns=symbols)
-    for symbol in parent_manifest["index_by_etf"]:
-        own = features.loc[features.ts_code.eq(symbol)].set_index("formation_date")
-        counts = own.premium_absorption20.rolling(52, min_periods=1).count().shift(1)
-        active = closes[symbol].notna()
-        missing = active & ~counts.reindex(formations).ge(26)
-        if missing.any():
-            gaps.append({"reason": "parent threshold/source lookback unavailable", "symbol": symbol,
-                         "dates": formations[missing].strftime("%Y-%m-%d").tolist()})
+    parent_gaps, warmups = parent_feature_readiness(features, closes, parent_manifest["index_by_etf"])
+    gaps.extend(parent_gaps)
     root.mkdir(parents=True)
     component_quotes.to_parquet(root/"component-quotes.parquet", index=False)
     features.to_parquet(root/"parent-features.parquet", index=False)
@@ -448,10 +465,12 @@ def materialize_reconstruction(declaration, destination, *, workspace=None):
         ("acceleration_states", "acceleration-states.parquet"), ("comparable_config", "comparable-config.json"))}
     manifest = {"schema": "trend_earnings_acceleration_reconstruction_v1",
         "identity": "I24-A03 causal executable reconstruction", "symbols": symbols,
-        "source_gaps": gaps, "lookbacks_passed": not gaps, "lookbacks_checked": True,
+        "source_gaps": gaps, "warmups": warmups, "lookbacks_passed": not gaps, "lookbacks_checked": True,
         "formations": formations.strftime("%Y-%m-%d").tolist(),
-        "phase_anchor": "2020-08-14", "phase_step": 5, "discarded_final_formation": "2026-11-10",
-        "original_domain_extension": "2020-01-02 through 2020-08-13 and after 2025-12-01; fixed original phase, same parameters",
+        "phase_anchor": "2020-08-14", "phase_step": 5, "discarded_final_formation": str(phased[-1].date()),
+        "original_domain_extension": {"requested_window": window,
+                                      "original_window": {"start": "2020-08-14", "end": "2025-12-01"},
+                                      "policy": "fixed original phase, same parameters"},
         "calculation_inputs": calculation_inputs, "source_declaration": declaration,
         "parent_receipt": parent_receipt, "state_source_ref": state_receipt["source_ref"],
         "winsor_policy": state_receipt["winsor_policy"],
@@ -460,7 +479,8 @@ def materialize_reconstruction(declaration, destination, *, workspace=None):
                         "parent event response calendar uses observed 159901.SZ dates",
                         "future next-open eligibility removed; same-day observed closes determine eligibility",
                         "winsor cross-section uses the lagged PIT four-index membership union; old end-window union retained only in the historical oracle",
-                        "2020 prefix and post-2025 source domain extended at fixed original phase"],
+                        "source domain extended at fixed original phase",
+                        "original threshold warmup disables new premium admission and retains the comparable Base"],
         "code_refs": {name: reference(path) for name, path in (("runtime", __file__), ("signals", signal.__file__))}}
     write_json(root/"reconstruction.json", manifest)
     inputs = {"source_ref": reference(root/"reconstruction.json"), "source_gaps": gaps, "cohorts": {}}
@@ -505,32 +525,3 @@ def provider_cohort_declarations(inputs_ref, definition, *, workspace=None):
     return result
 
 
-def adjudicate_parent_warmup(inputs_ref, decision_ref, destination, *, workspace=None):
-    """Correct source-readiness classification while preserving calculated inputs."""
-    workspace, root = Path(workspace or Path.cwd()), Path(destination)
-    require(not root.exists(), "warmup adjudication destination exists")
-    packet = json.loads(verify_ref(inputs_ref, workspace).read_bytes())
-    source = json.loads(verify_ref(packet["source_ref"], workspace).read_bytes())
-    decision = json.loads(verify_ref(decision_ref, workspace).read_bytes())
-    approved = {(entry["symbol"], date) for entry in decision["warmups"] for date in entry["dates"]}
-    for gap in source["source_gaps"]:
-        require(gap["reason"] == "parent threshold/source lookback unavailable"
-                and all((gap["symbol"], date) in approved for date in gap["dates"]),
-                "warmup decision cannot resolve another source gap")
-    source["prior_classification_ref"] = packet["source_ref"]
-    source["warmup_decision_ref"] = decision_ref
-    source["warmups"] = source["source_gaps"]
-    source["source_gaps"] = []
-    source["lookbacks_passed"] = True
-    source["readiness_code_ref"] = reference(__file__)
-    source["limitations"].append("the original NaN premium threshold disables new premium admission during inception warmup and retains the comparable Base rule")
-    root.mkdir(parents=True)
-    write_json(root/"reconstruction.json", source)
-    packet["source_ref"] = reference(root/"reconstruction.json")
-    packet["source_gaps"] = []
-    for cohort in packet["cohorts"].values():
-        cohort["source_status"] = "calculation_ready"
-        cohort["source_gaps"] = []
-        cohort["references"]["reconstruction"] = packet["source_ref"]
-    write_json(root/"cohort-inputs.json", packet)
-    return packet
