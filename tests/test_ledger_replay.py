@@ -1,6 +1,7 @@
 """Read ownership and full-chain integrity, independent of the backing store."""
 from copy import deepcopy
 import json
+import weakref
 import pytest
 from quant_research.continuity.ledger import ResearchLedger, _diff, reuse_verified_ledger_reads
 from quant_research.core.experiment import canonical_hash, EvidenceError
@@ -149,3 +150,214 @@ def test_scope_rejects_fingerprint_body_disagreement():
             return [(n,d,hashlib.sha256(b.encode('utf-8')).hexdigest()) for n,b,d in rows[:-1]]
     with reuse_verified_ledger_reads(), pytest.raises(EvidenceError,match='fingerprint differs'):
         SignedLedger(rows)._read(None)
+
+
+def seeded_ledger(tmp_path):
+    ledger = ResearchLedger(tmp_path/'owned-state.sqlite')
+    state = {'mode': 'broad_search', 'notifications': [],
+             'history': [{'values': list(range(32))} for _ in range(512)]}
+    event = {'sequence': 1, 'previous': None, 'changes': _diff(None, state)}
+    with ledger._transaction() as con:
+        ledger._insert(con, 1, json.dumps(event), canonical_hash(event))
+    return ledger, state
+
+
+def test_change_releases_original_before_receipt_copy_and_preserves_ownership(tmp_path, monkeypatch):
+    ledger, expected = seeded_ledger(tmp_path)
+    references, peaks, action_states = [], [], []
+
+    class OwnedState(dict):
+        def __init__(self, value=()):
+            super().__init__(value)
+            references.append(weakref.ref(self))
+            peaks.append(sum(ref() is not None for ref in references))
+
+        def __deepcopy__(self, memo):
+            result = OwnedState()
+            memo[id(self)] = result
+            result.update(deepcopy(dict(self), memo))
+            return result
+
+    read, save = ledger._read, ledger._save
+
+    def owned_read(con):
+        state, head, sequence = read(con)
+        return OwnedState(state), head, sequence
+
+    def owned_save(con, state, *args, **kwargs):
+        assert sum(ref() is not None for ref in references) == 1
+        assert kwargs['changes'] == _diff(expected, state)
+        return save(con, state, *args, **kwargs)
+
+    def change(state):
+        action_states.append(state)
+        state['history'][0]['values'].append(99)
+        return state['history'][0]
+
+    monkeypatch.setattr(ledger, '_read', owned_read)
+    monkeypatch.setattr(ledger, '_save', owned_save)
+    receipt = ledger._change('fixture_change', {'source': 'fixture'}, change)
+    # The normal write has at most the action state plus either its before image
+    # or its independently owned receipt, across the complete lifecycle.
+    assert max(peaks) == 2
+    assert receipt['state'] is not action_states[0]
+    assert receipt['result'] is action_states[0]['history'][0]
+    receipt['state']['history'][0]['values'].append('receipt mutation')
+    receipt['result']['values'].append('result mutation')
+    restored = ledger.status()
+    assert restored['sequence'] == receipt['sequence'] == 2
+    assert restored['sha256'] == receipt['sha256']
+    assert restored['state']['history'][0]['values'] == [*range(32), 99]
+    assert 'result mutation' not in receipt['state']['history'][0]['values']
+    assert 'receipt mutation' not in receipt['result']['values']
+
+
+def test_change_budget_pause_restores_original_state_and_commits_chain(tmp_path):
+    from quant_research.continuity.contracts import BudgetExhausted
+    ledger, expected = seeded_ledger(tmp_path)
+
+    def over_budget(state):
+        state['history'][0]['values'].append('uncommitted mutation')
+        state['notifications'].append({'unexpected': True})
+        raise BudgetExhausted('continuity', 'fixture budget exhausted')
+
+    with pytest.raises(BudgetExhausted, match='fixture budget exhausted'):
+        ledger._change('budget_fixture', {}, over_budget)
+    restored = ledger.status()
+    assert restored['sequence'] == 2
+    assert restored['state']['history'] == expected['history']
+    assert restored['state']['mode'] == 'paused'
+    assert len(restored['state']['notifications']) == 1
+    assert restored['state']['notifications'][0]['mode'] == 'paused'
+    assert 'review the exhausted budget' in restored['state']['resume_condition']
+    with ledger._transaction() as con:
+        rows = list(ledger._rows(con))
+    event = json.loads(rows[-1][1])
+    assert event['previous'] == rows[0][2]
+    assert canonical_hash(event) == rows[-1][2]
+    assert event['operation'] == 'budget_fixture'
+
+
+@pytest.mark.parametrize('failure_stage', ['action', 'save'])
+def test_change_exception_rolls_back_mutation_and_event_insert(tmp_path, monkeypatch, failure_stage):
+    ledger, _ = seeded_ledger(tmp_path)
+    before = ledger.status()
+    insert = ledger._insert
+
+    def failed_insert(*args):
+        insert(*args)
+        raise RuntimeError('fixture insert rollback')
+
+    def change(state):
+        state['history'][0]['values'].append('uncommitted mutation')
+        if failure_stage == 'action':
+            raise RuntimeError('fixture action rollback')
+
+    if failure_stage == 'save':
+        monkeypatch.setattr(ledger, '_insert', failed_insert)
+    with pytest.raises(RuntimeError, match='fixture .* rollback'):
+        ledger._change('failed_fixture', {}, change)
+    assert ledger.status() == before
+
+
+def test_mysql_save_forwards_precomputed_changes_with_owned_receipt(tmp_path):
+    from types import SimpleNamespace
+    from quant_research.continuity.central_ledger import MySQLResearchLedger
+    ledger = MySQLResearchLedger('equity_market_neutral', workspace=tmp_path,
+                                store=SimpleNamespace(prefix='qr_fixture_'))
+    inserted = []
+    ledger._insert = lambda con, sequence, body, digest: inserted.append((sequence, body, digest))
+    state = {'counter': 2, 'nested': {'value': [1]}}
+    changes = [{'path': ['counter'], 'value': 2}]
+    receipt = ledger._save(None, state, 'fixture', {}, 'prior', 4, changes=changes)
+    sequence, body, digest = inserted[0]
+    event = json.loads(body)
+    assert sequence == event['sequence'] == 5
+    assert event['changes'] == changes and event['previous'] == 'prior'
+    assert canonical_hash(event) == digest == receipt['sha256']
+    receipt['state']['nested']['value'].append(9)
+    assert state['nested']['value'] == [1]
+
+
+def tracked_status_reads(monkeypatch, ledger):
+    references = []
+    status = ledger.status
+
+    class OwnedState(dict):
+        pass
+
+    def owned_status():
+        response = status()
+        response['state'] = OwnedState(response['state'])
+        references.append(weakref.ref(response['state']))
+        return response
+
+    monkeypatch.setattr(ledger, 'status', owned_status)
+    return references
+
+
+def test_campaign_releases_read_states_before_pool_accounts(tmp_path, monkeypatch):
+    from quant_research.continuity import provider_binding
+    from test_campaign_delivery import campaign_case, run
+    ledger, adapter, root = campaign_case(tmp_path, monkeypatch)
+    references = tracked_status_reads(monkeypatch, ledger)
+    campaign_accounts = provider_binding.campaign_accounts
+    observed = []
+
+    def released_accounts(*args, **kwargs):
+        assert references and all(ref() is None for ref in references)
+        observed.append(True)
+        return campaign_accounts(*args, **kwargs)
+
+    monkeypatch.setattr(provider_binding, 'campaign_accounts', released_accounts)
+    assert run(ledger, adapter, root)[0]['status'] == 'completed'
+    assert observed == [True]
+
+
+def test_role_batch_releases_states_before_settlement_and_dispatch(tmp_path, monkeypatch):
+    from quant_research.continuity import cohort_batch
+    from quant_research_signal_runtime import role_batch
+    from test_signal_role_batch import role_case
+    ledger, plan_ref, _, _ = role_case(tmp_path, monkeypatch)
+    references = tracked_status_reads(monkeypatch, ledger)
+    settle, dispatch = cohort_batch.settle, cohort_batch.dispatch
+    observed = []
+
+    def released_settle(*args, **kwargs):
+        assert references and all(ref() is None for ref in references)
+        observed.append('settle')
+        return settle(*args, **kwargs)
+
+    def released_dispatch(*args, **kwargs):
+        assert references and all(ref() is None for ref in references)
+        observed.append('dispatch')
+        return dispatch(*args, **kwargs)
+
+    monkeypatch.setattr(cohort_batch, 'settle', released_settle)
+    monkeypatch.setattr(cohort_batch, 'dispatch', released_dispatch)
+    assert role_batch.run(ledger, plan_ref=plan_ref)['status'] == 'completed'
+    assert observed == ['settle', 'dispatch']
+
+
+def test_role_batch_rejects_mandate_changed_during_settlement(tmp_path, monkeypatch):
+    from quant_research.continuity import cohort_batch
+    from quant_research.continuity.session import reference
+    from quant_research_signal_runtime import role_batch
+    from test_signal_role_batch import role_case
+    ledger, plan_ref, _, _ = role_case(tmp_path, monkeypatch)
+    settle = cohort_batch.settle
+    dispatched = []
+
+    def revise_during_settlement(*args, **kwargs):
+        result = settle(*args, **kwargs)
+        mandate = deepcopy(ledger.mandate(ledger.status()['state']))
+        mandate['objective'] += ' Changed during settlement.'
+        ledger.revise({'mandate': mandate, 'reason': 'Fixture concurrent mandate revision',
+                       'authorization_ref': reference(tmp_path/'prices.csv')})
+        return result
+
+    monkeypatch.setattr(cohort_batch, 'settle', revise_during_settlement)
+    monkeypatch.setattr(cohort_batch, 'dispatch', lambda *a, **k: dispatched.append(True))
+    with pytest.raises(EvidenceError, match='mandate changed during settlement'):
+        role_batch.run(ledger, plan_ref=plan_ref)
+    assert dispatched == []

@@ -150,9 +150,10 @@ class ResearchLedger:
                                          separators=(',', ':')), previous, seq)
         return state, previous, seq
 
-    def _save(self, con, state, operation, payload, previous, seq, before=None):
+    def _save(self, con, state, operation, payload, previous, seq, before=None, *, changes=None):
         event = {'sequence': seq+1, 'at': utcnow().isoformat(), 'operation': operation,
-                 'payload': payload, 'changes': _diff(before,state), 'previous': previous}
+                 'payload': payload, 'changes': _diff(before,state) if changes is None else changes,
+                 'previous': previous}
         digest = canonical_hash(event)
         self._insert(con, seq+1, json.dumps(event, ensure_ascii=False, allow_nan=False), digest)
         return {'sequence': seq+1, 'sha256': digest, 'state': deepcopy(state)}
@@ -196,7 +197,10 @@ class ResearchLedger:
                 state['resume_condition'] = 'review the exhausted budget; do not reset trial or exposure history'
                 state['notifications'].append({'mode':'paused','reason':str(exc),'at':utcnow().isoformat()})
                 result = None
-            receipt = self._save(con, state, operation, payload, prev, seq, before=original)
+            changes = _diff(original, state)
+            # Release the full before image before copying the independent receipt.
+            del original
+            receipt = self._save(con, state, operation, payload, prev, seq, changes=changes)
             receipt['result'] = result
         if exhausted: raise exhausted
         return receipt

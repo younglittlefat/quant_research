@@ -324,6 +324,8 @@ def run(ledger, *, plan_ref, item_ids=None, dry_run=False):
             'batch task scope changed')
     research_evidence_contract(manifest['items'], windows, mandate, scope=body.get('scope', 'research'))
     binding = Binding(ledger, plan, manifest, mandate, body)
+    # Settlement and dispatch make their own authoritative reads.
+    del state
     matrix = workflow.comparisons(body, windows, selected)
     if body.get('scope') == 'historical_supplement':
         # Selection limits this batch's work, never the task's full coverage denominator.
@@ -334,6 +336,8 @@ def run(ledger, *, plan_ref, item_ids=None, dry_run=False):
         return {'run_id': body['run_id'], 'status': 'completed', 'dispatched_cohorts': 0,
                 'registered_cohorts': registered}
     require(body['status'] == 'active', 'closed task has incomplete batch')
+    state = ledger.status()['state']
+    require(ledger.mandate(state) == mandate, 'role batch mandate changed during settlement')
     ledger._preflight(state)
     if mandate.get('purpose') == 'research':
         # ProviderCampaign has no native adapter.context. Bind its task/history
@@ -346,6 +350,7 @@ def run(ledger, *, plan_ref, item_ids=None, dry_run=False):
                     body.get('scope') == 'historical_supplement' else
                     card.get('classification') not in ('duplicate', 'unknown'),
                     'batch classification differs from its research task scope')
+    del state
     base = read_json(verify_ref(plan['provider_ref'], ledger.workspace))
     require(mandate['benchmarks'][mandate['target']] == base, 'batch differs from admitted true Base')
     binding.verify()

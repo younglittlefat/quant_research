@@ -40,7 +40,7 @@ class MySQLResearchLedger(ResearchLedger):
         require((mandate['purpose']=='engineering_fixture') == bool(self.fixture_id), 'fixture and real streams must be separate')
         return super().create(mandate)
 
-    def _save(self, con, state, operation, payload, previous, seq, before=None):
+    def _save(self, con, state, operation, payload, previous, seq, before=None, *, changes=None):
         # Persist referenced bytes before the transaction publishes their identities.
         seen = set()
         def visit(value):
@@ -58,7 +58,7 @@ class MySQLResearchLedger(ResearchLedger):
             elif isinstance(value,list):
                 for child in value: visit(child)
         visit(state)
-        return super()._save(con,state,operation,payload,previous,seq,before)
+        return super()._save(con,state,operation,payload,previous,seq,before,changes=changes)
 
     def direction(self, payload):
         # Failure to query old history stops a real direction before it is registered.

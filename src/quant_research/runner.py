@@ -586,6 +586,7 @@ def run_campaign(adapter, root, **options):
             parent_root = Path(root)
             require_native_pool_account_storage(
                 parent_root, parent_root/'_accounts', options.get('account_cache'))
+        del state, mandate
 
     error = None
     validated = set()
@@ -902,6 +903,8 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
             from .continuity.session import load_session
             pool_state = _ledger.status()['state']
             task, _, _ = load_session(_ledger, state=pool_state, materialize_accounts=False)
+            pool_mandate = _ledger.mandate(pool_state)
+            del pool_state
             native_work = {role: {'adapter': adapter, 'targets': target_sets[target_key][0],
                 'details': target_sets[target_key][1], 'identity': native_inventory[role]['identity']}
                 for role,target_key,*_ in jobs}
@@ -910,8 +913,9 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
                     native_work[role] = native_work[base_equivalences[role]['native_role']]
                 else:
                     native_work[role] = {**base_work[role]['prepared'], 'identity': row['identity']}
-            pooled = campaign_accounts(task, _ledger.mandate(pool_state), _ledger.workspace,
+            pooled = campaign_accounts(task, pool_mandate, _ledger.workspace,
                 delivery_spec['comparison_id'], native_work, cache, item_dir, account_cache=account_cache)
+            del pool_mandate
         precomputed = {}
         if account_workers is not None and not (pooled is not None and getattr(account_workers, 'automatic', False)):
             if pooled is not None:

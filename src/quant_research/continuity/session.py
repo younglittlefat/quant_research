@@ -858,7 +858,7 @@ def register_campaign_comparison(ledger, *, plan_ref, workload_ref, account_root
     return spec
 
 
-def link_campaign_repair(ledger, *, old_plan_ref, new_plan_ref, failure_ref, reason):
+def link_campaign_repair(ledger, *, old_plan_ref, new_plan_ref, failure_ref, reason, original_batch_ref=None):
     """Link a failed, wholly unexecuted campaign to its unchanged replacement."""
     from .campaign_delivery import unexecuted_campaign_files, validate_repair
     from ..adapters.storage import RunStore
@@ -870,6 +870,8 @@ def link_campaign_repair(ledger, *, old_plan_ref, new_plan_ref, failure_ref, rea
     if old:
         require(old['new_plan_ref'] == new_plan_ref and old['failure_ref'] == failure_ref and old['reason'] == reason,
                 'campaign repair already has a different successor or evidence')
+        require(read_json(verify_ref(old['unexecuted_ref'], ledger.workspace)).get('original_batch_ref') ==
+                original_batch_ref, 'campaign repair changed its original batch')
         validate_repair(old, body, state, ledger.workspace)
         return old
     edges = {r['old_plan_ref']['sha256']: r['new_plan_ref']['sha256'] for r in links}
@@ -880,7 +882,10 @@ def link_campaign_repair(ledger, *, old_plan_ref, new_plan_ref, failure_ref, rea
         if cursor not in edges: break
         cursor = edges[cursor]
     root = Path(old_plan_ref['path']).resolve().parent.parent
-    proof = {'schema': 1, 'root': str(root), 'files': unexecuted_campaign_files(root)}
+    proof = {'schema': 1, 'root': str(root), 'files': unexecuted_campaign_files(
+        root, original_batch_ref=original_batch_ref, workspace=ledger.workspace)}
+    if original_batch_ref is not None:
+        proof['original_batch_ref'] = original_batch_ref
     proof_path = path.parent/'campaign-repairs'/(canonical_hash(proof)+'.json')
     RunStore(proof_path.parent).freeze(proof_path.name, proof)
     row = {'old_plan_ref': old_plan_ref, 'new_plan_ref': new_plan_ref, 'failure_ref': failure_ref,

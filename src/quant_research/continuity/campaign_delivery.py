@@ -196,10 +196,41 @@ def final_result(spec, workspace, *, result=None):
     return {**result['accounts'], **result['base_accounts']}
 
 
-def unexecuted_campaign_files(root):
+def unexecuted_campaign_files(root, *, original_batch_ref=None, workspace=None):
     """Inspect an existing native run before freezing its zero-execution proof."""
     root = Path(root).resolve()
     require(root.is_dir(), 'campaign repair needs the original run directory or its frozen proof')
+    planned = None
+    if original_batch_ref is not None:
+        batch = read_json(verify_ref(original_batch_ref, workspace))
+        require(batch.get('schema') == 'signal_role_batch_v1', 'planned workload repair needs its public batch')
+        declaration = read_json(verify_ref(batch['input_ref'], workspace))
+        require(all(batch[key] == declaration[key] for key in ('output_root', 'account_cache')),
+                'planned workload repair changed its declared output or cache')
+        manifest = read_json(verify_ref(batch['manifest_ref'], workspace))
+        plan = read_json(root/manifest['lane']/'plan.json')
+        require(len(plan['experiments']) == 1, 'planned workload repair needs one campaign item')
+        item = plan['experiments'][0]['item_id']
+        window = {'start': plan['delivery_contract']['sessions'][0],
+                  'end': plan['delivery_contract']['sessions'][-1]}
+        cohorts = [name for name, value in manifest['windows'].items() if value == window]
+        require(item in manifest['items'] and len(cohorts) == 1 and
+                root == (Path(batch['output_root'])/item/cohorts[0]).resolve() and
+                plan['delivery_contract']['base_provider'] ==
+                    read_json(verify_ref(batch['provider_ref'], workspace)),
+                'planned workload repair differs from its frozen batch route')
+        planned = root/plan['lane']/'items'/item/'workload.json'
+        workload = read_json(planned)
+        require(workload['plan_id'] == canonical_hash(plan) and workload['item_id'] == item,
+                'planned workload belongs to another campaign')
+        inventory = {**workload['native_accounts'], **workload['base_accounts']}
+        require(inventory and all(row['account_id'] == canonical_hash(row['identity'])
+                                  for row in inventory.values()), 'planned account identity changed')
+        # The batch, frozen before this attempt, binds the real shared cache.
+        # A caller cannot prove zero execution by pointing at an unrelated empty directory.
+        for account_root in (root/'_accounts', Path(batch['account_cache'])):
+            require(all(not (account_root/'accounts'/row['account_id']).exists()
+                        for row in inventory.values()), 'campaign repair cannot discard a planned account')
     files = {}
     for path in sorted(root.rglob('*')):
         require(path.resolve().is_relative_to(root), 'campaign repair evidence escapes original run')
@@ -209,11 +240,45 @@ def unexecuted_campaign_files(root):
             continue
         if path == root/'artifact_bundle.json': continue
         name = path.relative_to(root).as_posix()
-        require(path.name not in ('workload.json', 'result.json', 'results.json') and
+        require((path.name not in ('workload.json', 'result.json', 'results.json') or path == planned) and
                 '_accounts' not in path.relative_to(root).parts,
                 'campaign repair cannot discard workloads or accounts', path=name)
         files[name] = {'path': str(path.resolve()), 'sha256': file_hash(path)}
     return files
+
+
+def _same_planned_accounts(old_ref, new_ref, old, new, proof, workspace):
+    """A runtime repair after planning must retain every physical account identity."""
+    require(len(old['experiments']) == len(new['experiments']) == 1,
+            'planned workload repair needs one unchanged item')
+    item = old['experiments'][0]['item_id']
+    paths = [Path(ref['path']).parent/'items'/item/'workload.json' for ref in (old_ref, new_ref)]
+    old_name = old['lane']+'/items/'+item+'/workload.json'
+    old_workload_ref = proof['files'].get(old_name)
+    require(old_workload_ref is not None and verify_ref(old_workload_ref, workspace).resolve() == paths[0].resolve(),
+            'planned workload repair lacks its original frozen inventory')
+    workloads = [read_json(path) for path in paths]
+    for plan, workload in zip((old, new), workloads):
+        require(workload['plan_id'] == canonical_hash(plan) and workload['item_id'] == item,
+                'planned workload belongs to another campaign')
+    for key in ('native_accounts', 'base_accounts', 'computation_files', 'comparisons',
+                'economic_mechanisms', 'role_count', 'unique_accounts'):
+        require(workloads[0].get(key) == workloads[1].get(key),
+                'planned workload repair changes physical accounts', field=key)
+    aliases = [workload['base_equivalences'] for workload in workloads]
+    require(aliases[0].keys() == aliases[1].keys(), 'planned workload repair changes Base aliases')
+    for key, before in aliases[0].items():
+        after = aliases[1][key]
+        require(before['native_role'] == after['native_role'] and
+                {k:v for k,v in before['prepared_identity'].items() if k != 'computation_files'} ==
+                {k:v for k,v in after['prepared_identity'].items() if k != 'computation_files'},
+                'planned workload repair changes Base conditions')
+    for key in ('evaluation_spec', 'source_identities', 'historical_supplement', 'admission'):
+        require(old.get(key) == new.get(key), 'planned workload repair changes financial terms', field=key)
+    require({k:v for k,v in old.get('evaluation_inputs', {}).items() if k not in ('providers', 'mandate_sha256')} ==
+            {k:v for k,v in new.get('evaluation_inputs', {}).items() if k not in ('providers', 'mandate_sha256')},
+            'planned workload repair changes evaluation conditions')
+    return [old_workload_ref, {'path': str(paths[1].resolve()), 'sha256': file_hash(paths[1])}]
 
 
 def unexecuted_item_files(plan_ref, body, item_ids):
@@ -374,16 +439,27 @@ def validate_repair(row, body, state, workspace):
         require(old_m.get(key) == new_m.get(key), 'campaign repair changes central economic terms', field=key)
     # Corrected input snapshots and frozen code paths may differ. The Base
     # function and economic configuration must retain their original meaning.
-    a = old['delivery_contract']['base_provider']; b = new['delivery_contract']['base_provider']
-    source_keys = {'snapshot_root', 'source_identity', 'source_identities'}
-    require(a['function'] == b['function'] and
-            {k:v for k,v in a['config'].items() if k not in source_keys} ==
-            {k:v for k,v in b['config'].items() if k not in source_keys},
-            'campaign repair changes Base economic configuration')
     proof = read_json(verify_ref(row['unexecuted_ref'], workspace))
     root = Path(proof['root'])
     require(proof.get('schema') == 1 and root == Path(old_ref['path']).resolve().parent.parent,
             'campaign repair proof belongs to another run')
+    original_batch_ref = proof.get('original_batch_ref')
+    a = old['delivery_contract']['base_provider']; b = new['delivery_contract']['base_provider']
+    if original_batch_ref is not None:
+        require(old_m.get('qualification') == new_m.get('qualification'),
+                'planned workload repair changes qualification provider')
+        batch = read_json(verify_ref(original_batch_ref, workspace))
+        require(batch['run_id'] == body['run_id'] and root.is_dir() and
+                a['function'] == b['function'] == 'prepare_base',
+                'planned workload repair needs the same task and original public run')
+        implementation_refs.extend([original_batch_ref, *_same_planned_accounts(
+            old_ref, new_ref, old, new, proof, workspace)])
+    else:
+        source_keys = {'snapshot_root', 'source_identity', 'source_identities'}
+        require(a['function'] == b['function'] and
+                {k:v for k,v in a['config'].items() if k not in source_keys} ==
+                {k:v for k,v in b['config'].items() if k not in source_keys},
+                'campaign repair changes Base economic configuration')
     expected_plan = old['lane']+'/plan.json'; expected_failure = old['lane']+'/delivery-summary.json'
     require(proof['files'].get(expected_plan) == old_ref and
             proof['files'].get(expected_failure) == row['failure_ref'],
@@ -391,8 +467,10 @@ def validate_repair(row, body, state, workspace):
     refs = [old_ref, new_ref, row['failure_ref'], row['unexecuted_ref']] + implementation_refs
     for name, ref in proof['files'].items():
         member = (root/name).resolve()
+        planned_workload = (original_batch_ref is not None and
+                            name == old['lane']+'/items/'+old['experiments'][0]['item_id']+'/workload.json')
         require(member.is_relative_to(root) and str(member) == ref['path'] and
-                Path(name).name not in ('workload.json', 'result.json', 'results.json') and
+                (Path(name).name not in ('workload.json', 'result.json', 'results.json') or planned_workload) and
                 '_accounts' not in Path(name).parts,
                 'campaign repair proof contains workload or account evidence')
         resolved = verify_ref(ref, workspace); refs.append(ref)
@@ -405,7 +483,8 @@ def validate_repair(row, body, state, workspace):
                         and event.get('phase') != 'account_result',
                         'campaign repair cannot discard account execution evidence')
     if root.exists():
-        require(unexecuted_campaign_files(root) == proof['files'], 'original campaign changed after repair evidence was frozen')
+        require(unexecuted_campaign_files(root, original_batch_ref=original_batch_ref, workspace=workspace) ==
+                proof['files'], 'original campaign changed after repair evidence was frozen')
     failure = read_json(verify_ref(row['failure_ref'], workspace))
     items = {item['item_id'] for item in old['experiments']}
     failed = failure.get('items', [])
