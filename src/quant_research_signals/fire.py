@@ -21,7 +21,17 @@ def fixed_sleeve_allocation(values, *, start, end, allocations):
     require(np.isfinite(weights).all() and (weights >= 0).all(), 'invalid FIRE Base weight')
     gross = base.groupby('formation_date', sort=True).target_weight.sum()
     require(gross.le(1.).all(), 'leveraged FIRE Base targets')
-    decisions = pd.DatetimeIndex(gross.index)
+    calendar = pd.DatetimeIndex(values['calendar'])
+    first = calendar.get_loc(pd.Timestamp(start))
+    require(first >= 2, 'fixed sleeves need the admitted T+1/T+2 entry margin')
+    dates = calendar[(calendar >= calendar[first-2]) & (calendar < pd.Timestamp(end))]
+    wide = base.pivot(index='formation_date', columns='ts_code', values='target_weight').fillna(0.)
+    # These are daily allocation decisions using the latest observed Base,
+    # not synthetic observations in the Base's source stream.
+    wide = wide.reindex(wide.index.union(dates)).sort_index().ffill().reindex(dates)
+    require(wide.notna().all().all(), 'fixed sleeves lack a known entry Base target')
+    base = wide.rename_axis(index='formation_date', columns='ts_code').stack().rename('target_weight').reset_index()
+    decisions = dates[dates >= calendar[first-1]]
     targets, receipts, implementations = {}, {}, {}
     for role, allocation in allocations.items():
         require(set(allocation) == {'base_weight', 'sleeves'}, 'unknown fixed-allocation fields')
@@ -35,7 +45,7 @@ def fixed_sleeve_allocation(values, *, start, end, allocations):
         frame.target_weight = frame.target_weight * fraction
         additions = pd.DataFrame([
             {'formation_date': day, 'ts_code': code, 'target_weight': weight}
-            for day in decisions for code, weight in sleeves.items() if weight > 0])
+            for day in dates for code, weight in sleeves.items() if weight > 0])
         if len(additions):
             frame = pd.concat([frame, additions], ignore_index=True)
         frame = frame.groupby(['formation_date', 'ts_code'], as_index=False, sort=True).target_weight.sum()

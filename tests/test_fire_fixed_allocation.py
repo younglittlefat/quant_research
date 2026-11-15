@@ -50,8 +50,10 @@ def test_cash_start_during_a_source_gap_retains_last_known_base_target():
     pd.testing.assert_frame_equal(result, values['base_targets'], check_exact=True)
     calculated = fixed_sleeve_allocation(values, start='2020-01-07', end='2020-01-08',
         allocations={'candidate': {'base_weight': .85, 'sleeves': {'511010.SH': .10, '518880.SH': .05}}})
-    assert calculated.targets['candidate'].formation_date.eq('2020-01-01').all()
-    assert calculated.targets['candidate'].target_weight.sum() == .7875
+    assert calculated.targets['candidate'].formation_date.unique().tolist() == list(pd.to_datetime(['2020-01-03', '2020-01-06', '2020-01-07']))
+    assert calculated.targets['candidate'].groupby('formation_date').target_weight.sum().eq(.7875).all()
+    assert calculated.role_implementation['candidate']['signal_start'] == '2020-01-06'
+    assert calculated.decisions.equals(pd.DatetimeIndex(['2020-01-06', '2020-01-07']))
 
 
 @pytest.mark.parametrize('allocation', [
