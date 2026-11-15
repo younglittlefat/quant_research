@@ -15,6 +15,16 @@ from quant_research_signal_runtime import emn_inputs, emn_provider
 DAY = pd.Timestamp('2024-03-25')
 
 
+def test_held_terminal_event_cannot_be_reported_as_zero_recovery():
+    from quant_research.core.experiment import EvidenceError
+    account = emn_provider.SignalEMN.__new__(emn_provider.SignalEMN)
+    account.terminal_dates = {'300114.SZ': pd.Timestamp('2025-02-17')}
+    positions = pd.DataFrame({'trade_date': [pd.Timestamp('2025-02-17')],
+        'ts_code': ['300114.SZ'], 'position_before': [100], 'position_after': [100]})
+    with pytest.raises(EvidenceError, match='terminal corporate event'):
+        account.audit({'positions': positions}, pd.DataFrame())
+
+
 def test_raw_price_panel_matches_original_observed_row_arithmetic_exactly():
     days = pd.bdate_range('2026-01-02', periods=100)
     daily = pd.DataFrame([{'ts_code': code, 'trade_date': day, 'close_price': 10.+i*.031,
@@ -275,11 +285,16 @@ def test_public_frozen_provider_prepares_all_roles_without_account_replay(tmp_pa
         'budget_basis': 'bounded synthetic fixture', 'stop_rule': 'source or target mismatch',
         'prepare_seconds': 60., 'task_seconds': 120., 'process_tree_rss_bytes': 1 << 30,
         'max_rows': 1000000, 'max_sessions': 20, 'max_definitions': 4}
-    providers = emn_provider.freeze({'fixture': {'window': window, 'view': view, 'specs': specs,
-        'snapshot_root': str(tmp_path/'snapshot')}}, scope=scope, destination=tmp_path/'frozen',
-        source_refs=[auth_ref], authorization_ref=auth_ref,
-        base_identity={'strategy_id': 'EMN_CAUSAL_SIZE_STRATIFIED_50', 'reference_refs': [auth_ref]},
-        workspace=Path.cwd())
+    specifications = {role: {key: value for key, value in emn_provider._body(spec).items()
+                             if key not in identity} for role, spec in specs.items()}
+    declaration = {'cohorts': {'fixture': {'window': window,
+        'view': {'references': references, 'formats': formats, 'limitations': ['synthetic engineering fixture']},
+        'specifications': specifications, 'snapshot_root': str(tmp_path/'snapshot')}},
+        'scope': scope, 'source_refs': [auth_ref], 'authorization_ref': auth_ref,
+        'base_identity': {'strategy_id': 'EMN_CAUSAL_SIZE_STRATIFIED_50', 'reference_refs': [auth_ref]}}
+    declaration = json.loads(json.dumps(declaration))
+    providers = emn_provider.freeze_declaration(declaration, destination=tmp_path/'frozen',
+                                              workspace=Path.cwd())['providers']
     request = {'workspace': str(Path.cwd()), 'lane': emn_provider.LANE, 'window': window,
         'execution': {'initial_cash': 1_000_000., 'slot_limit': 50, 'execution_units': 'a_share_board_v1',
             'cost_multiple': 1., 'stress_cost_multiple': 2., 'delay_sessions': 1, 'stress_delay_sessions': 2},
@@ -293,6 +308,7 @@ def test_public_frozen_provider_prepares_all_roles_without_account_replay(tmp_pa
         assert result['targets'].target_weight.eq(.02).all()
         assert result['adapter'].slot_limit == 50
         assert result['adapter'].execution_units == 'a_share_board_v1'
+        assert result['adapter'].market.delisted == {}
         assert result['sessions'].equals(sessions)
     roles = {'candidate': providers['fixture']['candidate'], 'research_base': providers['fixture']['base'],
              **{role: provider for role, provider in providers['fixture'].items() if role.startswith('control:')}}

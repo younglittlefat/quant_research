@@ -1,5 +1,5 @@
 """Declared EMN roles on the existing native stock cash account and public batch."""
-from dataclasses import asdict, replace
+from dataclasses import asdict
 import json
 import math
 from pathlib import Path
@@ -84,7 +84,7 @@ def freeze(cohorts, *, scope, destination, source_refs, authorization_ref, base_
         windows.add(key)
         for role, spec in specs.items():
             experiment = Experiment(**spec.definition)
-            require(experiment.lane == LANE and spec.capability == 'weights' and spec.roles == (role,),
+            require(experiment.lane == LANE and spec.capability == 'weights' and tuple(spec.roles) == (role,),
                     'EMN role differs from definition')
             require(spec.mechanism is report_revision.build and spec.preparation is report_revision.prepare
                     and spec.parameters == {'selection': SELECTIONS[role], 'role': role, 'top_n': 50}
@@ -158,8 +158,13 @@ class SignalEMN:
         self.clock = DecisionClock('23:59', '09:30', 'Asia/Shanghai')
         self.snapshot = context.snapshot('stocks')
         market = context.get('stock_market', lambda: load_stock_market(self.snapshot))
-        delisted = instruments.dropna(subset=['delist_date']).set_index('ts_code').delist_date.to_dict()
-        self.market = replace(market, delisted=delisted)
+        # A dated delisting/code change is not evidence of zero recovery.
+        # Missing held marks still fail in the native market. Even if quotes
+        # continue under a revised symbol, crossing the event needs admission.
+        fields = [name for name in ('delist_date', 'symbol_end_date') if name in instruments]
+        terminal = instruments.set_index('ts_code')[fields].min(axis=1).dropna()
+        self.terminal_dates = terminal.to_dict()
+        self.market = market
         self.sources = {'stocks': self.snapshot.identity}
         self.session = {'provider_sha256': file_hash(__file__), 'execution_units': self.execution_units,
                         'slot_limit': self.slot_limit}
@@ -177,6 +182,12 @@ class SignalEMN:
                 'execution_units': 'a_share_board_v1'}
 
     def audit(self, result, targets, cost=1.):
+        positions = result['positions']
+        terminal = positions.ts_code.map(self.terminal_dates)
+        crossing = terminal.notna() & positions.trade_date.ge(terminal) & (
+            positions.position_before.gt(0) | positions.position_after.gt(0))
+        require(not crossing.any(), 'EMN held terminal corporate event needs explicit execution admission',
+                codes=sorted(positions.loc[crossing, 'ts_code'].unique()))
         audit = audit_cash_account(result, initial_cash=self.initial_cash, execution_units=self.execution_units)
         audit['sources'] = cash_sources(result, self.market, cost_multiple=cost)
         return audit
