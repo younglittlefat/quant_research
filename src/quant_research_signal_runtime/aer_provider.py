@@ -295,6 +295,25 @@ def _native_calendar(config, workspace, start, end):
     return sessions[sessions >= start]
 
 
+def _cost_router_shadow(cohort, name):
+    """Bind this reconstruction's explicit shadow to its own native Base cohort."""
+    from quant_research_signals import aer_cost_router
+    if not any(spec.preparation is aer_cost_router.prepare for spec in cohort['specs'].values()):
+        return
+    contract = cohort['view'].values['shadow_contract']
+    require(cohort.get('native_base_ref') is not None
+            and contract.get('native_base_ref') == cohort['native_base_ref']
+            and contract.get('cohort') == name and contract.get('window') == cohort['window'],
+            'AER cost-router shadow differs from its native Base cohort')
+    base = cohort['view'].values['base'].copy()
+    base.formation_date = pd.to_datetime(base.formation_date)
+    base = base.set_index('formation_date').loc[cohort['window']['start']:cohort['window']['end']]
+    base = base.reindex(columns=cohort['base_config']['execution_codes'], fill_value=0.).rename_axis(None)
+    from quant_research.runner import frame_identity
+    require(contract.get('identity', {}).get('targets') == frame_identity(base),
+            'AER cost-router shadow targets differ from this cohort Base')
+
+
 def freeze(cohorts, *, scope, destination, source_refs, source_release=None, execution_admission_ref=None,
            workspace=None):
     """Freeze cohort -> {view, specs, base_config, window}, returning cohort -> role -> provider.
@@ -315,6 +334,7 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
         require(roles is None or set(specs) == roles, 'cohorts differ in AER roles', cohort=name)
         roles = set(specs)
         require({'base', 'returns', 'observed'} <= set(view.references), 'AER Base and risk inputs missing')
+        _cost_router_shadow(cohort, name)
         for role, spec in specs.items():
             require(len(spec.roles) == 1 and spec.definition['lane'] == LANE and spec.capability == 'weights',
                     'each AER role needs one declared weight arm', role=role)
@@ -488,7 +508,7 @@ def prepare(request):
     from quant_research.lanes import stocks, fsta
     from quant_research.adapters import market_inputs
     """Ordinary continuity provider entry, with every role on the true Base's account adapter."""
-    from quant_research_signals import aer, native, operators, pit, preparation, trend, equity, fire, sector, holdouts
+    from quant_research_signals import aer, aer_cost_router, native, operators, pit, preparation, trend, equity, fire, sector, holdouts
     started = time.perf_counter()
     config = request['config']
     packet = _read(config['packet_ref'], request['workspace'])
