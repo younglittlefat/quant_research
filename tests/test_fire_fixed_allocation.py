@@ -53,7 +53,7 @@ def test_cash_start_during_a_source_gap_retains_last_known_base_target():
     assert calculated.targets['candidate'].formation_date.unique().tolist() == list(pd.to_datetime(['2020-01-03', '2020-01-06', '2020-01-07']))
     assert calculated.targets['candidate'].groupby('formation_date').target_weight.sum().eq(.7875).all()
     assert calculated.role_implementation['candidate']['signal_start'] == '2020-01-06'
-    assert calculated.decisions.equals(pd.DatetimeIndex(['2020-01-06', '2020-01-07']))
+    assert calculated.decisions.equals(pd.DatetimeIndex(['2020-01-03', '2020-01-06', '2020-01-07']))
 
 
 @pytest.mark.parametrize('allocation', [

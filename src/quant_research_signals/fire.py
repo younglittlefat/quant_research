@@ -31,7 +31,7 @@ def fixed_sleeve_allocation(values, *, start, end, allocations):
     wide = wide.reindex(wide.index.union(dates)).sort_index().ffill().reindex(dates)
     require(wide.notna().all().all(), 'fixed sleeves lack a known entry Base target')
     base = wide.rename_axis(index='formation_date', columns='ts_code').stack().rename('target_weight').reset_index()
-    decisions = dates[dates >= calendar[first-1]]
+    decisions = dates
     targets, receipts, implementations = {}, {}, {}
     for role, allocation in allocations.items():
         require(set(allocation) == {'base_weight', 'sleeves'}, 'unknown fixed-allocation fields')
@@ -53,7 +53,7 @@ def fixed_sleeve_allocation(values, *, start, end, allocations):
         receipt['economic_policy'] = 'deployed_daily_carry'
         targets[role], receipts[role] = frame, receipt
         required = [code for code, weight in sleeves.items() if weight > 0]
-        implementations[role] = {'version': 2, 'signal_start': str(decisions[0].date()),
+        implementations[role] = {'version': 2, 'signal_start': str(calendar[first-1].date()),
             'required_instruments': required, 'participation': {code: 'holding' for code in required}}
     return Calculation(targets, decisions, receipts, {},
         {'policy': 'look_through_base_plus_fixed_sleeves', 'allocations': allocations,
