@@ -484,6 +484,7 @@ def test_one_provider_serves_every_frozen_cohort_by_its_window(admitted):
         request = {**admitted['request'], 'window': window}
         new = trend_provider.prepare({**request, 'config': providers[name]['candidate']['config']})
         assert new['adapter'].cohort == name and str(new['sessions'][0].date()) == window['start']
+        assert new['adapter'].account_window == window
         assert pd.DatetimeIndex(new['details']['decisions'])[0] == new['sessions'][0], 'each cohort forms from its own start'
         old = bridge().assemble({**request, 'config': {'admission_ref': gate, 'account_code_ref': admitted['tools_engine'],
                                                        'mode': 'weights'}},

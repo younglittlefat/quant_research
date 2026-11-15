@@ -383,6 +383,7 @@ class SignalTrend:
         require(len(self.sessions) <= packet['scope']['max_sessions'], 'session budget exceeded')
         require(scope['window'] == {'start': str(self.sessions[0].date()), 'end': str(self.sessions[-1].date())},
                 'this provider requires the complete empty-start admitted window; no account slicing')
+        self.account_window = dict(scope['window'])
         self.session = {'calendar': pd.DataFrame({'trade_date': self.sessions}),
             'quotes': self.sources['quotes'], 'events': self.sources['events'],
             'initial_positions': {}, 'initial_cash': self.initial_cash}
