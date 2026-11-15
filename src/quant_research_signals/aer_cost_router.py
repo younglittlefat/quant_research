@@ -96,7 +96,7 @@ def prepare(values, *, execution_codes, window, cohort):
     """Align retained market history and a frozen normal-cost shadow account."""
     result = aer_panels(values, execution_codes=execution_codes, window=window)
     base = result['base']
-    require(set(ROUTING_CODES) <= set(base.columns), 'cost-router execution carriers missing')
+    require({'510300.SH', '511010.SH'} <= set(base.columns), 'cost-router execution carriers missing')
     contract = values['shadow_contract']
     require(contract.get('schema') == 'aer_cost_router_shadow_v1'
             and contract.get('cohort') == cohort and contract.get('window') == window
@@ -147,3 +147,17 @@ def cost_admitted(values):
 def unfiltered_parent(values):
     """Same independent Base and lifecycle, with the D01 admission gate removed."""
     return _result(values, 'desired_weight')
+
+
+def fixed_sleeve_reference(values):
+    """Ex-ante 75% true Base, 12.5% equity ETF and 12.5% Treasury ETF."""
+    base = values['base']
+    target = base * .75
+    target['510300.SH'] += .125
+    target['511010.SH'] += .125
+    receipt = pd.DataFrame({'formation_date': base.index, 'fixed_overlay_weight': .25})
+    return Calculation({'information': target}, base.index, {'information': receipt},
+                       {'version': 2, 'signal_start': str(base.index[0].date()),
+                        'required_instruments': [], 'participation': {}},
+                       {'identity': 'fixed_75_native_base_12_5_equity_12_5_treasury',
+                        'execution': 'next trading session; no state or realized-risk matching'})

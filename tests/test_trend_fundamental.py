@@ -11,6 +11,20 @@ from quant_research_signal_runtime.trend_fundamental import denominator_matrices
 from quant_research.core.experiment import EvidenceError
 
 
+def test_cash_reference_keeps_full_account_calendar_and_original_phase():
+    dates = pd.bdate_range('2020-01-02', periods=9)
+    formations = dates[[4, 8]]
+    parent = pd.DataFrame([[.5, .5], [.25, .75]], index=formations, columns=['a', 'b'])
+    result = signal.cash_reference({'sessions': dates, 'formations': formations,
+                                   'targets': {'direct_parent': parent}, 'source_identity': 'fixture'})
+    assert result.targets['cash'].index.equals(dates)
+    assert result.targets['cash'].eq(0.).all().all()
+    assert result.decisions.equals(formations)
+    assert result.implementation['signal_start'] == str(formations[0].date())
+    assert result.implementation['required_instruments'] == []
+    assert parent.iloc[0].sum() == 1.
+
+
 def test_growth_observes_previous_session_and_float32():
     dates = pd.bdate_range("2018-01-01", periods=150)
     earnings = pd.DataFrame({"a": np.exp(np.arange(150)/100.)}, index=dates, dtype=np.float32)

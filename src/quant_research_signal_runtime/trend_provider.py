@@ -104,9 +104,12 @@ def _validated(specs, view):
                         for key in ('quotes', 'events', 'calendar', 'event_proofs')),
                     'historical confirmation execution lineage differs')
         if spec.preparation is trend_fundamental.inputs:
-            require(spec.mechanism is trend_fundamental.allocation and
+            allocation_role = spec.mechanism is trend_fundamental.allocation and (
                     spec.parameters.get('arm') in ('original', 'sign', 'identity', 'type', 'lag20', 'direct_parent') and
-                    tuple(spec.roles) == (spec.parameters['arm'],), 'fundamental mechanism/role differs')
+                    tuple(spec.roles) == (spec.parameters['arm'],))
+            cash_role = (spec.mechanism is trend_fundamental.cash_reference and not spec.parameters
+                         and tuple(spec.roles) == ('cash',))
+            require(allocation_role or cash_role, 'fundamental mechanism/role differs')
             require({'quant_research_signals.trend_fundamental', 'quant_research_signals.trend_comparable',
                      'quant_research_signals.trend_components'} <= set(spec.code_files),
                     'fundamental calculation source identity missing')

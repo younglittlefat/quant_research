@@ -40,6 +40,30 @@ def inputs():
     return values, parameters
 
 
+def test_score_only_asset_need_not_be_in_execution_universe():
+    values, parameters = inputs()
+    # 511880 informs the score but the router only buys 510300 or 511010.
+    for key in ('base', 'returns', 'observed'):
+        values[key] = values[key].drop(columns='511880.SH')
+    parameters['execution_codes'].remove('511880.SH')
+    prepared = signal.prepare(values, **parameters)
+    result = signal.cost_admitted(prepared)
+    assert result.targets['information'].columns.tolist() == parameters['execution_codes']
+    assert '511880.SH' in values['router_close'].columns
+    assert np.isfinite(result.targets['information'].to_numpy()).all()
+
+
+def test_fixed_reference_removes_lifecycle_and_preserves_base_exposure():
+    values, parameters = inputs()
+    prepared = signal.prepare(values, **parameters)
+    actual = signal.fixed_sleeve_reference(prepared).targets['information']
+    expected = prepared['base'] * .75
+    expected[['510300.SH', '511010.SH']] += .125
+    pd.testing.assert_frame_equal(actual, expected, check_exact=True)
+    prepared['router_states'] = prepared['router_states'] * 0
+    pd.testing.assert_frame_equal(signal.fixed_sleeve_reference(prepared).targets['information'], actual)
+
+
 def test_cost_gate_uses_raw_desired_decrease_and_fixed_five_bps():
     dates = pd.bdate_range('2024-01-01', periods=80)
     states = pd.DataFrame({'equity_return': 0., 'lifecycle_z252': 0., 'd04_action': True,

@@ -247,3 +247,17 @@ def allocation(values, *, arm):
                        {"identity": values["source_identity"],
                         "original_domain_extension": values["original_domain_extension"]},
                        {arm: {"decision_mode": "declared_target_policy"}})
+
+
+def cash_reference(values):
+    """Uninvested capital on the same observed sessions and formation clock."""
+    from quant_research_signals.model import Calculation
+    sessions, formations = values["sessions"], values["formations"]
+    target = pd.DataFrame(0., index=sessions, columns=values["targets"]["direct_parent"].columns)
+    receipt = pd.DataFrame({"formation_date": formations, "decision_mode": "declared_target_policy",
+                            "source_identity": values["source_identity"], "arm": "cash"})
+    return Calculation({"cash": target}, formations, {"cash": receipt},
+                       {"version": 2, "signal_start": str(formations[0].date()),
+                        "required_instruments": [], "participation": {}},
+                       {"identity": values["source_identity"], "cash_interest": 0.},
+                       {"cash": {"decision_mode": "declared_target_policy"}})

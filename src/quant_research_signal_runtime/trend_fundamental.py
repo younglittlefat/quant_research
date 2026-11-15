@@ -520,6 +520,9 @@ def provider_cohort_declarations(inputs_ref, definition, *, workspace=None):
                 "clock": {"timezone": "Asia/Shanghai", "information_cutoff": "formation close, denominators and membership strict previous session",
                           "execution": "next raw open; original lane normal/cost/delay"},
                 "limitations": manifest["limitations"]}
+        declarations['control:cash'] = {**declarations['candidate'],
+            'mechanism': 'quant_research_signals.trend_fundamental.cash_reference',
+            'parameters': {}, 'roles': ['cash']}
         result[name] = {"view": {"references": refs, "formats": formats, "limitations": manifest["limitations"]},
                         "specifications": declarations, "base_accounts": {}}
     return result

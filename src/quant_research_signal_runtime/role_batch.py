@@ -22,7 +22,7 @@ from quant_research_signal_runtime.provider import reference
 
 SCHEMA = 'signal_role_batch_v1'
 MODULES = ('quant_research_signal_runtime.trend_provider', 'quant_research_signal_runtime.aer_provider',
-           'quant_research_signal_runtime.fire_provider')
+           'quant_research_signal_runtime.fire_provider', 'quant_research_signal_runtime.emn_provider')
 
 
 def validate(config):

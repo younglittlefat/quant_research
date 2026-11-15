@@ -333,7 +333,12 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
                 'AER roles need a candidate and no reserved Base name', cohort=name)
         require(roles is None or set(specs) == roles, 'cohorts differ in AER roles', cohort=name)
         roles = set(specs)
-        require({'base', 'returns', 'observed'} <= set(view.references), 'AER Base and risk inputs missing')
+        # Risk/covariance panels belong to the mechanisms that consume them.
+        # A shadow-driven router uses its retained market history instead.
+        from quant_research_signals import aer_cost_router
+        required_inputs = ({'base'} if all(spec.preparation is aer_cost_router.prepare
+                                          for spec in specs.values()) else {'base', 'returns', 'observed'})
+        require(required_inputs <= set(view.references), 'AER Base and risk inputs missing')
         _cost_router_shadow(cohort, name)
         for role, spec in specs.items():
             require(len(spec.roles) == 1 and spec.definition['lane'] == LANE and spec.capability == 'weights',

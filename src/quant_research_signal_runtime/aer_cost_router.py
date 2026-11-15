@@ -209,3 +209,60 @@ def input_references(source_ref, shadow_ref, *, workspace=None):
     formats = {key: {'format': 'json' if key in ('shadow_contract', 'router_source') else 'parquet'}
                for key in references}
     return {'references': references, 'formats': formats, 'limitations': source['limitations']}
+
+
+def materialize_shadows(declaration_ref, request_ref, destination, *, workspace=None):
+    """Prepare independent normal Base shadows using the public account engine.
+
+    This is input preparation, not a candidate campaign. Saved accounts are
+    re-audited on resume; frozen shadow contracts and source bytes are verified.
+    """
+    from copy import deepcopy
+    from quant_research.continuity.contracts import runtime_identity
+    from quant_research.continuity.execution import prepare
+    from quant_research.runner import account_identity, execute_account
+    workspace, root = Path(workspace or Path.cwd()), Path(destination)
+    declaration = json.loads(verify_ref(declaration_ref, workspace).read_bytes())
+    template = json.loads(verify_ref(request_ref, workspace).read_bytes())
+    require(template['lane'] == aer_provider.LANE and template['execution']['initial_cash'] == 50000.
+            and template['execution'].get('initial_positions', {}) == {}
+            and template['mandate']['purpose'] == 'engineering_fixture',
+            'shadow preparation needs an explicit independent Base input scope')
+    root.mkdir(parents=True, exist_ok=True)
+    binding = {'declaration_ref': declaration_ref, 'request_ref': request_ref}
+    if (root/'binding.json').exists():
+        require(json.loads((root/'binding.json').read_bytes()) == binding, 'shadow resume inputs changed')
+        frozen = json.loads((root/'providers.json').read_bytes())
+    else:
+        frozen = aer_provider.freeze_declaration(declaration, workspace=workspace, destination=root/'provider')
+        write_json(root/'providers.json', frozen)
+        write_json(root/'binding.json', binding)
+    store, completed = RunStore(root/'accounts'), {}
+    for name, row in declaration['cohorts'].items():
+        provider = frozen['providers'][name]['base']
+        packet = json.loads(verify_ref(provider['config']['packet_ref'], workspace).read_bytes())
+        config = packet['cohorts'][name]['base_config']
+        request = {**deepcopy(template), 'window': row['window'], 'runtime': runtime_identity(),
+                   'experiment': row['specifications']['candidate']['definition']}
+        prepared = prepare(provider, request, workspace, role='base')
+        identity = account_identity(prepared['adapter'], prepared['targets'], prepared['details'],
+                                    cost=1., delay=1, withdrawal=False)
+        account_id = canonical_hash(identity)
+        _, account = execute_account(prepared['adapter'], store, store, account_id, identity,
+                                     prepared['targets'], prepared['details'], cost=1., delay=1, withdrawal=False)
+        target = root/name
+        if (target/'shadow.json').exists():
+            shadow = json.loads((target/'shadow.json').read_bytes())
+            require(shadow['identity'] == identity and shadow['cohort'] == name
+                    and shadow['window'] == row['window'], 'saved shadow identity changed')
+            for key in ('shadow_ref', 'account_manifest_ref', 'daily_equity_ref', 'native_base_ref'):
+                verify_ref(shadow[key], workspace)
+            shadow_ref = reference(target/'shadow.json')
+        else:
+            shadow_ref = freeze_shadow(store.root, account_id, identity=identity, cohort=name,
+                window=row['window'], base_config=config, prepared_base=prepared,
+                destination=target, workspace=workspace)
+        completed[name] = {'shadow_ref': shadow_ref, 'account': account}
+        write_json(root/'result.json', {'status': 'complete' if len(completed) == len(declaration['cohorts'])
+                   else 'running', 'cohorts': completed, 'binding': binding, 'source_ref': reference(__file__)})
+    return reference(root/'result.json')
