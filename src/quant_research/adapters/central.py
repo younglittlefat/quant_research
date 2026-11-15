@@ -442,8 +442,12 @@ class CentralStore:
             yield c
 
     def stream_rows(self, c, key):
-        c.execute(f'SELECT seq,body,sha256 FROM {self.prefix}event WHERE stream_key=%s ORDER BY seq',(key,))
-        return c.fetchall()
+        from pymysql.cursors import SSCursor
+        # Keep the existing connection, transaction and stream lock. Buffering
+        # every historical JSON body duplicates the entire reconstructed state.
+        with c.connection.cursor(SSCursor) as rows:
+            rows.execute(f'SELECT seq,body,sha256 FROM {self.prefix}event WHERE stream_key=%s ORDER BY seq',(key,))
+            yield from rows
 
     def stream_row_signatures(self, c, key):
         """Read every current body fingerprint in the existing stream transaction.

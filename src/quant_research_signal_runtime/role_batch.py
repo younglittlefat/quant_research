@@ -305,6 +305,7 @@ def run(ledger, *, plan_ref, item_ids=None, dry_run=False):
     from .observation import Guard, observe_process
     from quant_research.continuity import cohort_batch, session
     from quant_research.runner import AccountWorkers, run_campaign
+    from quant_research.continuity.ledger import reuse_verified_ledger_reads
     from quant_research.adapters import placement
     placed = placement.apply()
     plan = read_json(verify_ref(plan_ref, ledger.workspace))
@@ -375,7 +376,9 @@ def run(ledger, *, plan_ref, item_ids=None, dry_run=False):
         rule = manifest['items'][item]['evaluation_spec']['gate']
         if rule.get('level') == 'pooled':
             receipts.update(cohort_batch.pooled_receipts([key for key in matrix if key[0] == item], binding, rule))
-    with session.session_scope(ledger):
+    # Every read still verifies all current event-body fingerprints in its own
+    # transaction. Reuse only the decoded projection across this serial batch.
+    with reuse_verified_ledger_reads(), session.session_scope(ledger):
         measured = cohort_batch.dispatch(pending, matrix, binding,
             processes=manifest['scope']['concurrency'],
             observe=lambda: observe_process(output=Path(plan['output_root'])/'observations'/(uuid.uuid4().hex+'.json')),

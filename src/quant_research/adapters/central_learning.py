@@ -31,7 +31,7 @@ class CentralLearningJournal(LearningJournal):
     def events(self):
         if self.cursor is None:
             with self.store.connection() as con, con.cursor() as c:
-                rows = self.store.stream_rows(c,self.key)
+                rows = list(self.store.stream_rows(c,self.key))
         else: rows = self.store.stream_rows(self.cursor,self.key)
         result = []
         for seq,body,digest in rows:

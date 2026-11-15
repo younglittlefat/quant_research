@@ -63,10 +63,10 @@ def test_scoped_reads_fetch_again_and_return_independent_state(monkeypatch):
     rows, expected = chain(); ledger = RowsLedger(rows)
     fetches = []; hashes = []
     import quant_research.continuity.ledger as module
-    original_hash = module.canonical_hash
+    original_hash = module._event_hash
     original_rows = ledger._rows
     monkeypatch.setattr(ledger, '_rows', lambda con: (fetches.append(con), original_rows(con))[1])
-    monkeypatch.setattr(module, 'canonical_hash', lambda event: (hashes.append(event['sequence']), original_hash(event))[1])
+    monkeypatch.setattr(module, '_event_hash', lambda event: (hashes.append(event['sequence']), original_hash(event))[1])
     with reuse_verified_ledger_reads():
         first, _, _ = ledger._read('first transaction')
         first['nested']['rows'][0]['value'].append('external mutation')
@@ -150,6 +150,91 @@ def test_scope_rejects_fingerprint_body_disagreement():
             return [(n,d,hashlib.sha256(b.encode('utf-8')).hexdigest()) for n,b,d in rows[:-1]]
     with reuse_verified_ledger_reads(), pytest.raises(EvidenceError,match='fingerprint differs'):
         SignedLedger(rows)._read(None)
+
+
+def test_chunked_ledger_encoding_preserves_original_json_bytes_and_hash():
+    from quant_research.continuity.ledger import _event_hash, _json_chunks
+    value = {'unicode': ['历史', '🧮', '\\', '\n', '\u0000'],
+             'numbers': [2**90, 1.0, -0.0, 1e-30, 1e30, 0.1],
+             'history': [{'z': list(range(1500)), 'a': '保留'} for _ in range(40)],
+             'types': [True, False, None, {}, []]}
+    for ordered in (False, True):
+        expected = json.dumps(value, sort_keys=ordered, ensure_ascii=False,
+                              allow_nan=False, separators=(',', ':')).encode('utf8')
+        actual = b''.join(chunk.encode('utf8') for chunk in _json_chunks(value, sort_keys=ordered))
+        assert actual == expected
+    assert _event_hash(value) == canonical_hash(value)
+    for invalid in (float('nan'), float('inf'), -float('inf')):
+        with pytest.raises(ValueError):
+            _event_hash({'value': invalid})
+
+
+def test_fingerprinted_cold_read_streams_raw_rows_and_closes_on_corruption():
+    import hashlib
+    rows, expected = chain()
+    references, closed, peaks = [], [], []
+
+    class Body(str):
+        pass
+
+    class StreamingLedger(RowsLedger):
+        def _row_signatures(self, con):
+            return [(n, d, hashlib.sha256(b.encode('utf8')).hexdigest()) for n, b, d in self.rows]
+
+        def _rows(self, con):
+            try:
+                for n, raw, digest in self.rows:
+                    body = Body(raw)
+                    references.append(weakref.ref(body))
+                    peaks.append(sum(ref() is not None for ref in references))
+                    yield n, body, digest
+                    del body
+            finally:
+                closed.append(True)
+
+    ledger = StreamingLedger(rows)
+    with reuse_verified_ledger_reads():
+        assert ledger._read(None)[0] == expected
+        assert max(peaks) <= 2 and closed == [True]
+        assert ledger._read(None)[0] == expected
+        assert closed == [True]  # Fresh signatures matched; no raw-body fetch.
+        n, body, digest = rows[0]
+        rows[0] = (n, body+'invalid', digest)
+        with pytest.raises(json.JSONDecodeError):
+            ledger._read(None)
+        assert closed == [True, True]
+
+
+def test_mysql_event_rows_share_locked_connection_and_release_stream_cursor(tmp_path):
+    from types import SimpleNamespace
+    from pymysql.cursors import SSCursor
+    from quant_research.adapters.central import CentralStore
+    events, _ = chain()
+    calls = []
+
+    class StreamingCursor:
+        def __enter__(self):
+            calls.append('enter'); return self
+        def __exit__(self, *args):
+            calls.append('closed')
+        def execute(self, sql, parameters):
+            calls.append((sql, parameters))
+        def __iter__(self):
+            return iter(events)
+
+    def cursor(kind):
+        assert kind is SSCursor
+        calls.append('same_connection')
+        return StreamingCursor()
+
+    locked_cursor = SimpleNamespace(connection=SimpleNamespace(cursor=cursor))
+    store = CentralStore(prefix='qr_fixture_', archive_root=tmp_path/'archive')
+    result = store.stream_rows(locked_cursor, 'fixture:bounded')
+    assert next(result) == events[0]
+    assert calls[0] == 'same_connection' and calls[1] == 'enter'
+    assert calls[2][1] == ('fixture:bounded',)
+    result.close()
+    assert calls[-1] == 'closed'
 
 
 def seeded_ledger(tmp_path):

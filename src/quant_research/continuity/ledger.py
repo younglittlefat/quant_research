@@ -27,6 +27,20 @@ from .workflow import validate_historical_validation, validate_legacy_capital_va
 _verified_read_scope = ContextVar('verified_ledger_read_scope', default=None)
 
 
+def _json_chunks(value, *, sort_keys=False):
+    # The C encoder returns pieces. Joining them first widens the whole
+    # historical JSON string to its largest Unicode character before UTF-8 encoding.
+    return json.JSONEncoder(sort_keys=sort_keys, ensure_ascii=False, allow_nan=False,
+                            separators=(',', ':')).iterencode(value, _one_shot=True)
+
+
+def _event_hash(event):
+    digest = hashlib.sha256()
+    for chunk in _json_chunks(event, sort_keys=True):
+        digest.update(chunk.encode('utf-8'))
+    return digest.hexdigest()
+
+
 @contextmanager
 def reuse_verified_ledger_reads():
     """Reuse one decoded chain only after reading every identical raw row again.
@@ -128,26 +142,32 @@ class ResearchLedger:
                 return json.loads(cached[1]), cached[2], cached[3]
         rows = self._rows(con)
         if scope is not None:
-            rows = tuple(tuple(row) for row in rows)
-            key = key if key is not None else ('fresh_raw_rows', rows)
+            if signatures is None:
+                rows = tuple(tuple(row) for row in rows)
+                key = ('fresh_raw_rows', rows)
             cached = scope[0]
             if cached is not None and key == cached[0]:
                 return json.loads(cached[1]), cached[2], cached[3]
             # Release an obsolete projection before rebuilding or raising.
             scope[0] = None
+            del cached
         previous = None; state = None; seq = 0
-        for seq, body, digest in rows:
-            event = json.loads(body)
-            require(canonical_hash(event) == digest and event['previous'] == previous, 'ledger chain changed', sequence=seq)
-            require(event['sequence'] == seq, 'ledger sequence changed')
-            previous, state = digest, _apply(state, event['changes'])
+        actual = []
+        try:
+            for seq, body, digest in rows:
+                if signatures is not None:
+                    actual.append((seq, digest, hashlib.sha256(body.encode('utf-8')).hexdigest()))
+                event = json.loads(body)
+                require(_event_hash(event) == digest and event['previous'] == previous, 'ledger chain changed', sequence=seq)
+                require(event['sequence'] == seq, 'ledger sequence changed')
+                previous, state = digest, _apply(state, event['changes'])
+        finally:
+            if hasattr(rows, 'close'):
+                rows.close()
         if scope is not None:
             if signatures is not None:
-                actual = tuple((number, digest, hashlib.sha256(body.encode('utf-8')).hexdigest())
-                               for number, body, digest in rows)
-                require(actual == signatures, 'ledger row fingerprint differs from fetched body')
-            scope[0] = (key, json.dumps(state, ensure_ascii=False, allow_nan=False,
-                                         separators=(',', ':')), previous, seq)
+                require(tuple(actual) == signatures, 'ledger row fingerprint differs from fetched body')
+            scope[0] = (key, b''.join(chunk.encode('utf-8') for chunk in _json_chunks(state)), previous, seq)
         return state, previous, seq
 
     def _save(self, con, state, operation, payload, previous, seq, before=None, *, changes=None):
