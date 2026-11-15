@@ -584,8 +584,11 @@ def prepare(request):
         bundle = adapter.build_signal_once(spec, view)
         targets, details = adapter.legacy_output(bundle, spec.roles[0])
         targets = targets.reindex(account.sessions)
-        from quant_research_signals import trend
-        formation_sessions = account.sessions if spec.preparation is trend.confirmation_inputs else account.sessions[:-1]
+        from quant_research_signals import trend, trend_fundamental
+        # Fixed-phase signals retain a final-session formation. The execution
+        # engine, rather than the signal calendar, excludes its out-of-window fill.
+        fixed_phase = spec.preparation in (trend.confirmation_inputs, trend_fundamental.inputs)
+        formation_sessions = account.sessions if fixed_phase else account.sessions[:-1]
         require(set(details['decisions']) <= set(formation_sessions), 'formation dates leave evaluation window')
         require(details.get('decision_mode') == 'declared_target_policy', 'trend weights must be a declared target policy')
         identity = bundle.identity
