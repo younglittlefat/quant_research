@@ -220,8 +220,7 @@ class SignalEMN:
         require(set(roles) >= {'candidate', 'control:eps_removed', 'control:reverse'}
                 and ('base' in roles or 'research_base' in roles), 'EMN comparison roles missing')
         return [(role+':'+name, role, cost, delay, False)
-                for role in roles for name, (cost, delay) in VARIANTS.items()
-                if role != 'control:reverse' or name == 'normal']
+                for role in roles for name, (cost, delay) in VARIANTS.items()]
 
 
 def prepare(request):

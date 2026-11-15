@@ -316,5 +316,6 @@ def test_public_frozen_provider_prepares_all_roles_without_account_replay(tmp_pa
         'gate': {'rule': TARGET_DIFFERENCE_GATE, 'pair': ['candidate', 'control:eps_removed'],
                  'minimum': 0, 'above': 1e-8, 'level': 'per_cohort', 'on_shortfall': 'stop'}}
     campaign = ProviderCampaign(roles, request, Path.cwd(), evaluation_spec=evaluation, trial_kind='replay')
-    assert len(campaign.account_jobs) == 10
-    assert [job[0] for job in campaign.account_jobs if job[1] == 'control:reverse'] == ['control:reverse:normal']
+    assert len(campaign.account_jobs) == 12
+    assert [job[0] for job in campaign.account_jobs if job[1] == 'control:reverse'] == [
+        'control:reverse:normal', 'control:reverse:cost', 'control:reverse:delay']

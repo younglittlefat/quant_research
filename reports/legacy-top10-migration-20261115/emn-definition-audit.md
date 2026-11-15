@@ -52,7 +52,7 @@ NAS `research/legacy-top10-migration-20261115/emn/causal-reconstruction-authoriz
 
 纯机制已置于 `quant_research_signals/report_revision.py`，输入归一化、显式代码元数据映射与有界窄读取置于 `quant_research_signal_runtime/emn_inputs.py`，新 provider 与现金账户薄适配置于 `emn_provider.py`。纯模块不含IO、数据库、旧工程或调度依赖。账户复用 src cash_account、TargetPolicy、audit_cash_account、cash_sources，按原合同50槽及A股板块手数执行。公共 role_batch 模块清单由 Root 接入。
 
-四个角色为candidate、base、control:eps_removed、control:reverse。EPS去机制控制保留候选同有限分数资格子集，仅按`-0.2*z(ret60)`选股，明确保留报告覆盖限制。反向控制在同池取分数最低50名。候选、主参考、EPS去机制控制均声明普通、双成本、T+2，反向控制沿原通用EMN清单仅普通，合计每cohort十个账户意图。
+四个角色为candidate、base、control:eps_removed、control:reverse。EPS去机制控制保留候选同有限分数资格子集，仅按`-0.2*z(ret60)`选股，明确保留报告覆盖限制。反向控制在同池取分数最低50名。初版沿旧通用EMN清单仅给反向控制普通情景，共十个账户意图。Root接入统一 `benchmark_trial_v1` 后，在收益前为反向控制也增加同样的双成本和T+2，所有角色完整三情景，共每cohort十二个、八周期96个账户。该补充只增加相同固定目标的执行压力结果，不改旧普通反向结果的定义，不放宽评价函数，也不扩展候选数。
 
 `tests/test_report_revision.py` 的13项验证覆盖自然日边界、所有报告行均值、原groupby数值oracle、未来追加不影响过去、历史名称/退市时点、市值并列、50分层不依赖EPS/动量、缺分数无指令、尾段不可执行标志、重复报告拒绝、板块手数透传和有原件的代码元数据恢复。公共验证通过实际 frozen provider 依赖加载、`continuity.execution.prepare`和`ProviderCampaign`准备四角色，读取合成stock快照，确认十个账户意图。只在合成stub验证replay参数，没有执行真实账户或写中央状态。最新工程回执为 `pytest-final.xml`。
 
