@@ -19,6 +19,16 @@ LIMITATIONS = (
 )
 
 
+def _require_requested_fields(body, fields):
+    # Tushare can return code=0 after silently dropping unknown field names.
+    # An empty result still needs its requested schema to prove an empty query.
+    requested = {name.strip() for name in fields.split(',') if name.strip()}
+    returned = (body.get('data') or {}).get('fields')
+    available = set(returned) if isinstance(returned, list) else set()
+    require(requested <= available, 'official source reply omitted requested fields',
+            missing_fields=sorted(requested-available))
+
+
 def capture_official(api, params, fields, *, token_path, destination, timeout=25, max_bytes=32 << 20):
     """Capture one bounded Tushare reply without persisting request credentials."""
     require(api in ('report_rc', 'stock_basic', 'namechange', 'daily', 'daily_basic', 'adj_factor',
@@ -32,7 +42,8 @@ def capture_official(api, params, fields, *, token_path, destination, timeout=25
         require(receipt['request'] == request_identity, 'captured source request differs')
         require(receipt.get('response_code') == 0 and receipt.get('response_ref'),
                 'earlier source attempt failed; preserve it and use a new explicit attempt path')
-        verify_ref(receipt['response_ref'], Path.cwd())
+        captured = verify_ref(receipt['response_ref'], Path.cwd())
+        _require_requested_fields(json.loads(captured.read_bytes()), fields)
         return receipt
     require(not path.exists(), 'source response exists without its capture receipt')
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -50,6 +61,8 @@ def capture_official(api, params, fields, *, token_path, destination, timeout=25
                                    'bytes': len(data)}
         receipt['response_code'] = body.get('code')
         receipt['rows'] = len((body.get('data') or {}).get('items') or [])
+        if receipt['response_code'] == 0:
+            _require_requested_fields(body, fields)
     except Exception as exc:
         receipt['error_type'] = type(exc).__name__
         receipt_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2)+'\n', encoding='utf8')
@@ -62,6 +75,7 @@ def capture_official(api, params, fields, *, token_path, destination, timeout=25
 def official_frame(receipt, *, workspace):
     body = json.loads(verify_ref(receipt['response_ref'], workspace).read_bytes())
     require(body.get('code') == 0 and isinstance(body.get('data'), dict), 'invalid official source reply')
+    _require_requested_fields(body, receipt.get('request', receipt).get('fields', ''))
     data = body['data']
     return pd.DataFrame(data['items'] or [], columns=data['fields'])
 
