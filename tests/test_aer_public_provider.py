@@ -261,3 +261,86 @@ def test_independent_prepare_cannot_relabel_a_frozen_candidate(tmp_path, role):
         'config': {'packet_ref': aer_provider.reference(path), 'cohort': 'fixture', 'role': role}}
     with pytest.raises(EvidenceError, match='frozen candidate definition'):
         aer_provider.prepare(request)
+
+
+def supplemental_case(tmp_path):
+    evidence = tmp_path/'old-control-no-ready.json'
+    evidence.write_text('{"status":"no_source_ready_signal"}', encoding='utf8')
+    required = ['candidate', 'control:matched', 'control:core']
+    roles = {'early': required, 'later': [*required, 'control:old']}
+    scope = {'mandatory': required, 'supplemental': ['control:old'], 'absent': {
+        'early': {'control:old': {'reason': 'Original risk history is not ready.',
+                                 'evidence_ref': aer_provider.reference(evidence)}}}}
+    return roles, scope
+
+
+def test_supplemental_absence_is_explicit_and_legacy_role_rule_is_unchanged(tmp_path):
+    roles, scope = supplemental_case(tmp_path)
+    assert aer_provider._cohort_role_scope(roles, scope, tmp_path) == scope
+    with pytest.raises(EvidenceError, match='cohorts differ'):
+        aer_provider._cohort_role_scope(roles, None, tmp_path)
+    assert aer_provider._cohort_role_scope({'a': roles['later'], 'b': roles['later']}, None, tmp_path) is None
+    result = aer_provider._cohort_role_scope(roles, scope, tmp_path)
+    result['mandatory'].append('changed-copy')
+    assert 'changed-copy' not in scope['mandatory']
+
+
+@pytest.mark.parametrize('case', ['missing_core', 'unknown_role', 'false_absence', 'missing_absence',
+    'empty_reason', 'missing_ref', 'unknown_cohort', 'overlap', 'duplicate'])
+def test_supplemental_scope_rejects_unexplained_or_required_role_losses(tmp_path, case):
+    roles, scope = supplemental_case(tmp_path)
+    # Detach the fixture's shared mandatory list before changing actual roles.
+    roles = deepcopy(roles)
+    if case == 'missing_core': roles['early'].remove('control:core')
+    elif case == 'unknown_role': roles['early'].append('control:undeclared')
+    elif case == 'false_absence': roles['early'].append('control:old')
+    elif case == 'missing_absence': scope['absent'] = {}
+    elif case == 'empty_reason': scope['absent']['early']['control:old']['reason'] = ' '
+    elif case == 'missing_ref': del scope['absent']['early']['control:old']['evidence_ref']
+    elif case == 'unknown_cohort': scope['absent']['unknown'] = scope['absent']['early']
+    elif case == 'overlap': scope['supplemental'].append('control:core')
+    elif case == 'duplicate': scope['mandatory'].append('candidate')
+    with pytest.raises(EvidenceError):
+        aer_provider._cohort_role_scope(roles, scope, tmp_path)
+
+
+def test_supplemental_absence_evidence_is_verified_before_freeze(tmp_path, monkeypatch):
+    roles, scope = supplemental_case(tmp_path)
+    config = {'role_scope': scope, 'cohorts': {name: {'specifications': dict.fromkeys(names)}
+                                             for name, names in roles.items()}}
+    Path(scope['absent']['early']['control:old']['evidence_ref']['path']).write_text('changed')
+    with pytest.raises(EvidenceError):
+        aer_provider.freeze_declaration(config, workspace=tmp_path, destination=tmp_path/'provider')
+    assert not (tmp_path/'provider').exists()
+
+
+def test_supplemental_scope_survives_public_declaration_and_primary_control_is_required(tmp_path, monkeypatch):
+    from quant_research_signal_runtime import declarations, role_batch
+    roles, scope = supplemental_case(tmp_path)
+    definition = {'item_id': 'AER-scope-fixture', 'lane': aer_provider.LANE}
+    cohorts = {name: {'specifications': {r: {'definition': definition} for r in names}}
+               for name, names in roles.items()}
+    config = {'cohorts': cohorts, 'scope': {}, 'source_refs': [], 'role_scope': scope}
+    monkeypatch.setattr(declarations, 'signal_cohorts', lambda c, workspace: c['cohorts'])
+    def freeze(values, **kwargs):
+        assert kwargs['role_scope'] == scope
+        return {name: dict.fromkeys([*row['specifications'], 'base'], 'fixture-binding')
+                for name, row in values.items()}
+    monkeypatch.setattr(aer_provider, 'freeze', freeze)
+    result = aer_provider.freeze_declaration(config, workspace=tmp_path, destination=tmp_path/'provider')
+    assert result['role_scope'] == scope
+    assert 'control:old' not in result['providers']['early']
+    assert 'control:old' in result['providers']['later']
+    evaluation = {'schema': 'campaign_evaluation_spec_v1', 'evaluator': 'aer_descriptive_v1',
+        'gate': {'rule': 'aer_event_activity_v1', 'base': 'deployed', 'control': 'control:matched',
+                 'criteria': {'activity_definition': 'event_blocks_v2', 'minimum_interventions': 12,
+                              'minimum_weight_gap': .01},
+                 'group_contract': None}}
+    declaration = {'schema': role_batch.SCHEMA, 'output_root': 'output', 'account_cache': 'cache',
+        'items': {definition['item_id']: {'definition': definition, 'provider_module': aer_provider.__name__,
+            'provider_input': config, 'evaluation_spec': evaluation, 'feasibility_ref': {'fixture': True}}}}
+    role_batch.validate(declaration)
+    scope['mandatory'].remove('control:matched')
+    scope['supplemental'].append('control:matched')
+    with pytest.raises(EvidenceError, match='primary activity control'):
+        role_batch.validate(declaration)

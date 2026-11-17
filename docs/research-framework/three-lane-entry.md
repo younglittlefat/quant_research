@@ -32,6 +32,12 @@
 
 ## 周期、角色和资格
 
+AER 默认要求所有 cohort 具有相同信号角色。只有附加历史对照存在有证据的来源缺口时，可在 `provider_input` 显式声明 `role_scope={mandatory:[...], supplemental:[...], absent:{cohort:{role:{reason,evidence_ref}}}}`。`mandatory` 必须包含 candidate、原活动门的主要控制及研究要求的其他必要控制；真实 Base 仍由公共入口逐 cohort 强制保留，不放入这两张列表。声明不改变候选、完整周期或原资格分母。
+
+每个缺失附加角色须有非空原因及可核SHA的原证据，不能把必要控制移入 supplemental 来绕过比较。未声明的角色、未知 cohort、漏报缺失或为实际存在角色虚报缺失都会拒绝。公开 provider 根据各 cohort 的实际角色生成绑定，将范围和缺失证据写入冻结 packet；公共 roles manifest 保留同一声明，复盘必须列出缺失附加对照及其影响。没有该声明时保持原相同角色规则。
+
+这项表达能力不豁免必要资产参与、源就绪、整手资本或真实成交检查，也不把未执行的附加对照记作完成账户；改变条件未触发的处理口径仍需原研究定义的明确裁决。
+
 ### 原生生成真实 Base（2026-11-13 开发）
 
 本次实现和验收进度见[原生 Base 报告](../../reports/three-lane-native-base-20261113/README.md)。下表说明入口，不表示全部来源和最新账户已经准入。候选仍按上面的 SignalSpec/角色声明；不要复制这些 Base 生成器到轮次脚本。
