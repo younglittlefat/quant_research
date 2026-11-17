@@ -21,3 +21,5 @@ python -B -m pytest tests/test_aer_independent_core.py tests/test_signal_no_tool
 NAS `aer/prestudy/candidate-drafts.json` 含五份经现Experiment构造器校验的完整定义草案、主控制/机会成本入口、participation、组合同及历史/来源引用；它不是正式注册计划或来源通过标记。effective_events、实际cap后资本、public prepare和账户均明确未执行，不能拿1665来源行数当事件数。
 
 Root后续需完成：完整真实Base流、最终active-union/source与首正目标资本检查、全部实际角色公开prepare、真实代表全表、最终源码提交/冻结、完整八周期和原情景串行比较及每候选即时复盘。原fixed/TEN附加参考继续复用原具名函数和完整44风险/Base预热；新模块不复制旧定义。若真实风险压仓使核心低于一手、条件不触发或风格组无实际切换，保留实现失败和资格缺口，不删必要腿凑候选。
+
+Root集成：真实Base1665日已完成，其中1456日续算3544.724秒、CPU3419.156秒，前209日验证417.427秒另列。五政策经公共adapter合成检查目标、回执及事件exact（2.978秒）。纯prepare将同一eligible面板同时投影到旧控制的panels键，供原`bond_bad_gold_response(role='fixed'/'ten')`读取；没有复制或改变其完整44列协方差、来源条件和Base回退。此次投影后29项测试全通过，17.48秒。真实目标/资本及金融账户仍待运行。

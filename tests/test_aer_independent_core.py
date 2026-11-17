@@ -214,6 +214,7 @@ def test_prepare_preserves_precohort_risk_history_and_source_axes():
     prepared = core.prepare(serialized, execution_codes=list(values['base'].columns), window=window)
     assert prepared['returns'].index.equals(values['returns'].index)
     assert prepared['eligible'].index.equals(values['eligible'].index)
+    assert_frame_equal(prepared['panels']['eligible'], prepared['eligible'], check_exact=True)
     assert prepared['base'].index.equals(values['base'].index[:21])
     result = core.trend_participation(prepared)
     assert result.receipts['information'].iloc[0].risk_ready

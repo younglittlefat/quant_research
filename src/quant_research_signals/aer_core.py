@@ -32,6 +32,9 @@ def prepare(values, *, execution_codes, window):
     eligible = values['eligible'].copy()
     eligible.trade_date = pd.to_datetime(eligible.trade_date)
     result['eligible'] = eligible.set_index('trade_date').reindex(columns=execution_codes)
+    # Existing source-gated fixed/TEN controls consume this same admitted
+    # eligibility panel through their original nested input contract.
+    result['panels'] = {'eligible': result['eligible']}
     return result
 
 
