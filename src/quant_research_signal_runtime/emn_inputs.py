@@ -32,7 +32,8 @@ def _require_requested_fields(body, fields):
 def capture_official(api, params, fields, *, token_path, destination, timeout=25, max_bytes=32 << 20):
     """Capture one bounded Tushare reply without persisting request credentials."""
     require(api in ('report_rc', 'stock_basic', 'namechange', 'daily', 'daily_basic', 'adj_factor',
-                    'stk_limit', 'suspend_d', 'dividend'), 'unsupported EMN source endpoint')
+                    'stk_limit', 'suspend_d', 'dividend', 'trade_cal', 'fund_daily', 'fund_adj',
+                    'etf_limit', 'fund_div', 'index_daily'), 'unsupported official source endpoint')
     require(0 < timeout <= 25 and max_bytes > 0, 'invalid EMN source request bound')
     path = Path(destination)
     receipt_path = path.with_suffix('.receipt.json')
@@ -68,7 +69,7 @@ def capture_official(api, params, fields, *, token_path, destination, timeout=25
         receipt_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2)+'\n', encoding='utf8')
         raise
     receipt_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2)+'\n', encoding='utf8')
-    require(receipt['response_code'] == 0, 'official EMN source RPC failed', api=api)
+    require(receipt['response_code'] == 0, 'official source RPC failed', api=api)
     return receipt
 
 
