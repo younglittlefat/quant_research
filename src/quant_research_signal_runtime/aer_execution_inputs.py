@@ -149,7 +149,13 @@ def extend_snapshot(snapshot_root, receipts_ref, calendar_ref, event_review_ref,
         require(file_hash(target) == entry['sha256'], 'AER source transport changed bytes')
     manifest = json.loads((old.root/'manifest.json').read_bytes())
     for name, frame in outputs.items():
-        frame.to_parquet(root/manifest['entries'][name]['file'], index=False)
+        entry = manifest['entries'][name]
+        frame.to_parquet(root/entry['file'], index=False)
+        # Retained table metadata must describe the appended file, not its parent.
+        if 'rows' in entry:
+            entry['rows'] = len(frame)
+        if 'columns' in entry:
+            entry['columns'] = list(frame.columns)
     for name in ('base_cash_events', 'actions_cash_events'):
         path = root/manifest['entries'][name]['file']
         prior = json.loads(path.read_bytes())

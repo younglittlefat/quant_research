@@ -46,7 +46,8 @@ def retain_bank_daily(query, *, codes, start, end, destination):
 
 
 def freeze_bank_selection_inputs(*, daily_ref, basic_capture_ref, listed_ref,
-                                dividend_ref, calendar_ref, base_targets_ref, destination):
+                                dividend_ref, calendar_ref, base_targets_ref, destination,
+                                dividend_details=False):
     """Normalize retained bank observations for the ordinary signal input reader.
 
     This does not rank banks or admit company actions. Daily amount is converted
@@ -88,9 +89,18 @@ def freeze_bank_selection_inputs(*, daily_ref, basic_capture_ref, listed_ref,
     listed = pd.DataFrame(read_json(verify_ref(listed_ref, workspace))['rows'])[['ts_code', 'list_date']]
     listed['list_date'] = pd.to_datetime(listed.list_date, format='%Y%m%d')
     div = pd.DataFrame(read_json(verify_ref(dividend_ref, workspace))['rows'])
-    div = div[['ts_code', 'ann_date', 'cash_div_tax', 'cash_div']]
-    div['ann_date'] = pd.to_datetime(div.ann_date, format='%Y%m%d', errors='coerce')
-    for field in ('cash_div_tax', 'cash_div'):
+    div_dates = ['ann_date']
+    div_numbers = ['cash_div_tax', 'cash_div']
+    div_fields = ['ts_code', *div_dates, *div_numbers]
+    if dividend_details:
+        div_dates += ['end_date', 'imp_ann_date', 'record_date', 'ex_date', 'pay_date', 'div_listdate']
+        div_numbers += ['stk_div', 'stk_bo_rate', 'stk_co_rate']
+        div_fields = ['id', 'ts_code', 'div_proc', *div_dates, *div_numbers]
+    require(set(div_fields) <= set(div.columns), 'retained dividend detail fields missing')
+    div = div[div_fields].copy()
+    for field in div_dates:
+        div[field] = pd.to_datetime(div[field], format='%Y%m%d', errors='coerce')
+    for field in div_numbers:
         div[field] = pd.to_numeric(div[field], errors='raise')
     cal = _response(calendar_ref, workspace)
     days = pd.DatetimeIndex(pd.to_datetime(cal.loc[cal.is_open.eq(1), 'cal_date'], format='%Y%m%d')).sort_values()
@@ -103,7 +113,7 @@ def freeze_bank_selection_inputs(*, daily_ref, basic_capture_ref, listed_ref,
     root.mkdir(parents=True)
     refs, formats = {}, {}
     for name, frame, dates in [('bank_daily', daily, ['trade_date']), ('bank_listed', listed, ['list_date']),
-                               ('bank_dividends', div, ['ann_date'])]:
+                               ('bank_dividends', div, div_dates)]:
         path = root/(name+'.parquet')
         frame.to_parquet(path, index=False)
         refs[name], formats[name] = _reference(path), {'format': 'parquet', 'dates': dates}
