@@ -54,6 +54,8 @@ def test_preserves_base_cash_nonbanks_and_bank_gross(mechanism, budget):
     values = fire.bank_selection_features(inputs())
     start, end = values['calendar'][68], values['calendar'][-1]
     result = mechanism(values, start=start, end=end)
+    assert all(pd.Timestamp(row['signal_start']) >= values['calendar'][67]
+               for row in result.role_implementation.values())
     for role, frame in result.targets.items():
         wide = frame.pivot(index='formation_date', columns='ts_code', values='target_weight')
         np.testing.assert_allclose(wide[['A', 'B', 'C']].sum(axis=1), .5, atol=1e-12)

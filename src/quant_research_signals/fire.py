@@ -140,7 +140,10 @@ def _inside_bank_allocation(values, *, start, end, budget, score_function, selec
         receipts[role] = pd.DataFrame({'formation_date': dates, 'target_gross': funded.sum(axis=1).to_numpy(),
             'bank_budget': bank_gross.to_numpy(), 'reallocated_budget': allocation.to_numpy(),
             'economic_policy': 'deployed_daily_carry'})
-        active = dates[allocation.gt(0).to_numpy()]
+        # The two-session retained prefix serves T+2. Participation starts at
+        # the adjacent pre-entry formation (or a later first allocation), not
+        # at an earlier warm-start row which this empty account cannot execute.
+        active = dates[allocation.gt(0).to_numpy() & (dates >= calendar[first-1])]
         implementations[role] = {'version': 2, 'signal_start': str((active[0] if len(active) else dates[-1]).date()),
             'required_instruments': [], 'participation': {}}
     return Calculation(targets, dates, receipts, {},
