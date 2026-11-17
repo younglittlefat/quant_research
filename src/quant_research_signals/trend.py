@@ -3,6 +3,301 @@ import numpy as np
 import pandas as pd
 
 
+def _component_members(order, clusters):
+    selected, counts = [], {}
+    for column in order:
+        if len(selected) >= 20:
+            break
+        group = int(clusters[column])
+        if group >= 0 and counts.get(group, 0) >= 2:
+            continue
+        selected.append(column)
+        if group >= 0:
+            counts[group] = counts.get(group, 0)+1
+    return selected
+
+
+def _component_limits(weights, clusters):
+    """Frozen downward caps, with pool order breaking equal-weight ties."""
+    weights = np.asarray(weights, dtype=float)
+    order = sorted(np.flatnonzero(weights > 0), key=lambda column: (-weights[column], column))
+    selected = _component_members(order, clusters)
+    result = np.zeros_like(weights)
+    result[selected] = np.minimum(weights[selected], .15)
+    for group in np.unique(clusters):
+        if group < 0:
+            continue
+        members = clusters == group
+        total = float(result[members].sum())
+        if total > .30:
+            result[members] *= .30/total
+    total = float(result.sum())
+    if total > .95:
+        result *= .95/total
+    return result
+
+
+def _component_episodes(mixed, all_long, all_flat):
+    rows, columns = mixed.shape
+    episode = np.zeros((rows, columns), dtype=int)
+    starts = np.zeros_like(mixed)
+    recovery = np.zeros_like(episode)
+    recovery_day = np.zeros_like(episode)
+    for column in range(columns):
+        number, active, recovered, age = 0, 0, 0, 5
+        for row in range(rows):
+            if mixed[row, column] and not active:
+                number += 1
+                active = number
+                starts[row, column] = True
+            episode[row, column] = active
+            if active and (all_long[row, column] or all_flat[row, column]):
+                if all_long[row, column]:
+                    recovered, age = active, 0
+                active = 0
+            if age < 5:
+                recovery[row, column] = recovered
+                recovery_day[row, column] = age+1
+                age += 1
+    return {"episode": episode, "episode_start": starts,
+            "recovery_episode": recovery, "recovery_day": recovery_day}
+
+
+def component_inputs(frames, *, sessions, component_config, symbols):
+    """Prepare this cohort's state and allocations from already projected bars."""
+    from quant_research_signals.model import require
+    from quant_research_signals.trend_components import component_state
+    from quant_research_signals.trend_deployed import momentum_scores, cluster_assignments
+    sessions = pd.DatetimeIndex(sessions)
+    require(len(sessions) > 0 and sessions.is_unique and sessions.is_monotonic_increasing,
+            'invalid component cohort sessions')
+    components = component_config['production']['manifest']['family_mix_config']['components']
+    require([(c['strategy'], c['weight']) for c in components] ==
+            [('macd_cross', .56), ('supertrend', .24), ('aroon_hybrid', .20)],
+            'component strategies or weights differ from the frozen policy')
+    shape = len(sessions), len(symbols)
+    intent = np.full((shape[0], 3, shape[1]), np.nan)
+    observed = np.zeros(shape, dtype=bool)
+    sigma = np.full(shape, np.nan)
+    prices = np.full(shape, np.nan)
+    clusters = np.full(shape, -1, dtype=int)
+    parent = np.zeros(shape)
+    macd_parent = np.zeros(shape)
+    last_states = {}
+    for row, day in enumerate(sessions):
+        start = day-pd.Timedelta(days=500)
+        window = {symbol: frame.loc[start:day] for symbol, frame in frames.items()
+                  if not frame.loc[start:day].empty}
+        for column, symbol in enumerate(symbols):
+            if symbol not in window:
+                continue
+            frame = window[symbol]
+            latest = frame.index[-1]
+            observed[row, column] = latest == day
+            prices[row, column] = float(frame.close.iloc[-1])
+            if symbol not in last_states or last_states[symbol][0] != latest:
+                states = [component_state(c['strategy'], frames[symbol], latest, c) for c in components]
+                last_states[symbol] = latest, states
+            for component, state in enumerate(last_states[symbol][1]):
+                if state['ready']:
+                    intent[row, component, column] = float(state['intended_position'])
+            changes = frame.close.pct_change().dropna()
+            if not changes.empty:
+                volatility = changes.ewm(alpha=.06, adjust=False).std().iloc[-1]
+                sigma[row, column] = .0001 if pd.isna(volatility) or volatility < .0001 else volatility
+        if not window:
+            continue
+        if any(len(frame) >= 31 for frame in window.values()):
+            groups = cluster_assignments(window, window=60, threshold=.5, method='average')
+            clusters[row] = [groups.get(symbol, -1) for symbol in symbols]
+        scores = momentum_scores(window, day, {'20d': .3, '60d': .4, '120d': .3})
+        if scores.empty:
+            continue
+        score = dict(zip(scores.symbol, scores.raw_score))
+        order = sorted((i for i, symbol in enumerate(symbols) if symbol in score),
+                       key=lambda i: (-score[symbols[i]], i))[:10]
+        sleeves = []
+        for component in range(3):
+            eligible = [i for i in order if intent[row, component, i] == 1 and np.isfinite(sigma[row, i])]
+            selected = _component_members(eligible, clusters[row])
+            weights = np.zeros(shape[1])
+            if selected:
+                inverse = 1/sigma[row, selected]
+                weights[selected] = inverse/inverse.sum()
+            sleeves.append(_component_limits(weights, clusters[row]))
+        macd_parent[row] = sleeves[0]
+        parent[row] = _component_limits(np.asarray([.56, .24, .20]) @ np.asarray(sleeves), clusters[row])
+    ready = np.isfinite(intent).all(axis=1)
+    all_long = ready & (intent == 1).all(axis=1)
+    all_flat = ready & (intent == 0).all(axis=1)
+    support = np.einsum('c,rcs->rs', np.asarray([.56, .24, .20]), intent)
+    mixed = ready & ~all_long & ~all_flat
+    data = {'sessions': sessions, 'symbols': list(symbols), 'parent': parent, 'macd_parent': macd_parent,
+            'intent': intent, 'all_ready': ready, 'support': support, 'mixed': mixed,
+            'all_long': all_long, 'all_flat': all_flat, 'observed': observed,
+            'stale': np.isfinite(intent).any(axis=1) & ~observed, 'sigma': sigma,
+            'prices': prices, 'clusters': clusters}
+    data.update(_component_episodes(mixed, all_long, all_flat))
+    return {'component_data': data}
+
+
+def _component_result(values, weights, arm, policy_config_sha256, source_gate_sha256, *, policy, extra=None):
+    from quant_research_signals.model import Calculation
+    data = values['component_data']
+    sessions, symbols = data['sessions'], data['symbols']
+    targets = pd.DataFrame(weights, index=sessions, columns=symbols)
+    receipt = pd.DataFrame({'formation_date': sessions, 'decision_mode': 'declared_target_policy',
+                            'policy_config_sha256': policy_config_sha256,
+                            'source_gate_sha256': source_gate_sha256, 'component_policy': policy})
+    trace = {'formation_date': np.repeat(sessions.to_numpy(), len(symbols)),
+             'ts_code': np.tile(symbols, len(sessions)), 'parent_target': data['parent'].ravel(),
+             'target_weight': np.asarray(weights).ravel()}
+    for key in ('all_ready', 'support', 'mixed', 'all_long', 'all_flat', 'observed', 'stale',
+                'episode', 'episode_start', 'recovery_episode', 'recovery_day'):
+        trace[key] = data[key].ravel()
+    for component, name in enumerate(('macd_intent', 'supertrend_intent', 'aroon_intent')):
+        trace[name] = data['intent'][:, component, :].ravel()
+    for key, value in (extra or {}).items():
+        trace[key] = value.ravel()
+    return Calculation({arm: targets}, sessions[:-1], {arm: receipt},
+                       {'version': 2, 'signal_start': str(sessions[0].date()),
+                        'required_instruments': [], 'participation': {}},
+                       {'component_policy': policy},
+                       {arm: {'decision_mode': 'declared_target_policy', 'formation_trace': pd.DataFrame(trace)}})
+
+
+def component_state_parent(values, *, arm, policy_config_sha256, source_gate_sha256):
+    return _component_result(values, values['component_data']['parent'].copy(), arm,
+                             policy_config_sha256, source_gate_sha256, policy='component_state_parent')
+
+
+def component_half_budget(values, *, arm, policy_config_sha256, source_gate_sha256):
+    return _component_result(values, .5*values['component_data']['parent'], arm,
+                             policy_config_sha256, source_gate_sha256, policy='component_half_budget')
+
+
+def component_cash_reference(values, *, arm, policy_config_sha256, source_gate_sha256):
+    return _component_result(values, np.zeros_like(values['component_data']['parent']), arm,
+                             policy_config_sha256, source_gate_sha256, policy='component_cash_reference')
+
+
+def _component_cash_weights(data):
+    return data['parent']*np.where(data['mixed'], data['support'], 1.)
+
+
+def disagreement_cash(values, *, arm, policy_config_sha256, source_gate_sha256):
+    return _component_result(values, _component_cash_weights(values['component_data']), arm,
+                             policy_config_sha256, source_gate_sha256, policy='disagreement_cash')
+
+
+def _component_held_targets(data, updates):
+    result = np.zeros_like(data['parent'])
+    previous = np.zeros(len(data['symbols']))
+    for row in range(len(result)):
+        previous = _component_limits(np.where(updates[row], data['parent'][row], previous), data['clusters'][row])
+        result[row] = previous
+    return result
+
+
+def disagreement_inertia(values, *, arm, policy_config_sha256, source_gate_sha256):
+    data = values['component_data']
+    weights = _component_held_targets(data, data['all_ready'] & ~data['mixed'])
+    return _component_result(values, weights, arm, policy_config_sha256, source_gate_sha256,
+                             policy='disagreement_inertia')
+
+
+def component_calendar_inertia(values, *, arm, policy_config_sha256, source_gate_sha256):
+    data = values['component_data']
+    updates = np.broadcast_to((np.arange(len(data['sessions'])) % 5 == 0)[:, None], data['parent'].shape)
+    weights = _component_held_targets(data, updates)
+    return _component_result(values, weights, arm, policy_config_sha256, source_gate_sha256,
+                             policy='component_calendar_inertia')
+
+
+def core_permission(values, *, arm, policy_config_sha256, source_gate_sha256):
+    data = values['component_data']
+    weights = np.zeros_like(data['parent'])
+    previous = np.zeros(len(data['symbols']))
+    for row in range(len(weights)):
+        permitted = np.where(data['intent'][row, 0] == 1, data['parent'][row], 0.)
+        desired = np.where(data['all_ready'][row], permitted, np.minimum(previous, data['parent'][row]))
+        previous = _component_limits(desired, data['clusters'][row])
+        weights[row] = previous
+    return _component_result(values, weights, arm, policy_config_sha256, source_gate_sha256,
+                             policy='core_permission')
+
+
+def component_macd_only(values, *, arm, policy_config_sha256, source_gate_sha256):
+    return _component_result(values, values['component_data']['macd_parent'].copy(), arm,
+                             policy_config_sha256, source_gate_sha256, policy='component_macd_only')
+
+
+def _component_price_targets(data, *, consensus_recovery):
+    weights = np.zeros_like(data['parent'])
+    anchors = np.full_like(weights, np.nan)
+    blocked_trace = np.zeros_like(data['mixed'])
+    anchor = np.full(len(data['symbols']), np.nan)
+    blocked = np.zeros(len(data['symbols']), dtype=bool)
+    for row in range(len(weights)):
+        for column in range(len(anchor)):
+            if not data['observed'][row, column]:
+                continue
+            price = data['prices'][row, column]
+            if data['all_flat'][row, column]:
+                anchor[column], blocked[column] = np.nan, False
+                continue
+            if data['mixed'][row, column] and np.isnan(anchor[column]):
+                anchor[column] = price
+            if np.isnan(anchor[column]):
+                continue
+            if data['all_long'][row, column] and price >= anchor[column]:
+                anchor[column], blocked[column] = np.nan, False
+            elif price < anchor[column]:
+                blocked[column] = True
+            elif not consensus_recovery:
+                blocked[column] = False
+        weights[row] = _component_limits(np.where(blocked, 0., data['parent'][row]), data['clusters'][row])
+        anchors[row], blocked_trace[row] = anchor, blocked
+    return weights, {'price_anchor': anchors, 'price_blocked': blocked_trace}
+
+
+def conflict_price(values, *, arm, policy_config_sha256, source_gate_sha256):
+    weights, extra = _component_price_targets(values['component_data'], consensus_recovery=True)
+    return _component_result(values, weights, arm, policy_config_sha256, source_gate_sha256,
+                             policy='conflict_price', extra=extra)
+
+
+def conflict_anchor_only(values, *, arm, policy_config_sha256, source_gate_sha256):
+    weights, extra = _component_price_targets(values['component_data'], consensus_recovery=False)
+    return _component_result(values, weights, arm, policy_config_sha256, source_gate_sha256,
+                             policy='conflict_anchor_only', extra=extra)
+
+
+def _component_transfer_targets(data, recipients):
+    weights = _component_cash_weights(data)
+    for row in range(len(weights)):
+        released = float((data['parent'][row]-weights[row]).sum())
+        selected = recipients[row] & (data['parent'][row] > 0)
+        if released > 0 and selected.any():
+            inverse = 1/data['sigma'][row, selected]
+            weights[row, selected] += released*inverse/inverse.sum()
+        weights[row] = _component_limits(weights[row], data['clusters'][row])
+    return weights
+
+
+def consensus_transfer(values, *, arm, policy_config_sha256, source_gate_sha256):
+    weights = _component_transfer_targets(values['component_data'], values['component_data']['all_long'])
+    return _component_result(values, weights, arm, policy_config_sha256, source_gate_sha256,
+                             policy='consensus_transfer')
+
+
+def component_simple_transfer(values, *, arm, policy_config_sha256, source_gate_sha256):
+    data = values['component_data']
+    weights = _component_transfer_targets(data, np.ones_like(data['mixed']))
+    return _component_result(values, weights, arm, policy_config_sha256, source_gate_sha256,
+                             policy='component_simple_transfer')
+
+
 def confirmation_inputs(values, *, symbols, assets, window, initial_cash, features):
     """Original imported trend panels, with warm-up separate from the cash account."""
     from quant_research_signals.model import require

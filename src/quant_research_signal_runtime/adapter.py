@@ -100,11 +100,12 @@ def source_identity(*, shared_preparation=False):
     result = {"quant_research_signals" + ("."+p.stem if p.stem != "__init__" else ""):
             hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(root.glob("*.py"))}
     import quant_research_signal_runtime
-    from quant_research_signal_runtime import release
+    from quant_research_signal_runtime import release, trend_deployed
     result.update({name: hashlib.sha256(Path(path).read_bytes()).hexdigest() for name, path in (
         ('quant_research_signal_runtime', quant_research_signal_runtime.__file__),
         ('quant_research_signal_runtime.adapter', __file__),
-        ('quant_research_signal_runtime.release', release.__file__))})
+        ('quant_research_signal_runtime.release', release.__file__),
+        ('quant_research_signal_runtime.trend_deployed', trend_deployed.__file__))})
     if shared_preparation:
         from quant_research.lanes import stocks, fsta
         from quant_research.adapters import market_inputs
@@ -132,7 +133,7 @@ def verify_code(code_files, mechanism):
         shared = name in ('quant_research.lanes.stocks', 'quant_research.lanes.fsta',
                           'quant_research.adapters.market_inputs')
         runtime = name in ('quant_research_signal_runtime', 'quant_research_signal_runtime.adapter',
-                           'quant_research_signal_runtime.release')
+                           'quant_research_signal_runtime.release', 'quant_research_signal_runtime.trend_deployed')
         require(name == "quant_research_signals" or name.startswith("quant_research_signals.") or shared or runtime, "unknown signal module")
         module = sys.modules.get(name)
         if module is None and name.startswith('quant_research_signals.'):
@@ -227,18 +228,28 @@ def build_signal_once(spec, admitted_input_view):
     environment form the key, never an object, name or path alone; a hit returns a deep
     copy of the bundle the verified computation produced, never the cached objects.
     """
+    return build_signals_once((spec,), admitted_input_view)[0]
+
+
+def build_signals_once(specs, admitted_input_view):
+    """Verify every role, then share preparation for all uncached declarations."""
     import copy
     from quant_research.core.experiment import canonical_hash
-    environment, value_hashes, versions = _verify_batch((spec,), admitted_input_view)
-    key = canonical_hash({'declaration': _declaration(spec), 'references': admitted_input_view.references,
-                          'values': value_hashes[versions[0]], 'environment': environment})
-    if key not in _ONCE:
-        bundle = _compute_batch((spec,), admitted_input_view, value_hashes)[0]
-        if len(_ONCE) >= _ONCE_LIMIT:
-            _ONCE.pop(next(iter(_ONCE)))
-        _ONCE[key] = copy.deepcopy(bundle)
-        return bundle
-    return copy.deepcopy(_ONCE[key])
+    specs = tuple(specs)
+    environment, value_hashes, versions = _verify_batch(specs, admitted_input_view)
+    keys = [canonical_hash({'declaration': _declaration(spec), 'references': admitted_input_view.references,
+                            'values': value_hashes[version], 'environment': environment})
+            for spec, version in zip(specs, versions)]
+    bundles = {key: _ONCE[key] for key in keys if key in _ONCE}
+    missing = {key: spec for key, spec in zip(keys, specs) if key not in bundles}
+    if missing:
+        computed = _compute_batch(tuple(missing.values()), admitted_input_view, value_hashes)
+        for key, bundle in zip(missing, computed):
+            if len(_ONCE) >= _ONCE_LIMIT:
+                _ONCE.pop(next(iter(_ONCE)))
+            _ONCE[key] = copy.deepcopy(bundle)
+            bundles[key] = bundle
+    return tuple(copy.deepcopy(bundles[key]) for key in keys)
 
 
 def build_signals(specs, admitted_input_view):
@@ -664,7 +675,7 @@ def prepare_trend_session(values, *, symbols):
     return trend_prices(values, symbols=symbols, features=('session_absorption',))
 
 
-def prepare_trend_inputs(values, *, symbols, assets, window, initial_cash, features=()):
+def prepare_trend_inputs(values, *, symbols, assets, window, initial_cash, features=(), component_config=None):
     """Admitted trend sources with the frozen scope; a new definition needs no trial request.
 
     The scope (admitted assets, window, capital) is frozen with the definition, and
@@ -676,7 +687,16 @@ def prepare_trend_inputs(values, *, symbols, assets, window, initial_cash, featu
             'trend event source differs')
     scope = {'constraints': {'assets': list(assets)}, 'execution': {'initial_cash': initial_cash},
              'window': dict(window)}
-    return trend_prices({**values, 'request': scope}, symbols=symbols, features=tuple(features))
+    result = trend_prices({**values, 'request': scope}, symbols=symbols, features=tuple(features))
+    if component_config is not None:
+        from quant_research_signal_runtime.trend_deployed import prepare_market, effective_config
+        from quant_research_signals.trend import component_inputs
+        config = effective_config(component_config)
+        quotes = values['quotes'].loc[values['quotes'].source_admitted]
+        frames = prepare_market(quotes, list(symbols)).frames
+        result.update(component_inputs(frames, sessions=result['sessions'], component_config=config,
+                                       symbols=list(symbols)))
+    return result
 
 
 def diagnostics(targets, decisions, base=None):

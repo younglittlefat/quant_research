@@ -579,9 +579,11 @@ def prepare(request):
                        'source_gate_sha256': frozen['references']['admission']['sha256']})}
         identity = None
     else:
-        spec = specification(frozen['roles'][role])
+        specs = {name: specification(body) for name, body in frozen['roles'].items()}
+        bundles = adapter.build_signals_once(tuple(specs.values()), view)
+        spec = specs[role]
         # compute and evaluate prepare every role in the same worker process (EP-2).
-        bundle = adapter.build_signal_once(spec, view)
+        bundle = dict(zip(specs, bundles))[role]
         targets, details = adapter.legacy_output(bundle, spec.roles[0])
         targets = targets.reindex(account.sessions)
         from quant_research_signals import trend, trend_fundamental

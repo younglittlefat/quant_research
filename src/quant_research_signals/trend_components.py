@@ -48,7 +48,7 @@ def _cross(left,right,i):
     return left[i-1]<right[i-1] and left[i]>right[i]
 
 
-def _supertrend_signal(frame: pd.DataFrame, params: Mapping) -> int:
+def _supertrend_state(frame: pd.DataFrame, params: Mapping) -> tuple[bool, int]:
     period=int(params["supertrend_period"])
     trend=_supertrend(frame.high.to_numpy(),frame.low.to_numpy(),frame.close.to_numpy(),period,float(params["supertrend_multiplier"]))
     position=False;pending=0
@@ -60,10 +60,14 @@ def _supertrend_signal(frame: pd.DataFrame, params: Mapping) -> int:
         if pd.isna(now) or pd.isna(previous):continue
         if position and previous>=0 and now<0:pending=-1
         elif not position and previous<=0 and now>0:pending=1
-    return pending
+    return position, pending
 
 
-def _aroon_hybrid_signal(frame: pd.DataFrame, params: Mapping) -> int:
+def _supertrend_signal(frame: pd.DataFrame, params: Mapping) -> int:
+    return _supertrend_state(frame, params)[1]
+
+
+def _aroon_hybrid_state(frame: pd.DataFrame, params: Mapping) -> tuple[bool, int]:
     period=int(params["aroon_period"])
     up=_aroon(frame.high.to_numpy(),period,True);down=_aroon(frame.low.to_numpy(),period,False)
     position=False;pending=0;pending_exit=None;mode="neutral";bar=0
@@ -99,7 +103,112 @@ def _aroon_hybrid_signal(frame: pd.DataFrame, params: Mapping) -> int:
         elif risk_off:mode="risk_off"
         else:mode="balanced"
         pending=1
-    return pending
+    return position, pending
+
+
+def _aroon_hybrid_signal(frame: pd.DataFrame, params: Mapping) -> int:
+    return _aroon_hybrid_state(frame, params)[1]
+
+
+def _macd_state(frame: pd.DataFrame, component: Mapping) -> tuple[bool, int]:
+    """Replay filtered events with indicators calculated once for this window."""
+    params = component["params"]
+    runtime = component["runtime_config"]
+    filters = runtime["filters"]
+    anti = runtime["anti_whipsaw"]
+    close = frame["close"]
+    macd = close.ewm(span=params["fast_period"], adjust=False).mean() - close.ewm(
+        span=params["slow_period"], adjust=False).mean()
+    signal = macd.ewm(span=params["signal_period"], adjust=False).mean()
+    histogram = macd - signal
+    volume_mean = (frame["volume"].rolling(window=filters["volume_period"]).mean().to_numpy()
+                   if filters["enable_volume_filter"] else None)
+    macd, signal = macd.to_numpy(), signal.to_numpy()
+    position, pending = False, 0
+    for i in range(1, len(frame)):
+        if pending:
+            position = pending > 0
+            pending = 0
+        if any(pd.isna(value) for value in (macd[i-1], signal[i-1], macd[i], signal[i])):
+            continue
+        if macd[i-1] <= signal[i-1] and macd[i] > signal[i]:
+            if filters["enable_volume_filter"]:
+                mean = volume_mean[i]
+                if pd.isna(mean) or mean == 0 or not frame["volume"].iloc[i] > mean * filters["volume_ratio"]:
+                    continue
+            if filters["enable_slope_filter"]:
+                lag = filters["slope_lookback"]
+                if i < lag or not (macd[i] - macd[i-lag])/lag > 0:
+                    continue
+            if filters["enable_confirm_filter"] and filters["confirm_bars"] > 1:
+                bars = filters["confirm_bars"]
+                if i+1 < bars or any(macd[j] <= signal[j] for j in range(i-bars+1, i+1)):
+                    continue
+            if anti["enable_zero_axis"] and not (macd[i] > 0 and signal[i] > 0):
+                continue
+            if anti["enable_hysteresis"]:
+                if anti["hysteresis_mode"] == "std":
+                    window = max(5, anti["hysteresis_window"])
+                    if i+1 < window or not histogram.iloc[i] > max(
+                            histogram.iloc[i-window+1:i+1].std()*anti["hysteresis_k"], 0):
+                        continue
+                elif not histogram.iloc[i] > anti["hysteresis_abs"]:
+                    continue
+            pending = 1
+        elif macd[i-1] >= signal[i-1] and macd[i] < signal[i]:
+            if anti["enable_zero_axis"] and not (macd[i] < 0 and signal[i] < 0):
+                continue
+            if anti["enable_hysteresis"]:
+                if anti["hysteresis_mode"] == "std":
+                    window = max(5, anti["hysteresis_window"])
+                    if i+1 < window or not abs(histogram.iloc[i]) > max(
+                            histogram.iloc[i-window+1:i+1].std()*anti["hysteresis_k"], 0):
+                        continue
+                elif not abs(histogram.iloc[i]) > anti["hysteresis_abs"]:
+                    continue
+            bars = anti["confirm_bars_sell"]
+            if bars > 1 and (i+1 < bars or any(macd[j] >= signal[j] for j in range(i-bars+1, i+1))):
+                continue
+            pending = -1
+    return position, pending
+
+
+def component_state(strategy: str, frame: pd.DataFrame, day: str, component: Mapping) -> dict:
+    """Return long/flat intent from an initially flat 500-calendar-day window.
+
+    The input contains observed signal bars. A pending order is formed at the
+    final close and enters the simulated position before the next observed bar.
+    Positions describe the component's signal replay, with no account balances
+    or realized fills. Missing observations and insufficient warmup have unknown
+    positions, represented by None alongside ready/observed flags.
+    """
+    cutoff = pd.Timestamp(day)
+    selected = frame.loc[(frame.index >= cutoff-pd.Timedelta(days=500)) & (frame.index <= cutoff)]
+    result = {"position_before_pending": None, "pending_order": 0,
+              "intended_position": None, "ready": False, "observed": False}
+    if selected.empty or selected.index[-1] != cutoff:
+        return result
+    if strategy == "macd_cross":
+        minimum = 2
+        replay = _macd_state
+        parameters = component
+    elif strategy == "supertrend":
+        minimum = int(component["params"]["supertrend_period"])+1
+        replay = _supertrend_state
+        parameters = component["params"]
+    elif strategy == "aroon_hybrid":
+        minimum = int(component["params"]["aroon_period"])+1
+        replay = _aroon_hybrid_state
+        parameters = component["params"]
+    else:
+        raise ValueError(f"Unsupported frozen trend component: {strategy}")
+    result["observed"] = True
+    if len(selected) < minimum:
+        return result
+    position, pending = replay(selected, parameters)
+    result.update(position_before_pending=bool(position), pending_order=int(pending),
+                  intended_position=bool(pending > 0 if pending else position), ready=True)
+    return result
 
 
 def scan_component(strategy: str, frame: pd.DataFrame, day: str, component: Mapping) -> int:

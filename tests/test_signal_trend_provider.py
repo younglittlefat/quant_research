@@ -447,7 +447,7 @@ def test_build_signal_once_still_refuses_changed_inputs(admitted):
 def test_evaluate_preparation_reuses_the_compute_signal_in_the_same_process(admitted):
     adapter._ONCE.clear()
     first, runs = _mechanism_runs(lambda: prepare(admitted, 'candidate'))
-    assert runs == 1
+    assert runs == 3  # cold preparation also builds reverse and no_trend with the shared input
     second, runs = _mechanism_runs(lambda: prepare(admitted, 'candidate'))
     assert runs == 0
     pd.testing.assert_frame_equal(first['targets'], second['targets'], check_exact=True)

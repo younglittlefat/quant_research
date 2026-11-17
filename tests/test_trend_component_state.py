@@ -1,0 +1,164 @@
+"""Component intent, event timing and bounded replay on observed bars."""
+from copy import deepcopy
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import trend_components_oracle as oracle
+from quant_research_signals import trend_components as actual
+
+
+def component(strategy):
+    if strategy == "supertrend":
+        return {"params": {"supertrend_period": 10, "supertrend_multiplier": 3.5}}
+    if strategy == "aroon_hybrid":
+        return {"params": {"aroon_period": 25}}
+    return {
+        "params": {"fast_period": 12, "slow_period": 26, "signal_period": 9},
+        "runtime_config": {
+            "filters": {"enable_volume_filter": False, "volume_period": 20, "volume_ratio": 1.2,
+                        "enable_slope_filter": False, "slope_lookback": 5,
+                        "enable_confirm_filter": False, "confirm_bars": 0},
+            "anti_whipsaw": {"enable_zero_axis": False, "enable_hysteresis": False,
+                             "hysteresis_mode": "std", "hysteresis_window": 20,
+                             "hysteresis_k": .5, "hysteresis_abs": .001, "confirm_bars_sell": 0},
+        },
+    }
+
+
+def observed_frame(count=120):
+    close = 10+np.sin(np.arange(count)/6)*3
+    return pd.DataFrame({"close": close, "high": close+.05, "low": close-.05,
+                         "volume": 100+np.arange(count) % 23},
+                        index=pd.bdate_range("2025-01-01", periods=count))
+
+
+@pytest.mark.parametrize("strategy", ["macd_cross", "supertrend", "aroon_hybrid"])
+def test_state_matches_independent_event_replay_and_keeps_zero_event_holdings(strategy):
+    frame = observed_frame()
+    config = component(strategy)
+    minimum = {"macd_cross": 2, "supertrend": 11, "aroon_hybrid": 26}[strategy]
+    position, pending = False, 0
+    seen = set()
+    for count in range(1, len(frame)+1):
+        prefix = frame.iloc[:count]
+        day = str(prefix.index[-1].date())
+        if pending:
+            position = pending > 0
+        pending = oracle.scan_component(strategy, prefix, day, config)
+        assert actual.scan_component(strategy, prefix, day, config) == pending
+        state = actual.component_state(strategy, frame, day, config)
+        assert state["pending_order"] == pending
+        assert state["observed"] is True
+        assert state["ready"] is (count >= minimum)
+        if count < minimum:
+            assert state["position_before_pending"] is None
+            assert state["intended_position"] is None
+            continue
+        intended = pending > 0 if pending else position
+        assert state["position_before_pending"] is position
+        assert state["intended_position"] is intended
+        seen.add((position, pending, intended))
+    assert (False, 1, True) in seen
+    assert (True, 0, True) in seen
+    assert (True, -1, False) in seen
+    assert (False, 0, False) in seen
+
+
+def test_macd_filtered_buy_does_not_create_a_long_state():
+    frame = observed_frame()
+    frame["volume"] = 100.
+    config = component("macd_cross")
+    rejected = deepcopy(config)
+    rejected["runtime_config"]["filters"]["enable_volume_filter"] = True
+    buy_dates = [day for day in frame.index
+                 if oracle.scan_component("macd_cross", frame, day, config) == 1]
+    assert buy_dates
+    for day in buy_dates:
+        assert actual.component_state("macd_cross", frame, day, config)["pending_order"] == 1
+        state = actual.component_state("macd_cross", frame, day, rejected)
+        assert state["pending_order"] == 0
+        assert state["position_before_pending"] is False
+        assert state["intended_position"] is False
+
+
+@pytest.mark.parametrize("enabled", ["slope", "confirm", "zero_axis", "hysteresis_std", "hysteresis_abs"])
+def test_macd_state_replays_each_original_filter(enabled):
+    frame = observed_frame(90)
+    config = component("macd_cross")
+    filters = config["runtime_config"]["filters"]
+    anti = config["runtime_config"]["anti_whipsaw"]
+    if enabled == "slope":
+        filters["enable_slope_filter"] = True
+    elif enabled == "confirm":
+        filters.update(enable_confirm_filter=True, confirm_bars=2)
+        anti["confirm_bars_sell"] = 2
+    elif enabled == "zero_axis":
+        anti["enable_zero_axis"] = True
+    else:
+        anti["enable_hysteresis"] = True
+        anti["hysteresis_mode"] = "std" if enabled.endswith("std") else "absolute"
+    position, pending = False, 0
+    for count in range(2, len(frame)+1):
+        if pending:
+            position = pending > 0
+        prefix = frame.iloc[:count]
+        day = prefix.index[-1]
+        pending = oracle.scan_component("macd_cross", prefix, day, config)
+        state = actual.component_state("macd_cross", prefix, day, config)
+        assert state["pending_order"] == pending
+        assert state["position_before_pending"] is position
+        assert state["intended_position"] is (pending > 0 if pending else position)
+
+
+@pytest.mark.parametrize("strategy", ["macd_cross", "supertrend", "aroon_hybrid"])
+def test_state_uses_only_the_physical_500_day_prefix(strategy):
+    frame = observed_frame(520)
+    config = component(strategy)
+    day = frame.index[-20]
+    window = frame.loc[day-pd.Timedelta(days=500):day]
+    assert len(window) < len(frame.loc[:day])
+    expected = actual.component_state(strategy, window, day, config)
+    assert actual.component_state(strategy, frame, day, config) == expected
+    changed = frame.copy()
+    changed.loc[changed.index > day, ["close", "high", "low"]] *= 100
+    changed.loc[changed.index < window.index[0], ["close", "high", "low"]] *= .01
+    assert actual.component_state(strategy, changed, day, config) == expected
+    assert expected["pending_order"] == oracle.scan_component(strategy, window, day, config)
+
+
+@pytest.mark.parametrize("strategy", ["macd_cross", "supertrend", "aroon_hybrid"])
+def test_missing_observation_and_warmup_are_explicit_unknown_states(strategy):
+    frame = observed_frame()
+    config = component(strategy)
+    day = frame.index[-1]
+    unknown = {"position_before_pending": None, "pending_order": 0,
+               "intended_position": None, "ready": False, "observed": False}
+    assert actual.component_state(strategy, frame.iloc[:-1], day, config) == unknown
+    assert actual.component_state(strategy, frame.iloc[:0], day, config) == unknown
+    short = frame.iloc[:1]
+    assert actual.component_state(strategy, short, short.index[-1], config) == {**unknown, "observed": True}
+
+
+@pytest.mark.parametrize("strategy", ["macd_cross", "supertrend", "aroon_hybrid"])
+def test_one_state_scan_calculates_indicators_once(monkeypatch, strategy):
+    calls = []
+    if strategy == "macd_cross":
+        original = pd.Series.ewm
+        def record(series, *args, **kwargs):
+            calls.append(len(series))
+            return original(series, *args, **kwargs)
+        monkeypatch.setattr(pd.Series, "ewm", record)
+        expected_calls = 3
+    else:
+        name = "_supertrend" if strategy == "supertrend" else "_aroon"
+        original = getattr(actual, name)
+        def record(values, *args, **kwargs):
+            calls.append(len(values))
+            return original(values, *args, **kwargs)
+        monkeypatch.setattr(actual, name, record)
+        expected_calls = 1 if strategy == "supertrend" else 2
+    frame = observed_frame()
+    actual.component_state(strategy, frame, frame.index[-1], component(strategy))
+    assert calls == [len(frame)]*expected_calls
