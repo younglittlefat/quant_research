@@ -61,6 +61,14 @@ def research_evidence_contract(items, windows, mandate, *, scope='research'):
                 'formal trend batch differs from its frozen pooled evidence contract')
 
 
+def _selection_history(ledger, state, card, *, historical):
+    from quant_research.continuity import session
+    session._require_selection_history(ledger, state, card)
+    require(card['classification'] in ('inherited', 'duplicate') if historical else
+            card['classification'] not in ('duplicate', 'unknown'),
+            'batch classification differs from its research task scope')
+
+
 def freeze(ledger, *, run_id, input_ref, destination):
     from . import workflow
     from .release import freeze_release, runtime_paths
@@ -87,6 +95,14 @@ def freeze(ledger, *, run_id, input_ref, destination):
     state = ledger.status()['state']
     mandate = ledger.mandate(state)
     research_evidence_contract(config['items'], windows, mandate, scope=body.get('scope', 'research'))
+    # These are the same dispatch checks, performed before copying providers or
+    # acquiring a representative account. A malformed later item must not leave
+    # a partially frozen batch and force unrelated account verification again.
+    for item in config['items'].values():
+        card = read_json(verify_ref(item['feasibility_ref'], ledger.workspace))
+        assess_feasibility(card, workspace=ledger.workspace)
+        if mandate.get('purpose') == 'research':
+            _selection_history(ledger, state, card, historical=historical)
     paths = runtime_paths(ledger.workspace)
     for package in ('quant_research_signals', 'quant_research_signal_runtime'):
         paths |= set((Path(ledger.workspace)/'src'/package).glob('*.py'))
@@ -96,8 +112,6 @@ def freeze(ledger, *, run_id, input_ref, destination):
     items, scope = {}, None
     for key, item in config['items'].items():
         require(item['definition']['lane'] == body['lane'], 'batch definition belongs to another lane')
-        card = read_json(verify_ref(item['feasibility_ref'], ledger.workspace))
-        assess_feasibility(card, workspace=ledger.workspace)
         declaration = {**item['provider_input'], 'source_release': release}
         module = import_module(item['provider_module'])
         require(module.LANE == body['lane'], 'provider module belongs to another lane')
@@ -346,11 +360,7 @@ def run(ledger, *, plan_ref, item_ids=None, dry_run=False):
         session.require_session(ledger, state, batch=True)
         for item in selected:
             card = read_json(verify_ref(manifest['items'][item]['feasibility_ref'], ledger.workspace))
-            session._require_selection_history(ledger, state, card)
-            require(card.get('classification') in ('inherited', 'duplicate') if
-                    body.get('scope') == 'historical_supplement' else
-                    card.get('classification') not in ('duplicate', 'unknown'),
-                    'batch classification differs from its research task scope')
+            _selection_history(ledger, state, card, historical=body.get('scope') == 'historical_supplement')
     del state
     base = read_json(verify_ref(plan['provider_ref'], ledger.workspace))
     require(mandate['benchmarks'][mandate['target']] == base, 'batch differs from admitted true Base')

@@ -22,6 +22,10 @@
 - `feasibility_ref`：已有来源/分类可行性卡的文件引用。
 - 趋势另需 `pooled_evaluation={evaluator:annual_benchmark_v1,annual_cohorts:[cash_start_2020,…,cash_start_2026],continuous_cohort:continuous}`，这里省略号表示实际 JSON 必须列满七项。
 
+可行性卡沿用原枚举，不创造 `historical_reconstruction` 等分类。历史补录只接受 `inherited/duplicate`；获批改变经济定义的重建可按继承旧机制登记，同时用显式定义绑定区分新旧CID，不因此声称旧NAV等价。来源为 `available/bounded_gap/unavailable/unknown`，版本资格为 `verified/conditional/unknown`；`proceed_historical`需要完整可用输入和已检查的真实事件数。入口在冻结任何provider之前检查所有卡，派发时再次核验同一规则。正式准备及验证必须经已提交的CLI入口；内联Python只用于构建输入、只读审计等辅助工作。
+
+`scope.task_seconds`从中央任务原`started_at`计时，包含此前来源、等待和开发，不能当作“从这次batch开始”的余额。冻结前核对已用墙钟；如现行授权允许有界预算修订，另存声明并保留原失败、总时钟和理由，不修改冻结原件或新开任务重置时间。
+
 `provider_input.scope` 是原有限范围，包含账户模型、资金、进程/内存、行数/会话/定义数上限、prepare_seconds、task_seconds、预算依据、停止规则和限制。2026-11-13 用户授权后，新声明的 `process_tree_rss_bytes` 可设为 `8589934592`（8 GiB）；仍最多两个账户进程，首次较大输入保持1进程并记录实际峰值。冻结、正式任务绑定、worker 预算和执行后检查使用同一声明值。旧清单继续执行原4 GiB预算，旧失败保留；通用账户入口默认预算未变。未知测量不填零。跨 cohort 工作进程复用的 ABBA 耗时比为 0.9804，未达到 0.80；该实验功能已移除，沿用每 cohort 独立准备和派发。最新输入准备及真实 Base 缺口见[2026-11-13记录](../../reports/three-lane-input-readiness-20261113/README.md)。
 
 趋势输入还带原 `deployed_base` 和每 cohort 的 Base 账表引用；AER 带 `base_config/window`；FIRE 带 `snapshot_root/window/signal_roles`。具体字段由各 provider.freeze_declaration 校验。正式声明还需 execution_admission_ref，当前实测有限范围记录见需求进度8.7；它不能替代新来源与完整周期准入。真实可读的工程声明见本次需求文档证据索引中的 trend/public-fixture/input.json、AER provider-input.json、FIRE 冻结输入；它们是历史工程载荷，不能换个 run_id 就冒充最新研究输入。

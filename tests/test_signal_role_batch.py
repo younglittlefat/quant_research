@@ -110,6 +110,48 @@ def test_freeze_rejects_memory_above_authorized_ceiling(tmp_path, monkeypatch):
         role_case(tmp_path, monkeypatch, memory_budget=(8 << 30) + 1)
 
 
+@pytest.mark.parametrize('changes, message', [
+    ({'classification': 'historical_reconstruction'}, 'mechanism classification required'),
+    ({'classification': 'duplicate'}, 'classification differs from its research task scope'),
+    ({'source_status': 'reviewed_source_no_account'}, 'unknown source readiness'),
+])
+def test_all_research_cards_checked_before_freezing_any_provider(tmp_path, monkeypatch, changes, message):
+    ledger, _, original_task, store = role_case(tmp_path, monkeypatch)
+    mandate = {**ledger.mandate(ledger.status()['state']), 'purpose': 'research'}
+    monkeypatch.setattr(ledger, 'mandate', lambda state: mandate)
+    monkeypatch.setattr(workflow, 'task', lambda *args: {**original_task(), 'scope': 'research'})
+    _, windows = workflow.period_windows({}, tmp_path)
+    years = ['cash_start_'+str(year) for year in range(2020, 2027)]
+    windows = {**windows, **{name: {'start': name[-4:]+'-01-02', 'end': name[-4:]+'-12-31'}
+                            for name in years}}
+    monkeypatch.setattr(workflow, 'period_windows',
+                        lambda *args: ({'strategy_ids': ['C0', 'C1']}, windows))
+    declaration = read_json(store.root/'declaration.json')
+    declaration['items']['C0']['pooled_evaluation'] = {
+        'evaluator': 'annual_benchmark_v1', 'annual_cohorts': years, 'continuous_cohort': 'continuous'}
+    declaration['items']['C0']['evaluation_spec']['gate'] = {
+        'rule': 'target_difference_gate_v1', 'pair': ['candidate', 'control:parent7'],
+        'minimum': 12, 'above': .05, 'level': 'pooled', 'cohorts': years, 'on_shortfall': 'stop'}
+    second = deepcopy(declaration['items']['C0'])
+    second['definition']['item_id'] = 'C1'
+    second['provider_input']['cohorts']['continuous']['specifications']['candidate']['definition'] = second['definition']
+    card = {**read_json(store.root/'feasibility.json'), **changes}
+    store.freeze('bad-second-card.json', card)
+    second['feasibility_ref'] = reference(store.root/'bad-second-card.json')
+    declaration['items']['C1'] = second
+    store.freeze('two-item-declaration.json', declaration)
+
+    def no_source_copy(*args, **kwargs):
+        pytest.fail('Invalid later card reached source/provider freezing')
+
+    monkeypatch.setattr(release, 'freeze_release', no_source_copy)
+    destination = tmp_path/'must-not-freeze'
+    with pytest.raises(EvidenceError, match=message):
+        role_batch.freeze(ledger, run_id='campaign-round',
+            input_ref=reference(store.root/'two-item-declaration.json'), destination=destination)
+    assert not destination.exists()
+
+
 @pytest.mark.parametrize('memory_budget', [4 << 30, 8 << 30])
 def test_execution_uses_frozen_budget_not_new_ceiling(tmp_path, monkeypatch, memory_budget):
     from contextlib import contextmanager
