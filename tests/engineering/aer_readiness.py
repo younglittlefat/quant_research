@@ -527,6 +527,67 @@ def native_base(out, manifest_path, *, resume=False):
     return result
 
 
+def representative_only(out, input_path):
+    """One explicit current-source Base through the existing strict seven-step API.
+
+    Inputs name a single cohort and a real saved reference. A source-transition
+    mismatch remains a failure; this entry cannot omit receipt columns or turn
+    a candidate into an admitted reference. New output roots replay independently.
+    """
+    from copy import deepcopy
+    from quant_research.adapters.storage import RunStore, read_json
+    from quant_research.continuity.contracts import require, verify_ref
+    from quant_research.continuity.execution import prepare
+    from quant_research.continuity.representative import validate_delivery
+    from quant_research_signal_runtime.release import freeze_release
+
+    out = out.resolve()
+    out.relative_to(Path('//FNOS/backtesting_archive/quant_research/tests').resolve())
+    spec = read_json(input_path)
+    require(set(spec) == {'declaration_ref', 'request_ref', 'reference_ref', 'cohort'},
+            'representative input needs three explicit references and one cohort')
+    declaration = read_json(verify_ref(spec['declaration_ref'], ROOT))
+    request = deepcopy(read_json(verify_ref(spec['request_ref'], ROOT)))
+    reference = read_json(verify_ref(spec['reference_ref'], ROOT))
+    require(request.get('mandate', {}).get('purpose') == 'engineering_fixture'
+            and request['lane'] == aer_provider.LANE,
+            'standalone representative requires the AER engineering purpose')
+    require(set(declaration['cohorts']) == {spec['cohort']}, 'standalone representative needs one cohort')
+    cohort = declaration['cohorts'][spec['cohort']]
+    previous = reference['reference_account']
+    require(request['window'] == cohort['window'] == previous['identity']['account_window']
+            and request['execution']['initial_cash'] == previous['identity']['initial_cash']
+            and request['execution'].get('initial_positions', {}) == {},
+            'representative reference cohort, capital or empty start differs')
+    current_runtime = runtime_identity()
+    require(request.get('runtime') in (None, current_runtime), 'representative request runtime is stale')
+    request['runtime'] = current_runtime
+    output = RunStore(out)
+    output.freeze('input.json', spec)
+    output.freeze('request.json', request)
+    if (out/'providers.json').exists():
+        frozen = read_json(out/'providers.json')
+    else:
+        declaration = {**declaration, 'source_release': freeze_release(ROOT, release_paths())}
+        output.freeze('declaration.json', declaration)
+        frozen = aer_provider.freeze_declaration(declaration, workspace=ROOT, destination=out/'provider')
+        output.freeze('providers.json', frozen)
+    provider = frozen['providers'][spec['cohort']]['base']
+    require(provider['entrypoint']['sha256'] == file_hash(aer_provider.__file__),
+            'representative frozen provider differs from current source')
+    output.freeze('base-provider.json', provider)
+    bindings = {'runtime': current_runtime, 'provider_ref': aer_provider.reference(out/'base-provider.json'),
+        'request_ref': aer_provider.reference(out/'request.json'), 'input_ref': aer_provider.reference(out/'input.json'),
+        'scope': 'One explicitly declared historical Base account; source-transition differences remain exact failures.'}
+    receipt = validate_delivery(lambda: prepare(provider, request, ROOT, role='deployed'),
+        root=out/'delivery', reference_root=reference['reference_root'], reference_account=previous,
+        cost=request['execution']['cost_multiple'], delay=request['execution']['delay_sessions'],
+        store=CentralStore(), bindings=bindings,
+        computation_files={**current_runtime, 'provider': canonical_hash(provider)})
+    return {'status': 'passed', 'representative_ref': receipt,
+            'providers_ref': aer_provider.reference(out/'providers.json')}
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--out', type=Path, required=True)
@@ -535,13 +596,19 @@ if __name__ == '__main__':
     parser.add_argument('--account-cache', type=Path)
     parser.add_argument('--native-base', type=Path, help='Completed native Base manifest; uses current-task isolated output root')
     parser.add_argument('--resume-native', action='store_true')
+    parser.add_argument('--representative-input', type=Path,
+                        help='Explicit single-cohort current-source Base, request and saved-reference JSON refs')
     args = parser.parse_args()
     if args.resume_native and not args.native_base:
         parser.error('--resume-native requires --native-base')
     if args.account_cache and not args.replay_saved_item:
         parser.error('--account-cache requires --replay-saved-item')
     args.providers = args.providers or bool(args.replay_saved_item)
-    if args.native_base:
+    if args.representative_input:
+        if args.native_base or args.providers or args.resume_native or args.account_cache:
+            parser.error('--representative-input cannot be combined with another execution mode')
+        print(json.dumps(representative_only(args.out, args.representative_input)))
+    elif args.native_base:
         print(json.dumps(native_base(args.out, args.native_base, resume=args.resume_native)))
     else:
         check(args)
