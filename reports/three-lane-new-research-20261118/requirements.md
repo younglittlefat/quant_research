@@ -82,14 +82,14 @@
 | 授权和旧边界 | 2026-11-18核验：趋势旧task retired、AER旧task retired、FIRE旧task completed，三lane均无pending/lease；不恢复旧研究时钟 |
 | 当前合同 | NAS `initial-state/*-mandate.json`，版本趋势103、AER205、FIRE74；来源/窗口旧显示与本轮真实覆盖分开核验 |
 | 中央任务 | 趋势第62轮 `research-trend-disagreement-20261118`、AER第255轮 `research-aer-core-offense-20261118`、FIRE第80轮 `research-fire-dividend-decomposition-20261118` 已创建，沿各自原时钟推进 |
-| 协作 | 指定模型趋势子agent完成精确历史检索、持续组件状态及五政策开发；Root审核公式、源码和数据，正在补统一batch声明。未运行新候选金融账户 |
+| 协作 | 指定模型子agent完成三lane历史检索与具名政策开发，Root审核公式、源码、输入和真实账户；当前由Root沿统一batch串行派发，子agent只读已完成账户并起草复盘，Root逐格复核后登记。各lane完成数量见本表末行 |
 | 趋势定义 | 见[本轮金融需求](../research-trend-disagreement-20261118/requirements.md)和[历史核查](../research-trend-disagreement-20261118/prestudy.md)。采用持续状态声明目标，明确与真实Base的持仓buffer/止损差异；不增加账户政策引擎。中央已修订本轮Base20范围并登记七年度加连续周期 |
 | 趋势工程 | 原组件360事件/9状态路径零差异；74项定向测试通过，六日完整Base exact；Root另跑公开provider集成35项、194.89秒全部通过。三角色合成冷准备3次降为1次，真实源尚待计时，不声明整轮提速 |
 | 最新来源 | 三lane来源均补至2026-11-17。趋势保留29352行历史、加20行；AER44载体加29个会话及一项510180分红，核官方每份0.029元与日期；FIRE42银行加42行，无当日新公司事件。未来除息记录不当已兑现现金 |
 | 真实Base | AER前209日（200成功、9无新指令）严格核验，1665日完整流已完成，新增1456日3544.724秒、CPU3419.156秒；前209日验证另耗417.427秒。2020—2025目标与已验原生流exact，receipt来源标签等差异单独保留，不能称整表exact。FIRE1823日/14495目标行与旧部署实现逐行exact，新生成8.685秒；真实账户代表验收仍单列 |
 | 来源失败与修复 | AER首份尾部日期将国庆后开市错写10月9日，官方日历纠正为10月8日后通过；趋势首份追加缺change/pctchg，补原始完整schema后通过；FIRE首次检查误将截止日后的未来除息一并要求为零，按实际执行期间界限修复。均保留原失败，无收益曝光 |
 | 来源复核补充 | AER子agent发现追加后manifest的rows仍为父表98534；现builder更新元数据，v2为99810行，全部数据表bytes与v1 exact。Root发现Base-only收益helper不可泛用于159922拆分同日分红：每新份0.1292须对应每旧份0.323；全44重算草稿拒绝。正式候选输入改用原1636日returns/observed逐值保留、仅追加29个已核无拆分日；2020前风险历史缺口明确保留 |
-| FIRE字段准备 | 原来源有2735行分红、1029行同代码/财政期/公告日重复阶段，不能直接相加。既有适配函数新增显式dividend_details选项，保留财政期、实施公告、权益/支付及送转字段；默认四字段投影和共同输出逐值/bytes核验不变。新评分与事件去重尚未生成 |
+| FIRE字段准备 | 原来源有2735行分红、1029行同代码/财政期/公告日重复阶段，不能直接相加。既有适配函数新增显式dividend_details选项，保留财政期、实施公告、权益/支付及送转字段；默认四字段投影和共同输出逐值/bytes核验不变。事件去重与五评分已按后续FIRE定义与工程行完成 |
 | 趋势目标盲检 | 八周期12政策/控制共享准备485.122秒，纯准备年度10.7—47.6秒、连续226.5秒，峰值约288MiB。七年度严格L1>.05计数依序CASH1022、INERTIA1426、CORE1096、PRICE1098、TRANSFER101，均超过12；来源分歧episode起点706，与实际成交/独立功效分列。保留首次误读Calculation字段的失败；中央targets evidence已登记 |
 | AER开发 | [五政策需求](../research-aer-core-offense-20261118/requirements.md)及具名纯模块完成，29项定向检查通过。Root另经公共adapter核五政策目标/回执/事件exact，2.978秒；合成数据验证，不是实际账户。首轮回执schema及Root合成index.freq比较错误均保留 |
 | AER真实目标 | 五政策及控制八周期目标盲检完成162.038秒；年度8.17—14.10秒、连续74.297秒。恢复政策2020及趋势政策2022没有权益正目标，原必需参与声明失败保留；已向用户提出完整描述比较但无进攻/替代资格的处理，待答复，不擅改原门。旧fixed/TEN在2020无合法ready信号，不能伪造该格控制 |
@@ -110,4 +110,5 @@
 | FIRE已实现复用 | 第二候选248经济账户访问中40 computed、208 shared；首候选248 computed。派发阶段620.460秒、CPU494.547秒、峰值1267396608 bytes；首项1112.436秒。原campaign耗时合计275.696秒对779.713秒，已嵌套在派发内，不能相加。公开收集248.630秒对248.815秒，核验成本没有随新算量同比下降。证据正式task根machine-observations-first-two-v1.json；不同工作量的复用观察，不是算法A/B或完整研究墙钟提速证明 |
 | FIRE第三候选 | 不减派收入FIRE80-03八周期完成并登记8份[复盘](../research-fire-dividend-decomposition-20261118/candidates/FIRE80-03/review.md)，Root逐格inspect、核贡献/NAV桥、身份/哈希及年度原checks。普通2/7年度胜Base、4/7胜去筛选level；连续9.5278%对Base10.0061%、level9.4634%，对level延迟收益差−0.0937个百分点，普通回撤更深。2020输同池equal/reverse、2025输全部必要普通对照，筛选与池内排名证据分开。原target_interventions/enough_inference_blocks通过，不泛称样本块不足；PIT/独立确认及收益风险、切换、提款相对收益等原失败保持。派发818.576秒、CPU687.250秒、峰值1301569536 bytes，88 computed/160 shared；公开收集255.385秒 |
 | 阶段清理 | 7处可重建pytest fixture、2325文件、33341307 bytes已移D:/cleanup/three-lane-new-research-20261118/pytest-fixtures-v1；逐目录文件数/大小及原路径不存在核验通过，mapping.json记录对应关系。保留测试日志/XML、代表账户/回执、来源、失败及正式研究输入。PowerShell建父目录辅助语句参数冲突的提示保留在操作记录；Move-Item及逐项核验实际完成，无未完成移动 |
-| 下一步 | FIRE80-04已沿原批次启动，之后逐候选即时复盘并继续剩余冻结候选；AER参与口径待用户答复。当前完整回测及正式复盘趋势2/5，FIRE3/5、AER0/5；三方向尚未完成，不切换每日Base |
+| FIRE第四候选 | 不减派去现金跌价FIRE80-04八周期完成，8份[复盘](../research-fire-dividend-decomposition-20261118/candidates/FIRE80-04/review.md)已登记。仅2020年度胜Base/level，全部七年度及连续账户严格输同池反向排名；连续7.9309%对Base10.0061%、level9.4634%，提款后财富也落后。Root核48字段及真实贡献/NAV、证据哈希、原checks；保留2024对equal收益及2025相对level风险的局部优点。48 computed/200 shared；派发702.554秒、CPU560.344秒、峰值1357799424 bytes，收集241.903秒 |
+| 下一步 | FIRE80-05已沿原批次启动，之后完成本lane结案，再继续趋势剩余冻结候选；AER参与口径待用户答复。当前完整回测及正式复盘趋势2/5，FIRE4/5、AER0/5；三方向尚未完成，不切换每日Base |
