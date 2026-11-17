@@ -344,3 +344,45 @@ def test_supplemental_scope_survives_public_declaration_and_primary_control_is_r
     scope['supplemental'].append('control:matched')
     with pytest.raises(EvidenceError, match='primary activity control'):
         role_batch.validate(declaration)
+
+
+def engineering_entry():
+    import importlib.util
+    path = Path(__file__).parent/'engineering'/'aer_readiness.py'
+    spec = importlib.util.spec_from_file_location('aer_representative_engineering_test', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_engineering_representative_cannot_write_to_the_source_workspace(tmp_path):
+    entry = engineering_entry()
+    output = entry.ROOT/'artifacts'/'forbidden-representative-output'
+    with pytest.raises(ValueError):
+        entry.representative_only(output, tmp_path/'never-read.json')
+    assert not output.exists()
+
+
+@pytest.mark.parametrize('mismatch', ['window', 'capital', 'positions'])
+def test_engineering_representative_rejects_changed_account_boundaries_before_freezing(tmp_path, monkeypatch, mismatch):
+    entry = engineering_entry()
+    monkeypatch.setattr(entry, 'ENGINEERING_ROOT', tmp_path)
+    window = {'start': '2025-01-02', 'end': '2025-12-31'}
+    declaration = {'cohorts': {'year': {'window': window}}}
+    request = {'mandate': {'purpose': 'engineering_fixture'}, 'lane': aer_provider.LANE, 'window': dict(window),
+               'execution': {'initial_cash': 50000., 'initial_positions': {}}}
+    reference = {'reference_account': {'identity': {'account_window': window, 'initial_cash': 50000.}}}
+    if mismatch == 'window': request['window']['end'] = '2025-12-30'
+    elif mismatch == 'capital': request['execution']['initial_cash'] = 100000.
+    else: request['execution']['initial_positions'] = {'fixture': 100}
+    inputs = {'cohort': 'year'}
+    for name, value in [('declaration', declaration), ('request', request), ('reference', reference)]:
+        path = tmp_path/(name+'.json')
+        path.write_text(json.dumps(value), encoding='utf8')
+        inputs[name+'_ref'] = aer_provider.reference(path)
+    source = tmp_path/'input.json'
+    source.write_text(json.dumps(inputs), encoding='utf8')
+    output = tmp_path/'must-not-freeze'
+    with pytest.raises(EvidenceError, match='cohort, capital or empty start'):
+        entry.representative_only(output, source)
+    assert not output.exists()

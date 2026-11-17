@@ -26,6 +26,7 @@ from quant_research_signals import aer, model, preparation
 ROOT = Path(__file__).resolve().parents[2]
 RUN = 'research-8108679ba1d1423588d60e3fd07cc80d'
 OUT = Path(r'\\FNOS\backtesting_archive\quant_research\tests\three-lane-readiness-20261111\aer')
+ENGINEERING_ROOT = Path('//FNOS/backtesting_archive/quant_research/tests')
 MANDATE_SHA = 'b4e851421ad2409708213aaa22f97cf711bc00b13b06c1e160f3c44cd49ec267'
 GROUP_SCOPE = ('Prespecified: continuous quadratic GOLD realbuy/hold and variable adopted budget; nominal GOLD '
     'onoff raw/actualpresence; commodity>=2 reallegs and dominant switch; CN/HK and bank/security both '
@@ -542,7 +543,7 @@ def representative_only(out, input_path):
     from quant_research_signal_runtime.release import freeze_release
 
     out = out.resolve()
-    out.relative_to(Path('//FNOS/backtesting_archive/quant_research/tests').resolve())
+    out.relative_to(ENGINEERING_ROOT.resolve())
     spec = read_json(input_path)
     require(set(spec) == {'declaration_ref', 'request_ref', 'reference_ref', 'cohort'},
             'representative input needs three explicit references and one cohort')
