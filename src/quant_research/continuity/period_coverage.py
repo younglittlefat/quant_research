@@ -127,15 +127,34 @@ def definition_bindings(body, plan, workspace):
         refs.append(reference)
         for binding in document['bindings']:
             original_id = binding['inventory_candidate_id']; original = entries.get(original_id)
-            require(original is not None and original.get('kind') == 'legacy_provenance_instance',
+            reconstructed_native = bool(original and original.get('kind') in
+                ('frozen_central_identity', 'source_rejected_native_definition') and
+                binding.get('relationship') == 'authorized_executable_reconstruction')
+            require(original is not None and (original.get('kind') == 'legacy_provenance_instance'
+                                              or reconstructed_native),
                     'definition binding must retain a legacy inventory identity')
             require(canonical_hash(original) == binding.get('inventory_entry_sha256') and
                     original.get('run_id') == binding.get('original_run_id') and
                     original.get('original_id') == binding.get('original_item_id'),
                     'definition binding differs from the original provenance entry')
-            require(not original.get('experiment') and
-                    not any(r.get('experiment') for r in original.get('records', [])),
-                    'an archived native experiment cannot be rebound')
+            if reconstructed_native:
+                parent = binding.get('parent_experiment')
+                definitions = [original.get('experiment'),
+                               *(r.get('experiment') for r in original.get('records', []))]
+                require(parent and parent in definitions and candidate_identity(parent) == original_id,
+                        'native reconstruction must retain the exact parent experiment')
+                authorization_ref = binding.get('authorization_ref')
+                require(authorization_ref and binding.get('semantic_changes') and
+                        binding.get('original_nav_equivalence') is False,
+                        'native reconstruction needs explicit authorization and semantic changes')
+                authorization = read_json(verify_ref(authorization_ref, workspace))
+                require(authorization.get('schema') == 'user_reconstruction_authorization_v1'
+                        and authorization.get('user_message'), 'native reconstruction authorization is missing')
+                refs.append(authorization_ref)
+            else:
+                require(not original.get('experiment') and
+                        not any(r.get('experiment') for r in original.get('records', [])),
+                        'an archived native experiment cannot be rebound')
             experiment = binding['experiment']; cid = candidate_identity(experiment)
             require(experiment.get('lane') == body['lane'] and
                     experiment.get('item_id') == original['original_id'],

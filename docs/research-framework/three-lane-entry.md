@@ -78,6 +78,10 @@ python -m quant_research.cli research batch-collect --lane $lane --input "$root/
 
 ## 选定历史策略的缺格补录
 
+用户明确批准改变不可执行的旧定义时，须用新的经济 CID，保留原定义、失败与历史成绩。已有 `historical_definition_bindings_v1` 同时支持有原件的旧代理重建，以及原生父策略的显式 `authorized_executable_reconstruction` 关系：后者必须绑定完整原 Experiment、原 inventory 哈希、用户授权原文、语义差异及 `original_nav_equivalence=false`。原 item_id 可保留作追溯标签，CID 由 `continuity.delivery.candidate_identity` 的金融语义字段计算，不能用 `Experiment.design_hash` 代替。登记发生在经济比较前，不修改原 CID、原账表或失败，不把新结果描述成原定义缺格已补齐。
+
+银行排序重建可复用 `fire_inputs.retain_bank_daily/freeze_bank_selection_inputs` 的来源留存和现有声明入口；`signals.fire.bank_selection_features` 只计算已注入数据。`dividend_momentum_banks`、`announced_dividend_banks` 使用真实 Base 的银行预算，保持非银行及现金目标，账户仍由原 FIRE 引擎执行。配股等另需决策的公司事件不能被普通分红标准化成功所掩盖，须按实际目标/持仓核验。
+
 用户授权的旧策略补录使用独立 `historical_supplement` task，冻结选定原 CID 清单与原周期；旧研究任务和已退役项目不因此恢复。公开声明仍使用原 item_id，入口经 `supplement_admission` 对照完整原 Experiment，并将其解析为清单中的经济身份。
 
 历史批次允许只提供可执行候选及其缺失 cohort；任务完整清单与八周期分母保持。`batch-collect` 明列 `unexecuted_cohorts`，只对本任务已注册比较生成复盘草稿。已有旧完成证据仍在原中央任务中，不能把未在本任务执行的格标成新完成。普通新研究继续要求完整周期；历史补录使用原评价声明，不能借历史 scope 修改公式或降低原门槛。`campaign_v1` 的统一角色名经显式映射进入原评价函数，数值计算不改。

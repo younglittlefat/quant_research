@@ -283,7 +283,15 @@ def strength_breadth_allocation(values, *, arm, model, policy_config_sha256, sou
 
 
 
-def relative_path(values, *, arm, model, policy_config_sha256, source_gate_sha256):
+def _complete_formation_history(values, day, *panels):
+    """All declared carriers have the genuine return anchors needed at formation."""
+    returns = values['returns'].loc[:day, values['prices'].columns].tail(63)
+    return (len(returns) == 63 and returns.notna().all().all() and
+            all(panel.loc[day, values['prices'].columns].notna().all() for panel in panels))
+
+
+def relative_path(values, *, arm, model, policy_config_sha256, source_gate_sha256,
+                  cash_until_complete_history=False):
     """Relative path and relief rules using the frozen shared allocation lifecycle."""
     from dataclasses import replace
     from quant_research_signals.model import require
@@ -302,8 +310,17 @@ def relative_path(values, *, arm, model, policy_config_sha256, source_gate_sha25
                        np.sqrt(returns.clip(upper=0).pow(2).rolling(63, min_periods=63).mean()*252))
     if model == 'relief_direction':
         require({'close', 'high', 'low', 'amount_cny'} <= set(values['quotes']), 'original parent price fields missing')
-    records = []
+    records, signal_start = [], [None]
     def target_rule(view, day, role, formula):
+        if cash_until_complete_history:
+            ready = _complete_formation_history(values, day, sigma, ret63, signal, denominator)
+            if signal_start[0] is None:
+                if not ready:
+                    records.append({'date': day, 'target_gross': 0., 'selected_assets': 0,
+                                    'valid_assets': 0, 'signal': {}, 'history_ready': False})
+                    return pd.Series(False, index=prices.columns), pd.Series(0., index=prices.columns)
+                signal_start[0] = day
+            require(ready, 'complete formation history lost after first ready date')
         history = returns.loc[:day, prices.columns].tail(63)
         if formula != 'relief_direction':
             require(len(history) == 63 and history.notna().all().all(), 'correlation window unavailable')
@@ -327,7 +344,8 @@ def relative_path(values, *, arm, model, policy_config_sha256, source_gate_sha25
             weight = (live_risk_cap((neutral*weight.sum()/neutral.sum()).clip(upper=.1875), view, day)
                       if neutral.sum() > 0 else neutral)
         records.append({'date': day, 'target_gross': float(weight.sum()), 'selected_assets': int((weight > 0).sum()),
-                        'valid_assets': int(valid.sum()), 'signal': signal.loc[day].to_dict()})
+                        'valid_assets': int(valid.sum()), 'signal': signal.loc[day].to_dict(),
+                        'history_ready': True})
         return valid, weight
     result = allocation_policy(values, arm=arm, model=model, policy_config_sha256=policy_config_sha256,
         source_gate_sha256=source_gate_sha256, target_rule=target_rule, trace=True)
@@ -337,22 +355,35 @@ def relative_path(values, *, arm, model, policy_config_sha256, source_gate_sha25
     if model == 'relief_direction':
         receipt['signal_clock'] = 'T close to next raw open; no Base warm-up'
         receipt['optional_assets_reason'] = 'Each rule conditionally selects among seven optional macro ETF carriers; no one instrument is required for the hypothesis.'
-    declaration = {'version': 2, 'signal_start': str(values['sessions'][0].date()),
+    require(not cash_until_complete_history or signal_start[0] is not None,
+            'no complete formation history in account window')
+    declaration = {'version': 2, 'signal_start': str((signal_start[0] if cash_until_complete_history
+                                                     else values['sessions'][0]).date()),
                    'required_instruments': [], 'participation': {}}
     return replace(result, receipts={arm: receipt}, implementation=declaration,
         details={arm: {'decision_mode': 'declared_target_policy', 'formation_trace': pd.DataFrame(records)}})
 
 
 
-def cross_asset_gate(values, *, arm, model, policy_config_sha256, source_gate_sha256):
+def cross_asset_gate(values, *, arm, model, policy_config_sha256, source_gate_sha256,
+                     cash_until_complete_history=False):
     from dataclasses import replace
     from quant_research_signals.model import require
     from quant_research_signals.trend import allocation_policy, weighted_target, live_risk_cap
     require(model in ('breadth_gate', 'low_correlation'), 'unknown cross-asset gate')
     require(arm in ('trend', 'cash', 'no_trend', 'reverse', 'simple'), 'unknown gate arm')
     prices, returns, sigma = values['prices'], values['returns'], values['sigma']
-    ret63, records = prices/prices.shift(63)-1, []
+    ret63, records, signal_start = prices/prices.shift(63)-1, [], [None]
     def target_rule(view, day, role, formula):
+        if cash_until_complete_history:
+            ready = _complete_formation_history(values, day, sigma, ret63)
+            if signal_start[0] is None:
+                if not ready:
+                    records.append({'date': day, 'target_gross': 0., 'selected_assets': 0,
+                                    'valid_assets': 0, 'signal': {}, 'history_ready': False})
+                    return pd.Series(False, index=prices.columns), pd.Series(0., index=prices.columns)
+                signal_start[0] = day
+            require(ready, 'complete formation history lost after first ready date')
         history = returns.loc[:day, prices.columns].tail(63)
         require(len(history) == 63 and history.notna().all().all(), 'correlation window unavailable')
         valid = sigma.loc[day].gt(0) & ret63.loc[day].notna()
@@ -372,16 +403,36 @@ def cross_asset_gate(values, *, arm, model, policy_config_sha256, source_gate_sh
             neutral = weighted_target(view, day, valid, score.loc[valid])
             weight = live_risk_cap((neutral*weight.sum()/neutral.sum()).clip(upper=.1875), view, day) if neutral.sum() > 0 else neutral
         records.append({'date': day, 'target_gross': float(weight.sum()), 'selected_assets': int((weight > 0).sum()),
-                        'valid_assets': int(valid.sum()), 'signal': signal.to_dict()})
+                        'valid_assets': int(valid.sum()), 'signal': signal.to_dict(), 'history_ready': True})
         return valid, weight
     result = allocation_policy(values, arm=arm, model=model, policy_config_sha256=policy_config_sha256,
         source_gate_sha256=source_gate_sha256, target_rule=target_rule, trace=True)
     receipt = result.receipts[arm].copy()
     receipt['signal_clock'] = 'T close to next raw open'
     receipt['optional_assets_reason'] = 'All seven macro ETF carriers are optional; the rule selects a conditional subset or a whole-pool regime.'
+    require(not cash_until_complete_history or signal_start[0] is not None,
+            'no complete formation history in account window')
     return replace(result, receipts={arm: receipt},
-        implementation={'version': 2, 'signal_start': str(values['sessions'][0].date()), 'required_instruments': [], 'participation': {}},
+        implementation={'version': 2, 'signal_start': str((signal_start[0] if cash_until_complete_history
+                                                          else values['sessions'][0]).date()),
+                        'required_instruments': [], 'participation': {}},
         details={arm: {'decision_mode': 'declared_target_policy', 'formation_trace': pd.DataFrame(records)}})
+
+
+def low_correlation_cash_until_ready(values, *, arm, policy_config_sha256, source_gate_sha256):
+    """Original low-correlation rule and 20-session phase after complete seven-leg history."""
+    return cross_asset_gate(values, arm=arm, model='low_correlation',
+                            policy_config_sha256=policy_config_sha256,
+                            source_gate_sha256=source_gate_sha256,
+                            cash_until_complete_history=True)
+
+
+def relief_downside_cash_until_ready(values, *, arm, policy_config_sha256, source_gate_sha256):
+    """Original downside-relief rule and phase after all lagged windows mature."""
+    return relative_path(values, arm=arm, model='relief_downside',
+                         policy_config_sha256=policy_config_sha256,
+                         source_gate_sha256=source_gate_sha256,
+                         cash_until_complete_history=True)
 
 
 def session_quotes(values, fields):

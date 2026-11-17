@@ -3,6 +3,163 @@ import numpy as np
 import pandas as pd
 
 
+def bank_selection_features(values):
+    """Observed monthly bank features; no IO or synthetic pre-listing history.
+
+    The frozen formation list excludes partial months. Daily field carry is
+    backward-only and does not fill an IPO prefix. Dividend rows retain their
+    source order at equal announcement dates, including missing-cash rows.
+    """
+    from quant_research_signals.model import require
+
+    calendar = pd.DatetimeIndex(values['calendar'])
+    forms = pd.DatetimeIndex(values['formation_dates'])
+    require(calendar.is_unique and calendar.is_monotonic_increasing
+            and forms.is_unique and forms.is_monotonic_increasing
+            and forms.isin(calendar).all(), 'invalid bank selection calendar')
+    daily, listed, dividends = (values[key].copy() for key in ('bank_daily', 'bank_listed', 'bank_dividends'))
+    require(not daily.duplicated(['trade_date', 'ts_code']).any(), 'duplicate observed bank day')
+    require(not listed.ts_code.duplicated().any(), 'duplicate bank listing')
+    codes = sorted(listed.ts_code)
+    listed = listed.set_index('ts_code').list_date
+    require(listed.notna().all() and daily.trade_date.ge(daily.ts_code.map(listed)).all(),
+            'bank prices precede or lack verified listing dates')
+    panels = {key: daily.pivot(index='trade_date', columns='ts_code', values=key)
+              .reindex(index=calendar, columns=codes).ffill()
+              for key in ('close', 'pb', 'dv_ttm')}
+    amount = daily.pivot(index='trade_date', columns='ts_code', values='amount').reindex(
+        index=calendar, columns=codes).fillna(0.)
+    amount20 = amount.rolling(20, min_periods=5).mean()
+    lagged = panels['dv_ttm'].shift(60)
+    dividends = dividends.sort_values(['ts_code', 'ann_date'], kind='stable')
+    dividends = dividends.loc[dividends.ann_date.notna()]
+    positions = calendar.searchsorted(pd.DatetimeIndex(dividends.ann_date), side='right')
+    dividends = dividends.loc[positions < len(calendar)].copy()
+    dividends['visible_date'] = calendar[positions[positions < len(calendar)]]
+    rows = []
+    for day in forms:
+        frame = pd.DataFrame({key: panel.loc[day] for key, panel in panels.items()})
+        frame['dv_ttm_lag60'] = lagged.loc[day]
+        frame['amount_ma20'] = amount20.loc[day]
+        frame = frame.loc[listed.le(day) & frame.close.gt(0)]
+        frame['div_cash_4'], frame['div_stability_4'] = 0., 0.
+        visible = dividends.loc[dividends.visible_date.le(day)]
+        for code, group in visible.groupby('ts_code', sort=False):
+            if code not in frame.index:
+                continue
+            tail = group.tail(4)
+            cash = tail.cash_div_tax.fillna(tail.cash_div).fillna(0.)
+            frame.loc[code, 'div_cash_4'] = float(cash.sum())
+            frame.loc[code, 'div_stability_4'] = 1./(1.+float(cash.std(ddof=0)))
+        frame['formation_date'] = day
+        rows.append(frame.rename_axis('ts_code').reset_index())
+    require(rows, 'no monthly bank features')
+    return {**values, 'bank_features': pd.concat(rows, ignore_index=True)}
+
+
+def _bank_z(values):
+    values = values.replace([np.inf, -np.inf], np.nan)
+    deviation = values.std(ddof=0)
+    if not np.isfinite(deviation) or deviation == 0:
+        return pd.Series(0., index=values.index)
+    return ((values-values.mean())/deviation).fillna(0.)
+
+
+def bank_dividend_momentum_score(frame):
+    """BFI13B2's actual log-PB formula on a declared executable universe."""
+    frame = frame.loc[frame.pb.gt(0) & frame[['dv_ttm', 'dv_ttm_lag60']].notna().all(axis=1)]
+    return (_bank_z(frame.dv_ttm-frame.dv_ttm_lag60) + _bank_z(frame.dv_ttm)
+            - .3*_bank_z(np.log(frame.pb)))
+
+
+def bank_announced_dividend_score(frame):
+    """BFI09D1's two clipped z scores, with its original missing-cash rule."""
+    return (_bank_z(frame.div_cash_4/frame.close.clip(lower=.01)).clip(-3., 3.)
+            + .5*_bank_z(frame.div_stability_4).clip(-3., 3.)).clip(-5., 5.)
+
+
+def _momentum_bank_selection(frame, score):
+    if score.empty or score.abs().sum() == 0:
+        return []
+    chosen = score.sort_values(ascending=False).head(8)
+    positive = chosen.loc[chosen.gt(0)]
+    return list((positive if len(positive) >= 5 else chosen).index)
+
+
+def _announced_bank_selection(frame, score):
+    ranked = frame.loc[score.index, ['amount_ma20']].assign(score=score)
+    return list(ranked.sort_values(['score', 'amount_ma20'], ascending=False).head(10).index)
+
+
+def _inside_bank_allocation(values, *, start, end, budget, score_function, selection_function):
+    """Replace only part of the actual Base bank targets, never a return series."""
+    from quant_research_signals.model import Calculation, require
+
+    calendar = pd.DatetimeIndex(values['calendar'])
+    first = calendar.get_loc(pd.Timestamp(start))
+    require(first >= 2 and 0 < budget <= 1., 'bank allocation lacks an entry margin or valid budget')
+    dates = calendar[(calendar >= calendar[first-2]) & (calendar < pd.Timestamp(end))]
+    base = crop_daily_carry_frame(values['base_targets'], calendar, start=start, end=end)
+    require(not base.duplicated(['formation_date', 'ts_code']).any(), 'duplicate bank allocation Base target')
+    wide = base.pivot(index='formation_date', columns='ts_code', values='target_weight').fillna(0.)
+    wide = wide.reindex(wide.index.union(dates)).sort_index().ffill().reindex(dates)
+    require(np.isfinite(wide.to_numpy()).all() and wide.ge(0).all().all()
+            and wide.sum(axis=1).le(1.+1e-12).all(), 'invalid bank allocation Base')
+    banks = set(values['bank_listed'].ts_code)
+    codes = sorted(set(wide.columns) | banks)
+    wide = wide.reindex(columns=codes, fill_value=0.)
+    base_banks = sorted(banks & set(wide.columns))
+    bank_gross = wide[base_banks].sum(axis=1)
+    selected = {role: [] for role in ('candidate', 'equal_bank', 'reverse')}
+    feature = values['bank_features']
+    for day, group in feature.groupby('formation_date', sort=True):
+        frame = group.set_index('ts_code').sort_index()
+        score = score_function(frame)
+        candidate = selection_function(frame, score)
+        choices = {'candidate': candidate, 'equal_bank': list(score.index) if candidate else [],
+                   'reverse': selection_function(frame, -score) if candidate else []}
+        for role, members in choices.items():
+            row = pd.Series(0., index=codes, name=day)
+            if members:
+                row.loc[members] = 1./len(members)
+            selected[role].append(row)
+    targets, receipts, implementations = {}, {}, {}
+    for role, rows in selected.items():
+        require(rows, 'bank allocation has no frozen formations')
+        monthly = pd.DataFrame(rows)
+        holdings = monthly.reindex(monthly.index.union(dates)).sort_index().ffill().reindex(dates).fillna(0.)
+        allocation = bank_gross.clip(upper=budget).where(holdings.sum(axis=1).gt(0), 0.)
+        funded = wide.copy()
+        scale = (1.-allocation/bank_gross.replace(0., np.nan)).fillna(1.)
+        funded[base_banks] = funded[base_banks].mul(scale, axis=0)
+        funded += holdings.mul(allocation, axis=0)
+        require(np.allclose(funded[base_banks].sum(axis=1), bank_gross, atol=1e-12, rtol=0),
+                'bank funding changed total bank exposure')
+        targets[role] = funded.rename_axis(index='formation_date', columns='ts_code').stack().rename(
+            'target_weight').reset_index()
+        receipts[role] = pd.DataFrame({'formation_date': dates, 'target_gross': funded.sum(axis=1).to_numpy(),
+            'bank_budget': bank_gross.to_numpy(), 'reallocated_budget': allocation.to_numpy(),
+            'economic_policy': 'deployed_daily_carry'})
+        active = dates[allocation.gt(0).to_numpy()]
+        implementations[role] = {'version': 2, 'signal_start': str((active[0] if len(active) else dates[-1]).date()),
+            'required_instruments': [], 'participation': {}}
+    return Calculation(targets, dates, receipts, {},
+        {'policy': 'within_deployed_bank_budget', 'maximum_nav_budget': budget,
+         'conditional_pool': sorted(banks), 'required_instruments_reason': 'No individual ranked bank is mandatory; inspect actual selection and fills.',
+         'return_proxy_equivalence_claimed': False},
+        {role: {'mode': 'deployed_daily_carry'} for role in selected}, implementations)
+
+
+def dividend_momentum_banks(values, *, start, end):
+    return _inside_bank_allocation(values, start=start, end=end, budget=.10,
+        score_function=bank_dividend_momentum_score, selection_function=_momentum_bank_selection)
+
+
+def announced_dividend_banks(values, *, start, end):
+    return _inside_bank_allocation(values, start=start, end=end, budget=.20,
+        score_function=bank_announced_dividend_score, selection_function=_announced_bank_selection)
+
+
 def fixed_sleeve_allocation(values, *, start, end, allocations):
     """Look through a deployed target stream and add fixed, tradable sleeves.
 

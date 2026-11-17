@@ -26,6 +26,102 @@ def _response(ref, workspace):
     return pd.DataFrame(data['items'], columns=data['fields'])
 
 
+def retain_bank_daily(query, *, codes, start, end, destination):
+    """Retain the same bank price/amount fields used by monthly feature recipes."""
+    root = Path(destination)
+    require(not root.exists() and codes and len(codes) == len(set(codes)), 'invalid bank daily retention')
+    sql = ("SELECT ts_code,trade_date,close_price,amount FROM instrument_daily WHERE data_type='stock' "
+           "AND ts_code IN ("+','.join(['%s']*len(codes))+") AND trade_date BETWEEN %s AND %s ORDER BY trade_date,ts_code")
+    params = (*codes, pd.Timestamp(start).strftime('%Y%m%d'), pd.Timestamp(end).strftime('%Y%m%d'))
+    frame = query(sql, params)
+    require(isinstance(frame, pd.DataFrame), 'bank daily query must return a DataFrame')
+    root.mkdir(parents=True)
+    path = root/'daily.parquet'
+    frame.to_parquet(path, index=False)
+    from datetime import datetime, timezone
+    write_json(root/'source.json', {'sql': sql, 'params': list(params), 'ref': _reference(path),
+        'rows': len(frame), 'retained_at': datetime.now(timezone.utc).isoformat(),
+        'visibility': 'retained_database_version_not_first_publication'})
+    return _reference(path)
+
+
+def freeze_bank_selection_inputs(*, daily_ref, basic_capture_ref, listed_ref,
+                                dividend_ref, calendar_ref, base_targets_ref, destination):
+    """Normalize retained bank observations for the ordinary signal input reader.
+
+    This does not rank banks or admit company actions. Daily amount is converted
+    from the official CNY-thousand unit; source rows and stable dividend order
+    remain bound by their references. Financial transforms stay in signals.fire.
+    """
+    from quant_research_signal_runtime.emn_inputs import official_frame
+
+    workspace, root = Path.cwd(), Path(destination)
+    require(not root.exists(), 'bank input destination already exists')
+    references = {'daily': daily_ref, 'basic_capture': basic_capture_ref,
+                  'listed': listed_ref, 'dividends': dividend_ref, 'calendar': calendar_ref,
+                  'base_targets': base_targets_ref}
+    for ref in references.values():
+        verify_ref(ref, workspace)
+    def captured(ref, endpoint):
+        body = read_json(verify_ref(ref, workspace))
+        parts = []
+        for row in body['rows']:
+            if row['request']['api_name'] != endpoint:
+                continue
+            frame = official_frame({'response_ref': row['ref'], 'request': row['request']}, workspace=workspace)
+            require(len(frame) == row['rows'], 'bank capture row count changed')
+            parts.append(frame)
+        require(parts, 'bank capture missing endpoint', endpoint=endpoint)
+        result = pd.concat(parts, ignore_index=True)
+        require(not result.duplicated(['trade_date', 'ts_code']).any(), 'bank capture pages overlap')
+        result['trade_date'] = pd.to_datetime(result.trade_date, format='%Y%m%d')
+        return result
+    daily = pd.read_parquet(verify_ref(daily_ref, workspace)).rename(columns={'close_price': 'close'})
+    require(not daily.duplicated(['trade_date', 'ts_code']).any(), 'duplicate retained bank daily quote')
+    daily['trade_date'] = pd.to_datetime(daily.trade_date, format='%Y%m%d')
+    basic = captured(basic_capture_ref, 'daily_basic')
+    daily = daily[['trade_date', 'ts_code', 'close', 'amount']].merge(
+        basic[['trade_date', 'ts_code', 'pb', 'dv_ttm']], on=['trade_date', 'ts_code'], how='outer', validate='one_to_one')
+    for field in ('close', 'amount', 'pb', 'dv_ttm'):
+        daily[field] = pd.to_numeric(daily[field], errors='raise')
+    daily['amount'] *= 1000.
+    listed = pd.DataFrame(read_json(verify_ref(listed_ref, workspace))['rows'])[['ts_code', 'list_date']]
+    listed['list_date'] = pd.to_datetime(listed.list_date, format='%Y%m%d')
+    div = pd.DataFrame(read_json(verify_ref(dividend_ref, workspace))['rows'])
+    div = div[['ts_code', 'ann_date', 'cash_div_tax', 'cash_div']]
+    div['ann_date'] = pd.to_datetime(div.ann_date, format='%Y%m%d', errors='coerce')
+    for field in ('cash_div_tax', 'cash_div'):
+        div[field] = pd.to_numeric(div[field], errors='raise')
+    cal = _response(calendar_ref, workspace)
+    days = pd.DatetimeIndex(pd.to_datetime(cal.loc[cal.is_open.eq(1), 'cal_date'], format='%Y%m%d')).sort_values()
+    require(days.is_unique and len(days) and daily.trade_date.max() == days[-1], 'bank input cutoff differs')
+    # Keep the original observed-history start. Earlier calendar rows remain
+    # useful for defining genuine 60-session gaps but never invent daily inputs.
+    forms = pd.Series(days, index=days).groupby(days.to_period('M')).last()
+    forms = forms.loc[forms.index < days[-1].to_period('M')]
+    forms = forms.loc[forms >= daily.trade_date.min()]
+    root.mkdir(parents=True)
+    refs, formats = {}, {}
+    for name, frame, dates in [('bank_daily', daily, ['trade_date']), ('bank_listed', listed, ['list_date']),
+                               ('bank_dividends', div, ['ann_date'])]:
+        path = root/(name+'.parquet')
+        frame.to_parquet(path, index=False)
+        refs[name], formats[name] = _reference(path), {'format': 'parquet', 'dates': dates}
+    for name, sequence in [('calendar', days), ('formation_dates', forms)]:
+        path = root/(name+'.json')
+        write_json(path, [str(pd.Timestamp(day).date()) for day in sequence])
+        refs[name], formats[name] = _reference(path), {'format': 'json'}
+    refs['base_targets'], formats['base_targets'] = base_targets_ref, {'format': 'parquet', 'dates': ['formation_date']}
+    result = {'references': refs, 'formats': formats,
+              'limitations': ['retained_versions_not_first_publication', 'current_bank_list_with_dated_listing_filter',
+                              'missing_dividend_amount_zero_is_legacy_feature_rule_not_no_event_proof']}
+    write_json(root/'view.json', result)
+    write_json(root/'source-lineage.json', {'source_refs': references, 'rows': len(daily),
+        'formations': len(forms), 'amount_unit': 'CNY; official amount multiplied by 1000',
+        'status': 'input_normalization_not_execution_admission'})
+    return result
+
+
 def freeze_execution_market(parent_root, *, codes, calendar_ref, receipts_ref, destination):
     """Retain the old cash book; append complete, raw official quote sessions.
 
