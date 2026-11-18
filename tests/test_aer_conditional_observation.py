@@ -102,6 +102,23 @@ def test_exact_zero_condition_preserves_requirement_and_accepts_only_descriptive
         original['required_instruments'], check=check)['descriptive_complete']
 
 
+def test_declared_zero_observation_cannot_silently_admit_positive_equity(tmp_path):
+    a,t,d,days,c,_ = case(tmp_path)
+    t.loc[days[1]:,'510300.SH'] = .1
+    with pytest.raises(EvidenceError,match='declared conditional observation needs'):
+        prepare_check(a,t,d,days,c)
+
+
+def test_positive_equity_without_conditional_declaration_keeps_ordinary_behavior(tmp_path):
+    a,t,d,days,c,_ = case(tmp_path)
+    t.loc[days[1]:,'510300.SH'] = .1
+    d.pop('_conditional_observation')
+    check = prepare_check(a,t,d,days,c)
+    assert check['status'] == 'passed'
+    assert check['declaration'] == d['implementation']
+    assert 'conditional_observation' not in check and 'historical_absence' not in check
+
+
 @pytest.mark.parametrize('change', ['no_authorization','wrong_cell','wrong_code','wrong_source','wrong_capital',
     'missing_ready','missing_receipt','raw_equity_capped_away','missing_raw_core','core_absent','warmup_target'])
 def test_conditions_that_are_not_a_valid_zero_trigger_remain_blocked(tmp_path, change):

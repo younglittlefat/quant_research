@@ -129,8 +129,11 @@ def prepare_check(adapter, targets, details, sessions, constraints, *, historica
     require(set(codes) <= set(wide.columns), 'required instrument has no target column')
     extra = {'pre_calendar_signal': prior_signal} if prior_signal is not None else {}
     absent = [code for code in codes if not wide.loc[wide.index >= start, code].gt(0).any()]
+    conditional = details.get('_conditional_observation')
+    if '_conditional_observation' in details:
+        require(isinstance(conditional, dict) and bool(absent),
+                'declared conditional observation needs its approved absent required sleeve')
     if absent:
-        conditional = details.get('_conditional_observation')
         if conditional is not None:
             extra['conditional_observation'] = _prepare_conditional_observation(
                 adapter, wide, details, calendar, absent, conditional)
