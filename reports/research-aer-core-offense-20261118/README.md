@@ -69,6 +69,8 @@ Root核完40格公共账户检查、270次普通角色净贡献/NAV观察，最�
 
 首次整体 `task-progress` 用时392.505秒，五项完整候选/复盘均已达标，但周期汇总误报35/40：2020两项附加旧控制有原冻结缺源声明，汇总却仍要求所有角色逐年完全一致。原失败回执保留。隔离修复仅把已有范围声明接入汇总，候选、真实Base、必要控制和所有实际账户的起账/日历核验不变；存在的附加控制须核齐三情景、配对及资金/费用/执行身份。29项针对性反例和144项原有回归通过；基线83项有重叠不累加。用同一40格原session和已核账户事实只读复核，恢复40/40、无缺口，无金融重算。修复提交3558eac6263aa593b99e155008e710e3f12f2b0c，合并b359cc2198a989413d564ebf4c8377ec233357e5；验证回执SHA6b2cb23c22a2e9fdc8f9c6ace0ec31323006fc29634ea313a1021f4c2a36612f。首次测试提前于checkout完成、测试fixture漏活动criteria的工程失败也保留，不改研究定义或资格。
 
+修复后的公开 `progress-final-v2-output.json` 已通过：N=M=R=5、period40/40、无缺口/错误/未绑定结果、整体ready=true，用时393.591秒。原失败回执不覆盖。这一完整读账核验与后续结案成本分列，不能算入金融回放或提速收益。
+
 正式NAS任务根：`//FNOS/backtesting_archive/quant_research/research/research-aer-core-offense-20261118/`。
 
 - `frozen-v2/batch.json`：SHA256 `fa97b87270dd0c007468bb4201a1f1f2cba6c94a4e2ff5319181b9f13af29933`。
@@ -78,4 +80,4 @@ Root核完40格公共账户检查、270次普通角色净贡献/NAV观察，最�
 - `review-facts/AER255-04/root-zero-trigger-audit.json`：SHA256 `d9750bbccf5849521f3142e4eb1a4889095ce044c6f30ad43c230bee59199ba5`。
 - `machine-observations-five-v1.json`：SHA256 `16c3ae71983a3909733594f687c9e03d036d576cead5a80d7fbf793ccfe870df`。
 
-所有候选的逐格账表、归因与经济复盘由其公共collection/review及中央交付关联；最终收尾进度见[三lane需求进度](../three-lane-new-research-20261118/requirements.md)。工程临时树/fixture已按依赖核查清理，正式输入、真实账户和原始失败日志保留。下一步与用户讨论效率；不自动开展第二轮研究或切换每日Base。
+所有候选的逐格账表、归因与经济复盘由其公共collection/review及中央交付关联；最终收尾进度见[三lane需求进度](../three-lane-new-research-20261118/requirements.md)。前序工程临时树/fixture已按依赖核查清理，本次汇总修复隔离树在正式结案回读后清理；正式输入、真实账户和原始失败日志保留。下一步与用户讨论效率；不自动开展第二轮研究或切换每日Base。
