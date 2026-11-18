@@ -5,6 +5,7 @@ the pure decision module cannot read a database or the old backtesting project.
 """
 from __future__ import annotations
 
+from contextlib import ExitStack
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -347,10 +348,14 @@ def _generate_stream(source_ref, dates, destination, *, workspace, c889_policy_r
         receipt_path.unlink()
         return {"decisions_ref": _ref(final), "batch_result_ref": _ref(batch)}
     completed = 0
+    digest = hashlib.sha256()
     if partial.exists() or receipt_path.exists():
         require(partial.exists() and receipt_path.exists(), "AER partial stream pair incomplete")
         prior = json.loads(receipt_path.read_bytes())
-        require(prior["identity"] == identity and prior["partial_sha256"] == file_hash(partial),
+        with partial.open("rb") as existing:
+            for block in iter(lambda: existing.read(1024 * 1024), b""):
+                digest.update(block)
+        require(prior["identity"] == identity and prior["partial_sha256"] == digest.hexdigest(),
                 "AER partial stream identity or bytes changed")
         completed = _verify_rows(partial, sessions, c889=c889)
         require(completed == prior["completed_dates"] and completed <= len(sessions),
@@ -358,60 +363,71 @@ def _generate_stream(source_ref, dates, destination, *, workspace, c889_policy_r
     else:
         partial.write_bytes(b"")
         write_json(receipt_path, {"identity": identity, "status": "partial",
-                                  "completed_dates": 0, "partial_sha256": file_hash(partial)})
+                                  "completed_dates": 0, "partial_sha256": digest.hexdigest()})
     daily, macros, manifest = load_sources(source_ref, workspace=workspace)
     require(pd.Timestamp(sessions[-1]) <= pd.Timestamp(manifest["source_end"]),
             "AER stream cutoff exceeds retained sources")
     sources = {**{"daily_" + code: frame for code, frame in daily.items()}, **macros}
     compute = (signal._compute_c889_base_decision if c889 else signal.compute_decision)
+    extra = {"calculations": signal._StreamCalculations()} if c889 else {}
     selected_days = sessions[completed:(completed + max_new_dates if max_new_dates else None)]
-    for day in selected_days:
-        try:
-            no_instruction = False
+    cutoffs = pd.DatetimeIndex(selected_days)
+    visible = {}
+    for name, frame in sources.items():
+        source_dates = pd.DatetimeIndex(frame.trade_date.dropna()).sort_values()
+        visible[name] = (source_dates.searchsorted(cutoffs, side="right"), source_dates.strftime("%Y-%m-%d"))
+    with ExitStack() as resources:
+        output = None
+        for offset, day in enumerate(selected_days):
             try:
-                decision = compute(day, daily=daily, **macros)
-            except RuntimeError as exc:
-                if not (c889 and day in C889_NO_INSTRUCTION and
-                        str(exc) == "adaptive ETF true top1 model produced no live predictions"):
-                    raise
-                decision = None
-                no_instruction = True
-            require(not no_instruction or day in C889_NO_INSTRUCTION,
-                    "AER no-instruction outside original nine dates")
-            require(no_instruction or day not in C889_NO_INSTRUCTION,
-                    "AER original failed date unexpectedly produced a target")
-            cutoff = pd.Timestamp(day)
-            input_max_dates = []
-            for name, frame in sources.items():
-                used = frame.loc[frame.trade_date <= cutoff]
-                optional_empty = c889 and name == "daily_588000.SH" and day < "2020-11-16"
-                require(not used.empty or optional_empty,
-                        "AER stream input missing on date", source=name, date=day)
-                input_max_dates.append({"source": name, "rows": len(used),
-                                        "max_date": (pd.Timestamp(used.trade_date.max()).strftime("%Y-%m-%d")
-                                                     if not used.empty else None)})
-            row = {"as_of_date": day, "decision": decision,
-                   "input_max_dates": input_max_dates,
-                   "evidence_class": manifest["visibility"],
-                   "instruction_status": "NO_NEW_INSTRUCTION" if no_instruction else "RETURNED_TARGET",
-                   "actual_target_event": not no_instruction}
-            if no_instruction:
-                row["original_error"] = "RuntimeError: adaptive ETF true top1 model produced no live predictions"
-            with partial.open("a", encoding="utf-8", newline="\n") as output:
-                output.write(json.dumps(json_value(row), ensure_ascii=False,
-                                        sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n")
-            completed += 1
-            write_json(receipt_path, {"identity": identity, "status": "partial",
-                                      "completed_dates": completed,
-                                      "partial_sha256": file_hash(partial)})
-        except Exception as exc:
-            if partial.exists():
-                write_json(receipt_path, {"identity": identity, "status": "failed",
+                no_instruction = False
+                try:
+                    decision = compute(day, daily=daily, **macros, **extra)
+                except RuntimeError as exc:
+                    if not (c889 and day in C889_NO_INSTRUCTION and
+                            str(exc) == "adaptive ETF true top1 model produced no live predictions"):
+                        raise
+                    decision = None
+                    no_instruction = True
+                require(not no_instruction or day in C889_NO_INSTRUCTION,
+                        "AER no-instruction outside original nine dates")
+                require(no_instruction or day not in C889_NO_INSTRUCTION,
+                        "AER original failed date unexpectedly produced a target")
+                input_max_dates = []
+                for name, (counts, max_dates) in visible.items():
+                    count = int(counts[offset])
+                    optional_empty = c889 and name == "daily_588000.SH" and day < "2020-11-16"
+                    require(count > 0 or optional_empty,
+                            "AER stream input missing on date", source=name, date=day)
+                    input_max_dates.append({"source": name, "rows": count,
+                                            "max_date": max_dates[count - 1] if count else None})
+                row = {"as_of_date": day, "decision": decision,
+                       "input_max_dates": input_max_dates,
+                       "evidence_class": manifest["visibility"],
+                       "instruction_status": "NO_NEW_INSTRUCTION" if no_instruction else "RETURNED_TARGET",
+                       "actual_target_event": not no_instruction}
+                if no_instruction:
+                    row["original_error"] = "RuntimeError: adaptive ETF true top1 model produced no live predictions"
+                line = (json.dumps(json_value(row), ensure_ascii=False, sort_keys=True,
+                                   separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+                if output is None:
+                    output = resources.enter_context(partial.open("ab"))
+                output.write(line)
+                output.flush()
+                digest.update(line)
+                completed += 1
+                write_json(receipt_path, {"identity": identity, "status": "partial",
                                           "completed_dates": completed,
-                                          "partial_sha256": file_hash(partial),
-                                          "failed_date": day,
-                                          "error_type": type(exc).__name__, "error": str(exc)})
-            raise
+                                          "partial_sha256": digest.hexdigest()})
+            except Exception as exc:
+                if partial.exists():
+                    write_json(receipt_path, {"identity": identity, "status": "failed",
+                                              "completed_dates": completed,
+                                              "partial_sha256": digest.hexdigest(),
+                                              "failed_date": day,
+                                              "error_type": type(exc).__name__, "error": str(exc)})
+                raise
+    require(file_hash(partial) == digest.hexdigest(), "AER partial stream bytes changed during generation")
     if completed < len(sessions):
         require(_native_code_hashes() == native_code,
                 "AER native source changed during partial generation")

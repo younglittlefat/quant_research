@@ -379,14 +379,19 @@ class CentralStore:
                 self.catalog_query(cursor, f'SELECT sha256,byte_size,uri FROM {self.prefix}object WHERE sha256 IN ('+
                                    ','.join(['%s']*len(part))+')', tuple(part))
                 rows.update({r[0]: r[1:] for r in cursor.fetchall()})
-        result = {}
-        for digest in digests:
+        def verify_object(digest):
             check(digest in rows, 'object is not registered')
             path = self.object_path(digest)
             check(path.is_file() and path.stat().st_size == rows[digest][0] and file_hash(path) == digest,
                   'registered archive object missing or changed')
-            result[digest] = path
-        return result
+            return digest, path
+
+        if len(digests) < 32:
+            return dict(map(verify_object, digests))
+        # The catalog lookup stays on the caller. Workers only read immutable
+        # files, and the caller observes errors in the original digest order.
+        from .storage import _parallel
+        return dict(_parallel(verify_object, digests))
 
     def source_versions(self, source):
         key=hashlib.sha256(source.encode('utf-8')).hexdigest()

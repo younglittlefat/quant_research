@@ -323,6 +323,25 @@ def test_deployed_source85_freezes_route_and_reaudits_each_saved_book(admitted, 
     assert 'quant_research_signal_runtime.trend_base' in frozen['base']['dependency_modules']
 
 
+def test_only_deployed_native_base_shares_across_candidate_associations(admitted, monkeypatch):
+    from quant_research_signal_runtime import trend_base
+    source = source85_fixture(admitted, monkeypatch)
+    legacy = trend_base.resolve(source, DEFINITION, admitted['request']['window'], admitted['root'])
+    native = {**legacy, 'schema': 'trend_deployed_base_v1', 'route': 'native_deployed'}
+
+    def prepare(binding):
+        return trend_base.prepare(binding, admitted['scope'], admitted['root'], account_type=trend_provider.SignalTrend)
+
+    def route(binding):
+        return prepare(binding)['adapter'].sources['source85_route']
+
+    other = {**native, 'experiment_sha256': canonical_hash({'different': 'candidate'})}
+    assert prepare(native)['source85_route'] != prepare(other)['source85_route']
+    assert route(native) == route(other)
+    assert route(native) != route({**native, 'catalog_ref': {**native['catalog_ref'], 'sha256': 'revised'}})
+    assert route(legacy) != route({**legacy, 'experiment_sha256': other['experiment_sha256']})
+
+
 @pytest.mark.parametrize('role', ['candidate', 'base'])
 def test_direct_prepare_refuses_a_different_economic_definition(admitted, role):
     request = {**admitted['request'], 'config': admitted['providers'][role]['config'],

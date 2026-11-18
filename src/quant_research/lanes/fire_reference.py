@@ -3,6 +3,8 @@
 This adapter recovers the deployed Base's carry and daily drift semantics. It
 does not substitute the stock-feature campaign's formation-only policy.
 """
+from bisect import bisect_right
+
 import pandas as pd
 
 from quant_research.adapters.market_inputs import load_fire_market
@@ -19,13 +21,18 @@ class DailyCarryPolicy(TargetPolicy):
     def __init__(self, targets, *, clock=None):
         super().__init__(targets, clock=clock)
         self.dates = sorted(self.groups)
+        self._weights = {}
 
     def requests(self, formation, day, quantities):
-        available = [date for date in self.dates if date <= formation]
-        if not available:
+        next_date = bisect_right(self.dates, formation)
+        if not next_date:
             raise EvidenceError('timing', 'FIRE Base lacks a target known before cohort entry', day=str(day))
         self.clock.check_execution(formation, day)
-        targets = self.groups[available[-1]].set_index('ts_code').target_weight.to_dict()
+        source_day = self.dates[next_date-1]
+        if source_day not in self._weights:
+            group = self.groups[source_day]
+            self._weights[source_day] = dict(zip(group.ts_code, group.target_weight))
+        targets = self._weights[source_day]
         return {code: {'target_weight': targets.get(code, 0.),
                        'reason': 'exact_base_daily_target', 'priority': -targets.get(code, 0.)}
                 for code in set(quantities) | set(targets)}

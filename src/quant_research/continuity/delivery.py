@@ -131,23 +131,25 @@ _progress_accounts = ContextVar('delivery_progress_accounts', default=None)
 def _account_signature(path):
     try:
         manifest = read_json(path)
-        paths = [path, *[(path.parent/info['file']).resolve() for info in manifest['tables'].values()]]
-        require(all(p == path or p.is_relative_to(path.parent.resolve()) for p in paths),
+        folder = path.parent.resolve()
+        tables = [(folder/info['file']).resolve() for info in manifest['tables'].values()]
+        require(all(p.is_relative_to(folder) for p in tables),
                 'account table path leaves root')
-        return tuple((str(p.resolve()), s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_dev, s.st_ino)
-                     for p in paths for s in [p.stat()])
+        return tuple((str(p), s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_dev, s.st_ino)
+                     for p in [path.resolve(), *tables] for s in [p.stat()])
     except (EvidenceError, KeyError, ValueError, OSError):
         return None  # First miss still takes the original full-verification/error path.
 
 
-def _projection_key(row, declared_root, actual_root, manifest_sha, spec, start, version, period_digest):
-    if period_digest is None: return None
+def _projection_key(row, manifest_sha, spec, start, version, period_digest):
+    if period_digest is None:
+        return None
     try:
-        return (str(declared_root), str(actual_root.resolve()), row['account_id'], manifest_sha,
-                canonical_hash(row['identity']), version, canonical_hash(start), period_digest,
-                canonical_hash({k:spec.get(k) for k in ('window','sessions','required_tables')}))
+        return (manifest_sha, canonical_hash(row['identity']), version, canonical_hash(start), period_digest,
+                canonical_hash({k: spec.get(k) for k in ('window', 'sessions', 'required_tables')}))
     except (TypeError, ValueError):
-        return None  # Non-JSON caller inputs retain the existing uncached behavior.
+        return None
+
 
 def _account_readback_root(workspace, run_id=None):
     """Physical recovery only; frozen account roots and references stay intact."""
@@ -224,31 +226,43 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
             observed_candidate = True
         try:
             store = store or RunStore(actual_root)
-            if frozen_refs and role in frozen_refs:
-                require(frozen_refs[role]['account_id'] == row['account_id'] and
-                        file_hash(manifest_path) == frozen_refs[role]['manifest_sha256'],
-                        'account changed since fixed native audit', role=role)
             operation = _progress_accounts.get()
+            manifest_sha = file_hash(manifest_path)
+            aid = row['account_id']
+            if frozen_refs and role in frozen_refs:
+                require(frozen_refs[role]['account_id'] == aid and manifest_sha == frozen_refs[role]['manifest_sha256'],
+                        'account changed since fixed native audit', role=role)
             key = signature = None
-            physical = (str(declared_root.resolve()), row['account_id'])
             if operation is not None:
                 if summary_version == 2:
-                    operation['remaining'][physical] -= 1
-                key = _projection_key(row, declared_root, actual_root, file_hash(manifest_path), spec,
-                                      starts.get(role), summary_version, period_digest)
+                    operation['remaining'][aid] -= 1
+                key = _projection_key(row, manifest_sha, spec, starts.get(role), summary_version, period_digest)
                 signature = _account_signature(manifest_path)
-                cached = operation['memo'].get(key) if key is not None else None
+                cached = operation['memo'].get(aid, {}).get(key)
                 if cached is not None:
-                    require(signature is not None and signature == cached['signature'],
-                            'account changed during progress after full verification', role=role)
-                    value = deepcopy(cached['projection'])
-                    daily[role] = value['daily']; summaries[role] = value['summary']
-                    if period_plan is not None: period_analysis[role] = value['period']
-                    refs.extend(value['refs'])
-                    if operation['remaining'][physical] <= 0:
-                        operation['memo'] = {k:v for k,v in operation['memo'].items() if v['physical'] != physical}
+                    previous = cached['signatures'].get(manifest_path)
+                    if previous is None:
+                        # A new physical copy must independently prove all bytes and schemas.
+                        # The manifest digest binds the first complete financial audit to this copy.
+                        store.verify_account_files(aid, row['identity'])
+                        require(file_hash(manifest_path) == manifest_sha and signature is not None
+                                and _account_signature(manifest_path) == signature,
+                                'account changed while progress verified original bytes', role=role)
+                        cached['signatures'][manifest_path] = signature
+                    else:
+                        require(signature == previous,
+                                'account changed during progress after full verification', role=role)
+                    daily[role] = cached['daily'].copy()
+                    summaries[role] = deepcopy(cached['summary'])
+                    if period_plan is not None:
+                        period_analysis[role] = deepcopy(cached['period'])
+                    refs.append({'path': str(declared_manifest), 'sha256': manifest_sha})
+                    refs.extend({'path': str(declared_manifest.parent/name), 'sha256': digest}
+                                for name, digest in cached['tables'])
+                    if operation['remaining'][aid] <= 0:
+                        operation['memo'].pop(aid, None)
                     continue
-            account_refs_start = len(refs); errors_start = len(errors)
+            errors_start = len(errors)
             tables, manifest = store.load_account(row['account_id'], row['identity'], required=True)
             require(manifest['audit'].get('status') == 'passed', 'account audit failed', role=role)
             require(set(spec.get('required_tables', [])) <= set(tables), 'native account tables are incomplete', role=role)
@@ -270,7 +284,9 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
                 from .period_coverage import analyze
                 period_analysis[role] = analyze(tables, row['identity'], period_plan)
             daily[role] = values
-            refs.append({'path': str(declared_manifest), 'sha256': file_hash(manifest_path)})
+            require(file_hash(manifest_path) == manifest_sha,
+                    'account manifest changed while verifying original bytes', role=role)
+            refs.append({'path': str(declared_manifest), 'sha256': manifest_sha})
             refs.extend({'path':str(declared_manifest.parent/info['file']), 'sha256':info['sha256']}
                         for info in manifest['tables'].values())
             if row['identity'].get('implementation_check'):
@@ -292,12 +308,13 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
                 require(_account_signature(manifest_path) == signature,
                         'account changed while progress verified original bytes', role=role)
                 # Failed implementation/audit projections are never promoted or reused.
-                if len(errors) == errors_start and operation['remaining'][physical] > 0:
-                    operation['memo'][key] = {'physical':physical, 'signature':signature,
-                        'projection':deepcopy({'daily':daily[role], 'summary':summaries[role],
-                            'period':period_analysis.get(role), 'refs':refs[account_refs_start:]})}
-                elif operation['remaining'][physical] <= 0:
-                    operation['memo'] = {k:v for k,v in operation['memo'].items() if v['physical'] != physical}
+                if len(errors) == errors_start and operation['remaining'][aid] > 0:
+                    operation['memo'].setdefault(aid, {})[key] = {
+                        'signatures': {manifest_path: signature}, 'daily': daily[role].copy(),
+                        'summary': deepcopy(summaries[role]), 'period': deepcopy(period_analysis.get(role)),
+                        'tables': [(info['file'], info['sha256']) for info in manifest['tables'].values()]}
+                elif operation['remaining'][aid] <= 0:
+                    operation['memo'].pop(aid, None)
         except (EvidenceError, KeyError, ValueError, OSError) as exc:
             errors.append({'role': role, 'reason': str(exc)})
     comparisons = {}; cohorts = {}
@@ -502,7 +519,7 @@ def progress(body, state, workspace, *, store=None):
     # All history and all original gates still run; only exact repeated account
     # projections may reuse their first full verification in this one operation.
     try:
-        remaining = Counter((str(Path(s['account_root']).resolve()), r['account_id'])
+        remaining = Counter(r['account_id']
                             for s in body.get('comparisons', []) for r in s['accounts'].values())
     except (KeyError, TypeError, ValueError, OSError):
         remaining = Counter()
@@ -659,9 +676,10 @@ def _progress(body, state, workspace, *, store=None):
         # Legacy trial links remain readable; new native items use their own
         # frozen campaign/workload identity, without creating duplicate trials.
         linked = registered.get('trial_ids', {})
+        plan_id = canonical_hash(plan)
         for item in plan['experiments']:
-            native = any(row.get('campaign_id') == canonical_hash(plan) and row.get('item_id') == item['item_id'] for row in rows)
-            successor = item_successors.get((canonical_hash(plan), item['item_id']), repair_successors.get(canonical_hash(plan)))
+            native = any(row.get('campaign_id') == plan_id and row.get('item_id') == item['item_id'] for row in rows)
+            successor = item_successors.get((plan_id, item['item_id']), repair_successors.get(plan_id))
             repaired = any(row.get('campaign_id') == successor and
                            row.get('item_id') == item['item_id'] and row['comparable'] for row in rows)
             if not native and not repaired and linked.get(item['item_id']) not in known_trials:

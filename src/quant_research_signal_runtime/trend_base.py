@@ -209,8 +209,13 @@ def prepare(binding, scope, workspace, *, account_type):
     frozen = {'roles': {'base': {'preparation_parameters': {'assets': binding['assets'], 'window': binding['window']}}},
               'references': binding['references'], 'base_accounts': binding['base_accounts']}
     account = account_type({'scope': scope, 'cohorts': {name: frozen}}, name, view, {'role': 'base'}, workspace)
-    account.sources.update(binding['sources'], source85_route=canonical_hash({key: binding[key] for key in
-                           ('route', 'catalog_ref', 'experiment_sha256', 'window')}))
+    # A native deployed Base reads its validated manifest, never the candidate
+    # formula. Legacy Source85 routes actually use the experiment to select a leaf.
+    route_fields = ('route', 'catalog_ref', 'experiment_sha256', 'window')
+    if binding.get('schema') == 'trend_deployed_base_v1' and binding['route'] == 'native_deployed':
+        route_fields = ('route', 'catalog_ref', 'cohort', 'window')
+    account.sources.update(binding['sources'], source85_route=canonical_hash(
+        {key: binding[key] for key in route_fields}))
     if binding.get('native_decision') is not None:
         account.native_decision = binding['native_decision']
     account.base_preflight_fields = binding['preflight_fields']

@@ -5,6 +5,7 @@ new candidates, independent confirmation, or a substitute for missing source dat
 """
 import math
 from copy import deepcopy
+from functools import lru_cache
 import numpy as np
 import pandas as pd
 
@@ -302,27 +303,33 @@ def implementation_constraints(mandate, body, candidate_id, workspace, *, experi
     return {**mandate['constraints'], **row['constraints']}
 
 
+def _trade_dates(frame):
+    days = frame['trade_date']
+    return days if pd.api.types.is_datetime64_any_dtype(days.dtype) else pd.to_datetime(days)
+
+
 def opening_cash_start(tables, identity):
     """Check the original first book row, never a selected year's first row."""
-    d = tables['daily_equity'].copy()
-    first = pd.to_datetime(d.trade_date).min()
-    row = d.loc[pd.to_datetime(d.trade_date).eq(first)].iloc[0]
+    d = tables['daily_equity']
+    days = _trade_dates(d)
+    first = days.min()
+    row = d.loc[days.eq(first)].iloc[0]
     initial = float(identity['initial_cash'])
     close = lambda a, b: math.isclose(float(a), float(b), rel_tol=0, abs_tol=1e-5)
     book = tables.get('daily_account', tables.get('accounting'))
     if book is not None and 'cash_before' in book:
-        first_book = book.loc[pd.to_datetime(book.trade_date).eq(first)]
+        first_book = book.loc[_trade_dates(book).eq(first)]
         positions = tables.get('positions')
         if positions is None or not {'trade_date','position_before'} <= set(positions): return False
-        before = positions.loc[pd.to_datetime(positions.trade_date).eq(first), 'position_before']
+        before = positions.loc[_trade_dates(positions).eq(first), 'position_before']
         return bool(len(first_book) == 1 and close(first_book.iloc[0].cash_before, initial) and before.eq(0).all())
     if 'open_nav_cny' in row and 'cash_available_at_open_cny' in row:
         return close(row.open_nav_cny, initial) and close(row.cash_available_at_open_cny, initial)
     if {'holdings','trade_ledger'} <= set(tables) and {'nav','cash_weight'} <= set(row.index):
         orders = tables['trade_ledger']
-        o = orders.loc[pd.to_datetime(orders.trade_date).eq(first)]
+        o = orders.loc[_trade_dates(orders).eq(first)]
         holdings = tables['holdings']
-        h = holdings.loc[pd.to_datetime(holdings.trade_date).eq(first)]
+        h = holdings.loc[_trade_dates(holdings).eq(first)]
         bought = o.groupby('ts_code').fill_quantity.sum()
         held = h.groupby('ts_code').shares.sum()
         codes = bought.index.union(held.index)
@@ -393,10 +400,70 @@ def _weight_claim_pnl(tables, dates):
     return values.diff().fillna(values.iloc[0])
 
 
+@lru_cache(maxsize=32)
+def _period_windows(account_dates, sessions, regimes, as_of, policy_start):
+    """Compile immutable slices for accounts with exactly the same calendar."""
+    dates = pd.DatetimeIndex(account_dates)
+    spans = {'continuous': dates}
+    for year in sorted(set(dates.year)):
+        spans['year_'+str(year)] = dates[dates.year == year]
+    # Calendar months, evaluated at each actual month end and at the final cutoff.
+    calendar = pd.DatetimeIndex(pd.to_datetime(sessions))
+    ends = pd.Series(calendar, index=calendar).groupby(calendar.to_period('M')).last()
+    for months in (12, 36):
+        for end in ends:
+            if end not in dates:
+                continue
+            left = end-pd.DateOffset(months=months)
+            # Require a complete calendar duration, allowing the first holiday gap.
+            if left < pd.Timestamp(policy_start)-pd.Timedelta(days=1):
+                continue
+            ix = dates[(dates > left) & (dates <= end)]
+            expected = calendar[(calendar > left) & (calendar <= end)]
+            anchors = calendar[calendar <= left]
+            # Daily returns need the preceding actual valuation session. A late
+            # start is valid once it covers that anchor and every required day;
+            # holidays do not stand in for missing observations. Keep the original
+            # global cash-start boundary where no prior plan session exists.
+            anchored = (len(anchors) and anchors[-1] in dates) or (
+                not len(anchors) and dates[0] == calendar[0])
+            if len(ix) >= 2 and anchored and ix.equals(expected):
+                spans[f'rolling_{months}m_'+str(end.date())] = ix
+    for name, start, end in regimes:
+        ix = dates[(dates >= start) & (dates <= end)]
+        if len(ix): spans['regime_'+name] = ix
+    iso_dates = [str(day.date()) for day in dates]
+    windows = []
+    for name, ix in spans.items():
+        lo = dates.get_loc(ix[0])
+        hi = dates.get_loc(ix[-1]) + 1
+        partial = name.startswith('year_') and (
+            pd.Timestamp(as_of).date() < pd.Timestamp(f'{ix[-1].year}-12-31').date()
+            or not ix.equals(calendar[calendar.year == ix[-1].year]))
+        windows.append((name, lo, hi, canonical_hash(iso_dates[lo:hi]), partial))
+    return tuple(windows)
+
+
+def _period_flow_sum(series, dates):
+    if series is None:
+        return None
+    positions = dates.get_indexer(series.index)
+    dense = isinstance(series.dtype, np.dtype) and series.dtype.kind in 'biuf' and not series.hasnans
+    values = series.to_numpy() if dense else None
+
+    def total(lo, hi):
+        # Select in ledger order. Multiple lots and off-calendar dates keep
+        # the same semantics as testing membership of every original cash row.
+        selected = (positions >= lo) & (positions < hi)
+        return float(values[selected].sum() if dense else series.iloc[selected].sum())
+
+    return total
+
+
 def analyze(tables, identity, plan):
     """Derive all periods from daily returns/flows without executing a new account."""
     d = tables['daily_equity'].copy()
-    d['trade_date'] = pd.to_datetime(d.trade_date)
+    d['trade_date'] = _trade_dates(d)
     d = d.set_index('trade_date')
     dates = d.index
     require(dates.is_unique and dates.is_monotonic_increasing, 'invalid period account calendar')
@@ -407,11 +474,11 @@ def analyze(tables, identity, plan):
     underwater_age = underwater.astype(int).groupby((~underwater).cumsum()).cumsum()
     pnl = None
     if 'positions' in tables and 'pnl_contribution_cny' in tables['positions']:
-        frame = tables['positions'].copy(); frame['trade_date'] = pd.to_datetime(frame.trade_date)
+        frame = tables['positions'].copy(); frame['trade_date'] = _trade_dates(frame)
         pnl = frame.pivot_table(index='trade_date',columns='ts_code',values='pnl_contribution_cny',aggfunc='sum').reindex(dates).fillna(0.)
     elif {'holding_ledger','order_ledger','corporate_action_ledger'} <= set(tables):
         from .account_summary import account_pnl
-        frame = account_pnl(tables, identity['initial_cash']); frame['trade_date'] = pd.to_datetime(frame.trade_date)
+        frame = account_pnl(tables, identity['initial_cash']); frame['trade_date'] = _trade_dates(frame)
         pnl = frame.pivot_table(index='trade_date',columns='ts_code',values='pnl_contribution_cny',aggfunc='sum').reindex(dates).fillna(0.)
     elif {'daily_account','positions','fills','corporate_actions','execution_contract'} <= set(tables):
         from .account_summary import trend_attribute
@@ -436,84 +503,91 @@ def analyze(tables, identity, plan):
     if 'cash_weight' in d: cash_weight = d.cash_weight
     elif {'cash_cny','nav_cny'} <= set(d): cash_weight = d.cash_cny/d.nav_cny
     elif 'daily_account' in tables and {'cash_after','reported_nav'} <= set(tables['daily_account']):
-        book = tables['daily_account'].copy(); book['trade_date'] = pd.to_datetime(book.trade_date)
+        book = tables['daily_account'].copy(); book['trade_date'] = _trade_dates(book)
         book = book.set_index('trade_date').reindex(dates)
         cash_weight = book.cash_after/book.reported_nav
     else: cash_weight = None
-    spans = {'continuous': dates}
-    for year in sorted(set(dates.year)):
-        spans['year_'+str(year)] = dates[dates.year == year]
-    # Calendar months, evaluated at each actual month end and at the final cutoff.
-    calendar = pd.DatetimeIndex(pd.to_datetime(plan['sessions']))
-    ends = pd.Series(calendar, index=calendar).groupby(calendar.to_period('M')).last()
-    for months in (12, 36):
-        for end in ends:
-            if end not in dates:
-                continue
-            left = end-pd.DateOffset(months=months)
-            # Require a complete calendar duration, allowing the first holiday gap.
-            if left < pd.Timestamp(POLICY['start'])-pd.Timedelta(days=1):
-                continue
-            ix = dates[(dates > left) & (dates <= end)]
-            expected = calendar[(calendar > left) & (calendar <= end)]
-            anchors = calendar[calendar <= left]
-            # Daily returns need the preceding actual valuation session. A late
-            # start is valid once it covers that anchor and every required day;
-            # holidays do not stand in for missing observations. Keep the original
-            # global cash-start boundary where no prior plan session exists.
-            anchored = (len(anchors) and anchors[-1] in dates) or (
-                not len(anchors) and dates[0] == calendar[0])
-            if len(ix) >= 2 and anchored and ix.equals(expected):
-                spans[f'rolling_{months}m_'+str(end.date())] = ix
-    for regime in plan['regimes']:
-        ix = dates[(dates >= regime['start']) & (dates <= regime['end'])]
-        if len(ix): spans['regime_'+regime['id']] = ix
+    windows = _period_windows(tuple(dates), tuple(plan['sessions']),
+        tuple((r['id'], r['start'], r['end']) for r in plan['regimes']), plan['as_of'], POLICY['start'])
+    drawdown = full_nav/full_peak-1
+    orders = tables.get('trade_ledger')
+    native_orders = None
+    if orders is not None and 'cost' in orders:
+        native_orders = orders.cost.set_axis(pd.DatetimeIndex(_trade_dates(orders)))
+    actions = tables.get('corporate_actions')
+    paid_cash = None
+    if actions is not None and {'trade_date','phase','cash'} <= set(actions):
+        paid = actions.phase.isin(['weekend_pay_open','pay_close'])
+        paid_cash = actions.cash[paid].set_axis(pd.DatetimeIndex(_trade_dates(actions)[paid]))
     fire_tax, fire_tax_missing = _fire_tax_projection(tables) if identity.get('fire') else (None, None)
+    order_sum = _period_flow_sum(native_orders, dates)
+    distribution_sum = _period_flow_sum(paid_cash, dates)
+    tax_sum = _period_flow_sum(fire_tax, dates)
+    # For a column-contiguous float64 book numpy reduces each asset in exactly
+    # pandas' original order. Other layouts retain the labelled pandas path.
+    pnl_values = None
+    if pnl is not None and pnl.index.equals(dates):
+        values = pnl.to_numpy()
+        if values.dtype == np.float64 and values.flags.f_contiguous and not np.isnan(values).any():
+            pnl_values = values
+    drawdown_values = drawdown.to_numpy() if not drawdown.hasnans else None
+    cash_values = (cash_weight.to_numpy() if cash_weight is not None and cash_weight.dtype == np.float64
+                   and not cash_weight.hasnans else None)
+    flow_names = ('withdrawal_cny', 'unmet_withdrawal_cny', 'distribution_cny', 'paid_distribution_cny',
+                  'forced_sale_count', 'reserve_breach', 'commission_cny', 'fee_cny', 'cost_cny', 'traded_cny', 'turnover')
+    balance_names = ('nav_cny', 'nav', 'cash_cny', 'receivable_cny', 'reserve_cny', 'total_wealth_cny')
+    flows = {name: d[name] for name in flow_names if name in d}
+    # Keep pandas' nullable and skip-NA semantics on columns that need them.
+    # Plain numeric columns reduce the same original ordered values directly.
+    dense_flows = {name: col.to_numpy() for name, col in flows.items()
+                   if isinstance(col.dtype, np.dtype) and col.dtype.kind in 'biuf' and not col.hasnans}
+    balances = {name: d[name].array for name in balance_names if name in d}
+    underwater_flags = underwater.to_numpy()
+    ages = underwater_age.to_numpy()
+    return_values = returns.to_numpy()
     result = {}
-    for key, ix in spans.items():
-        part = d.loc[ix]
-        row = {'start':str(ix[0].date()), 'end':str(ix[-1].date()), 'sessions':len(ix),
-               'calendar_sha256':canonical_hash([str(x.date()) for x in ix]),
-               'metrics':metrics(returns.loc[ix]) if len(ix) >= 2 else None,
-               'drawdown_from_original_account_peak':float((full_nav.loc[ix]/full_peak.loc[ix]-1).min()),
-               'underwater_sessions':int(underwater.loc[ix].sum()),
-               'max_underwater_sessions_from_original_peak':int(underwater_age.loc[ix].max()),
-               'unrecovered_at_period_end':bool(underwater.loc[ix[-1]]),
-               'partial_calendar_year': key.startswith('year_') and (
-                    pd.Timestamp(plan['as_of']).date() < pd.Timestamp(f'{ix[-1].year}-12-31').date() or
-                    not ix.equals(calendar[calendar.year == ix[-1].year])),
+    for key, lo, hi, calendar_hash, partial in windows:
+        span = slice(lo, hi)
+        ix = dates[span]
+        row = {'start':str(ix[0].date()), 'end':str(ix[-1].date()), 'sessions':hi-lo,
+               'calendar_sha256':calendar_hash,
+               'metrics':metrics(return_values[span]) if hi-lo >= 2 else None,
+               'drawdown_from_original_account_peak':float(drawdown_values[span].min() if drawdown_values is not None else drawdown.iloc[span].min()),
+               'underwater_sessions':int(underwater_flags[span].sum()),
+               'max_underwater_sessions_from_original_peak':int(ages[span].max()),
+               'unrecovered_at_period_end':bool(underwater_flags[hi-1]),
+               'partial_calendar_year':partial,
                'flow_totals':{}, 'ending_balances':{}}
-        row['mean_cash_weight'] = float(cash_weight.loc[ix].mean()) if cash_weight is not None else None
-        row['asset_pnl_cny'] = {str(k):float(v) for k,v in pnl.reindex(ix).sum().items()} if pnl is not None else None
+        row['mean_cash_weight'] = None
+        if cash_weight is not None:
+            row['mean_cash_weight'] = float(cash_values[span].mean() if cash_values is not None else cash_weight.iloc[span].mean())
+        row['asset_pnl_cny'] = None
+        if pnl is not None:
+            totals = (zip(pnl.columns, pnl_values[span].sum(axis=0)) if pnl_values is not None
+                      else pnl.reindex(ix).sum().items())
+            row['asset_pnl_cny'] = {str(k):float(v) for k,v in totals}
         row['missing_period_fields'] = (['native instrument attribution'] if pnl is None else [])+(
             ['cash weight'] if cash_weight is None else [])
-        for c in ('withdrawal_cny', 'unmet_withdrawal_cny', 'distribution_cny', 'paid_distribution_cny',
-                  'forced_sale_count', 'reserve_breach', 'commission_cny', 'fee_cny', 'cost_cny', 'traded_cny','turnover'):
-            if c in part: row['flow_totals'][c] = float(part[c].sum())
-        for c in ('nav_cny', 'nav', 'cash_cny', 'receivable_cny', 'reserve_cny', 'total_wealth_cny'):
-            if c in part: row['ending_balances'][c] = float(part[c].iloc[-1])
+        for name, col in flows.items():
+            values = dense_flows.get(name)
+            row['flow_totals'][name] = float(values[span].sum() if values is not None else col.iloc[span].sum())
+        row['ending_balances'] = {name: float(values[hi-1]) for name, values in balances.items()}
         # FSTA daily cost is a return fraction. Its signed-fill ledger carries
         # the actual CNY cost; retain that unit instead of summing the fraction.
-        if 'trade_ledger' in tables and 'cost' in tables['trade_ledger']:
-            native_orders = tables['trade_ledger']
-            selected = native_orders.loc[pd.to_datetime(native_orders.trade_date).isin(ix)]
-            row['flow_totals']['native_order_cost_cny'] = float(selected.cost.sum())
-        # FIRE paid cash is held separately from ex-date entitlements.
-        actions = tables.get('corporate_actions')
-        if actions is not None and {'trade_date','phase','cash'} <= set(actions):
-            paid = actions[pd.to_datetime(actions.trade_date).isin(ix) &
-                           actions.phase.isin(['weekend_pay_open','pay_close'])]
-            row['flow_totals']['paid_distribution_cny'] = float(paid.cash.sum())
+        if order_sum is not None:
+            row['flow_totals']['native_order_cost_cny'] = order_sum(lo, hi)
+        if distribution_sum is not None:
+            row['flow_totals']['paid_distribution_cny'] = distribution_sum(lo, hi)
         if identity.get('fire'):
             requested = row['flow_totals'].get('withdrawal_cny', 0.)+row['flow_totals'].get('unmet_withdrawal_cny', 0.)
-            if fire_tax is not None:
-                tax = float(fire_tax.loc[fire_tax.index.isin(ix)].sum())
+            if tax_sum is not None:
+                tax = tax_sum(lo, hi)
                 row['flow_totals']['dividend_tax_cny'] = tax
                 if 'paid_distribution_cny' in row['flow_totals']:
                     row['flow_totals']['net_paid_distribution_cny'] = row['flow_totals']['paid_distribution_cny']-tax
             net_paid = row['flow_totals'].get('net_paid_distribution_cny')
             row['net_paid_distribution_to_requested_withdrawal'] = net_paid/requested if requested and net_paid is not None else None
-            row['missing_fire_fields'] = [c for c in ('reserve_cny','total_wealth_cny') if c not in part]
+            row['missing_fire_fields'] = [c for c in ('reserve_cny','total_wealth_cny') if c not in d]
             if fire_tax_missing:
                 row['missing_fire_fields'].append(fire_tax_missing)
         result[key] = row

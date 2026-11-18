@@ -238,6 +238,57 @@ def test_actual_opening_cash_and_positions_are_required():
     assert not opening_cash_start(tables,{'initial_cash':100000.})
 
 
+def test_cross_root_projection_verifies_each_copy_and_uses_its_own_evidence(tmp_path):
+    from collections import Counter
+    from pathlib import Path
+    from shutil import copytree
+    from quant_research.adapters.storage import RunStore
+    from quant_research.continuity import delivery
+
+    dates = ['2024-01-02', '2024-01-03']
+    identity = {'initial_cash': 100000., 'delay': 1}
+    aid = canonical_hash(identity)
+    table = pd.DataFrame({'trade_date': dates, 'daily_return': [0., .002], 'nav': [1., 1.002]})
+    roots = [tmp_path/name for name in ('original', 'intact', 'corrupt', 'after')]
+    RunStore(roots[0]).save_account(aid, {'daily_equity': table}, identity, {'status':'passed'})
+    for root in roots[1:]:
+        copytree(roots[0], root)
+    damaged = roots[2]/'accounts'/aid/'daily_equity.parquet'
+    damaged.write_bytes(damaged.read_bytes() + b'x')
+    spec = {'candidate_role':'candidate', 'initial_cash':100000., 'window':{'start':dates[0],'end':dates[-1]},
+            'pairs':{}, 'accounts':{'candidate:normal':{'account_id':aid,'identity':identity}},
+            'sessions':dates, 'required_tables':['daily_equity']}
+    operation = {'remaining':Counter({aid:5}), 'memo':{}}
+    token = delivery._progress_accounts.set(operation)
+    try:
+        rows = [delivery.inspect_accounts({**spec, 'account_root': str(root)}) for root in roots[:3]]
+        missing = delivery.inspect_accounts({**spec, 'account_root': str(roots[1]),
+                                             'required_tables':['daily_equity', 'orders']})
+        rows.append(delivery.inspect_accounts({**spec, 'account_root': str(roots[3])}))
+    finally:
+        delivery._progress_accounts.reset(token)
+    for i in (0, 1, 3):
+        assert rows[i]['complete'] and rows[i]['account_summary'] == rows[0]['account_summary']
+        assert all(Path(ref['path']).is_relative_to(roots[i]) for ref in rows[i]['account_refs'])
+    assert not rows[2]['complete'] and 'corrupt' in rows[2]['errors'][0]['reason']
+    assert not missing['complete'] and 'incomplete' in missing['errors'][0]['reason']
+    assert not operation['memo']
+
+
+def test_span_flow_sum_keeps_ledger_order_missing_values_and_calendar_gaps():
+    from quant_research.continuity.period_coverage import _period_flow_sum
+    days = pd.DatetimeIndex(['2024-01-02', '2024-01-04', '2024-01-05'])
+    ledger_days = pd.DatetimeIndex(['2024-01-04', '2024-01-03', '2024-01-02',
+                                    '2024-01-04', '2024-01-05', '2024-01-04'])
+    values = pd.Series([1e16, 7., 1., -1e16, 8., 2.], index=ledger_days)
+    missing = values.astype('Float64')
+    missing.iloc[-1] = pd.NA
+    for series in (values, missing):
+        total = _period_flow_sum(series, days)
+        for lo, hi in ((0, 3), (1, 3), (0, 2), (1, 2)):
+            assert total(lo, hi) == float(series[series.index.isin(days[lo:hi])].sum())
+
+
 def test_old_frozen_task_keeps_its_original_contract(tmp_path):
     result,refs=progress({},[],[],tmp_path)
     assert result=={'required':False,'ready':True,'status':'frozen_legacy_task'} and not refs

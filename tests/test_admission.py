@@ -63,6 +63,21 @@ def test_declared_clock_changes_visibility_without_using_future_publication():
         DecisionClock(execution_time='10:00').require_native_open()
 
 
+def test_execution_clock_keeps_timezone_and_clock_specific_cutoffs():
+    instant = pd.Timestamp('2024-03-11 00:15', tz='Asia/Shanghai')
+    same_instant = instant.tz_convert('America/New_York')
+    for clock in (DecisionClock(), DecisionClock('09:20', '09:30'),
+                  DecisionClock('16:00', '09:30', 'America/New_York')):
+        for formation in (instant, same_instant, instant.tz_localize(None)):
+            for fill in (instant, instant + pd.Timedelta(days=1)):
+                precedes = clock.at([formation])[0] < clock.at([fill], execution=True)[0]
+                if precedes:
+                    clock.check_execution(formation, fill)
+                else:
+                    with pytest.raises(EvidenceError, match='decision does not precede'):
+                        clock.check_execution(formation, fill)
+
+
 def test_fire_required_allocation_is_rejected_before_return_calculation():
     t=pd.Series({'511010.SH':.175,'511260.SH':.075})
     prices={'511010.SH':126.418,'511260.SH':116.355}

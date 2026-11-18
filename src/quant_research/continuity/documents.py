@@ -23,11 +23,29 @@ def git_documents(workspace, base=None):
             if name.lower().endswith('.md') and (workspace/name).is_file()}}
 
 
+def _resolved_evidence(refs, workspace):
+    """Verify each declared path/digest, preserving reference order and metadata."""
+    from ..adapters.storage import _parallel
+    refs = list(refs)
+    if any(not isinstance(ref, dict) or not isinstance(ref.get('path'), (str, Path))
+           or not isinstance(ref.get('sha256'), str) for ref in refs):
+        return {str(verify_ref(ref, workspace).resolve()): ref for ref in refs}
+    keys = [(ref['path'], ref['sha256']) for ref in refs]
+    unique = dict(zip(keys, refs))
+
+    def resolve(key):
+        return str(verify_ref(unique[key], workspace).resolve())
+
+    resolved = _parallel(resolve, unique) if len(unique) >= 32 else map(resolve, unique)
+    locations = dict(zip(unique, resolved))
+    return {locations[key]: ref for key, ref in zip(keys, refs)}
+
+
 def collect_documents(body, workspace, evidence_refs, report_dirs=(), document_metadata=None):
     """Auto-include task Markdown and require an explicit role for changed docs."""
     workspace = Path(workspace).resolve()
     metadata = document_metadata or {}
-    refs = {str(verify_ref(ref, workspace).resolve()): ref for ref in evidence_refs}
+    refs = _resolved_evidence(evidence_refs, workspace)
     # Explicit frozen inputs and task research reports are evidence. Merely
     # changing a guideline does not make it a research input: retain its Git
     # metadata without copying the ordinary document into the NAS archive.

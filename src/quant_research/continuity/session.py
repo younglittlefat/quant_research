@@ -1229,6 +1229,16 @@ def record_evidence(ledger, *, evidence_kind, evidence_refs):
     return {'evidence_kind': evidence_kind, 'evidence_refs': evidence_refs}
 
 
+def verify_closeout_refs(evidence_refs, workspace):
+    """Recheck every collected source, including newly discovered reports, before publication."""
+    from ..adapters.storage import _parallel
+    if len(evidence_refs) >= 32:
+        _parallel(lambda ref: verify_ref(ref, workspace), evidence_refs)
+    else:
+        for ref in evidence_refs:
+            verify_ref(ref, workspace)
+
+
 def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dirs=(), document_metadata=None):
     """Idempotent content publication. Frozen output excludes the live timer."""
     require(conclusion and evidence_refs, 'closeout needs a conclusion and evidence')
@@ -1288,7 +1298,7 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
             evidence_refs = [*evidence_refs, *delivery_progress['evidence_refs']]
     evidence_refs = [*evidence_refs, *[r['result_ref'] for r in body['deliveries']]]
     evidence_refs, documents = collect_documents(body, ledger.workspace, evidence_refs, report_dirs, document_metadata)
-    for ref in evidence_refs: verify_ref(ref, ledger.workspace)
+    verify_closeout_refs(evidence_refs, ledger.workspace)
     identity = canonical_hash({'evidence_refs': evidence_refs, 'conclusion': conclusion, 'deliveries': body['deliveries'],
                                'documents': documents, 'round_scope': body.get('round_scope'),
                                **({'period_scope_ref':body['period_scope_ref']} if body.get('period_scope_ref') else {})})

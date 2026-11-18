@@ -5,9 +5,11 @@ physically truncated prefix and two synthetic execution dates. No source is read
 """
 from __future__ import annotations
 
-import math
-from typing import Any
+from dataclasses import dataclass, field
+from functools import lru_cache
+from typing import Any, Callable
 
+import numpy as np
 import pandas as pd
 
 from . import aer_deployed_components as c
@@ -20,7 +22,7 @@ REQUIRED_CODES = tuple(sorted(set(c.UNIVERSE_CODES) | {c.SIGNAL_INDEX, c.SENSITI
 
 def _dates(values: pd.Series) -> pd.Series:
     if pd.api.types.is_datetime64_any_dtype(values):
-        return pd.to_datetime(values, errors="coerce")
+        return values
     text = values.astype("string").str.strip()
     compact = text.str.fullmatch(r"\d{8}").fillna(False)
     parsed = pd.Series(pd.NaT, index=values.index, dtype="datetime64[ns]")
@@ -33,32 +35,48 @@ def _prefix(frame: pd.DataFrame, date: pd.Timestamp, name: str,
             *, c889_prelisting: bool = False) -> pd.DataFrame:
     if "trade_date" not in frame:
         raise ValueError(f"{name} lacks trade_date")
-    result = frame.loc[_dates(frame["trade_date"]) <= date].copy()
+    dates = _dates(frame["trade_date"])
+    visible = dates <= date
+    result = frame.loc[visible].copy()
     result.attrs.update(frame.attrs)
     if c889_prelisting and name == "588000.SH" and date < pd.Timestamp("2020-11-16"):
         if not result.empty:
             raise RuntimeError("588000 prelisting rows conflict with C889 official boundary")
-        result["trade_date"] = _dates(result["trade_date"])
-        return result
-    if result.empty:
+    elif result.empty:
         raise ValueError(f"{name} has no rows through {date:%Y-%m-%d}")
-    result["trade_date"] = _dates(result["trade_date"])
+    if not pd.api.types.is_datetime64_any_dtype(frame["trade_date"]):
+        result["trade_date"] = _dates(result["trade_date"])
     return result
 
 
 def _synthetic(frame: pd.DataFrame, basis: pd.Timestamp, execution: pd.Timestamp) -> pd.DataFrame:
-    ordered = frame.sort_values("trade_date").copy()
-    basis_row = ordered.loc[ordered.trade_date <= basis].tail(1)
-    if basis_row.empty:
+    already_ordered = frame.trade_date.is_monotonic_increasing and frame.trade_date.is_unique
+    ordered = frame if already_ordered else frame.sort_values("trade_date")
+    dates = ordered.trade_date
+    pos = dates.searchsorted(basis, side="right")
+    if not pos:
         raise ValueError("no synthetic price basis")
-    rows = []
-    for date in (execution, execution + pd.Timedelta(days=1)):
-        row = basis_row.copy()
-        row.loc[:, "trade_date"] = date
-        rows.append(row)
-    return (pd.concat([ordered, *rows], ignore_index=True)
-            .drop_duplicates("trade_date", keep="last")
-            .sort_values("trade_date").reset_index(drop=True))
+    cols = ["trade_date", "signal_close", "exec_open"]
+    synthetic = ordered.iloc[[pos - 1, pos - 1]][cols].copy()
+    synthetic["trade_date"] = [execution, execution + pd.Timedelta(days=1)]
+    if dates.is_unique and dates.iloc[-1] <= execution:
+        before_execution = dates.searchsorted(execution, side="left")
+        return pd.concat([ordered.iloc[:before_execution][cols], synthetic], ignore_index=True)
+    return (pd.concat([ordered[cols], synthetic], ignore_index=True)
+            .drop_duplicates("trade_date", keep="last").sort_values("trade_date").reset_index(drop=True))
+
+
+def _synthetic_opens(frame: pd.DataFrame, basis: pd.Timestamp,
+                     execution_dates: pd.DatetimeIndex) -> pd.Series:
+    """Attach synthetic opens to an already normalized, physically cropped frame."""
+    dates = pd.DatetimeIndex(frame.trade_date)
+    last_basis = dates.searchsorted(basis, side="right") - 1
+    if last_basis < 0:
+        raise ValueError("no synthetic price basis")
+    prior = dates.searchsorted(execution_dates[0], side="left")
+    values = frame.exec_open.to_numpy()
+    return pd.Series(np.concatenate([values[:prior], values[[last_basis, last_basis]]]),
+                     index=dates[:prior].append(execution_dates))
 
 
 def _model_spec() -> c.WalkForwardModelSpec:
@@ -85,25 +103,59 @@ def _guard_spec() -> c.RelativeStrengthGuardSpec:
     )
 
 
-def _predict(frame: pd.DataFrame, spec: c.WalkForwardModelSpec):
-    rows, windows = [], []
+@dataclass
+class _SignalTargets:
+    external: pd.DataFrame
+    reference: pd.Series
+    broad: pd.Series
+
+@dataclass
+class _StreamCalculations:
+    """Run-local results keyed by exact inputs from physically cropped prefixes."""
+
+    models: dict[int, tuple[bytes, c.FittedRidge]] = field(default_factory=dict)
+    # The ordered window is the full input, including actual shadow turnover costs.
+    volatility: Callable[[tuple[float, ...]], float] = field(
+        default_factory=lambda: lru_cache(maxsize=8192)(c.annualized_sample_volatility))
+
+
+def _build_signal_targets(prices, shibor, hsgt, yields, lpr, signal_features) -> _SignalTargets:
+    baseline = c.build_signal_targets(signal_features)
+    macro = c.align_macro_features(baseline.index, shibor, hsgt, yields)
+    external = c.align_external_features(signal_dates=baseline.index,
+                                         macro_features=macro, lpr=lpr, daily=prices)
+    reference = c.build_macro_gated_targets(baseline, macro)
+    selector = c.build_broad_selector_spec()
+    universe = {code: prices[code] for code in c.UNIVERSE_CODES}
+    score_panel, tail_panel = c.build_selector_panels(universe, baseline.index, selector)
+    broad = c.build_tail_signal_targets(baseline_signal_targets=baseline, macro_features=macro,
+                                        score_panel=score_panel, tail_panel=tail_panel, spec=selector)
+    return _SignalTargets(external, reference, broad)
+
+
+def _predict(frame: pd.DataFrame, spec: c.WalkForwardModelSpec, models=None):
+    rows = []
+    train_cols = [*spec.feature_columns, spec.target_column]
     for year in sorted(frame["year"].dropna().unique()):
-        test = frame.loc[frame.year == year].copy()
-        train = frame.loc[frame.trade_date < pd.Timestamp(year=int(year), month=1, day=1)].copy()
-        train = train.dropna(subset=[*spec.feature_columns, spec.target_column])
+        test = frame.loc[frame.year == year, ["trade_date", *spec.feature_columns]].copy()
+        train = frame.loc[frame.year < year, train_cols].dropna()
         if len(train) < spec.min_train_rows or test.empty:
             continue
-        predictions, model_meta = c.fit_ridge_predict(
-            train=train, test=test, feature_columns=spec.feature_columns,
-            target_column=spec.target_column, ridge_lambda=spec.ridge_lambda)
-        test["model_score"] = predictions
-        test["model_positive"] = test.model_score > 0.0
-        rows.append(test[["trade_date", "model_score", "model_positive"]])
-        windows.append({"model_name": spec.name, "test_year": int(year),
-                        "test_rows": len(test), "train_rows": len(train), **model_meta})
+        # A new prefix can mature a label or replace a synthetic execution row.
+        # Reuse a fit only when the entire ordered training matrix is identical.
+        train_bytes = train.to_numpy(dtype=float).tobytes() if models is not None else None
+        cached = models.get(year) if models is not None else None
+        if cached is not None and cached[0] == train_bytes:
+            fitted = cached[1]
+        else:
+            fitted = c.fit_ridge(train, spec)
+            if models is not None:
+                models[year] = (train_bytes, fitted)
+        scores = fitted.predict(test.loc[:, spec.feature_columns].astype(float))
+        rows.append(pd.DataFrame({"trade_date": test["trade_date"], "model_score": scores}))
     if not rows:
-        return pd.DataFrame(columns=["trade_date", "model_score", "model_positive"]), windows
-    return pd.concat(rows, ignore_index=True).sort_values("trade_date"), windows
+        return pd.DataFrame(columns=["trade_date", "model_score"]), 0
+    return pd.concat(rows, ignore_index=True).sort_values("trade_date"), len(rows)
 
 
 def _normalize(weights: dict[str, Any]) -> dict[str, float]:
@@ -136,26 +188,28 @@ def compute_decision(
 
 def _compute_c889_base_decision(as_of_date: str, *, daily: dict[str, pd.DataFrame],
                                 shibor: pd.DataFrame, hsgt: pd.DataFrame,
-                                yields: pd.DataFrame, lpr: pd.DataFrame) -> dict[str, Any]:
+                                yields: pd.DataFrame, lpr: pd.DataFrame,
+                                calculations: _StreamCalculations | None = None) -> dict[str, Any]:
     """Limited historical Base calculation; runtime must verify the C889 policy."""
     return _compute_decision(as_of_date, daily=daily, shibor=shibor, hsgt=hsgt,
-                             yields=yields, lpr=lpr, c889_prelisting=True)
+                             yields=yields, lpr=lpr, c889_prelisting=True, calculations=calculations)
 
 
 def _compute_decision(as_of_date: str, *, daily: dict[str, pd.DataFrame],
                       shibor: pd.DataFrame, hsgt: pd.DataFrame,
                       yields: pd.DataFrame, lpr: pd.DataFrame,
-                      c889_prelisting: bool) -> dict[str, Any]:
+                      c889_prelisting: bool,
+                      calculations: _StreamCalculations | None = None) -> dict[str, Any]:
     requested = pd.Timestamp(as_of_date)
     missing = set(REQUIRED_CODES) - set(daily)
     if missing:
         raise ValueError(f"AER required daily frames missing: {sorted(missing)}")
     prices = {code: _prefix(daily[code], requested, code,
                             c889_prelisting=c889_prelisting) for code in REQUIRED_CODES}
-    shibor = _prefix(shibor, requested, "market_shibor")
-    hsgt = _prefix(hsgt, requested, "market_moneyflow_hsgt")
-    yields = _prefix(yields, requested, "market_yield_curve_cb")
-    lpr = _prefix(lpr, requested, "market_lpr")
+    macro_prefixes = (_prefix(shibor, requested, "market_shibor"),
+                      _prefix(hsgt, requested, "market_moneyflow_hsgt"),
+                      _prefix(yields, requested, "market_yield_curve_cb"),
+                      _prefix(lpr, requested, "market_lpr"))
 
     signal_features = c.build_features(prices[c.SIGNAL_INDEX])
     latest_index = pd.Timestamp(signal_features.trade_date.max())
@@ -164,64 +218,48 @@ def _compute_decision(as_of_date: str, *, daily: dict[str, pd.DataFrame],
                        if not frame.empty)
     basis = min(latest_index, latest_price)
     execution = requested if requested > basis else basis + pd.Timedelta(days=1)
-    for code, frame in price_frames.items():
-        if not frame.empty:
-            prices[code] = _synthetic(frame, latest_price, execution)
-
-    signal_features = c.build_features(prices[c.SIGNAL_INDEX])
-    baseline = c.build_signal_targets(signal_features)
-    macro = c.align_macro_features(baseline.index, shibor, hsgt, yields)
-    external = c.align_external_features(signal_dates=baseline.index,
-                                         macro_features=macro, lpr=lpr, daily=prices)
-    reference_signal = c.build_macro_gated_targets(baseline, macro)
-    selector = c.build_broad_selector_spec()
-    universe = {code: prices[code] for code in c.UNIVERSE_CODES}
-    score_panel = c.build_score_panel(universe, baseline.index, selector)
-    tail_panel = c.build_tail_metric_panel(universe, baseline.index, selector)
-    broad_signal = c.build_tail_signal_targets(
-        baseline_signal_targets=baseline, macro_features=macro,
-        score_panel=score_panel, tail_panel=tail_panel, spec=selector)
-    base_dates = sorted(set(signal_features.trade_date) & set(prices[c.SENSITIVITY_RISK_OFF_ETF].trade_date))
-    trade_dates = sorted({*base_dates, execution, execution + pd.Timedelta(days=1)})
-    reference_trade = c.map_signal_targets_to_trade_dates(reference_signal, trade_dates)
-    broad_trade = c.map_signal_targets_to_trade_dates(broad_signal, trade_dates)
-    price_maps = {code: frame.set_index("trade_date")["exec_open"].sort_index()
-                  for code, frame in prices.items() if code != c.SIGNAL_INDEX and not frame.empty}
-    if c889_prelisting:
-        active = [day for day in trade_dates
-                  if pd.notna(reference_trade.get(day)) and pd.notna(broad_trade.get(day))]
-        for current, following in zip(active[:-1], active[1:]):
-            for targets in (reference_trade, broad_trade):
-                code = str(targets.loc[current])
-                quotes = price_maps.get(code)
-                for day in (current, following):
-                    if quotes is None or day not in quotes.index or not math.isfinite(float(quotes.loc[day])) or float(quotes.loc[day]) <= 0:
-                        raise RuntimeError(f"selected quote missing or invalid: {code} {day:%Y-%m-%d}")
+    execution_dates = pd.DatetimeIndex([execution, execution + pd.Timedelta(days=1)])
+    if calculations is not None and execution > latest_index:
+        # Every source passed to the feature functions is cropped to this day.
+        # Synthetic quotes beyond the final signal date are needed only by the guard.
+        price_maps = {code: _synthetic_opens(frame, latest_price, execution_dates)
+                      for code, frame in price_frames.items() if not frame.empty}
+    else:
+        for code, frame in price_frames.items():
+            if not frame.empty:
+                prices[code] = _synthetic(frame, latest_price, execution)
+        price_maps = {code: prices[code].set_index("trade_date")["exec_open"].sort_index()
+                      for code in price_frames if not prices[code].empty}
+    targets = _build_signal_targets(prices, *macro_prefixes, signal_features)
+    base_dates = pd.DatetimeIndex(signal_features.trade_date).intersection(
+        pd.DatetimeIndex(prices[c.SENSITIVITY_RISK_OFF_ETF].trade_date))
+    trade_dates = base_dates.union(execution_dates)
+    reference_trade = c.map_signal_targets_to_trade_dates(targets.reference, trade_dates)
+    broad_trade = c.map_signal_targets_to_trade_dates(targets.broad, trade_dates)
+    timeline = c.prepare_guard_timeline(trade_dates, reference_trade, broad_trade, price_maps,
+                                        require_selected_quotes=c889_prelisting)
     guard = _guard_spec()
+    volatility = calculations.volatility if calculations is not None else c.annualized_sample_volatility
     reference_result = c.simulate_guarded_budget(
-        spec=guard, trade_dates=trade_dates, reference_trade_targets=reference_trade,
-        broad_trade_targets=broad_trade, price_maps=price_maps, cost_bps_per_side=5.0)
+        spec=guard, timeline=timeline, cost_bps_per_side=5.0, volatility=volatility)
     feature_frame = c.build_trade_feature_frame(
-        external_features=external, reference_result=reference_result, trade_dates=trade_dates)
+        external_features=targets.external, reference_result=reference_result, trade_dates=trade_dates)
     model = _model_spec()
-    predictions, windows = _predict(feature_frame, model)
+    predictions, window_count = _predict(feature_frame, model, calculations.models if calculations else None)
     if predictions.empty:
         raise RuntimeError("adaptive ETF true top1 model produced no live predictions")
     signal = predictions.set_index("trade_date")["model_score"] > THRESHOLD
     external_trade = c.map_external_signal_to_trade_dates(signal.astype("boolean"), trade_dates)
-    candidate = c.simulate_external_signal_guard(
-        spec=c.ExternalSignalGuardSpec(CONTRACT_ID, "model_score_threshold",
-                                       model.weak_max_broad_weight),
-        base_guard_spec=guard, trade_dates=trade_dates,
-        reference_trade_targets=reference_trade, broad_trade_targets=broad_trade,
-        external_trade_signal=external_trade, price_maps=price_maps,
-        cost_bps_per_side=5.0)
+    candidate = c.simulate_guarded_budget(
+        spec=guard, timeline=timeline, external_trade_signal=external_trade,
+        cost_bps_per_side=5.0, volatility=volatility, external_spec=c.ExternalSignalGuardSpec(
+            CONTRACT_ID, "model_score_threshold", model.weak_max_broad_weight))
     decision_date = execution.strftime("%Y-%m-%d")
-    trace = [dict(row) for row in candidate["trace_rows"]
-             if row["trade_date"] <= decision_date][-1]
-    eligible_events = [dict(row) for row in candidate["rebalance_events"]
-                       if row["trade_date"] <= decision_date]
-    event = eligible_events[-1] if eligible_events else None
+    # The date after execution ends the last possible interval in this prefix.
+    trace = candidate["latest_trace"]
+    if trace is None:
+        raise IndexError("list index out of range")
+    event = candidate["latest_rebalance_event"]
     target = _normalize((event or {}).get("weights") or {})
     if not target:
         broad = str(trace.get("broad_target") or "").strip()
@@ -255,7 +293,7 @@ def _compute_decision(as_of_date: str, *, daily: dict[str, pd.DataFrame],
             "latest_decision_basis_date": basis.strftime("%Y-%m-%d"),
             "synthetic_execution_dates": [decision_date,
                                           (execution + pd.Timedelta(days=1)).strftime("%Y-%m-%d")],
-            "model_window_count": len(windows),
+            "model_window_count": window_count,
             "target_weights_source": "latest_rebalance_event_or_trace",
             "latest_trace": trace,
             "latest_rebalance_event": event,

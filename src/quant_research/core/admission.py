@@ -1,6 +1,7 @@
 """Pure, explicit admission rules shared by CLI and direct campaign callers."""
 from dataclasses import dataclass
 from datetime import time
+from functools import lru_cache
 from zoneinfo import ZoneInfo
 import re
 
@@ -32,9 +33,18 @@ class DecisionClock:
         return result.tz_localize(self.timezone) if result.tz is None else result.tz_convert(self.timezone)
 
     def check_execution(self, formation, execution):
-        if self.at([formation])[0] >= self.at([execution], execution=True)[0]:
+        if isinstance(formation, pd.Timestamp) and isinstance(execution, pd.Timestamp):
+            decision, fill = self._at_timestamp(formation, False), self._at_timestamp(execution, True)
+        else:
+            decision, fill = self.at([formation])[0], self.at([execution], execution=True)[0]
+        if decision >= fill:
             raise EvidenceError('timing', 'decision does not precede execution',
                                 formation=str(formation), execution=str(execution), clock=self.__dict__)
+
+    @lru_cache(maxsize=8192)
+    def _at_timestamp(self, day, execution):
+        """Immutable clock and timestamp fully determine this original timezone conversion."""
+        return self.at([day], execution=execution)[0]
 
     def require_native_open(self):
         if self.timezone != 'Asia/Shanghai' or self.execution_time != '09:30':

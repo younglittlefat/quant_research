@@ -27,6 +27,28 @@ def test_archive_refuses_corruption_and_bad_identity(tmp_path):
     with pytest.raises(EvidenceError,match='invalid object'):store.object_path('../escape')
 
 
+def test_document_scan_checks_copies_and_preserves_last_reference(tmp_path):
+    from quant_research.continuity.documents import _resolved_evidence
+    from quant_research.continuity.session import verify_closeout_refs
+
+    refs = []
+    for number in range(32):
+        path = tmp_path/str(number)
+        path.write_bytes(b'identical account bytes')
+        refs.append({'path': str(path), 'sha256': file_hash(path)})
+    last = {**refs[0], 'bytes': len(b'identical account bytes')}
+    result = _resolved_evidence([*refs, last], tmp_path)
+    assert list(result.values()) == [last, *refs[1:]]
+    with pytest.raises(EvidenceError, match='missing field'):
+        _resolved_evidence([refs[0], {'path': str(tmp_path)}], tmp_path)
+    verify_closeout_refs(list(result.values()), tmp_path)
+    Path(refs[-1]['path']).write_bytes(b'corrupt copy')
+    with pytest.raises(EvidenceError, match='local evidence missing or changed'):
+        verify_closeout_refs(list(result.values()), tmp_path)
+    with pytest.raises(EvidenceError, match='local evidence missing or changed'):
+        _resolved_evidence([*refs, last], tmp_path)
+
+
 def test_offline_memory_is_explicit_and_mysql_failure_is_not_fallback(monkeypatch):
     assert len(published_memory(offline=True)['decisions'])==75
     monkeypatch.delenv('MYSQL_PASSWORD',raising=False)

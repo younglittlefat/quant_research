@@ -42,6 +42,79 @@ def test_daily_prefix_is_independent_of_supplied_future_rows():
     assert len(current["metadata"]["synthetic_execution_dates"]) == 2
 
 
+def test_c889_stream_reuse_preserves_refits_and_synthetic_boundary(monkeypatch):
+    daily, macro = _inputs()
+    lagged = "2022-01-04"
+    frame = daily["159915.SZ"]
+    daily["159915.SZ"] = frame.loc[frame.trade_date != pd.Timestamp(lagged)]
+    calculations = aer_deployed._StreamCalculations()
+    synthetic = aer_deployed._synthetic
+
+    def observe_synthetic(frame, basis, execution):
+        assert frame.trade_date.le(day).all()
+        result = synthetic(frame, basis, execution)
+        assert result.trade_date.iloc[-2:].tolist() == [execution, execution + pd.Timedelta(days=1)]
+        return result
+
+    monkeypatch.setattr(aer_deployed, "_synthetic", observe_synthetic)
+    for day in ("2022-01-03", lagged, "2022-01-05", "2022-02-04"):
+        isolated = aer_deployed._compute_c889_base_decision(day, daily=daily, **macro)
+        reused = aer_deployed._compute_c889_base_decision(
+            day, daily=daily, **macro, calculations=calculations)
+        assert reused == isolated
+        if day == lagged:
+            assert reused["metadata"]["decision_trade_date"] == day
+
+
+def test_c889_feature_builders_receive_physical_prefixes_with_or_without_reuse(monkeypatch):
+    daily, macro = _inputs()
+    listing = daily["588000.SH"]
+    daily["588000.SH"] = listing.loc[listing.trade_date >= pd.Timestamp("2020-11-16")].copy()
+    final = pd.Timestamp("2022-07-04")
+    expected = aer_deployed._compute_c889_base_decision(str(final.date()), daily=daily, **macro)
+    for frame in [*daily.values(), *macro.values()]:
+        frame.loc[frame.trade_date > final, frame.columns != "trade_date"] = -999.0
+
+    build_index = aer_deployed.c.build_features
+    build_targets = aer_deployed._build_signal_targets
+    observed = []
+    cutoff = pd.Timestamp("2018-01-03")
+
+    def observe_index(frame):
+        assert frame.trade_date.max() <= cutoff
+        observed.append("index")
+        return build_index(frame)
+
+    def observe_targets(prices, shibor, hsgt, yields, lpr, features):
+        sources = [*prices.values(), shibor, hsgt, yields, lpr]
+        assert len(sources) == 25
+        assert all(frame.trade_date.le(cutoff).all() for frame in sources)
+        assert features.trade_date.le(cutoff).all()
+        observed.append("targets")
+        return build_targets(prices, shibor, hsgt, yields, lpr, features)
+
+    monkeypatch.setattr(aer_deployed.c, "build_features", observe_index)
+    monkeypatch.setattr(aer_deployed, "_build_signal_targets", observe_targets)
+    memo = aer_deployed._StreamCalculations()
+    with pytest.raises(RuntimeError, match="adaptive ETF true top1 model produced no live predictions"):
+        aer_deployed._compute_c889_base_decision(str(cutoff.date()), daily=daily, **macro, calculations=memo)
+    for day in (pd.Timestamp("2022-07-01"), final):
+        cutoff = day
+        actual = aer_deployed._compute_c889_base_decision(str(day.date()), daily=daily, **macro, calculations=memo)
+    assert actual == expected
+    assert observed == ["index", "targets"] * 3
+
+
+def test_c889_requires_selected_quotes_in_original_error_order():
+    days = pd.DatetimeIndex(["2022-01-04", "2022-01-05", "2022-01-06"])
+    reference = pd.Series(["reference"] * len(days), index=days)
+    broad = pd.Series(["broad"] * len(days), index=days)
+    prices = {"reference": pd.Series([1.0, 2.0], index=days[[0, 2]]),
+              "broad": pd.Series([2.0, 3.0], index=days[1:])}
+    with pytest.raises(RuntimeError, match="selected quote missing or invalid: reference 2022-01-05"):
+        aer_deployed.c.prepare_guard_timeline(days, reference, broad, prices, require_selected_quotes=True)
+
+
 def test_partial_stream_binds_pure_code_and_recovers_rename(tmp_path, monkeypatch):
     days = ["2026-11-11", "2026-11-12"]
     frame = pd.DataFrame({"trade_date": pd.to_datetime(days[:1])})
@@ -71,7 +144,12 @@ def test_partial_stream_binds_pure_code_and_recovers_rename(tmp_path, monkeypatc
     with pytest.raises(RuntimeError, match="fixture interruption"):
         runtime.generate_stream(ref, days, tmp_path / "stream")
     root = tmp_path / "stream"
-    assert (root / "decisions.partial.jsonl").exists()
+    partial = root / "decisions.partial.jsonl"
+    partial_bytes = partial.read_bytes()
+    partial.write_bytes(partial_bytes + b"\n")
+    with pytest.raises(Exception, match="identity or bytes changed"):
+        runtime.generate_stream(ref, days, root)
+    partial.write_bytes(partial_bytes)
     original_hash = runtime.file_hash
 
     def changed_code(path):

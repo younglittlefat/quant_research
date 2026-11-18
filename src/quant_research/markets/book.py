@@ -94,7 +94,8 @@ class TargetPolicy:
             raise EvidenceError("signal", "invalid long-only target weights")
         if "available_at" in frame and (self.clock.publications(frame.available_at) > self.clock.at(frame.formation_date)).any():
             raise EvidenceError("timing", "target uses information after formation")
-        self.groups = {day: g.sort_values(["target_weight", "ts_code"], ascending=[False, True]) for day, g in frame.groupby("formation_date")}
+        ordered = frame.sort_values(["formation_date", "target_weight", "ts_code"], ascending=[True, False, True])
+        self.groups = {day: group for day, group in ordered.groupby("formation_date", sort=False)}
 
     def requests(self, formation, day, quantities):
         if formation not in self.groups:

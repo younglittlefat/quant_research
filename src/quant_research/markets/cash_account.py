@@ -7,13 +7,16 @@ older iter24 tax overlay is not an account and is not used for strategy returns.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 import math
+from typing import Any
 
 import numpy as np
 import pandas as pd
-from quant_research.markets.execution_policy import (_history_row_is_deferred, _history_row_is_executed, _normalize_action,
-    _normalize_order, _normalize_symbol, _row_shares, apply_daily_signal_execution_policy, build_execution_policy_history_entries)
+from quant_research.markets.execution_policy import (ExecutionPolicyConfig, _history_row_is_deferred,
+    _history_row_is_executed, _normalize_action, _normalize_order, _normalize_symbol, _row_date,
+    _row_shares, apply_daily_signal_execution_policy, build_execution_policy_history_entries)
 from quant_research.markets.trading_units import LEGACY, units, target_quantity, buy_quantity, sale_quantity
 from quant_research.markets.share_exchange import ShareExchangeState, StockShareExchange601989, LEDGER_COLUMNS
 
@@ -56,6 +59,7 @@ class ExecutionPolicyHistory:
     def __init__(self, *, max_entries=200):
         self.max_entries = max_entries
         self._entries: list[tuple[dict[str, Any], tuple, tuple, tuple, bool]] = []
+        self._canonical_dates = True
 
     @staticmethod
     def _entry(row: dict[str, Any]) -> tuple[dict[str, Any], tuple, tuple, tuple, bool]:
@@ -70,6 +74,10 @@ class ExecutionPolicyHistory:
 
     def merge(self, new_entries: Iterable[Any]) -> list[dict[str, Any]]:
         incoming = [self._entry(_normalize_order(row)) for row in list(new_entries or [])]
+        for entry in incoming:
+            parsed = _row_date(entry[0])
+            if parsed is None or entry[2][0] != parsed.strftime('%Y-%m-%d'):
+                self._canonical_dates = False
         executed_keys = {entry[3] for entry in incoming if _history_row_is_executed(entry[0])}
         entries = ([entry for entry in self._entries if not (entry[4] and entry[3] in executed_keys)]
                    if executed_keys else list(self._entries))
@@ -79,6 +87,33 @@ class ExecutionPolicyHistory:
             keyed[entry[1]] = entry
         self._entries = sorted(keyed.values(), key=lambda entry: entry[2], reverse=True)[:self.max_entries]
         return self.rows
+
+    def check_intent(self, intent, day, config, strategy_id):
+        """Evaluate the original policy on its exact prior-date windows in original order."""
+        current = _row_date(intent, fallback=day)
+        if current is None or not self._canonical_dates:
+            rows = self.rows
+        else:
+            cutoff = current.strftime('%Y-%m-%d')
+            executed_days, all_days, rows = set(), set(), []
+            deferred_days = config.deferred_accumulation_days if config.deferred_accumulation_enabled else 0
+            for entry in self._entries:
+                row, date = entry[0], entry[2][0]
+                if date >= cutoff:
+                    continue
+                # Entries are grouped in descending ISO date order. Once both
+                # calendars are covered, finish that date (including all ties).
+                if (date not in all_days and len(all_days) >= deferred_days
+                        and len(executed_days) >= config.reversal_lookback_days):
+                    break
+                all_days.add(date)
+                if _history_row_is_executed(row):
+                    executed_days.add(date)
+                rows.append(row)
+        result = apply_daily_signal_execution_policy([intent], as_of_date=day, strategy_id=strategy_id,
+                                                    history_orders=rows, config=config)
+        result['execution_policy']['history_order_count'] = len(self._entries)
+        return result
 
 
 class _Books(dict):
@@ -153,7 +188,9 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
             issues_by_day[pd.Timestamp(issue["ex_date"])].append(issue)
     previous_month = None
     history = ExecutionPolicyHistory()
+    execution_policy = ExecutionPolicyConfig(min_notional=500.)
     for day in days:
+        policy_day = day.strftime('%Y-%m-%d')
         before = lots.held()
         for issue in issues_by_day[day]:
             if before.get(issue["ts_code"],0):
@@ -256,7 +293,7 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
                     reason = "occupied_position_slots"
             if not reason and delta:
                 intent = {"symbol":code,"action":"buy" if delta>0 else "sell","shares":abs(delta),"estimated_value":abs(delta)*price,"execution_price":price,"reason":"target_out_exit" if delta<0 and (request.get("target_weight")==0 or request.get("forced")) else "rebalance"}
-                policy_check = apply_daily_signal_execution_policy([intent],as_of_date=day.strftime("%Y-%m-%d"),strategy_id="common_fire_account",history_orders=history.rows,config={"min_notional":500})
+                policy_check = history.check_intent(intent, policy_day, execution_policy, "common_fire_account")
                 if policy_check["deferred_orders"]:
                     reason = policy_check["deferred_orders"][0]["defer_reason"]
             target_id = f"{day:%Y%m%d}:{code}"
@@ -310,7 +347,7 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
                     attribution[code] -= fee+tax
                     forced_sales += int(filled < 0 and request.get("forced", False))
                     filled_intent = dict(intent,shares=abs(filled),estimated_value=abs(filled)*price)
-                    entries = build_execution_policy_history_entries([filled_intent],as_of_date=day.strftime("%Y-%m-%d"),strategy_id="common_fire_account")
+                    entries = build_execution_policy_history_entries([filled_intent],as_of_date=policy_day,strategy_id="common_fire_account")
                     history.merge(entries)
                 reason = "filled" if filled == delta else "partial_capacity_or_cash" if filled else "lot_cash_or_t1"
             elif not reason:

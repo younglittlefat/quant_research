@@ -550,8 +550,8 @@ class RunStore:
         return manifest
 
     def load_account(self, name: str, identity: dict | None = None, *, required=False):
-        folder = self.root/"accounts"/name
-        if not folder.resolve().is_relative_to((self.root/'accounts').resolve()):
+        folder = (self.root/"accounts"/name).resolve()
+        if not folder.is_relative_to((self.root/'accounts').resolve()):
             raise EvidenceError('persistence', 'account path leaves root', account=name)
         path = folder/"manifest.json"
         if not path.exists():
@@ -567,7 +567,7 @@ class RunStore:
         def read(item):
             key, ref = item
             table_path = (folder/ref['file']).resolve()
-            if not table_path.is_relative_to(folder.resolve()):
+            if not table_path.is_relative_to(folder):
                 raise EvidenceError('persistence', 'table path leaves account', account=name, table=key)
             if not table_path.is_file():
                 raise EvidenceError('persistence', 'completed account table missing', account=name, table=key)
@@ -630,8 +630,8 @@ class RunStore:
         """
         import pyarrow as arrow
         import pyarrow.parquet as parquet
-        folder = self.root/'accounts'/name
-        if not folder.resolve().is_relative_to((self.root/'accounts').resolve()):
+        folder = (self.root/'accounts'/name).resolve()
+        if not folder.is_relative_to((self.root/'accounts').resolve()):
             raise EvidenceError('persistence', 'account path leaves root', account=name)
         path = folder/'manifest.json'
         if not path.is_file():
@@ -646,7 +646,7 @@ class RunStore:
             # NAS reads of all tables run concurrently, one read per table serving the byte
             # check and the footer (EP-4); every check below keeps its order.
             target = (folder/ref['file']).resolve()
-            if not target.is_relative_to(folder.resolve()) or not target.is_file():
+            if not target.is_relative_to(folder) or not target.is_file():
                 return None
             data = target.read_bytes()
             digest = sha256(data).hexdigest()

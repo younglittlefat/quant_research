@@ -6,7 +6,7 @@ Only functions needed to produce the daily deployed target are retained.
 from __future__ import annotations
 import math
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
@@ -17,20 +17,19 @@ UNIVERSE_CODES = ["510050.SH", "510180.SH", "510300.SH", "510500.SH", "510880.SH
 PROXY_CODES = {"nasdaq_60d_positive": "513100.SH", "sp500_60d_positive": "513500.SH", "gold_60d_positive": "518880.SH", "usd_bond_60d_positive": "501300.SH"}
 EXTERNAL_FEATURES = ["hsgt_20d_positive", "shibor_not_tight", "yield_curve_steep", "lpr_1y_not_rising_6m", *PROXY_CODES]
 
-def map_signal_to_trade_dates(signal, trade_dates, *, target_resolver):
-    ordered = sorted(pd.Timestamp(day) for day in trade_dates)
-    targets = pd.Series(index=pd.Index(ordered, name="trade_date"), dtype=object)
-    index = pd.Index(ordered)
-    for row in signal[["trade_date", "target"]].itertuples(index=False):
-        pos = index.searchsorted(pd.Timestamp(row.trade_date), side="right")
-        if pos < len(ordered):
-            targets.iloc[int(pos)] = target_resolver(row.target)
+def map_signal_to_trade_dates(signal: pd.Series, trade_dates: pd.DatetimeIndex, *, target_resolver):
+    index = trade_dates.rename("trade_date")
+    positions = index.searchsorted(signal.index, side="right")
+    targets = [None] * len(index)
+    for pos, value in zip(positions, signal):
+        if pos < len(index):
+            targets[pos] = target_resolver(value)
     carried, previous = [], None
-    for value in targets.tolist():
+    for value in targets:
         if not pd.isna(value):
             previous = value
         carried.append(previous)
-    return pd.Series(carried, index=targets.index, dtype=object)
+    return pd.Series(carried, index=index, dtype=object)
 
 
 def apply_return_with_cost(*, start_nav, price_return, side_count, cost_bps_per_side):
@@ -66,12 +65,11 @@ def build_features(index_daily: pd.DataFrame) -> pd.DataFrame:
 
 def build_signal_targets(features: pd.DataFrame) -> pd.Series:
     """The deployed baseline_511260 vote has confirm=1 and no hold/cooldown."""
-    targets: dict[pd.Timestamp, str] = {}
-    for row in features.itertuples(index=False):
-        signal_date = pd.Timestamp(row.trade_date)
-        baseline_ok = float(row.signal_close) > float(row.sma50) and float(row.vol20) < float(row.vol_base_mean)
-        targets[signal_date] = RISK_ON_ETF if baseline_ok else SENSITIVITY_RISK_OFF_ETF
-    return pd.Series(targets, dtype=object).sort_index()
+    ready = (features["signal_close"] > features["sma50"]) & (features["vol20"] < features["vol_base_mean"])
+    targets = pd.Series(np.where(ready, RISK_ON_ETF, SENSITIVITY_RISK_OFF_ETF),
+                        index=pd.DatetimeIndex(features["trade_date"], name=None), dtype=object)
+    targets.index.name = None
+    return targets[~targets.index.duplicated(keep="last")].sort_index()
 
 
 # Mechanisms migrated from adaptive_etf_rotation_macro_liquidity_gate_audit.py.
@@ -111,18 +109,12 @@ def build_macro_gated_targets(
     macro_features: pd.DataFrame,
 ) -> pd.Series:
     macro_by_date = macro_features.set_index("trade_date")
-    rows: dict[pd.Timestamp, str] = {}
-    for signal_date, target in baseline_signal_targets.items():
-        if signal_date not in macro_by_date.index:
-            continue
-        macro_row = macro_by_date.loc[signal_date]
-        if not bool(macro_row["macro_ready"]):
-            continue
-        if str(target) == RISK_ON_ETF and bool(macro_row["hsgt_positive"]):
-            rows[pd.Timestamp(signal_date)] = RISK_ON_ETF
-        else:
-            rows[pd.Timestamp(signal_date)] = SENSITIVITY_RISK_OFF_ETF
-    return pd.Series(rows, dtype=object).sort_index()
+    days = baseline_signal_targets.index.intersection(macro_by_date.index)
+    ready_days = days[macro_by_date.loc[days, "macro_ready"].to_numpy(dtype=bool)]
+    risk_on = (baseline_signal_targets.loc[ready_days] == RISK_ON_ETF).to_numpy()
+    risk_on &= macro_by_date.loc[ready_days, "hsgt_positive"].to_numpy(dtype=bool)
+    return pd.Series(np.where(risk_on, RISK_ON_ETF, SENSITIVITY_RISK_OFF_ETF),
+                     index=ready_days, dtype=object).sort_index()
 
 
 # Mechanisms migrated from adaptive_etf_rotation_single_external_signal_audit.py.
@@ -178,304 +170,29 @@ def align_external_features(
 
 def map_external_signal_to_trade_dates(
     signal_values: pd.Series,
-    trade_dates: list[pd.Timestamp],
+    trade_dates: pd.DatetimeIndex,
 ) -> pd.Series:
-    clean = signal_values.dropna()
-    signal_frame = pd.DataFrame(
-        {
-            "trade_date": pd.to_datetime(clean.index),
-            "target": clean.map(lambda item: "1" if bool(item) else "0").to_numpy(),
-        }
-    )
-    return map_signal_to_trade_dates(
-        signal_frame,
-        trade_dates,
-        target_resolver=lambda item: str(item) == "1",
-    )
-
-def simulate_external_signal_guard(
-    *,
-    spec: ExternalSignalGuardSpec,
-    base_guard_spec: RelativeStrengthGuardSpec,
-    trade_dates: list[pd.Timestamp],
-    reference_trade_targets: pd.Series,
-    broad_trade_targets: pd.Series,
-    external_trade_signal: pd.Series,
-    price_maps: dict[str, pd.Series],
-    cost_bps_per_side: float,
-) -> dict[str, Any]:
-    active_dates = [
-        date
-        for date in trade_dates
-        if pd.notna(reference_trade_targets.get(date))
-        and pd.notna(broad_trade_targets.get(date))
-    ]
-    nav_values = [1.0]
-    rebalance_events: list[dict[str, Any]] = []
-    trace_rows: list[dict[str, Any]] = []
-    broad_shadow_nav = 1.0
-    broad_shadow_peak = 1.0
-    reference_shadow_nav = 1.0
-    broad_shadow_history = [1.0]
-    reference_shadow_history = [1.0]
-    broad_returns_so_far: list[float] = []
-    previous_broad_target: str | None = None
-    previous_reference_target: str | None = None
-    portfolio_weights: dict[str, float] | None = None
-    portfolio_budget_broad_weight = 0.0
-
-    for idx, (current_date, next_date) in enumerate(zip(active_dates[:-1], active_dates[1:])):
-        broad_target = str(broad_trade_targets.loc[current_date])
-        reference_target = str(reference_trade_targets.loc[current_date])
-        broad_ret = price_return(
-            target=broad_target,
-            current_date=current_date,
-            next_date=next_date,
-            price_maps=price_maps,
-        )
-        reference_ret = price_return(
-            target=reference_target,
-            current_date=current_date,
-            next_date=next_date,
-            price_maps=price_maps,
-        )
-        if broad_ret is None or reference_ret is None:
-            continue
-
-        broad_drawdown = broad_shadow_nav / broad_shadow_peak - 1.0
-        raw_weight, weight_meta = dynamic_broad_weight(
-            spec=base_guard_spec.base_spec.budget_spec,
-            broad_drawdown=broad_drawdown,
-            broad_returns_so_far=broad_returns_so_far,
-        )
-        relative_guarded_weight, guard_meta = relative_strength_guard_weight(
-            raw_weight=raw_weight,
-            spec=base_guard_spec,
-            broad_shadow_history=broad_shadow_history,
-            reference_shadow_history=reference_shadow_history,
-        )
-        external_raw = external_trade_signal.get(current_date)
-        external_ready = pd.notna(external_raw)
-        external_positive = bool(external_raw) if external_ready else None
-        final_weight = relative_guarded_weight
-        external_guard_active = False
-        if external_ready and external_positive is False:
-            final_weight = min(final_weight, spec.weak_max_broad_weight)
-            external_guard_active = True
-
-        desired_weights: dict[str, float] = {}
-        desired_weights[broad_target] = desired_weights.get(broad_target, 0.0) + final_weight
-        desired_weights[reference_target] = desired_weights.get(reference_target, 0.0) + (
-            1.0 - final_weight
-        )
-        desired_weights = {
-            key: round(value, 10)
-            for key, value in desired_weights.items()
-            if abs(value) > 1e-12
-        }
-        target_turnover = turnover_between(portfolio_weights, desired_weights)
-        rebalance, rebalance_reason = should_rebalance(
-            spec=base_guard_spec.base_spec,
-            current_weights=portfolio_weights,
-            desired_weights=desired_weights,
-            target_turnover=target_turnover,
-        )
-        day_turnover = 0.0
-        if rebalance:
-            day_turnover = target_turnover
-            portfolio_weights = desired_weights
-            portfolio_budget_broad_weight = final_weight
-        if portfolio_weights is None:
-            raise RuntimeError("portfolio_weights should be initialized")
-
-        gross_return = portfolio_price_return(
-            weights=portfolio_weights,
-            current_date=current_date,
-            next_date=next_date,
-            price_maps=price_maps,
-        )
-        if gross_return is None:
-            continue
-
-        start_nav = nav_values[-1]
-        end_nav = apply_return_with_cost(
-            start_nav=start_nav,
-            price_return=gross_return,
-            side_count=day_turnover,
-            cost_bps_per_side=cost_bps_per_side,
-        )
-        nav_values.append(end_nav)
-        if day_turnover > 0.0:
-            rebalance_events.append(
-                {
-                    "trade_date": current_date.strftime("%Y-%m-%d"),
-                    "broad_target": broad_target,
-                    "reference_target": reference_target,
-                    "raw_broad_weight": round(float(raw_weight), 6),
-                    "relative_guarded_broad_weight": round(float(relative_guarded_weight), 6),
-                    "external_guarded_broad_weight": round(float(final_weight), 6),
-                    "used_broad_weight": round(float(portfolio_budget_broad_weight), 6),
-                    "external_signal_ready": external_ready,
-                    "external_signal_positive": external_positive,
-                    "external_guard_active": external_guard_active,
-                    "turnover_notional": round(float(day_turnover), 6),
-                    "rebalance_reason": rebalance_reason,
-                    "weights": portfolio_weights,
-                    **weight_meta,
-                    **guard_meta,
-                }
-            )
-
-        broad_turnover = single_asset_turnover(previous_broad_target, broad_target)
-        broad_shadow_start = broad_shadow_nav
-        broad_shadow_nav = apply_return_with_cost(
-            start_nav=broad_shadow_nav,
-            price_return=broad_ret,
-            side_count=broad_turnover,
-            cost_bps_per_side=cost_bps_per_side,
-        )
-        broad_returns_so_far.append(broad_shadow_nav / broad_shadow_start - 1.0)
-        broad_shadow_peak = max(broad_shadow_peak, broad_shadow_nav)
-        reference_turnover = single_asset_turnover(
-            previous_reference_target,
-            reference_target,
-        )
-        reference_shadow_nav = apply_return_with_cost(
-            start_nav=reference_shadow_nav,
-            price_return=reference_ret,
-            side_count=reference_turnover,
-            cost_bps_per_side=cost_bps_per_side,
-        )
-        broad_shadow_history.append(broad_shadow_nav)
-        reference_shadow_history.append(reference_shadow_nav)
-        used_broad_weight = realized_broad_budget_weight(
-            portfolio_budget_weight=portfolio_budget_broad_weight,
-            broad_target=broad_target,
-            reference_target=reference_target,
-            portfolio_weights=portfolio_weights,
-        )
-        trace_rows.append(
-            {
-                "trade_date": current_date.strftime("%Y-%m-%d"),
-                "next_date": next_date.strftime("%Y-%m-%d"),
-                "broad_target": broad_target,
-                "reference_target": reference_target,
-                "broad_return": round(float(broad_ret), 10),
-                "reference_return": round(float(reference_ret), 10),
-                "raw_broad_weight": round(float(raw_weight), 6),
-                "relative_guarded_broad_weight": round(float(relative_guarded_weight), 6),
-                "external_guarded_broad_weight": round(float(final_weight), 6),
-                "used_broad_weight": round(float(used_broad_weight), 6),
-                "external_signal_ready": external_ready,
-                "external_signal_positive": external_positive,
-                "external_guard_active": external_guard_active,
-                "rebalance": rebalance,
-                "rebalance_reason": rebalance_reason,
-                "target_turnover": round(float(target_turnover), 6),
-                "actual_turnover": round(float(day_turnover), 6),
-                "portfolio_return": round(float(end_nav / start_nav - 1.0), 10),
-                "shadow_broad_nav": round(float(broad_shadow_nav), 10),
-                "shadow_reference_nav": round(float(reference_shadow_nav), 10),
-                **weight_meta,
-                **guard_meta,
-            }
-        )
-        previous_broad_target = broad_target
-        previous_reference_target = reference_target
-
-    return {"trace_rows": trace_rows, "rebalance_events": rebalance_events}
-
-
+    return map_signal_to_trade_dates(signal_values.dropna(), trade_dates, target_resolver=bool)
 
 # Mechanisms migrated from adaptive_etf_rotation_broad_universe_selector_audit.py.
-def build_score_series(frame: pd.DataFrame, spec: TailRiskSelectorSpec) -> pd.Series:
-    ordered = frame[["trade_date", "signal_close"]].copy()
-    ordered.sort_values("trade_date", inplace=True)
-    ordered.set_index("trade_date", inplace=True)
-    daily_ret = ordered["signal_close"].pct_change()
-    trailing_ret = ordered["signal_close"].pct_change(spec.lookback_days)
-    vol20 = daily_ret.rolling(20, min_periods=20).std().replace(0.0, np.nan)
-    score = trailing_ret / vol20
-    return score
-
-def build_score_panel(
+def build_selector_panels(
     universe_frames: dict[str, pd.DataFrame],
     signal_dates: pd.Index,
     spec: TailRiskSelectorSpec,
-) -> pd.DataFrame:
-    panel = pd.DataFrame(index=pd.Index(signal_dates, name="trade_date"))
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    scores, tails = {}, {}
+    index = pd.Index(signal_dates, name="trade_date")
     for code, frame in universe_frames.items():
-        score = build_score_series(frame, spec)
-        panel[code] = score.reindex(signal_dates)
-    return panel
+        close = frame.set_index("trade_date")["signal_close"].sort_index()
+        daily_ret = close.pct_change()
+        trailing_ret = close.pct_change(spec.lookback_days)
+        vol20 = daily_ret.rolling(20, min_periods=20).std().replace(0.0, np.nan)
+        scores[code] = (trailing_ret / vol20).reindex(index)
+        tails[code] = close.pct_change(spec.tail_window).reindex(index)
+    return pd.DataFrame(scores, index=index), pd.DataFrame(tails, index=index)
 
 
 # Mechanisms migrated from adaptive_etf_rotation_broad_universe_hold_or_score_floor_audit.py.
-def select_target_with_thresholds(
-    *,
-    baseline_target: str,
-    macro_row: pd.Series,
-    score_row: pd.Series,
-    spec: Any,
-) -> tuple[str, dict[str, Any]]:
-    if not bool(macro_row["macro_ready"]):
-        return SENSITIVITY_RISK_OFF_ETF, {
-            "reason": "macro_not_ready",
-            "selected_code": SENSITIVITY_RISK_OFF_ETF,
-            "selected_score": None,
-        }
-    if str(baseline_target) != RISK_ON_ETF:
-        return SENSITIVITY_RISK_OFF_ETF, {
-            "reason": "baseline_risk_off",
-            "selected_code": SENSITIVITY_RISK_OFF_ETF,
-            "selected_score": None,
-        }
-    if not bool(macro_row["hsgt_positive"]):
-        return SENSITIVITY_RISK_OFF_ETF, {
-            "reason": "macro_gate_off",
-            "selected_code": SENSITIVITY_RISK_OFF_ETF,
-            "selected_score": None,
-        }
-
-    valid_scores = score_row.dropna()
-    if valid_scores.empty:
-        return SENSITIVITY_RISK_OFF_ETF, {
-            "reason": "no_eligible_candidate",
-            "selected_code": SENSITIVITY_RISK_OFF_ETF,
-            "selected_score": None,
-        }
-
-    best_code = str(valid_scores.idxmax())
-    best_score = float(valid_scores.loc[best_code])
-    if spec.score_floor is not None and best_score <= spec.score_floor:
-        fallback = RISK_ON_ETF
-        return fallback, {
-            "reason": f"score_floor_to_{spec.weak_score_fallback}",
-            "selected_code": fallback,
-            "selected_score": round(best_score, 10),
-            "best_candidate": best_code,
-        }
-
-    if spec.relative_score_margin is not None and best_code != RISK_ON_ETF:
-        core_score = valid_scores.get(RISK_ON_ETF)
-        if core_score is not None and np.isfinite(float(core_score)):
-            score_advantage = best_score - float(core_score)
-            if score_advantage <= spec.relative_score_margin:
-                return RISK_ON_ETF, {
-                    "reason": "relative_margin_to_core",
-                    "selected_code": RISK_ON_ETF,
-                    "selected_score": round(best_score, 10),
-                    "core_score": round(float(core_score), 10),
-                    "score_advantage": round(score_advantage, 10),
-                    "best_candidate": best_code,
-                }
-
-    return best_code, {
-        "reason": "selected_broad_universe_candidate",
-        "selected_code": best_code,
-        "selected_score": round(best_score, 10),
-    }
-
 def _apply_min_hold(
     *,
     raw_target: str,
@@ -512,56 +229,6 @@ class TailRiskSelectorSpec:
     tail_comparison: str = "none"
     tail_fallback: str = "core"
 
-def build_tail_metric_panel(
-    universe_frames: dict[str, pd.DataFrame],
-    signal_dates: pd.Index,
-    spec: TailRiskSelectorSpec,
-) -> pd.DataFrame:
-    panel = pd.DataFrame(index=pd.Index(signal_dates, name="trade_date"))
-    for code, frame in universe_frames.items():
-        ordered = frame[["trade_date", "signal_close"]].copy()
-        ordered.sort_values("trade_date", inplace=True)
-        ordered.set_index("trade_date", inplace=True)
-        close = ordered["signal_close"]
-        metric = close.pct_change(spec.tail_window)
-        panel[code] = metric.reindex(signal_dates)
-    return panel
-
-def _passes_tail_filter(value: float | None, spec: TailRiskSelectorSpec) -> bool:
-    return value is not None and np.isfinite(float(value)) and float(value) >= spec.tail_threshold
-
-def apply_tail_filter(
-    *,
-    raw_target: str,
-    signal_date: pd.Timestamp,
-    tail_panel: pd.DataFrame,
-    spec: TailRiskSelectorSpec,
-) -> tuple[str, dict[str, Any]]:
-    if raw_target == SENSITIVITY_RISK_OFF_ETF:
-        return raw_target, {
-            "tail_filter_triggered": False,
-            "tail_metric_value": None,
-            "tail_reason": "no_tail_filter",
-        }
-    value: float | None = None
-    if signal_date in tail_panel.index and raw_target in tail_panel.columns:
-        raw_value = tail_panel.loc[signal_date, raw_target]
-        if pd.notna(raw_value):
-            value = float(raw_value)
-    if _passes_tail_filter(value, spec):
-        return raw_target, {
-            "tail_filter_triggered": False,
-            "tail_metric_value": round(value, 10) if value is not None else None,
-            "tail_reason": "tail_filter_passed",
-        }
-    fallback = RISK_ON_ETF
-    return fallback, {
-        "tail_filter_triggered": True,
-        "tail_metric_value": round(value, 10) if value is not None else None,
-        "tail_reason": f"{spec.tail_metric}_{spec.tail_window}_{spec.tail_comparison}_failed",
-        "tail_fallback_target": fallback,
-    }
-
 def build_tail_signal_targets(
     *,
     baseline_signal_targets: pd.Series,
@@ -570,29 +237,48 @@ def build_tail_signal_targets(
     tail_panel: pd.DataFrame,
     spec: TailRiskSelectorSpec,
 ) -> pd.Series:
-    macro_by_date = macro_features.set_index("trade_date")
-    targets: dict[pd.Timestamp, str] = {}
+    macro = macro_features.set_index("trade_date")
+    dates = baseline_signal_targets.index.intersection(macro.index).intersection(score_panel.index)
+    risk_on = (baseline_signal_targets.loc[dates] == RISK_ON_ETF).to_numpy()
+    risk_on &= macro.loc[dates, "macro_ready"].to_numpy(dtype=bool)
+    risk_on &= macro.loc[dates, "hsgt_positive"].to_numpy(dtype=bool)
+    targets = np.full(len(dates), SENSITIVITY_RISK_OFF_ETF, dtype=object)
+    positions = np.flatnonzero(risk_on)
+    codes = score_panel.columns.to_numpy()
+    scores = score_panel.loc[dates[positions]].to_numpy(dtype=float)
+    valid = ~np.isnan(scores)
+    eligible = valid.any(axis=1)
+    positions, valid, scores = positions[eligible], valid[eligible], scores[eligible]
+    if positions.size:
+        maxima = np.max(scores, axis=1, where=valid, initial=-np.inf)
+        # The first valid maximum wins ties, including a valid -inf score.
+        best = (valid & (scores == maxima[:, None])).argmax(axis=1)
+        choice = codes[best].copy()
+        if spec.score_floor is not None:
+            choice[maxima <= spec.score_floor] = RISK_ON_ETF
+        if spec.relative_score_margin is not None and RISK_ON_ETF in score_panel.columns:
+            core = scores[:, score_panel.columns.get_loc(RISK_ON_ETF)]
+            compare = (choice != RISK_ON_ETF) & np.isfinite(core)
+            advantage = maxima[compare] - core[compare]
+            choice[np.flatnonzero(compare)[advantage <= spec.relative_score_margin]] = RISK_ON_ETF
+        for code in set(choice) - {SENSITIVITY_RISK_OFF_ETF, RISK_ON_ETF}:
+            chosen = np.flatnonzero(choice == code)
+            values = (tail_panel[code].reindex(dates[positions[chosen]]).to_numpy(dtype=float)
+                      if code in tail_panel.columns else np.full(len(chosen), np.nan))
+            choice[chosen[~(np.isfinite(values) & (values >= spec.tail_threshold))]] = RISK_ON_ETF
+        targets[positions] = choice
+
     previous_target: str | None = None
     held_days = 0
-    for signal_date, baseline_target in baseline_signal_targets.items():
-        signal_date = pd.Timestamp(signal_date)
-        if signal_date not in macro_by_date.index or signal_date not in score_panel.index:
-            continue
-        raw_target, _ = select_target_with_thresholds(
-            baseline_target=str(baseline_target), macro_row=macro_by_date.loc[signal_date],
-            score_row=score_panel.loc[signal_date], spec=spec)
-        filtered_target, _ = apply_tail_filter(
-            raw_target=raw_target, signal_date=signal_date, tail_panel=tail_panel, spec=spec)
+    for idx, raw_target in enumerate(targets):
         final_target, _ = _apply_min_hold(
-            raw_target=filtered_target, previous_target=previous_target,
+            raw_target=raw_target, previous_target=previous_target,
             held_days=held_days, spec=spec)
-        if previous_target is None or final_target != previous_target:
-            held_days = 1
-        else:
-            held_days += 1
+        held_days = 1 if final_target != previous_target else held_days + 1
         previous_target = final_target
-        targets[signal_date] = final_target
-    return pd.Series(targets, dtype=object).sort_index()
+        targets[idx] = final_target
+    return pd.Series(targets, index=dates, dtype=object).sort_index()
+
 
 
 # Mechanisms migrated from adaptive_etf_rotation_dynamic_risk_budget_audit_core.py.
@@ -621,31 +307,59 @@ def build_broad_selector_spec() -> TailRiskSelectorSpec:
 
 def map_signal_targets_to_trade_dates(
     signal_targets: pd.Series,
-    trade_dates: list[pd.Timestamp],
+    trade_dates: pd.DatetimeIndex,
 ) -> pd.Series:
-    target_frame = pd.DataFrame(
-        {
-            "trade_date": pd.to_datetime(signal_targets.index),
-            "target": signal_targets.to_numpy(),
-        }
-    )
-    return map_signal_to_trade_dates(
-        target_frame,
-        trade_dates,
-        target_resolver=str,
-    )
+    return map_signal_to_trade_dates(signal_targets, trade_dates, target_resolver=str)
 
-def price_return(
-    *,
-    target: str,
-    current_date: pd.Timestamp,
-    next_date: pd.Timestamp,
+@dataclass
+class GuardTimeline:
+    dates: list[pd.Timestamp]
+    reference_targets: list[str]
+    broad_targets: list[str]
+    returns: dict[str, list[float | None]]
+
+
+def prepare_guard_timeline(
+    trade_dates: pd.DatetimeIndex,
+    reference_targets: pd.Series,
+    broad_targets: pd.Series,
     price_maps: dict[str, pd.Series],
-) -> float | None:
-    prices = price_maps.get(target)
-    if prices is None or current_date not in prices.index or next_date not in prices.index:
-        return None
-    return float(prices.loc[next_date] / prices.loc[current_date] - 1.0)
+    *,
+    require_selected_quotes: bool,
+) -> GuardTimeline:
+    dates = trade_dates
+    reference = reference_targets.reindex(dates)
+    broad = broad_targets.reindex(dates)
+    active = reference.notna() & broad.notna()
+    dates = dates[active.to_numpy()]
+    reference_codes = reference[active].astype(str).tolist()
+    broad_codes = broad[active].astype(str).tolist()
+    returns: dict[str, list[float | None]] = {}
+    valid_quotes: dict[str, np.ndarray] = {}
+    for code in set(reference_codes + broad_codes):
+        prices = price_maps.get(code)
+        present = prices.index.get_indexer(dates) >= 0 if prices is not None else np.zeros(len(dates), dtype=bool)
+        quotes = prices.reindex(dates).to_numpy(dtype=float) if prices is not None else np.full(len(dates), np.nan)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            daily_returns = (quotes[1:] / quotes[:-1] - 1.0).astype(object)
+        daily_returns[~(present[:-1] & present[1:])] = None
+        returns[code] = daily_returns.tolist()
+        if require_selected_quotes:
+            valid_quotes[code] = present & np.isfinite(quotes) & (quotes > 0.0)
+    if require_selected_quotes:
+        bad = np.zeros(len(dates[:-1]), dtype=bool)
+        for codes in (reference_codes, broad_codes):
+            for code, valid in valid_quotes.items():
+                invalid_intervals = ~(valid[:-1] & valid[1:])
+                bad |= (np.asarray(codes[:-1], dtype=object) == code) & invalid_intervals
+        if bad.any():
+            first = int(bad.argmax())
+            for code in (reference_codes[first], broad_codes[first]):
+                for pos in (first, first + 1):
+                    if not valid_quotes[code][pos]:
+                        raise RuntimeError(f"selected quote missing or invalid: {code} {dates[pos]:%Y-%m-%d}")
+    return GuardTimeline(dates.tolist(), reference_codes, broad_codes, returns)
+
 
 def turnover_between(previous: dict[str, float] | None, current: dict[str, float]) -> float:
     if previous is None:
@@ -661,26 +375,31 @@ def single_asset_turnover(previous: str | None, current: str) -> float:
 def clamp(value: float, lower: float = 0.0, upper: float = 1.0) -> float:
     return max(lower, min(upper, value))
 
+
+def annualized_sample_volatility(returns: tuple[float, ...]) -> float:
+    recent = np.array(returns, dtype=float)
+    return float(np.std(recent, ddof=1)) * math.sqrt(252)
+
+
 def dynamic_broad_weight(
     *,
     spec: DynamicBudgetSpec,
     broad_drawdown: float,
     broad_returns_so_far: list[float],
+    volatility: Callable[[tuple[float, ...]], float],
 ) -> tuple[float, dict[str, Any]]:
     weight = float(spec.max_broad_weight)
     ann_vol: float | None = None
     if len(broad_returns_so_far) >= spec.vol_window:
-        recent = np.array(broad_returns_so_far[-spec.vol_window :], dtype=float)
-        daily_vol = float(np.std(recent, ddof=1))
-        ann_vol = daily_vol * math.sqrt(252)
+        ann_vol = volatility(tuple(broad_returns_so_far[-spec.vol_window:]))
         if math.isfinite(ann_vol) and ann_vol > 0:
             weight = min(weight, spec.target_annual_volatility / ann_vol)
     dd_factor = 1.0
     return clamp(float(weight)), {
         "weight_reason": "vol_target",
-        "shadow_broad_drawdown": round(float(broad_drawdown), 10),
-        "shadow_broad_annual_volatility": round(ann_vol, 10) if ann_vol is not None else None,
-        "drawdown_factor": round(float(dd_factor), 10),
+        "shadow_broad_drawdown": broad_drawdown,
+        "shadow_broad_annual_volatility": ann_vol,
+        "drawdown_factor": dd_factor,
     }
 
 
@@ -739,21 +458,15 @@ def should_rebalance(
 def portfolio_price_return(
     *,
     weights: dict[str, float],
-    current_date: pd.Timestamp,
-    next_date: pd.Timestamp,
-    price_maps: dict[str, pd.Series],
+    position: int,
+    returns: dict[str, list[float | None]],
 ) -> float | None:
     gross_return = 0.0
     for target, weight in weights.items():
-        ret = price_return(
-            target=target,
-            current_date=current_date,
-            next_date=next_date,
-            price_maps=price_maps,
-        )
+        ret = returns[target][position]
         if ret is None:
             return None
-        gross_return += float(weight) * float(ret)
+        gross_return += float(weight) * ret
     return gross_return
 
 
@@ -787,36 +500,58 @@ def relative_strength_guard_weight(
     if relative_strength_delta < spec.threshold:
         return min(raw_weight, spec.weak_max_broad_weight), {
             "relative_strength_guard_active": True,
-            "relative_strength_delta": round(float(relative_strength_delta), 10),
+            "relative_strength_delta": relative_strength_delta,
             "guard_reason": "broad_relative_strength_below_threshold",
-            "broad_window_return": round(float(broad_window_return), 10),
-            "reference_window_return": round(float(reference_window_return), 10),
+            "broad_window_return": broad_window_return,
+            "reference_window_return": reference_window_return,
         }
     return raw_weight, {
         "relative_strength_guard_active": False,
-        "relative_strength_delta": round(float(relative_strength_delta), 10),
+        "relative_strength_delta": relative_strength_delta,
         "guard_reason": "broad_relative_strength_ok",
-        "broad_window_return": round(float(broad_window_return), 10),
-        "reference_window_return": round(float(reference_window_return), 10),
+        "broad_window_return": broad_window_return,
+        "reference_window_return": reference_window_return,
     }
+
+
+_GUARD_RECEIPT_PRECISION = {
+    "broad_return": 10, "reference_return": 10,
+    "raw_broad_weight": 6, "relative_guarded_broad_weight": 6,
+    "external_guarded_broad_weight": 6, "used_broad_weight": 6,
+    "turnover_notional": 6, "target_turnover": 6, "actual_turnover": 6,
+    "portfolio_return": 10, "shadow_broad_nav": 10, "shadow_reference_nav": 10,
+    "shadow_broad_drawdown": 10, "shadow_broad_annual_volatility": 10,
+    "drawdown_factor": 10, "relative_strength_delta": 10,
+    "broad_window_return": 10, "reference_window_return": 10,
+}
+
+
+def _format_guard_receipt(row: dict[str, Any] | None) -> None:
+    if row is None:
+        return
+    for name in ("trade_date", "next_date"):
+        if name in row:
+            row[name] = row[name].strftime("%Y-%m-%d")
+    for name, decimals in _GUARD_RECEIPT_PRECISION.items():
+        if row.get(name) is not None:
+            row[name] = round(float(row[name]), decimals)
+
 
 def simulate_guarded_budget(
     *,
     spec: RelativeStrengthGuardSpec,
-    trade_dates: list[pd.Timestamp],
-    reference_trade_targets: pd.Series,
-    broad_trade_targets: pd.Series,
-    price_maps: dict[str, pd.Series],
+    timeline: GuardTimeline,
     cost_bps_per_side: float,
+    volatility: Callable[[tuple[float, ...]], float] = annualized_sample_volatility,
+    external_trade_signal: pd.Series | None = None,
+    external_spec: ExternalSignalGuardSpec | None = None,
 ) -> dict[str, Any]:
-    active_dates = [
-        date
-        for date in trade_dates
-        if pd.notna(reference_trade_targets.get(date))
-        and pd.notna(broad_trade_targets.get(date))
-    ]
-    nav_values = [1.0]
-    rebalance_events: list[dict[str, Any]] = []
+    active_dates = timeline.dates
+    external_values = (external_trade_signal.reindex(active_dates).to_numpy()
+                       if external_trade_signal is not None else None)
+    nav = 1.0
+    latest_trace = None
+    latest_rebalance_event = None
     trace_rows: list[dict[str, Any]] = []
     broad_shadow_nav = 1.0
     broad_shadow_peak = 1.0
@@ -830,38 +565,39 @@ def simulate_guarded_budget(
     portfolio_budget_broad_weight = 0.0
 
     for idx, (current_date, next_date) in enumerate(zip(active_dates[:-1], active_dates[1:])):
-        broad_target = str(broad_trade_targets.loc[current_date])
-        reference_target = str(reference_trade_targets.loc[current_date])
-        broad_ret = price_return(
-            target=broad_target,
-            current_date=current_date,
-            next_date=next_date,
-            price_maps=price_maps,
-        )
-        reference_ret = price_return(
-            target=reference_target,
-            current_date=current_date,
-            next_date=next_date,
-            price_maps=price_maps,
-        )
+        broad_target = timeline.broad_targets[idx]
+        reference_target = timeline.reference_targets[idx]
+        broad_ret = timeline.returns[broad_target][idx]
+        reference_ret = timeline.returns[reference_target][idx]
         if broad_ret is None or reference_ret is None:
             continue
+
         broad_drawdown = broad_shadow_nav / broad_shadow_peak - 1.0
         raw_weight, weight_meta = dynamic_broad_weight(
             spec=spec.base_spec.budget_spec,
             broad_drawdown=broad_drawdown,
             broad_returns_so_far=broad_returns_so_far,
+            volatility=volatility,
         )
-        guarded_weight, guard_meta = relative_strength_guard_weight(
+        relative_guarded_weight, guard_meta = relative_strength_guard_weight(
             raw_weight=raw_weight,
             spec=spec,
             broad_shadow_history=broad_shadow_history,
             reference_shadow_history=reference_shadow_history,
         )
+        external_raw = external_values[idx] if external_values is not None else None
+        external_ready = external_raw is not None and pd.notna(external_raw)
+        external_positive = bool(external_raw) if external_ready else None
+        final_weight = relative_guarded_weight
+        external_guard_active = False
+        if external_ready and external_positive is False:
+            final_weight = min(final_weight, external_spec.weak_max_broad_weight)
+            external_guard_active = True
+
         desired_weights: dict[str, float] = {}
-        desired_weights[broad_target] = desired_weights.get(broad_target, 0.0) + guarded_weight
+        desired_weights[broad_target] = desired_weights.get(broad_target, 0.0) + final_weight
         desired_weights[reference_target] = desired_weights.get(reference_target, 0.0) + (
-            1.0 - guarded_weight
+            1.0 - final_weight
         )
         desired_weights = {
             key: round(value, 10)
@@ -879,41 +615,41 @@ def simulate_guarded_budget(
         if rebalance:
             day_turnover = target_turnover
             portfolio_weights = desired_weights
-            portfolio_budget_broad_weight = guarded_weight
+            portfolio_budget_broad_weight = final_weight
         if portfolio_weights is None:
             raise RuntimeError("portfolio_weights should be initialized")
+
         gross_return = portfolio_price_return(
-            weights=portfolio_weights,
-            current_date=current_date,
-            next_date=next_date,
-            price_maps=price_maps,
-        )
+            weights=portfolio_weights, position=idx, returns=timeline.returns)
         if gross_return is None:
             continue
-        start_nav = nav_values[-1]
-        end_nav = apply_return_with_cost(
-            start_nav=start_nav,
-            price_return=gross_return,
-            side_count=day_turnover,
-            cost_bps_per_side=cost_bps_per_side,
-        )
-        nav_values.append(end_nav)
-        if day_turnover > 0.0:
-            rebalance_events.append(
-                {
-                    "trade_date": current_date.strftime("%Y-%m-%d"),
-                    "broad_target": broad_target,
-                    "reference_target": reference_target,
-                    "raw_broad_weight": round(float(raw_weight), 6),
-                    "guarded_broad_weight": round(float(guarded_weight), 6),
-                    "used_broad_weight": round(float(portfolio_budget_broad_weight), 6),
-                    "turnover_notional": round(float(day_turnover), 6),
-                    "rebalance_reason": rebalance_reason,
-                    "weights": portfolio_weights,
-                    **weight_meta,
-                    **guard_meta,
-                }
+
+        start_nav = nav
+        if external_spec is not None:
+            nav = apply_return_with_cost(
+                start_nav=start_nav,
+                price_return=gross_return,
+                side_count=day_turnover,
+                cost_bps_per_side=cost_bps_per_side,
             )
+        if external_spec is not None and day_turnover > 0.0:
+            latest_rebalance_event = {
+                "trade_date": current_date,
+                "broad_target": broad_target,
+                "reference_target": reference_target,
+                "raw_broad_weight": raw_weight,
+                "relative_guarded_broad_weight": relative_guarded_weight,
+                "external_guarded_broad_weight": final_weight,
+                "used_broad_weight": portfolio_budget_broad_weight,
+                "external_signal_ready": external_ready,
+                "external_signal_positive": external_positive,
+                "external_guard_active": external_guard_active,
+                "turnover_notional": day_turnover,
+                "rebalance_reason": rebalance_reason,
+                "weights": portfolio_weights,
+                **weight_meta,
+                **guard_meta,
+            }
 
         broad_turnover = single_asset_turnover(previous_broad_target, broad_target)
         broad_shadow_start = broad_shadow_nav
@@ -943,32 +679,46 @@ def simulate_guarded_budget(
             reference_target=reference_target,
             portfolio_weights=portfolio_weights,
         )
-        trace_rows.append(
-            {
-                "trade_date": current_date.strftime("%Y-%m-%d"),
-                "next_date": next_date.strftime("%Y-%m-%d"),
-                "broad_target": broad_target,
-                "reference_target": reference_target,
+        if external_spec is None:
+            trace_rows.append({
+                "trade_date": current_date,
                 "broad_return": round(float(broad_ret), 10),
-                "reference_return": round(float(reference_ret), 10),
-                "raw_broad_weight": round(float(raw_weight), 6),
-                "guarded_broad_weight": round(float(guarded_weight), 6),
                 "used_broad_weight": round(float(used_broad_weight), 6),
-                "rebalance": rebalance,
-                "rebalance_reason": rebalance_reason,
-                "target_turnover": round(float(target_turnover), 6),
-                "actual_turnover": round(float(day_turnover), 6),
-                "portfolio_return": round(float(end_nav / start_nav - 1.0), 10),
                 "shadow_broad_nav": round(float(broad_shadow_nav), 10),
                 "shadow_reference_nav": round(float(reference_shadow_nav), 10),
+            })
+        else:
+            latest_trace = {
+                "trade_date": current_date,
+                "next_date": next_date,
+                "broad_target": broad_target,
+                "reference_target": reference_target,
+                "broad_return": broad_ret,
+                "reference_return": reference_ret,
+                "raw_broad_weight": raw_weight,
+                "relative_guarded_broad_weight": relative_guarded_weight,
+                "external_guarded_broad_weight": final_weight,
+                "used_broad_weight": used_broad_weight,
+                "external_signal_ready": external_ready,
+                "external_signal_positive": external_positive,
+                "external_guard_active": external_guard_active,
+                "rebalance": rebalance,
+                "rebalance_reason": rebalance_reason,
+                "target_turnover": target_turnover,
+                "actual_turnover": day_turnover,
+                "portfolio_return": nav / start_nav - 1.0,
+                "shadow_broad_nav": broad_shadow_nav,
+                "shadow_reference_nav": reference_shadow_nav,
                 **weight_meta,
                 **guard_meta,
             }
-        )
         previous_broad_target = broad_target
         previous_reference_target = reference_target
 
-    return {"trace_rows": trace_rows, "rebalance_events": rebalance_events}
+    _format_guard_receipt(latest_trace)
+    _format_guard_receipt(latest_rebalance_event)
+    return {"trace_rows": trace_rows, "latest_trace": latest_trace,
+            "latest_rebalance_event": latest_rebalance_event}
 
 
 
@@ -983,40 +733,22 @@ class WalkForwardModelSpec:
     ridge_lambda: float = 1.0
     weak_max_broad_weight: float = 0.25
 
-def map_numeric_feature_to_trade_dates(
-    signal_values: pd.Series,
-    trade_dates: list[pd.Timestamp],
-) -> pd.Series:
-    clean = signal_values.dropna()
-    signal_frame = pd.DataFrame(
-        {
-            "trade_date": pd.to_datetime(clean.index),
-            "target": clean.astype(float).to_numpy(),
-        }
-    )
-    return map_signal_to_trade_dates(
-        signal_frame,
-        trade_dates,
-        target_resolver=float,
-    ).astype(float)
-
 def build_trade_feature_frame(
     *,
     external_features: pd.DataFrame,
     reference_result: dict[str, Any],
-    trade_dates: list[pd.Timestamp],
+    trade_dates: pd.DatetimeIndex,
 ) -> pd.DataFrame:
     trace = pd.DataFrame(reference_result["trace_rows"])
-    trace["trade_date"] = pd.to_datetime(trace["trade_date"])
     trace = trace.sort_values("trade_date").reset_index(drop=True)
     external_by_date = external_features.set_index("trade_date")
-    frame = pd.DataFrame({"trade_date": pd.to_datetime(trace["trade_date"])})
-    for column in EXTERNAL_FEATURES:
-        mapped = map_numeric_feature_to_trade_dates(
-            external_by_date[column].astype("float"),
-            trade_dates,
-        )
-        frame[column] = frame["trade_date"].map(mapped)
+    positions = trade_dates.searchsorted(external_by_date.index, side="right")
+    # Several observations can land on the same next trade date. Preserve the
+    # last nonmissing observation separately for each feature before carrying.
+    mapped = (external_by_date[EXTERNAL_FEATURES].astype(float).groupby(positions).last()
+              .reindex(range(len(trade_dates))).ffill().set_axis(trade_dates))
+    frame = mapped.reindex(trace["trade_date"]).reset_index(drop=True)
+    frame.insert(0, "trade_date", trace["trade_date"])
 
     broad_nav = pd.Series(trace["shadow_broad_nav"].astype(float).to_numpy())
     reference_nav = pd.Series(trace["shadow_reference_nav"].astype(float).to_numpy())
@@ -1042,43 +774,32 @@ def build_trade_feature_frame(
     frame["year"] = frame["trade_date"].dt.year
     return frame
 
-def fit_ridge_predict(
-    *,
-    train: pd.DataFrame,
-    test: pd.DataFrame,
-    feature_columns: tuple[str, ...],
-    target_column: str,
-    ridge_lambda: float,
-) -> tuple[np.ndarray, dict[str, Any]]:
-    train_x = train.loc[:, feature_columns].astype(float)
-    test_x = test.loc[:, feature_columns].astype(float)
+@dataclass(frozen=True)
+class FittedRidge:
+    medians: pd.Series
+    means: pd.Series
+    stds: pd.Series
+    weights: np.ndarray
+
+    def predict(self, test_x: pd.DataFrame) -> np.ndarray:
+        test_x = test_x.replace([np.inf, -np.inf], np.nan).fillna(self.medians)
+        test_z = (test_x - self.means) / self.stds
+        matrix = np.column_stack([np.ones(len(test_z)), test_z.to_numpy(dtype=float)])
+        return matrix @ self.weights
+
+
+def fit_ridge(train: pd.DataFrame, spec: WalkForwardModelSpec) -> FittedRidge:
+    train_x = train.loc[:, spec.feature_columns].astype(float)
     medians = train_x.median(axis=0).replace([np.inf, -np.inf], np.nan).fillna(0.0)
     train_x = train_x.replace([np.inf, -np.inf], np.nan).fillna(medians)
-    test_x = test_x.replace([np.inf, -np.inf], np.nan).fillna(medians)
     means = train_x.mean(axis=0)
     stds = train_x.std(axis=0).replace(0.0, 1.0).fillna(1.0)
     train_z = (train_x - means) / stds
-    test_z = (test_x - means) / stds
     x = np.column_stack([np.ones(len(train_z)), train_z.to_numpy(dtype=float)])
-    y = train[target_column].astype(float).to_numpy()
-    penalty = np.eye(x.shape[1]) * ridge_lambda
+    y = train[spec.target_column].astype(float).to_numpy()
+    penalty = np.eye(x.shape[1]) * spec.ridge_lambda
     penalty[0, 0] = 0.0
     weights = np.linalg.pinv(x.T @ x + penalty) @ x.T @ y
-    test_matrix = np.column_stack([np.ones(len(test_z)), test_z.to_numpy(dtype=float)])
-    predictions = test_matrix @ weights
-    coefficients = {
-        "intercept": round(float(weights[0]), 10),
-        **{
-            column: round(float(value), 10)
-            for column, value in zip(feature_columns, weights[1:])
-        },
-    }
-    model_meta = {
-        "train_rows": int(len(train)),
-        "target_mean": round(float(np.mean(y)), 10),
-        "target_positive_ratio": round(float(np.mean(y > 0.0)), 10),
-        "coefficients": coefficients,
-    }
-    return predictions, model_meta
+    return FittedRidge(medians, means, stds, weights)
 
 

@@ -29,9 +29,13 @@ def test_frozen_native_base_checks_source_identity_and_uses_existing_account_pol
     frozen = runtime.freeze_base(declaration, tmp_path/'frozen', end='2026-11-13')
     account = SignalFire.__new__(SignalFire)
     account.deployed_base, account.deployed_base_workspace = frozen, tmp_path
+    from types import SimpleNamespace
+    account.market = SimpleNamespace(calendar=pd.bdate_range('2026-11-12', '2026-11-16'))
+    account.start, account.end = '2026-11-13', '2026-11-16'
     actual, details = account.base_targets()
     pd.testing.assert_frame_equal(actual, targets, check_exact=True)
     assert details['receipt'].source_qualified.tolist() == [1, 1]
+    assert details['receipt'].economic_policy.tolist() == ['deployed_daily_carry'] * 2
     assert len(calls) == 1
     proof['source_ref'] = {**source_ref, 'sha256': '0'*64}
     validation.write_text(json.dumps(proof))

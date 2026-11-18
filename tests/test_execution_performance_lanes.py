@@ -12,8 +12,8 @@ import pytest
 from quant_research.markets import cash_account
 from quant_research.markets.book import CashMarket, TargetPolicy
 from quant_research.markets.cash_account import ExecutionPolicyHistory
-from quant_research.markets.execution_policy import (build_execution_policy_history_entries,
-                                                     merge_execution_policy_history)
+from quant_research.markets.execution_policy import (ExecutionPolicyConfig, apply_daily_signal_execution_policy,
+    build_execution_policy_history_entries, merge_execution_policy_history)
 from reference_kernels import lane_reference
 
 CODES = ['600000.SH', '600001.SH', '000001.SZ', '000002.SZ', '300001.SZ', '511010.SH']
@@ -110,6 +110,27 @@ def test_policy_history_matches_merge(seed):
                 entry.update(execution_policy_decision='defer', defer_reason=rng.choice(['below_min_notional', 'x']))
         merged = merge_execution_policy_history(merged, entries, max_entries=12)
         assert history.merge(entries) == merged
+        cfg = ExecutionPolicyConfig(reversal_lookback_days=seed % 4,
+                                    deferred_accumulation_days=(seed + 2) % 5)
+        for order in orders:
+            # Exercise both a same-day check and a decision predating retained rows.
+            for when in (date, '2024-02-12'):
+                expect = apply_daily_signal_execution_policy([order], as_of_date=when,
+                    strategy_id='s', config=cfg, history_orders=merged)
+                assert history.check_intent(order, when, cfg, 's') == expect
+
+
+def test_history_window_handles_alternate_date_spelling_and_original_ties():
+    order = dict(symbol='A', action='buy', shares=100, estimated_value=400.)
+    history = ExecutionPolicyHistory()
+    cfg = ExecutionPolicyConfig(reversal_lookback_days=1, deferred_accumulation_days=1)
+    for date, shares in [('2024-02-02', 300), ('20240201', 200), ('20240201', 100)]:
+        history.merge(build_execution_policy_history_entries(
+            [{**order, 'action': 'sell', 'shares': shares}], as_of_date=date, strategy_id='s'))
+    for when in ('20240202', '2024-02-03', 'invalid'):
+        got = history.check_intent(order, when, cfg, 's')
+        assert got == apply_daily_signal_execution_policy([order], as_of_date=when,
+            strategy_id='s', config=cfg, history_orders=history.rows)
 
 
 def dividend_rows():
@@ -401,6 +422,9 @@ LEGACY_TOOLS_ENGINES = {'tools/trend_account.py', 'tools/trend_framework_account
 ACCOUNT_ENTRIES = {('quant_research/continuity/execution.py', 'compute'),
                    ('quant_research/continuity/provider_pool.py', '_execute_job'),
                    ('quant_research/continuity/representative.py', 'validate_delivery'),
+                   # Authorized AER reconstruction freezes a separately funded
+                   # normal Base shadow per cohort through the same audited runner.
+                   ('quant_research_signal_runtime/aer_cost_router.py', 'materialize_shadows'),
                    ('quant_research/runner.py', '_run_campaign')}
 
 
@@ -429,6 +453,21 @@ def test_accounts_are_replayed_only_from_known_entries():
                 visit(child, name)
         visit(ast.parse(path.read_bytes()), None)
     assert sites == ACCOUNT_ENTRIES, sorted(sites ^ ACCOUNT_ENTRIES)
+
+
+def test_aer_shadow_entry_refuses_a_research_campaign(tmp_path):
+    from quant_research.adapters.storage import write_json
+    from quant_research.core.experiment import EvidenceError
+    from quant_research_signal_runtime import aer_cost_router as router
+
+    declaration, request = tmp_path/'declaration.json', tmp_path/'request.json'
+    write_json(declaration, {})
+    write_json(request, {'lane': 'adaptive_etf_rotation', 'execution': {'initial_cash': 50000.},
+                         'mandate': {'purpose': 'research'}})
+    target = tmp_path/'shadow'
+    with pytest.raises(EvidenceError, match='explicit independent Base input scope'):
+        router.materialize_shadows(router.reference(declaration), router.reference(request), target, workspace=tmp_path)
+    assert not target.exists()
 
 
 def test_timing_overview_reports_machine_share_and_account_processes(tmp_path):
