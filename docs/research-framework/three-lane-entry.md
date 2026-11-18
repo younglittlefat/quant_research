@@ -36,6 +36,8 @@ AER 默认要求所有 cohort 具有相同信号角色。只有附加历史对�
 
 每个缺失附加角色须有非空原因及可核SHA的原证据，不能把必要控制移入 supplemental 来绕过比较。未声明的角色、未知 cohort、漏报缺失或为实际存在角色虚报缺失都会拒绝。公开 provider 根据各 cohort 的实际角色生成绑定，将范围和缺失证据写入冻结 packet；公共 roles manifest 保留同一声明，复盘必须列出缺失附加对照及其影响。没有该声明时保持原相同角色规则。
 
+周期汇总沿用该冻结声明：先核 campaign、候选定义、评价规格、实际 cohort/provider 绑定、全部三情景角色与配对，再从跨年度一致性签名中排除已声明的附加角色。实际存在的附加角色，其资金、费用、延迟和执行身份必须逐情景与候选一致；全部实际账户仍需通过起账与日历核验。完整范围及缺源证据保留在签名中，必要控制和真实 Base 不可排除。无声明仍执行原角色完全一致规则；这一汇总处理不重算账户或改变资格。
+
 这项表达能力不豁免必要资产参与、源就绪、整手资本或真实成交检查，也不把未执行的附加对照记作完成账户；改变条件未触发的处理口径仍需原研究定义的明确裁决。
 
 本次 AER255 用户授权的零触发描述性比较，在 `items[id].provider_input.cohorts[name]` 加 `conditional_observations={"candidate":{"instrument":"510300.SH","authorization_ref":{"path":"授权原件路径","sha256":"原件SHA256","bytes":原件字节数}}}`。授权原件须为 `aer_conditional_observation_authorization_v1`，包含明确用户回答、原 task 的 `run_id`、精确 `cells` 和 `original_frozen_plan_ref`；当前仅涵盖 AER255-02/cash_start_2022、AER255-04/cash_start_2020。provider 绑定原 CID、SignalSpec、金融模块代码、真实 Base 和源，不修改 `required_instruments/new_trade` 或原公式。

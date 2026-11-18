@@ -676,6 +676,11 @@ def _period_execution_signature(body, spec, days, workspace, *, payload_receiver
                 'execution signature payload receiver must be an empty mapping')
         payload_receiver.update(deepcopy(payload))
     if body.get('lane') == 'adaptive_etf_rotation':
+        from quant_research_signal_runtime.role_batch import period_execution_scope
+        scoped = period_execution_scope(body, spec, workspace, payload)
+        if scoped is not None:
+            value, refs = scoped
+            return canonical_hash(value), refs
         from .models.period_aer_batch import project_AER_execution_signature
         projected = project_AER_execution_signature(body, spec, days, workspace, payload)
         if projected is not None:
