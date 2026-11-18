@@ -196,6 +196,91 @@ def _manifest(ref, workspace):
     return data
 
 
+def period_execution_scope(body, spec, workspace, payload):
+    """Project only evidence-bound supplemental roles after their full audit."""
+    if body.get('lane') != 'adaptive_etf_rotation' or spec.get('kind') != 'campaign':
+        return None
+    plan = read_json(verify_ref(spec['plan_ref'], workspace))
+    binding = plan.get('delivery_contract', {})
+    manifest_ref = binding.get('base_provider', {}).get('config', {}).get('manifest_ref')
+    if manifest_ref is None:
+        return None
+    manifest = read_json(verify_ref(manifest_ref, workspace))
+    if manifest.get('schema') != SCHEMA:
+        return None
+    item = manifest['items'][spec['item_id']]
+    if item.get('role_scope') is None:
+        return None
+
+    require(canonical_hash(plan) == spec['campaign_id'] and
+            spec['comparison_id'] == 'campaign:'+spec['campaign_id']+':'+spec['item_id'],
+            'period role scope differs from its frozen campaign')
+    definition = Experiment(**item['definition']).to_dict()
+    require([Experiment(**entry).to_dict() for entry in plan['experiments']] == [definition] and
+            definition['item_id'] == spec['item_id'] and
+            candidate_identity(definition) == spec['candidate_id'] and
+            plan['lane'] == manifest['lane'] == definition['lane'] == body['lane'],
+            'period role scope differs from its candidate definition or lane')
+    target = manifest['target']
+    gate = item['evaluation_spec']['gate']
+    require(plan.get('evaluation_spec') == item['evaluation_spec'] and
+            gate.get('rule') == 'aer_event_activity_v1' and
+            binding['base_role'] == spec['base_role'] == gate.get('base') == target and
+            target != 'candidate', 'period role scope changes the evaluator or true Base')
+    campaign_spec(item['evaluation_spec'])
+    windows, providers = manifest['windows'], item['providers']
+    require(set(windows) == set(providers) and all(target in roles for roles in providers.values()),
+            'period role scope lacks its full cohort or true Base matrix')
+    names = [name for name, window in windows.items() if window == spec['window']]
+    require(len(names) == 1, 'period role scope requires one exact cohort window')
+    from .aer_provider import _cohort_role_scope
+    scope = _cohort_role_scope({name: set(roles)-{target} for name, roles in providers.items()},
+                               item['role_scope'], workspace)
+    require(target not in scope['mandatory']+scope['supplemental'] and
+            gate.get('control') in scope['mandatory'],
+            'period primary activity control or true Base cannot be supplemental')
+    current = providers[names[0]]
+    require(not any(role.startswith('base:') for role in current),
+            'period provider role collides with a true Base account alias')
+    require(plan['evaluation_inputs']['providers'] ==
+            {role: canonical_hash(provider) for role, provider in current.items()},
+            'period role scope differs from frozen cohort providers')
+
+    scenarios = ('normal', 'cost', 'delay')
+    expected = {role+':'+scenario for role in current for scenario in scenarios}
+    expected |= {'base:candidate:'+scenario for scenario in scenarios}
+    pairs = {role+':'+scenario: ['candidate:'+scenario, role+':'+scenario]
+             for role in current if role != 'candidate' for scenario in scenarios}
+    pairs.update({'base:candidate:'+scenario: ['candidate:'+scenario, 'base:candidate:'+scenario]
+                  for scenario in scenarios})
+    require(spec['candidate_role'] == 'candidate:normal' and set(spec['accounts']) == expected and
+            set(spec['candidate_accounts']) == {'candidate:'+scenario for scenario in scenarios} and
+            spec['pairs'] == pairs,
+            'period role scope lacks actual roles, scenarios or matching pairs')
+    from quant_research.continuity.period_coverage import _EXECUTION_FIELDS
+    require(payload == {'pairs': spec['pairs'], 'capital': spec['initial_cash'],
+                        'roles': {role: {field: account['identity'].get(field)
+                                         for field in _EXECUTION_FIELDS}
+                                  for role, account in spec['accounts'].items()}},
+            'period role scope differs from the actual signature payload')
+    removed = {role+':'+scenario for role in scope['supplemental'] if role in current
+               for scenario in scenarios}
+    for role in removed:
+        scenario = role.rsplit(':', 1)[1]
+        require(payload['roles'][role] == payload['roles']['candidate:'+scenario],
+                'supplemental period role changes funding or execution', role=role)
+    projected = deepcopy(payload)
+    projected['roles'] = {role: row for role, row in projected['roles'].items() if role not in removed}
+    projected['pairs'] = {role: pair for role, pair in projected['pairs'].items() if role not in removed}
+    projected['role_scope'] = scope
+    refs = [spec['plan_ref'], manifest_ref]
+    for absent in scope['absent'].values():
+        for evidence in absent.values():
+            if evidence['evidence_ref'] not in refs:
+                refs.append(evidence['evidence_ref'])
+    return projected, refs
+
+
 def execution_guard(plan, workspace):
     from .observation import Guard
     manifest = _manifest(plan['manifest_ref'], workspace)
