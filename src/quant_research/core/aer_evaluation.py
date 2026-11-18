@@ -206,7 +206,7 @@ def target_activity(a, b, criteria):
             'target_interventions_passed': int(changed.sum()) >= criteria['minimum_interventions'],
             'scope': 'Necessary target gate only; cannot certify different fills, realized active days or statistical power.'}
 
-def required_sleeve_feasibility(targets, marks, initial_cash, required):
+def required_sleeve_feasibility(targets, marks, initial_cash, required, *, check=None):
     """Apply the existing capital rule at each required sleeve's first positive target."""
     rows = []
     for code in required:
@@ -219,14 +219,24 @@ def required_sleeve_feasibility(targets, marks, initial_cash, required):
             row.update(passed=False, reason='first positive formation mark unavailable')
         else:
             try:
-                check = allocation_feasibility(targets.loc[date, [code]], marks.loc[date, [code]],
+                capital_check = allocation_feasibility(targets.loc[date, [code]], marks.loc[date, [code]],
                     initial_cash=initial_cash, required_instruments=[code])
-                row.update(passed=True, capital_screen=check)
+                row.update(passed=True, capital_screen=capital_check)
             except EvidenceError as exc:
                 row.update(passed=False, reason=exc.reason, context=exc.context)
         rows.append(row)
-    return {'passed': all(r['passed'] for r in rows), 'required_instruments': rows,
+    result = {'passed': all(r['passed'] for r in rows), 'required_instruments': rows,
             'scope': 'First positive formation, observable close and declared initial capital with existing estimated fee buffer; necessary only. Actual future NAV, fills, stress costs and participation remain separate.'}
+    proof = (check or {}).get('conditional_observation')
+    if proof:
+        code = proof['cell']['instrument']
+        result['descriptive_complete'] = (check.get('status') == 'descriptive_condition_not_activated' and
+            len(rows) == len(required) and any(r['instrument'] == code and r['passed'] is False and
+                r.get('reason') == 'required sleeve never targeted' for r in rows) and
+            all(r['passed'] for r in rows if r['instrument'] != code))
+        result['original_requirement_passed'] = False
+        result['authorization_ref'] = proof['authorization_ref']
+    return result
 
 def required_sleeve_participation(targets, tables, required, *, check=None, delay=1):
     """Necessary implementation check; a target or a sell alone is not a sleeve."""
@@ -302,10 +312,13 @@ def pre_account_evidence(prepared, *, criteria, initial_cash, control, base='dep
         declaration = source['details'].get('implementation')
         require(declaration is not None, 'AER role needs its frozen implementation declaration', role=role)
         feasibility[role] = required_sleeve_feasibility(source['targets'],
-            getattr(source['adapter'], 'quotes', {}).get('close'), initial_cash, declaration['required_instruments'])
+            getattr(source['adapter'], 'quotes', {}).get('close'), initial_cash, declaration['required_instruments'],
+            check=source['details'].get('_implementation_check'))
     return {'target_activity': activity, 'required_sleeve_feasibility': feasibility,
             'target_passed': all(row['target_interventions_passed'] for row in activity.values()),
-            'feasibility_passed': all(row['passed'] for row in feasibility.values())}
+            'feasibility_passed': all(row['passed'] for row in feasibility.values()),
+            'descriptive_feasibility_passed': all(row['passed'] or row.get('descriptive_complete') is True
+                                                 for row in feasibility.values())}
 
 
 def aer_descriptive_v1(accounts, *, prepared, mandate, variants, control, comparison_protocol,
@@ -347,12 +360,18 @@ def aer_descriptive_v1(accounts, *, prepared, mandate, variants, control, compar
             implementation[key]['passed'] = implementation[key]['passed'] and group['passed']
     feasible = all(row['passed'] for row in feasibility.values())
     implemented = feasible and all(row['passed'] for row in implementation.values())
+    from quant_research.continuity.implementation import conditional_observation_matches
+    descriptive_complete = evidence['descriptive_feasibility_passed'] and all(
+        row['passed'] or conditional_observation_matches(
+            prepared[key.rsplit(':', 1)[0]]['details']['_implementation_check'], row)
+        for key, row in implementation.items())
     gates = ({role+':'+variant: effectiveness(accounts['candidate:'+variant], accounts[role+':'+variant],
               prepared['candidate']['targets'], prepared[role]['targets'], criteria, initial_cash=initial_cash)
-              for role in (base, control) for variant in ('normal', 'cost')} if implemented else {})
+              for role in (base, control) for variant in ('normal', 'cost')} if descriptive_complete else {})
     passed = (implemented and all(row['target_interventions_passed'] for row in activity.values()) and
               bool(gates) and all(row['passed'] for row in gates.values()))
-    judgment = ('blocked_qualification' if not implemented else
+    judgment = ('descriptive_condition_not_activated' if descriptive_complete and not implemented else
+                'blocked_qualification' if not implemented else
                 'development_admissible' if passed else 'insufficient_effective_sample')
     development = {key: metrics(table['daily_equity'].daily_return.to_numpy()) for key, table in accounts.items()}
     comparisons = {role+':'+variant: paired_metrics(accounts['candidate:'+variant]['daily_equity'],
@@ -365,6 +384,11 @@ def aer_descriptive_v1(accounts, *, prepared, mandate, variants, control, compar
                               identities=renamed_identities)
     return {'judgment': judgment, 'target_activity': activity, 'gates': gates, 'development_metrics': development,
         'comparisons': comparisons, 'development_review': review, 'required_sleeve_participation': implementation,
-        'required_sleeve_feasibility': feasibility, 'descriptive_comparison_complete': implemented,
+        'required_sleeve_feasibility': feasibility, 'descriptive_comparison_complete': descriptive_complete,
+        **({'original_required_participation_passed':False,
+            'conditional_observations':{role:source['details']['_implementation_check']['conditional_observation']
+                for role,source in prepared.items() if source['details'].get('_implementation_check', {}).get('conditional_observation')}}
+           if any(source['details'].get('_implementation_check', {}).get('conditional_observation')
+                  for source in prepared.values()) else {}),
         'full_candidate_replay_allowed': passed, 'deployment_qualified': False,
         'power_family': 'Four original normal/cost contrasts only; delay is descriptive.'}

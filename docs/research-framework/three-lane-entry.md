@@ -38,6 +38,10 @@ AER 默认要求所有 cohort 具有相同信号角色。只有附加历史对�
 
 这项表达能力不豁免必要资产参与、源就绪、整手资本或真实成交检查，也不把未执行的附加对照记作完成账户；改变条件未触发的处理口径仍需原研究定义的明确裁决。
 
+本次 AER255 用户授权的零触发描述性比较，在 `items[id].provider_input.cohorts[name]` 加 `conditional_observations={"candidate":{"instrument":"510300.SH","authorization_ref":{"path":"授权原件路径","sha256":"原件SHA256","bytes":原件字节数}}}`。授权原件须为 `aer_conditional_observation_authorization_v1`，包含明确用户回答、原 task 的 `run_id`、精确 `cells` 和 `original_frozen_plan_ref`；当前仅涵盖 AER255-02/cash_start_2022、AER255-04/cash_start_2020。provider 绑定原 CID、SignalSpec、金融模块代码、真实 Base 和源，不修改 `required_instruments/new_trade` 或原公式。
+
+实际政策 receipt 必须覆盖完整 formation 日历，首个 ready 日等于 `signal_start`，此后持续 source/risk ready 且原始权益配置始终为零。缺源、正 raw 被风险上限压零、整手不足、意外权益订单/持仓或缺必要核心均拒绝。账户保存、回读、审计和交付重验照常执行；`descriptive_condition_not_activated` 保留权益 `passed=false`、原参与要求未观察及全部原资格限制，即使开发门通过也不开放 `full_candidate_replay_allowed/deployment`。它不是 `historical_supplement` 或附加旧控制缺席声明。新旧 provider 身份分别沿各自原 batch.json 恢复，不将已完成账户强配新 plan 或重跑。
+
 ### 原生生成真实 Base（2026-11-13 开发）
 
 本次实现和验收进度见[原生 Base 报告](../../reports/three-lane-native-base-20261113/README.md)。下表说明入口，不表示全部来源和最新账户已经准入。候选仍按上面的 SignalSpec/角色声明；不要复制这些 Base 生成器到轮次脚本。

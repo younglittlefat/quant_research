@@ -130,31 +130,36 @@ def prepare_check(adapter, targets, details, sessions, constraints, *, historica
     extra = {'pre_calendar_signal': prior_signal} if prior_signal is not None else {}
     absent = [code for code in codes if not wide.loc[wide.index >= start, code].gt(0).any()]
     if absent:
-        # The original positive-participation requirement remains unmet. Only an
-        # admitted archived definition may record that absence descriptively in
-        # another period; ordinary new-candidate implementation still fails.
-        require(isinstance(historical_admission, dict) and
+        conditional = details.get('_conditional_observation')
+        if conditional is not None:
+            extra['conditional_observation'] = _prepare_conditional_observation(
+                adapter, wide, details, calendar, absent, conditional)
+        # Preserve the old archived-supplement path separately from an explicit
+        # exact-cell conditional grant. Ordinary new candidates still fail.
+        elif not (isinstance(historical_admission, dict) and
                 historical_admission.get('schema') == 'archived_definition_supplement_v1' and
                 historical_admission.get('status') == 'descriptive_supplement_only' and
                 historical_admission.get('deployment_allowed') is False and
                 historical_admission.get('definitions') and
                 historical_admission.get('period_plan_ref') and
-                historical_admission.get('historical_inventory_ref'),
-                'required instrument has no positive new-rule target', instrument=absent[0])
+                historical_admission.get('historical_inventory_ref')):
+            require(False, 'required instrument has no positive new-rule target', instrument=absent[0])
         require(len(wide.loc[wide.index >= start]) > 0 and len(decisions) > 0,
-                'historical absence needs actual targets and decisions')
-        extra['historical_absence'] = {
-            'required_instruments': absent, 'original_requirement_passed': False,
-            'admission': historical_admission,
-            'observation': 'No positive frozen target in this period; original participation requirement is unmet.',
-            'scope': 'Descriptive archived-definition supplement only; no new candidate or scientific qualification.'}
+                'required absence needs actual targets and decisions')
+        if conditional is None:
+            extra['historical_absence'] = {
+                'required_instruments': absent, 'original_requirement_passed': False,
+                'admission': historical_admission,
+                'observation': 'No positive frozen target in this period; original participation requirement is unmet.',
+                'scope': 'Descriptive archived-definition supplement only; no new candidate or scientific qualification.'}
     if monthly_schedule is not None: extra['native_monthly_schedule'] = monthly_schedule
     if version == 2:
         require(start in decisions, 'version 2 signal_start must be an actual decision')
         selected = wide.reindex(wide.index.union(decisions)).sort_index().ffill().reindex(decisions)
         extra['required_target_schedule'] = {code: [[str(day.date()), float(weight)]
             for day, weight in selected[code].items()] for code in codes}
-    return {'schema':version, 'status':'passed', 'declaration':declaration, **extra,
+    return {'schema':version, 'status':('descriptive_condition_not_activated'
+            if 'conditional_observation' in extra else 'passed'), 'declaration':declaration, **extra,
             'constraints_sha256':canonical_hash(constraints), 'targets_sha256':frame_identity(targets),
             'receipt_sha256':frame_identity(details['receipt']),
             'decision_dates':[str(d.date()) for d in decisions],
@@ -247,11 +252,202 @@ def _inspect_declared_participation(tables, check, delay):
                       'passed':bool(len(held) and (mode == 'holding' or len(buys)))}
         all_buys = fills[fills.ts_code.eq(code) & fills[fill].gt(0)]
         _observe_historical_absence(rows[code], code, check, all_buys)
-    return {'status':'passed' if all(row['passed'] for row in rows.values()) else 'failed',
+    conditional = check.get('conditional_observation')
+    clean_absence = False
+    if conditional:
+        code = conditional['cell']['instrument']
+        # Inspect all native books, not just the target-aligned rows (which are
+        # necessarily empty for an unactivated sleeve).
+        held = holdings[holdings.ts_code.eq(code) & holdings[qty].gt(0)]
+        orders_for_code = orders[orders.ts_code.eq(code)]
+        clean_absence = held.empty and orders_for_code.empty
+        rows[code].update(passed=False, original_requirement_passed=False,
+                          observation='authorized_condition_not_activated',
+                          unexpected_orders=len(orders_for_code), unexpected_holding_rows=len(held))
+    ordinary = all(row['passed'] for row in rows.values())
+    descriptive = bool(conditional and clean_absence and
+                       all(row['passed'] for code, row in rows.items() if code != conditional['cell']['instrument']))
+    return {'status':('passed' if ordinary else 'descriptive_condition_not_activated' if descriptive else 'failed'),
             'check_sha256':canonical_hash(check), 'first_execution':str(execution.date()) if execution is not None else None,
             'required_instruments':rows, 'new_rule_fills':len(fills),
+            **({'original_requirement_passed':False, 'scientific_qualification':False,
+                'authorization_ref':conditional['authorization_ref']} if conditional else {}),
             'observation':'no_new_rule_fills' if not len(fills) else 'new_rule_fills_observed',
             'scope':'Version 2 frozen holding/new_trade roles; target-aligned holdings exclude warmup and exited residuals. Qualification is separate.'}
+
+
+def _conditional_json(ref, workspace):
+    import json
+    from .contracts import verify_ref
+    path = verify_ref(ref, workspace)
+    require(path.stat().st_size == ref.get('bytes'), 'conditional evidence bytes differ')
+    return json.loads(path.read_bytes())
+
+
+def conditional_authorization(authorization_ref, cell, workspace):
+    """Read an explicit, exact-cell grant; never an ignore-implementation flag."""
+    grant = _conditional_json(authorization_ref, workspace)
+    require(grant.get('schema') == 'aer_conditional_observation_authorization_v1' and
+            grant.get('authority') == 'explicit_user_response' and grant.get('run_id') and
+            set(cell) == {'item_id','cohort','window','role','instrument'} and
+            cell['role'] == 'candidate' and cell in grant.get('cells', []) and
+            grant.get('original_frozen_plan_ref'),
+            'conditional observation lacks exact explicit authorization')
+    return grant
+
+
+def _conditional_packet(binding, workspace):
+    from .contracts import verify_ref
+    from .delivery import candidate_identity
+    packet = _conditional_json(binding['packet_ref'], workspace)
+    cell = binding['cell']
+    cohort = packet['cohorts'][cell['cohort']]
+    spec = cohort['roles'][cell['role']]
+    require(packet.get('schema') == 'signal_aer_provider_v1' and
+            cohort['window'] == cell['window'] and spec['definition']['item_id'] == cell['item_id'] and
+            spec['definition']['lane'] == 'adaptive_etf_rotation' and
+            cohort.get('conditional_observations', {}).get(cell['role']) == {
+                'instrument':cell['instrument'], 'authorization_ref':binding['authorization_ref']} and
+            candidate_identity(spec['definition']) == binding['candidate_id'] and
+            spec['code_files'] == binding['code_files'],
+            'conditional observation differs from frozen candidate, source or code')
+    base_config = cohort['base_config']
+    require(binding['source_identities'] == {'etf':base_config['snapshot_identity'],
+            'daily_signal_inputs':canonical_hash({key:base_config[key]
+                for key in ('decisions_ref','batch_result_ref','calendar_ref')})},
+            'conditional execution sources differ from frozen Base inputs')
+    for ref in [*cohort['dependencies'], *packet['source_refs']]:
+        verify_ref(ref, workspace)
+    grant = conditional_authorization(binding['authorization_ref'], cell, workspace)
+    original_plan = _conditional_json(grant['original_frozen_plan_ref'], workspace)
+    require(original_plan.get('run_id') == grant['run_id'] and
+            original_plan.get('lane') == 'adaptive_etf_rotation', 'conditional grant belongs to another original task')
+    original_manifest = _conditional_json(original_plan['manifest_ref'], workspace)
+    original_provider = original_manifest['items'][cell['item_id']]['providers'][cell['cohort']][cell['role']]
+    original_packet = _conditional_json(original_provider['config']['packet_ref'], workspace)
+    original = original_packet['cohorts'][cell['cohort']]
+    original_spec = original['roles'][cell['role']]
+    # Runtime audit code must change for this authorized observation; financial
+    # SignalSpec, pure financial modules, Base and source inputs must not.
+    spec_fields = ('clock','definition','limitations','mechanism','parameters','preparation',
+                   'preparation_parameters','roles')
+    require(candidate_identity(original_spec['definition']) == binding['candidate_id'] and
+            all(spec.get(key) == original_spec.get(key) for key in spec_fields) and
+            {k:v for k,v in spec['code_files'].items() if k.startswith('quant_research_signals')} ==
+            {k:v for k,v in original_spec['code_files'].items() if k.startswith('quant_research_signals')} and
+            cohort['base_config'] == original['base_config'] and
+            set(cohort['references']) == set(original['references']) and
+            all(ref['sha256'] == original['references'][name]['sha256']
+                for name,ref in cohort['references'].items()),
+            'conditional grant cannot change original financial definition, code, Base or source')
+    return grant
+
+
+def _conditional_rows(rows, wide, start, code, required):
+    import json
+    calendar = pd.DatetimeIndex(wide.index)
+    dates = pd.DatetimeIndex([row['formation_date'] for row in rows])
+    require(dates.equals(calendar) and len(calendar) > 0,
+            'conditional evidence needs complete ordered formation calendar')
+    first = next((day for day, row in zip(dates, rows) if row['risk_ready'] is True), None)
+    require(first == start and start in calendar, 'conditional evidence first ready differs from signal start')
+    for day, row in zip(dates, rows):
+        require(all(type(row[key]) is bool for key in ('source_ready','risk_ready','base_fallback')) and
+                row['base_fallback'] is False, 'conditional evidence has missing readiness or Base fallback')
+        if day < start:
+            require(row['risk_ready'] is False and not wide.loc[day].ne(0).any(),
+                    'conditional pre-ready period is not cash')
+            continue
+        require(row['source_ready'] is True and row['risk_ready'] is True,
+                'conditional evidence loses source or risk readiness after adoption')
+        raw = json.loads(row['raw_weights'])
+        scale = row['risk_scale']
+        require(isinstance(raw, dict) and set(raw) <= set(required) and
+                all(type(w) in (int,float) and np.isfinite(w) and w > 0 for w in raw.values()) and
+                type(scale) in (int,float) and np.isfinite(scale) and 0 <= scale <= 1 and
+                sum(raw.values()) <= 1.+1e-10 and raw.get(code, 0.) == 0. and
+                all(raw.get(other, 0.) > 0 for other in required if other != code),
+                'conditional sleeve activated, scaled away or lacks mandatory raw core')
+        expected = pd.Series(raw, dtype=float).reindex(wide.columns, fill_value=0.)*scale
+        require(np.array_equal(expected.to_numpy(), wide.loc[day].to_numpy()),
+                'conditional raw evidence differs from actual risk-scaled targets')
+    require(not wide[code].ne(0).any(), 'conditional sleeve has a nonzero actual target')
+
+
+def _prepare_conditional_observation(adapter, wide, details, calendar, absent, binding):
+    from ..runner import frame_identity
+    from ..adapters.storage import json_value
+    declaration = details['implementation']
+    code = binding['cell']['instrument']
+    require(adapter.lane == 'adaptive_etf_rotation' and adapter.initial_cash == 50000. and
+            declaration.get('version') == 2 and absent == [code] and
+            declaration['participation'].get(code) == 'new_trade' and
+            set(declaration['required_instruments']) == set(wide.columns[wide.gt(0).any()]) | {code},
+            'conditional grant cannot waive another required sleeve or change its declaration')
+    _conditional_packet(binding, binding['workspace'])
+    require(binding['source_identities'] == adapter.sources and
+            binding['cell']['window'] == {'start':str(calendar[0].date()), 'end':str(calendar[-1].date())} and
+            wide.index.equals(calendar), 'conditional source, capital or cohort differs')
+    field = 'source_receipt' if 'source_receipt' in details else 'receipt'
+    receipt = details[field]
+    columns = ['formation_date','source_ready','risk_ready','base_fallback','raw_weights','risk_scale']
+    require(set(columns) <= set(receipt), 'conditional observation lacks actual policy receipt')
+    rows = json_value(receipt[columns].to_dict('records'))
+    for row in rows: row['formation_date'] = str(pd.Timestamp(row['formation_date']).date())
+    _conditional_rows(rows, wide, pd.Timestamp(declaration['signal_start']), code,
+                      declaration['required_instruments'])
+    return {key:value for key,value in binding.items() if key != 'workspace'} | {
+        'schema':'authorized_condition_not_activated_v1', 'condition_rows':rows,
+        'target_columns':list(wide.columns), 'policy_receipt_field':field,
+        'policy_receipt_sha256':frame_identity(receipt), 'original_requirement_passed':False,
+        'scientific_qualification':False, 'deployment_allowed':False}
+
+
+def conditional_observation_matches(prepared, observed):
+    """Only the verified absent leg may fail its unchanged participation rule."""
+    proof = prepared.get('conditional_observation', {})
+    code = proof.get('cell', {}).get('instrument')
+    rows = observed.get('required_instruments', {})
+    missing = rows.get(code, {})
+    return (prepared.get('schema') == 2 and proof.get('schema') == 'authorized_condition_not_activated_v1' and
+        prepared.get('status') == observed.get('status') == 'descriptive_condition_not_activated' and
+        proof.get('original_requirement_passed') is False and proof.get('scientific_qualification') is False and
+        proof.get('deployment_allowed') is False and observed.get('original_requirement_passed') is False and
+        observed.get('scientific_qualification') is False and
+        observed.get('check_sha256') == canonical_hash(prepared) and
+        observed.get('authorization_ref') == proof.get('authorization_ref') and
+        observed.get('private_candidate_group', {}).get('passed', True) is True and
+        set(rows) == set(prepared.get('declaration', {}).get('required_instruments', [])) and
+        missing.get('passed') is False and missing.get('original_requirement_passed') is False and
+        missing.get('mode') == 'new_trade' and missing.get('new_signal_buys') == 0 and
+        missing.get('unexpected_orders') == missing.get('unexpected_holding_rows') == 0 and
+        all(row.get('passed') is True for other,row in rows.items() if other != code))
+
+
+def validate_conditional_inventory(check, identity, spec, body, workspace):
+    """Rebuild raw/target evidence and re-read approval before accepting saved books."""
+    from ..runner import frame_identity
+    proof = check['conditional_observation']
+    grant = _conditional_packet(proof, workspace)
+    cell = proof['cell']
+    require(body.get('run_id') == grant['run_id'] and cell['window'] == spec['window'] and
+            cell['item_id'] == spec['item_id'] and proof['candidate_id'] == spec['candidate_id'] and
+            proof['source_identities'] == identity['sources'] and
+            check['status'] == 'descriptive_condition_not_activated' and
+            proof['original_requirement_passed'] is proof['scientific_qualification'] is proof['deployment_allowed'] is False,
+            'conditional inventory differs from authorized task, identity or original failure')
+    calendar = pd.DatetimeIndex(spec['sessions'])
+    wide = pd.DataFrame(0., index=calendar, columns=proof['target_columns'])
+    for code, schedule in check['required_target_schedule'].items():
+        weights = pd.Series([r[1] for r in schedule], index=pd.to_datetime([r[0] for r in schedule]))
+        wide[code] = weights.reindex(calendar).ffill().fillna(0.)
+    require(frame_identity(wide) == check['targets_sha256'] == identity['targets'] and
+            canonical_hash([str(d.date()) for d in calendar]) == check['calendar_sha256'],
+            'conditional target schedule or calendar changed')
+    if proof['policy_receipt_field'] == 'receipt':
+        require(proof['policy_receipt_sha256'] == check['receipt_sha256'], 'conditional policy receipt changed')
+    _conditional_rows(proof['condition_rows'], wide, pd.Timestamp(check['declaration']['signal_start']),
+                      cell['instrument'], check['declaration']['required_instruments'])
 
 
 def _observe_historical_absence(row, code, check, new_buys):

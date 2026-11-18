@@ -193,6 +193,22 @@ def final_result(spec, workspace, *, result=None):
                 qualification.get('original_required_participation_passed') is False and
                 qualification.get('historical_absent_required_instruments') == absence['required_instruments'],
                 'historical result cannot erase unmet original participation')
+    conditional = spec['accounts'][spec['candidate_role']]['identity'].get('implementation_check', {}).get('conditional_observation')
+    if conditional:
+        from .implementation import conditional_observation_matches
+        qualification = result.get('qualification', {})
+        require(result.get('deployment_allowed') is False and result.get('deployment_qualified') is False and
+                result.get('full_candidate_replay_allowed') is False and
+                result.get('descriptive_comparison_complete') is True and
+                result.get('original_required_participation_passed') is False and
+                qualification.get('original_required_participation_passed') is False and
+                result.get('conditional_observations') == qualification.get('conditional_observations') and
+                result.get('conditional_observations', {}).get('candidate') == conditional,
+                'conditional result cannot erase original failure or grant qualification')
+        for role in spec['candidate_accounts']:
+            require(conditional_observation_matches(spec['accounts'][role]['identity']['implementation_check'],
+                    result.get('required_sleeve_participation', {}).get(role, {})),
+                    'conditional result lacks exact saved participation observation', role=role)
     return {**result['accounts'], **result['base_accounts']}
 
 

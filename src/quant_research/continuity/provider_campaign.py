@@ -94,7 +94,7 @@ class ProviderCampaign:
                     'AER campaign gate differs from the actual lane criteria, deployed Base or necessary control')
             self.pre_account_evidence = pre_account_evidence(self.prepared, criteria=rule['criteria'],
                 initial_cash=self.initial_cash, control=rule['control'], base=rule['base'])
-            require(self.pre_account_evidence['feasibility_passed'],
+            require(self.pre_account_evidence['descriptive_feasibility_passed'],
                     'AER required sleeve fails original first-positive capital feasibility')
         # EP-8: an automatic account worker prepares a job's role through the same public prepare.
         self.prepare_spec = {role: (providers[role], request, str(self.workspace), role) for role in roles}
