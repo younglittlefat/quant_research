@@ -369,6 +369,17 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
         specs, view = dict(cohort['specs']), cohort['view']
         require(specs and 'candidate' in specs and 'base' not in specs and len(specs) <= scope['max_definitions'],
                 'AER roles need a candidate and no reserved Base name', cohort=name)
+        observations = cohort.get('conditional_observations', {})
+        require(isinstance(observations, dict) and set(observations) <= {'candidate'},
+                'conditional observation must name the exact candidate role')
+        for role, observation in observations.items():
+            require(isinstance(observation, dict) and set(observation) == {'instrument','authorization_ref'},
+                    'conditional observation needs instrument and explicit authorization')
+            from quant_research.continuity.implementation import conditional_authorization
+            conditional_authorization(observation['authorization_ref'], {
+                'item_id':specs[role].definition['item_id'], 'cohort':name, 'role':role,
+                'window':cohort['window'], 'instrument':observation['instrument']}, workspace)
+            source_refs = _unique([*source_refs, observation['authorization_ref']])
         # Risk/covariance panels belong to the mechanisms that consume them.
         # A shadow-driven router uses its retained market history instead.
         from quant_research_signals import aer_cost_router
@@ -434,6 +445,8 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
             'base_config': base_config, 'dependencies': refs}
         if account_schema is not None:
             frozen[name]['account_schema'] = account_schema
+        if observations:
+            frozen[name]['conditional_observations'] = deepcopy(observations)
     require(len({json.dumps(window, sort_keys=True) for window in windows}) == len(windows),
             'AER cohort windows must be distinct')
     for ref in [*source_refs, *([execution_admission_ref] if execution_admission_ref is not None else [])]:
@@ -622,6 +635,15 @@ def prepare(request):
                                       base=role == 'base')
     if role != 'base':
         from quant_research.continuity.implementation import prepare_check
+        observation = frozen.get('conditional_observations', {}).get(role)
+        if observation is not None:
+            from quant_research.continuity.delivery import candidate_identity
+            prepared['details']['_conditional_observation'] = {
+                'authorization_ref':observation['authorization_ref'], 'packet_ref':config['packet_ref'],
+                'cell':{'item_id':spec.definition['item_id'], 'cohort':config['cohort'], 'role':role,
+                        'window':frozen['window'], 'instrument':observation['instrument']},
+                'candidate_id':candidate_identity(spec.definition), 'code_files':spec.code_files,
+                'source_identities':prepared['adapter'].sources, 'workspace':request['workspace']}
         prepared['details']['_implementation_check'] = prepare_check(
             prepared['adapter'], prepared['targets'], prepared['details'],
             prepared['sessions'], request['constraints'])

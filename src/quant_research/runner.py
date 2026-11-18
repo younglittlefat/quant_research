@@ -548,7 +548,12 @@ def execute_account(adapter, cache, events, account_id, identity, targets, detai
                'reused':origin!='computed','cache_origin':origin}
     events.event('account_result', account_id=account_id, cache_origin=origin,
                  new_accounts=int(origin == 'computed'), reused_accounts=int(origin != 'computed'))
-    if audit.get('implementation', {}).get('status') == 'failed':
+    from .continuity.implementation import conditional_observation_matches, inactive_observation_matches
+    implementation = audit.get('implementation', {})
+    prepared_check = identity.get('implementation_check', {})
+    if implementation and not (implementation.get('status') == 'passed' or
+            inactive_observation_matches(prepared_check, implementation) or
+            conditional_observation_matches(prepared_check, implementation)):
         # Save/verify first: failed real accounts stay in the review denominator.
         raise EvidenceError('implementation', 'required new-rule participation failed; account preserved',
                             account_id=account_id, receipt=audit['implementation'])
@@ -852,7 +857,8 @@ def _run_campaign(adapter,root,*,limit=None,reopening=None,account_cache=None,fe
         # A receipt column is the lane's own; a campaign over providers without it records none.
         source_min = (int(details['receipt'].source_qualified.min()) if 'source_qualified' in details['receipt']
                       else None)
-        write_json(item_dir/'admission.json',{'status':('descriptive_not_activated' if details.get('_implementation_check', {}).get('historical_inactive_rule') else 'passed'),'interventions':interventions,'source_identities':adapter.sources,'design_hash':experiment.design_hash,'source_min':source_min,'feasibility':feasibility,'return_observed':False,**({'original_rule_implementation_passed':False,'actual_rule_formations':0,'scientific_qualification':False} if details.get('_implementation_check', {}).get('historical_inactive_rule') else {}),**({'evidence_gate':gate_record} if gate_record is not None else {})})
+        conditional = details.get('_implementation_check', {}).get('conditional_observation')
+        write_json(item_dir/'admission.json',{'status':('descriptive_condition_not_activated' if conditional else 'descriptive_not_activated' if details.get('_implementation_check', {}).get('historical_inactive_rule') else 'passed'),'interventions':interventions,'source_identities':adapter.sources,'design_hash':experiment.design_hash,'source_min':source_min,'feasibility':feasibility,'return_observed':False,**({'original_rule_implementation_passed':False,'actual_rule_formations':0,'scientific_qualification':False} if details.get('_implementation_check', {}).get('historical_inactive_rule') else {}),**({'original_required_participation_passed':False,'scientific_qualification':False,'authorization_ref':conditional['authorization_ref']} if conditional else {}),**({'evidence_gate':gate_record} if gate_record is not None else {})})
         store.event('evidence_available', item_id=experiment.item_id, evidence_kind='targets',
                     evidence_path=str(item_dir/'admission.json'))
         accounts={};refs={}

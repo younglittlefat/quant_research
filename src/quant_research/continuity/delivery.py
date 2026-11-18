@@ -42,11 +42,17 @@ def validate_implementation_inventory(spec, body, state, workspace='.'):
     for role in roles:
         check = spec['accounts'][role]['identity'].get('implementation_check')
         inactive = bool(check and check.get('historical_inactive_rule'))
+        conditional = bool(check and check.get('conditional_observation'))
         if inactive:
             from .implementation import validate_inactive_inventory
             validate_inactive_inventory(check, spec, body, mandate, workspace)
+        if conditional:
+            from .implementation import validate_conditional_inventory
+            validate_conditional_inventory(check, spec['accounts'][role]['identity'], spec, body, workspace)
         require(check and (check.get('status') == 'passed' or
-                (inactive and check.get('status') == 'descriptive_not_activated')) and check.get('schema') in (1, 2, 3),
+                (inactive and check.get('status') == 'descriptive_not_activated') or
+                (conditional and check.get('status') == 'descriptive_condition_not_activated')) and
+                check.get('schema') in (1, 2, 3),
                 'new candidate account inventory lacks actual implementation preflight', role=role)
         if check['schema'] == 3:
             require(body.get('scope') == 'historical_supplement',
@@ -276,8 +282,9 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
                             and native.get('policy_source_sha256') == prepared['declaration']['policy_source_sha256'],
                             'stateful account lacks exact native request/fill audit', role=role)
                 check = inspect_participation(tables, row['identity']['implementation_check'], row['identity']['delay'])
-                from .implementation import inactive_observation_matches
-                status_ok = check['status'] == 'passed' or inactive_observation_matches(prepared, check)
+                from .implementation import inactive_observation_matches, conditional_observation_matches
+                status_ok = (check['status'] == 'passed' or inactive_observation_matches(prepared, check) or
+                             conditional_observation_matches(prepared, check))
                 if manifest['audit'].get('implementation') != check or not status_ok:
                     errors.append({'role':role, 'reason':'actual new-rule implementation failed or receipt differs',
                                    'implementation':check})
@@ -334,6 +341,13 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
                 'original_rule_implementation_passed': False, 'actual_rule_formations': 0}
                 for role, row in spec['accounts'].items()
                 if row['identity'].get('implementation_check', {}).get('historical_inactive_rule')},
+            **({'conditional_observation_status': {role:{'status':row['identity']['implementation_check']['status'],
+                'original_required_participation_passed':False, 'scientific_qualification':False,
+                'authorization_ref':row['identity']['implementation_check']['conditional_observation']['authorization_ref']}
+                for role,row in spec['accounts'].items()
+                if row['identity'].get('implementation_check', {}).get('conditional_observation')}}
+               if any(row['identity'].get('implementation_check', {}).get('conditional_observation')
+                      for row in spec['accounts'].values()) else {}),
             'account_summary': {'version':summary_version, 'roles':summaries, 'differences':{key:compare_summaries(summaries[a],summaries[b])
                 for key,(a,b) in spec['pairs'].items() if a in summaries and b in summaries}}}
 
@@ -442,7 +456,10 @@ def inspect_comparison(spec, body, state, workspace, *, loaded_period_plan=None)
                 final_refs = finding['account_refs']
                 eligible = trial['status'] == 'completed' and finding.get('descriptive_comparison_complete') is True
             if finding.get('required_sleeve_participation'):
-                eligible = eligible and all(row['passed'] for row in finding['required_sleeve_participation'].values())
+                from .implementation import conditional_observation_matches
+                eligible = eligible and all(row['passed'] or conditional_observation_matches(
+                    spec['accounts'][role]['identity'].get('implementation_check', {}), row)
+                    for role,row in finding['required_sleeve_participation'].items())
         if final_refs is not None:
             require(set(final_refs) == set(spec['accounts']), 'evaluated account inventory differs')
     except (EvidenceError, KeyError, ValueError, OSError) as exc:

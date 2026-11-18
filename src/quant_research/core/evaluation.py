@@ -447,6 +447,9 @@ def _aer_campaign_evaluation(item):
         identities={name: ref['identity'] for name, ref in context['account_refs'].items()})
     judged['qualification'] = {'status': judged['judgment'], 'target_activity': judged['target_activity'],
         'gates': judged['gates'], 'deployment_qualified': False, 'power_family': judged['power_family']}
+    if judged.get('conditional_observations'):
+        judged['qualification'].update(original_required_participation_passed=False,
+                                       conditional_observations=judged['conditional_observations'])
     if item['base_daily'] is not None:
         judged['base_comparisons'] = {role: paired_metrics(daily_returns(item['accounts'][role.removeprefix('base:')]),
                                                            daily_returns(table))
