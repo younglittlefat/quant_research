@@ -37,6 +37,15 @@ def validate(config):
                                item['definition'] for row in cohorts.values()),
                 'candidate signal definition differs from the registered economic definition')
         campaign_spec(item['evaluation_spec'])
+        role_scope = item['provider_input'].get('role_scope')
+        if role_scope is not None:
+            require(item['provider_module'] == 'quant_research_signal_runtime.aer_provider'
+                    and isinstance(role_scope, dict) and isinstance(role_scope.get('mandatory'), list),
+                    'supplemental role scope requires an explicit AER mandatory list')
+            gate = item['evaluation_spec']['gate']
+            require(gate.get('rule') == 'aer_event_activity_v1' and 'candidate' in role_scope['mandatory']
+                    and gate.get('control') in role_scope['mandatory'],
+                    'AER primary activity control cannot be supplemental')
         require(item.get('feasibility_ref'), 'batch item needs its frozen feasibility card')
 
 
@@ -137,6 +146,9 @@ def freeze(ledger, *, run_id, input_ref, destination):
             providers[cohort] = {'candidate': roles.pop('candidate'), **roles}
         items[key] = {'definition': item['definition'], 'providers': providers,
                       'evaluation_spec': item['evaluation_spec'], 'feasibility_ref': item['feasibility_ref']}
+        if declaration.get('role_scope') is not None:
+            require(frozen.get('role_scope') == declaration['role_scope'], 'frozen supplemental role scope changed')
+            items[key]['role_scope'] = deepcopy(frozen['role_scope'])
         if item.get('pooled_evaluation') is not None:
             require(item['pooled_evaluation'] == {'evaluator': 'annual_benchmark_v1',
                 'annual_cohorts': [n for n in windows if n.startswith('cash_start_')],

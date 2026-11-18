@@ -314,8 +314,42 @@ def _cost_router_shadow(cohort, name):
             'AER cost-router shadow targets differ from this cohort Base')
 
 
+def _cohort_role_scope(role_sets, declaration, workspace):
+    """Verify explicit supplemental absences without weakening required comparisons."""
+    role_sets = {name: set(roles) for name, roles in role_sets.items()}
+    if declaration is None:
+        first = next(iter(role_sets.values()))
+        require(all(roles == first for roles in role_sets.values()), 'cohorts differ in AER roles')
+        return None
+    require(isinstance(declaration, dict) and set(declaration) == {'mandatory', 'supplemental', 'absent'},
+            'AER role scope needs mandatory, supplemental and absent declarations')
+    for key in ('mandatory', 'supplemental'):
+        names = declaration[key]
+        require(isinstance(names, list) and all(isinstance(name, str) and name for name in names)
+                and len(names) == len(set(names)), 'AER role scope names must be unique lists')
+    mandatory, supplemental = map(set, (declaration['mandatory'], declaration['supplemental']))
+    require('candidate' in mandatory and 'base' not in mandatory | supplemental
+            and not mandatory & supplemental, 'AER role scope overlaps or omits candidate')
+    absences = declaration['absent']
+    require(isinstance(absences, dict) and set(absences) <= set(role_sets),
+            'AER supplemental absence names an unknown cohort')
+    for cohort, roles in role_sets.items():
+        require(mandatory <= roles <= mandatory | supplemental,
+                'AER cohort omits a mandatory role or adds an undeclared role', cohort=cohort)
+        missing = supplemental - roles
+        declared = absences.get(cohort, {})
+        require(isinstance(declared, dict) and set(declared) == missing,
+                'AER supplemental absences differ from actual roles', cohort=cohort)
+        for role, evidence in declared.items():
+            require(isinstance(evidence, dict) and set(evidence) == {'reason', 'evidence_ref'}
+                    and isinstance(evidence['reason'], str) and evidence['reason'].strip(),
+                    'AER supplemental absence needs a reason and evidence', cohort=cohort, role=role)
+            verify_ref(evidence['evidence_ref'], workspace)
+    return deepcopy(declaration)
+
+
 def freeze(cohorts, *, scope, destination, source_refs, source_release=None, execution_admission_ref=None,
-           workspace=None):
+           workspace=None, role_scope=None):
     """Freeze cohort -> {view, specs, base_config, window}, returning cohort -> role -> provider.
 
     Each public role maps to one single-arm SignalSpec. ``base_config`` is the original
@@ -326,13 +360,15 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
     _scope(scope)
     workspace = Path(workspace or Path.cwd())
     require(cohorts and source_refs, 'AER freeze needs cohorts and source evidence')
-    roles, code_files, windows, frozen = None, None, [], {}
+    role_scope = _cohort_role_scope({name: row['specs'] for name, row in cohorts.items()}, role_scope, workspace)
+    if role_scope is not None:
+        source_refs = _unique([*source_refs, *[entry['evidence_ref']
+            for absent in role_scope['absent'].values() for entry in absent.values()]])
+    code_files, windows, frozen = None, [], {}
     for name, cohort in cohorts.items():
         specs, view = dict(cohort['specs']), cohort['view']
         require(specs and 'candidate' in specs and 'base' not in specs and len(specs) <= scope['max_definitions'],
                 'AER roles need a candidate and no reserved Base name', cohort=name)
-        require(roles is None or set(specs) == roles, 'cohorts differ in AER roles', cohort=name)
-        roles = set(specs)
         # Risk/covariance panels belong to the mechanisms that consume them.
         # A shadow-driven router uses its retained market history instead.
         from quant_research_signals import aer_cost_router
@@ -427,6 +463,8 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
     packet = {'schema': SCHEMA, 'scope': scope, 'cohorts': frozen, 'source_refs': source_refs,
         'runtime': runtime_identity(), 'environment': environment_identity(),
         'source_release': source_release, 'execution_admission_ref': execution_admission_ref}
+    if role_scope is not None:
+        packet['role_scope'] = role_scope
     path = destination/'packet.json'
     path.write_text(json.dumps(packet, ensure_ascii=False, indent=2, allow_nan=False)+'\n', encoding='utf8')
     packet_ref = reference(path)
@@ -437,13 +475,16 @@ def freeze(cohorts, *, scope, destination, source_refs, source_release=None, exe
         providers[name] = {role: {'entrypoint': reference(entry), 'function': 'prepare', 'dependency_mode': 'frozen',
             'dependency_modules': mappings, 'dependencies': dependencies,
             'config': {'packet_ref': packet_ref, 'cohort': name, 'role': role}}
-            for role in [*sorted(roles, key=lambda r: (r != 'candidate', r)), 'base']}
+            for role in [*sorted(cohort['roles'], key=lambda r: (r != 'candidate', r)), 'base']}
     return providers
 
 
 def freeze_declaration(config, *, workspace, destination):
     from quant_research_signal_runtime.declarations import signal_cohorts
     config = deepcopy(config)
+    if config.get('role_scope') is not None:
+        _cohort_role_scope({name: row['specifications'] for name, row in config['cohorts'].items()},
+                          config['role_scope'], workspace)
     generated = {}
     for cohort in config['cohorts'].values():
         native_ref = cohort.get('native_base_ref')
@@ -477,8 +518,11 @@ def freeze_declaration(config, *, workspace, destination):
     cohorts = signal_cohorts(config, workspace)
     providers = freeze(cohorts, scope=config['scope'], destination=destination, source_refs=config['source_refs'],
         source_release=config.get('source_release'), execution_admission_ref=config.get('execution_admission_ref'),
-        workspace=workspace)
-    return {'providers': providers, 'scope': config['scope']}
+        workspace=workspace, role_scope=config.get('role_scope'))
+    result = {'providers': providers, 'scope': config['scope']}
+    if config.get('role_scope') is not None:
+        result['role_scope'] = config['role_scope']
+    return result
 
 
 def _verify_research(packet, request):
