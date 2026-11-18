@@ -2,6 +2,8 @@
 
 日期：2026-11-18。用户授权：完成上一轮提出的三个研究方向，使用 GPT-6.1 Sol xhigh 子 agent 加速，更新进度、清理临时产物并提交。研究目录为 `D:/git/quant-research` 主干；研究正式状态仍由原 NAS MySQL 管理。
 
+最终状态：三条 lane 的本轮研究均已正式结案，各5候选×8周期，共120组候选比较；FIRE另完成原合同12项参考。没有候选取得每日Base替代资格。用户中途要求先停下并完成AER收尾，现已完成；没有启动第二轮。下一步只与用户讨论提速、研究效率及后续范围。
+
 ## 1. 背景与目标
 
 前次[历史收尾](../three-lane-base-replacement-followup-20261117/README.md)提供了三条线索：趋势 LOW 在多数独立年度领先，但没有替代资格，RELIEF 在账户前因干预不足停止；AER 的旧 fixed 显示债金防御价值，但包含 Base 预热及相对 Base 风险压仓，不能当独立债金配置；FIRE 新可执行 D1/B2 已完成八周期，均不足以替换真实 Base，股息率上升的经济来源尚未拆开。
@@ -140,4 +142,7 @@
 | AER机器成本与续跑 | 五项共690经济账户访问，330新算/360共享复用；完整批次命令合计5465.420秒，收集1063.419秒，已埋点account_replay_and_audit嵌套子阶段152.966秒，峰值进程树RSS2540187648 bytes。01包含首次被中断命令及续跑，不含命令间用户暂停；首次内部派发总计缺失不填零，不把不同候选当算法AB。机器汇总SHA16c3ae71983a3909733594f687c9e03d036d576cead5a80d7fbf793ccfe870df。旧frozen-v2仅选01/03/05、新frozen-v3仅选02/04续跑，均0派发/0重复登记。完整结论及年度表见[AER报告](../research-aer-core-offense-20261118/README.md) |
 | AER周期汇总修复 | 首次公开task-progress耗时392.505秒，N=M=R=5，但已有冻结附加控制缺源声明未接入跨年签名，2020五格漏计，period35/40、ready=false原回执保留。隔离修复3558eac6263aa593b99e155008e710e3f12f2b0c已合并b359cc2198a989413d564ebf4c8377ec233357e5；仅接通原role_scope，不改公式/必要角色/账户/资格。29项针对性与144项原回归通过（83项基线重叠不累加），同一40格原输入只读对照35→40/40，无金融重算；主干与隔离测试字节一致，验证SHA6b2cb23c22a2e9fdc8f9c6ace0ec31323006fc29634ea313a1021f4c2a36612f。第一次提前于checkout的无测试基线、fixture漏活动criteria错误均保留；正式progress-v2及结案仍待完成 |
 | AER正式进度复核 | 修复后公共progress-final-v2耗时393.591秒，N=M=R=5、period40/40、ready=true、无缺口/错误/未绑定结果；保留首次失败，未重算金融账户。本次5处工程临时目录3468文件55252366 bytes已移D:/cleanup/three-lane-new-research-20261118/aer-period-role-scope-fixtures-v1，数量/字节/源目录移除核验通过，日志/XML与正式证据保留。首次UNC斜线样式边界检查拒绝且未移动；统一GetFullPath规范化根与子路径后完成。汇总修复worktree待结案回读后移除 |
-| 下一步 | 趋势与FIRE已正式结案；AER40格实际比较及全部复盘、公开整体进度均通过，正在正式closeout及中央/CAS回读。只完成本轮收尾，再讨论效率；不开展新轮，不切换每日Base |
+| AER正式结案 | 公共closeout成功，中央research_session为completed，N=M=R=5、period40/40。归档5803引用/2205唯一对象；Root另核中央operational_review、最终clock、session及CAS回执完全一致。closeout SHA a91ed1874ed639c1c629c7332677d18ef2cecb9f955d58f6a736698359232398，最终clock SHA8a12bcaee05f1f6e0cef079194127cede08388d02264b5ac9930b9080e73e15d，Root回读SHA9538a67317344dad98d94b28f0fc5708cc00cdb8ccdfadeefc55bcddc03c8beb；正式NAS任务根同AER报告。原38格insufficient_effective_sample与两格零触发描述性失败/晋级限制保留，五项均不可替换Base |
+| AER最终耗时口径 | closeout命令853.313秒（14分13秒），未重算账户。原任务墙钟46163.276秒（12小时49分23秒），含来源准备、其他lane串行等待、工程修复、用户暂停、复盘及结案，不是Root人工或纯CPU时间。计时覆盖96.5665%，未分类1585.015秒；已记录机器阶段并集7924.972秒也不是纯计算。01用户中断留下原batch_dispatch未闭合记录，缺失保持未知。五批命令5465.420秒、收集1063.419秒、已埋点回放审计子阶段152.966秒仍按各自边界解释，不与父阶段或最终clock直接相加。首次/最终progress392.505/393.591秒与closeout都保留。后续讨论先分清输入准备、状态读取/重复核验、收集/归档和真实计算，需进一步采样及严格AB才可宣称提速，本轮未新增优化 |
+| AER最终清理 | 汇总修复3558eac62已保留为主干祖先；公开结案回读后核两份原batch/roles及全部实际比较无执行依赖指向临时树，三份修复源码/测试CAS可取回且字节一致，随后移除干净的aer-period-role-scope-20261118工作树及已合并分支。记录D:/cleanup/three-lane-new-research-20261118/aer-period-role-scope-worktree-v1；此前fixture清理映射保留。terra工作树未动，正式账户/源码/失败/日志保留，冻结候选报告与结案证据不再改写 |
+| 下一步 | 三方向本轮均已结案。先与用户讨论提速与研究效率；没有新轮、追加候选、自动扩面或每日Base切换 |
