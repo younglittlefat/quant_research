@@ -9,6 +9,7 @@ from importlib import import_module
 from pathlib import Path
 import shutil
 import sys
+import time
 import uuid
 import math
 
@@ -118,14 +119,17 @@ def freeze(ledger, *, run_id, input_ref, destination):
     release = freeze_release(ledger.workspace, paths)
     root = Path(destination)
     require(not root.exists(), 'batch freeze destination already exists')
+    from . import batch_performance
+    perf_timer = batch_performance.journal(body, ledger.workspace)
     items, scope = {}, None
     for key, item in config['items'].items():
         require(item['definition']['lane'] == body['lane'], 'batch definition belongs to another lane')
         declaration = {**item['provider_input'], 'source_release': release}
         module = import_module(item['provider_module'])
         require(module.LANE == body['lane'], 'provider module belongs to another lane')
-        frozen = module.freeze_declaration(
-            declaration, workspace=ledger.workspace, destination=root/key)
+        with perf_timer.stage('provider_freeze', parent_mechanism=key):
+            frozen = module.freeze_declaration(
+                declaration, workspace=ledger.workspace, destination=root/key)
         require(bool(frozen['providers']) and
                 (set(frozen['providers']) <= set(windows) if historical else
                  set(frozen['providers']) == set(windows)),
@@ -187,7 +191,10 @@ def freeze(ledger, *, run_id, input_ref, destination):
         plan['qualification'] = {'entrypoint': entry, 'function': 'qualify', 'dependency_mode': 'frozen',
             'dependency_modules': {trend_qualification.__name__: entry}, 'dependencies': [entry], 'config': {}}
     store.freeze('batch.json', plan)
-    return {'plan_ref': reference(root/'batch.json'), 'provider_ref': reference(root/'provider.json')}
+    plan_ref = reference(root/'batch.json')
+    expected = batch_performance.workload(config, manifest, mandate)
+    perf_timer.event('batch_expectation', plan_sha256=plan_ref['sha256'], workload=expected)
+    return {'plan_ref': plan_ref, 'provider_ref': reference(root/'provider.json'), 'workload': expected}
 
 
 def _manifest(ref, workspace):
@@ -318,6 +325,7 @@ class Binding:
         self.body = body
 
     def verify(self):
+        self.release_started = time.perf_counter()
         from .release import verify_release, runtime_paths
         return verify_release(self.plan['source_release'], self.ledger.workspace,
                               required_paths=runtime_paths(self.ledger.workspace),
@@ -389,6 +397,8 @@ class Binding:
         return options
 
     def prepare(self, key, store):
+        self.active_cohort = key
+        self.prepare_started = time.perf_counter()
         from quant_research.continuity.provider_campaign import ProviderCampaign
         providers, request = self.request(key)
         row = self.manifest['items'][key[0]]
@@ -443,10 +453,17 @@ def run(ledger, *, plan_ref, item_ids=None, dry_run=False):
         # Selection limits this batch's work, never the task's full coverage denominator.
         matrix = {key: spec for key, spec in matrix.items()
                   if key[1] in manifest['items'][key[0]]['providers']}
+    from . import batch_performance
+    perf_timer = batch_performance.journal(body, ledger.workspace)
+    previous_observations = batch_performance.report(perf_timer) or {}
+    forecast = previous_observations.get('forecasts', {}).get(plan_ref['sha256'])
+    if forecast:
+        print(f"batch {plan_ref['sha256']} release={forecast.get('release_commit')} "
+              f"expected Base accounts={forecast['estimated_unique_base_accounts']}", file=sys.stderr, flush=True)
     pending, registered = cohort_batch.settle(ledger, body, matrix, binding, dry_run=dry_run)
     if not pending:
         return {'run_id': body['run_id'], 'status': 'completed', 'dispatched_cohorts': 0,
-                'registered_cohorts': registered}
+                'registered_cohorts': registered, 'candidate_performance': batch_performance.report(perf_timer)}
     require(body['status'] == 'active', 'closed task has incomplete batch')
     state = ledger.status()['state']
     require(ledger.mandate(state) == mandate, 'role batch mandate changed during settlement')
@@ -477,7 +494,8 @@ def run(ledger, *, plan_ref, item_ids=None, dry_run=False):
                     require('error' not in measured, 'worker public preparation failed', observation=measured)
                     worker_pid = measured['pid']
         return {'run_id': body['run_id'], 'status': 'dry_run_ready', 'pending_cohorts': pending,
-                'worker_ready_pid': worker_pid, 'placement': placed, 'accounts_computed': 0, 'central_writes': 0}
+                'worker_ready_pid': worker_pid, 'placement': placed, 'accounts_computed': 0, 'central_writes': 0,
+                'workload': forecast}
     receipts = {}
     for item in selected:
         rule = manifest['items'][item]['evaluation_spec']['gate']
@@ -485,15 +503,38 @@ def run(ledger, *, plan_ref, item_ids=None, dry_run=False):
             receipts.update(cohort_batch.pooled_receipts([key for key in matrix if key[0] == item], binding, rule))
     # Every read still verifies all current event-body fingerprints in its own
     # transaction. Reuse only the decoded projection across this serial batch.
+    def observed_campaign(adapter, root, **options):
+        key = binding.active_cohort
+        saved = (Path(root)/adapter.lane/'items'/key[0]/'result.json').is_file()
+        started = time.perf_counter()
+        results = run_campaign(adapter, root, **options)
+        phases = {'release_and_setup': binding.prepare_started-binding.release_started,
+                  'role_preparation': started-binding.prepare_started, 'campaign': time.perf_counter()-started}
+        batch_performance.observe_candidate(perf_timer, plan_ref['sha256'], manifest['target'],
+                                           key, results, phases, saved, len(adapter.prepared['candidate']['sessions']))
+        # A whole matrix can arrive in one command. Surface the evidence while it is running.
+        if key == last_by_item[key[0]]:
+            check = batch_performance.report(perf_timer)
+            if check:
+                item = key[0]
+                print(f"performance {item}: {check['candidates'].get(item)}, "
+                      f"reuse warnings={[w for w in check['warnings'] if w['item_id'] == item]}", file=sys.stderr, flush=True)
+
+        return results
+
+    last_by_item = {key[0]:key for key in pending if key[0] not in receipts or
+                    (receipts[key[0]]['receipt']['pooled']['passed'] and
+                     'gap' not in receipts[key[0]]['receipt']['cohorts'][key[1]])}
     with reuse_verified_ledger_reads(), session.session_scope(ledger):
         measured = cohort_batch.dispatch(pending, matrix, binding,
             processes=manifest['scope']['concurrency'],
             observe=lambda: observe_process(output=Path(plan['output_root'])/'observations'/(uuid.uuid4().hex+'.json')),
             budget_bytes=manifest['scope']['process_tree_rss_bytes'],
             workers=lambda count, spec: AccountWorkers(count, spec, budget=manifest['scope']['process_tree_rss_bytes']),
-            campaign=run_campaign, receipts=receipts)
+            campaign=observed_campaign, receipts=receipts)
     return {'run_id': body['run_id'], 'status': 'completed' if all(r['receipt']['pooled']['passed'] for r in receipts.values())
             else 'insufficient_evidence', 'gate_decisions': cohort_batch.receipt_decisions(receipts),
+            'candidate_performance': batch_performance.report(perf_timer),
             'measurement': measured, 'placement': placed, 'old_tools_executions': len(guard.rejected)}
 
 

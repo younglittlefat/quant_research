@@ -222,6 +222,11 @@ def test_public_role_batch_runs_collects_reviews_and_reuses_success(tmp_path, mo
     assert set(name.rsplit(':', 1)[0] for name in saved['accounts']) == {
         'candidate', 'research_champion', 'control:parent'}
     assert replayed and len(replayed) == len(set(replayed))
+    check = result['candidate_performance']
+    assert check['first_two'] == ['C0'] and not check['warnings']
+    measured = check['candidates']['C0']
+    assert measured['computed'] == len(replayed)
+    assert measured['account_days'] > 0 and measured['largest_stage'] in measured['phase_seconds']
     calls = list(replayed)
     collected = workflow.collect_batch(ledger, run_id='campaign-round', output=tmp_path/'metrics.json')
     metrics = read_json(tmp_path/'metrics.json')['items']['C0']['continuous']
@@ -242,6 +247,7 @@ def test_public_role_batch_runs_collects_reviews_and_reuses_success(tmp_path, mo
     before = session.load_session(ledger)[0]
     repeated = workflow.run_batch(ledger, plan_ref=plan_ref)
     assert repeated['dispatched_cohorts'] == 0 and replayed == calls
+    assert repeated['candidate_performance'] == check
     assert session.load_session(ledger)[0] == before
     assert workflow.collect_batch(ledger, run_id='campaign-round', output=tmp_path/'metrics.json')['reused']
     assert workflow.register_reviews(ledger, run_id='campaign-round', input_ref=reference(

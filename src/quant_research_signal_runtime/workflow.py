@@ -99,6 +99,7 @@ def _completed(spec, workspace):
     return True
 
 
+@observe_machine_operation('batch_inspect')
 def inspect_batch(ledger, *, run_id, item_ids=None):
     body = task(ledger, run_id)
     period, windows = period_windows(body, ledger.workspace)
@@ -119,6 +120,7 @@ def inspect_batch(ledger, *, run_id, item_ids=None):
             'rows': rows, 'unique_accounts': len(accounts), 'account_replays': 0}
 
 
+@observe_machine_operation('batch_market')
 def assemble_batch_market(ledger, *, run_id, input_ref, output):
     """Materialize an explicitly reviewed source scope before freezing its provider."""
     from quant_research_signal_runtime.market import assemble_market
@@ -133,6 +135,32 @@ def assemble_batch_market(ledger, *, run_id, input_ref, output):
     return result
 
 
+
+@observe_machine_operation('base_stream')
+def prepare_base_stream(ledger, *, run_id, input_ref, destination=None):
+    """Prepare or verify the native AER Base through its original validated entry."""
+    from . import aer_deployed
+    body = task(ledger, run_id)
+    require(body['status'] == 'active' and body['lane'] == 'adaptive_etf_rotation',
+            'native AER Base preparation needs its active task')
+    config = read_json(verify_ref(input_ref, ledger.workspace))
+    if 'native_base_ref' in config:
+        require(set(config) == {'native_base_ref'} and destination is None, 'use the frozen Base reference alone')
+        ref = config['native_base_ref']
+        aer_deployed.load_base(ref, workspace=ledger.workspace)
+        return {'native_base_ref': ref, 'stream_mode': 'validated_reuse'}
+    require(destination and {'source_ref', 'dates', 'calendar_ref', 'validation_ref'} <= set(config)
+            <= {'source_ref', 'dates', 'calendar_ref', 'validation_ref', 'c889_policy_ref'},
+            'supply the native Base generation inputs and destination')
+    _research_paths(ledger, body, [destination])
+    stream = Path(destination)/'stream'
+    mode = ('verify_existing_stream' if (stream/'decisions.jsonl').is_file() else
+            'resume' if (stream/'stream.partial.json').is_file() else 'cold')
+    ref = aer_deployed.freeze_base(**config, destination=destination, workspace=ledger.workspace)
+    return {'native_base_ref': ref, 'stream_mode': mode, 'dates_count': len(config['dates'])}
+
+
+@observe_machine_operation('batch_freeze')
 def freeze_batch(ledger, *, run_id, input_ref, destination):
     """Freeze declarative specs and committed dependencies before generating targets."""
     from . import role_batch
@@ -207,6 +235,7 @@ def _declaration(spec):
     return {key: deepcopy(value) for key, value in spec.items() if key not in DECLARATION_ONLY}
 
 
+@observe_machine_operation('batch_freeze_template')
 def freeze_template(ledger, *, run_id, input_ref, destination, batch_destination):
     """Assemble batch-freeze inputs from a researcher draft and an assembled source scope.
 
@@ -344,6 +373,7 @@ def refreeze_batch_provider(workspace, *, plan_ref, destination):
     return frozen, differing
 
 
+@observe_machine_operation('batch_validate')
 def validate_batch(ledger, *, plan_ref, request_ref, output, reference_root, reference_account, cost=1., delay=1):
     """Validate the frozen Base through the existing seven-step account delivery."""
     from quant_research.continuity.representative import validate_delivery
@@ -402,6 +432,7 @@ def _reference_match(account, window, initial_cash, source_sha):
             identity.get('sources', {}).get('locked_valuation_source') == source_sha)
 
 
+@observe_machine_operation('batch_representative_template')
 def representative_template(ledger, *, run_id, plan_ref, reference_run_id, destination, output,
                             reason, authorization_ref, cohort='continuous', cost=1., delay=1):
     """Write the batch-validate input, Base request, mandate and revision input for a frozen batch.
@@ -751,6 +782,7 @@ def register_reviews(ledger, *, run_id, input_ref):
     return {'run_id': run_id, 'registered': len(rows), 'reused': len(request['reviews'])-len(rows)}
 
 
+@observe_machine_operation('batch_review_template')
 def review_template(ledger, *, run_id, collection_ref, output_root, destination, item_ids=None, report_path=None):
     """Write a batch-review draft from registered results; researchers write every analysis section.
 

@@ -238,7 +238,8 @@ class ResearchTiming:
             return False
 
     def event(self, event, **fields):
-        if event not in ('account_result', 'research_delivery', 'evidence_available', 'shared_preparation_used', 'efficiency_review'):
+        if event not in ('account_result', 'research_delivery', 'evidence_available', 'shared_preparation_used', 'efficiency_review',
+                         'batch_expectation', 'candidate_performance', 'performance_followup'):
             raise ValueError('Unknown research observation event')
         return self._write({'event': event, 'at': datetime.now(timezone.utc).isoformat(), **fields})
 
@@ -289,12 +290,12 @@ class ResearchTiming:
         finally:
             lock.unlink()
 
-    def start_task(self):
+    def start_task(self, *, started_at=None):
         try:
             with self._clock_lock():
                 if self._task_events():
                     raise ValueError('Use a new run_id; an existing task clock cannot reset')
-                self._write({'event': 'task_started', 'at': datetime.now(timezone.utc).isoformat()})
+                self._write({'event': 'task_started', 'at': started_at or datetime.now(timezone.utc).isoformat()})
         except OSError as exc:
             observation_error(self, exc)
 
@@ -320,14 +321,18 @@ class ResearchTiming:
                          'clock_anomaly': seconds < 0,
                          'scope': 'UTC elapsed task time; phase coverage and waiting reported separately'})
 
+    @staticmethod
+    def mark():
+        return datetime.now(timezone.utc).isoformat(), time.perf_counter(), process_cpu()
+
     @contextmanager
-    def stage(self, phase, *, parent_mechanism=None, **fields):
+    def stage(self, phase, *, parent_mechanism=None, observed_start=None, **fields):
         span = uuid.uuid4().hex
+        utc, start, cpu = observed_start or self.mark()
         row = {'span_id': span, 'parent_span_id': _timing_parent.get(), 'phase': phase,
                'parent_mechanism': parent_mechanism, **fields,
-               'started_at': datetime.now(timezone.utc).isoformat()}
+               'started_at': utc}
         mark = _timing_parent.set(span)
-        start, cpu = time.perf_counter(), process_cpu()
         self._write({**row, 'event': 'started'})
         counters = {}
         status, error = 'completed', None
@@ -356,10 +361,10 @@ def observe_machine_operation(stage):
         @wraps(function)
         def observed(ledger, *args, **kwargs):
             run_id = kwargs.get('run_id')
-            if not run_id and kwargs.get('plan_ref'):
+            if not run_id and isinstance(kwargs.get('plan_ref'), dict):
                 try:
                     run_id = read_json(kwargs['plan_ref']['path']).get('run_id')
-                except (OSError, ValueError, KeyError):
+                except (OSError, ValueError, TypeError, KeyError, AttributeError):
                     pass  # The actual entry still performs its original validation.
             import re
             if not isinstance(run_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', run_id):
@@ -368,6 +373,14 @@ def observe_machine_operation(stage):
             if not root.is_dir():
                 return function(ledger, *args, **kwargs)
             lane = getattr(ledger, 'central_lane', None) or timing_context().get('lane', 'unknown')
+            if lane == 'unknown':
+                try:
+                    with (root/'timing.jsonl').open(encoding='utf-8') as stream:
+                        first = json.loads(stream.readline())
+                    if first.get('run_id') == run_id:
+                        lane = first.get('lane', lane)
+                except (ValueError, OSError):
+                    pass
             timer = ResearchTiming(root/'machine.jsonl',run_id=run_id,lane=lane,
                 root_run_id=run_id,root_lane=lane,session_path=str(root/'session.json'))
             caches = _current.get() or {}
@@ -381,6 +394,8 @@ def observe_machine_operation(stage):
                     if isinstance(result, dict):
                         counters.update({k:result[k] for k in ('dispatched_cohorts','cohorts','registered','reused')
                                          if isinstance(result.get(k), (int,bool))})
+                        if stage == 'base_stream':
+                            counters.update({k:result[k] for k in ('stream_mode','dates_count','native_base_ref') if k in result})
                         measurement = result.get('measurement') or {}
                         counters['resources'] = {k:measurement[k] for k in
                             ('peak_process_tree_rss_bytes','parent_cpu_seconds','wall_seconds') if k in measurement}

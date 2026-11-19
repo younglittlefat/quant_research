@@ -1,5 +1,5 @@
 """Read-only aggregation of task and legacy phase logs; no research decisions."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 import csv
@@ -15,7 +15,12 @@ MACHINE_STAGES = frozenset({
     'account', 'parallel_accounts', 'account_replay_and_audit', 'account_write', 'account_readback', 'account_lookup',
     'account_audit', 'account_cache_publish', 'shared_prepare', 'input_prepare', 'representative_prepare',
     'history_prepare', 'target_preflight', 'frozen_target_precheck', 'worker_compute', 'worker_evaluation',
-    'batch_dispatch', 'batch_collect', 'batch_review'})
+    'batch_dispatch', 'batch_collect', 'batch_review', 'batch_freeze', 'batch_validate', 'batch_market',
+    'provider_freeze', 'batch_review_template', 'batch_freeze_template', 'batch_representative_template', 'batch_inspect',
+    'public_closeout_command', 'public_batch_command', 'public_progress_command', 'task_startup', 'batch_input_validation', 'base_stream', 'source_requests', 'parallel_audits', 'feasibility', 'archive_publish', 'research_batch',
+    'representative_archive_readback', 'representative_comparison', 'representative_report',
+    'task_progress', 'closeout_prepare', 'evidence_collect', 'prearchive_verify',
+    'evidence_archive', 'task_archive_readback', 'closeout_finalize'})
 ACCOUNT_STAGES = frozenset({'account', 'parallel_accounts'})
 
 
@@ -28,6 +33,63 @@ def union_seconds(intervals):
         total += max(0.0, stop-max(start, end if end is not None else start))
         end = max(stop, end if end is not None else stop)
     return total
+
+
+
+def wall_breakdown(rows, start, end):
+    """Attribute each second once. Prefer a measured inner machine operation over its wrapper."""
+    if start is None or end is None or end < start:
+        return None
+    # Ties between concurrent machine stages describe overlap, never an arbitrary CPU owner.
+    broad = {'closeout_prepare', 'batch_dispatch', 'batch_freeze', 'research_batch',
+             'parallel_accounts', 'account', 'task_progress', 'batch_review', 'batch_collect'}
+    changes = defaultdict(list)
+    changes[start] = []
+    changes[end] = []
+    unsuccessful = []
+    for row in rows:
+        if row['start'] is None or row['end'] is None:
+            continue
+        lo, hi = max(start, row['start']), min(end, row['end'])
+        if hi <= lo:
+            continue
+        stage = row['stage']
+        if stage in MACHINE_STAGES:
+            group = 'machine'
+            priority = (1.5 if stage in {'public_closeout_command','public_batch_command','public_progress_command','task_startup'} else
+                        2 if stage in {'closeout_prepare', 'research_batch'} else
+                        3 if stage in broad else 4)
+        elif stage in ('user_wait', 'resource_wait', 'queue_wait', 'research_review', 'rework'):
+            group, priority = stage, 1
+        else:
+            group, priority = 'unclassified', 0
+        token = (priority, group, stage)
+        changes[lo].append((token, 1))
+        changes[hi].append((token, -1))
+        if row['status'] == 'failed' or stage == 'rework' or row.get('rework_reason'):
+            unsuccessful.append((lo, hi))
+    active, totals, machine = Counter(), Counter(), Counter()
+    previous = start
+    for now, updates in sorted(changes.items()):
+        seconds = now - previous
+        if seconds:
+            rank = max((t[0] for t in active), default=0)
+            labels = [t for t in active if t[0] == rank]
+            groups = {t[1] for t in labels}
+            group = groups.pop() if len(groups) == 1 else 'unclassified'
+            totals[group] += seconds
+            if group == 'machine':
+                label = labels[0][2] if len(labels) == 1 else 'overlapping_machine_stages'
+                machine[label] += seconds
+        for token, delta in updates:
+            active[token] += delta
+            if not active[token]:
+                del active[token]
+        previous = now
+    return {'seconds': end-start, 'by_category_seconds': dict(totals),
+            'exclusive_machine_stages': dict(machine.most_common()),
+            'largest_machine_stage': machine.most_common(1)[0][0] if machine else None,
+            'failed_or_rework_overlap_seconds': union_seconds(unsuccessful)}
 
 
 def timestamp(value):
@@ -60,6 +122,9 @@ def summarize(paths, *, lanes=(), task_links=None):
             except json.JSONDecodeError:
                 incomplete.append({'source': str(path), 'line': line_number, 'reason': 'invalid_or_partial_json'})
                 continue
+            if not isinstance(row, dict):
+                incomplete.append({'source': str(path), 'line': line_number, 'reason': 'invalid_log_record'})
+                continue
             original_run, original_lane = row.get('run_id'), row.get('lane')
             # Explicit metadata or caller-supplied links only, never suffix guessing.
             link = task_links.get(original_run, {})
@@ -80,7 +145,7 @@ def summarize(paths, *, lanes=(), task_links=None):
                 tasks[(row.get('lane', 'unknown'), row.get('run_id', str(path)))].append(row)
                 continue
             event = row.get('event', row.get('phase'))
-            if event in ('account_result', 'research_delivery', 'evidence_available', 'shared_preparation_used', 'efficiency_review'):
+            if event in ('account_result', 'research_delivery', 'evidence_available', 'shared_preparation_used', 'efficiency_review', 'batch_expectation', 'candidate_performance', 'performance_followup'):
                 outcomes[(row.get('lane', 'unknown'), row.get('run_id', str(path)))].append(row)
                 continue
             stage = row.get('stage') or row.get('phase')
@@ -97,6 +162,9 @@ def summarize(paths, *, lanes=(), task_links=None):
             status = row.get('status', 'failed' if event == 'failed' else 'completed')
             a = timestamp(row.get('started_at') or start.get('at') or start.get('started_at'))
             b = timestamp(row.get('finished_at') or row.get('at'))
+            if a is None or b is None:
+                incomplete.append({'source': str(path), 'line': line_number, 'reason': 'missing_span_boundary',
+                                   'span_id': row.get('span_id')})
             if a is not None and b is not None and b < a:
                 incomplete.append({'source': str(path), 'reason': 'clock_anomaly', 'span_id': row.get('span_id')})
                 a = b = None
@@ -126,7 +194,7 @@ def summarize(paths, *, lanes=(), task_links=None):
         a = timestamp(starts[0]['at']) if len(starts) == 1 else None
         b = timestamp(finishes[0]['at']) if len(finishes) == 1 else None
         elapsed = b-a if a is not None and b is not None and b >= a else None
-        observed_end = max([r['end'] for r in rows if r['end'] is not None]+[b or a or 0])
+        observed_end = b if elapsed is not None else max([r['end'] for r in rows if r['end'] is not None]+[a or 0])
         intervals = [(max(a, r['start']), min(b, r['end'])) for r in rows
                      if elapsed is not None and r['start'] is not None and r['end'] is not None
                      and r['end'] >= a and r['start'] <= b]
@@ -163,7 +231,15 @@ def summarize(paths, *, lanes=(), task_links=None):
                 return sum(r[name] for r in accounts) if all(name in r for r in accounts) else None
             values = [r['counters'][name] for r in rows if name in r['counters']]
             return sum(values) if values else None
-        overview.append({'lane': lane, 'run_id': run,
+        breakdown = wall_breakdown(rows, a, b) if elapsed is not None else None
+        prior = next((r['prior'] for r in reversed(outcomes[key]) if r.get('event') == 'performance_followup'), None)
+        followup = None
+        if prior:
+            stage = prior.get('stage')
+            followup = {**prior, 'this_round_stage_seconds': (breakdown or {}).get(
+                'exclusive_machine_stages', {}).get(stage), 'this_round_computed': account_count('new_accounts'),
+                'this_round_reused': account_count('reused_accounts'), 'comparison': 'observational; workload may differ'}
+        overview.append({'lane': lane, 'run_id': run, 'previous_round_followup': followup,
                          'status': finishes[0].get('status') if len(finishes) == 1 else 'unfinished_or_unknown',
                          'task_wall_seconds': elapsed, 'covered_seconds': covered,
                          'observed_elapsed_seconds': observed_end-a if a is not None else None,
@@ -183,6 +259,12 @@ def summarize(paths, *, lanes=(), task_links=None):
                          'new_mechanisms': starts[0].get('new_mechanisms') if len(starts) == 1 else None,
                          'inherited_mechanisms': starts[0].get('inherited_mechanisms') if len(starts) == 1 else None,
                          'task_clock_valid': elapsed is not None,
+                         'post_clock_machine_seconds': union_seconds(
+                             (max(b, r['start']), r['end']) for r in rows if r['stage'] in MACHINE_STAGES
+                             and r['start'] is not None and r['end'] is not None and r['end'] > b
+                         ) if elapsed is not None and any(r['end'] and r['end'] > b and r['stage'] in MACHINE_STAGES
+                                                         for r in rows) else None,
+                         'wall_breakdown': breakdown,
                          'machine_seconds': machine, 'machine_fraction': machine/wall if machine is not None and wall else None,
                          'account_seconds': account_wall,
                          'seconds_per_new_account': account_wall/overview_new if account_wall is not None
@@ -223,10 +305,88 @@ def summarize(paths, *, lanes=(), task_links=None):
                              if e.get('phase', e.get('event')) == 'shared_preparation_used'
                              and e.get('shared_key') == row['shared_key'] and e.get('run_id') == row['run_id']}
             shared.append({**row, 'benefiting_lanes': sorted(c for c in consumers if c)})
+    diagnostics = performance_diagnostics(records)
+    finished_tasks = {(r['lane'], r['run_id']): r for r in overview if r.get('task_clock_valid')}
+    for row in diagnostics:
+        task = finished_tasks.get((row['lane'], row['run_id']))
+        row['logged_machine_union_seconds'] = row['machine_operation_seconds']
+        if task:
+            row['machine_operation_seconds'] = task['machine_seconds']
     return {'schema': 2, 'overview': overview, 'phases': phases, 'attempts': records, 'shared_preparation': shared,
-            'performance_diagnostics': performance_diagnostics(records),
+            'performance_diagnostics': diagnostics,
+            'candidate_checkpoints': [candidate_checkpoint(group) for group in outcomes.values()
+                                      if any(r.get('event') == 'candidate_performance' for r in group)],
             'incomplete': incomplete, 'outcomes': [r for group in outcomes.values() for r in group],
             'scope': 'Observed tasks only; absent observations do not mean paused or zero cost. Phase work is inclusive; never sum parent and child as task elapsed.'}
+
+
+def previous_hotspot(previous, lane, workspace):
+    from ..continuity.contracts import verify_ref
+    from ..core.experiment import EvidenceError
+    prior = None
+    if previous and previous.get('closeout_ref') and previous.get('lane') == lane:
+        # A missing historical timing projection cannot block a new research task.
+        prior = {'run_id': previous['run_id'], 'receipt_sha256': previous['closeout_ref']['sha256']}
+        try:
+            saved = read_json(verify_ref(previous['closeout_ref'], workspace))
+            row = next((r for r in saved.get('final_timing', {}).get('overview', [])
+                        if r.get('run_id') == previous['run_id'] and r.get('lane') == lane), {})
+            wall = row.get('wall_breakdown') or {}
+            stage = wall.get('largest_machine_stage')
+            prior.update(stage=stage, stage_seconds=wall.get('exclusive_machine_stages', {}).get(stage),
+                         task_seconds=row.get('task_wall_seconds'), computed=row.get('new_accounts'),
+                         reused=row.get('reused_accounts'))
+        except (OSError, ValueError, KeyError, EvidenceError):
+            prior['status'] = 'previous_timing_unavailable'
+    return prior
+
+
+def candidate_checkpoint(events):
+    """Compare distinct observed candidates, within their frozen Base groups and scenarios."""
+    plans = {e['plan_sha256']: e['workload'] for e in events if e.get('event') == 'batch_expectation'}
+    visits = sorted((e for e in events if e.get('event') == 'candidate_performance'),
+                    key=lambda e: e.get('at') or '')
+    candidates, seen, warnings = {}, {}, []
+    for e in visits:
+        item, cohort = e['item_id'], e['cohort']
+        row = candidates.setdefault(item, {'cohorts': set(), 'visits': 0, 'computed': 0, 'reused': 0,
+                                         'unknown_origin': 0, 'wall_seconds': 0., 'account_days': 0, 'phase_seconds': Counter(),
+                                         'plan_versions': set()})
+        row['visits'] += 1
+        row['cohorts'].add(cohort)
+        row['plan_versions'].add(e['plan_sha256'])
+        row['wall_seconds'] += e['wall_seconds']
+        row['phase_seconds'].update(e.get('phase_seconds', {}))
+        row['account_days'] += e.get('account_days', 0)
+        row['computed'] += e['computed']
+        row['reused'] += e['reused']
+        row['unknown_origin'] += e['unknown_origin']
+        group = plans.get(e['plan_sha256'], {}).get('base_groups', {}).get(item, {}).get(cohort)
+        if not group:
+            continue
+        for role, ref in e['base_accounts'].items():
+            key = (group, role)
+            prior = seen.get(key)
+            if prior and prior['item'] != item:
+                reason = ('base_address_changed' if ref['account_id'] != prior['id'] else
+                          'shared_base_recomputed' if ref['origin'] == 'computed' else None)
+                if reason:
+                    warnings.append({'reason': reason, 'item_id': item, 'cohort': cohort,
+                                     'role': role, 'previous_item': prior['item']})
+            else:
+                seen[key] = {'item': item, 'id': ref['account_id']}
+    for row in candidates.values():
+        row['largest_stage'] = row['phase_seconds'].most_common(1)[0][0] if row['phase_seconds'] else None
+        row['phase_seconds'] = dict(row['phase_seconds'])
+        row['cohorts'] = sorted(row['cohorts'])
+        row['plan_versions'] = sorted(row['plan_versions'])
+        visits_count = row['computed'] + row['reused'] + row['unknown_origin']
+        row['seconds_per_account_visit'] = row['wall_seconds']/visits_count if visits_count else None
+        row['seconds_per_account_day'] = row['wall_seconds']/row['account_days'] if row['account_days'] else None
+    return {'run_id': visits[0]['run_id'] if visits else None,
+            'observed_candidates': list(candidates), 'first_two': list(candidates)[:2],
+            'candidates': candidates, 'warnings': warnings,
+            'forecasts': {p:{k:v for k,v in w.items() if k != 'base_groups'} for p,w in plans.items()}}
 
 
 def performance_diagnostics(records):
@@ -242,7 +402,7 @@ def performance_diagnostics(records):
         def duration(selected):
             intervals = [(r['start'],r['end']) for r in selected if r['start'] is not None and r['end'] is not None]
             return union_seconds(intervals) if intervals else None
-        operations = [r for r in rows if r['stage'] in ('batch_dispatch','batch_collect','batch_review')]
+        operations = [r for r in rows if r['stage'] in MACHINE_STAGES]
         dispatch = duration(stages['batch_dispatch'])
         replay = duration(stages['account_replay_and_audit'])
         # Only clips belonging to observed dispatch intervals are comparable.
@@ -264,6 +424,11 @@ def performance_diagnostics(records):
                          if r['counters'].get('resources')],
             'investigate':('outside_account_replay' if replay_share is not None and replay_share<.2 else
                            'account_replay' if replay_share is not None and replay_share>.7 else 'inspect_top_stages'),
+            'unplaced_machine_observations': [
+                {'stage':r['stage'], 'wall_seconds':r['wall_seconds'], 'cpu_seconds':r['cpu_seconds'], 'input_ref':r['input_ref']}
+                for r in operations if (r['start'] is None or r['end'] is None) and r['wall_seconds'] is not None],
+            'base_streams': [{'wall_seconds': r['wall_seconds'], 'status':r['status'], **r['counters']}
+                             for r in stages.get('base_stream', [])],
             'top_stages':top,'reuse':[{'stage':r['stage'],**r['counters']['content_reuse']} for r in operations
                                     if r['counters'].get('content_reuse')],
             'scope':'Advisory only. Stage unions overlap; never sum them. Missing intervals remain unknown.'})
@@ -290,6 +455,13 @@ def export(summary, destination):
             return f'{value:.3f}' if value is not None else '未知'
         lines.append(f"| {row['lane']} | {row.get('run_id') or '—'} | {row['status']} | {fmt('task_wall_seconds')} | {fmt('uncovered_seconds')} |")
     lines += ['', f"未闭合或异常记录：{len(summary['incomplete'])}。详见 efficiency.json 和三份明细 CSV。", '']
+    for row in summary['overview']:
+        wall = row.get('wall_breakdown')
+        if wall:
+            categories = ', '.join(f'{k}={v:.1f}s' for k,v in wall['by_category_seconds'].items())
+            lines.append(f"{row['lane']} 墙钟归因 {categories}。优先检查 {wall['largest_machine_stage']}。")
+    for checkpoint in summary.get('candidate_checkpoints', []):
+        lines.append(f"{checkpoint['run_id']} 首两候选 {checkpoint['first_two']}，复用提示 {len(checkpoint['warnings'])} 项。")
     for row in summary.get('performance_diagnostics', []):
         lines += [f"机器诊断 {row['lane']} / {row['run_id']}：{row['investigate']}（仅提示，不阻止研究）。",
                   '热点阶段：'+', '.join(r['stage'] for r in row['top_stages']), '']

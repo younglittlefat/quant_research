@@ -27,7 +27,7 @@ REVIEW_KEYS = {'comparison_id', 'classification', 'result_ref', 'analysis', 'evi
 def operations():
     """The single action table used by the research CLI."""
     from quant_research_signal_runtime import workflow
-    return {'batch-market': workflow.assemble_batch_market, 'batch-freeze': workflow.freeze_batch,
+    return {'batch-base-stream': workflow.prepare_base_stream, 'batch-market': workflow.assemble_batch_market, 'batch-freeze': workflow.freeze_batch,
             'batch-validate': workflow.validate_batch, 'batch-run': workflow.run_batch,
             'batch-inspect': workflow.inspect_batch, 'batch-collect': workflow.collect_batch,
             'batch-review': workflow.register_reviews, 'batch-review-template': workflow.review_template,

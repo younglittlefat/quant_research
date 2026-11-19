@@ -3,7 +3,7 @@ from pathlib import Path
 
 from .contracts import require
 from .ledger import ResearchLedger
-from ..adapters.storage import read_json
+from ..adapters.storage import read_json, observe_machine_operation
 
 
 def configure(sub):
@@ -11,7 +11,7 @@ def configure(sub):
     p.add_argument('action', choices=['init','revise','direction','decide','converge','plan','claim','heartbeat',
         'finish','fail','abandon','reflect','expose','seal-data','recover','import-history','run','status','handoff','learn','preflight','resume-publish','source-preflight','run-sources','annotate-work',
         'task','continue','task-stage','task-review','task-validation','task-delivery','task-evidence','task-progress','task-period-plan','task-period-scope','task-definition-bindings','economic-review','target-check','closeout',
-        'batch-market','batch-freeze','batch-validate','batch-run','batch-inspect','batch-collect','batch-review',
+        'batch-base-stream','batch-market','batch-freeze','batch-validate','batch-run','batch-inspect','batch-collect','batch-review',
         'batch-review-template','batch-representative-template','batch-freeze-template','task-retire','lane-readmit'])
     target = p.add_mutually_exclusive_group(required=True)
     target.add_argument('--ledger', type=Path, help='SQLite engineering fixture only')
@@ -25,6 +25,11 @@ def configure(sub):
     p.add_argument('--span-id')
     p.add_argument('--status', default='completed')
     p.add_argument('--compact', action='store_true', help='One-page handoff; full state remains authoritative')
+
+
+@observe_machine_operation('batch_input_validation')
+def _check_batch_input(ledger, *, validate, action, data, run_id=None, plan_ref=None):
+    validate(action, data, ledger.workspace)
 
 
 def dispatch(args):
@@ -57,7 +62,10 @@ def dispatch(args):
     if args.action.startswith('batch-'):
         from quant_research_signal_runtime import batch_inputs
         # Reject known input mistakes before data loading, accounts or central writes.
-        batch_inputs.require_valid(args.action, data, ledger.workspace)
+        identifiers = data if isinstance(data, dict) else {}
+        _check_batch_input(ledger, validate=batch_inputs.require_valid, action=args.action, data=data,
+                           run_id=identifiers.get('run_id'),
+                           plan_ref=identifiers.get('plan_ref'))
         return batch_inputs.operations()[args.action](ledger, **data)
     if args.action == 'target-check':
         import pandas as pd

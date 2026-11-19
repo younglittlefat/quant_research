@@ -360,6 +360,7 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
                     linked_active_run_id=None, authorization_ref=None, provider_execution_ref=None,
                     provider_execution_repair_ref=None, provider_execution_cohort_ref=None,
                     provider_execution_model_ref=None, recover_start=False):
+    startup = ResearchTiming.mark()
     runtime = verify_workspace_runtime(ledger.workspace)
     flow = flow_identity()  # Fail missing runtime classification before creating a task clock.
     require(not recover_start or (run_id and not resume and linked_active_run_id is None),
@@ -511,7 +512,7 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
     timer = ResearchTiming(root/'timing.jsonl', run_id=run_id, lane=state['lane'])
     history_path = root/'history.json'
     if recovered_start is None:
-        timer.start_task()
+        timer.start_task(started_at=startup[0])
         with timer.stage('history_prepare'):
             view = history_view(state, previous)
             write_json(history_path, view)
@@ -555,7 +556,13 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
     if body.get('round_key'):
         body.update(ledger.reserve_round(body['round_key']))
         _save(ledger, body, path, expected=revision)
-    return {**body, 'session_path': str(path.resolve()), 'next_action': state.get('next_action'),
+    from ..adapters.research_efficiency import previous_hotspot
+    startup_timer = _operation_timer(body, path)
+    with startup_timer.stage('task_startup', observed_start=startup):
+        prior = previous_hotspot(previous, body['lane'], ledger.workspace)
+        if prior:
+            startup_timer.event('performance_followup', prior=prior)
+    return {**body, 'performance_followup': prior, 'session_path': str(path.resolve()), 'next_action': state.get('next_action'),
             'lane_mode': state['mode'], 'pending_trials': [k for k,t in state['trials'].items() if t['status'] in ('planned','retryable','running')]}
 
 
@@ -935,9 +942,16 @@ def replace_campaign_items(ledger, *, old_plan_ref, new_plan_ref, item_ids, reas
 
 def task_progress(ledger):
     from .delivery import progress
-    state = ledger.status()['state']; body, _, _ = load_session(ledger, state=state)
+    mark = ResearchTiming.mark()
+    state = ledger.status()['state']; body, path, _ = load_session(ledger, state=state)
     require(body['scope'] in ('research','historical_supplement'), 'economic progress belongs to a research task')
-    return {k:v for k,v in progress(body,state,ledger.workspace,store=getattr(ledger,'store',None)).items() if k != 'evidence_refs'}
+    if body.get('status') == 'active':
+        timer = _operation_timer(body, path)
+        with timer.stage('task_progress', observed_start=mark):
+            result = progress(body, state, ledger.workspace, store=getattr(ledger, 'store', None))
+    else:
+        result = progress(body, state, ledger.workspace, store=getattr(ledger, 'store', None))
+    return {k:v for k,v in result.items() if k != 'evidence_refs'}
 
 
 def record_period_plan(ledger, *, plan_ref):
@@ -1239,8 +1253,16 @@ def verify_closeout_refs(evidence_refs, workspace):
             verify_ref(ref, workspace)
 
 
+def _operation_timer(body, path):
+    # Each invocation has its own log: a new attempt cannot change a previously frozen log.
+    return ResearchTiming(path.parent/'observations'/(uuid.uuid4().hex+'.jsonl'),
+        run_id=body['run_id'], lane=body['lane'], root_run_id=body['run_id'], root_lane=body['lane'],
+        session_path=str(path))
+
+
 def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dirs=(), document_metadata=None):
     """Idempotent content publication. Frozen output excludes the live timer."""
+    mark = ResearchTiming.mark()
     require(conclusion and evidence_refs, 'closeout needs a conclusion and evidence')
     body, path, revision = load_session(ledger)
     if body['status'] == 'completed' and body.get('closeout_ref'):
@@ -1260,6 +1282,16 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
             ledger.store.register_objects([obj])
             ledger.store.resolve(obj['sha256'])
         return {**receipt,'already_published':True}
+    timer = _operation_timer(body, path)
+    with timer.stage('closeout_prepare', observed_start=mark):
+        receipt_path, receipt = _prepare_closeout(ledger, body, path, timer, evidence_refs, log_paths,
+                                                  conclusion, report_dirs, document_metadata)
+    if receipt.get("already_published"):
+        return receipt
+    return _finish_closeout(ledger, body, path, revision, receipt_path, receipt)
+
+
+def _prepare_closeout(ledger, body, path, timer, evidence_refs, log_paths, conclusion, report_dirs, document_metadata):
     state = ledger.status()['state']
     require(not state['lease'], 'cannot close during lane execution')
     require(not any(t['status'] in ('planned','retryable','running') for t in state['trials'].values()), 'resolve pending trials before closeout')
@@ -1286,7 +1318,8 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
             accepted = (SUPPLEMENT_COMPLETION_CONTRACT,) if body['scope'] == 'historical_supplement' else (COMPLETION_CONTRACT, legacy)
             require(body['completion_contract'] in accepted, 'research completion contract changed')
             print('closeout: checking candidate and reference accounts', file=sys.stderr, flush=True)
-            delivery_progress = progress(body, state, ledger.workspace, store=getattr(ledger,'store',None))
+            with timer.stage('task_progress'):
+                delivery_progress = progress(body, state, ledger.workspace, store=getattr(ledger,'store',None))
             require(delivery_progress['ready'], 'research delivery incomplete; continue candidates or economic reviews',
                     N=delivery_progress['N'], M=delivery_progress['M'], R=delivery_progress['R'],
                     minimum=delivery_progress['minimum_candidates'],
@@ -1297,8 +1330,10 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
                                     for r in delivery_progress['candidates'] if not r['comparable'] or not r['economic_review']])
             evidence_refs = [*evidence_refs, *delivery_progress['evidence_refs']]
     evidence_refs = [*evidence_refs, *[r['result_ref'] for r in body['deliveries']]]
-    evidence_refs, documents = collect_documents(body, ledger.workspace, evidence_refs, report_dirs, document_metadata)
-    verify_closeout_refs(evidence_refs, ledger.workspace)
+    with timer.stage('evidence_collect'):
+        evidence_refs, documents = collect_documents(body, ledger.workspace, evidence_refs, report_dirs, document_metadata)
+    with timer.stage('prearchive_verify'):
+        verify_closeout_refs(evidence_refs, ledger.workspace)
     identity = canonical_hash({'evidence_refs': evidence_refs, 'conclusion': conclusion, 'deliveries': body['deliveries'],
                                'documents': documents, 'round_scope': body.get('round_scope'),
                                **({'period_scope_ref':body['period_scope_ref']} if body.get('period_scope_ref') else {})})
@@ -1316,8 +1351,8 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
                         'completed closeout readback differs')
                 if receipt.get('final_clock'):
                     ledger.store.resolve(receipt['final_clock']['sha256'])
-            return {**receipt, 'already_published': True}
-        return _finish_closeout(ledger, body, path, revision, receipt_path, receipt)
+            return receipt_path, {**receipt, 'already_published': True}
+        return receipt_path, receipt
     require(body['status'] == 'active', 'new deliverables after closeout require a linked new task, not a reset clock')
     logs = sorted({str(Path(p).resolve()) for p in [*task_logs(body, path), *log_paths]})
     if not (root/'result.json').exists():
@@ -1329,7 +1364,8 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
             print(f"closeout: evidence {phase} {counts['completed']}/{counts['total']}",
                   file=sys.stderr, flush=True)
         # Content dedup is operation-local; every distinct local path is checked.
-        archive_counts = ledger.store.archive_evidence(evidence_refs, ledger.workspace, progress=archive_progress)
+        with timer.stage('evidence_archive'):
+            archive_counts = ledger.store.archive_evidence(evidence_refs, ledger.workspace, progress=archive_progress)
     if not (root/'result.json').exists():
         write_json(root/'result.json', {'schema': 1, 'run_id': body['run_id'], 'lane': body['lane'],
                'scope': body['scope'], 'round_scope': body.get('round_scope'),
@@ -1364,17 +1400,28 @@ def close_session(ledger, *, evidence_refs, log_paths=(), conclusion, report_dir
             require(ledger.store.get('operational_review', body['lane']+'/'+body['run_id'])[1] == receipt['publication_revision'],
                     'closeout publication readback differs')
     write_json(receipt_path, receipt)
-    return _finish_closeout(ledger, body, path, revision, receipt_path, receipt)
+    return receipt_path, receipt
 
 
 def _finish_closeout(ledger, body, path, revision, receipt_path, receipt):
     timer = ResearchTiming(body['timing_path'], run_id=body['run_id'], lane=body['lane'])
     if not any(e['event'] == 'task_finished' for e in timer._task_events()):
         timer.finish_task()
+    tail = _operation_timer(body, path)
+    with tail.stage('closeout_finalize'):
+        return _publish_final_clock(ledger, body, path, revision, receipt_path, receipt, timer, tail.path)
+
+
+def _publish_final_clock(ledger, body, path, revision, receipt_path, receipt, timer, tail_path):
     # Final clock is a separate operational record, never a rewrite of frozen evidence.
-    summary = summarize(read_json(verify_ref(receipt['result_ref'], ledger.workspace))['timing_logs'])
+    frozen_logs = read_json(verify_ref(receipt['result_ref'], ledger.workspace))['timing_logs']
+    # A resumed closeout can have new attempts after result.json was frozen.
+    logs = set(frozen_logs) | set(task_logs(body, path))
+    summary = summarize(logs - {str(tail_path.resolve())})
     receipt['task_status'] = 'completed'
-    receipt['final_timing'] = {'overview': summary['overview'], 'incomplete': summary['incomplete']}
+    receipt['final_timing'] = {'overview': summary['overview'], 'incomplete': summary['incomplete'],
+        'performance_diagnostics': summary['performance_diagnostics'],
+        'candidate_checkpoints': summary['candidate_checkpoints'], 'post_clock_log': str(tail_path)}
     if getattr(ledger, 'store', None) and timer.path.is_file():
         clock = ledger.store.stage_object(timer.path); ledger.store.register_objects([clock])
         ledger.store.resolve(clock['sha256'])
