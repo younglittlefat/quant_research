@@ -34,6 +34,24 @@ BASE_TABLES = ('corporate_actions', 'daily_account', 'daily_equity', 'decisions'
                'fills', 'positions', 'targets')
 
 
+def declared_close_orders(weights, holdings, total_value, close):
+    """Size the research candidate's frozen close targets for the next raw open."""
+    orders = []
+    for symbol in sorted(set(weights) | set(holdings)):
+        old = int(holdings.get(symbol, {}).get("shares", 0))
+        weight = float(weights.get(symbol, 0.))
+        if weight == 0. and old == 0:
+            continue
+        price = float(close(symbol))
+        wanted = int(weight * total_value / price // 100) * 100
+        delta = wanted - old
+        forced_exit = weight == 0. and old > 0
+        if delta and (forced_exit or abs(delta) * price >= 500.):
+            orders.append({"symbol": symbol, "action": "buy" if delta > 0 else "sell",
+                           "shares": abs(delta), "reason": "target_exit" if forced_exit else "declared_rebalance"})
+    return orders
+
+
 def reference(path):
     path = Path(path).resolve()
     return {'path': str(path), 'sha256': file_hash(path), 'bytes': path.stat().st_size}
@@ -488,18 +506,8 @@ class SignalTrend:
             target_positions = {s: {'target_weight': float(w)} for s, w in weights.items()}
             orders = []
             if day in rebalance:
-                for symbol in sorted(set(target_positions) | set(portfolio['holdings'])):
-                    old = int(portfolio['holdings'].get(symbol, {}).get('shares', 0))
-                    weight = float(weights.get(symbol, 0.))
-                    if weight == 0. and old == 0:
-                        continue
-                    raw_close = float(close[day, symbol])
-                    wanted = int(weight*portfolio['total_value']/raw_close//100)*100
-                    delta = wanted-old
-                    forced_exit = weight == 0. and old > 0
-                    if delta and (forced_exit or abs(delta)*raw_close >= 500.):
-                        orders.append({'symbol': symbol, 'action': 'buy' if delta > 0 else 'sell',
-                                       'shares': abs(delta), 'reason': 'target_exit' if forced_exit else 'declared_rebalance'})
+                orders = declared_close_orders(weights, portfolio['holdings'], portfolio['total_value'],
+                                               lambda symbol: close[day, symbol])
             return {'orders': orders, 'target_portfolio': {'target_positions': target_positions},
                     'decision_model': 'declared_close_target_policy', 'decision_date': day}
         tables, audit = trend_account.replay(self.quotes, self.events, dates, decide, cost=cost, delay=delay,
