@@ -1,0 +1,16 @@
+{
+  "engine_root": "G:/git/backtesting",
+  "linux_engine_root": "/mnt/d/git/backtesting",
+  "python": "D:/miniconda3/envs/backtesting/python.exe",
+  "distro": "Ubuntu-24.04",
+  "linux_user": "zijunliu",
+  "jobs": {
+    "pcf":         {"times": ["08:35"], "limit_minutes": 0},
+    "backend":     {"times": ["08:50", "22:20"], "limit_minutes": 15},
+    "wake":        {"times": ["08:55", "22:25"], "limit_minutes": 95},
+    "signals":     {"times": ["09:00"], "limit_minutes": 60},
+    "trade":       {"times": ["09:35", "09:50", "10:10"], "limit_minutes": 45},
+    "refresh":     {"times": ["22:30"], "limit_minutes": 0},
+    "after-close": {"times": ["22:30"], "limit_minutes": 90}
+  }
+}

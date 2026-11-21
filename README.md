@@ -68,6 +68,8 @@ FSTA与原四lane使用不同来源/执行语义。历史复现用`python -S too
 
 ## 实现与边界
 
+每日实盘与数据更新使用 [Windows 每日调度](ops/daily/README.md)。其中列出实际任务、运行依赖、检查与回退方法。
+
 core 管实验身份、比较及独立审计；markets 管原生现金/ETF及独立连续份额核算；lanes 管公式、目标与约束；adapters 管快照和持久化；CLI/runner 顺序执行。未复制旧 harness、平台发布和调度依赖。
 
 本次再次核验396份旧账户的3312张表、180组目标和5份新版原生账户数值。缺失checkpoint、时点、重复权益、必需配置和负结果准入已修复；5份旧wheel隔离复现通过。发布测试与恢复记录见reports/second-pass-v1。财务首发版本、日频执行和FIRE原合同不合格等限制保留；未替换生产信号。
