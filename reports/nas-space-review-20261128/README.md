@@ -22,3 +22,7 @@
 定时全库备份共享 `\\FNOS\backup2\backtesting\mysql\qlib_data\2026` 当前可见一份 8 月 31 日备份，早于当前研究状态。不得用它作为移除当前历史版本的恢复依据。当前服务签名、每格合同限制、正式结果、冻结输入及历史版本引用均是保留对象。
 
 [前次全盘审计与研报来源筛选](../nas-mysql-retention-audit-20261115/README.md)保留 SQL 统计和历史回读记录。[11 个等长文件的精确相对路径](../nas-mysql-retention-audit-20261115/representative-duplicate-readback.json)在 `same_size_files_in_largest_60` 字段，根为 `\\FNOS\backtesting_archive`。
+
+## 当日清理结果
+
+按用户授权，直接删除 19,334 个文件，共 41,895,543,105 字节。其中旧工作快照及读回副本 1,333 个、Round13 临时文件 9,777 个、研报页图 8,224 张。另有 17 张联系表（22,900,539 字节）移至 `G:\cleanup\research-report-images-20261128\phase-01-wave13501-14000-disposable`。量化归档卷实测可用空间从 899.21 GB 增至 963.27 GB，包含此前已完成的文件系统块去重。仍有读取依赖的原件、正式结果与 MySQL 保留。[页图明细](REPORT-IMAGES.md)
