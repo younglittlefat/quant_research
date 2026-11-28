@@ -17,7 +17,11 @@ def main():
         plan = json.loads(path.read_bytes())
         if plan["build_sha256"] != settings["build_sha256"] or "research" not in plan["principals"]:
             continue
-        item = plan["trial_id"].rsplit(":", 1)[-1] if plan["runner"] == "historical" else plan["trial_id"]
+        item = plan["trial_id"]
+        if plan["runner"] == "historical":
+            item = item.rsplit(":", 1)[-1]
+        elif plan["runner"] == "aer_reconstruction":
+            item = plan["execution"]["item"]
         cohorts = sorted({account["cohort"] for account in plan["accounts"]})
         if ((args.lane and plan["lane"] != args.lane) or (args.item and args.item != item)
                 or (args.cohort and args.cohort not in cohorts)):

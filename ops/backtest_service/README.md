@@ -71,9 +71,20 @@ $approved = @(& $python -s -B ./ops/backtest_service/admit.py $release native-va
 
 1. 用 `release.py INSTALL --state-root PRIVATE_DIR --archive-root ENGINEERING_NAS_ROOT --port PORT` 创建全新版本，运行 `python INSTALL/host.py INSTALL initialize` 建立工程表。已有版本和批准过的同名计划如有内容冲突会拒绝覆盖。
 2. 用 `admit.py INSTALL native --drafts DIR --trial-id TRIAL --task-id TASK` 登记原生信号。每个子目录提供 `definition.json`、`history.json` 和 `market-input.json`，三者以确定性字节归档回读。参考资料可由 `tests/engineering/listed_cash_fixture.py` 生成。操作员须审核实际来源与适用市场。历史复测使用 `admit.py INSTALL history --descriptors RUN.json --scope SCOPE.json --scope-sha256 SHA`，可按 `--item`、`--cohort` 选择。金融输入与历史状态来自冻结的登记引用。
-3. 用 `start.ps1 -Release INSTALL -AtLogon` 在当前用户登录后运行 API 与唯一串行 worker。任务名为 `QuantResearch-BacktestEngineering-serve`、`QuantResearch-BacktestEngineering-worker`，控制日志位于版本目录。版本指针是 `%LOCALAPPDATA%/QuantResearch/BacktestEngineering/active-release.txt`。升级先核对无待执行和运行作业，只排空、停止本服务自己的任务。旧版本继续用于复核其签发的结果。
+3. 用 `start.ps1 -Release INSTALL -AtLogon` 在当前用户登录后运行 API 与唯一串行 worker。默认队列的任务名为 `QuantResearch-BacktestEngineering-serve`、`QuantResearch-BacktestEngineering-worker`，使用独立工程表前缀的版本按队列名区分两项任务，控制日志位于版本目录。版本指针是 `%LOCALAPPDATA%/QuantResearch/BacktestEngineering/active-release.txt`。升级先核对无待执行和运行作业，只排空、停止本服务自己的任务。旧版本继续用于复核其签发的结果。
 4. 独立调用 CLI 时指定 `QR_BACKTEST_URL`、`QR_BACKTEST_TOKEN_FILE`，从安装的源目录执行 `python -m quant_research.cli backtest`。同一 Windows 用户下的研究会话共用工程身份，无法据此区分个人。正式部署需要独立运行权限、正式信任锚及中央所有写入和消费入口的准入。
 5. 用 `freeze_release.py INSTALL ENGINEERING_NAS_DIR/release-evidence/NEW_NAME.zip` 保存实际安装源码、依赖版本、验签公钥和本次批准的计划字节。命令经工程中央目录归档并逐成员回读。增补计划时使用新的快照名。升级使用 `activate.ps1 -Release INSTALL`。客户端 `verify` 会在保留的本机版本中寻找与签发构建匹配的登记计划。
+
+## 查询与复测两项历史 ETF 轮动
+
+两项历史 ETF 轮动使用本机工程版本 `aer-reconstruction-02`，端口 18768。API 和串行 worker 已安装为本机登录时启动的计划任务，名称分别以 `aer-study-serve` 和 `aer-study-worker` 结尾。设置当前终端的版本名后，同一客户端可查询获准周期、提交和验签。例如查看低波动规则的连续账户计划：
+
+```powershell
+$env:QR_BACKTEST_RELEASE_NAME = 'aer-reconstruction-02'
+./ops/backtest_service/client.ps1 plans --item AER232-04 --cohort continuous
+```
+
+按返回的 `trial_id` 和 `definition_sha256` 使用上面的 `submit` 或 `verify` 命令。已有运行 ID 可从[两项 ETF 的回执索引](<//FNOS/backtesting_archive/quant_research/tests/historical-aer-reconstruction-20261128/settlement.json>)查询。移除当前终端的 `Env:QR_BACKTEST_RELEASE_NAME` 即恢复默认版本。
 
 ## 将复测设为当前历史结果
 

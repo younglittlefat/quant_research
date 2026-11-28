@@ -11,14 +11,20 @@ $hash = (Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash.ToLowerInvari
 $hidden = Join-Path (Split-Path $Python) 'pythonw.exe'
 $starter = Join-Path $PSScriptRoot '../../tools/start_hidden_task.ps1'
 $actions = @('serve','worker')
+$settings = Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $releaseDir 'installation.json') | ConvertFrom-Json
+$taskPrefix = 'QuantResearch-BacktestEngineering'
+if ($settings.store_prefix -ne 'qr_bt_eng_') {
+    if ($settings.store_prefix -notmatch '^qr_bt_eng_([a-z0-9_]+)_$') { throw 'Invalid engineering queue name' }
+    $taskPrefix += '-' + $Matches[1].Replace('_', '-')
+}
 foreach ($action in $actions) {
-    $name = "QuantResearch-BacktestEngineering-$action"
+    $name = "$taskPrefix-$action"
     if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
         throw "Task already registered. Drain the existing engineering service before upgrading: $name"
     }
 }
 foreach ($action in $actions) {
-    $name = "QuantResearch-BacktestEngineering-$action"
+    $name = "$taskPrefix-$action"
     $control = New-Item -ItemType Directory -Path (Join-Path $releaseDir "$action-logs")
     & $starter -TaskName $name -Executable $Python -Pythonw $hidden -WorkingDirectory $releaseDir -ControlRoot $control.FullName -RunnerPath $runner -RunnerSha256 $hash -Description "Quant Research engineering backtest $action" -ArgumentList @('-s','-B',$hostScript,$releaseDir,$action)
     if ($AtLogon) {

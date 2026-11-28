@@ -78,14 +78,17 @@ def _main():
     operation, = sys.argv[1:]
     packet = parse_json(sys.stdin.buffer.read())
     with redirect_stdout(sys.stderr):
-        if operation in ('historical-replay', 'historical-verify'):
-            from .historical_replay import replay_historical, verify_historical
+        if operation in ('historical-replay', 'historical-verify', 'aer-replay', 'aer-verify'):
+            if operation.startswith('aer-'):
+                from .aer_reconstruction import replay, verify
+            else:
+                from .historical_replay import replay_historical as replay, verify_historical as verify
             from quant_research.adapters.placement import apply as place
             from quant_research.adapters.storage import json_value
             placement = place()
             args = packet['execution'], Path(packet['output'])
             with isolated_profile(args[1]):
-                result = replay_historical(*args) if operation == 'historical-replay' else verify_historical(*args, packet['receipt'])
+                result = replay(*args) if operation.endswith('-replay') else verify(*args, packet['receipt'])
             result = json_value({**result, 'process_placement': placement})
         elif operation == 'native-signal':
             from .listed_cash_runner import generate_native_signal

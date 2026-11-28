@@ -3,6 +3,7 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import secrets
 from shutil import copy2
 import subprocess
@@ -21,7 +22,10 @@ def main():
     parser.add_argument("--state-root", type=Path, required=True)
     parser.add_argument("--archive-root", type=Path, required=True)
     parser.add_argument("--port", type=int, default=18766)
+    parser.add_argument("--store-prefix", default="qr_bt_eng_", help="Isolated engineering queue and archive catalog")
     args = parser.parse_args()
+    if not re.fullmatch(r"qr_bt_eng_(?:[a-z0-9_]{1,22}_)?", args.store_prefix):
+        parser.error("use an engineering table prefix beginning with qr_bt_eng_")
     state = args.state_root.resolve(strict=True)
     archive = args.archive_root.resolve(strict=True)
     if not str(archive).startswith("\\\\") or not any(p.lower() == "tests" for p in archive.parts):
@@ -55,7 +59,7 @@ def main():
     public = key.public_key().public_bytes_raw().hex()
     plans = install / "plans"
     plans.mkdir()
-    prefix = "qr_bt_eng_"
+    prefix = args.store_prefix
     save(install / "config.json", {"schema":"qr-backtest-service-v1", "environment":"engineering",
         "store_prefix":prefix, "plans":[], "plan_dir":str(plans),
         "tokens":{"research":sha256(token.read_text("ascii").strip().encode("ascii")).hexdigest()}})

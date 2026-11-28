@@ -184,6 +184,11 @@ def main():
                          help="Reuse accounts already sealed and signed by this installed build and environment")
     history.add_argument("--retiring-results", type=Path, help="Operator-verified historical original-result source mapping")
     history.add_argument("--retiring-results-sha256", help="Expected digest of that operator source mapping")
+    aer = subs.add_parser("aer-reconstruction", help="Bind source formations to the original registered ETF markets")
+    aer.add_argument("--market-release", required=True, type=Path)
+    aer.add_argument("--formation-run", required=True, type=Path)
+    aer.add_argument("--formation-sha256", required=True)
+    aer.add_argument("--task-id", required=True)
     fixtures = subs.add_parser("native")
     fixtures.add_argument("--drafts", type=Path, required=True)
     fixtures.add_argument("--trial-id", required=True)
@@ -291,6 +296,38 @@ def main():
                 Path(cached["root"]).mkdir(parents=True, exist_ok=True)
                 execution["verified_reuse"] = cached
             results.append(register(ident, execution, matrix, "historical"))
+    elif args.action == "aer-reconstruction":
+        from quant_research_backtest_service.aer_reconstruction import DEFINITIONS, SCENARIOS, load_inputs, pinned
+        raw = args.formation_run.read_bytes()
+        if sha256(raw).hexdigest() != args.formation_sha256:
+            raise ValueError("ETF formation batch digest differs")
+        templates = {}
+        for path in (args.market_release / "plans").glob("*.json"):
+            template = parse_json(path.read_bytes())
+            if (template["runner"] == "historical" and template["lane"] == "adaptive_etf_rotation"
+                    and template["definition_sha256"] in DEFINITIONS.values()
+                    and template["task_id"] == "research-period-aer-20261006"):
+                key = template["definition_sha256"], template["execution"]["cohort"]
+                if key in templates:
+                    raise ValueError("Ambiguous historical ETF market template")
+                templates[key] = path
+        run = parse_json(raw)
+        if run["schema"] != "aer_historical_reconstruction_run_v1":
+            raise ValueError("Unexpected ETF formation contract")
+        for ref in run["cells"]:
+            formation = parse_json(pinned(ref).read_bytes())
+            item, cohort = formation["item"], formation["cohort"]
+            ident = DEFINITIONS[item]
+            original = (ident, cohort) in templates
+            template = templates[ident if original else DEFINITIONS["AER235-02-R2"], cohort]
+            market = archive_bytes(template.read_bytes())
+            execution = dict(schema="aer_reconstruction_v1", item=item, cohort=cohort, original_comparison=original,
+                             formation_ref=ref, market_plan_ref={**market, "path": str(store.resolve(market["sha256"]))})
+            load_inputs(execution)
+            matrix = [dict(role=role, cohort=cohort, scenario=scenario) for role in formation["roles"] for scenario in SCENARIOS]
+            results.append(register(dict(trial_id=f"{args.task_id}:{item}:{cohort}", task_id=args.task_id,
+                                         lane="adaptive_etf_rotation", definition_sha256=ident,
+                                         plan_revision=canonical_hash(execution)), execution, matrix, "aer_reconstruction"))
     elif args.action == "native-variant":
         if settings["environment"] != "engineering":
             raise ValueError("Signal variants use the engineering installation")

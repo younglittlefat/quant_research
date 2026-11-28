@@ -1,7 +1,14 @@
 param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Arguments)
 $ErrorActionPreference = 'Stop'
 $serviceRoot = Join-Path $env:LOCALAPPDATA 'QuantResearch/BacktestEngineering'
-$release = (Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $serviceRoot 'active-release.txt')).Trim()
+if ($env:QR_BACKTEST_RELEASE_NAME) {
+    if ($env:QR_BACKTEST_RELEASE_NAME -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]*$') {
+        throw 'QR_BACKTEST_RELEASE_NAME requires an installed release name.'
+    }
+    $release = Join-Path $serviceRoot "releases/$env:QR_BACKTEST_RELEASE_NAME"
+} else {
+    $release = (Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $serviceRoot 'active-release.txt')).Trim()
+}
 $settings = Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $release 'installation.json') | ConvertFrom-Json
 $env:QR_BACKTEST_URL = "http://127.0.0.1:$($settings.port)"
 $env:QR_BACKTEST_TOKEN_FILE = Join-Path $serviceRoot 'private/client.token'

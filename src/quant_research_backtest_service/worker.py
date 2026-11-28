@@ -45,7 +45,7 @@ def runtime_build_sha256():
                            'machine': platform.machine()})
 
 
-def _historical_runner(_, _build):
+def _historical_runner(_, _build, *, family='historical'):
     from .child import call
 
     def isolated(operation, execution, output, receipt=None):
@@ -54,8 +54,8 @@ def _historical_runner(_, _build):
         return call(operation, {'execution': pinned, 'output': str(output), 'receipt': receipt},
                     output / (operation + '.log'), config=process)
 
-    return (lambda execution, output: isolated('historical-replay', execution, output),
-            lambda execution, output, receipt: isolated('historical-verify', execution, output, receipt))
+    return (lambda execution, output: isolated(f'{family}-replay', execution, output),
+            lambda execution, output, receipt: isolated(f'{family}-verify', execution, output, receipt))
 
 
 def _listed_cash_runner(archive, build, *, native=False):
@@ -65,6 +65,7 @@ def _listed_cash_runner(archive, build, *, native=False):
 
 
 RUNNERS = {'historical': _historical_runner, 'listed_cash': _listed_cash_runner,
+           'aer_reconstruction': lambda archive, build: _historical_runner(archive, build, family='aer'),
            'listed_cash_native': lambda archive, build: _listed_cash_runner(archive, build, native=True)}
 
 
