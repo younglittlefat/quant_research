@@ -3,7 +3,25 @@ $ErrorActionPreference = 'Stop'
 $base = Join-Path $env:LOCALAPPDATA 'QuantResearch/BacktestEngineering'
 $pointer = Join-Path $base 'active-release.txt'
 $new = (Resolve-Path -LiteralPath $Release).Path
+$configuration = Get-Content -LiteralPath (Join-Path $new 'installation.json') -Raw | ConvertFrom-Json
+$taskPrefix = 'QuantResearch-BacktestEngineering'
+if ($configuration.store_prefix -ne 'qr_bt_eng_') {
+    if ($configuration.store_prefix -notmatch '^qr_bt_eng_([a-z0-9_]+)_$') { throw 'Invalid engineering queue name' }
+    $instance = $Matches[1].Replace('_', '-')
+    $taskPrefix += "-$instance"
+    $pointer = Join-Path $base "active-release-$instance.txt"
+}
 $old = if (Test-Path -LiteralPath $pointer) { (Get-Content -LiteralPath $pointer -Raw).Trim() }
+if (!$old -and $configuration.store_prefix -ne 'qr_bt_eng_') {
+    $running = Get-ScheduledTask -TaskName "$taskPrefix-serve" -ErrorAction SilentlyContinue
+    if ($running) { $old = (Resolve-Path -LiteralPath $running.Actions.WorkingDirectory).Path }
+}
+if ($old) {
+    $previous = Get-Content -LiteralPath (Join-Path $old 'installation.json') -Raw | ConvertFrom-Json
+    if ($previous.store_prefix -ne $configuration.store_prefix) {
+        throw 'The old and new releases must serve the same queue'
+    }
+}
 if ($new -eq $old) { throw 'This engineering release is already active' }
 $python = 'D:/miniconda3/envs/backtesting/python.exe'
 function Confirm-ServiceOnline([string]$Directory) {
@@ -15,7 +33,7 @@ function Confirm-ServiceOnline([string]$Directory) {
             # An unauthenticated request must reach the new listener and be rejected.
             $response = Invoke-WebRequest -Uri $url -SkipHttpErrorCheck -TimeoutSec 2
             $hostTasks = @('serve','worker') | ForEach-Object {
-                $task = Get-ScheduledTask -TaskName "QuantResearch-BacktestEngineering-$_"
+                $task = Get-ScheduledTask -TaskName "$taskPrefix-$_"
                 $task.State -eq 'Running' -and $task.Actions.Arguments.Contains($Directory)
             }
             if ($response.StatusCode -eq 401 -and $hostTasks -notcontains $false) { return }
@@ -29,11 +47,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Unable to verify/initialize new engineering re
 $oldDefinitions = @{}
 if ($old) {
     foreach($kind in @('serve','worker')) {
-        $task = Get-ScheduledTask -TaskName "QuantResearch-BacktestEngineering-$kind"
+        $task = Get-ScheduledTask -TaskName "$taskPrefix-$kind"
         if (-not $task.Actions.Arguments.Contains($old)) { throw 'The registered task does not belong to the active engineering release' }
         $oldDefinitions[$kind] = Export-ScheduledTask -TaskName $task.TaskName
     }
-    $apiName = 'QuantResearch-BacktestEngineering-serve'
+    $apiName = "$taskPrefix-serve"
     Stop-ScheduledTask -TaskName $apiName
     try {
         $env:PYTHONPATH = Join-Path $old 'src'
@@ -56,9 +74,9 @@ while True:
         Start-ScheduledTask -TaskName $apiName
         throw
     }
-    Stop-ScheduledTask -TaskName 'QuantResearch-BacktestEngineering-worker'
+    Stop-ScheduledTask -TaskName "$taskPrefix-worker"
     foreach($kind in @('serve','worker')) {
-        Unregister-ScheduledTask -TaskName "QuantResearch-BacktestEngineering-$kind" -Confirm:$false
+        Unregister-ScheduledTask -TaskName "$taskPrefix-$kind" -Confirm:$false
     }
 }
 try {
@@ -70,7 +88,7 @@ try {
 } catch {
     $failure = $_
     foreach ($kind in @('serve','worker')) {
-        $name = "QuantResearch-BacktestEngineering-$kind"
+        $name = "$taskPrefix-$kind"
         $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
         if ($task -and $task.Actions.Arguments.Contains($new)) {
             Stop-ScheduledTask -TaskName $name

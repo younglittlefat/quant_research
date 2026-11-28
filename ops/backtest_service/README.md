@@ -77,10 +77,10 @@ $approved = @(& $python -s -B ./ops/backtest_service/admit.py $release native-va
 
 ## 查询与复测两项历史 ETF 轮动
 
-两项历史 ETF 轮动使用本机工程版本 `aer-reconstruction-02`，端口 18768。API 和串行 worker 已安装为本机登录时启动的计划任务，名称分别以 `aer-study-serve` 和 `aer-study-worker` 结尾。设置当前终端的版本名后，同一客户端可查询获准周期、提交和验签。例如查看低波动规则的连续账户计划：
+两项历史 ETF 轮动使用本机工程版本 `aer-reconstruction-03`，端口 18768。该版本可以直接读取归档中匹配的旧账，版本 02 的签名结果仍按原登记计划验签。API 和串行 worker 已安装为本机登录时启动的计划任务，名称分别以 `aer-study-serve` 和 `aer-study-worker` 结尾。设置当前终端的版本名后，同一客户端可查询获准周期、提交和验签。例如查看低波动规则的连续账户计划：
 
 ```powershell
-$env:QR_BACKTEST_RELEASE_NAME = 'aer-reconstruction-02'
+$env:QR_BACKTEST_RELEASE_NAME = 'aer-reconstruction-03'
 ./ops/backtest_service/client.ps1 plans --item AER232-04 --cohort continuous
 ```
 
