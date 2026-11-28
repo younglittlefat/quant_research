@@ -109,14 +109,36 @@ class _SignalTargets:
     reference: pd.Series
     broad: pd.Series
 
+
+@dataclass(frozen=True, eq=False)
+class _PreparedSignals:
+    through_date: pd.Timestamp
+    source_frames: tuple[pd.DataFrame, ...]
+    features: pd.DataFrame
+    feature_dates: pd.DatetimeIndex
+    targets: _SignalTargets
+    external_dates: pd.DatetimeIndex
+
+    def feature_prefix(self, through: pd.Timestamp) -> pd.DataFrame:
+        return self.features.iloc[:self.feature_dates.searchsorted(through, side="right")]
+
+    def target_prefix(self, through: pd.Timestamp) -> _SignalTargets:
+        return _SignalTargets(
+            self.targets.external.iloc[:self.external_dates.searchsorted(through, side="right")],
+            self.targets.reference.loc[:through],
+            self.targets.broad.loc[:through],
+        )
+
+
 @dataclass
 class _StreamCalculations:
-    """Run-local results keyed by exact inputs from physically cropped prefixes."""
+    """Run-local causal signals and fits keyed by exact ordered training inputs."""
 
     models: dict[int, tuple[bytes, c.FittedRidge]] = field(default_factory=dict)
     # The ordered window is the full input, including actual shadow turnover costs.
     volatility: Callable[[tuple[float, ...]], float] = field(
         default_factory=lambda: lru_cache(maxsize=8192)(c.annualized_sample_volatility))
+    prepared_signals: _PreparedSignals | None = None
 
 
 def _build_signal_targets(prices, shibor, hsgt, yields, lpr, signal_features) -> _SignalTargets:
@@ -131,6 +153,41 @@ def _build_signal_targets(prices, shibor, hsgt, yields, lpr, signal_features) ->
     broad = c.build_tail_signal_targets(baseline_signal_targets=baseline, macro_features=macro,
                                         score_panel=score_panel, tail_panel=tail_panel, spec=selector)
     return _SignalTargets(external, reference, broad)
+
+
+def _source_prefixes(requested, daily, macros, *, c889_prelisting):
+    missing = set(REQUIRED_CODES) - set(daily)
+    if missing:
+        raise ValueError(f"AER required daily frames missing: {sorted(missing)}")
+    prices = {code: _prefix(daily[code], requested, code, c889_prelisting=c889_prelisting)
+              for code in REQUIRED_CODES}
+    macro_names = ("market_shibor", "market_moneyflow_hsgt", "market_yield_curve_cb", "market_lpr")
+    macro_prefixes = tuple(_prefix(frame, requested, name)
+                           for frame, name in zip(macros, macro_names, strict=True))
+    return prices, macro_prefixes
+
+
+def _prepare_c889_stream_calculations(
+    *, through_date: str, daily: dict[str, pd.DataFrame], shibor: pd.DataFrame,
+    hsgt: pd.DataFrame, yields: pd.DataFrame, lpr: pd.DataFrame,
+) -> _StreamCalculations:
+    """Prepare causal feature prefixes for one verified, immutable C889 source load.
+
+    The runtime verifies the policy and calendar before calling this helper.
+    Recovery can rebuild the preparation with the same inputs and batch end.
+    """
+    through = pd.Timestamp(through_date)
+    macros = (shibor, hsgt, yields, lpr)
+    prices, macro_prefixes = _source_prefixes(through, daily, macros, c889_prelisting=True)
+    features = c.build_features(prices[c.SIGNAL_INDEX])
+    # These targets depend only on trailing observations and forward-carried state.
+    # The synthetic opens, guard timeline and fitted model remain decision-local.
+    targets = _build_signal_targets(prices, *macro_prefixes, features)
+    prepared = _PreparedSignals(
+        through, (*(daily[code] for code in REQUIRED_CODES), *macros),
+        features, pd.DatetimeIndex(features.trade_date), targets, pd.DatetimeIndex(targets.external.trade_date),
+    )
+    return _StreamCalculations(prepared_signals=prepared)
 
 
 def _predict(frame: pd.DataFrame, spec: c.WalkForwardModelSpec, models=None):
@@ -201,17 +258,21 @@ def _compute_decision(as_of_date: str, *, daily: dict[str, pd.DataFrame],
                       c889_prelisting: bool,
                       calculations: _StreamCalculations | None = None) -> dict[str, Any]:
     requested = pd.Timestamp(as_of_date)
-    missing = set(REQUIRED_CODES) - set(daily)
-    if missing:
-        raise ValueError(f"AER required daily frames missing: {sorted(missing)}")
-    prices = {code: _prefix(daily[code], requested, code,
-                            c889_prelisting=c889_prelisting) for code in REQUIRED_CODES}
-    macro_prefixes = (_prefix(shibor, requested, "market_shibor"),
-                      _prefix(hsgt, requested, "market_moneyflow_hsgt"),
-                      _prefix(yields, requested, "market_yield_curve_cb"),
-                      _prefix(lpr, requested, "market_lpr"))
+    macros = (shibor, hsgt, yields, lpr)
+    prices, macro_prefixes = _source_prefixes(requested, daily, macros, c889_prelisting=c889_prelisting)
+    signal_prices = prices[c.SIGNAL_INDEX]
+    prepared = calculations.prepared_signals if c889_prelisting and calculations is not None else None
+    if prepared is None:
+        signal_features = c.build_features(signal_prices)
+    else:
+        if requested > prepared.through_date:
+            raise ValueError("AER decision cutoff exceeds C889 stream preparation")
+        supplied_frames = (*(daily[code] for code in REQUIRED_CODES), *macros)
+        if any(actual is not expected for actual, expected in zip(
+                supplied_frames, prepared.source_frames, strict=True)):
+            raise ValueError("AER C889 stream preparation belongs to different source frames")
+        signal_features = prepared.feature_prefix(signal_prices.trade_date.max())
 
-    signal_features = c.build_features(prices[c.SIGNAL_INDEX])
     latest_index = pd.Timestamp(signal_features.trade_date.max())
     price_frames = {code: frame for code, frame in prices.items() if code != c.SIGNAL_INDEX}
     latest_price = min(pd.Timestamp(frame.trade_date.max()) for frame in price_frames.values()
@@ -219,9 +280,9 @@ def _compute_decision(as_of_date: str, *, daily: dict[str, pd.DataFrame],
     basis = min(latest_index, latest_price)
     execution = requested if requested > basis else basis + pd.Timedelta(days=1)
     execution_dates = pd.DatetimeIndex([execution, execution + pd.Timedelta(days=1)])
-    if calculations is not None and execution > latest_index:
-        # Every source passed to the feature functions is cropped to this day.
-        # Synthetic quotes beyond the final signal date are needed only by the guard.
+    use_synthetic_opens = calculations is not None and execution > latest_index
+    if use_synthetic_opens:
+        # Synthetic opens beyond the final signal date are needed only by the guard.
         price_maps = {code: _synthetic_opens(frame, latest_price, execution_dates)
                       for code, frame in price_frames.items() if not frame.empty}
     else:
@@ -230,7 +291,9 @@ def _compute_decision(as_of_date: str, *, daily: dict[str, pd.DataFrame],
                 prices[code] = _synthetic(frame, latest_price, execution)
         price_maps = {code: prices[code].set_index("trade_date")["exec_open"].sort_index()
                       for code in price_frames if not prices[code].empty}
-    targets = _build_signal_targets(prices, *macro_prefixes, signal_features)
+    # Overlapping synthetic quotes can change selector inputs on the final signal date.
+    targets = (prepared.target_prefix(latest_index) if prepared is not None and use_synthetic_opens else
+               _build_signal_targets(prices, *macro_prefixes, signal_features))
     base_dates = pd.DatetimeIndex(signal_features.trade_date).intersection(
         pd.DatetimeIndex(prices[c.SENSITIVITY_RISK_OFF_ETF].trade_date))
     trade_dates = base_dates.union(execution_dates)

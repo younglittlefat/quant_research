@@ -5,7 +5,7 @@ the pure decision module cannot read a database or the old backtesting project.
 """
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -231,9 +231,15 @@ def generate_c889_base_stream(source_ref, dates, destination, *, policy_ref,
                               calendar_ref, cohort, workspace=None, max_new_dates=None):
     """Only the approved C889 2020/continuous deployed Base representation."""
     require(cohort == "continuous", "AER C889 generation uses one reusable continuous stream")
-    return _generate_stream(source_ref, dates, destination, workspace=workspace,
-                            c889_policy_ref=policy_ref, calendar_ref=calendar_ref,
-                            cohort=cohort, max_new_dates=max_new_dates)
+    from quant_research.core.nas_paths import resolved_nas_unc
+    from quant_research.continuity.owner_lock import exclusive_owner
+    root = Path(destination)
+    owner = (exclusive_owner(root / "writer.lock", metadata={"purpose": "c889_base_stream"})
+             if resolved_nas_unc(root) is not None else nullcontext())
+    with owner:
+        return _generate_stream(source_ref, dates, root, workspace=workspace,
+                                c889_policy_ref=policy_ref, calendar_ref=calendar_ref,
+                                cohort=cohort, max_new_dates=max_new_dates)
 
 
 def _c889_policy(ref, cohort, workspace):
@@ -349,27 +355,40 @@ def _generate_stream(source_ref, dates, destination, *, workspace, c889_policy_r
         return {"decisions_ref": _ref(final), "batch_result_ref": _ref(batch)}
     completed = 0
     digest = hashlib.sha256()
+    if c889 and partial.is_file() and partial.stat().st_size == 0 and not receipt_path.exists():
+        write_json(receipt_path, {"identity": identity, "status": "partial", "committed_bytes": 0,
+                                  "completed_dates": 0, "partial_sha256": digest.hexdigest()})
     if partial.exists() or receipt_path.exists():
         require(partial.exists() and receipt_path.exists(), "AER partial stream pair incomplete")
         prior = json.loads(receipt_path.read_bytes())
-        with partial.open("rb") as existing:
-            for block in iter(lambda: existing.read(1024 * 1024), b""):
-                digest.update(block)
-        require(prior["identity"] == identity and prior["partial_sha256"] == digest.hexdigest(),
-                "AER partial stream identity or bytes changed")
+        require(prior["identity"] == identity, "AER partial stream identity or bytes changed")
+        with partial.open("r+b") as existing:
+            size = partial.stat().st_size
+            committed_bytes = prior.get("committed_bytes", size)
+            require(type(committed_bytes) is int and 0 <= committed_bytes <= size,
+                    "AER partial stream lost committed bytes")
+            require(c889 or committed_bytes == size, "AER partial stream identity or bytes changed")
+            prefix = existing.read(committed_bytes)
+            digest.update(prefix)
+            require(digest.hexdigest() == prior["partial_sha256"] and
+                    prefix.count(b"\n") == prior["completed_dates"],
+                    "AER partial stream identity or bytes changed")
+            if c889 and size > committed_bytes:
+                existing.truncate(committed_bytes)
         completed = _verify_rows(partial, sessions, c889=c889)
         require(completed == prior["completed_dates"] and completed <= len(sessions),
                 "AER partial stream count differs")
     else:
         partial.write_bytes(b"")
-        write_json(receipt_path, {"identity": identity, "status": "partial",
+        write_json(receipt_path, {"identity": identity, "status": "partial", "committed_bytes": 0,
                                   "completed_dates": 0, "partial_sha256": digest.hexdigest()})
     daily, macros, manifest = load_sources(source_ref, workspace=workspace)
     require(pd.Timestamp(sessions[-1]) <= pd.Timestamp(manifest["source_end"]),
             "AER stream cutoff exceeds retained sources")
     sources = {**{"daily_" + code: frame for code, frame in daily.items()}, **macros}
     compute = (signal._compute_c889_base_decision if c889 else signal.compute_decision)
-    extra = {"calculations": signal._StreamCalculations()} if c889 else {}
+    extra = {"calculations": signal._prepare_c889_stream_calculations(
+        through_date=sessions[-1], daily=daily, **macros)} if c889 else {}
     selected_days = sessions[completed:(completed + max_new_dates if max_new_dates else None)]
     cutoffs = pd.DatetimeIndex(selected_days)
     visible = {}
@@ -413,19 +432,18 @@ def _generate_stream(source_ref, dates, destination, *, workspace, c889_policy_r
                 if output is None:
                     output = resources.enter_context(partial.open("ab"))
                 output.write(line)
-                output.flush()
                 digest.update(line)
                 completed += 1
-                write_json(receipt_path, {"identity": identity, "status": "partial",
-                                          "completed_dates": completed,
-                                          "partial_sha256": digest.hexdigest()})
+                if not c889 or completed % 10 == 0 or offset == len(selected_days) - 1:
+                    output.flush()
+                    write_json(receipt_path, {"identity": identity, "status": "partial",
+                                              "completed_dates": completed, "committed_bytes": output.tell(),
+                                              "partial_sha256": digest.hexdigest()})
             except Exception as exc:
-                if partial.exists():
-                    write_json(receipt_path, {"identity": identity, "status": "failed",
-                                              "completed_dates": completed,
-                                              "partial_sha256": digest.hexdigest(),
-                                              "failed_date": day,
-                                              "error_type": type(exc).__name__, "error": str(exc)})
+                # The last published checkpoint alone owns the committed prefix.
+                prior = json.loads(receipt_path.read_bytes())
+                write_json(receipt_path, {**prior, "status": "failed", "failed_date": day,
+                                          "error_type": type(exc).__name__, "error": str(exc)})
                 raise
     require(file_hash(partial) == digest.hexdigest(), "AER partial stream bytes changed during generation")
     if completed < len(sessions):

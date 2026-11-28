@@ -1,5 +1,8 @@
 """Public signal batches over the existing research task and native runner."""
+from contextlib import nullcontext
 from copy import deepcopy
+from hashlib import sha256
+import json
 from pathlib import Path
 import sys
 import time
@@ -145,27 +148,70 @@ def assemble_batch_market(ledger, *, run_id, input_ref, output):
 
 
 
-@observe_machine_operation('base_stream')
-def prepare_base_stream(ledger, *, run_id, input_ref, destination=None):
-    """Prepare or verify the native AER Base through its original validated entry."""
+def _verify_existing_base(path, config, workspace):
+    import pandas as pd
+    from quant_research.continuity.contracts import environment_identity
     from . import aer_deployed
-    body = task(ledger, run_id)
-    require(body['status'] == 'active' and body['lane'] == 'adaptive_etf_rotation',
-            'native AER Base preparation needs its active task')
+
+    require(path.is_file() and not path.is_symlink(), 'Existing AER Base manifest is not a regular output')
+    ref = reference(path)
+    manifest = aer_deployed.load_base(ref, workspace=workspace)
+    require(all(manifest.get(field) == config.get(field) for field in
+                ('source_ref', 'calendar_ref', 'validation_ref', 'c889_policy_ref')),
+            'Existing AER Base source, calendar, policy or validation differs')
+    batch_path = aer_deployed._verified_ref(manifest['batch_result_ref'], workspace)
+    identity = read_json(batch_path)['identity']
+    days = [pd.Timestamp(day).strftime('%Y-%m-%d') for day in config['dates']]
+    require(days and days == sorted(set(days)) and
+            identity['dates_sha256'] == sha256(json.dumps(days, separators=(',', ':')).encode()).hexdigest() and
+            (identity['first_date'], identity['last_date'], identity['dates_count']) == (days[0], days[-1], len(days)),
+            'Existing AER Base dates differ')
+    require(identity['environment'] == environment_identity(), 'Existing AER Base environment differs')
+    return ref
+
+
+@observe_machine_operation('base_stream')
+def prepare_base_stream(ledger, *, input_ref, run_id=None, destination=None):
+    """Prepare or verify the native AER Base through its original validated entry."""
+    from quant_research.continuity.owner_lock import exclusive_owner
+    from quant_research.core.nas_paths import resolved_nas_unc
+    from . import aer_base_admissions, aer_deployed
+    if run_id is not None:
+        body = task(ledger, run_id)
+        require(body['status'] == 'active' and body['lane'] == 'adaptive_etf_rotation',
+                'native AER Base preparation needs its active task')
+    else:
+        require(getattr(ledger, 'central_lane', None) == 'adaptive_etf_rotation' and destination is None,
+                'task-free Base lookup needs AER and no output destination')
     config = read_json(verify_ref(input_ref, ledger.workspace))
     if 'native_base_ref' in config:
-        require(set(config) == {'native_base_ref'} and destination is None, 'use the frozen Base reference alone')
+        require(run_id is not None and set(config) == {'native_base_ref'} and destination is None,
+                'use the frozen Base reference alone within its active task')
         ref = config['native_base_ref']
         aer_deployed.load_base(ref, workspace=ledger.workspace)
         return {'native_base_ref': ref, 'stream_mode': 'validated_reuse'}
-    require(destination and {'source_ref', 'dates', 'calendar_ref', 'validation_ref'} <= set(config)
+    require({'source_ref', 'dates', 'calendar_ref', 'validation_ref'} <= set(config)
             <= {'source_ref', 'dates', 'calendar_ref', 'validation_ref', 'c889_policy_ref'},
-            'supply the native Base generation inputs and destination')
-    _research_paths(ledger, body, [destination])
-    stream = Path(destination)/'stream'
-    mode = ('verify_existing_stream' if (stream/'decisions.jsonl').is_file() else
-            'resume' if (stream/'stream.partial.json').is_file() else 'cold')
-    ref = aer_deployed.freeze_base(**config, destination=destination, workspace=ledger.workspace)
+            'supply the native Base generation inputs')
+    admitted = aer_base_admissions.find(config, store=getattr(ledger, 'store', None), workspace=ledger.workspace)
+    if admitted is not None:
+        return admitted
+    require(run_id is not None and destination, 'No approved C889 Base match; generation needs its active task and destination')
+    nas_root = resolved_nas_unc(destination)
+    root = nas_root or Path(destination)
+    _research_paths(ledger, body, [root])
+    owner = (exclusive_owner(root/'base-writer.lock', metadata={'purpose': 'aer_base_manifest', 'run_id': run_id})
+             if nas_root is not None else nullcontext())
+    manifest_path = root/'base-manifest.json'
+    stream = root/'stream'
+    with owner:
+        if manifest_path.exists() or manifest_path.is_symlink():
+            mode = 'verify_existing_base'
+            ref = _verify_existing_base(manifest_path, config, ledger.workspace)
+        else:
+            mode = ('verify_existing_stream' if (stream/'decisions.jsonl').is_file() else
+                    'resume' if (stream/'stream.partial.json').is_file() else 'cold')
+            ref = aer_deployed.freeze_base(**config, destination=root, workspace=ledger.workspace)
     return {'native_base_ref': ref, 'stream_mode': mode, 'dates_count': len(config['dates'])}
 
 

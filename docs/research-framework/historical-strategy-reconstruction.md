@@ -34,6 +34,21 @@
 
 **接入顺序。** 在现有批入口先查中央已验基准，源表版本、规则、日历、窗口、初始状态、源码和计算环境均匹配才复用。未命中时按日重算，共享只依赖当日及以前数据的特征；合成报价影响选券时沿用原算法（本次 124 天）。新策略仍形成自己的信号，账户交由独立服务回放、核验和签发。原整轮 44 分 51 秒的十分之一是 4 分 29 秒，仅原 16 格资金作业就用了 5 分 57 秒。整轮十倍仍需单独验收。[实验记录与复跑方法](<//FNOS/backtesting_archive/quant_research/tests/etf-reuse-exploration-20261128/README.md>) · [全期首算与产物读回](<//FNOS/backtesting_archive/quant_research/tests/etf-reuse-exploration-20261128/kernel/full/full.json>)
 
+### 后续研究如何领取 C889 基准
+
+2026-11-29，C889 基准已接入普通研究命令 `research batch-base-stream`。按候选合同选择数据版本。历史 ETF 重构用[截至 9 月 30 日的原始输入](../../ops/aer_base/through-2026-09-30.json)，AER255 研究用[截至 11 月 17 日的输入](../../ops/aer_base/through-2026-11-17.json)。两份请求都指定冻结版本；增加日期或更换数据后需按新请求计算。
+
+在主仓根目录、原 AER 研究环境中运行下面的命令。示例领取 11 月版；将返回的 `native_base_ref` 放入候选声明各周期的同名字段。活跃研究沿用自己的 `run_id` 和工作目录，相同请求会自动命中；资金仍按各周期的初始现金、持仓和费用独立计算。
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path src).Path
+$env:PYTHONHASHSEED = '20261020'
+$env:OMP_NUM_THREADS = $env:OPENBLAS_NUM_THREADS = $env:MKL_NUM_THREADS = $env:NUMEXPR_NUM_THREADS = '1'
+& D:/miniconda3/envs/backtesting/python.exe -B -m quant_research.cli research batch-base-stream --lane adaptive_etf_rotation --input ops/aer_base/through-2026-11-17.json
+```
+
+**验收口径。** 两版均从源表计算，通过前 209 日的原合同核验再续算全期。9 月版逐日匹配 1,636 天的原决策与 40,900 项来源截止，断点之后多出的半行也已在恢复时正确丢弃。11 月版的 1,665 日决策文件与研究中使用的旧文件逐字节相同。从开始核验到基准清单冻结并读回，两版分别用了 **185.67 秒、190.00 秒**。实际 CLI 领取四次，含进程启动、归档校验和返回，共 **2.36–3.14 秒/次**，NAS 为自然缓存。本次改动在资金回放前生效。[CLI 回执](<//FNOS/backtesting_archive/quant_research/tests/etf-base-adoption-20261129/final/agent-cli-readbacks.json>) · [首算验收](<//FNOS/backtesting_archive/quant_research/tests/etf-base-adoption-20261129/final>) · [候选八周期消费验收](<//FNOS/backtesting_archive/quant_research/tests/etf-base-adoption-20261129/aer255-consumer-acceptance>)
+
 ## 盘点结果：先做哪几个
 
 **范围。** 按 10 月 13 日冻结的原生名单，用每个定义的唯一编号核对 480 行。这个编号能区分同名的不同公式，也能认出换过名字的同一公式。每行的名称、公式标识、经济主题、建议去向、理由、已对齐的服务周期及原文位置见[可筛选的逐项清单（CSV）](historical-strategy-inventory.csv)。同一主题可以有多种机制，只有能实际充当同一解释或控制时才归并使用。[原始冻结名单](<//FNOS/backtesting_archive/quant_research/objects/sha256/c1/aa/c1aa9a14a2473db6e922574f23440bc6ea0c160a9b70d0d22676de96947d3771>)

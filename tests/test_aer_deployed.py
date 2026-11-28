@@ -115,6 +115,56 @@ def test_c889_requires_selected_quotes_in_original_error_order():
         aer_deployed.c.prepare_guard_timeline(days, reference, broad, prices, require_selected_quotes=True)
 
 
+def test_c889_prepared_targets_preserve_physically_truncated_decisions():
+    daily, macro = _inputs()
+    cutoff, through = "2022-07-01", "2022-07-05"
+    prefix_daily = {code: frame.loc[frame.trade_date <= cutoff] for code, frame in daily.items()}
+    prefix_macro = {name: frame.loc[frame.trade_date <= cutoff] for name, frame in macro.items()}
+    expected = aer_deployed._compute_c889_base_decision(cutoff, daily=prefix_daily, **prefix_macro)
+
+    for frame in [*daily.values(), *macro.values()]:
+        frame.loc[frame.trade_date > cutoff, frame.columns != "trade_date"] = -999.0
+    prepared = aer_deployed._prepare_c889_stream_calculations(through_date=through, daily=daily, **macro)
+    assert aer_deployed._compute_c889_base_decision(cutoff, daily=daily, **macro, calculations=prepared) == expected
+
+    with pytest.raises(ValueError, match="different source frames"):
+        aer_deployed._compute_c889_base_decision(cutoff, daily=prefix_daily, **macro, calculations=prepared)
+    with pytest.raises(ValueError, match="exceeds C889 stream preparation"):
+        aer_deployed._compute_c889_base_decision("2022-07-06", daily=daily, **macro, calculations=prepared)
+
+
+def test_c889_prepared_resume_preserves_synthetic_overlap(monkeypatch):
+    daily, macro = _inputs()
+    before, lagged, through = "2022-01-03", "2022-01-04", "2022-01-05"
+    frame = daily["159915.SZ"]
+    daily["159915.SZ"] = frame.loc[frame.trade_date != lagged]
+    expected = {
+        day: aer_deployed._compute_c889_base_decision(day, daily=daily, **macro)
+        for day in (before, lagged, through)
+    }
+    stream = aer_deployed._prepare_c889_stream_calculations(through_date=through, daily=daily, **macro)
+    for day in (before, lagged, through):
+        assert aer_deployed._compute_c889_base_decision(day, daily=daily, **macro, calculations=stream) == expected[day]
+
+    resumed_daily = {code: frame.copy() for code, frame in daily.items()}
+    resumed_macro = {key: frame.copy() for key, frame in macro.items()}
+    resumed = aer_deployed._prepare_c889_stream_calculations(
+        through_date=through, daily=resumed_daily, **resumed_macro)
+    calls = []
+    build_targets = aer_deployed._build_signal_targets
+
+    def observe_targets(prices, *args):
+        dates = prices["159915.SZ"].trade_date.iloc[-2:]
+        calls.append(dates.dt.strftime("%Y-%m-%d").tolist())
+        return build_targets(prices, *args)
+
+    monkeypatch.setattr(aer_deployed, "_build_signal_targets", observe_targets)
+    for day in (lagged, through):
+        assert aer_deployed._compute_c889_base_decision(
+            day, daily=resumed_daily, **resumed_macro, calculations=resumed) == expected[day]
+    assert calls == [[lagged, through]]
+
+
 def test_partial_stream_binds_pure_code_and_recovers_rename(tmp_path, monkeypatch):
     days = ["2026-11-11", "2026-11-12"]
     frame = pd.DataFrame({"trade_date": pd.to_datetime(days[:1])})
@@ -241,6 +291,7 @@ def test_c889_only_represents_the_nine_original_no_instruction_days(tmp_path, mo
             "decision_trade_date": day, "model_score": 0.1}}
 
     monkeypatch.setattr(aer_deployed, "_compute_c889_base_decision", missing_prediction)
+    monkeypatch.setattr(aer_deployed, "_prepare_c889_stream_calculations", lambda **_inputs: None)
     source_ref = {"path": "fixture", "sha256": "f" * 64}
     partial = runtime.generate_c889_base_stream(source_ref, all_days, tmp_path / "stream",
         policy_ref=policy_ref, calendar_ref=calendar_ref, cohort="continuous", max_new_dates=9)
@@ -253,6 +304,14 @@ def test_c889_only_represents_the_nine_original_no_instruction_days(tmp_path, mo
     assert all(next(call for call in row["input_max_dates"]
                     if call["source"] == "daily_588000.SH") ==
                {"source": "daily_588000.SH", "rows": 0, "max_date": None} for row in rows)
+    stream = tmp_path / "stream" / "decisions.partial.jsonl"
+    committed = stream.read_bytes()
+    stream.write_bytes(b"!" + committed[1:] + b'{"as_of')
+    with pytest.raises(ValueError, match="identity or bytes changed"):
+        runtime.generate_c889_base_stream(source_ref, all_days, stream.parent,
+            policy_ref=policy_ref, calendar_ref=calendar_ref, cohort="continuous")
+    # A killed writer can leave bytes beyond the last published checkpoint.
+    stream.write_bytes(committed + b'{"as_of')
     refs = runtime.generate_c889_base_stream(source_ref, all_days, tmp_path / "stream",
         policy_ref=policy_ref, calendar_ref=calendar_ref, cohort="continuous", max_new_dates=1)
     assert refs["batch_result_ref"]["sha256"] == runtime.file_hash(

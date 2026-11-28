@@ -134,6 +134,21 @@ R01—R05见[工作流整改](research-framework/workflow-remediation-20261106.m
 
 2026-11-19 已在公开入口接入工作量预期、前两候选复用提示和下轮热点回读。历史墙钟补录、操作方法及验收见[墙钟归因与持续诊断](../reports/research-clock-20261119/README.md)。
 
+### AER 领取已核准的 C889 真实 Base
+
+在现有 `research batch-base-stream` 提交冻结的来源、官方日历、C889 政策、验证回执和日期列表。内层请求的字段为 `source_ref`、`calendar_ref`、`c889_policy_ref`、`validation_ref`、`dates`。每份文件引用包含路径和文件 SHA-256。命中准入表后，普通研究方可以直接领取同一份已验证的 Base，并将返回的 `native_base_ref` 交给后续 `signal_role_batch_v1` 的 cohort 声明。生成候选信号和资金账户仍走该批次的原入口。
+
+```powershell
+$env:PYTHONPATH = Join-Path (Get-Location) 'src'
+$python = 'D:/miniconda3/envs/backtesting/python.exe'
+& $python -B -m quant_research_signal_runtime.batch_inputs input --action batch-base-stream --output $lookupInput "input_ref=@$baseRequest"
+& $python -B -m quant_research.cli research batch-base-stream --lane adaptive_etf_rotation --input $lookupInput
+```
+
+命中时返回 `stream_mode=admitted_c889_reuse`、请求摘要、实际日期数和中央归档引用。匹配范围包括代码、来源、日期、50000 元空仓规则和计算环境。请按准入回执在启动 Python 前设置原 hash seed 和数值库线程环境。领取会验证完整 Base、25 份源表及其扩展来源、日期和验证回执。若准入对象损坏，命令报错。请求未命中时，在外层输入加入现有活动任务的 `run_id` 及其 NAS 任务根内的 `destination`，走原冷算或恢复路径。原显式 `native_base_ref` 输入仍可在活动任务内使用。
+
+维护者先验证完整输出与对照并登记所有归档成员，再将请求摘要及已核准 manifest 的文件 SHA-256、字节数登记到源码准入表。请求摘要由 `aer_base_admissions.request_sha256` 按核准运行的代码及实际环境生成。[准入表与验证入口](../src/quant_research_signal_runtime/aer_base_admissions.py)
+
 2026-11-07起适用于执行层、账户内核、批量回测及其计时；问题、调研流程、测量、实施清单与进度见[执行性能记录](research-framework/execution-performance-20261107.md)。
 
 2026-11-13 范围更新：用户同意8 GiB以内的内存使用。三lane公开 `signal_role_batch_v1` 新声明可冻结最多8 GiB，仍按声明值限制进程树并向 worker 传递预算；旧冻结批次及下述历史性能实验继续保留原4 GiB判据，其他账户入口默认值不改。首次新输入串行，不因预算增加自动扩并发，也不重跑旧成功账户来改写资源失败。实施与最新来源准备见[输入准备记录](../reports/three-lane-input-readiness-20261113/README.md)。
