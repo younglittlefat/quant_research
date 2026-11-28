@@ -1,0 +1,23 @@
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Arguments)
+$ErrorActionPreference = 'Stop'
+$serviceRoot = Join-Path $env:LOCALAPPDATA 'QuantResearch/BacktestEngineering'
+$release = (Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $serviceRoot 'active-release.txt')).Trim()
+$settings = Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $release 'installation.json') | ConvertFrom-Json
+$env:QR_BACKTEST_URL = "http://127.0.0.1:$($settings.port)"
+$env:QR_BACKTEST_TOKEN_FILE = Join-Path $serviceRoot 'private/client.token'
+$env:PYTHONPATH = Join-Path $release 'src'
+$env:PYTHONUTF8 = '1'
+$python = 'D:/miniconda3/envs/backtesting/python.exe'
+if ($Arguments.Count -ge 1 -and $Arguments[0] -eq 'plans') {
+    $filters = @($Arguments | Select-Object -Skip 1)
+    & $python -s -B (Join-Path $PSScriptRoot 'plans.py') $release @filters
+    exit $LASTEXITCODE
+} elseif ($Arguments.Count -eq 4 -and $Arguments[0] -eq 'verify') {
+    & $python -B (Join-Path $PSScriptRoot 'verify.py') $release $Arguments[1] $Arguments[2] $Arguments[3]
+    exit $LASTEXITCODE
+} elseif ($Arguments.Count -gt 0 -and $Arguments[0] -in @('submit','status','result')) {
+    & $python -s -B -m quant_research.cli backtest @Arguments
+    exit $LASTEXITCODE
+} else {
+    throw 'Use plans, submit --trial-id ID --definition-sha256 SHA --idempotency-key KEY, status RUN, result RUN, or verify RUN TRIAL DEFINITION_SHA.'
+}

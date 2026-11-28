@@ -12,7 +12,12 @@
 | 计时、提速或批量回测 | 总需求§8 |
 | 一轮或持续lane研究 | [共同研究skill](.agents/skills/continuous-lane-research/SKILL.md)、对应lane合同；从REGISTRY确认lane |
 | 趋势lane研究 | 另读[趋势skill](.agents/skills/trend-following-research/SKILL.md) |
+| 独立回测服务、历史同周期复测或受控结果 | [服务要求](docs/research-framework/independent-backtest-service-requirements.md)和[调用及采用范围](ops/backtest_service/README.md)；只可将受信环境的完整回执用于对应已切换范围 |
 | NAS引用、归档或恢复 | [统一存储用法](docs/unified-storage-usage.md)的对应操作 |
+
+本机工程服务已登记的试验统一用 `ops/backtest_service/client.ps1` 提交冻结的试验 ID 和定义摘要。报告须写明环境、运行 ID 和签名产物摘要，引用前用 `verify` 核对完整角色与账表。未登记的新定义先交操作员准入；服务故障沿同一运行恢复。自行计算的收益只能用作诊断。生产采用范围以服务入口登记为准。
+
+读取历史回测时以中央任务当前交付的 `result_ref` 为准。已替换格使用新服务签名的账户、收益与逐格限制。原始 SHA 用于重现冻结合同和审计，旧工作目录或归档副本不再充当该格的当前结果。
 
 只跟随当前任务明确要求的阅读路径；参考链接不是全文必读清单。生产任务的阶段、资源与冻结窗口只约束该任务及实际受影响路径。新任务不得自动恢复已暂停任务。原生480定义／3840格补录已于2026-11-07退役，其契约、交接与Round12/13仅作历史，不约束新研究或历史策略重测、复盘。
 

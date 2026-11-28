@@ -1,4 +1,6 @@
 """Research facts recomputed from registered, saved native accounts."""
+from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 
 import numpy as np
@@ -73,7 +75,8 @@ def review_facts(metrics, *, ranked=3):
     Original units and names are kept; this adds no metric or threshold. Period
     rows are overlapping descriptive windows. Missing parts stay None.
     """
-    if metrics.get('evaluator') in ('aer_descriptive_v1', 'fire_household_v1', 'benchmark_trial_v1', 'campaign_v1'):
+    if 'service_result' in metrics or metrics.get('evaluator') in (
+            'aer_descriptive_v1', 'fire_household_v1', 'benchmark_trial_v1', 'campaign_v1'):
         # These evaluators already return the lane's own economic units and names.
         return {k: v for k, v in metrics.items() if k not in ('result_ref', 'comparison_id')}
     normal = metrics.get('normal', {})
@@ -140,6 +143,73 @@ def collect_attempt(spec, deliveries, period, workspace):
             'recovery_of': spec.get('recovery_of'), 'delivery_refs': refs,
             'status': 'completed' if completed else 'blocked',
             'observed': inspect_accounts(spec, workspace=workspace, period_plan=period)}
+
+
+def current_comparison(body, spec, store, *, cohort):
+    """Read a session's active signed result while keeping the frozen comparison address intact."""
+    from quant_research.core.experiment import canonical_hash
+    from quant_research_backtest_service.historical_replacement import read_active_replacement
+
+    slots = body.get('service_supersessions', {})
+    require(isinstance(slots, dict), 'invalid service supersession map')
+    comparison_id = spec['comparison_id']
+    delivery = [row for row in body['deliveries'] if row.get('comparison_id') == comparison_id
+                and row['status'] == 'completed']
+    if comparison_id not in slots:
+        if store is not None:
+            published = Path(store.archive_root) / 'quant_research' / 'research' / 'service-results'
+            require(not any(Path((row.get('result_ref') or {}).get('path') or '.').is_relative_to(published)
+                            for row in delivery), 'service result lacks active supersession')
+        return None
+    require(store is not None, 'service supersession requires the production archive')
+    pointer = slots[comparison_id]
+    require(delivery and isinstance(pointer, dict)
+            and all(row.get('result_ref') == pointer.get('result_ref') for row in delivery),
+            'active service result differs from completed deliveries')
+    review = next((row['economic_review_ref'] for row in delivery if row.get('economic_review_ref')), None)
+    result, current = read_active_replacement(
+        pointer, result_ref=delivery[0]['result_ref'], comparison_id=comparison_id, lane=body['lane'],
+        task_id=body['run_id'], original_plan_ref=spec['plan_ref'], original_review_ref=review, store=store)
+    layer = result['service_supersession']
+    span = {**spec['window'], 'initial_cash': spec['initial_cash'], 'sessions': len(spec['sessions'])}
+    require(layer['original_comparison_sha256'] == canonical_hash(spec) and current['cohort'] == cohort
+            and all(row == span for row in layer['cohorts'].values()),
+            'active service result differs from the frozen comparison or cohort')
+    return result, current
+
+
+def collect_current_comparison(spec, result, current, pointer):
+    """Expose signed role comparisons and the archive references for every current book."""
+    layer, manifest = result['service_supersession'], current['manifest']
+    return {'window': spec['window'], 'sessions': len(spec['sessions']), 'comparison_id': spec['comparison_id'],
+            'result_ref': pointer['result_ref'], 'comparisons': manifest['evaluation']['comparisons'],
+            'accounts': {name: {key: account[key] for key in (
+                'account_id', 'original_account_id', 'role', 'scenario', 'manifest_ref', 'tables', 'verification_ref')}
+                         for name, account in current['accounts'].items()},
+            'qualification': current['qualification'], 'deployment_allowed': False,
+            'original_qualification': layer['original_qualification'],
+            'service_result': {'run_id': manifest['run_id'], 'environment': manifest['environment'],
+                               'plan_sha256': manifest['plan_sha256'], 'artifact_ref': manifest['artifact_ref'],
+                               'original_result_ref': current['original_result_ref'],
+                               'qualification_source': current['qualification_source']}}
+
+
+def _replacement_books(current):
+    accounts = current['accounts']
+    books = {}
+    for role, account in accounts.items():
+        book = {}
+        for name, ref in account['tables'].items():
+            raw = Path(ref['path']).read_bytes()
+            require(len(raw) == ref['bytes'] and sha256(raw).hexdigest() == ref['sha256'],
+                    'signed replacement account table changed', role=role, table=name)
+            frame = pd.read_parquet(BytesIO(raw))
+            schema = account['table_schemas'][name]
+            require(len(frame) == schema['rows'] and list(frame.columns) == schema['columns'],
+                    'signed replacement account table schema differs', role=role, table=name)
+            book[name] = frame
+        books[role] = book
+    return accounts, books
 
 
 def collect_benchmark(spec, result, workspace):
@@ -305,7 +375,7 @@ def collect_provider_comparison(spec, result, plan, workspace):
             'evidence_gate': result.get('evidence_gate'), **json_value(actual)}
 
 
-def collect_annual_evidence(rows, workspace):
+def collect_annual_evidence(rows, workspace, *, current_comparisons=None):
     """The frozen annual rule judges verified books, alongside the descriptive cohort facts."""
     from quant_research.core.cohort_evaluation import annual_benchmark_v1
     from quant_research.core.evaluation import session_returns
@@ -343,8 +413,14 @@ def collect_annual_evidence(rows, workspace):
             value = plan['evaluation_inputs'][key]
             require(group[key] is None or group[key] == value, 'annual role/scenario matrix changed')
             group[key] = value
-        result = read_json(spec['result_path'])
-        refs, books = saved_books(spec, workspace, result=result)
+        current = (current_comparisons or {}).get((item, cohort))
+        if current is None:
+            result = read_json(spec['result_path'])
+            refs, books = saved_books(spec, workspace, result=result)
+        else:
+            _, signed = current
+            result = signed['original']
+            refs, books = _replacement_books(signed)
         sessions = pd.DatetimeIndex(spec['sessions'])
         group['cohorts'][cohort] = {role: session_returns(book['daily_equity'], sessions)
                                     for role, book in books.items()}

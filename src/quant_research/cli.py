@@ -19,6 +19,8 @@ def main():
     p=argparse.ArgumentParser(description='Frozen, native-account quantitative research')
     p.add_argument('--offline',action='store_true',help='Explicit frozen projection; never a formal shared research authority')
     sub=p.add_subparsers(dest='command',required=True)
+    from quant_research_backtest_service.cli import configure as configure_backtest
+    configure_backtest(sub)
     from .continuity.cli import configure
     configure(sub)
     from .adapters.storage_cli import configure as configure_storage
@@ -71,7 +73,16 @@ def main():
     args=p.parse_args()
     import os
     if args.offline: os.environ['QR_STORAGE_BACKEND']='offline'
-    if args.command == 'cells':
+    if args.command == 'backtest':
+        from quant_research_backtest_service.cli import dispatch as dispatch_backtest
+        from quant_research_backtest_service.protocol import ServiceError
+        try:
+            result = dispatch_backtest(args)
+        except ServiceError as exc:
+            p.exit(1, json.dumps({'error': exc.code, 'status': exc.status}) + '\n')
+        if result is not None:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif args.command == 'cells':
         if args.action == 'clock':
             from .continuity.cell_clock import dispatch as dispatch_clock
             print(json.dumps(dispatch_clock(args), ensure_ascii=False))

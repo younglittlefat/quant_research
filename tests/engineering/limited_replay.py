@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -12,6 +13,22 @@ import sys
 
 class InsufficientMemory(RuntimeError):
     """The available physical memory failed the launch condition."""
+
+
+def _job_cpu(guard):
+    if guard.status != 'applied':
+        return None
+    from ctypes import wintypes
+
+    class Accounting(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_int64) for name in ('user', 'kernel', 'period_user', 'period_kernel')] + [
+            (name, wintypes.DWORD) for name in ('page_faults', 'processes', 'active_processes', 'terminated_on_limit')]
+
+    accounting = Accounting()
+    if not guard._kernel.QueryInformationJobObject(guard._job, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), None):
+        return None
+    return {'user_seconds': accounting.user / 10**7, 'kernel_seconds': accounting.kernel / 10**7,
+            'processes': accounting.processes, 'active_at_readback': accounting.active_processes}
 
 
 def run_limited(script, script_args, *, limit_bytes: int, minimum_available_bytes: int, receipt_path) -> int:
@@ -55,11 +72,12 @@ def run_limited(script, script_args, *, limit_bytes: int, minimum_available_byte
                     child.terminate()
                 raise
     finally:
+        cpu = _job_cpu(guard)
         guard.close()
         _, final = _physical_memory()
         memory = {**guard.record(), "exit_code": exit_code, "physical_available_before_bytes": initial,
                   "physical_available_after_bytes": final, "physical_available_min_sampled_bytes": min(minimum, final),
-                  "physical_available_sample_count": samples + 1, "sample_interval_seconds": 1}
+                  "physical_available_sample_count": samples + 1, "sample_interval_seconds": 1, "job_cpu": cpu}
         destination.parent.mkdir(parents=True, exist_ok=True)
         with destination.open("x", encoding="utf-8") as output:
             json.dump(memory, output, indent=2)

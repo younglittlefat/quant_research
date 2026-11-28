@@ -58,7 +58,8 @@ def comparable_group(row):
     identity = row.get('comparison_context') or {}
     return digest({'lane': row['lane'], 'start': row.get('start'), 'end': row.get('end'),
                    'initial_cash': row.get('initial_cash'), 'scenario': 'normal',
-                   'base_account_id': row.get('base_account_id'), 'context': identity})
+                   'base_account_id': row.get('comparison_base_account_id', row.get('base_account_id')),
+                   'context': identity})
 
 
 def _decode(value):
@@ -68,8 +69,9 @@ def _decode(value):
 
 
 class ObservatoryData:
-    def __init__(self, store=None):
+    def __init__(self, store=None, *, replacement_release_root=None):
         self.store = store or CentralStore()
+        self.replacement_release_root = replacement_release_root
         self._result_cache = {}
         self._scope_cache = {}
         self.query_cost = {'queries': 0, 'rows': 0, 'seconds': 0., 'projected_bytes': 0}
@@ -130,7 +132,7 @@ class ObservatoryData:
         fields = [('lane', 'VARCHAR(80)'), ('run_id', 'VARCHAR(191)'), ('scope', 'VARCHAR(80)'),
                   ('status', 'VARCHAR(80)'), ('started_at', 'VARCHAR(80)'), ('goal', 'TEXT'),
                   ('round_number', 'INT'), ('period_scope_ref', 'JSON'), ('period_plan_ref', 'JSON'),
-                  ('closeout_ref', 'JSON'), ('retirement_ref', 'JSON'),
+                  ('closeout_ref', 'JSON'), ('retirement_ref', 'JSON'), ('service_supersessions', 'JSON'),
                   ('historical_definition_bindings', 'JSON'), ('flow_identity', 'JSON'),
                   ('origin_workspace', 'TEXT'), ('mandate_sha256', 'VARCHAR(64)')]
         columns = ','.join(f"{key} {typ} PATH '$.{key}' NULL ON EMPTY" for key, typ in fields)
@@ -288,24 +290,46 @@ class ObservatoryData:
 
     def _result_projection(self, row):
         ref = row.get('result_ref')
-        if not ref: return {}
+        if not ref:
+            if 'current_service_result' in row:
+                raise ValueError('adopted service result is missing from the active delivery')
+            return {}
         sha = ref['sha256']
-        cache_key = (sha, row.get('candidate_role'), row.get('comparison_id'),
-                     row.get('start'), row.get('end'), row.get('initial_cash'))
+        cache_key = (sha, row.get('lane'), row.get('run_id'), row.get('candidate_id'), row.get('candidate_role'),
+                     row.get('comparison_id'), row.get('cohort'), row.get('start'), row.get('end'), row.get('initial_cash'),
+                     (row.get('plan_ref') or {}).get('sha256'), (row.get('economic_review_ref') or {}).get('sha256'),
+                     digest(row.get('current_service_result')))
         if cache_key in self._result_cache: return self._result_cache[cache_key]
-        result = self._json(ref)
+        current = None
+        if 'current_service_result' in row:
+            from quant_research_backtest_service.historical_replacement import read_active_replacement
+
+            result, current = read_active_replacement(
+                row['current_service_result'], result_ref=ref, comparison_id=row['comparison_id'],
+                lane=row['lane'], task_id=row['run_id'], original_plan_ref=row['plan_ref'],
+                original_review_ref=row.get('economic_review_ref'), store=self.store,
+                release_root=self.replacement_release_root)
+            if row['cohort'] != current['cohort'] and not row['cohort'].startswith('custom_'):
+                raise ValueError('signed replacement cohort differs from the registered period')
+        else:
+            result = self._json(ref)
+            if 'service_supersession' in result:
+                raise ValueError('service result is not registered on the active task')
         if result.get('delivery_comparison_id') and result['delivery_comparison_id'] != row.get('comparison_id'):
             raise ValueError('result belongs to a different comparison identity')
         role = row.get('candidate_role') or 'candidate'
-        accounts = {**result.get('accounts', {}), **result.get('base_accounts', {})}
+        contract = current['original'] if current else result
+        accounts = {**contract.get('accounts', {}), **contract.get('base_accounts', {})}
         candidate = accounts.get(role) or accounts.get(role + ':normal') or accounts.get('candidate') or accounts.get('candidate:normal') or {}
         base_role = 'base:' + role
         base = accounts.get(base_role) or accounts.get('base:candidate') or accounts.get('base:candidate:normal') or {}
-        base_pair = (result.get('base_comparisons', {}).get(base_role)
-                     or result.get('base_comparisons', {}).get('base:candidate') or {})
-        candidate_metrics = result.get('account_metrics', {}).get(role) or base_pair.get('candidate') or result.get('comparison', {}).get('candidate') or {}
-        base_metrics = result.get('account_metrics', {}).get(base_role) or base_pair.get('control') or {}
-        if not candidate and row.get('trial_id'):
+        candidate_metrics, base_metrics = {}, {}
+        if not current:
+            base_pair = (result.get('base_comparisons', {}).get(base_role)
+                         or result.get('base_comparisons', {}).get('base:candidate') or {})
+            candidate_metrics = result.get('account_metrics', {}).get(role) or base_pair.get('candidate') or result.get('comparison', {}).get('candidate') or {}
+            base_metrics = result.get('account_metrics', {}).get(base_role) or base_pair.get('control') or {}
+        if not current and not candidate and row.get('trial_id'):
             # Older framework trials deliver an economic-analysis document,
             # with exact manifest identities retained by the economic review.
             review = self._json(row['economic_review_ref']) if row.get('economic_review_ref') else {}
@@ -348,7 +372,7 @@ class ObservatoryData:
         exact = exact and all((a.get('audit') or {}).get('status') == 'passed' for a in (candidate, base))
         review_evidence = None
         comparability_error = None
-        if not exact and candidate and base and row.get('economic_review_ref'):
+        if not current and not exact and candidate and base and row.get('economic_review_ref'):
             # Some native result files retain original pre-binding identities.
             # The registered economic review is the authoritative verification
             # of the final frozen comparison; do not guess equivalent sources.
@@ -367,9 +391,9 @@ class ObservatoryData:
                     review_evidence = row['economic_review_ref']
             except Exception as exc:
                 comparability_error = str(exc)
-        qualification = result.get('native_qualification') or result.get('qualification') or {}
+        qualification = contract.get('native_qualification') or contract.get('qualification') or {}
         if not isinstance(qualification, dict): qualification = {'status': qualification}
-        qualified = qualification.get('eligible', result.get('deployment_allowed'))
+        qualified = qualification.get('eligible', contract.get('deployment_allowed'))
         if not isinstance(qualified, bool): qualified = None
         def descriptor(account):
             if not account: return None
@@ -377,6 +401,24 @@ class ObservatoryData:
             return {'account_id': account.get('account_id'), 'manifest_sha256': account.get('manifest_sha256'),
                     'identity': {k: identity.get(k) for k in (*compare_keys, source_key)},
                     'audit_status': (account.get('audit') or {}).get('status')}
+        if current:
+            manifest, new_books = current['manifest'], current['accounts']
+            candidate_name = next((name for name in (role, role + ':normal', 'candidate', 'candidate:normal')
+                                   if name in new_books and new_books[name]['scenario'] == 'normal'), None)
+            true_base = 'base:' + candidate_name if candidate_name else None
+            evaluation = manifest['evaluation']
+            span = evaluation['cohorts'].get(true_base, {})
+            if (true_base not in new_books or true_base not in evaluation['comparisons']
+                    or new_books[true_base]['role'] != 'base:' + new_books[candidate_name]['role']
+                    or new_books[true_base]['scenario'] != 'normal'
+                    or any(span.get(key) != row.get(key) for key in ('start', 'end', 'initial_cash'))):
+                raise ValueError('signed replacement does not identify the same-window normal candidate and true Base')
+            candidate_metrics = evaluation['comparisons'][true_base]['candidate']
+            base_metrics = evaluation['comparisons'][true_base]['control']
+            candidate, base = new_books[candidate_name], new_books[true_base]
+            exact, review_evidence, comparability_error = True, ref, None
+            qualified = current['qualification']['production_adoption_certified']
+            qualification = {**qualification, **current['qualification'], 'original_contract': qualification}
         out = {'metrics': metrics(candidate_metrics), 'base_metrics': metrics(base_metrics) if exact else metrics(),
                'qualified': qualified, 'qualification': qualification,
                'comparability': 'same_cohort_base' if exact else 'unverified_base_identity',
@@ -388,6 +430,16 @@ class ObservatoryData:
                'metrics_source': ref, 'metrics_loaded': True}
         out['comparability_evidence'] = review_evidence or (ref if exact else None)
         out['comparability_error'] = comparability_error
+        if current:
+            out.update(account_root=current['account_root'], result_path=ref['path'],
+                       comparison_base_account_id=base['original_account_id'],
+                       service_result={'run_id': manifest['run_id'], 'environment': manifest['environment'],
+                                       'plan_sha256': manifest['plan_sha256'], 'artifact_ref': manifest['artifact_ref'],
+                                       'original_result_ref': current['original_result_ref'],
+                                       'qualification_source': current['qualification_source']})
+            for target, book in (('candidate_account', candidate), ('base_account', base)):
+                out[target].update(manifest_ref=book['manifest_ref'], nav_ref=book['tables']['daily_equity'],
+                                   original_account_id=book['original_account_id'])
         out['metrics_available'] = out['metrics']['annual_return'] is not None
         original_status = str(result.get('status', '')).lower()
         failure_reason = result.get('reason') if isinstance(result.get('reason'), str) else None
@@ -424,7 +476,7 @@ class ObservatoryData:
             if lane and row['lane'] != lane: continue
             if cohort and row['cohort'] != cohort: continue
             if not cohort and continuous_only and row['cohort'] != 'continuous': continue
-            if not row.get('result_ref'): continue
+            if not row.get('result_ref') and 'current_service_result' not in row: continue
             try:
                 row.update(self._result_projection(row))
                 row['comparison_group'] = comparable_group(row)
@@ -440,6 +492,8 @@ class ObservatoryData:
 
     def _account_ref(self, row, account):
         if not account: return None
+        if row.get('service_result'):
+            return account
         root = Path(row['account_root']) / 'accounts' / account['account_id']
         ref = {'path': str(root / 'manifest.json'), 'sha256': account.get('manifest_sha256')}
         descriptor = {**account, 'manifest_ref': ref, 'nav_ref': None}
@@ -475,7 +529,9 @@ class ObservatoryData:
             except Exception as exc: row['metrics_error'] = str(exc)
             comparisons.append(row)
         comparisons.sort(key=lambda r: (r.get('started_at') or '', r.get('comparison_id') or ''), reverse=True)
-        selected = next((r for r in comparisons if r.get('metrics_loaded')), comparisons[0] if comparisons else None)
+        first = comparisons[0] if comparisons else None
+        selected = (first if first and 'current_service_result' in first and first.get('metrics_error')
+                    else next((r for r in comparisons if r.get('metrics_loaded')), first))
         return {'strategy': strategy, 'lane': lane, 'candidate_id': cid, 'cohort': cohort,
                 'periods': strategy['periods'], 'comparisons': comparisons, 'selected': selected,
                 'metrics': selected.get('metrics') if selected else metrics(),
@@ -525,6 +581,14 @@ def project_index(tasks, comparisons, deliveries, members, activity=(), legacy=(
             'economic_review_ref': review_ref, 'metrics': metrics(), 'base_metrics': metrics(),
             'qualified': None, 'metrics_loaded': False, 'comparability': 'not_loaded',
             'classification': next((d['classification'] for d in ds if d.get('classification')), None)}
+        supersessions = task.get('service_supersessions')
+        if supersessions is not None and not isinstance(supersessions, dict):
+            row['current_service_result'] = None
+        elif supersessions is not None and row['comparison_id'] in supersessions:
+            pointer = supersessions[row['comparison_id']]
+            row['current_service_result'] = (pointer if isinstance(pointer, dict)
+                and all(d.get('result_ref') == pointer.get('result_ref') for d in ds if d.get('status') == 'completed')
+                else None)
         normalized.append(row)
         key = (lane, cid)
         item = strategies.setdefault(key, {'id': cid, 'candidate_id': cid, 'lane': lane,

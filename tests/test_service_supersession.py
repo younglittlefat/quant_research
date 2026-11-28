@@ -1,0 +1,348 @@
+from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from ops.backtest_service import supersede
+from quant_research.continuity.campaign_delivery import final_result
+from quant_research.core.experiment import canonical_hash
+from quant_research_backtest_service.protocol import ATTESTATION_SCHEMA, canonical_bytes, sign_manifest
+
+
+class FixtureStore:
+    def __init__(self, root):
+        self.archive_root = root
+        self.archive_root.mkdir()
+        self.registered = {}
+        self.head = None
+        self.writes = 0
+
+    def add(self, data, name):
+        raw = data if isinstance(data, bytes) else canonical_bytes(data)
+        path = self.archive_root / name
+        path.write_bytes(raw)
+        ref = {'path': str(path), **supersede.identity(raw)}
+        self.registered[ref['sha256']] = path
+        return ref
+
+    def resolve(self, digest):
+        path = self.registered[digest]
+        if supersede.identity(path.read_bytes())['sha256'] != digest:
+            raise ValueError('corrupted object')
+        return path
+
+    def resolve_many(self, digests, *, expected_sizes=None):
+        found = {key: self.resolve(key) for key in digests}
+        if expected_sizes is not None and any(path.stat().st_size != expected_sizes[key] for key, path in found.items()):
+            raise ValueError('wrong size')
+        return found
+
+    def stage_object(self, source, expected):
+        raw = source.read_bytes()
+        ref = supersede.identity(raw)
+        assert ref['sha256'] == expected
+        destination = self.archive_root / expected
+        destination.write_bytes(raw)
+        return {'sha256': expected, 'byte_size': ref['bytes'], 'path': destination}
+
+    def register_objects(self, records):
+        self.registered.update({row['sha256']: row['path'] for row in records})
+
+    def put(self, kind, key, body, *, expected):
+        assert kind == 'research_session'
+        if canonical_hash(self.head) != expected:
+            raise ValueError('publication head changed')
+        self.head = deepcopy(body)
+        self.writes += 1
+        return canonical_hash(body)
+
+    def get(self, kind, key, revision):
+        assert canonical_hash(self.head) == revision
+        return self.head, revision
+
+
+@pytest.fixture
+def historical(tmp_path, monkeypatch):
+    store = FixtureStore(tmp_path / 'central')
+    service = FixtureStore(tmp_path / 'service')
+    dates = ['2020-01-02', '2020-01-03']
+    name = 'item'
+    lane = 'equity_market_neutral'
+    task = 'original-task'
+    cohort = 'cash_start_2020'
+    run = 'a' * 32
+    definition = 'd' * 64
+    build = 'b' * 64
+    original_plan = {'lane': lane, 'initial_cash': 1000, 'experiments': [{'item_id': name}],
+                     'account_jobs': [['candidate', 'candidate', 1, 0, False]],
+                     'delivery_contract': {'sessions': dates, 'required_tables': ['daily_equity']}}
+    campaign = canonical_hash(original_plan)
+    cid = 'campaign:' + campaign + ':' + name
+    refs = {'plan_ref': store.add(original_plan, 'old-plan.json')}
+    accounts, source_accounts, evidence, tree = {}, {}, [], {}
+
+    def seal_member(data, path, disk_name):
+        ref = service.add(data, disk_name)
+        tree[path] = {'sha256': ref['sha256'], 'byte_size': ref['bytes']}
+        return {'path': path, 'sha256': ref['sha256'], 'bytes': ref['bytes']}
+
+    for role in ('candidate', 'base:candidate'):
+        identity = {'engine': role, 'initial_cash': 1000, 'cost': 1, 'delay': 0, 'withdrawal': False}
+        old_id = canonical_hash(identity)
+        source_accounts[role] = {'identity': identity, 'account_id': old_id}
+        new_identity = {**identity, 'build': build}
+        computation = canonical_hash(new_identity)
+        folder = f'accounts/{computation}/'
+        table = seal_member(b'daily equity ' + role.encode(), folder + 'daily.parquet', computation + '-table')
+        old_manifest = store.add({'identity': identity, 'audit': {'status': 'passed'},
+                                  'tables': {'daily_equity': {'file': 'daily.parquet', 'sha256': table['sha256']}}},
+                                 old_id + '-manifest')
+        manifest = seal_member({'identity': new_identity, 'audit': {'status': 'passed'},
+                                'tables': {'daily_equity': {'file': 'daily.parquet', 'sha256': table['sha256']}}},
+                               folder + 'manifest.json', computation + '-manifest')
+        verification = seal_member({'new_account_id': computation, 'original_account_id': old_id,
+                                     'original_manifest_sha256': old_manifest['sha256'],
+                                     'exact_table_comparison': {'status': 'passed', 'tables': 1},
+                                     'independent_audit': {'status': 'passed'}},
+                                    folder + 'verification-' + old_id + '.json', computation + '-verification')
+        evidence.append({'role': role, 'scenario': 'normal', 'cohort': cohort,
+                         'computation_id': computation, 'evidence': [table, manifest, verification]})
+        accounts[role] = {**source_accounts[role], 'audit': {'status': 'passed'},
+                          'manifest_sha256': old_manifest['sha256']}
+
+    refs['workload_ref'] = store.add({'plan_id': campaign, 'item_id': name,
+                                     'native_accounts': {'candidate': source_accounts['candidate']},
+                                     'base_accounts': {'base:candidate': source_accounts['base:candidate']}},
+                                    'workload.json')
+    metric = {'annual_return_gap': .25}
+    original = {'status': 'completed', 'plan_id': campaign, 'item_id': name, 'delivery_comparison_id': cid,
+                'accounts': {'candidate': accounts['candidate']}, 'base_accounts': {'base:candidate': accounts['base:candidate']},
+                'comparison': metric, 'household': {'legacy': 1}, 'deployment_allowed': True,
+                'deployment_qualified': True, 'qualification': {'completed': True}}
+    refs['result_ref'] = store.add(original, 'old-result.json')
+    spec = {'kind': 'campaign', 'comparison_id': cid, 'candidate_id': 'legacy:' + definition,
+            'campaign_id': campaign, 'item_id': name, 'candidate_role': 'candidate',
+            'accounts': source_accounts, 'window': {'start': dates[0], 'end': dates[-1]},
+            'initial_cash': 1000, 'sessions': dates, 'result_path': refs['result_ref']['path'],
+            **{key: ref for key, ref in refs.items() if key in ('plan_ref', 'workload_ref')}}
+    review = {'complete': True, 'comparison_id': cid, 'comparison_sha256': canonical_hash(spec),
+              'comparisons': {'base:candidate': metric}, 'cohorts': {'base:candidate': {
+                  **spec['window'], 'sessions': 2, 'initial_cash': 1000}}}
+    refs['economic_review_ref'] = store.add(review, 'review.json')
+    body = {'lane': lane, 'run_id': task, 'status': 'completed', 'comparisons': [spec], 'deliveries': [
+        {'item_id': cid, 'comparison_id': cid, 'status': 'completed', 'result_ref': refs['result_ref']},
+        {'item_id': cid + ':analysis', 'comparison_id': cid, 'status': 'completed', 'result_ref': refs['result_ref'],
+         'economic_review_ref': refs['economic_review_ref']},
+        {'item_id': cid + ':failed', 'comparison_id': cid, 'status': 'blocked', 'result_ref': {'sha256': '4' * 64}},
+    ]}
+    store.head = deepcopy(body)
+    plan = {'trial_id': cid, 'task_id': task, 'lane': lane, 'definition_sha256': definition,
+            'plan_revision': refs['plan_ref']['sha256'], 'build_sha256': build, 'runner': 'historical', 'principals': ['research'],
+            'accounts': [{k: a[k] for k in ('role', 'cohort', 'scenario')} for a in evidence],
+            'execution': {'run_id': task, 'comparison_id': cid, 'cohort': cohort, 'workspace': str(tmp_path), **refs}}
+    bundle = service.add({'schema': 1, 'files': tree}, 'artifact_bundle.json')
+    manifest = {'schema': ATTESTATION_SCHEMA, 'run_id': run, 'key_id': 'test-key', 'environment': 'engineering',
+                'plan_sha256': canonical_hash(plan), 'audit_version': 'historical_exact_native_v1',
+                'attested_at': '2026-11-28T00:00:00+00:00', 'accounts': evidence,
+                'artifact_ref': {key: bundle[key] for key in ('sha256', 'bytes')}, 'evaluation': {
+                    'original_review_sha256': refs['economic_review_ref']['sha256'],
+                    'comparisons': review['comparisons'], 'cohorts': review['cohorts']},
+                **{key: plan[key] for key in ('trial_id', 'task_id', 'lane', 'definition_sha256', 'plan_revision', 'build_sha256')}}
+    signer = Ed25519PrivateKey.generate()
+    envelope = sign_manifest(manifest, signer)
+    receipt = {'envelope': envelope, 'event': 'verified', 'state': 'succeeded', 'artifact': manifest['artifact_ref'],
+               **{key: manifest[key] for key in ('trial_id', 'run_id', 'definition_sha256', 'plan_sha256')}}
+    job = {'principal': 'research', 'exposed_at': 'issued', 'attestation': deepcopy(envelope),
+           **{key: receipt[key] for key in ('state', 'run_id', 'trial_id', 'definition_sha256', 'plan_sha256')}}
+    settings = {'build_sha256': build, 'environment': 'engineering', 'store_prefix': 'qr_bt_eng_',
+                'archive_root': str(service.archive_root), 'key_id': manifest['key_id'],
+                'public_key_hex': signer.public_key().public_bytes_raw().hex()}
+    monkeypatch.setattr(supersede, 'CentralStore', lambda **kwargs: service)
+    monkeypatch.setattr(supersede, 'MySQLJobs', lambda archive, environment: SimpleNamespace(get=lambda run_id: job))
+    monkeypatch.setattr(supersede, 'approved_release', lambda *args: (settings, plan))
+    return SimpleNamespace(store=store, service=service, body=body, spec=spec, cid=cid, signer=signer,
+                           settings=settings, plan=plan,
+                           receipt=receipt, job=job, original=original, refs=refs, signed=manifest)
+
+
+def prepare(h):
+    plan, manifest, members, paths = supersede.read_signed_result(Path('.'), h.receipt)
+    wrapper = supersede.result_wrapper(h.store, h.body, h.spec, supersede.source_rows(h.body, h.cid),
+                                       plan, manifest, members, paths, h.receipt['envelope'])
+    path = supersede.target_for(h.store, h.body['run_id'], h.cid, manifest['run_id'])
+    ref = {'path': str(path), **supersede.identity(canonical_bytes(wrapper))}
+    pending = (path, ref, wrapper, plan, members, paths)
+    revision = canonical_hash(h.body)
+    proposal = supersede.project_head(h.body, revision, [(h.cid, wrapper, ref)])
+    return pending, revision, proposal
+
+
+def test_signed_result_replaces_both_completion_rows_with_retry_and_rollback(historical):
+    h = historical
+    pending, revision, proposal = prepare(h)
+    path, ref, wrapper, _, members, _ = pending
+    assert not path.exists() and h.store.writes == 0
+    assert proposal['comparisons'] == h.body['comparisons']
+    assert proposal['deliveries'][2] == h.body['deliveries'][2]
+    assert all(row['result_ref'] == ref for row in proposal['deliveries'][:2])
+    proof = wrapper['service_supersession']
+    for role, account in {**wrapper['accounts'], **wrapper['base_accounts']}.items():
+        signed = proof['account_refs'][role]
+        assert account['account_id'] == signed['computation_id']
+        assert account['manifest_sha256'] == signed['manifest_ref']['sha256']
+        assert canonical_hash(account['identity']) == account['account_id']
+    assert wrapper['accounts'] != h.original['accounts']
+    assert wrapper['comparisons'] == h.signed['evaluation']['comparisons']
+    assert proof['comparisons'] == h.signed['evaluation']['comparisons']
+    assert proof['original_qualification'] == h.original['qualification']
+    assert wrapper['qualification'] == proof['qualification']
+    assert proof['qualification_source'] == 'verified_original_manifests'
+    assert not wrapper['deployment_allowed'] and not wrapper['deployment_qualified']
+    assert 'household' not in wrapper
+    assert proof['metric_aliases'] == {'comparison': ['base:candidate']}
+    key = h.body['lane'] + '/' + h.body['run_id']
+    new = supersede.stage_and_commit(h.store, key, h.body, revision, proposal, [pending])
+    assert path.read_bytes() == canonical_bytes(wrapper)
+    assert all(h.store.resolve(entry['sha256']).exists() for entry in members.values())
+    assert h.store.resolve(proof['signed_wire_ref']['sha256']).exists()
+    unchanged = supersede.project_head(proposal, new, [(h.cid, wrapper, ref)])
+    assert unchanged == proposal and supersede.stage_and_commit(h.store, key, proposal, new, unchanged, []) == new
+    assert h.store.writes == 1
+    restored = supersede.rollback_proposal(proposal, h.body)
+    assert supersede.stage_and_commit(h.store, key, proposal, new, restored, []) == revision
+    assert h.store.head == h.body and path.is_file()
+
+
+def test_frozen_audit_uses_original_only_from_the_verified_active_successor(historical, monkeypatch):
+    from quant_research_backtest_service import historical_replacement
+
+    h = historical
+    pending, revision, proposal = prepare(h)
+    _, ref, wrapper, *_ = pending
+    pointer = proposal[supersede.FIELD][h.cid]
+    supersede.stage_and_commit(h.store, 'lane/task', h.body, revision, proposal, [pending])
+    real_read_active = historical_replacement.read_active_replacement
+    monkeypatch.setattr(historical_replacement, '_approved', lambda *args: (h.settings, h.plan))
+
+    def verified_original(active, **scope):
+        assert active == pointer
+        assert scope['result_ref'] == ref and scope['comparison_id'] == h.cid
+        assert scope['lane'] == h.body['lane'] and scope['task_id'] == h.body['run_id']
+        assert scope['original_plan_ref'] == h.refs['plan_ref']
+        assert scope['original_review_ref'] == h.refs['economic_review_ref'] and scope['store'] is h.store
+        return real_read_active(active, **scope)
+
+    monkeypatch.setattr(historical_replacement, 'read_active_replacement', verified_original)
+    with pytest.raises(ValueError, match='active historical replacement'):
+        final_result(h.spec, '.', result=wrapper)
+    assert final_result(h.spec, '.', result=wrapper, result_ref=ref, session=proposal, store=h.store) == {
+        **h.original['accounts'], **h.original['base_accounts']}
+    assert wrapper['accounts'] != h.original['accounts']
+    stale = deepcopy(wrapper)
+    stale['accounts'] = h.original['accounts']
+    with pytest.raises(ValueError, match='active result differs'):
+        final_result(h.spec, '.', result=stale, result_ref=ref, session=proposal, store=h.store)
+
+
+def test_losing_publication_keeps_concurrent_head_and_rollback_rejects_other_edits(historical):
+    h = historical
+    pending, revision, proposal = prepare(h)
+    h.store.head['clock_annotation'] = 'concurrent'
+    with pytest.raises(ValueError, match='publication head changed'):
+        supersede.stage_and_commit(h.store, 'lane/task', h.body, revision, proposal, [pending])
+    assert h.store.head['clock_annotation'] == 'concurrent' and h.store.writes == 0
+    proposal['clock_annotation'] = 'later'
+    with pytest.raises(ValueError, match='lifecycle changes'):
+        supersede.rollback_proposal(proposal, h.body)
+
+
+def test_legacy_alias_requires_exact_registered_supplement_and_review(tmp_path, monkeypatch):
+    from quant_research.continuity import period_coverage
+    from quant_research.continuity.delivery import candidate_identity
+
+    archive = FixtureStore(tmp_path / 'source')
+    lane = 'equity_market_neutral'
+    definition = '7' * 64
+    inventory_id = 'legacy:' + definition
+    experiment = {'item_id': 'EMN42-B1', 'lane': lane, 'formula': 'causal frozen candidate'}
+    candidate = candidate_identity(experiment)
+    evidence = archive.add({'archived_definition': True}, 'archive-source.json')
+    legacy = {'kind': 'legacy_provenance_instance', 'candidate_id': inventory_id,
+              'original_id': experiment['item_id'], 'run_id': 'legacy-source',
+              'definition_refs': [{'source_ref': evidence}]}
+    inventory_ref = archive.add({'strategies': [legacy]}, 'inventory.json')
+    period = {'historical_inventory_ref': inventory_ref}
+    period_ref = archive.add(period, 'period.json')
+    binding = {'inventory_candidate_id': inventory_id, 'inventory_entry_sha256': canonical_hash(legacy),
+               'original_item_id': experiment['item_id'], 'original_run_id': legacy['run_id'],
+               'experiment': experiment, 'reason': 'registered reconstruction', 'recovery_evidence_refs': [evidence]}
+    binding_ref = archive.add({'schema': 'historical_definition_bindings_v1', 'lane': lane,
+                               'period_plan_ref': period_ref, 'bindings': [binding]}, 'binding.json')
+    body = {'scope': 'historical_supplement', 'lane': lane, 'started_at': '2026-11-15T08:00:00+08:00',
+            'period_plan_ref': period_ref, 'historical_definition_bindings': [{'binding_ref': binding_ref}]}
+
+    def load_period(ref, workspace, *, lane, started_at):
+        assert ref == period_ref and lane == body['lane'] and started_at == body['started_at']
+        return supersede.read_ref(archive, ref), [ref]
+
+    monkeypatch.setattr(period_coverage, 'load_plan', load_period)
+    original_plan = {'experiments': [experiment]}
+    original_plan['historical_supplement'] = period_coverage.supplement_admission(
+        [experiment], body, tmp_path, execution=False)
+    spec = {'item_id': experiment['item_id'], 'candidate_id': candidate}
+    plan = {'definition_sha256': definition, 'execution': {'workspace': str(tmp_path)}}
+    review = {'candidate_id': candidate}
+    assert supersede.approved_candidate(spec, body, plan, original_plan, review) == (
+        inventory_id, {'economic_candidate_id': candidate, 'inventory_candidate_id': inventory_id,
+                       'binding_ref': binding_ref})
+    with pytest.raises(ValueError, match='different original comparison'):
+        supersede.approved_candidate(spec, body, plan, original_plan, {'candidate_id': inventory_id})
+    with pytest.raises(ValueError, match='absent from complete frozen inventory'):
+        supersede.approved_candidate(spec, {**body, 'historical_definition_bindings': []}, plan, original_plan, review)
+    spoofed = {**original_plan, 'experiments': [{**experiment, 'formula': 'different same-named definition'}]}
+    with pytest.raises(ValueError, match='absent from complete frozen inventory'):
+        supersede.approved_candidate(spec, body, plan, spoofed, review)
+
+
+@pytest.mark.parametrize('mutation, error', [
+    ('signature', 'invalid_attestation_signature'),
+    ('precommit', 'committed, issued'),
+    ('archive', 'corrupted object'),
+    ('scope', 'original comparison'),
+    ('metrics', 'economic review'),
+    ('scope_qualification', 'qualification differs'),
+])
+def test_signed_replacement_fails_closed(historical, mutation, error):
+    h = historical
+    if mutation == 'signature':
+        h.receipt['envelope']['signature'] = '0' * 128
+        h.job['attestation'] = deepcopy(h.receipt['envelope'])
+    elif mutation == 'precommit':
+        h.job['exposed_at'] = None
+    elif mutation == 'archive':
+        a = h.signed['accounts'][0]['evidence'][0]
+        h.service.resolve(a['sha256']).write_bytes(b'bad archive')
+    elif mutation == 'scope':
+        h.spec['candidate_id'] = 'f' * 64
+    elif mutation == 'metrics':
+        h.signed['evaluation']['comparisons']['base:candidate']['annual_return_gap'] = .3
+    elif mutation == 'scope_qualification':
+        h.signed['evaluation']['qualification'] = {'production_adoption_certified': True}
+    if mutation in ('metrics', 'scope_qualification'):
+        h.receipt['envelope'] = sign_manifest(h.signed, h.signer)
+        h.job['attestation'] = deepcopy(h.receipt['envelope'])
+    with pytest.raises((ValueError, RuntimeError), match=error):
+        prepare(h)
+    assert h.store.writes == 0
+
+
+def test_artifact_transfer_readback_precedes_atomic_head(historical):
+    h = historical
+    pending, revision, proposal = prepare(h)
+    original_readback = h.store.resolve_many
+    h.store.resolve_many = lambda *args, **kwargs: {} if kwargs else original_readback(*args)
+    with pytest.raises(ValueError, match='readback incomplete'):
+        supersede.stage_and_commit(h.store, 'lane/task', h.body, revision, proposal, [pending])
+    assert not pending[0].exists() and h.store.head == h.body and h.store.writes == 0

@@ -43,6 +43,15 @@ def normalized_nav(frame):
     return days, np.cumprod(1. + returns).tolist()
 
 
+HISTORICAL_LIMITATION_LABELS = {
+    'opening_full_session_bar_lookahead': '开盘成交过滤使用全日高低价或成交量',
+    'fractional_compatibility_units': '账本使用可分割的兼容份额',
+    'adjusted_total_return_units': '账本使用复权总回报单位',
+    'daily_adv_without_opening_depth': '流动性仅有日频依据，缺少开盘深度',
+    'c5_long_only_cash_without_financing_or_shorting': '账户只持有多头和现金，缺少融资与融券',
+}
+
+
 class DashboardService:
     def __init__(self, workspace=None, reader=None, benchmarks=None, live_loader=None, refresh_seconds=300):
         self.workspace = Path(workspace or Path(__file__).resolve().parents[2])
@@ -325,6 +334,16 @@ class DashboardService:
         except KeyError:
             raise HTTPException(404, '策略定义不存在') from None
         nav, limits = {}, [METHOD, 'Sharpe沿用原研究定义（无风险利率为0），未以国债ETF回报重算。']
+        selected = detail.get('selected') or {}
+        if selected.get('service_result'):
+            limits.append('当前历史结果来自已签发的工程复测，实盘开盘可成交性及正式策略替代资格均未经认证。')
+            for code, proof in selected['qualification'].get('limitations', {}).items():
+                label = HISTORICAL_LIMITATION_LABELS.get(code)
+                if label:
+                    status = '已确认' if proof['status'] == 'confirmed' else '证据未定'
+                    limits.append(f'{label}（{status}）。')
+        elif 'current_service_result' in selected and selected.get('metrics_error'):
+            limits.append('当前历史复测的归档或签名核验失败，指标与净值暂不可见。')
         dates = []
         for name in ('strategy', 'base'):
             if name == 'base' and (detail.get('selected') or {}).get('comparability') != 'same_cohort_base':
@@ -335,7 +354,6 @@ class DashboardService:
                     raise ValueError('没有可核验的账户净值引用')
                 frame = pd.read_parquet(self.reader.resolve_ref(reference['nav_ref']))
                 days, values = normalized_nav(frame)
-                selected = detail.get('selected') or {}
                 if not days or days[0] != selected.get('start') or days[-1] != selected.get('end'):
                     raise ValueError('账户净值日期与比较窗口不一致')
                 if name == 'strategy':

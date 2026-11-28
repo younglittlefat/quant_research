@@ -1,0 +1,65 @@
+"""Consume a result against the locally installed public trust anchor and approved trial."""
+import argparse
+import json
+from pathlib import Path
+import sys
+
+
+def approved_release(active, claimed_build, claimed_plan, trial, definition):
+    """Select a locally installed trust anchor. Treat the wire build only as a lookup hint."""
+    from quant_research_backtest_service.protocol import PlanRegistry, ServiceError, digest
+    from quant_research.core.experiment import canonical_hash
+
+    if not digest(claimed_build) or not digest(claimed_plan):
+        raise ValueError("Result has no valid build or plan identity")
+    directories = [active, *(p for p in sorted(active.parent.iterdir()) if p != active)]
+    for release in directories:
+        metadata = release / "installation.json"
+        if not metadata.is_file() or release.resolve().parent != active.parent:
+            continue
+        settings = json.loads(metadata.read_bytes())
+        if settings["environment"] != "engineering" or settings["build_sha256"] != claimed_build:
+            continue
+        try:
+            plan = PlanRegistry([], plan_dir=release / "plans").get(trial, definition, "research")
+        except ServiceError as exc:
+            if exc.status == 404:
+                continue
+            raise
+        if canonical_hash(plan) == claimed_plan:
+            return settings, plan
+    raise ValueError("Result does not reference an approved trial and retained engineering release")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("release", type=Path)
+    parser.add_argument("run_id")
+    parser.add_argument("trial_id")
+    parser.add_argument("definition_sha256")
+    args = parser.parse_args()
+    root = args.release.resolve(strict=True)
+    sys.path.insert(0, str(root / "src"))
+    from quant_research.adapters.central import CentralStore
+    from quant_research.core.experiment import canonical_hash
+    from quant_research_backtest_service.cli import dispatch
+    from quant_research_backtest_service.protocol import verify_attestation
+    settings = json.loads((root / "installation.json").read_bytes())
+    response = dispatch(argparse.Namespace(action="result", run_id=args.run_id, url=f"http://127.0.0.1:{settings['port']}"))
+    claims = response["manifest"]
+    settings, plan = approved_release(root, claims["build_sha256"], claims["plan_sha256"], args.trial_id, args.definition_sha256)
+    archive = CentralStore(prefix=settings["store_prefix"], archive_root=settings["archive_root"])
+    manifest = verify_attestation(response, {settings["key_id"]:settings["public_key_hex"]},
+        environment=settings["environment"], trial_id=args.trial_id, definition_sha256=args.definition_sha256,
+        task_id=plan["task_id"], lane=plan["lane"], plan_revision=plan["plan_revision"],
+        expected_accounts=plan["accounts"], resolve_many=archive.resolve_many, build_sha256=settings["build_sha256"],
+        run_id=args.run_id, plan_sha256=canonical_hash(plan))
+    qualification = manifest['evaluation'].get('qualification')
+    print(json.dumps({"run_id": args.run_id, "trial_id": args.trial_id, "scope": manifest["environment"],
+                      "build_sha256": manifest["build_sha256"], "artifact": manifest["artifact_ref"],
+                      "verified_accounts": len(manifest["accounts"]), "qualification": qualification,
+                      "qualification_source": "signed_manifest" if qualification is not None else "absent_from_older_manifest"}))
+
+
+if __name__ == "__main__":
+    main()

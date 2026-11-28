@@ -1,0 +1,342 @@
+"""Operator-side plan admission for registered historical comparisons and native engineering fixtures."""
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import sys
+import uuid
+
+
+def publish(directory, name, data):
+    """Expose only complete bytes. Never replace an already approved plan."""
+    temporary = directory / f".{uuid.uuid4().hex}.tmp"
+    target = directory / name
+    try:
+        temporary.write_bytes(data)
+        try:
+            os.link(temporary, target)
+        except FileExistsError:
+            if target.read_bytes() != data:
+                raise ValueError("Conflicting plan under an existing immutable identity")
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def descriptor_rows(paths):
+    for path in paths:
+        files = sorted(path.rglob("*.json")) if path.is_dir() else [path]
+        for file in files:
+            document = json.loads(file.read_bytes())
+            if not isinstance(document, dict):
+                raise ValueError(f"Unexpected descriptor document in {file}")
+            for row in document.get("rows", [document]):
+                if "comparison_id" not in row or "state" not in row:
+                    raise ValueError(f"Missing comparison identity or descriptor state in {file}")
+                yield row
+
+
+def indexed_rows(index_path, expected_digest):
+    """Admit only the selected revision of each row in the frozen operator index."""
+    raw = index_path.read_bytes()
+    if sha256(raw).hexdigest() != expected_digest:
+        raise ValueError("Operator-ready index digest differs")
+    index = json.loads(raw)
+    root = index_path.resolve().parent
+    records = {}
+    for cell in index["rows"]:
+        if cell["state"] != "descriptor_ready":
+            continue
+        descriptor = cell["descriptor"]
+        name = descriptor["file"]
+        if name not in records:
+            file = (root / name).resolve(strict=True)
+            if not file.is_relative_to(root):
+                raise ValueError("Indexed descriptor escapes the evidence directory")
+            content = file.read_bytes()
+            ref = index["descriptor_files"][name]
+            if sha256(content).hexdigest() != ref["sha256"] or len(content) != ref["bytes"]:
+                raise ValueError(f"Indexed descriptor changed: {name}")
+            records[name] = json.loads(content)
+        document = records[name]
+        row = document if descriptor["row_index"] is None else document["rows"][descriptor["row_index"]]
+        if any(row[key] != cell[key] for key in ("comparison_id", "candidate_id", "item_id", "run_id", "cohort", "state")):
+            raise ValueError(f"Selected descriptor row differs from the index: {name}")
+        yield row
+
+
+def historical_process_environment(row, execution):
+    """Bind a witnessed seed for a new run while preserving the historical evidence gap."""
+    if "process_environment" in execution:
+        return
+    original = row.get("environment", {}).get("process", {})
+    environment = {"PYTHONHASHSEED": original.get("python_hash_seed"), **original.get("numeric_threads", {})}
+    execution["process_environment"] = environment
+    ref = row.get("catalog_preflight_ref")
+    if original or not isinstance(ref, dict):
+        return
+    try:
+        raw = Path(ref["path"]).read_bytes()
+        if sha256(raw).hexdigest() != ref["sha256"] or len(raw) != ref["bytes"]:
+            return
+        proof = json.loads(raw)
+        observed = proof["observed_environment"]["process"]
+        matrix = {(cell["role"], cell["scenario"], cell["original_computation_id"]) for cell in row["matrix"]}
+        matched = {(cell["role"], cell["scenario"], cell["original_computation_id"]) for cell in proof["matched_roles"]}
+        qualified = (proof["original_environment_recorded"] is False
+                     and proof["credential_free"] is True and proof["home_free"] is True
+                     and proof["funded_replays"] == 0 and not proof.get("provisional_catalog_ref")
+                     and proof["catalog_ref"] == execution["archive_catalog_ref"]
+                     and Path(proof["workspace"]).resolve() == Path(execution["workspace"]).resolve()
+                     and proof["logical_roles"] == len(matrix) == len(matched) == len(proof["matched_roles"])
+                     and matched == matrix and observed["python_hash_seed"] == "0"
+                     and all(value is None for value in observed["numeric_threads"].values()))
+    except (KeyError, OSError, TypeError, ValueError):
+        return
+    if qualified:
+        execution["process_environment"] = {"PYTHONHASHSEED": "0"}
+        execution["process_environment_preflight_ref"] = ref
+
+
+def native_variant(template, trial_id, raw_definition, expected_sha, *, store, archive_bytes):
+    """Prepare a single signal variant without substituting any account or market input."""
+    from quant_research_backtest_service.listed_cash_runner import _accounts, _read_object, generate_native_signal
+    from quant_research_backtest_service.markets.listed_cash_signal import _definition
+    from quant_research_backtest_service.protocol import ACCOUNT_KEY, account_matrix, canonical_bytes, exact_fields, parse_json
+
+    if (template["runner"] != "listed_cash_native" or template["lane"] != "listed_cash"
+            or trial_id == template["trial_id"]):
+        raise ValueError("A new trial and a registered native listed-cash template are required")
+    if sha256(raw_definition).hexdigest() != expected_sha:
+        raise ValueError("Submitted definition file digest differs")
+    definition = parse_json(raw_definition)
+    parameters = _definition(definition)
+    definition_bytes = canonical_bytes(definition)
+    definition_sha = sha256(definition_bytes).hexdigest()
+    template_sha = template["definition_sha256"]
+    originals = _accounts(template["execution"])
+    matrix = [{key: row[key] for key in ACCOUNT_KEY} for row in originals]
+    if (account_matrix(matrix, bare=True) != account_matrix(template["accounts"], bare=True)
+            or any(row["role"] != "candidate" or row["signal_definition_sha256"] != template_sha
+                   for row in originals)):
+        raise ValueError("The template must be a single candidate signal with no Base, controls or mixed definitions")
+
+    verified = []
+    for row in originals:
+        market = _read_object(row["input_ref"], store)
+        exact_fields(market, ("schema", "signal_ref", "profile", "initial_cash", "sessions", "settlement_sessions",
+                              "instruments", "quotes", "slippage", "dividends", "splits", "max_stale_sessions",
+                              "account_id"), "invalid_listed_cash_input")
+        signal = _read_object(market["signal_ref"], store)
+        exact_fields(signal, ("schema", "definition_ref", "history_ref"), "invalid_native_signal_source")
+        if market["schema"] != "qr-listed-cash-input-v1" or signal["schema"] != "qr-listed-cash-native-source-v1":
+            raise ValueError("The template must have archived native signal inputs")
+        old = _read_object(signal["definition_ref"], store)
+        if sha256(canonical_bytes(old)).hexdigest() != template_sha:
+            raise ValueError("The archived signal definition differs from the template")
+        if _definition(old) == parameters:
+            raise ValueError("The proposed definition has the same signal parameters as the template")
+        history = _read_object(signal["history_ref"], store)
+        generate_native_signal({"definition": definition, "history": history, "market": market})
+        verified.append((row, market, signal))
+
+    def archive_document(value):
+        return archive_bytes(canonical_bytes(value))
+
+    submitted_ref = archive_bytes(raw_definition)
+    definition_ref = archive_bytes(definition_bytes)
+    rows, inputs = [], []
+    for (row, market, signal), role in zip(verified, matrix, strict=True):
+        signal_ref = archive_document({**signal, "definition_ref": definition_ref})
+        market_ref = archive_document({**market, "signal_ref": signal_ref})
+        rows.append({**row, "input_ref": market_ref, "signal_definition_sha256": definition_sha})
+        inputs.append({**role, "original_market_ref": row["input_ref"], "original_signal_ref": market["signal_ref"],
+                       "original_definition_ref": signal["definition_ref"], "signal_history_ref": signal["history_ref"],
+                       "variant_market_ref": market_ref, "variant_signal_ref": signal_ref})
+    proof = archive_document({
+        "schema": "qr-native-signal-variant-admission-v1", "trial_id": trial_id,
+        "template_trial_id": template["trial_id"], "template_plan_ref": archive_document(template),
+        "template_plan_revision": template["plan_revision"], "template_definition_sha256": template_sha,
+        "submitted_definition_ref": submitted_ref, "definition_ref": definition_ref, "inputs": inputs,
+    })
+    ident = dict(trial_id=trial_id, task_id=template["task_id"], lane=template["lane"],
+                 definition_sha256=definition_sha, plan_revision=proof["sha256"])
+    return ident, {**template["execution"], "accounts": rows}, matrix, proof
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("release", type=Path)
+    subs = parser.add_subparsers(dest="action", required=True)
+    history = subs.add_parser("history")
+    source = history.add_mutually_exclusive_group(required=True)
+    source.add_argument("--descriptors", type=Path, nargs="+",
+                         help="Operator-verified descriptor files or directories of such files")
+    source.add_argument("--index", type=Path, help="Frozen operator-ready index with selected descriptor revisions")
+    history.add_argument("--index-sha256")
+    history.add_argument("--scope", type=Path, required=True)
+    history.add_argument("--scope-sha256", required=True)
+    history.add_argument("--supplement", type=Path)
+    history.add_argument("--supplement-sha256")
+    history.add_argument("--item")
+    history.add_argument("--cohort")
+    history.add_argument("--verified-cache", action="store_true",
+                         help="Reuse accounts already sealed and signed by this installed build and environment")
+    history.add_argument("--retiring-results", type=Path, help="Operator-verified historical original-result source mapping")
+    history.add_argument("--retiring-results-sha256", help="Expected digest of that operator source mapping")
+    fixtures = subs.add_parser("native")
+    fixtures.add_argument("--drafts", type=Path, required=True)
+    fixtures.add_argument("--trial-id", required=True)
+    fixtures.add_argument("--task-id", required=True)
+    variant = subs.add_parser("native-variant", help="Admit a signal definition on an approved native market template")
+    variant.add_argument("--template-trial-id", required=True)
+    variant.add_argument("--template-definition-sha256", required=True)
+    variant.add_argument("--trial-id", required=True)
+    variant.add_argument("--definition", type=Path, required=True)
+    variant.add_argument("--definition-sha256", required=True, help="SHA-256 of the submitted definition file bytes")
+    args = parser.parse_args()
+    root = args.release.resolve(strict=True)
+    sys.path.insert(0, str(root / "src"))
+    from quant_research.adapters.central import CentralStore
+    from quant_research.adapters.storage import file_hash
+    from quant_research.core.experiment import canonical_hash
+    from quant_research_backtest_service.protocol import PlanRegistry, canonical_bytes, parse_json, plan_filename, token
+    settings = json.loads((root / "installation.json").read_bytes())
+    store = CentralStore(prefix=settings["store_prefix"], archive_root=settings["archive_root"])
+    directory = root / "plans"
+    def register(ident, execution, matrix, runner, *, principals=("research",), disclosure="owner"):
+        plan = dict(schema="qr-backtest-plan-v1", **ident, build_sha256=settings["build_sha256"],
+                    principals=list(principals), runner=runner, execution=execution, accounts=matrix,
+                    disclosure=disclosure)
+        PlanRegistry([plan])
+        publish(directory, plan_filename(ident["trial_id"], ident["definition_sha256"]), canonical_bytes(plan))
+        return ident
+
+    def archive_bytes(raw):
+        digest = sha256(raw).hexdigest()
+        folder = Path(settings["archive_root"]) / "approved-inputs"
+        folder.mkdir(exist_ok=True)
+        path = folder / (digest + ".json")
+        if not path.is_file():
+            # Retrying a stopped staging attempt must not find a partially written address.
+            temporary = path.with_name(f".{digest}-{uuid.uuid4().hex}.tmp")
+            temporary.write_bytes(raw)
+            temporary.replace(path)
+        obj = store.stage_object(path, digest)
+        store.register_objects([obj])
+        if store.resolve(digest).read_bytes() != raw:
+            raise ValueError("Archived input differs on readback")
+        return {"sha256":digest, "bytes":len(raw)}
+
+    results = []
+    if args.action == "history":
+        result_bindings = None
+        if args.retiring_results is not None:
+            if not args.retiring_results_sha256:
+                parser.error("--retiring-results requires --retiring-results-sha256")
+            if __package__:
+                from .retire_results import Bindings, SOURCES, pinned_file
+            else:
+                from retire_results import Bindings, SOURCES, pinned_file
+            result_bindings = Bindings(pinned_file(args.retiring_results, args.retiring_results_sha256, SOURCES),
+                                       CentralStore())
+        elif args.retiring_results_sha256:
+            parser.error("--retiring-results-sha256 requires --retiring-results")
+        if file_hash(args.scope) != args.scope_sha256:
+            raise ValueError("Historical scope digest differs")
+        scope = json.loads(args.scope.read_bytes())
+        definitions = scope["definitions"] + scope["partial"]
+        if args.supplement:
+            if file_hash(args.supplement) != args.supplement_sha256:
+                raise ValueError("Partial history scope differs")
+            definitions += json.loads(args.supplement.read_bytes())["partial"]
+        cells = {c["comparison_id"]: c for d in definitions for c in d["periods"]}
+        rows = indexed_rows(args.index, args.index_sha256) if args.index else descriptor_rows(args.descriptors)
+        for row in rows:
+            cid = row["comparison_id"]
+            if (row["state"] != "descriptor_ready" or cid not in cells or
+                    (args.item and row["item_id"] != args.item) or (args.cohort and row["cohort"] != args.cohort)):
+                continue
+            cell = cells[cid]
+            for key in ("candidate_id","item_id","lane","run_id","cohort","start","end","initial_cash"):
+                if cell[key] != row[key]:
+                    raise ValueError(f"Historical descriptor differs from frozen scope for {key}")
+            execution = dict(row["execution"])
+            if any(execution[key] != row[key] for key in ("comparison_id", "cohort", "run_id")):
+                raise ValueError("Historical execution capsule identifies a different comparison")
+            # Some original catalogue entries preserve only the content digest and path.
+            if any(execution[key]["sha256"] != cell[key]["sha256"] or
+                   ("bytes" in cell[key] and execution[key]["bytes"] != cell[key]["bytes"])
+                   for key in ("plan_ref","workload_ref","result_ref","economic_review_ref")):
+                raise ValueError("Recovered historical input digest differs from the registered scope")
+            if row.get("preflight_missing"):
+                raise ValueError("Incomplete execution descriptor")
+            # The old research index namespaces some digests as "legacy:<SHA256>".
+            # Its original spelling remains in the pinned census and execution plan.
+            definition_digest = row["candidate_id"].removeprefix("legacy:")
+            ident = dict(trial_id=cid, task_id=row["run_id"], lane=row["lane"], definition_sha256=definition_digest,
+                         plan_revision=row["plan_ref"]["sha256"])
+            matrix = [{k:r[k] for k in ("role","cohort","scenario")} for r in row["matrix"]]
+            historical_process_environment(row, execution)
+            if result_bindings is not None:
+                execution = result_bindings.augment({**ident, "execution": execution})
+            if "verified_reuse" in execution:
+                raise ValueError("Historical cache trust must come from the installed service")
+            if args.verified_cache:
+                from quant_research_backtest_service.historical_replay_cache import cache_configuration
+
+                cached = cache_configuration(settings["archive_root"], settings["work_root"], settings["environment"],
+                                             settings["build_sha256"], settings["key_id"], settings["public_key_hex"],
+                                             store_prefix=settings["store_prefix"])
+                Path(cached["root"]).mkdir(parents=True, exist_ok=True)
+                execution["verified_reuse"] = cached
+            results.append(register(ident, execution, matrix, "historical"))
+    elif args.action == "native-variant":
+        if settings["environment"] != "engineering":
+            raise ValueError("Signal variants use the engineering installation")
+        if not token(args.trial_id):
+            raise ValueError("Invalid trial identity")
+        template = PlanRegistry([], plan_dir=directory).get(
+            args.template_trial_id, args.template_definition_sha256, "research")
+        if template["build_sha256"] != settings["build_sha256"]:
+            raise ValueError("The template belongs to a different installed release")
+        raw = args.definition.read_bytes()
+        if sha256(raw).hexdigest() != args.definition_sha256:
+            raise ValueError("Submitted definition file digest differs")
+        proposed_sha = sha256(canonical_bytes(parse_json(raw))).hexdigest()
+        for candidate in directory.glob("*.json"):
+            existing = parse_json(candidate.read_bytes())
+            if existing["trial_id"] == args.trial_id and existing["definition_sha256"] != proposed_sha:
+                raise ValueError("The variant trial already identifies another definition")
+        ident, execution, matrix, proof = native_variant(
+            template, args.trial_id, raw, args.definition_sha256, store=store, archive_bytes=archive_bytes)
+        registered = register(ident, execution, matrix, "listed_cash_native",
+                              principals=template["principals"], disclosure=template["disclosure"])
+        results.append({**registered, "admission_ref": proof})
+    else:
+        def archive_value(value):
+            return archive_bytes(canonical_bytes(value))
+        rows = []
+        definitions = set()
+        for draft in sorted(p for p in args.drafts.iterdir() if p.is_dir()):
+            def read(name):
+                return json.loads((draft / (name + ".json")).read_bytes())
+            definition, market = read("definition"), read("market-input")
+            definition_id = canonical_hash(definition)
+            definitions.add(definition_id)
+            market["signal_ref"] = archive_value({"schema":"qr-listed-cash-native-source-v1",
+                "definition_ref":archive_value(definition), "history_ref":archive_value(read("history"))})
+            rows.append(dict(role="candidate", cohort=draft.name, scenario="normal",
+                             input_ref=archive_value(market), signal_definition_sha256=definition_id))
+        if len(definitions) != 1 or not rows:
+            raise ValueError("The engineering group must use one frozen signal definition")
+        group = {"schema":"qr-listed-cash-group-v1","accounts":rows}
+        ident = dict(trial_id=args.trial_id,task_id=args.task_id,lane="listed_cash",
+                     definition_sha256=definitions.pop(),plan_revision=canonical_hash(group))
+        results.append(register(ident,group,[{k:r[k] for k in ("role","cohort","scenario")} for r in rows],
+                                "listed_cash_native"))
+    print(json.dumps(results, ensure_ascii=True))
+
+
+if __name__ == "__main__":
+    main()

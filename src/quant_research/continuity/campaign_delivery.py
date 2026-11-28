@@ -177,8 +177,32 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
             'initial_cash': plan['initial_cash'], 'result_path': workload['result_path']}
 
 
-def final_result(spec, workspace, *, result=None):
+def final_result(spec, workspace, *, result=None, result_ref=None, session=None, store=None):
+    """Bind account references for the original campaign's frozen audit checks."""
     result = read_json(Path(spec['result_path'])) if result is None else result
+    if 'service_supersession' in result:
+        # The current result exposes new books. Only the frozen review uses old NI,
+        # audit and gate fields, after verifying the active successor and its scope.
+        from ..adapters.central import CentralStore
+        from quant_research_backtest_service.historical_replacement import read_active_replacement
+
+        cid = spec['comparison_id']
+        layer = result['service_supersession']
+        pointer = (session or {}).get('service_supersessions', {}).get(cid)
+        require(pointer and result_ref and layer['original_comparison_sha256'] == canonical_hash(spec)
+                and Path(layer['original_result_path']) == Path(spec['result_path']),
+                'frozen campaign audit lacks its active historical replacement')
+        review_sha = layer['original_economic_review_ref']['sha256']
+        review_ref = next((row['economic_review_ref'] for row in session['deliveries']
+                           if row.get('comparison_id') == cid and row['status'] == 'completed'
+                           and row.get('economic_review_ref', {}).get('sha256') == review_sha), None)
+        require(review_ref, 'frozen campaign audit lacks its original economic review')
+        verified, binding = read_active_replacement(
+            pointer, result_ref=result_ref, comparison_id=cid, lane=session['lane'], task_id=session['run_id'],
+            original_plan_ref=spec['plan_ref'], original_review_ref=review_ref,
+            store=store if store is not None else CentralStore())
+        require(verified == result, 'frozen campaign audit active result differs from delivery')
+        result = binding['original']
     require(result.get('status') == 'completed' and result.get('plan_id') == spec['campaign_id'] and
             result.get('item_id') == spec['item_id'] and result.get('delivery_comparison_id') == spec['comparison_id'],
             'campaign item has no matching completed result')

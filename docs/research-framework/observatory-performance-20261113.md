@@ -152,3 +152,9 @@ HTTP：`GET /api/overview`、`/api/lanes/{lane}`、`/api/strategies/{lane}/{cid}
 工程证据根：`\\FNOS\backtesting_archive\quant_research\tests\observatory-refresh-20261113`。`baseline-profile.json`、`optimized-final-profile.json`、`comparison-final.json`、`api-acceptance.json`、`browser-final/browser-results.json`绑定实际输入与源码；初版优化测量保留。浏览器启动等待期间再次遇到连接重置，已在幂等readiness GET加仅针对连接重置的有界重试；浏览器fixture对模块私有状态/虚拟时钟的假设错误已改成DOM断言并等待传输结束；旧失败回执保留。实际发现的可见性竞争条件已修复并有专门回归。缓存测试曾误要求来源SHA更新后整份响应仍相等，现分别验证金融值相等和来源失效。
 
 清理：pytest临时目录直接放在 `D:/cleanup/quant-research-observatory-20261113/refresh-tests*`，没有在仓库生成缓存或临时研究脚本；保留可复用的工程测量入口 `tests/engineering/observatory_refresh.py` 和NAS必要正反证据。没有创建额外worktree、数据库或常驻服务；只替换原8788观测台进程。后续原有的大列表字段精简/服务端分页可按远程或多人访问需求另做，本次未扩展范围。
+
+## 已登记的历史复测
+
+看板从当前研究任务的交付引用和后继登记读取已采用的历史复测。匹配保留的本机工程版本及批准计划后，读侧校验 Ed25519 签名、同周期角色、独立核验凭证和归档字节。图表使用签发包内候选及真实 Base 的每日账户收益；结果详情同时显示原复盘引用、签发身份和该周期的经济限制。
+
+工程验收使用隔离归档和签名夹具调用 `GET /api/strategies/{lane}/{cid}`。移走原结果和当前结果的具名文件后，归档读回仍展示后继账户的候选净值 `[1.00, 1.04]` 和真实 Base 净值 `[1.00, 1.02]`。`batch-inspect` 和 `batch-collect` 读取相同的当前账户。冻结复盘仍能按原 SHA 取回原账户。缺失交付、账户角色对调、错绑任务或周期、错误签名和混入旧财务字段均导致当前指标不可用。[读侧验收夹具](../../tests/test_historical_replacement_consumer.py)

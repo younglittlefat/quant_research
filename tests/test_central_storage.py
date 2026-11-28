@@ -27,6 +27,95 @@ def test_archive_refuses_corruption_and_bad_identity(tmp_path):
     with pytest.raises(EvidenceError,match='invalid object'):store.object_path('../escape')
 
 
+def test_verified_tree_preserves_bundle_bytes_and_registers_unique_objects(tmp_path, monkeypatch):
+    from threading import get_ident
+
+    store = CentralStore(archive_root=tmp_path/'archive')
+    root = tmp_path/'attempt'
+    root.mkdir()
+    (root/'duplicate').mkdir()
+    (root/'decision').write_bytes(b'same bytes')
+    (root/'duplicate'/'decision').write_bytes(b'same bytes')
+    (root/'positions').write_bytes(b'other bytes')
+    files = {path.relative_to(root).as_posix(): {'sha256': file_hash(path), 'bytes': path.stat().st_size}
+             for path in root.rglob('*') if path.is_file()}
+    owner = get_ident()
+    registered = []
+
+    def register(objects):
+        assert get_ident() == owner
+        registered.append(list(objects))
+
+    monkeypatch.setattr(store, 'register_objects', register)
+    original = store.freeze_tree(root)
+    baseline = Path(original['path']).read_bytes()
+    measurement = store.measurements['stage_files']
+    registered.clear()
+    fast = store.freeze_tree(root, expected_files=files, io_workers=4)
+    assert fast == original and Path(fast['path']).read_bytes() == baseline
+    assert store.measurements['stage_files'] - measurement == 3
+    assert len(registered) == 1
+    assert {entry['sha256'] for entry in registered[0]} == {
+        fast['sha256'], files['decision']['sha256'], files['positions']['sha256'],
+    }
+
+
+def test_verified_tree_checks_every_duplicate_path_before_staging(tmp_path, monkeypatch):
+    store = CentralStore(archive_root=tmp_path/'archive')
+    root = tmp_path/'attempt'
+    root.mkdir()
+    first, second = root/'first', root/'second'
+    first.write_bytes(b'original')
+    second.write_bytes(b'original')
+    expected = {p.name: {'sha256': file_hash(p), 'bytes': p.stat().st_size} for p in (first, second)}
+    second.write_bytes(b'tampered')
+    monkeypatch.setattr(store, 'register_objects', lambda _: pytest.fail('unexpected catalog write'))
+    with pytest.raises(EvidenceError, match='verified artifact files differ from checkpoint'):
+        store.freeze_tree(root, expected_files=expected, io_workers=4)
+    assert not store.archive_root.exists() and not (root/'artifact_bundle.json').exists()
+    with pytest.raises(EvidenceError, match='invalid artifact archive I/O worker count'):
+        store.freeze_tree(root, expected_files=expected, io_workers=5)
+    second.write_bytes(b'original')
+    item = store.stage_object(first)
+    store.object_path(item['sha256']).write_bytes(b'tampered')
+    with pytest.raises(EvidenceError, match='archive object is corrupt'):
+        store.freeze_tree(root, expected_files=expected, io_workers=4)
+    assert not (root/'artifact_bundle.json').exists()
+
+
+def test_sized_archive_readback_checks_catalog_and_actual_bytes(tmp_path, monkeypatch):
+    store = CentralStore(archive_root=tmp_path/'archive')
+    source = tmp_path/'test'
+    source.write_bytes(b'payload')
+    item = store.stage_object(source)
+    sha, size = item['sha256'], item['byte_size']
+    observed = store.object_path(sha)
+    queries = []
+
+    class Cursor:
+        def execute(self, query, args):
+            queries.append(args)
+
+        def fetchall(self):
+            return [(sha, size, item['uri'])]
+
+    @contextmanager
+    def catalog():
+        from types import SimpleNamespace
+        from contextlib import nullcontext
+
+        yield SimpleNamespace(cursor=lambda: nullcontext(Cursor()))
+
+    monkeypatch.setattr(store, 'connection', catalog)
+    assert store.resolve_many([sha], expected_sizes={sha: size}, io_workers=4) == {sha: observed}
+    assert queries == [(sha,)]
+    with pytest.raises(EvidenceError, match='registered archive object size differs'):
+        store.resolve_many([sha], expected_sizes={sha: size + 1}, io_workers=4)
+    observed.write_bytes(b'badcopy')
+    with pytest.raises(EvidenceError, match='archive object missing or changed'):
+        store.resolve_many([sha], expected_sizes={sha: size}, io_workers=4)
+
+
 def test_document_scan_checks_copies_and_preserves_last_reference(tmp_path):
     from quant_research.continuity.documents import _resolved_evidence
     from quant_research.continuity.session import verify_closeout_refs

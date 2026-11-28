@@ -13,6 +13,7 @@ dependencies = ["numpy==2.2.6", "pandas==2.3.3", "pyarrow==25.0.1", "scipy>=1.11
 [project.optional-dependencies]
 test = ["pytest>=8,<10"]
 dashboard = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
+backtest-service = ["cryptography>=43,<50"]
 
 [project.scripts]
 quant-research = "quant_research.cli:main"

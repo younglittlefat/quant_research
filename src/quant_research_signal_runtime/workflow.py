@@ -101,19 +101,28 @@ def _completed(spec, workspace):
 
 @observe_machine_operation('batch_inspect')
 def inspect_batch(ledger, *, run_id, item_ids=None):
+    from quant_research_signal_runtime.reporting import current_comparison
+
     body = task(ledger, run_id)
     period, windows = period_windows(body, ledger.workspace)
     items = item_ids or period_items(body, period, ledger.workspace)
     require(items and len(set(items)) == len(items), 'distinct batch items required')
     rows, accounts = [], set()
     for (item, cohort), spec in comparisons(body, windows, items).items():
-        completed = _completed(spec, ledger.workspace)
-        ids = {role: row['account_id'] for role, row in spec['accounts'].items()} if spec else {}
+        current = current_comparison(body, spec, getattr(ledger, 'store', None), cohort=cohort) if spec else None
+        if current is not None:
+            completed = True
+            ids = {role: row['account_id'] for role, row in current[1]['accounts'].items()}
+            result_ref = body['service_supersessions'][spec['comparison_id']]['result_ref']
+        else:
+            completed = _completed(spec, ledger.workspace)
+            ids = {role: row['account_id'] for role, row in spec['accounts'].items()} if spec else {}
+            result_ref = reference(spec['result_path']) if completed else None
         accounts.update(ids.values())
         rows.append({'item_id': item, 'cohort': cohort, 'window': windows[cohort],
                      'status': 'completed' if completed else 'pending',
                      'comparison_id': spec['comparison_id'] if spec else None,
-                     'result_ref': reference(spec['result_path']) if completed else None,
+                     'result_ref': result_ref,
                      'account_ids': ids,
                      'recovery_of': spec.get('recovery_of') if spec else None})
     return {'run_id': run_id, 'task_status': body['status'], 'period_plan_ref': body['period_plan_ref'],
@@ -662,7 +671,9 @@ def run_batch(ledger, *, plan_ref, item_ids=None, dry_run=False):
 @collection_reuse()
 @observe_machine_operation('batch_collect')
 def collect_batch(ledger, *, run_id, output, item_ids=None):
-    from quant_research_signal_runtime.reporting import collect_comparison, collect_attempt, collect_annual_evidence
+    from quant_research_signal_runtime.reporting import (
+        collect_comparison, collect_attempt, collect_annual_evidence, collect_current_comparison, current_comparison,
+    )
 
     body = task(ledger, run_id)
     if getattr(ledger, 'store', None):
@@ -687,9 +698,14 @@ def collect_batch(ledger, *, run_id, output, item_ids=None):
         rows = {key: spec for key, spec in rows.items() if spec is not None}
         require(rows, 'cannot collect a supplement without registered comparisons')
     started = time.perf_counter()
+    current_comparisons = {}
     for (item, cohort), spec in rows.items():
         require(spec is not None, 'cannot collect missing cohort', item=item, cohort=cohort)
-        if Path(spec['result_path']).is_file():
+        current = current_comparison(body, spec, getattr(ledger, 'store', None), cohort=cohort)
+        if current is not None:
+            current_comparisons[item, cohort] = current
+            metrics = collect_current_comparison(spec, *current, body['service_supersessions'][spec['comparison_id']])
+        elif Path(spec['result_path']).is_file():
             metrics = collect_comparison(spec, period, ledger.workspace, cohort=cohort)
         else:
             metrics = collect_attempt(spec, body['deliveries'], period, ledger.workspace)
@@ -698,7 +714,8 @@ def collect_batch(ledger, *, run_id, output, item_ids=None):
     for spec in body.get('comparisons', []):
         if spec.get('item_id') in selected and spec['comparison_id'] not in terminal_ids:
             result['prior_attempts'].append(collect_attempt(spec, body['deliveries'], period, ledger.workspace))
-    annual = collect_annual_evidence(rows, ledger.workspace)
+    annual = (collect_annual_evidence(rows, ledger.workspace, current_comparisons=current_comparisons)
+              if current_comparisons else collect_annual_evidence(rows, ledger.workspace))
     if annual:
         result['annual_evidence'] = annual
     seconds = time.perf_counter()-started

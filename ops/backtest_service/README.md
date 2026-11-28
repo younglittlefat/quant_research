@@ -1,0 +1,95 @@
+# 独立回测服务操作入口
+
+这台 Windows 主机提供 **engineering** 环境的回测。HTTP 入口仅监听本机，作业和签名使用独立的 MySQL 表前缀与 NAS 工程归档根。运营方可以把按原合同复核通过的签名结果登记为当前历史结果。新生产研究任务仍按各 lane 的正式合同派发。研究用户有本机管理员权限，本机签名只证明工程来源。
+
+## 研究客户端
+
+在主仓库使用下面的命令。客户端自动定位安装版本、端口和本机用户的令牌文件。首个命令列出当前准入的试验和定义摘要。
+
+```powershell
+& ./ops/backtest_service/client.ps1 plans
+& ./ops/backtest_service/client.ps1 plans --item FIRE80-01 --cohort cash_start_2020
+& ./ops/backtest_service/client.ps1 submit --trial-id $trial --definition-sha256 $sha --idempotency-key $requestKey
+& ./ops/backtest_service/client.ps1 status $run
+& ./ops/backtest_service/client.ps1 result $run
+& ./ops/backtest_service/client.ps1 verify $run $trial $sha
+```
+
+同一提交使用同一个幂等键。结果状态为 `succeeded` 后可取回。`verify` 按已安装版本中的公开验签密钥和试验计划检查运行 ID、环境、构建、角色×周期×场景以及 NAS 实际账表。同一试验重试沿原运行 ID 查询；原计算、核验、归档或签发失败的阶段和异常保留在服务日志与作业事件中。
+
+引用结果时同时记录 `verify` 给出的 `scope`、`run_id`、`artifact.sha256` 和 `qualification`。历史结果的 `original_accounts_checked` 是已核对的不同账户数。`limitations` 中每一项给出有冻结证据的账户数和证据摘要，`unknown` 表示尚无相符的证据。早期签名缺此字段时，客户端显示 `qualification_source=absent_from_older_manifest`。本机工程结果不得登记为生产采用。
+
+新会话可直接复核已签发的两银行试验。下列命令只读回既有结果。它覆盖 64 个交易日、20 笔成交、39,396.40 元股息及 150.14 元 FIFO 股息补税。[独立核账记录](../../reports/independent-service-20261128/README.md)
+
+```powershell
+& ./ops/backtest_service/client.ps1 verify 2cc3e8d62032467f8e965b105d3be3eb native-cn-2024-two-banks 7b60a76cba8a727bfb5a7a5b7e4a8c7ab6521a9fca604b491da513baa2ea574f
+```
+
+原生现金账户入口接受已登记的信号定义、历史行情和市场规则快照。首个实现按每次形成时已可见的价格历史对证券排序，生成目标后在后续交易时段下单。准入的公司行动、券商有效期、交易单位和资料边界由账户配置及代码实际验证。历史兼容入口可从已核验的冻结信号重放账户；回执报告实际重算的层级。
+
+### 用同一市场模板试验一个新信号
+
+研究方提交 `definition.json`，运营方从当前工程安装中选一个已登记的原生模板，并指定新试验 ID。此入口支持 `trailing_rank_v1` 的单候选信号，保留模板的全部独立周期和情景。另含 Base、控制或多个原信号的模板会被拒绝。新定义只能包含下例的字段，可以调整回看期、入选数、再平衡频率和总权重。运营准入检查每个冻结市场的信号可形成性，并沿用其历史行情、交易与交收日历、公司行动、本金、滑点、税务状态以及券商条款。
+
+```json
+{
+  "schema": "qr-listed-cash-definition-v1",
+  "mechanism": "trailing_rank_v1",
+  "lookback_sessions": 1,
+  "pick_count": 1,
+  "rebalance_every": 3,
+  "gross_weight": "0.50"
+}
+```
+
+以下命令在仓库根目录运行。模板身份取自已登记计划。将 `$definition` 设为研究方交付的文件，`$newTrial` 设为本次的新试验 ID。
+
+```powershell
+$definitionFileSha = (Get-FileHash -LiteralPath $definition -Algorithm SHA256).Hash.ToLowerInvariant()
+$approved = @(& $python -s -B ./ops/backtest_service/admit.py $release native-variant `
+  --template-trial-id $templateTrial --template-definition-sha256 $templateDefinitionSha `
+  --trial-id $newTrial --definition $definition --definition-sha256 $definitionFileSha | ConvertFrom-Json -DateKind String)[0]
+& ./ops/backtest_service/client.ps1 submit --trial-id $approved.trial_id --definition-sha256 $approved.definition_sha256 --idempotency-key $requestKey
+& ./ops/backtest_service/client.ps1 verify $run $approved.trial_id $approved.definition_sha256
+```
+
+准入参数 `--definition-sha256` 校验提交文件的原始字节。普通提交和验签使用返回值 `definition_sha256`，它绑定规范化信号定义。返回的 `admission_ref` SHA-256 同时是新计划的 `plan_revision`。它归档原模板计划、原信号定义、提交字节和规范化新定义，并逐账户绑定继承的历史来源以及原、新市场和信号引用。签发回执通过计划摘要和版本绑定该证据。核验前将 `$run` 设为普通提交返回的运行 ID，等作业状态为 `succeeded`。
+
+## 验收与恢复
+
+工程运行 `25f5bcbfbd9f4729892c7fa2598b4f27` 的独立现金账本核对覆盖 36 个逻辑角色对应的 31 个账户、7,533 个账户日、17,190 笔成交、2,161 条税务批次、432 条公司行动和 103,723 条持仓。17 项核对均通过。人民币金额差异阈值为 0.01 元，最大绝对差异为净值的 `6.999 × 10⁻¹⁰` 元。股息税率和目标形成日期按精确条件核对。核对器从已验签回执绑定的归档读回账本，以其中的成交价、估值价、股息金额和股息税基为输入，独立重算费用、股息税和每日现金及净值变动。行情供应商原始报价、公告原件和税务持仓批次来源属于另行核验的输入。
+
+核对报告为 `//FNOS/backtesting_archive/quant_research/tests/independent-service-20261128/fire-cash-journal-bound-25f5bcbfbd9f4729892c7fa2598b4f27.json`，SHA-256 为 `2dadb0ad3eb7477c3b9c3908d5db46bb7cc45b4ec54c1898e7399dc6004ca877`。该报告读取既有运行，回放次数为零。[核对器](../../tests/engineering/check_fire_cash_journal.py)
+
+新版 worker 签署回放和核验阶段的检查点，签名覆盖环境、构建、试验计划、运行 ID、阶段及内容摘要。续跑先验签，再复用检查点。待恢复的旧运行需使用其原安装版本及原信任配置。已签发的结果仍按各自的原版本回读验签。
+
+当前 worker 只接受工程环境。原生数据由已登记的运营方冻结，现金分红须带可见时间。原生信号子进程只继承有限的环境变量，仍以宿主运行账户访问系统。正式部署须隔离研究管理员与服务主机、部署、签名密钥及 NAS 写入权限，并保护正在核验的工作文件。恢复检查点签名保护冻结后内容的完整性。
+
+## 本机工程部署
+
+运行时使用 backtesting 解释器和当前 Windows 用户既有的 NAS/MySQL 配置。安装程序将代码复制到独立版本目录并校验构建摘要。归档与运行产物使用 `backtesting_archive/quant_research/tests` 下专用子目录。私钥和 bearer 文件放到操作者预先设置专属 ACL 的目录。服务配置只存 bearer 摘要。
+
+1. 用 `release.py INSTALL --state-root PRIVATE_DIR --archive-root ENGINEERING_NAS_ROOT --port PORT` 创建全新版本，运行 `python INSTALL/host.py INSTALL initialize` 建立工程表。已有版本和批准过的同名计划如有内容冲突会拒绝覆盖。
+2. 用 `admit.py INSTALL native --drafts DIR --trial-id TRIAL --task-id TASK` 登记原生信号。每个子目录提供 `definition.json`、`history.json` 和 `market-input.json`，三者以确定性字节归档回读。参考资料可由 `tests/engineering/listed_cash_fixture.py` 生成。操作员须审核实际来源与适用市场。历史复测使用 `admit.py INSTALL history --descriptors RUN.json --scope SCOPE.json --scope-sha256 SHA`，可按 `--item`、`--cohort` 选择。金融输入与历史状态来自冻结的登记引用。
+3. 用 `start.ps1 -Release INSTALL -AtLogon` 在当前用户登录后运行 API 与唯一串行 worker。任务名为 `QuantResearch-BacktestEngineering-serve`、`QuantResearch-BacktestEngineering-worker`，控制日志位于版本目录。版本指针是 `%LOCALAPPDATA%/QuantResearch/BacktestEngineering/active-release.txt`。升级先核对无待执行和运行作业，只排空、停止本服务自己的任务。旧版本继续用于复核其签发的结果。
+4. 独立调用 CLI 时指定 `QR_BACKTEST_URL`、`QR_BACKTEST_TOKEN_FILE`，从安装的源目录执行 `python -m quant_research.cli backtest`。同一 Windows 用户下的研究会话共用工程身份，无法据此区分个人。正式部署需要独立运行权限、正式信任锚及中央所有写入和消费入口的准入。
+5. 用 `freeze_release.py INSTALL ENGINEERING_NAS_DIR/release-evidence/NEW_NAME.zip` 保存实际安装源码、依赖版本、验签公钥和本次批准的计划字节。命令经工程中央目录归档并逐成员回读。增补计划时使用新的快照名。升级使用 `activate.ps1 -Release INSTALL`。客户端 `verify` 会在保留的本机版本中寻找与签发构建匹配的登记计划。
+
+## 将复测设为当前历史结果
+
+已结束任务的运营方可用下列命令逐任务切换。每个 `--receipt` 指向一个已成功并独立回读的服务回执，可以重复指定。首条命令验证签名、原合同、完整角色、实际归档和收益，返回当前任务与拟写版本的摘要。第二条命令只在该任务仍处于预检所见版本时写入。整组成功交付一起更新。研究客户端没有此 HTTP 操作。
+
+```powershell
+& $python -B ./ops/backtest_service/supersede.py --release $release --lane $lane --task $task --receipt $receipt
+& $python -B ./ops/backtest_service/supersede.py --release $release --lane $lane --task $task --receipt $receipt --apply --expected-revision $oldRevision --expected-proposal $newRevision
+```
+
+研究库的当前交付和看板随后使用新账户的成交、净值、真实 Base 和逐格限制。冻结审阅沿原 SHA 回读。原签名未带限制字段的早期结果，在新历史结果中明确标出从原账户证据复核的限制。切换回旧版本可先用 `--rollback-to $oldRevision` 预检，再按同样的双摘要条件提交。新的研究修改和其他接替会触发版本冲突。
+
+## 旧散件退役
+
+`retire_results.py sources INSTALL CENSUS --sha256 SHA` 读取固定的已验证格清单，逐项核对生产 CAS 中原 `result.json` 的摘要与字节数。保存输出后，在新版本的 `admit.py history` 增加 `--retiring-results SOURCES --retiring-results-sha256 SHA`，为引用这些原结果的登记计划绑定精确的生产 CAS 对象。旧安装的计划和原金融输入沿用原字节。
+
+待新安装已启用且生产研究会话提交接替结果后，用 `retire_results.py preflight INSTALL SOURCES --sha256 SHA` 复核重放登记、生产会话当前引用、接替结果签名和账本归档，并保存预检输出。用 `retire_results.py apply INSTALL PREFLIGHT --sha256 SHA` 执行该预检清单。工具先核对全部备份，然后只移除清单中逐项匹配的 NAS `result.json`。原路径与备份映射、接替证明和逐件回执保存在 `G:/cleanup/backtest-service-retired/<预检文件 SHA>/`，同一清单可重试。原本已缺失的路径仅记录状态。
+
+规则和验收范围见[开发要求](../../docs/research-framework/independent-backtest-service-requirements.md)。

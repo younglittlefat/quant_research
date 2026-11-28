@@ -1,6 +1,7 @@
 """Shared research authority. SQL and archive I/O stay outside the core."""
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import uuid
 import time
 import threading
@@ -17,6 +19,7 @@ from .storage import file_hash
 
 
 _EVIDENCE_READ = ContextVar('quant_research_evidence_read_operation', default=None)
+VERIFIED_TREE_CHANGED = 'verified artifact files differ from checkpoint'
 
 
 @contextmanager
@@ -41,6 +44,19 @@ def read_evidence_operation():
             _EVIDENCE_READ.reset(token)
 
 
+@contextmanager
+def ordered_evidence_reads(consume):
+    """Deliver one caller's prechecked, ordered references to the original validator."""
+    state = _EVIDENCE_READ.get()
+    check(state is not None and state['owner'] == (os.getpid(), threading.get_ident())
+          and 'ordered_reads' not in state, 'ordered evidence reads require the owning operation')
+    state['ordered_reads'] = consume
+    try:
+        yield
+    finally:
+        del state['ordered_reads']
+
+
 def _evidence_read_store():
     state = _EVIDENCE_READ.get()
     if state is None:
@@ -63,6 +79,37 @@ def encoded(value):
 def check(ok, message):
     if not ok:
         raise EvidenceError('central_storage', message)
+
+
+def artifact_source_paths(root):
+    """Enumerate ordinary artifact members without following links or reparse points."""
+    paths = {}
+    directories = [root]
+    while directories:
+        with os.scandir(directories.pop()) as entries:
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                check(not stat.S_ISLNK(info.st_mode)
+                      and not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                      VERIFIED_TREE_CHANGED)
+                path = Path(entry.path)
+                if stat.S_ISDIR(info.st_mode):
+                    directories.append(path)
+                elif (stat.S_ISREG(info.st_mode) and '__pycache__' not in path.parts
+                      and path.name != 'artifact_bundle.json'):
+                    paths[path.relative_to(root).as_posix()] = path
+    return paths
+
+
+def artifact_file_identity(path):
+    """Hash and count bytes from the same file descriptor."""
+    hash_value = hashlib.sha256()
+    size = 0
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024*1024), b''):
+            hash_value.update(block)
+            size += len(block)
+    return {'sha256': hash_value.hexdigest(), 'bytes': size}
 
 
 class CentralStore:
@@ -258,21 +305,41 @@ class CentralStore:
         source = Path(source)
         digest = file_hash(source)
         check(expected is None or digest == expected, 'source hash differs from registered evidence')
+        item = self._stage_known_object(source, digest, self.measurements, prepare_directory=True)
+        self.measurements['stage_files'] += 1
+        self.measurements['stage_seconds'] += time.perf_counter()-started
+        return item
+
+    def _stage_known_object(self, source, digest, measurements, *, prepare_directory=False):
         target = self.object_path(digest)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if not target.exists():
+        uri = f'bt-archive://quant_research/sha256/{digest[:2]}/{digest[2:4]}/{digest}'
+
+        def checked_item():
+            identity = artifact_file_identity(target)
+            check(identity['sha256'] == digest, 'archive object is corrupt')
+            return {'sha256': digest, 'byte_size': identity['bytes'], 'uri': uri}
+
+        if prepare_directory:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            exists = target.exists()
+        else:
+            try:
+                return checked_item()
+            except FileNotFoundError:
+                target.parent.mkdir(parents=True, exist_ok=True)
+            exists = False
+        if not exists:
             temporary = target.with_name(target.name+'.'+uuid.uuid4().hex+'.partial')
             shutil.copyfile(source,temporary)
             check(file_hash(temporary) == digest, 'archive copy hash mismatch')
             # CAS objects have one byte identity; a concurrent identical writer is harmless.
             # Keep failed copies, and never mask a rename error with cleanup.
             from .cas_io import replace_staged_object
-            replace_staged_object(temporary,target,self.measurements)
+            replace_staged_object(temporary,target,measurements)
+        if not prepare_directory:
+            return checked_item()
         check(file_hash(target) == digest, 'archive object is corrupt')
-        self.measurements['stage_files'] += 1
-        self.measurements['stage_seconds'] += time.perf_counter()-started
-        return {'sha256':digest,'byte_size':target.stat().st_size,
-                'uri':f'bt-archive://quant_research/sha256/{digest[:2]}/{digest[2:4]}/{digest}'}
+        return {'sha256': digest, 'byte_size': target.stat().st_size, 'uri': uri}
 
     def register_objects(self, objects):
         objects = list(objects)
@@ -369,9 +436,12 @@ class CentralStore:
             self.measurements['catalog_queries'] += 1
             self.measurements['catalog_seconds'] += time.perf_counter()-started
 
-    def resolve_many(self, digests):
+    def resolve_many(self, digests, *, expected_sizes=None, io_workers=4):
         """One catalog connection per bounded bundle; every byte hash still checked."""
         digests = list(dict.fromkeys(digests))
+        if expected_sizes is not None:
+            check(set(digests) == set(expected_sizes), 'incomplete expected archive object sizes')
+            check(type(io_workers) is int and 1 <= io_workers <= 4, 'invalid artifact archive I/O worker count')
         rows = {}
         with self.connection() as con, con.cursor() as cursor:
             for offset in range(0, len(digests), 500):
@@ -382,10 +452,22 @@ class CentralStore:
         def verify_object(digest):
             check(digest in rows, 'object is not registered')
             path = self.object_path(digest)
-            check(path.is_file() and path.stat().st_size == rows[digest][0] and file_hash(path) == digest,
-                  'registered archive object missing or changed')
+            if expected_sizes is None:
+                check(path.is_file() and path.stat().st_size == rows[digest][0] and file_hash(path) == digest,
+                      'registered archive object missing or changed')
+            else:
+                size = expected_sizes[digest]
+                check(rows[digest][0] == size, 'registered archive object size differs from attestation')
+                try:
+                    observed = artifact_file_identity(path)
+                except (FileNotFoundError, IsADirectoryError):
+                    observed = None
+                check(observed == {'sha256': digest, 'bytes': size}, 'registered archive object missing or changed')
             return digest, path
 
+        if expected_sizes is not None:
+            with ThreadPoolExecutor(max_workers=io_workers, thread_name_prefix='qr-artifact-readback') as pool:
+                return dict(pool.map(verify_object, digests))
         if len(digests) < 32:
             return dict(map(verify_object, digests))
         # The catalog lookup stays on the caller. Workers only read immutable
@@ -400,7 +482,12 @@ class CentralStore:
             rows=c.fetchall()
         return [{'sha256':d,'uri':u,'bytes':n} for d,u,n in rows]
 
-    def freeze_tree(self, root):
+    def freeze_tree(self, root, *, expected_files=None, io_workers=1):
+        """Freeze a tree, optionally checking a complete, already audited file inventory."""
+        check(type(io_workers) is int and 1 <= io_workers <= 4, 'invalid artifact archive I/O worker count')
+        if expected_files is not None:
+            return self._freeze_verified_tree(Path(root).resolve(), expected_files, io_workers)
+        check(io_workers == 1, 'parallel archive staging requires a verified file inventory')
         root=Path(root).resolve();members={};objects=[]
         for path in sorted(root.rglob('*')):
             if path.is_file() and '__pycache__' not in path.parts and path.name!='artifact_bundle.json':
@@ -411,6 +498,51 @@ class CentralStore:
         manifest.write_text(encoded({'schema':1,'files':members}),encoding='utf-8')
         obj=self.stage_object(manifest);self.register_objects([obj])
         return {'path':str(manifest),'sha256':obj['sha256'],'uri':obj['uri']}
+
+    def _freeze_verified_tree(self, root, expected, io_workers):
+        paths = artifact_source_paths(root)
+        check(paths.keys() == expected.keys(), VERIFIED_TREE_CHANGED)
+
+        def verify(name):
+            observed = artifact_file_identity(paths[name])
+            check(expected[name] == observed, VERIFIED_TREE_CHANGED)
+            return name, observed['sha256']
+
+        # Only the owner writes the catalog. Keep measurements on file workers
+        # private during the I/O and merge them even on an interrupted rename.
+        measurement_lock = threading.Lock()
+
+        def stage(entry):
+            digest, name = entry
+            started = time.perf_counter()
+            measurements = {}
+            try:
+                item = self._stage_known_object(paths[name], digest, measurements)
+                measurements['stage_files'] = 1
+                measurements['stage_seconds'] = time.perf_counter() - started
+                return digest, item
+            finally:
+                with measurement_lock:
+                    for key, value in measurements.items():
+                        if key == 'cas_sharing_events':
+                            self.measurements.setdefault(key, []).extend(value)
+                        else:
+                            self.measurements[key] = self.measurements.get(key, 0) + value
+
+        with ThreadPoolExecutor(max_workers=io_workers, thread_name_prefix='qr-artifact') as pool:
+            logical = dict(pool.map(verify, sorted(paths)))
+            unique = {}
+            for name, digest in logical.items():
+                unique.setdefault(digest, name)
+            objects = dict(pool.map(stage, unique.items()))
+        check(all(objects[digest]['byte_size'] == expected[name]['bytes']
+                  for name, digest in logical.items()), VERIFIED_TREE_CHANGED)
+        manifest = root / 'artifact_bundle.json'
+        manifest.write_text(encoded({'schema': 1, 'files': {name: objects[digest] for name, digest in logical.items()}}),
+                            encoding='utf-8')
+        bundle = self.stage_object(manifest)
+        self.register_objects([*objects.values(), bundle])
+        return {'path': str(manifest), 'sha256': bundle['sha256'], 'uri': bundle['uri']}
 
     def restore_tree(self, digest, destination):
         destination=Path(destination).resolve()
@@ -610,10 +742,17 @@ def published_memory(*, offline=None):
     return {**body,'source':'mysql:qr_record/memory/published','source_sha256':revision}
 
 
-def resolve_evidence(ref, workspace):
+def resolve_evidence(ref, workspace, *, archive_resolver=None):
+    """Verify the original path or resolve its digest through the supplied archive reader."""
+    if archive_resolver is None:
+        operation = _EVIDENCE_READ.get()
+        if operation is not None and 'ordered_reads' in operation:
+            check(operation['owner'] == (os.getpid(), threading.get_ident()), 'evidence read scope cannot cross threads or processes')
+            return operation['ordered_reads'](ref, workspace)
     local = Path(workspace)/ref['path']
     if local.is_file():
         check(file_hash(local) == ref['sha256'], 'local evidence missing or changed')
         return local.resolve()
     check(os.environ.get('QR_STORAGE_BACKEND') != 'offline','offline evidence is missing')
-    return _evidence_read_store().resolve(ref['sha256'])
+    resolve = _evidence_read_store().resolve if archive_resolver is None else archive_resolver
+    return resolve(ref['sha256'])

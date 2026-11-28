@@ -452,7 +452,8 @@ def inspect_comparison(spec, body, state, workspace, *, loaded_period_plan=None)
             deliveries = [row for row in body['deliveries'] if row.get('comparison_id') == spec['comparison_id'] and row['status'] == 'completed']
             if deliveries:
                 result_ref = deliveries[0]['result_ref']; result = read_json(verify_ref(result_ref, workspace))
-                final_refs = final_result(spec, workspace, result=result); eligible = True
+                final_refs = final_result(spec, workspace, result=result, result_ref=result_ref, session=body)
+                eligible = True
                 evidence = [spec['plan_ref'], spec['workload_ref'], result_ref]
         else:
             trial = state['trials'][spec['trial_id']]; finding = trial.get('outcome', {}).get('finding', {})
