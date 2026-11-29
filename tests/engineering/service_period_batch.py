@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 from uuid import uuid4
@@ -276,6 +277,8 @@ def main():
     parser.add_argument('--task-id', action='append', default=[], help='Select plans from this original research run')
     parser.add_argument('--priority', metavar='REGISTERED_PLAN', type=Path, action='append', default=[])
     parser.add_argument('--principal', default='research')
+    parser.add_argument('--installed-client', action='store_true',
+                        help='Submit and verify through the repository client.ps1 for this installed release')
     parser.add_argument('--operator-audit', type=Path, help='Volume containing this environment’s protected run directories')
     parser.add_argument('--allow-legacy-checkpoint', action='store_true',
                         help='Allow the older digest-bound operator checkpoint without a stage signature')
@@ -312,10 +315,27 @@ def main():
         os.environ.setdefault('QR_BACKTEST_TOKEN_FILE', str(root.parents[1] / 'private/client.token'))
     store = CentralStore(prefix=settings['store_prefix'], archive_root=settings['archive_root'])
 
+    def installed_client(*arguments):
+        script = Path(__file__).resolve().parents[2] / 'ops/backtest_service/client.ps1'
+        env = {**os.environ, 'QR_BACKTEST_RELEASE_NAME': root.name}
+        env.pop('QR_BACKTEST_INSTANCE', None)
+        _require(root == (Path(env['LOCALAPPDATA']) / 'QuantResearch/BacktestEngineering/releases' / root.name).resolve(),
+                 'research client must bind the registered local installation')
+        output = subprocess.check_output(['pwsh', '-NoProfile', '-File', str(script), *arguments], env=env)
+        return json.loads(output)
+
     def client(action, **kwargs):
+        if args.installed_client and action == 'submit':
+            return installed_client('submit', '--trial-id', kwargs['trial_id'],
+                                    '--definition-sha256', kwargs['definition_sha256'],
+                                    '--idempotency-key', kwargs['idempotency_key'])
         return dispatch(argparse.Namespace(url=f"http://127.0.0.1:{settings['port']}", action=action, **kwargs))
 
     def verify(plan, fingerprint, run_id, envelope):
+        if args.installed_client:
+            checked = installed_client('verify', run_id, plan['trial_id'], plan['definition_sha256'])
+            _require(checked['artifact'] == envelope['manifest']['artifact_ref'] and checked['run_id'] == run_id,
+                     'published client and batch received different signed results')
         return verify_attestation(envelope, {settings['key_id']: settings['public_key_hex']},
                                   environment=settings['environment'], trial_id=plan['trial_id'], task_id=plan['task_id'],
                                   lane=plan['lane'], run_id=run_id, definition_sha256=plan['definition_sha256'],

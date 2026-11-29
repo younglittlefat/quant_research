@@ -106,6 +106,19 @@ $env:QR_BACKTEST_INSTANCE = 't43-salvage'
 
 原合同试验沿用原比较 ID。`t43:opening:<cohort>` 独立记录开盘修订。它使用留存的首笔成交价代理、开盘状态和方向价格带，首笔成交可得时点及盘口成交量仍待证明。每格重算候选、真实 Base、现金和去趋势对照的 12 个账户，覆盖原三类情景。原合同签发要求回放后逐表 exact 和原配对指标一致。操作员替换仅适用于原合同的已核验回执。
 
+### 查询 TREND58 和 FIRE68 的拾遗结果
+
+本机 `salvage` 实例登记了 TREND58 的原合同八格和开盘修订八格。`fire-salvage` 实例登记了 FIRE68-04 的八个原合同。以下命令列出各周期的试验 ID 及定义摘要。随后可使用本页的 `submit` 和 `verify` 命令。日常查看收益时从中央原任务的当前交付读取，已签发的运行也能直接按运行 ID 取回。
+
+```powershell
+$env:QR_BACKTEST_INSTANCE = 'salvage'
+./ops/backtest_service/client.ps1 plans --lane trend_following
+$env:QR_BACKTEST_INSTANCE = 'fire-salvage'
+./ops/backtest_service/client.ps1 plans --lane bank_fire_cashflow
+```
+
+TREND58 的开盘修订作为单独版本保留。FIRE68 的准入计划绑定重新生成的候选、四个对照及真实 I9A3 输入。服务核对目标、形成回执、决策日与原合同，按每个账户的实际现金、持仓和提款执行，并比较新旧账表和配对指标。每格的签名和实际耗时见[本次拾遗报告](../../reports/salvage-trend58-fire68-20261129/README.md)。
+
 ### 历史替换命令
 
 已结束任务的运营方可用下列命令逐任务切换。每个 `--receipt` 指向一个已成功并独立回读的服务回执，可以重复指定。首条命令验证签名、原合同、完整角色、实际归档和收益，返回当前任务与拟写版本的摘要。第二条命令只在该任务仍处于预检所见版本时写入。整组成功交付一起更新。研究客户端没有此 HTTP 操作。

@@ -1,4 +1,4 @@
-"""Read the signed T43 batch, compare the two opening rules and archive its books."""
+"""Compare signed original and opening-rule trend reconstructions and archive their books."""
 
 import argparse
 from pathlib import Path
@@ -119,15 +119,14 @@ def original_end_of_day_rejections(fills, quotes):
             'explained_only_by_whole_day_volume_or_range_within_guard': int((hindsight & ~other).sum())}
 
 
-def load_cells(registry, settings, batch, store):
-    cells, evidence = {}, {}
+def verified_cells(registry, settings, batch, store):
     for row in read_json(batch / 'batch-selection.json')['plans']:
         plan = registry.get(row['trial_id'], row['definition_sha256'], 'research')
         folder = batch / row['plan_sha256']
         event = next((p for p in reversed(sorted(folder.glob('*.json'))) if read_json(p)['event'] == 'verified'), None)
-        require(event is not None, 'T43 service result has not completed', trial=row['trial_id'])
+        require(event is not None, 'service result has not completed', trial=row['trial_id'])
         observed = read_json(event)
-        require(canonical_hash(plan) == row['plan_sha256'] and observed['event'] == 'verified', 'T43 plan changed')
+        require(canonical_hash(plan) == row['plan_sha256'] and observed['event'] == 'verified', 'selected service plan changed')
         resolved = {}
 
         def verified_paths(digests):
@@ -141,11 +140,7 @@ def load_cells(registry, settings, batch, store):
             build_sha256=settings['build_sha256'], run_id=observed['run_id'], plan_sha256=row['plan_sha256'],
             expected_accounts=plan['accounts'], resolve_many=verified_paths)
         accounts = {(a['role'], a['scenario']): a for a in manifest['accounts']}
-        require(len(accounts) == len(manifest['accounts']) == 12, 'T43 signed role count differs')
-        cohort, = {a['cohort'] for a in accounts.values()}
-        key = manifest['evaluation']['opening_policy'], cohort
-        require(key not in cells and observed['new_accounts'] == 12 and observed['reused_verified_accounts'] == 0,
-                'T43 cell duplicated or fresh account work incomplete')
+        evidence = {}
         bundle = manifest['artifact_ref']['sha256']
         source = resolved[bundle]
         for entry in read_json(source)['files'].values():
@@ -155,6 +150,20 @@ def load_cells(registry, settings, batch, store):
         for p in (event, source, checkpoints / 'replay.json', checkpoints / 'verification.json'):
             f = ref(p)
             evidence[f['sha256']] = f
+        yield plan, manifest, accounts, resolved, observed, evidence
+
+
+def load_cells(registry, settings, batch, store, item='T43-CROSSASSET'):
+    cells, evidence = {}, {}
+    for plan, manifest, accounts, resolved, observed, objects in verified_cells(registry, settings, batch, store):
+        require(plan['execution'].get('item') == item, 'selected plan belongs to a different strategy')
+        required = {'T43-CROSSASSET': 12, 'TREND58-VOLUME-MAGNITUDE': 24}[item]
+        require(len(accounts) == len(manifest['accounts']) == required, 'signed trend role count differs')
+        cohort, = {a['cohort'] for a in accounts.values()}
+        key = manifest['evaluation']['opening_policy'], cohort
+        require(key not in cells and observed['new_accounts'] == required and observed['reused_verified_accounts'] == 0,
+                'trend cell duplicated or fresh account work incomplete')
+        evidence.update(objects)
         cells[key] = (manifest, accounts, resolved, observed)
     require(set(cells) == {(m, c) for c in COHORTS for m in (CLASSIC, POLICY)}, 'T43 16-cell matrix incomplete')
     return cells, evidence
@@ -172,7 +181,9 @@ def review(cells, calendars, quotes):
                 'plan_sha256', 'artifact', 'client_started_at', 'observed_at', 'client_seconds_including_readback',
                 'independent_readback_seconds', 'new_accounts', 'reused_verified_accounts')}
             current['versions'][kind]['qualification'] = manifest['evaluation']['qualification']
-        for role in ('candidate', 'reverse', 'control'):
+        expected_roles = {role for role, _ in pair[0][1] if not role.startswith('base:')}
+        require(set(pair[0][0]['evaluation']['formations']) >= expected_roles, 'missing exogenous formation streams')
+        for role in sorted(expected_roles):
             l, r = [p[0]['evaluation']['formations'][role] for p in pair]
             require(l == r, 'opening rule changed an exogenous formation stream', role=role)
         require(pair[0][1].keys() == pair[1][1].keys(), 'T43 policies use different account sets')
@@ -203,11 +214,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('release', 'batch', 'calendar', 'opening_source', 'out'):
         parser.add_argument(arg, type=Path)
+    parser.add_argument('--item', choices=['T43-CROSSASSET', 'TREND58-VOLUME-MAGNITUDE'], default='T43-CROSSASSET')
     args = parser.parse_args()
     cfg = read_json(args.release / 'installation.json')
     store = CentralStore(prefix=cfg['store_prefix'], archive_root=cfg['archive_root'])
     registry = PlanRegistry([], plan_dir=args.release / 'plans')
-    cells, evidence = load_cells(registry, cfg, args.batch, store)
+    cells, evidence = load_cells(registry, cfg, args.batch, store, args.item)
     research = CentralStore()
     quote_ref = read_json(args.opening_source)['frozen_quote_ref']
     quotes = pd.read_parquet(research.resolve(quote_ref['sha256']))
@@ -215,7 +227,8 @@ def main():
     rows = review(cells, read_json(args.calendar), quotes.set_index(['trade_date', 'ts_code'], verify_integrity=True))
     # The research store outlives this engineering service instance.
     archived = research.archive_evidence(evidence.values(), Path.cwd())
-    write_json(args.out, {'schema': 't43-historical-reconstruction-review-v1', 'cohorts': rows,
+    schema = 't43-historical-reconstruction-review-v1' if args.item == 'T43-CROSSASSET' else 'trend-historical-reconstruction-review-v1'
+    write_json(args.out, {'schema': schema, 'item': args.item, 'cohorts': rows,
                           'archived_service_objects': archived, 'calendar_ref': ref(args.calendar)})
 
 
