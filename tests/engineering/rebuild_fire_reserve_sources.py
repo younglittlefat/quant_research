@@ -259,6 +259,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--item', required=True, nargs='+')
+    parser.add_argument('--equivalent-original', type=Path,
+                        help='Select the original definition when its four signed-scope predecessor books match exactly')
     args = parser.parse_args()
     require(Path(stocks.__file__).resolve().is_relative_to(WORKSPACE / 'src'), 'FIRE source imports another checkout')
     output = args.output.resolve()
@@ -290,9 +292,22 @@ def main():
         write_json(output / 'calendar.json', account_calendar.strftime('%Y-%m-%d').tolist())
         with (WORKSPACE / 'docs/research-framework/historical-strategy-inventory.csv').open(encoding='utf-8-sig', newline='') as file:
             accepted = {row[1]: row[3] for row in csv.reader(file) if row[0] == 'FIRE' and row[7] == '候补待证'}
+        alternate = {}
+        if args.equivalent_original:
+            require(args.item == ['FIRE69-03'], 'FIRE equivalent original scope differs')
+            matching = [row for row in read_json(args.equivalent_original)['comparisons'] if row['item'] == 'FIRE69-03']
+            require(len(matching) == 4 and {row['cohort'] for row in matching} == {
+                'cash_start_2024', 'cash_start_2025', 'cash_start_2026', 'continuous'}
+                and all(row['source_equivalent'] is True and row['role_count'] == 26 and not row['differing_tables']
+                        and row['original_definition'] == accepted['FIRE69-03'] for row in matching),
+                'FIRE equivalent original account proof differs')
+            variant, = {row['variant_definition'] for row in matching}
+            match, = [record for record in catalog.values() if record['candidate_id'] == variant]
+            alternate['FIRE69-03'] = match
+            accepted['FIRE69-03'] = variant
         for name in args.item:
             start = perf_counter()
-            captured = {**catalog[name], 'item': name}
+            captured = {**alternate.get(name, catalog[name]), 'item': name}
             require(captured['candidate_id'] == accepted[name], 'Definition differs from the frozen reserve inventory')
             use_late_stock = captured['experiment']['round_number'] in range(69, 79)
             if use_late_stock and late_stock is None:
@@ -307,6 +322,8 @@ def main():
                       'source_protocol_sha256': PROTOCOL, 'base_source_ref': manifest, 'base': BASE,
                       'source_driver_ref': reference(Path(__file__)), 'last_session': END,
                       'stopping_rule': 'Retain earlier cells unless inputs and complete tables reconcile. Judge ordinary, double fee, delay, and actual withdrawal accounts against the original controls and I9A3. Do not change rules using outcomes.'}
+            if args.equivalent_original:
+                freeze['equivalent_original_ref'] = reference(args.equivalent_original)
             write_json(directory / 'freeze.json', freeze)
             try:
                 streams, restored = select_source(archive, captured, original[freeze['original_plan_sha256']], inventory,
