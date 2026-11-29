@@ -266,6 +266,11 @@ class _Accounts:
         original = self.gold[name]
         # Seven reused control books in each of these three original deliveries carried
         # the full engine checks in the account manifest and only the persisted audit in the result.
+        if (self.fsta08 is not None and self.fsta08.item == 'FSTA09-03'
+                and self.role_inputs[name] in {'control', 'bank', 'financial', 'direct_parent'}):
+            folder, manifest = _read_original_manifest(self.source_root, original, self.workspace)
+            checks = _checked_account_audit(self.plan['lane'], original['audit'], manifest['audit'], manifest['audit'], name)
+            return folder, manifest, {'original_recovery_views': checks} if checks else {}
         if (self.fsta08 is not None and self.execution['cohort'] in {'cash_start_2020','cash_start_2021','cash_start_2026'}
                 and self.role_inputs[name] in {'control','financial','bank'}):
             folder, manifest = _read_original_manifest(self.source_root, original, self.workspace)

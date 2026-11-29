@@ -5,7 +5,7 @@ from pathlib import Path
 
 from quant_research.core.experiment import canonical_hash
 
-from .protocol import parse_json, plan_filename
+from .protocol import digest, parse_json, plan_filename
 
 
 PREFIX = 'qr_bt_eng_reserves_'
@@ -26,6 +26,12 @@ def original_matches(plan):
     old = parse_json((release / 'plans' / filename).read_bytes())
     old_execution = old['execution']
     ignored = {FIELD, 'verified_reuse', 'restored_source_refs', 'independent_signal_source_ref'}
+    restored = execution.get('restored_source_refs', {})
+    if not isinstance(restored, dict) or any(
+            not digest(key) or not isinstance(ref, dict) or ref.get('sha256') != key
+            or Path(ref.get('path') or '').name != key or type(ref.get('bytes')) is not int or ref['bytes'] < 0
+            for key, ref in restored.items()):
+        return False
     return (settings['environment'] == 'engineering' and settings['store_prefix'] == 'qr_bt_eng_'
             and settings['build_sha256'] == old['build_sha256']
             and approval['sha256'] == canonical_hash(old)
