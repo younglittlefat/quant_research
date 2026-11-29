@@ -82,3 +82,48 @@ def test_default_compatibility_clone_keeps_other_plans_and_runtime(tmp_path, mon
     assert (source / 'plans/patch.json').read_bytes() == b'{"record":"previous-registration"}'
     assert (target / 'plans/older.json').read_bytes() == (source / 'plans/older.json').read_bytes()
     assert (target / 'host.py').read_bytes() == b'installed-runtime'
+
+
+def test_retirement_resumes_after_unlink_without_copying_the_account(tmp_path, monkeypatch):
+    cleanup = tmp_path / 'cleanup'
+    cleanup.mkdir()
+    source = tmp_path / 'original.parquet'
+    source.write_bytes(b'preceding account table')
+    cas = tmp_path / 'cas'
+    cas.write_bytes(source.read_bytes())
+    ref = {'path': str(cas), **closeout.retire.identity(cas.read_bytes())}
+    member = {**ref, 'path': str(source), 'production_cas': ref, 'session': 'lane/task',
+              'trial': 'trial', 'kind': 'account', 'present': True}
+    proof = {'lane/task': {'revision': 'revision', 'comparisons': {'trial': {'artifact': 'signed'}}}}
+    plan = {'groups': {'lane/task': {'entries': {'trial': {'predecessor': {'path': 'inventory', 'sha256': 'sha'}}}}},
+            'readback': proof, 'files': [member], 'deferred': []}
+
+    class Store:
+        def get(self, kind, key):
+            return {}, 'revision'
+
+    monkeypatch.setattr(closeout.retire, 'CLEANUP', cleanup)
+    monkeypatch.setattr(closeout.retire, 'verified_objects', lambda store, refs: {ref['sha256']: ref})
+    monkeypatch.setattr(closeout, 'readback', lambda store, groups: proof)
+    monkeypatch.setattr(closeout, 'adopted', lambda body, group: True)
+    monkeypatch.setattr(closeout, 'active_releases', dict)
+    monkeypatch.setattr(closeout, 'dependency_conflicts', lambda store, files, active: {})
+    monkeypatch.setattr(closeout, 'read_pinned', lambda path, sha: {'files': [member]})
+    monkeypatch.setattr(closeout, 'permitted_path', lambda store, row, member: source)
+    save = closeout.retire.save_once
+    fail = True
+
+    def interrupted(path, raw):
+        nonlocal fail
+        if path.name == 'retired.json' and fail:
+            fail = False
+            raise OSError('interrupted after unlink')
+        save(path, raw)
+
+    monkeypatch.setattr(closeout.retire, 'save_once', interrupted)
+    with pytest.raises(OSError, match='interrupted after unlink'):
+        closeout.apply_retirement(Store(), plan, 'plan-sha')
+    assert not source.exists()
+    assert closeout.apply_retirement(Store(), plan, 'plan-sha')['files'][0]['cas'] == ref
+    assert sorted(path.name for path in cleanup.rglob('*.json')) == ['intent.json', 'retired.json', 'retirement-plan.json']
+    assert cas.read_bytes() == b'preceding account table'
