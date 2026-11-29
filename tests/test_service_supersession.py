@@ -246,6 +246,60 @@ def test_frozen_audit_uses_original_only_from_the_verified_active_successor(hist
         final_result(h.spec, '.', result=stale, result_ref=ref, session=proposal, store=h.store)
 
 
+def test_rotation_keeps_original_contract_and_outgoing_signed_revision(historical, monkeypatch):
+    from quant_research_backtest_service import historical_replacement
+
+    h = historical
+    pending, original_revision, first = prepare(h)
+    old_run = h.signed['run_id']
+    key = h.body['lane'] + '/' + h.body['run_id']
+    first_revision = supersede.stage_and_commit(h.store, key, h.body, original_revision, first, [pending])
+    old_get = h.store.get
+    monkeypatch.setattr(h.store, 'get', lambda kind, key, revision:
+                        (h.body, revision) if revision == original_revision else old_get(kind, key, revision))
+    monkeypatch.setattr(historical_replacement, '_approved', lambda *args: (h.settings, h.plan))
+    release = Path('releases/fixture')
+    supersede.verify_current_successor(h.store, release, key, first, h.spec, h.plan)
+
+    engine_run = 'e' * 32
+    h.signed['run_id'] = engine_run
+    h.receipt['run_id'] = engine_run
+    h.receipt['envelope'] = sign_manifest(h.signed, h.signer)
+    h.job.update(run_id=engine_run, attestation=h.receipt['envelope'])
+    next_pending, _, _ = prepare(h)
+    _, ref, wrapper, *_ = next_pending
+    update = (h.cid, wrapper, ref)
+    with pytest.raises(ValueError, match='different result is already active'):
+        supersede.project_head(first, first_revision, [update])
+    rotated = supersede.project_head(first, first_revision, [update], rotate={h.cid})
+    slot = rotated[supersede.FIELD][h.cid]
+    assert slot['service_run_id'] == engine_run and first[supersede.FIELD][h.cid]['service_run_id'] == old_run
+    assert slot['source_revision'] == original_revision
+    assert slot['previous_supersession_revision'] == first_revision
+    assert supersede.source_rows(rotated, h.cid) == supersede.source_rows(first, h.cid) == h.body['deliveries'][:2]
+    assert rotated['comparisons'] == h.body['comparisons']
+    assert supersede.project_head(rotated, canonical_hash(rotated), [update], rotate={h.cid}) == rotated
+    assert supersede.rollback_proposal(rotated, first, first_revision) == first
+    with pytest.raises(ValueError, match='would change another successor'):
+        supersede.rollback_proposal(rotated, first, 'different revision')
+    missing_ref = deepcopy(first)
+    missing_ref[supersede.FIELD][h.cid]['original_result_ref']['sha256'] = 'c' * 64
+    with pytest.raises(ValueError, match='original result changed'):
+        supersede.project_head(missing_ref, first_revision, [update], rotate={h.cid})
+
+
+def test_exact_historical_adoption_only_accepts_original_t43_mode(historical):
+    h = historical
+    classic = {**h.plan, 'runner': 't43_reconstruction', 'lane': 'trend_following',
+               'trial_id': 'campaign:' + 'b' * 64 + ':T43-CROSSASSET',
+               'execution': {**h.plan['execution'], 't43_opening_policy': 'original'}}
+    assert supersede.is_exact_historical_plan(h.plan)
+    assert supersede.is_exact_historical_plan(classic)
+    assert not supersede.is_exact_historical_plan({**classic, 'lane': 'bank_fire_cashflow'})
+    corrected = {**classic['execution'], 't43_opening_policy': 'trend_observed_open_v1'}
+    assert not supersede.is_exact_historical_plan({**classic, 'execution': corrected})
+
+
 def test_losing_publication_keeps_concurrent_head_and_rollback_rejects_other_edits(historical):
     h = historical
     pending, revision, proposal = prepare(h)

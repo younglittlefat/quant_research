@@ -19,6 +19,15 @@ _RESULT_FIELDS = ('plan_id', 'item_id', 'delivery_comparison_id', 'status', 'can
 _ALIASES = ('comparison', 'cost_comparison', 'delay_comparison', 'reverse_comparison')
 
 
+def is_exact_historical_plan(plan):
+    return plan['runner'] == 'historical' or (
+        plan['runner'] == 't43_reconstruction'
+        and plan['lane'] == 'trend_following'
+        and plan['trial_id'].endswith(':T43-CROSSASSET')
+        and plan['execution'].get('t43_opening_policy') == 'original'
+    )
+
+
 def _releases(root):
     if root is None:
         local = os.environ.get('LOCALAPPDATA')
@@ -45,7 +54,7 @@ def _approved(root, approval, trial):
                 raise
             continue
         if canonical_hash(plan) == approval['plan_sha256']:
-            require(plan['runner'] == 'historical' and plan['plan_revision'] == approval['plan_revision'],
+            require(is_exact_historical_plan(plan) and plan['plan_revision'] == approval['plan_revision'],
                     'historical_replacement_plan_differs')
             return settings, plan
     raise ServiceError('historical_replacement_approval_unavailable')

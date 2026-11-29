@@ -12,6 +12,7 @@ from quant_research.adapters.central import CentralStore
 from quant_research.continuity.campaign_delivery import final_result
 from quant_research.core.experiment import canonical_hash
 from quant_research.core.nas_paths import resolved_nas_unc
+from quant_research_backtest_service.historical_replacement import is_exact_historical_plan, read_active_replacement
 from quant_research_backtest_service.historical_replay import logical_account
 from quant_research_backtest_service.jobs import MySQLJobs
 from quant_research_backtest_service.protocol import canonical_bytes, digest, parse_json, token, verify_attestation
@@ -25,6 +26,7 @@ else:
 
 SCHEMA = 'qr-historical-service-supersession-v1'
 FIELD = 'service_supersessions'
+STORE_PREFIXES = {'historical': 'qr_bt_eng_', 't43_reconstruction': 'qr_bt_eng_t43_salvage_'}
 
 
 def check(condition, reason):
@@ -82,7 +84,7 @@ def research_contract(spec, body, plan, source, rows):
     comparison_id = spec['comparison_id']
     original_plan, workload, original, review = (source[key] for key in (
         'plan_ref', 'workload_ref', 'result_ref', 'economic_review_ref'))
-    check(plan['runner'] == 'historical' and plan['lane'] == body['lane'] == original_plan['lane']
+    check(is_exact_historical_plan(plan) and plan['lane'] == body['lane'] == original_plan['lane']
           and plan['task_id'] == body['run_id'] == execution['run_id']
           and plan['trial_id'] == execution['comparison_id'] == comparison_id
           and plan['plan_revision'] == execution['plan_ref']['sha256']
@@ -122,8 +124,8 @@ def read_signed_result(release, receipt):
     settings, plan = approved_release(release, claims['build_sha256'], claims['plan_sha256'],
                                       claims['trial_id'], claims['definition_sha256'])
     build = settings['build_sha256']
-    check(settings['environment'] == 'engineering' and settings['store_prefix'] == 'qr_bt_eng_'
-          and plan['build_sha256'] == build and plan['runner'] == 'historical'
+    check(settings['environment'] == 'engineering' and settings['store_prefix'] == STORE_PREFIXES.get(plan['runner'])
+          and plan['build_sha256'] == build and is_exact_historical_plan(plan)
           and receipt['event'] == 'verified' and receipt['state'] == 'succeeded'
           and all(receipt[key] == claims[key] for key in ('trial_id', 'run_id', 'definition_sha256', 'plan_sha256')),
           'Receipt is outside the trusted historical service')
@@ -301,7 +303,7 @@ def completed_rows(body, comparison_id):
             if row.get('comparison_id') == comparison_id and row['status'] == 'completed']
 
 
-def project_head(current, revision, updates):
+def project_head(current, revision, updates, *, rotate=()):
     body = deepcopy(current)
     slots = body.setdefault(FIELD, {})
     for comparison_id, wrapper, ref in updates:
@@ -310,8 +312,17 @@ def project_head(current, revision, updates):
         rows = completed_rows(body, comparison_id)
         if comparison_id in slots:
             active = slots[comparison_id]
-            check(active['result_ref'] == ref and active['service_run_id'] == service_run and rows
-                  and all(row['result_ref'] == ref for row in rows), 'A different result is already active')
+            check(rows and all(row['result_ref'] == active['result_ref'] for row in rows),
+                  'Current completion rows differ from the existing supersession')
+            if active['result_ref'] == ref and active['service_run_id'] == service_run:
+                continue
+            check(comparison_id in rotate and active['original_result_ref'] == metadata['original_result_ref']
+                  and active['service_run_id'] != service_run,
+                  'A different result is already active or the original result changed')
+            for row in rows:
+                row['result_ref'] = ref
+            slots[comparison_id] = {**active, 'result_ref': ref, 'service_run_id': service_run,
+                                    'previous_supersession_revision': revision}
             continue
         check(rows and len({row['item_id'] for row in rows}) == len(rows), 'Missing or duplicate completion rows')
         affected = [{'item_id': row['item_id'], 'result_ref': row['result_ref']} for row in rows]
@@ -333,6 +344,27 @@ def source_rows(body, comparison_id):
           and all(row['result_ref'] == active['result_ref'] for row in rows),
           'Current completion rows differ from the existing supersession')
     return [{**row, 'result_ref': originals[row['item_id']]} for row in rows]
+
+
+def verify_current_successor(store, release, key, body, spec, plan):
+    """Confirm the outgoing signature and its attachment to the frozen originals."""
+    cid = spec['comparison_id']
+    active = body[FIELD][cid]
+    execution = plan['execution']
+    ref = active['result_ref']
+    outgoing, verified = read_active_replacement(
+        active, result_ref=ref, comparison_id=cid, lane=body['lane'], task_id=body['run_id'],
+        original_plan_ref=execution['plan_ref'], original_review_ref=execution['economic_review_ref'],
+        store=store, release_root=release.parent)
+    target = target_for(store, body['run_id'], cid, active['service_run_id'])
+    source, _ = store.get('research_session', key, active['source_revision'])
+    original_rows = [{'item_id': row['item_id'], 'result_ref': row['result_ref']}
+                     for row in completed_rows(source, cid)]
+    check(target == Path(ref['path']) and target.read_bytes() == canonical_bytes(outgoing)
+          and active['replaced_delivery_refs'] == original_rows
+          and verified['original_result_ref'] == execution['result_ref']
+          and outgoing['service_supersession']['original_comparison_sha256'] == canonical_hash(spec),
+          'Outgoing supersession does not bind the same frozen comparison and original deliveries')
 
 
 def immutable_result(path, raw):
@@ -404,13 +436,25 @@ def stage_and_commit(store, key, old, revision, proposal, pending):
     return changed
 
 
-def rollback_proposal(current, target):
-    """Reverse only removals of supersessions whose delivery refs still match."""
+def rollback_proposal(current, target, target_revision=None):
+    """Reverse supersessions while retaining the exact original delivery references."""
     check(FIELD in current, 'There are no active historical supersessions to roll back')
     restored = deepcopy(current)
     target_slots = target.get(FIELD, {})
     slots = restored[FIELD]
-    check(all(slots.get(cid) == entry for cid, entry in target_slots.items()), 'Rollback would change another successor')
+    for cid, entry in target_slots.items():
+        active = slots.get(cid)
+        if active == entry:
+            continue
+        check(active and target_revision and active.get('previous_supersession_revision') == target_revision
+              and all(active[k] == entry[k] for k in ('source_revision', 'original_result_ref', 'replaced_delivery_refs')),
+              'Rollback would change another successor')
+        rows = completed_rows(restored, cid)
+        check(rows and all(row['result_ref'] == active['result_ref'] for row in rows),
+              'Rollback current completion rows differ from the supersession')
+        for row in rows:
+            row['result_ref'] = entry['result_ref']
+        slots[cid] = entry
     for cid in slots.keys() - target_slots.keys():
         for old in source_rows(restored, cid):
             for row in completed_rows(restored, cid):
@@ -455,6 +499,8 @@ def main():
     parser.add_argument('--batch', type=Path, action='append', default=[])
     parser.add_argument('--receipt', type=Path, action='append', default=[])
     parser.add_argument('--comparison-id', action='append', default=[])
+    parser.add_argument('--rotate-existing', action='append', default=[], metavar='COMPARISON_ID',
+                        help='Explicitly rotate an already adopted result for the same frozen comparison')
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--expected-revision')
     parser.add_argument('--expected-proposal')
@@ -471,13 +517,16 @@ def main():
     check((current['lane'], current['run_id']) == (args.lane, args.task)
           and current['status'] in ('completed', 'retired'),
           'Only a closed original research session can receive replacements')
-    check(args.expected_revision is None or args.expected_revision == revision, 'Research session head changed')
+    check(args.expected_revision is None or args.expected_revision == revision
+          or (args.apply and args.rotate_existing and args.expected_proposal == revision),
+          'Research session head changed')
     pending = []
     if args.rollback_to:
-        check(digest(args.rollback_to) and not args.batch and not args.receipt and not args.comparison_id,
+        check(digest(args.rollback_to) and not args.batch and not args.receipt and not args.comparison_id
+              and not args.rotate_existing,
               'Rollback needs a retained revision and no result selection')
         target, _ = store.get('research_session', key, args.rollback_to)
-        proposal = rollback_proposal(current, target)
+        proposal = rollback_proposal(current, target, args.rollback_to)
     else:
         trusted = (Path(os.environ['LOCALAPPDATA']) / 'QuantResearch/BacktestEngineering/releases').resolve(strict=True)
         release = args.release.resolve(strict=True) if args.release else None
@@ -491,22 +540,29 @@ def main():
             check(cid not in specs, 'Duplicate original comparison identity')
             specs[cid] = spec
         updates = []
-        for cid, receipt in input_receipts(args).items():
+        receipts = input_receipts(args)
+        rotate = set(args.rotate_existing)
+        check(rotate <= receipts.keys() and rotate <= current.get(FIELD, {}).keys(),
+              'Rotation requires a selected receipt and a current adopted result for each comparison')
+        for cid, receipt in receipts.items():
             plan, manifest, files, paths = read_signed_result(release, receipt)
             wrapper = result_wrapper(store, current, specs[cid], source_rows(current, cid),
                                      plan, manifest, files, paths, receipt['envelope'])
             path = target_for(store, args.task, cid, manifest['run_id'])
             raw = canonical_bytes(wrapper)
             ref = {'path': str(path), **identity(raw)}
-            if cid in current.get(FIELD, {}):
-                prior = read_ref(store, current[FIELD][cid]['result_ref'])
-                check(prior == wrapper and path.read_bytes() == raw,
+            active = current.get(FIELD, {}).get(cid)
+            if active is not None and active['result_ref'] == ref:
+                check(read_ref(store, ref) == wrapper and path.read_bytes() == raw,
                       'Existing active result is unavailable or differs')
             else:
+                if active is not None:
+                    check(cid in rotate, 'A different result is already active')
+                    verify_current_successor(store, release, key, current, specs[cid], plan)
                 check(not path.exists() or path.read_bytes() == raw, 'Conflicting immutable production result')
                 pending.append((path, ref, wrapper, plan, files, paths))
             updates.append((cid, wrapper, ref))
-        proposal = project_head(current, revision, updates)
+        proposal = project_head(current, revision, updates, rotate=rotate)
     wanted = canonical_hash(proposal)
     check(args.expected_proposal is None or args.expected_proposal == wanted, 'Supersession proposal changed')
     observed = stage_and_commit(store, key, current, revision, proposal, pending) if args.apply else revision
