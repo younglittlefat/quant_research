@@ -75,6 +75,19 @@ $approved = @(& $python -s -B ./ops/backtest_service/admit.py $release native-va
 4. 独立调用 CLI 时指定 `QR_BACKTEST_URL`、`QR_BACKTEST_TOKEN_FILE`，从安装的源目录执行 `python -m quant_research.cli backtest`。同一 Windows 用户下的研究会话共用工程身份，无法据此区分个人。正式部署需要独立运行权限、正式信任锚及中央所有写入和消费入口的准入。
 5. 用 `freeze_release.py INSTALL ENGINEERING_NAS_DIR/release-evidence/NEW_NAME.zip` 保存实际安装源码、依赖版本、验签公钥和本次批准的计划字节。命令经工程中央目录归档并逐成员回读。增补计划时使用新的快照名。升级使用 `activate.ps1 -Release INSTALL`。客户端 `verify` 会在保留的本机版本中寻找与签发构建匹配的登记计划。
 
+## 查询 27 个候补的历史复测
+
+用下列命令列出本机已准入的策略、周期和定义摘要。FIRE 的实例名为 `fire-reserves`，其余四条研究线用 `reserves`。试验的日历、初始本金和角色清单已随服务计划冻结。取得试验 ID 和摘要后，沿本文开头的 `submit`、`status`、`verify` 调用。复用已经发布的结果时，可从[候补验收记录](../../reports/salvage-reserves-20261129/README.md)找到运行 ID 后直接验签，省去重复提交。
+
+```powershell
+$env:QR_BACKTEST_INSTANCE = 'reserves'
+./ops/backtest_service/client.ps1 plans --item FSTA09-03 --cohort cash_start_2026
+$env:QR_BACKTEST_INSTANCE = 'fire-reserves'
+./ops/backtest_service/client.ps1 plans --item FIRE49-02 --cohort cash_start_2025
+```
+
+历史查询沿用原中央任务的当前 `result_ref`。同一策略的修订版可以使用不同的股票池、基准或权益处理规则。核对定义、比较编号和周期后，再引用该格的工程签名和限制。
+
 ## 查询与复测两项历史 ETF 轮动
 
 两项历史 ETF 轮动使用本机工程版本 `aer-reconstruction-03`，端口 18768。该版本可以直接读取归档中匹配的旧账，版本 02 的签名结果仍按原登记计划验签。API 和串行 worker 已安装为本机登录时启动的计划任务，名称分别以 `aer-study-serve` 和 `aer-study-worker` 结尾。设置当前终端的版本名后，同一客户端可查询获准周期、提交和验签。例如查看低波动规则的连续账户计划：
