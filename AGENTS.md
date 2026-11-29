@@ -12,6 +12,7 @@
 | 计时、提速或批量回测 | 总需求§8 |
 | 一轮或持续lane研究 | [共同研究skill](.agents/skills/continuous-lane-research/SKILL.md)、对应lane合同；从REGISTRY确认lane |
 | 趋势lane研究 | 另读[趋势skill](.agents/skills/trend-following-research/SKILL.md) |
+| 历史策略拾遗与重构 | [拾遗需求与全周期验收](docs/research-framework/historical-strategy-reconstruction.md) |
 | 独立回测服务、历史同周期复测或受控结果 | [服务要求](docs/research-framework/independent-backtest-service-requirements.md)和[调用及采用范围](ops/backtest_service/README.md)；只可将受信环境的完整回执用于对应已切换范围 |
 | NAS引用、归档或恢复 | [统一存储用法](docs/unified-storage-usage.md)的对应操作 |
 
