@@ -189,6 +189,10 @@ def main():
     aer.add_argument("--formation-run", required=True, type=Path)
     aer.add_argument("--formation-sha256", required=True)
     aer.add_argument("--task-id", required=True)
+    t43 = subs.add_parser("t43-reconstruction", help="Bind the original eight T43 comparison contracts to fresh Base scans")
+    t43.add_argument("--market-release", required=True, type=Path)
+    t43.add_argument("--scan-proof", required=True, type=Path)
+    t43.add_argument("--scan-proof-sha256", required=True)
     fixtures = subs.add_parser("native")
     fixtures.add_argument("--drafts", type=Path, required=True)
     fixtures.add_argument("--trial-id", required=True)
@@ -328,6 +332,58 @@ def main():
             results.append(register(dict(trial_id=f"{args.task_id}:{item}:{cohort}", task_id=args.task_id,
                                          lane="adaptive_etf_rotation", definition_sha256=ident,
                                          plan_revision=canonical_hash(execution)), execution, matrix, "aer_reconstruction"))
+    elif args.action == "t43-reconstruction":
+        from quant_research_backtest_service.aer_reconstruction import pinned
+        from quant_research_backtest_service.t43_reconstruction import CLASSIC, COHORTS, DEFINITION, ITEM, POLICY, ROLES, SCENARIOS
+
+        proof = args.scan_proof.resolve(strict=True)
+        raw = proof.read_bytes()
+        if sha256(raw).hexdigest() != args.scan_proof_sha256:
+            raise ValueError("Fresh T43 Base scan proof differs")
+        memo = parse_json(raw)
+        if memo["schema"] != "trend_fresh_native_scans_v1":
+            raise ValueError("Unexpected T43 fresh scan proof schema")
+        for field in ("scan_ref", "scan_identity_ref", "comparison_ref"):
+            pinned(memo[field])
+        admitted = archive_bytes(raw)
+        scan_proof = {**admitted, "path": str(store.resolve(admitted["sha256"]))}
+        market = args.market_release.resolve(strict=True)
+        original_build = parse_json((market / "installation.json").read_bytes())["build_sha256"]
+        registry = PlanRegistry([], plan_dir=market / "plans")
+        templates = {}
+        for path in (market / "plans").glob("*.json"):
+            template = parse_json(path.read_bytes())
+            if not (template["runner"] == "historical" and template["lane"] == "trend_following"
+                    and template["definition_sha256"] == DEFINITION and template["trial_id"].endswith(":" + ITEM)
+                    and template["task_id"] == "research-period-trend-20261006"):
+                continue
+            cohort = template["execution"]["cohort"]
+            expected = {(role, cohort, scenario) for role in (*ROLES, "base:candidate") for scenario in SCENARIOS}
+            actual = {(row["role"], row["cohort"], row["scenario"]) for row in template["accounts"]}
+            if (template != registry.get(template["trial_id"], DEFINITION, "research")
+                    or template["build_sha256"] != original_build or cohort in templates
+                    or actual != expected or template["trial_id"] != template["execution"]["comparison_id"]
+                    or template["plan_revision"] != template["execution"]["plan_ref"]["sha256"]):
+                raise ValueError(f"Unexpected registered T43 plan for {cohort}")
+            templates[cohort] = template, path
+        if set(templates) != set(COHORTS):
+            raise ValueError("T43 admission requires the eight original cohorts")
+        variant = canonical_hash({"candidate_definition_sha256": DEFINITION, "opening_policy": POLICY})
+        for cohort in COHORTS:
+            template, source_path = templates[cohort]
+            original = archive_bytes(source_path.read_bytes())
+            base = {key: value for key, value in template["execution"].items() if key != "verified_reuse"}
+            for mode in (CLASSIC, POLICY):
+                classic = mode == CLASSIC
+                execution = {**base, "item": ITEM, "t43_opening_policy": mode, "t43_fresh_scans_ref": scan_proof,
+                             "t43_original_market_plan_ref": original}
+                ident = {"trial_id": template["trial_id"] if classic else f"t43:opening:{cohort}",
+                         "task_id": template["task_id"] if classic else "t43-salvage-20261129", "lane": template["lane"],
+                         "definition_sha256": DEFINITION if classic else variant,
+                         "plan_revision": template["plan_revision"] if classic else canonical_hash(execution)}
+                row = register(ident, execution, template["accounts"], "t43_reconstruction")
+                results.append({**row, "cohort": cohort, "opening_policy": mode,
+                                "plan_file": str(directory / plan_filename(row["trial_id"], row["definition_sha256"]))})
     elif args.action == "native-variant":
         if settings["environment"] != "engineering":
             raise ValueError("Signal variants use the engineering installation")

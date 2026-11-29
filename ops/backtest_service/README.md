@@ -88,6 +88,22 @@ $env:QR_BACKTEST_RELEASE_NAME = 'aer-reconstruction-03'
 
 ## 将复测设为当前历史结果
 
+### T43 原合同与开盘修订
+
+操作员用已有 `census-08` 原合同的八个周期登记 T43。`$scanProof` 指向从原部署行情和代码重新生成的 Base 扫描证明。扫描只缓存与账户无关的输入，每个账户仍用自己的实际现金、持仓和成本逐日运行部署策略。
+
+```powershell
+$proofSha = (Get-FileHash -LiteralPath $scanProof -Algorithm SHA256).Hash.ToLowerInvariant()
+& $python -s -B ./ops/backtest_service/admit.py $release t43-reconstruction `
+  --market-release $census08 --scan-proof $scanProof --scan-proof-sha256 $proofSha
+$env:QR_BACKTEST_RELEASE_NAME = 't43-salvage-01'
+& ./ops/backtest_service/client.ps1 plans --item T43-CROSSASSET
+```
+
+原合同试验沿用原比较 ID。`t43:opening:<cohort>` 独立记录开盘修订；它使用留存的首笔成交价代理、开盘状态和方向价格带，首笔成交可得时点及盘口成交量仍待证明。原合同签发要求回放后逐表 exact 和原配对指标一致。操作员替换仅适用于原合同的已核验回执。
+
+### 历史替换命令
+
 已结束任务的运营方可用下列命令逐任务切换。每个 `--receipt` 指向一个已成功并独立回读的服务回执，可以重复指定。首条命令验证签名、原合同、完整角色、实际归档和收益，返回当前任务与拟写版本的摘要。第二条命令只在该任务仍处于预检所见版本时写入。整组成功交付一起更新。研究客户端没有此 HTTP 操作。
 
 ```powershell

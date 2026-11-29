@@ -102,14 +102,15 @@ class LegacyTrendCampaign:
     def document(self, ref):
         return read_json(self.resolve(ref))
 
-    def _load(self, engine):
+    def _load(self, engine, *, verify_context_refs=True):
         provider = self.provider
         entry = provider['entrypoint']
         require(supports_legacy_trend_carrier(engine, provider),
                 'legacy trend source router has no implemented carrier', engine=engine)
         verify_provider(provider, self.workspace)
-        for ref in provider['reference_refs']:
-            self.resolve(ref)
+        if verify_context_refs:
+            for ref in provider['reference_refs']:
+                self.resolve(ref)
         config = provider['config']
         self.route = None
         if TREND_CARRIERS.get(engine) != Path(entry['path']).name:
@@ -172,14 +173,16 @@ class LegacyTrendCampaign:
                 and self.account.research_policy['role_mapping'] == self.plan['research_policy']['role_mapping'],
                 'legacy trend original role mapping or execution matrix changed')
 
-    def _runtime(self):
+    def _runtime(self, *, fresh_scans=None, include_archived_scans=True):
         protocol = self.protocol
         frozen = self.document(protocol['runtime_ref'])
-        scan_identity = self.document(protocol['scan_identity_ref'])
-        require(scan_identity['sha256'] == protocol['scans_ref']['sha256']
-                and scan_identity['runtime_sha256'] == protocol['runtime_ref']['sha256']
-                and frozen['scan_code_sha256'] == protocol['stateful_boundary_ref']['sha256'],
-                'legacy trend Base scan or runtime identity differs')
+        require(frozen['scan_code_sha256'] == protocol['stateful_boundary_ref']['sha256'],
+                'legacy trend Base scan code differs from the runtime')
+        if fresh_scans is None and include_archived_scans:
+            scan_identity = self.document(protocol['scan_identity_ref'])
+            require(scan_identity['sha256'] == protocol['scans_ref']['sha256']
+                    and scan_identity['runtime_sha256'] == protocol['runtime_ref']['sha256'],
+                    'legacy trend Base scan identity differs')
         receipt = self.document(protocol['runtime_archive_ref'])
         require(receipt['status'] == 'passed', 'legacy trend runtime was not read back')
         manifest = self.document(receipt['archive'])
@@ -195,8 +198,9 @@ class LegacyTrendCampaign:
             if key != 'support':
                 assets[relative.as_posix()] = frozen[key + '_sha256']
             rebinding[key] = str(self.input_root / 'base-runtime' / relative)
-        assets.update({'new-scans.parquet': protocol['scans_ref']['sha256'],
-                       'new-scans-identity.json': protocol['scan_identity_ref']['sha256']})
+        if fresh_scans is None and include_archived_scans:
+            assets.update({'new-scans.parquet': protocol['scans_ref']['sha256'],
+                           'new-scans-identity.json': protocol['scan_identity_ref']['sha256']})
         require(all(name in manifest['files'] and manifest['files'][name]['sha256'] == digest
                     for name, digest in assets.items()), 'legacy trend runtime files are absent from the archive inventory')
         root = self.input_root / 'base-runtime'
@@ -206,6 +210,9 @@ class LegacyTrendCampaign:
             require((root / name).resolve().is_relative_to(root.resolve()),
                     'archived trend runtime path leaves the attempt')
             _stage(resolved.get(digest), root / name, digest)
+        if fresh_scans is not None:
+            for name, ref in fresh_scans.items():
+                _stage(self.resolve(ref), root / name, ref['sha256'])
         runtime = {**frozen, **rebinding, 'root': str(root)}
         boundary = _module('_service_archived_trend_runtime', self.resolve(protocol['stateful_boundary_ref']))
         q = pd.read_parquet(self.resolve(frozen['sources']['quotes']))
@@ -214,11 +221,11 @@ class LegacyTrendCampaign:
         events = [event for event in self.document(frozen['sources']['events']) if event['symbol'] in protocol['assets']]
         return runtime, boundary, q, events, protocol['cohorts'][self.cohort]
 
-    def _base(self):
+    def _base(self, *, runtime=None):
         account = self.make_account(None)
         # Bind the true deployed policy to the original account type and audit.
         account.replay = MethodType(_replay_deployed, account)
-        account.replay_inputs = self._runtime()
+        account.replay_inputs = self._runtime() if runtime is None else runtime
         account.replay_scratch = self.input_root / 'deployed-accounts'
         account.historical_replay_sources = {
             'deployed_boundary': self.protocol['stateful_boundary_ref']['sha256'],

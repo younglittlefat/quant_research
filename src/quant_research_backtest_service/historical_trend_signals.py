@@ -120,6 +120,11 @@ class TrendPeriodSignals:
         return targets, details
 
     def _standard(self, role, pid):
+        targets, details, provenance = self.source_preparation(role, pid)
+        return targets, details['decisions'], details['receipt'], provenance
+
+    def source_preparation(self, role, pid):
+        """Evaluate the original standard recipe without opening its saved outputs."""
         owner = self.campaign
         original = owner.original
         item = original['items'][owner.row['candidate_id']]
@@ -164,7 +169,7 @@ class TrendPeriodSignals:
             prepared = getattr(self.modules[entry['sha256']], provider['function'])(request)
         receipt = prepared['details']['receipt'].copy()
         receipt['source_qualified'] = 1
-        return prepared['targets'], prepared['details']['decisions'], receipt, {
+        return prepared['targets'], {**prepared['details'], 'receipt': receipt}, {
             'original_signal_provider': pid, 'original_signal_entrypoint': entry['sha256'],
             'original_signal_config': canonical_hash(config), 'original_signal_runtime': gate['runtime_ref']['sha256'],
         }

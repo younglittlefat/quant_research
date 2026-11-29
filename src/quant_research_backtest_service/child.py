@@ -78,8 +78,11 @@ def _main():
     operation, = sys.argv[1:]
     packet = parse_json(sys.stdin.buffer.read())
     with redirect_stdout(sys.stderr):
-        if operation in ('historical-replay', 'historical-verify', 'aer-replay', 'aer-verify'):
-            if operation.startswith('aer-'):
+        if operation in ('historical-replay', 'historical-verify', 'aer-replay', 'aer-verify',
+                         't43-replay', 't43-verify'):
+            if operation.startswith('t43-'):
+                from .t43_reconstruction import replay, verify
+            elif operation.startswith('aer-'):
                 from .aer_reconstruction import replay, verify
             else:
                 from .historical_replay import replay_historical as replay, verify_historical as verify
