@@ -51,11 +51,22 @@ def original_audit_view(execution, name, original, manifest):
         return manifest, {}
     association = observed.get('technical_association', {})
     evidence = association.get('old_manifest_ref', {})
-    fire43 = (execution['comparison_id'].endswith(':FIRE43-01') and execution['cohort'] == 'continuous'
+    fire43 = (execution['comparison_id'].endswith(':FIRE43-01') and execution['cohort'] in ('cash_start_2025', 'continuous')
               and name.startswith('base:') and set(association) == {'changed_runtime_file', 'old_account_id',
                                                                     'new_economic_account', 'replay'}
               and association['changed_runtime_file'] == 'continuity/campaign_delivery.py'
               and association['new_economic_account'] is False)
+    changes = association.get('changed_computation_files', {})
+    fire43_floor = (execution['comparison_id'] ==
+                    'campaign:a0ffe95e33b05b0cf54a551fdc5680d53d046c7194b07338df99511fcc73da92:FIRE43-01'
+                    and execution['cohort'] == 'cash_start_2025' and (name == 'candidate' or name.startswith('base:'))
+                    and set(association) == {'changed_computation_files', 'implementation_status',
+                                             'new_economic_account', 'old_technical_account_id', 'replay', 'task'}
+                    and association['task'] == 'C112' and association['new_economic_account'] is False
+                    and association['implementation_status'] == ('passed' if name == 'candidate' else 'not_declared_in_original_Base')
+                    and set(changes) == {'core/share_exchange_audit.py', 'markets/share_exchange.py'}
+                    and all(set(pair) == {'current', 'old'} and pair['current'] != pair['old']
+                            and all(digest(value) for value in pair.values()) for pair in changes.values()))
     fire44 = (execution['comparison_id'].endswith(':FIRE44-01') and execution['cohort'] in ('cash_start_2020', 'continuous')
               and set(association) == {'kind', 'old_account_id', 'old_manifest_ref', 'replay', 'all_unchanged_tables_exact',
                                        'same_economic_trajectory', 'source_prefix_metadata_change'}
@@ -74,8 +85,9 @@ def original_audit_view(execution, name, original, manifest):
                      and association['only_computation_files_changed'] is True
                      and association['same_economic_trajectory'] is True
                      and digest(annual.get('sha256')) and Path(annual['path']).parent.name == association['old_account_id'])
-    require((fire43 or fire44 or fire44_annual) and digest(association['old_account_id'])
-            and association['old_account_id'] != original['account_id'] and association['replay'] is False
+    old_id = association.get('old_technical_account_id' if fire43_floor else 'old_account_id')
+    require((fire43 or fire43_floor or fire44 or fire44_annual) and digest(old_id)
+            and old_id != original['account_id'] and association['replay'] is False
             and {key: value for key, value in observed.items() if key != 'technical_association'} == original['audit'],
             'FIRE reserve original economic audit differs from the frozen manifest', role=name)
     return {**manifest, 'audit': original['audit']}, {'original_fire_technical_association': association}
@@ -181,7 +193,10 @@ def load_new(execution):
                 and provider['config']['share_exchange_ref']['sha256'] == EXCHANGE_DESCRIPTORS['floor']
                 and read_json(source_path(ref, workspace))['event']['endpoint'] == endpoint,
                 'FIRE reserve amendment differs from the admitted share exchange endpoints')
-        provider = {**provider, 'config': {**provider['config'], 'share_exchange_ref': ref}}
+        floor = read_json(source_path(provider['config']['share_exchange_ref'], workspace))
+        amended = read_json(source_path(ref, workspace))
+        require({**floor, 'event': {**floor['event'], 'endpoint': endpoint}} == amended,
+                'FIRE reserve exchange amendment changes another market input')
     supplement = {**market_plan['historical_supplement'], 'definitions': {proof['item']: proof['definition_sha256']}}
     freeze = read_json(source_path(proof['freeze_ref'], workspace))
     directions = freeze.get('roles_directions', freeze.get('roles'))
@@ -192,6 +207,24 @@ def load_new(execution):
     carrier = NativeCampaign(plan, {**request, 'experiment': proof['experiment'], 'window': window},
                              provider, workspace, execution=carrier_execution)
     return plan, formations, carrier, request['constraints']
+
+
+def bind_share_exchange_amendment(adapter, amendment):
+    from dataclasses import replace
+
+    endpoint, sha = amendment['endpoint'], amendment['descriptor_ref']['sha256']
+    current = adapter.share_exchange.endpoint
+    require(adapter.sources['share_exchange'] == EXCHANGE_DESCRIPTORS[current]
+            and adapter.session['share_exchange'] == adapter.exchange_descriptor
+            and adapter.exchange_descriptor['endpoint'] == current,
+            'FIRE reserve exchange carrier differs from its authenticated descriptor')
+    if current != endpoint:
+        adapter.share_exchange = replace(adapter.share_exchange, endpoint=endpoint)
+        adapter.share_exchange.validate()
+        descriptor = {**adapter.exchange_descriptor, 'endpoint': endpoint}
+        adapter.exchange_descriptor = descriptor
+        adapter.sources['share_exchange'] = sha
+        adapter.session['share_exchange'] = descriptor
 
 
 def prepare_new_roles(plan, formations, carrier, constraints):
@@ -216,9 +249,7 @@ def prepare_new_roles(plan, formations, carrier, constraints):
         require(adapter.initial_cash == 1e6 and adapter.evaluation_sessions.equals(formations.sessions)
                 and rebuilt['mode'] == native['mode'], 'FIRE reserve cash-start account window differs', role=role)
         if amendment := carrier.execution.get('share_exchange_amendment'):
-            require(adapter.share_exchange.endpoint == amendment['endpoint']
-                    and adapter.sources.get('share_exchange') == amendment['descriptor_ref']['sha256'],
-                    'FIRE reserve exchange provider did not bind the requested endpoint', role=role)
+            bind_share_exchange_amendment(adapter, amendment)
         pd.testing.assert_frame_equal(targets, expected, check_exact=True)
         pd.testing.assert_frame_equal(rebuilt['receipt'], native['receipt'], check_exact=True)
         details = {**native, **rebuilt}

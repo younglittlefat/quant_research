@@ -64,3 +64,19 @@
 连续期候选累计较同篮子对照高 1.37 个百分点，较 I9A3 低 7.31 个百分点，七个独立年度均落后于 I9A3。连续普通最大回撤依次为 -6.30%、-6.52% 和 -6.07%，年化波动率依次为 6.96%、7.05% 和 6.96%，交易费为 25,985.24、23,119.76、25,333.79 元。候选的黄金 ETF 和农业银行贡献 26.28 和 11.84 万元，其双费和延迟累计收益为 74.95% 和 79.11%。
 
 三者连续提款账均实付 286,109.71 元，无强卖。净股息覆盖率依次为 52.31%、51.80% 和 55.03%，资产加已提现金为 157.37、156.44、163.28 万元。同篮子的小幅改善不足以支持替代 I9A3。每格 21 个逻辑角色、16 本独立账户，父策略与基准的同账户别名逐角色核对。[八格签名及账户复盘](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/review-FIRE44-01/FIRE44-01-result.json>) · [2020 切换回执](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/adopt-FIRE44-01-02-apply.json>) · [其余七格切换回执](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/adopt-FIRE44-01-03-apply.json>)
+
+## FIRE54-01 历史实付现金的月度分散
+
+用形成时点已支付分红衡量现金收入的月度分布，保留同池、父策略和反向控制。原复盘已发现现金总金额和到账分布随有限名单变化而同时变化，八格比较保持这一识别限制。2020–2023 和 2026 为首次独立现金起账，其余三格精确复测原合同。[原复盘](../research-72edbcb2e5f447c7aa50f53de44eb71e/candidates/FIRE54-01/review.md) · [重建来源](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/source-a1-calendar-corrected/FIRE54-01/source-proof.json>)
+
+候选连续期累计收益 57.08%，同池对照、父策略及 I9A3 分别为 56.12%、69.44%、86.09%。候选最大回撤 -15.30%，年化波动率 12.37%，较 I9A3 分别多 9.23 和 5.41 个百分点。603929.SH 贡献 18.69 万元，普通交易费 25,069.72 元，双费和延后两会话累计收益为 53.48% 和 58.67%。候选在 2021、2023、2024 和 2026 四个独立年度领先必要对照，其余三年落后。
+
+连续提款中四组均实际支付 286,109.71 元。候选净股息覆盖 19.57%，同池、父策略及 I9A3 分别覆盖 18.98%、20.59% 和 55.03%。候选无强卖，同池一笔、父策略三笔、I9A3 无。资产加已提现金为 141.11、142.86、152.85、163.28 万元。费用和来源集中度之外，实际组合回撤及家庭财富差也未支持替代 I9A3。[八格签名及全账户复盘](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/review-FIRE54-01/FIRE54-01-result.json>)
+
+三个原合同格及 FIRE-R6-03 的七个独立年度已切换，通过中心对比、观察台和签名 NAV 的默认读取。[十格切换及读回](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/adopt-FIRE54-R6-pass-v2/readback.json>)
+
+## FIRE-R6-03 资产周转与现金自筹扩产
+
+七个独立年度及一个连续期精确复测。候选普通累计收益只在 2023–2024 两个独立年度领先同池对照。旧连续账累计为 -18.36%，对照与 I9A3 为 28.57% 和 86.09%，最大回撤分别为 -36.48%、-31.61% 和 -6.07%。三组连续提款均付出 286,109.71 元，候选六笔强卖，对照三笔，I9A3 无。候选净股息覆盖 18.64%，低于对照 22.30% 和 I9A3 55.03%。连续账含以下实际股权估值限制，描述性差额不足以支持采用。[原复盘](../round6-fire/candidates/FIRE-R6-03/review.md) · [重建来源](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/source-late-a1/FIRE-R6-03/source-proof.json>) · [八格签名及全账户复盘](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/review-FIRE-R6-03/FIRE-R6-03-result.json>)
+
+连续格的五个候选情景分别持有德邦 4,600、4,500、4,600、2,900、2,800 股，旧账在 3 月 31 日摘牌后持股仍在、估值为零。符合资格并有效申报后，19 元现金选择权对应税费前 87,400、85,500、87,400、55,100、53,200 元。申报于 2 月 9 日至 12 日主动完成，发行人确认 2 月 26 日前已过户，有效申报人资金随后五个工作日内到账。保有路径经确权、托管和退市板块账户衔接到 `400289`。末个留存成交日 9 月 24 日价 15.05 元，五种库存对应描述性市值 69,230、67,725、69,230、43,645、42,140 元。本期仍缺五个工作日的行情成因，实际确权、可卖容量和到账日待证。连续格保留原结果和权益限制，独立年度均未出现该终端持仓。[现金选择权公告](https://static.cninfo.com.cn/finalpage/2026-01-31/1224960240.PDF) · [交割公告](https://static.cninfo.com.cn/finalpage/2026-02-26/1224983946.PDF) · [股份确权](https://www.nesc.cn/plat_files/upload/png_upload/20260409/202604091775712676166.pdf) · [82 条留存日线及限制](../all-lane-period-coverage-20261006/pilot-fire/c12/README.md)
