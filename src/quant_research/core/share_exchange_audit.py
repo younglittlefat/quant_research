@@ -5,7 +5,7 @@ import pandas as pd
 
 from .audit import _equal
 from .experiment import EvidenceError
-from ..markets.share_exchange import ShareExchange601989, StockShareExchange601989
+from ..markets.share_exchange import SUPPORTED_EXCHANGES, StockShareExchange601989
 
 
 def audit_weight_shared_successor(result, prices, events):
@@ -136,7 +136,7 @@ def _stock_record_acquired(result, market, event, q, require):
 
 
 def audit_share_exchange(result, market, event):
-    if type(event) not in (ShareExchange601989, StockShareExchange601989):
+    if type(event) not in SUPPORTED_EXCHANGES:
         raise ValueError('EXCHANGE_EVENT_UNSUPPORTED')
     event.validate()
     residuals = []
@@ -159,8 +159,8 @@ def audit_share_exchange(result, market, event):
     require(np.isfinite(raw_quantity) and raw_quantity >= 0 and int(raw_quantity) == raw_quantity,
             'record quantity is not a nonnegative integer')
     q = int(raw_quantity)
-    numerator = q * 1339
-    floor, remainder = divmod(numerator, 10000)
+    numerator = q * event.ratio_numerator
+    floor, remainder = divmod(numerator, event.ratio_denominator)
     k = floor + int(event.endpoint == 'ceil' and remainder > 0)
     require(not orders.ts_code.eq(key).any(), 'noncash rights traded')
     require(not result['targets'].get('ts_code', pd.Series(dtype=str)).eq(key).any(),
@@ -188,7 +188,7 @@ def audit_share_exchange(result, market, event):
     require(set(ledger.protocol_sha) == {event.protocol_sha} and set(ledger.source_sha) == {event.source_sha},
             'wrong protocol or source identity')
     for column, expected in [('record_old_quantity', q), ('numerator', numerator),
-                             ('denominator', 10000), ('remainder', remainder),
+                             ('denominator', event.ratio_denominator), ('remainder', remainder),
                              ('selected_integer_units', k), ('cash_delta', 0.),
                              ('fee_cny', 0.), ('dividend_cny', 0.), ('taxable_per_share', 0.)]:
         eq(ledger[column], expected, column, 0)

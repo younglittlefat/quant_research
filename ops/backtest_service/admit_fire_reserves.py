@@ -41,7 +41,7 @@ def old_descriptor(row, templates, workspace, root, store):
 
 
 def admit_item(path, evidence, original, origin, registered, workspace, store, root, settings, wanted, independent,
-               share_exchange=None):
+               share_exchange=None, requested_endpoint=None):
     from quant_research.adapters.storage import read_json, write_json
     from quant_research.continuity.contracts import require
     from quant_research.core.experiment import canonical_hash
@@ -103,14 +103,23 @@ def admit_item(path, evidence, original, origin, registered, workspace, store, r
                              'cohort': cohort, 'window': {'start': start, 'end': end},
                              'source_proof_ref': source, 'account_carrier': fresh_carrier}
                 if share_exchange:
-                    endpoint = read_json(share_exchange)['event']['endpoint']
+                    descriptor = read_json(share_exchange)
                     registered_ref = _ref(share_exchange)
-                    original_id = R8_EXCHANGE_PREDECESSORS.get(cohort)
-                    require(item == 'FIRE-R8-01' and original_id in {c['comparison_id'] for c in completed}
-                            and registered_ref['sha256'] == EXCHANGE_DESCRIPTORS.get(endpoint),
-                            'Share exchange amendment requires the known affected original and a frozen endpoint')
-                    execution['share_exchange_amendment'] = {'endpoint': endpoint, 'descriptor_ref': registered_ref,
-                                                               'comparison_id': original_id}
+                    if descriptor.get('event_id') == '002013_20230316':
+                        require(item == 'FIRE73-05' and not completed and requested_endpoint in descriptor['endpoints'],
+                                'FIRE73 share exchange requires a frozen endpoint and a new standard cash start')
+                        endpoint = requested_endpoint
+                        amendment = {'event_id': descriptor['event_id'], 'comparison_id': None}
+                    else:
+                        endpoint = descriptor['event']['endpoint']
+                        original_id = R8_EXCHANGE_PREDECESSORS.get(cohort)
+                        require(item == 'FIRE-R8-01' and original_id in {c['comparison_id'] for c in completed}
+                                and registered_ref['sha256'] == EXCHANGE_DESCRIPTORS.get(endpoint)
+                                and requested_endpoint in (None, endpoint),
+                                'Share exchange amendment requires the known affected original and a frozen endpoint')
+                        amendment = {'comparison_id': original_id}
+                    execution['share_exchange_amendment'] = {**amendment, 'endpoint': endpoint,
+                                                               'descriptor_ref': registered_ref}
                 if attempts:
                     gap = evidence / (cohort + '-original-contract-unavailable.json')
                     write_json(gap, {'item': item, 'cohort': cohort, 'original_comparisons': attempts})
@@ -155,7 +164,8 @@ def main():
     parser.add_argument('--independent-after-original-gap', action='store_true',
                         help='Admit an independent same-window study only if original replay is unavailable')
     parser.add_argument('--share-exchange-descriptor', type=Path,
-                        help='Admit a frozen integer exchange endpoint for an affected FIRE-R8-01 cohort')
+                        help='Admit a frozen integer exchange endpoint for an affected FIRE reserve cohort')
+    parser.add_argument('--share-exchange-endpoint', choices=('floor', 'ceil'))
     args = parser.parse_args()
     release = args.release.resolve(strict=True)
     sys.path.insert(0, str(release / 'src'))
@@ -184,7 +194,7 @@ def main():
     for path in args.source_proof:
         rows.extend(admit_item(path.resolve(strict=True), evidence, cells['rows'], origin, templates, workspace, store,
                                release, settings, args.cohort, args.independent_after_original_gap,
-                               args.share_exchange_descriptor))
+                               args.share_exchange_descriptor, args.share_exchange_endpoint))
     write_json(evidence / 'admission.json', {'rows': rows})
 
 

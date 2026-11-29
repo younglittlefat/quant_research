@@ -187,7 +187,26 @@ def load_new(execution):
             and Path(provider['entrypoint']['path']).name == 'source_carrier_native197_proposed_v3.py',
             'FIRE reserve new cash-start does not use the pinned historical market contract')
     amendment = execution.get('share_exchange_amendment')
-    if amendment:
+    if amendment and amendment.get('event_id') == '002013_20230316':
+        from quant_research.markets.share_exchange import ShareExchange002013
+
+        ref = amendment['descriptor_ref']
+        event = ShareExchange002013(endpoint=amendment['endpoint'])
+        event.validate()
+        require(proof['item'] == 'FIRE73-05' and cohort in ('cash_start_2023', 'continuous')
+                and ref['sha256'] == event.protocol_sha and amendment['comparison_id'] is None
+                and provider['config']['share_exchange_ref']['sha256'] == EXCHANGE_DESCRIPTORS['floor']
+                and all(not targets.loc[targets.ts_code.eq('601989.SH'), 'target_weight'].gt(0).any()
+                        for targets, _ in formations.streams.values()),
+                'FIRE73 exchange is outside its frozen source and cohort')
+        protocol = read_json(source_path(ref, workspace))
+        require(protocol['schema'] == 'fire73_aviation_integer_exchange_v1'
+                and protocol['source_ref']['sha256'] == event.source_sha
+                and protocol['release_ref']['sha256'] == 'bf814210966eface055120ca0ae96601299837278396c53b0f412ae2c0afd578',
+                'FIRE73 exchange issuer evidence differs')
+        for key in ('source_ref', 'release_ref', 'market_witness_ref'):
+            source_path(protocol[key], workspace)
+    elif amendment:
         ref = amendment['descriptor_ref']
         endpoint = amendment['endpoint']
         require(proof['item'] == 'FIRE-R8-01' and cohort in R8_EXCHANGE_PREDECESSORS
@@ -216,6 +235,34 @@ def bind_share_exchange_amendment(adapter, amendment):
     from dataclasses import replace
 
     endpoint, sha = amendment['endpoint'], amendment['descriptor_ref']['sha256']
+    if amendment.get('event_id') == '002013_20230316':
+        from quant_research.markets.share_exchange import ShareExchange002013
+
+        event = ShareExchange002013(endpoint=endpoint)
+        if adapter.share_exchange == event:
+            require(adapter.sources['share_exchange'] == sha, 'FIRE73 exchange protocol differs')
+            return
+        require(adapter.share_exchange.event_id == '601989_20250904'
+                and adapter.sources['share_exchange'] == EXCHANGE_DESCRIPTORS['floor']
+                and event.new_code in adapter.market.stocks,
+                'FIRE73 original execution carrier or successor differs')
+        window = adapter.market.calendar
+        window = window[(window >= event.effective_date) & (window <= event.release_date)]
+        require(len(window) == 23 and window[0] == event.effective_date and window[-1] == event.release_date
+                and all(float(adapter.market.quote(day, event.new_code)['close']) > 0 for day in window),
+                'FIRE73 actual successor market is incomplete')
+        descriptor = {'event_id': event.event_id, 'old_code': event.old_code, 'new_code': event.new_code,
+                      'record_date': str(event.record_date.date()), 'effective_date': str(event.effective_date.date()),
+                      'release_date': str(event.release_date.date()), 'ratio_numerator': event.ratio_numerator,
+                      'ratio_denominator': event.ratio_denominator, 'endpoint': endpoint,
+                      'protocol_sha': sha, 'source_sha': event.source_sha,
+                      'locked_rights_valuation': 'same_day_successor_raw_close',
+                      'quantity_status': 'research_integer_endpoint_not_broker_allocation'}
+        adapter.share_exchange = event
+        adapter.exchange_descriptor = descriptor
+        adapter.session['share_exchange'] = descriptor
+        adapter.sources['share_exchange'] = sha
+        return
     current = adapter.share_exchange.endpoint
     require(adapter.sources['share_exchange'] == EXCHANGE_DESCRIPTORS[current]
             and adapter.session['share_exchange'] == adapter.exchange_descriptor

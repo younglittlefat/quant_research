@@ -16,7 +16,7 @@ from quant_research.core.share_exchange_audit import audit_share_exchange
 from quant_research.markets import cash_account
 from quant_research.markets.cash_account import Lot, replay
 from quant_research.markets.book import CashMarket
-from quant_research.markets.share_exchange import ShareExchange601989, ShareExchangeState, LEDGER_COLUMNS
+from quant_research.markets.share_exchange import ShareExchange002013, ShareExchange601989, ShareExchangeState, LEDGER_COLUMNS
 
 ROOT = Path(__file__).resolve().parents[1]
 _path = ROOT/'tools/research/all-lane-period-coverage-20261006/pilot-fire/c91/native_fixture_checks.py'
@@ -133,6 +133,30 @@ def test_only_endpoint_is_constructor_selectable_and_state_revalidates_identity(
             pass
     with pytest.raises(ValueError, match='EVENT_UNSUPPORTED'):
         ShareExchangeState(ChangedEvent(), fx.market())
+
+
+@pytest.mark.parametrize('endpoint,units', [('floor', 2060), ('ceil', 2061)])
+def test_aviation_exchange_preserves_its_own_integer_ratio_and_release(endpoint, units):
+    event = ShareExchange002013(endpoint)
+    dates = pd.DatetimeIndex(['2023-03-14', '2023-03-15', '2023-03-16', '2023-03-17',
+                              '2023-03-20', '2023-04-19', '2023-04-20'])
+    codes = [event.old_code, event.new_code]
+    example = fx.market()
+    market = CashMarket(dates, codes, set(codes),
+                        {key: value[:len(dates)] for key, value in example.arrays.items()}, [], [], set(), {}, {})
+    targets = [('2023-03-14', event.old_code, .311), ('2023-03-16', event.old_code, 0.)]
+    accounts = replay(
+        market, fx.policy(targets), start='2023-03-15', end='2023-04-20',
+        initial_cash=100_000., share_exchange=event,
+    )
+    observed = audit_share_exchange(accounts, market, event)
+    assert observed['old_quantity'] == 3100 and observed['selected_units'] == units
+    phases = accounts['share_exchange_ledger']
+    locked = phases[phases.phase.eq('lock')].iloc[0]
+    released = phases[phases.phase.eq('release')].iloc[0]
+    assert locked.old_share_adjustment == -3100 and locked.rights_after == units
+    assert released.trade_date == event.release_date and released.new_share_adjustment == units
+    assert phases.cash_delta.eq(0).all()
 
 
 def test_zero_selected_positive_lot_rejected_without_treating_no_holdings_as_error():

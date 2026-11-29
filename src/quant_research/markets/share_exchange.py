@@ -1,4 +1,4 @@
-"""The frozen 601989 -> 600150 research event, not a generic action framework.
+"""Frozen integer research exchanges with independently documented clocks.
 
 Only the quantity endpoint is selectable. Locked rights use same-day successor
 raw close as research NAV; neither that valuation nor rounding is broker fact.
@@ -20,12 +20,16 @@ class ShareExchange601989:
     record_date: ClassVar[pd.Timestamp] = pd.Timestamp('2025-09-04')
     effective_date: ClassVar[pd.Timestamp] = pd.Timestamp('2025-09-05')
     release_date: ClassVar[pd.Timestamp] = pd.Timestamp('2025-09-16')
+    ratio_numerator: ClassVar[int] = 1339
+    ratio_denominator: ClassVar[int] = 10000
     protocol_sha: ClassVar[str] = '87d77e94148cbf465de22a12a0cec0c636032b0a9c894d13183b66854be7420b'
     source_sha: ClassVar[str] = '90d0b5ff7fab215833288a4bd0498071f85e2dc363eeddddc58cca777d11590c'
 
     def validate(self):
         if self.endpoint not in ('floor', 'ceil'):
             raise ValueError('EXCHANGE_ENDPOINT_UNSUPPORTED')
+        if (self.ratio_numerator, self.ratio_denominator) != (1339, 10000):
+            raise ValueError('EXCHANGE_FROZEN_RATIO_REQUIRED')
         if (self.record_date, self.effective_date, self.release_date) != (
                 pd.Timestamp('2025-09-04'), pd.Timestamp('2025-09-05'), pd.Timestamp('2025-09-16')):
             raise ValueError('EXCHANGE_FROZEN_CLOCK_REQUIRED')
@@ -48,6 +52,8 @@ class StockShareExchange601989(ShareExchange601989):
     def validate(self):
         if self.endpoint not in ('floor', 'ceil'):
             raise ValueError('EXCHANGE_ENDPOINT_UNSUPPORTED')
+        if (self.ratio_numerator, self.ratio_denominator) != (1339, 10000):
+            raise ValueError('EXCHANGE_FROZEN_RATIO_REQUIRED')
         if (self.record_date, self.effective_date, self.release_date) != (
                 pd.Timestamp('2025-09-04'), pd.Timestamp('2025-09-05'), pd.Timestamp('2025-09-16')):
             raise ValueError('EXCHANGE_FROZEN_CLOCK_REQUIRED')
@@ -56,6 +62,38 @@ class StockShareExchange601989(ShareExchange601989):
                 'c8125ae5e3695dfcce65448becdd930ebbaf2bbfedaae0f2b236e7fbf0208908',
                 '90d0b5ff7fab215833288a4bd0498071f85e2dc363eeddddc58cca777d11590c'):
             raise ValueError('EXCHANGE_FROZEN_SOURCE_IDENTITY_REQUIRED')
+
+
+@dataclass(frozen=True)
+class ShareExchange002013(ShareExchange601989):
+    """FIRE73's unrestricted SZSE to SSE interpretation, with a separately frozen protocol."""
+
+    event_id: ClassVar[str] = '002013_20230316'
+    old_code: ClassVar[str] = '002013.SZ'
+    new_code: ClassVar[str] = '600372.SH'
+    record_date: ClassVar[pd.Timestamp] = pd.Timestamp('2023-03-16')
+    effective_date: ClassVar[pd.Timestamp] = pd.Timestamp('2023-03-17')
+    release_date: ClassVar[pd.Timestamp] = pd.Timestamp('2023-04-19')
+    ratio_numerator: ClassVar[int] = 6647
+    protocol_sha: ClassVar[str] = 'bcca32c18d3b9a95aac8ddb919da92efc38a558aa56346e0cc455ae267ff438c'
+    source_sha: ClassVar[str] = 'fca85b941e7b20cc442e0c49a77cb1da209888c8a1c6b5803fe651047c050621'
+
+    def validate(self):
+        if self.endpoint not in ('floor', 'ceil'):
+            raise ValueError('EXCHANGE_ENDPOINT_UNSUPPORTED')
+        if (self.record_date, self.effective_date, self.release_date) != (
+                pd.Timestamp('2023-03-16'), pd.Timestamp('2023-03-17'), pd.Timestamp('2023-04-19')):
+            raise ValueError('EXCHANGE_FROZEN_CLOCK_REQUIRED')
+        if (self.ratio_numerator, self.ratio_denominator) != (6647, 10000):
+            raise ValueError('EXCHANGE_FROZEN_RATIO_REQUIRED')
+        if (self.event_id, self.old_code, self.new_code, self.protocol_sha, self.source_sha) != (
+                '002013_20230316', '002013.SZ', '600372.SH',
+                'bcca32c18d3b9a95aac8ddb919da92efc38a558aa56346e0cc455ae267ff438c',
+                'fca85b941e7b20cc442e0c49a77cb1da209888c8a1c6b5803fe651047c050621'):
+            raise ValueError('EXCHANGE_FROZEN_SOURCE_IDENTITY_REQUIRED')
+
+
+SUPPORTED_EXCHANGES = (ShareExchange601989, StockShareExchange601989, ShareExchange002013)
 
 
 LEDGER_COLUMNS = (
@@ -69,7 +107,7 @@ LEDGER_COLUMNS = (
 
 class ShareExchangeState:
     def __init__(self, event, market):
-        if type(event) not in (ShareExchange601989, StockShareExchange601989):
+        if type(event) not in SUPPORTED_EXCHANGES:
             raise ValueError('EXCHANGE_EVENT_UNSUPPORTED')
         event.validate()
         self.event, self.market = event, market
@@ -104,11 +142,12 @@ class ShareExchangeState:
         q = int(lot.quantity)
         if q != lot.quantity:
             raise ValueError('EXCHANGE_NONINTEGER_OLD_QUANTITY')
-        floor, rem = divmod(q * 1339, 10000)
+        numerator = q * self.event.ratio_numerator
+        floor, rem = divmod(numerator, self.event.ratio_denominator)
         k = floor + int(self.event.endpoint == 'ceil' and rem > 0)
         if k == 0:
             raise ValueError('EXCHANGE_ZERO_SELECTED_UNITS_UNSUPPORTED')
-        self.captured = dict(quantity=q, selected_units=k, numerator=q * 1339,
+        self.captured = dict(quantity=q, selected_units=k, numerator=numerator,
                              remainder=rem, acquired=lot.acquired, available=lot.available,
                              taxable_per_share=lot.taxable_per_share, lot_type=type(lot))
         self.ledger.append(self.row(day, 'capture', 0, 0, 0, 0., {}))
@@ -166,7 +205,7 @@ class ShareExchangeState:
                     old_code=event.old_code, new_code=event.new_code, rights_code=self.key,
                     endpoint=event.endpoint, record_old_quantity=c.get('quantity', 0),
                     selected_integer_units=c.get('selected_units', 0), numerator=c.get('numerator', 0),
-                    denominator=10000, remainder=c.get('remainder', 0), acquired=c.get('acquired'),
+                    denominator=event.ratio_denominator, remainder=c.get('remainder', 0), acquired=c.get('acquired'),
                     original_available=c.get('available'),
                     released_available=max(c['available'], event.release_date) if 'available' in c else None,
                     taxable_per_share=c.get('taxable_per_share', 0.), rights_before=before,
