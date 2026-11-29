@@ -65,14 +65,17 @@ def rebuild_members(values, cutoff):
         values[name] = ordered
 
 
-def calculate(root):
+def calculate(root, *, item_id=ITEM, definition=DEFINITION):
     market = root / 'fsta'
     catalog = root / 'targets' / 'manifest.json'
     require(file_hash(market / 'manifest.json') == SNAPSHOT and file_hash(catalog) == CATALOG,
             'FSTA raw snapshot or comparison catalog differs')
     snapshot = read_json(market / 'manifest.json')
     inputs = {}
-    for name in ('memberships', 'panel', 'raw_daily', 'daily_basic', 'prices', 'base_targets', 'financial_targets'):
+    tables = ['memberships', 'panel', 'raw_daily', 'daily_basic', 'prices', 'base_targets', 'financial_targets']
+    if item_id == 'FSTA09-03':
+        tables.extend(['financial_indicator', 'balance_sheet', 'state', 'shibor'])
+    for name in tables:
         row = snapshot['entries'][name]
         path = market / row['file']
         require(file_hash(path) == row['sha256'], 'raw source differs', table=name)
@@ -81,11 +84,17 @@ def calculate(root):
         inputs[name]['trade_date'] = pd.to_datetime(inputs[name].trade_date)
     admission = read_json(verify_ref(snapshot['source_admission_ref'], WORKSPACE))
     rebuild_members(inputs, pd.Timestamp(admission['preserved_prefix_end']))
-    calculation = sector.monthly_ranking(adapter.prepare_sector_prices(inputs), key=KEY)
     body = read_json(catalog)
-    item = body['items']['08:'+ITEM]
-    require(item['candidate_id'] == DEFINITION and item['key'] == KEY, 'wrong FSTA strategy')
-    for role, direction in body['groups']['08']['target_directions'].items():
+    group = item_id[4:6]
+    item = body['items'][group+':'+item_id]
+    require(item['candidate_id'] == definition, 'wrong FSTA strategy')
+    if item_id == 'FSTA09-03':
+        require(item['key'] == 'annual_profitability_level', 'unexpected financial signal')
+        calculation = sector.monthly_ranking(adapter.prepare_sector_inputs(inputs), key=item['key'], direct_parent=True)
+    else:
+        require(item_id == ITEM and item['key'] == KEY, 'unsupported FSTA source')
+        calculation = sector.monthly_ranking(adapter.prepare_sector_prices(inputs), key=KEY)
+    for role, direction in body['groups'][group]['target_directions'].items():
         expected = item['directions'][str(direction)]['tables']
         for table, current in [('targets', calculation.targets[role]), ('receipt', calculation.receipts[role])]:
             ref = body['files'][expected[table]]
@@ -99,16 +108,19 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('freeze', type=Path)
     cli.add_argument('output', type=Path)
+    cli.add_argument('--item', choices=(ITEM, 'FSTA09-03'), default=ITEM)
     cli.add_argument('--source', type=Path, default=Path('D:/bt_shared_data/quant_research/period-coverage-20261006/fsta-native'))
     args = cli.parse_args()
     require(Path(sector.__file__).resolve().is_relative_to(WORKSPACE/'src'), 'signal imported from different checkout')
     start = perf_counter()
-    result = {'schema': 'fsta08_source_reconstruction_v1', 'item': ITEM, 'definition_sha256': DEFINITION,
+    definition = DEFINITION if args.item == ITEM else '2d56d2e1e1351f6c451c1d62d6187fa959cb4488ec5bcb60851baaf2fb95af5f'
+    schema = 'fsta08_source_reconstruction_v1' if args.item == ITEM else 'fsta09_source_reconstruction_v1'
+    result = {'schema': schema, 'item': args.item, 'definition_sha256': definition,
               'started_at': datetime.now(timezone.utc).isoformat(), 'catalog_sha256': CATALOG,
               'snapshot_sha256': SNAPSHOT, 'cohorts': {}, 'funded_accounts': 0,
               'code_refs': [reference(Path(p)) for p in (__file__, adapter.__file__, native.__file__,
                                                          operators.__file__, preparation.__file__, sector.__file__)]}
-    calculation = calculate(args.source)
+    calculation = calculate(args.source, item_id=args.item, definition=definition)
     result['formation_seconds'] = perf_counter() - start
     args.output.mkdir()
     for cell in read_json(args.freeze)['plans']:

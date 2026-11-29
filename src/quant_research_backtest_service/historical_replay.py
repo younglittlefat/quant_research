@@ -283,7 +283,8 @@ class _Accounts:
 
     def formation_scope(self):
         if self.fsta08 is not None:
-            return 'reconstructed_formation', 'independent_fsta08_and_membership_base'
+            return 'reconstructed_formation', ('independent_fsta08_and_membership_base'
+                    if self.fsta08.item == 'FSTA08-04' else 'independent_fsta09_and_membership_base')
         if self.fire is not None:
             return 'reconstructed_formation', self.fire.formation_source
         if self.fire_packet or self.aer_packet:

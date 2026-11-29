@@ -23,6 +23,9 @@ _TREND58_DEFINITION = '1795fd9656c264faa44ba09341bf00661cbbb3c4c377364e3d8a9e253
 
 def historical_store_prefix(plan):
     execution = plan['execution']
+    if 'original_approved_plan' in execution:
+        from .historical_reserve_original import PREFIX, original_matches
+        return PREFIX if original_matches(plan) else None
     if plan['runner'] == 'historical':
         if 'independent_signal_source_ref' in execution:
             from .historical_fire53 import is_source_plan as is_fire53
