@@ -227,6 +227,7 @@ class _Accounts:
         self.original_frame = _frozen_frame if original_tables is None else original_tables.frame
         self.legacy = None
         self.fire68 = None
+        self.fsta08 = None
         self.legacy_packet = execution['schema'] == LEGACY_SCHEMA
         self.engines = {ref['identity']['engine'] for ref in self.accounts.values()}
         self.fire_account = None
@@ -240,11 +241,17 @@ class _Accounts:
         self.emn_source = None
         self.fsta_recovery = None
         if 'independent_signal_source_ref' in execution:
-            from .historical_fire68 import RebuiltFormations
+            if self.legacy_packet and self.engines == {'PeriodFSTA'}:
+                from .historical_fsta08 import RebuiltSectorFormations
 
-            require(self.fire_packet or (self.legacy_packet and self.engines == {'PeriodFIRE'}),
-                    'Independent FIRE68 formations require the original FIRE account carrier')
-            self.fire68 = RebuiltFormations(execution, self.plan, self.gold, self.workspace)
+                self.fsta08 = RebuiltSectorFormations(execution, self.plan, self.gold, self.role_inputs, self.workspace)
+            else:
+                from .historical_fire68 import RebuiltFormations
+
+                require(self.fire_packet or (self.legacy_packet and self.engines == {'PeriodFIRE'}),
+                        'Independent FIRE68 formations require the original FIRE account carrier')
+                self.fire68 = RebuiltFormations(execution, self.plan, self.gold, self.workspace)
+        self.formation_proof = self.fire68 or self.fsta08
         if self.plan.get('execution_recovery_ref'):
             from .historical_fsta_recovery import CHILD_COMPARISON, OriginalFSTARecovery
 
@@ -253,6 +260,14 @@ class _Accounts:
 
     def original_manifest(self, name):
         original = self.gold[name]
+        # Seven reused control books in each of these three original deliveries carried
+        # the full engine checks in the account manifest and only the persisted audit in the result.
+        if (self.fsta08 is not None and self.execution['cohort'] in {'cash_start_2020','cash_start_2021','cash_start_2026'}
+                and self.role_inputs[name] in {'control','financial','bank'}):
+            folder, manifest = _read_original_manifest(self.source_root, original, self.workspace)
+            checks = _checked_account_audit(self.plan['lane'], original['audit'], manifest['audit'], manifest['audit'], name)
+            require('in_flight_fsta_integrity_sha256' in checks, 'FSTA08 archived dual audit views differ', role=name)
+            return folder, manifest, {'original_recovery_views':checks}
         if self.fsta_recovery is not None:
             from .historical_fsta_recovery import SAVED_ROLE
 
@@ -263,6 +278,8 @@ class _Accounts:
         return folder, manifest, {}
 
     def formation_scope(self):
+        if self.fsta08 is not None:
+            return 'reconstructed_formation', 'independent_fsta08_and_membership_base'
         if self.fire68 is not None:
             return 'reconstructed_formation', 'independent_fire68_and_i9a3_sources'
         if self.fire_packet or self.aer_packet:
@@ -303,6 +320,9 @@ class _Accounts:
                     self.legacy = NativeCampaign(self.plan, self.request, provider, self.workspace,
                                                  execution=self.execution)
             adapter, targets, details = self.legacy.prepare(key, reference['engine'])
+            if self.fsta08 is not None:
+                targets, rebuilt = self.fsta08.for_account(name)
+                details = {**details, **rebuilt}
             if self.fire68 is not None:
                 targets, rebuilt = self.fire68.for_account(name)
                 require(details.get('mode') == rebuilt['mode'], 'FIRE68 legacy execution policy differs', role=name)
@@ -385,6 +405,8 @@ class _Accounts:
         files['account_auditor'] = file_hash(audit_file)
         files.update(getattr(self.legacy, 'computation_files', {}))
         files.update(getattr(adapter, 'historical_replay_sources', {}))
+        if self.fsta08 is not None:
+            files['independent_fsta08_signal_source'] = self.fsta08.ref['sha256']
         if self.fire68 is not None:
             files['independent_fire68_signal_source'] = self.fire68.ref['sha256']
         if not (self.fire_packet or self.aer_packet):
@@ -437,8 +459,8 @@ def _replay_historical(execution, output):
     workload = _Accounts(execution, output)
     require(not output.is_relative_to(workload.source_root) and not workload.source_root.is_relative_to(output),
             'historical attempt overlaps the original account root')
-    if workload.fire68 is not None:
-        (output / 'independent-signal-proof.json').write_bytes(workload.fire68.proof_bytes)
+    if workload.formation_proof is not None:
+        (output / 'independent-signal-proof.json').write_bytes(workload.formation_proof.proof_bytes)
     store = RunStore(output)
     completed, computed, materialized = {}, {}, {}
     cache = VerifiedBooks(execution.get('verified_reuse'), output, workload.source_root)
@@ -556,13 +578,13 @@ def _verify_historical(execution, output, replay_receipt):
     evaluation = {'original_review_sha256': execution['economic_review_ref']['sha256'],
                   'comparisons': metrics, 'cohorts': cohorts,
                   'qualification': historical_qualification(workload.plan, verified_originals)}
-    if workload.fire68 is not None:
+    if workload.formation_proof is not None:
         proof_path = output / 'independent-signal-proof.json'
-        require(proof_path.read_bytes() == workload.fire68.proof_bytes
+        require(proof_path.read_bytes() == workload.formation_proof.proof_bytes
                 and replay_receipt['new_accounts'] == len(verified)
                 and replay_receipt['reused_verified_accounts'] == 0,
-                'FIRE68 replay does not bind the independent proof and fresh funded accounts')
-        evaluation['independent_signal_source_ref'] = workload.fire68.ref
+                'Historical replay does not bind the independent proof and fresh funded accounts')
+        evaluation['independent_signal_source_ref'] = workload.formation_proof.ref
     write_json(output / 'evaluation.json', evaluation)
     return {'audit_version': 'historical_exact_native_v1', 'accounts': evidence, 'evaluation': evaluation,
             'wall_seconds': perf_counter() - start, 'cpu_seconds': process_time() - cpu}
