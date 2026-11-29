@@ -33,7 +33,7 @@ def _approved(plan, build):
     _require(plan['build_sha256'] == build and plan['disclosure'] == 'owner',
              'selected plan build or result disclosure differs')
     _require(plan['runner'] in ('historical', 'aer_reconstruction', 't43_reconstruction', 'fire53_reconstruction',
-                                'fire_reserve_reconstruction'),
+                                'fire_reserve_reconstruction', 'trend_recent_reconstruction'),
              'standard-period batch requires a historical plan')
     return canonical_hash(plan), plan
 

@@ -54,7 +54,7 @@ def _historical_runner(_, _build, *, family='historical'):
         process = pinned.pop('process_environment', None)
         payload = {'execution': pinned, 'output': str(output), 'receipt': receipt}
         log = output / (operation + '.log')
-        if family == 't43':
+        if family in ('t43', 'recent54'):
             # The Windows child owns the zip import handle. Clean its disposable
             # byte-verified inputs only after that child has exited.
             with TemporaryDirectory(prefix='t43-pinned-inputs-') as source_scratch:
@@ -72,6 +72,7 @@ def _listed_cash_runner(archive, build, *, native=False):
 
 
 RUNNERS = {'historical': _historical_runner, 'listed_cash': _listed_cash_runner,
+           'trend_recent_reconstruction': lambda archive, build: _historical_runner(archive, build, family='recent54'),
            'aer_reconstruction': lambda archive, build: _historical_runner(archive, build, family='aer'),
            't43_reconstruction': lambda archive, build: _historical_runner(archive, build, family='t43'),
            'fire53_reconstruction': lambda archive, build: _historical_runner(archive, build, family='fire53'),

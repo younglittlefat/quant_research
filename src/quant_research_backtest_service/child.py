@@ -80,8 +80,10 @@ def _main():
     with redirect_stdout(sys.stderr):
         if operation in ('historical-replay', 'historical-verify', 'aer-replay', 'aer-verify',
                          't43-replay', 't43-verify', 'fire53-replay', 'fire53-verify',
-                         'fire-reserve-replay', 'fire-reserve-verify'):
-            if operation.startswith('t43-'):
+                         'fire-reserve-replay', 'fire-reserve-verify', 'recent54-replay', 'recent54-verify'):
+            if operation.startswith('recent54-'):
+                from .historical_trend_recent import replay, verify
+            elif operation.startswith('t43-'):
                 from .t43_reconstruction import replay, verify
             elif operation.startswith('aer-'):
                 from .aer_reconstruction import replay, verify
@@ -95,7 +97,7 @@ def _main():
             from quant_research.adapters.storage import json_value
             placement = place()
             args = packet['execution'], Path(packet['output'])
-            options = {'source_scratch': Path(packet['source_scratch'])} if operation.startswith('t43-') else {}
+            options = {'source_scratch': Path(packet['source_scratch'])} if 'source_scratch' in packet else {}
             with isolated_profile(args[1]):
                 result = replay(*args, **options) if operation.endswith('-replay') else verify(*args, packet['receipt'], **options)
             result = json_value({**result, 'process_placement': placement})
