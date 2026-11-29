@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 from pandas.testing import assert_frame_equal, assert_series_equal
 
-from quant_research_signals.fire import paid_yield, retained_sleeves
+from quant_research_signals.fire import ex_date_paid_features, paid_yield, retained_sleeves
 
 
 def test_paid_cash_adjusts_for_issued_shares_even_when_their_cash_is_future():
@@ -23,6 +23,37 @@ def test_paid_cash_adjusts_for_issued_shares_even_when_their_cash_is_future():
     future = events.iloc[[1]].copy()
     future.share_available_date = day
     assert_series_equal(actual, paid_yield(frame, pd.concat([events, future]), start=day, end=day))
+
+
+def test_ex_date_and_available_date_keep_their_own_cash_and_share_clocks():
+    day = pd.Timestamp('2024-06-03')
+    year_ago = day - pd.Timedelta(days=365)
+    codes = ['A', 'B', 'C', 'D', 'E']
+    frame = pd.DataFrame({'ts_code': codes, 'formation_date': day, 'close_price': 10.,
+                          'end_date': day, 'available_at': day, 'momentum': .7})
+    off_grid = frame.iloc[[0]].assign(formation_date=day+pd.Timedelta(days=1), paid_cash_1y=99.)
+    frame = pd.concat([frame, off_grid], ignore_index=True)
+    rows = [(code, year_ago, year_ago, year_ago, year_ago, 8., 0.) for code in codes]
+    rows.extend([
+        # Shares on the record date do not adjust that payment. A payment on day is future.
+        ('A', year_ago, year_ago, day, year_ago, 100., 1.),
+        ('A', day, day-pd.Timedelta(days=1), day, day, 0., 3.),
+        # A bad old payment invalidates the three-year available-date recipe only.
+        ('B', pd.NaT, year_ago, year_ago-pd.Timedelta(days=3), year_ago, 1., 0.),
+        ('C', day, year_ago, day, year_ago, 0., -1.),
+        # The ex-date recipe rejects a settled payment whose ex date is unknown.
+        ('D', year_ago, pd.NaT, year_ago, year_ago, 1., 0.),
+        # Missing float share ratios are skipped in the historical ex-date product.
+        ('E', year_ago, year_ago, day, year_ago, 0., np.nan),
+    ])
+    actions = pd.DataFrame(rows, columns=['ts_code', 'record_date', 'ex_date', 'pay_date',
+                                         'share_available_date', 'cash_per_share', 'share_ratio'])
+    available = paid_yield(frame, actions, start=day, end=day)
+    economic = ex_date_paid_features(frame, actions, dates=[day])
+    np.testing.assert_equal(available.to_numpy(), [.8, np.nan, np.nan, .9, np.nan, np.nan])
+    np.testing.assert_equal(economic.paid_cash_1y.to_numpy(), [2., 8., np.nan, np.nan, 8., 99.])
+    assert economic.loc[0, 'paid_price_common'] == .2
+    assert economic.loc[0, 'momentum_price_common'] == .7
 
 
 def income_fixture():

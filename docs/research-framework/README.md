@@ -75,7 +75,8 @@ AER 例子的原始输入键为 `base/returns/observed/drought_release`；准备
 | 行业月频价格/估值因子 | `adapter.prepare_sector_market` → `preparation.sector_panels` → 具名公式 → `sector.ranked_monthly_result`；显式选择高低开收价/基本面字段，同时执行原行业冲突检查 |
 | 仅用行业价格/成交量 | `adapter.prepare_sector_prices` → `preparation.sector_price_statistics` → 具名公式 → `sector.ranked_monthly_result`；复用行业/残差/金额口径，省去未消费的财报及宏观特征计算；直接父策略用 `parent_score` 明确传入 |
 | 相邻年度财务与真实现金收益 | `adapter.prepare_fire_financials` → 财务公式 → `fire.factor_portfolio`；原年度可见性、排序、因子池和 50/35/15 配权顺序保持 |
-| 支付后持有延续 | 上述准备设 `paid=True`，使用原现金支付及送转股可用时钟 → `fire.margin_retention`；每次调用状态从空开始，形成分组状态不是账户真实持仓 |
+| 已支付股息与送转股 | `fire.paid_yield` 按送转股可用日折算，并检查前三年支付记录的有效性。已有 `adapter.prepare_fire_financials(..., paid=True)` 自动调用。合同按经济除权日折算且只检查过去 365 天支付记录时，使用 `fire.ex_date_paid_features(frame, actions, dates=形成日)`。两种算法都按本次事件重算。 |
+| 支付后持有延续 | 上述可用日准备 → `fire.margin_retention`；每次调用从空的选股状态开始，账户另行记录真实持仓。 |
 | 整仓 ETF 定期轮换 | `preparation.aer_panels` → `aer.whole_base_rotation`；`day_night_scores` / `return_sign_scores` 分别表达公式，共享 20 会话形成、逐日资格与全角色共同 Base 上限 |
 | 发布事件叠加 | `aer.release_overlay` + 具名 source rule；明确最少发布数、`age`、是否仅形成日检查新来源及风险上限类型 |
 

@@ -4,6 +4,7 @@ import argparse
 import ast
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 import shutil
 import socket
@@ -194,6 +195,13 @@ def candidate_streams(archive):
 
             def load(self, path):
                 module = super().load(path)
+                # Only substitute the two verified copies of the ex-date recipe.
+                # Other historical policies keep their original event and formation clocks.
+                if self.nodes[original.logical(path)]['sha256'] in {
+                    'a41c293fa4743ac4ba1e017f824769e77e34c494433fef09a85cd365e2447853',
+                    '3ae26e20f3a2142b0b9e6a63dd4f8cc6b873c430164137f961210f4beeb1e269',
+                }:
+                    module._correct_paid = partial(fire.ex_date_paid_features, dates=dates)
                 for loaded in self.modules.values():
                     if getattr(loaded, 'FRAME_SHA', None) == ORIGINAL_FEATURES:
                         loaded.FRAME = self.root / extended_key
@@ -419,6 +427,7 @@ def main():
                              'cashflow_case_pages_sha256': ORIGINAL_CASHFLOW_PAGES,
                              'admitted_feature_frame_sha256': EXTENDED_FEATURES,
                              'source_driver_ref': reference(Path(__file__)),
+                             'paid_feature_kernel_ref': reference(Path(fire.__file__)),
                              'source_helper_refs': [reference(HELPERS / file) for file in HELPER_FILES]},
                   'finance_case': finance, 'base_strategy_id': BASE_ID,
                   'base_fresh_rows_exact': len(streams['base'][0]),
