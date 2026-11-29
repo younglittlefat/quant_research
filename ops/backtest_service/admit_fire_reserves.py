@@ -40,7 +40,7 @@ def old_descriptor(row, templates, workspace, root, store):
     return result['execution'], [{key: c[key] for key in ('cohort', 'scenario', 'role')} for c in result['matrix']]
 
 
-def admit_item(path, evidence, original, origin, registered, workspace, store, root, settings, wanted):
+def admit_item(path, evidence, original, origin, registered, workspace, store, root, settings, wanted, independent):
     from quant_research.adapters.storage import read_json, write_json
     from quant_research.continuity.contracts import require
     from quant_research.core.experiment import canonical_hash
@@ -51,6 +51,7 @@ def admit_item(path, evidence, original, origin, registered, workspace, store, r
     from quant_research_backtest_service.historical_replay_inventory import _ref
     from quant_research_backtest_service.protocol import PlanRegistry, canonical_bytes, plan_filename
     from admit import publish
+    from carry_fire_reserve_plans import original_cas
 
     proof = read_json(path)
     item, definition = proof['item'], proof['definition_sha256']
@@ -67,12 +68,13 @@ def admit_item(path, evidence, original, origin, registered, workspace, store, r
                  {'research-period-fire-20261009', 'research-selected-history-fire-20261112'}]
         completed = [row for row in cells if row['status'] == 'completed' and row['economic_review']]
         try:
+            attempts = []
+            exact = False
             if completed:
                 # Prefer already-registered original identities where multiple
                 # completed historic attempts exist. Check every alternate if
                 # the preferred attempt has nonidentical source bindings.
                 candidates = sorted(completed, key=lambda cell: cell['comparison_id'] not in registered)
-                attempts = []
                 for cell in candidates:
                     try:
                         execution, matrix = old_descriptor(cell, registered, workspace, evidence / 'original-material', store)
@@ -82,17 +84,26 @@ def admit_item(path, evidence, original, origin, registered, workspace, store, r
                             comparison = _Accounts(execution)
                             for name in comparison.accounts:
                                 comparison.by_name(name)
+                                comparison.original_manifest(name)
+                        objects, missing = original_cas(store, execution)
+                        execution['restored_source_refs'] = {**execution.get('restored_source_refs', {}), **objects}
                         trial, task = execution['comparison_id'], execution['run_id']
                         revision, runner = execution['plan_ref']['sha256'], 'historical'
+                        exact = True
                         break
                     except Exception as exc:
                         attempts.append({'comparison_id': cell['comparison_id'], 'error': repr(exc), 'traceback': traceback.format_exc()})
                 else:
-                    raise RuntimeError(attempts)
-            else:
+                    if not independent:
+                        raise RuntimeError(attempts)
+            if not exact:
                 execution = {'schema': FRESH_SCHEMA, 'item': item, 'definition_sha256': definition,
                              'cohort': cohort, 'window': {'start': start, 'end': end},
                              'source_proof_ref': source, 'account_carrier': fresh_carrier}
+                if attempts:
+                    gap = evidence / (cohort + '-original-contract-unavailable.json')
+                    write_json(gap, {'item': item, 'cohort': cohort, 'original_comparisons': attempts})
+                    execution['original_contract_gap_ref'] = _ref(gap)
                 with historical_catalog_scope(fresh_carrier):
                     plan, formations, carrier, constraints = load_new(execution)
                     roles = prepare_new_roles(plan, formations, carrier, constraints)
@@ -128,6 +139,8 @@ def main():
     parser.add_argument('--source-proof', type=Path, required=True, nargs='+')
     parser.add_argument('--prior-release', type=Path, required=True)
     parser.add_argument('--cohort', choices=PERIODS, nargs='+', default=list(PERIODS))
+    parser.add_argument('--independent-after-original-gap', action='store_true',
+                        help='Admit an independent same-window study only if original replay is unavailable')
     args = parser.parse_args()
     release = args.release.resolve(strict=True)
     sys.path.insert(0, str(release / 'src'))
@@ -155,7 +168,7 @@ def main():
     rows = []
     for path in args.source_proof:
         rows.extend(admit_item(path.resolve(strict=True), evidence, cells['rows'], origin, templates, workspace, store,
-                               release, settings, args.cohort))
+                               release, settings, args.cohort, args.independent_after_original_gap))
     write_json(evidence / 'admission.json', {'rows': rows})
 
 

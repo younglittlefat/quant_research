@@ -119,9 +119,11 @@ def original_end_of_day_rejections(fills, quotes):
             'explained_only_by_whole_day_volume_or_range_within_guard': int((hindsight & ~other).sum())}
 
 
-def verified_cells(registry, settings, batch, store):
+def verified_cells(registry, settings, batch, store, *, include=None):
     for row in read_json(batch / 'batch-selection.json')['plans']:
         plan = registry.get(row['trial_id'], row['definition_sha256'], 'research')
+        if include is not None and not include(plan):
+            continue
         folder = batch / row['plan_sha256']
         event = next((p for p in reversed(sorted(folder.glob('*.json'))) if read_json(p)['event'] == 'verified'), None)
         require(event is not None, 'service result has not completed', trial=row['trial_id'])

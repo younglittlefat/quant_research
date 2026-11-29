@@ -70,11 +70,24 @@ def review_cell(plan, signed, accounts, paths, observation):
         value = funded_observation(book(account, paths), sessions, scenario)
         economics[role + '/' + scenario] = {**value, 'account_id': account['computation_id']}
     receipt = {key: observation[key] for key in ('run_id', 'trial_id', 'plan_sha256', 'artifact', 'definition_sha256')}
-    return proof['item'], cohort, {'contract': 'original_exact' if exact else 'first_cash_start',
+    gap = execution.get('original_contract_gap_ref')
+    contract = 'independent_same_window' if gap else ('original_exact' if exact else 'first_cash_start')
+    return proof['item'], cohort, {'contract': contract, 'original_contract_gap_ref': gap,
                                   'source_proof_ref': source_ref, 'receipt': receipt, 'environment': signed['environment'],
                                   'window': {'start': str(sessions[0].date()), 'end': str(sessions[-1].date()),
                                              'sessions': len(sessions)},
                                   'economics': economics, 'qualification': signed['evaluation']['qualification']}
+
+
+def batch_release(root, batch):
+    selection = read_json(batch / 'batch-selection.json')
+    for release in sorted(root.parent.glob('fire-reserves-*')):
+        if not (release / 'installation.json').is_file():
+            continue
+        settings = read_json(release / 'installation.json')
+        if all(settings[key] == selection[key] for key in ('environment', 'build_sha256', 'key_id')):
+            return PlanRegistry([], plan_dir=release / 'plans'), settings
+    raise ValueError('FIRE reserve frozen batch does not match a retained installation')
 
 
 def main():
@@ -82,16 +95,21 @@ def main():
     parser.add_argument('release', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--batch', type=Path, nargs='+', required=True)
+    parser.add_argument('--item', nargs='+')
     parser.add_argument('--register', action='store_true')
     args = parser.parse_args()
-    settings = read_json(args.release / 'installation.json')
-    registry = PlanRegistry([], plan_dir=args.release / 'plans')
-    engineering = CentralStore(prefix=settings['store_prefix'], archive_root=settings['archive_root'])
     production = CentralStore()
     results = {}
     small_evidence = {}
+    def selected(plan):
+        item = plan['execution'].get('item') or plan['trial_id'].rsplit(':', 1)[-1]
+        return args.item is None or item in args.item
+
     for batch in args.batch:
-        for plan, signed, accounts, paths, observation, evidence in verified_cells(registry, settings, batch, engineering):
+        registry, settings = batch_release(args.release, batch)
+        engineering = CentralStore(prefix=settings['store_prefix'], archive_root=settings['archive_root'])
+        for plan, signed, accounts, paths, observation, evidence in verified_cells(registry, settings, batch, engineering,
+                                                                                   include=selected):
             item, cohort, row = review_cell(plan, signed, accounts, paths, observation)
             rows = results.setdefault(item, {})
             require(cohort not in rows or rows[cohort] == row, 'More than one signed outcome selected for a FIRE reserve cell')

@@ -23,7 +23,7 @@ NATIVE_CARRIERS = {
     'PeriodFIRE': {'fire_period_provider_v4.py', 'fire_period_provider_v5.py', 'fire_period_provider_v6.py',
                    'fire_period_provider_c207.py', 'fire_period_provider_c231_v3.py', 'source_carrier_proposed.py',
                    'source_carrier_native197_proposed_v3.py', 'source_carrier_c911_FIRE08_ref.py',
-                   'fire_annual_entry_v2.py', 'provider.py'},
+                   'source_carrier_ten_proposed.py', 'fire_annual_entry_v2.py', 'provider.py'},
     'SignalFSTA': {'provider.py'},
 }
 
@@ -37,7 +37,8 @@ class NativeCampaign:
 
     def _load(self, engine):
         basename = Path(self.provider['entrypoint']['path']).name
-        if basename == 'source_carrier_native197_proposed_v3.py':
+        full_cid_fire = basename in ('source_carrier_native197_proposed_v3.py', 'source_carrier_ten_proposed.py')
+        if full_cid_fire:
             # This carrier compares file locations after resolving its original
             # adoption references. An identical staged copy takes another path.
             provider = self.provider
@@ -81,7 +82,7 @@ class NativeCampaign:
                 dependencies = nullcontext() if fsta_relocation else provider_dependencies(provider, self.workspace)
                 with dependencies:
                     exec(compile(path.read_bytes(), str(path), 'exec'), module.__dict__)
-                    native_fire = engine == 'PeriodFIRE' and basename != 'source_carrier_native197_proposed_v3.py'
+                    native_fire = engine == 'PeriodFIRE' and not full_cid_fire
                     if basename in ('emn_period_provider.py', 'fsta_period_provider.py') or native_fire:
                         self.native = self._native_adapter(getattr(module, engine), config, engine)
                     elif basename == 'c34_fsta_base_dispatch_v3.py':

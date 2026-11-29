@@ -77,6 +77,8 @@ def native_target_source_refs(recipe, workspace):
         return result
     item = recipe['item_id']
     rows = [row for row in catalog['items'].values() if row['experiment']['item_id'] == item]
+    if len(rows) > 1 and recipe['lane'] == 'bank_fire_cashflow':
+        rows = [row for row in rows if row['candidate_id'] == recipe['candidate_id']]
     require(len(rows) == 1, 'historical native target catalog item is ambiguous', item=item)
     for direction in rows[0]['directions'].values():
         if recipe['lane'] == 'equity_market_neutral':

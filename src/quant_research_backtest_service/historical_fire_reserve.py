@@ -36,6 +36,35 @@ def is_source_plan(plan):
             and 'verified_reuse' not in execution)
 
 
+def original_audit_view(execution, name, original, manifest):
+    """Reconcile the frozen FIRE43 and FIRE44 saved-book metadata associations."""
+    observed = manifest['audit']
+    if observed == original['audit']:
+        return manifest, {}
+    association = observed.get('technical_association', {})
+    evidence = association.get('old_manifest_ref', {})
+    fire43 = (execution['comparison_id'].endswith(':FIRE43-01') and execution['cohort'] == 'continuous'
+              and name.startswith('base:') and set(association) == {'changed_runtime_file', 'old_account_id',
+                                                                    'new_economic_account', 'replay'}
+              and association['changed_runtime_file'] == 'continuity/campaign_delivery.py'
+              and association['new_economic_account'] is False)
+    fire44 = (execution['comparison_id'].endswith(':FIRE44-01') and execution['cohort'] in ('cash_start_2020', 'continuous')
+              and set(association) == {'kind', 'old_account_id', 'old_manifest_ref', 'replay', 'all_unchanged_tables_exact',
+                                       'same_economic_trajectory', 'source_prefix_metadata_change'}
+              and association['same_economic_trajectory'] is True and association['all_unchanged_tables_exact'] is True
+              and digest(evidence.get('sha256')) and Path(evidence['path']).parent.name == association['old_account_id']
+              and ((association['kind'] == 'Base_native_alias' and name.startswith(('base:', 'parent'))
+                    and association['source_prefix_metadata_change'] is False)
+                   or (association['kind'] == 'saved_T1' and execution['cohort'] == 'continuous'
+                       and name in ('candidate', 'candidate_cost', 'control', 'control_cost', 'reverse')
+                       and association['source_prefix_metadata_change'] is True)))
+    require((fire43 or fire44) and digest(association['old_account_id'])
+            and association['old_account_id'] != original['account_id'] and association['replay'] is False
+            and {key: value for key, value in observed.items() if key != 'technical_association'} == original['audit'],
+            'FIRE reserve original economic audit differs from the frozen manifest', role=name)
+    return {**manifest, 'audit': original['audit']}, {'original_fire_technical_association': association}
+
+
 class Formations:
     def __init__(self, ref, workspace, window):
         self.ref = ref

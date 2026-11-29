@@ -4,6 +4,7 @@ import argparse
 import ast
 import csv
 from functools import partial
+from inspect import signature
 import os
 from pathlib import Path
 import shutil
@@ -207,7 +208,8 @@ def select_source(archive, item, record, inventory, protocol, calendar, dates, s
             require(file_hash(runtime_code) == file_hash(stock_code), 'FIRE source helper stock profile differs')
             loader = SourceFunctions(plan_id, record, closure, context, archive.scratch / 'recipe', {})
             study = next(row['original_ref']['path'] for row in record['policy_bindings'] if row['pointer'] == '$/study_ref')
-            adapter = loader.load(study).adapter()
+            factory = loader.load(study).adapter
+            adapter = factory(item['item']) if 'item' in signature(factory).parameters else factory()
             require(adapter.replay is original.forbidden and adapter.target_directions == item['target_directions'],
                     'FIRE reserve policy roles differ')
             streams = {role: adapter.targets(item['key'], direction)
@@ -236,6 +238,12 @@ def save_streams(archive, output, item, streams, base, dates):
                             'FIRE44 two-session entry does not regenerate the admitted extra date', role=role)
                     values = values.loc[values.formation_date.ne(pd.Timestamp('2019-12-30'))].reset_index(drop=True)
                 pd.testing.assert_frame_equal(values, before, check_exact=True)
+        if item['item'] == 'FIRE44-01' and role not in ('parent', 'base'):
+            # The admitted C207 receipt uses the one-date Series sum for the
+            # two-session prefix, while the main stream uses a groupby sum.
+            day = pd.Timestamp('2019-12-30')
+            receipt.loc[receipt.formation_date.eq(day), 'formation_gross'] = float(
+                targets.loc[targets.formation_date.eq(day), 'target_weight'].sum())
         refs = {}
         for name, frame in (('targets', targets), ('receipt', receipt)):
             path = output / (role + '-' + name + '.parquet')

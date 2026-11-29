@@ -228,6 +228,7 @@ class _Accounts:
         self.legacy = None
         self.fire = None
         self.fsta08 = None
+        self.emn56 = None
         self.legacy_packet = execution['schema'] == LEGACY_SCHEMA
         self.engines = {ref['identity']['engine'] for ref in self.accounts.values()}
         self.fire_account = None
@@ -241,7 +242,10 @@ class _Accounts:
         self.emn_source = None
         self.fsta_recovery = None
         if 'independent_signal_source_ref' in execution:
-            if self.legacy_packet and self.engines == {'PeriodFSTA'}:
+            if self.legacy_packet and self.engines == {'PeriodEMN'}:
+                from .historical_emn56 import RebuiltEMN56
+                self.emn56 = RebuiltEMN56(execution, self.plan, self.workspace)
+            elif self.legacy_packet and self.engines == {'PeriodFSTA'}:
                 from .historical_fsta08 import RebuiltSectorFormations
 
                 self.fsta08 = RebuiltSectorFormations(execution, self.plan, self.gold, self.role_inputs, self.workspace)
@@ -257,7 +261,7 @@ class _Accounts:
                 else:
                     from .historical_fire68 import RebuiltFormations
                 self.fire = RebuiltFormations(execution, self.plan, self.gold, self.workspace)
-        self.formation_proof = self.fire or self.fsta08
+        self.formation_proof = self.fire or self.fsta08 or self.emn56
         if self.plan.get('execution_recovery_ref'):
             from .historical_fsta_recovery import CHILD_COMPARISON, OriginalFSTARecovery
 
@@ -285,10 +289,18 @@ class _Accounts:
             if name in SAVED_ROLE:
                 folder, manifest = _read_original_manifest(self.source_root, original, self.workspace)
                 return folder, manifest, {'original_recovery_views': self.fsta_recovery.audit_views(name, manifest)}
+        if 'fire_reserve_exact' in self.execution:
+            from .historical_fire_reserve import original_audit_view
+
+            folder, manifest = _read_original_manifest(self.source_root, original, self.workspace)
+            manifest, recovery = original_audit_view(self.execution, name, original, manifest)
+            return folder, manifest, recovery
         folder, manifest = _manifest(self.source_root, original, self.workspace)
         return folder, manifest, {}
 
     def formation_scope(self):
+        if self.emn56 is not None:
+            return 'reconstructed_formation', 'independent_emn56_four_directions_original_base_targets'
         if self.fsta08 is not None:
             return 'reconstructed_formation', ('independent_fsta08_and_membership_base'
                     if self.fsta08.item == 'FSTA08-04' else 'independent_fsta09_and_membership_base')
@@ -332,6 +344,8 @@ class _Accounts:
                     self.legacy = NativeCampaign(self.plan, self.request, provider, self.workspace,
                                                  execution=self.execution)
             adapter, targets, details = self.legacy.prepare(key, reference['engine'])
+            if self.emn56 is not None:
+                targets, details = self.emn56.inputs(key, targets, details)
             if self.fsta08 is not None:
                 targets, rebuilt = self.fsta08.for_account(name)
                 details = {**details, **rebuilt}
