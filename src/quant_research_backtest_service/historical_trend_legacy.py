@@ -1,5 +1,5 @@
 """Rebuild the two original trend period carriers from their admitted input recipes."""
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
@@ -14,9 +14,10 @@ from uuid import uuid4
 import pandas as pd
 
 from quant_research.adapters import central
-from quant_research.adapters.storage import file_hash, read_json, write_json
+from quant_research.adapters.storage import file_hash, read_json
 from quant_research.continuity.contracts import require, verify_provider, verify_ref
 from quant_research.core.experiment import EvidenceError
+from quant_research_signal_runtime.trend_native_callback import native_decisions
 
 
 TREND_CARRIERS = {
@@ -131,19 +132,9 @@ def _replay_deployed(self, targets, details, *, cost, delay, withdrawal, account
     with (patch.object(socket.socket, 'connect', _deny_network),
           patch.object(socket.socket, 'connect_ex', _deny_network),
           patch.object(socket, 'create_connection', _deny_network)):
-        run = boundary.load_engine(runtime)
-        config = boundary.config_for(runtime, scratch, 'new')
         history = getattr(self, 'replay_market_cache', None)
-        market = nullcontext() if history is None else _memoized_market(runtime, history)
-
-        def decide(day, portfolio):
-            snapshot = scratch / 'portfolio.json'
-            write_json(snapshot, portfolio)
-            result = run(config_path=str(config), as_of_date=day, portfolio_snapshot=str(snapshot),
-                         dry_run=True, strategy_id=boundary.STRATEGY)
-            return boundary.normalize(result)['result']
-
-        with boundary.cached_scans(runtime, 'new'), market:
+        market = None if history is None else _memoized_market(runtime, history)
+        with native_decisions(runtime, boundary, scratch, 'new', market=market) as decide:
             tables, _ = self.engine.replay(quotes, events, dates, decide, initial_cash=self.initial_cash,
                                           cost=cost, delay=delay)
     return tables, self.audit(tables, targets, cost)

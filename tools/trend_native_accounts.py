@@ -9,8 +9,10 @@ import zipfile
 import pandas as pd
 
 from trend_account import replay
+import trend_native_runtime
 from quant_research.lanes.capital import initial_cash_for
-from trend_native_runtime import STRATEGY, cached_scans, config_for, load_engine, normalize, read, write
+from quant_research_signal_runtime.trend_native_callback import native_decisions
+from trend_native_runtime import read, write
 
 
 def inputs(runtime, vintage, recovery, *, base_only=True):
@@ -36,18 +38,12 @@ def run(runtime_path, output, recovery, vintage, cost, delay):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
     scratch = output/'native-scratch'
-    native = load_engine(runtime)
-    config = config_for(runtime, scratch, vintage)
     quotes, events = inputs(runtime, vintage, recovery)
-    def decide(day, portfolio):
-        write(scratch/'portfolio.json', portfolio)
-        return normalize(native(config_path=str(config), as_of_date=day,
-            portfolio_snapshot=str(scratch/'portfolio.json'), dry_run=True, strategy_id=STRATEGY))['result']
     start = time.perf_counter()
     def progress(day, count, total):
         print(json.dumps({'phase': 'stateful_account', 'vintage': vintage, 'cost': cost, 'delay': delay,
             'day': day, 'completed': count, 'total': total, 'seconds': time.perf_counter()-start}), flush=True)
-    with cached_scans(runtime, vintage):
+    with native_decisions(runtime, trend_native_runtime, scratch, vintage, sort_snapshot_keys=False) as decide:
         tables, audit = replay(quotes, events, runtime['dates'], decide, cost=cost, delay=delay,
             initial_cash=initial_cash_for('trend_following',runtime.get('initial_cash')),progress=progress)
     for name, frame in tables.items():
