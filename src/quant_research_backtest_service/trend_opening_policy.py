@@ -1,13 +1,14 @@
-"""An opening-price proxy for the byte-pinned historical trend account."""
+"""Shared market preparation and the opening proxy for the byte-pinned trend account."""
 
 import ast
+from functools import cached_property
+from hashlib import sha256
 from math import isfinite
 from pathlib import Path
 from types import ModuleType
 
 import pandas as pd
 
-from quant_research.adapters.storage import file_hash
 from quant_research.continuity.contracts import require
 
 
@@ -64,7 +65,7 @@ def _statement(source):
     return statement
 
 
-class _OpeningReplacement(ast.NodeTransformer):
+class _StatementReplacement(ast.NodeTransformer):
     def __init__(self, replacements):
         self.replacements = {ast.dump(_statement(old)): new for old, new in replacements.items()}
 
@@ -112,17 +113,96 @@ if opening_reason is not None:
     }
 
 
-def corrected_engine(engine, policy):
-    """Replace the two opening guards in the pinned source for this account only."""
+class _QuoteViews:
+    def __init__(self, quotes):
+        self.quotes = quotes
+
+    @cached_property
+    def normalized(self):
+        quotes = self.quotes.copy()
+        quotes['trade_date'] = pd.to_datetime(quotes.trade_date).dt.strftime('%Y-%m-%d')
+        return quotes
+
+    @cached_property
+    def by_date(self):
+        quotes = self.normalized
+        assert not quotes.duplicated(['trade_date', 'ts_code']).any()
+        return {d: f.set_index('ts_code') for d, f in quotes.groupby('trade_date')}
+
+    @cached_property
+    def by_key(self):
+        return self.normalized.set_index(['trade_date', 'ts_code'])
+
+
+_REPLAY_PREPARATION = {
+    'quotes = quotes.copy()': '',
+    "quotes['trade_date'] = pd.to_datetime(quotes.trade_date).dt.strftime('%Y-%m-%d')": '',
+    "assert not quotes.duplicated(['trade_date', 'ts_code']).any()": '',
+    "by_date = {d: f.set_index('ts_code') for d, f in quotes.groupby('trade_date')}": 'by_date = quote_views(quotes).by_date',
+}
+_AUDIT_PREPARATION = {
+    'source = quotes.copy()': '',
+    "source['trade_date'] = pd.to_datetime(source.trade_date).dt.strftime('%Y-%m-%d')": '',
+    "source = source.set_index(['trade_date', 'ts_code'])": 'source = quote_views(quotes).by_key',
+    'actual = actual_orders.get(decision.formation_date, pd.DataFrame(columns=FILL_COLUMNS))':
+        'actual = actual_orders.get(decision.formation_date, empty_fills)',
+    'actual_orders_today = by_day.get(day, pd.DataFrame(columns=FILL_COLUMNS))':
+        'actual_orders_today = by_day.get(day, empty_fills)',
+    'actual = marked.get(day, pd.DataFrame(columns=POSITION_COLUMNS))':
+        'actual = marked.get(day, empty_positions)',
+}
+_FILL_ITERATION = ast.parse('by_day.get(day, pd.DataFrame(columns=FILL_COLUMNS)).itertuples()', mode='eval').body
+
+
+def _scalar_quote_prices(function, variable):
+    # Row reads still use the original Series, including optional field membership.
+    prices = [node.value for node in ast.walk(function) if isinstance(node, ast.Subscript)
+              and isinstance(node.value, ast.Attribute) and node.value.attr == 'loc'
+              and isinstance(node.value.value, ast.Name) and node.value.value.id == variable
+              and isinstance(node.slice, ast.Tuple) and len(node.slice.elts) == 2
+              and isinstance(node.slice.elts[1], ast.Constant) and node.slice.elts[1].value in ('open', 'close')]
+    require(len(prices) == 5, 'pinned historical price lookup changed', function=function.name)
+    for access in prices:
+        access.attr = 'at'
+
+
+def prepare_account_engine(engine, *quote_frames, policy=None):
+    """Reuse indexes of admitted quote frames inside one replay or verification phase."""
     source = Path(engine.replay.__code__.co_filename)
-    require(source == Path(engine.audit.__code__.co_filename) and file_hash(source) == ENGINE_SHA256,
-            'unrecognized historical trend execution engine for corrected opening')
-    functions = {node.name: node for node in ast.parse(source.read_bytes()).body if isinstance(node, ast.FunctionDef)}
-    module = ModuleType(f'{engine.__name__}_{POLICY}')
-    module.__dict__.update(vars(engine), __name__=module.__name__, opening_rejection=policy)
-    for name, changes in (('replay', _correct_replay(functions['replay'])), ('audit', _correct_audit())):
-        replacement = _OpeningReplacement(changes)
+    archive = source.read_bytes() if source == Path(engine.audit.__code__.co_filename) else b''
+    if sha256(archive).hexdigest() != ENGINE_SHA256:
+        require(policy is None, 'unrecognized historical trend execution engine for corrected opening')
+        return engine
+    functions = {node.name: node for node in ast.parse(archive).body if isinstance(node, ast.FunctionDef)}
+    views = {id(frame): _QuoteViews(frame) for frame in quote_frames}
+
+    def quote_views(frame):
+        cached = views.get(id(frame))
+        return _QuoteViews(frame) if cached is None else cached
+
+    module = ModuleType(f'{engine.__name__}_prepared')
+    module.__dict__.update(vars(engine), __name__=module.__name__, opening_rejection=policy, quote_views=quote_views,
+                           empty_fills=pd.DataFrame(columns=engine.FILL_COLUMNS),
+                           empty_positions=pd.DataFrame(columns=engine.POSITION_COLUMNS))
+    replay_changes = dict(_REPLAY_PREPARATION)
+    audit_changes = dict(_AUDIT_PREPARATION)
+    if policy is not None:
+        replay_changes.update(_correct_replay(functions['replay']))
+        audit_changes.update(_correct_audit())
+    # The empty default was built even on every session with a nonempty fill group.
+    fill_loop, = [node for node in ast.walk(functions['audit'])
+                  if isinstance(node, ast.For) and ast.dump(node.iter) == ast.dump(_FILL_ITERATION)]
+    fill_loop.iter = ast.parse('by_day.get(day, empty_fills).itertuples()', mode='eval').body
+    _scalar_quote_prices(functions['replay'], 'rows')
+    _scalar_quote_prices(functions['audit'], 'source')
+    for name, changes in (('replay', replay_changes), ('audit', audit_changes)):
+        replacement = _StatementReplacement(changes)
         tree = ast.Module(body=[replacement.visit(functions[name])], type_ignores=[])
-        require(not replacement.replacements, 'pinned historical opening transformation did not match', function=name)
+        require(not replacement.replacements, 'pinned historical account transformation did not match', function=name)
         exec(compile(ast.fix_missing_locations(tree), str(source), 'exec'), module.__dict__)
     return module
+
+
+def corrected_engine(engine, policy, *quote_frames):
+    """Apply the opening proxy to the pinned account."""
+    return prepare_account_engine(engine, *quote_frames, policy=policy)

@@ -16,6 +16,8 @@ from quant_research.adapters.storage import file_hash, read_json
 from quant_research.continuity.contracts import require, verify_provider, verify_ref
 from quant_research_signal_runtime.trend_native_callback import _memoized_market, native_decisions
 
+from .trend_opening_policy import prepare_account_engine
+
 
 TREND_CARRIERS = {
     'PeriodTrend': 'trend_period_provider.py',
@@ -60,6 +62,19 @@ def _stage(source, destination, digest):
 
 def _deny_network(*args, **kwargs):
     raise RuntimeError('Archived trend strategy attempted an online connection')
+
+
+def _prepare_account_engine(account):
+    frames = [account.quotes]
+    if hasattr(account, 'replay_inputs'):
+        frames.append(account.replay_inputs[2])
+    engine = prepare_account_engine(account.engine, *frames)
+    if engine is not account.engine:
+        account.engine = engine
+        account.historical_replay_sources = {
+            **getattr(account, 'historical_replay_sources', {}),
+            'legacy_trend_account_preparation': file_hash(prepare_account_engine.__code__.co_filename),
+        }
 
 
 def _replay_deployed(self, targets, details, *, cost, delay, withdrawal, account_id):
@@ -232,9 +247,11 @@ class LegacyTrendCampaign:
     def prepare(self, role, engine):
         if self.account is None:
             self._load(engine)
+            _prepare_account_engine(self.account)
         if role == '__base__':
             if self.base is None:
                 self.base = self._base()
+                _prepare_account_engine(self.base[0])
             return self.base
         from .historical_trend_signals import TrendPeriodSignals
 

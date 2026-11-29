@@ -5,7 +5,7 @@ import pytest
 
 from quant_research.core.experiment import EvidenceError
 from quant_research_backtest_service.historical_trend_legacy import _module
-from quant_research_backtest_service.trend_opening_policy import corrected_engine, opening_policy
+from quant_research_backtest_service.trend_opening_policy import corrected_engine, opening_policy, prepare_account_engine
 
 
 DATES = ['2024-01-16', '2024-01-17']
@@ -54,10 +54,31 @@ def test_later_same_day_volume_and_range_cannot_change_opening_orders():
     assert tables['fills'].reason.tolist() == ['conservative_daily_bar_guard']
     outcomes = []
     for market in (before, after):
-        corrected = corrected_engine(original, opening_policy(market, DATES))
+        corrected = corrected_engine(original, opening_policy(market, DATES), market)
         tables, _ = corrected.replay(market, [], DATES, decide, initial_cash=100000.)
         assert corrected.audit(tables, market, [], cost=1., initial_cash=100000.)['status'] == 'passed'
         outcomes.append(tables)
     assert outcomes[0]['fills'].fill_quantity.tolist() == [100]
     for name, table in outcomes[0].items():
         pd.testing.assert_frame_equal(table, outcomes[1][name], check_exact=True)
+
+
+def test_prepared_frozen_market_preserves_frames_and_independent_audit():
+    path = Path(__file__).resolve().parents[1] / 'tools' / 'trend_account.py'
+    original = _module('_frozen_trend_prepared_test', path)
+    first = quotes()
+    second = quotes(close=1.01)
+    prepared = prepare_account_engine(original, first, second)
+
+    def decide(day, portfolio):
+        return {'orders': [{'symbol': CODE, 'action': 'buy', 'shares': 100}],
+                'target_portfolio': {'target_positions': {CODE: {'target_weight': .1}}}}
+
+    for market in (first, second, first):
+        expected, expected_audit = original.replay(market, [], DATES, decide, initial_cash=100000.)
+        actual, actual_audit = prepared.replay(market, [], DATES, decide, initial_cash=100000.)
+        for name, table in expected.items():
+            pd.testing.assert_frame_equal(actual[name], table, check_exact=True)
+        assert prepared.audit(actual, market, [], cost=1., initial_cash=100000.) == actual_audit == expected_audit
+    with pytest.raises(AssertionError):
+        prepared.audit(actual, second, [], cost=1., initial_cash=100000.)

@@ -20,7 +20,9 @@ from .historical_replay_catalog import historical_catalog_scope
 from .historical_trend_legacy import LegacyTrendCampaign
 from .historical_trend_signals import TrendPeriodSignals
 from .qualification import historical_qualification
-from .trend_opening_policy import DEPTH_LIMITATION, ENGINE_SHA256, POLICY, corrected_engine, opening_policy
+from .trend_opening_policy import (
+    DEPTH_LIMITATION, ENGINE_SHA256, POLICY, corrected_engine, opening_policy, prepare_account_engine,
+)
 
 
 ITEM = 'T43-CROSSASSET'
@@ -111,9 +113,12 @@ def _form(source, execution):
         'deployed_boundary': source.protocol['stateful_boundary_ref']['sha256'],
         'deployed_protocol': source.catalog['base_protocol_ref']['sha256'],
         'deployed_runtime': memo['runtime_ref']['sha256'], 'fresh_deployed_scans': memo['scan_ref']['sha256']}
-    if execution['t43_opening_policy'] == POLICY:
-        for account, quotes in ((source.account, source.account.quotes), (base, base.replay_inputs[2])):
-            account.engine = corrected_engine(account.engine, opening_policy(quotes, account.sessions))
+    for account, execution_quotes in ((source.account, source.account.quotes), (base, base.replay_inputs[2])):
+        frames = (account.quotes, execution_quotes)
+        if execution['t43_opening_policy'] == POLICY:
+            account.engine = corrected_engine(account.engine, opening_policy(execution_quotes, account.sessions), *frames)
+        else:
+            account.engine = prepare_account_engine(account.engine, *frames)
     return declarations
 
 
@@ -141,6 +146,7 @@ def _account_identity(account, targets, details, provenance, execution, options)
     files = {**runner.computation_identity(account), **provenance,
              'account_adapter': file_hash(replay_code), 'account_auditor': file_hash(audit_code),
              't43_service_driver': file_hash(__file__), 't43_account_engine': ENGINE_SHA256,
+             'legacy_trend_account_preparation': file_hash(prepare_account_engine.__code__.co_filename),
              't43_opening_policy': canonical_hash(execution['t43_opening_policy'])}
     if execution['t43_opening_policy'] == POLICY:
         files['t43_order_admission'] = file_hash(Path(corrected_engine.__code__.co_filename))
