@@ -164,7 +164,7 @@ def sector_price_statistics(panels, raw):
     return {'returns': returns, 'peers': peers, 'residual': returns-peers, 'amount': amount}
 
 
-def annual_report_grid(reports, formation, calendar, decisions, *, paired):
+def annual_report_grid(reports, formation, calendar, decisions, *, paired, stable_fiscal_ties=False):
     """Same-fiscal source clocks and original formation-grid lookup order."""
     from quant_research_signals.model import require
     reports = reports.copy()
@@ -191,7 +191,9 @@ def annual_report_grid(reports, formation, calendar, decisions, *, paired):
         group = original[original.formation_date.eq(prior)][['ts_code', 'industry', 'circ_mv', 'adv20', 'beta120', 'vol120']].copy()
         group['formation_date'], group['feature_snapshot_date'] = day, prior
         frames.append(group)
-    formed = pd.merge_asof(pd.concat(frames).sort_values('formation_date'), reports.sort_values('available_at'),
+    ordered = (reports.sort_values(['available_at', 'ts_code', 'end_date'], kind='stable') if stable_fiscal_ties
+               else reports.sort_values('available_at'))
+    formed = pd.merge_asof(pd.concat(frames).sort_values('formation_date'), ordered,
                            by='ts_code', left_on='formation_date', right_on='available_at', direction='backward')
     require(not (formed.available_at > formed.formation_date).any(), 'future financial report')
     return formed

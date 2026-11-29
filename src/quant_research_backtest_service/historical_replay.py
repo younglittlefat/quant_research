@@ -236,13 +236,17 @@ class _Accounts:
         packet_roles = modern and all(p['config'].get('packet_ref') for p in self.providers.values())
         self.fire_packet = packet_roles and self.plan['lane'] == 'bank_fire_cashflow' and self.engines == {'SignalFire'}
         self.aer_account = None
+        self.aer253 = None
         self.aer_packet = packet_roles and self.plan['lane'] == 'adaptive_etf_rotation' and self.engines == {'ActualDailyETF'}
         self.trend = None
         self.trend_packet = packet_roles and self.plan['lane'] == 'trend_following' and self.engines == {'SignalTrend'}
         self.emn_source = None
         self.fsta_recovery = None
         if 'independent_signal_source_ref' in execution:
-            if self.legacy_packet and self.engines == {'PeriodEMN'}:
+            if self.aer_packet or (self.legacy_packet and self.engines == {'PeriodAER'}):
+                from .historical_aer253 import RebuiltGoldAllocation
+                self.aer253 = RebuiltGoldAllocation(execution, self.plan, self.workspace)
+            elif self.legacy_packet and self.engines == {'PeriodEMN'}:
                 from .historical_emn56 import RebuiltEMN56
                 self.emn56 = RebuiltEMN56(execution, self.plan, self.workspace)
             elif self.legacy_packet and self.engines == {'PeriodFSTA'}:
@@ -261,7 +265,7 @@ class _Accounts:
                 else:
                     from .historical_fire68 import RebuiltFormations
                 self.fire = RebuiltFormations(execution, self.plan, self.gold, self.workspace)
-        self.formation_proof = self.fire or self.fsta08 or self.emn56
+        self.formation_proof = self.fire or self.fsta08 or self.emn56 or self.aer253
         if self.plan.get('execution_recovery_ref'):
             from .historical_fsta_recovery import CHILD_COMPARISON, OriginalFSTARecovery
 
@@ -299,6 +303,8 @@ class _Accounts:
         return folder, manifest, {}
 
     def formation_scope(self):
+        if self.aer253 is not None:
+            return 'reconstructed_formation', 'independent_gold_allocation_five_directions_original_base'
         if self.emn56 is not None:
             return 'reconstructed_formation', 'independent_emn56_four_directions_original_base_targets'
         if self.fsta08 is not None:
@@ -405,6 +411,8 @@ class _Accounts:
             previous_route = prepared.get('previous_source85_route')
             if previous_route is not None and reference['sources'].get('source85_route') == previous_route:
                 adapter.sources['source85_route'] = previous_route
+        if self.aer253 is not None:
+            targets, details = self.aer253.inputs(key, targets, details)
         if 'implementation_check' in reference:
             details['_implementation_check'] = reference['implementation_check']
         if getattr(adapter, 'mode', None) == 'native':
