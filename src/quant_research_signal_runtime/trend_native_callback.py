@@ -2,6 +2,9 @@
 
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
+from functools import lru_cache
+from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -11,11 +14,94 @@ import pandas as pd
 
 from quant_research.adapters.storage import json_value, write_json
 from quant_research.continuity.contracts import require
+from quant_research.core.experiment import EvidenceError, canonical_hash
 
 
 # This carrier's entry and pure market helpers were checked against their frozen
 # implementations. Other engine versions still run the original file boundary.
 _MEMORY_ENGINE = 'a3bdca0f09a0a34d65b38f3f2c77729b695de2b02fa765b15955d9ba13bd4cf4'
+
+
+@contextmanager
+def _memoized_market(runtime, history):
+    """Reuse frozen row transforms within a source, exposing only bounded copies."""
+    from etf_trend_following_v2.src import data_loader
+
+    loader = data_loader.load_single_etf
+    market = (Path(runtime['root']) / 'new-market').resolve()
+    identities = runtime['new_market_identity']
+    source_key = canonical_hash(runtime)
+    require(Path(data_loader.__file__).is_relative_to(runtime['engine']), 'memoized market loaded another native engine')
+
+    @lru_cache(maxsize=2)
+    def bind_market(data_dir):
+        require(Path(data_dir).resolve() == market, 'native replay requested an unpinned market path')
+
+    @lru_cache(maxsize=1024)
+    def date(value):
+        return pd.Timestamp(value)
+
+    def prepare(symbol, data_dir, use_adj):
+        # These are the native loader's search choices. A symbol absent from
+        # both the manifest and disk follows its usual unavailable-data path.
+        names = [f'{symbol}.csv'] if '.' in symbol else [f'{symbol}.SZ.csv', f'{symbol}.SH.csv']
+        paths = [market / 'etf' / name for name in names]
+        if '.' in symbol:
+            paths.append(market / names[0])
+        raw = next((path for path in paths if path.is_file()), None)
+        if raw is None and not any(name in identities for name in names):
+            return None
+        require(raw is not None and raw.name in identities and raw.resolve().is_relative_to(market),
+                'native replay requested an unpinned market file', symbol=symbol)
+        payload = raw.read_bytes()
+        require(sha256(payload).hexdigest() == identities[raw.name],
+                'native replay market bytes differ from frozen source', symbol=symbol)
+        columns = ['open', 'high', 'low', 'close']
+        if use_adj:
+            columns += ['adj_' + field for field in columns]
+        try:
+            source = pd.read_csv(BytesIO(payload), usecols=columns)
+            # Native price filtering is conditional on the bounded window.
+            # Loading unbounded once is exact only for regular positive rows.
+            if source.empty or not np.isfinite(source.to_numpy()).all() or not source.gt(0).all().all():
+                return None
+            frame = loader(symbol, data_dir, use_adj=use_adj)
+        except (TypeError, ValueError, KeyError):
+            return None
+        if frame.index.is_unique and frame.index.is_monotonic_increasing and frame.index.notna().all():
+            return frame
+        return None
+
+    blockers = []
+
+    def load(symbol, data_dir, start_date=None, end_date=None, use_adj=True):
+        try:
+            bind_market(data_dir)
+            require(start_date is not None and end_date is not None, 'native replay requested an unbounded market view')
+            key = source_key, symbol, use_adj
+            if key not in history:
+                history[key] = prepare(symbol, data_dir, use_adj)
+            frame = history[key]
+            if frame is None:
+                return loader(symbol, data_dir, start_date=start_date, end_date=end_date, use_adj=use_adj)
+            first = frame.index.searchsorted(date(start_date))
+            last = frame.index.searchsorted(date(end_date), side='right')
+            if first >= last:
+                raise ValueError(f'{symbol}: No data in date range [{start_date}, {end_date}]')
+            return frame.iloc[first:last].copy(deep=True)
+        except EvidenceError as error:
+            # The native universe loader catches all Exceptions when skipping
+            # unavailable symbols. Preserve data-integrity failures at exit.
+            if not blockers:
+                blockers.append(error)
+            raise
+
+    with patch.object(data_loader, 'load_single_etf', load):
+        try:
+            yield
+        finally:
+            if blockers:
+                raise blockers[0]
 
 
 def _positive_float_prices(series):
@@ -138,6 +224,9 @@ def native_decisions(runtime, boundary, scratch, vintage, *, market=None, sort_s
     configuration = boundary.config_for(runtime, scratch, vintage)
     snapshot = scratch / 'portfolio.json'
     writer, encode = ((write_json, json_value) if sort_snapshot_keys else (boundary.write, boundary.normalize))
+    memory = vintage == 'new' and runtime.get('engine_sha256') == _MEMORY_ENGINE
+    if market is None and memory and runtime.get('new_market_identity'):
+        market = _memoized_market(runtime, {})
 
     def decide_from_file(day, portfolio):
         writer(snapshot, portfolio)
@@ -146,7 +235,7 @@ def native_decisions(runtime, boundary, scratch, vintage, *, market=None, sort_s
                                       strategy_id=boundary.STRATEGY))['result']
 
     with boundary.cached_scans(runtime, vintage), (market if market is not None else nullcontext()):
-        if vintage == 'new' and runtime.get('engine_sha256') == _MEMORY_ENGINE:
+        if memory:
             with _memory_decisions(run, configuration, boundary, runtime, encode, sort_snapshot_keys) as decide:
                 yield decide
         else:
