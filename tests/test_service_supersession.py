@@ -307,6 +307,24 @@ def test_exact_historical_adoption_only_accepts_original_t43_mode(historical):
     assert not supersede.is_exact_historical_plan({**classic, 'execution': corrected})
 
 
+def test_trend58_replacement_requires_exact_original_plan_and_isolated_namespace(historical):
+    cid = 'campaign:' + 'b' * 64 + ':TREND58-VOLUME-MAGNITUDE'
+    task = 'research-period-trend-20261006'
+    execution = {'run_id': task, 'comparison_id': cid, 'item': 'TREND58-VOLUME-MAGNITUDE',
+                 't43_opening_policy': 'original'}
+    plan = {**historical.plan, 'runner': 't43_reconstruction', 'lane': 'trend_following',
+            'trial_id': cid, 'task_id': task, 'execution': execution,
+            'definition_sha256': '1795fd9656c264faa44ba09341bf00661cbbb3c4c377364e3d8a9e253a740d98'}
+    assert supersede.historical_store_prefix(plan) == 'qr_bt_eng_salvage_'
+    assert supersede.is_exact_historical_plan(plan)
+    for replacement in ({'task_id': 'different'}, {'definition_sha256': 'f' * 64},
+                        {'trial_id': 'trend58:opening:continuous'},
+                        {'execution': {**execution, 'item': 'OTHER'}},
+                        {'execution': {**execution, 'comparison_id': 'other'}},
+                        {'execution': {**execution, 't43_opening_policy': 'trend_observed_open_v1'}}):
+        assert not supersede.is_exact_historical_plan({**plan, **replacement})
+
+
 def test_losing_publication_keeps_concurrent_head_and_rollback_rejects_other_edits(historical):
     h = historical
     pending, revision, proposal = prepare(h)

@@ -17,15 +17,30 @@ _RESULT_FIELDS = ('plan_id', 'item_id', 'delivery_comparison_id', 'status', 'can
                   'base_comparisons', 'cohorts', 'qualification', 'environment', 'service_run_id',
                   'build_sha256', 'artifact_ref', 'deployment_allowed', 'deployment_qualified', 'service_supersession')
 _ALIASES = ('comparison', 'cost_comparison', 'delay_comparison', 'reverse_comparison')
+_TREND58_ITEM = 'TREND58-VOLUME-MAGNITUDE'
+_TREND58_DEFINITION = '1795fd9656c264faa44ba09341bf00661cbbb3c4c377364e3d8a9e253a740d98'
+
+
+def historical_store_prefix(plan):
+    if plan['runner'] == 'historical':
+        return 'qr_bt_eng_'
+    execution = plan['execution']
+    if (plan['runner'] != 't43_reconstruction' or plan['lane'] != 'trend_following'
+            or execution.get('t43_opening_policy') != 'original'):
+        return None
+    trial = plan['trial_id']
+    if trial.endswith(':T43-CROSSASSET'):
+        return 'qr_bt_eng_t43_salvage_'
+    if (trial.startswith('campaign:') and trial.endswith(':' + _TREND58_ITEM)
+            and plan['definition_sha256'] == _TREND58_DEFINITION
+            and plan['task_id'] == execution.get('run_id') == 'research-period-trend-20261006'
+            and execution.get('comparison_id') == trial and execution.get('item') == _TREND58_ITEM):
+        return 'qr_bt_eng_salvage_'
+    return None
 
 
 def is_exact_historical_plan(plan):
-    return plan['runner'] == 'historical' or (
-        plan['runner'] == 't43_reconstruction'
-        and plan['lane'] == 'trend_following'
-        and plan['trial_id'].endswith(':T43-CROSSASSET')
-        and plan['execution'].get('t43_opening_policy') == 'original'
-    )
+    return historical_store_prefix(plan) is not None
 
 
 def _releases(root):
@@ -54,7 +69,9 @@ def _approved(root, approval, trial):
                 raise
             continue
         if canonical_hash(plan) == approval['plan_sha256']:
-            require(is_exact_historical_plan(plan) and plan['plan_revision'] == approval['plan_revision'],
+            prefix = historical_store_prefix(plan)
+            require(prefix is not None and settings.get('store_prefix') == prefix
+                    and plan['plan_revision'] == approval['plan_revision'],
                     'historical_replacement_plan_differs')
             return settings, plan
     raise ServiceError('historical_replacement_approval_unavailable')
@@ -131,6 +148,7 @@ def read_replacement(result, *, comparison_id, lane, task_id, original_plan_ref,
             and result['build_sha256'] == manifest['build_sha256']
             and result['lane'] == lane and result['cohort'] == execution['cohort']
             and result['candidate_id'].removeprefix('legacy:') == plan['definition_sha256']
+            and (plan['runner'] != 't43_reconstruction' or declared.get('opening_policy') == 'original')
             and declared['original_review_sha256'] == layer['original_economic_review_ref']['sha256']
             and original_review['comparison_id'] == comparison_id and original_review['complete'] is True
             and original_review['comparison_sha256'] == layer['original_comparison_sha256']

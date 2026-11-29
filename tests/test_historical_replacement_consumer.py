@@ -112,7 +112,8 @@ def replacement(tmp_path, monkeypatch):
     signer = Ed25519PrivateKey.generate()
     trust_dir = tmp_path / 'QuantResearch/BacktestEngineering/releases/census-fixture'
     (trust_dir / 'plans').mkdir(parents=True)
-    config = {'environment': 'engineering', 'build_sha256': approved['build_sha256'], 'key_id': 'fixture-key',
+    config = {'environment': 'engineering', 'store_prefix': 'qr_bt_eng_',
+              'build_sha256': approved['build_sha256'], 'key_id': 'fixture-key',
               'public_key_hex': signer.public_key().public_bytes_raw().hex()}
     (trust_dir / 'installation.json').write_bytes(canonical_bytes(config))
     (trust_dir / 'plans' / plan_filename(approved['trial_id'], approved['definition_sha256'])).write_bytes(canonical_bytes(approved))

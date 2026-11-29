@@ -12,7 +12,9 @@ from quant_research.adapters.central import CentralStore
 from quant_research.continuity.campaign_delivery import final_result
 from quant_research.core.experiment import canonical_hash
 from quant_research.core.nas_paths import resolved_nas_unc
-from quant_research_backtest_service.historical_replacement import is_exact_historical_plan, read_active_replacement
+from quant_research_backtest_service.historical_replacement import (
+    historical_store_prefix, is_exact_historical_plan, read_active_replacement,
+)
 from quant_research_backtest_service.historical_replay import logical_account
 from quant_research_backtest_service.jobs import MySQLJobs
 from quant_research_backtest_service.protocol import canonical_bytes, digest, parse_json, token, verify_attestation
@@ -26,7 +28,6 @@ else:
 
 SCHEMA = 'qr-historical-service-supersession-v1'
 FIELD = 'service_supersessions'
-STORE_PREFIXES = {'historical': 'qr_bt_eng_', 't43_reconstruction': 'qr_bt_eng_t43_salvage_'}
 
 
 def check(condition, reason):
@@ -124,7 +125,7 @@ def read_signed_result(release, receipt):
     settings, plan = approved_release(release, claims['build_sha256'], claims['plan_sha256'],
                                       claims['trial_id'], claims['definition_sha256'])
     build = settings['build_sha256']
-    check(settings['environment'] == 'engineering' and settings['store_prefix'] == STORE_PREFIXES.get(plan['runner'])
+    check(settings['environment'] == 'engineering' and settings['store_prefix'] == historical_store_prefix(plan)
           and plan['build_sha256'] == build and is_exact_historical_plan(plan)
           and receipt['event'] == 'verified' and receipt['state'] == 'succeeded'
           and all(receipt[key] == claims[key] for key in ('trial_id', 'run_id', 'definition_sha256', 'plan_sha256')),
@@ -152,6 +153,8 @@ def read_signed_result(release, receipt):
                                   audit_version='historical_exact_native_v1', resolve_expected=resolve_expected,
                                   verified_bundle_bytes=raw)
     check(receipt['artifact'] == bundle, 'Receipt archive marker differs from the signed archive')
+    check(plan['runner'] != 't43_reconstruction' or manifest['evaluation'].get('opening_policy') == 'original',
+          'Signed trend reconstruction does not retain the original opening policy')
     return plan, manifest, parse_json(raw)['files'], paths
 
 
@@ -554,15 +557,17 @@ def main():
         release = args.release.resolve(strict=True) if args.release else None
         check(release is not None and release.parent == trusted and (release / 'installation.json').is_file(),
               'Select a retained operator-managed engineering release')
+        receipts = input_receipts(args)
+        selected = [spec for spec in current['comparisons'] if spec['comparison_id'] in receipts]
+        check(len(selected) == len(receipts) and {spec['comparison_id'] for spec in selected} == receipts.keys(),
+              'Missing or duplicate selected original comparisons')
         specs = {}
         from quant_research.continuity.session import materialize_session_body
-        materialized = materialize_session_body(current, Path.cwd())
+        materialized = materialize_session_body({**current, 'comparisons': selected}, Path.cwd())
         for spec in materialized['comparisons']:
             cid = spec['comparison_id']
-            check(cid not in specs, 'Duplicate original comparison identity')
             specs[cid] = spec
         updates = []
-        receipts = input_receipts(args)
         rotate = set(args.rotate_existing)
         check(rotate <= receipts.keys() and rotate <= current.get(FIELD, {}).keys(),
               'Rotation requires a selected receipt and a current adopted result for each comparison')
