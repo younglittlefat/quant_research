@@ -22,6 +22,7 @@ import zipfile
 import numpy as np
 import pandas as pd
 from quant_research.lanes.capital import initial_cash_for
+from quant_research_signal_runtime.trend_native_scans import offline_scan, prepare_native_scanner, scan_code_identity
 
 STRATEGY = 'trend_current_default_family_mix'
 SUPPORT = ['common/daily_signal_execution_policy.py', 'common/execution_price_provider.py',
@@ -121,7 +122,7 @@ def stage(root, recovery, admission):
         'sources': source['data_refs'], 'admission_sha256': digest(admission), 'dates': dates,
         'new_market_identity': {p.name: digest(p) for p in sorted((root/'new-market/etf').glob('*.csv'))},
         'old_market_sha256': digest(old_market), 'old_scans_sha256': digest(root/'old-scans.parquet'),
-        'scan_code_sha256': digest(__file__), 'root': str(root.resolve()),
+        'scan_code_sha256': digest(__file__), 'scan_implementation': scan_code_identity(), 'root': str(root.resolve()),
         'information_boundary': 'Current revision historical series; end-of-day prefix; no historical first-release certification.'}
     write(root/'runtime.json', runtime)
     return runtime
@@ -175,13 +176,24 @@ def initialize_worker(runtime):
     global _WORKER
     root = Path(runtime['root'])
     scratch = root/'scan-workers'/str(os.getpid())
-    run = load_engine(runtime)
-    config = config_for(runtime, scratch, 'new')
-    _WORKER = (runtime, scratch, run, config)
+    initial_cash_for('trend_following', runtime.get('initial_cash'))
+    with offline_scan():
+        run = load_engine(runtime)
+        config = config_for(runtime, scratch, 'new')
+        scanner = prepare_native_scanner(runtime, config, signature)
+    _WORKER = (runtime, scratch, run, config, scanner)
 
 
 def scan_day(day):
-    runtime, scratch, run, config = _WORKER
+    runtime, scratch, run, config, scanner = _WORKER
+    with offline_scan():
+        scans = scanner.scan(day) if scanner is not None else _original_scans(day, runtime, scratch, run, config)
+    assert scans, 'native decision requested no scans'
+    write(Path(runtime['root'])/'scan-packets'/(day+'.json'), {'formation_date': day, 'scans': scans})
+    return day
+
+
+def _original_scans(day, runtime, scratch, run, config):
     from etf_trend_following_v2.src.signal_pipeline.core_ops import CoreOpsMixin
     scans = {}
     original = CoreOpsMixin.scan_signals
@@ -195,8 +207,7 @@ def scan_day(day):
     with patch.object(CoreOpsMixin, 'scan_signals', capture):
         normalize(run(config_path=str(config), as_of_date=day, portfolio_snapshot=str(scratch/'portfolio.json'),
                       dry_run=True, strategy_id=STRATEGY))
-    write(Path(runtime['root'])/'scan-packets'/(day+'.json'), {'formation_date': day, 'scans': scans})
-    return day
+    return scans
 
 
 def build_scans(runtime, workers=4):
@@ -204,7 +215,10 @@ def build_scans(runtime, workers=4):
     assert digest(__file__) == runtime['scan_code_sha256']
     for name, expected in runtime['new_market_identity'].items():
         assert digest(root/'new-market/etf'/name) == expected
-    identity = {'runtime_sha256': digest(root/'runtime.json'), 'purpose': 'new native portfolio-independent scans'}
+    implementation = scan_code_identity()
+    assert runtime.get('scan_implementation', implementation) == implementation
+    identity = {'runtime_sha256': digest(root/'runtime.json'), 'purpose': 'new native portfolio-independent scans',
+                'scan_code': implementation}
     marker = root/'scan-packets/identity.json'
     if marker.exists():
         assert read(marker) == identity
