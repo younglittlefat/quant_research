@@ -1,4 +1,4 @@
-"""Re-form T43 and its true deployed Base before reading the old account books."""
+"""Re-form admitted trend strategies and the deployed Base before reading old books."""
 
 from pathlib import Path
 from time import perf_counter, process_time
@@ -28,6 +28,14 @@ DEFINITION = '4790ed9cd73f2aa59c750129e279cc79d2cd1c921787ef909ce8ad870199f6cd'
 CLASSIC = 'original'
 COHORTS = ('continuous', *(f'cash_start_{year}' for year in range(2020, 2027)))
 ROLES = {'candidate': 'candidate', 'control': 'cash', 'reverse': 'no_trend'}
+TREND58_ITEM = 'TREND58-VOLUME-MAGNITUDE'
+TREND58_DEFINITION = '1795fd9656c264faa44ba09341bf00661cbbb3c4c377364e3d8a9e253a740d98'
+DEFINITIONS = {ITEM: DEFINITION, TREND58_ITEM: TREND58_DEFINITION}
+ROLE_MAPPINGS = {
+    ITEM: ROLES,
+    TREND58_ITEM: {**ROLES, 'original_parent7': 'parent7', 'original_parent_corr': 'parent_corr',
+                   'original_unweighted': 'unweighted', 'original_volume_parent': 'volume_parent'},
+}
 SCENARIOS = {'normal': (1., 1), 'cost': (2., 1), 'delay': (1., 2)}
 
 
@@ -38,34 +46,37 @@ def _source(execution, output):
     sessions = binding['sessions']
     experiment, = plan['experiments']
     mode = execution['t43_opening_policy']
+    item = execution.get('item', ITEM)
     require(execution['schema'] == LEGACY_SCHEMA and execution['cohort'] in COHORTS and mode in (CLASSIC, POLICY)
-            and execution['comparison_id'] == f'campaign:{canonical_hash(plan)}:{ITEM}'
+            and item in DEFINITIONS and execution['comparison_id'] == f'campaign:{canonical_hash(plan)}:{item}'
             and plan['lane'] == 'trend_following' and plan['initial_cash'] == 100000.
-            and experiment['item_id'] == ITEM and plan['historical_supplement']['definitions'] == {ITEM: DEFINITION}
-            and plan['research_policy']['role_mapping'] == ROLES
+            and experiment['item_id'] == item and plan['historical_supplement']['definitions'] == {item: DEFINITIONS[item]}
+            and plan['research_policy']['role_mapping'] == ROLE_MAPPINGS[item]
             and plan['source_identities']['original_account'] == ENGINE_SHA256
             and binding['base_provider']['strategy_id'] == 'trend_current_default_family_mix',
-            'T43 source contract differs from the admitted strategy')
+            'trend source contract differs from the admitted strategy')
     jobs = {name: (role, cost, delay, withdrawal) for name, role, cost, delay, withdrawal in plan['account_jobs']}
     expected = {role + ('' if scenario == 'normal' else '_' + scenario): (role, cost, delay, False)
-                for role in ROLES for scenario, (cost, delay) in SCENARIOS.items()}
-    require(jobs == expected and len(plan['account_jobs']) == len(expected), 'T43 scenarios changed')
+                for role in ROLE_MAPPINGS[item] for scenario, (cost, delay) in SCENARIOS.items()}
+    require(jobs == expected and len(plan['account_jobs']) == len(expected), 'trend scenarios changed')
     jobs.update({'base:' + name: ('__base__', cost, delay, withdrawal)
                  for name, (role, cost, delay, withdrawal) in expected.items() if role == 'candidate'})
     request = {'lane': plan['lane'], 'window': {'start': sessions[0], 'end': sessions[-1]},
                'execution': {'initial_cash': plan['initial_cash']}, 'experiment': experiment}
     source = LegacyTrendCampaign(plan, request, binding['base_provider'], workspace, output)
     source._load('PeriodTrend', verify_context_refs=False)
-    require(source.cohort == execution['cohort'], 'T43 cohort labels differ')
+    require(source.cohort == execution['cohort']
+            and source.catalog['account_code_ref']['sha256'] == ENGINE_SHA256,
+            'trend cohort or source account engine differs')
     return source, jobs
 
 
 def _form(source, execution):
     signals = TrendPeriodSignals(source, 'PeriodTrend')
     declarations = {}
-    for role, actual in ROLES.items():
+    for role, actual in source.plan['research_policy']['role_mapping'].items():
         pid = source.row['providers'][actual]
-        require(source.period['providers'][pid]['status'] == 'prepared', 'T43 formation was not admitted', role=role)
+        require(source.period['providers'][pid]['status'] == 'prepared', 'trend formation was not admitted', role=role)
         targets, details, provenance = signals.source_preparation(actual, pid)
         targets = targets.rename_axis('formation_date')
         source.account.preflight(targets, details)
@@ -73,14 +84,20 @@ def _form(source, execution):
 
     memo = read_json(pinned(execution['t43_fresh_scans_ref']))
     require(memo['schema'] == 'trend_fresh_native_scans_v1' and memo['runtime_ref'] == source.protocol['runtime_ref'],
-            'T43 fresh Base scan source differs')
+            'trend fresh Base scan source differs')
     identity = read_json(pinned(memo['scan_identity_ref']))
     require(identity['sha256'] == memo['scan_ref']['sha256']
-            and identity['runtime_sha256'] == memo['runtime_ref']['sha256'], 'T43 fresh Base scan binding differs')
+            and identity['runtime_sha256'] == memo['runtime_ref']['sha256'], 'trend fresh Base scan binding differs')
     scan_path = pinned(memo['scan_ref'])
     dates = pd.read_parquet(scan_path, columns=['formation_date']).formation_date.tolist()
     require(dates == source.protocol['cohorts']['continuous'][:-1] and identity['dates'] == len(dates),
-            'T43 fresh Base scans do not cover the frozen full formation calendar')
+            'trend fresh Base scans do not cover the frozen full formation calendar')
+    comparison = read_json(pinned(memo['comparison_ref']))
+    require(comparison['source_scan_ref'] == source.protocol['scans_ref']
+            and comparison['before_comparison_sha256'] == memo['scan_ref']['sha256']
+            and comparison['compared_dates'] == comparison['exact_scan_json_dates'] == len(dates)
+            and comparison['differing_dates'] == [] and comparison['financial_accounts_computed'] == 0,
+            'trend fresh Base scan proof differs from the frozen comparator')
     scratch = source._runtime(fresh_scans={'new-scans.parquet': memo['scan_ref'],
                                           'new-scans-identity.json': memo['scan_identity_ref']})
     base, targets, details = source._base(runtime=scratch)
@@ -89,7 +106,7 @@ def _form(source, execution):
     require(base.initial_cash == source.account.initial_cash == 100000.
             and base.sessions.equals(source.account.sessions)
             and base.session['initial_positions'] == source.account.session['initial_positions'] == {},
-            'T43 independently funded account calendars or opening states differ')
+            'trend independently funded account calendars or opening states differ')
     declarations['__base__'] = base, targets, details, {
         'deployed_boundary': source.protocol['stateful_boundary_ref']['sha256'],
         'deployed_protocol': source.catalog['base_protocol_ref']['sha256'],
@@ -148,12 +165,12 @@ def replay(execution, output, *, source_scratch):
             aid = canonical_hash(identity)
             tables, audit = account.replay(targets, details, account_id=aid, **options)
             require(set(tables) == set(account.account_tables) and audit['status'] == 'passed'
-                    and opening_cash_start(tables, identity), 'T43 independent opening cash or audited books differ', role=name)
+                    and opening_cash_start(tables, identity), 'trend independent opening cash or audited books differ', role=name)
             store.save_account(aid, tables, identity, audit)
             path = output / 'accounts' / aid / 'manifest.json'
             accounts[name] = {'account_id': aid, 'identity': identity, 'manifest_sha256': file_hash(path)}
             replay_seconds[name] = perf_counter() - account_start
-        require(len({ref['account_id'] for ref in accounts.values()}) == len(jobs), 'T43 logical accounts were aliased')
+        require(len({ref['account_id'] for ref in accounts.values()}) == len(jobs), 'trend logical accounts were aliased')
     return {'execution_sha256': canonical_hash(execution), 'accounts': accounts, 'formations': formations,
             'new_accounts': len(accounts), 'reused_verified_accounts': 0,
             'replay_input': 'source_reconstruction', 'formation_source': 'archived_formula_and_raw_market',
@@ -162,14 +179,15 @@ def replay(execution, output, *, source_scratch):
 
 
 def _check_formations(source, declarations):
+    item = source.request['experiment']['item_id']
     for role, (_, targets, details, _) in declarations.items():
         if role == '__base__':
             continue
-        old_targets, old_details = source.account.targets(ITEM, source.plan['target_directions'][role])
+        old_targets, old_details = source.account.targets(item, source.plan['target_directions'][role])
         pd.testing.assert_frame_equal(targets, old_targets, check_exact=True)
         pd.testing.assert_frame_equal(details['receipt'], old_details['receipt'], check_exact=True)
         require(pd.DatetimeIndex(details['decisions']).equals(old_details['decisions']),
-                'T43 original decision dates differ from the independent source replay', role=role)
+                'trend original decision dates differ from the independent source replay', role=role)
 
 
 def _compare_original(workload, origins, name, aid, identity, tables, independent):
@@ -179,7 +197,7 @@ def _compare_original(workload, origins, name, aid, identity, tables, independen
     exact = compare_account_tables(tables, old, account_id=aid, identity=identity,
                                    reference_id=original['account_id'], reference_identity=original['identity'])
     independent = _participation(tables, independent, original['identity'])
-    require(independent == old_manifest['audit'], 'T43 original complete independent audit differs', role=name)
+    require(independent == old_manifest['audit'], 'trend original complete independent audit differs', role=name)
     return f'verification-{original["account_id"]}.json', {
         'original_account_id': original['account_id'], 'original_manifest_sha256': original['manifest_sha256'],
         'new_account_id': aid, 'exact_table_comparison': exact, 'independent_audit': independent}
@@ -187,7 +205,7 @@ def _compare_original(workload, origins, name, aid, identity, tables, independen
 
 def verify(execution, output, receipt, *, source_scratch):
     start, cpu = perf_counter(), process_time()
-    require(receipt['execution_sha256'] == canonical_hash(execution), 'T43 replay belongs to another plan')
+    require(receipt['execution_sha256'] == canonical_hash(execution), 'trend replay belongs to another plan')
     classic = execution['t43_opening_policy'] == CLASSIC
     store = RunStore(output)
     accounts, returns, activity = [], {}, {}
@@ -196,7 +214,7 @@ def verify(execution, output, receipt, *, source_scratch):
         declarations = _form(source, execution)
         formations = _formation_files(output, declarations, verifying=True)
         require(formations == receipt['formations'] == read_json(output / 'formations.json')
-                and set(jobs) == set(receipt['accounts']), 'T43 sealed source formations or replay matrix changed')
+                and set(jobs) == set(receipt['accounts']), 'trend sealed source formations or replay matrix changed')
         # Historical calculated output is first opened in this phase, after the worker signs the replay checkpoint.
         _check_formations(source, declarations)
         origins = OriginalTables() if classic else None
@@ -208,11 +226,11 @@ def verify(execution, output, receipt, *, source_scratch):
             aid = canonical_hash(identity)
             relative = Path('accounts') / aid
             require(receipt['accounts'][name] == {'account_id': aid, 'identity': identity,
-                    'manifest_sha256': file_hash(output / relative / 'manifest.json')}, 'T43 audited account identity changed', role=name)
+                    'manifest_sha256': file_hash(output / relative / 'manifest.json')}, 'trend audited account identity changed', role=name)
             fresh, manifest = store.load_account(aid, identity, required=True)
             independent = json_value(account.audit(fresh, targets, cost))
             require(independent == manifest['audit'] and independent['status'] == 'passed'
-                    and opening_cash_start(fresh, identity), 'T43 independent persisted audit differs', role=name)
+                    and opening_cash_start(fresh, identity), 'trend independent persisted audit differs', role=name)
             if classic:
                 report, verification = _compare_original(workload, origins, name, aid, identity, fresh, independent)
             else:
@@ -244,7 +262,7 @@ def verify(execution, output, receipt, *, source_scratch):
             review = _document(execution['economic_review_ref'], workload.workspace)
             require(review['complete'] and review['comparison_id'] == execution['comparison_id']
                     and json_value(metrics) == review['comparisons'] and cohorts == review['cohorts'],
-                    'T43 original economic comparison differs')
+                    'trend original economic comparison differs')
             qualification = historical_qualification(source.plan, list(workload.gold.values()), original_t43=True)
             evaluation.update(original_review_sha256=execution['economic_review_ref']['sha256'], qualification=qualification)
         else:
@@ -253,6 +271,7 @@ def verify(execution, output, receipt, *, source_scratch):
                 'production_adoption_certified': False, 'live_opening_tradability_certified': False,
                 'limitations': [DEPTH_LIMITATION, 'point_in_time_first_release_unverified', 'historically_exposed_window']}
     write_json(output / 'evaluation.json', evaluation)
-    return {'audit_version': 'historical_exact_native_v1' if classic else 't43_observed_open_v1',
+    opening_audit = 't43_observed_open_v1' if execution.get('item', ITEM) == ITEM else 'trend_observed_open_v1'
+    return {'audit_version': 'historical_exact_native_v1' if classic else opening_audit,
             'accounts': accounts, 'evaluation': evaluation,
             'wall_seconds': perf_counter() - start, 'cpu_seconds': process_time() - cpu}

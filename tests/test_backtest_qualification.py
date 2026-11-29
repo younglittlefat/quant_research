@@ -2,6 +2,7 @@ import pytest
 
 from quant_research.markets.weight_integrity import canonical_payload_hash
 from quant_research_backtest_service.qualification import historical_qualification
+from quant_research_backtest_service.t43_reconstruction import DEFINITION, ENGINE_SHA256, ITEM, TREND58_DEFINITION, TREND58_ITEM
 
 
 TREND = 'trend_following'
@@ -36,6 +37,21 @@ def test_trend_open_lookahead_requires_observed_source_in_matching_carrier():
         'proof_sha256': [TREND_SOURCE],
     }
     assert qualifier['live_opening_tradability_certified'] is False
+
+
+@pytest.mark.parametrize('definitions, expected', [
+    ({ITEM: DEFINITION}, 'confirmed'),
+    ({TREND58_ITEM: TREND58_DEFINITION}, 'confirmed'),
+    ({TREND58_ITEM: DEFINITION}, 'unknown'),
+    ({ITEM: DEFINITION, TREND58_ITEM: TREND58_DEFINITION}, 'unknown'),
+])
+def test_original_period_trend_opening_limitation_requires_one_admitted_definition(definitions, expected):
+    plan = {'lane': TREND, 'historical_supplement': {'definitions': definitions},
+            'source_identities': {'original_account': ENGINE_SHA256}}
+    account = original('PeriodTrend')
+    account['identity']['sources'] = {'original_account': ENGINE_SHA256}
+    limitation = historical_qualification(plan, [account], original_t43=True)['limitations']
+    assert limitation['opening_full_session_bar_lookahead']['status'] == expected
 
 
 @pytest.mark.parametrize('changed', ('contract_hash', 'schema_version', 'lane_id', None))
