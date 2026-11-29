@@ -241,10 +241,7 @@ def verify(execution, output, receipt):
             require(review['complete'] and review['comparison_id'] == execution['comparison_id']
                     and json_value(metrics) == review['comparisons'] and cohorts == review['cohorts'],
                     'T43 original economic comparison differs')
-            qualification = historical_qualification(source.plan, list(workload.gold.values()))
-            qualification['limitations']['opening_full_session_bar_lookahead'] = {
-                'status': 'confirmed', 'original_accounts_proven': len(accounts), 'original_accounts_unproven': 0,
-                'proof_sha256': [ENGINE_SHA256]}
+            qualification = historical_qualification(source.plan, list(workload.gold.values()), original_t43=True)
             evaluation.update(original_review_sha256=execution['economic_review_ref']['sha256'], qualification=qualification)
         else:
             evaluation['qualification'] = {
