@@ -1,0 +1,185 @@
+"""Reconstructed FIRE reserve formations on the original whole-share account carrier."""
+
+from pathlib import Path
+
+import pandas as pd
+
+from quant_research.adapters.storage import read_json
+from quant_research.continuity.contracts import require
+from quant_research.continuity.delivery import candidate_identity
+from quant_research.continuity.implementation import prepare_check
+from quant_research.core.experiment import EvidenceError
+from quant_research.runner import frame_identity
+from quant_research_signals.fire import crop_coherent_frame
+
+from .historical_fire53 import BASE, LANE, run_new_cash_starts
+from .historical_fire68 import source_path
+from .historical_replay_catalog import historical_catalog_scope
+from .protocol import digest, parse_json
+
+
+SOURCE_SCHEMA = 'fire_reserve_source_reconstruction_v1'
+FRESH_SCHEMA = 'fire_reserve_cash_start_v1'
+TASK = 'research-fire-reserves-salvage-20261129'
+PREFIX = 'qr_bt_eng_fire_reserves_'
+HISTORICAL_TASKS = {'research-period-fire-20261009', 'research-selected-history-fire-20261112'}
+REQUIRED_SCENARIOS = {(1., 1, False), (2., 1, False), (1., 2, False), (1., 1, True), (2., 1, True)}
+
+
+def is_source_plan(plan):
+    execution = plan['execution']
+    ref = execution.get('independent_signal_source_ref', {})
+    return (plan['runner'] == 'historical' and plan['lane'] == LANE
+            and execution.get('fire_reserve_exact') == SOURCE_SCHEMA and digest(ref.get('sha256'))
+            and plan['task_id'] == execution.get('run_id') and plan['task_id'] in HISTORICAL_TASKS
+            and plan['trial_id'] == execution['comparison_id'] and plan['trial_id'].startswith('campaign:')
+            and 'verified_reuse' not in execution)
+
+
+class Formations:
+    def __init__(self, ref, workspace, window):
+        self.ref = ref
+        self.proof_bytes = source_path(ref, workspace).read_bytes()
+        self.proof = proof = parse_json(self.proof_bytes)
+        jobs = proof['account_jobs']
+        roles = {job[1] for job in jobs}
+        require(proof['schema'] == SOURCE_SCHEMA and proof['base'] == BASE and proof['initial_cash'] == 1e6
+                and proof['funded_accounts'] == 0 and proof['coherent_target_full_exact'] is True
+                and proof['last_session'] == '2026-09-30' and proof['item'] == proof['experiment']['item_id']
+                and proof['experiment']['lane'] == LANE and candidate_identity(proof['experiment']) == proof['definition_sha256']
+                and set(proof['roles']) == roles | {'base'} and {'candidate', 'control', 'reverse'} <= roles
+                and {(cost, delay, withdrawal) for _, role, cost, delay, withdrawal in jobs if role == 'candidate'}
+                == REQUIRED_SCENARIOS, 'FIRE reserve frozen definition or account scope differs')
+        calendar = pd.DatetimeIndex(read_json(source_path(proof['calendar_ref'], workspace)))
+        self.sessions = calendar[(calendar >= window['start']) & (calendar <= window['end'])]
+        require(len(self.sessions) > 30, 'FIRE reserve window does not contain a funded cohort')
+        year = self.sessions[0].year
+        expected = calendar[calendar.year == year] if year == self.sessions[-1].year else calendar[calendar.year >= 2020]
+        require(self.sessions.equals(expected) and self.sessions.is_monotonic_increasing and self.sessions.is_unique
+                and self.sessions[0].strftime('%Y-%m-%d') == window['start']
+                and self.sessions[-1].strftime('%Y-%m-%d') == window['end'],
+                'FIRE reserve cash-start calendar differs')
+        self.streams = {}
+        for role, record in proof['roles'].items():
+            frames = {name: pd.read_parquet(source_path(record[name + '_ref'], workspace))
+                      for name in ('targets', 'receipt')}
+            require(len(frames['targets']) == record['rows'], 'FIRE reserve target record differs', role=role)
+            targets, receipt = (crop_coherent_frame(frames[name], calendar, **window) for name in ('targets', 'receipt'))
+            decisions = pd.DatetimeIndex(receipt.formation_date)
+            mode = record['mode']
+            require(len(decisions) and decisions.is_unique and decisions.is_monotonic_increasing
+                    and pd.DatetimeIndex(targets.formation_date.unique()).equals(decisions)
+                    and mode in ('formation60', 'deployed_daily_carry')
+                    and (role != 'base' or mode == 'deployed_daily_carry'),
+                    'FIRE reserve formation stream differs', role=role)
+            self.streams[role] = targets, {'receipt': receipt, 'mode': mode, 'decisions': decisions}
+
+
+class RebuiltFormations(Formations):
+    evidence_key = 'independent_fire_reserve_signal_source'
+    formation_source = 'independent_reserve_and_i9a3_sources'
+
+    def __init__(self, execution, plan, gold, workspace):
+        from .historical_replay import logical_account
+
+        sessions = plan['delivery_contract']['sessions']
+        super().__init__(execution['independent_signal_source_ref'], workspace, {'start': sessions[0], 'end': sessions[-1]})
+        require(execution['fire_reserve_exact'] == SOURCE_SCHEMA and 'verified_reuse' not in execution
+                and execution['comparison_id'].endswith(':' + self.proof['item'])
+                and execution['run_id'] in HISTORICAL_TASKS and plan['lane'] == LANE and plan['initial_cash'] == 1e6
+                and plan['delivery_contract']['base_provider']['strategy_id'] == BASE
+                and [candidate_identity(e) for e in plan['experiments'] if e['item_id'] == self.proof['item']]
+                == [self.proof['definition_sha256']] and plan['account_jobs'] == self.proof['account_jobs']
+                and self.sessions.strftime('%Y-%m-%d').tolist() == sessions,
+                'FIRE reserve proof does not reconcile to the original comparison')
+        self.slots = {name: logical_account(name, plan)[0] for name in gold}
+        self.slots = {name: 'base' if role.startswith('base:') else role for name, role in self.slots.items()}
+        require(set(self.slots.values()) == self.streams.keys(), 'FIRE reserve original roles differ from reconstructed scope')
+        for name, original in gold.items():
+            targets, details = self.for_account(name)
+            identity = original['identity']
+            require(identity['targets'] == frame_identity(targets)
+                    and identity['formation_receipt'] == frame_identity(details['receipt'])
+                    and identity['decision_dates'] == [str(date) for date in details['decisions']],
+                    'FIRE reserve reconstructed formation differs from the original account', role=name)
+
+    def for_account(self, name):
+        return self.streams[self.slots[name]]
+
+
+def load_new(execution):
+    from .historical_replay import _load
+    from .historical_replay_legacy import NativeCampaign
+
+    origin = execution['account_carrier']
+    workspace, market_plan, request, _, _, gold, _, _, _ = _load(origin)
+    window = execution['window']
+    formations = Formations(execution['source_proof_ref'], workspace, window)
+    proof = formations.proof
+    provider = market_plan['delivery_contract']['base_provider']
+    cohort = execution['cohort']
+    expected_cohort = (f'cash_start_{formations.sessions[0].year}' if formations.sessions[0].year == formations.sessions[-1].year
+                       else 'continuous')
+    require(execution['schema'] == FRESH_SCHEMA and cohort == expected_cohort
+            and proof['item'] == execution['item'] and proof['definition_sha256'] == execution['definition_sha256']
+            and provider['strategy_id'] == BASE and market_plan['lane'] == LANE and market_plan['initial_cash'] == 1e6
+            and {row['identity']['engine'] for row in gold.values()} == {'PeriodFIRE'}
+            and Path(provider['entrypoint']['path']).name == 'source_carrier_native197_proposed_v3.py',
+            'FIRE reserve new cash-start does not use the pinned historical market contract')
+    supplement = {**market_plan['historical_supplement'], 'definitions': {proof['item']: proof['definition_sha256']}}
+    freeze = read_json(source_path(proof['freeze_ref'], workspace))
+    directions = freeze.get('roles_directions', freeze.get('roles'))
+    require(set(directions) == set(formations.streams) - {'base'}, 'FIRE reserve frozen direction inventory differs')
+    plan = {**market_plan, 'experiments': [proof['experiment']], 'historical_supplement': supplement,
+            'account_jobs': proof['account_jobs'], 'target_directions': directions}
+    carrier = NativeCampaign(plan, {**request, 'experiment': proof['experiment'], 'window': window},
+                             provider, workspace, execution=origin)
+    return plan, formations, carrier, request['constraints']
+
+
+def prepare_new_roles(plan, formations, carrier, constraints):
+    roles = {}
+    for role, (targets, rebuilt) in formations.streams.items():
+        slot = '__base__' if role == 'base' else role
+        try:
+            adapter, expected, native = carrier.prepare(slot, 'PeriodFIRE')
+        except EvidenceError as exc:
+            # Some original policies intentionally spend a whole early cohort
+            # in their documented warmup. Preserve and label those actual books.
+            if role == 'base' or exc.reason != 'original economic mechanism has no active formation in this cohort':
+                raise
+            adapter = carrier.native
+            recorded = adapter.row['directions'][str(plan['target_directions'][role])]
+            require(recorded['implementation']['signal_start'] > str(formations.sessions[-1].date()),
+                    'FIRE reserve cannot classify an unresolved mechanism as all-period warmup', role=role)
+            expected = adapter._crop(adapter._read(recorded['targets_ref']))
+            receipt = adapter._crop(adapter._read(recorded['receipt_ref']))
+            native = {'mode': 'formation60', 'receipt': receipt, 'warmup_only': True,
+                      'original_implementation': recorded['implementation']}
+        require(adapter.initial_cash == 1e6 and adapter.evaluation_sessions.equals(formations.sessions)
+                and rebuilt['mode'] == native['mode'], 'FIRE reserve cash-start account window differs', role=role)
+        pd.testing.assert_frame_equal(targets, expected, check_exact=True)
+        pd.testing.assert_frame_equal(rebuilt['receipt'], native['receipt'], check_exact=True)
+        details = {**native, **rebuilt}
+        adapter.preflight(targets, details)
+        if role != 'base' and not native.get('warmup_only'):
+            details['_implementation_check'] = prepare_check(
+                adapter, targets, details, formations.sessions, constraints, historical_admission=plan['historical_supplement'])
+        roles[role] = adapter, targets, details
+    return roles
+
+
+def _run(execution, output, receipt=None):
+    with historical_catalog_scope(execution['account_carrier']):
+        plan, formations, carrier, constraints = load_new(execution)
+        roles = prepare_new_roles(plan, formations, carrier, constraints)
+        return run_new_cash_starts(execution, output, receipt, plan, formations, carrier, roles,
+                                   proof_key='independent_fire_reserve_signal_source', audit_version=FRESH_SCHEMA)
+
+
+def replay(execution, output):
+    return _run(execution, output)
+
+
+def verify(execution, output, receipt):
+    return _run(execution, output, receipt)

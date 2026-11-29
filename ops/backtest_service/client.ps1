@@ -20,7 +20,8 @@ if ($env:QR_BACKTEST_RELEASE_NAME) {
 }
 $settings = Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $release 'installation.json') | ConvertFrom-Json
 $env:QR_BACKTEST_URL = "http://127.0.0.1:$($settings.port)"
-$env:QR_BACKTEST_TOKEN_FILE = Join-Path $serviceRoot 'private/client.token'
+$privateDirectory = Split-Path -Parent $settings.key_file
+$env:QR_BACKTEST_TOKEN_FILE = Join-Path $privateDirectory 'client.token'
 $env:PYTHONPATH = Join-Path $release 'src'
 $env:PYTHONUTF8 = '1'
 $python = 'D:/miniconda3/envs/backtesting/python.exe'

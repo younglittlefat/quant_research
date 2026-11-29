@@ -154,6 +154,14 @@ def prepare_new_roles(plan, formations, carrier, constraints):
 
 
 def _run(execution, output, replay_receipt=None):
+    with historical_catalog_scope(execution['original_execution']):
+        plan, formations, carrier, constraints = load_new(execution)
+        roles = prepare_new_roles(plan, formations, carrier, constraints)
+        return run_new_cash_starts(execution, output, replay_receipt, plan, formations, carrier, roles,
+                                   proof_key='independent_fire53_signal_source', audit_version=SCHEMA)
+
+
+def run_new_cash_starts(execution, output, replay_receipt, plan, formations, carrier, roles, *, proof_key, audit_version):
     from .historical_replay import _participation, logical_account
 
     start, cpu = perf_counter(), process_time()
@@ -162,65 +170,64 @@ def _run(execution, output, replay_receipt=None):
     if checking:
         require(replay_receipt['execution_sha256'] == identity_sha, 'FIRE53 cash-start replay identity differs')
     store = RunStore(output)
-    with historical_catalog_scope(execution['original_execution']):
-        plan, formations, carrier, constraints = load_new(execution)
-        proof_path = output / 'independent-signal-proof.json'
+    proof_path = output / 'independent-signal-proof.json'
+    if checking:
+        require(proof_path.read_bytes() == formations.proof_bytes, 'FIRE53 cash-start source proof differs')
+    else:
+        proof_path.write_bytes(formations.proof_bytes)
+    books, evidence, returns, activity = {}, [], {}, {}
+    jobs = {name: (role, cost, delay, withdrawal) for name, role, cost, delay, withdrawal in plan['account_jobs']}
+    jobs.update({'base:' + name: ('base', cost, delay, withdrawal)
+                 for name, (role, cost, delay, withdrawal) in tuple(jobs.items()) if role == 'candidate'})
+    files = {role: {**runner.computation_identity(adapter), **getattr(carrier, 'computation_files', {}),
+                    'account_adapter': file_hash(adapter.replay.__func__.__code__.co_filename),
+                    'account_auditor': file_hash(adapter.audit.__func__.__code__.co_filename),
+                    proof_key: formations.ref['sha256']}
+             for role, (adapter, _, _) in roles.items()}
+    for name, (stream, cost, delay, withdrawal) in jobs.items():
+        adapter, targets, details = roles[stream]
+        kwargs = {'cost': cost, 'delay': delay, 'withdrawal': withdrawal}
+        identity = runner.account_identity(adapter, targets, details, **kwargs, computation_files=files[stream])
+        aid = canonical_hash(identity)
+        relative = Path('accounts') / aid
+        manifest_path = output / relative / 'manifest.json'
+        if not checking and aid not in {row['account_id'] for row in books.values()}:
+            tables, audit = adapter.replay(targets, details, account_id=aid, **kwargs)
+            audit = _participation(tables, audit, identity)
+            require(audit['status'] == 'passed' and set(plan['delivery_contract']['required_tables']) <= set(tables),
+                    'FIRE53 cash-start full account audit failed', role=name)
+            store.save_account(aid, tables, identity, audit)
+        books[name] = {'account_id': aid, 'manifest_sha256': file_hash(manifest_path)}
         if checking:
-            require(proof_path.read_bytes() == formations.proof_bytes, 'FIRE53 cash-start source proof differs')
-        else:
-            proof_path.write_bytes(formations.proof_bytes)
-        roles = prepare_new_roles(plan, formations, carrier, constraints)
-        books, evidence, returns, activity = {}, [], {}, {}
-        jobs = {name: (role, cost, delay, withdrawal) for name, role, cost, delay, withdrawal in plan['account_jobs']}
-        jobs.update({'base:' + name: ('base', cost, delay, withdrawal)
-                     for name, (role, cost, delay, withdrawal) in tuple(jobs.items()) if role == 'candidate'})
-        files = {role: {**runner.computation_identity(adapter), **getattr(carrier, 'computation_files', {}),
-                        'account_adapter': file_hash(adapter.replay.__func__.__code__.co_filename),
-                        'account_auditor': file_hash(adapter.audit.__func__.__code__.co_filename),
-                        'independent_fire53_signal_source': formations.ref['sha256']}
-                 for role, (adapter, _, _) in roles.items()}
-        for name, (stream, cost, delay, withdrawal) in jobs.items():
-            adapter, targets, details = roles[stream]
-            kwargs = {'cost': cost, 'delay': delay, 'withdrawal': withdrawal}
-            identity = runner.account_identity(adapter, targets, details, **kwargs, computation_files=files[stream])
-            aid = canonical_hash(identity)
-            relative = Path('accounts') / aid
-            manifest_path = output / relative / 'manifest.json'
-            if not checking:
-                tables, audit = adapter.replay(targets, details, account_id=aid, **kwargs)
-                audit = _participation(tables, audit, identity)
-                require(audit['status'] == 'passed' and set(plan['delivery_contract']['required_tables']) <= set(tables),
-                        'FIRE53 cash-start full account audit failed', role=name)
-                store.save_account(aid, tables, identity, audit)
-            books[name] = {'account_id': aid, 'manifest_sha256': file_hash(manifest_path)}
-            if checking:
-                require(books[name] == replay_receipt['accounts'][name], 'FIRE53 cash-start account identity differs', role=name)
-                tables, manifest = store.load_account(aid, identity, required=True)
-                audit = _participation(tables, adapter.audit(tables, targets, cost), identity)
-                require(audit['status'] == 'passed' and json_value(audit) == manifest['audit'],
-                        'FIRE53 cash-start independent audit differs', role=name)
-                pd.testing.assert_frame_equal(tables['frozen_targets'], targets, check_exact=True)
-                pd.testing.assert_frame_equal(tables['formation_receipt'], details['receipt'], check_exact=True)
-                role, scenario = logical_account(name, plan)
-                evidence.append({'role': role, 'cohort': execution['cohort'], 'scenario': scenario, 'computation_id': aid,
-                                 'evidence': [(relative / 'manifest.json').as_posix(), proof_path.name,
-                                              *((relative / ref['file']).as_posix() for ref in manifest['tables'].values())]})
-                returns[role, scenario] = session_returns(tables['daily_equity'], formations.sessions)
-                activity[name] = account_activity(tables)
-        timings = {'wall_seconds': perf_counter() - start, 'cpu_seconds': process_time() - cpu}
-        if not checking:
-            require(len({row['account_id'] for row in books.values()}) == len(jobs) == 21, 'FIRE53 cash-start account set differs')
-            return {'execution_sha256': identity_sha, 'accounts': books, 'new_accounts': len(jobs),
-                    'reused_verified_accounts': 0, 'replay_input': 'reconstructed_formation', **timings}
-        require(books == replay_receipt['accounts'], 'FIRE53 cash-start account set differs on readback')
-        evaluation = {'source_proof_ref': formations.ref, 'initial_cash': 1e6, 'window': execution['window'],
-                      'cohort': execution['cohort'], 'item': ITEM, 'activity': activity,
-                      'comparisons': {role + '/' + scenario: paired_metrics(returns['candidate', scenario], series)
-                                      for (role, scenario), series in returns.items() if role != 'candidate'},
-                      'qualification': {'basis': 'new_historical_cash_start', 'published_first_vintage_verified': False,
-                                        'independent_confirmation': False, 'production_adoption_certified': False}}
-        write_json(output / 'evaluation.json', evaluation)
-        return {'audit_version': 'fire53_historical_cash_start_v1', 'accounts': evidence, 'evaluation': evaluation, **timings}
+            require(books[name] == replay_receipt['accounts'][name], 'FIRE53 cash-start account identity differs', role=name)
+            tables, manifest = store.load_account(aid, identity, required=True)
+            audit = _participation(tables, adapter.audit(tables, targets, cost), identity)
+            require(audit['status'] == 'passed' and json_value(audit) == manifest['audit'],
+                    'FIRE53 cash-start independent audit differs', role=name)
+            pd.testing.assert_frame_equal(tables['frozen_targets'], targets, check_exact=True)
+            pd.testing.assert_frame_equal(tables['formation_receipt'], details['receipt'], check_exact=True)
+            role, scenario = logical_account(name, plan)
+            evidence.append({'role': role, 'cohort': execution['cohort'], 'scenario': scenario, 'computation_id': aid,
+                             'evidence': [(relative / 'manifest.json').as_posix(), proof_path.name,
+                                          *((relative / ref['file']).as_posix() for ref in manifest['tables'].values())]})
+            returns[role, scenario] = session_returns(tables['daily_equity'], formations.sessions)
+            activity[name] = account_activity(tables)
+            if details.get('warmup_only'):
+                activity[name]['warmup_only'] = True
+    timings = {'wall_seconds': perf_counter() - start, 'cpu_seconds': process_time() - cpu}
+    if not checking:
+        require(len(books) == len(jobs), 'FIRE cash-start account set differs')
+        return {'execution_sha256': identity_sha, 'accounts': books, 'new_accounts': len({row['account_id'] for row in books.values()}),
+                'reused_verified_accounts': 0, 'replay_input': 'reconstructed_formation', **timings}
+    require(books == replay_receipt['accounts'], 'FIRE53 cash-start account set differs on readback')
+    evaluation = {'source_proof_ref': formations.ref, 'initial_cash': 1e6, 'window': execution['window'],
+                  'cohort': execution['cohort'], 'item': execution['item'], 'activity': activity,
+                  'comparisons': {role + '/' + scenario: paired_metrics(returns['candidate', scenario], series)
+                                  for (role, scenario), series in returns.items() if role != 'candidate'},
+                  'qualification': {'basis': 'new_historical_cash_start', 'published_first_vintage_verified': False,
+                                    'independent_confirmation': False, 'production_adoption_certified': False}}
+    write_json(output / 'evaluation.json', evaluation)
+    return {'audit_version': audit_version, 'accounts': evidence, 'evaluation': evaluation, **timings}
 
 
 def account_activity(tables):

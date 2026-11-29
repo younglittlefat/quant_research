@@ -79,13 +79,16 @@ def _main():
     packet = parse_json(sys.stdin.buffer.read())
     with redirect_stdout(sys.stderr):
         if operation in ('historical-replay', 'historical-verify', 'aer-replay', 'aer-verify',
-                         't43-replay', 't43-verify', 'fire53-replay', 'fire53-verify'):
+                         't43-replay', 't43-verify', 'fire53-replay', 'fire53-verify',
+                         'fire-reserve-replay', 'fire-reserve-verify'):
             if operation.startswith('t43-'):
                 from .t43_reconstruction import replay, verify
             elif operation.startswith('aer-'):
                 from .aer_reconstruction import replay, verify
             elif operation.startswith('fire53-'):
                 from .historical_fire53 import replay, verify
+            elif operation.startswith('fire-reserve-'):
+                from .historical_fire_reserve import replay, verify
             else:
                 from .historical_replay import replay_historical as replay, verify_historical as verify
             from quant_research.adapters.placement import apply as place

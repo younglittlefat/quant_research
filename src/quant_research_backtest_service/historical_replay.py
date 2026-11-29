@@ -250,7 +250,9 @@ class _Accounts:
                         'Independent FIRE formations require the original FIRE account carrier')
                 from .historical_fire53 import ITEM as FIRE53_ITEM
 
-                if execution['comparison_id'].endswith(':' + FIRE53_ITEM):
+                if 'fire_reserve_exact' in execution:
+                    from .historical_fire_reserve import RebuiltFormations
+                elif execution['comparison_id'].endswith(':' + FIRE53_ITEM):
                     from .historical_fire53 import RebuiltFormations
                 else:
                     from .historical_fire68 import RebuiltFormations

@@ -31,6 +31,10 @@ def historical_store_prefix(plan):
             from .historical_fire53 import is_source_plan as is_fire53
             from .historical_fire68 import is_source_plan
             from .historical_fsta08 import is_source_plan as is_fsta08
+            from .historical_fire_reserve import PREFIX as FIRE_RESERVES_PREFIX, is_source_plan as is_fire_reserve
+
+            if is_fire_reserve(plan):
+                return FIRE_RESERVES_PREFIX
 
             if is_fsta08(plan):
                 return 'qr_bt_eng_fsta_salvage_'
