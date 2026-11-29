@@ -134,6 +134,10 @@ R01—R05见[工作流整改](research-framework/workflow-remediation-20261106.m
 
 2026-11-19 已在公开入口接入工作量预期、前两候选复用提示和下轮热点回读。历史墙钟补录、操作方法及验收见[墙钟归因与持续诊断](../reports/research-clock-20261119/README.md)。
 
+### 趋势部署引擎的扫描首算与账户基准
+
+从冻结原始行情生成部署版扫描时，统一使用 `tools/trend_native_runtime.py --runtime <runtime.json> --workers <n>`。独立工程服务重放兼容的真实 Base 时，每个账户都把当日资金、持仓和成本传入原部署函数。研究 agent 可用具名实例查询已准入计划、提交作业和验签。完整首算的同机实测为 546.50 → 75.86 秒。适用引擎、标准原生 provider 的区别和资金阶段计时见[实测报告](../reports/trend-native-first-compute-20261129/README.md)和[服务操作入口](../ops/backtest_service/README.md)。
+
 ### AER 领取已核准的 C889 真实 Base
 
 在现有 `research batch-base-stream` 提交冻结的来源、官方日历、C889 政策、验证回执和日期列表。内层请求的字段为 `source_ref`、`calendar_ref`、`c889_policy_ref`、`validation_ref`、`dates`。每份文件引用包含路径和文件 SHA-256。命中准入表后，普通研究方可以直接领取同一份已验证的 Base，并将返回的 `native_base_ref` 交给后续 `signal_role_batch_v1` 的 cohort 声明。生成候选信号和资金账户仍走该批次的原入口。
