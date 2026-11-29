@@ -7,6 +7,7 @@ from pathlib import Path
 import platform
 import re
 import sys
+from tempfile import TemporaryDirectory
 import time
 import uuid
 
@@ -51,8 +52,14 @@ def _historical_runner(_, _build, *, family='historical'):
     def isolated(operation, execution, output, receipt=None):
         pinned = dict(execution)
         process = pinned.pop('process_environment', None)
-        return call(operation, {'execution': pinned, 'output': str(output), 'receipt': receipt},
-                    output / (operation + '.log'), config=process)
+        payload = {'execution': pinned, 'output': str(output), 'receipt': receipt}
+        log = output / (operation + '.log')
+        if family == 't43':
+            # The Windows child owns the zip import handle. Clean its disposable
+            # byte-verified inputs only after that child has exited.
+            with TemporaryDirectory(prefix='t43-pinned-inputs-') as source_scratch:
+                return call(operation, {**payload, 'source_scratch': source_scratch}, log, config=process)
+        return call(operation, payload, log, config=process)
 
     return (lambda execution, output: isolated(f'{family}-replay', execution, output),
             lambda execution, output, receipt: isolated(f'{family}-verify', execution, output, receipt))

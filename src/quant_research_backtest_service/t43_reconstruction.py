@@ -1,7 +1,6 @@
 """Re-form T43 and its true deployed Base before reading the old account books."""
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import perf_counter, process_time
 
 import pandas as pd
@@ -85,6 +84,7 @@ def _form(source, execution):
     scratch = source._runtime(fresh_scans={'new-scans.parquet': memo['scan_ref'],
                                           'new-scans-identity.json': memo['scan_identity_ref']})
     base, targets, details = source._base(runtime=scratch)
+    base.replay_market_cache = {}
     base.preflight(targets, details)
     require(base.initial_cash == source.account.initial_cash == 100000.
             and base.sessions.equals(source.account.sessions)
@@ -130,16 +130,18 @@ def _account_identity(account, targets, details, provenance, execution, options)
     return json_value(runner.account_identity(account, targets, details, **options, computation_files=files))
 
 
-def replay(execution, output):
+def replay(execution, output, *, source_scratch):
     start, cpu = perf_counter(), process_time()
     store = RunStore(output)
-    with TemporaryDirectory(prefix='t43-pinned-replay-inputs-') as inputs, historical_catalog_scope(execution):
-        source, jobs = _source(execution, Path(inputs) / 'attempt')
+    with historical_catalog_scope(execution):
+        source, jobs = _source(execution, source_scratch / 'attempt')
         declarations = _form(source, execution)
         formations = _formation_files(output, declarations)
         write_json(output / 'formations.json', formations)
-        accounts = {}
+        form_seconds = perf_counter() - start
+        accounts, replay_seconds = {}, {}
         for name, (role, cost, delay, withdrawal) in jobs.items():
+            account_start = perf_counter()
             account, targets, details, provenance = declarations[role]
             options = dict(cost=cost, delay=delay, withdrawal=withdrawal)
             identity = _account_identity(account, targets, details, provenance, execution, options)
@@ -150,10 +152,12 @@ def replay(execution, output):
             store.save_account(aid, tables, identity, audit)
             path = output / 'accounts' / aid / 'manifest.json'
             accounts[name] = {'account_id': aid, 'identity': identity, 'manifest_sha256': file_hash(path)}
+            replay_seconds[name] = perf_counter() - account_start
         require(len({ref['account_id'] for ref in accounts.values()}) == len(jobs), 'T43 logical accounts were aliased')
     return {'execution_sha256': canonical_hash(execution), 'accounts': accounts, 'formations': formations,
             'new_accounts': len(accounts), 'reused_verified_accounts': 0,
             'replay_input': 'source_reconstruction', 'formation_source': 'archived_formula_and_raw_market',
+            'preparation_seconds': form_seconds, 'replay_save_audit_seconds_by_role': replay_seconds,
             'wall_seconds': perf_counter() - start, 'cpu_seconds': process_time() - cpu}
 
 
@@ -181,14 +185,14 @@ def _compare_original(workload, origins, name, aid, identity, tables, independen
         'new_account_id': aid, 'exact_table_comparison': exact, 'independent_audit': independent}
 
 
-def verify(execution, output, receipt):
+def verify(execution, output, receipt, *, source_scratch):
     start, cpu = perf_counter(), process_time()
     require(receipt['execution_sha256'] == canonical_hash(execution), 'T43 replay belongs to another plan')
     classic = execution['t43_opening_policy'] == CLASSIC
     store = RunStore(output)
     accounts, returns, activity = [], {}, {}
-    with TemporaryDirectory(prefix='t43-pinned-audit-inputs-') as inputs, historical_catalog_scope(execution):
-        source, jobs = _source(execution, Path(inputs) / 'attempt')
+    with historical_catalog_scope(execution):
+        source, jobs = _source(execution, source_scratch / 'attempt')
         declarations = _form(source, execution)
         formations = _formation_files(output, declarations, verifying=True)
         require(formations == receipt['formations'] == read_json(output / 'formations.json')

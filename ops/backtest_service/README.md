@@ -90,7 +90,7 @@ $env:QR_BACKTEST_RELEASE_NAME = 'aer-reconstruction-03'
 
 ### T43 原合同与开盘修订
 
-本机 T43 使用 `t43-salvage-01`，端口 18769，单独队列表前缀 `qr_bt_eng_t43_salvage_`。`start.ps1 -Release $release -AtLogon` 注册 `QuantResearch-BacktestEngineering-t43-salvage-serve` 和 `QuantResearch-BacktestEngineering-t43-salvage-worker` 两个无窗口计划任务。释放版本下的 `serve-logs/`、`worker-logs/` 记录运行日志。默认服务继续使用原版本指针。
+本机 T43 使用 `t43-salvage-02`，端口 18769，单独队列表前缀 `qr_bt_eng_t43_salvage_`。`start.ps1 -Release $release -AtLogon` 注册 `QuantResearch-BacktestEngineering-t43-salvage-serve` 和 `QuantResearch-BacktestEngineering-t43-salvage-worker` 两个无窗口计划任务。安装版本下的 `serve-logs/`、`worker-logs/` 记录运行日志。默认服务继续使用原版本指针。
 
 操作员用已有 `census-08` 原合同的八个周期登记 T43。`$scanProof` 指向从原部署行情和代码重新生成的 Base 扫描证明。扫描只缓存与账户无关的输入，每个账户仍用自己的实际现金、持仓和成本逐日运行部署策略。
 
@@ -98,7 +98,7 @@ $env:QR_BACKTEST_RELEASE_NAME = 'aer-reconstruction-03'
 $proofSha = (Get-FileHash -LiteralPath $scanProof -Algorithm SHA256).Hash.ToLowerInvariant()
 & $python -s -B ./ops/backtest_service/admit.py $release t43-reconstruction `
   --market-release $census08 --scan-proof $scanProof --scan-proof-sha256 $proofSha
-$env:QR_BACKTEST_RELEASE_NAME = 't43-salvage-01'
+$env:QR_BACKTEST_RELEASE_NAME = 't43-salvage-02'
 & ./ops/backtest_service/client.ps1 plans --item T43-CROSSASSET
 ```
 

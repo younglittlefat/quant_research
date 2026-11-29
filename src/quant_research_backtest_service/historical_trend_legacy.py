@@ -1,5 +1,7 @@
 """Rebuild the two original trend period carriers from their admitted input recipes."""
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 import shutil
 import socket
@@ -14,6 +16,7 @@ import pandas as pd
 from quant_research.adapters import central
 from quant_research.adapters.storage import file_hash, read_json, write_json
 from quant_research.continuity.contracts import require, verify_provider, verify_ref
+from quant_research.core.experiment import EvidenceError
 
 
 TREND_CARRIERS = {
@@ -61,6 +64,64 @@ def _deny_network(*args, **kwargs):
     raise RuntimeError('Archived trend strategy attempted an online connection')
 
 
+@contextmanager
+def _memoized_market(runtime, history):
+    """Reuse the original per-symbol row transforms while releasing only the requested dates."""
+    from etf_trend_following_v2.src import data_loader
+
+    loader = data_loader.load_single_etf
+    market = Path(runtime['root']) / 'new-market'
+    require(Path(data_loader.__file__).is_relative_to(runtime['engine']), 'memoized market loaded another native engine')
+
+    @lru_cache(maxsize=2)
+    def bind_market(data_dir):
+        require(Path(data_dir).resolve() == market.resolve(), 'native replay requested an unpinned market path')
+
+    @lru_cache(maxsize=1024)
+    def date(value):
+        return pd.Timestamp(value)
+
+    def bounded(symbol, data_dir, start_date, end_date, use_adj):
+        bind_market(data_dir)
+        require(start_date is not None and end_date is not None, 'native replay requested an unbounded market view')
+        key = symbol, use_adj
+        if key not in history:
+            raw = market / 'etf' / f'{symbol}.csv'
+            require(raw.name in runtime['new_market_identity'], 'native replay requested an unpinned symbol', symbol=symbol)
+            columns = ['open', 'high', 'low', 'close']
+            if use_adj:
+                columns += ['adj_' + field for field in columns]
+            source = pd.read_csv(raw, usecols=columns)
+            # The archived loader validates prices after clipping. On this pinned
+            # source every raw row passes its filter, so the per-row transforms commute.
+            require(source.gt(0).all().all(), 'native market contains rows which require window-local price filtering', symbol=symbol)
+            frame = loader(symbol, data_dir, use_adj=use_adj)
+            require(frame.index.is_unique and frame.index.is_monotonic_increasing and frame.index.notna().all(),
+                    'native market dates cannot be sliced exactly', symbol=symbol)
+            history[key] = frame
+        frame = history[key]
+        first, last = frame.index.searchsorted(date(start_date)), frame.index.searchsorted(date(end_date), side='right')
+        if first >= last:
+            raise ValueError(f'{symbol}: No data in date range [{start_date}, {end_date}]')
+        return frame.iloc[first:last].copy(deep=True)
+
+    # The legacy loader skips unavailable instruments. Contract failures from
+    # this adapter must still fail the account as a whole.
+    blockers = []
+
+    def load(symbol, data_dir, start_date=None, end_date=None, use_adj=True):
+        try:
+            return bounded(symbol, data_dir, start_date, end_date, use_adj)
+        except EvidenceError as error:
+            blockers.append(error)
+            raise
+
+    with patch.object(data_loader, 'load_single_etf', load):
+        yield
+    if blockers:
+        raise blockers[0]
+
+
 def _replay_deployed(self, targets, details, *, cost, delay, withdrawal, account_id):
     require(not withdrawal and (cost, delay) in ((1., 1), (2., 1), (1., 2)),
             'unsupported historical native trend scenario')
@@ -72,6 +133,8 @@ def _replay_deployed(self, targets, details, *, cost, delay, withdrawal, account
           patch.object(socket, 'create_connection', _deny_network)):
         run = boundary.load_engine(runtime)
         config = boundary.config_for(runtime, scratch, 'new')
+        history = getattr(self, 'replay_market_cache', None)
+        market = nullcontext() if history is None else _memoized_market(runtime, history)
 
         def decide(day, portfolio):
             snapshot = scratch / 'portfolio.json'
@@ -80,7 +143,7 @@ def _replay_deployed(self, targets, details, *, cost, delay, withdrawal, account
                          dry_run=True, strategy_id=boundary.STRATEGY)
             return boundary.normalize(result)['result']
 
-        with boundary.cached_scans(runtime, 'new'):
+        with boundary.cached_scans(runtime, 'new'), market:
             tables, _ = self.engine.replay(quotes, events, dates, decide, initial_cash=self.initial_cash,
                                           cost=cost, delay=delay)
     return tables, self.audit(tables, targets, cost)

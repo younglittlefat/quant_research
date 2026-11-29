@@ -90,8 +90,9 @@ def _main():
             from quant_research.adapters.storage import json_value
             placement = place()
             args = packet['execution'], Path(packet['output'])
+            options = {'source_scratch': Path(packet['source_scratch'])} if operation.startswith('t43-') else {}
             with isolated_profile(args[1]):
-                result = replay(*args) if operation.endswith('-replay') else verify(*args, packet['receipt'])
+                result = replay(*args, **options) if operation.endswith('-replay') else verify(*args, packet['receipt'], **options)
             result = json_value({**result, 'process_placement': placement})
         elif operation == 'native-signal':
             from .listed_cash_runner import generate_native_signal
