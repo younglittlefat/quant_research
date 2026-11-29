@@ -1,11 +1,20 @@
 param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Arguments)
 $ErrorActionPreference = 'Stop'
 $serviceRoot = Join-Path $env:LOCALAPPDATA 'QuantResearch/BacktestEngineering'
+if ($env:QR_BACKTEST_INSTANCE -and $env:QR_BACKTEST_RELEASE_NAME) {
+    throw 'Select one service instance or one pinned release.'
+}
 if ($env:QR_BACKTEST_RELEASE_NAME) {
     if ($env:QR_BACKTEST_RELEASE_NAME -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]*$') {
         throw 'QR_BACKTEST_RELEASE_NAME requires an installed release name.'
     }
     $release = Join-Path $serviceRoot "releases/$env:QR_BACKTEST_RELEASE_NAME"
+} elseif ($env:QR_BACKTEST_INSTANCE) {
+    if ($env:QR_BACKTEST_INSTANCE -notmatch '^[a-z0-9][a-z0-9-]*$') {
+        throw 'QR_BACKTEST_INSTANCE requires a named engineering service.'
+    }
+    $pointer = Join-Path $serviceRoot "active-release-$env:QR_BACKTEST_INSTANCE.txt"
+    $release = (Get-Content -Raw -Encoding utf8 -LiteralPath $pointer).Trim()
 } else {
     $release = (Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $serviceRoot 'active-release.txt')).Trim()
 }

@@ -50,6 +50,8 @@ AER 默认要求所有 cohort 具有相同信号角色。只有附加历史对�
 
 本次实现和验收进度见[原生 Base 报告](../../reports/three-lane-native-base-20261113/README.md)。下表说明入口，不表示全部来源和最新账户已经准入。候选仍按上面的 SignalSpec/角色声明；不要复制这些 Base 生成器到轮次脚本。
 
+趋势研究若需从已冻结的部署引擎与逐日行情重新生成基准扫描，用 `tools/trend_native_runtime.py --runtime <runtime.json> --workers <n>`。新冻结的来源会检查扫描实现、行情和配置，在兼容引擎上自动选用加速路径。走独立服务重放该部署版本时，登记的策略共用内存回调，每个账户按自身资金和持仓下单。普通 `trend_deployed_base_v1` 声明继续由下表的原生 provider 处理。工程实例、已登记策略和验签命令见[独立服务操作入口](../../ops/backtest_service/README.md)。
+
 | lane | 具名计算与来源边界 | 公共 provider 的声明 |
 | --- | --- | --- |
 | 趋势 | `signals.trend_components` 生成三个现行组件的状态信号，`trend_deployed` 处理打分、配权与风险，`trend_orders` 处理订单；`runtime.trend_deployed` 负责报价投影及当前账户状态桥接 | `deployed_base={schema:trend_deployed_base_v1,manifest_ref:REF}`；manifest 绑定当前配置、20只固定顺序池、实现验证及每个 cohort 的来源。原生方式的 `base_accounts` 为空；保留旧保存账表方式供历史恢复 |
