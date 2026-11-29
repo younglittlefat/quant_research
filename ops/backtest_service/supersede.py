@@ -240,7 +240,8 @@ def result_wrapper(store, body, spec, rows, plan, manifest, files, paths, envelo
     accounts, current_accounts, original_manifest_refs = account_projection(
         store, manifest, files, paths, original_plan, originals, execution['cohort'])
     unique_originals = {row['account_id']: row for row in originals.values()}
-    qualification = historical_qualification(original_plan, list(unique_originals.values()))
+    qualification = historical_qualification(original_plan, list(unique_originals.values()),
+                                             original_t43=plan['runner'] == 't43_reconstruction')
     signed_qualification = evaluation.get('qualification')
     check(qualification['schema'] == QUALIFICATION and (signed_qualification is None or signed_qualification == qualification),
           'Signed qualification differs from the exact original account evidence')

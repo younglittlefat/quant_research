@@ -172,7 +172,8 @@ def read_replacement(result, *, comparison_id, lane, task_id, original_plan_ref,
             require(ref['sha256'] == original_role['manifest_sha256']
                     and saved['identity'] == original_role['identity'] and saved['audit']['status'] == 'passed',
                     'historical_replacement_original_manifests_differ')
-        qualification = historical_qualification(frozen_plan, list(originals.values()))
+        qualification = historical_qualification(frozen_plan, list(originals.values()),
+                                                 original_t43=plan['runner'] == 't43_reconstruction')
         require(layer['qualification_source'] == 'verified_original_manifests',
                 'historical_replacement_qualification_provenance_differs')
     else:
