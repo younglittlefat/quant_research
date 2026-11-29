@@ -121,6 +121,17 @@ TREND58 的开盘修订作为单独版本保留。FIRE68 的准入计划绑定�
 
 趋势实例 `salvage` 和 `t43-salvage` 已启用回放和独立核验的行情复用。由来源复原入口或通用历史趋势载体执行的准入策略，使用冻结账户引擎 `89659f2e…` 时可通过普通提交自动使用。计划、角色及旧签名可按原入口读回。[部署验证和四格 A/B](../../reports/trend-shared-account-20261129/README.md)
 
+### 查询 FSTA08 和 FIRE53 的拾遗结果
+
+FSTA08-04 的本机实例是 `fsta-salvage`（18775），FIRE53-04 的是 `fire53-salvage`（18776）。下面的查询返回每个周期的试验 ID 和定义摘要，可直接交给同实例的 `submit`。读取已有结果时使用中央当前交付；要核对签名和全套账表，按本页的 `verify` 命令传入运行 ID。FSTA08 登记的是原复权份额合同，真实整股成交的资料缺口见拾遗报告。
+
+```powershell
+$env:QR_BACKTEST_INSTANCE = 'fsta-salvage'
+./ops/backtest_service/client.ps1 plans --lane financial_sector_tactical_allocation
+$env:QR_BACKTEST_INSTANCE = 'fire53-salvage'
+./ops/backtest_service/client.ps1 plans --lane bank_fire_cashflow
+```
+
 ### 历史替换命令
 
 已结束任务的运营方可用下列命令逐任务切换。每个 `--receipt` 指向一个已成功并独立回读的服务回执，可以重复指定。首条命令验证签名、原合同、完整角色、实际归档和收益，返回当前任务与拟写版本的摘要。第二条命令只在该任务仍处于预检所见版本时写入。整组成功交付一起更新。研究客户端没有此 HTTP 操作。
