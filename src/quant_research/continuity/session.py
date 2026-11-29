@@ -463,6 +463,11 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
                 'unfinished task exists; use research continue')
         if previous['status'] == 'active':
             previous = None
+    if scope == 'historical_diagnostic' and previous and previous['status'] == 'retired':
+        previous = None
+        if getattr(ledger, 'store', None):
+            completed = ledger.store.latest_completed_session(state['lane'])
+            previous = completed[0] if completed else None
     if scope in ('research','historical_supplement') and getattr(ledger, 'store', None):
         completed = ledger.store.latest_completed_session(state['lane'])
         previous = completed[0] if completed else None
@@ -477,15 +482,21 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
     root = ledger.workspace/'artifacts'/'research-sessions'/run_id
     recovered_start = None
     if recover_start:
-        require(root.is_dir() and {p.name for p in root.iterdir()} == {'history.json', 'timing.jsonl'},
+        require(root.is_dir() and {p.name for p in root.iterdir()} in
+                ({'history.json', 'timing.jsonl'}, {'timing.jsonl'}),
                 'startup recovery only accepts clock/history before session publication; otherwise continue')
         rows = [json.loads(line) for line in (root/'timing.jsonl').read_text(encoding='utf8').splitlines()]
         require(rows and rows[0].get('event') == 'task_started' and
                 all(r.get('run_id') == run_id and r.get('lane') == state['lane'] for r in rows) and
                 all(r.get('phase') == 'history_prepare' and r.get('event') in ('started', 'finished') for r in rows[1:]),
                 'startup clock contains work beyond history preparation')
-        require(read_json(root/'history.json') == history_view(state, previous),
-                'startup history changed; do not replace the original snapshot')
+        if (root/'history.json').exists():
+            require(read_json(root/'history.json') == history_view(state, previous),
+                    'startup history changed; do not replace the original snapshot')
+        else:
+            require(rows[-1].get('event') == 'finished' and rows[-1].get('status') == 'failed'
+                    and not any(r.get('event') == 'finished' and r.get('status') != 'failed' for r in rows),
+                    'missing startup history without a recorded preparation failure')
         if getattr(ledger, 'store', None):
             try:
                 ledger.store.get('research_session', state['lane']+'/'+run_id)
@@ -513,6 +524,7 @@ def prepare_session(ledger, *, goal=None, run_id=None, scope='research', resume=
     history_path = root/'history.json'
     if recovered_start is None:
         timer.start_task(started_at=startup[0])
+    if recovered_start is None or not history_path.exists():
         with timer.stage('history_prepare'):
             view = history_view(state, previous)
             write_json(history_path, view)

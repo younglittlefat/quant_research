@@ -59,6 +59,25 @@ def test_startup_recovery_rejects_changed_history(tmp_path, monkeypatch):
     assert not (root/'session.json').exists()
 
 
+def test_history_preparation_can_resume_after_failure_before_write(tmp_path, monkeypatch):
+    ledger, _, _ = setup_case(tmp_path)
+    original = session.history_view
+    def unavailable(*args):
+        raise OSError('source unavailable')
+    monkeypatch.setattr(session, 'history_view', unavailable)
+    with pytest.raises(OSError):
+        session.prepare_session(ledger, run_id='history-retry')
+    root = tmp_path/'artifacts/research-sessions/history-retry'
+    timing = root/'timing.jsonl'
+    original_clock = timing.read_bytes()
+    assert not (root/'history.json').exists()
+    monkeypatch.setattr(session, 'history_view', original)
+    restored = session.prepare_session(ledger, run_id='history-retry', recover_start=True)
+    assert timing.read_bytes().startswith(original_clock)
+    assert restored['started_at'] == json.loads(original_clock.splitlines()[0])['at']
+    assert (root/'history.json').is_file()
+
+
 def test_wrong_checkout_rejected_before_state_or_task_write(tmp_path):
     (tmp_path/'src/quant_research').mkdir(parents=True)
     ledger = SimpleNamespace(workspace=tmp_path, status=lambda: pytest.fail('must reject before reading or writing state'))
