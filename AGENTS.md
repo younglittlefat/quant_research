@@ -20,6 +20,8 @@
 
 读取历史回测时以中央任务当前交付的 `result_ref` 为准。已替换格使用新服务签名的账户、收益与逐格限制。原始 SHA 用于重现冻结合同和审计，旧工作目录或归档副本不再充当该格的当前结果。
 
+27 个历史候补的回执按[候补服务入口](ops/backtest_service/README.md#查询-27-个候补的历史复测)检索。FIRE 用 `fire-reserves` 实例，其余用 `reserves`。同名、同年可能有不同股票池或真实基准，引用时核对中央比较编号；已签回执可直接验签读回。
+
 ETF 轮动研究使用 C889 基准时，先按[基准领取说明](docs/research-framework/historical-strategy-reconstruction.md#后续研究如何领取-c889-基准)选择与合同匹配的输入版本，通过 `batch-base-stream` 领取。将返回的 `native_base_ref` 交给候选声明，再沿原流程回测账户。
 
 FIRE 用已支付分红选股时，按[公共信号组件](docs/research-framework/README.md)选择送转股可用日或经济除权日口径，传入本次形成日、股价与事件。走同一组件的新策略首次生成信号即可使用按日索引。
