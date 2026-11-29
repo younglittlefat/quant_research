@@ -138,6 +138,8 @@ R01—R05见[工作流整改](research-framework/workflow-remediation-20261106.m
 
 从冻结原始行情生成部署版扫描时，统一使用 `tools/trend_native_runtime.py --runtime <runtime.json> --workers <n>`。独立工程服务重放兼容的真实 Base 时，每个账户都把当日资金、持仓和成本传入原部署函数。研究 agent 可用具名实例查询已准入计划、提交作业和验签。完整首算的同机实测为 546.50 → 75.86 秒。适用引擎、标准原生 provider 的区别和资金阶段计时见[实测报告](../reports/trend-native-first-compute-20261129/README.md)和[服务操作入口](../ops/backtest_service/README.md)。
 
+兼容冻结账户引擎 `89659f2e…` 的历史趋势载体及来源复原服务，已在回放和独立核验各自的进程内共享只读行情索引。后续用这些载体准入的策略由普通提交自动使用。TREND58 原合同、开盘修订及 T45 的四格共 87 本资金账验收，696 张账表逐字节一致，提交到完整验签合计 1,009.46 → 653.39 秒。标准原生趋势 provider 使用自己的共用准备和扫描机制。[实测与已安装入口](../reports/trend-shared-account-20261129/README.md)
+
 ### AER 领取已核准的 C889 真实 Base
 
 在现有 `research batch-base-stream` 提交冻结的来源、官方日历、C889 政策、验证回执和日期列表。内层请求的字段为 `source_ref`、`calendar_ref`、`c889_policy_ref`、`validation_ref`、`dates`。每份文件引用包含路径和文件 SHA-256。命中准入表后，普通研究方可以直接领取同一份已验证的 Base，并将返回的 `native_base_ref` 交给后续 `signal_role_batch_v1` 的 cohort 声明。生成候选信号和资金账户仍走该批次的原入口。
