@@ -4,9 +4,9 @@
 
 信号先由冻结代码和数据重新形成，再与扩期归档逐列逐行比对。实际资金账户由本机独立 `engineering` 服务生成并签发。首次独立年度与已有原结果的逐表复测分列。供应商财报仍为留存版本，首次市场发布的精确值版本待证。所有周期均保留其历史曝光状态。[中心原周期清单](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/central-cells.json>) · [服务入口](../../ops/backtest_service/README.md)
 
-本机服务实例为 `fire-reserves`。当前安装归档包含 128 个标准格及 6 个换股情景。正式取数仍从中央原任务各格的当前 `result_ref` 进入，签名服务通过运行 ID 核验证据。[安装归档及摘要](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/release-evidence/fire-reserves-05.freeze.log>) · [形成材料归档](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/reconstructed-source-archive.json>)
+本机服务实例为 `fire-reserves`。当前安装归档包含 128 个标准格、整数换股情景及账表等价的旧合同，共 143 个计划。正式取数从中央原任务各格的当前 `result_ref` 进入，签名服务通过运行 ID 核验证据。独立重建以执行时源码和归档数据复算全部 16 个定义的逐角色信号，并从生产归档逐件回读。[安装归档及摘要](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/release-evidence/fire-reserves-07-143-plans.freeze.log>) · [形成材料归档](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/fire-reserve-source-reproduction-closure.json>)
 
-首批七项已完成 56 个标准格，40 个原合同比较已切换。逐件核对后删除旧散件 2,320 个，共 90,568,948 字节。[中央交付和删除汇总](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/fire-reserve-rollup-after-58.json>)
+截至 FIRE68-01，十项完成 80 个标准格，52 个原合同比较已切换。逐件核对后删除旧散件 5,477 个，共 202,756,339 字节。[中央交付和删除汇总](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/fire-reserve-rollup-after-68.json>)
 
 ## FIRE49-02 经常利润下限的营业利润率
 
@@ -51,6 +51,8 @@
 三者连续提款账均实付 286,109.71 元，无强卖，净股息覆盖率依次为 4.53%、7.14% 和 55.03%。资产加已提现金为 108.74、111.49、163.28 万元。现金比例提高加深与 I9A3 的长期财富差，样本内回撤优势不足以支持替代。2020–2024、2026 及连续格已切换。表中 2025 v5 原登记缺少中央经济复盘绑定，保留原结果，发布的后续换股合同另有固定身份。[八格签名及账户复盘](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/review-FIRE43-01/FIRE43-01-result.json>) · [六个年度切换](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/adopt-FIRE43-01-six-annual-apply.json>) · [连续格切换](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/adopt-FIRE43-01-continuous-apply.json>)
 
 恢复的 2025 换股合同两个取整端点均已逐表精确复测并各自切换。普通候选账户登记 2,600 旧股，登记、锁定与解禁逐账对应 348 或 349 新股。候选期末分别为 1,055,712.90、1,055,748.00 元，必要对照为 1,116,775.35、1,116,810.45 元。每格基准保持 1,186,582.80 元。两个端点保留整数分配条件。[向下取整回执及经济复盘](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/review-FIRE43-01-2025-floor/FIRE43-01-result.json>) · [向上取整回执及经济复盘](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/review-FIRE43-01-2025-ceil/FIRE43-01-result.json>) · [正式切换](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/adopt-FIRE43-01-2025-exchanges/0-apply.json>)
+
+连续向下取整原合同也已重算全部 21 角色并切换。普通候选期末 1,117,815.45 元，连续向上取整为 1,117,850.55 元。两套 2025 合同和连续向下取整合同的旧散件原路径均已无文件，正式消费者读回新结果。[连续向下取整回执及经济复盘](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/review-FIRE43-01-continuous-floor/FIRE43-01-result.json>) · [切换及默认读回](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/adopt-FIRE43-01-continuous-floor/readback.json>)
 
 ## FIRE44-01 基准银行袖的风险均衡
 
@@ -109,3 +111,35 @@
 连续提款中四组均实付 286,109.71 元。净股息覆盖率依次为 27.42%、27.57%、26.20%、55.03%，前三组均各发生两笔强卖，I9A3 无强卖。资产加已提现金为 129.26、130.11、133.28、163.28 万元。候选在连续普通账的微弱近邻优势未保持到家庭账户，原候选无替代资格。[八格签名及全账户复盘](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/review-FIRE58-01/FIRE58-01-result.json>)
 
 三个已切换原合同的 696 个独占旧件共 29,065,272 字节已删除，恢复对象和观察台签名 NAV 回读均通过。[删除回执](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/retirement-FIRE58-01-preflight.applied.json>)
+
+## FIRE65-02 三正支付年中现金率最低的一年
+
+按已实际支付现金的三个完整正支付自然年选取最低年现金率，保留同窗均值、过去 365 日实付和未除价面值等对照。原 2024、2025、2026 和连续采用精确逐表复测，2020–2023 为首次独立起账。候选连续累计 11.79%，同窗均值 28.11%，过去 365 日实付 32.59%，I9A3 86.09%。候选最大回撤 -12.22%，低于同窗均值的 -18.08% 的回撤幅度，仍高于 I9A3 的 6.07% 回撤幅度。候选仅在 2022 年的独立累计收益领先同窗均值。候选双费累计 9.96%，延后两个会话累计 5.60%。[原复盘](../research-38381bda386d486ba71bc6c91848bf38/candidates/FIRE65-02/review.md) · [八格签名和全账户复盘](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/review-FIRE65-02/FIRE65-02-result.json>)
+
+连续候选净股息覆盖 49.56%，同窗均值 41.94%，最近实付父策略 38.81%，I9A3 55.03%。候选三笔强卖，同窗均值两笔，父策略一笔，I9A3 无。四组资产加已提现金为 109.69、121.83、125.17、163.28 万元。两只国债 ETF 在候选普通账合计贡献 11.11 万元，候选总费用为 18,193.43 元。现金覆盖改善伴随更低财富，长期仍未支持替代 I9A3。已删除四格 1,148 个独占旧件，共 38,510,118 字节。[四格切换和默认读回](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/adopt-FIRE65-02/readback.json>) · [旧散件删除回执](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/retirement-FIRE65-02-preflight.applied.json>)
+
+## FIRE66-01 由历史同季现金切换股票预算
+
+按原同季实际现金与未来三个月家庭合同提款缺口决定股票预算，使用固定股票预算等对照。候选普通连续累计 60.21%，同池固定对照 70.20%，I9A3 86.09%。其最大回撤 -7.33%，同池及 I9A3 分别为 -8.48%、-6.07%。候选双费累计 54.74%，延后两个会话累计 54.09%。候选与同池对照仅在若干形成改变方向，独立年度只在 2023 年明显超过固定对照，原形成干预门和双费、延后两会话门分别保留。[原资格复核](../research-c3e3d6140d88438691572b9ac79dea23/candidates/FIRE66-01/review-addendum-v3.md) · [八格签名及全账户复盘](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/review-FIRE66-01/FIRE66-01-result.json>)
+
+候选、固定对照与 I9A3 在连续提款情景均按合同足额支付，净股息覆盖率为 95.10%、99.05%、55.03%，资产加已提现金为 148.51、156.28、163.28 万元。候选和固定对照各发生一次强卖，I9A3 无。候选连续交易费用 45,516.23 元，低于同池固定对照 50,149.79 元，高于 I9A3 25,333.79 元。
+
+四个较早年度及 2026 年为首次独立起账。2024、2025 和连续的三个原比较已精确复测并切换。已删除 861 个独占旧件，共 34,637,876 字节，恢复对象和默认账户入口读回均通过。[切换及默认读回](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/adopt-FIRE66-01/readback.json>) · [删除回执](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/retirement-FIRE66-01-preflight.applied.json>)
+
+## FIRE68-01 毛总回报权利回撤与同季现金联合
+
+使用发生于形成时点前的毛总回报权利回撤与同季实付现金，保留旧纯价格联合、毛回撤单项、现金季节单项和反向诊断。候选普通连续收益 63.26%，旧纯价格联合 71.81%，毛回撤单项 54.22%，现金季节单项 19.94%，I9A3 86.09%。候选七个独立年度中一年领先旧纯价格联合，连续最大回撤 -9.50%，对照及 I9A3 分别为 -8.48% 和 -6.07%。双费和延后两个会话累计为 57.12% 和 56.71%。两只国债 ETF 在候选普通账合计贡献 13.76 万元，普通交易费 48,706.45 元，股息税 32,728.89 元。[原复盘](../research-c5ede6d6e26342ce89d883fe4368189f/candidates/FIRE68-01/review.md) · [八格签名及全账户复盘](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/review-FIRE68-01/FIRE68-01-result.json>)
+
+候选、旧纯价格联合及 I9A3 均足额支付连续提款 28.61 万元，净股息覆盖率分别为 90.00%、99.85%、55.03%，资产加已提现金为 151.27、157.54、163.28 万元。候选和 I9A3 无强卖，旧纯价格联合一笔。连续财富和回撤均未通过替代比较。2020–2023 为首次独立起账，2024–2026 及连续四个原比较已精确复测并切换。已删除 1,148 个独占旧件，共 39,039,397 字节。[原比较切换和默认读回](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/adopt-FIRE68-01/readback.json>) · [删除回执](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/retirement-FIRE68-01-preflight.applied.json>)
+
+## FIRE73-05 的退出与换股来源
+
+原 2022 年 1 月至 2025 年 12 月独立研究窗含两笔未完整计入的权益。中航机电 `002013.SZ` 的五个候选情景在登记日持有 3,100、3,100、3,100、2,800、2,700 股，原账其后持股留存且累计 679 个会话估值为零。发行人公告每股交换 0.6647 股 `600372.SH`，2023 年 3 月 16 日登记、17 日摘牌、新增无限售股份于 4 月 19 日上市。余股分配有发行人规则，个人账户取整数端点只能作为情景。冻结的计量以实际后继股当日原始收盘价估计锁定权益，解禁前不可交易。[换股公告](https://static.cninfo.com.cn/finalpage/2023-03-17/1216138339.PDF) · [新增股份上市公告](https://static.cninfo.com.cn/finalpage/2023-04-14/1216405548.PDF) · [整数情景协议](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/issuer-rights-FIRE73/002013-integer-research-protocol.json>)
+
+玉龙股份 `601028.SH` 的同五种候选情景在选择权登记日持有 2,800、2,800、2,800、2,300、2,200 股。税费前每股 13.20 元现金必须按期有效申报，2025 年 5 月 27 日摘牌，保有路径接受确权进入 `400267`。原自定义窗持股未估值 150 个会话。新查得的挂牌后成交资料是稀疏周度记录，2025 年 7 月 25 日首条成交价 12.19 元，2025 年 12 月 26 日为 6.66 元，2026 年截至 9 月 18 日最新为 3.37 元。实际经纪商资格、同意、托管和可交易容量均待证。原冻结账户没有授权选择，也没有直接在退市板块交易的政策。[现金选择权公告](https://static.cninfo.com.cn/finalpage/2025-04-09/1223031697.PDF) · [摘牌公告](https://static.cninfo.com.cn/finalpage/2025-05-21/1223607424.PDF) · [确权公告](https://www.nesc.cn/plat_files/upload/png_upload/20250604/202506041749002537672.pdf) · [原持仓及两项来源范围](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/FIRE73-05-corporate-rights-source-scope.json>)
+
+## 同名与同窗口旧结果
+
+以中心当前投影复查 16 个定义及同名记录，共定位 104 个原比较。15 个独立研究窗口为 2022 年 1 月 4 日至 2025 年 12 月 31 日，按原任务保存。3 个失败或部分交付、5 个缺中心直接经济复盘的旧结果也保留原引用。后者包括遗漏换股的旧版本及含德邦退市估值待证的连续账。[中心原比较核对](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/official-fire-comparison-census-after-58.json>)
+
+FIRE69-02 同名较早定义每个袖持十股，候补定义每个袖持六股；同窗的四套旧结果每格有 16 个角色的成交、持仓或 NAV 等表不同，分别保留。FIRE69-03 较早定义与本次候补定义的四套同窗结果在每格 26 角色的全部账表摘要一致，唯一的定义变化是政策说明引用。较早定义已用其原政策文件重新形成信号及全部对照，并按四个原比较分别准入。另有四个 FIRE69-02/03 标准旧合同引用遗失的 Source50 生成链原件，独立重建同窗时保留该来源限制。[同名定义与账户逐表摘要核对](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/FIRE69-labelled-alternative-contract-comparison.json>) · [FIRE69-03 较早定义重建](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/source-FIRE69-03-original/FIRE69-03/source-proof.json>)
