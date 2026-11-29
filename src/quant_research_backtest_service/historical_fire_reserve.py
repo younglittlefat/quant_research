@@ -32,6 +32,10 @@ R8_EXCHANGE_PREDECESSORS = {
     'cash_start_2025': 'campaign:2b80ac2511a004b801ef64b9cfd5073008c8eab1cbfe6cf6afcfcdfe49d2d423:FIRE-R8-01',
     'continuous': 'campaign:341fad0fca85e1a0b856432a7b977697b876b19a27fc63e205aa8cba864cb1db:FIRE-R8-01',
 }
+FIRE43_FLOOR_COMPARISONS = {
+    'cash_start_2025': 'campaign:a0ffe95e33b05b0cf54a551fdc5680d53d046c7194b07338df99511fcc73da92:FIRE43-01',
+    'continuous': 'campaign:7e28193a04f92d1d07e73151f7994e64dfaea9dac189514ddaa52436610fb269:FIRE43-01',
+}
 
 
 def is_source_plan(plan):
@@ -57,9 +61,8 @@ def original_audit_view(execution, name, original, manifest):
               and association['changed_runtime_file'] == 'continuity/campaign_delivery.py'
               and association['new_economic_account'] is False)
     changes = association.get('changed_computation_files', {})
-    fire43_floor = (execution['comparison_id'] ==
-                    'campaign:a0ffe95e33b05b0cf54a551fdc5680d53d046c7194b07338df99511fcc73da92:FIRE43-01'
-                    and execution['cohort'] == 'cash_start_2025' and (name == 'candidate' or name.startswith('base:'))
+    fire43_floor = (execution['comparison_id'] == FIRE43_FLOOR_COMPARISONS.get(execution['cohort'])
+                    and (name.startswith('base:') or (execution['cohort'] == 'cash_start_2025' and name == 'candidate'))
                     and set(association) == {'changed_computation_files', 'implementation_status',
                                              'new_economic_account', 'old_technical_account_id', 'replay', 'task'}
                     and association['task'] == 'C112' and association['new_economic_account'] is False

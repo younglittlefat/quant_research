@@ -6,6 +6,8 @@
 
 本机服务实例为 `fire-reserves`。当前安装归档包含 128 个标准格及 6 个换股情景。正式取数仍从中央原任务各格的当前 `result_ref` 进入，签名服务通过运行 ID 核验证据。[安装归档及摘要](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/release-evidence/fire-reserves-05.freeze.log>) · [形成材料归档](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/reconstructed-source-archive.json>)
 
+首批七项已完成 56 个标准格，40 个原合同比较已切换。逐件核对后删除旧散件 2,320 个，共 90,568,948 字节。[中央交付和删除汇总](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/fire-reserve-rollup-after-58.json>)
+
 ## FIRE49-02 经常利润下限的营业利润率
 
 形成时对正收入公司，将营业利润及扣非归母利润取较低值再除以营业收入。对行业及规模、流动性、Beta、波动暴露做残差排序，股票袖权重 75%。直接父策略使用营业利润率，同池必要对照保留近邻配置，反向诊断反转排序。营业利润与扣非归母利润跨税前、税后和损益归属口径，差异包含名次选择、税率及少数股东权益差异。[原复盘](../research-0d4f356739444377a9715bd929d3f4c9/candidates/FIRE49-02/review.md) · [来源证明](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/source-a1-calendar-corrected/FIRE49-02/source-proof.json>)
@@ -105,3 +107,5 @@
 候选连续期累计 39.26%，同池 38.68%，父策略 42.60%，I9A3 86.09%。候选最大回撤 -20.19%，强于同池累计收益的 0.59 个百分点伴随多 3.76 个百分点回撤。双费和延后两会话累计收益为 35.29%、32.96%。候选在 2022、2023、2025、2026 四年领先同池，另外三年落后。候选 511010.SH、601126.SH 贡献 7.42 万和 6.07 万元，连续普通费用 33,912.32 元。
 
 连续提款中四组均实付 286,109.71 元。净股息覆盖率依次为 27.42%、27.57%、26.20%、55.03%，前三组均各发生两笔强卖，I9A3 无强卖。资产加已提现金为 129.26、130.11、133.28、163.28 万元。候选在连续普通账的微弱近邻优势未保持到家庭账户，原候选无替代资格。[八格签名及全账户复盘](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/review-FIRE58-01/FIRE58-01-result.json>)
+
+三个已切换原合同的 696 个独占旧件共 29,065,272 字节已删除，恢复对象和观察台签名 NAV 回读均通过。[删除回执](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/retirement-FIRE58-01-preflight.applied.json>)
