@@ -90,6 +90,8 @@ $env:QR_BACKTEST_RELEASE_NAME = 'aer-reconstruction-03'
 
 ### T43 原合同与开盘修订
 
+本机 T43 使用 `t43-salvage-01`，端口 18769，单独队列表前缀 `qr_bt_eng_t43_salvage_`。`start.ps1 -Release $release -AtLogon` 注册 `QuantResearch-BacktestEngineering-t43-salvage-serve` 和 `QuantResearch-BacktestEngineering-t43-salvage-worker` 两个无窗口计划任务。释放版本下的 `serve-logs/`、`worker-logs/` 记录运行日志。默认服务继续使用原版本指针。
+
 操作员用已有 `census-08` 原合同的八个周期登记 T43。`$scanProof` 指向从原部署行情和代码重新生成的 Base 扫描证明。扫描只缓存与账户无关的输入，每个账户仍用自己的实际现金、持仓和成本逐日运行部署策略。
 
 ```powershell
@@ -100,7 +102,7 @@ $env:QR_BACKTEST_RELEASE_NAME = 't43-salvage-01'
 & ./ops/backtest_service/client.ps1 plans --item T43-CROSSASSET
 ```
 
-原合同试验沿用原比较 ID。`t43:opening:<cohort>` 独立记录开盘修订；它使用留存的首笔成交价代理、开盘状态和方向价格带，首笔成交可得时点及盘口成交量仍待证明。原合同签发要求回放后逐表 exact 和原配对指标一致。操作员替换仅适用于原合同的已核验回执。
+原合同试验沿用原比较 ID。`t43:opening:<cohort>` 独立记录开盘修订。它使用留存的首笔成交价代理、开盘状态和方向价格带，首笔成交可得时点及盘口成交量仍待证明。每格重算候选、真实 Base、现金和去趋势对照的 12 个账户，覆盖原三类情景。原合同签发要求回放后逐表 exact 和原配对指标一致。操作员替换仅适用于原合同的已核验回执。
 
 ### 历史替换命令
 
