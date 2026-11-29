@@ -105,7 +105,8 @@ class PlanRegistry:
             require(isinstance(principals, list) and principals and all(token(x) for x in principals)
                     and len(set(principals)) == len(principals), 'invalid_plan_principals')
             require(isinstance(plan['execution'], dict) and plan['runner'] in ('historical', 'listed_cash', 'listed_cash_native',
-                                                                              'aer_reconstruction', 't43_reconstruction')
+                                                                              'aer_reconstruction', 't43_reconstruction',
+                                                                              'fire53_reconstruction')
                     and plan['disclosure'] in ('owner', 'restricted'), 'invalid_plan_policy')
             account_matrix(plan['accounts'], bare=True)
             key = (plan['trial_id'], plan['definition_sha256'])

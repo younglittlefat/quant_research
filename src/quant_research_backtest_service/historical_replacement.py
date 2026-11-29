@@ -25,11 +25,14 @@ def historical_store_prefix(plan):
     execution = plan['execution']
     if plan['runner'] == 'historical':
         if 'independent_signal_source_ref' in execution:
+            from .historical_fire53 import is_source_plan as is_fire53
             from .historical_fire68 import is_source_plan
             from .historical_fsta08 import is_source_plan as is_fsta08
 
             if is_fsta08(plan):
                 return 'qr_bt_eng_fsta_salvage_'
+            if is_fire53(plan):
+                return 'qr_bt_eng_fire53_salvage_'
 
             return 'qr_bt_eng_fire_salvage_' if is_source_plan(plan) else None
         return 'qr_bt_eng_'

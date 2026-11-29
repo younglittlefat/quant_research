@@ -121,9 +121,9 @@ class FeatureContext(Context):
         return self.source[name]
 
 
-def frozen_code(archive, protocol):
+def frozen_code(archive, protocol, *, study_plan=STUDY_PLAN, expected_modules=8):
     files = read_json(archive.resolve(ARCHIVE))['files']
-    prefix = 'mirrors/' + STUDY_PLAN + '/'
+    prefix = 'mirrors/' + study_plan + '/'
     nodes = {}
     for name, ref in files.items():
         if name.startswith(prefix + 'tools/') and name.endswith('.py'):
@@ -131,9 +131,9 @@ def frozen_code(archive, protocol):
             path = archive.stage(ref['sha256'], Path('code') / key)
             nodes[key] = {'logical_path': key, 'sha256': ref['sha256'],
                           'source_ref': {'path': str(path), 'sha256': ref['sha256']}}
-    require(len(nodes) == 8, 'FIRE68 frozen source closure differs')
-    record = read_json(archive.resolve(protocol['original_catalog_ref']['sha256']))[STUDY_PLAN]
-    require(record['original_ref']['sha256'] == STUDY_PLAN, 'FIRE68 original study plan differs')
+    require(len(nodes) == expected_modules, 'FIRE frozen source closure differs')
+    record = read_json(archive.resolve(protocol['original_catalog_ref']['sha256']))[study_plan]
+    require(record['original_ref']['sha256'] == study_plan, 'FIRE original study plan differs')
     refs = {path['name']: path for path in record['lane_sources']}
     lane_sources = []
     for name in ('lanes/stocks.py', 'lanes/fire_complements.py'):

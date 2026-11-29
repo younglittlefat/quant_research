@@ -189,6 +189,13 @@ def main():
     aer.add_argument("--formation-run", required=True, type=Path)
     aer.add_argument("--formation-sha256", required=True)
     aer.add_argument("--task-id", required=True)
+    fire53 = subs.add_parser("fire53-reconstruction", help="Admit the three exact and five first FIRE53 cash starts")
+    fire53.add_argument("--source-proof", type=Path, required=True)
+    fire53.add_argument("--source-proof-sha256", required=True)
+    fire53.add_argument("--original-descriptors", type=Path, nargs=3, required=True)
+    fire53.add_argument("--original-descriptor-sha256", nargs=3, required=True)
+    fire53.add_argument("--new-descriptors", type=Path, required=True)
+    fire53.add_argument("--new-descriptors-sha256", required=True)
     for label in ("t43", "trend58"):
         trend = subs.add_parser(label + "-reconstruction",
                                 help=f"Bind the original eight {label.upper()} comparisons to fresh Base scans")
@@ -334,6 +341,63 @@ def main():
             results.append(register(dict(trial_id=f"{args.task_id}:{item}:{cohort}", task_id=args.task_id,
                                          lane="adaptive_etf_rotation", definition_sha256=ident,
                                          plan_revision=canonical_hash(execution)), execution, matrix, "aer_reconstruction"))
+    elif args.action == "fire53-reconstruction":
+        from quant_research_backtest_service.historical_fire53 import (
+            DEFINITION, ITEM, LANE, NEW_COHORTS, ORIGINAL_TASK, ORIGINAL_TRIALS, TASK, load_new,
+        )
+        from quant_research_backtest_service.historical_replay import _Accounts, logical_account
+        from quant_research_backtest_service.historical_replay_catalog import historical_catalog_scope
+
+        if settings["store_prefix"] != "qr_bt_eng_fire53_salvage_":
+            raise ValueError("FIRE53 historical cash starts require the approved engineering queue")
+        source_raw = args.source_proof.read_bytes()
+        new_raw = args.new_descriptors.read_bytes()
+        if (sha256(source_raw).hexdigest() != args.source_proof_sha256
+                or sha256(new_raw).hexdigest() != args.new_descriptors_sha256):
+            raise ValueError("FIRE53 frozen source or first-cohort evidence changed")
+        source_archive = archive_bytes(source_raw)
+        source = {**source_archive, "path": str(store.resolve(source_archive["sha256"]))}
+        original_bytes = [path.read_bytes() for path in args.original_descriptors]
+        if [sha256(raw).hexdigest() for raw in original_bytes] != args.original_descriptor_sha256:
+            raise ValueError("FIRE53 original execution descriptors changed")
+        rows = [parse_json(raw) for raw in original_bytes]
+        new = parse_json(new_raw)
+        plans = {row["cohort"]: row for row in rows}
+        if set(plans) != set(ORIGINAL_TRIALS) or set(new) != NEW_COHORTS:
+            raise ValueError("FIRE53 requires exactly seven annual cohorts and the continuous account")
+        originals = {}
+        for cohort, row in plans.items():
+            execution = {**row["execution"], "independent_signal_source_ref": source}
+            trial = ORIGINAL_TRIALS[cohort]
+            if (row["state"] != "descriptor_ready" or row.get("preflight_missing") or not all(
+                    row[key] == value for key, value in {"run_id": ORIGINAL_TASK, "comparison_id": trial,
+                        "lane": LANE, "candidate_id": DEFINITION, "item_id": ITEM, "initial_cash": 1e6}.items())):
+                raise ValueError("FIRE53 original comparison differs from its descriptor")
+            with historical_catalog_scope(execution):
+                contract = _Accounts(execution)
+                matrix = [{"role": role, "scenario": scenario, "cohort": cohort}
+                          for role, scenario in (logical_account(name, contract.plan) for name in contract.gold)]
+                if len(matrix) != 21 or contract.formation_scope() != ("reconstructed_formation", "independent_fire53_and_i9a3_sources"):
+                    raise ValueError("FIRE53 original account or regenerated formation scope differs")
+            historical_process_environment(row, execution)
+            originals[cohort] = (dict(trial_id=trial, task_id=ORIGINAL_TASK, lane=LANE, definition_sha256=DEFINITION,
+                                      plan_revision=execution["plan_ref"]["sha256"]), execution, matrix)
+        proposed = []
+        for cohort, execution in new.items():
+            if (execution["source_proof_ref"]["sha256"] != source["sha256"] or execution["cohort"] != cohort
+                    or execution["original_execution"] != plans["continuous"]["execution"]):
+                raise ValueError("FIRE53 first account does not bind the original carrier and regenerated source")
+            execution = {**execution, "source_proof_ref": source}
+            with historical_catalog_scope(execution["original_execution"]):
+                load_new(execution)
+            mandate = parse_json(Path(execution["mandate_ref"]["path"]).read_bytes())
+            process = mandate["alternatives"][0]["version"]["environment"]["process"]
+            execution["process_environment"] = {"PYTHONHASHSEED": process["python_hash_seed"], **process["numeric_threads"]}
+            matrix = [{**entry, "cohort": cohort} for entry in originals["continuous"][2]]
+            proposed.append((dict(trial_id=f"{TASK}:{ITEM}:{cohort}", task_id=TASK, lane=LANE,
+                                  definition_sha256=DEFINITION, plan_revision=canonical_hash(execution)), execution, matrix))
+        results.extend(register(ident, execution, matrix, "historical") for ident, execution, matrix in originals.values())
+        results.extend(register(ident, execution, matrix, "fire53_reconstruction") for ident, execution, matrix in proposed)
     elif args.action in ("t43-reconstruction", "trend58-reconstruction"):
         from quant_research_backtest_service.aer_reconstruction import pinned
         from quant_research_backtest_service.t43_reconstruction import (

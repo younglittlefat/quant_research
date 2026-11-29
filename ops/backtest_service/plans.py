@@ -20,7 +20,7 @@ def main():
         item = plan["trial_id"]
         if plan["runner"] == "historical":
             item = item.rsplit(":", 1)[-1]
-        elif plan["runner"] in ("aer_reconstruction", "t43_reconstruction"):
+        elif plan["runner"] in ("aer_reconstruction", "t43_reconstruction", "fire53_reconstruction"):
             item = plan["execution"]["item"]
         cohorts = sorted({account["cohort"] for account in plan["accounts"]})
         if ((args.lane and plan["lane"] != args.lane) or (args.item and args.item != item)

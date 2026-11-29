@@ -55,6 +55,9 @@ def slot_role(name, jobs):
 class RebuiltFormations:
     """Bind every admitted logical account to its regenerated source and old input identity."""
 
+    evidence_key = 'independent_fire68_signal_source'
+    formation_source = 'independent_fire68_and_i9a3_sources'
+
     def __init__(self, execution, plan, gold, workspace):
         self.workspace = workspace
         self.ref = execution['independent_signal_source_ref']

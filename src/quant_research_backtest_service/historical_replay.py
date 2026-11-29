@@ -226,7 +226,7 @@ class _Accounts:
         self.output = output
         self.original_frame = _frozen_frame if original_tables is None else original_tables.frame
         self.legacy = None
-        self.fire68 = None
+        self.fire = None
         self.fsta08 = None
         self.legacy_packet = execution['schema'] == LEGACY_SCHEMA
         self.engines = {ref['identity']['engine'] for ref in self.accounts.values()}
@@ -246,12 +246,16 @@ class _Accounts:
 
                 self.fsta08 = RebuiltSectorFormations(execution, self.plan, self.gold, self.role_inputs, self.workspace)
             else:
-                from .historical_fire68 import RebuiltFormations
-
                 require(self.fire_packet or (self.legacy_packet and self.engines == {'PeriodFIRE'}),
-                        'Independent FIRE68 formations require the original FIRE account carrier')
-                self.fire68 = RebuiltFormations(execution, self.plan, self.gold, self.workspace)
-        self.formation_proof = self.fire68 or self.fsta08
+                        'Independent FIRE formations require the original FIRE account carrier')
+                from .historical_fire53 import ITEM as FIRE53_ITEM
+
+                if execution['comparison_id'].endswith(':' + FIRE53_ITEM):
+                    from .historical_fire53 import RebuiltFormations
+                else:
+                    from .historical_fire68 import RebuiltFormations
+                self.fire = RebuiltFormations(execution, self.plan, self.gold, self.workspace)
+        self.formation_proof = self.fire or self.fsta08
         if self.plan.get('execution_recovery_ref'):
             from .historical_fsta_recovery import CHILD_COMPARISON, OriginalFSTARecovery
 
@@ -280,8 +284,8 @@ class _Accounts:
     def formation_scope(self):
         if self.fsta08 is not None:
             return 'reconstructed_formation', 'independent_fsta08_and_membership_base'
-        if self.fire68 is not None:
-            return 'reconstructed_formation', 'independent_fire68_and_i9a3_sources'
+        if self.fire is not None:
+            return 'reconstructed_formation', self.fire.formation_source
         if self.fire_packet or self.aer_packet:
             return 'frozen_formation', 'original_account_formation_tables'
         if self.legacy_packet and self.engines and self.engines <= {
@@ -323,16 +327,16 @@ class _Accounts:
             if self.fsta08 is not None:
                 targets, rebuilt = self.fsta08.for_account(name)
                 details = {**details, **rebuilt}
-            if self.fire68 is not None:
-                targets, rebuilt = self.fire68.for_account(name)
-                require(details.get('mode') == rebuilt['mode'], 'FIRE68 legacy execution policy differs', role=name)
+            if self.fire is not None:
+                targets, rebuilt = self.fire.for_account(name)
+                require(details.get('mode') == rebuilt['mode'], 'FIRE legacy execution policy differs', role=name)
                 details = {**details, **rebuilt}
         elif self.fire_packet:
             if self.fire_account is None:
                 self.fire_account = _fire_account(self.providers['candidate'], self.request, self.workspace)
             adapter = self.fire_account
-            if self.fire68 is not None:
-                targets, details = self.fire68.for_account(name)
+            if self.fire is not None:
+                targets, details = self.fire.for_account(name)
             else:
                 folder, manifest = _manifest(self.source_root, original, self.workspace)
                 targets = self.original_frame(folder, manifest, 'frozen_targets', self.workspace)
@@ -407,8 +411,8 @@ class _Accounts:
         files.update(getattr(adapter, 'historical_replay_sources', {}))
         if self.fsta08 is not None:
             files['independent_fsta08_signal_source'] = self.fsta08.ref['sha256']
-        if self.fire68 is not None:
-            files['independent_fire68_signal_source'] = self.fire68.ref['sha256']
+        if self.fire is not None:
+            files[self.fire.evidence_key] = self.fire.ref['sha256']
         if not (self.fire_packet or self.aer_packet):
             files['provider'] = canonical_hash(provider)
         identity = {**matched, 'computation_files': files}

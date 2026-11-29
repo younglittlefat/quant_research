@@ -74,6 +74,7 @@ def _listed_cash_runner(archive, build, *, native=False):
 RUNNERS = {'historical': _historical_runner, 'listed_cash': _listed_cash_runner,
            'aer_reconstruction': lambda archive, build: _historical_runner(archive, build, family='aer'),
            't43_reconstruction': lambda archive, build: _historical_runner(archive, build, family='t43'),
+           'fire53_reconstruction': lambda archive, build: _historical_runner(archive, build, family='fire53'),
            'listed_cash_native': lambda archive, build: _listed_cash_runner(archive, build, native=True)}
 
 

@@ -450,10 +450,15 @@ def paid_yield(frame, actions, *, start, end):
     Event order and scalar sums retain the original arithmetic. The three-year
     validity check is required even though these recipes use only one-year cash.
     """
-    output = pd.Series(np.nan, index=frame.index)
     days = pd.DatetimeIndex(sorted(frame.formation_date.unique()))
     days = days[(days >= start) & (days <= end)][::12]
-    for day in days:
+    return paid_yield_at_dates(frame, actions, dates=days)
+
+
+def paid_yield_at_dates(frame, actions, *, dates):
+    """Calculate settled yield using the caller's frozen formation dates."""
+    output = pd.Series(np.nan, index=frame.index)
+    for day in dates:
         group = frame[frame.formation_date.eq(day)]
         amounts = _paid_cash_on_day(actions, group.ts_code, day, share_clock='share_available_date')
         cash = group.ts_code.map(amounts).to_numpy()
