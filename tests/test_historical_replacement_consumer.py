@@ -224,6 +224,24 @@ def test_batch_inspection_and_report_follow_current_delivery(replacement, monkey
     assert books['candidate']['daily_equity'].daily_return.tolist() == [0., .04]
 
 
+def test_current_consumers_find_the_signatures_review_among_completed_deliveries(replacement):
+    active, _, _ = replacement.adopt()
+    spec = replacement.spec
+    original, = active['deliveries']
+    decoy = {**original, 'economic_review_ref': {'sha256': 'f' * 64}}
+    active['deliveries'] = [{**decoy, 'item_id': 'first'}, original, {**decoy, 'item_id': 'last'}]
+    assert reporting.current_comparison(active, spec, replacement.store, cohort=COHORT)[0]['service_run_id'] == RUN
+    reader = ObservatoryData(store=replacement.store)
+    row, = replacement.snapshot(active)['comparisons']
+    assert reader._result_projection(row)['service_result']['run_id'] == RUN
+    original['status'] = 'blocked'
+    with pytest.raises(ValueError, match='active_historical_replacement_run_or_review_differs'):
+        reporting.current_comparison(active, spec, replacement.store, cohort=COHORT)
+    row, = replacement.snapshot(active)['comparisons']
+    with pytest.raises(ValueError, match='active_historical_replacement_run_or_review_differs'):
+        reader._result_projection(row)
+
+
 def test_dashboard_does_not_share_a_verified_result_across_task_or_period_scope(replacement):
     active, _, _ = replacement.adopt()
     row, = replacement.snapshot(active)['comparisons']

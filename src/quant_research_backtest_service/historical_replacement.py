@@ -69,16 +69,17 @@ def _archived_json(store, ref):
 
 
 def read_active_replacement(pointer, *, result_ref, comparison_id, lane, task_id, original_plan_ref,
-                            original_review_ref, store, release_root=None):
+                            original_review_ref=None, original_review_refs=(), store, release_root=None):
     require(isinstance(pointer, dict) and bool(result_ref) and pointer.get('result_ref') == result_ref,
             'active_historical_replacement_differs_from_delivery')
     result = _archived_json(store, result_ref)
     current = read_replacement(result, comparison_id=comparison_id, lane=lane, task_id=task_id,
                                original_plan_ref=original_plan_ref, store=store, release_root=release_root)
     manifest = current['manifest']
+    bound_review = manifest['evaluation']['original_review_sha256']
     require(pointer.get('service_run_id') == manifest['run_id']
             and pointer.get('original_result_ref') == current['original_result_ref']
-            and manifest['evaluation']['original_review_sha256'] == (original_review_ref or {}).get('sha256'),
+            and any(ref and ref.get('sha256') == bound_review for ref in (original_review_ref, *original_review_refs)),
             'active_historical_replacement_run_or_review_differs')
     return result, current
 

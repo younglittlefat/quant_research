@@ -166,10 +166,11 @@ def current_comparison(body, spec, store, *, cohort):
     require(delivery and isinstance(pointer, dict)
             and all(row.get('result_ref') == pointer.get('result_ref') for row in delivery),
             'active service result differs from completed deliveries')
-    review = next((row['economic_review_ref'] for row in delivery if row.get('economic_review_ref')), None)
     result, current = read_active_replacement(
         pointer, result_ref=delivery[0]['result_ref'], comparison_id=comparison_id, lane=body['lane'],
-        task_id=body['run_id'], original_plan_ref=spec['plan_ref'], original_review_ref=review, store=store)
+        task_id=body['run_id'], original_plan_ref=spec['plan_ref'],
+        original_review_refs=[row['economic_review_ref'] for row in delivery if row.get('economic_review_ref')],
+        store=store)
     layer = result['service_supersession']
     span = {**spec['window'], 'initial_cash': spec['initial_cash'], 'sessions': len(spec['sessions'])}
     require(layer['original_comparison_sha256'] == canonical_hash(spec) and current['cohort'] == cohort

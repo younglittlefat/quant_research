@@ -298,7 +298,7 @@ class ObservatoryData:
         cache_key = (sha, row.get('lane'), row.get('run_id'), row.get('candidate_id'), row.get('candidate_role'),
                      row.get('comparison_id'), row.get('cohort'), row.get('start'), row.get('end'), row.get('initial_cash'),
                      (row.get('plan_ref') or {}).get('sha256'), (row.get('economic_review_ref') or {}).get('sha256'),
-                     digest(row.get('current_service_result')))
+                     digest(row.get('current_service_result')), digest(row.get('current_service_review_refs')))
         if cache_key in self._result_cache: return self._result_cache[cache_key]
         current = None
         if 'current_service_result' in row:
@@ -307,7 +307,8 @@ class ObservatoryData:
             result, current = read_active_replacement(
                 row['current_service_result'], result_ref=ref, comparison_id=row['comparison_id'],
                 lane=row['lane'], task_id=row['run_id'], original_plan_ref=row['plan_ref'],
-                original_review_ref=row.get('economic_review_ref'), store=self.store,
+                original_review_refs=row.get('current_service_review_refs', (row.get('economic_review_ref'),)),
+                store=self.store,
                 release_root=self.replacement_release_root)
             if row['cohort'] != current['cohort'] and not row['cohort'].startswith('custom_'):
                 raise ValueError('signed replacement cohort differs from the registered period')
@@ -589,6 +590,8 @@ def project_index(tasks, comparisons, deliveries, members, activity=(), legacy=(
             row['current_service_result'] = (pointer if isinstance(pointer, dict)
                 and all(d.get('result_ref') == pointer.get('result_ref') for d in ds if d.get('status') == 'completed')
                 else None)
+            row['current_service_review_refs'] = [d['economic_review_ref'] for d in ds
+                                                  if d.get('status') == 'completed' and d.get('economic_review_ref')]
         normalized.append(row)
         key = (lane, cid)
         item = strategies.setdefault(key, {'id': cid, 'candidate_id': cid, 'lane': lane,

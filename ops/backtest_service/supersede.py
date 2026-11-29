@@ -468,6 +468,27 @@ def rollback_proposal(current, target, target_revision=None):
     return restored
 
 
+def restore_rollback_projections(store, current, target, *, apply):
+    """Restore a previously rotated named projection from its verified CAS copy."""
+    slots = current[FIELD]
+    comparisons = {spec['comparison_id']: spec for spec in target['comparisons']}
+    for cid, previous in target.get(FIELD, {}).items():
+        if previous == slots[cid]:
+            continue
+        ref = previous['result_ref']
+        path = target_for(store, target['run_id'], cid, previous['service_run_id'])
+        check(path == Path(ref['path']), 'Unexpected named rollback projection path')
+        verified, _ = read_active_replacement(
+            previous, result_ref=ref, comparison_id=cid, lane=target['lane'], task_id=target['run_id'],
+            original_plan_ref=comparisons[cid]['plan_ref'], store=store,
+            original_review_refs=[row['economic_review_ref'] for row in completed_rows(target, cid)
+                                  if row.get('economic_review_ref')])
+        raw = canonical_bytes(verified)
+        check(not path.exists() or path.read_bytes() == raw, 'Conflicting immutable rollback projection')
+        if apply:
+            immutable_result(path, raw)
+
+
 def input_receipts(args):
     files = list(args.receipt)
     for root in args.batch:
@@ -566,6 +587,8 @@ def main():
         proposal = project_head(current, revision, updates, rotate=rotate)
     wanted = canonical_hash(proposal)
     check(args.expected_proposal is None or args.expected_proposal == wanted, 'Supersession proposal changed')
+    if args.rollback_to:
+        restore_rollback_projections(store, current, proposal, apply=args.apply)
     observed = stage_and_commit(store, key, current, revision, proposal, pending) if args.apply else revision
     slots = proposal.get(FIELD, {})
     previous_slots = current.get(FIELD, {})

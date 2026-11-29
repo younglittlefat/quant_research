@@ -280,6 +280,13 @@ def test_rotation_keeps_original_contract_and_outgoing_signed_revision(historica
     assert rotated['comparisons'] == h.body['comparisons']
     assert supersede.project_head(rotated, canonical_hash(rotated), [update], rotate={h.cid}) == rotated
     assert supersede.rollback_proposal(rotated, first, first_revision) == first
+    prior_path, prior_ref, *_ = pending
+    prior_bytes = prior_path.read_bytes()
+    prior_path.unlink()
+    supersede.restore_rollback_projections(h.store, rotated, first, apply=False)
+    assert not prior_path.exists()
+    supersede.restore_rollback_projections(h.store, rotated, first, apply=True)
+    assert prior_path.read_bytes() == prior_bytes == h.store.resolve(prior_ref['sha256']).read_bytes()
     with pytest.raises(ValueError, match='would change another successor'):
         supersede.rollback_proposal(rotated, first, 'different revision')
     missing_ref = deepcopy(first)
