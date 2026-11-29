@@ -40,3 +40,5 @@ $env:QR_BACKTEST_INSTANCE = 'salvage'
 $env:QR_BACKTEST_INSTANCE = 't43-salvage'
 ./ops/backtest_service/client.ps1 plans --lane trend_following
 ```
+
+验收后已确认对照队列为空，并停用临时 `trend-perf` 的接口和 worker。A/B 回执、公开验签读回和两版安装仍可从上方归档索引追溯。后续研究使用上列两个常驻实例。
