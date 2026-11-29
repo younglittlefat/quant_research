@@ -16,7 +16,7 @@ from unittest.mock import patch
 import pandas as pd
 
 from quant_research.adapters.storage import Snapshot, file_hash, read_json, write_json
-from quant_research.continuity.contracts import require
+from quant_research.continuity.contracts import environment_identity, require
 from quant_research.lanes import stocks
 from quant_research.lanes.adapters import Context
 from quant_research.runner import frame_identity
@@ -414,6 +414,7 @@ def main():
         finance['minimum_source_boundary'] = 'archived FIRE59 annual feature frame with raw cashflow sample reconciliation'
         result = {'schema': 'fire68_source_reconstruction_v1', 'item': ITEM, 'definition_sha256': DEFINITION,
                   'started_at': started, 'source_archive_sha256': ARCHIVE, 'source_protocol_sha256': PROTOCOL,
+                  'environment': environment_identity(), 'python': sys.executable,
                   'inputs': {'base_raw_ref': base_ref,
                              'cashflow_case_pages_sha256': ORIGINAL_CASHFLOW_PAGES,
                              'admitted_feature_frame_sha256': EXTENDED_FEATURES,
@@ -422,6 +423,7 @@ def main():
                   'finance_case': finance, 'base_strategy_id': BASE_ID,
                   'base_fresh_rows_exact': len(streams['base'][0]),
                   'limitations': ['current_vendor_revisions_first_publication_unverified',
+                                  'then_available_earlier_revisions_may_be_missing',
                                   'historically_exposed_window', 'feature_vintage_frozen'],
                   'funded_accounts': 0, 'formation_seconds': candidate_elapsed,
                   'base_generation_and_full_exact_seconds': source_elapsed - candidate_elapsed,
