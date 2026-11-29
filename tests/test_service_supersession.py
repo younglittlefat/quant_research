@@ -325,6 +325,40 @@ def test_trend58_replacement_requires_exact_original_plan_and_isolated_namespace
         assert not supersede.is_exact_historical_plan({**plan, **replacement})
 
 
+def test_fire68_signed_result_binds_source_proof_and_dedicated_queue(historical):
+    from quant_research_backtest_service.historical_fire68 import COHORT_TASKS, DEFINITION, ITEM, LANE
+
+    h = historical
+    cid = 'campaign:' + 'b' * 64 + ':' + ITEM
+    task = COHORT_TASKS['cash_start_2020']
+    proof = h.service.add({'reconstructed_formations': True}, 'independent-signal-proof.json')
+    h.plan.update(trial_id=cid, task_id=task, lane=LANE, definition_sha256=DEFINITION)
+    h.plan['execution'].update(comparison_id=cid, run_id=task, independent_signal_source_ref=proof)
+    h.settings['store_prefix'] = 'qr_bt_eng_fire_salvage_'
+    bundle = supersede.read_ref(h.service, h.signed['artifact_ref'])
+    bundle['files']['independent-signal-proof.json'] = {'sha256': proof['sha256'], 'byte_size': proof['bytes']}
+    bundle_ref = h.service.add(bundle, 'fire-bundle.json')
+    h.signed.update(trial_id=cid, task_id=task, lane=LANE, definition_sha256=DEFINITION,
+                    plan_sha256=canonical_hash(h.plan),
+                    artifact_ref={key: bundle_ref[key] for key in ('sha256', 'bytes')})
+    h.signed['evaluation']['independent_signal_source_ref'] = proof
+    identity = {key: h.signed[key] for key in ('trial_id', 'definition_sha256', 'plan_sha256')}
+    wire = sign_manifest(h.signed, h.signer)
+    h.receipt.update(**identity, envelope=wire, artifact=h.signed['artifact_ref'])
+    h.job.update(**identity, attestation=wire)
+    _, manifest, _, _ = supersede.read_signed_result(Path('.'), h.receipt)
+    assert manifest['evaluation']['independent_signal_source_ref'] == proof
+    h.settings['store_prefix'] = 'qr_bt_eng_'
+    with pytest.raises(ValueError, match='outside the trusted historical service'):
+        supersede.read_signed_result(Path('.'), h.receipt)
+    h.settings['store_prefix'] = 'qr_bt_eng_fire_salvage_'
+    h.signed['evaluation']['independent_signal_source_ref'] = {**proof, 'sha256': 'c' * 64}
+    wrong = sign_manifest(h.signed, h.signer)
+    h.receipt['envelope'] = h.job['attestation'] = wrong
+    with pytest.raises(ValueError, match='does not bind the approved independent formation source'):
+        supersede.read_signed_result(Path('.'), h.receipt)
+
+
 def test_losing_publication_keeps_concurrent_head_and_rollback_rejects_other_edits(historical):
     h = historical
     pending, revision, proposal = prepare(h)

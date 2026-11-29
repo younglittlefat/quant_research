@@ -22,9 +22,13 @@ _TREND58_DEFINITION = '1795fd9656c264faa44ba09341bf00661cbbb3c4c377364e3d8a9e253
 
 
 def historical_store_prefix(plan):
-    if plan['runner'] == 'historical':
-        return 'qr_bt_eng_'
     execution = plan['execution']
+    if plan['runner'] == 'historical':
+        if 'independent_signal_source_ref' in execution:
+            from .historical_fire68 import is_source_plan
+
+            return 'qr_bt_eng_fire_salvage_' if is_source_plan(plan) else None
+        return 'qr_bt_eng_'
     if (plan['runner'] != 't43_reconstruction' or plan['lane'] != 'trend_following'
             or execution.get('t43_opening_policy') != 'original'):
         return None
@@ -140,6 +144,11 @@ def read_replacement(result, *, comparison_id, lane, task_id, original_plan_ref,
         resolve_many=resolve_many, plan_sha256=approval['plan_sha256'], build_sha256=settings['build_sha256'],
         audit_version='historical_exact_native_v1')
     declared = manifest['evaluation']
+    proof = execution.get('independent_signal_source_ref')
+    if proof:
+        entry = _resolved_json(resolved, manifest['artifact_ref'])['files']['independent-signal-proof.json']
+        require(entry['sha256'] == proof['sha256'] and entry['byte_size'] == proof['bytes'],
+                'historical_replacement_signal_proof_differs')
     original_review = _archived_json(store, layer['original_economic_review_ref'])
     require(manifest['artifact_ref'] == layer['artifact_ref']
             and result['artifact_ref'] == manifest['artifact_ref']
@@ -149,6 +158,7 @@ def read_replacement(result, *, comparison_id, lane, task_id, original_plan_ref,
             and result['lane'] == lane and result['cohort'] == execution['cohort']
             and result['candidate_id'].removeprefix('legacy:') == plan['definition_sha256']
             and (plan['runner'] != 't43_reconstruction' or declared.get('opening_policy') == 'original')
+            and declared.get('independent_signal_source_ref') == execution.get('independent_signal_source_ref')
             and declared['original_review_sha256'] == layer['original_economic_review_ref']['sha256']
             and original_review['comparison_id'] == comparison_id and original_review['complete'] is True
             and original_review['comparison_sha256'] == layer['original_comparison_sha256']

@@ -155,7 +155,14 @@ def read_signed_result(release, receipt):
     check(receipt['artifact'] == bundle, 'Receipt archive marker differs from the signed archive')
     check(plan['runner'] != 't43_reconstruction' or manifest['evaluation'].get('opening_policy') == 'original',
           'Signed trend reconstruction does not retain the original opening policy')
-    return plan, manifest, parse_json(raw)['files'], paths
+    check(manifest['evaluation'].get('independent_signal_source_ref') == plan['execution'].get('independent_signal_source_ref'),
+          'Signed FIRE68 reconstruction does not bind the approved independent formation source')
+    files = parse_json(raw)['files']
+    if proof := manifest['evaluation'].get('independent_signal_source_ref'):
+        entry = files['independent-signal-proof.json']
+        check(entry['sha256'] == proof['sha256'] and entry['byte_size'] == proof['bytes'],
+              'Signed FIRE68 source proof differs from the archived proof')
+    return plan, manifest, files, paths
 
 
 def account_projection(store, manifest, files, verified_paths, original_plan, original_accounts, cohort):

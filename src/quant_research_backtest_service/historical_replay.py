@@ -226,6 +226,7 @@ class _Accounts:
         self.output = output
         self.original_frame = _frozen_frame if original_tables is None else original_tables.frame
         self.legacy = None
+        self.fire68 = None
         self.legacy_packet = execution['schema'] == LEGACY_SCHEMA
         self.engines = {ref['identity']['engine'] for ref in self.accounts.values()}
         self.fire_account = None
@@ -238,6 +239,12 @@ class _Accounts:
         self.trend_packet = packet_roles and self.plan['lane'] == 'trend_following' and self.engines == {'SignalTrend'}
         self.emn_source = None
         self.fsta_recovery = None
+        if 'independent_signal_source_ref' in execution:
+            from .historical_fire68 import RebuiltFormations
+
+            require(self.fire_packet or (self.legacy_packet and self.engines == {'PeriodFIRE'}),
+                    'Independent FIRE68 formations require the original FIRE account carrier')
+            self.fire68 = RebuiltFormations(execution, self.plan, self.gold, self.workspace)
         if self.plan.get('execution_recovery_ref'):
             from .historical_fsta_recovery import CHILD_COMPARISON, OriginalFSTARecovery
 
@@ -256,6 +263,8 @@ class _Accounts:
         return folder, manifest, {}
 
     def formation_scope(self):
+        if self.fire68 is not None:
+            return 'reconstructed_formation', 'independent_fire68_and_i9a3_sources'
         if self.fire_packet or self.aer_packet:
             return 'frozen_formation', 'original_account_formation_tables'
         if self.legacy_packet and self.engines and self.engines <= {
@@ -294,17 +303,24 @@ class _Accounts:
                     self.legacy = NativeCampaign(self.plan, self.request, provider, self.workspace,
                                                  execution=self.execution)
             adapter, targets, details = self.legacy.prepare(key, reference['engine'])
+            if self.fire68 is not None:
+                targets, rebuilt = self.fire68.for_account(name)
+                require(details.get('mode') == rebuilt['mode'], 'FIRE68 legacy execution policy differs', role=name)
+                details = {**details, **rebuilt}
         elif self.fire_packet:
             if self.fire_account is None:
                 self.fire_account = _fire_account(self.providers['candidate'], self.request, self.workspace)
             adapter = self.fire_account
-            folder, manifest = _manifest(self.source_root, original, self.workspace)
-            targets = self.original_frame(folder, manifest, 'frozen_targets', self.workspace)
-            receipt = self.original_frame(folder, manifest, 'formation_receipt', self.workspace)
-            modes = receipt.economic_policy.unique().tolist()
-            require(len(modes) == 1 and modes[0] in ('formation60', 'deployed_daily_carry'),
-                    'historical FIRE receipt has an unknown execution policy')
-            details = {'mode': modes[0], 'receipt': receipt, 'decisions': pd.DatetimeIndex(receipt.formation_date)}
+            if self.fire68 is not None:
+                targets, details = self.fire68.for_account(name)
+            else:
+                folder, manifest = _manifest(self.source_root, original, self.workspace)
+                targets = self.original_frame(folder, manifest, 'frozen_targets', self.workspace)
+                receipt = self.original_frame(folder, manifest, 'formation_receipt', self.workspace)
+                modes = receipt.economic_policy.unique().tolist()
+                require(len(modes) == 1 and modes[0] in ('formation60', 'deployed_daily_carry'),
+                        'historical FIRE receipt has an unknown execution policy')
+                details = {'mode': modes[0], 'receipt': receipt, 'decisions': pd.DatetimeIndex(receipt.formation_date)}
         elif self.aer_packet:
             folder, manifest = _manifest(self.source_root, original, self.workspace)
             targets = self.original_frame(folder, manifest, 'frozen_targets', self.workspace).set_index('formation_date').rename_axis(None)
@@ -369,6 +385,8 @@ class _Accounts:
         files['account_auditor'] = file_hash(audit_file)
         files.update(getattr(self.legacy, 'computation_files', {}))
         files.update(getattr(adapter, 'historical_replay_sources', {}))
+        if self.fire68 is not None:
+            files['independent_fire68_signal_source'] = self.fire68.ref['sha256']
         if not (self.fire_packet or self.aer_packet):
             files['provider'] = canonical_hash(provider)
         identity = {**matched, 'computation_files': files}
@@ -419,6 +437,8 @@ def _replay_historical(execution, output):
     workload = _Accounts(execution, output)
     require(not output.is_relative_to(workload.source_root) and not workload.source_root.is_relative_to(output),
             'historical attempt overlaps the original account root')
+    if workload.fire68 is not None:
+        (output / 'independent-signal-proof.json').write_bytes(workload.fire68.proof_bytes)
     store = RunStore(output)
     completed, computed, materialized = {}, {}, {}
     cache = VerifiedBooks(execution.get('verified_reuse'), output, workload.source_root)
@@ -536,6 +556,13 @@ def _verify_historical(execution, output, replay_receipt):
     evaluation = {'original_review_sha256': execution['economic_review_ref']['sha256'],
                   'comparisons': metrics, 'cohorts': cohorts,
                   'qualification': historical_qualification(workload.plan, verified_originals)}
+    if workload.fire68 is not None:
+        proof_path = output / 'independent-signal-proof.json'
+        require(proof_path.read_bytes() == workload.fire68.proof_bytes
+                and replay_receipt['new_accounts'] == len(verified)
+                and replay_receipt['reused_verified_accounts'] == 0,
+                'FIRE68 replay does not bind the independent proof and fresh funded accounts')
+        evaluation['independent_signal_source_ref'] = workload.fire68.ref
     write_json(output / 'evaluation.json', evaluation)
     return {'audit_version': 'historical_exact_native_v1', 'accounts': evidence, 'evaluation': evaluation,
             'wall_seconds': perf_counter() - start, 'cpu_seconds': process_time() - cpu}
