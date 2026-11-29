@@ -78,7 +78,10 @@ def _form(source, execution):
     identity = read_json(pinned(memo['scan_identity_ref']))
     require(identity['sha256'] == memo['scan_ref']['sha256']
             and identity['runtime_sha256'] == memo['runtime_ref']['sha256'], 'T43 fresh Base scan binding differs')
-    pinned(memo['scan_ref'])
+    scan_path = pinned(memo['scan_ref'])
+    dates = pd.read_parquet(scan_path, columns=['formation_date']).formation_date.tolist()
+    require(dates == source.protocol['cohorts']['continuous'][:-1] and identity['dates'] == len(dates),
+            'T43 fresh Base scans do not cover the frozen full formation calendar')
     scratch = source._runtime(fresh_scans={'new-scans.parquet': memo['scan_ref'],
                                           'new-scans-identity.json': memo['scan_identity_ref']})
     base, targets, details = source._base(runtime=scratch)
