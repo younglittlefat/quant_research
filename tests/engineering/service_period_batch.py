@@ -32,7 +32,7 @@ def _approved(plan, build):
 
     _require(plan['build_sha256'] == build and plan['disclosure'] == 'owner',
              'selected plan build or result disclosure differs')
-    _require(plan['runner'] in ('historical', 'aer_reconstruction', 't43_reconstruction'),
+    _require(plan['runner'] in ('historical', 'aer_reconstruction', 't43_reconstruction', 'fire53_reconstruction'),
              'standard-period batch requires a historical plan')
     return canonical_hash(plan), plan
 
@@ -321,7 +321,8 @@ def main():
         env.pop('QR_BACKTEST_INSTANCE', None)
         _require(root == (Path(env['LOCALAPPDATA']) / 'QuantResearch/BacktestEngineering/releases' / root.name).resolve(),
                  'research client must bind the registered local installation')
-        output = subprocess.check_output(['pwsh', '-NoProfile', '-File', str(script), *arguments], env=env)
+        output = subprocess.check_output(['pwsh', '-NoProfile', '-File', str(script), *arguments], env=env,
+                                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         return json.loads(output)
 
     def client(action, **kwargs):
