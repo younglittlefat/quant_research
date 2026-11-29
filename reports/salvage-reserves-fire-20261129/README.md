@@ -24,3 +24,43 @@
 候选、同池对照、营业利润率父策略和 I9A3 在连续提款情景均实付 286,109.71 元。净股息覆盖率分别为 27.21%、15.64%、24.72%、55.03%。候选强卖两笔，对照六笔，父策略和 I9A3 均为零。期末资产加累计取出的现金为 105.13、111.28、117.06、163.28 万元。候选净分红现金较同池对照高，家庭财富较低。费用、现金储备与收益差同时保留。[八格完整签名摘要及账户复盘](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/review-FIRE49-02/FIRE49-02-result.json>)
 
 2020 至 2023 为四个首次独立年度，中央诊断 `research-fire-reserves-salvage-20261129` 的 FIRE49-02 交付引用八格原件。2024、2025、2026 及连续格的全部角色通过原账户逐表、逐角色配对指标核对，当前中央原任务 `research-period-fire-20261009` 的四条交付改用新签名结果。每格运行及签名产物可按上表运行 ID 回读。[中央诊断交付](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/review-FIRE49-02/central-delivery.json>) · [四格切换回执](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/adopt-FIRE49-02-apply.json>)
+
+四格切换后通过中央正式结果及观察台账户的默认读取核验。已逐成员确认旧件的生产存储恢复对象和当时引用，仅删除四个原结果 JSON 及其 924 个独占旧账表、清单文件，共 32,724,558 字节。仍由中心引用的四份经济复盘保留。[删除及读回回执](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/FIRE49-02-loose-retirement-applied.json>)
+
+## FIRE43-01 会计篮子的股票风险预算
+
+沿用原会计篮子，每期等比例缩放目标股票权重，使权重与各股 120 日波动率乘积之和不超过 6%。国债袖比例为 17.5% 和 7.5%，余额为现金。必要对照保持同一股票篮子、固定 25% 股票袖，另保留原 75% 股票袖父策略、反向控制及部署 I9A3。[原复盘](../research-92f234c3451648efa72bbf0583fe06df/candidates/FIRE43-01/review.md) · [来源证明](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/source-a1-calendar-corrected/FIRE43-01/source-proof.json>)
+
+| 周期 | 候选累计收益 | 同篮子固定 25% | 75% 股票父策略 | I9A3 | 运行 ID |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 2020 | 0.63% | 0.67% | -3.06% | -0.96% | `382cb372318546f49ef3bca494607bb7` |
+| 2021 | 1.79% | 2.34% | 4.67% | -0.08% | `54ac67fa4aca420291b0cbf8c1c940ec` |
+| 2022 | -2.78% | -6.73% | -20.84% | 4.69% | `9a39ce62b54a47faa5b21a885a25864b` |
+| 2023 | -0.91% | -2.26% | -8.62% | 13.26% | `1cf06015361e4f9ea18afde5fce90688` |
+| 2024 | 5.55% | 7.53% | 14.94% | 27.68% | `49ba6e9befce468dbaac2f1a9368ec2f` |
+| 2025 原 v5 合同 | 4.34% | 9.10% | 27.47% | 18.66% | `6ca96aad86d84d4783ba77b2ca9f19d4` |
+| 2026 | -0.09% | 0.01% | -1.44% | 3.61% | `5444078e6b9346a597af6b3692638a29` |
+| 连续 | 11.79% | 16.80% | 22.13% | 86.09% | `6f0ed1eb33644ca9be3f6bf25cb5d9ff` |
+
+候选连续普通账年化波动率 3.48%，同篮子对照和 I9A3 分别为 6.73% 和 6.96%。三者最大回撤依次为 -5.93%、-13.73% 和 -6.07%，日均现金占比依次为 64.22%、51.91% 和 16.24%。候选两只国债 ETF 合计贡献 5.09 万元，费用为 5,507.86 元。候选仅在 2022 和 2023 年的累计收益领先同篮子对照，候选连续双费及延迟累计收益为 11.21% 和 11.44%。
+
+三者连续提款账均实付 286,109.71 元，无强卖，净股息覆盖率依次为 4.53%、7.14% 和 55.03%。资产加已提现金为 108.74、111.49、163.28 万元。现金比例提高加深与 I9A3 的长期财富差，样本内回撤优势不足以支持替代。2020–2024、2026 及连续格已切换。表中 2025 v5 原登记缺少中央经济复盘绑定，保留原结果，发布的后续换股合同另有固定身份。[八格签名及账户复盘](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/review-FIRE43-01/FIRE43-01-result.json>) · [六个年度切换](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/adopt-FIRE43-01-six-annual-apply.json>) · [连续格切换](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/adopt-FIRE43-01-continuous-apply.json>)
+
+## FIRE44-01 基准银行袖的风险均衡
+
+原候选对部署 I9A3 的银行袖调整配置，保留原同篮子控制、反向对照和真实 I9A3。实际执行保留日度覆盖来源、原角色矩阵和原始两交易会话延迟。源重建用相同日期及原公式补出 2019 年 12 月 30 日，供 2020 年首日的延迟角色领取。[原阶段复盘](../research-8041167d364c420ba638b72fd19bf45e/candidates/FIRE44-01/final-partial-review.md) · [来源证明](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/source-fire44-a3/FIRE44-01/source-proof.json>)
+
+| 周期 | 候选累计收益 | 同篮子对照 | I9A3 和父策略 | 运行 ID |
+| --- | ---: | ---: | ---: | --- |
+| 2020 | -1.09% | -1.19% | -0.96% | `0092068269664888b4ca328af8921e95` |
+| 2021 | -0.17% | -0.45% | -0.08% | `eee9bb2ca629473eafe159dc69787e55` |
+| 2022 | 3.18% | 3.04% | 4.69% | `0998837a775c4adc92e11aa0824f8bd1` |
+| 2023 | 12.39% | 12.66% | 13.26% | `66582683e3de4be287cfb05b39c6d64b` |
+| 2024 | 26.87% | 26.57% | 27.68% | `8da72f33ad4a41ffa2c25c00146f3755` |
+| 2025 | 18.55% | 18.36% | 18.66% | `e1f3b2ec27d648a69d3d9dc5beb79a03` |
+| 2026 | 2.67% | 2.44% | 3.61% | `48610dec5ad947f8bcee5905ae52053c` |
+| 连续 | 78.78% | 77.40% | 86.09% | `71c9ccd42d8448cd88d8d09ed75d462f` |
+
+连续期候选累计较同篮子对照高 1.37 个百分点，较 I9A3 低 7.31 个百分点，七个独立年度均落后于 I9A3。连续普通最大回撤依次为 -6.30%、-6.52% 和 -6.07%，年化波动率依次为 6.96%、7.05% 和 6.96%，交易费为 25,985.24、23,119.76、25,333.79 元。候选的黄金 ETF 和农业银行贡献 26.28 和 11.84 万元，其双费和延迟累计收益为 74.95% 和 79.11%。
+
+三者连续提款账均实付 286,109.71 元，无强卖。净股息覆盖率依次为 52.31%、51.80% 和 55.03%，资产加已提现金为 157.37、156.44、163.28 万元。同篮子的小幅改善不足以支持替代 I9A3。每格 21 个逻辑角色、16 本独立账户，父策略与基准的同账户别名逐角色核对。[八格签名及账户复盘](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/review-FIRE44-01/FIRE44-01-result.json>) · [2020 切换回执](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/adopt-FIRE44-01-02-apply.json>) · [其余七格切换回执](<//FNOS/backtesting_archive/quant_research/tests/salvage-reserves-20261129/fire/adopt-FIRE44-01-03-apply.json>)

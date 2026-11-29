@@ -45,10 +45,22 @@ def funded_observation(tables, sessions, scenario):
     fills = orders.loc[orders.fill_quantity.ne(0)]
     held = positions.loc[positions.position_before.ne(0) | positions.position_after.ne(0)]
     pnl = held.groupby('ts_code').pnl_contribution_cny.sum().sort_values()
+    terminal = held.loc[held.trade_date.eq(dates[-1]) & held.position_after.gt(0) & held.market_value.eq(0)]
+    actions = tables.get('share_exchange_ledger', pd.DataFrame())
+    exchange = []
+    if len(actions):
+        marks = actions.loc[actions.phase.isin(['capture', 'lock', 'release'])]
+        keys = ['event_id', 'phase', 'endpoint', 'record_old_quantity', 'selected_integer_units', 'old_share_adjustment',
+                'new_share_adjustment', 'rights_market_value', 'noncash_transfer_net_cny', 'cash_delta']
+        exchange = [{**row, 'trade_date': str(day.date())} for day, row in
+                    zip(pd.DatetimeIndex(marks.trade_date), marks[keys].to_dict('records'), strict=True)]
     return {**metrics(equity.daily_return), **account_activity(tables), 'tables': len(tables),
             'total_traded_notional_cny': float((fills.fill_quantity.abs() * fills.execution_price).sum()),
             'distinct_held_assets': int(held.ts_code.nunique()), 'worst_session': str(dates[equity.daily_return.argmin()].date()),
             'contribution_top': pnl.tail(5).to_dict(), 'contribution_bottom': pnl.head(5).to_dict(),
+            'terminal_unvalued_positions': terminal.set_index('ts_code').position_after.to_dict(),
+            'exchange_ledger_rows': len(actions),
+            'exchange_boundaries': exchange,
             'year_boundaries_with_position_continuity': breaks}
 
 
@@ -71,8 +83,11 @@ def review_cell(plan, signed, accounts, paths, observation):
         economics[role + '/' + scenario] = {**value, 'account_id': account['computation_id']}
     receipt = {key: observation[key] for key in ('run_id', 'trial_id', 'plan_sha256', 'artifact', 'definition_sha256')}
     gap = execution.get('original_contract_gap_ref')
-    contract = 'independent_same_window' if gap else ('original_exact' if exact else 'first_cash_start')
+    amendment = execution.get('share_exchange_amendment')
+    contract = ('share_exchange_amendment' if amendment else 'independent_same_window' if gap else
+                'original_exact' if exact else 'first_cash_start')
     return proof['item'], cohort, {'contract': contract, 'original_contract_gap_ref': gap,
+                                  'share_exchange_amendment': amendment,
                                   'source_proof_ref': source_ref, 'receipt': receipt, 'environment': signed['environment'],
                                   'window': {'start': str(sessions[0].date()), 'end': str(sessions[-1].date()),
                                              'sessions': len(sessions)},
@@ -96,6 +111,7 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--batch', type=Path, nargs='+', required=True)
     parser.add_argument('--item', nargs='+')
+    parser.add_argument('--trial-id', action='append', help='Select a specific verified trial within supplied batches')
     parser.add_argument('--register', action='store_true')
     args = parser.parse_args()
     production = CentralStore()
@@ -103,13 +119,13 @@ def main():
     small_evidence = {}
     def selected(plan):
         item = plan['execution'].get('item') or plan['trial_id'].rsplit(':', 1)[-1]
-        return args.item is None or item in args.item
+        return (args.item is None or item in args.item) and (args.trial_id is None or plan['trial_id'] in args.trial_id)
 
     for batch in args.batch:
         registry, settings = batch_release(args.release, batch)
         engineering = CentralStore(prefix=settings['store_prefix'], archive_root=settings['archive_root'])
         for plan, signed, accounts, paths, observation, evidence in verified_cells(registry, settings, batch, engineering,
-                                                                                   include=selected):
+                                                                                   include=selected, allow_pending=True):
             item, cohort, row = review_cell(plan, signed, accounts, paths, observation)
             rows = results.setdefault(item, {})
             require(cohort not in rows or rows[cohort] == row, 'More than one signed outcome selected for a FIRE reserve cell')

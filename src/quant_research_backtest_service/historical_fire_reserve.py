@@ -24,6 +24,14 @@ TASK = 'research-fire-reserves-salvage-20261129'
 PREFIX = 'qr_bt_eng_fire_reserves_'
 HISTORICAL_TASKS = {'research-period-fire-20261009', 'research-selected-history-fire-20261112'}
 REQUIRED_SCENARIOS = {(1., 1, False), (2., 1, False), (1., 2, False), (1., 1, True), (2., 1, True)}
+EXCHANGE_DESCRIPTORS = {
+    'floor': 'b0bc916df0c92b565ccc6ded8654154d42677570a28bc897600cf7be0385ce31',
+    'ceil': '1173f99677fd8f7016cd00a5995af093d9fc7a33a68077d7b8803fc0ba7faa01',
+}
+R8_EXCHANGE_PREDECESSORS = {
+    'cash_start_2025': 'campaign:2b80ac2511a004b801ef64b9cfd5073008c8eab1cbfe6cf6afcfcdfe49d2d423:FIRE-R8-01',
+    'continuous': 'campaign:341fad0fca85e1a0b856432a7b977697b876b19a27fc63e205aa8cba864cb1db:FIRE-R8-01',
+}
 
 
 def is_source_plan(plan):
@@ -58,7 +66,15 @@ def original_audit_view(execution, name, original, manifest):
                    or (association['kind'] == 'saved_T1' and execution['cohort'] == 'continuous'
                        and name in ('candidate', 'candidate_cost', 'control', 'control_cost', 'reverse')
                        and association['source_prefix_metadata_change'] is True)))
-    require((fire43 or fire44) and digest(association['old_account_id'])
+    annual = association.get('original_manifest_ref', {})
+    fire44_annual = (execution['comparison_id'].endswith(':FIRE44-01') and execution['cohort'].startswith('cash_start_')
+                     and name.startswith(('base:', 'parent'))
+                     and set(association) == {'old_account_id', 'only_computation_files_changed',
+                                              'original_manifest_ref', 'replay', 'same_economic_trajectory'}
+                     and association['only_computation_files_changed'] is True
+                     and association['same_economic_trajectory'] is True
+                     and digest(annual.get('sha256')) and Path(annual['path']).parent.name == association['old_account_id'])
+    require((fire43 or fire44 or fire44_annual) and digest(association['old_account_id'])
             and association['old_account_id'] != original['account_id'] and association['replay'] is False
             and {key: value for key, value in observed.items() if key != 'technical_association'} == original['audit'],
             'FIRE reserve original economic audit differs from the frozen manifest', role=name)
@@ -155,14 +171,26 @@ def load_new(execution):
             and {row['identity']['engine'] for row in gold.values()} == {'PeriodFIRE'}
             and Path(provider['entrypoint']['path']).name == 'source_carrier_native197_proposed_v3.py',
             'FIRE reserve new cash-start does not use the pinned historical market contract')
+    amendment = execution.get('share_exchange_amendment')
+    if amendment:
+        ref = amendment['descriptor_ref']
+        endpoint = amendment['endpoint']
+        require(proof['item'] == 'FIRE-R8-01' and cohort in R8_EXCHANGE_PREDECESSORS
+                and amendment['comparison_id'] == R8_EXCHANGE_PREDECESSORS[cohort]
+                and ref['sha256'] == EXCHANGE_DESCRIPTORS.get(endpoint)
+                and provider['config']['share_exchange_ref']['sha256'] == EXCHANGE_DESCRIPTORS['floor']
+                and read_json(source_path(ref, workspace))['event']['endpoint'] == endpoint,
+                'FIRE reserve amendment differs from the admitted share exchange endpoints')
+        provider = {**provider, 'config': {**provider['config'], 'share_exchange_ref': ref}}
     supplement = {**market_plan['historical_supplement'], 'definitions': {proof['item']: proof['definition_sha256']}}
     freeze = read_json(source_path(proof['freeze_ref'], workspace))
     directions = freeze.get('roles_directions', freeze.get('roles'))
     require(set(directions) == set(formations.streams) - {'base'}, 'FIRE reserve frozen direction inventory differs')
     plan = {**market_plan, 'experiments': [proof['experiment']], 'historical_supplement': supplement,
             'account_jobs': proof['account_jobs'], 'target_directions': directions}
+    carrier_execution = {**origin, 'share_exchange_amendment': amendment} if amendment else origin
     carrier = NativeCampaign(plan, {**request, 'experiment': proof['experiment'], 'window': window},
-                             provider, workspace, execution=origin)
+                             provider, workspace, execution=carrier_execution)
     return plan, formations, carrier, request['constraints']
 
 
@@ -187,6 +215,10 @@ def prepare_new_roles(plan, formations, carrier, constraints):
                       'original_implementation': recorded['implementation']}
         require(adapter.initial_cash == 1e6 and adapter.evaluation_sessions.equals(formations.sessions)
                 and rebuilt['mode'] == native['mode'], 'FIRE reserve cash-start account window differs', role=role)
+        if amendment := carrier.execution.get('share_exchange_amendment'):
+            require(adapter.share_exchange.endpoint == amendment['endpoint']
+                    and adapter.sources.get('share_exchange') == amendment['descriptor_ref']['sha256'],
+                    'FIRE reserve exchange provider did not bind the requested endpoint', role=role)
         pd.testing.assert_frame_equal(targets, expected, check_exact=True)
         pd.testing.assert_frame_equal(rebuilt['receipt'], native['receipt'], check_exact=True)
         details = {**native, **rebuilt}

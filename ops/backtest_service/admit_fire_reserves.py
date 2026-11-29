@@ -40,11 +40,13 @@ def old_descriptor(row, templates, workspace, root, store):
     return result['execution'], [{key: c[key] for key in ('cohort', 'scenario', 'role')} for c in result['matrix']]
 
 
-def admit_item(path, evidence, original, origin, registered, workspace, store, root, settings, wanted, independent):
+def admit_item(path, evidence, original, origin, registered, workspace, store, root, settings, wanted, independent,
+               share_exchange=None):
     from quant_research.adapters.storage import read_json, write_json
     from quant_research.continuity.contracts import require
     from quant_research.core.experiment import canonical_hash
-    from quant_research_backtest_service.historical_fire_reserve import (FRESH_SCHEMA, LANE, SOURCE_SCHEMA, TASK,
+    from quant_research_backtest_service.historical_fire_reserve import (EXCHANGE_DESCRIPTORS, FRESH_SCHEMA, LANE,
+                                                                         R8_EXCHANGE_PREDECESSORS, SOURCE_SCHEMA, TASK,
                                                                          load_new, prepare_new_roles)
     from quant_research_backtest_service.historical_replay import _Accounts, logical_account
     from quant_research_backtest_service.historical_replay_catalog import historical_catalog_scope
@@ -70,7 +72,7 @@ def admit_item(path, evidence, original, origin, registered, workspace, store, r
         try:
             attempts = []
             exact = False
-            if completed:
+            if completed and not share_exchange:
                 # Prefer already-registered original identities where multiple
                 # completed historic attempts exist. Check every alternate if
                 # the preferred attempt has nonidentical source bindings.
@@ -100,6 +102,15 @@ def admit_item(path, evidence, original, origin, registered, workspace, store, r
                 execution = {'schema': FRESH_SCHEMA, 'item': item, 'definition_sha256': definition,
                              'cohort': cohort, 'window': {'start': start, 'end': end},
                              'source_proof_ref': source, 'account_carrier': fresh_carrier}
+                if share_exchange:
+                    endpoint = read_json(share_exchange)['event']['endpoint']
+                    registered_ref = _ref(share_exchange)
+                    original_id = R8_EXCHANGE_PREDECESSORS.get(cohort)
+                    require(item == 'FIRE-R8-01' and original_id in {c['comparison_id'] for c in completed}
+                            and registered_ref['sha256'] == EXCHANGE_DESCRIPTORS.get(endpoint),
+                            'Share exchange amendment requires the known affected original and a frozen endpoint')
+                    execution['share_exchange_amendment'] = {'endpoint': endpoint, 'descriptor_ref': registered_ref,
+                                                               'comparison_id': original_id}
                 if attempts:
                     gap = evidence / (cohort + '-original-contract-unavailable.json')
                     write_json(gap, {'item': item, 'cohort': cohort, 'original_comparisons': attempts})
@@ -113,6 +124,8 @@ def admit_item(path, evidence, original, origin, registered, workspace, store, r
                           for name in names]
                 require(set(roles) == {role for _, role, *_ in jobs} | {'base'}, 'FIRE reserve cash-start roles differ')
                 trial, task, revision, runner = f'{TASK}:{item}:{cohort}', TASK, canonical_hash(execution), 'fire_reserve_reconstruction'
+                if share_exchange:
+                    trial += ':share_exchange_' + endpoint
             approved = dict(schema='qr-backtest-plan-v1', trial_id=trial, task_id=task, lane=LANE,
                             definition_sha256=definition, plan_revision=revision, build_sha256=settings['build_sha256'],
                             principals=['research'], runner=runner, execution=execution, accounts=matrix, disclosure='owner')
@@ -141,6 +154,8 @@ def main():
     parser.add_argument('--cohort', choices=PERIODS, nargs='+', default=list(PERIODS))
     parser.add_argument('--independent-after-original-gap', action='store_true',
                         help='Admit an independent same-window study only if original replay is unavailable')
+    parser.add_argument('--share-exchange-descriptor', type=Path,
+                        help='Admit a frozen integer exchange endpoint for an affected FIRE-R8-01 cohort')
     args = parser.parse_args()
     release = args.release.resolve(strict=True)
     sys.path.insert(0, str(release / 'src'))
@@ -168,7 +183,8 @@ def main():
     rows = []
     for path in args.source_proof:
         rows.extend(admit_item(path.resolve(strict=True), evidence, cells['rows'], origin, templates, workspace, store,
-                               release, settings, args.cohort, args.independent_after_original_gap))
+                               release, settings, args.cohort, args.independent_after_original_gap,
+                               args.share_exchange_descriptor))
     write_json(evidence / 'admission.json', {'rows': rows})
 
 
