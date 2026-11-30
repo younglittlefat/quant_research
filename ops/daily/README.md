@@ -8,7 +8,7 @@ Windows 任务计划程序以 `QuantResearch-Daily-` 为前缀管理七项工作
 | backend | 08:50、22:20 | 启动或重启已有 API 和前端，并核验服务健康 |
 | wake | 08:55、22:25 | 沿用原机身唤醒和 90 分钟等待窗口 |
 | signals | 09:00 | 通知后端按原交易日、数据就绪、去重和通知规则生成信号 |
-| trade | 09:35、09:50、10:10 | 通过同花顺执行，后两次按原规则核对券商委托并补漏 |
+| trade | 09:35、09:50、10:10、13:05 | 通过同花顺执行。13:05 只核对并续跑当日未完成的交易 |
 | refresh | 22:30 | 刷新 Tushare、策略依赖及就绪标记，核对批次后运行非阻塞更新 |
 | after-close | 22:30 | 在同一后端进程中完成成交记录和持仓对账 |
 
@@ -33,6 +33,10 @@ Get-ScheduledTask -TaskPath '\' -TaskName 'QuantResearch-Daily-*' |
 ```
 
 入口日志在 `artifacts/daily-ops/logs`。每个数据更新步骤仍写原工作区的业务日志。任务退出码、策略就绪状态和券商成交回报分别检查。
+
+交易恢复版本需要同时部署 backtesting 执行器和本目录脚本，再重新登记任务并重启后端，使计划任务与后端使用同一个 Windows 同花顺互斥锁。先核对现有执行进程和券商当日委托、成交，保留旧故障回执。计划任务给交易子进程 12 分钟，超时前的 Python 调用栈写入本次 stderr。无窗口启动器管理这次执行的进程树。
+
+交易启动日志按北京时间归档到引擎的 `results/evidence/ths_trader/auto_trade_workers/launcher`，同目录的每次执行子目录有独立 stdout 和 stderr。业务回执、逐阶段事件和截图在 `results/evidence/ths_trader/auto_trade`。交易证据保留当天及此前 14 个自然日，截图为质量 95 的 JPEG。旧版累计启动日志仍在原路径，生产迁移时单独核对其近 15 天内容。
 
 ## 回退
 

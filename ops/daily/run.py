@@ -7,12 +7,83 @@ import subprocess
 import sys
 from datetime import datetime
 from urllib.request import urlopen
+from uuid import uuid4
 
 
 HERE = Path(__file__).resolve().parent
 CONFIG = json.loads((HERE / "schedule.json").read_text(encoding="utf-8"))
 ENGINE = Path(CONFIG["engine_root"])
 DB_ENV = ("MYSQL_HOST", "MYSQL_PORT", "MYSQL_USER", "MYSQL_PASSWORD", "MYSQL_DATABASE", "MYSQL_CHARSET")
+
+
+def run_trade_worker(cmd, env, *, started_at):
+    supervisor = ENGINE / "results/evidence/ths_trader/auto_trade_workers"
+    evidence = supervisor / f"{started_at:%Y%m%d_%H%M%S}_{uuid4().hex[:8]}"
+    evidence.mkdir(parents=True)
+    stdout_path, stderr_path = evidence / "stdout.log", evidence / "stderr.log"
+    worker_args = cmd + ["--execute"]
+    if started_at.hour >= 13:
+        worker_args.append("--resume-incomplete")
+    worker_limit = CONFIG["jobs"]["trade"]["worker_limit_minutes"] * 60
+    worker_args.extend(["--traceback-after-seconds", str(max(worker_limit - 10, 0.1))])
+    worker_env = {**env, "BT_THS_WORKER_EVIDENCE_DIR": evidence.as_posix()}
+    timed_out = False
+    worker_pid = None
+
+    def started(pid):
+        nonlocal worker_pid
+        worker_pid = pid
+        print(f"trade worker pid={pid} evidence={evidence.as_posix()}", flush=True)
+
+    with stdout_path.open("xb") as stdout, stderr_path.open("xb") as stderr:
+        try:
+            if sys.platform == "win32":
+                sys.path.insert(0, str(HERE.parents[1] / "tools"))
+                from hidden_task_runner import run_hidden
+
+                returncode = run_hidden(
+                    worker_args, stdout, stderr, cwd=ENGINE, env=worker_env, kill_descendants=True,
+                    timeout_seconds=worker_limit, on_start=started,
+                )
+            else:
+                process = subprocess.Popen(worker_args, cwd=ENGINE, env=worker_env, stdout=stdout, stderr=stderr)
+                started(process.pid)
+                try:
+                    returncode = process.wait(timeout=worker_limit)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
+                    raise
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            returncode = 124
+
+    stdout, stderr = stdout_path.read_bytes(), stderr_path.read_bytes()
+    sys.stdout.buffer.write(stdout)
+    sys.stderr.buffer.write(stderr)
+    if returncode and worker_pid is not None:
+        record_cmd = cmd + [
+            "--record-worker-exit", str(worker_pid), "--worker-evidence-dir", evidence.as_posix(),
+        ]
+        if timed_out:
+            record_cmd.append("--worker-timed-out")
+        try:
+            subprocess.run(record_cmd, cwd=ENGINE, env=env, timeout=15, check=True)
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
+            print(f"trade worker exit receipt interrupted ({type(exc).__name__})", file=sys.stderr, flush=True)
+    if timed_out:
+        print(f"trade worker pid={worker_pid} terminated after {worker_limit:g}s", file=sys.stderr, flush=True)
+        return 124
+    if returncode == 2:
+        try:
+            report = json.loads(stdout)
+        except ValueError:
+            return returncode
+        if report.get("status") == "blocked" and any(
+            b.get("code") == "not_ashare_trading_day" for b in report.get("blockers", [])
+        ):
+            return 0
+    return returncode
 
 
 def wsl_path(path):
@@ -69,19 +140,7 @@ def run(job, apply):
         if not apply:
             # Even the broker's non-executing mode persists status. Probe without touching today's report.
             return subprocess.call(cmd + ["--check-config"], cwd=ENGINE, env=env)
-        result = subprocess.run(cmd + ["--execute"], cwd=ENGINE, env=env, capture_output=True)
-        sys.stdout.buffer.write(result.stdout)
-        sys.stderr.buffer.write(result.stderr)
-        if result.returncode == 2:
-            try:
-                report = json.loads(result.stdout)
-            except ValueError:
-                return result.returncode
-            if report.get("status") == "blocked" and any(
-                b.get("code") == "not_ashare_trading_day" for b in report.get("blockers", [])
-            ):
-                return 0
-        return result.returncode
+        return run_trade_worker(cmd, env, started_at=datetime.now().astimezone())
     else:
         raise ValueError(job)
     return subprocess.call(cmd, cwd=ENGINE, env=env)

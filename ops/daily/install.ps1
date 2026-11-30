@@ -23,7 +23,13 @@ foreach ($job in $config.jobs.psobject.Properties) {
     if ($Probe) { $name += '-Probe'; $mode = '--dry-run' }
     $current = Get-ScheduledTask -TaskPath '\' -TaskName $name -ErrorAction SilentlyContinue
     if ($current -and $current.State -eq 'Running') { throw "$name is running" }
-    $argsLine = "-B `"$runner`" --stdout `"$logDir/$name.out.log`" --stderr `"$logDir/$name.err.log`" --sha256 $hash -- `"$python`" -B `"$PSScriptRoot/run.py`" $key $mode"
+    $taskLogDir = $logDir
+    $dateLogs = ''
+    if ($key -eq 'trade' -and !$Probe) {
+        $taskLogDir = "$($config.engine_root)/results/evidence/ths_trader/auto_trade_workers/launcher"
+        $dateLogs = ' --date-log-dir'
+    }
+    $argsLine = "-B `"$runner`" --stdout `"$taskLogDir/$name.out.log`" --stderr `"$taskLogDir/$name.err.log`" --sha256 $hash$dateLogs -- `"$python`" -B `"$PSScriptRoot/run.py`" $key $mode"
     $action = New-ScheduledTaskAction -Execute $pythonw -Argument $argsLine -WorkingDirectory $root
     $level = if ($key -eq 'wake') { 'Limited' } else { 'Highest' }
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel $level
