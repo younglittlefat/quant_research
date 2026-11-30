@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 import traceback
+from datetime import datetime
 
 
 class BasicLimits(ctypes.Structure):
@@ -79,7 +80,8 @@ def checked(ok):
         raise ctypes.WinError(ctypes.get_last_error())
 
 
-def run_hidden(command, out, err):
+def run_hidden(command, out, err, *, cwd=None, env=None, kill_descendants=False,
+               timeout_seconds=None, on_start=None):
     job = kernel.CreateJobObjectW(None, None)
     checked(job)
     info = ProcessInfo()
@@ -88,7 +90,7 @@ def run_hidden(command, out, err):
         limits = ExtendedLimits()
         # Kill only the immediate PowerShell process when the scheduler stops
         # the wrapper; the detached research owner may continue as before.
-        limits.basic.flags = 0x00002000 | 0x00001000
+        limits.basic.flags = 0x00002000 if kill_descendants else 0x00002000 | 0x00001000
         checked(kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)))
         with open(os.devnull, 'rb') as null:
             handles = [msvcrt.get_osfhandle(f.fileno()) for f in (null, out, err)]
@@ -100,18 +102,32 @@ def run_hidden(command, out, err):
                 startup.flags = 0x00000100
                 startup.stdin, startup.stdout, startup.stderr = handles
                 cmdline = ctypes.create_unicode_buffer(subprocess.list2cmdline(command))
+                environment = None
+                flags = 0x08000000 | 0x00000004
+                if env is not None:
+                    entries = (f'{key}={env[key]}' for key in sorted(env, key=str.upper))
+                    environment = ctypes.create_unicode_buffer('\0'.join(entries) + '\0\0')
+                    flags |= 0x00000400
                 # The process is assigned to the job before it can run.
                 checked(kernel.CreateProcessW(command[0], cmdline, None, None, True,
-                                              0x08000000 | 0x00000004, None, None,
+                                              flags, environment, str(cwd) if cwd else None,
                                               ctypes.byref(startup), ctypes.byref(info)))
             finally:
                 for handle in handles:
                     os.set_handle_inheritable(handle, False)
         checked(kernel.AssignProcessToJobObject(job, info.process))
+        if on_start is not None:
+            on_start(info.pid)
         if kernel.ResumeThread(info.thread) == 0xFFFFFFFF:
             raise ctypes.WinError(ctypes.get_last_error())
         resumed = True
-        if kernel.WaitForSingleObject(info.process, 0xFFFFFFFF) != 0:
+        timeout_ms = 0xFFFFFFFF if timeout_seconds is None else round(timeout_seconds * 1000)
+        waited = kernel.WaitForSingleObject(info.process, timeout_ms)
+        if waited == 0x102:
+            checked(kernel.TerminateProcess(info.process, 124))
+            checked(kernel.WaitForSingleObject(info.process, 10000) == 0)
+            raise subprocess.TimeoutExpired(command, timeout_seconds)
+        if waited != 0:
             raise ctypes.WinError(ctypes.get_last_error())
         code = wintypes.DWORD()
         checked(kernel.GetExitCodeProcess(info.process, ctypes.byref(code)))
@@ -132,19 +148,27 @@ def main():
     parser.add_argument('--stdout', required=True)
     parser.add_argument('--stderr', required=True)
     parser.add_argument('--sha256', required=True)
+    parser.add_argument('--date-log-dir', action='store_true')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command
     if command[:1] == ['--']:
         command = command[1:]
-    with open(args.stderr, 'ab', buffering=0) as err:
+    out_path, err_path = Path(args.stdout), Path(args.stderr)
+    if args.date_log_dir:
+        day = datetime.now().strftime('%Y%m%d')
+        out_path = out_path.parent / day / out_path.name
+        err_path = err_path.parent / day / err_path.name
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        err_path.parent.mkdir(parents=True, exist_ok=True)
+    with err_path.open('ab', buffering=0) as err:
         try:
             if not command:
                 raise ValueError('A command is required')
             digest = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
             if digest != args.sha256:
                 raise ValueError('Hidden runner hash mismatch')
-            with open(args.stdout, 'ab', buffering=0) as out:
+            with out_path.open('ab', buffering=0) as out:
                 return run_hidden(command, out, err)
         except Exception:
             err.write(traceback.format_exc().encode('utf-8', 'backslashreplace'))
