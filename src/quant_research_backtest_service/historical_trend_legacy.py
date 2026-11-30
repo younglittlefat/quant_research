@@ -75,6 +75,8 @@ def _prepare_account_engine(account):
             **getattr(account, 'historical_replay_sources', {}),
             'legacy_trend_account_preparation': file_hash(prepare_account_engine.__code__.co_filename),
         }
+        if getattr(engine, 'prepared_kernel_file', None):
+            account.historical_replay_sources['trend_account_kernel'] = file_hash(engine.prepared_kernel_file)
 
 
 def _replay_deployed(self, targets, details, *, cost, delay, withdrawal, account_id):

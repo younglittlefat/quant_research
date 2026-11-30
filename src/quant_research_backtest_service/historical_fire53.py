@@ -1,6 +1,7 @@
 """FIRE53-04 source-bound formations and fresh historical cash-start books."""
 
 import json
+from collections import Counter
 from pathlib import Path
 from time import perf_counter, process_time
 
@@ -176,6 +177,9 @@ def run_new_cash_starts(execution, output, replay_receipt, plan, formations, car
     else:
         proof_path.write_bytes(formations.proof_bytes)
     books, evidence, returns, activity = {}, [], {}, {}
+    audited_aliases = {}
+    independent_checks = 0
+    role_counts = Counter(row['account_id'] for row in replay_receipt['accounts'].values()) if checking else {}
     jobs = {name: (role, cost, delay, withdrawal) for name, role, cost, delay, withdrawal in plan['account_jobs']}
     jobs.update({'base:' + name: ('base', cost, delay, withdrawal)
                  for name, (role, cost, delay, withdrawal) in tuple(jobs.items()) if role == 'candidate'})
@@ -200,18 +204,29 @@ def run_new_cash_starts(execution, output, replay_receipt, plan, formations, car
         books[name] = {'account_id': aid, 'manifest_sha256': file_hash(manifest_path)}
         if checking:
             require(books[name] == replay_receipt['accounts'][name], 'FIRE53 cash-start account identity differs', role=name)
-            tables, manifest = store.load_account(aid, identity, required=True)
-            audit = _participation(tables, adapter.audit(tables, targets, cost), identity)
-            require(audit['status'] == 'passed' and json_value(audit) == manifest['audit'],
-                    'FIRE53 cash-start independent audit differs', role=name)
-            pd.testing.assert_frame_equal(tables['frozen_targets'], targets, check_exact=True)
-            pd.testing.assert_frame_equal(tables['formation_receipt'], details['receipt'], check_exact=True)
+            key = aid, books[name]['manifest_sha256']
+            if key in audited_aliases:
+                frozen, formation, paths, series, facts = audited_aliases[key]
+            else:
+                tables, manifest = store.load_account(aid, identity, required=True)
+                independent_checks += 1
+                audit = _participation(tables, adapter.audit(tables, targets, cost), identity)
+                require(audit['status'] == 'passed' and json_value(audit) == manifest['audit'],
+                        'FIRE53 cash-start independent audit differs', role=name)
+                frozen, formation = tables['frozen_targets'], tables['formation_receipt']
+                paths = [(relative / 'manifest.json').as_posix(), proof_path.name,
+                         *((relative / ref['file']).as_posix() for ref in manifest['tables'].values())]
+                series = session_returns(tables['daily_equity'], formations.sessions)
+                facts = account_activity(tables)
+                if role_counts[aid] > 1:
+                    audited_aliases[key] = frozen, formation, paths, series, facts
+            pd.testing.assert_frame_equal(frozen, targets, check_exact=True)
+            pd.testing.assert_frame_equal(formation, details['receipt'], check_exact=True)
             role, scenario = logical_account(name, plan)
             evidence.append({'role': role, 'cohort': execution['cohort'], 'scenario': scenario, 'computation_id': aid,
-                             'evidence': [(relative / 'manifest.json').as_posix(), proof_path.name,
-                                          *((relative / ref['file']).as_posix() for ref in manifest['tables'].values())]})
-            returns[role, scenario] = session_returns(tables['daily_equity'], formations.sessions)
-            activity[name] = account_activity(tables)
+                             'evidence': paths})
+            returns[role, scenario] = series
+            activity[name] = dict(facts)
             if details.get('warmup_only'):
                 activity[name]['warmup_only'] = True
     timings = {'wall_seconds': perf_counter() - start, 'cpu_seconds': process_time() - cpu}
@@ -227,7 +242,8 @@ def run_new_cash_starts(execution, output, replay_receipt, plan, formations, car
                   'qualification': {'basis': 'new_historical_cash_start', 'published_first_vintage_verified': False,
                                     'independent_confirmation': False, 'production_adoption_certified': False}}
     write_json(output / 'evaluation.json', evaluation)
-    return {'audit_version': audit_version, 'accounts': evidence, 'evaluation': evaluation, **timings}
+    return {'audit_version': audit_version, 'accounts': evidence, 'evaluation': evaluation,
+            'independent_account_checks': independent_checks, **timings}
 
 
 def account_activity(tables):

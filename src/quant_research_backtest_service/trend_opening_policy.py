@@ -10,6 +10,7 @@ from types import ModuleType
 import pandas as pd
 
 from quant_research.continuity.contracts import require
+from quant_research.markets import trend_account
 
 
 ENGINE_SHA256 = '89659f2e93f29ff95d0178038ba9615981602357d112fec789c2860245862d86'
@@ -173,6 +174,32 @@ def prepare_account_engine(engine, *quote_frames, policy=None):
     if sha256(archive).hexdigest() != ENGINE_SHA256:
         require(policy is None, 'unrecognized historical trend execution engine for corrected opening')
         return engine
+    if policy is None:
+        # The native daily-bar kernel implements this particular frozen source.
+        # Each worker phase owns its views; no cash, signals or decisions enter them.
+        frames = {id(q): q for q in quote_frames}
+        prepared = {}
+
+        def market(quotes, dates):
+            bound = frames.get(id(quotes)) is quotes
+            view = prepared.get(id(quotes)) if bound else None
+            if view is None or view.dates != dates:
+                view = trend_account.PreparedQuotes(quotes, dates)
+                if bound:
+                    prepared[id(quotes)] = view
+            return view
+
+        def replay(quotes, events, dates, decision, **kwargs):
+            dates = tuple(str(day)[:10] for day in dates)
+            return trend_account.replay(quotes, events, dates, decision, prepared=market(quotes, dates), **kwargs)
+
+        def audit(tables, quotes, events, **kwargs):
+            dates = tuple(tables['daily_account'].trade_date.astype(str))
+            return trend_account.audit(tables, quotes, events, prepared=market(quotes, dates), **kwargs)
+
+        module = ModuleType(f'{engine.__name__}_prepared')
+        module.__dict__.update(vars(engine), replay=replay, audit=audit, prepared_kernel_file=trend_account.__file__)
+        return module
     functions = {node.name: node for node in ast.parse(archive).body if isinstance(node, ast.FunctionDef)}
     views = {id(frame): _QuoteViews(frame) for frame in quote_frames}
 

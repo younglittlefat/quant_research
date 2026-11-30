@@ -3,7 +3,30 @@ import numpy as np
 import pandas as pd
 from pandas.testing import assert_frame_equal, assert_series_equal
 
-from quant_research_signals.fire import ex_date_paid_features, paid_yield, retained_sleeves
+from quant_research_signals.fire import PaidCashHistory, ex_date_paid_features, paid_yield, retained_sleeves
+
+
+def test_shared_payment_history_keeps_prices_dates_and_month_buckets_independent():
+    first, second = pd.to_datetime(['2024-06-03', '2024-06-04'])
+    actions = pd.DataFrame([
+        ('A', '2023-04-01', '2023-05-01', None, 2., 0.),
+        ('A', '2024-01-01', '2024-03-02', None, 4., 0.),
+        ('A', '2024-06-01', None, '2024-06-03', 0., 1.),
+    ], columns=['ts_code', 'record_date', 'pay_date', 'share_available_date', 'cash_per_share', 'share_ratio'])
+    for column in ('record_date', 'pay_date', 'share_available_date'):
+        actions[column] = pd.to_datetime(actions[column])
+    history = PaidCashHistory(actions)
+    frame = pd.DataFrame({'ts_code': ['A', 'A'], 'formation_date': [first, second], 'close_price': [10., 20.]})
+    amounts, profiles = history.profiles(frame, dates=[first, second])
+    assert amounts.paid_cash_3y.tolist() == [6., 3.]
+    assert amounts.paid_cash_prior_1y.tolist() == [2., 1.]
+    assert amounts.paid_yield_1y.tolist() == [.4, .1]
+    assert profiles[first, 'A'][2] == .4
+    assert profiles[second, 'A'][2] == .1
+    twice = frame.assign(close_price=frame.close_price * 2)
+    other, other_profiles = history.profiles(twice, dates=[first])
+    assert other.paid_yield_1y.iloc[0] == other_profiles[first, 'A'][2] == .2
+    assert pd.isna(other.paid_yield_1y.iloc[1])
 
 
 def test_paid_cash_adjusts_for_issued_shares_even_when_their_cash_is_future():

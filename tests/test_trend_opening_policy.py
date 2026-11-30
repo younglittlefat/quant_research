@@ -82,3 +82,19 @@ def test_prepared_frozen_market_preserves_frames_and_independent_audit():
         assert prepared.audit(actual, market, [], cost=1., initial_cash=100000.) == actual_audit == expected_audit
     with pytest.raises(AssertionError):
         prepared.audit(actual, second, [], cost=1., initial_cash=100000.)
+
+
+def test_event_index_preserves_source_order_on_overlapping_dates():
+    from quant_research.markets.trend_account import _event_days
+
+    dates = ['2024-01-02', '2024-01-03', '2024-01-05']
+    events = [
+        dict(kind='cash_dividend', symbol='B', ex_date='2024-01-01', record_date=dates[1], pay_date='2024-01-06'),
+        dict(kind='split', symbol='A', ex_date=dates[1]),
+        dict(kind='cash_dividend', symbol='A', ex_date=dates[1], record_date=dates[0], pay_date=dates[1]),
+    ]
+    acting, closing, accruing = _event_days(events, dates)
+    assert acting[dates[1]] == events[1:]
+    assert [e for e, _ in closing[dates[0]]] == [events[0], events[2]]
+    assert closing[dates[1]] == [(events[0], 'B_2024-01-01')]
+    assert all(keys == ['B_2024-01-01'] for keys in accruing.values())

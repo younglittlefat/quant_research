@@ -383,49 +383,30 @@ def factor_portfolio(values, frame, factors, *, retention=False):
                        {role: {'mode': 'formation60'} for role in targets})
 
 
-def _paid_cash_on_day(actions, codes, day, *, share_clock):
-    """Index visible share changes once, preserving event order in every product and sum."""
-    economic = share_clock == 'ex_date'
+def _ex_date_cash(actions, codes, day):
+    """Economic share-clock contract, including its one-year validity window."""
     recent = day - pd.Timedelta(days=365)
-    first = recent if economic else day - pd.DateOffset(years=3)
-    paid = actions.loc[actions.cash_per_share.gt(0) & actions.pay_date.ge(first)
+    paid = actions.loc[actions.cash_per_share.gt(0) & actions.pay_date.ge(recent)
                        & actions.pay_date.lt(day) & actions.ts_code.isin(codes) & actions.ts_code.notna()]
-    share = actions.loc[actions.share_ratio.ne(0) & actions[share_clock].lt(day)]
-    bad_cash = paid.record_date.isna()
+    share = actions.loc[actions.share_ratio.ne(0) & actions.ex_date.lt(day)]
+    bad_cash = paid.record_date.isna() | paid.ex_date.isna()
     bad_share = share.share_ratio.le(-1)
-    if economic:
-        bad_cash |= paid.ex_date.isna()
-    else:
-        bad_share |= share.share_ratio.isna()
     excluded = set(paid.loc[bad_cash, 'ts_code']) | set(share.loc[bad_share, 'ts_code'])
     paid = paid.loc[~paid.ts_code.isin(excluded)]
     share = share.loc[share.ts_code.isin(paid.ts_code)]
-    issued = {code: (group[share_clock].array, (1. if economic else 1) + group.share_ratio)
+    issued = {code: (group.ex_date.array, 1. + group.share_ratio)
               for code, group in share.groupby('ts_code', sort=False)}
-    amounts, events = {}, {}
+    amounts = {}
     for code, record_date, pay_date, cash in paid[
             ['ts_code', 'record_date', 'pay_date', 'cash_per_share']].itertuples(index=False, name=None):
-        if code in excluded:
-            continue
         divisor = 1.
         if code in issued:
             dates, factors = issued[code]
             divisor = float(factors[dates > record_date].prod())
             if not np.isfinite(divisor) or divisor <= 0:
-                if economic:
-                    raise ValueError(f'invalid ex-date share divisor for {code} at {day}: {divisor}')
-                excluded.add(code)
-                events.pop(code, None)
-                continue
-        if pay_date >= recent:
-            value = float(cash) / divisor
-            if economic:
-                amounts[code] = amounts.get(code, 0.) + value
-            else:
-                events.setdefault(code, []).append(value)
-    if economic:
-        return amounts
-    return {code: sum(values) for code, values in events.items()}
+                raise ValueError(f'invalid ex-date share divisor for {code} at {day}: {divisor}')
+        amounts[code] = amounts.get(code, 0.) + float(cash) / divisor
+    return amounts
 
 
 def ex_date_paid_features(frame, actions, *, dates):
@@ -433,7 +414,7 @@ def ex_date_paid_features(frame, actions, *, dates):
     result = frame.copy()
     for day in dates:
         group = result.loc[result.formation_date.eq(day)]
-        amounts = _paid_cash_on_day(actions, group.ts_code, day, share_clock='ex_date')
+        amounts = _ex_date_cash(actions, group.ts_code, day)
         cash = group.ts_code.map(amounts).astype(float)
         valid = (group.formation_date-group.end_date).dt.days.between(0, 550) & group.available_at.le(day)
         income = (cash/group.close_price.where(group.close_price.gt(0))).where(valid)
@@ -455,12 +436,85 @@ def paid_yield(frame, actions, *, start, end):
     return paid_yield_at_dates(frame, actions, dates=days)
 
 
+class PaidCashHistory:
+    """Historical payments per formation share, shared by price panels on the same event input."""
+
+    def __init__(self, actions):
+        paid = actions.cash_per_share.gt(0) & actions.ts_code.notna()
+        self._paid = actions.loc[paid, ['ts_code', 'record_date', 'pay_date', 'cash_per_share']].copy()
+        issued = actions.loc[actions.share_ratio.ne(0) & actions.share_available_date.notna()]
+        invalid = issued.share_ratio.isna() | issued.share_ratio.le(-1)
+        self._invalid_from = issued.loc[invalid].groupby('ts_code').share_available_date.min()
+        self._shares = {code: (group.share_available_date.to_numpy(copy=True), (1 + group.share_ratio).to_numpy())
+                        for code, group in issued.loc[~invalid].groupby('ts_code', sort=False)}
+        self._days = {}
+
+    def _payments(self, day):
+        if day not in self._days:
+            paid = self._paid
+            window = paid.loc[paid.pay_date.ge(day - pd.DateOffset(years=3)) & paid.pay_date.lt(day)]
+            excluded = set(window.loc[window.record_date.isna(), 'ts_code'])
+            excluded.update(self._invalid_from.index[self._invalid_from.lt(day)])
+            payments = {}
+            today = day.to_datetime64()
+            for code, record, when, cash in window.itertuples(index=False, name=None):
+                if code in excluded:
+                    continue
+                divisor = 1.
+                if code in self._shares:
+                    dates, factors = self._shares[code]
+                    divisor = float(factors[(dates > record.to_datetime64()) & (dates < today)].prod())
+                    if not np.isfinite(divisor) or divisor <= 0:
+                        excluded.add(code)
+                        payments.pop(code, None)
+                        continue
+                payments.setdefault(code, []).append((when, float(cash) / divisor))
+            self._days[day] = payments
+        return self._days[day]
+
+    def profiles(self, frame, *, dates):
+        """Return the three-year cash panel and per-stock twelve-month price-scaled profiles."""
+        columns = ['paid_cash_3y', 'paid_cash_1y', 'paid_cash_prior_1y', 'paid_yield_3y', 'paid_yield_1y', 'paid_growth']
+        out = pd.DataFrame(np.nan, index=frame.index, columns=columns)
+        profiles = {}
+        for day in pd.DatetimeIndex(dates):
+            group = frame.loc[frame.formation_date.eq(day)]
+            recent, earlier = day - pd.Timedelta(days=365), day - pd.Timedelta(days=730)
+            payments = self._payments(day)
+            unique_price = ~group.ts_code.duplicated(keep=False)
+            rows = []
+            for code, price, unique in zip(group.ts_code, group.close_price, unique_price):
+                history = payments.get(code)
+                if not history:
+                    rows.append([np.nan] * len(columns))
+                    continue
+                total = sum(x for _, x in history)
+                last = [(dt, x) for dt, x in history if dt >= recent]
+                one = sum(x for _, x in last)
+                previous = sum(x for dt, x in history if earlier <= dt < recent)
+                good = np.isfinite(price) and price > 0
+                if good and unique:
+                    monthly = np.zeros(12)
+                    for dt, cash in last:
+                        monthly[dt.month - 1] += cash / float(price)
+                    profiles[day, code] = monthly
+                rows.append([total, one, previous, total / (3 * price) if good and one > 0 else np.nan,
+                             one / price if good and one > 0 else np.nan,
+                             np.log(one / previous) if one > 0 and previous > 0 else np.nan])
+            if rows:
+                out.loc[group.index, columns] = rows
+        return out.replace([np.inf, -np.inf], np.nan), profiles
+
+
 def paid_yield_at_dates(frame, actions, *, dates):
-    """Calculate settled yield using the caller's frozen formation dates."""
+    """Calculate settled yield using the caller's frozen formation dates or prepared events."""
+    history = actions if isinstance(actions, PaidCashHistory) else PaidCashHistory(actions)
     output = pd.Series(np.nan, index=frame.index)
-    for day in dates:
+    for day in pd.DatetimeIndex(dates):
         group = frame[frame.formation_date.eq(day)]
-        amounts = _paid_cash_on_day(actions, group.ts_code, day, share_clock='share_available_date')
+        recent = day - pd.Timedelta(days=365)
+        amounts = {code: sum(value for when, value in values if when >= recent)
+                   for code, values in history._payments(day).items()}
         cash = group.ts_code.map(amounts).to_numpy()
         price = group.close_price.to_numpy(dtype=float)
         output.loc[group.index] = np.where(np.isfinite(price) & (price > 0) & (cash > 0), cash/price, np.nan)

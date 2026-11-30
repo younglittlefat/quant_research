@@ -12,8 +12,10 @@ actions that can act on it, in the original order; every value, sum and order is
 import hashlib
 import json
 import math
+from bisect import bisect_left
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, localcontext
 from fractions import Fraction
+from types import MappingProxyType
 
 import numpy as np
 import pandas as pd
@@ -75,7 +77,6 @@ def _quote_records(quotes, dates):
     a content hash selects the entry and an exact frame comparison (labels, dtypes, values and
     order) admits it, never an object, name or path. Replay and audit only read these quotes, and
     the mappings are read-only, so a reused entry cannot be changed by any account."""
-    from types import MappingProxyType
     frame = quotes[quotes.trade_date.isin(set(dates))]
     frame = frame[['trade_date', 'ts_code', *[name for name in QUOTE_FIELDS if name in frame.columns]]]
     key = (tuple(frame.columns), tuple(str(dtype) for dtype in frame.dtypes), len(frame),
@@ -95,17 +96,24 @@ def _quote_records(quotes, dates):
 def _event_days(events, dates):
     """Per day: the actions a day's open loop acts on, the dividends whose record date it is or that
     accrue over it, both in event order, and the dividend keys accruing over it, in event order."""
-    acting, closing, accruing = {}, {}, {}
+    acting = {}
+    closing = {day: [] for day in dates}
+    accruing = {day: [] for day in dates}
     for event in events:
         if event['kind'] == 'split':
             acting.setdefault(event['ex_date'], []).append(event)
         elif event['kind'] == 'cash_dividend':
             for day in dict.fromkeys((event['ex_date'], event['pay_date'])):
                 acting.setdefault(day, []).append(event)
-    dividends = [(e, e['symbol']+'_'+e['ex_date']) for e in events if e['kind'] == 'cash_dividend']
-    for day in dates:
-        accruing[day] = [key for e, key in dividends if e['ex_date'] <= day < e['pay_date']]
-        closing[day] = [(e, key) for e, key in dividends if day == e['record_date'] or e['ex_date'] <= day < e['pay_date']]
+            key = event['symbol'] + '_' + event['ex_date']
+            record = event['record_date']
+            if record in closing and not event['ex_date'] <= record < event['pay_date']:
+                closing[record].append((event, key))
+            start = bisect_left(dates, event['ex_date'])
+            end = bisect_left(dates, event['pay_date'])
+            for day in dates[start:end]:
+                closing[day].append((event, key))
+                accruing[day].append(key)
     return acting, closing, accruing
 
 
@@ -137,6 +145,10 @@ class PreparedQuotes:
         self.dates = tuple(str(d)[:10] for d in dates)
         self.records = _quote_records(frame, list(self.dates))
         self.codes = frozenset(frame.ts_code)
+        by_date = {}
+        for (day, code), record in self.records.items():
+            by_date.setdefault(day, {})[code] = record
+        self.by_date = MappingProxyType({day: MappingProxyType(rows) for day, rows in by_date.items()})
 
 
 def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=None, progress=None, open_target_policy=None,
@@ -148,19 +160,11 @@ def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=No
         assert np.isfinite(open_target_policy['minimum_order_notional']) and open_target_policy['minimum_order_notional']>=0
         assert type(open_target_policy['preserve_odd_lot_residue']) is bool
         assert open_target_policy['symbol_order'] and len(open_target_policy['symbol_order'])==len(set(open_target_policy['symbol_order']))
-    if prepared is None:
-        quotes = quotes.copy()
-        quotes['trade_date'] = pd.to_datetime(quotes.trade_date).dt.strftime('%Y-%m-%d')
-        assert not quotes.duplicated(['trade_date', 'ts_code']).any()
     dates = [str(d)[:10] for d in dates]
     if prepared is None:
-        records = _quote_records(quotes, dates)
-    else:
-        assert prepared.dates == tuple(dates), 'prepared quotes belong to other sessions'
-        records = prepared.records
-    by_date = {}
-    for (day, code), record in records.items():
-        by_date.setdefault(day, {})[code] = record
+        prepared = PreparedQuotes(quotes, dates)
+    assert prepared.dates == tuple(dates), 'prepared quotes belong to other sessions'
+    by_date = prepared.by_date
     assert dates == sorted(set(dates))
     acting, closing, accruing = _event_days(events, dates)
     splits = _splits(events)

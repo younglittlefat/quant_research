@@ -148,6 +148,8 @@ def _account_identity(account, targets, details, provenance, execution, options)
              't43_service_driver': file_hash(__file__), 't43_account_engine': ENGINE_SHA256,
              'legacy_trend_account_preparation': file_hash(prepare_account_engine.__code__.co_filename),
              't43_opening_policy': canonical_hash(execution['t43_opening_policy'])}
+    if getattr(account.engine, 'prepared_kernel_file', None):
+        files['trend_account_kernel'] = file_hash(account.engine.prepared_kernel_file)
     if execution['t43_opening_policy'] == POLICY:
         files['t43_order_admission'] = file_hash(Path(corrected_engine.__code__.co_filename))
     return json_value(runner.account_identity(account, targets, details, **options, computation_files=files))

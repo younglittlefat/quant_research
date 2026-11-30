@@ -25,7 +25,12 @@ foreach ($action in $actions) {
 }
 foreach ($action in $actions) {
     $name = "$taskPrefix-$action"
-    $control = New-Item -ItemType Directory -Path (Join-Path $releaseDir "$action-logs")
+    $logDirectory = Join-Path $releaseDir "$action-logs"
+    if (Test-Path -LiteralPath $logDirectory -PathType Container) {
+        # Reactivating an installed release keeps the previous launch evidence.
+        $logDirectory = Join-Path $logDirectory ([Guid]::NewGuid().ToString('N'))
+    }
+    $control = New-Item -ItemType Directory -Path $logDirectory
     & $starter -TaskName $name -Executable $Python -Pythonw $hidden -WorkingDirectory $releaseDir -ControlRoot $control.FullName -RunnerPath $runner -RunnerSha256 $hash -Description "Quant Research engineering backtest $action" -ArgumentList @('-s','-B',$hostScript,$releaseDir,$action)
     if ($AtLogon) {
         $trigger = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)

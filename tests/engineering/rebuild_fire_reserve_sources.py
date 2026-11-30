@@ -87,13 +87,39 @@ def extended_bindings(archive, protocol, inventory):
     return resolve, constants
 
 
-def select_source(archive, item, record, inventory, protocol, calendar, dates, stock, market):
-    context = FeatureContext(archive.scratch, stock, market)
+class ReserveFeatureContext(FeatureContext):
+    def __init__(self, scratch, stock, market, shared):
+        super().__init__(scratch, stock, market)
+        self.shared = shared
+
+    def get(self, name, factory):
+        if name == 'round6_fire_features':
+            if name not in self.shared:
+                self.shared[name] = factory()
+            return self.shared[name].copy()
+        return super().get(name, factory)
+
+
+def select_source(archive, item, record, inventory, protocol, calendar, dates, stock, market, shared):
     plan_id = record['original_ref']['sha256']
     with source_helpers() as (original, stable_build, period, target_function):
         record, closure = bound_record(archive, record, inventory, plan_id, original.logical)
         stock_code = Path(next(row['local_ref']['path'] for row in record['lane_sources']
                                if row['name'] == 'lanes/stocks.py'))
+        inputs = shared.setdefault((stock.identity, market.identity, file_hash(stock_code), tuple(dates)), {})
+        context = ReserveFeatureContext(archive.scratch, stock, market, inputs)
+
+        def payment_profiles(frame, actions):
+            # The frozen routines deduplicate event IDs before parsing either clock.
+            events = pd.DataFrame(actions).drop_duplicates('event_id')[
+                ['ts_code', 'record_date', 'pay_date', 'share_available_date', 'cash_per_share', 'share_ratio']].copy()
+            for field in ('record_date', 'pay_date', 'share_available_date'):
+                events[field] = pd.to_datetime(events[field], errors='coerce')
+            cached = inputs.get('available_share_payments')
+            if cached is None or not cached[0].equals(events):
+                cached = events, fire.PaidCashHistory(events)
+                inputs['available_share_payments'] = cached
+            return cached[1].profiles(frame, dates=dates)
         if item['item'].startswith('FIRE-R'):
             from prepare_fire_financial_targets_v3 import models
 
@@ -177,6 +203,9 @@ def select_source(archive, item, record, inventory, protocol, calendar, dates, s
                 key = original.logical(path)
                 node = self.nodes.get(key) or self.bundle_node(key)
                 module = super().load(path)
+                if node['sha256'] in {'2c9dfb292d0fb4c281725098ac9eaa8132de59dad0e068c241aa15e28b9eda69',
+                                     'b7859d2cab8a2fc521369fc23930e9426f8a66a26dd2c05d8d31748a3e9768d3'}:
+                    module._payment_features = payment_profiles
                 if node['sha256'] in {'a41c293fa4743ac4ba1e017f824769e77e34c494433fef09a85cd365e2447853',
                                      '3ae26e20f3a2142b0b9e6a63dd4f8cc6b873c430164137f961210f4beeb1e269'}:
                     module._correct_paid = partial(fire.ex_date_paid_features, dates=dates)
@@ -305,6 +334,7 @@ def main():
             match, = [record for record in catalog.values() if record['candidate_id'] == variant]
             alternate['FIRE69-03'] = match
             accepted['FIRE69-03'] = variant
+        shared = {}
         for name in args.item:
             start = perf_counter()
             captured = {**alternate.get(name, catalog[name]), 'item': name}
@@ -327,7 +357,8 @@ def main():
             write_json(directory / 'freeze.json', freeze)
             try:
                 streams, restored = select_source(archive, captured, original[freeze['original_plan_sha256']], inventory,
-                                                  protocol, calendar, dates, late_stock if use_late_stock else stock, market)
+                                                  protocol, calendar, dates, late_stock if use_late_stock else stock, market,
+                                                  shared)
                 roles = save_streams(archive, directory, captured, streams, base, dates)
                 restored = durable_readbacks(archive, restored)
             except Exception as exc:
