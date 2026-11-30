@@ -725,7 +725,9 @@ class ResearchLedger:
             'history_note': s['history_note'], 'new_trials': len(s['trials']), 'confirmations_used': s['confirmations'],
             'directions': s['directions'], 'pending_trials': {k:t for k,t in s['trials'].items() if t['status'] in ['planned','retryable','running']},
             'last_outcomes': [{'trial_id':k, 'outcome':t.get('outcome'), 'reflection':t.get('reflection')} for k,t in list(s['trials'].items())[-5:]],
-            'lease': s['lease'], 'ledger_sha256': result['sha256'], 'deployment_allowed': False}
+            'lease': s['lease'], 'ledger_sha256': result['sha256'], 'deployment_allowed': False,
+            'live_nomination': {'rule': 'higher_net_return_and_no_deeper_drawdown', 'switch': 'owner_nomination',
+                                'command': 'python -m ops.live_shortlist'}}
         output['work_counts'] = counts(s)
         output['plan_allocation'] = m.get('plan_allocation')
         output['confirmations_remaining'] = m['statistics']['max_confirmations'] - s['confirmations']

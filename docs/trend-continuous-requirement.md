@@ -1,5 +1,7 @@
 # 趋势跟踪持续研究任务
 
+2026-11-30 起，用户点名实盘候选按[同实盘净收益和最大回撤](research-framework/live-strategy-nomination.md)判定。下文 126 日确认、20 日影子和功效为原科学合同的判定项目，继续单列报告。
+
 2026-09-11 用户授权：在独立 worktree 持续探索趋势跟踪 lane，直到找到收益与风险足以替代当前每日部署策略的策略；每个方向在设计之前，所需数据必须已在 Tushare 8000 分范围内实际取得并达到直接回测条件；结果归档、改进本项目并清理临时产物。
 
 工作区为 `D:/git/quant-research-worktrees/trend-continuous`，分支 `codex/trend-continuous`。主 agent 独立执行。正式状态使用唯一的 NAS MySQL `lane:trend_following`，证据使用 NAS 哈希对象；主干或其他 lane 的额度和结果不改变。

@@ -239,7 +239,7 @@ class ObservatoryData:
         self.query_cost = {'queries': 0, 'rows': 0, 'seconds': 0., 'projected_bytes': 0}
         comparison_fields = [(name, 'VARCHAR(255)', '$.' + name) for name in
             ['comparison_id', 'candidate_id', 'trial_id', 'kind', 'item_id', 'formula_key',
-             'candidate_role', 'base_role', 'provider_id', 'plan_hash']]
+             'candidate_role', 'base_role', 'provider_id', 'plan_hash', 'mandate_sha256']]
         comparison_fields += [('name', 'TEXT', '$.name'), ('start', 'VARCHAR(32)', '$.window.start'),
              ('end', 'VARCHAR(32)', '$.window.end'), ('initial_cash', 'DOUBLE', '$.initial_cash'),
              ('account_root', 'TEXT', '$.account_root'), ('result_path', 'TEXT', '$.result_path'),

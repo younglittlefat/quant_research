@@ -1,0 +1,346 @@
+"""List owner-nominatable strategies from current central deliveries. Read only."""
+import argparse
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
+
+from quant_research.adapters.central import CentralStore
+from quant_research.continuity.central_ledger import MySQLResearchLedger
+from quant_research.core.live_selection import nomination_decision
+from quant_research_backtest_service.jobs import MySQLJobs
+from quant_research_backtest_service.protocol import verify_attestation
+from quant_research_backtest_service.qualification import _T43_ACCOUNT_FULL_SESSION_BAR, _TREND_FULL_SESSION_BAR
+from quant_research_observatory.data import ObservatoryData
+from quant_research_observatory.live import fetch_live
+from ops.backtest_service.verify import approved_release
+
+
+ROOT = Path(__file__).resolve().parents[1]
+# Frozen replay names for the same deployed policies. Never map a research
+# benchmark or a different policy merely because it belongs to the same lane.
+REPLAY_NAMES = {
+    ('adaptive_etf_rotation', 'adaptive_etf_rotation_top1/current_rule_daily_prefix'): 'adaptive_etf_rotation_top1',
+    ('trend_following', 'Source85_complete_fallback_plus_original_T42_12_2021'): 'trend_current_default_family_mix',
+}
+
+
+def live_strategies():
+    schedule = json.loads((ROOT / 'ops/daily/schedule.json').read_bytes())
+    checked = subprocess.run([schedule['python'], '-B', '-m', 'automation.ths_trader.scripts.auto_trade_daily_signals',
+        '--check-config', '--scheduler-config', 'config/local/daily_signal_scheduler.yaml',
+        '--config', 'signal_generator/config/easytrader.runtime.json'], cwd=schedule['engine_root'],
+        capture_output=True, check=True, encoding='utf-8')
+    scope = json.loads(checked.stdout)
+    live = fetch_live()
+    active = {r['strategy_id']: r['lane_id'] for r in live['strategies']
+              if r['enabled'] and r['status'] not in ('unknown', 'shadow', 'disabled', 'historical_live')
+              and r['strategy_id'] in scope['strategy_ids']}
+    if scope['blockers'] or set(active) != set(scope['strategy_ids']):
+        raise ValueError('Scheduled trading scope and running signal service do not agree')
+    return active
+
+
+def active_incumbent(lane, role, provider, active):
+    if role != 'deployed':
+        return None
+    frozen = provider['strategy_id']
+    strategy = REPLAY_NAMES.get((lane, frozen), frozen)
+    return strategy if active.get(strategy) == lane else None
+
+
+def incumbent_for(plan, active):
+    binding = plan['delivery_contract']
+    return active_incumbent(plan['lane'], binding['base_role'], binding['base_provider'], active)
+
+
+def trial_incumbent(row, versions, active):
+    mandate = versions[row['mandate_sha256']]
+    if mandate['lane'] != row['lane'] or mandate['target'] != row['base_role']:
+        raise ValueError('Comparison differs from its frozen trial mandate')
+    return active_incumbent(mandate['lane'], mandate['target'], mandate['benchmarks'][mandate['target']], active)
+
+
+def standard_window(start, end):
+    return start == '2020-01-02' and bool(end and end >= '2026-01-01')
+
+
+def limitations(qualification):
+    if not isinstance(qualification, dict):
+        return qualification
+    findings = qualification.get('limitations', {})
+    if isinstance(findings, dict):
+        return {name: entry.get('status') for name, entry in findings.items() if isinstance(entry, dict)}
+    return findings
+
+
+def opening_issue(reader, row, book):
+    """Identify the exact historical opening implementations, including unsigned accounts."""
+    if row['lane'] != 'trend_following':
+        return None
+    context = book['comparison_context']
+    if (context.get('engine') == 'PeriodTrend'
+            and (context.get('sources') or {}).get('original_account') == _T43_ACCOUNT_FULL_SESSION_BAR):
+        return _T43_ACCOUNT_FULL_SESSION_BAR
+    if context.get('engine') == 'SignalTrend':
+        result = reader._json((book.get('service_result') or {}).get('original_result_ref') or row['result_ref'])
+        role = row.get('candidate_role') or 'candidate'
+        accounts = result.get('accounts') or {}
+        account = accounts.get(role) or accounts.get(role + ':normal') or {}
+        files = (account.get('identity') or {}).get('computation_files') or {}
+        if files.get('markets/trend_account.py') == _TREND_FULL_SESSION_BAR:
+            return _TREND_FULL_SESSION_BAR
+    return None
+
+
+def signed_opening_issue(qualification):
+    if isinstance(qualification, dict) and isinstance(qualification.get('limitations'), dict):
+        finding = qualification['limitations'].get('opening_full_session_bar_lookahead') or {}
+        if finding.get('status') == 'confirmed':
+            return finding['proof_sha256'][0]
+    return None
+
+
+def comparison(lane, item, cid, incumbent, window, cash, pair, source, reference, **provenance):
+    if not standard_window(window['start'], window['end']) or not isinstance(cash, (float, int)) or cash <= 0:
+        raise ValueError('Expected the standard funded continuous account')
+    a, b = pair['candidate'], pair['control']
+    return dict(lane=lane, item=item, candidate_id=cid, incumbent=incumbent,
+                start=window['start'], end=window['end'], initial_cash=cash,
+                candidate_return=a['total_return'], incumbent_return=b['total_return'],
+                candidate_drawdown=a['max_drawdown'], incumbent_drawdown=b['max_drawdown'],
+                sessions=a['sessions'], performance_match=nomination_decision(a, b),
+                source=source, result_sha256=reference['sha256'], **provenance)
+
+
+def registered_books(reader, snapshot, active, counts, errors):
+    rows = []
+    mandates = {}
+    for r in snapshot['comparisons']:
+        if not (r['status'] == 'completed' and r['cohort'] == 'continuous'
+                and standard_window(r['start'], r['end']) and r['research_scope'] == 'quant_research'):
+            continue
+        if r['base_role'] != 'deployed' or r['lane'] not in active.values():
+            counts['research_benchmark_or_no_live_slot'] += 1
+            continue
+        try:
+            if r.get('plan_ref'):
+                plan = reader._json(r['plan_ref'])
+                if plan['lane'] != r['lane']:
+                    raise ValueError('Frozen plan belongs to another lane')
+                incumbent = incumbent_for(plan, active)
+            else:
+                lane = r['lane']
+                if lane not in mandates:
+                    ledger = MySQLResearchLedger(lane, workspace=ROOT, store=reader.store)
+                    mandates[lane] = {v['sha256']: v['mandate'] for v in ledger.status()['state']['versions']}
+                incumbent = trial_incumbent(r, mandates[lane], active)
+            if not incumbent:
+                counts['different_incumbent'] += 1
+                continue
+            book = reader._result_projection(r)
+            if book.get('metrics_error') or book.get('comparability') != 'same_cohort_base':
+                raise ValueError('Same-cohort normal candidate and deployed accounts could not be verified')
+            if book.get('status', r['status']) != 'completed':
+                counts['incomplete_result'] += 1
+                continue
+            pair = {'candidate': book['metrics'], 'control': book['base_metrics']}
+            service = book.get('service_result') or {}
+            run = service.get('run_id')
+            rows.append(comparison(r['lane'], r.get('item_id') or r['trial_id'], r.get('economic_candidate_id') or r['candidate_id'],
+                incumbent, r, r['initial_cash'],
+                pair, 'service' if run else 'central_account', r['result_ref'],
+                comparison_id=r['comparison_id'], run_id=run, artifact_ref=service.get('artifact_ref'),
+                name=r.get('name'), environment=service.get('environment'), task=r['record_key'],
+                full_day_opening_source=signed_opening_issue(book.get('qualification')) or opening_issue(reader, r, book),
+                limitations=limitations(book.get('qualification') or {})))
+        except Exception as exc:
+            errors.append({'task': r['record_key'], 'item': r.get('item_id') or r.get('trial_id'),
+                           'comparison_id': r['comparison_id'], 'error': str(exc)})
+    return rows
+
+
+def diagnostic_deliveries(store):
+    # Supplemental service versions may be standalone task deliveries with no
+    # entry in comparisons (notably the two observable-opening revisions).
+    with store.connection() as con, con.cursor() as c:
+        c.execute(f"""SELECT h.record_key,j.item,j.ref FROM {store.prefix}head h
+            JOIN {store.prefix}record r USING(kind,record_key,revision)
+            JOIN JSON_TABLE(r.body,'$.deliveries[*]' COLUMNS(item VARCHAR(191) PATH '$.item_id',
+                status VARCHAR(20) PATH '$.status', ref JSON PATH '$.result_ref')) j
+            WHERE h.kind='research_session' AND JSON_UNQUOTE(JSON_EXTRACT(r.body,'$.scope'))='historical_diagnostic'
+            AND j.status='completed' ORDER BY h.record_key,j.item""")
+        return [(k, item, json.loads(ref)) for k, item, ref in c.fetchall()]
+
+
+class SignedBooks:
+    def __init__(self, reader):
+        self.reader = reader
+        root = Path(os.environ['LOCALAPPDATA']) / 'QuantResearch/BacktestEngineering'
+        self.instances = {}
+        for pointer in sorted(root.glob('active-release*.txt')):
+            release = Path(pointer.read_text(encoding='utf-8-sig').strip())
+            settings = json.loads((release / 'installation.json').read_bytes())
+            prefix = settings['store_prefix']
+            store = CentralStore(prefix=prefix, archive_root=settings['archive_root'])
+            self.instances[prefix] = release, MySQLJobs(store, settings['environment'])
+
+    def read(self, receipt, lane, item):
+        for prefix, (release, jobs) in self.instances.items():
+            job = jobs.get(receipt['run_id'])
+            if job is None:
+                continue
+            trial = receipt.get('trial_id') or receipt['trial']
+            if job['state'] != 'succeeded' or job['trial_id'] != trial:
+                raise ValueError('Service run differs from central delivery')
+            envelope = job['attestation']
+            claim = envelope['manifest']
+            settings, plan = approved_release(release, claim['build_sha256'], job['plan_sha256'], trial, job['definition_sha256'])
+            execution = plan['execution']
+            if (settings['store_prefix'] != prefix or plan['lane'] != lane or execution.get('cohort') != 'continuous'
+                    or claim['artifact_ref'] != receipt['artifact']):
+                raise ValueError('Signed result differs from the registered scope or artifact')
+            basis_item = execution.get('item')
+            if basis_item is None:
+                basis_item = trial.rsplit(':', 1)[-1]
+            if item != basis_item and not (item == basis_item + '-opening'
+                    and execution.get('t43_opening_policy') == 'trend_observed_open_v1'):
+                raise ValueError('Service plan belongs to a different strategy/version')
+            manifest = verify_attestation(envelope, {settings['key_id']: settings['public_key_hex']},
+                environment=settings['environment'], trial_id=trial, definition_sha256=job['definition_sha256'],
+                task_id=plan['task_id'], lane=lane, plan_revision=plan['plan_revision'], expected_accounts=plan['accounts'],
+                resolve_many=jobs.store.resolve_many, build_sha256=settings['build_sha256'],
+                run_id=receipt['run_id'], plan_sha256=job['plan_sha256'])
+            return plan, manifest
+        raise ValueError('No installed service owns the registered run')
+
+    def comparison(self, plan, m, active, item, task, ref):
+        e, evaluation = plan['execution'], m['evaluation']
+        if plan['runner'] == 'aer_reconstruction':
+            template = self.reader._json(e['market_plan_ref'])
+            campaign = self.reader._json(template['execution']['plan_ref'])
+            window = self.reader._json(e['formation_ref'])['window']
+            incumbent = incumbent_for(campaign, active)
+        elif plan['runner'] == 'fire_reserve_reconstruction':
+            # This runner's deployed account is the registered I9A3 replay.
+            incumbent = 'bank_fire_i9a3_exdiv_reentry_margin_veto'
+            window = evaluation['window']
+        else:
+            campaign = self.reader._json(e['plan_ref'])
+            incumbent = incumbent_for(campaign, active)
+            window = None
+        if incumbent is None or active.get(incumbent) != m['lane']:
+            return None
+        roles = {a['role'] for a in m['accounts'] if a['scenario'] == 'normal'}
+        base = 'deployed' if plan['runner'] == 'aer_reconstruction' else 'base:candidate'
+        if not {'candidate', base} <= roles:
+            raise ValueError('Signed ordinary candidate/incumbent accounts are absent')
+        keys = [key for key in (base, base + ':normal', base + '/normal') if key in evaluation['comparisons']]
+        if len(keys) != 1:
+            raise ValueError('Ambiguous signed ordinary comparator')
+        key = keys[0]
+        span = window or evaluation['cohorts'][key]
+        cash = span.get('initial_cash') or evaluation['initial_cash']
+        pair = evaluation['comparisons'][key]
+        return comparison(m['lane'], item, m['definition_sha256'], incumbent, span, cash, pair, 'service', ref,
+                          comparison_id=e.get('comparison_id', m['trial_id']), run_id=m['run_id'], artifact_ref=m['artifact_ref'],
+                          environment=m['environment'], task=task, full_day_opening_source=signed_opening_issue(evaluation.get('qualification')),
+                          limitations=limitations(evaluation.get('qualification') or {}))
+
+
+def merge_versions(rows):
+    # A longer comparable history supersedes a shorter one for that exact
+    # definition. Check this BEFORE filtering, so an older win cannot reappear.
+    groups = defaultdict(list)
+    for row in rows:
+        groups[(row['lane'], row['candidate_id'], row['incumbent'], row['initial_cash'],
+                row.get('full_day_opening_source'))].append(row)
+    latest = []
+    for group in groups.values():
+        end = max(r['end'] for r in group)
+        distinct = {}
+        for r in group:
+            if r['end'] != end:
+                continue
+            books = tuple(r[k] for k in ('sessions', 'candidate_return', 'incumbent_return',
+                                         'candidate_drawdown', 'incumbent_drawdown'))
+            if books in distinct:
+                distinct[books].setdefault('also_verified', []).append({'task': r['task'],
+                    'comparison_id': r['comparison_id'], 'result_sha256': r['result_sha256'], 'run_id': r['run_id']})
+            else:
+                distinct[books] = dict(r)
+        if len({r['performance_match'] for r in distinct.values()}) != 1:
+            raise ValueError(f"Conflicting same-version decisions at the same cutoff for {group[0]['item']}")
+        latest.extend(distinct.values())
+    return sorted(latest, key=lambda r: (r['lane'], r['item'], r['candidate_id'], r['comparison_id']))
+
+
+def build():
+    active = live_strategies()
+    reader = ObservatoryData()
+    snapshot = reader.build_snapshot()
+    counts = Counter()
+    errors = list(snapshot['source']['errors'])
+    rows = registered_books(reader, snapshot, active, counts, errors)
+    by_run = {r['run_id']: r for r in rows if r['run_id']}
+    service = SignedBooks(reader)
+    for task, item, ref in diagnostic_deliveries(reader.store):
+        lane = task.split('/')[0]
+        if lane not in active.values():
+            continue
+        try:
+            doc = reader._json(ref)
+            cells = doc.get('cohorts', {})
+            cell = (cells.get('continuous') if isinstance(cells, dict)
+                    else next((c for c in cells if c['cohort'] == 'continuous'), None))
+            if not cell:
+                counts['diagnostic_without_continuous_cell'] += 1
+                continue
+            receipt = next((v for v in (cell, cell.get('run'), cell.get('receipt'), cell.get('independent_service'))
+                            if isinstance(v, dict) and v.get('run_id')), None)
+            if not receipt:
+                raise ValueError('Missing service receipt')
+            if receipt['run_id'] in by_run:
+                previous = by_run[receipt['run_id']]
+                if previous['lane'] != lane or previous['item'] != item or previous['artifact_ref'] != receipt['artifact']:
+                    raise ValueError('Existing receipt identifies another strategy or artifact')
+                counts['same_service_run'] += 1
+                continue
+            plan, manifest = service.read(receipt, lane, item)
+            row = service.comparison(plan, manifest, active, item, task, ref)
+            if row is None:
+                counts['different_incumbent'] += 1
+                continue
+            rows.append(row)
+            by_run[row['run_id']] = row
+        except Exception as exc:
+            errors.append({'task': task, 'item': item, 'error': str(exc)})
+    latest = merge_versions(rows)
+    winners = [row for row in latest if row['performance_match']]
+    return {'as_of': datetime.now(timezone.utc).isoformat(), 'source_revision': snapshot['source_revision'],
+            'active': active, 'verified_comparisons': len(rows), 'counts': dict(counts), 'errors': errors,
+            'decision_counts': dict(Counter(r['lane'] for r in latest)),
+            'evaluated_comparisons': len(latest), 'performance_matches': len(winners),
+            'eligible': [r for r in winners if not r.get('full_day_opening_source')],
+            'requires_corrected_opening': [r for r in winners if r.get('full_day_opening_source')]}
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', type=Path, help='Write the complete UTF-8 JSON shortlist')
+    args = parser.parse_args()
+    report = build()
+    if report['errors']:
+        print(json.dumps(report['errors'], ensure_ascii=False, indent=2), file=sys.stderr)
+        raise SystemExit(2)
+    raw = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + '\n'
+    if args.out:
+        with NamedTemporaryFile('w', dir=args.out.parent, delete=False, encoding='utf-8') as temp:
+            temp.write(raw)
+        Path(temp.name).replace(args.out)
+    else:
+        print(raw, end='')

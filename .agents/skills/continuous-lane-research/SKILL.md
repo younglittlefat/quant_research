@@ -5,6 +5,8 @@ description: Start or continue one round or sustained research in any registered
 
 # 持续研究共同流程
 
+判断候选能否列入当前实盘位的点名名单时，执行[每日交易策略点名规则](../../../docs/research-framework/live-strategy-nomination.md)，在结论中写出候选与现行策略的同期净收益和最大回撤。下文研究合同的功效、额外情景和未来确认继续随原试验报告。实盘切换等用户点名。
+
 适用的回测服务与调用方式见[服务入口](../../../ops/backtest_service/README.md)。已切换的 lane/合同由服务接收冻结计划并返回经核验的完整角色×cohort 回执，沿原 trial 和服务运行 ID 查询及恢复。工程回放用于查错和计时，正式交付沿所属生产合同执行。
 
 ## Round11：证据推进与经济口径

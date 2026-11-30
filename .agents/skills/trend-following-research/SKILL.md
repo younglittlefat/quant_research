@@ -19,4 +19,4 @@ Each original cohort starts independently. Retain the original formula, formatio
 
 Earlier sealed CNY 10,000 evidence remains historical. Reproduce it only with its explicit old capital and frozen code/configuration. Capital sensitivity is the same economic mechanism and exposed history, not a new hypothesis or OOS confirmation. Preserve central attempts, failures, budget use and parentage.
 
-The configured backtest capital does not alter live cash, production signal parameters or deployment authorization. Data must already be executable within Tushare8000 before a new strategy is designed. Source success and historical numerical improvement do not replace power, capacity, future confirmation and shadow requirements.
+The configured backtest capital is for research accounts. Data must already be executable within Tushare8000 before a new strategy is designed. Record power, capacity, future confirmation and shadow evidence under the scientific contract. For live nominations, apply the [owner's net return and drawdown rule](../../../docs/research-framework/live-strategy-nomination.md) and wait for the owner to name the version before switching.
