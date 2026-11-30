@@ -2,6 +2,8 @@
 
 历史策略的筛选、重建、签发、旧结果删除和十倍提速目标见[历史策略拾遗与重构需求](historical-strategy-reconstruction.md)。
 
+FIRE 研究按送转股份可用日计算实付股息时，普通信号入口 `prepare_fire_financials(..., paid=True)` 会使用公共的支付事件索引。需要三年历史或逐月现金流的新机制，先把冻结事件按原顺序以事件 ID 去重，将登记日、支付日和送转股份可用日转为时间戳，再构造 `quant_research_signals.fire.PaidCashHistory(actions)`，再对各自的价格表和形成日调用 `profiles(frame, dates=...)`。换事件快照就新建索引。采用经济除权日的机制继续使用 `ex_date_paid_features`。每个候选自行生成目标，资金回测交独立服务。[首算对照与适用范围](../../reports/reserve-first-compute-20261130/README.md)
+
 FIRE、AER、趋势公共入口及选定历史代表已通过工程验收，结论见[三条 lane 开发需求与验收](fire-aer-trend-research-readiness-20261111.md)§8；最新周期输入、正式批次绑定与首轮研究仍须完成。公开声明、命令、年度主评价及恢复方法见[三条 lane 使用入口](three-lane-entry.md)；完成状态与采用边界以需求文档进度为准。下文 v41 等记录为对应历史里程碑，实际生效合同从中央读取。
 
 2026-11-14完成三lane真实Base原生生成的本轮工程验收：17个新代表账户与最终0回放恢复通过，FIRE同输入纯计算耗时减少69.67%。源码用途、逐lane周期、AER来源版本差异、代码增量及下一步边界见[原生Base实施报告](../../reports/three-lane-native-base-20261113/README.md)。最新执行市场与正式批次采用仍按实际范围绑定，工程验证不冒充正式研究。

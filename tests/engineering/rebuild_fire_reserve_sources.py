@@ -87,27 +87,27 @@ def extended_bindings(archive, protocol, inventory):
     return resolve, constants
 
 
-class ReserveFeatureContext(FeatureContext):
-    def __init__(self, scratch, stock, market, shared):
-        super().__init__(scratch, stock, market)
-        self.shared = shared
-
-    def get(self, name, factory):
-        if name == 'round6_fire_features':
-            if name not in self.shared:
-                self.shared[name] = factory()
-            return self.shared[name].copy()
-        return super().get(name, factory)
-
-
-def select_source(archive, item, record, inventory, protocol, calendar, dates, stock, market, shared):
+def select_source(archive, item, record, inventory, protocol, calendar, dates, stock, market, shared, counts):
     plan_id = record['original_ref']['sha256']
     with source_helpers() as (original, stable_build, period, target_function):
         record, closure = bound_record(archive, record, inventory, plan_id, original.logical)
         stock_code = Path(next(row['local_ref']['path'] for row in record['lane_sources']
                                if row['name'] == 'lanes/stocks.py'))
         inputs = shared.setdefault((stock.identity, market.identity, file_hash(stock_code), tuple(dates)), {})
-        context = ReserveFeatureContext(archive.scratch, stock, market, inputs)
+        context = FeatureContext(archive.scratch, stock, market)
+        build, _ = stable_build(stock_code)
+
+        def financial_frame(snapshot, calendar):
+            if snapshot is not stock:
+                counts['stock_frame_computations'] += 1
+                return build(snapshot, calendar)
+            key = ('stock_features', tuple(calendar))
+            if key not in inputs:
+                inputs[key] = build(snapshot, calendar)
+                counts['stock_frame_computations'] += 1
+            else:
+                counts['stock_frame_reuses'] += 1
+            return inputs[key].copy()
 
         def payment_profiles(frame, actions):
             # The frozen routines deduplicate event IDs before parsing either clock.
@@ -119,6 +119,9 @@ def select_source(archive, item, record, inventory, protocol, calendar, dates, s
             if cached is None or not cached[0].equals(events):
                 cached = events, fire.PaidCashHistory(events)
                 inputs['available_share_payments'] = cached
+                counts['payment_history_computations'] += 1
+            else:
+                counts['payment_history_reuses'] += 1
             return cached[1].profiles(frame, dates=dates)
         if item['item'].startswith('FIRE-R'):
             from prepare_fire_financial_targets_v3 import models
@@ -128,8 +131,7 @@ def select_source(archive, item, record, inventory, protocol, calendar, dates, s
             study = [row for row in record['policy_bindings'] if row['pointer'] == '$/study_ref']
             for row in study:
                 rules.update(models(row['local_ref']['path']))
-            build, _ = stable_build(stock_code)
-            frame = build(stock, calendar)
+            frame = financial_frame(stock, calendar)
             fields = list(rules[item['key']][1])
             ranks = frame.groupby('formation_date')[fields].rank(pct=True)
             frame[item['key']] = ranks.min(axis=1).where(ranks.notna().all(axis=1))
@@ -141,7 +143,7 @@ def select_source(archive, item, record, inventory, protocol, calendar, dates, s
             return streams, {'source_nodes': closure['nodes'], 'transforms': [], 'readbacks': []}
 
         helper = SimpleNamespace(**vars(stocks))
-        helper.build, _ = stable_build(stock_code)
+        helper.build = financial_frame
         helper.targets = target_function(stock_code, dates)
         replacements, constants = extended_bindings(archive, protocol, inventory)
 
@@ -335,6 +337,7 @@ def main():
             alternate['FIRE69-03'] = match
             accepted['FIRE69-03'] = variant
         shared = {}
+        shared_input_seconds = perf_counter() - source_start
         for name in args.item:
             start = perf_counter()
             captured = {**alternate.get(name, catalog[name]), 'item': name}
@@ -350,15 +353,18 @@ def main():
                       'calendar_ref': reference(output / 'calendar.json'), 'catalog_sha256': CATALOG,
                       'stock_snapshot_sha256': LATE_STOCK_SNAPSHOT if use_late_stock else protocol['stock_snapshot_ref']['sha256'],
                       'source_protocol_sha256': PROTOCOL, 'base_source_ref': manifest, 'base': BASE,
-                      'source_driver_ref': reference(Path(__file__)), 'last_session': END,
+                      'source_driver_ref': reference(Path(__file__)), 'paid_event_kernel_ref': reference(Path(fire.__file__)),
+                      'last_session': END,
                       'stopping_rule': 'Retain earlier cells unless inputs and complete tables reconcile. Judge ordinary, double fee, delay, and actual withdrawal accounts against the original controls and I9A3. Do not change rules using outcomes.'}
             if args.equivalent_original:
                 freeze['equivalent_original_ref'] = reference(args.equivalent_original)
             write_json(directory / 'freeze.json', freeze)
+            counts = dict(stock_frame_computations=0, stock_frame_reuses=0,
+                          payment_history_computations=0, payment_history_reuses=0)
             try:
                 streams, restored = select_source(archive, captured, original[freeze['original_plan_sha256']], inventory,
                                                   protocol, calendar, dates, late_stock if use_late_stock else stock, market,
-                                                  shared)
+                                                  shared, counts)
                 roles = save_streams(archive, directory, captured, streams, base, dates)
                 restored = durable_readbacks(archive, restored)
             except Exception as exc:
@@ -368,7 +374,8 @@ def main():
                 continue
             proof = {**freeze, 'schema': 'fire_reserve_source_reconstruction_v1', 'coherent_target_full_exact': True,
                      'source_evidence': restored, 'roles': roles, 'funded_accounts': 0,
-                     'freeze_ref': reference(directory / 'freeze.json'), 'shared_input_wall_seconds': start - source_start,
+                     'freeze_ref': reference(directory / 'freeze.json'), 'shared_input_wall_seconds': shared_input_seconds,
+                     'input_counts': counts,
                      'item_wall_seconds': perf_counter() - start,
                      'limitations': ['historically_exposed_window', 'vendor_first_publication_unverified']}
             write_json(directory / 'source-proof.json', proof)

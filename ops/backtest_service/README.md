@@ -162,4 +162,10 @@ $env:QR_BACKTEST_INSTANCE = 'fire53-salvage'
 
 待新安装已启用且生产研究会话提交接替结果后，用 `retire_results.py preflight INSTALL SOURCES --sha256 SHA` 复核重放登记、生产会话当前引用、接替结果签名和账本归档，并保存预检输出。用 `retire_results.py apply INSTALL PREFLIGHT --sha256 SHA` 执行该预检清单。工具先核对全部备份，然后只移除清单中逐项匹配的 NAS `result.json`。原路径与备份映射、接替证明和逐件回执保存在 `G:/cleanup/backtest-service-retired/<预检文件 SHA>/`，同一清单可重试。原本已缺失的路径仅记录状态。
 
+### 拾遗候补的首次计算
+
+用 `$env:QR_BACKTEST_INSTANCE='reserves'` 选择趋势候补，用 `'fire-reserves'` 选择 FIRE 候补。通过本页的 `plans` 查试验，再用 `submit`、`verify` 提交和验签。实例名会指向已启用的版本，后续研究无需指定安装版本号。新定义仍须先登记。
+
+趋势的已登记原日线合同在一个回放或核验阶段内共用行情索引。FIRE 的独立年度账户按实际不同的资金账逐本审计，再为每个角色核对目标、形成记录、费用情景及评价。本次首算实验的两组都从合同规定的期初状态开始。[首算 A/B 与适用范围](../../reports/reserve-first-compute-20261130/README.md)
+
 规则和验收范围见[开发要求](../../docs/research-framework/independent-backtest-service-requirements.md)。
