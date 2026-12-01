@@ -54,7 +54,8 @@ class DividendCalendarIncomeFormations(PaidStockFormations):
                                           observation_cutoff=registry["observation_cutoff"])
         self.last_day = None
 
-    def observe(self, day, sp, financial, targets):
+    def monthly_inputs(self, day, sp, targets):
+        """Prepare the visible inputs needed by the month-end calendar policy."""
         index = self.calendar.get_loc(day)
         if self.last_day is not None and day <= self.last_day:
             raise ValueError("dividend calendar observations must follow the exchange calendar")
@@ -72,6 +73,9 @@ class DividendCalendarIncomeFormations(PaidStockFormations):
                              stable_yield=r.stable_yield, adv20=adv,
                              record_income_score=record_income_score(amounts, r.price)))
             daily_returns[code] = history.gross[max(0, index - 125):index + 1] - 1.
-        weights = calendar_income_weights(rows, daily_returns, self.issuer.score(day, months))
         self.last_day = day
+        return rows, daily_returns, self.issuer.score(day, months)
+
+    def observe(self, day, sp, financial, targets):
+        weights = calendar_income_weights(*self.monthly_inputs(day, sp, targets))
         self.collect(day, weights)

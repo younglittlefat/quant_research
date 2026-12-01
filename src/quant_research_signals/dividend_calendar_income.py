@@ -120,16 +120,22 @@ def _opportunity_switch(ordinary, banks, etf_score, half_etf):
     return half_etf if Fraction(float(etf_score)) > core_score else ordinary
 
 
+def seasonal_bank_anchors(stable, etf_record_score):
+    """Return fixed slots, H04's opportunity switch and its static half-ETF control."""
+    banks = named_bank_rows(stable)
+    ordinary = fixed_bank_slots(banks)
+    half_etf = _allocate(ordinary, (BASE,), Fraction(1, 2))
+    return ordinary, _opportunity_switch(ordinary, banks, etf_record_score, half_etf), half_etf
+
+
 def calendar_income_weights(rows, daily_returns, etf_record_score):
     """Place the five frozen seasonal mechanisms on one as-of formation."""
     daily = {code: values[-126:] for code, values in daily_returns.items()}
     _valid_returns(daily)
     stable = stable_stock_rows(rows)
-    banks = named_bank_rows(stable)
-    ordinary = fixed_bank_slots(banks)
+    ordinary, opportunity, half_etf = seasonal_bank_anchors(stable, etf_record_score)
     etf_repeats = _positive(etf_record_score)
     full_etf = {BASE: Fraction(1)}
-    half_etf = _allocate(ordinary, (BASE,), Fraction(1, 2))
     _, wealth = anchor_wealth(ordinary, daily)
     trend = {code: weight / 2 for code, weight in ordinary.items()} if wealth is not None and wealth < 1 else ordinary
 
@@ -148,7 +154,7 @@ def calendar_income_weights(rows, daily_returns, etf_record_score):
         (full_etf if etf_repeats else ordinary, ordinary),
         (_record_targets(ordinary, ranked), _record_targets(ordinary, by_income)),
         (full_etf if etf_repeats else trend, trend),
-        (_opportunity_switch(ordinary, banks, etf_record_score, half_etf), half_etf),
+        (opportunity, half_etf),
         (_record_targets(ordinary, confirmed), _record_targets(ordinary, comparable)),
     )
     return {role: _ordered(weights) for role, weights in zip(ROLES, (leg for pair in pairs for leg in pair))}
