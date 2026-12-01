@@ -26,13 +26,15 @@ from quant_research_backtest_service.parquet_ledger import read_ledger, read_ver
 from quant_research_backtest_service.protocol import parse_json, plan_filename, require, verify_attestation
 from .dividend_service_results import current_signed
 from .dividend_features import sector_at
-from .dividend_market_lineage import review_market_lineage
+from .dividend_market_lineage import PARENT_PACKET, PARENT_ZIP, review_market_lineage
 
 
 FULL_YEARS = tuple(map(str, range(2020, 2026)))
 PAY_PHASES = ("pay_close", "weekend_pay_open")
 ACTIVE_REFERENCE_SHA = "9aa941079fc2f5ab82faca227405f3343e4fdeb5169ed9071ad8548cae30fb39"
 ACTIVE_ROLE_MARKER = "- 主动基准复现角色："
+REFERENCE_MARKER = "- 主动基准证书："
+REFERENCE_STATUS = "historically_qualified_research_comparator"
 CALENDAR_YEAR_DAYS = 365.2425
 
 
@@ -44,6 +46,18 @@ def frozen_active_control(freeze, definition):
     match = re.fullmatch(ACTIVE_ROLE_MARKER + r"`(control_[A-Z0-9]+)`", lines[0])
     require(match is not None and match[1] in definition["controls"], "dividend_review_invalid_active_control")
     return match[1]
+
+
+def frozen_active_comparison(freeze, definition):
+    role = frozen_active_control(freeze, definition)
+    lines = [line for line in freeze.decode("utf8").splitlines() if REFERENCE_MARKER in line]
+    if not lines:
+        return {"batch_role": role, "reference_sha256": ACTIVE_REFERENCE_SHA} if role else None
+    require(role is not None and len(lines) == 1, "dividend_review_invalid_reference_declaration")
+    match = re.fullmatch(REFERENCE_MARKER + r"`(a_share_dividend_income/historical-research-reference/[A-Za-z0-9_-]+)`"
+                         r" `([0-9a-f]{64})`", lines[0])
+    require(match is not None, "dividend_review_invalid_reference_declaration")
+    return {"batch_role": role, "reference_key": match[1], "reference_sha256": match[2]}
 
 
 def calendar_cagr(account):
@@ -193,22 +207,46 @@ def _signed_account_digests(entry):
             for ref in entry["evidence"] if ref["path"].startswith(prefix)}
 
 
-def _active_reference(store, market):
-    central = CentralStore()
-    reference = parse_json(central.resolve(ACTIVE_REFERENCE_SHA).read_bytes())
-    require(reference["research_reference_role"] == "control_DSD01" and reference["fixed_passive_role"] == "base"
-            and reference["fixed_passive_instrument"] == "510880.SH"
-            and reference["status"] == "historically_qualified_research_comparator", "dividend_review_wrong_active_reference")
+def active_reference_books(store, comparison, market=None, *, central=None):
+    central = CentralStore() if central is None else central
+    certificate_sha = comparison["reference_sha256"]
+    reference_key = comparison.get("reference_key")
+    if reference_key:
+        record, _ = central.get("operational_review", reference_key)
+        ref = record.get("result_ref", {})
+        require(record.get("schema") == "dividend_active_historical_reference_registration_v1"
+                and record.get("status") == REFERENCE_STATUS and record.get("source") == "independent_engineering_service"
+                and ref.get("sha256") == certificate_sha, "dividend_review_reference_registration_differs")
+    raw = central.resolve(certificate_sha).read_bytes()
+    require(sha256(raw).hexdigest() == certificate_sha and (not reference_key or len(raw) == ref.get("bytes")),
+            "dividend_review_reference_certificate_differs")
+    reference = parse_json(raw)
+    role = reference["research_reference_role"]
+    require(reference["fixed_passive_role"] == "base" and reference["fixed_passive_instrument"] == "510880.SH"
+            and reference["status"] == REFERENCE_STATUS, "dividend_review_wrong_active_reference")
+    if reference_key:
+        qualified = reference.get("qualified_roles", {}).get(role, {})
+        require(reference.get("schema") == "dividend_historical_comparison_reference_v1"
+                and reference.get("lane") == "a_share_dividend_income" and reference.get("environment") == "engineering"
+                and reference["session"].startswith("a_share_dividend_income/") and record.get("session") == reference["session"]
+                and record.get("study") == reference["study"] and record.get("prior_reference_sha256") == reference["previous_active_reference_sha256"]
+                and record.get("role") == role and qualified.get("preregistered_role") == "candidate"
+                and qualified.get("gate", {}).get("historical_gate_passed") is True,
+                "dividend_review_reference_candidate_differs")
+    else:
+        require(certificate_sha == ACTIVE_REFERENCE_SHA and role == "control_DSD01", "dividend_review_wrong_active_reference")
     receipt = reference["service_receipt"]
     raw = central.resolve(receipt["sha256"]).read_bytes()
     require(len(raw) == receipt["bytes"] and sha256(raw).hexdigest() == receipt["sha256"],
             "dividend_review_active_envelope_differs")
     trial, identity = reference["study"] + ":batch", reference["frozen_definition"]["sha256"]
-    manifest, _, _, execution = signed_evidence(store, parse_json(raw), reference["release_sha256"], trial,
-                                                identity, reference["study_run"])
+    manifest, definition, _, execution = signed_evidence(store, parse_json(raw), reference["release_sha256"], trial,
+                                                         identity, reference["study_run"])
     require(manifest["artifact_ref"] == reference["ledger_artifact"], "dividend_review_active_artifact_differs")
-    lineage = review_market_lineage(store, execution, market)
-    role = reference["research_reference_role"]
+    require(not reference_key or role in definition["candidates"], "dividend_review_reference_signed_role_differs")
+    lineage = review_market_lineage(store, execution, market) if market else None
+    if market and reference_key and lineage is None:
+        lineage = review_market_lineage(store, {"input_zip_sha256": PARENT_ZIP, "packet_sha256": PARENT_PACKET}, market)
     books = {(_account_key(entry)[1:]): _signed_account_digests(entry)
              for entry in manifest["accounts"] if entry["role"] == role}
     rows = {(_account_key(row)[1:]): row for row in manifest["evaluation"]["accounts"] if row["role"] == role}
@@ -218,9 +256,11 @@ def _active_reference(store, market):
                 set(books[key]) >= {"audit.json", *(name + ".parquet" for name in TABLES)} and
                 parse_json(store.object_path(books[key]["audit.json"]).read_bytes()) == row,
                 "dividend_review_original_active_unavailable")
-    provenance = {"reference_sha256": ACTIVE_REFERENCE_SHA, "role": role, "trial_id": trial,
+    provenance = {"reference_sha256": certificate_sha, "role": role, "trial_id": trial,
                   "run_id": manifest["run_id"], "definition_sha256": identity,
                   "release_sha256": reference["release_sha256"], "artifact_ref": manifest["artifact_ref"]}
+    if reference_key:
+        provenance["reference_key"] = reference_key
     if lineage:
         provenance["market_lineage"] = lineage
     return books, provenance
@@ -238,7 +278,7 @@ def match_active_book(store, tables, current, original, scenario, cohort):
         if current[filename] != digest:
             previous = read_signed_table(store.object_path(digest), digest)
             pd.testing.assert_frame_equal(tables[name], previous, check_exact=True,
-                                          obj=f"{scenario}/{cohort}/{name} fixed-slot comparator")
+                                          obj=f"{scenario}/{cohort}/{name} active comparator")
 
 
 def attribution_sources(root, packet_sha, lineage=None):
@@ -270,9 +310,10 @@ def review(envelope, release_sha, trial, definition_sha, run, original, source_r
 
     store = original.store
     manifest, definition, freeze, market = signed_evidence(store, envelope, release_sha, trial, definition_sha, run)
-    active = frozen_active_control(freeze, definition)
+    comparison = frozen_active_comparison(freeze, definition)
+    active = comparison["batch_role"] if comparison else None
     comparator = active or "base"
-    active_books, provenance = _active_reference(store, market) if active else ({}, {})
+    active_books, provenance = active_reference_books(store, comparison, market) if active else ({}, {})
     active_matched = 0
     summaries = manifest["evaluation"]["accounts"]
     rows = {_account_key(row): row for row in summaries}
@@ -357,7 +398,11 @@ def markdown(report):
     comparator = reference["batch_role"] if reference else "base"
     lines = ["# 分红策略历史比较", "",
              f"运行 `{report['run_id']}`。{report['base_books_matched']} 个被动账户逐日与首轮签名账本一致。最大回撤按正数列示。", ""]
-    if reference:
+    if reference and "reference_key" in reference:
+        lines += [f"主动基准为已登记历史角色 `{reference['role']}`。中央记录 `{reference['reference_key']}`，证书 SHA-256 `{reference['reference_sha256']}`。",
+                  f"`{comparator}` 的 {reference['books_matched']} 个账户各 {reference['tables_per_book']} 张明细表与签名原运行 `{reference['run_id']}` 逐行相等。",
+                  "表中净年化、压力与规模情景年化差采用合同的 252 个交易日年化。历史标准与完整年度胜数以该主动基准为参照。", ""]
+    elif reference:
         lines += [f"主动基准为固定六槽。`{comparator}` 的 {reference['books_matched']} 个账户，各 {reference['tables_per_book']} 张明细表与 D 批签名角色 `{reference['role']}` 逐行相等。原运行 `{reference['run_id']}`。",
                   "表中净年化、压力与规模情景年化差采用合同的 252 个交易日年化。增益、完整年度胜数和历史标准均相对固定六槽计算。", ""]
     lines += ["| 候选或对照 | 普通净年化 | 回撤 | 年化波动 | 夏普 | 累计净分红 | 双倍成本年化差 | 延迟年化差 | 50 万元年化差 | 完整年度胜数 | 历史标准 |",
@@ -407,16 +452,19 @@ def markdown(report):
                   f"{main['fees']:,.2f}", f"{main['slippage']:,.2f}"]
         lines.append("| " + " | ".join(values) + " |")
     lines += ["", "完整年均分红取连续账户 2020–2025 年实际净到账。行业占比以直持股票税前股息为分母；减半情景保持实际持仓和价格并按关联已缴税调整。ETF 分配已计入实收，底层来源单列。换手倍数为全期成交金额除以日均净资产。"]
-    benchmark = "以固定六槽为参照" if reference else "以被动 Base 为参照"
+    benchmark = f"以已登记历史角色 `{reference['role']}` 为参照" if reference and "reference_key" in reference else (
+        "以固定六槽为参照" if reference else "以被动 Base 为参照")
     lines += ["", f"完整年度从 2020 至 2025 独立起账。表中扣除最佳年的平均差{benchmark}。2026 年截至 11 月末，50 万元单列为规模敏感性。逐格收益、回撤、税款与全部判定见 [review.json](review.json)。", ""]
     return "\n".join(lines)
 
 
 def _active_markdown(report, comparator):
     accounts, candidates = report["accounts"], report["candidates"]
+    reference = report["active_reference"]
+    label = f"已登记历史角色 `{reference['role']}`" if "reference_key" in reference else "固定六槽"
     lines = ["", "## 普通连续账户的自然历与被动参照", "",
-             "自然历 CAGR 以期末净资产除以初始本金，用实际首末日间隔除以 365.2425 折算年数。相对固定六槽的自然历 +2 个百分点及相对 510880 的原门槛另列供参考。", "",
-             "| 角色 | 自然历 CAGR | 自然历领先固定六槽 | 自然历领先 ≥2 pp | 252 日年化领先 510880 | 相对 510880 原 13 门 |",
+             f"自然历 CAGR 以期末净资产除以初始本金，用实际首末日间隔除以 365.2425 折算年数。相对{label}的自然历 +2 个百分点及相对 510880 的原门槛另列供参考。", "",
+             f"| 角色 | 自然历 CAGR | 自然历领先{label} | 自然历领先 ≥2 pp | 252 日年化领先 510880 | 相对 510880 原 13 门 |",
              "|---|---:|---:|---|---:|---:|"]
     passive = accounts["base"]["normal"]["continuous"]
     for role in ("base", comparator, *candidates):
@@ -436,7 +484,7 @@ def _active_markdown(report, comparator):
         "delayed": ("延迟一天", ["净年化差 ≥+0.5 pp", "回撤不更深", "实收净分红不少"]),
         "full_years": ("完整年度", ["独立年度收益至少四胜", "剔除最佳年后平均收益差 >0"]),
     }
-    lines += ["", "## 固定六槽比较的 13 项判据", "",
+    lines += ["", f"## {label}比较的 13 项判据", "",
               "| 情景及判据 | " + " | ".join(candidates) + " |",
               "|---|" + "---|" * len(candidates)]
     statuses = {True: "通过", False: "未通过", None: "受限"}

@@ -5,18 +5,23 @@ from unittest.mock import Mock
 import pytest
 
 from ops.backtest_service import publish_dividend_search as admin
+from quant_research_signal_runtime.dividend_search_review import ACTIVE_REFERENCE_SHA
 
 
-@pytest.mark.parametrize('active_role', [None, 'control_DSF01'])
-def test_freeze_retry_uses_original_session_revision_and_refuses_late_registration(tmp_path, monkeypatch, active_role):
+@pytest.mark.parametrize(('active_role', 'explicit'), [(None, False), ('control_DSF01', False), ('control_DSX01', True)])
+def test_freeze_retry_uses_original_session_revision_and_refuses_late_registration(tmp_path, monkeypatch, active_role, explicit):
     folder = tmp_path / 'round'
     folder.mkdir()
     source = tmp_path / 'delivery.json'
-    source.write_bytes(b'{}')
+    source.write_bytes(admin.encode({'engineering_storage': {'prefix': 'engine_', 'archive_root': str(tmp_path)}}))
     session = {'dividend_service_result': admin.ref(source, source.read_bytes())}
     document = b'frozen study\n'
     if active_role:
         document += f'- 主动基准复现角色：`{active_role}`\n'.encode()
+    certificate_key = 'a_share_dividend_income/historical-research-reference/example'
+    certificate_sha = 'b' * 64
+    if explicit:
+        document += f'- 主动基准证书：`{certificate_key}` `{certificate_sha}`\n'.encode()
     blobs = {'round/definition.json': admin.encode(dict(study_id='case-a', schema=admin.SCHEMA,
              freeze_sha256=admin.sha256(document).hexdigest(), controls=[active_role] if active_role else [])),
              'round/freeze.md': document, 'criteria.md': b'rule\n'}
@@ -37,13 +42,22 @@ def test_freeze_retry_uses_original_session_revision_and_refuses_late_registrati
     store.seed.side_effect = seed
     store.get.side_effect = get
     store.stage_object.side_effect = lambda p, digest: {'sha256': digest, 'byte_size': p.stat().st_size}
+    engineering = Mock()
+    verified = Mock()
+    monkeypatch.setattr(admin, 'CentralStore', lambda **kwargs: engineering)
+    monkeypatch.setattr(admin, 'active_reference_books', verified)
     monkeypatch.setattr(admin.subprocess, 'check_output', lambda args: b'commit\n')
     monkeypatch.setattr(admin, 'git_bytes', lambda args, path: blobs[path])
     result = admin.freeze(args, store, session, 'revision-at-freeze')
     assert (folder/'criteria-at-freeze.md').read_bytes() == blobs['criteria.md']
     reference = records[admin.key(args.session, 'case-a', 'freeze')].get('active_reference')
-    assert reference == ({'batch_role': active_role, 'reference_sha256': admin.ACTIVE_REFERENCE_SHA}
-                         if active_role else None)
+    expected = {'batch_role': active_role, 'reference_sha256': ACTIVE_REFERENCE_SHA} if active_role else None
+    if explicit:
+        expected.update(reference_key=certificate_key, reference_sha256=certificate_sha)
+        verified.assert_called_once_with(engineering, expected, central=store)
+    else:
+        verified.assert_not_called()
+    assert reference == expected
     (folder/'submission.json').touch()
     assert admin.freeze(args, store, session, 'later-revision') == result
     blobs['criteria.md'] = b'different criteria\n'

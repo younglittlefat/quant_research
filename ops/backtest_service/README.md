@@ -75,6 +75,15 @@ $job = Get-Content -Raw -Encoding utf8 "$folder/submission.json" | ConvertFrom-J
 
 签发后运行 `python -m quant_research_signal_runtime.dividend_search_review --help` 可查看独立复算入口。输入是签名回执、运营方事前固定的发行快照摘要、提交身份与首轮签名研究根。复算器核对交易、逐日现金、税后收益和原始被动账户，再按已冻结的年度及压力判据逐项输出结果。
 
+新研究可在 `freeze.md` 选择已有独立回执的历史主动基准，同时声明本批用于复现它的控制角色。
+
+```markdown
+- 主动基准复现角色：`control_DSX01`
+- 主动基准证书：`a_share_dividend_income/historical-research-reference/登记编号` `证书 SHA-256`
+```
+
+填写中央 `operational_review` 的完整键（登记编号用英文字母、数字、短横线或下划线）及证书的 64 位小写摘要。冻结和复算会校验中央登记、证书及原签名。本批控制的 32 个账户各以八张账表逐值复现注册角色。仍只声明原复现角色的冻结按固定六槽核对。首轮 510880 签名被动账和原判据继续适用。
+
 操作员在提交回测前登记冻结，签发和复算后逐候选登记经济复盘。下例中 `$session` 是中央活动研究会话的 `lane/run_id`，`$round` 是 Git 中该轮目录的相对路径，`$commit` 是冻结文件所在的完整提交 SHA，`$folder` 是对应的 NAS 批次目录。首次冻结用 `--criteria-path` 指定该提交中的标准文件。沿用标准时用 `--criteria-from` 指定同一会话下之前冻结的研究 ID。
 
 ```powershell

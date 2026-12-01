@@ -17,7 +17,7 @@ from quant_research.lanes.dividend_income import LANE
 from quant_research_backtest_service.admission import publish_once
 from quant_research_backtest_service.dividend_search import SCHEMA
 from quant_research_backtest_service.protocol import member_name, parse_json, require, token
-from quant_research_signal_runtime.dividend_search_review import ACTIVE_REFERENCE_SHA, frozen_active_control, markdown, review
+from quant_research_signal_runtime.dividend_search_review import active_reference_books, frozen_active_comparison, markdown, review
 from quant_research_signal_runtime.dividend_service_results import current_signed
 
 
@@ -83,11 +83,6 @@ def git_bytes(args, path):
     return subprocess.check_output(['git', '-C', str(args.workspace), 'cat-file', 'blob', args.commit + ':' + path])
 
 
-def active_comparison(definition, freeze):
-    role = frozen_active_control(freeze, definition)
-    return {'batch_role': role, 'reference_sha256': ACTIVE_REFERENCE_SHA} if role else None
-
-
 def freeze(args, store, session, revision):
     require(re.fullmatch('[0-9a-f]{40}', args.commit) and subprocess.check_output(
         ['git', '-C', str(args.workspace), 'cat-file', '-t', args.commit]).strip() == b'commit', 'expected_git_commit')
@@ -111,15 +106,21 @@ def freeze(args, store, session, revision):
     body = dict(schema='dividend_historical_search_freeze_v1', study=study, lane=LANE, framework_session=args.session,
                 framework_session_revision=old['framework_session_revision'] if old else revision,
                 freeze_git=args.commit, inputs=refs, prior_base=session['dividend_service_result'], status='frozen_before_accounts')
-    comparison = active_comparison(definition, raw['freeze.md'])
+    comparison = frozen_active_comparison(raw['freeze.md'], definition)
     if comparison:
-        store.resolve(comparison['reference_sha256'])
         body['active_reference'] = comparison
     if old:
         require(old == body, 'conflicting_dividend_freeze')
     else:
         require(not any((args.folder / name).exists() for name in RESULT_FILES), 'late_dividend_freeze')
-    read_ref(store, body['prior_base'])
+    prior = read_ref(store, body['prior_base'])
+    if comparison:
+        if 'reference_key' in comparison:
+            storage = parse_json(prior)['engineering_storage']
+            archive = CentralStore(prefix=storage['prefix'], archive_root=storage['archive_root'])
+            active_reference_books(archive, comparison, central=store)
+        else:
+            store.resolve(comparison['reference_sha256'])
     files = {args.folder / name: data for name, data in raw.items()}
     for file, data in files.items():
         require(not file.exists() or file.read_bytes() == data, 'existing_dividend_freeze_file_differs')
@@ -176,7 +177,7 @@ def publish(args, store, session, revision):
     inputs = {name: read_ref(store, obj) for name, obj in frozen['inputs'].items()}
     require(inputs['definition.json'] == definition_raw and inputs['freeze.md'] == (folder/'freeze.md').read_bytes() and
             (not (folder/CRITERIA).exists() or (folder/CRITERIA).read_bytes() == inputs[CRITERIA]), 'frozen_spec_changed')
-    comparison = active_comparison(definition, inputs['freeze.md'])
+    comparison = frozen_active_comparison(inputs['freeze.md'], definition)
     require(comparison == frozen.get('active_reference'), 'frozen_active_reference_differs')
     inputs.update({name: (folder / name).read_bytes() for name in RESULT_FILES})
     trial = study + ':batch'

@@ -1,11 +1,13 @@
 from copy import deepcopy
 from hashlib import sha256
 import json
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 
 from quant_research_signal_runtime.dividend_research import summarize
+from quant_research_signal_runtime import dividend_search_review as reviewer
 from quant_research_signal_runtime.dividend_search_review import (
     COHORTS, SCENARIOS, TABLES, attribution_sources, calendar_sensitivity, evaluate,
     frozen_active_control, match_active_book, read_signed_table, recalculate,
@@ -91,6 +93,107 @@ def test_active_comparator_must_be_declared_once_and_present_as_a_frozen_control
         frozen_active_control(frozen * 2, definition)
     with pytest.raises(ValueError, match="invalid_active_control"):
         frozen_active_control(frozen.replace(b"control_DSF01", b"control_DSF03"), definition)
+
+
+def test_frozen_historical_reference_requires_a_unique_pinned_registration_and_control():
+    role = "- 主动基准复现角色：`control_DSX01`\n".encode()
+    key = "a_share_dividend_income/historical-research-reference/next"
+    cert = f"- 主动基准证书：`{key}` `{'a' * 64}`\n".encode()
+    definition = {"controls": ["control_DSX01"]}
+    assert reviewer.frozen_active_comparison(role, definition) == {
+        "batch_role": "control_DSX01", "reference_sha256": reviewer.ACTIVE_REFERENCE_SHA}
+    assert reviewer.frozen_active_comparison(role + cert, definition) == {
+        "batch_role": "control_DSX01", "reference_key": key, "reference_sha256": "a" * 64}
+    for bad in (cert, role + cert * 2, role + cert.replace(b"a" * 64, b"b" * 63),
+                role + cert.replace(b"historical-research-reference", b"invalid")):
+        with pytest.raises(ValueError, match="invalid_reference_declaration"):
+            reviewer.frozen_active_comparison(bad, definition)
+
+
+def test_registered_reference_pins_real_candidate_books_and_preserves_original_market_attribution(tmp_path, monkeypatch):
+    def persist(data):
+        raw = json.dumps(data).encode()
+        digest = sha256(raw).hexdigest()
+        (tmp_path / digest).write_bytes(raw)
+        return {"sha256": digest, "bytes": len(raw)}
+
+    role, key = "DSV03", "a_share_dividend_income/historical-research-reference/next"
+    session = "a_share_dividend_income/session"
+    rows, accounts = [], []
+    for scenario in SCENARIOS:
+        for cohort in COHORTS:
+            row = dict(role=role, scenario=scenario, cohort=cohort, status="verified", audit={"status":"passed"})
+            rows.append(row)
+            files = {"audit.json": persist(row)["sha256"], **{f"{name}.parquet": "a" * 64 for name in TABLES}}
+            accounts.append({**row, "evidence": [{"path": f"{role}/{scenario}/{cohort}/{name}", "sha256": sha}
+                                                  for name, sha in files.items()]})
+    artifact = {"sha256": "b" * 64, "bytes": 90}
+    manifest = dict(accounts=accounts, evaluation={"accounts": rows}, artifact_ref=artifact, run_id="example-run")
+    certificate = dict(schema="dividend_historical_comparison_reference_v1", status=reviewer.REFERENCE_STATUS,
+                       lane="a_share_dividend_income", study="original", session=session, environment="engineering",
+                       research_reference_role=role, fixed_passive_role="base", fixed_passive_instrument="510880.SH",
+                       service_receipt=persist({}), frozen_definition={"sha256": "c" * 64}, ledger_artifact=artifact,
+                       study_run="example-run", release_sha256="d" * 64, previous_active_reference_sha256=reviewer.ACTIVE_REFERENCE_SHA,
+                       qualified_roles={role: {"preregistered_role": "candidate", "gate": {"historical_gate_passed": True}}})
+    registered = dict(schema="dividend_active_historical_reference_registration_v1", status=reviewer.REFERENCE_STATUS,
+                      source="independent_engineering_service", study="original", session=session, role=role,
+                      prior_reference_sha256=reviewer.ACTIVE_REFERENCE_SHA, result_ref=persist(certificate))
+    comparison = dict(batch_role="control_DSX01", reference_key=key, reference_sha256=registered["result_ref"]["sha256"])
+    def get(kind, record_key):
+        if (kind, record_key) != ("operational_review", key):
+            raise KeyError(record_key)
+        return registered, "registration-revision"
+
+    archive = SimpleNamespace(object_path=lambda sha: tmp_path / sha)
+    central = SimpleNamespace(get=get, resolve=archive.object_path)
+    signed_definition = {"candidates": [role]}
+    market = {"input_zip_sha256": "market", "packet_sha256": "packet"}
+    monkeypatch.setattr(reviewer, "signed_evidence", lambda *args: (manifest, signed_definition, b"", market))
+    def lineage(_store, old, new):
+        assert new is market
+        if old is market:
+            return None
+        assert old == {"input_zip_sha256": reviewer.PARENT_ZIP, "packet_sha256": reviewer.PARENT_PACKET}
+        return {"new_stock_codes": ["600938.SH"]}
+    monkeypatch.setattr(reviewer, "review_market_lineage", lineage)
+    result, proof = reviewer.active_reference_books(archive, comparison, market, central=central)
+    assert len(result) == 32 and proof["role"] == role and proof["reference_key"] == key
+    assert proof["market_lineage"]["new_stock_codes"] == ["600938.SH"]
+    with pytest.raises(KeyError):
+        reviewer.active_reference_books(archive, {**comparison, "reference_key": key + "-missing"}, central=central)
+    with pytest.raises(ValueError, match="reference_registration_differs"):
+        reviewer.active_reference_books(archive, {**comparison, "reference_sha256": "f" * 64}, central=central)
+    with pytest.raises(ValueError, match="reference_candidate_differs"):
+        registered["role"] = "other"
+        reviewer.active_reference_books(archive, comparison, central=central)
+    registered["role"] = role
+    signed_definition["candidates"] = []
+    with pytest.raises(ValueError, match="reference_signed_role_differs"):
+        reviewer.active_reference_books(archive, comparison, central=central)
+    (tmp_path / comparison["reference_sha256"]).write_bytes(b"{}")
+    with pytest.raises(ValueError, match="reference_certificate_differs"):
+        reviewer.active_reference_books(archive, comparison, central=central)
+
+
+def test_report_names_registered_reference_without_changing_legacy_description():
+    candidate, base = books()
+    for frames in (candidate, base):
+        for cell in frames.values():
+            cell["calendar_cagr"] = .06
+    def nested(frames):
+        return {scenario: {cohort: frames[scenario, cohort] for cohort in COHORTS} for scenario in SCENARIOS}
+    verdict = evaluate(candidate, base)
+    verdict.update(primary_joint_passed=True, natural_year_sensitivity={"gap": .03, "at_least_2pp": True},
+                   versus_passive=evaluate(candidate, base), versus_mechanism_control=None)
+    active = {"batch_role": "control_DSX01", "books_matched": 32, "tables_per_book": 8, "run_id": "old-run"}
+    report = dict(run_id="new-run", base_books_matched=32, candidates={"DSX01":verdict}, controls=[active["batch_role"]],
+                  accounts={"base": nested(base), "DSX01": nested(candidate), active["batch_role"]: nested(base)}, explanations={})
+    legacy = reviewer.markdown({**report, "active_reference": {**active, "role": "control_DSD01"}})
+    assert "主动基准为固定六槽" in legacy and "D 批签名角色 `control_DSD01`" in legacy
+    dynamic = {**active, "role":"DSV03", "reference_key":"central-key", "reference_sha256":"b"*64}
+    result = reviewer.markdown({**report, "active_reference": dynamic})
+    assert "`DSV03`" in result and "`central-key`" in result and "b" * 64 in result
+    assert "固定六槽" not in result and "相对 510880" in result
 
 
 def test_calendar_cagr_sensitivity_does_not_replace_the_252_session_gate():
