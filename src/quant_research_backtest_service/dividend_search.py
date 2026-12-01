@@ -19,6 +19,7 @@ SECTOR_POOL = "1c7d95917e568c737b2b03f5dbae2c0921c4258f507c330488fcc2d57daaa762"
 NARROW_POOL_R1 = "487302f057a8bf2ca97b7afc9e09ec6d01d8b8dd416177d22daeee84327acd99"
 BROAD_POOL_R1 = "55deddb97e32934c568c498696f150107ae6f5587f6a25ee126420770072546b"
 SECTOR_POOL_R1 = "d7d9c4f8446148a36591df7102f3e45489c28fe243c78b36e0f343fcff910272"
+INCOME_RISK = "38d411f4d35f304059c36b23ab50a72e9f7148a03621391dbc311dd596f23f7c"
 ORIGINAL_MARKET = (mixed.INPUT, mixed.PACKET)
 REVISED_MARKET = (
     "8ebe40421b30e4a594fc3f5413ec6c7a2be682b6aad5f62503f6c0304e11a64b",
@@ -28,6 +29,7 @@ CANDIDATES = {
     NARROW_POOL: ("DSS01", "DSS02", "DSS03", "DSS04", "DSS05"),
     BROAD_POOL: ("DSB01", "DSB02", "DSB03", "DSB04", "DSB05"),
     SECTOR_POOL: ("DSC01", "DSC02", "DSC03", "DSC04", "DSC05"),
+    INCOME_RISK: ("DSD01", "DSD02", "DSD03", "DSD04", "DSD05"),
 }
 APPROVED = {
     NARROW_POOL: ("dividend-advantage-search-20261201-a", NARROW_POOL, ORIGINAL_MARKET),
@@ -36,6 +38,7 @@ APPROVED = {
     NARROW_POOL_R1: ("dividend-advantage-search-20261201-a-r1", NARROW_POOL, REVISED_MARKET),
     BROAD_POOL_R1: ("dividend-advantage-search-20261201-b-r1", BROAD_POOL, REVISED_MARKET),
     SECTOR_POOL_R1: ("dividend-advantage-search-20261201-c-r1", SECTOR_POOL, REVISED_MARKET),
+    INCOME_RISK: ("dividend-advantage-search-20261201-d", INCOME_RISK, REVISED_MARKET),
 }
 
 
@@ -90,10 +93,12 @@ def approved_roles(archive, plan):
 @contextmanager
 def prepared_adapter(archive, execution, roles):
     from quant_research_signal_runtime.dividend_broader_features import BroaderFormations
+    from quant_research_signal_runtime.dividend_income_risk_features import IncomeRiskFormations
     from quant_research_signal_runtime.dividend_search_features import SearchFormations
     from quant_research_signal_runtime.dividend_sector_features import SectorFormations
 
-    observers = {NARROW_POOL: SearchFormations, BROAD_POOL: BroaderFormations, SECTOR_POOL: SectorFormations}
+    observers = {NARROW_POOL: SearchFormations, BROAD_POOL: BroaderFormations,
+                 SECTOR_POOL: SectorFormations, INCOME_RISK: IncomeRiskFormations}
     _, family, market = _contract(execution["freeze_ref"]["sha256"])
     observer = observers[family]
     sources = {k: execution[k] for k in ("input_zip_sha256", "packet_sha256")}

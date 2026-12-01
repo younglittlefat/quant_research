@@ -64,6 +64,7 @@ def test_account_ledger_reads_preserve_order_errors_and_decode_on_the_caller(tmp
 @pytest.mark.parametrize("batch,observer_name", [
     ("round-a", "SearchFormations"), ("round-b", "BroaderFormations"), ("round-c", "SectorFormations"),
     ("round-a-r1", "SearchFormations"), ("round-b-r1", "BroaderFormations"), ("round-c-r1", "SectorFormations"),
+    ("round-d", "IncomeRiskFormations"),
 ])
 def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(batch, observer_name, monkeypatch):
     docs = Path(__file__).resolve().parents[1] / "reports/dividend-advantage-search-20261201" / batch
@@ -79,8 +80,9 @@ def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(bat
         resolve = staticmethod(data.__getitem__)
 
     definition = parse_json((docs / "definition.json").read_bytes())
-    market = search.REVISED_MARKET if batch.endswith("-r1") else (mixed.INPUT, mixed.PACKET)
-    other = (mixed.INPUT, mixed.PACKET) if batch.endswith("-r1") else search.REVISED_MARKET
+    revised_source = batch.endswith("-r1") or batch == "round-d"
+    market = search.REVISED_MARKET if revised_source else (mixed.INPUT, mixed.PACKET)
+    other = (mixed.INPUT, mixed.PACKET) if revised_source else search.REVISED_MARKET
     assert market[0] != other[0] and market[1] != other[1]
     execution = dict(input_zip_sha256=market[0], packet_sha256=market[1],
                      definition_ref=ref(docs / "definition.json"), freeze_ref=ref(docs / "freeze.md"))
