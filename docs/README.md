@@ -4,6 +4,8 @@
 
 ## 研究与工程入口
 
+新研究线的待评审方案见 [A 股现金分红策略研究线需求](research-framework/a-share-dividend-income-lane.md)，包括个人持股补税、场内 ETF 派息、收入归因及八周期验收。
+
 | 需要做的事 | 入口 |
 | --- | --- |
 | 了解系统职责 | [架构](architecture.md)、[数据准入](data-access.md)、[复现](reproducibility.md) |
