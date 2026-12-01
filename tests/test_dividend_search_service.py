@@ -67,9 +67,10 @@ def test_account_ledger_reads_preserve_order_errors_and_decode_on_the_caller(tmp
     ("round-d", "IncomeRiskFormations"), ("round-f", "ChallengerFormations"),
     ("round-g", "DividendCompetitionFormations"), ("round-h", "DividendCalendarIncomeFormations"),
     ("round-i", "DividendSectorLeadershipFormations"),
+    ("round-j", "DividendIntramonthFormations"),
 ])
 def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(batch, observer_name, monkeypatch):
-    challenger = batch in ("round-f", "round-g", "round-h", "round-i")
+    challenger = batch in ("round-f", "round-g", "round-h", "round-i", "round-j")
     report = "dividend-active-challenger-20261201" if challenger else "dividend-advantage-search-20261201"
     docs = Path(__file__).resolve().parents[1] / "reports" / report / batch
     data = {}
@@ -129,14 +130,43 @@ def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(bat
 
     def signals(root, observer):
         assert root == docs and observer.__name__ == observer_name
+        if batch == "round-j":
+            return pd.DataFrame([(role, code, day, 1., 0) for role in roles for day in calendar],
+                                columns=["role", "ts_code", "formation_date", "target_weight", "priority"]), {}
         return pd.DataFrame({"role": roles, "ts_code": "fixture", "formation_date": "2019-12-31"}), {}
 
+    code = "fixture"
+    calendar = pd.date_range("2019-12-31", periods=84, freq=pd.offsets.MonthEnd())
     monkeypatch.setattr(mixed, "inputs", inputs)
     monkeypatch.setattr(mixed, "_signals", signals)
     monkeypatch.setattr(search, "DividendIncomeResearch",
-                        lambda *_: SimpleNamespace(market=SimpleNamespace(codes={"fixture"}), packet={}))
+                        lambda *_: SimpleNamespace(market=SimpleNamespace(codes={code}, calendar=calendar), packet={}))
     with search.prepared_adapter(Store(), execution, roles) as adapter:
-        assert list(adapter.packet["targets"].role) == roles
+        assert list(adapter.packet["targets"].role.drop_duplicates()) == roles
+
+
+def test_intramonth_dates_keep_monthly_anchors_and_exact_control_streams():
+    monthly = pd.date_range("2019-12-31", periods=84, freq=pd.offsets.MonthEnd())
+    extra = pd.Timestamp("2020-01-10")
+    calendar = monthly.union([extra])
+    roles = ["base", *(f"DSJ{i:02}" for i in range(1, 6)), *(f"control_DSJ{i:02}" for i in range(1, 6))]
+    fields = ["role", "formation_date", "ts_code", "target_weight", "priority"]
+    targets = pd.DataFrame([(role, day, "510880.SH", 1., 0) for role in roles for day in monthly], columns=fields)
+    changed = pd.DataFrame([(role, extra, "510880.SH", .5, 0) for role in
+                            ("DSJ02", "control_DSJ04", "control_DSJ05")], columns=fields)
+    valid = pd.concat([targets, changed], ignore_index=True)
+    days = set(monthly)
+    search.check_intramonth_calendar(valid, days, calendar)
+    for invalid, reason in (
+        (valid.drop(1), "formation_calendar_differs"),
+        (valid.assign(formation_date=valid.formation_date.replace(extra, pd.Timestamp("2020-01-11"))), "formation_calendar_differs"),
+        (pd.concat([valid, changed.iloc[[0]]]), "duplicate_dividend_intramonth_targets"),
+        (pd.concat([valid, changed.iloc[[0]].assign(role="control_DSJ01")]), "formation_calendar_differs"),
+        (pd.concat([targets, changed.assign(target_weight=1.)]), "repeated_dividend_intramonth_target"),
+        (pd.concat([targets, changed.iloc[:2]]), "control_targets_differ"),
+    ):
+        with pytest.raises(ValueError, match=reason):
+            search.check_intramonth_calendar(invalid, days, calendar)
 
 
 def test_revised_market_opening_requires_the_bound_packet_and_first_round_remains_pinned(tmp_path):
@@ -184,6 +214,12 @@ def test_research_role_targets_match_actual_cash_account_requests_and_delay(scen
     other_scenario = "normal" if scenario == "delayed" else "delayed"
     with pytest.raises(AssertionError):
         search.evaluate({**row, "scenario": other_scenario}, ledgers, targets, calendar)
+    # An order at the correct price and with a matching request still cannot trade on formation day.
+    shifted = {**ledgers}
+    for name in ("targets", "orders"):
+        shifted[name] = ledgers[name].assign(trade_date=ledgers[name].formation)
+    with pytest.raises(AssertionError):
+        search.check_orders(row, shifted, targets, calendar)
 
 
 def test_batch_reuses_only_identical_ordered_ordinary_targets_and_verifies_every_ledger(tmp_path, monkeypatch):

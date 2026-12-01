@@ -24,6 +24,7 @@ ACTIVE_CHALLENGER = "e60d78e24e4d31ddb9d815358cb007663372674ea189130d8842cc7a094
 DIVIDEND_COMPETITION = "93b837db7960fb9976052b2a113c0ff4534fe8abaa8519c4e0c2f0f65662b809"
 RECORD_CALENDAR = "9a20bd76f4d478d44099bb796820497acdd712c0d5b88d2c2000c0a06c150544"
 SECTOR_LEADERSHIP = "824768b8abd0d3be0882cf887de10755c6f256be0f254638ca32e2536ea68612"
+INTRAMONTH_RISK = "973c60c2d5c556c31e8e69c978ca1d453217ccfaba7d429656628098bd5c1791"
 ORIGINAL_MARKET = (mixed.INPUT, mixed.PACKET)
 REVISED_MARKET = (
     "8ebe40421b30e4a594fc3f5413ec6c7a2be682b6aad5f62503f6c0304e11a64b",
@@ -38,6 +39,7 @@ CANDIDATES = {
     DIVIDEND_COMPETITION: ("DSG01", "DSG02", "DSG03", "DSG04", "DSG05"),
     RECORD_CALENDAR: ("DSH01", "DSH02", "DSH03", "DSH04", "DSH05"),
     SECTOR_LEADERSHIP: ("DSI01", "DSI02", "DSI03", "DSI04", "DSI05"),
+    INTRAMONTH_RISK: ("DSJ01", "DSJ02", "DSJ03", "DSJ04", "DSJ05"),
 }
 APPROVED = {
     NARROW_POOL: ("dividend-advantage-search-20261201-a", NARROW_POOL, ORIGINAL_MARKET),
@@ -51,6 +53,7 @@ APPROVED = {
     DIVIDEND_COMPETITION: ("dividend-active-challenger-20261201-g", DIVIDEND_COMPETITION, REVISED_MARKET),
     RECORD_CALENDAR: ("dividend-active-challenger-20261201-h", RECORD_CALENDAR, REVISED_MARKET),
     SECTOR_LEADERSHIP: ("dividend-active-challenger-20261201-i", SECTOR_LEADERSHIP, REVISED_MARKET),
+    INTRAMONTH_RISK: ("dividend-active-challenger-20261201-j", INTRAMONTH_RISK, REVISED_MARKET),
 }
 
 
@@ -128,6 +131,10 @@ def prepared_adapter(archive, execution, roles):
         from quant_research_signal_runtime.dividend_sector_leadership_features import DividendSectorLeadershipFormations
 
         observers[SECTOR_LEADERSHIP] = DividendSectorLeadershipFormations
+    elif family == INTRAMONTH_RISK:
+        from quant_research_signal_runtime.dividend_intramonth_features import DividendIntramonthFormations
+
+        observers[INTRAMONTH_RISK] = DividendIntramonthFormations
     observer = observers[family]
     sources = {k: execution[k] for k in ("input_zip_sha256", "packet_sha256")}
     with mixed.inputs(archive, sources, approved=market) as root:
@@ -136,10 +143,44 @@ def prepared_adapter(archive, execution, roles):
         require(set(targets.role) == set(roles) and set(targets.ts_code) <= set(adapter.market.codes),
                 "dividend_search_target_universe_differs")
         days = set(targets.loc[targets.role.eq("base"), "formation_date"])
-        require(all(set(group.formation_date) == days for _, group in targets.groupby("role")),
-                "dividend_search_formation_calendar_differs")
+        if family == INTRAMONTH_RISK:
+            check_intramonth_calendar(targets, days, adapter.market.calendar)
+        else:
+            require(all(set(group.formation_date) == days for _, group in targets.groupby("role")),
+                    "dividend_search_formation_calendar_differs")
         adapter.packet.update(targets=targets, yields=yields)
         yield adapter
+
+
+def check_intramonth_calendar(targets, month_ends, calendar):
+    """Check the extra dates allowed by the approved J contract before any account runs."""
+    monthly_roles = {"base", "control_DSJ01", "control_DSJ02", "control_DSJ03"}
+    require(len(month_ends) == 84 and month_ends <= set(calendar), "dividend_intramonth_anchors_differ")
+    first, last = min(month_ends), max(month_ends)
+    sessions = set(calendar[(calendar >= first) & (calendar <= last)])
+    require(not targets.duplicated(["role", "formation_date", "ts_code"]).any()
+            and not targets.duplicated(["role", "formation_date", "priority"]).any(),
+            "duplicate_dividend_intramonth_targets")
+    streams = {}
+    for role, group in targets.groupby("role"):
+        dates = set(group.formation_date)
+        require(month_ends <= dates <= sessions and (role not in monthly_roles or dates == month_ends),
+                "dividend_intramonth_formation_calendar_differs")
+        stream = {}
+        previous = None
+        for day, target in group.groupby("formation_date", sort=True):
+            ordered = target.sort_values("priority")
+            symbols = list(ordered.ts_code)
+            require(list(ordered.priority) == list(range(len(symbols)))
+                    and symbols == sorted(symbols, key=lambda code: (code == "510880.SH", code)),
+                    "dividend_intramonth_target_order_differs")
+            weights = tuple(zip(symbols, ordered.target_weight))
+            require(day in month_ends or weights != previous, "repeated_dividend_intramonth_target")
+            stream[day] = weights
+            previous = weights
+        streams[role] = stream
+    require(streams["DSJ02"] == streams["control_DSJ04"] == streams["control_DSJ05"],
+            "dividend_intramonth_control_targets_differ")
 
 
 def observed_quote_gap(row, exc):
