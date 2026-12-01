@@ -59,6 +59,22 @@ $approved = @(& $python -s -B ./ops/backtest_service/admit.py $release native-va
 
 共享实例 `reserves` 的 `dividend-income-20261201:first-round` 同时执行首轮五个候选和七个对照。它从原冻结输入重建每月目标，在七个独立年度和一个连续窗口分别运行普通成本、双倍成本、延迟成交及 50 万元情景。账户核验覆盖分红到账、税款、份额变化和逐日净值。已知的基金清算估值缺口在签名清单中有单独的失败记录。[结果与服务运行 ID](../../reports/dividend-income-20261201/README.md#复核方法)
 
+### A 股现金分红的主动策略搜寻
+
+具名选股与配置函数放在 `quant_research_signals`，形成日数据适配放在 `quant_research_signal_runtime`。研究者事前冻结机制、直接对照及使用的数据，操作员用 `admit.py INSTALL dividend-search --definition DEFINITION --definition-sha256 SHA --freeze FREEZE` 登记。共享实例 `reserves` 从原始公告、价格及财报重新生成目标，生成五个候选、五个去机制对照、一个被动 Base 的 352 本签名账户。批次状态、已提交的 run ID、发行快照及研究判断见[搜寻记录](../../reports/dividend-advantage-search-20261201/README.md)。
+
+已提交的研究使用原 `submission.json` 查询或验签。将 `$folder` 指向 NAS 研究目录下实际提交的批次。例如 A 批使用下面的命令。
+
+```powershell
+$env:QR_BACKTEST_INSTANCE = 'reserves'
+$folder = '//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/round-a'
+$job = Get-Content -Raw -Encoding utf8 "$folder/submission.json" | ConvertFrom-Json
+& ./ops/backtest_service/client.ps1 status $job.run_id
+& ./ops/backtest_service/client.ps1 verify $job.run_id $job.trial_id $job.definition_sha256
+```
+
+签发后运行 `python -m quant_research_signal_runtime.dividend_search_review --help` 可查看独立复算入口。输入是签名回执、运营方事前固定的发行快照摘要、提交身份与首轮签名研究根。复算器核对交易、逐日现金、税后收益和原始被动账户，再按已冻结的年度及压力判据逐项输出结果。
+
 ### A 股现金分红的双 ETF 核心与卫星试验
 
 **研究 agent 直接使用已有的 `reserves` 共享实例。** 研究方可以从五种已准入机制中选择候选，设定核心权重，按下方示例写入 JSON。普通客户端会在这个实例校验并登记冻结定义。实例使用原端口 18778。[实际验收与逐账户比较](../../reports/dividend-core-satellite-20261201/README.md#后续研究如何运行)
