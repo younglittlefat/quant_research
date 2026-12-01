@@ -205,7 +205,7 @@ def holdings_at(reports, day):
     return data
 
 
-def build(root, stock, fund):
+def build(root, stock, fund, *, observe=None):
     stocks = stack(root/"stock_list")
     stocks = stocks[stocks.market.isin(["主板","科创板","创业板"]) &
                     ~stocks.ts_code.str.startswith(("200","900","689"))].drop_duplicates("ts_code").set_index("ts_code")
@@ -257,6 +257,8 @@ def build(root, stock, fund):
                    "etf_equal": {c: 1 / len(etf_eligible) for c in etf_eligible},
                    "fixed_mix": mixed_income(stable, etfs, {}, sectors, cap=False),
                    "base": {"510880.SH": 1.}}
+        if observe is not None:
+            observe(day, sp, financial, targets)
         for name, weights in targets.items():
             if not weights:
                 # A dated zero target liquidates holdings after an empty selection.

@@ -1,0 +1,135 @@
+"""Operator-approved dividend search on the archived first-round market and cash-account contract."""
+from contextlib import contextmanager
+from hashlib import sha256
+
+import pandas as pd
+
+from quant_research.core.experiment import EvidenceError, canonical_hash
+from quant_research.lanes.adapters import Context
+from quant_research.lanes.dividend_income import DividendIncomeResearch, LANE
+from quant_research_signals.dividend_search import CANDIDATES
+from . import dividend_first_round as mixed
+from .protocol import digest, exact_fields, parse_json, require, token
+
+
+RUNNER = "dividend_search"
+CONTROLS = tuple("control_" + role for role in CANDIDATES)
+SCHEMA = "qr-dividend-search-v1"
+APPROVED_FREEZE = "710e22446652c9fd3f2e5972a435e78bc700f654e4a94362e4a9b63a0b0c8917"
+
+
+def validate_definition(definition):
+    exact_fields(definition, ("schema", "study_id", "candidates", "controls", "freeze_sha256"),
+                 "invalid_dividend_search_definition")
+    require(definition["schema"] == SCHEMA and token(definition["study_id"])
+            and token(definition["study_id"] + ":batch") and definition["freeze_sha256"] == APPROVED_FREEZE
+            and definition["candidates"] == list(CANDIDATES) and definition["controls"] == list(CONTROLS),
+            "unapproved_dividend_search_contract")
+    return definition
+
+
+def _approved_bytes(store, ref):
+    exact_fields(ref, ("sha256", "bytes"), "invalid_dividend_search_ref")
+    require(digest(ref["sha256"]) and type(ref["bytes"]) is int and ref["bytes"] > 0, "invalid_dividend_search_ref")
+    raw = store.resolve(ref["sha256"]).read_bytes()
+    require(len(raw) == ref["bytes"] and sha256(raw).hexdigest() == ref["sha256"], "dividend_search_input_differs")
+    return raw
+
+
+def approved_roles(archive, plan):
+    execution = plan["execution"]
+    exact_fields(execution, ("definition_ref", "freeze_ref", "input_zip_sha256", "packet_sha256"),
+                 "invalid_dividend_search_execution")
+    definition = validate_definition(parse_json(_approved_bytes(archive, execution["definition_ref"])))
+    _approved_bytes(archive, execution["freeze_ref"])
+    roles = [*definition["candidates"], "base", *definition["controls"]]
+    require(plan["lane"] == LANE and plan["task_id"] == definition["study_id"]
+            and plan["trial_id"] == definition["study_id"] + ":batch"
+            and plan["definition_sha256"] == execution["definition_ref"]["sha256"]
+            and plan["plan_revision"] == canonical_hash(execution)
+            and execution["freeze_ref"]["sha256"] == definition["freeze_sha256"]
+            and plan["accounts"] == mixed.matrix(roles), "dividend_search_plan_differs")
+    return roles
+
+
+@contextmanager
+def prepared_adapter(archive, execution, roles):
+    from quant_research_signal_runtime.dividend_search_features import SearchFormations
+
+    sources = {k: execution[k] for k in ("input_zip_sha256", "packet_sha256")}
+    with mixed.inputs(archive, sources) as root:
+        adapter = DividendIncomeResearch(LANE, Context(root))
+        targets, yields = mixed._signals(root, SearchFormations)
+        require(set(targets.role) == set(roles) and set(targets.ts_code) <= set(adapter.market.codes),
+                "dividend_search_target_universe_differs")
+        days = set(targets.loc[targets.role.eq("base"), "formation_date"])
+        require(all(set(group.formation_date) == days for _, group in targets.groupby("role")),
+                "dividend_search_formation_calendar_differs")
+        adapter.packet.update(targets=targets, yields=yields)
+        yield adapter
+
+
+def observed_quote_gap(row, exc):
+    return (row["role"] != "base" and exc.layer == "valuation" and exc.reason == "unexplained held quote gap"
+            and set(exc.context) == {"day", "instrument"})
+
+
+def check_orders(row, tables, target, calendar):
+    """Match every declared signal weight and delay to the actual account's order requests."""
+    start, end = mixed.bounds(row["cohort"])
+    rank = calendar.get_indexer(target.formation_date)
+    require((rank >= 0).all(), "dividend_search_formation_outside_calendar")
+    execution_rank = rank + mixed.SCENARIOS[row["scenario"]][1]
+    active = execution_rank < len(calendar)
+    expected = target.loc[active, ["formation_date", "ts_code", "target_weight"]].copy()
+    expected["trade_date"] = calendar.take(execution_rank[active])
+    expected = expected.loc[expected.trade_date.between(start, end)].rename(columns={"formation_date": "formation"})
+    actual = tables["targets"]
+    require(len(expected) > 0 and not actual.empty, "missing_dividend_search_target_requests")
+    declared = actual.loc[actual.reason.eq("frozen_formation")]
+    exits = actual.loc[~actual.reason.eq("frozen_formation")]
+    require(exits.reason.eq("target_out_exit").all() and exits.target_weight.eq(0).all(),
+            "unexpected_dividend_search_order")
+    keys = ["formation", "trade_date", "ts_code"]
+    want = expected.set_index(keys).target_weight.sort_index()
+    got = declared.set_index(keys).target_weight.sort_index()
+    pd.testing.assert_series_equal(got, want, check_exact=True, check_dtype=False)
+    # Every target request goes through the engine and produces one order, including an unfilled request.
+    orders = tables["orders"]
+    require(actual.target_id.is_unique and orders.target_id.is_unique and
+            set(actual.target_id) == set(orders.target_id), "dividend_search_order_ids_differ")
+    paired = actual.set_index("target_id")[keys].sort_index()
+    pd.testing.assert_frame_equal(paired, orders.set_index("target_id")[keys].sort_index(), check_exact=True)
+    if len(exits):
+        scheduled = pd.MultiIndex.from_frame(expected[["formation", "trade_date"]].drop_duplicates())
+        sold = orders.set_index("target_id").loc[exits.target_id]
+        require(pd.MultiIndex.from_frame(exits[["formation", "trade_date"]]).isin(scheduled).all()
+                and sold.old_quantity.gt(0).all() and sold.requested_quantity.eq(-sold.old_quantity).all(),
+                "invalid_dividend_search_exit")
+
+
+def evaluate(row, tables, target, calendar):
+    check_orders(row, tables, target, calendar)
+    try:
+        return mixed.verified_summary(row, tables, target, calendar)
+    except EvidenceError as exc:
+        if row["role"] == "base" or (exc.layer, exc.reason) != ("corporate_action", "held corporate action unresolved"):
+            raise
+        # All eight tables, including the held event and its valuation evidence, stay in the signed bundle.
+        return {**row, "status": "unavailable", "reason": str(exc)}
+
+
+def runner(archive, _build, plan):
+    roles = approved_roles(archive, plan)
+
+    def replay(execution, output):
+        with prepared_adapter(archive, execution, roles) as adapter:
+            return mixed.replay_accounts(adapter, roles, execution, output, accept_gap=observed_quote_gap)
+
+    def verify(execution, output, receipt):
+        with prepared_adapter(archive, execution, roles) as adapter:
+            return mixed.verify_accounts(adapter, roles, execution, output, receipt, accept_gap=observed_quote_gap,
+                                         evaluate=evaluate, scope="dividend_search_history",
+                                         audit_version="dividend_search_account_v1")
+
+    return replay, verify

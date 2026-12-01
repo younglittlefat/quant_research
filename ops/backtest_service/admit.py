@@ -223,6 +223,10 @@ def main():
     dividend.add_argument("--definition-sha256", required=True)
     dividend.add_argument("--source-root", type=Path, required=True)
     dividend.add_argument("--warmup-file", type=Path, required=True)
+    search = subs.add_parser("dividend-search", help="Admit a reviewed mixed-dividend search batch")
+    search.add_argument("--definition", type=Path, required=True)
+    search.add_argument("--definition-sha256", required=True)
+    search.add_argument("--freeze", type=Path, required=True)
     first = subs.add_parser("dividend-first-round", help="Replay the frozen original mixed dividend study")
     first.add_argument("--request", required=True, type=Path)
     args = parser.parse_args()
@@ -458,6 +462,31 @@ def main():
                 row = register(ident, execution, template["accounts"], "t43_reconstruction")
                 results.append({**row, "cohort": cohort, "opening_policy": mode,
                                 "plan_file": str(directory / plan_filename(row["trial_id"], row["definition_sha256"]))})
+    elif args.action == "dividend-search":
+        from quant_research_backtest_service.dividend_first_round import INPUT, PACKET, LANE, matrix
+        from quant_research_backtest_service.dividend_search import RUNNER, approved_roles, validate_definition
+        if settings["environment"] != "engineering":
+            raise ValueError("Dividend search requires a shared engineering installation")
+        raw = args.definition.read_bytes()
+        card = args.freeze.read_bytes()
+        if sha256(raw).hexdigest() != args.definition_sha256:
+            raise ValueError("Dividend search definition bytes differ")
+        definition = validate_definition(parse_json(raw))
+        if sha256(card).hexdigest() != definition["freeze_sha256"]:
+            raise ValueError("Dividend search mechanism freeze differs")
+        for path in directory.glob("*.json"):
+            existing = parse_json(path.read_bytes())
+            if (existing["task_id"] == definition["study_id"] and
+                    (existing["runner"] != RUNNER or existing["definition_sha256"] != args.definition_sha256)):
+                raise ValueError("Dividend search study already has another contract")
+        store.resolve(INPUT)
+        execution = dict(input_zip_sha256=INPUT, packet_sha256=PACKET, definition_ref=archive_bytes(raw),
+                         freeze_ref=archive_bytes(card))
+        ident = dict(trial_id=definition["study_id"] + ":batch", task_id=definition["study_id"], lane=LANE,
+                     definition_sha256=args.definition_sha256, plan_revision=canonical_hash(execution))
+        rows = matrix([*definition["candidates"], "base", *definition["controls"]])
+        approved_roles(store, dict(**ident, execution=execution, accounts=rows))
+        results.append(register(ident, execution, rows, RUNNER))
     elif args.action == "dividend-first-round":
         from quant_research_backtest_service.dividend_first_round import INPUT, PACKET, TRIAL, LANE, matrix
         if settings["environment"] != "engineering" or file_hash(args.request) != (

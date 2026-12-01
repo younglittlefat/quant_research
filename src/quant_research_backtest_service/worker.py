@@ -88,7 +88,13 @@ def _dividend_first_round(archive, _build):
             lambda execution, output, receipt: verify(archive, execution, output, receipt))
 
 
-RUNNERS = {'dividend_first_round': _dividend_first_round, 'historical': _historical_runner, 'listed_cash': _listed_cash_runner,
+def _dividend_search(archive, build, plan):
+    from .dividend_search import runner
+    return runner(archive, build, plan)
+
+
+RUNNERS = {'dividend_first_round': _dividend_first_round, 'dividend_search': _dividend_search,
+           'historical': _historical_runner, 'listed_cash': _listed_cash_runner,
            'trend_recent_reconstruction': lambda archive, build: _historical_runner(archive, build, family='recent54'),
            'aer_reconstruction': lambda archive, build: _historical_runner(archive, build, family='aer'),
            't43_reconstruction': lambda archive, build: _historical_runner(archive, build, family='t43'),
@@ -198,7 +204,7 @@ class Worker:
                 require(candidates and all(item.get('signal_definition_sha256') == plan['definition_sha256']
                                            for item in candidates), 'candidate_definition_differs')
             runner = RUNNERS[plan['runner']]
-            if plan['runner'] == 'dividend_core_satellite':
+            if plan['runner'] in ('dividend_core_satellite', 'dividend_search'):
                 replay, verify = runner(self.archive, self.build_sha256, plan)
             else:
                 replay, verify = runner(self.archive, self.build_sha256)

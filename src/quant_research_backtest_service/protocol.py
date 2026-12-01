@@ -109,7 +109,7 @@ class PlanRegistry:
                                                                               'aer_reconstruction', 't43_reconstruction',
                                                                               'fire53_reconstruction', 'fire_reserve_reconstruction',
                                                                               'trend_recent_reconstruction', 'dividend_core_satellite',
-                                                                              'dividend_first_round')
+                                                                              'dividend_first_round', 'dividend_search')
                     and plan['disclosure'] in ('owner', 'restricted'), 'invalid_plan_policy')
             account_matrix(plan['accounts'], bare=True)
             key = (plan['trial_id'], plan['definition_sha256'])

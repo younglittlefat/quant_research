@@ -30,8 +30,8 @@ TABLES = ("daily_equity", "orders", "positions", "tax_ledger", "corporate_action
           "corporate_action_issues", "accounting", "targets")
 
 
-def matrix():
-    return [dict(role=r, scenario=s, cohort=c) for r in ROLES for s in SCENARIOS for c in COHORTS]
+def matrix(roles=ROLES):
+    return [dict(role=r, scenario=s, cohort=c) for r in roles for s in SCENARIOS for c in COHORTS]
 
 
 def bounds(cohort):
@@ -55,11 +55,12 @@ def inputs(archive, execution):
         yield root
 
 
-def _signals(root):
+def _signals(root, observer_factory=None):
     raw = root / "input"
     require((raw / "record_share_upper_bounds.parquet").is_file(), "missing_frozen_share_bounds")
     stocks, funds = normalize_events(raw)
-    targets, features, coverage = build(raw, stocks, funds)
+    observer = observer_factory(raw, stocks, funds) if observer_factory else None
+    targets, features, coverage = build(raw, stocks, funds, observe=observer.observe if observer else None)
     # The archived formation is a parity witness. The recomputed values drive execution.
     for name, frame in (("targets", targets), ("features", features), ("coverage", coverage)):
         frozen = pd.read_parquet(root / "prepared" / (name + ".parquet"))
@@ -67,6 +68,9 @@ def _signals(root):
     targets["formation_date"] = pd.to_datetime(targets.formation_date)
     yields = {pd.Timestamp(day): frame.set_index("ts_code").yield_ttm.dropna().to_dict()
               for day, frame in features.groupby("formation_date")}
+    if observer is not None:
+        targets = pd.concat([targets.loc[targets.role.eq("base")], observer.targets()], ignore_index=True)
+        targets["formation_date"] = pd.to_datetime(targets.formation_date)
     return targets, yields
 
 
@@ -83,82 +87,99 @@ def liquidation_gap(row, exc):
             and exc.context == {"day": "2026-02-13 00:00:00", "instrument": "560890.SH"})
 
 
+def role_accounts(adapter, roles):
+    full = adapter.market
+    try:
+        for role in roles:
+            target = adapter.role_targets(role)
+            adapter.market = role_market(full, set(target.ts_code))
+            for row in matrix((role,)):
+                yield row, target
+    finally:
+        adapter.market = full
+
+
+def replay_accounts(adapter, roles, execution, output, *, accept_gap):
+    formation = output / "formation.parquet"
+    persist(formation, adapter.packet["targets"])
+    for row, target in role_accounts(adapter, roles):
+        path = output / row["role"] / row["scenario"] / row["cohort"]
+        path.mkdir(parents=True)
+        try:
+            tables = _account(adapter, row, target)
+        except EvidenceError as exc:
+            if not accept_gap(row, exc):
+                raise
+            write_json(path / "blocked.json", {**row, "status": "unavailable", "reason": str(exc)})
+            continue
+        require(set(tables) == set(TABLES), "dividend_tables_differ")
+        for name, table in tables.items():
+            persist(path / (name + ".parquet"), table)
+    return {"accounts": len(matrix(roles)), "formation": file_hash(formation), "inputs": execution}
+
+
 def replay(archive, execution, output):
     with inputs(archive, execution) as root:
         adapter = DividendIncomeResearch(LANE, Context(root))
-        full = adapter.market
         adapter.packet["targets"], adapter.packet["yields"] = _signals(root)
-        formation = output / "formation.parquet"
-        persist(formation, adapter.packet["targets"])
-        for role in ROLES:
-            target = adapter.role_targets(role)
-            adapter.market = role_market(full, set(target.ts_code))
-            for row in (x for x in matrix() if x["role"] == role):
-                path = output / role / row["scenario"] / row["cohort"]
-                path.mkdir(parents=True)
-                try:
-                    tables = _account(adapter, row, target)
-                except EvidenceError as exc:
-                    if not liquidation_gap(row, exc):
-                        raise
-                    write_json(path / "blocked.json", {**row, "status": "unavailable", "reason": str(exc)})
-                    continue
-                require(set(tables) == set(TABLES), "dividend_tables_differ")
-                for name, table in tables.items():
-                    persist(path / (name + ".parquet"), table)
-        return {"accounts": len(matrix()), "formation": file_hash(formation), "inputs": execution}
+        return replay_accounts(adapter, ROLES, execution, output, accept_gap=liquidation_gap)
 
 
-def verify(archive, execution, output, receipt):
-    require(receipt == {"accounts": len(matrix()), "formation": file_hash(output / "formation.parquet"),
+def verified_summary(row, tables, _target, calendar):
+    capital = SCENARIOS[row["scenario"]][2]
+    audit = audit_cash_account(tables, initial_cash=capital, execution_units=BOARD)
+    details = summarize(tables, capital)
+    daily = tables["daily_equity"]
+    start, end = bounds(row["cohort"])
+    dates = calendar[(calendar >= start) & (calendar <= end)]
+    require(pd.DatetimeIndex(daily.trade_date).equals(dates) and audit["status"] == "passed"
+            and details["vendor_only_etf_payments"] == 0, "dividend_account_audit_failed")
+    nav = daily.nav_cny.to_numpy()
+    require(np.allclose(nav / np.r_[capital, nav[:-1]] - 1, daily.daily_return, rtol=0, atol=1e-12),
+            "dividend_net_return_differs")
+    orders = tables["orders"]
+    require(row["role"] != "base" or (orders.ts_code.eq("510880.SH").all() and orders.fill_quantity.ge(0).all()),
+            "dividend_passive_contract_differs")
+    return {**row, "status": "verified", "metrics": details, "audit": audit}
+
+
+def verify_accounts(adapter, roles, execution, output, receipt, *, accept_gap, evaluate, scope, audit_version):
+    require(receipt == {"accounts": len(matrix(roles)), "formation": file_hash(output / "formation.parquet"),
                         "inputs": execution}, "dividend_replay_receipt_differs")
+    pd.testing.assert_frame_equal(pd.read_parquet(output / "formation.parquet"), adapter.packet["targets"], check_exact=True)
     accounts, summaries = [], []
-    with inputs(archive, execution) as root:
-        adapter = DividendIncomeResearch(LANE, Context(root))
-        frozen = adapter.packet["targets"]
-        pd.testing.assert_frame_equal(pd.read_parquet(output / "formation.parquet"), frozen, check_exact=True)
-        full = adapter.market
-        for role in ROLES:
-            target = adapter.role_targets(role)
-            adapter.market = role_market(full, set(target.ts_code))
-            for row in (x for x in matrix() if x["role"] == role):
-                capital = SCENARIOS[row["scenario"]][2]
-                path = output / role / row["scenario"] / row["cohort"]
-                blocked = path / "blocked.json"
-                if blocked.is_file():
-                    try:
-                        _account(adapter, row, target)
-                    except EvidenceError as exc:
-                        require(liquidation_gap(row, exc) and parse_json(blocked.read_bytes()) ==
-                                {**row, "status": "unavailable", "reason": str(exc)}, "unverified_dividend_gap")
-                    else:
-                        raise ValueError("The blocked account replay unexpectedly succeeded")
-                    summary = parse_json(blocked.read_bytes())
-                    evidence = [blocked]
-                else:
-                    tables = {name: pd.read_parquet(path / (name + ".parquet")) for name in TABLES}
-                    audit = audit_cash_account(tables, initial_cash=capital, execution_units=BOARD)
-                    details = summarize(tables, capital)
-                    daily = tables["daily_equity"]
-                    start, end = bounds(row["cohort"])
-                    dates = full.calendar[(full.calendar >= start) & (full.calendar <= end)]
-                    require(pd.DatetimeIndex(daily.trade_date).equals(dates) and audit["status"] == "passed"
-                            and details["vendor_only_etf_payments"] == 0, "dividend_account_audit_failed")
-                    nav = daily.nav_cny.to_numpy()
-                    require(np.allclose(nav / np.r_[capital, nav[:-1]] - 1, daily.daily_return, rtol=0, atol=1e-12),
-                            "dividend_net_return_differs")
-                    orders = tables["orders"]
-                    require(role != "base" or (orders.ts_code.eq("510880.SH").all() and orders.fill_quantity.ge(0).all()),
-                            "dividend_passive_contract_differs")
-                    summary = {**row, "status": "verified", "metrics": details, "audit": audit}
-                    evidence = [path / (name + ".parquet") for name in TABLES]
-                write_json(path / "audit.json", summary, compact=True)
-                accounts.append({**row, "computation_id": canonical_hash([execution, receipt["formation"], row]),
-                                 "evidence": ["formation.parquet", *(p.relative_to(output).as_posix()
-                                              for p in [*evidence, path / "audit.json"])]})
-                summaries.append(summary)
-    return {"accounts": accounts, "audit_version": "dividend_mixed_history_v1",
-            "evaluation": {"accounts": summaries, "scope": "first_round_historical_replay",
+    for row, target in role_accounts(adapter, roles):
+        path = output / row["role"] / row["scenario"] / row["cohort"]
+        blocked = path / "blocked.json"
+        if blocked.is_file():
+            try:
+                _account(adapter, row, target)
+            except EvidenceError as exc:
+                require(accept_gap(row, exc) and parse_json(blocked.read_bytes()) ==
+                        {**row, "status": "unavailable", "reason": str(exc)}, "unverified_dividend_gap")
+            else:
+                raise ValueError("The blocked account replay unexpectedly succeeded")
+            summary = parse_json(blocked.read_bytes())
+            evidence = [blocked]
+        else:
+            tables = {name: pd.read_parquet(path / (name + ".parquet")) for name in TABLES}
+            summary = evaluate(row, tables, target, adapter.market.calendar)
+            evidence = [path / (name + ".parquet") for name in TABLES]
+        write_json(path / "audit.json", summary, compact=True)
+        accounts.append({**row, "computation_id": canonical_hash([execution, receipt["formation"], row]),
+                         "evidence": ["formation.parquet", *(p.relative_to(output).as_posix()
+                                      for p in [*evidence, path / "audit.json"])]})
+        summaries.append(summary)
+    return {"accounts": accounts, "audit_version": audit_version,
+            "evaluation": {"accounts": summaries, "scope": scope,
                            "qualification": {"basis": "operator_frozen_raw_inputs_and_regenerated_signals",
                                              "production_adoption_certified": False,
                                              "live_opening_tradability_certified": False}}}
+
+
+def verify(archive, execution, output, receipt):
+    with inputs(archive, execution) as root:
+        adapter = DividendIncomeResearch(LANE, Context(root))
+        return verify_accounts(adapter, ROLES, execution, output, receipt, accept_gap=liquidation_gap,
+                               evaluate=verified_summary, scope="first_round_historical_replay",
+                               audit_version="dividend_mixed_history_v1")
