@@ -14,6 +14,7 @@ from .dividend_sources import digest, eligible_funds, persist
 
 
 ISSUER_REVISION_SHA = "e5cc13ac78c9c2679ce0751eb3162ac896750454695de6e6b9a841b7d72103d4"
+LEADER_ISSUER_REVISION_SHA = "66205c759b9991547f19a7e34e90dfeaab4cdcc4dbabcea117d64f4036107bd3"
 
 
 def issuer_revision(root):
@@ -47,6 +48,43 @@ def adjudicate_total_distribution(stock, revision):
         if kind == "exclude_included_component":
             excluded = matches.index[matches][0]
     return stock.drop(index=excluded)
+
+
+def leader_issuer_revision(folder):
+    if not folder.exists():
+        return None
+    rule = folder / "revision.json"
+    if digest(rule) != LEADER_ISSUER_REVISION_SHA:
+        raise ValueError("unknown dividend leader issuer revision")
+    revision = json.loads(rule.read_bytes())
+    for event in revision["events"]:
+        path = folder / event["file"]
+        if path.stat().st_size != event["bytes"] or digest(path) != event["sha256"]:
+            raise ValueError("leader dividend issuer PDF differs from the frozen rule")
+    return revision
+
+
+def adjudicate_leader_distributions(stock, revision):
+    """Retain one shareholder entitlement per reviewed issuer implementation."""
+    aliases = ["end_date", "ann_date", "cash_div_tax"]
+    replacements = []
+    for event in revision["events"]:
+        match = stock.ts_code.eq(event["ts_code"]) & stock.ex_date.eq(event["ex_date"])
+        rows = stock.loc[match]
+        if (rows.loc[:, aliases].sort_values(aliases).to_dict("records") != event["vendor_rows"]
+                or not rows.record_date.eq(event["record_date"]).all()
+                or not rows.pay_date.eq(event["pay_date"]).all()
+                or not rows.imp_ann_date.eq(event["publication"]).all()
+                or not rows[["stk_div", "stk_bo_rate", "stk_co_rate"]].fillna(0).eq(0).all().all()):
+            raise ValueError(f"leader issuer rule differs from the retained rows: {event['ts_code']}")
+        retained = rows.loc[rows.end_date.eq(event["retained_end_date"]) & rows.ann_date.eq(event["retained_ann_date"])].copy()
+        if len(retained) != 1:
+            raise ValueError(f"ambiguous retained leader issuer row: {event['ts_code']}")
+        retained["cash_div_tax"] = float(event["cash_per_share"])
+        retained["base_share"] = float(event["base_share_10k"])
+        replacements.append(retained)
+        stock = stock.loc[~match]
+    return pd.concat([stock, *replacements], ignore_index=True)
 
 
 def stack(folder):
@@ -101,7 +139,7 @@ def apply_fund_notices(fund):
     return result
 
 
-def normalize_events(root):
+def normalize_events(root, *, leader_corrections=True):
     dates = set(pd.read_parquet(root / "calendar.parquet").cal_date)
     scanned = {d for path in (root / "stock_events").glob("*.json")
                for d in json.loads(path.read_text("utf-8"))}
@@ -113,6 +151,9 @@ def normalize_events(root):
     revision = issuer_revision(root)
     if revision:
         stock = adjudicate_total_distribution(stock, revision)
+    leader_revision = leader_issuer_revision(root / "leader_issuer_revision") if leader_corrections else None
+    if leader_revision:
+        stock = adjudicate_leader_distributions(stock, leader_revision)
     notices_file = Path(__file__).parents[1] / "quant_research/data/dividend_income_stock_notices.json"
     for notice in json.loads(notices_file.read_text("utf-8"))["events"]:
         same = stock.ts_code.eq(notice["ts_code"]) & stock.ex_date.eq(notice["ex_date"]) & stock.end_date.eq(notice["end_date"])
@@ -271,6 +312,16 @@ def build(root, stock, fund, *, observe=None):
         t.loc[t.available.eq(""), "available"] = "99999999"
         statements[i] = t.loc[t.end_date.notna()].sort_values(["end_date", "ts_code", "available"])
     stock = stock.assign(publication=stock.imp_ann_date, cash_per_share=stock.cash_div_tax, share_ratio=stock.stk_div)
+    leader_revision = leader_issuer_revision(root / "leader_issuer_revision")
+    parent_stock, amended_stock, amended_codes = stock, None, set()
+    if leader_revision:
+        # Keep the full parent cash panel's summation order for unaffected issuers.
+        # Removing tied vendor aliases can otherwise change rounding in unrelated issuer groups.
+        parent_stock, _ = normalize_events(root, leader_corrections=False)
+        parent_stock = parent_stock.assign(publication=parent_stock.imp_ann_date,
+                                           cash_per_share=parent_stock.cash_div_tax, share_ratio=parent_stock.stk_div)
+        amended_codes = {event["ts_code"] for event in leader_revision["events"]}
+        amended_stock = stock.loc[stock.ts_code.isin(amended_codes)]
     all_targets, features, cover = [], [], []
     verified = sorted((root / "monthly_verified").glob("*.parquet"))
     if {p.name for p in verified} != {p.name for p in (root/"monthly").glob("*.parquet")}:
@@ -285,7 +336,13 @@ def build(root, stock, fund, *, observe=None):
             q = quotes[quotes.data_type.eq(category)].set_index("ts_code").close_price
             return q[q.index.isin(master.index[active])]
         cutoff = (pd.Timestamp(day) - pd.DateOffset(months=18)).strftime("%Y%m%d")
-        sp, paid = paid_panel(stock, day, prices(stocks, "stock"), payout_since=cutoff)
+        stock_prices = prices(stocks, "stock")
+        sp, paid = paid_panel(parent_stock, day, stock_prices, payout_since=cutoff)
+        if amended_stock is not None:
+            corrected, payout = paid_panel(amended_stock, day, stock_prices.loc[stock_prices.index.isin(amended_codes)],
+                                           payout_since=cutoff)
+            sp.loc[corrected.index, corrected.columns] = corrected
+            paid = pd.concat([paid.loc[~paid.index.get_level_values("ts_code").isin(amended_codes)], payout])
         ft, _ = paid_panel(fund, day, prices(ETFs.loc[ETFs.index.isin(funds)], "etf"))
         financial = finance_at(statements, day, period_start=cutoff).set_index(["ts_code", "end_date"])
         financial["payout"] = paid

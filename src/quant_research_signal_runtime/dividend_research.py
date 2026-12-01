@@ -19,7 +19,7 @@ from quant_research.lanes.adapters import Context
 from quant_research.lanes.dividend_income import DividendIncomeResearch, INITIAL_CASH, LANE, MECHANISMS
 from quant_research.markets.book import CashMarket
 from quant_research.markets.trading_units import BOARD
-from .dividend_features import build, normalize_events, fund_registry, issuer_revision, stack
+from .dividend_features import build, normalize_events, fund_registry, issuer_revision, leader_issuer_revision, stack
 from .dividend_market import capture_quotes, capture_verified_quotes, load_market
 from .dividend_sources import REFERENCES, digest, persist
 
@@ -85,6 +85,17 @@ def action_tables(root, stock, fund, codes, calendar):
                 if event["cash_per_share"] != revision["issuer_notice"]["total_cash"] or event["share_ratio"] != 0:
                     raise ValueError("account entitlement differs from the issuer ruling")
                 event["source_ref"] = revision["issuer_notice"]["url"] + "#sha256=" + revision["issuer_notice"]["sha256"]
+    leader_revision = leader_issuer_revision(root / "leader_issuer_revision")
+    if leader_revision:
+        fixes = {(e["ts_code"], pd.Timestamp(e["ex_date"])): e for e in leader_revision["events"] if e["ts_code"] in codes}
+        for event in events:
+            rule = fixes.pop((event["ts_code"], event["ex_date"]), None)
+            if rule is not None:
+                if event["cash_per_share"] != float(rule["cash_per_share"]) or event["share_ratio"] != 0:
+                    raise ValueError("leader account entitlement differs from the issuer ruling")
+                event["source_ref"] = rule["source_ref"] + "#sha256=" + rule["sha256"]
+        if fixes:
+            raise ValueError("missing leader issuer entitlement")
     return events, issues
 
 

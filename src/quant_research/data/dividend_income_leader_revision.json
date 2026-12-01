@@ -1,0 +1,110 @@
+{
+  "schema": "dividend_leader_issuer_revision_v1",
+  "parent_zip_sha256": "d5d230edb7f24f5ad79485bb4e96e7fc1bcd2ab860a626b24ec0f664c0ddfb49",
+  "parent_manifest_sha256": "a4ed3f0b433465c2c9a44d35db16dbb0c0a63e16a990a491468275146aabd734",
+  "events": [
+    {
+      "ts_code": "002352.SZ",
+      "ex_date": "20241107",
+      "record_date": "20241106",
+      "pay_date": "20241107",
+      "publication": "20241031",
+      "retained_end_date": "20240630",
+      "retained_ann_date": "20241030",
+      "vendor_rows": [
+        {
+          "end_date": "20240630",
+          "ann_date": "20240829",
+          "cash_div_tax": 0.4
+        },
+        {
+          "end_date": "20240630",
+          "ann_date": "20241030",
+          "cash_div_tax": 1.4
+        },
+        {
+          "end_date": "20241011",
+          "ann_date": "20241011",
+          "cash_div_tax": 1
+        }
+      ],
+      "cash_per_share": "1.40",
+      "ordinary_cash_per_share": "0.40",
+      "special_cash_per_share": "1.00",
+      "classification": "issuer separates interim ordinary and special cash",
+      "exchange_reference_cash_per_share": "1.3939620",
+      "base_share_10k": "479541.5625",
+      "file": "002352.SZ-20241107.pdf",
+      "bytes": 303561,
+      "sha256": "338b6f3fe077d74966638cf0caf937e0d5e53aa86d06ed518b23e15c94cdc871",
+      "source_ref": "https://static.cninfo.com.cn/finalpage/2024-10-31/1221573964.PDF"
+    },
+    {
+      "ts_code": "600938.SH",
+      "ex_date": "20220715",
+      "record_date": "20220714",
+      "pay_date": "20220715",
+      "publication": "20220708",
+      "retained_end_date": "20211231",
+      "retained_ann_date": "20220429",
+      "vendor_rows": [
+        {
+          "end_date": "20211231",
+          "ann_date": "20220429",
+          "cash_div_tax": 1.00699
+        },
+        {
+          "end_date": "20220429",
+          "ann_date": "20220429",
+          "cash_div_tax": 1.00699
+        },
+        {
+          "end_date": "20220429",
+          "ann_date": "20220527",
+          "cash_div_tax": 1.00699
+        }
+      ],
+      "cash_per_share": "1.00699",
+      "ordinary_cash_per_share": null,
+      "special_cash_per_share": null,
+      "classification": "issuer identifies final and anniversary cash without a split of the A-share payment",
+      "exchange_reference_cash_per_share": "1.00699",
+      "base_share_10k": "299000",
+      "file": "600938.SH-20220715.pdf",
+      "bytes": 412908,
+      "sha256": "9680a5c7e0a9403a6a210a669ee9342d35e662dcdd6487c67cfe2b45a94806d2",
+      "source_ref": "https://static.cninfo.com.cn/finalpage/2022-07-08/1213984602.PDF"
+    },
+    {
+      "ts_code": "601985.SH",
+      "ex_date": "20241202",
+      "record_date": "20241129",
+      "pay_date": "20241202",
+      "publication": "20241125",
+      "retained_end_date": "20240928",
+      "retained_ann_date": "20240928",
+      "vendor_rows": [
+        {
+          "end_date": "20240630",
+          "ann_date": "20241115",
+          "cash_div_tax": 0.02
+        },
+        {
+          "end_date": "20240928",
+          "ann_date": "20240928",
+          "cash_div_tax": 0.02
+        }
+      ],
+      "cash_per_share": "0.02",
+      "ordinary_cash_per_share": null,
+      "special_cash_per_share": null,
+      "classification": "issuer describes a temporary 2024 distribution",
+      "exchange_reference_cash_per_share": "0.02",
+      "base_share_10k": "1888328.4867",
+      "file": "601985.SH-20241202.pdf",
+      "bytes": 368031,
+      "sha256": "815bc49e6884c98feef291f55ab4cfc6c2e6f4fdc8764a829a349ac0fd8c89fb",
+      "source_ref": "https://static.cninfo.com.cn/finalpage/2024-11-25/1221831318.PDF"
+    }
+  ]
+}
