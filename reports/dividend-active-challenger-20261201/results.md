@@ -85,6 +85,16 @@
 | DST03 给增长股与核心组合设定整体波动预算 | 16.758% | 11.841% | 585,204.44 | 未达 | 10 / 0 | 2.33 | 0.53 / 0.90 |
 | DST04 把同步跌势中的防守预算交给仍在产生正收益的网络股票 | 16.334% | 11.841% | 630,118.48 | 未达 | 9 / 0 | 2.33 | 0.53 / 1.50 |
 | DST05 只在短期波动明显超出长期波动时减仓 | 19.326% | 11.841% | 727,487.94 | 未达 | 11 / 0 | 2.32 | 0.55 / 1.53 |
+| DSU01 用能连续承担派息的公司分散两类收入 | 15.462% | 12.901% | 517,873.08 | 未达 | 8 / 0 | 3.29 | 0.63 / 4.47 |
+| DSU02 辨识财务持续性本身的贡献 | 11.914% | 16.122% | 340,614.08 | 未达 | 2 / 0 | 3.13 | 0.59 / 1.59 |
+| DSU03 现金有支撑时还要避开单股持续下跌 | 14.784% | 11.935% | 470,146.73 | 未达 | 5 / 0 | 3.23 | 0.61 / 1.57 |
+| DSU04 把现金质量和较平稳的价格结合 | 16.871% | 12.872% | 512,730.07 | 未达 | 10 / 0 | 3.36 | 0.61 / 1.75 |
+| DSU05 减少有持续盈利支撑的持仓换手 | 15.819% | 12.901% | 533,540.25 | 未达 | 8 / 0 | 3.10 | 0.59 / 1.65 |
+| DSV01 各半持有两种收入预算 | 17.769% | 10.954% | 665,153.21 | 通过 | 13 / 0 | 3.11 | 0.55 / 1.57 |
+| DSV02 给跨行业趋势与防守性收入同等预算 | 17.194% | 11.097% | 630,246.63 | 通过 | 12 / 0 | 3.30 | 0.61 / 1.58 |
+| DSV03 用协方差分散部分本金 | 17.360% | 10.689% | 638,445.79 | 通过 | 13 / 0 | 3.25 | 0.57 / 1.54 |
+| DSV04 给多来源核心预留固定现金 | 16.743% | 10.941% | 613,482.42 | 未达 | 11 / 0 | 2.89 | 0.57 / 1.55 |
+| DSV05 只在跨行业趋势已全面强于银行转换组合时转移预算 | 17.164% | 11.448% | 623,441.98 | 未达 | 12 / 0 | 3.05 | 0.59 / 1.61 |
 
 每个角色对应四情景、八个独立账户。账户秒数直接测量实际回放；一个角色若复用另一角色的完整同序目标，关联至实际计算角色。回放之外还有准备、排队、独立核账、证据签发、取回、复算和最终登记。相异策略、账表数量与共享程度会改变总耗时，批间时间差不能直接解释为代码提速率。
 
@@ -106,4 +116,6 @@
 | Q | 4fdc7fb7e2e645c1b0524343aa04ec9e | 288 / 64 | 248.06 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-q/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-q/machine-clock.json>) |
 | R | 70da9a3f6bb64307a47cdd75c3588ea8 | 288 / 64 | 248.34 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-r/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-r/machine-clock.json>) |
 | T | 121b682ad7ee41bb93c5dd8ca468cc93 | 352 / 0 | 246.54 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-t/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-t/machine-clock.json>) |
+| U | cbbcf78407d64b91a7d36f9ad5872efd | 288 / 64 | 269.61 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-u/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-u/machine-clock.json>) |
+| V | d8c8b30e764b4ade94380d9e994ae767 | 352 / 0 | 251.74 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-v/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-v/machine-clock.json>) |
 

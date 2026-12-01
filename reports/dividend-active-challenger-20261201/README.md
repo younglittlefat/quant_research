@@ -1,5 +1,7 @@
 # 分红策略挑战固定六槽
 
+**本次搜寻已找到达标策略。** [DSV03 股息核心与跨行业风险分散](qualified.md)通过全部 13 项，成为下一轮历史研究的主动比较基准。100 万元账户的税后年化 17.360%、最大回撤 10.689%、实收净分红 638,445.79 元。DSV01 同样通过，按事先冻结的同批选择顺序列第二。[结果、七个年度和压力表现](qualified.md) · [原始独立服务签名索引](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-v/signed-historical-deliveries.json>)
+
 2026-12-01。上一轮的固定六槽给农业银行、交通银行、工商银行、邮储银行、建设银行和中国银行各留六分之一，未满足派息资格的槽位配置上证红利 ETF。用户指定它为本轮主动研究基准，继续寻找能同时提高税后总收益和现金收入、降低回撤的策略。510880 作为固定被动参照继续展示。[分红线合同](../../docs/research-framework/a-share-dividend-income-lane.md) · [原基准的年度与压力账户](../dividend-advantage-search-20261201/qualified.md)
 
 ## 开始时冻结的比较标准
@@ -97,6 +99,14 @@ R 的服务受理至签发 248.34 秒，至独立报告 339.93 秒，独立复�
 DST02 穿透核对过 17,755 条持仓日估值、766 笔成交、418 条税批次。从冻结的市场事件反向比对登记日实际持股，全期应付款与实付账均为 95 笔。到账总额 706,936.14 元，已缴红利税 33,059.03 元，期末尚有潜在税款 4,858.60 元；期末净资产 2,977,977.60 元。银行占直接股票派息的 68.50%，另有基金派现。压力及 50 万账户也已单独签发。[持股、现金及税复核](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-t/complete-event-inventory-DST02.json>)
 
 T 受理至签发 246.54 秒、至独立报告 329.41 秒，其中复算 54.27 秒。352 本全部首算，说明 84 个形成月中部分角色很接近并不意味着整个资金及税务路径可复用。后续先检验 [U 的两年企业现金覆盖](round-u/freeze.md)，其后再按已登记的条件决定是否提交 [V 的组合配置](round-v/freeze.md)。[逐角色计算与共享成本](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-t/machine-clock.json>)
+
+### 完成最后两批，停止新账户派发
+
+[U 批](round-u/freeze.md)测试非金融公司的现金流和利润能否连续两年覆盖已经实付的股息。7,071 个可交易证券月中，3,385 个连续两年覆盖。为半数本金加上第二年覆盖条件的 DSU02 相对仅看最新一年的直接对照，实收少 49,590.33 元，期末少 369,481.63 元。加入价格稳定性后 DSU04 最接近，全期年化 16.871%、回撤 12.872%、实收 512,730.07 元，仍只有 10/13 项。352 本全部可评价，288 首算、64 复用，受理至签发 269.61 秒，至独立报告 357.18 秒，客户端独立重算 56.20 秒。[U 全部签名结果](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-u/signed-historical-deliveries.json>)
+
+[V 批](round-v/freeze.md)的 5 个候选中，3 个通过所要求的收益、回撤和实收主线，2 个通过全部 13 项。DSV03 在 2020–2023 四个独立年度领先，2024、2025 落后。双倍可变成本、额外延迟一日后仍分别年化领先 1.737、1.866 个百分点。还查了所有直接对照，DSV03 的等权直接对照也能达标。这使得跨行业与股息核心的配置收益有据可查，而小幅协方差分配效果可单独评估。V 的 352 本全首算，DSV03 单独 32 本账户计算 3.25 秒、账表编码 0.57 秒、写入 1.54 秒；DSV01 分别 3.11、0.55、1.57 秒。共享输入、独立核验、签发和报告单列。[获胜者和择优理由](qualified.md) · [逐批、逐候选的墙钟](results.md)
+
+[W 的月内风险保护](round-w/freeze.md)在 V 结果前预登记并完成了信号与截断测试。V 签发达标后，W 的条件未触发，未在共享服务发行或提交，无金融账户。F–V 全部 18 个运行的工作目录按账本、CAS 和中央回执核实后均已清理，保留原件与实际共享发行。[18 批运行计时、归档、退役与末次验签](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/service-campaign-summary.json>)
 
 ## 固定工作量的机器实验
 
