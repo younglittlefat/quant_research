@@ -1,0 +1,122 @@
+{
+  "schema": "dividend_index_benchmark_evidence_v1",
+  "mappings": [
+    {
+      "ts_code": "510050.SH",
+      "index_code": "000016.SH",
+      "publication": "20161111",
+      "effective_date": "20161111",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN201611110083779659_1.pdf",
+      "source_sha256": "c3ac8c4da0febb643709000929a582d4527f9ff4ab952b8cc4582c99f7796433",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "510100.SH",
+      "index_code": "000016.SH",
+      "publication": "20231108",
+      "effective_date": "20231108",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202311081609254832_1.pdf",
+      "source_sha256": "756f81ce6c0965b57c3db052051f80f7da0611ad5a7421444814bfad1e886d0f",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "510180.SH",
+      "index_code": "000010.SH",
+      "publication": "20171110",
+      "effective_date": "20171110",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN201711101027060758_1.pdf",
+      "source_sha256": "c41367ae7f95eff917d70d7c548bc38a1e1f3ea4991a4d7f99504f5588adede3",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "530680.SH",
+      "index_code": "000010.SH",
+      "publication": "20251218",
+      "effective_date": "20251218",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202512171802468888_1.pdf",
+      "source_sha256": "bbcc49ee5948d7e50c44e0ac359326d324906959ae0c885fca557788109b50ef",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "510300.SH",
+      "index_code": "000300.SH",
+      "publication": "20160114",
+      "effective_date": "20160114",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN201601140012996506_1.pdf",
+      "source_sha256": "141e3955e0b4b9a07144b96c157ff1ff7ae4419ca5063ba7c40070fd881fc90b",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "510310.SH",
+      "index_code": "000300.SH",
+      "publication": "20241017",
+      "effective_date": "20241017",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202410171640331938_1.pdf",
+      "source_sha256": "c6f01270ec644ed4274cf5c1bbf28aa0cd1ed3a33e2f72156b5c4cb040086a99",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "510330.SH",
+      "index_code": "000300.SH",
+      "publication": "20181102",
+      "effective_date": "20181102",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN201811011230429565_1.pdf",
+      "source_sha256": "258a457e17ac64900c342dbfdf87d4d5f8ab2753d09b421d47a1fb7bc1e1f5c9",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "510350.SH",
+      "index_code": "000300.SH",
+      "publication": "20240617",
+      "effective_date": "20240617",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202406161636458699_1.pdf",
+      "source_sha256": "49e874a8ae0bda2ab2a418798502a82d5d9fa2ae61486eaa4bde0862aab75ad3",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "510390.SH",
+      "index_code": "000300.SH",
+      "publication": "20201215",
+      "effective_date": "20201215",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202012151440056884_1.pdf",
+      "source_sha256": "4bc3d1642632f2e6bf4aa997f7913080697d31e6fba39bfef4bf5f581ccf210c",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "510500.SH",
+      "index_code": "000905.SH",
+      "publication": "20240510",
+      "effective_date": "20240510",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202405091632767074_1.pdf",
+      "source_sha256": "fd5097c1f298d22c5605a4116f57ff8d747392d51c6e0ff85da36102eeb67e45",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "510590.SH",
+      "index_code": "000905.SH",
+      "publication": "20211102",
+      "effective_date": "20211102",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202111021526570761_1.pdf",
+      "source_sha256": "9c4e48ba550c0f3730a119bef1acf3a500441c861d707ea2de5eca93cdf9d05e",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "512100.SH",
+      "index_code": "000852.SH",
+      "publication": "20250110",
+      "effective_date": "20250110",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202501101641877919_1.pdf",
+      "source_sha256": "3e1415754134ca57fd3b54de81fc865186bf784238202f1bac085f9bc805c2d9",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "588080.SH",
+      "index_code": "000688.SH",
+      "publication": "20251010",
+      "effective_date": "20251010",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202510101759124182_1.pdf",
+      "source_sha256": "13059ce68dce36831ae2d897ac93b6ecbdb7b735fd47890dceb60bfba8cf876a",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    }
+  ]
+}
