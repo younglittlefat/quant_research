@@ -35,15 +35,21 @@ def _valid_returns(series):
             raise ValueError("invalid economic return in dividend risk window")
 
 
-def anchor_wealth(anchor, daily_returns):
-    """Effective observations and terminal gross wealth of the current fixed-weight basket."""
+def covered_basket_returns(anchor, daily_returns):
+    """Keep the trailing session axis, leaving days below 80% known capital blank."""
     observed = [(w, daily_returns[c][-126:]) for c, w in anchor.items() if c in daily_returns]
-    factors = []
     for day in zip(*(values for _, values in observed)):
         valid = [(w, value) for (w, _), value in zip(observed, day) if _finite(value)]
         covered = sum(w for w, _ in valid)
         if covered >= Fraction(4, 5):
-            factors.append(1. + fsum(float(w) * r for w, r in valid) / float(covered))
+            yield fsum(float(w) * r for w, r in valid) / float(covered)
+        else:
+            yield None
+
+
+def anchor_wealth(anchor, daily_returns):
+    """Effective observations and terminal gross wealth of the current fixed-weight basket."""
+    factors = [1. + value for value in covered_basket_returns(anchor, daily_returns) if value is not None]
     wealth = prod(factors) if len(factors) >= 100 else None
     if wealth is not None and not isfinite(wealth):
         raise ValueError("nonfinite dividend anchor wealth")

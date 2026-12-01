@@ -5,6 +5,8 @@ from .dividend_paid_history import _economic_history, _quote_history
 
 
 class IncomeRiskFormations(PaidStockFormations):
+    weight_model = staticmethod(income_risk_weights)
+
     def __init__(self, raw, stock, fund):
         super().__init__(raw, stock)
         self.fund = fund.loc[fund.ts_code.eq(BASE)]
@@ -25,5 +27,5 @@ class IncomeRiskFormations(PaidStockFormations):
             rows.append(dict(code=code, sector=r.sector, price=r.price, yield_ttm=r.yield_ttm,
                              stable_yield=r.stable_yield, adv20=adv, in_rolling_pool=code in rolling))
             daily_returns[code] = history.gross[max(0, index - 125):index + 1] - 1.
-        weights, self.state = income_risk_weights(day, rows, daily_returns, self.state)
+        weights, self.state = self.weight_model(day, rows, daily_returns, self.state)
         self.collect(day, weights)
