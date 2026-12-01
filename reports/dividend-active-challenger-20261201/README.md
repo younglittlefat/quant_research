@@ -76,6 +76,12 @@ DSQ04 核过 760 笔实际成交、97 笔现金权益、517 条税批次，以�
 
 Q 受理至签发 248.06 秒，至独立报告 332.53 秒，独立客户端用 55.08 秒。288 本首算、64 本同流复用，2,277 个归档对象中有 1,830 个新对象。已核五个原组合与逐月合并的 840 个角色月，以及两条定价以上的同股合并、逐日现金与税。按冻结顺序继续 [P-R3](round-p-r3/freeze.md)，其后在确有需要时检验 [R 的跨行业相对趋势](round-r/freeze.md)。[服务阶段](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-q/machine-clock.json>) · [合并同股的原账对照](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-q/signed-merge-audit.json>)
 
+### 识别能够跨年度领先的部分
+
+[P 修订版](round-p-r3/freeze.md)的五份结果均已回读。DSP02 在大行下跌且网络公司上涨时转移本金，年化 16.843%、实收 617,760.43 元、六个完整年度胜四年。但回撤 13.147%、波动高于六槽，按自然日年化也只领先 1.973 个百分点。DSP04 通过两个组合的相对风险调整资金，回撤 10.577%、实收 564,261.24 元，年化仅 14.372%。一个更简单的事前对照 control_DSP02 在六个完整独立年度均获胜，年化 18.12%、净分红 672,920.32 元，最大回撤仍达 13.15%。这使得在历史收益来源较分散的组合上控制整体风险具备研究意义，已在 R 账户出结果前冻结[条件候补 T](round-t/freeze.md)。[352 本账户及五份登记](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-p-r3/signed-historical-deliveries.json>) · [持仓及各来源实收复核](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-p-r3/signed-formation-and-sleeves.json>)
+
+P 受理至签发 251.31 秒，至独立报告 345.51 秒。机器分别用 105.17 秒回放、98.66 秒核验、46.84 秒签发归档，客户端独立复算 53.87 秒。本次 352 本全部在账户引擎首算，2,521 个归档对象需新写 1,926 个。回查发现 Q 的 352 本账含 280 种八表摘要，P 有 316 种。账户引擎的同目标复用与最终账表字节相同是两个统计口径。之后可按同一账间八表、收盘日历和初始资本完全相同的情况测复算复用，仍须分别检查每个角色的签名、归属、服务账指标及限制；这里记录的 72/36 组可复用账表不代表已经实现某种墙钟提速。[两份签名中的逐表重复计数](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/performance/q-p-signed-duplicate-inventory.json>)
+
 ## 固定工作量的机器实验
 
 2026-12-02 对 R1 的 122,009,440 字节 ZIP 做 A/B/B/A。A 直接从 NAS 解包，B 先用 1 MiB 缓冲顺序复制至临时本地文件再解包。四遍分别用新目录，逐文件核过全部 2,557 项、156,949,572 个展开字节，树摘要均为 `026713486bf837d6356ee0e1dfd54bac1705114cbdfefd2f7aeb9f6eb812f350`。直接读取两遍为 2.18、2.24 秒，预复制为 3.56、3.40 秒，中位数增加 57.5%。保留原有直接读取。该实验使用系统正常文件缓存，计时限于传输、解包和准备清单检查，另行全树复核的时间单列。复算中签名与相同账表反复读取仍可单独研究。[四次机器原数及完整性凭据](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/performance/input-zip-ab.json>)
