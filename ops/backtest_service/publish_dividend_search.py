@@ -17,7 +17,7 @@ from quant_research.lanes.dividend_income import LANE
 from quant_research_backtest_service.admission import publish_once
 from quant_research_backtest_service.dividend_search import SCHEMA
 from quant_research_backtest_service.protocol import member_name, parse_json, require, token
-from quant_research_signal_runtime.dividend_search_review import markdown, review
+from quant_research_signal_runtime.dividend_search_review import ACTIVE_REFERENCE_SHA, frozen_active_control, markdown, review
 from quant_research_signal_runtime.dividend_service_results import current_signed
 
 
@@ -83,6 +83,11 @@ def git_bytes(args, path):
     return subprocess.check_output(['git', '-C', str(args.workspace), 'cat-file', 'blob', args.commit + ':' + path])
 
 
+def active_comparison(definition, freeze):
+    role = frozen_active_control(freeze, definition)
+    return {'batch_role': role, 'reference_sha256': ACTIVE_REFERENCE_SHA} if role else None
+
+
 def freeze(args, store, session, revision):
     require(re.fullmatch('[0-9a-f]{40}', args.commit) and subprocess.check_output(
         ['git', '-C', str(args.workspace), 'cat-file', '-t', args.commit]).strip() == b'commit', 'expected_git_commit')
@@ -106,6 +111,10 @@ def freeze(args, store, session, revision):
     body = dict(schema='dividend_historical_search_freeze_v1', study=study, lane=LANE, framework_session=args.session,
                 framework_session_revision=old['framework_session_revision'] if old else revision,
                 freeze_git=args.commit, inputs=refs, prior_base=session['dividend_service_result'], status='frozen_before_accounts')
+    comparison = active_comparison(definition, raw['freeze.md'])
+    if comparison:
+        store.resolve(comparison['reference_sha256'])
+        body['active_reference'] = comparison
     if old:
         require(old == body, 'conflicting_dividend_freeze')
     else:
@@ -146,6 +155,8 @@ def candidate_deliveries(full, analyses, folder, refs, frozen_revision, original
                    frozen_definition=refs['definition.json'], operator_release_sha256=full['release_sha256'],
                    freeze_record_revision=frozen_revision, ordinary_continuous=accounts['normal']['continuous'],
                    human_economic_review=ref(output / 'review.md', report.encode()))
+        if 'active_reference' in full:
+            row['active_reference'] = full['active_reference']
         result_path = output / 'result.json'
         files[result_path] = encode(row)
         entries.append(dict(item_id=f"{full['study_id']}/{role}/signed-historical", classification=a['classification'],
@@ -156,7 +167,8 @@ def candidate_deliveries(full, analyses, folder, refs, frozen_revision, original
 def publish(args, store, session, revision):
     folder = args.folder
     definition_raw = (folder / 'definition.json').read_bytes()
-    study = parse_json(definition_raw)['study_id']
+    definition = parse_json(definition_raw)
+    study = definition['study_id']
     frozen, frozen_revision = store.get('operational_review', key(args.session, study, 'freeze'))
     require(frozen['framework_session'] == args.session and frozen['lane'] == LANE and frozen['study'] == study and
             frozen['status'] == 'frozen_before_accounts' and frozen['prior_base'] == session['dividend_service_result'] and
@@ -164,6 +176,8 @@ def publish(args, store, session, revision):
     inputs = {name: read_ref(store, obj) for name, obj in frozen['inputs'].items()}
     require(inputs['definition.json'] == definition_raw and inputs['freeze.md'] == (folder/'freeze.md').read_bytes() and
             (not (folder/CRITERIA).exists() or (folder/CRITERIA).read_bytes() == inputs[CRITERIA]), 'frozen_spec_changed')
+    comparison = active_comparison(definition, inputs['freeze.md'])
+    require(comparison == frozen.get('active_reference'), 'frozen_active_reference_differs')
     inputs.update({name: (folder / name).read_bytes() for name in RESULT_FILES})
     trial = study + ':batch'
     identity = frozen['inputs']['definition.json']['sha256']
@@ -177,6 +191,10 @@ def publish(args, store, session, revision):
     original = current_signed(prior_root)
     require(original.release['run_id'] == prior['run_id'], 'signed_base_differs')
     full = review(parse_json(inputs['envelope.json']), args.release_sha256, trial, identity, run, original, prior_root)
+    if comparison:
+        active = full['active_reference']
+        require(all(active[k] == value for k, value in comparison.items()) and active['books_matched'] == 32,
+                'signed_active_reference_differs')
     count = sum(len(periods) for accounts in full['accounts'].values() for periods in accounts.values())
     require(full == parse_json(inputs['review.json']) and full['artifact_ref'] == checked['artifact'] and
             full['build_sha256'] == checked['build_sha256'] and count == checked['verified_accounts'] and
@@ -187,6 +205,8 @@ def publish(args, store, session, revision):
                    service_run_id=run, service_trial_id=trial, operator_release_sha256=args.release_sha256,
                    artifact_ref=full['artifact_ref'], current_original_base_run=full['original_base_run_id'],
                    freeze_record_revision=frozen_revision, entries=entries, evidence=refs)
+    if comparison:
+        summary['active_reference'] = full['active_reference']
     index_path = folder / 'signed-historical-deliveries.json'
     files[index_path] = encode(summary)
     index = ref(index_path, files[index_path])

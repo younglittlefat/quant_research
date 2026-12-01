@@ -6,7 +6,10 @@ import pandas as pd
 import pytest
 
 from quant_research_signal_runtime.dividend_research import summarize
-from quant_research_signal_runtime.dividend_search_review import COHORTS, SCENARIOS, attribution_sources, evaluate, read_signed_table, recalculate
+from quant_research_signal_runtime.dividend_search_review import (
+    COHORTS, SCENARIOS, TABLES, attribution_sources, calendar_sensitivity, evaluate,
+    frozen_active_control, match_active_book, read_signed_table, recalculate,
+)
 from test_dividend_income_cash_account import PRINCIPAL, STOCK, Orders, buy, event, market, run, sell
 
 
@@ -77,6 +80,45 @@ def test_size_sensitivity_does_not_change_million_yuan_gate_but_undefined_sharpe
     assert evaluate(candidate, base)["historical_gate_passed"]
     candidate["normal", "continuous"]["sharpe"] = None
     assert evaluate(candidate, base)["unavailable"] == ["normal.sharpe"]
+
+
+def test_active_comparator_must_be_declared_once_and_present_as_a_frozen_control():
+    definition = {"controls": ["control_DSF01", "control_DSF02"]}
+    frozen = "- 主动基准复现角色：`control_DSF01`\n".encode()
+    assert frozen_active_control(b"old freeze", definition) is None
+    assert frozen_active_control(frozen, definition) == "control_DSF01"
+    with pytest.raises(ValueError, match="duplicate_active_control"):
+        frozen_active_control(frozen * 2, definition)
+    with pytest.raises(ValueError, match="invalid_active_control"):
+        frozen_active_control(frozen.replace(b"control_DSF01", b"control_DSF03"), definition)
+
+
+def test_calendar_cagr_sensitivity_does_not_replace_the_252_session_gate():
+    candidate, base = books()
+    for account, ending in ((candidate, 1_210_000.), (base, 1_170_000.)):
+        account["normal", "continuous"].update(
+            initial_cash=1_000_000., ending_nav=ending, start="2020-01-02", end="2022-01-02")
+    sensitivity = calendar_sensitivity(candidate, base)
+    assert sensitivity["candidate"] == pytest.approx((1.21 ** (365.2425 / 731)) - 1)
+    assert not sensitivity["at_least_2pp"]
+    assert evaluate(candidate, base)["historical_gate_passed"]
+
+
+def test_active_comparator_rejects_a_change_even_when_daily_nav_is_unchanged(tmp_path):
+    from types import SimpleNamespace
+
+    original = pd.DataFrame({"value": [1., 2.]})
+    path = tmp_path / "old.parquet"
+    original.to_parquet(path, compression=None)
+    digest = sha256(path.read_bytes()).hexdigest()
+    store = SimpleNamespace(object_path=lambda expected: path)
+    expected = {name + ".parquet": digest for name in TABLES}
+    current = {**expected, "orders.parquet": "a" * 64}
+    tables = {name: original for name in TABLES}
+    match_active_book(store, tables, current, expected, "normal", "continuous")
+    tables["orders"] = original + 1.
+    with pytest.raises(AssertionError, match="normal/continuous/orders"):
+        match_active_book(store, tables, current, expected, "normal", "continuous")
 
 
 def test_raw_readback_separates_entitlement_payment_and_later_stock_tax_collection():

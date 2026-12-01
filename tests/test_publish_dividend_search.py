@@ -7,15 +7,19 @@ import pytest
 from ops.backtest_service import publish_dividend_search as admin
 
 
-def test_freeze_retry_uses_original_session_revision_and_refuses_late_registration(tmp_path, monkeypatch):
+@pytest.mark.parametrize('active_role', [None, 'control_DSF01'])
+def test_freeze_retry_uses_original_session_revision_and_refuses_late_registration(tmp_path, monkeypatch, active_role):
     folder = tmp_path / 'round'
     folder.mkdir()
     source = tmp_path / 'delivery.json'
     source.write_bytes(b'{}')
     session = {'dividend_service_result': admin.ref(source, source.read_bytes())}
     document = b'frozen study\n'
+    if active_role:
+        document += f'- 主动基准复现角色：`{active_role}`\n'.encode()
     blobs = {'round/definition.json': admin.encode(dict(study_id='case-a', schema=admin.SCHEMA,
-             freeze_sha256=admin.sha256(document).hexdigest())), 'round/freeze.md': document, 'criteria.md': b'rule\n'}
+             freeze_sha256=admin.sha256(document).hexdigest(), controls=[active_role] if active_role else [])),
+             'round/freeze.md': document, 'criteria.md': b'rule\n'}
     args = SimpleNamespace(commit='a'*40, workspace=tmp_path, folder=folder, round_path='round',
                            session=admin.LANE+'/research', criteria_from=None, criteria_path='criteria.md', apply=True)
     store = Mock()
@@ -37,6 +41,9 @@ def test_freeze_retry_uses_original_session_revision_and_refuses_late_registrati
     monkeypatch.setattr(admin, 'git_bytes', lambda args, path: blobs[path])
     result = admin.freeze(args, store, session, 'revision-at-freeze')
     assert (folder/'criteria-at-freeze.md').read_bytes() == blobs['criteria.md']
+    reference = records[admin.key(args.session, 'case-a', 'freeze')].get('active_reference')
+    assert reference == ({'batch_role': active_role, 'reference_sha256': admin.ACTIVE_REFERENCE_SHA}
+                         if active_role else None)
     (folder/'submission.json').touch()
     assert admin.freeze(args, store, session, 'later-revision') == result
     blobs['criteria.md'] = b'different criteria\n'
