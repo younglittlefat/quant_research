@@ -105,16 +105,22 @@ def _down_days(core, leaders, bank_rows, bank_returns, daily):
                  for ordered in (by_downside, by_income))
 
 
-def profit_leader_weights(ordinary, seasonal, capital_core, bank_rows, leader_rows, daily_returns):
-    """Build five matched pairs from only this month's already selected, tradable leaders."""
-    daily = {code: values[-126:] for code, values in daily_returns.items()}
-    _valid_returns(daily)
-    leaders = list(leader_rows)
+def eligible_leader_groups(leaders):
+    """Group known monthly seats without admitting replacements."""
     if len({row["code"] for row in leaders}) != len(leaders):
         raise ValueError("duplicate monthly profit leader")
     by_sector = {sector: [row for row in leaders if row["sector"] == sector] for sector in LEADER_SECTORS}
     if any(len(group) > 2 for group in by_sector.values()) or sum(map(len, by_sector.values())) != len(leaders):
         raise ValueError("unexpected industry membership for monthly profit leaders")
+    return by_sector
+
+
+def profit_leader_weights(ordinary, seasonal, capital_core, bank_rows, leader_rows, daily_returns):
+    """Build five matched pairs from only this month's already selected, tradable leaders."""
+    daily = {code: values[-126:] for code, values in daily_returns.items()}
+    _valid_returns(daily)
+    leaders = list(leader_rows)
+    by_sector = eligible_leader_groups(leaders)
     bank_returns = tuple(covered_basket_returns(ordinary, daily))
 
     def seasonally(weights):

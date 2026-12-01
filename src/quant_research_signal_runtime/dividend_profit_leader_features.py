@@ -61,6 +61,9 @@ class ProfitLeaderStatements:
 class DividendProfitLeaderFormations(DividendCalendarIncomeFormations):
     """Keep whole-market ranking and post-ranking executable checks separate."""
 
+    weight_model = staticmethod(profit_leader_weights)
+    roles = ROLES
+
     def __init__(self, raw, stock, fund):
         super().__init__(raw, stock, fund)
         self.leaders = ProfitLeaderStatements(raw)
@@ -70,21 +73,24 @@ class DividendProfitLeaderFormations(DividendCalendarIncomeFormations):
         self._quote_conflicts = []
         self._anchors = []
 
+    def _conflict_roles(self, leader):
+        if leader.code in NAMED_BANKS:
+            return self.roles
+        affected = ["DSM01", "DSM03", "control_DSM03", "DSM04"]
+        if leader.sector in NETWORK_SECTORS:
+            affected.extend(("DSM02", "control_DSM02"))
+        if leader.sector != "银行":
+            affected.extend(("DSM05", "control_DSM05"))
+        return tuple(affected)
+
     def _leader_row(self, day, index, leader, panel):
         code = leader.code
         history = self.stock(code)
         data = panel.loc[code]
         close, adv = history.close.iat[index], history.adv.iat[index]
         if pd.notna(close) and close != data.price:
-            affected = ["DSM01", "DSM03", "control_DSM03", "DSM04"]
-            if leader.sector in NETWORK_SECTORS:
-                affected.extend(("DSM02", "control_DSM02"))
-            if leader.sector != "银行":
-                affected.extend(("DSM05", "control_DSM05"))
-            if code in NAMED_BANKS:
-                affected = ROLES
             self._quote_conflicts.append(dict(day=day, code=code, monthly_close=float(data.price),
-                                              daily_close=float(close), affected_roles=tuple(affected)))
+                                              daily_close=float(close), affected_roles=self._conflict_roles(leader)))
             return None, "conflicting_daily_monthly_close"
         if pd.isna(close):
             return None, "no_valid_daily_trade"
@@ -140,7 +146,7 @@ class DividendProfitLeaderFormations(DividendCalendarIncomeFormations):
         self._anchors.append((day, ordinary, seasonal, capital_core))
         base, _, _ = _economic_history(self.base_close, self.base_reference, self.fund, day, False)
         daily_returns[BASE] = base.iloc[-126:].to_numpy()
-        weights = profit_leader_weights(ordinary, seasonal, capital_core, named_banks.values(), leader_rows, daily_returns)
+        weights = self.weight_model(ordinary, seasonal, capital_core, named_banks.values(), leader_rows, daily_returns)
         self.last_day = day
         self.collect(day, weights)
 
