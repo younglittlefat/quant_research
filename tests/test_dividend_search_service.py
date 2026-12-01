@@ -16,8 +16,9 @@ from quant_research_backtest_service import dividend_search as search
 from quant_research_backtest_service.protocol import parse_json
 
 
-def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected():
-    docs = Path(__file__).resolve().parents[1] / "reports/dividend-advantage-search-20261201/round-a"
+@pytest.mark.parametrize("batch", ["round-a", "round-b"])
+def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(batch):
+    docs = Path(__file__).resolve().parents[1] / "reports/dividend-advantage-search-20261201" / batch
     data = {}
 
     def ref(path):
@@ -32,13 +33,18 @@ def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected():
     definition = parse_json((docs / "definition.json").read_bytes())
     execution = dict(input_zip_sha256=mixed.INPUT, packet_sha256=mixed.PACKET,
                      definition_ref=ref(docs / "definition.json"), freeze_ref=ref(docs / "freeze.md"))
-    roles = [*search.CANDIDATES, "base", *search.CONTROLS]
+    roles = [*definition["candidates"], "base", *definition["controls"]]
     study = definition["study_id"]
     plan = dict(task_id=study, trial_id=study + ":batch", lane=LANE, definition_sha256=execution["definition_ref"]["sha256"],
                 plan_revision=canonical_hash(execution), accounts=mixed.matrix(roles), execution=execution)
     assert search.approved_roles(Store(), plan) == roles and len(plan["accounts"]) == 352
     with pytest.raises(ValueError):
         search.validate_definition(dict(definition, targets=[{"weight": 1}]))
+    with pytest.raises(ValueError):
+        search.validate_definition(dict(definition, candidates=definition["candidates"][::-1]))
+    with pytest.raises(ValueError):
+        search.validate_definition(dict(definition, freeze_sha256=(
+            search.BROAD_POOL if batch == "round-a" else search.NARROW_POOL)))
     for field, value in (("accounts", plan["accounts"][:-1]), ("trial_id", study + ":other")):
         with pytest.raises(ValueError):
             search.approved_roles(Store(), {**plan, field: value})
@@ -58,7 +64,7 @@ def test_research_role_targets_match_actual_cash_account_requests_and_delay(scen
         down_limit=prices*.9), [], [], set(), {}, {})
     targets = pd.DataFrame({"formation_date": calendar[[0, 2]], "ts_code": codes,
                             "target_weight": [.6, .7], "priority": [0, 0]})
-    row = dict(role=search.CANDIDATES[0], cohort="2020", scenario=scenario)
+    row = dict(role="DSS01", cohort="2020", scenario=scenario)
     ledgers = replay(market, DividendTargets(targets), initial_cash=1e6, delay=delay, dividend_income=True,
                      execution_units=BOARD, start="20200101", end="20201231")
     assert search.evaluate(row, ledgers, targets, calendar)["status"] == "verified"

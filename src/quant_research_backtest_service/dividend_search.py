@@ -7,23 +7,28 @@ import pandas as pd
 from quant_research.core.experiment import EvidenceError, canonical_hash
 from quant_research.lanes.adapters import Context
 from quant_research.lanes.dividend_income import DividendIncomeResearch, LANE
-from quant_research_signals.dividend_search import CANDIDATES
 from . import dividend_first_round as mixed
 from .protocol import digest, exact_fields, parse_json, require, token
 
 
 RUNNER = "dividend_search"
-CONTROLS = tuple("control_" + role for role in CANDIDATES)
 SCHEMA = "qr-dividend-search-v1"
-APPROVED_FREEZE = "710e22446652c9fd3f2e5972a435e78bc700f654e4a94362e4a9b63a0b0c8917"
+NARROW_POOL = "710e22446652c9fd3f2e5972a435e78bc700f654e4a94362e4a9b63a0b0c8917"
+BROAD_POOL = "cd06f4eb738184b642ef978192a71b476411280fa1d9a660149856e5e2926afe"
+APPROVED = {
+    NARROW_POOL: ("DSS01", "DSS02", "DSS03", "DSS04", "DSS05"),
+    BROAD_POOL: ("DSB01", "DSB02", "DSB03", "DSB04", "DSB05"),
+}
 
 
 def validate_definition(definition):
     exact_fields(definition, ("schema", "study_id", "candidates", "controls", "freeze_sha256"),
                  "invalid_dividend_search_definition")
-    require(definition["schema"] == SCHEMA and token(definition["study_id"])
-            and token(definition["study_id"] + ":batch") and definition["freeze_sha256"] == APPROVED_FREEZE
-            and definition["candidates"] == list(CANDIDATES) and definition["controls"] == list(CONTROLS),
+    freeze = definition["freeze_sha256"]
+    candidates = APPROVED.get(freeze, ()) if digest(freeze) else ()
+    require(candidates and definition["schema"] == SCHEMA and token(definition["study_id"])
+            and token(definition["study_id"] + ":batch") and definition["candidates"] == list(candidates)
+            and definition["controls"] == ["control_" + name for name in candidates],
             "unapproved_dividend_search_contract")
     return definition
 
@@ -54,12 +59,14 @@ def approved_roles(archive, plan):
 
 @contextmanager
 def prepared_adapter(archive, execution, roles):
+    from quant_research_signal_runtime.dividend_broader_features import BroaderFormations
     from quant_research_signal_runtime.dividend_search_features import SearchFormations
 
+    observer = {NARROW_POOL: SearchFormations, BROAD_POOL: BroaderFormations}[execution["freeze_ref"]["sha256"]]
     sources = {k: execution[k] for k in ("input_zip_sha256", "packet_sha256")}
     with mixed.inputs(archive, sources) as root:
         adapter = DividendIncomeResearch(LANE, Context(root))
-        targets, yields = mixed._signals(root, SearchFormations)
+        targets, yields = mixed._signals(root, observer)
         require(set(targets.role) == set(roles) and set(targets.ts_code) <= set(adapter.market.codes),
                 "dividend_search_target_universe_differs")
         days = set(targets.loc[targets.role.eq("base"), "formation_date"])
