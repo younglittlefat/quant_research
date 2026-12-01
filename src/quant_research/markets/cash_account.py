@@ -22,7 +22,7 @@ from quant_research.markets.execution_policy import (ExecutionPolicyConfig, _his
 from quant_research.markets.trading_units import LEGACY, units, target_quantity, buy_quantity, sale_quantity
 from quant_research.markets.share_exchange import ShareExchangeState, StockShareExchange601989, LEDGER_COLUMNS
 from quant_research.markets.dividend_income import (
-    TAX_COLUMNS, DividendTaxBook, action_issues, money, prepare_actions,
+    ETF_REVERSE_SPLIT, TAX_COLUMNS, DividendTaxBook, action_issues, money, prepare_actions, reverse_split_quantity,
 )
 
 
@@ -209,7 +209,8 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
     for event in events.values():
         by_record[event["record_date"]].append(event)
         by_ex[event["ex_date"]].append(event)
-        by_pay[event["pay_session"]].append(event)
+        if not dividend_income or event.get("action_type") != ETF_REVERSE_SPLIT:
+            by_pay[event["pay_session"]].append(event)
     daily, orders, positions, actions, tax_rows, reconciliations, target_rows = [], [], [], [], [], [], []
     all_withdrawals = unmet = 0.
     issues_by_day = defaultdict(list)
@@ -261,6 +262,33 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
         for event in by_ex[day]:
             code = event["ts_code"]
             record_quantity = sum(qty for _, qty in event["record_lots"])
+            if dividend_income and event.get("action_type") == ETF_REVERSE_SPLIT:
+                current = lots[code]
+                if current or record_quantity:
+                    record_snapshot = [(id(lot), qty) for lot, qty in event["record_lots"]]
+                    current_snapshot = [(id(lot), lot.quantity) for lot in current]
+                    if (current_snapshot != record_snapshot or any(lot.available > day for lot in current)
+                            or market.stale(day, code)):
+                        source_issues.append({**event, "error": "ETF reverse split requires unchanged record lots and a raw effect-session mark"})
+                        continue
+                    raw_close = market.quote(day, code)["close"]
+                    if raw_close <= 0:
+                        source_issues.append({**event, "error": "ETF reverse split lacks a positive raw effect-session mark"})
+                        continue
+                    quantity = reverse_split_quantity(event, record_quantity)
+                    delta = quantity - record_quantity
+                    acquired = min(lot.acquired for lot in current)
+                    lots[code] = [Lot(code, quantity, acquired, day)]
+                    lots.add(code, delta)
+                    adjustments[code] += delta
+                    row = action_row(day, event, ETF_REVERSE_SPLIT, delta)
+                    row.update(shares_before=record_quantity, shares_after=quantity,
+                               conversion_ratio=str(event["conversion_ratio"]),
+                               conversion_rounding=event["conversion_rounding"],
+                               source_sha256=event["source_sha256"],
+                               conversion_confirmation_sha256=event["conversion_confirmation_sha256"])
+                    actions.append(row)
+                continue
             if dividend_income:
                 event["entitlement"] = money(record_quantity*Decimal(str(event["cash_per_share"])))
             else:

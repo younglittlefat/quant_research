@@ -4,7 +4,8 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
+import re
 from types import MappingProxyType
 
 import pandas as pd
@@ -151,6 +152,37 @@ def _date(value):
     return pd.to_datetime(value, errors="coerce")
 
 
+ETF_REVERSE_SPLIT = "etf_reverse_split"
+
+
+def reverse_split_quantity(event, quantity):
+    exact = event["conversion_ratio"] * quantity
+    return int(exact.to_integral_value(rounding=ROUND_CEILING))
+
+
+def _validate_reverse_split(event, market):
+    code = event["ts_code"]
+    record, ex = event["record_date"], event["ex_date"]
+    if (code in market.stocks or record not in market.day_index or ex not in market.day_index
+            or market.day_index[ex] != market.day_index[record]+1):
+        raise ValueError("ETF reverse split requires adjacent observed record and effect sessions")
+    pre = event.get("source_sha256", "")
+    post = event.get("conversion_confirmation_sha256", "")
+    if (not str(event.get("source_ref", "")).startswith("https://") or pre == post
+            or not all(re.fullmatch(r"[a-f0-9]{64}", str(x)) for x in (pre, post))):
+        raise ValueError("ETF reverse split lacks original and confirmation evidence")
+    ratio = Decimal(str(event["conversion_ratio"]))
+    if (not ratio.is_finite() or not 0 < ratio < 1
+            or event.get("conversion_rounding") != "ceil_funded_by_manager"):
+        raise ValueError("ETF reverse split requires a supported ratio and account-level ceiling")
+    if (any(pd.notna(event[key]) for key in ("pay_date", "pay_session"))
+            or any(Decimal(str(event.get(key, 0))) != 0
+                   for key in ("cash_per_share", "share_ratio", "taxable_bonus_per_share"))):
+        raise ValueError("ETF reverse split requires a separately evidenced noncash event")
+    event["conversion_ratio"] = ratio
+    event["pay_date"] = event["pay_session"] = pd.NaT
+
+
 def prepare_actions(market):
     """Check events that the mixed replay can process and preserve source gaps."""
     counts = Counter(row.get("event_id") for row in market.actions)
@@ -166,6 +198,13 @@ def prepare_actions(market):
             event = dict(raw)
             for key in ("record_date", "ex_date", "pay_date", "pay_session", "share_available_date"):
                 event[key] = _date(raw.get(key))
+            if event.get("action_type") == ETF_REVERSE_SPLIT:
+                _validate_reverse_split(event, market)
+                if any(other is not raw and other.get("ts_code") == code
+                       and _date(other.get("ex_date")) == event["ex_date"] for other in market.actions):
+                    raise ValueError("simultaneous ETF distribution and conversion require separate sequence evidence")
+                actions.append(event)
+                continue
             record, ex, pay = (event[k] for k in ("record_date", "ex_date", "pay_date"))
             if any(pd.isna(d) for d in (record, ex, pay)) or not record < ex <= pay:
                 raise ValueError("unresolved record, ex or investor payment chronology")

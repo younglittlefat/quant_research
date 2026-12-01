@@ -216,3 +216,16 @@ def test_report_grid_preserves_missing_unqualified_and_benchmarks(tmp_path):
     assert "100万元完整年平均净分红（元）" in report
     assert "50 万元独立起账" in report
     json.dumps(data, allow_nan=False)
+def test_etf_premium_uses_only_days_with_complete_tradable_marks():
+    from quant_research_signal_runtime.dividend_etf_valuation import premium_summary
+
+    days = pd.date_range("2020-01-02", periods=2)
+    book = pd.DataFrame({"ts_code": ["A", "B", "A", "B"], "trade_date": days.repeat(2),
+                         "market_value": [750., 250., 500., 500.]})
+    valuations = book[["ts_code", "trade_date"]].assign(
+        unit_nav=[10., 10., 10., 10.], close=[11., 9., 10., 12.], volume=[1, 1, 1, 0])
+    evidence = premium_summary(book, valuations)
+    assert evidence["matched_fund_days"] == 3
+    assert (evidence["fully_matched_days"], evidence["days_with_funds"]) == (1, 2)
+    assert abs(evidence["median"] - .05) < 1e-10
+

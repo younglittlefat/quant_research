@@ -1,5 +1,6 @@
 """Prepare and replay frozen dividend-income research accounts on the engineering path."""
 from collections import defaultdict
+from decimal import Decimal
 from hashlib import sha256
 import argparse
 import json
@@ -135,13 +136,37 @@ def prepare(root, *, token_file=None):
         roles=sorted(targets.role.unique()), initial_cash=INITIAL_CASH))
 
 
+def bind_share_conversions(events, notices):
+    """Interpret frozen ETF share notices without changing targets or cash distributions."""
+    certified = {(n["ts_code"], pd.Timestamp(n["effective_date"])): n for n in notices["share_actions"]
+                 if n.get("investor_rounding") == "ceil_funded_by_manager" and n.get("confirmation")
+                 and Decimal(n["post_split_shares_per_old_share"]) < 1}
+    result = []
+    for event in events:
+        notice = certified.get((event["ts_code"], pd.Timestamp(event["ex_date"])))
+        if notice and event["share_ratio"] < 0:
+            ratio = Decimal(notice["post_split_shares_per_old_share"])
+            if (abs(1 + Decimal(str(event["share_ratio"])) - ratio) > Decimal("0.0000000001") or
+                    pd.Timestamp(event["record_date"]) != pd.Timestamp(notice["record_date"]) or
+                    event["cash_per_share"] != 0 or event["taxable_bonus_per_share"] != 0):
+                raise ValueError("frozen noncash conversion and issuer terms differ " + notice["event_id"])
+            event = {**event, "action_type": "etf_reverse_split", "pay_date": None, "pay_session": None,
+                     "share_ratio": 0, "distribution_type": "fund_share_conversion",
+                     "conversion_ratio": str(ratio), "conversion_rounding": notice["investor_rounding"],
+                     "source_ref": notice["source_ref"], "source_sha256": notice["source_sha256"],
+                     "conversion_confirmation_sha256": notice["confirmation"]["source_sha256"]}
+        result.append(event)
+    return result
+
+
 def load_packet(root):
     raw, out = root/"input", root/"prepared"
     manifest = json.loads((out/"manifest.json").read_text("utf-8"))
     for name, expected in manifest["files"].items():
         if digest(root/name) != expected:
             raise ValueError("changed frozen input: "+name)
-    events = json.loads((out/"actions.json").read_text("utf-8"))
+    events = bind_share_conversions(json.loads((out/"actions.json").read_text("utf-8")),
+                                    json.loads((out/"fund-notices.json").read_text("utf-8")))
     issues = json.loads((out/"issues.json").read_text("utf-8"))
     market = load_market(raw, manifest["codes"], set(manifest["stocks"]), events, issues)
     targets = pd.read_parquet(out/"targets.parquet")
@@ -224,7 +249,7 @@ def references(root, token_file):
     write(root/"references.json", results)
 
 
-def run(root):
+def run(root, first_role=None):
     started = time.monotonic()
     adapter = DividendIncomeResearch(LANE, Context(root))
     packet = adapter.packet
@@ -234,6 +259,9 @@ def run(root):
     output = root/"accounts"/version
     write(output/"release.json", release)
     roles = list(dict.fromkeys(["base","ttm",*MECHANISMS,"sector_ttm","same_sector","stable_ex_bank","etf_equal","fixed_mix"]))
+    if first_role is not None:
+        roles.remove(first_role)
+        roles.insert(0, first_role)
     windows = {"continuous": ("2020-01-01", adapter.end), **{str(y):(f"{y}-01-01", min(adapter.end, f"{y}-12-31"))
                                                             for y in range(2020,2027)}}
     scenarios = {"normal": (1.,1,INITIAL_CASH), "high_cost":(2.,1,INITIAL_CASH),
@@ -282,10 +310,11 @@ if __name__ == "__main__":
     p.add_argument("action", choices=["prepare", "run", "references"])
     p.add_argument("root", type=Path)
     p.add_argument("--token-file", type=Path)
+    p.add_argument("--first-role", help="replay a repaired role first, then all remaining accounts")
     a = p.parse_args()
     if a.action == "prepare":
         prepare(a.root, token_file=a.token_file)
     elif a.action == "references":
         references(a.root, a.token_file)
     else:
-        run(a.root)
+        run(a.root, first_role=a.first_role)

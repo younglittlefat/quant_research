@@ -298,3 +298,67 @@ def test_mixed_cost_uses_adverse_fill_prices_and_fixed_statutory_rates(multiple)
         commission = max(5., notional*.001*multiple)
         statutory = notional*(.00001 + (.0005 if sale else 0.)) if stock else 0.
         assert row.fee_cny == pytest.approx(commission+statutory)
+
+
+def reverse_split_event(**changes):
+    source = next(row for row in etf_registry()["share_actions"]
+                  if row["event_id"] == "510100.SH_20250310_split")
+    action = {key: source[key] for key in ("ts_code", "event_id", "source_ref", "source_sha256", "record_date")}
+    action.update(action_type="etf_reverse_split", ex_date=source["effective_date"],
+                  conversion_ratio=source["post_split_shares_per_old_share"],
+                  conversion_rounding=source["investor_rounding"],
+                  conversion_confirmation_sha256=source["confirmation"]["source_sha256"])
+    return {**action, **changes}
+
+
+def test_confirmed_etf_reverse_split_uses_account_ceiling_and_no_cash_or_tax():
+    code = "510100.SH"
+    days = pd.bdate_range("2025-02-28", "2025-03-12")
+    dates = pd.Timestamp("2025-03-10"), pd.Timestamp("2025-03-11")
+    m = market(days, {code: np.where(days < dates[0], 10., 20.)}, stocks=(),
+               actions=[reverse_split_event()])
+    requests = {day: {code: buy(float(i + .5) * .001)}
+                for i, day in enumerate(pd.bdate_range("2025-03-03", "2025-03-07"), start=1)}
+    requests[dates[1]] = {code: sell(249)}
+    r = run(m, Orders(requests))
+    orders = r["orders"]
+    assert orders.fill_quantity.tolist() == [100] * 5 + [-249]
+    assert not orders.trade_date.eq(dates[0]).any()
+    assert orders.dividend_tax_cny.sum() == 0.
+    assert r["tax_ledger"].empty
+    action = r["corporate_actions"].iloc[0]
+    assert r["corporate_actions"].phase.tolist() == ["etf_reverse_split"]
+    assert action.entitled_quantity == action.shares_before == 500
+    # Each 100-share lot would individually round to 50; the confirmed rule
+    # rounds the single investor balance, producing 249 shares.
+    assert action.shares == -251 and action.shares_after == 249 and action.cash == 0.
+    assert action.conversion_ratio == "0.49719902"
+    assert pd.isna(action.pay_date)
+    session = r["positions"].loc[r["positions"].trade_date.eq(dates[0])].iloc[0]
+    assert (session.position_before, session.position_adjustment, session.position_after) == (500, -251, 249)
+    equity = r["daily_equity"].set_index("trade_date")
+    assert equity.at[dates[0], "cash_cny"] == equity.at[pd.Timestamp("2025-03-07"), "cash_cny"]
+    assert equity.at[dates[0], "receivable_cny"] == 0.
+    assert equity.at[dates[0], "nav_cny"] - equity.at[pd.Timestamp("2025-03-07"), "nav_cny"] == -20.
+
+
+@pytest.mark.parametrize(("patch", "record_gap", "reason"), [
+    ({"conversion_confirmation_sha256": None}, False, "lacks original and confirmation"),
+    ({"conversion_ratio": "1.2"}, False, "supported ratio"),
+    ({"pay_date": "2025-03-10", "cash_per_share": 0.1}, False, "separately evidenced noncash"),
+    ({}, True, "adjacent observed record"),
+])
+def test_etf_reverse_split_unresolved_evidence_does_not_adjust_lots(patch, record_gap, reason):
+    code = "510100.SH"
+    labels = ["2025-03-06", "2025-03-07"] + (["2025-03-08"] if record_gap else []) + ["2025-03-10", "2025-03-11"]
+    days = pd.DatetimeIndex(labels)
+    m = market(days, {code: 10.}, stocks=(), actions=[reverse_split_event(**patch)])
+    schedule = {days[1]: {code: buy(.0105)}}
+    if record_gap:
+        schedule[days[2]] = {code: sell(1000)}
+    r = run(m, Orders(schedule), audit=False)
+    assert r["positions"].position_adjustment.eq(0).all()
+    issue = r["corporate_action_issues"].iloc[0]
+    assert issue.affects_positions and reason in issue.error
+    with pytest.raises(EvidenceError, match="held corporate action unresolved"):
+        audit_cash_account(r, initial_cash=PRINCIPAL, execution_units=BOARD)

@@ -670,7 +670,7 @@ def _mechanism_lines(role, data):
         "DIV01": "行业上限 TTM 用于检验稳定派息筛选，去银行格用于检验对银行暴露的依赖。",
         "DIV02": "同行业席位对照控制配置席位。实际成交、现金闲置及投资暴露可能不同，差值仍含配置变化。",
         "DIV03": "立即换股 TTM 对照用于比较税、费用、换手和实际价差变化。保留持仓期间的价差与其他仓位变化共同进入净财富。",
-        "DIV04": "派现 ETF 等权对照用于检验选基规则。基金管理费已反映在场内价值路径；底层企业股息与其他分配来源仍待拆明。",
+        "DIV04": "派现 ETF 等权对照用于检验选基规则。历史管理费可见时点待证，费用并列时按代码排序。场内净值路径已含基金运作成本，底层股息与其他分配来源仍待拆明。",
         "DIV05": "固定 50/50 对照使用相同两组排序。基金持仓披露缺口影响穿透上限，行业压力仅能归属已核对的直持收入。",
     }
     lines.append(key_notes[role])
@@ -807,9 +807,12 @@ def markdown(data):
         for control in controls:
             pairs = comparisons[role][control]["normal"]
             matched = sum(pairs[c]["status"] == "available" for c in COHORTS)
+            missing = "、".join(f"{'连续' if c == 'continuous' else c}（{pairs[c]['reason']}）"
+                               for c in COHORTS if pairs[c]["status"] != "available")
             scope_rows.append([LABELS[role], LABELS[control], f"{implementation}/{len(COHORTS)}",
-                               f"{passive}/{len(COHORTS)}", f"{matched}/{len(COHORTS)}"])
-    lines += [_table(["候选", "机制对照", "候选核账", "与被动 Base 可配对", "与机制对照可配对"], scope_rows), "",
+                               f"{passive}/{len(COHORTS)}", f"{matched}/{len(COHORTS)}", missing or "—"])
+    lines += [_table(["候选", "机制对照", "候选核账", "与被动 Base 可配对", "与机制对照可配对",
+                      "机制对照待核周期"], scope_rows), "",
               "分母为连续和七个独立年度的普通成本格。候选可列自身历史指标，机制判断还需要对应对照具备可核实账本。", ""]
     for role in MECHANISMS:
         lines.extend(_mechanism_lines(role, data))
