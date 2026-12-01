@@ -69,9 +69,10 @@ def test_account_ledger_reads_preserve_order_errors_and_decode_on_the_caller(tmp
     ("round-i", "DividendSectorLeadershipFormations"),
     ("round-j", "DividendIntramonthFormations"),
     ("round-k", "DividendCapitalQualityFormations"),
+    ("round-l", "DividendRelativeValueFormations"),
 ])
 def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(batch, observer_name, monkeypatch):
-    challenger = batch in ("round-f", "round-g", "round-h", "round-i", "round-j", "round-k")
+    challenger = batch in ("round-f", "round-g", "round-h", "round-i", "round-j", "round-k", "round-l")
     report = "dividend-active-challenger-20261201" if challenger else "dividend-advantage-search-20261201"
     docs = Path(__file__).resolve().parents[1] / "reports" / report / batch
     data = {}
@@ -134,7 +135,7 @@ def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(bat
         if batch == "round-j":
             return pd.DataFrame([(role, code, day, 1., 0) for role in roles for day in calendar],
                                 columns=["role", "ts_code", "formation_date", "target_weight", "priority"]), {}
-        return pd.DataFrame({"role": roles, "ts_code": "fixture", "formation_date": "2019-12-31"}), {}
+        return pd.DataFrame({"role": roles, "ts_code": code, "formation_date": "2019-12-31"}), {}
 
     code = "fixture"
     calendar = pd.date_range("2019-12-31", periods=84, freq=pd.offsets.MonthEnd())
@@ -144,6 +145,11 @@ def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(bat
                         lambda *_: SimpleNamespace(market=SimpleNamespace(codes={code}, calendar=calendar), packet={}))
     with search.prepared_adapter(Store(), execution, roles) as adapter:
         assert list(adapter.packet["targets"].role.drop_duplicates()) == roles
+    if batch == "round-l":
+        code = "511010.SH"
+        with pytest.raises(ValueError, match="unexpected_dividend_observation_bond_target"):
+            with search.prepared_adapter(Store(), execution, roles):
+                pytest.fail("observation-only ETF targeted for trading")
 
 
 def test_intramonth_dates_keep_monthly_anchors_and_exact_control_streams():
