@@ -59,6 +59,20 @@ def tables(dates=DAYS):
     return result
 
 
+def passive_tables(dates):
+    ledger = tables(dates)
+    daily = ledger["daily_equity"]
+    daily.loc[:, "cash_cny"] = [999795., 999795., *([999815.] * (len(dates) - 2))]
+    daily.loc[:, "nav_cny"] = [999995., 999995., *([CAPITAL] * (len(dates) - 2))]
+    daily.loc[:, "receivable_cny"] = [0., 20., *([0.] * (len(dates) - 2))]
+    daily.loc[:, ["potential_dividend_tax_cny", "dividend_tax_payable_cny", "dividend_tax_paid_cny"]] = 0.
+    daily["daily_return"] = daily.nav_cny / np.r_[CAPITAL, daily.nav_cny.iloc[:-1]] - 1.
+    for name in ("positions", "orders", "corporate_actions"):
+        ledger[name] = ledger[name][ledger[name].ts_code.eq(ETF)]
+    ledger["tax_ledger"] = ledger["tax_ledger"].iloc[0:0]
+    return ledger
+
+
 def diagnostic(**changes):
     return dict(initial_cash=CAPITAL, net_cash=60., stock_gross=50., etf_gross=20.,
                 tax_paid=10., receivable=0., pending_tax=0., potential_tax=0., cash_yield=.00006,
@@ -135,8 +149,18 @@ def test_source_pending_failure_and_modified_bytes_never_produce_metrics(tmp_pat
     failed = tmp_path / "failed"
     receipt(failed, {}, failure="split unsupported")
     failed_row, _ = read_account(failed, **k)
-    assert failed_row["status"] == "failed" and not compare(row, failed_row)["status"] == "available"
+    assert failed_row["status"] == "failed"
+    gap = compare(row, failed_row)
+    assert gap["status"] == "unavailable"
+    assert gap["candidate_status"] == "source_unqualified"
+    assert gap["control_status"] == "failed"
+    assert gap["control_reason"] == "split unsupported"
     assert read_account(tmp_path / "pending_path", **k)[0]["status"] == "missing"
+    invalid_base = tmp_path / "invalid_base"
+    receipt(invalid_base, tables())
+    invalid_base_row, _ = read_account(invalid_base, **k)
+    assert invalid_base_row["status"] == "invalid"
+    assert "买入持有合同" in invalid_base_row["reason"]
     corrupted = tmp_path / "changed"
     receipt(corrupted, tables())
     (corrupted / "tax_ledger.parquet").write_bytes(b"forged")
@@ -161,7 +185,11 @@ def test_report_grid_preserves_missing_unqualified_and_benchmarks(tmp_path):
     release_doc = dict(sources={"packet": digest(manifest)}, code={}, initial_cash=CAPITAL)
     release = canonical_hash(release_doc)
     accounts = root / "accounts" / release
-    receipt(accounts / "base" / "normal" / "continuous", tables(dates), release=release)
+    receipt(accounts / "base" / "normal" / "continuous", passive_tables(dates), release=release,
+            summary=diagnostic(net_cash=20., stock_gross=0., tax_paid=0.))
+    receipt(accounts / "DIV04" / "normal" / "continuous", tables(dates), release=release, role="DIV04")
+    receipt(accounts / "etf_equal" / "normal" / "continuous", tables(dates), release=release, role="etf_equal",
+            audit={"status": "unresolved_entitlement", "reason": "unconfirmed cash availability"})
     write_json(accounts / "release.json", release_doc)
     bm_metrics = metrics(pd.Series([.001] * len(dates)))
     write_json(root / "references.json", {"continuous": {"items": [dict(
@@ -170,13 +198,21 @@ def test_report_grid_preserves_missing_unqualified_and_benchmarks(tmp_path):
     data = build_report(root, release)
     assert data["cohorts"].keys() == dict.fromkeys(COHORTS).keys()
     assert data["expected_accounts"] == 384
-    assert data["statuses"] == {"engineering_verified": 1, "missing": 383}
-    assert data["accounts"]["base"]["normal"]["continuous"]["net_cash_per_100k"] == 6.
-    assert data["accounts"]["DIV04"]["normal"]["continuous"]["status"] == "missing"
+    assert data["statuses"] == {"engineering_verified": 2, "missing": 381, "source_unqualified": 1}
+    assert data["accounts"]["base"]["normal"]["continuous"]["net_cash_per_100k"] == 2.
+    assert data["accounts"]["DIV04"]["normal"]["continuous"]["status"] == "engineering_verified"
+    comparison = data["comparisons"]["DIV04"]["etf_equal"]["normal"]["continuous"]
+    assert comparison["control_status"] == "source_unqualified"
+    assert comparison["control_reason"] == "unconfirmed cash availability"
+    assert "total_return_gap_pp" not in comparison
     assert data["references"]["continuous"]["items"]["treasury"]["metrics"]["max_drawdown"] >= 0.
     assert data["references"]["continuous"]["items"]["nasdaq100"]["status"] == "missing"
     report = markdown(data)
-    assert "工程核账通过 1 格" in report
-    assert "缺回执 383 格" in report
+    assert "工程核账通过 2 格" in report
+    assert "缺回执 381 格" in report
+    assert "候选账本已通过核对。派现 ETF 等权连续格为来源待证" in report
     assert "减派 50%" in report
+    assert "100万元累计净分红（元）" in report
+    assert "100万元完整年平均净分红（元）" in report
+    assert "50 万元独立起账" in report
     json.dumps(data, allow_nan=False)

@@ -88,6 +88,36 @@ def test_stock_golden_cash_receivable_and_short_holding_tax():
         audit_cash_account(forged, initial_cash=PRINCIPAL, execution_units=BOARD)
 
 
+def test_passive_base_only_buys_available_cash_after_a_gap_and_payment():
+    from quant_research.lanes.dividend_income import DividendIncomeResearch
+    from types import SimpleNamespace
+
+    days = pd.bdate_range("2024-01-02", periods=8)
+    m = market(days, {ETF: [10., 10., 12., 11., 11., 11., 11., 11.]}, stocks=(),
+               actions=[event(ETF, days[2], days[3], days[5], 1.)])
+    targets = pd.DataFrame(dict(formation_date=days[:-1], ts_code=ETF, target_weight=1., priority=0))
+    account = DividendIncomeResearch.account(SimpleNamespace(market=m), "base", targets,
+        start=days[0], end=days[-1], initial_cash=PRINCIPAL, multiple=1., delay=1)
+    assert audit_cash_account(account, initial_cash=PRINCIPAL, execution_units=BOARD)["status"] == "passed"
+    requests = account["orders"].set_index("trade_date")
+    assert requests.requested_quantity.ge(0).all() and requests.fill_quantity.ge(0).all()
+    assert requests.loc[days[1], "fill_quantity"] > 0
+    assert requests.loc[days[2]:days[5], "fill_quantity"].eq(0).all()
+    assert requests.loc[days[6], "fill_quantity"] > 0
+
+
+def test_dividend_targets_execute_in_declared_order_when_weights_tie():
+    from quant_research.lanes.dividend_income import DividendTargets
+
+    day = pd.Timestamp("2024-01-31")
+    targets = pd.DataFrame(dict(formation_date=[day, day], ts_code=[ETF, OTHER_ETF],
+                                target_weight=[.5, .5], priority=[0, 1]))
+    requests = DividendTargets(targets).requests(day, day + pd.Timedelta(days=1), {})
+    assert requests[ETF]["priority"] == 0 and requests[OTHER_ETF]["priority"] == 1
+    with pytest.raises(ValueError, match="priority"):
+        DividendTargets(targets.assign(priority=0))
+
+
 def test_record_ex_payment_are_independent_across_year_end_and_sale():
     days = pd.DatetimeIndex(["2024-12-23", "2024-12-24", "2024-12-26", "2024-12-27",
                              "2024-12-31", "2025-01-02", "2025-01-03", "2025-01-06"])

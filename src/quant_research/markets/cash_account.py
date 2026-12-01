@@ -332,7 +332,9 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
             elif not np.isfinite(price) or price <= 0:
                 delta = None
             else:
-                allocation = investable*request["target_weight"]
+                reinvest_cash = request.get("invest_available_cash", False)
+                allocation = (max(0., cash-reserve-(tax_book.payable if dividend_income else 0.))
+                              if reinvest_cash else investable*request["target_weight"])
                 target = target_quantity(allocation/price, code, execution_units)
                 minimum, step, _ = units(code, execution_units)
                 buy_price = price*(1+slippage)
@@ -340,7 +342,7 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
                     target -= step
                     if target < minimum:
                         target = 0
-                delta = target-old
+                delta = target if reinvest_cash else target-old
             executable_requests.append((code, request, old, quote, delta))
         # Sales precede buys; priority among buys is the frozen signal rank.
         executable_requests.sort(key=lambda row: (0 if row[4] is not None and row[4] < 0 else 1, row[1].get("priority", 999999), row[0]))

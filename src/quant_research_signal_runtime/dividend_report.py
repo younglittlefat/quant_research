@@ -112,6 +112,13 @@ def read_account(path, *, release, role, scenario, cohort, sessions, capital, de
             return _issue(key, "source_unqualified", f"ETF 投资者到账日证据缺口，事件数 {vendor_payments}"), None
         if not math.isclose(float(diagnostics["initial_cash"]), capital, abs_tol=.001, rel_tol=0):
             raise ValueError("回执本金与情景不符")
+        base_orders = None
+        if role == "base":
+            base_orders = pd.read_parquet(path / "orders.parquet")
+            if len(base_orders):
+                filled = base_orders[base_orders.fill_quantity.ne(0)]
+                if filled.fill_quantity.lt(0).any() or not filled.ts_code.eq("510880.SH").all():
+                    raise ValueError("被动 Base 成交与 510880 买入持有合同不符")
         daily = pd.read_parquet(path / "daily_equity.parquet")
         returns = session_returns(daily, sessions)
         risk = _risk(returns)
@@ -129,6 +136,7 @@ def read_account(path, *, release, role, scenario, cohort, sessions, capital, de
             raise ValueError("净分红金额与现金分项不符")
         row = dict(**key, status="engineering_verified", **risk, **values, initial_cash=capital,
                    end_nav=float(daily.nav_cny.iloc[-1]),
+                   end_nav_after_liquidation_tax=float(daily.nav_cny.iloc[-1]) - values["potential_tax"],
                    average_cash_weight=float((daily.cash_cny / daily.nav_cny).mean()),
                    net_cash_per_100k=values["net_cash"] * 100_000 / capital,
                    start=_date(sessions[0]), end=_date(sessions[-1]))
@@ -136,7 +144,10 @@ def read_account(path, *, release, role, scenario, cohort, sessions, capital, de
             return row, None
         tables = {"daily_equity": daily}
         for name in ("positions", "orders", "corporate_actions", "tax_ledger"):
-            tables[name] = pd.read_parquet(path / f"{name}.parquet")
+            if name == "orders" and base_orders is not None:
+                tables[name] = base_orders
+            else:
+                tables[name] = pd.read_parquet(path / f"{name}.parquet")
         return row, tables
     except (FileNotFoundError, KeyError, TypeError, ValueError) as exc:
         return _issue(key, "invalid", str(exc)), None
@@ -150,12 +161,19 @@ def _available(row):
     return row.get("status") == "engineering_verified"
 
 
+def _status(row):
+    return STATUS.get(row["status"], row["status"])
+
+
 def compare(candidate, base):
+    evidence = {"candidate_status": candidate["status"], "control_status": base["status"]}
     if not (_available(candidate) and _available(base)):
-        return {"status": "unavailable", "reason": f"比较双方状态 {candidate['status']} / {base['status']}"}
+        gaps = [f"{label}{_status(row)}" for label, row in (("候选", candidate), ("对照", base)) if not _available(row)]
+        return {**evidence, "status": "unavailable", "reason": "、".join(gaps),
+                "candidate_reason": candidate.get("reason"), "control_reason": base.get("reason")}
     if any(candidate[k] != base[k] for k in ("start", "end", "sessions", "initial_cash")):
-        return {"status": "unavailable", "reason": "实算日历或本金无法配对"}
-    result = {"status": "available",
+        return {**evidence, "status": "unavailable", "reason": "实算日历或本金无法配对"}
+    result = {**evidence, "status": "available",
               **{f"{field}_gap_pp": 100 * (candidate[field] - base[field])
                  for field in ("annual_return", "total_return", "max_drawdown", "annual_volatility")},
               **{f"{field}_gap": candidate[field] - base[field] for field in (
@@ -210,7 +228,7 @@ def _pnl_sleeves(positions, orders, ex, stock_codes):
 
 
 def _realized_positions(positions, orders):
-    """FIFO average price lots. Share awards enter at their separately credited raw mark."""
+    """Match FIFO price lots. Share awards enter at their separately credited raw mark."""
     if positions.empty:
         return {"status": "available", "realized": 0., "unrealized": 0.}
     if positions.position_adjustment.lt(0).any():
@@ -480,6 +498,15 @@ def _coverage(path):
                        for name in frame.select_dtypes(include="number")}}
 
 
+def _issuer_evidence(root):
+    path = root / "protocol" / "issuer-etf" / "manifest.json"
+    if not path.is_file():
+        return None
+    manifest = _read_json(path)
+    return {"sha256": digest(path), "location": "protocol/issuer-etf/manifest.json",
+            "registry_sha256": manifest["registry_sha256"], "counts": manifest["counts"]}
+
+
 def build_report(root, release):
     root = Path(root)
     if not re.fullmatch(r"[0-9a-f]{64}", release):
@@ -560,6 +587,7 @@ def build_report(root, release):
         "schema": "a_share_dividend_income_engineering_report_v1",
         "release": release, "environment": "engineering_diagnostic", "source_manifest_sha256": digest(manifest),
         "references_sha256": references_sha, "comparisons": comparisons, "accounts": grids, "explanations": explanations,
+        "issuer_evidence": _issuer_evidence(root), "report_code_sha256": digest(Path(__file__)),
         "expected_accounts": len(ROLES) * len(SCENARIOS) * len(COHORTS), "statuses": dict(counts),
         "cohorts": {c: {"start": _date(d[0]), "end": _date(d[-1]), "sessions": len(d)} for c, d in cohorts.items()},
         "references": references, "coverage": _coverage(coverage_path), "timing": timing_doc,
@@ -592,12 +620,8 @@ def _risk_cells(row):
             ] + [_number(row.get("sharpe"))]
 
 
-def _status(row):
-    return STATUS.get(row["status"], row["status"])
-
-
 def _account_row(label, row, detail):
-    return [label, _status(row), *_risk_cells(row), _money(row.get("net_cash_per_100k")),
+    return [label, _status(row), *_risk_cells(row), _money(row.get("net_cash")), _money(row.get("net_cash_per_100k")),
             _money(row.get("potential_tax")), _number(detail.get("annual_return_gap_pp")),
             _number(detail.get("max_drawdown_gap_pp"))]
 
@@ -605,7 +629,7 @@ def _account_row(label, row, detail):
 def _reference_rows(data, cohort):
     return [
         [f"{row['name']}（{row['code']}）", "复权参考" if row["status"] == "available" else row.get("reason", "参考缺失"),
-         *_risk_cells(row.get("metrics") or {}), "—", "—", "—", "—"]
+         *_risk_cells(row.get("metrics") or {}), "—", "—", "—", "—", "—"]
         for row in data["references"][cohort]["items"].values()
     ]
 
@@ -630,11 +654,18 @@ def _mechanism_lines(role, data):
     detail_rows = []
     for control in ("base", *CONTROLS[role]):
         gap = compares[role][control]["normal"]["continuous"]
-        detail_rows.append([LABELS[control], _number(gap.get("total_return_gap_pp")),
-                            _number(gap.get("max_drawdown_gap_pp")), _money(gap.get("net_cash_gap")),
-                            _money(gap.get("tax_paid_gap")), _number(gap.get("turnover_gap")),
-                            "同窗" if gap["status"] == "available" else gap["reason"]])
-    lines += [_table(["对照", "累计收益差 pp", "回撤差 pp", "净分红差 元", "已扣税差 元", "换手差", "范围"], detail_rows), ""]
+        detail_rows.append([LABELS[control], STATUS[gap["control_status"]],
+                            _number(gap.get("total_return_gap_pp")), _number(gap.get("max_drawdown_gap_pp")),
+                            _money(gap.get("net_cash_gap")), _money(gap.get("tax_paid_gap")),
+                            _number(gap.get("turnover_gap")), "同窗" if gap["status"] == "available" else gap["reason"]])
+    lines += [_table(["对照", "对照账户证据", "累计收益差 pp", "回撤差 pp", "净分红差 元",
+                      "已扣税差 元", "换手差", "配对范围"], detail_rows), ""]
+    primary_control = CONTROLS[role][0]
+    mechanism = compares[role][primary_control]["normal"]["continuous"]
+    if _available(row) and mechanism["status"] != "available":
+        lines += [f"候选账本已通过核对。{LABELS[primary_control]}连续格为"
+                  f"{STATUS[mechanism['control_status']]}，机制增量待该对照完成后判断。", ""]
+
     key_notes = {
         "DIV01": "行业上限 TTM 用于检验稳定派息筛选，去银行格用于检验对银行暴露的依赖。",
         "DIV02": "同行业席位对照控制配置席位。实际成交、现金闲置及投资暴露可能不同，差值仍含配置变化。",
@@ -677,21 +708,30 @@ def markdown(data):
     accounts, comparisons, explanations = data["accounts"], data["comparisons"], data["explanations"]
     date = data["cohorts"]["continuous"]
     status_text = "、".join(f"{STATUS[name]} {count} 格" for name, count in data["statuses"].items())
-    rows = [_account_row(LABELS[role], accounts[role]["normal"]["continuous"],
-                         comparisons[role].get("base", {}).get("normal", {}).get("continuous", {}))
-            for role in PRIMARY]
-    rows += _reference_rows(data, "continuous")
-    main_cols = ["身份", "证据", "累计净收益", "税后年化", "最大回撤", "年化波动", "Sharpe",
-                 "每 10 万元净分红 元", "期末潜在补税 元", "年化差 pp", "回撤差 pp"]
+    rows = []
+    for role in PRIMARY:
+        row = accounts[role]["normal"]["continuous"]
+        compare_base = comparisons[role].get("base", {}).get("normal", {}).get("continuous", {})
+        detail = explanations.get(role, {})
+        full_year_cash = [r["net_cash"] for y, r in detail.get("continuous_annual", {}).items()
+                          if y != "2026" or r["end"].endswith("12-31")]
+        annual_mean = sum(full_year_cash) / len(full_year_cash) if full_year_cash else None
+        half_payout = detail.get("industry", {}).get("net_cash_reduction_at_half")
+        rows.append([*_account_row(LABELS[role], row, compare_base), _money(annual_mean), _money(half_payout)])
+    rows += [[*ref, "—", "—"] for ref in _reference_rows(data, "continuous")]
+    risk_cols = ["证据", "累计净收益", "税后年化", "最大回撤", "年化波动", "Sharpe"]
+    cash_cols = ["每 10 万元净分红 元", "期末潜在补税 元", "年化差 pp", "回撤差 pp"]
+    main_cols = ["身份", *risk_cols, "100万元累计净分红（元）", *cash_cols]
     lines = [
         "# A 股现金分红首轮工程结果", "",
         f"连续账户覆盖 {date['start']} 至 {date['end']}，{date['sessions']} 个交易日。主账户本金 100 万元。"
         f"本次回读 {data['expected_accounts']} 个预定账户格，{status_text}。"
         "以下已核账结果是历史工程诊断。正式研究准入与实盘判断待独立签发。", "",
-        _table(main_cols, rows), "",
+        _table([*main_cols, "100万元完整年平均净分红（元）", "最大行业减半少收（元）"], rows), "",
         "净收益采用未复权账户净值。日收益按 252 个交易日复利年化，日收益样本标准差按 252 个交易日年化，"
         "Sharpe 按零无风险利率计算。最大回撤用正值表示跌幅；差值为候选减 510880 被动 Base，"
-        "回撤差为负表示改善。每 10 万元净分红以初始本金折算，期末补税按完整主账户金额。"
+        "回撤差为负表示改善。主账户分红按 100 万元本金列实际金额，完整年从连续账户逐年金额取均值。"
+        "最大行业减半少收和期末补税为完整账户金额。每 10 万元净分红以初始本金折算。"
         "波动为零时 Sharpe 无定义。市场参考采用人民币复权收盘价，首日收盘归一化，"
         "持有估值不计投资者费用及整手限制。", "",
         "## 七个独立自然年账户", "",
@@ -757,8 +797,20 @@ def markdown(data):
             row = accounts[role][scenario]["continuous"]
             gap = comparisons[role].get("base", {}).get(scenario, {}).get("continuous", {})
             sensitivity.append([LABELS[role], label, *_account_row("", row, gap)[1:]])
-    lines += [_table(["身份", "情景", *main_cols[1:]], sensitivity), "",
+    lines += [_table(["身份", "情景", *risk_cols, "实际账户净分红（元）", *cash_cols], sensitivity), "",
               "各情景逐年度记录与机制对照留在数据文件。", "", "## 五个机制的经济复盘", ""]
+    scope_rows = []
+    for role, controls in CONTROLS.items():
+        matrix = accounts[role]["normal"]
+        implementation = sum(_available(matrix[c]) for c in COHORTS)
+        passive = sum(comparisons[role]["base"]["normal"][c]["status"] == "available" for c in COHORTS)
+        for control in controls:
+            pairs = comparisons[role][control]["normal"]
+            matched = sum(pairs[c]["status"] == "available" for c in COHORTS)
+            scope_rows.append([LABELS[role], LABELS[control], f"{implementation}/{len(COHORTS)}",
+                               f"{passive}/{len(COHORTS)}", f"{matched}/{len(COHORTS)}"])
+    lines += [_table(["候选", "机制对照", "候选核账", "与被动 Base 可配对", "与机制对照可配对"], scope_rows), "",
+              "分母为连续和七个独立年度的普通成本格。候选可列自身历史指标，机制判断还需要对应对照具备可核实账本。", ""]
     for role in MECHANISMS:
         lines.extend(_mechanism_lines(role, data))
     coverage = data["coverage"]
@@ -780,6 +832,11 @@ def markdown(data):
               f"工程发行 `{data['release']}`。冻结输入清单摘要 `{data['source_manifest_sha256']}`。",
               f"同窗市场参考文件摘要 `{data['references_sha256']}`。" if data["references_sha256"] else "同窗市场参考文件待交付。",
               f"账户阶段累计秒数 {_number(data['machine_seconds_sum'])}，有计时回执 {data['receipt_count_with_time']} 格。", ""]
+    issuer = data["issuer_evidence"]
+    if issuer:
+        lines += [f"ETF 公告原件清单位于 NAS 研究协议目录 `{issuer['location']}`，"
+                  f"摘要 `{issuer['sha256']}`，已回读登记原件 "
+                  f"{issuer['counts']['originals'].get('verified', 0)} 份。", ""]
     if coverage["status"] == "available":
         lines += [f"月末形成观测 {coverage['formations']} 个，从 {coverage['first']} 至 {coverage['last']}。", "",
                   _table(["覆盖项", "最少", "最多"], ([k, v["min"], v["max"]] for k, v in coverage["counts"].items())), ""]
@@ -790,13 +847,14 @@ def markdown(data):
     if excluded:
         by_role = Counter((role, cell["status"]) for (role, _scenario, _cohort), cell in excluded.items())
         lines += [_table(["身份", "待核状态", "格数"], ([LABELS[r], STATUS[s], n] for (r, s), n in by_role.items())), ""]
-        for role in PRIMARY:
+        for role in ROLES:
             cell = accounts[role]["normal"]["continuous"]
             if not _available(cell):
                 held = cell.get("held_issues") or []
                 example = "。".join(f"{item['ts_code']} {item['error']}" for item in held[:2])
                 reason = example or cell.get("reason", "")
-                lines.append(f"- {LABELS[role]}连续格 {_status(cell)}。{reason}")
+                kind = "候选" if role in MECHANISMS else "对照"
+                lines.append(f"- {kind} {LABELS[role]}连续格 {_status(cell)}。{reason}")
         lines.append("")
     return "\n".join(lines)
 

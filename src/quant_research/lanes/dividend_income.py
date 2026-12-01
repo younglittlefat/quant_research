@@ -23,7 +23,31 @@ MECHANISMS = {
 }
 
 
-class TaxAwarePolicy(TargetPolicy):
+class DividendTargets(TargetPolicy):
+    """Keep each formation's declared order when several buys compete for cash."""
+    def __init__(self, targets, *, clock=None):
+        super().__init__(targets, clock=clock)
+        if "priority" in targets:
+            if targets.priority.isna().any() or targets.duplicated(["formation_date", "priority"]).any():
+                raise ValueError("missing or repeated dividend formation priority")
+            self.groups = {day: rows.sort_values("priority") for day, rows in self.groups.items()}
+
+
+class PassiveDividendFund(DividendTargets):
+    """Hold all existing ETF units and invest only available cash on decision dates."""
+    def __init__(self, targets):
+        super().__init__(targets)
+        if set(targets.ts_code) != {"510880.SH"} or not targets.target_weight.eq(1.).all():
+            raise ValueError("passive dividend Base requires only a full budget for 510880.SH")
+
+    def requests(self, formation, day, quantities):
+        requests = super().requests(formation, day, quantities)
+        if requests:
+            requests["510880.SH"]["invest_available_cash"] = True
+        return requests
+
+
+class TaxAwarePolicy(DividendTargets):
     def __init__(self, targets, yields, multiple):
         super().__init__(targets)
         self.yields = yields
@@ -106,7 +130,7 @@ class DividendIncomeResearch:
         return result
 
     def preflight(self, targets, details):
-        TargetPolicy(targets, clock=self.clock)
+        DividendTargets(targets, clock=self.clock)
         if details["role"] not in set(self.packet["targets"].role):
             raise ValueError("undeclared dividend-income role")
         decisions = pd.DatetimeIndex(details["decisions"])
@@ -123,8 +147,12 @@ class DividendIncomeResearch:
         return targets, {"role": role, "receipt": targets.copy(), "decisions": list(decisions)}
 
     def account(self, role, targets, *, start, end, initial_cash, multiple, delay):
-        policy = (TaxAwarePolicy(targets, self.packet["yields"], multiple)
-                  if role == "DIV03" else TargetPolicy(targets))
+        if role == "base":
+            policy = PassiveDividendFund(targets)
+        elif role == "DIV03":
+            policy = TaxAwarePolicy(targets, self.packet["yields"], multiple)
+        else:
+            policy = DividendTargets(targets)
         return cash_account.replay(self.market, policy, initial_cash=initial_cash, start=start, end=end,
                                    cost_multiple=multiple, delay=delay, dividend_income=True, execution_units=BOARD)
 
