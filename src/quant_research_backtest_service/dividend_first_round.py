@@ -1,6 +1,7 @@
 """Replay the original mixed-stock/ETF dividend study from operator-frozen source inputs."""
 from contextlib import contextmanager
 from hashlib import sha256
+from math import fsum
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -31,6 +32,7 @@ SCENARIOS = {"normal": (1., 1, INITIAL_CASH), "high_cost": (2., 1, INITIAL_CASH)
              "delayed": (1., 2, INITIAL_CASH), "capital_500k": (1., 1, 500_000.)}
 TABLES = ("daily_equity", "orders", "positions", "tax_ledger", "corporate_actions",
           "corporate_action_issues", "accounting", "targets")
+REPLAY_OWNER_TIMES = ("account_seconds", "parquet_encode_seconds", "ledger_write_seconds")
 
 
 def matrix(roles=ROLES):
@@ -127,35 +129,45 @@ def replay_accounts(adapter, roles, execution, output, *, accept_gap):
     formation = output / "formation.parquet"
     persist(formation, adapter.packet["targets"])
     groups = _identical_roles(adapter, roles)
-    work = dict(fresh_accounts=0, reused_accounts=0, ledger_files=0, ledger_bytes=0,
-                account_seconds=0., parquet_encode_seconds=0., ledger_write_seconds=0.)
+    owner_work = {owner: {**dict.fromkeys(REPLAY_OWNER_TIMES, 0.), "fresh_accounts": 0,
+                          "reused_accounts_by_role": dict.fromkeys(members[1:], 0)}
+                  for owner, members in groups.items()}
+    work = dict(fresh_accounts=0, reused_accounts=0, ledger_files=0, ledger_bytes=0)
     for row, target, run in role_accounts(adapter, groups, prepare=True):
-        members = [{**row, "role": role} for role in groups[row["role"]]]
+        owner = row["role"]
+        role_work = owner_work[owner]
+        members = [{**row, "role": role} for role in groups[owner]]
         paths = [output / item["role"] / item["scenario"] / item["cohort"] for item in members]
         for path in paths:
             path.mkdir(parents=True)
         work["fresh_accounts"] += 1
+        role_work["fresh_accounts"] += 1
         work["reused_accounts"] += len(members) - 1
+        for role in role_work["reused_accounts_by_role"]:
+            role_work["reused_accounts_by_role"][role] += 1
         tick = perf_counter()
         try:
             tables = _account(adapter, row, target, run=run)
         except EvidenceError as exc:
             if not all(accept_gap(item, exc) for item in members):
                 raise
-            work["account_seconds"] += perf_counter() - tick
+            role_work["account_seconds"] += perf_counter() - tick
             for item, path in zip(members, paths):
                 write_json(path / "blocked.json", {**item, "status": "unavailable", "reason": str(exc)})
             continue
-        work["account_seconds"] += perf_counter() - tick
+        role_work["account_seconds"] += perf_counter() - tick
         require(set(tables) == set(TABLES), "dividend_tables_differ")
         for name, table in tables.items():
             primary, *copies = [path / (name + ".parquet") for path in paths]
             size, encoding, writing = write_ledger(primary, table, mirrors=copies)
-            work["parquet_encode_seconds"] += encoding
-            work["ledger_write_seconds"] += writing
+            role_work["parquet_encode_seconds"] += encoding
+            # The shared encode is timed once. This write clock includes the physical mirrors.
+            role_work["ledger_write_seconds"] += writing
             work["ledger_files"] += len(paths)
             work["ledger_bytes"] += size * len(paths)
     formation_hash = file_hash(formation)
+    work.update({key: fsum(row[key] for row in owner_work.values()) for key in REPLAY_OWNER_TIMES})
+    work["owner_work"] = owner_work
     work["total_seconds"] = perf_counter() - started
     return {"accounts": len(matrix(roles)), "formation": formation_hash, "inputs": execution, "replay_work": work}
 
@@ -185,6 +197,36 @@ def verified_summary(row, tables, _target, calendar):
     return {**row, "status": "verified", "metrics": details, "audit": audit}
 
 
+def _verify_replay_work(work, groups, total_accounts):
+    def seconds(value):
+        return type(value) in (int, float) and np.isfinite(value) and value >= 0
+
+    counts = {"fresh_accounts", "reused_accounts", "ledger_files", "ledger_bytes"}
+    times = {*REPLAY_OWNER_TIMES, "total_seconds"}
+    fields = counts | times
+    require(isinstance(work, dict) and work.keys() in (fields, fields | {"owner_work"})
+            and all(type(work[k]) is int and work[k] >= 0 for k in counts)
+            and all(seconds(work[k]) for k in times)
+            and work["fresh_accounts"] == len(matrix(groups))
+            and work["reused_accounts"] == total_accounts - work["fresh_accounts"],
+            "dividend_replay_work_differs")
+    if "owner_work" not in work:
+        return
+    owners = work["owner_work"]
+    role_accounts_count = len(matrix(("owner",)))
+    require(isinstance(owners, dict) and owners.keys() == groups.keys(), "dividend_replay_owner_work_differs")
+    for owner, row in owners.items():
+        require(isinstance(row, dict) and row.keys() == {*REPLAY_OWNER_TIMES, "fresh_accounts", "reused_accounts_by_role"}
+                and type(row["fresh_accounts"]) is int and row["fresh_accounts"] == role_accounts_count
+                and all(seconds(row[key]) for key in REPLAY_OWNER_TIMES), "dividend_replay_owner_work_differs")
+        reused = row["reused_accounts_by_role"]
+        require(isinstance(reused, dict) and reused.keys() == set(groups[owner][1:])
+                and all(type(value) is int and value == role_accounts_count for value in reused.values()),
+                "dividend_replay_owner_work_differs")
+    require(all(work[key] == fsum(row[key] for row in owners.values()) for key in REPLAY_OWNER_TIMES),
+            "dividend_replay_owner_work_differs")
+
+
 def verify_accounts(adapter, roles, execution, output, receipt, *, accept_gap, evaluate, scope, audit_version):
     started = perf_counter()
     work = receipt.get("replay_work")
@@ -192,14 +234,7 @@ def verify_accounts(adapter, roles, execution, output, receipt, *, accept_gap, e
     # Already completed legacy replay checkpoints carry the original three-field receipt.
     groups = _identical_roles(adapter, roles) if work is not None else {role: [role] for role in roles}
     if work is not None:
-        counts = {"fresh_accounts", "reused_accounts", "ledger_files", "ledger_bytes"}
-        times = {"account_seconds", "parquet_encode_seconds", "ledger_write_seconds", "total_seconds"}
-        require(isinstance(work, dict) and work.keys() == counts | times and
-                all(type(work[k]) is int and work[k] >= 0 for k in counts) and
-                all(type(work[k]) in (int, float) and np.isfinite(work[k]) and work[k] >= 0 for k in times) and
-                work["fresh_accounts"] == len(matrix(groups)) and
-                work["reused_accounts"] == expected["accounts"] - work["fresh_accounts"],
-                "dividend_replay_work_differs")
+        _verify_replay_work(work, groups, expected["accounts"])
         expected["replay_work"] = work
     require(receipt == expected, "dividend_replay_receipt_differs")
     pd.testing.assert_frame_equal(pd.read_parquet(output / "formation.parquet"), adapter.packet["targets"], check_exact=True)

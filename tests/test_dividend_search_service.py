@@ -18,7 +18,7 @@ from quant_research.markets.trading_units import BOARD
 from quant_research_backtest_service import dividend_first_round as mixed
 from quant_research_backtest_service import dividend_search as search
 from quant_research_backtest_service import parquet_ledger
-from quant_research_backtest_service.protocol import parse_json
+from quant_research_backtest_service.protocol import canonical_bytes, parse_json
 
 
 def test_account_ledger_reads_preserve_order_errors_and_decode_on_the_caller(tmp_path, monkeypatch):
@@ -64,10 +64,11 @@ def test_account_ledger_reads_preserve_order_errors_and_decode_on_the_caller(tmp
 @pytest.mark.parametrize("batch,observer_name", [
     ("round-a", "SearchFormations"), ("round-b", "BroaderFormations"), ("round-c", "SectorFormations"),
     ("round-a-r1", "SearchFormations"), ("round-b-r1", "BroaderFormations"), ("round-c-r1", "SectorFormations"),
-    ("round-d", "IncomeRiskFormations"),
+    ("round-d", "IncomeRiskFormations"), ("round-f", "ChallengerFormations"),
 ])
 def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(batch, observer_name, monkeypatch):
-    docs = Path(__file__).resolve().parents[1] / "reports/dividend-advantage-search-20261201" / batch
+    report = "dividend-active-challenger-20261201" if batch == "round-f" else "dividend-advantage-search-20261201"
+    docs = Path(__file__).resolve().parents[1] / "reports" / report / batch
     data = {}
 
     def ref(path):
@@ -80,7 +81,7 @@ def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(bat
         resolve = staticmethod(data.__getitem__)
 
     definition = parse_json((docs / "definition.json").read_bytes())
-    revised_source = batch.endswith("-r1") or batch == "round-d"
+    revised_source = batch.endswith("-r1") or batch in ("round-d", "round-f")
     market = search.REVISED_MARKET if revised_source else (mixed.INPUT, mixed.PACKET)
     other = (mixed.INPUT, mixed.PACKET) if revised_source else search.REVISED_MARKET
     assert market[0] != other[0] and market[1] != other[1]
@@ -207,8 +208,14 @@ def test_batch_reuses_only_identical_ordered_ordinary_targets_and_verifies_every
     monkeypatch.setattr(mixed, "_account", account)
     receipt = mixed.replay_accounts(adapter, roles, {}, tmp_path, accept_gap=mixed.liquidation_gap)
     assert physical == ["ordinary", "priority", "weight", "base", "DIV03"]
-    assert receipt["replay_work"]["reused_accounts"] == 1
-    assert receipt["replay_work"]["ledger_files"] == len(roles) * len(mixed.TABLES)
+    receipt = parse_json(canonical_bytes(receipt))
+    work = receipt["replay_work"]
+    assert work["reused_accounts"] == 1
+    assert work["ledger_files"] == len(roles) * len(mixed.TABLES)
+    assert set(work["owner_work"]) == set(physical)
+    assert work["owner_work"]["ordinary"]["fresh_accounts"] == 1
+    assert work["owner_work"]["ordinary"]["reused_accounts_by_role"] == {"alias": 1}
+    assert work["owner_work"]["ordinary"]["ledger_write_seconds"] > 0
     def verify(receipt):
         return mixed.verify_accounts(adapter, roles, {}, tmp_path, receipt, accept_gap=mixed.liquidation_gap,
                                      evaluate=evaluate, scope="fixture", audit_version="fixture")
@@ -216,6 +223,13 @@ def test_batch_reuses_only_identical_ordered_ordinary_targets_and_verifies_every
     assert audited == list(roles)
     a, b = result["accounts"][:2]
     assert a["computation_id"] == b["computation_id"] and a["evidence"][1:] != b["evidence"][1:]
+    older = deepcopy(receipt)
+    del older["replay_work"]["owner_work"]
+    assert verify(older)["evaluation"]["replay_work"] == older["replay_work"]
+    changed = deepcopy(receipt)
+    changed["replay_work"]["owner_work"]["ordinary"]["reused_accounts_by_role"] = {"priority": 1}
+    with pytest.raises(ValueError, match="dividend_replay_owner_work_differs"):
+        verify(changed)
     path = tmp_path / "alias/normal/2020/accounting.parquet"
     pd.DataFrame({"marker": ["different"]}).to_parquet(path, index=False)
     with pytest.raises(ValueError, match="dividend_shared_account_evidence_differs"):
