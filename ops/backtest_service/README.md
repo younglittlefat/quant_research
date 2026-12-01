@@ -55,6 +55,10 @@ $approved = @(& $python -s -B ./ops/backtest_service/admit.py $release native-va
 
 准入参数 `--definition-sha256` 校验提交文件的原始字节。普通提交和验签使用返回值 `definition_sha256`，它绑定规范化信号定义。返回的 `admission_ref` SHA-256 同时是新计划的 `plan_revision`。它归档原模板计划、原信号定义、提交字节和规范化新定义，并逐账户绑定继承的历史来源以及原、新市场和信号引用。签发回执通过计划摘要和版本绑定该证据。核验前将 `$run` 设为普通提交返回的运行 ID，等作业状态为 `succeeded`。
 
+### A 股现金分红首轮的历史复测
+
+共享实例 `reserves` 的 `dividend-income-20261201:first-round` 同时执行首轮五个候选和七个对照。它从原冻结输入重建每月目标，在七个独立年度和一个连续窗口分别运行普通成本、双倍成本、延迟成交及 50 万元情景。账户核验覆盖分红到账、税款、份额变化和逐日净值。已知的基金清算估值缺口在签名清单中有单独的失败记录。[结果与服务运行 ID](../../reports/dividend-income-20261201/README.md#复核方法)
+
 ### A 股现金分红的双 ETF 核心与卫星试验
 
 **研究 agent 直接使用已有的 `reserves` 共享实例。** 研究方可以从五种已准入机制中选择候选，设定核心权重，按下方示例写入 JSON。普通客户端会在这个实例校验并登记冻结定义。实例使用原端口 18778。[实际验收与逐账户比较](../../reports/dividend-core-satellite-20261201/README.md#后续研究如何运行)

@@ -24,10 +24,16 @@ def premium_summary(positions, valuations):
                for key, q in (("p05", .05), ("median", .5), ("p95", .95))}}
 
 
-def inspect(root, release, token_file):
+def inspect(root, release, token_file, *, signed=None):
+    if signed is None and (root / "final-audit/current-service.json").is_file():
+        from .dividend_service_results import PREDECESSOR, current_signed
+        signed = current_signed(root)
+        if release not in (PREDECESSOR, canonical_hash(signed.release)):
+            raise ValueError("Unknown dividend account revision")
+        release = canonical_hash(signed.release)
     account = root / "accounts" / release
     manifest = root / "prepared/manifest.json"
-    identity = json.loads((account / "release.json").read_text("utf-8"))
+    identity = signed.release if signed else json.loads((account / "release.json").read_text("utf-8"))
     if canonical_hash(identity) != release or identity["sources"]["packet"] != digest(manifest):
         raise ValueError("ETF diagnostics and frozen account sources differ")
     packet = json.loads(manifest.read_text("utf-8"))
@@ -39,14 +45,20 @@ def inspect(root, release, token_file):
     receipts, books, sources = {}, {}, {}
     for role in ("base", "DIV04", "DIV05"):
         path = account / role / "normal/continuous"
-        receipt = json.loads((path / "receipt.json").read_text("utf-8"))
+        if signed:
+            receipt, get_path, receipt_sha = signed.account(role, "normal", "continuous")
+            positions_path = get_path("positions.parquet")
+        else:
+            receipt = json.loads((path / "receipt.json").read_text("utf-8"))
+            positions_path = path / "positions.parquet"
+            receipt_sha = digest(path / "receipt.json")
         if (receipt.get("audit", {}).get("status") != "passed" or
-                digest(path / "positions.parquet") != receipt["files"]["positions.parquet"]):
+                digest(positions_path) != receipt["files"]["positions.parquet"]):
             raise ValueError("ETF diagnostics require verified positions for " + role)
-        frame = pd.read_parquet(path / "positions.parquet")
+        frame = pd.read_parquet(positions_path)
         books[role] = frame.loc[frame.position_after.gt(0) & ~frame.ts_code.isin(packet["stocks"]),
                                 ["trade_date", "ts_code", "market_value"]]
-        receipts[role] = digest(path / "receipt.json")
+        receipts[role] = receipt_sha
     query = None
     prices = []
     for code in sorted(set(pd.concat(books.values()).ts_code)):

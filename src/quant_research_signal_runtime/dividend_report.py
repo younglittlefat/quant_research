@@ -39,6 +39,7 @@ LABELS = {
 }
 STATUS = {
     "engineering_verified": "工程核账通过",
+    "service_verified": "独立服务核验通过",
     "source_unqualified": "来源待证",
     "failed": "账户失败",
     "missing": "缺回执",
@@ -75,20 +76,22 @@ def _held_issues(path):
     return json.loads(table.loc[table.affects_positions, cols].to_json(orient="records", date_format="iso"))
 
 
-def read_account(path, *, release, role, scenario, cohort, sessions, capital, details=False):
+def read_account(path, *, release, role, scenario, cohort, sessions, capital, details=False, signed=None):
     """An audit or source failure cannot contribute to a return comparison."""
     key = dict(release=release, role=role, scenario=scenario, cohort=cohort)
-    receipt_file = path / "receipt.json"
-    if not receipt_file.is_file():
-        return _issue(key, "missing", "账户回执尚未交付"), None
     try:
-        receipt = _read_json(receipt_file)
-        if not all(receipt.get(k) == v for k, v in key.items()):
-            raise ValueError("回执的发行、角色、情景或周期不符")
-        if receipt.get("environment") != "engineering_diagnostic":
-            raise ValueError("回执环境不符")
-        key.update(receipt_sha256=digest(receipt_file), machine_seconds=receipt.get("machine_seconds"),
-                   audit=receipt.get("audit"))
+        if signed is None:
+            receipt_file = path / "receipt.json"
+            if not receipt_file.is_file():
+                return _issue(key, "missing", "账户回执尚未交付"), None
+            receipt = _read_json(receipt_file)
+            if not all(receipt.get(k) == v for k, v in key.items()) or receipt.get("environment") != "engineering_diagnostic":
+                raise ValueError("账户回执身份或环境不符")
+            get_path = lambda name: path / name
+            receipt_sha = digest(receipt_file)
+        else:
+            receipt, get_path, receipt_sha = signed.account(role, scenario, cohort)
+        key.update(receipt_sha256=receipt_sha, machine_seconds=receipt.get("machine_seconds"), audit=receipt.get("audit"))
         if receipt.get("failure"):
             return _issue(key, "failed", receipt["failure"]), None
         files = receipt["files"]
@@ -97,7 +100,7 @@ def read_account(path, *, release, role, scenario, cohort, sessions, capital, de
         for name, sha in files.items():
             if not re.fullmatch(r"[a-z_]+\.parquet", name):
                 raise ValueError("回执账表路径不合法")
-            if digest(path / name) != sha:
+            if signed is None and digest(get_path(name)) != sha:
                 raise ValueError("账表摘要失配 " + name)
         audit = receipt.get("audit", {})
         diagnostics = receipt["diagnostic"]
@@ -114,12 +117,12 @@ def read_account(path, *, release, role, scenario, cohort, sessions, capital, de
             raise ValueError("回执本金与情景不符")
         base_orders = None
         if role == "base":
-            base_orders = pd.read_parquet(path / "orders.parquet")
+            base_orders = pd.read_parquet(get_path("orders.parquet"))
             if len(base_orders):
                 filled = base_orders[base_orders.fill_quantity.ne(0)]
                 if filled.fill_quantity.lt(0).any() or not filled.ts_code.eq("510880.SH").all():
                     raise ValueError("被动 Base 成交与 510880 买入持有合同不符")
-        daily = pd.read_parquet(path / "daily_equity.parquet")
+        daily = pd.read_parquet(get_path("daily_equity.parquet"))
         returns = session_returns(daily, sessions)
         risk = _risk(returns)
         if not math.isclose(capital * (1 + risk["total_return"]), daily.nav_cny.iloc[-1], abs_tol=.01, rel_tol=0):
@@ -134,7 +137,7 @@ def read_account(path, *, release, role, scenario, cohort, sessions, capital, de
         if not math.isclose(values["net_cash"], values["stock_gross"] + values["etf_gross"] - values["tax_paid"],
                             abs_tol=.01, rel_tol=0):
             raise ValueError("净分红金额与现金分项不符")
-        row = dict(**key, status="engineering_verified", **risk, **values, initial_cash=capital,
+        row = dict(**key, status="engineering_verified" if signed is None else "service_verified", **risk, **values, initial_cash=capital,
                    end_nav=float(daily.nav_cny.iloc[-1]),
                    end_nav_after_liquidation_tax=float(daily.nav_cny.iloc[-1]) - values["potential_tax"],
                    average_cash_weight=float((daily.cash_cny / daily.nav_cny).mean()),
@@ -147,7 +150,7 @@ def read_account(path, *, release, role, scenario, cohort, sessions, capital, de
             if name == "orders" and base_orders is not None:
                 tables[name] = base_orders
             else:
-                tables[name] = pd.read_parquet(path / f"{name}.parquet")
+                tables[name] = pd.read_parquet(get_path(f"{name}.parquet"))
         return row, tables
     except (FileNotFoundError, KeyError, TypeError, ValueError) as exc:
         return _issue(key, "invalid", str(exc)), None
@@ -158,7 +161,7 @@ def _issue(key, status, reason):
 
 
 def _available(row):
-    return row.get("status") == "engineering_verified"
+    return row.get("status") in ("engineering_verified", "service_verified")
 
 
 def _status(row):
@@ -507,12 +510,15 @@ def _issuer_evidence(root):
             "registry_sha256": manifest["registry_sha256"], "counts": manifest["counts"]}
 
 
-def build_report(root, release):
+def build_report(root, release, *, signed=None):
     root = Path(root)
     if not re.fullmatch(r"[0-9a-f]{64}", release):
         raise ValueError("账户发行须用完整 SHA-256")
     accounts = root / "accounts" / release
-    release_doc = _read_json(accounts / "release.json")
+    if signed is None and (root / "final-audit/current-service.json").is_file():
+        from .dividend_service_results import current_report
+        return current_report(root, release)
+    release_doc = _read_json(accounts / "release.json") if signed is None else signed.release
     if canonical_hash(release_doc) != release:
         raise ValueError("发行描述与指定回执身份不符")
     raw, prepared = root / "input", root / "prepared"
@@ -558,7 +564,7 @@ def build_report(root, release):
             for cohort in COHORTS:
                 row, tables = read_account(accounts / role / scenario / cohort, release=release, role=role,
                                            scenario=scenario, cohort=cohort, sessions=cohorts[cohort],
-                                           capital=capital, details=scenario == "normal" and cohort == "continuous")
+                                           capital=capital, details=scenario == "normal" and cohort == "continuous", signed=signed)
                 if tables is not None:
                     try:
                         explanations[role] = explain_account(row, tables, stock_codes, sectors)
@@ -578,14 +584,15 @@ def build_report(root, release):
             for scenario in SCENARIOS} for ref in refs if ref != role}
     references, references_sha = _benchmarks(root, cohorts)
     timing = accounts / "timing.json"
-    timing_doc = _read_json(timing) if timing.is_file() else None
+    timing_doc = _read_json(timing) if signed is None and timing.is_file() else None
     if timing_doc is not None and timing_doc["release"] != release:
         raise ValueError("计时回执发行不符")
     machine = [row["machine_seconds"] for role in grids.values() for scenario in role.values()
                for row in scenario.values() if row.get("machine_seconds") is not None]
     return {
-        "schema": "a_share_dividend_income_engineering_report_v1",
-        "release": release, "environment": "engineering_diagnostic", "source_manifest_sha256": digest(manifest),
+        "schema": "a_share_dividend_income_engineering_report_v1" if signed is None else "dividend_signed_report_v1",
+        **({"service": signed.release} if signed is not None else {}),
+        "release": release, "environment": "engineering_diagnostic" if signed is None else "engineering", "source_manifest_sha256": digest(manifest),
         "references_sha256": references_sha, "comparisons": comparisons, "accounts": grids, "explanations": explanations,
         "issuer_evidence": _issuer_evidence(root), "report_code_sha256": digest(Path(__file__)),
         "expected_accounts": len(ROLES) * len(SCENARIOS) * len(COHORTS), "statuses": dict(counts),
@@ -722,11 +729,14 @@ def markdown(data):
     risk_cols = ["证据", "累计净收益", "税后年化", "最大回撤", "年化波动", "Sharpe"]
     cash_cols = ["每 10 万元净分红 元", "期末潜在补税 元", "年化差 pp", "回撤差 pp"]
     main_cols = ["身份", *risk_cols, "100万元累计净分红（元）", *cash_cols]
+    service = data.get("service")
+    source = (f"服务运行 `{service['run_id']}`。已验签并从归档原账复算。"
+              if service else "以下已核账结果是历史工程诊断。正式研究准入与实盘判断待独立签发。")
     lines = [
-        "# A 股现金分红首轮工程结果", "",
+        "# A 股现金分红首轮独立回测结果" if service else "# A 股现金分红首轮工程结果", "",
         f"连续账户覆盖 {date['start']} 至 {date['end']}，{date['sessions']} 个交易日。主账户本金 100 万元。"
         f"本次回读 {data['expected_accounts']} 个预定账户格，{status_text}。"
-        "以下已核账结果是历史工程诊断。正式研究准入与实盘判断待独立签发。", "",
+        + source, "",
         _table([*main_cols, "100万元完整年平均净分红（元）", "最大行业减半少收（元）"], rows), "",
         "净收益采用未复权账户净值。日收益按 252 个交易日复利年化，日收益样本标准差按 252 个交易日年化，"
         "Sharpe 按零无风险利率计算。最大回撤用正值表示跌幅；差值为候选减 510880 被动 Base，"
@@ -834,7 +844,8 @@ def markdown(data):
     lines += ["## 证据范围", "",
               f"工程发行 `{data['release']}`。冻结输入清单摘要 `{data['source_manifest_sha256']}`。",
               f"同窗市场参考文件摘要 `{data['references_sha256']}`。" if data["references_sha256"] else "同窗市场参考文件待交付。",
-              f"账户阶段累计秒数 {_number(data['machine_seconds_sum'])}，有计时回执 {data['receipt_count_with_time']} 格。", ""]
+              (f"服务构建 `{service['build_sha256']}`，签名账表清单 `{service['artifact_sha256']}`。"
+               if service else f"账户阶段累计秒数 {_number(data['machine_seconds_sum'])}，有计时回执 {data['receipt_count_with_time']} 格。"), ""]
     issuer = data["issuer_evidence"]
     if issuer:
         lines += [f"ETF 公告原件清单位于 NAS 研究协议目录 `{issuer['location']}`，"

@@ -250,6 +250,8 @@ def references(root, token_file):
 
 
 def run(root, first_role=None):
+    if (root / "final-audit/current-service.json").exists():
+        raise ValueError("This first-round study is served by reserves: dividend-income-20261201:first-round")
     started = time.monotonic()
     adapter = DividendIncomeResearch(LANE, Context(root))
     packet = adapter.packet

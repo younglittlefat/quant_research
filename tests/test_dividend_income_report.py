@@ -229,3 +229,42 @@ def test_etf_premium_uses_only_days_with_complete_tradable_marks():
     assert (evidence["fully_matched_days"], evidence["days_with_funds"]) == (1, 2)
     assert abs(evidence["median"] - .05) < 1e-10
 
+
+def test_replaced_report_reads_the_current_central_revision_and_rejects_a_stale_pointer(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from quant_research_signal_runtime import dividend_service_results as results
+
+    report = {"environment": "engineering", "service": {"run_id": "signed-run"}, "release": "a" * 64}
+    catalog = {}
+
+    def archive(name, value):
+        path = tmp_path / name
+        write_json(path, value)
+        digest = sha256(path.read_bytes()).hexdigest()
+        catalog[digest] = path
+        return {"sha256": digest}
+
+    delivery = {"run_id": "signed-run", "report": archive("stored-report.json", report)}
+    current = archive("stored-delivery.json", delivery)
+
+    class Catalog:
+        def get(self, kind, key):
+            assert (kind, key) == ("research_session", results.SESSION)
+            return {"dividend_service_result": current}, "revision"
+
+        def resolve(self, digest):
+            return catalog[digest]
+
+    monkeypatch.setattr(results, "CentralStore", Catalog)
+    audit = tmp_path / "final-audit"
+    audit.mkdir()
+    pointer = audit / "current-service.json"
+    pointer.write_bytes(catalog[current["sha256"]].read_bytes())
+    assert build_report(tmp_path, results.PREDECESSOR) == report
+    assert build_report(tmp_path, report["release"]) == report
+    with pytest.raises(ValueError, match="dividend_report_release_differs"):
+        build_report(tmp_path, "b" * 64)
+    write_json(pointer, {"run_id": "older-run"})
+    with pytest.raises(ValueError, match="dividend_current_pointer_differs"):
+        build_report(tmp_path, results.PREDECESSOR)
+
