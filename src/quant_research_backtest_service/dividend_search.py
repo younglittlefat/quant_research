@@ -22,6 +22,7 @@ SECTOR_POOL_R1 = "d7d9c4f8446148a36591df7102f3e45489c28fe243c78b36e0f343fcff9102
 INCOME_RISK = "38d411f4d35f304059c36b23ab50a72e9f7148a03621391dbc311dd596f23f7c"
 ACTIVE_CHALLENGER = "e60d78e24e4d31ddb9d815358cb007663372674ea189130d8842cc7a094a857f"
 DIVIDEND_COMPETITION = "93b837db7960fb9976052b2a113c0ff4534fe8abaa8519c4e0c2f0f65662b809"
+RECORD_CALENDAR = "9a20bd76f4d478d44099bb796820497acdd712c0d5b88d2c2000c0a06c150544"
 ORIGINAL_MARKET = (mixed.INPUT, mixed.PACKET)
 REVISED_MARKET = (
     "8ebe40421b30e4a594fc3f5413ec6c7a2be682b6aad5f62503f6c0304e11a64b",
@@ -34,6 +35,7 @@ CANDIDATES = {
     INCOME_RISK: ("DSD01", "DSD02", "DSD03", "DSD04", "DSD05"),
     ACTIVE_CHALLENGER: ("DSF01", "DSF02", "DSF03", "DSF04", "DSF05"),
     DIVIDEND_COMPETITION: ("DSG01", "DSG02", "DSG03", "DSG04", "DSG05"),
+    RECORD_CALENDAR: ("DSH01", "DSH02", "DSH03", "DSH04", "DSH05"),
 }
 APPROVED = {
     NARROW_POOL: ("dividend-advantage-search-20261201-a", NARROW_POOL, ORIGINAL_MARKET),
@@ -45,6 +47,7 @@ APPROVED = {
     INCOME_RISK: ("dividend-advantage-search-20261201-d", INCOME_RISK, REVISED_MARKET),
     ACTIVE_CHALLENGER: ("dividend-active-challenger-20261201-f", ACTIVE_CHALLENGER, REVISED_MARKET),
     DIVIDEND_COMPETITION: ("dividend-active-challenger-20261201-g", DIVIDEND_COMPETITION, REVISED_MARKET),
+    RECORD_CALENDAR: ("dividend-active-challenger-20261201-h", RECORD_CALENDAR, REVISED_MARKET),
 }
 
 
@@ -114,6 +117,10 @@ def prepared_adapter(archive, execution, roles):
         from quant_research_signal_runtime.dividend_competition_features import DividendCompetitionFormations
 
         observers[DIVIDEND_COMPETITION] = DividendCompetitionFormations
+    elif family == RECORD_CALENDAR:
+        from quant_research_signal_runtime.dividend_calendar_income_features import DividendCalendarIncomeFormations
+
+        observers[RECORD_CALENDAR] = DividendCalendarIncomeFormations
     observer = observers[family]
     sources = {k: execution[k] for k in ("input_zip_sha256", "packet_sha256")}
     with mixed.inputs(archive, sources, approved=market) as root:
