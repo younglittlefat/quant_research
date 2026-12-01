@@ -23,7 +23,7 @@ class LaggedDividendSleeveFormations(DividendProfitLeaderFormations):
     def _conflict_roles(self, leader):
         return self.roles
 
-    def _mark_previous(self, day):
+    def _previous_marks(self, day):
         if not self._prior:
             return
         codes = set().union(*(weights.keys() for weights in self._prior.values())) - {BASE}
@@ -37,7 +37,11 @@ class LaggedDividendSleeveFormations(DividendProfitLeaderFormations):
                 security = self.stock(code)
                 security.advance(date)
                 values[code] = float(security.gross[i] - 1.)
-            self._recent.append({name: weighted_daily_return(weights, values) for name, weights in self._prior.items()})
+            yield date, {name: weighted_daily_return(weights, values) for name, weights in self._prior.items()}
+
+    def _mark_previous(self, day):
+        for _, values in self._previous_marks(day):
+            self._recent.append(values)
 
     def observe(self, day, sp, financial, targets):
         self._mark_previous(day)
