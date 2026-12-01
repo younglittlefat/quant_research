@@ -150,12 +150,26 @@ class DividendIncomeResearch:
     def account_policy(role):
         return {"base": PassiveDividendFund, "DIV03": TaxAwarePolicy}.get(role, DividendTargets)
 
-    def account(self, role, targets, *, start, end, initial_cash, multiple, delay):
+    def prepare_accounts(self, role, targets):
+        """Bind one frozen role's market and target rules. Every call opens a new cash account."""
+        market = self.market
+        schedule = cash_account.DividendSchedule(market)
         policy_type = DividendIncomeResearch.account_policy(role)
-        policy = (policy_type(targets, self.packet["yields"], multiple) if policy_type is TaxAwarePolicy
-                  else policy_type(targets))
-        return cash_account.replay(self.market, policy, initial_cash=initial_cash, start=start, end=end,
-                                   cost_multiple=multiple, delay=delay, dividend_income=True, execution_units=BOARD)
+        policies = {}
+
+        def account(*, start, end, initial_cash, multiple, delay):
+            cost_key = multiple if policy_type is TaxAwarePolicy else None
+            if cost_key not in policies:
+                policies[cost_key] = (policy_type(targets, self.packet["yields"], multiple)
+                                      if policy_type is TaxAwarePolicy else policy_type(targets))
+            return cash_account.replay(market, policies[cost_key], initial_cash=initial_cash, start=start, end=end,
+                                       cost_multiple=multiple, delay=delay, dividend_income=True,
+                                       dividend_schedule=schedule, execution_units=BOARD)
+        return account
+
+    def account(self, role, targets, *, start, end, initial_cash, multiple, delay):
+        run = DividendIncomeResearch.prepare_accounts(self, role, targets)
+        return run(start=start, end=end, initial_cash=initial_cash, multiple=multiple, delay=delay)
 
     def audit(self, result, targets, cost=1.):
         return audit_cash_account(result, initial_cash=self.initial_cash, execution_units=BOARD)

@@ -1,6 +1,8 @@
 """Ordinary per-table Parquet, transferred as one byte stream per NAS file."""
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from io import BytesIO
+from pathlib import Path
 from time import perf_counter
 
 import pandas as pd
@@ -25,3 +27,13 @@ def read_ledger(path, *, expected_sha=None):
     if expected_sha is not None:
         require(sha256(data).hexdigest() == expected_sha, "dividend_review_table_digest_differs")
     return pd.read_parquet(BytesIO(data)), data
+
+
+def read_ledgers(path, names):
+    """Fetch up to four members of one account concurrently. Decode and raise in ledger order."""
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="qr-ledger-read") as readers:
+        for start in range(0, len(names), 4):
+            batch = names[start:start + 4]
+            paths = [path / (name + ".parquet") for name in batch]
+            for name, raw in zip(batch, readers.map(Path.read_bytes, paths)):
+                yield name, pd.read_parquet(BytesIO(raw)), raw

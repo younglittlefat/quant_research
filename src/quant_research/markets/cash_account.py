@@ -22,7 +22,7 @@ from quant_research.markets.execution_policy import (ExecutionPolicyConfig, _his
 from quant_research.markets.trading_units import LEGACY, units, target_quantity, buy_quantity, sale_quantity
 from quant_research.markets.share_exchange import ShareExchangeState, StockShareExchange601989, LEDGER_COLUMNS
 from quant_research.markets.dividend_income import (
-    ETF_REVERSE_SPLIT, TAX_COLUMNS, DividendTaxBook, action_issues, money, prepare_actions, reverse_split_quantity,
+    ETF_REVERSE_SPLIT, TAX_COLUMNS, DividendSchedule, DividendTaxBook, action_issues, money, prepare_actions, reverse_split_quantity,
 )
 
 
@@ -167,7 +167,7 @@ class _Books(dict):
 
 def replay(market, policy, *, initial_cash=50000., start="20190102", end="20251231",
            cost_multiple=1., withdrawal=False, delay=1, execution_units=LEGACY,
-           liquidity_mode="adv20_1pct", share_exchange=None, dividend_income=False):
+           liquidity_mode="adv20_1pct", share_exchange=None, dividend_income=False, dividend_schedule=None):
     """Replay day-net targets and record every requested order.
 
     The mixed dividend account uses record-close tax lots and distinct ex,
@@ -216,7 +216,12 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
     # or be read by the exchange guard (its record lots stay empty otherwise), so only those are
     # copied, after the same last-row-wins choice per event id (EP-3).
     first, last = days[0], days[-1]
-    source_events, source_issues = prepare_actions(market) if dividend_income else (market.actions, ())
+    if dividend_schedule is None:
+        source_events, source_issues = prepare_actions(market) if dividend_income else (market.actions, ())
+    else:
+        if not dividend_income or type(dividend_schedule) is not DividendSchedule:
+            raise ValueError("Expected a validated mixed-dividend schedule")
+        source_events, source_issues = dividend_schedule.for_market(market)
     events = {eid: dict(row, entitlement=0., recognized=False, paid=False, record_lots=[])
               for eid, row in {row["event_id"]: row for row in source_events}.items()
               if first <= row["record_date"] <= last or first <= row["ex_date"] <= last or first <= row["pay_session"] <= last}

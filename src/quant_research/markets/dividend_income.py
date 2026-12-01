@@ -239,6 +239,20 @@ def prepare_actions(market):
     return actions, issues
 
 
+class DividendSchedule:
+    """Validated terms for independent accounts on one frozen role market."""
+    def __init__(self, market):
+        self._market = market
+        events, issues = prepare_actions(market)
+        self._terms = (tuple(map(MappingProxyType, events)),
+                       tuple(MappingProxyType(dict(issue)) for issue in issues))
+
+    def for_market(self, market):
+        if self._market is not market:
+            raise ValueError("Dividend schedule belongs to a different frozen market")
+        return self._terms
+
+
 def action_issues(issues, positions, days):
     """Evaluate unresolved rights against the end-of-record holdings when known."""
     if not issues:

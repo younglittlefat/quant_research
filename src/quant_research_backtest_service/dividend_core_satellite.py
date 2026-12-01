@@ -19,7 +19,7 @@ from quant_research.markets.trading_units import BOARD
 from quant_research_signals.dividend_core_satellite import ALTERNATE, CODES, CORE, RULES
 
 from .child import call
-from .parquet_ledger import read_ledger, write_ledger
+from .parquet_ledger import read_ledgers, write_ledger
 from .protocol import account_matrix, canonical_bytes, digest, exact_fields, parse_json, require
 from .qualification import SCHEMA as QUALIFICATION_SCHEMA
 
@@ -265,11 +265,11 @@ def _account_options(definition, row):
 def replay(execution, output, archive, build, trial):
     definition, market, decisions, _, targets = _setup(execution, output, archive, trial)
     write_json(output / "formation.json", decisions, compact=True)
+    policies = {role: CoreSatelliteTargets(frame) for role, frame in targets.items()}
     for index, row in enumerate(matrix(definition)):
         path = output / f"account-{index:03}"
         path.mkdir()
-        frame = targets[row["role"]]
-        result = cash_account.replay(market, CoreSatelliteTargets(frame), **_account_options(definition, row))
+        result = cash_account.replay(market, policies[row["role"]], **_account_options(definition, row))
         for table in TABLES:
             write_ledger(path / (table + ".parquet"), result[table])
     return {"build": build, "trial": trial, "accounts": len(matrix(definition)),
@@ -344,7 +344,7 @@ def verify(execution, output, receipt, archive, build, trial):
     decision_by_day = {pd.Timestamp(row["formation_date"]): row for row in decisions}
     for index, row in enumerate(matrix(definition)):
         path = output / f"account-{index:03}"
-        book = {table: read_ledger(path / (table + ".parquet"))[0] for table in TABLES}
+        book = {table: frame for table, frame, _ in read_ledgers(path, TABLES)}
         options = _account_options(definition, row)
         sessions = market.calendar[(market.calendar >= options["start"]) & (market.calendar <= options["end"])]
         require(pd.DatetimeIndex(book["daily_equity"].trade_date).equals(sessions), "dividend_account_dates_differ")

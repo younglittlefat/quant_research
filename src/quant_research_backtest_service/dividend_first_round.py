@@ -18,7 +18,7 @@ from quant_research.markets.trading_units import BOARD
 from quant_research_signal_runtime.dividend_features import build, normalize_events
 from quant_research_signal_runtime.dividend_research import role_market, summarize
 from quant_research_signal_runtime.dividend_sources import persist
-from .parquet_ledger import read_ledger, write_ledger
+from .parquet_ledger import read_ledgers, write_ledger
 from .protocol import parse_json, require
 
 TRIAL = "dividend-income-20261201:first-round"
@@ -77,9 +77,11 @@ def _signals(root, observer_factory=None):
     return targets, yields
 
 
-def _account(adapter, row, targets):
+def _account(adapter, row, targets, *, run=None):
     cost, delay, capital = SCENARIOS[row["scenario"]]
     start, end = bounds(row["cohort"])
+    if run is not None:
+        return run(start=start, end=end, initial_cash=capital, multiple=cost, delay=delay)
     return adapter.account(row["role"], targets, start=start, end=end, initial_cash=capital,
                            multiple=cost, delay=delay)
 
@@ -90,14 +92,15 @@ def liquidation_gap(row, exc):
             and exc.context == {"day": "2026-02-13 00:00:00", "instrument": "560890.SH"})
 
 
-def role_accounts(adapter, roles):
+def role_accounts(adapter, roles, *, prepare=False):
     full = adapter.market
     try:
         for role in roles:
             target = adapter.role_targets(role)
             adapter.market = role_market(full, set(target.ts_code))
+            run = adapter.prepare_accounts(role, target) if prepare else None
             for row in matrix((role,)):
-                yield row, target
+                yield row, target, run
     finally:
         adapter.market = full
 
@@ -125,7 +128,7 @@ def replay_accounts(adapter, roles, execution, output, *, accept_gap):
     groups = _identical_roles(adapter, roles)
     work = dict(fresh_accounts=0, reused_accounts=0, ledger_files=0, ledger_bytes=0,
                 account_seconds=0., parquet_encode_seconds=0., ledger_write_seconds=0.)
-    for row, target in role_accounts(adapter, groups):
+    for row, target, run in role_accounts(adapter, groups, prepare=True):
         members = [{**row, "role": role} for role in groups[row["role"]]]
         paths = [output / item["role"] / item["scenario"] / item["cohort"] for item in members]
         for path in paths:
@@ -134,7 +137,7 @@ def replay_accounts(adapter, roles, execution, output, *, accept_gap):
         work["reused_accounts"] += len(members) - 1
         tick = perf_counter()
         try:
-            tables = _account(adapter, row, target)
+            tables = _account(adapter, row, target, run=run)
         except EvidenceError as exc:
             if not all(accept_gap(item, exc) for item in members):
                 raise
@@ -204,7 +207,7 @@ def verify_accounts(adapter, roles, execution, output, receipt, *, accept_gap, e
     read_files = read_bytes = 0
     read_seconds = audit_seconds = 0.
     accounts, summaries = [], []
-    for row, target in role_accounts(adapter, roles):
+    for row, target, _ in role_accounts(adapter, roles):
         path = output / row["role"] / row["scenario"] / row["cohort"]
         blocked = path / "blocked.json"
         if blocked.is_file():
@@ -221,8 +224,8 @@ def verify_accounts(adapter, roles, execution, output, receipt, *, accept_gap, e
             tick = perf_counter()
             tables, hashes = {}, []
             owner = owners[row["role"]]
-            for name in TABLES:
-                tables[name], data = read_ledger(path / (name + ".parquet"))
+            for name, frame, data in read_ledgers(path, TABLES):
+                tables[name] = frame
                 read_files += 1
                 read_bytes += len(data)
                 if len(groups[owner]) > 1:

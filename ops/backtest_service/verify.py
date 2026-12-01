@@ -49,11 +49,15 @@ def main():
     claims = response["manifest"]
     settings, plan = approved_release(root, claims["build_sha256"], claims["plan_sha256"], args.trial_id, args.definition_sha256)
     archive = CentralStore(prefix=settings["store_prefix"], archive_root=settings["archive_root"])
+
+    def resolve_expected(sizes):
+        return archive.resolve_many(sizes, expected_sizes=sizes, io_workers=4)
+
     manifest = verify_attestation(response, {settings["key_id"]:settings["public_key_hex"]},
         environment=settings["environment"], trial_id=args.trial_id, definition_sha256=args.definition_sha256,
         task_id=plan["task_id"], lane=plan["lane"], plan_revision=plan["plan_revision"],
         expected_accounts=plan["accounts"], resolve_many=archive.resolve_many, build_sha256=settings["build_sha256"],
-        run_id=args.run_id, plan_sha256=canonical_hash(plan))
+        run_id=args.run_id, plan_sha256=canonical_hash(plan), resolve_expected=resolve_expected)
     qualification = manifest['evaluation'].get('qualification')
     print(json.dumps({"run_id": args.run_id, "trial_id": args.trial_id, "scope": manifest["environment"],
                       "build_sha256": manifest["build_sha256"], "artifact": manifest["artifact_ref"],

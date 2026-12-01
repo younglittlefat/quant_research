@@ -1,6 +1,7 @@
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
+from threading import Event, current_thread
 
 import numpy as np
 import pandas as pd
@@ -13,7 +14,48 @@ from quant_research.markets.cash_account import replay
 from quant_research.markets.trading_units import BOARD
 from quant_research_backtest_service import dividend_first_round as mixed
 from quant_research_backtest_service import dividend_search as search
+from quant_research_backtest_service import parquet_ledger
 from quant_research_backtest_service.protocol import parse_json
+
+
+def test_account_ledger_reads_preserve_order_errors_and_decode_on_the_caller(tmp_path, monkeypatch):
+    names = mixed.TABLES
+    frames = {name: pd.DataFrame({"row": [i]}) for i, name in enumerate(names)}
+    for name, frame in frames.items():
+        parquet_ledger.write_ledger(tmp_path / (name + ".parquet"), frame)
+    second = Event()
+    caller = current_thread()
+    original_read, original_decode = Path.read_bytes, pd.read_parquet
+    def read(path):
+        if path.stem == names[0]:
+            assert second.wait(3)
+        if path.stem == names[1]:
+            second.set()
+        assert current_thread() != caller
+        return original_read(path)
+    def decode(*args, **kwargs):
+        assert current_thread() == caller
+        return original_decode(*args, **kwargs)
+    monkeypatch.setattr(Path, "read_bytes", read)
+    monkeypatch.setattr(pd, "read_parquet", decode)
+    observed = []
+    for name, frame, raw in parquet_ledger.read_ledgers(tmp_path, names):
+        observed.append(name)
+        pd.testing.assert_frame_equal(frame, frames[name], check_exact=True)
+        assert raw == original_read(tmp_path / (name + ".parquet"))
+    assert tuple(observed) == names
+
+    # Later I/O failure must not mask a decoding failure earlier in the published order.
+    (tmp_path / (names[1] + ".parquet")).write_bytes(b"invalid parquet")
+    (tmp_path / (names[2] + ".parquet")).unlink()
+    from pyarrow.lib import ArrowInvalid
+    rows = parquet_ledger.read_ledgers(tmp_path, names)
+    assert next(rows)[0] == names[0]
+    with pytest.raises(ArrowInvalid):
+        next(rows)
+    frames[names[1]].to_parquet(tmp_path / (names[1] + ".parquet"), index=False)
+    with pytest.raises(FileNotFoundError):
+        list(parquet_ledger.read_ledgers(tmp_path, names))
 
 
 @pytest.mark.parametrize("batch", ["round-a", "round-b", "round-c"])
@@ -91,7 +133,8 @@ def test_batch_reuses_only_identical_ordered_ordinary_targets_and_verifies_every
     monkeypatch.setattr(mixed, "SCENARIOS", {"normal": (1., 1, 1_000_000.)})
     monkeypatch.setattr(mixed, "COHORTS", ("2020",))
     physical, audited = [], []
-    def account(_adapter, row, _target):
+    def account(_adapter, row, _target, *, run=None):
+        assert callable(run)
         physical.append(row["role"])
         return {key: pd.DataFrame({"marker": [row["role"]]}) for key in mixed.TABLES}
     def evaluate(row, ledgers, _target, _calendar):

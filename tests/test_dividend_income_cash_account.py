@@ -386,3 +386,35 @@ def test_etf_reverse_split_unresolved_evidence_does_not_adjust_lots(patch, recor
     assert issue.affects_positions and reason in issue.error
     with pytest.raises(EvidenceError, match="held corporate action unresolved"):
         audit_cash_account(r, initial_cash=PRINCIPAL, execution_units=BOARD)
+
+
+def test_dividend_batch_reuses_validated_source_and_keeps_account_state_independent(monkeypatch):
+    from types import SimpleNamespace
+    from quant_research.lanes.dividend_income import DividendIncomeResearch, PassiveDividendFund
+    from quant_research.markets import dividend_income
+
+    days = pd.bdate_range("2024-01-02", periods=8)
+    fund_market = market(days, {ETF: [10., 10., 12., 11., 11., 11., 11., 11.]}, stocks=(),
+                         actions=[event(ETF, days[2], days[3], days[5], 1.)])
+    targets = pd.DataFrame(dict(formation_date=days[:-1], ts_code=ETF, target_weight=1., priority=0))
+    options = [dict(start=days[0], end=days[-1], initial_cash=capital, multiple=cost, delay=delay)
+               for capital, cost, delay in [(PRINCIPAL, 1., 1), (PRINCIPAL / 2, 2., 2), (PRINCIPAL, 1., 1)]]
+    expected = [replay(fund_market, PassiveDividendFund(targets), start=o["start"], end=o["end"],
+                       initial_cash=o["initial_cash"], cost_multiple=o["multiple"], delay=o["delay"],
+                       dividend_income=True, execution_units=BOARD) for o in options]
+    prepared = []
+    original = dividend_income.prepare_actions
+    def counted(m):
+        prepared.append(m)
+        return original(m)
+    monkeypatch.setattr(dividend_income, "prepare_actions", counted)
+    run = DividendIncomeResearch.prepare_accounts(SimpleNamespace(market=fund_market), "base", targets)
+    for opts, reference in zip(options, expected):
+        result = run(**opts)
+        assert result.keys() == reference.keys()
+        for key in result:
+            pd.testing.assert_frame_equal(result[key], reference[key], check_exact=True)
+    assert prepared == [fund_market]
+    foreign = market(days, {ETF: [10.] * len(days)}, stocks=())
+    with pytest.raises(ValueError, match="different frozen market"):
+        dividend_income.DividendSchedule(fund_market).for_market(foreign)
