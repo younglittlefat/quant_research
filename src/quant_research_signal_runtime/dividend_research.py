@@ -19,7 +19,7 @@ from quant_research.lanes.adapters import Context
 from quant_research.lanes.dividend_income import DividendIncomeResearch, INITIAL_CASH, LANE, MECHANISMS
 from quant_research.markets.book import CashMarket
 from quant_research.markets.trading_units import BOARD
-from .dividend_features import build, normalize_events, fund_registry, stack
+from .dividend_features import build, normalize_events, fund_registry, issuer_revision, stack
 from .dividend_market import capture_quotes, capture_verified_quotes, load_market
 from .dividend_sources import REFERENCES, digest, persist
 
@@ -33,6 +33,7 @@ def write(path, value):
 
 def action_tables(root, stock, fund, codes, calendar):
     events, issues = [], []
+    revision = issuer_revision(root)
     official = fund_registry()["cash_actions"]
     official = {(r["ts_code"], pd.Timestamp(r["ex_date"]).strftime("%Y%m%d")): r for r in official
                 if r.get("cash_per_record_share") is not None and r.get("pay_date")}
@@ -77,6 +78,13 @@ def action_tables(root, stock, fund, codes, calendar):
             issues.append({**event, "error": "conflicting on-exchange event rows"})
         else:
             events.append(event)
+    if revision:
+        rule = revision["common_provider_fields"]
+        for event in events:
+            if event["ts_code"] == rule["ts_code"] and event["ex_date"] == pd.Timestamp(rule["ex_date"]):
+                if event["cash_per_share"] != revision["issuer_notice"]["total_cash"] or event["share_ratio"] != 0:
+                    raise ValueError("account entitlement differs from the issuer ruling")
+                event["source_ref"] = revision["issuer_notice"]["url"] + "#sha256=" + revision["issuer_notice"]["sha256"]
     return events, issues
 
 

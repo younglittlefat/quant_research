@@ -44,17 +44,18 @@ def bounds(cohort):
 
 
 @contextmanager
-def inputs(archive, execution):
-    require(execution == {"input_zip_sha256": INPUT, "packet_sha256": PACKET}, "first_round_inputs_differ")
+def inputs(archive, execution, *, approved=(INPUT, PACKET)):
+    source, packet = approved
+    require(execution == {"input_zip_sha256": source, "packet_sha256": packet}, "first_round_inputs_differ")
     with TemporaryDirectory(prefix="qr-dividend-input-") as temp:
         root = Path(temp)
-        with ZipFile(archive.resolve(INPUT)) as zipfile:
+        with ZipFile(archive.resolve(source)) as zipfile:
             for info in zipfile.infolist():
                 target = (root / info.filename).resolve()
                 require(target.is_relative_to(root) and info.filename.split("/")[0] in ("input", "prepared", "protocol"),
                         "unsafe_dividend_input_member")
             zipfile.extractall(root)
-        require(file_hash(root / "prepared/manifest.json") == PACKET, "first_round_manifest_differs")
+        require(file_hash(root / "prepared/manifest.json") == packet, "first_round_manifest_differs")
         yield root
 
 

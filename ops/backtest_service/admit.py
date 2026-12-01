@@ -463,8 +463,8 @@ def main():
                 results.append({**row, "cohort": cohort, "opening_policy": mode,
                                 "plan_file": str(directory / plan_filename(row["trial_id"], row["definition_sha256"]))})
     elif args.action == "dividend-search":
-        from quant_research_backtest_service.dividend_first_round import INPUT, PACKET, LANE, matrix
-        from quant_research_backtest_service.dividend_search import RUNNER, approved_roles, validate_definition
+        from quant_research_backtest_service.dividend_first_round import LANE, matrix
+        from quant_research_backtest_service.dividend_search import RUNNER, approved_roles, approved_sources, validate_definition
         if settings["environment"] != "engineering":
             raise ValueError("Dividend search requires a shared engineering installation")
         raw = args.definition.read_bytes()
@@ -479,9 +479,9 @@ def main():
             if (existing["task_id"] == definition["study_id"] and
                     (existing["runner"] != RUNNER or existing["definition_sha256"] != args.definition_sha256)):
                 raise ValueError("Dividend search study already has another contract")
-        store.resolve(INPUT)
-        execution = dict(input_zip_sha256=INPUT, packet_sha256=PACKET, definition_ref=archive_bytes(raw),
-                         freeze_ref=archive_bytes(card))
+        sources = approved_sources(definition["freeze_sha256"])
+        store.resolve(sources["input_zip_sha256"])
+        execution = dict(**sources, definition_ref=archive_bytes(raw), freeze_ref=archive_bytes(card))
         ident = dict(trial_id=definition["study_id"] + ":batch", task_id=definition["study_id"], lane=LANE,
                      definition_sha256=args.definition_sha256, plan_revision=canonical_hash(execution))
         rows = matrix([*definition["candidates"], "base", *definition["controls"]])

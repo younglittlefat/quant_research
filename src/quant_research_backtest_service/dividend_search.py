@@ -1,4 +1,4 @@
-"""Operator-approved dividend search on the archived first-round market and cash-account contract."""
+"""Operator-approved dividend search on a pinned market revision and cash-account contract."""
 from contextlib import contextmanager
 from hashlib import sha256
 
@@ -8,7 +8,7 @@ from quant_research.core.experiment import EvidenceError, canonical_hash
 from quant_research.lanes.adapters import Context
 from quant_research.lanes.dividend_income import DividendIncomeResearch, LANE
 from . import dividend_first_round as mixed
-from .protocol import digest, exact_fields, parse_json, require, token
+from .protocol import digest, exact_fields, parse_json, require
 
 
 RUNNER = "dividend_search"
@@ -16,20 +16,46 @@ SCHEMA = "qr-dividend-search-v1"
 NARROW_POOL = "710e22446652c9fd3f2e5972a435e78bc700f654e4a94362e4a9b63a0b0c8917"
 BROAD_POOL = "cd06f4eb738184b642ef978192a71b476411280fa1d9a660149856e5e2926afe"
 SECTOR_POOL = "1c7d95917e568c737b2b03f5dbae2c0921c4258f507c330488fcc2d57daaa762"
-APPROVED = {
+NARROW_POOL_R1 = "487302f057a8bf2ca97b7afc9e09ec6d01d8b8dd416177d22daeee84327acd99"
+BROAD_POOL_R1 = "55deddb97e32934c568c498696f150107ae6f5587f6a25ee126420770072546b"
+SECTOR_POOL_R1 = "d7d9c4f8446148a36591df7102f3e45489c28fe243c78b36e0f343fcff910272"
+ORIGINAL_MARKET = (mixed.INPUT, mixed.PACKET)
+REVISED_MARKET = (
+    "8ebe40421b30e4a594fc3f5413ec6c7a2be682b6aad5f62503f6c0304e11a64b",
+    "2cc2d857801380e8518efb6570e82a07fc891849d17c06e18d500613bd2de54a",
+)
+CANDIDATES = {
     NARROW_POOL: ("DSS01", "DSS02", "DSS03", "DSS04", "DSS05"),
     BROAD_POOL: ("DSB01", "DSB02", "DSB03", "DSB04", "DSB05"),
     SECTOR_POOL: ("DSC01", "DSC02", "DSC03", "DSC04", "DSC05"),
 }
+APPROVED = {
+    NARROW_POOL: ("dividend-advantage-search-20261201-a", NARROW_POOL, ORIGINAL_MARKET),
+    BROAD_POOL: ("dividend-advantage-search-20261201-b", BROAD_POOL, ORIGINAL_MARKET),
+    SECTOR_POOL: ("dividend-advantage-search-20261201-c", SECTOR_POOL, ORIGINAL_MARKET),
+    NARROW_POOL_R1: ("dividend-advantage-search-20261201-a-r1", NARROW_POOL, REVISED_MARKET),
+    BROAD_POOL_R1: ("dividend-advantage-search-20261201-b-r1", BROAD_POOL, REVISED_MARKET),
+    SECTOR_POOL_R1: ("dividend-advantage-search-20261201-c-r1", SECTOR_POOL, REVISED_MARKET),
+}
+
+
+def _contract(freeze):
+    require(digest(freeze) and freeze in APPROVED, "unapproved_dividend_search_contract")
+    return APPROVED[freeze]
+
+
+def approved_sources(freeze):
+    _, _, (source, packet) = _contract(freeze)
+    return {"input_zip_sha256": source, "packet_sha256": packet}
 
 
 def validate_definition(definition):
     exact_fields(definition, ("schema", "study_id", "candidates", "controls", "freeze_sha256"),
                  "invalid_dividend_search_definition")
-    freeze = definition["freeze_sha256"]
-    candidates = APPROVED.get(freeze, ()) if digest(freeze) else ()
-    require(candidates and definition["schema"] == SCHEMA and token(definition["study_id"])
-            and token(definition["study_id"] + ":batch") and definition["candidates"] == list(candidates)
+    study, family, _ = _contract(definition["freeze_sha256"])
+    candidates = CANDIDATES[family]
+    require(definition["schema"] == SCHEMA and definition["study_id"] == study
+            and definition["candidates"] == list(candidates)
             and definition["controls"] == ["control_" + name for name in candidates],
             "unapproved_dividend_search_contract")
     return definition
@@ -56,6 +82,8 @@ def approved_roles(archive, plan):
             and plan["plan_revision"] == canonical_hash(execution)
             and execution["freeze_ref"]["sha256"] == definition["freeze_sha256"]
             and plan["accounts"] == mixed.matrix(roles), "dividend_search_plan_differs")
+    require(all(execution[key] == value for key, value in approved_sources(definition["freeze_sha256"]).items()),
+            "dividend_search_market_differs")
     return roles
 
 
@@ -66,9 +94,10 @@ def prepared_adapter(archive, execution, roles):
     from quant_research_signal_runtime.dividend_sector_features import SectorFormations
 
     observers = {NARROW_POOL: SearchFormations, BROAD_POOL: BroaderFormations, SECTOR_POOL: SectorFormations}
-    observer = observers[execution["freeze_ref"]["sha256"]]
+    _, family, market = _contract(execution["freeze_ref"]["sha256"])
+    observer = observers[family]
     sources = {k: execution[k] for k in ("input_zip_sha256", "packet_sha256")}
-    with mixed.inputs(archive, sources) as root:
+    with mixed.inputs(archive, sources, approved=market) as root:
         adapter = DividendIncomeResearch(LANE, Context(root))
         targets, yields = mixed._signals(root, observer)
         require(set(targets.role) == set(roles) and set(targets.ts_code) <= set(adapter.market.codes),
@@ -132,12 +161,15 @@ def evaluate(row, tables, target, calendar):
 
 def runner(archive, _build, plan):
     roles = approved_roles(archive, plan)
+    revision = plan["plan_revision"]
 
     def replay(execution, output):
+        require(canonical_hash(execution) == revision, "dividend_search_execution_differs")
         with prepared_adapter(archive, execution, roles) as adapter:
             return mixed.replay_accounts(adapter, roles, execution, output, accept_gap=observed_quote_gap)
 
     def verify(execution, output, receipt):
+        require(canonical_hash(execution) == revision, "dividend_search_execution_differs")
         with prepared_adapter(archive, execution, roles) as adapter:
             return mixed.verify_accounts(adapter, roles, execution, output, receipt, accept_gap=observed_quote_gap,
                                          evaluate=evaluate, scope="dividend_search_history",

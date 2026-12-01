@@ -10,7 +10,43 @@ from quant_research.adapters.central import CentralStore
 from quant_research_signals.dividend_income import (covered_income, fund_income, mixed_income,
     persistent_income, same_sector_control, stock_slots)
 from .dividend_market import capture_shares
-from .dividend_sources import eligible_funds, persist
+from .dividend_sources import digest, eligible_funds, persist
+
+
+ISSUER_REVISION_SHA = "e5cc13ac78c9c2679ce0751eb3162ac896750454695de6e6b9a841b7d72103d4"
+
+
+def issuer_revision(root):
+    folder = root / "issuer_revision"
+    if not folder.exists():
+        return None
+    rule = folder / "revision.json"
+    if digest(rule) != ISSUER_REVISION_SHA:
+        raise ValueError("unknown dividend issuer revision")
+    revision = json.loads(rule.read_bytes())
+    for evidence in (revision["issuer_notice"], revision["negative_control"]):
+        if digest(folder / evidence["file"]) != evidence["sha256"]:
+            raise ValueError("dividend issuer PDF differs from the frozen rule")
+    return revision
+
+
+def adjudicate_total_distribution(stock, revision):
+    """Remove the documented 2022 included component from the economic view only."""
+    common = revision["common_provider_fields"]
+    same_event = stock.ts_code.eq(common["ts_code"]) & stock.ex_date.eq(common["ex_date"])
+    rows = stock.loc[same_event]
+    if len(rows) != 2:
+        raise ValueError("expected exactly two provider implementation rows for the issuer ruling")
+    for kind in ("retain_total_row", "exclude_included_component"):
+        fields = common | revision[kind]
+        matches = pd.Series(True, index=rows.index)
+        for column, expected in fields.items():
+            matches &= rows[column].isna() if expected is None else rows[column].eq(expected)
+        if matches.sum() != 1:
+            raise ValueError("issuer ruling does not match the frozen provider fields: " + kind)
+        if kind == "exclude_included_component":
+            excluded = matches.index[matches][0]
+    return stock.drop(index=excluded)
 
 
 def stack(folder):
@@ -74,6 +110,9 @@ def normalize_events(root):
     stock = stack(root / "stock_events")
     stock = stock.loc[stock.div_proc.eq("实施")].copy()
     stock = stock[stock.ts_code.str.endswith((".SH", ".SZ"))]
+    revision = issuer_revision(root)
+    if revision:
+        stock = adjudicate_total_distribution(stock, revision)
     notices_file = Path(__file__).parents[1] / "quant_research/data/dividend_income_stock_notices.json"
     for notice in json.loads(notices_file.read_text("utf-8"))["events"]:
         same = stock.ts_code.eq(notice["ts_code"]) & stock.ex_date.eq(notice["ex_date"]) & stock.end_date.eq(notice["end_date"])

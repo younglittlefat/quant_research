@@ -1,7 +1,10 @@
+from contextlib import contextmanager
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 from threading import Event, current_thread
+from types import SimpleNamespace
+from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
@@ -58,8 +61,11 @@ def test_account_ledger_reads_preserve_order_errors_and_decode_on_the_caller(tmp
         list(parquet_ledger.read_ledgers(tmp_path, names))
 
 
-@pytest.mark.parametrize("batch", ["round-a", "round-b", "round-c"])
-def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(batch):
+@pytest.mark.parametrize("batch,observer_name", [
+    ("round-a", "SearchFormations"), ("round-b", "BroaderFormations"), ("round-c", "SectorFormations"),
+    ("round-a-r1", "SearchFormations"), ("round-b-r1", "BroaderFormations"), ("round-c-r1", "SectorFormations"),
+])
+def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(batch, observer_name, monkeypatch):
     docs = Path(__file__).resolve().parents[1] / "reports/dividend-advantage-search-20261201" / batch
     data = {}
 
@@ -73,7 +79,10 @@ def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(bat
         resolve = staticmethod(data.__getitem__)
 
     definition = parse_json((docs / "definition.json").read_bytes())
-    execution = dict(input_zip_sha256=mixed.INPUT, packet_sha256=mixed.PACKET,
+    market = search.REVISED_MARKET if batch.endswith("-r1") else (mixed.INPUT, mixed.PACKET)
+    other = (mixed.INPUT, mixed.PACKET) if batch.endswith("-r1") else search.REVISED_MARKET
+    assert market[0] != other[0] and market[1] != other[1]
+    execution = dict(input_zip_sha256=market[0], packet_sha256=market[1],
                      definition_ref=ref(docs / "definition.json"), freeze_ref=ref(docs / "freeze.md"))
     roles = [*definition["candidates"], "base", *definition["controls"]]
     study = definition["study_id"]
@@ -84,6 +93,8 @@ def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(bat
         search.validate_definition(dict(definition, targets=[{"weight": 1}]))
     with pytest.raises(ValueError):
         search.validate_definition(dict(definition, candidates=definition["candidates"][::-1]))
+    with pytest.raises(ValueError, match="unapproved_dividend_search_contract"):
+        search.validate_definition(dict(definition, study_id=(study[:-3] if batch.endswith("-r1") else study + "-r1")))
     with pytest.raises(ValueError):
         search.validate_definition(dict(definition, freeze_sha256=(
             search.BROAD_POOL if batch == "round-a" else search.NARROW_POOL)))
@@ -94,6 +105,56 @@ def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(bat
     swapped["execution"]["freeze_ref"] = execution["definition_ref"]
     with pytest.raises(ValueError):
         search.approved_roles(Store(), swapped)
+    replay_hook, verify_hook = search.runner(Store(), None, plan)
+    for source, packet in ((other[0], market[1]), (market[0], other[1]), other):
+        injected = dict(execution, input_zip_sha256=source, packet_sha256=packet)
+        with pytest.raises(ValueError, match="dividend_search_market_differs"):
+            search.approved_roles(Store(), dict(plan, execution=injected, plan_revision=canonical_hash(injected)))
+        with pytest.raises(ValueError, match="dividend_search_execution_differs"):
+            replay_hook(injected, None)
+        with pytest.raises(ValueError, match="dividend_search_execution_differs"):
+            verify_hook(injected, None, None)
+
+    @contextmanager
+    def inputs(_archive, source, *, approved):
+        assert approved == market
+        assert source == {"input_zip_sha256": market[0], "packet_sha256": market[1]}
+        yield docs
+
+    def signals(root, observer):
+        assert root == docs and observer.__name__ == observer_name
+        return pd.DataFrame({"role": roles, "ts_code": "fixture", "formation_date": "2019-12-31"}), {}
+
+    monkeypatch.setattr(mixed, "inputs", inputs)
+    monkeypatch.setattr(mixed, "_signals", signals)
+    monkeypatch.setattr(search, "DividendIncomeResearch",
+                        lambda *_: SimpleNamespace(market=SimpleNamespace(codes={"fixture"}), packet={}))
+    with search.prepared_adapter(Store(), execution, roles) as adapter:
+        assert list(adapter.packet["targets"].role) == roles
+
+
+def test_revised_market_opening_requires_the_bound_packet_and_first_round_remains_pinned(tmp_path):
+    source = tmp_path / "market.zip"
+    packet = b'{"revision":1}'
+    with ZipFile(source, "w") as frozen:
+        frozen.writestr("prepared/manifest.json", packet)
+    zip_sha, packet_sha = sha256(source.read_bytes()).hexdigest(), sha256(packet).hexdigest()
+
+    class Store:
+        def resolve(self, digest):
+            assert digest == zip_sha
+            return source
+
+    execution = dict(input_zip_sha256=zip_sha, packet_sha256=packet_sha)
+    with mixed.inputs(Store(), execution, approved=(zip_sha, packet_sha)) as root:
+        assert (root / "prepared/manifest.json").read_bytes() == packet
+    with pytest.raises(ValueError, match="first_round_inputs_differ"):
+        with mixed.inputs(Store(), execution):
+            pytest.fail("first round accepted revised source")
+    wrong = "0" * 64
+    with pytest.raises(ValueError, match="first_round_manifest_differs"):
+        with mixed.inputs(Store(), dict(execution, packet_sha256=wrong), approved=(zip_sha, wrong)):
+            pytest.fail("extracted manifest differed from the approved digest")
 
 
 @pytest.mark.parametrize("scenario,delay", [("normal", 1), ("delayed", 2)])

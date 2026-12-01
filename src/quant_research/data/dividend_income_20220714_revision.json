@@ -1,0 +1,46 @@
+{
+  "revision": "600188.SH-20220714-v1",
+  "parent_zip_sha256": "51ca639c465e6dbb668d1e4a7222b5e87de7f1c76f828a6f299fba92dce42947",
+  "parent_manifest_sha256": "8f2485cf556c43b004b67d353a3c8c58e610188278630e5b3ad5665f9f5557c2",
+  "issuer_notice": {
+    "file": "600188-20220714.pdf",
+    "url": "https://static.cninfo.com.cn/finalpage/2022-07-08/1213984600.PDF",
+    "sha256": "5eca0364b141f5a855525a6a38aaf9b904f41619d0a07d81a228c903fe5edfdb",
+    "publication": "20220708",
+    "fiscal_year": 2021,
+    "ordinary_cash": 1.6,
+    "special_cash": 0.4,
+    "total_cash": 2.0,
+    "entitled_shares": 4948703640,
+    "total_distribution_cny": 9897407280
+  },
+  "common_provider_fields": {
+    "ts_code": "600188.SH",
+    "div_proc": "实施",
+    "record_date": "20220713",
+    "ex_date": "20220714",
+    "pay_date": "20220714",
+    "imp_ann_date": "20220708",
+    "stk_div": 0.0,
+    "stk_bo_rate": null,
+    "stk_co_rate": null,
+    "div_listdate": null,
+    "base_share": 494870.364
+  },
+  "retain_total_row": {"end_date": "20211231", "ann_date": "20220701", "cash_div_tax": 2.0},
+  "exclude_included_component": {"end_date": "20220331", "ann_date": "20220331", "cash_div_tax": 0.4},
+  "negative_control": {
+    "file": "600188-20230717.pdf",
+    "url": "https://static.cninfo.com.cn/finalpage/2023-07-10/1217254673.PDF",
+    "sha256": "15feaa25f08f36c07f07c5830cc9f10745a7203bc515eabd77028f8cc451137f",
+    "publication": "20230710",
+    "record_date": "20230714",
+    "ex_date": "20230717",
+    "pay_date": "20230717",
+    "ordinary_cash": 3.07,
+    "special_cash": 1.23,
+    "total_cash": 4.30,
+    "bonus_shares_per_record_share": 0.5
+  },
+  "scope": "On the exact two matching implementation rows retain the fiscal 2021 total cash, exclude its included component from the economic view, and preserve both vendor records in the parent and derived input. Both provider implementation clocks equal the issuer publication. Require publication strictly before formation, ex date by formation, and pay date by formation for paid cash. Apply to no other identity. Keep every original quote and reference. No new provider rows, strategy, outcomes or revised trading assumptions."
+}
