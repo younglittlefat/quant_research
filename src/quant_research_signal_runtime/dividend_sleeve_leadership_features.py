@@ -10,8 +10,8 @@ from .dividend_paid_history import _economic_history
 from .dividend_profit_leader_features import DividendProfitLeaderFormations
 
 
-class DividendSleeveLeadershipFormations(DividendProfitLeaderFormations):
-    roles = ROLES
+class LaggedDividendSleeveFormations(DividendProfitLeaderFormations):
+    """Mark each session on the portfolios last published before that session."""
 
     def __init__(self, raw, stock, fund):
         super().__init__(raw, stock, fund)
@@ -43,6 +43,17 @@ class DividendSleeveLeadershipFormations(DividendProfitLeaderFormations):
         self._mark_previous(day)
         super().observe(day, sp, financial, targets)
 
+    def record_sleeves(self, portfolios, observed=None):
+        self._prior = portfolios if observed is None else {name: portfolios[name] for name in observed}
+        self._sleeves.append((self._anchors[-1][0], portfolios.copy()))
+
+    def monthly_sleeves(self):
+        return tuple(self._sleeves)
+
+
+class DividendSleeveLeadershipFormations(LaggedDividendSleeveFormations):
+    roles = ROLES
+
     def weight_model(self, ordinary, seasonal, capital_core, banks, leaders, daily):
         matched = profit_leader_weights(ordinary, seasonal, capital_core, banks, leaders, daily)
         network = []
@@ -50,10 +61,6 @@ class DividendSleeveLeadershipFormations(DividendProfitLeaderFormations):
             rows = [row for row in leaders if row['sector'] == sector]
             if rows:
                 network.append(min(rows, key=lambda row: (-row['profit'], *_by_income(row)))['code'])
-        self._prior = {'K': capital_core, 'V': matched['DSM02'], 'G': matched['DSM04'],
-                       'U': _allocate(capital_core, network, THIRD)}
-        self._sleeves.append((self._anchors[-1][0], self._prior.copy()))
+        self.record_sleeves({'K': capital_core, 'V': matched['DSM02'], 'G': matched['DSM04'],
+                             'U': _allocate(capital_core, network, THIRD)})
         return sleeve_leadership_weights(ordinary, self._prior, list(self._recent))
-
-    def monthly_sleeves(self):
-        return tuple(self._sleeves)

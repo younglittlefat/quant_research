@@ -30,11 +30,14 @@ class Window:
     downside: float
 
 
-def paired_windows(history, fields, length, minimum):
+def paired_rows(history, fields, length, minimum):
     rows = [tuple(day[key] for key in fields) for day in history[-length:]
             if all(_finite(day[key]) for key in fields)]
-    if len(rows) < minimum:
-        return {}
+    return rows if len(rows) >= minimum else []
+
+
+def paired_windows(history, fields, length, minimum):
+    rows = paired_rows(history, fields, length, minimum)
     result = {}
     for key, values in zip(fields, zip(*rows)):
         wealth = peak = 1.
