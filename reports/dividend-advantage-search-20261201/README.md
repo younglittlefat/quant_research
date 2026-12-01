@@ -1,6 +1,6 @@
 # 分红 lane · 主动研究 Base 搜寻记录
 
-2026-12-01 启动。目标是在人民币 100 万元的独立现金账户上，找到在税后财富、回撤和可支配现金分红三方面均有实质改善的策略。达到以下全部条件的策略可成为下一轮主动研究对照。510880.SH 上证红利 ETF 始终作为固定被动参照。当前状态为**搜寻中**。
+2026-12-01 启动。目标是在人民币 100 万元的独立现金账户上，找到在税后财富、回撤和可支配现金分红三方面均有实质改善的策略。达到以下全部条件的策略可成为下一轮主动研究对照。510880.SH 上证红利 ETF 始终作为固定被动参照。**已有历史达标策略。** 六大行派息的 DSD01 与其事前固定槽对照均通过 13 项冻结门槛。下轮主动比较已登记为固定六槽，另列 510880。[两条规则、年度结果和风险](qualified.md)
 
 ## 换 Base 的判定
 
@@ -63,3 +63,5 @@ A 修订版运行 `3fefab811a3f4bf883c385a6e05db945`，共享发行摘要 `af747
 B 修订版已签发并复核。337/352 本通过，15 本受公司行动限制，全部 32 本被动账户逐日匹配。DSB03 实收 401,391.35 元，超过现金门槛，年化 7.59%、回撤 19.81%，且两种压力的收益均落后。DSB04、DSB05 均有明确失败项；DSB02 即使补回受限账户，已可核的延迟执行收益、回撤与现金也都落后。基础设施派息 DSB01 的普通连续账缺少零碎送股实际入账股数，已有五个完整年度胜三年，现阶段无法判定是否全面过线。修订 C 已提交，运行 `67c898f7e5ec4d2288bd072cdeaf8d4f`。D 批两次独立生成同一份 11,329 行目标（含被动），覆盖 84 月。五个候选与各自控制产生实质持仓权重差异的月份依次为 37、23、81、84、83 个。D 仍在等待前批准入判定。[B 批签名比较](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/round-b-r1/review.md>) · [D 批逐月干预预检](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/round-d/source-preflight.json>)
 
 C 全量结果已签发。DSC03 普通年化 8.98%、回撤 17.45%、税后实收 427,179.68 元；DSC05 年化 8.87%、回撤 13.41%、实收 529,129.90 元，绝对财富增长仍不足。DSC01、02、04 各有八格受限，均涉及佛燃能源零碎转增；13 项暂无直接可用判定，独立年度结果照录。对已冻结的 A/B/C 全部 15 个直接对照另算一遍相同门槛，大行加长期分红卫星的 `control_DSC05` 年化 10.449%、回撤 13.239%、实收约 40.90 万元，12/13 项达标，只差普通年化领先 2 个百分点这一项，保持历史对照身份。D 已在此前独立冻结，12 月 1 日 21:44 受理，运行 `8032ab92f71c4f88b2a558fe83ab1baa`。[C 限制与结果](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/round-c-r1/review.md>) · [全部直接对照逐项比较](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/round-c-r1/predeclared-controls-comparison.json>) · [B 的零碎股逐户复核及结算说明](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/source-review/round-b-r1-fractional/README.md>)
+
+D 批 `8032ab92f71c4f88b2a558fe83ab1baa` 的 352 本均核账，唯一通过全部门槛的正式候选为 DSD01。其事前固定六槽对照也通过 13 项，历史财富高于候选。A、B、C、D 四批共 20 个新候选，1 个达标，15 个已有明确失败项，4 个因送转零碎股的股数无法从个人历史账户数据确定而仍待证。此前已核过首轮与双 ETF 共 10 个候选。来源修订、成本、对照与性能重放均不重复计数。D 已在中央任务写入五份逐策略复盘，四批合计二十份。[D 正式签名交付索引](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/round-d/signed-historical-deliveries.json>)。 [E 的条件性方案](round-e/freeze.md)在读取 D 账户成绩前留存，本次找到达标者后结束搜寻，E 金融账户未提交。
