@@ -29,5 +29,8 @@
 | 批次 | 实测结论 | 性能与去向 |
 |---|---|---|
 | [F　六大行内部配重、分散及漂移](round-f/freeze.md) | 5 个候选，352 本账户全部核验，0 个达到三项联合、0 个通过 13 项。以资产盈利能力配重大行的年化最高，约 15.24%，比六槽高 0.46 个百分点；以非银行分散的回撤改善最多，浅 1.06 个百分点，但年化低 2.64 个百分点。五项均超过旧被动门槛。 | 受理至签发 261.65 秒，回放 102.58、独立核验 110.98、归档 46.15 秒，独立客户端重算并生成报告 64.84 秒。256 本首算、96 本同流复用。每个候选 32 本的账户计算仅 2.42–4.25 秒，共享输入、查账和交付更值得检查。已实测到 owner 的机器耗时。[逐策略账目与压力情景](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-f/review.md>) · [逐阶段实测](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-f/machine-clock.json>) |
+| [G　其他银行、组合共同下跌与收入增长](round-g/freeze.md) | 全部 352 本有效，五项均未达到三项联合。DSG02 低下行三银行实收 490,224.89 元，比六槽多 9.26%，距现金线尚差 3,315.11 元，净年化 12.765%、回撤 15.237%。相比同样三只、只按股息率选股的直接对照，其年化高 4.019 个百分点、回撤浅 7.805 个百分点。整体仍输给固定六槽。 | 各策略 32 本首算，账户引擎分别 2.59、1.42、3.45、2.22、2.56 秒。服务受理至签发 259.66 秒，回放 105.24、核验 99.25、归档 53.80 秒。受理至独立报告 372.09 秒，其中客户端复算 76.86 秒。发布时还要再验后登记，登记另计。[原始账表比较](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-g/review.md>) · [服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-g/machine-clock.json>) |
 
-F 结果揭晓前已在 Git 和中央保留两份有条件计划。[G](round-g/freeze.md)让其他派息银行竞争资金，并试验组合共同下跌、股息增长和风险切换。[H](round-h/freeze.md)检验历史登记月份与真实现金权益，并明确登记日、支付日和实际缴税之间的差异。F 未达标，G 已获本批研究执行准入；H 的金融提交取决于 G 的正式结论。
+F 的五份逐策略结果已登记中央，受理到签发后独立报告为 362.81 秒。F/G 的固定六槽、被动 ETF 各 32 账户均已与 D 核对八类明细；被动两批各 256/256 张连原字节也相同。[F 登记索引](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-f/signed-historical-deliveries.json>) · [G 被动核验](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-g/original-control-parity.json>)
+
+[H](round-h/freeze.md)检验历史登记月份与真实现金权益，区分登记日、付款日和实际缴税。它与 G 均在 F 结果揭晓前登记，G 未达标后获准提交 H。候补的 [I](round-i/freeze.md)试验各行业在不同价格及派息周期中竞争资金。
