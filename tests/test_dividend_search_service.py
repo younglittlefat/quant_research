@@ -77,9 +77,10 @@ def test_account_ledger_reads_preserve_order_errors_and_decode_on_the_caller(tmp
     ("round-n-r3", "DividendLeaderConfirmationFormations"),
     ("round-p-r3", "DividendSleeveLeadershipFormations"),
     ("round-q", "DividendGrowthBudgetFormations"),
+    ("round-r", "DividendTrendDiversificationFormations"),
 ])
 def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(batch, observer_name, monkeypatch):
-    revised_leader_source = batch.endswith("-r3") or batch == "round-q"
+    revised_leader_source = batch.endswith("-r3") or batch in ("round-q", "round-r")
     challenger = revised_leader_source or batch in (
         "round-f", "round-g", "round-h", "round-i", "round-j", "round-k", "round-l", "round-m", "round-n", "round-o",
     )
