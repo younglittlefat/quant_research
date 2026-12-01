@@ -65,9 +65,11 @@ def test_account_ledger_reads_preserve_order_errors_and_decode_on_the_caller(tmp
     ("round-a", "SearchFormations"), ("round-b", "BroaderFormations"), ("round-c", "SectorFormations"),
     ("round-a-r1", "SearchFormations"), ("round-b-r1", "BroaderFormations"), ("round-c-r1", "SectorFormations"),
     ("round-d", "IncomeRiskFormations"), ("round-f", "ChallengerFormations"),
+    ("round-g", "DividendCompetitionFormations"),
 ])
 def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(batch, observer_name, monkeypatch):
-    report = "dividend-active-challenger-20261201" if batch == "round-f" else "dividend-advantage-search-20261201"
+    challenger = batch in ("round-f", "round-g")
+    report = "dividend-active-challenger-20261201" if challenger else "dividend-advantage-search-20261201"
     docs = Path(__file__).resolve().parents[1] / "reports" / report / batch
     data = {}
 
@@ -81,7 +83,7 @@ def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(bat
         resolve = staticmethod(data.__getitem__)
 
     definition = parse_json((docs / "definition.json").read_bytes())
-    revised_source = batch.endswith("-r1") or batch in ("round-d", "round-f")
+    revised_source = batch.endswith("-r1") or batch == "round-d" or challenger
     market = search.REVISED_MARKET if revised_source else (mixed.INPUT, mixed.PACKET)
     other = (mixed.INPUT, mixed.PACKET) if revised_source else search.REVISED_MARKET
     assert market[0] != other[0] and market[1] != other[1]

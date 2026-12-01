@@ -21,6 +21,7 @@ BROAD_POOL_R1 = "55deddb97e32934c568c498696f150107ae6f5587f6a25ee126420770072546
 SECTOR_POOL_R1 = "d7d9c4f8446148a36591df7102f3e45489c28fe243c78b36e0f343fcff910272"
 INCOME_RISK = "38d411f4d35f304059c36b23ab50a72e9f7148a03621391dbc311dd596f23f7c"
 ACTIVE_CHALLENGER = "e60d78e24e4d31ddb9d815358cb007663372674ea189130d8842cc7a094a857f"
+DIVIDEND_COMPETITION = "93b837db7960fb9976052b2a113c0ff4534fe8abaa8519c4e0c2f0f65662b809"
 ORIGINAL_MARKET = (mixed.INPUT, mixed.PACKET)
 REVISED_MARKET = (
     "8ebe40421b30e4a594fc3f5413ec6c7a2be682b6aad5f62503f6c0304e11a64b",
@@ -32,6 +33,7 @@ CANDIDATES = {
     SECTOR_POOL: ("DSC01", "DSC02", "DSC03", "DSC04", "DSC05"),
     INCOME_RISK: ("DSD01", "DSD02", "DSD03", "DSD04", "DSD05"),
     ACTIVE_CHALLENGER: ("DSF01", "DSF02", "DSF03", "DSF04", "DSF05"),
+    DIVIDEND_COMPETITION: ("DSG01", "DSG02", "DSG03", "DSG04", "DSG05"),
 }
 APPROVED = {
     NARROW_POOL: ("dividend-advantage-search-20261201-a", NARROW_POOL, ORIGINAL_MARKET),
@@ -42,6 +44,7 @@ APPROVED = {
     SECTOR_POOL_R1: ("dividend-advantage-search-20261201-c-r1", SECTOR_POOL, REVISED_MARKET),
     INCOME_RISK: ("dividend-advantage-search-20261201-d", INCOME_RISK, REVISED_MARKET),
     ACTIVE_CHALLENGER: ("dividend-active-challenger-20261201-f", ACTIVE_CHALLENGER, REVISED_MARKET),
+    DIVIDEND_COMPETITION: ("dividend-active-challenger-20261201-g", DIVIDEND_COMPETITION, REVISED_MARKET),
 }
 
 
@@ -107,6 +110,10 @@ def prepared_adapter(archive, execution, roles):
         from quant_research_signal_runtime.dividend_challenger_features import ChallengerFormations
 
         observers[ACTIVE_CHALLENGER] = ChallengerFormations
+    elif family == DIVIDEND_COMPETITION:
+        from quant_research_signal_runtime.dividend_competition_features import DividendCompetitionFormations
+
+        observers[DIVIDEND_COMPETITION] = DividendCompetitionFormations
     observer = observers[family]
     sources = {k: execution[k] for k in ("input_zip_sha256", "packet_sha256")}
     with mixed.inputs(archive, sources, approved=market) as root:
