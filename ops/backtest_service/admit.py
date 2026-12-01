@@ -1,16 +1,30 @@
 """Operator-side plan admission for registered historical comparisons and native engineering fixtures."""
 import argparse
+from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
+from runpy import run_path
 import sys
+
+
+@lru_cache(maxsize=None)
+def admission_helper(name):
+    try:
+        from quant_research_backtest_service import admission
+    except ImportError as exc:
+        if exc.name not in ("quant_research_backtest_service", "quant_research_backtest_service.admission"):
+            raise
+        # Existing retained releases predate the extracted helper.
+        source = Path(__file__).resolve().parents[2] / "src/quant_research_backtest_service/admission.py"
+        return run_path(str(source))[name]
+    return getattr(admission, name)
 
 
 def publish(directory, name, data):
     """Expose only complete bytes. Never replace an already approved plan."""
-    from quant_research_backtest_service.admission import publish_once
     try:
-        publish_once(directory / name, data)
+        admission_helper("publish_once")(directory / name, data)
     except FileExistsError as exc:
         raise ValueError("Conflicting plan under an existing immutable identity") from exc
 
@@ -215,7 +229,6 @@ def main():
     from quant_research.adapters.central import CentralStore
     from quant_research.adapters.storage import file_hash
     from quant_research.core.experiment import canonical_hash
-    from quant_research_backtest_service.admission import archive_approved_bytes
     from quant_research_backtest_service.protocol import PlanRegistry, canonical_bytes, parse_json, plan_filename, token
     settings = json.loads((root / "installation.json").read_bytes())
     store = CentralStore(prefix=settings["store_prefix"], archive_root=settings["archive_root"])
@@ -229,7 +242,7 @@ def main():
         return ident
 
     def archive_bytes(raw):
-        return archive_approved_bytes(store, raw)
+        return admission_helper("archive_approved_bytes")(store, raw)
 
     results = []
     if args.action == "history":
