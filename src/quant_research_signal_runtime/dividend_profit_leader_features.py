@@ -3,17 +3,13 @@ from math import isfinite
 
 import pandas as pd
 
-from quant_research_signals.dividend_calendar_income import historical_record_months, seasonal_bank_anchors
-from quant_research_signals.dividend_capital_quality import book_growth_target
-from quant_research_signals.dividend_income_risk import named_bank_rows, stable_stock_rows
 from quant_research_signals.dividend_profit_leaders import (
     LEADER_SECTORS, NETWORK_SECTORS, ROLES, monthly_profit_leaders, profit_leader_weights,
 )
-from quant_research_signals.dividend_sectors import BASE, NAMED_BANKS
+from quant_research_signals.dividend_sectors import NAMED_BANKS
 from .dividend_broader_features import _Statements
-from .dividend_calendar_income_features import DividendCalendarIncomeFormations, stock_record_score
-from .dividend_capital_quality_features import CapitalStatements
-from .dividend_paid_history import _economic_history
+from .dividend_calendar_income_features import DividendCalendarIncomeFormations
+from .dividend_capital_quality_features import CapitalStatements, named_bank_anchors
 
 
 class ProfitLeaderStatements:
@@ -123,29 +119,14 @@ class DividendProfitLeaderFormations(DividendCalendarIncomeFormations):
                 leader_rows.append(row)
                 daily_returns[leader.code] = self.history[leader.code].gross[window] - 1.
 
-        self.capital.advance(day)
-        months = historical_record_months(day)
-        start = (pd.Timestamp(day) - pd.DateOffset(months=18)).strftime("%Y%m%d")
-        named = sp.loc[sp.index.isin(NAMED_BANKS)]
         # A price conflict on a selected named bank also stops the finished
         # packet. Skip that bank internally only to finish the conflict inventory.
-        named = named.loc[~named.index.isin(disputed)]
-        bank_rows = []
-        for data, history, adv in self.eligible(day, named, targets, NAMED_BANKS):
-            code = data.Index
-            period = financial.at[code, "end_date"] if code in financial.index else None
-            bank_rows.append(dict(code=code, sector=data.sector, price=data.price, yield_ttm=data.yield_ttm,
-                                  stable_yield=data.stable_yield, adv20=adv,
-                                  record_income_score=stock_record_score(history, day, months, data.price),
-                                  capital=self.capital.features(code, data.sector, day, period, start, history)))
-            daily_returns[code] = history.gross[window] - 1.
-        banks = stable_stock_rows(bank_rows)
-        named_banks = named_bank_rows(banks)
-        ordinary, seasonal, _ = seasonal_bank_anchors(banks, self.issuer.score(day, months))
-        capital_core = book_growth_target(ordinary, seasonal, named_banks.values())
+        panel = sp.loc[~sp.index.isin(disputed)]
+        ordinary, seasonal, capital_core, named_banks, core_daily = named_bank_anchors(
+            self, self.capital, day, panel, financial, targets,
+        )
         self._anchors.append((day, ordinary, seasonal, capital_core))
-        base, _, _ = _economic_history(self.base_close, self.base_reference, self.fund, day, False)
-        daily_returns[BASE] = base.iloc[-126:].to_numpy()
+        daily_returns.update(core_daily)
         weights = self.weight_model(ordinary, seasonal, capital_core, named_banks.values(), leader_rows, daily_returns)
         self.last_day = day
         self.collect(day, weights)

@@ -2,11 +2,13 @@
 import pandas as pd
 
 from quant_research_signals.dividend_broader import _finite, _positive
-from quant_research_signals.dividend_calendar_income import historical_record_months
-from quant_research_signals.dividend_capital_quality import CapitalFeatures, capital_quality_weights
-from quant_research_signals.dividend_sectors import NAMED_BANKS
+from quant_research_signals.dividend_calendar_income import historical_record_months, seasonal_bank_anchors
+from quant_research_signals.dividend_capital_quality import CapitalFeatures, book_growth_target, capital_quality_weights
+from quant_research_signals.dividend_income_risk import named_bank_rows, stable_stock_rows
+from quant_research_signals.dividend_sectors import BASE, NAMED_BANKS
 from .dividend_broader_features import _Statements
 from .dividend_calendar_income_features import DividendCalendarIncomeFormations, stock_record_score
+from .dividend_paid_history import _economic_history
 
 
 _STATEMENT_FIELDS = {
@@ -72,6 +74,31 @@ class CapitalStatements:
             equity_ratio=_capital_ratio(equity, self._at("total_assets", code, period)),
             prior_equity_ratio=_capital_ratio(prior_equity, self._at("total_assets", code, prior)),
         )
+
+
+def named_bank_anchors(observer, statements, day, sp, financial, targets):
+    """Prepare the frozen R/H04/K02 anchors without evaluating any satellite universe."""
+    index = observer.calendar.get_loc(day)
+    statements.advance(day)
+    months = historical_record_months(day)
+    start = (pd.Timestamp(day) - pd.DateOffset(months=18)).strftime("%Y%m%d")
+    rows = []
+    daily = {}
+    for data, history, adv in observer.eligible(day, sp.loc[sp.index.isin(NAMED_BANKS)], targets, NAMED_BANKS):
+        code = data.Index
+        period = financial.at[code, "end_date"] if code in financial.index else None
+        rows.append(dict(code=code, sector=data.sector, price=data.price, yield_ttm=data.yield_ttm,
+                         stable_yield=data.stable_yield, adv20=adv,
+                         record_income_score=stock_record_score(history, day, months, data.price),
+                         capital=statements.features(code, data.sector, day, period, start, history)))
+        daily[code] = history.gross[max(0, index - 125):index + 1] - 1.
+    stable = stable_stock_rows(rows)
+    banks = named_bank_rows(stable)
+    ordinary, seasonal, _ = seasonal_bank_anchors(stable, observer.issuer.score(day, months))
+    capital_core = book_growth_target(ordinary, seasonal, banks.values())
+    base, _, _ = _economic_history(observer.base_close, observer.base_reference, observer.fund, day, False)
+    daily[BASE] = base.iloc[-126:].to_numpy()
+    return ordinary, seasonal, capital_core, banks, daily
 
 
 class DividendCapitalQualityFormations(DividendCalendarIncomeFormations):
