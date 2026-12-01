@@ -47,3 +47,7 @@
 ### 已核对的差异化除息
 
 对 A 批源数据中 86 个“用持有人每股分红无法还原行情除息参考价”的事件，按相对价差选取较大的 8 笔核对发行人公告。苏宁环球、格力电器以及另五家的回购专户不参与分配；华能水电原股东依既有承诺向公众股股东转付部分红利。8 笔的公众股权益金额及行情参考价均能分别还原。例如格力普通股东每股实收税前 3 元，行情参考价扣减 2.784787 元，由 46.10 元得到 43.32 元。保留 A、B 原冻结信号及其保守缺值政策。其余 78 笔的性质尚未逐笔核定，确认候选时应与实际登记日持仓对照。[格力电器公告](https://static.cninfo.com.cn/finalpage/2021-08-14/1210747699.PDF) · [苏宁环球公告](https://static.cninfo.com.cn/finalpage/2020-05-12/1207731193.PDF) · [华能水电发行人文件](https://static.sse.com.cn/bond/bridge2/disclosure/announcement/c/202007/013647_20200715_CCCY.pdf) · [三例金额与原件](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/round-a/source-checks/issuer-checks-three.json>) · [另五例公告及复算](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/round-a/source-checks/issuer-notice-five-reference-audit-20261201.json>)
+
+### 兖矿能源 2022 年派息修订
+
+旧资料同时列示每股总额 2.00 元与其中的特别股息 0.40 元。公告核实后保留原始行，调整派生现金与形成日数据。原 A 跨登记日的 88 本账户均未持有该股；只改这一条仍使 DSS03 的七个月目标有变化，其中一个月变动持仓、六个月变动买入顺序。历史账表严格相等证明了引擎的性能优化正确，金融结论另以修订后的服务签发结果为准。原 B 首次尝试在零碎送股诊断处中止；修复已入库。新 [A](round-a-r1/freeze.md)、[B](round-b-r1/freeze.md)、[C](round-c-r1/freeze.md) 分别绑定相同的原策略定义与修订来源，保留旧作业、已看过的结果及所有失败记录。2023 年该公司两项派息应相加，保留当年的两行及冻结的同日多事件日收益缺值规则。[2022 年实施公告](https://static.cninfo.com.cn/finalpage/2022-07-08/1213984600.PDF)
