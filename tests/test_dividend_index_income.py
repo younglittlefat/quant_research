@@ -1,10 +1,16 @@
 from fractions import Fraction
+from types import SimpleNamespace
 
+import numpy as np
 import pandas as pd
 import pytest
 
-from quant_research_signal_runtime.dividend_index_income_features import BenchmarkTimeline, issuer_cash_actions, recently_paid
+from quant_research_signal_runtime.dividend_capital_quality_features import named_bank_anchors
+from quant_research_signal_runtime.dividend_index_income_features import (
+    BenchmarkTimeline, DividendIndexIncomeFormations, issuer_cash_actions, recently_paid,
+)
 from quant_research_signal_runtime.dividend_paid_history import _economic_history
+from quant_research_signals.dividend_capital_quality import CapitalFeatures
 from quant_research_signals.dividend_index_income import INDEX_FAMILIES, IndexFund, index_income_weights, index_representatives
 from quant_research_signals.dividend_sectors import BASE, NAMED_BANKS
 
@@ -72,6 +78,61 @@ def test_family_prefers_liquidity_then_oldest_listing_and_does_not_backfill_miss
     assert weights["DSO01"] == weights["DSO05"] == {BANK: 1.}
     with pytest.raises(ValueError, match="family representatives"):
         _go((top, tied), {})
+
+
+def test_historical_proof_not_current_master_benchmark_controls_the_full_etf_panel(tmp_path):
+    day = "20210331"
+    observer = object.__new__(DividendIndexIncomeFormations)
+    observer.raw = tmp_path
+    observer._coverage = []
+    observer._quote_conflicts = []
+    observer.master = pd.DataFrame({"list_date": ["20191231"] * 4, "delist_date": [None, None, None, day],
+                                     "index_code": ["current_outside", INDEX_FAMILIES[0], "unknown", INDEX_FAMILIES[0]]},
+                                    index=["prior_proof", "master_only", "unproven", "delisted"])
+    observer.benchmarks = BenchmarkTimeline(dict(schema="dividend_index_benchmark_evidence_v1", mappings=[
+        dict(ts_code="prior_proof", index_code=INDEX_FAMILIES[0], publication="20200102", effective_date="20200102",
+             source_ref="historical_issuer", source_sha256="a" * 64),
+        dict(ts_code="delisted", index_code=INDEX_FAMILIES[0], publication="20200102", effective_date="20200102",
+             source_ref="historical_issuer", source_sha256="b" * 64),
+    ]))
+    observer.cash_actions = tuple((code, "20210102", "20210104", "20210106") for code in observer.master.index)
+    folder = tmp_path / "monthly_verified"
+    folder.mkdir()
+    pd.DataFrame(dict(ts_code=observer.master.index, data_type="etf", close_price=4., volume=5.)).to_parquet(
+        folder / (day + ".parquet"))
+    observed = pd.Series([4.], index=[day])
+    amount = pd.Series([5_000_000.], index=[day])
+    observer.fund_quotes = {"prior_proof": (observed, observed, amount)}
+    assert observer._funds_at(day) == (_fund("prior_proof", listed="20191231"),)
+    assert {code: reason for _, code, _, reason in observer.eligibility_records()} == {
+        "prior_proof": "eligible", "master_only": "index_history_unknown", "unproven": "index_history_unknown",
+        "delisted": "not_listed",
+    }
+
+
+def test_stock_core_only_observes_frozen_named_banks_even_if_other_stocks_are_tagged_as_banks():
+    day = "20210331"
+    outsider = "002352.SZ"
+    panel = pd.DataFrame(dict(price=[10., 150.], yield_ttm=[.04, .5], stable_yield=[.04, .5],
+                              sector=["银行", "银行"]), index=[BANK, outsider])
+    financial = pd.DataFrame({"end_date": ["20201231", "20201231"]}, index=[BANK, outsider])
+    quotes = pd.Series([3.], index=[day])
+    history = SimpleNamespace(cash_rows=(), gross=np.array([1.]))
+
+    def eligible(formed, selected, targets, names):
+        assert formed == day and list(selected.index) == [BANK] and outsider not in names
+        return [(next(selected.itertuples()), history, 6_000_000.)]
+
+    def features(code, *args):
+        assert code == BANK
+        return CapitalFeatures()
+
+    observer = SimpleNamespace(calendar=pd.Index([day]), eligible=eligible, issuer=SimpleNamespace(score=lambda *_: None),
+                               base_close=quotes, base_reference=quotes, fund=None)
+    statements = SimpleNamespace(advance=lambda *_: None, features=features)
+    ordinary, seasonal, k02, banks, prices = named_bank_anchors(observer, statements, day, panel, financial, {})
+    assert ordinary == seasonal == k02 == R
+    assert set(banks) == {BANK} and set(prices) == {BANK, BASE}
 
 
 def test_marginal_downside_and_leaders_use_the_same_100_pair_cutoff():
