@@ -1,0 +1,19 @@
+{
+  "events": [
+    {
+      "ts_code": "600507.SH",
+      "end_date": "20191231",
+      "record_date": "20200408",
+      "ex_date": "20200409",
+      "imp_ann_date": "20200402",
+      "cash_div_tax": 0.0,
+      "stk_div": 0.49,
+      "stk_bo_rate": 0.0,
+      "stk_co_rate": 0.49,
+      "div_listdate": "20200410",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202004011377374789_1.pdf",
+      "source_sha256": "d48600b8aafea89fa19c613e96a0b8f3329fcfa1dd515c973bc80fbf1119ead3",
+      "basis": "临2020-025，股本溢价资本公积转增，零现金、无需扣税。"
+    }
+  ]
+}

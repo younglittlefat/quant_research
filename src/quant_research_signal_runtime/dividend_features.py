@@ -1,0 +1,274 @@
+"""Build one formation panel from already frozen corporate, price and disclosure records."""
+from collections import Counter
+from pathlib import Path
+import json
+
+import numpy as np
+import pandas as pd
+
+from quant_research.adapters.central import CentralStore
+from quant_research_signals.dividend_income import (covered_income, fund_income, mixed_income,
+    persistent_income, same_sector_control, stock_slots)
+from .dividend_market import capture_shares
+from .dividend_sources import eligible_funds, persist
+
+
+def stack(folder):
+    files = sorted(folder.glob("*.parquet"))
+    if not files:
+        raise FileNotFoundError(folder)
+    frames = [pd.read_parquet(p) for p in files]
+    return pd.concat([f for f in frames if len(f)], ignore_index=True)
+
+
+def fund_registry():
+    path = Path(__file__).parents[1] / "quant_research/data/dividend_income_etf_actions.json"
+    return json.loads(path.read_text("utf-8"))
+
+
+def apply_fund_notices(fund):
+    registry = fund_registry()
+    for correction in registry.get("provider_ex_date_corrections", []):
+        obsolete = fund.ts_code.eq(correction["ts_code"]) & fund.ex_date.eq(correction["provider_ex_date"])
+        fund = fund.loc[~obsolete]
+    rows = []
+    for notice in registry["cash_actions"] + registry["unresolved_cash_actions"]:
+        row = {"ts_code": notice["ts_code"], "conflict": False, "share_ratio": 0.,
+               "source_ref": notice["source_ref"], "cash_per_share": float(notice["cash_per_record_share"])}
+        for key, source in (("record_date","record_date"), ("ex_date","ex_date"),
+                            ("publication","announcement_date"), ("pay_date","pay_date")):
+            row[key] = notice[source].replace("-", "") if notice[source] else None
+        if notice.get("record_share_unit") == "post_split":
+            split = [s for s in registry["share_actions"] if s["ts_code"] == row["ts_code"] and
+                     s["record_date"] == notice["record_date"]]
+            if len(split) != 1:
+                raise ValueError("post-split cash lacks a matching conversion")
+            row["cash_per_share"] *= float(split[0]["post_split_shares_per_old_share"])
+        rows.append(row)
+    notices = pd.DataFrame(rows)
+    keys = ["ts_code", "ex_date"]
+    if notices.duplicated(keys).any():
+        raise ValueError("ambiguous fund notice identity")
+    fund = fund.loc[~pd.MultiIndex.from_frame(fund[keys]).isin(pd.MultiIndex.from_frame(notices[keys]))]
+    result = pd.concat([fund, notices], ignore_index=True)
+    for split in registry["share_actions"]:
+        ex = split["effective_date"].replace("-", "")
+        mask = result.ts_code.eq(split["ts_code"]) & result.ex_date.eq(ex)
+        ratio = float(split["post_split_shares_per_old_share"]) - 1.
+        if mask.any():
+            result.loc[mask, "share_ratio"] = ratio
+        else:
+            row = dict(ts_code=split["ts_code"], record_date=split["record_date"].replace("-", ""),
+                       ex_date=ex, pay_date=ex, publication=split["announcement_date"].replace("-", ""),
+                       cash_per_share=0., share_ratio=ratio, source_ref=split["source_ref"], conflict=False)
+            result = pd.concat([result, pd.DataFrame([row])], ignore_index=True)
+    return result
+
+
+def normalize_events(root):
+    dates = set(pd.read_parquet(root / "calendar.parquet").cal_date)
+    scanned = {d for path in (root / "stock_events").glob("*.json")
+               for d in json.loads(path.read_text("utf-8"))}
+    if dates != scanned:
+        raise ValueError(f"incomplete historical distribution pages: {len(dates - scanned)}")
+    stock = stack(root / "stock_events")
+    stock = stock.loc[stock.div_proc.eq("实施")].copy()
+    stock = stock[stock.ts_code.str.endswith((".SH", ".SZ"))]
+    notices_file = Path(__file__).parents[1] / "quant_research/data/dividend_income_stock_notices.json"
+    for notice in json.loads(notices_file.read_text("utf-8"))["events"]:
+        same = stock.ts_code.eq(notice["ts_code"]) & stock.ex_date.eq(notice["ex_date"]) & stock.end_date.eq(notice["end_date"])
+        if not same.any():
+            raise ValueError("stock adjudication did not match a retained event")
+        for k in ("cash_div_tax","stk_div","stk_bo_rate","stk_co_rate","div_listdate","imp_ann_date"):
+            stock.loc[same,k] = notice[k]
+    economic_key = ["ts_code", "end_date", "record_date", "ex_date"]
+    key = [*economic_key, "imp_ann_date"]
+    fields = ["cash_div_tax", "stk_div", "stk_bo_rate", "stk_co_rate", "pay_date",
+              "div_listdate", "base_share"]
+    g = stock.groupby(key, dropna=False)
+    distinct = g[fields].nunique()
+    conflicts = distinct.drop(columns="base_share").max(axis=1).gt(1).rename("conflict")
+    stock = g[fields].first().join(conflicts).reset_index()
+    stock.loc[distinct.base_share.to_numpy() > 1, "base_share"] = np.nan
+    stock = stock.sort_values("imp_ann_date")
+    stock["ledger_version"] = ~stock.duplicated(economic_key, keep="last")
+    # No access to original prior revisions for a conflicted key.
+    share_path = root / "record_share_upper_bounds.parquet"
+    if not share_path.exists():
+        with CentralStore().connection() as con:
+            persist(share_path, capture_shares(root, stock, con))
+    stock = stock.merge(pd.read_parquet(share_path), on=["ts_code", "record_date"], how="left",
+                        validate="many_to_one")
+    stock["payout_bound"] = stock.cash_div_tax * stock.base_share.fillna(stock.record_shares_10k) * 10000
+    stock["ann_date"] = stock.imp_ann_date
+    stock["div_proc"] = "实施"
+    fund = stack(root / "fund_events").drop_duplicates()
+    fund = fund.loc[fund.div_cash.gt(0)].copy()
+    fk = ["ts_code", "record_date", "ex_date"]
+    fields = ["div_cash", "pay_date", "imp_anndate", "ann_date"]
+    g = fund.groupby(fk, dropna=False)
+    fund = g[fields].first().join(g[["div_cash", "pay_date"]].nunique().max(axis=1).gt(1)
+                                  .rename("conflict")).reset_index()
+    fund["publication"] = fund.imp_anndate.fillna(fund.ann_date)
+    fund["cash_per_share"] = fund.div_cash
+    fund["share_ratio"] = 0.
+    return stock, apply_fund_notices(fund)
+
+
+def sector_at(industry, day):
+    part = industry[industry.in_date.le(day) & (industry.out_date.isna() | industry.out_date.gt(day))]
+    single = part.groupby("ts_code").l1_name.agg(["first", "nunique"])
+    return single.loc[single["nunique"].eq(1), "first"].to_dict()
+
+
+def finance_at(tables, day):
+    out = []
+    for table in tables:
+        visible = table.loc[table.available.lt(day) & table.end_date.lt(day)].sort_values(
+            ["ts_code", "end_date", "available"])
+        out.append(visible.drop_duplicates(["ts_code", "end_date"], keep="last").drop(
+            columns=["available", "ann_date", "f_ann_date"]))
+    # Retain the newest disclosed income period. A missing corresponding statement stays missing.
+    latest = out[0].drop_duplicates("ts_code", keep="last")
+    return latest.merge(out[1], how="left", on=["ts_code", "end_date"]).merge(
+        out[2], how="left", on=["ts_code", "end_date"])
+
+
+def paid_panel(events, day, month_prices):
+    visible = events.loc[events.publication.lt(day) & events.ex_date.le(day)].copy()
+    if "ledger_version" in visible:
+        visible = visible.sort_values("publication").drop_duplicates(
+            ["ts_code","end_date","record_date","ex_date"], keep="last")
+    bad = visible.conflict | visible.record_date.isna() | visible.cash_per_share.isna() | (
+        visible.cash_per_share.gt(0) & visible.pay_date.isna())
+    if "ledger_version" in visible:
+        repeated = visible.duplicated(["ts_code","record_date","ex_date","pay_date",
+                                       "cash_per_share","share_ratio"], keep=False)
+        bad |= repeated
+    unknown = visible.loc[bad].copy()
+    known_splits = visible.loc[~visible.conflict & visible.share_ratio.fillna(0).ne(0),
+                               ["ts_code", "ex_date", "share_ratio"]]
+    visible = visible.loc[~bad]
+    visible = visible.sort_values(["ts_code", "ex_date", "record_date"])
+    splits = known_splits
+    paid = visible.loc[visible.pay_date.le(day) & visible.cash_per_share.gt(0)].copy()
+    paid["per_current"] = paid.cash_per_share.astype(float)
+    if len(splits) and len(paid):
+        factors = splits.assign(factor=1.+splits.share_ratio).groupby(
+            ["ts_code", "ex_date"], as_index=False).factor.prod()
+        factors["factor"] = factors.groupby("ts_code").factor.cumprod()
+        final_factor = factors.groupby("ts_code").factor.last()
+        factors["unit_day"] = pd.to_datetime(factors.ex_date)
+        left = paid[["ts_code", "record_date"]].assign(row=paid.index,
+                                                       unit_day=pd.to_datetime(paid.record_date))
+        at_record = pd.merge_asof(left.sort_values("unit_day"), factors.sort_values("unit_day"),
+                                  on="unit_day", by="ts_code").set_index("row").factor
+        paid["per_current"] *= at_record.fillna(1.) / paid.ts_code.map(final_factor).fillna(1.)
+    cutoff = pd.Timestamp(day)
+    ttm = (cutoff - pd.DateOffset(years=1)).strftime("%Y%m%d")
+    last_year = (cutoff + pd.Timedelta(days=1)).year - 1
+    trailing = paid.loc[paid.pay_date.gt(ttm)].groupby("ts_code").per_current.sum()
+    paid["year"] = paid.pay_date.str[:4].astype(int)
+    yearly = paid.groupby(["ts_code", "year"]).per_current.sum().unstack().reindex(
+        columns=range(last_year-2, last_year+1)).fillna(0)
+    panel = month_prices.to_frame("price")
+    panel["yield_ttm"] = trailing.reindex(panel.index).fillna(0.).div(panel.price)
+    panel.loc[panel.index.isin(unknown.loc[unknown.ex_date.gt(ttm),"ts_code"]), "yield_ttm"] = np.nan
+    panel["paid_years"] = yearly.gt(0).sum(axis=1)
+    stable = yearly.iloc[:, 0].gt(0) & yearly.iloc[:, 1].ge(.8*yearly.iloc[:, 0]) & yearly.iloc[:, 2].ge(.8*yearly.iloc[:, 1])
+    panel["stable_yield"] = yearly.min(axis=1).where(stable).div(panel.price)
+    incomplete = set(unknown.loc[unknown.ex_date.between(str(last_year-2)+"0101", str(last_year)+"1231"), "ts_code"])
+    panel.loc[panel.index.isin(incomplete), "stable_yield"] = np.nan
+    panel.loc[panel.index.isin(incomplete), "paid_years"] = np.nan
+    if "payout_bound" in paid:
+        paid["fiscal"] = paid.end_date.str[:4] + "1231"
+        grouped = paid.groupby(["ts_code", "fiscal"])
+        bound = grouped.payout_bound.sum(min_count=1).where(grouped.payout_bound.count().eq(grouped.size()))
+        annual = paid[paid.end_date.str.endswith("1231", na=False)].set_index(["ts_code", "fiscal"]).index
+        ambiguous = pd.MultiIndex.from_arrays([unknown.ts_code, unknown.end_date.str[:4]+"1231"])
+        return panel, bound[bound.index.isin(annual) & ~bound.index.isin(ambiguous)]
+    return panel, None
+
+
+def holdings_at(reports, day):
+    data = {}
+    for code, frame in reports.items():
+        part = frame[frame.ann_date.lt(day)]
+        if not len(part):
+            continue
+        part = part[part.end_date.eq(part.end_date.max())]
+        part = part[part.ann_date.eq(part.ann_date.max())]
+        part = part[part.symbol.str.endswith((".SZ", ".SH"), na=False) & part.stk_mkv_ratio.gt(0)]
+        weights = part.set_index("symbol").stk_mkv_ratio.astype(float).div(100)
+        if not weights.index.has_duplicates and weights.sum() <= 1.000001:
+            data[code] = weights.to_dict()
+    return data
+
+
+def build(root, stock, fund):
+    stocks = stack(root/"stock_list")
+    stocks = stocks[stocks.market.isin(["主板","科创板","创业板"]) &
+                    ~stocks.ts_code.str.startswith(("200","900","689"))].drop_duplicates("ts_code").set_index("ts_code")
+    ETFs = pd.read_parquet(root / "etf_master.parquet").set_index("ts_code")
+    funds = eligible_funds(root)
+    industry = pd.read_parquet(root / "industry.parquet")
+    reports = {p.stem: pd.read_parquet(p) for p in (root / "holdings").glob("*.parquet")}
+    statements = [pd.read_parquet(root / (k+".parquet")) for k in ("income", "balance", "cashflow")]
+    for t in statements:
+        t["available"] = np.maximum(t.ann_date.fillna(""), t.f_ann_date.fillna(""))
+        t.loc[t.available.eq(""), "available"] = "99999999"
+    stock = stock.assign(publication=stock.imp_ann_date, cash_per_share=stock.cash_div_tax, share_ratio=stock.stk_div)
+    all_targets, features, cover = [], [], []
+    verified = sorted((root / "monthly_verified").glob("*.parquet"))
+    if {p.name for p in verified} != {p.name for p in (root/"monthly").glob("*.parquet")}:
+        raise ValueError("incomplete market-wide formation snapshot")
+    for path in verified:
+        day = path.stem
+        quotes = pd.read_parquet(path)
+        quotes = quotes[quotes.volume.gt(0) & quotes.close_price.gt(0)]
+        sectors = sector_at(industry, day)
+        def prices(master, category):
+            active = master.list_date.le(day) & (master.delist_date.isna() | master.delist_date.gt(day))
+            q = quotes[quotes.data_type.eq(category)].set_index("ts_code").close_price
+            return q[q.index.isin(master.index[active])]
+        sp, paid = paid_panel(stock, day, prices(stocks, "stock"))
+        ft, _ = paid_panel(fund, day, prices(ETFs.loc[ETFs.index.isin(funds)], "etf"))
+        financial = finance_at(statements, day).set_index(["ts_code", "end_date"])
+        financial["payout"] = paid
+        cutoff = (pd.Timestamp(day) - pd.DateOffset(months=18)).strftime("%Y%m%d")
+        financial = financial.reset_index().query("end_date >= @cutoff").set_index("ts_code")
+        is_financial = financial.comp_type.astype(str).isin(["2", "3", "4", "7"])
+        valid = (financial.payout.gt(0) & financial.n_income_attr_p.ge(financial.payout) &
+                 ((~is_financial & financial.n_cashflow_act.ge(financial.payout)) |
+                  (is_financial & financial.total_assets.gt(0) &
+                   financial.total_hldr_eqy_exc_min_int.div(financial.total_assets).ge(.06))))
+        sp["covered"] = sp.index.isin(valid.index[valid])
+        sp["sector"] = sp.index.map(sectors).fillna("未知")
+        ft["fee"] = float("inf")  # current master fee alone cannot establish historical fee
+        sr = sp.rename_axis("code").reset_index().to_dict("records")
+        fr = ft.rename_axis("code").reset_index().to_dict("records")
+        stable, guarded, etfs = persistent_income(sr), covered_income(sr), fund_income(fr)
+        etf_eligible = [r["code"] for r in fr if r["yield_ttm"] > 0]
+        actual_holdings = holdings_at({c: reports[c] for c in etfs if c in reports}, day)
+        targets = {"DIV01": stable, "DIV02": guarded, "DIV03": stock_slots(sr), "DIV04": etfs,
+                   "DIV05": mixed_income(stable, etfs, actual_holdings, sectors),
+                   "ttm": stock_slots(sr), "sector_ttm": stock_slots(sr, sector_slots=4),
+                   "same_sector": same_sector_control(sr, guarded), "stable_ex_bank": persistent_income(sr, exclude_bank=True),
+                   "etf_equal": {c: 1 / len(etf_eligible) for c in etf_eligible},
+                   "fixed_mix": mixed_income(stable, etfs, {}, sectors, cap=False),
+                   "base": {"510880.SH": 1.}}
+        for name, weights in targets.items():
+            if not weights:
+                # A dated zero target liquidates holdings after an empty selection.
+                weights = {"510880.SH": 0.}
+            for priority, (code, weight) in enumerate(weights.items()):
+                all_targets.append((day, name, code, weight, priority))
+        sp["formation_date"] = day
+        ft["formation_date"] = day
+        features.extend([sp.reset_index(), ft.reset_index()])
+        cover.append((day, len(sp), int(sp.yield_ttm.gt(0).sum()), len(guarded), len(ft),
+                      len(etf_eligible), len(stable), len(actual_holdings)))
+    targets = pd.DataFrame(all_targets, columns=["formation_date", "role", "ts_code", "target_weight", "priority"])
+    coverage = pd.DataFrame(cover, columns=["day","stock_prices","stock_paid_ttm","covered_slots",
+        "fund_prices","fund_paid_ttm","stable_slots","selected_funds_with_report"])
+    return targets, pd.concat(features, ignore_index=True), coverage

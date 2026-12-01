@@ -1,0 +1,270 @@
+from decimal import Decimal
+from importlib.resources import files
+import json
+import re
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from quant_research.core.audit import audit_cash_account
+from quant_research.core.experiment import EvidenceError
+from quant_research.markets.book import CashMarket
+from quant_research.markets.cash_account import replay, tax_rate
+from quant_research.markets.dividend_income import DividendTaxBook
+from quant_research.markets.trading_units import BOARD
+
+
+STOCK = "600000.SH"
+ETF = "510880.SH"
+OTHER_ETF = "510300.SH"
+PRINCIPAL = 1_000_000.
+
+
+def market(dates, prices, *, stocks=(STOCK,), actions=(), issues=()):
+    days = pd.DatetimeIndex(dates)
+    codes = list(prices)
+    close = np.column_stack([np.broadcast_to(prices[code], (len(days),)) for code in codes])
+    arrays = dict(open=close.copy(), close=close, pre_close=close.copy(), volume=np.full_like(close, 1e8),
+                  adv20=np.full_like(close, 1e9), up_limit=close*1.1, down_limit=close*.9)
+    return CashMarket(days, codes, set(stocks), arrays, list(actions), list(issues), set(), {}, {})
+
+
+def event(code, record, ex, pay, cash, event_id="D", **extra):
+    return dict(event_id=event_id, ts_code=code, record_date=pd.Timestamp(record), ex_date=pd.Timestamp(ex),
+                pay_date=pd.Timestamp(pay), pay_session=pd.Timestamp(pay), cash_per_share=cash,
+                share_ratio=0., taxable_bonus_per_share=0., share_available_date=None,
+                source_ref="golden:issuer", **extra)
+
+
+class Orders:
+    def __init__(self, schedule):
+        self.schedule = {pd.Timestamp(day): requests for day, requests in schedule.items()}
+
+    def requests(self, formation, day, quantities):
+        return self.schedule.get(day, {})
+
+    def on_fill(self, code, day, fill, quantity):
+        pass
+
+
+def buy(weight):
+    return {"target_weight": weight, "reason": "golden_purchase"}
+
+
+def sell(quantity):
+    return {"sale_quantity": quantity, "reason": "golden_sale"}
+
+
+def run(m, orders, *, initial_cash=PRINCIPAL, audit=True, **kwargs):
+    result = replay(m, orders, initial_cash=initial_cash, start=m.calendar[0], end=m.calendar[-1],
+                    execution_units=BOARD, dividend_income=True, **kwargs)
+    if audit:
+        assert audit_cash_account(result, initial_cash=initial_cash, execution_units=BOARD)["status"] == "passed"
+    return result
+
+
+def test_stock_golden_cash_receivable_and_short_holding_tax():
+    days = pd.bdate_range("2024-01-02", periods=8)
+    m = market(days, {STOCK: [10., 10., 10., 9., 9., 9., 9., 9.]},
+               actions=[event(STOCK, days[2], days[3], days[5], 1.)])
+    orders = Orders({days[1]: {STOCK: buy(.0105)}, days[6]: {STOCK: sell(1000)}})
+    r = run(m, orders)
+    d = r["daily_equity"].set_index("trade_date")
+    assert r["orders"].fill_quantity.tolist() == [1000, -1000]
+    assert r["corporate_actions"].cash.tolist() == [1000., 1000.]
+    assert d.receivable_cny.tolist() == [0., 0., 0., 1000., 1000., 0., 0., 0.]
+    assert d.loc[days[3], "nav_cny"] == d.loc[days[2], "nav_cny"]
+    assert d.loc[days[5], "cash_cny"] - d.loc[days[4], "cash_cny"] == 1000.
+    assert d.loc[days[6], "dividend_tax_payable_cny"] == 200.
+    assert d.loc[days[7], "dividend_tax_paid_cny"] == 200.
+    assert d.loc[days[7], "dividend_tax_payable_cny"] == 0.
+    assert d.loc[days[6], "nav_cny"] == pytest.approx(d.loc[days[7], "nav_cny"])
+    row = r["tax_ledger"].iloc[0]
+    assert (row.trade_date, row.deduction_due_date, row.collection_date) == (days[6], days[7], days[7])
+    assert 1000. - row.tax_cny == 800.
+    forged = {**r, "tax_ledger": r["tax_ledger"].assign(collection_date=days[6])}
+    with pytest.raises(EvidenceError, match="before its deduction"):
+        audit_cash_account(forged, initial_cash=PRINCIPAL, execution_units=BOARD)
+
+
+def test_record_ex_payment_are_independent_across_year_end_and_sale():
+    days = pd.DatetimeIndex(["2024-12-23", "2024-12-24", "2024-12-26", "2024-12-27",
+                             "2024-12-31", "2025-01-02", "2025-01-03", "2025-01-06"])
+    m = market(days, {STOCK: [10., 10., 10., 10., 9., 9., 9., 9.]},
+               actions=[event(STOCK, days[2], days[4], days[6], 1.)])
+    continuous = run(m, Orders({days[1]: {STOCK: buy(.0105)}, days[3]: {STOCK: sell(1000)}}))
+    equity = continuous["daily_equity"].set_index("trade_date")
+    assert equity.receivable_cny.tolist() == [0., 0., 0., 0., 1000., 1000., 0., 0.]
+    assert equity.loc[days[4], "positions"] == 0
+    assert continuous["tax_ledger"].iloc[0].tax_cny == 200.
+    assert continuous["tax_ledger"].iloc[0].trade_date == days[3]
+    assert continuous["tax_ledger"].iloc[0].collection_date == days[4]
+    assert equity.loc[days[4], "nav_cny"] - equity.loc[days[3], "nav_cny"] == 1000.
+    independent = replay(m, Orders({}), start=days[5], end=days[-1], initial_cash=PRINCIPAL,
+                         dividend_income=True, execution_units=BOARD)
+    assert independent["corporate_actions"].empty
+    assert independent["daily_equity"].cash_cny.tolist() == [PRINCIPAL]*3
+
+
+def test_two_stock_lots_fifo_partial_sale_and_potential_tax():
+    days = pd.DatetimeIndex(["2023-01-02", "2023-01-03", "2024-02-01", "2024-04-01",
+                             "2024-04-02", "2024-04-03", "2024-04-05", "2024-04-08",
+                             "2025-02-03"])
+    m = market(days, {STOCK: [10., 10., 10., 10., 9., 9., 9., 9., 9.]},
+               actions=[event(STOCK, days[3], days[4], days[5], 1.)])
+    r = run(m, Orders({days[1]: {STOCK: buy(.0055)}, days[2]: {STOCK: buy(.0105)}, days[6]: {STOCK: sell(600)}}))
+    assert r["orders"].fill_quantity.tolist() == [500, 500, -600]
+    tax = r["tax_ledger"]
+    assert list(zip(tax.acquired, tax.quantity, tax.rate, tax.tax_cny)) == [
+        (days[1], 500, 0., 0.), (days[2], 100, .1, 10.)]
+    equity = r["daily_equity"].set_index("trade_date")
+    assert equity.loc[days[6], "dividend_tax_payable_cny"] == 10.
+    assert equity.loc[days[6], "potential_dividend_tax_cny"] == 40.
+    assert equity.loc[days[6], "net_liquidation_nav_cny"] == equity.loc[days[6], "nav_cny"] - 40.
+    assert equity.loc[days[-1], "potential_dividend_tax_cny"] == 0.
+
+
+@pytest.mark.parametrize(("acquired", "transferred", "rate"), [
+    ("2024-01-31", "2024-02-29", .2), ("2024-01-31", "2024-03-01", .1),
+    ("2024-01-31", "2025-01-31", .1), ("2024-01-31", "2025-02-01", 0.),
+    ("2024-02-29", "2025-02-28", .1), ("2024-02-29", "2025-03-01", 0.),
+])
+def test_fifo_tax_natural_month_year_and_leap_day(acquired, transferred, rate):
+    assert tax_rate(acquired, transferred) == rate
+
+
+def test_fifo_stock_settlement_uses_day_net_and_multiple_dividends():
+    book = DividendTaxBook(tax_rate)
+    d = pd.bdate_range("2025-03-03", periods=6)
+    assert book.settle(d[0], d[1], [(STOCK, 500)]) == {}
+    book.record(event(STOCK, d[0], d[1], d[2], .4, "first"))
+    assert book.settle(d[1], d[2], [(STOCK, -500), (STOCK, 500)]) == {}
+    assert book.rows == []
+    book.record(event(STOCK, d[1], d[2], d[3], .6, "second"))
+    book.settle(d[2], d[3], [(STOCK, -500), (STOCK, 600)])
+    assert book.potential(d[2]) == 100.
+    assert book.settle(d[3], d[4], [(STOCK, -600), (STOCK, 100)]) == {STOCK: 100.}
+    assert [(row["event_id"], row["acquired"], row["quantity"], row["tax_cny"]) for row in book.rows] == [
+        ("first", d[0], 500, 40.), ("second", d[0], 500, 60.)]
+    assert book.collect(d[3], 1000.) == 0.
+    assert book.collect(d[4], 30.) == 0.
+    assert book.payable == 100.
+    assert book.collect(d[5], 1000.) == 100.
+    assert [row["collection_date"] for row in book.rows] == [d[5]]*2
+    assert book.potential(d[5]) == 0.
+
+
+def etf_registry():
+    return json.loads(files("quant_research").joinpath("data/dividend_income_etf_actions.json").read_text("utf-8"))
+
+
+def test_etf_registry_separates_payout_dates_split_clocks_and_cutoff():
+    registry = etf_registry()
+    cash = registry["cash_actions"]
+    assert len({row["event_id"] for row in cash}) == len(cash)
+    assert sorted(row["pay_date"][:4] for row in cash if row["ts_code"] == ETF) == [
+        str(year) for year in range(2016, 2027)]
+    for row in cash:
+        assert row["announcement_date"] <= row["record_date"] < row["ex_date"] <= row["pay_date"] <= registry["observation_cutoff"]
+        assert Decimal(row["cash_per_record_share"]) * 10 == Decimal(row["announced_cash_per_10_shares"])
+        assert re.fullmatch("[0-9a-f]{64}", row["source_sha256"])
+        assert row["source_ref"].startswith("https://") and row["source_bytes"] > 0
+    pending = {row["ts_code"]: row for row in registry["announced_after_cutoff_effect"]}
+    assert pending["510050.SH"]["record_date"] == "2026-12-01"
+    assert pending["512700.SH"]["record_date"] == "2026-11-30"
+    assert all(row["ex_date"] > registry["observation_cutoff"] for row in pending.values())
+    dividend_after_split = next(row for row in registry["unresolved_cash_actions"]
+                                if row["ts_code"] == "159922.SZ" and row["record_date"] == "2024-11-29")
+    assert dividend_after_split["pay_date"] is None and dividend_after_split["fund_transfer_date"] == "2024-12-03"
+    assert dividend_after_split["record_share_unit"] == "post_split"
+    split = next(row for row in registry["share_actions"]
+                 if row["ts_code"] == "159922.SZ" and row["record_date"] == "2024-11-29")
+    assert Decimal(split["post_split_shares_per_old_share"]) == Decimal("2.5")
+    assert split["effective_date"] == dividend_after_split["ex_date"]
+    corrections = {(row["ts_code"], row["provider_ex_date"]): row["official_ex_date"]
+                   for row in registry["provider_ex_date_corrections"]}
+    assert corrections == {("159919.SZ", "20210910"): "2021-09-13",
+                           ("512700.SH", "20200324"): "2020-03-25"}
+
+
+def test_510880_cash_uses_investor_date_and_cannot_fund_opening_trade_that_day():
+    days = pd.bdate_range("2026-01-19", "2026-01-27")
+    notice = next(row for row in etf_registry()["cash_actions"]
+                  if row["event_id"] == "510880.SH_20260121_cash")
+    action = event(ETF, notice["record_date"], notice["ex_date"], notice["pay_date"],
+                   Decimal(notice["cash_per_record_share"]), notice["event_id"])
+    m = market(days, {ETF: [3.18, 3.18, 3.037, 3.037, 3.037, 3.037, 3.037], OTHER_ETF: 31.1}, stocks=(),
+               actions=[dict(action, source_ref=notice["source_ref"])])
+    r = run(m, Orders({"2026-01-20": {ETF: buy(1.)}, "2026-01-22": {ETF: sell(1000)},
+                       "2026-01-26": {OTHER_ETF: buy(1.)}, "2026-01-27": {OTHER_ETF: buy(1.)}}),
+            initial_cash=3190.)
+    assert r["orders"].fill_quantity.tolist() == [1000, -1000, 0, 100]
+    assert r["tax_ledger"].empty
+    assert r["corporate_actions"].cash.tolist() == [143., 143.]
+    assert r["corporate_actions"].entitled_quantity.tolist() == [1000, 1000]
+    assert r["corporate_actions"].security_type.tolist() == ["etf", "etf"]
+    cash = r["accounting"].set_index("trade_date")
+    assert cash.settlement_cashflow.tolist() == [0., 0., 0., 0., 0., 143., 0.]
+    assert cash.receivables.tolist() == [0., 0., 143., 143., 143., 0., 0.]
+
+
+def test_account_observation_is_immutable_and_delay_two_uses_formation_holdings():
+    days = pd.bdate_range("2024-01-02", periods=7)
+    m = market(days, {STOCK: [10., 10., 10., 10., 10., 9., 9.], ETF: 3.},
+               actions=[event(STOCK, days[4], days[5], days[6], 1.)])
+
+    class Observe(Orders):
+        seen = {}
+
+        def requests_with_account(self, formation, day, observation):
+            assert observation.as_of == formation
+            self.seen[day] = observation
+            return self.schedule.get(day, {})
+
+    p = Observe({days[2]: {STOCK: buy(.0105), ETF: buy(.008)}})
+    r = run(m, p, delay=2)
+    assert not p.seen[days[3]].held
+    before_record = p.seen[days[5]]
+    assert before_record.as_of == days[3]
+    assert before_record.close == {STOCK: 10., ETF: 3.}
+    assert before_record.lots[STOCK][0].acquired == days[2]
+    assert before_record.lots[STOCK][0].available == days[3]
+    assert before_record.lots[STOCK][0].taxable_per_share == 0.
+    assert before_record.nav_cny == r["daily_equity"].set_index("trade_date").loc[days[3], "nav_cny"]
+    assert p.seen[days[6]].lots[STOCK][0].taxable_per_share == 1.
+    assert p.seen[days[6]].receivable_cny == 0.
+    with pytest.raises(TypeError):
+        before_record.held[STOCK] = 0
+
+
+def test_unresolved_held_right_blocks_audit_even_after_sale():
+    days = pd.bdate_range("2024-01-02", periods=7)
+    unknown = event(STOCK, days[2], days[4], days[5], None)
+    m = market(days, {STOCK: 10., ETF: 3.}, actions=[unknown],
+               issues=[dict(ts_code=ETF, record_date=days[2], error="unresolved unheld ETF share conversion")])
+    r = run(m, Orders({days[1]: {STOCK: buy(.0105)}, days[3]: {STOCK: sell(1000)}}), audit=False)
+    assert r["corporate_action_issues"].set_index("ts_code").affects_positions.to_dict() == {ETF: False, STOCK: True}
+    assert r["positions"].position_after.max() == 1000
+    assert r["corporate_actions"].empty
+    with pytest.raises(EvidenceError, match="held corporate action unresolved"):
+        audit_cash_account(r, initial_cash=PRINCIPAL, execution_units=BOARD)
+
+
+@pytest.mark.parametrize("multiple", [1., 2.])
+def test_mixed_cost_uses_adverse_fill_prices_and_fixed_statutory_rates(multiple):
+    days = pd.bdate_range("2023-08-24", "2023-08-30")
+    m = market(days, {STOCK: 10., ETF: 3.})
+    r = run(m, Orders({days[1]: {STOCK: buy(.0105), ETF: buy(.0033)},
+                       days[2]: {STOCK: sell(1000), ETF: sell(1000)}}),
+            cost_multiple=multiple)
+    slips = .0005 * multiple
+    for row in r["orders"].itertuples():
+        sale = row.fill_quantity < 0
+        stock = row.ts_code == STOCK
+        assert row.execution_price == pytest.approx(row.raw_open_price * (1-slips if sale else 1+slips))
+        notional = abs(row.fill_quantity) * row.execution_price
+        assert row.slippage_cny == pytest.approx(abs(row.fill_quantity) * row.raw_open_price * slips)
+        commission = max(5., notional*.001*multiple)
+        statutory = notional*(.00001 + (.0005 if sale else 0.)) if stock else 0.
+        assert row.fee_cny == pytest.approx(commission+statutory)

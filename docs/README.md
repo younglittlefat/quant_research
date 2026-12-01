@@ -4,7 +4,7 @@
 
 ## 研究与工程入口
 
-新研究线的待评审方案见 [A 股现金分红策略研究线需求](research-framework/a-share-dividend-income-lane.md)，包括个人持股补税、场内 ETF 派息、收入归因及八周期验收。
+新研究线的首轮合同见 [A 股现金分红策略研究线需求](research-framework/a-share-dividend-income-lane.md)。五项研究以 100 万元独立起账，核对个人补税、场内 ETF 到账和八周期收益风险。[首轮冻结规则](../reports/dividend-income-20261201/freeze.md)
 
 | 需要做的事 | 入口 |
 | --- | --- |

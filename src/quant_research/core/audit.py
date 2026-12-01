@@ -20,9 +20,12 @@ def audit_cash_account(result: dict, *, initial_cash: float, execution_units='ro
     if daily.trade_date.duplicated().any() or not daily.trade_date.is_monotonic_increasing:
         raise EvidenceError("accounting", "invalid account calendar")
     residuals = []
-    residuals.append(_equal(accounting.cash_before-accounting.signed_fill_notional-accounting.cost+accounting.settlement_cashflow+accounting.external_cashflow,
+    tax_payable = accounting.get("dividend_tax_payable_cny", 0.)
+    tax_payable_change = accounting.get("dividend_tax_payable_change_cny", 0.)
+    residuals.append(_equal(accounting.cash_before-accounting.signed_fill_notional-accounting.cost
+                            +accounting.settlement_cashflow+accounting.external_cashflow+tax_payable_change,
                             accounting.cash_after, layer="cash", reason="cash movement does not reconcile"))
-    residuals.append(_equal(accounting.cash_after+accounting.market_value+accounting.receivables,
+    residuals.append(_equal(accounting.cash_after+accounting.market_value+accounting.receivables-tax_payable,
                             daily.nav_cny, layer="valuation", reason="NAV differs from assets"))
     previous = np.r_[initial_cash, daily.nav_cny.to_numpy()[:-1]]
     residuals.append(_equal((daily.nav_cny+daily.withdrawal_cny)/previous-1, daily.daily_return,
@@ -50,6 +53,26 @@ def audit_cash_account(result: dict, *, initial_cash: float, execution_units='ro
         residuals.append(_equal(notional, accounting.signed_fill_notional, layer="execution", reason="fills differ from cash ledger"))
         costs = (orders.fee_cny+orders.dividend_tax_cny).groupby(orders.trade_date).sum().reindex(daily.trade_date, fill_value=0)
         residuals.append(_equal(costs, accounting.cost, layer="execution", reason="fees differ from account"))
+    if "corporate_action_issues" in result:
+        issues = result["corporate_action_issues"]
+        affected = issues.loc[issues.affects_positions]
+        if len(affected):
+            raise EvidenceError("corporate_action", "held corporate action unresolved",
+                                count=len(affected), events=affected.head(10).to_dict("records"))
+        tax = result["tax_ledger"]
+        paid = tax.loc[tax.collection_date.notna()]
+        if len(paid) and (pd.to_datetime(paid.collection_date) < pd.to_datetime(paid.deduction_due_date)).any():
+            raise EvidenceError("cash", "dividend tax collected before its deduction date")
+        assessments = tax.groupby("trade_date").tax_cny.sum().reindex(daily.trade_date, fill_value=0)
+        collections = paid.groupby("collection_date").tax_cny.sum().reindex(daily.trade_date, fill_value=0)
+        residuals.append(_equal(collections, daily.dividend_tax_paid_cny,
+                                layer="cash", reason="dividend tax payments differ from the tax ledger"))
+        residuals.append(_equal(assessments.to_numpy()-collections.to_numpy(), tax_payable_change,
+                                layer="cash", reason="dividend tax payable movements differ from the tax ledger"))
+        residuals.append(_equal(tax_payable, np.cumsum(tax_payable_change),
+                                layer="cash", reason="dividend tax payable balance differs from its movements"))
+        residuals.append(_equal(daily.net_liquidation_nav_cny, daily.nav_cny-daily.potential_dividend_tax_cny,
+                                layer="valuation", reason="net liquidation NAV differs from NAV less potential tax"))
     if daily.cash_cny.lt(-1e-6).any() or daily.nav_cny.le(0).any():
         raise EvidenceError("accounting", "invalid funded account")
     return {"status": "passed", "checks": len(residuals), "max_residual_cny": max(residuals),

@@ -157,9 +157,11 @@ class StockResearch:
 
 
 from .fsta import FSTAResearch
+from .dividend_income import DividendIncomeResearch
 
 
 REGISTRY={
+    'a_share_dividend_income':DividendIncomeResearch,
     'adaptive_etf_rotation':ETFResearch,
     'trend_following':ETFResearch,
     'bank_fire_cashflow':StockResearch,

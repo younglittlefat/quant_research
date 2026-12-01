@@ -171,6 +171,9 @@ def main():
         from .adapters.research_efficiency import summarize, export
         from .adapters.admission import assess_feasibility
         import re
+        if args.lane != 'all' and getattr(REGISTRY[args.lane], 'engineering_entry', None):
+            p.error('This lane is awaiting independent service admission. To replay its historical engineering '
+                    'accounts use '+REGISTRY[args.lane].engineering_entry)
         task_id = args.task_id or uuid.uuid4().hex
         if not re.fullmatch(r'[A-Za-z0-9_-]+', task_id):
             p.error('task-id must contain only letters, digits, underscore or hyphen')
@@ -187,7 +190,9 @@ def main():
                             if assess_feasibility(value)['decision'] != 'proceed_historical':
                                 raise ValueError('Complete inputs required before market preparation')
                 context=Context(args.snapshots,initial_cash=args.initial_cash)
-                lanes=list(REGISTRY) if args.lane=='all' else [args.lane]
+                lanes=([name for name, adapter_type in REGISTRY.items()
+                        if not getattr(adapter_type, 'engineering_entry', None)]
+                       if args.lane=='all' else [args.lane])
                 for lane in lanes:
                     from .continuity.central_ledger import MySQLResearchLedger
                     from .continuity.session import load_session, prepare_session, session_scope
