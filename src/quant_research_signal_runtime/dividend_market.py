@@ -10,7 +10,6 @@ import pandas as pd
 
 from quant_research.adapters.central import CentralStore
 from quant_research.markets.book import CashMarket
-from quant_research_observatory.refresh_evidence import _provider_query
 from .dividend_sources import fetch, persist, sql_frame
 
 
@@ -140,6 +139,7 @@ def load_market(root, codes, stock_codes, events, issues):
 
 
 if __name__ == "__main__":
+    from quant_research_observatory.refresh_evidence import _provider_query
     p = argparse.ArgumentParser()
     p.add_argument("root", type=Path)
     p.add_argument("--token-file", required=True)

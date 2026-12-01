@@ -9,7 +9,6 @@ import time
 import pandas as pd
 
 from quant_research.adapters.central import CentralStore
-from quant_research_observatory.refresh_evidence import _provider_query
 
 
 STOCK_FIELDS = ("ts_code,end_date,ann_date,div_proc,cash_div_tax,stk_div,stk_bo_rate,"
@@ -188,6 +187,7 @@ def main():
         raise ValueError("snapshot already bound to a different cutoff")
     if not identity.exists():
         identity.write_text(args.cutoff + "\n", encoding="ascii")
+    from quant_research_observatory.refresh_evidence import _provider_query
     query = _provider_query(args.token_file)
     with CentralStore().connection() as con:
         dates = capture_static(root, args.cutoff, query, con)
