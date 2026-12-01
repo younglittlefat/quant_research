@@ -77,3 +77,5 @@ Sol 通过研究客户端提交了五笔试验。首笔提交至最后一笔成�
 Sol 使用普通研究凭据以新研究 ID 重跑 DCS01。从提交到签发用时 112.23 秒。独立核验确认，新旧两次运行的签名、公钥和构建身份各自独立，96 本账户的全部指标、960 条证据引用及完整账表归档摘要一致。共享安装原有的 73 份合同逐份保留了原输入和账户配置，抽取的旧趋势签名仍可验证 15 本账户。含本次验收计划的共享版本快照 SHA-256 为 `40f87f5123960be4dbc42918273292bb875da0eadfa971c183f79ef20e4eabba`。[共享服务实测回执](<//FNOS/backtesting_archive/quant_research/research/dividend-income-core-satellite-20261201/client/shared-acceptance/acceptance-index.json>)
 
 本轮专用服务已撤下，两项 Windows 计划任务、18781 监听、安装指针、研究凭据和签名私钥均已清理。停服后再次从留存的发行包公钥、签名回执及中央归档复核五个试验。5 份临时账户目录共 4,335 个文件、55,889,359 字节，逐文件与签名清单校验一致后清理。
+
+首轮账户切换至共享服务后，第二轮交叉核账改从首轮签名归档读取被动账户；五个试验的 480 本账户再核结果与原核验文件相同，32 个共同 Base 的逐日净值、现金、应收等六项金额最大差仍为 0 元。[当前核验入口](<//FNOS/backtesting_archive/quant_research/research/dividend-income-core-satellite-20261201/independent-review/audit-current.py>) · [首轮签名回执](../dividend-income-20261201/README.md#复核方法)

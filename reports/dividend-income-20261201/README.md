@@ -16,26 +16,16 @@
 
 ## 复核方法
 
-研究目录为 `\\FNOS\backtesting_archive\quant_research\research\dividend-income-20261201`。在主库将 `PYTHONPATH` 设为本次源码的 `src`，使用项目 Python 环境。`$round` 指向该研究目录，`$tokenFile` 为既有市场数据凭据文件。对已有冻结包可直接执行后两条命令，账户按各自身份及校验和恢复。
+本轮的当前结果来自共享独立回测服务 `reserves` 的工程环境。服务按首轮冻结的原始资料重新生成 84 个月末、16,824 条持仓目标，随后从各自的初始现金回放。普通研究客户端可直接复核以下签名，包括 384 格账户的完整清单、归档账表及受限原因。
 
 ```powershell
-python -m quant_research_signal_runtime.dividend_sources "$round/input" --cutoff 20261130 --token-file $tokenFile --stage static
-python -m quant_research_signal_runtime.dividend_sources "$round/input" --cutoff 20261130 --token-file $tokenFile --stage events
-python -m quant_research_signal_runtime.dividend_sources "$round/input" --cutoff 20261130 --token-file $tokenFile --stage formations
-python -m quant_research_signal_runtime.dividend_sources "$round/input" --cutoff 20261130 --token-file $tokenFile --stage verified-formations
-python -m quant_research_signal_runtime.dividend_market "$round/input" --token-file $tokenFile
-python -m quant_research_signal_runtime.dividend_research references $round --token-file $tokenFile
-python -m quant_research_signal_runtime.dividend_research prepare $round --token-file $tokenFile
-python -m quant_research_signal_runtime.dividend_research run $round
-python -m quant_research_signal_runtime.dividend_report $round $release reports/dividend-income-20261201
-python -m quant_research_signal_runtime.dividend_etf_valuation $round $release --token-file $tokenFile
+$env:QR_BACKTEST_INSTANCE = 'reserves'
+& ./ops/backtest_service/client.ps1 verify cb013d361fc3448f84f831784a71aaf9 'dividend-income-20261201:first-round' d802d35f4e213b91873d1f5af8d95f6a817c899b81f9ee1eeb43c572f281a424
 ```
 
-`$release` 为 `4ac0f80a927a2963f9df12b239c35a9862cee28636f829df40234979afc73c7b`。`prepared/manifest.json` 绑定行情、来源、月末特征、目标、公司行动与缺口。每个研究账户保留实际订单、持仓、现金、应收、补税及日净值。正式服务的范围通过 `ops/backtest_service/client.ps1 plans --lane a_share_dividend_income` 查询。本轮准入申请为 `protocol/service-admission-request-4ac0f80a927a.json`，源码和冻结输入包位于同一目录，手工核对与账户归档位于 `final-audit/`。正式采纳须取得相应服务的准入和签名。
+中央 MySQL 的 `research_session` 登记在 `a_share_dividend_income/dividend-income-20261201`。当前交付 `original-mixed-dividend-independent-replay` 的 `result_ref` 指向 NAS 上的签名交付索引。索引关联服务回执、逐账户报告、对账结果和 ETF 折溢价核验。历史报告命令输入原发行摘要时也读取这份当前交付。[签名交付索引](<//FNOS/backtesting_archive/quant_research/research/dividend-income-20261201/service-results/cb013d361fc3448f84f831784a71aaf9/delivery.json>) · [逐表比较](<//FNOS/backtesting_archive/quant_research/research/dividend-income-20261201/service-results/cb013d361fc3448f84f831784a71aaf9/parity.json>)
 
-首次运行发现退市检查把多年前已清仓的股票判为仍有待处理权益。修正为核验退市时实持股数后，用相同输入重放。首版已写出的 67 个账户与修正版逐一对账，469 份金融账表摘要完全一致，4 份退市检查记录得到纠正。两个版本及逐项证据均保留在原研究目录。
-
-第二版已写出 246 个账户时，逐笔审阅发现普通成本连续 Base 存在 15 笔卖出；原因是调仓器用开盘价把持仓调回百分比预算。此后仅在既定形成日以可用现金买入 510880。其他身份按冻结信号中的优先顺序下单，资金不足时保留真实成交差异。第三版的 384 个账户得到 372 个可核账结果，另外 12 格均为派现 ETF 等权对照。末版采用原冻结公告的基金合并比例和进位规则，同本金重新计算。四个发行沿用相同形成数据、候选公式、窗口及入选阈值。
+首轮开发中依次修过清仓后的退市检查、被动账户只买规则及基金份额合并。本次以这三项修正生效后的末版作原始对照。冻结合同、行情及公告仍位于本次研究的 `protocol/`、`input/` 与 `prepared/`。[冻结策略与交易口径](freeze.md)
 
 ## ETF 等权对照的公司事件
 
@@ -45,8 +35,8 @@ python -m quant_research_signal_runtime.dividend_etf_valuation $round $release -
 
 ## 核账与计时
 
-最终共 384 格，来自 5 个候选、7 个对照、8 个周期和 4 种情景。其中 376 格通过，8 格受上述清算事件限制。额外以日净值和现金流水独立重算了五个候选及两个主要对照共 56 个普通成本格；被动 Base 的 32 个账户逐个检查买入记录，卖出数量均为零。与份额合并修正前的结果逐一核对，其他 11 个身份的 352 个账户、2,464 份金融账表摘要和全部收益摘要一致。108 项针对现金、信号、报告以及既有股票/ETF 路径的自动化测试通过。
+五个候选和七个对照各覆盖八个周期及四种情景。服务对账通过 376 格，其余 8 格的清算缺口与旧版逐格一致。全部成功账户的八类账表及账户摘要已与原版核对，3,008 份账表逐字节相同。报告另核对了全部候选对各对照的差值、分红及行业归因、市场基准、ETF 折溢价和被动账户只买记录。两个版本的经济结论一致。
 
-最终版串行运行耗时 17 分 09 秒，账户回放、核账及写出累计 16 分 28 秒。第三版串行运行耗时 17 分 01 秒；前两次提前停止的运行分别测得 67 格共 2 分 13 秒、246 格共 10 分 39 秒的账户处理时间。四次累计账户处理时间为 45 分 40 秒。原始资料采集和人工逐公告核验缺少独立秒表记录。各次沿用同一冻结源包和形成日目标，最终 384 格均从各自初始现金重放。
+从服务接受提交到签发共 2426.13 秒，其中重建信号并回放账户 2192.22 秒，独立核账 145.47 秒，归档及签发 85.00 秒，排队及状态切换余量 3.44 秒。旧版末轮串行回放和写出约 17 分 09 秒。新版计时包括独立核验及签发，不能据此直接推算同口径的提速比例。
 
-中央 MySQL 任务 `dividend-income-20261201` 已读回工程结果归档及独立服务准入待办。账户包中的 3,394 个文件逐件回读校验，账户包 SHA-256 为 `2ae11e18cc78a772e43eaa64144a4362edb3f8d8ebb41bf648806e01a8e6ab2d`。汇总回执 SHA-256 为 `ff02544bce37210c0947d5a6ba4f5e1505cb40e9a91942f8b8532e9020dbf206`。
+NAS 研究目录中的四版旧账户、旧压缩包及旧版汇总已下架。中央归档的九个首轮专属旧结果对象也已移出在线目录。MySQL 保留历史修订及摘要，需要核对旧字节时可按 D 盘的恢复索引操作。NAS 的 `final-audit/results.json` 和 `final-audit/results.md` 内容与新交付索引所列摘要一致。签名账表清单摘要为 `5556b4bc315ecd4d9519964b6c77b5a5bc2c6edcc3216b6ef4292cf80dc663c1`。[下架范围及读回记录](<//FNOS/backtesting_archive/quant_research/research/dividend-income-20261201/service-results/cb013d361fc3448f84f831784a71aaf9/retirement.json>)
