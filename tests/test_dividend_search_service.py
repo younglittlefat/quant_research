@@ -68,9 +68,10 @@ def test_account_ledger_reads_preserve_order_errors_and_decode_on_the_caller(tmp
     ("round-g", "DividendCompetitionFormations"), ("round-h", "DividendCalendarIncomeFormations"),
     ("round-i", "DividendSectorLeadershipFormations"),
     ("round-j", "DividendIntramonthFormations"),
+    ("round-k", "DividendCapitalQualityFormations"),
 ])
 def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(batch, observer_name, monkeypatch):
-    challenger = batch in ("round-f", "round-g", "round-h", "round-i", "round-j")
+    challenger = batch in ("round-f", "round-g", "round-h", "round-i", "round-j", "round-k")
     report = "dividend-active-challenger-20261201" if challenger else "dividend-advantage-search-20261201"
     docs = Path(__file__).resolve().parents[1] / "reports" / report / batch
     data = {}
