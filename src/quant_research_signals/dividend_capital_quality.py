@@ -77,6 +77,13 @@ def _concentrate(core, codes):
     return _with_base(dict.fromkeys(codes, bank_budget / len(codes)))
 
 
+def book_growth_target(ordinary, seasonal, named):
+    """Return K02's existing named-bank equity growth target, including H04."""
+    ranked = _rank((row for row in named if row["capital"].bank), _book_growth)
+    weights = _concentrate(ordinary, _required_codes(ranked, 3))
+    return _allocate(weights, (BASE,), Fraction(1, 2)) if seasonal != ordinary else weights
+
+
 def _bank_capital_screen(stable, core):
     ranked = _rank(stable, _lowest_capital_ratio)
     upper_half = ranked[:max(3, (len(ranked) + 1) // 2)]
@@ -140,13 +147,13 @@ def capital_quality_weights(day, rows, etf_record_score, previous=None):
         return _allocate(weights, (BASE,), Fraction(1, 2)) if seasonal != ordinary else weights
 
     current_eps = _required_codes(_rank(qualifying_banks, _earnings_yield), 3)
-    book_growth = _required_codes(_rank(qualifying_banks, _book_growth), 3)
+    book_growth = book_growth_target(ordinary, seasonal, named_banks.values())
     buffer = _bank_capital_screen(stable, ordinary)
     cash = _cash_covered(ordinary, stable, named_banks)
     state = _durable_earnings(day, named_banks, previous)
     pairs = (
         (_concentrate(ordinary, current_eps), ordinary),
-        (seasonally(_concentrate(ordinary, book_growth)), seasonal),
+        (book_growth, seasonal),
         tuple(seasonally(weights) for weights in buffer),
         tuple(seasonally(weights) for weights in cash),
         tuple(seasonally(_concentrate(ordinary, codes)) for codes in (state.selected, state.control)),
