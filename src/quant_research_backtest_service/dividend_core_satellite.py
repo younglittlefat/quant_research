@@ -3,6 +3,8 @@
 from decimal import Decimal, ROUND_HALF_UP
 from hashlib import sha256
 from io import BytesIO
+from importlib.resources import files
+import re
 
 import numpy as np
 import pandas as pd
@@ -23,6 +25,9 @@ from .qualification import SCHEMA as QUALIFICATION_SCHEMA
 
 LANE = "a_share_dividend_income"
 RUNNER = "dividend_core_satellite"
+V1 = "qr-dividend-core-satellite-v1"
+V2 = "qr-dividend-core-satellite-v2"
+FIRST_STUDY = "dividend-income-core-satellite-20261201"
 QUOTE_FILES = {code: f"input/quotes_verified/{code}.parquet" for code in CODES}
 WARMUP_FILE = "input/510880-warmup.parquet"
 SOURCE_FILES = {
@@ -46,28 +51,50 @@ def _sha(data):
     return sha256(data).hexdigest()
 
 
-def validate_definition(definition):
-    exact_fields(definition, ("schema", "lane", "study_id", "market_history_start", "core_etf", "alternate_etf",
-                              "core_weight", "cohorts", "scenarios", "source_sha256", "candidates"),
-                 "invalid_dividend_study_definition")
+def _fixed_profile():
     end = "2026-11-30"
     cohorts = {"continuous": ["2020-01-01", end]}
     cohorts.update({f"cash_start_{year}": [f"{year}-01-01", f"{year}-12-31" if year < 2026 else end]
                     for year in range(2020, 2027)})
     scenarios = {"normal": [1_000_000, 1, 1], "high_cost": [1_000_000, 2, 1],
                  "delayed": [1_000_000, 1, 2], "capital_500k": [500_000, 1, 1]}
-    require(definition["schema"] == "qr-dividend-core-satellite-v1" and definition["lane"] == LANE
-            and definition["study_id"] == "dividend-income-core-satellite-20261201"
-            and definition["market_history_start"] == "2019-11-01"
-            and (definition["core_etf"], definition["alternate_etf"]) == CODES
-            and definition["core_weight"] == "0.70" and definition["cohorts"] == cohorts
-            and definition["scenarios"] == scenarios
+    return {"lane": LANE, "market_history_start": "2019-11-01", "core_etf": CORE,
+            "alternate_etf": ALTERNATE, "cohorts": cohorts, "scenarios": scenarios}
+
+
+def validate_definition(definition):
+    """Return the executable study contract for an immutable submitted definition."""
+    profile = _fixed_profile()
+    if isinstance(definition, dict) and definition.get("schema") == V2:
+        exact_fields(definition, ("schema", "study_id", "core_weight", "candidates"),
+                     "invalid_dividend_variant_fields")
+        study, weight, variants = (definition[key] for key in ("study_id", "core_weight", "candidates"))
+        require(isinstance(study, str) and re.fullmatch(r"dividend-income-[a-z0-9]+(?:-[a-z0-9]+)*", study)
+                and len(study) <= 90 and study != FIRST_STUDY, "invalid_dividend_variant_study")
+        require(isinstance(weight, str) and re.fullmatch(r"0\.[0-9]{1,6}", weight) and Decimal(weight) > 0,
+                "invalid_dividend_variant_core_weight")
+        require(type(variants) is dict and 0 < len(variants) <= len(RULES)
+                and all(isinstance(key, str) and re.fullmatch(r"[A-Z][A-Z0-9-]{0,23}", key)
+                        and isinstance(rule, str) and rule in RULES for key, rule in variants.items())
+                and len(set(variants.values())) == len(variants), "invalid_dividend_variant_candidates")
+        sources = parse_json(files(__package__).joinpath("dividend_core_satellite_sources.json").read_bytes())
+        require(set(sources) == SOURCE_FILES and all(digest(value) for value in sources.values()),
+                "invalid_dividend_sources")
+        return {**profile, **definition, "source_sha256": sources,
+                "candidates": {key: [rule, RULES[rule]] for key, rule in variants.items()}}
+
+    exact_fields(definition, ("schema", *profile, "study_id", "core_weight", "source_sha256", "candidates"),
+                 "invalid_dividend_study_definition")
+    require(definition["schema"] == V1 and definition["study_id"] == FIRST_STUDY
+            and definition["core_weight"] == "0.70"
+            and all(definition[key] == expected for key, expected in profile.items())
             and definition["candidates"] == {f"DCS{idx:02d}": [key, control]
                                             for idx, (key, control) in enumerate(RULES.items(), 1)},
             "dividend_study_differs_from_frozen_contract")
     sources = definition["source_sha256"]
     require(set(sources) == SOURCE_FILES and all(digest(value) for value in sources.values()),
             "invalid_dividend_sources")
+    return definition
 
 
 def matrix(definition):
@@ -208,8 +235,7 @@ def _targets(decisions, mechanism, weight):
 
 def _setup(execution, output, archive, trial):
     exact_fields(execution, ("definition_ref", "candidate", "sources"), "invalid_dividend_study_execution")
-    definition = parse_json(_read(archive, execution["definition_ref"]))
-    validate_definition(definition)
+    definition = validate_definition(parse_json(_read(archive, execution["definition_ref"])))
     candidate = execution["candidate"]
     require(candidate in definition["candidates"] and trial == f"{definition['study_id']}:{candidate}",
             "dividend_study_trial_differs")

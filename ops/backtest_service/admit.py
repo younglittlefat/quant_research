@@ -472,8 +472,12 @@ def main():
         raw_definition = args.definition.read_bytes()
         if sha256(raw_definition).hexdigest() != args.definition_sha256:
             raise ValueError("Dividend definition bytes differ")
-        definition = parse_json(raw_definition)
-        validate_definition(definition)
+        definition = validate_definition(parse_json(raw_definition))
+        for path in directory.glob("*.json"):
+            existing = parse_json(path.read_bytes())
+            if (existing["runner"] == RUNNER and existing["task_id"] == definition["study_id"]
+                    and existing["execution"]["definition_ref"]["sha256"] != args.definition_sha256):
+                raise ValueError("The dividend study ID already identifies another frozen definition")
         raw_sources = {name: (args.warmup_file if name == WARMUP_FILE else args.source_root / name).read_bytes()
                        for name in sorted(SOURCE_FILES)}
         load_market(raw_sources, definition)

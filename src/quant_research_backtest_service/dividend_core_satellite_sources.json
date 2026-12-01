@@ -1,0 +1,10 @@
+{
+  "input/510880-warmup.parquet": "b0072db38df1e428aa1a70fa051a3a60328e5b939167e9db52df39f7121136e6",
+  "input/calendar.parquet": "9eaeecce2e77cd67f90d85b765a0190d44363edfe7c23eca80c9a5e1a28825b9",
+  "input/etf_master.parquet": "223d062a1a40d5b06ecd5bc5877c4634389953eebea6ff5bb612536422025e03",
+  "input/quotes_verified/510880.SH.parquet": "7a8dde9b2ef4d07dfc3b50e7e151a29a07210c51ed9db21db33a58ea2b5c7390",
+  "input/quotes_verified/515180.SH.parquet": "e8560069a600c25a26a91ff03ea084cf04eda0304ab252c173463f1e9a0bbed7",
+  "input/suspensions.parquet": "cfb28fb43e33a5296b93d80c48fd0a10a73542e8cf16d9df8797fb28bd8e1e50",
+  "prepared/fund-notices.json": "17e0531b8d56ba98dfb45cbfcb94d8fc6a4e9d8bc6493db58620f4bf0172b973",
+  "prepared/issues.json": "2d5eb277d51d37d7a149ea1ac98eb83a31a1b45b0df8709008473c2e0f18ade2"
+}

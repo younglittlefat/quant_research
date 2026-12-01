@@ -1,3 +1,5 @@
+from hashlib import sha256
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -8,6 +10,49 @@ from quant_research_backtest_service.child import call
 from quant_research_backtest_service.protocol import ServiceError
 from quant_research_signals.dividend_core_satellite import ALTERNATE, CORE, form_signals, total_return_close
 from test_dividend_income_cash_account import event, market, run
+
+
+def _variant():
+    return {"schema": runner.V2, "study_id": "dividend-income-example-75", "core_weight": "0.75",
+            "candidates": {"EXAMPLE01": "relative_total_return_126"}}
+
+
+def test_definition_v2_inherits_v1_frozen_sources_costs_and_accounts():
+    path = Path(__file__).resolve().parents[1] / "reports/dividend-core-satellite-20261201/definition.json"
+    original = path.read_bytes()
+    assert sha256(original).hexdigest() == "0e31ac3415cd132d0e312fb28c2d4f51c173a77622445c34f990a909fdec5d47"
+    v1 = json.loads(original)
+    assert runner.validate_definition(v1) == v1
+    v2 = runner.validate_definition(_variant())
+    assert len(runner.matrix(v2)) == 96
+    for key in ("lane", "core_etf", "alternate_etf", "source_sha256", "cohorts", "scenarios", "market_history_start"):
+        assert v1[key] == v2[key]
+    assert v2["candidates"] == {"EXAMPLE01": ["relative_total_return_126", "static_dual_etf"]}
+    decisions = [{"formation_date": "2024-01-31", "choices": {"relative_total_return_126": ALTERNATE}}]
+    weights = runner._targets(decisions, v2["candidates"]["EXAMPLE01"][0], float(v2["core_weight"]))
+    assert dict(zip(weights.ts_code, weights.target_weight)) == {CORE: .75, ALTERNATE: .25}
+
+
+@pytest.mark.parametrize("patch", [
+    {"study_id": runner.FIRST_STUDY},
+    {"study_id": "dividend-income-../run"},
+    {"study_id": "dividend-income-other:existing"},
+    {"core_weight": "1.00"},
+    {"core_weight": "0.000"},
+    {"core_weight": 0.75},
+    {"candidates": {}},
+    {"candidates": {"../escape": "relative_total_return_126"}},
+    {"candidates": {"OTHER": "external_signal"}},
+    {"candidates": {"OTHER": ["relative_total_return_126", "static_cash"]}},
+    {"candidates": {"C01": "downside_rms_63", "C02": "downside_rms_63"}},
+    {"source_sha256": {"other-market": "0" * 64}},
+    {"scenarios": {"normal": [50, 1, 1]}},
+    {"cohorts": {"continuous": ["2024-01-01", "2024-02-01"]}},
+    {"code": "arbitrary_module"},
+])
+def test_definition_v2_rejects_changes_outside_admitted_variant_fields(patch):
+    with pytest.raises(ServiceError):
+        runner.validate_definition({**_variant(), **patch})
 
 
 def test_signal_wealth_marks_cash_right_at_ex_and_reinvests_on_payment():
