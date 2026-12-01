@@ -35,6 +35,11 @@
 | DSK03 银行扩选先看资本缓冲 | 7.100% | 27.868% | 493,786.19 | 未达 | 4 / 0 | 1.45 | 0.44 / 1.47 |
 | DSK04 非金融企业用经营现金验证盈利买价 | 6.998% | 17.265% | 501,569.27 | 未达 | 4 / 0 | 2.79 | 0.57 / 1.54 |
 | DSK05 估值便宜是否抵得住长期盈利收缩 | 14.475% | 15.173% | 603,037.46 | 未达 | 4 / 0 | 1.31 | 0.47 / 1.51 |
+| DSL01 买入银行相对价格折让 | 11.947% | 15.178% | 380,021.26 | 未达 | 0 / 0 | 1.81 | 0.47 / 1.67 |
+| DSL02 收入缓冲的银行相对交易 | 12.590% | 15.598% | 575,431.90 | 未达 | 4 / 0 | 1.44 | 0.46 / 1.64 |
+| DSL03 只买已经出现相对修复的折价 | 14.049% | 13.910% | 570,703.11 | 未达 | 6 / 0 | 1.95 | 0.54 / 1.59 |
+| DSL04 扩大同业报价覆盖，保留流动性锚 | 受限 | 受限 | 受限 | 待证 | 0 / 13 | 1.74 | 0.46 / 1.69 |
+| DSL05 股票相对债券走弱时调整持股 | 11.997% | 13.863% | 497,031.38 | 未达 | 6 / 0 | 2.36 | 0.53 / 1.65 |
 
 每个角色对应四情景、八个独立账户。账户秒数直接测量实际回放；一个角色若复用另一角色的完整同序目标，关联至实际计算角色。回放之外还有准备、排队、独立核账、证据签发、取回、复算和最终登记。相异策略、账表数量与共享程度会改变总耗时，批间时间差不能直接解释为代码提速率。
 
@@ -46,4 +51,5 @@
 | I | 769eb2514ec746a3a4b7b1ba97baf532 | 352 / 0 | 258.70 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-i/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-i/machine-clock.json>) |
 | J | ac6c582ba665456eb856068cce002621 | 256 / 96 | 208.64 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-j/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-j/machine-clock.json>) |
 | K | e15f7b5ad7a14e39a063755b6c0078e6 | 352 / 0 | 243.80 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-k/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-k/machine-clock.json>) |
+| L | e37b8b95763149c68e5830022c67ca56 | 352 / 0 | 242.99 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-l/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-l/machine-clock.json>) |
 

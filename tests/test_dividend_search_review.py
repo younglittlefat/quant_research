@@ -143,7 +143,7 @@ def test_attribution_resolves_the_frozen_industry_on_the_record_date(tmp_path):
     path = tmp_path / name
     pd.DataFrame([
         (STOCK, "20110101", "20230101", "银行"), (STOCK, "20230101", None, "公用事业"),
-        ("510880.SH", "20110101", None, "基金")],
+        ("600900.SH", "20110101", None, "公用事业"), ("510880.SH", "20110101", None, "基金")],
         columns=["ts_code", "in_date", "out_date", "l1_name"]).to_parquet(path)
     raw = json.dumps({"stocks": [STOCK], "files": {name: sha256(path.read_bytes()).hexdigest()}}).encode()
     (tmp_path / "prepared/manifest.json").write_bytes(raw)
@@ -151,6 +151,13 @@ def test_attribution_resolves_the_frozen_industry_on_the_record_date(tmp_path):
     stocks, sectors, _ = attribution_sources(tmp_path, digest)
     assert stocks == {STOCK}
     assert sectors("2022-12-30") == {STOCK: "银行"} and sectors("2023-01-03") == {STOCK: "公用事业"}
+    lineage = {"new_stock_codes": ["600900.SH"], "packet_sha256": "a" * 64,
+               "industry_sha256": sha256(path.read_bytes()).hexdigest()}
+    expanded, industries, reference = attribution_sources(tmp_path, digest, lineage)
+    assert expanded == {STOCK, "600900.SH"} and industries("2022-12-30")["600900.SH"] == "公用事业"
+    assert reference["packet_sha256"] == "a" * 64 and reference["original_packet_sha256"] == digest
+    with pytest.raises(ValueError, match="industry_differs"):
+        attribution_sources(tmp_path, digest, {**lineage, "industry_sha256": "0" * 64})
     with pytest.raises(ValueError, match="attribution_packet_differs"):
         attribution_sources(tmp_path, "f" * 64)
     path.write_bytes(b"changed")

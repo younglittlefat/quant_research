@@ -37,11 +37,15 @@
 | [J　月内风险开关](round-j/freeze.md) | 全 352 本可评价，五项未达。DSJ02 回撤 12.225%，已浅 2.161 个百分点，离风险线还差 0.839 个百分点；年化降至 12.150%、实收 454,114.50 元。DSJ04 收到 511,748.66 元，但年化 12.781%、回撤 13.619%。五种保护均损失了部分上涨。 | 受理至签发 208.64 秒，至独立报告 315.98 秒；新增月内形成分别为 11、11、9、14、24 次。另花 16.30 秒复核 352 本的实际请求与订单，均符合普通或延迟的执行日。256 本首算、96 本复用。[收入和风险](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-j/review.md>) · [逐订单复核](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-j/intramonth-order-verification.json>) |
 | [K　每股盈利、资本增长及现金覆盖](round-k/freeze.md) | 全 352 本可评价。DSK02（每股权益增长的三家大行，登记月保留 ETF）目标三个方向均改善，13 项过 9 项。税后年化 15.964%，回撤 13.147%，实收 604,351.41 元。年化仍差约 0.815 个百分点、回撤仍要再浅约 1.760 个百分点。另缺波动率及六年四胜，两种压力情景的三项都通过。 | 受理至签发 243.80 秒，受理至独立报告 364.83 秒。实际 352 本首算、0 本账户复用。将每股量正确重述且观察财报版本是本批必要工量；不可判断的值留缺。[原始账户及相对控制比较](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-k/review.md>) · [五条中央交付索引](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-k/signed-historical-deliveries.json>) |
 
+| [L　大行比价与国债相对信号](round-l/freeze.md) | 341 本有效，11 本因配股规则缺失受限。DSL03 相对自己的直接对照，年化高 3.54 个百分点、回撤浅 3.15 个百分点，但对固定六槽只过 6/13。实收 570,703.11 元、年化 14.049%、回撤 13.910%。国债观察信号也达不到替代线。 | 服务受理至签发 242.99 秒，至独立报告 358.98 秒。352 本全部首算，原被动 256 张表逐字节相同。江苏银行、青岛银行各有配股，DSL04 的 21 本完整账户仍可逐年查看。[账户与来源](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-l/review.md>) · [五份交付](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-l/signed-historical-deliveries.json>) |
+
 F 的五份逐策略结果已登记中央，受理到签发后独立报告为 362.81 秒。F/G 的固定六槽、被动 ETF 各 32 账户均已与 D 核对八类明细；被动两批各 256/256 张连原字节也相同。[F 登记索引](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-f/signed-historical-deliveries.json>) · [G 被动核验](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-g/original-control-parity.json>)
 
 H 与 G 均在 F 结果揭晓前登记。[I](round-i/freeze.md)试验各行业在不同价格及派息周期中竞争资金，H 结案后提交。[J](round-j/freeze.md)研究月内风险变化。六槽的四次不同回撤分别达到 13.18%、12.97%、13.86%、14.39%；2024 年有一次从峰至谷不足一个月。J 保留月末目标，只在预先定义的风险状态改变时，增加下一交易日才执行的委托。方案在观察 H 的实收后提出，属于已使用样本上的探索。
 
 K 结案后提交 [L　大行比价与国债相对信号](round-l/freeze.md)。同时，从 R1 全市场截面按各年已公告利润重建七行业龙头，发现 1,176 个入围席位中有 636 个缺旧研究包的逐日行情。已冻结[增补来源规则](leader-source.md)及 [M 的五项研究](round-m/freeze.md)。研究择时保持当月信息边界，后继包只增补这 26 家实际入围股票。预登记的候补不算已执行策略。
+
+M 送算前，两种实现逐期复原 84 个月的 1,176 个席位，入选公司及当时可见利润逐项相同。日收盘与月截面零冲突。其中 4 席缺完整 20 日成交额均留空。输入新增 26 只股票的 51 个报价文件；26 只在最后 53 个交易日仅有供应商行情，均有收盘和涨跌停数据，另核停牌公告无对应记录。母包原有代码、行情及公司行动逐项保留。其后三个对照的 252 期目标与既有签名目标一致。M 签发后复核将新增证券作为股票计税与归因，并检查基准完整账表。M 收益前也已登记条件性候补 [N　盈利改善、价格确认及组合共同下跌](round-n/freeze.md)。[双来源交叉核验](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/leader-source-r2/derivation.json>) · [按月排名的独立复算](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/leader-source-r2/independent-selection-check.json>)
 
 ## 固定工作量的机器实验
 

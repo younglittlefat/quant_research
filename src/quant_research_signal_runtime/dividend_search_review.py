@@ -26,6 +26,7 @@ from quant_research_backtest_service.parquet_ledger import read_ledger
 from quant_research_backtest_service.protocol import parse_json, plan_filename, require, verify_attestation
 from .dividend_service_results import current_signed
 from .dividend_features import sector_at
+from .dividend_market_lineage import review_market_lineage
 
 
 FULL_YEARS = tuple(map(str, range(2020, 2026)))
@@ -206,8 +207,7 @@ def _active_reference(store, market):
     manifest, _, _, execution = signed_evidence(store, parse_json(raw), reference["release_sha256"], trial,
                                                 identity, reference["study_run"])
     require(manifest["artifact_ref"] == reference["ledger_artifact"], "dividend_review_active_artifact_differs")
-    require(all(execution[k] == market[k] for k in ("input_zip_sha256", "packet_sha256")),
-            "dividend_review_active_market_differs")
+    lineage = review_market_lineage(store, execution, market)
     role = reference["research_reference_role"]
     books = {(_account_key(entry)[1:]): _signed_account_digests(entry)
              for entry in manifest["accounts"] if entry["role"] == role}
@@ -221,6 +221,8 @@ def _active_reference(store, market):
     provenance = {"reference_sha256": ACTIVE_REFERENCE_SHA, "role": role, "trial_id": trial,
                   "run_id": manifest["run_id"], "definition_sha256": identity,
                   "release_sha256": reference["release_sha256"], "artifact_ref": manifest["artifact_ref"]}
+    if lineage:
+        provenance["market_lineage"] = lineage
     return books, provenance
 
 
@@ -239,7 +241,7 @@ def match_active_book(store, tables, current, original, scenario, cohort):
                                           obj=f"{scenario}/{cohort}/{name} fixed-slot comparator")
 
 
-def attribution_sources(root, packet_sha):
+def attribution_sources(root, packet_sha, lineage=None):
     raw = (root / "prepared/manifest.json").read_bytes()
     require(sha256(raw).hexdigest() == packet_sha, "dividend_review_attribution_packet_differs")
     packet = parse_json(raw)
@@ -248,6 +250,11 @@ def attribution_sources(root, packet_sha):
     raw = (root / name).read_bytes()
     expected = packet["files"][name]
     require(sha256(raw).hexdigest() == expected, "dividend_review_industry_differs")
+    source = {"packet_sha256": packet_sha, "industry_sha256": expected}
+    if lineage:
+        require(lineage["industry_sha256"] == expected, "dividend_review_industry_differs")
+        stocks.update(lineage["new_stock_codes"])
+        source.update(original_packet_sha256=packet_sha, packet_sha256=lineage["packet_sha256"])
     industry = pd.read_parquet(BytesIO(raw))
     industry = industry.loc[industry.ts_code.isin(stocks)]
 
@@ -255,7 +262,7 @@ def attribution_sources(root, packet_sha):
     def sectors(day):
         return sector_at(industry, pd.Timestamp(day).strftime("%Y%m%d"))
 
-    return stocks, sectors, {"packet_sha256": packet_sha, "industry_sha256": expected}
+    return stocks, sectors, source
 
 
 def review(envelope, release_sha, trial, definition_sha, run, original, source_root):
@@ -276,7 +283,8 @@ def review(envelope, release_sha, trial, definition_sha, run, original, source_r
         require(receipt["audit"]["status"] == "passed", "dividend_review_original_base_unavailable")
         name = "daily_equity.parquet"
         calendars[scenario, cohort] = read_signed_table(path(name), receipt["files"][name])
-    stocks, sectors, attribution_ref = attribution_sources(source_root, original.release["sources"]["packet"])
+    stocks, sectors, attribution_ref = attribution_sources(source_root, original.release["sources"]["packet"],
+                                                          provenance.get("market_lineage"))
     accounts, explanations = {}, {}
     for entry in manifest["accounts"]:
         role, scenario, cohort = key = _account_key(entry)
