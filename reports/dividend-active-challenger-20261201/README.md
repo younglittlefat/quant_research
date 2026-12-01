@@ -74,7 +74,7 @@ M 和 N 各自重跑 352 本独立账户。两个原基准的目标及账户均�
 
 DSQ04 核过 760 笔实际成交、97 笔现金权益、517 条税批次，以及 17,854 条逐日逐证券持仓估值。现金到账总额 687,079.38 元，扣实际已缴税 29,299.64 元；期末净值 2,859,162.64 元，按期末持股补税后的净值 2,854,981.97 元。最大回撤从 2026-06-12 到 07-03。两笔最大的现金来自 510880，375,600 份乘 0.143 元得 53,710.80 元，335,900 份乘 0.142 元得 47,697.80 元；另核建发股份 30,900 股乘 0.70 元得 21,630 元。[实际原账核对](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-q/three-threshold-DSQ04-raw-audit.json>) · [基金 2026 分红公告](https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-01-16/510880_20260116_DSHH.pdf) · [基金 2025 分红公告](https://www.sse.com.cn/disclosure/fund/announcement/c/new/2025-01-16/510880_20250116_OUB0.pdf) · [建发分派实施公告](https://epaper.stcn.com/pic/202405/14/b2b19abe4f9a9a91afe01a3ae80c8ae8.pdf#page=2)
 
-Q 受理至签发 248.06 秒，至独立报告 332.53 秒，独立客户端用 55.08 秒。288 本首算、64 本同流复用，2,277 个归档对象中有 1,830 个新对象。已核五个原组合与逐月合并的 840 个角色月，以及两条定价以上的同股合并、逐日现金与税。按冻结顺序继续 [P-R3](round-p-r3/freeze.md)，其后在确有需要时检验 [R 的跨行业相对趋势](round-r/freeze.md)。[服务阶段](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-q/machine-clock.json>) · [合并同股的原账对照](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-q/signed-merge-audit.json>)
+Q 受理至签发 248.06 秒，至独立报告 332.53 秒，独立客户端用 55.08 秒。288 本首算、64 本同流复用，2,277 个归档对象中有 1,830 个新对象。已核五个原组合与逐月合并的 840 个角色月，以及两个或更多组合持有同一证券时的合并股数、逐日现金与税。按冻结顺序继续 [P-R3](round-p-r3/freeze.md)，其后在确有需要时检验 [R 的跨行业相对趋势](round-r/freeze.md)。[服务阶段](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-q/machine-clock.json>) · [合并同股的原账对照](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-q/signed-merge-audit.json>)
 
 ### 识别能够跨年度领先的部分
 
@@ -89,6 +89,14 @@ P 受理至签发 251.31 秒，至独立报告 345.51 秒。机器分别用 105.
 R 的服务受理至签发 248.34 秒，至独立报告 339.93 秒，独立复算 59.23 秒。288 本首算、64 本复用，涉及 DSR01 与 control_DSR02、DSR05 与其直接对照。15 个完整服务批次累计签发 5,280 本角色账户，4,832 本首算、448 本复用。逐批受理至签发的机器墙钟合计 3,646 秒，受理至客户端报告合计 5,293 秒；后者包含前者。部署、数据核对和研究者在批次间的工作另计。[R 的逐阶段计时](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-r/machine-clock.json>)
 
 若 [T](round-t/freeze.md) 仍无合格者，[U](round-u/freeze.md)将研究两年现金流和归母利润均能覆盖各年已付股息的非金融公司。完整的当时股池与现存日线覆盖不同，U 只按此前 D 真实使用的滚动股池确定资格，防止按今天剩下的价格文件倒选股票。
+
+### 第三种收入来源与整体预算
+
+[T 批](round-t/freeze.md)两个候选各过 12/13。DST01 的税后年化 17.771%、实收 663,523.77 元，完整年度五胜，去除最好年度还平均领先 1.747 个百分点。它的最大回撤为 11.451%，比冻结上限深 0.0648 个百分点，按未舍入值保留失败。DST02 的年化 17.854%、回撤 10.592%、实收 673,877.11 元，三个主指标均优于先前达到三条主线的 Q04。自然年化领先六槽 2.938 个百分点，去掉最好年度仍领先 0.649 个百分点，但六个完整独立年只赢三年；其中 2021 年落后 0.091 个百分点。两者均未获完整替代资格。[五条中央登记](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-t/signed-historical-deliveries.json>)
+
+DST02 穿透核对过 17,755 条持仓日估值、766 笔成交、418 条税批次。从冻结的市场事件反向比对登记日实际持股，全期应付款与实付账均为 95 笔。到账总额 706,936.14 元，已缴红利税 33,059.03 元，期末尚有潜在税款 4,858.60 元；期末净资产 2,977,977.60 元。银行占直接股票派息的 68.50%，另有基金派现。压力及 50 万账户也已单独签发。[持股、现金及税复核](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-t/complete-event-inventory-DST02.json>)
+
+T 受理至签发 246.54 秒、至独立报告 329.41 秒，其中复算 54.27 秒。352 本全部首算，说明 84 个形成月中部分角色很接近并不意味着整个资金及税务路径可复用。后续先检验 [U 的两年企业现金覆盖](round-u/freeze.md)，其后再按已登记的条件决定是否提交 [V 的组合配置](round-v/freeze.md)。[逐角色计算与共享成本](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-t/machine-clock.json>)
 
 ## 固定工作量的机器实验
 
