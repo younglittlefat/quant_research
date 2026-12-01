@@ -57,6 +57,17 @@ R2 另有七条公司事件限制，涉及三次实际权益。中国海油 2022
 
 [修订来源已经双人重建并回读](leader-source-r3.md)。409,011 行基础特征中，只有三只涉事股票的 90 个形成行发生了收入字段变化，R 和 510880 全部 84 期完全一致。M 只有 DSM02 的 7 期实际目标不同；N 有 4 个候选合计 10 个角色月不同。旧 M/N 的五份中央回执分别追加来源限制，修订版使用新的正式身份。O 独立通过三股票扰动试验；以后实验优先检验 [Q](round-q/freeze.md) 的盈利改善股与大行混合，然后是 [P 修订版](round-p-r3/freeze.md)。提出 Q 时尚未观察任何修订版账户成绩。[独立逐件与席位核对](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/leader-source-r3/independent-members-and-ranks.json>) · [旧资料下七个组合的同期相关性](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/old-r2-sleeve-correlation.json>)
 
+### 更正分红来源后重新签发的两批
+
+M 和 N 各自重跑 352 本独立账户。两个原基准的目标及账户均核过；被动 ETF 分别与原账户的 256 张表逐字节相同。每个批次有五份新的中央回执。十个候选的身份和研究规则沿用原冻结口径，在研究次数中各计一次。
+
+| 同规则复测 | 更正后的实收与风险 | 实际机器墙钟 |
+|---|---|---|
+| [M-R3](round-m-r3/freeze.md) | 公共网络龙头 DSM02 有七个月改变持仓，税后年化从 13.128% 变为 13.352%，最大回撤仍为 9.683%，实收从 560,417.76 元变为 557,560.27 元。防守和现金通过，收益仍差 3.427 个百分点。其余四个候选的普通账户财务结果复现。 | 受理至签发 226.49 秒，客户端独立核算 58.64 秒，受理至报告 318.72 秒。完整核账后，归档的 2,616 个对象中只需新写 66 个。[签名与五份交付](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-m-r3/signed-historical-deliveries.json>) |
+| [N-R3](round-n-r3/freeze.md) | 公司盈利与价格同时改善的 DSN02 年化 19.148%、实收 770,324.44 元，但回撤 24.820%。行业增长 DSN04 年化 20.567%、实收 627,432.68 元，回撤 23.055%。DSN05 的四个形成月变化使其年化优势由 2.023 降到 1.975 个百分点，跨回收益门槛以下。五个候选均未取得替代资格。 | 受理至签发 214.49 秒，客户端独立核算 56.49 秒，至报告 302.73 秒。320 本首算、32 本同流复用，430 个新归档对象。[签名与五份交付](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-n-r3/signed-historical-deliveries.json>) |
+
+另查了用经营现金流覆盖利润来区分候选公司的可行性。84 个形成月中只有 12 个月会改变九分之一的持仓，能够同比的 11 个月只来自四组公司与财年事实，且可得现金流为合并口径，而利润字段为归母口径。此次未将它送入账户回测，也未计作实测策略。
+
 ## 固定工作量的机器实验
 
 2026-12-02 对 R1 的 122,009,440 字节 ZIP 做 A/B/B/A。A 直接从 NAS 解包，B 先用 1 MiB 缓冲顺序复制至临时本地文件再解包。四遍分别用新目录，逐文件核过全部 2,557 项、156,949,572 个展开字节，树摘要均为 `026713486bf837d6356ee0e1dfd54bac1705114cbdfefd2f7aeb9f6eb812f350`。直接读取两遍为 2.18、2.24 秒，预复制为 3.56、3.40 秒，中位数增加 57.5%。保留原有直接读取。该实验使用系统正常文件缓存，计时限于传输、解包和准备清单检查，另行全树复核的时间单列。复算中签名与相同账表反复读取仍可单独研究。[四次机器原数及完整性凭据](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/performance/input-zip-ab.json>)

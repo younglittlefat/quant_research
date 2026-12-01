@@ -45,11 +45,21 @@
 | DSM03 用盈利韧性过滤周期股的高息陷阱（旧来源诊断） | 14.125% | 19.665% | 568,153.63 | 未达 | 3 / 0 | 1.75 | 0.50 / 1.57 |
 | DSM04 用大型行业公司的相对趋势挑战资本增长核心（旧来源诊断） | 16.391% | 16.434% | 486,261.99 | 未达 | 5 / 0 | 2.21 | 0.53 / 1.52 |
 | DSM05 选择在银行下跌时仍有派息能力的龙头（旧来源诊断） | 10.945% | 16.624% | 506,026.98 | 未达 | 4 / 0 | 1.64 | 0.55 / 1.55 |
+| DSM01 大型派息公司的行业分散（公告修订） | 14.813% | 12.846% | 499,865.82 | 未达 | 8 / 0 | 3.85 | 0.63 / 1.62 |
+| DSM02 靠公共网络的稳定需求获得股息（公告修订） | 13.352% | 9.683% | 557,560.27 | 未达 | 8 / 0 | 3.08 | 0.60 / 1.60 |
+| DSM03 用盈利韧性过滤周期股的高息陷阱（公告修订） | 14.125% | 19.665% | 568,153.63 | 未达 | 3 / 0 | 1.76 | 0.45 / 1.57 |
+| DSM04 用大型行业公司的相对趋势挑战资本增长核心（公告修订） | 16.391% | 16.434% | 486,261.99 | 未达 | 5 / 0 | 2.21 | 0.56 / 1.50 |
+| DSM05 选择在银行下跌时仍有派息能力的龙头（公告修订） | 10.945% | 16.624% | 506,026.98 | 未达 | 4 / 0 | 1.67 | 0.50 / 1.53 |
 | DSN01 两个期限都上涨的盈利龙头（旧来源诊断） | 17.887% | 17.446% | 615,840.53 | 未达 | 9 / 0 | 2.07 | 0.58 / 3.04 |
 | DSN02 财报和价格同时改善（旧来源诊断） | 18.999% | 24.820% | 766,269.65 | 未达 | 6 / 0 | 1.58 | 0.46 / 1.44 |
 | DSN03 股票替代必须改善现有组合的下行风险（旧来源诊断） | 11.972% | 13.513% | 486,517.70 | 未达 | 5 / 0 | 1.81 | 0.49 / 1.62 |
 | DSN04 把行业盈利的增量分给走势尚好的企业（旧来源诊断） | 20.147% | 23.055% | 625,190.84 | 未达 | 7 / 0 | 1.90 | 0.56 / 1.61 |
 | DSN05 公司和市场共同走弱时暂时留现金（旧来源诊断） | 16.802% | 16.981% | 604,466.72 | 未达 | 8 / 0 | 2.04 | 0.54 / 1.56 |
+| DSN01 两个期限都上涨的盈利龙头（公告修订） | 17.845% | 17.444% | 608,528.23 | 未达 | 9 / 0 | 1.91 | 0.57 / 2.32 |
+| DSN02 财报和价格同时改善（公告修订） | 19.148% | 24.820% | 770,324.44 | 未达 | 6 / 0 | 1.51 | 0.48 / 1.06 |
+| DSN03 股票替代必须改善现有组合的下行风险（公告修订） | 11.972% | 13.513% | 486,517.70 | 未达 | 5 / 0 | 1.70 | 0.47 / 1.56 |
+| DSN04 把行业盈利的增量分给走势尚好的企业（公告修订） | 20.567% | 23.055% | 627,432.68 | 未达 | 7 / 0 | 1.96 | 0.52 / 1.64 |
+| DSN05 公司和市场共同走弱时暂时留现金（公告修订） | 16.754% | 16.976% | 597,172.14 | 未达 | 7 / 0 | 2.16 | 0.58 / 2.46 |
 | DSO01 宽基领导者与银行股息组合 | 15.152% | 13.149% | 553,778.68 | 未达 | 7 / 0 | 1.75 | 0.48 / 2.87 |
 | DSO02 选能减少核心下行损失的基金 | 12.596% | 12.240% | 497,371.99 | 未达 | 6 / 0 | 1.68 | 0.46 / 1.55 |
 | DSO03 市场规模风格接棒 | 13.298% | 13.472% | 454,808.09 | 未达 | 2 / 0 | 1.59 | 0.49 / 1.51 |
@@ -68,6 +78,8 @@
 | K | e15f7b5ad7a14e39a063755b6c0078e6 | 352 / 0 | 243.80 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-k/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-k/machine-clock.json>) |
 | L | e37b8b95763149c68e5830022c67ca56 | 352 / 0 | 242.99 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-l/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-l/machine-clock.json>) |
 | M | 32285148af494f688de4b65dec4b388e | 352 / 0 | 238.18 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-m/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-m/machine-clock.json>) |
+| M-R3 | f1891c0cd35b4002afccbff9c1a3fea8 | 352 / 0 | 226.49 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-m-r3/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-m-r3/machine-clock.json>) |
 | N | b22990f98a7749bbbb74174437b61b87 | 320 / 32 | 235.98 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-n/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-n/machine-clock.json>) |
+| N-R3 | cbf17a80a073491ba043775dd96b1ce0 | 320 / 32 | 214.49 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-n-r3/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-n-r3/machine-clock.json>) |
 | O | 6a787ea0e4b049df9b76603d466179bc | 320 / 32 | 226.95 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-o/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-o/machine-clock.json>) |
 
