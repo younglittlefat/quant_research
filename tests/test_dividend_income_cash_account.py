@@ -418,3 +418,24 @@ def test_dividend_batch_reuses_validated_source_and_keeps_account_state_independ
     foreign = market(days, {ETF: [10.] * len(days)}, stocks=())
     with pytest.raises(ValueError, match="different frozen market"):
         dividend_income.DividendSchedule(fund_market).for_market(foreign)
+
+
+def test_fractional_bonus_issue_is_isolated_between_prepared_accounts():
+    from quant_research.lanes.dividend_income import DividendTargets
+    from quant_research.markets.dividend_income import DividendSchedule
+
+    days = pd.bdate_range("2024-01-02", periods=8)
+    bonus = {**event(STOCK, days[2], days[3], days[5], 0.), "share_ratio": .00125, "share_available_date": days[4]}
+    m = market(days, {STOCK: [10.] * len(days)}, actions=[bonus])
+    targets = pd.DataFrame(dict(formation_date=[days[0]], ts_code=[STOCK], target_weight=[.5], priority=[0]))
+    policy = DividendTargets(targets)
+    opts = dict(initial_cash=20000., start=days[0], end=days[-1], dividend_income=True, execution_units=BOARD)
+    gold = replay(m, policy, **opts)
+    message = "fractional bonus allocation lacks an investor treatment"
+    assert gold["corporate_action_issues"].error.tolist() == [message]
+    schedule = DividendSchedule(m)
+    for ignored in range(2):
+        result = replay(m, policy, dividend_schedule=schedule, **opts)
+        for name in gold:
+            pd.testing.assert_frame_equal(result[name], gold[name], check_exact=True)
+    assert not schedule.for_market(m)[1]

@@ -250,7 +250,9 @@ class DividendSchedule:
     def for_market(self, market):
         if self._market is not market:
             raise ValueError("Dividend schedule belongs to a different frozen market")
-        return self._terms
+        events, issues = self._terms
+        # Holder-dependent fractional allocations append to this account only.
+        return events, list(issues)
 
 
 def action_issues(issues, positions, days):
