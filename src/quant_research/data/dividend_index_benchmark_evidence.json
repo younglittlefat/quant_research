@@ -117,6 +117,123 @@
       "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202510101759124182_1.pdf",
       "source_sha256": "13059ce68dce36831ae2d897ac93b6ecbdb7b735fd47890dceb60bfba8cf876a",
       "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "510880.SH",
+      "index_code": "000015.SH",
+      "publication": "20160114",
+      "effective_date": "20160114",
+      "source_ref": "https://static.cninfo.com.cn/finalpage/2016-01-14/1201911079.PDF",
+      "source_sha256": "d2b53e98e819cd8dae8f65ba92daf2e906af1db1870b97f1a2b5692a9187e67e",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "511010.SH",
+      "index_code": "000140.CSI",
+      "publication": "20250918",
+      "effective_date": "20250918",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202509171745499561_1.pdf",
+      "source_sha256": "1a79960a5b0f0548c8cd088185d80aa4a767402f52385f3a77cc09189b0e9da6",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "512700.SH",
+      "index_code": "399986.SZ",
+      "publication": "20200320",
+      "effective_date": "20200320",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202003201376715718_1.pdf",
+      "source_sha256": "6665828b511529eb2d12d6e1fc9ce86e9a4d369144377b2013f969151d0215f4",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "512820.SH",
+      "index_code": "399986.SZ",
+      "publication": "20241016",
+      "effective_date": "20241016",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202410151640309304_1.pdf",
+      "source_sha256": "a2e290b1d671b34aecdbbd3ba8a6597c60d2722f124f8961f65143101f2cfafb",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "515080.SH",
+      "index_code": "000922.CSI",
+      "publication": "20201124",
+      "effective_date": "20201124",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202011241432285932_1.pdf",
+      "source_sha256": "4ada29f200b3aceaf9ad19a669fef8c37d28308ce7b1e03d5f547acc1de748fc",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "515100.SH",
+      "index_code": "930955.CSI",
+      "publication": "20231218",
+      "effective_date": "20231218",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202312171614434485_1.pdf",
+      "source_sha256": "9407a4e6fb17ff1ae90f9ff34d9e100ab91b58312e67164578ba0999cdffd4d7",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "515180.SH",
+      "index_code": "000922.CSI",
+      "publication": "20201020",
+      "effective_date": "20201020",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202010201422463227_1.pdf",
+      "source_sha256": "e455756b0fc58864175c25950a11131da3c9d83425b054476af370c7b3d547e9",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "515890.SH",
+      "index_code": "000922.CSI",
+      "publication": "20220616",
+      "effective_date": "20220616",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202206161572446349_1.pdf",
+      "source_sha256": "820059ae196903772d634b0df70f7b017ce8cf172311d7417108444eaccb0cad",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "560020.SH",
+      "index_code": "000922.CSI",
+      "publication": "20241107",
+      "effective_date": "20241107",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202411061640748350_1.pdf",
+      "source_sha256": "58d9439e36e9f4f54b08692187e82ae6d974d456dd920766528f9019f68454cc",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "560150.SH",
+      "index_code": "H30269.CSI",
+      "publication": "20250410",
+      "effective_date": "20250410",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202504091653852112_1.pdf",
+      "source_sha256": "c202867546801bd731d51743ce1b02ae7545ba285e51e13861ee5ab142393e19",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "560720.SH",
+      "index_code": "930955.CSI",
+      "publication": "20260918",
+      "effective_date": "20260918",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202609171829527770_1.pdf",
+      "source_sha256": "817a71110f4a4634302a8abdf4e52e2f11ede0301c563ea9c19605735452bb8f",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "560890.SH",
+      "index_code": "H30269.CSI",
+      "publication": "20260114",
+      "effective_date": "20260114",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202601131816986036_1.pdf",
+      "source_sha256": "9c2821079738232e9d623db724b43cb19ab07c204e07cbb8080e7a60cc9e3498",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
+    },
+    {
+      "ts_code": "563020.SH",
+      "index_code": "H30269.CSI",
+      "publication": "20240612",
+      "effective_date": "20240612",
+      "source_ref": "https://pdf.dfcfw.com/pdf/H2_AN202406121635980890_1.pdf",
+      "source_sha256": "ae149a8341bf899a34e72cc65cc26d57cbaff075f9b2336eb5e256a00eae6adf",
+      "basis": "issuer_cash_distribution_notice_full_fund_name"
     }
   ]
 }
