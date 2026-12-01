@@ -84,7 +84,17 @@ $warmup = '\\FNOS\backtesting_archive\quant_research\research\dividend-income-co
 }
 ```
 
-候选从本节五个已实现机制中选取，每个机制在一个试验定义中出现一次。服务从机制确定固定对照，并沿用两只 ETF、全部冻结来源、八个周期及四个情景。运营方使用同一准入命令和现有实例。已使用的研究 ID 只接受相同原始字节的恢复提交。
+候选从本节五个已实现机制中选取。同一机制在一个定义中最多出现一次。服务从机制确定固定对照，并沿用两只 ETF、全部冻结来源、八个周期及四个情景。运营方使用同一准入命令和现有实例。已使用的研究 ID 只接受相同原始字节的恢复提交。
+
+运营方可在共享实例的受保护 `config.json` 中配置 `dividend_prepare`。字段为同一安装内已准入 v1 模板的 `trial_id`、`definition_sha256`、整个模板的规范 `plan_sha256`，以及可调用准备入口且已在模板中授权的 `principals`。缺省关闭。启用后，普通研究方在该实例上提交此前已冻结的 v2 文件。
+
+```powershell
+$prepared = & ./ops/backtest_service/client.ps1 prepare-dividend --definition $definition | ConvertFrom-Json -DateKind String
+$p = $prepared.plans[0]
+& ./ops/backtest_service/client.ps1 submit --trial-id $p.trial_id --definition-sha256 $p.definition_sha256 --idempotency-key $requestKey
+```
+
+服务归档提交原件，原子登记整个研究的计划。重试须使用相同文件字节。同一个研究 ID 的其他文件版本返回冲突。可用 `plans --lane a_share_dividend_income` 找回计划，并沿 `status`、`result`、`verify` 取完整回执。运营方在研究结束后用 `freeze_release.py` 归档受保护计划和安装公钥。快照包含 `plans/prepared-dividend/` 的计划清单，可将其中的试验与单独留存的签名回执、归档账表核对。
 
 ## 验收与恢复
 

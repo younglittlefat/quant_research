@@ -8,6 +8,7 @@ import re
 PLAN_SCHEMA = 'qr-backtest-plan-v1'
 ATTESTATION_SCHEMA = 'qr-backtest-attestation-v1'
 ACCOUNT_KEY = ('role', 'cohort', 'scenario')
+DIVIDEND_STUDIES = 'prepared-dividend'
 
 
 class ServiceError(ValueError):
@@ -125,6 +126,15 @@ class PlanRegistry:
                 plan = parse_json(path.read_bytes())
                 raw = PlanRegistry([plan])._plans.get((trial_id, definition_sha256))
                 require(raw is not None, 'registry_filename_identity_differs', 503)
+            study, separator, _ = trial_id.rpartition(':')
+            if separator and study.startswith('dividend-income-'):
+                study_file = dividend_study_file(self._plan_dir, study)
+                require(not study_file.is_symlink(), 'unsafe_dividend_study_file', 503)
+                if study_file.exists():
+                    registered = PlanRegistry(read_dividend_study(study_file)['plans'])
+                    prepared = registered._plans.get((trial_id, definition_sha256))
+                    require(raw is None or prepared is None, 'shadowed_plan', 503)
+                    raw = raw or prepared
         require(raw is not None, 'plan_not_available', 404)
         plan = parse_json(raw)
         require(principal in plan['principals'], 'plan_not_available', 404)
@@ -134,6 +144,28 @@ class PlanRegistry:
 def plan_filename(trial_id, definition_sha256):
     require(token(trial_id) and digest(definition_sha256), 'invalid_plan_identity')
     return sha256(canonical_bytes([trial_id, definition_sha256])).hexdigest() + '.json'
+
+
+def dividend_study_file(plan_dir, study):
+    return plan_dir / DIVIDEND_STUDIES / (sha256(study.encode('utf-8')).hexdigest() + '.json')
+
+
+def read_dividend_study(path):
+    require(path.is_file() and path.resolve(strict=True) == path, 'unsafe_dividend_study_file', 503)
+    study = parse_json(path.read_bytes())
+    exact_fields(study, ('study_id', 'definition_ref', 'plans'), 'invalid_prepared_dividend_study')
+    require(token(study['study_id']) and path == dividend_study_file(path.parent.parent, study['study_id'])
+            and isinstance(study['plans'], list) and 0 < len(study['plans']) <= 5,
+            'invalid_prepared_dividend_study', 503)
+    PlanRegistry(study['plans'])
+    ref = study['definition_ref']
+    exact_fields(ref, ('sha256', 'bytes'), 'invalid_prepared_dividend_definition')
+    require(digest(ref['sha256']) and type(ref['bytes']) is int and ref['bytes'] > 0
+            and all(plan['task_id'] == study['study_id'] and plan['runner'] == 'dividend_core_satellite'
+                    and plan['trial_id'].startswith(study['study_id'] + ':')
+                    and plan['execution'].get('definition_ref') == ref for plan in study['plans']),
+            'prepared_dividend_study_binding_differs', 503)
+    return study
 
 
 def sign_manifest(manifest, signer):

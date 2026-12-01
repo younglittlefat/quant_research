@@ -15,13 +15,14 @@ logger = logging.getLogger(__name__)
 
 
 class BacktestAPI:
-    def __init__(self, jobs, registry, token_hashes):
+    def __init__(self, jobs, registry, token_hashes, *, prepare_dividend=None):
         require(isinstance(token_hashes, dict) and token_hashes and all(token(name) and digest(value)
                 for name, value in token_hashes.items()) and len(set(token_hashes.values())) == len(token_hashes),
                 'invalid_authentication_settings')
         self.jobs = jobs
         self.registry = registry
         self.token_hashes = dict(token_hashes)
+        self.prepare_dividend = prepare_dividend
 
     def authenticate(self, authorization):
         require(isinstance(authorization, str) and re.fullmatch(r'Bearer [A-Za-z0-9_-]{32,256}', authorization)
@@ -41,6 +42,9 @@ class BacktestAPI:
         principal = self.authenticate(authorization)
         endpoint = urlsplit(target)
         require(not (endpoint.query or endpoint.fragment or endpoint.netloc or endpoint.scheme), 'run_not_available', 404)
+        if endpoint.path == '/dividend-plans' and method == 'POST':
+            require(self.prepare_dividend is not None, 'run_not_available', 404)
+            return 200, self.prepare_dividend(raw_body, principal)
         if endpoint.path == '/runs' and method == 'POST':
             body = submission(parse_json(raw_body))
             existing = self.jobs.find_submission(principal, body['idempotency_key'])

@@ -234,8 +234,13 @@ def _targets(decisions, mechanism, weight):
 
 
 def _setup(execution, output, archive, trial):
-    exact_fields(execution, ("definition_ref", "candidate", "sources"), "invalid_dividend_study_execution")
+    fields = ("definition_ref", "candidate", "sources")
+    template_field = "template_plan_sha256"
+    exact_fields(execution, (*fields, template_field) if template_field in execution else fields,
+                 "invalid_dividend_study_execution")
     definition = validate_definition(parse_json(_read(archive, execution["definition_ref"])))
+    if template_field in execution:
+        require(definition["schema"] == V2 and digest(execution[template_field]), "invalid_dividend_study_template")
     candidate = execution["candidate"]
     require(candidate in definition["candidates"] and trial == f"{definition['study_id']}:{candidate}",
             "dividend_study_trial_differs")

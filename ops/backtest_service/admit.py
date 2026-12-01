@@ -2,25 +2,17 @@
 import argparse
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
 import sys
-import uuid
 
 
 def publish(directory, name, data):
     """Expose only complete bytes. Never replace an already approved plan."""
-    temporary = directory / f".{uuid.uuid4().hex}.tmp"
-    target = directory / name
+    from quant_research_backtest_service.admission import publish_once
     try:
-        temporary.write_bytes(data)
-        try:
-            os.link(temporary, target)
-        except FileExistsError:
-            if target.read_bytes() != data:
-                raise ValueError("Conflicting plan under an existing immutable identity")
-    finally:
-        temporary.unlink(missing_ok=True)
+        publish_once(directory / name, data)
+    except FileExistsError as exc:
+        raise ValueError("Conflicting plan under an existing immutable identity") from exc
 
 
 def descriptor_rows(paths):
@@ -223,6 +215,7 @@ def main():
     from quant_research.adapters.central import CentralStore
     from quant_research.adapters.storage import file_hash
     from quant_research.core.experiment import canonical_hash
+    from quant_research_backtest_service.admission import archive_approved_bytes
     from quant_research_backtest_service.protocol import PlanRegistry, canonical_bytes, parse_json, plan_filename, token
     settings = json.loads((root / "installation.json").read_bytes())
     store = CentralStore(prefix=settings["store_prefix"], archive_root=settings["archive_root"])
@@ -236,20 +229,7 @@ def main():
         return ident
 
     def archive_bytes(raw):
-        digest = sha256(raw).hexdigest()
-        folder = Path(settings["archive_root"]) / "approved-inputs"
-        folder.mkdir(exist_ok=True)
-        path = folder / (digest + ".json")
-        if not path.is_file():
-            # Retrying a stopped staging attempt must not find a partially written address.
-            temporary = path.with_name(f".{digest}-{uuid.uuid4().hex}.tmp")
-            temporary.write_bytes(raw)
-            temporary.replace(path)
-        obj = store.stage_object(path, digest)
-        store.register_objects([obj])
-        if store.resolve(digest).read_bytes() != raw:
-            raise ValueError("Archived input differs on readback")
-        return {"sha256":digest, "bytes":len(raw)}
+        return archive_approved_bytes(store, raw)
 
     results = []
     if args.action == "history":
@@ -465,7 +445,7 @@ def main():
                                 "plan_file": str(directory / plan_filename(row["trial_id"], row["definition_sha256"]))})
     elif args.action == "dividend-core-satellite":
         from quant_research_backtest_service.dividend_core_satellite import (
-            LANE, RUNNER, SOURCE_FILES, WARMUP_FILE, load_market, matrix, validate_definition)
+            LANE, RUNNER, SOURCE_FILES, V2, WARMUP_FILE, load_market, matrix, validate_definition)
 
         if settings["environment"] != "engineering" and not settings["environment"].startswith("engineering-"):
             raise ValueError("Dividend study admission requires an independent engineering installation")
@@ -481,15 +461,22 @@ def main():
         raw_sources = {name: (args.warmup_file if name == WARMUP_FILE else args.source_root / name).read_bytes()
                        for name in sorted(SOURCE_FILES)}
         load_market(raw_sources, definition)
-        definition_ref = archive_bytes(raw_definition)
         source_refs = {name: archive_bytes(raw) for name, raw in raw_sources.items()}
-        for candidate in sorted(definition["candidates"]):
-            execution = {"definition_ref": definition_ref, "candidate": candidate, "sources": source_refs}
-            identifier = dict(trial_id=f"{definition['study_id']}:{candidate}", task_id=definition["study_id"],
-                              lane=LANE, definition_sha256=canonical_hash(
-                                  {"definition_sha256": definition_ref["sha256"], "candidate": candidate}),
-                              plan_revision=canonical_hash(execution))
-            results.append(register(identifier, execution, matrix(definition), RUNNER))
+        if definition["schema"] == V2:
+            from quant_research_backtest_service.dividend_preparation import register_study
+            result = register_study(directory, store, raw_definition, definition, sources=source_refs,
+                                    build=settings["build_sha256"], accounts=matrix(definition),
+                                    principals=["research"], disclosure="owner")
+            results = result["plans"]
+        else:
+            definition_ref = archive_bytes(raw_definition)
+            for candidate in sorted(definition["candidates"]):
+                execution = {"definition_ref": definition_ref, "candidate": candidate, "sources": source_refs}
+                identifier = dict(trial_id=f"{definition['study_id']}:{candidate}", task_id=definition["study_id"],
+                                  lane=LANE, definition_sha256=canonical_hash(
+                                      {"definition_sha256": definition_ref["sha256"], "candidate": candidate}),
+                                  plan_revision=canonical_hash(execution))
+                results.append(register(identifier, execution, matrix(definition), RUNNER))
     elif args.action == "native-variant":
         if settings["environment"] != "engineering":
             raise ValueError("Signal variants use the engineering installation")

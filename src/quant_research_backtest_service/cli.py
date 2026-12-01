@@ -19,13 +19,15 @@ from .protocol import (PlanRegistry, ServiceError, canonical_bytes, exact_fields
 def configure(sub):
     backtest = sub.add_parser('backtest', help='Submit approved runs and query their service receipts')
     actions = backtest.add_subparsers(dest='action', required=True)
-    for action in ('submit', 'status', 'result'):
+    for action in ('submit', 'status', 'result', 'prepare-dividend'):
         command = actions.add_parser(action)
         command.add_argument('--url', default=os.environ.get('QR_BACKTEST_URL', 'http://127.0.0.1:8765'))
         if action == 'submit':
             command.add_argument('--trial-id', required=True)
             command.add_argument('--definition-sha256', required=True)
             command.add_argument('--idempotency-key', required=True)
+        elif action == 'prepare-dividend':
+            command.add_argument('--definition', required=True, type=Path)
         else:
             command.add_argument('run_id')
     for action in ('initialize', 'serve', 'worker', 'retry'):
@@ -65,6 +67,14 @@ def _client(args):
     if args.action == 'submit':
         data = canonical_bytes(submission(dict(trial_id=args.trial_id, definition_sha256=args.definition_sha256,
                                                idempotency_key=args.idempotency_key)))
+    elif args.action == 'prepare-dividend':
+        route = '/dividend-plans'
+        try:
+            with args.definition.open('rb') as stream:
+                data = stream.read(8193)
+        except OSError as exc:
+            raise ServiceError('dividend_definition_unavailable') from exc
+        require(0 < len(data) <= 8192, 'invalid_dividend_definition_size')
     else:
         require(run_id_valid(args.run_id), 'invalid_run_id')
         route += '/' + args.run_id + ('/result' if args.action == 'result' else '')
@@ -85,15 +95,15 @@ def _client(args):
 
 
 def dispatch(args):
-    if args.action in ('submit', 'status', 'result'):
+    if args.action in ('submit', 'status', 'result', 'prepare-dividend'):
         return _client(args)
     if args.action == 'build-id':
         from .worker import runtime_build_sha256
         return {'build_sha256': runtime_build_sha256()}
     settings = parse_json(args.config.read_bytes())
     keys = ('schema', 'environment', 'store_prefix', 'plans', 'tokens')
-    exact_fields(settings, (*keys, 'plan_dir') if isinstance(settings, dict) and 'plan_dir' in settings else keys,
-                 'invalid_service_settings')
+    optional = tuple(key for key in ('plan_dir', 'dividend_prepare') if isinstance(settings, dict) and key in settings)
+    exact_fields(settings, (*keys, *optional), 'invalid_service_settings')
     require(settings['schema'] == 'qr-backtest-service-v1', 'invalid_service_settings')
     require(os.environ.get('QR_STORAGE_BACKEND') != 'offline', 'service_requires_central_storage')
     archive = CentralStore(prefix=settings['store_prefix'])
@@ -107,7 +117,12 @@ def dispatch(args):
         return BacktestAPI._status(jobs.retry(args.run_id))
     if args.action == 'serve':
         require(0 < args.port <= 65535, 'invalid_service_port')
-        serve(BacktestAPI(jobs, registry, settings['tokens']), args.port)
+        prepare = None
+        if 'dividend_prepare' in settings:
+            from .dividend_preparation import DividendPreparation
+            from .worker import runtime_build_sha256
+            prepare = DividendPreparation(settings, registry, archive, runtime_build_sha256())
+        serve(BacktestAPI(jobs, registry, settings['tokens'], prepare_dividend=prepare), args.port)
         return None
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from .worker import Worker, runtime_build_sha256

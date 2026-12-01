@@ -11,10 +11,17 @@ def main():
     parser.add_argument("--item", help="Original historical item ID, or the native trial ID")
     parser.add_argument("--cohort")
     args = parser.parse_args()
-    settings = json.loads((args.release / "installation.json").read_bytes())
+    release = args.release.resolve(strict=True)
+    settings = json.loads((release / "installation.json").read_bytes())
+    plan_dir = release / "plans"
+    plans = [json.loads(path.read_bytes()) for path in sorted(plan_dir.glob("*.json"))]
+    study_files = sorted((plan_dir / "prepared-dividend").glob("*.json"))
+    if study_files:
+        from quant_research_backtest_service.protocol import read_dividend_study
+        for path in study_files:
+            plans.extend(read_dividend_study(path)["plans"])
     rows = []
-    for path in sorted((args.release / "plans").glob("*.json")):
-        plan = json.loads(path.read_bytes())
+    for plan in plans:
         if plan["build_sha256"] != settings["build_sha256"] or "research" not in plan["principals"]:
             continue
         item = plan["trial_id"]

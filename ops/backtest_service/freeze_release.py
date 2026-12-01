@@ -32,8 +32,10 @@ def main():
     paths = sorted(p for p in (release / "src").rglob("*") if p.suffix in (".py", ".json") and p.is_file())
     paths.extend(release / name for name in ("host.py", "hidden_task_runner.py"))
     plans = sorted((release / "plans").glob("*.json"))
+    studies = sorted((release / "plans" / "prepared-dividend").glob("*.json"))
     destination.parent.mkdir(exist_ok=True, parents=True)
     hashes = {}
+    plan_count = len(plans)
     with ZipFile(destination, mode="x") as bundle:
         def add(name, content):
             entry = ZipInfo(name)
@@ -41,7 +43,7 @@ def main():
             bundle.writestr(entry, content)
             hashes[name] = sha256(content).hexdigest()
 
-        for path in paths + plans:
+        for path in paths + plans + studies:
             if not path.resolve(strict=True).is_relative_to(release):
                 raise ValueError("Release source escapes the installed directory")
             data = path.read_bytes()
@@ -50,10 +52,16 @@ def main():
                 PlanRegistry([plan])
                 if path.name != plan_filename(plan["trial_id"], plan["definition_sha256"]) or plan["build_sha256"] != settings["build_sha256"]:
                     raise ValueError("Registered plan filename or build differs")
+            if path in studies:
+                from quant_research_backtest_service.protocol import read_dividend_study
+                prepared = read_dividend_study(path)["plans"]
+                if any(plan["build_sha256"] != settings["build_sha256"] for plan in prepared):
+                    raise ValueError("Prepared dividend study build differs")
+                plan_count += len(prepared)
             add(path.relative_to(release).as_posix(), data)
         descriptor = {key: settings[key] for key in ("environment", "build_sha256", "key_id", "public_key_hex", "parent_commit")}
         descriptor.update(python=sys.version, packages={name: metadata.version(name) for name in
-            ("numpy", "pandas", "pyarrow", "scipy", "PyMySQL", "cryptography")}, plans=len(plans), files=dict(hashes))
+            ("numpy", "pandas", "pyarrow", "scipy", "PyMySQL", "cryptography")}, plans=plan_count, files=dict(hashes))
         add("release-manifest.json", canonical_bytes(descriptor))
     digest = file_hash(destination)
     store = CentralStore(prefix=settings["store_prefix"], archive_root=archive)
@@ -62,7 +70,7 @@ def main():
     with ZipFile(store.resolve(digest)) as restored:
         if set(restored.namelist()) != set(hashes) or any(sha256(restored.read(name)).hexdigest() != h for name, h in hashes.items()):
             raise ValueError("Archived release member set or content changed")
-    print(json.dumps({"build_sha256": settings["build_sha256"], "plans": len(plans), "artifact": obj}))
+    print(json.dumps({"build_sha256": settings["build_sha256"], "plans": plan_count, "artifact": obj}))
 
 
 if __name__ == "__main__":
