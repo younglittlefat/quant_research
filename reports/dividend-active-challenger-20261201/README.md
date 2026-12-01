@@ -68,6 +68,14 @@ M 和 N 各自重跑 352 本独立账户。两个原基准的目标及账户均�
 
 另查了用经营现金流覆盖利润来区分候选公司的可行性。84 个形成月中只有 12 个月会改变九分之一的持仓，能够同比的 11 个月只来自四组公司与财年事实，且可得现金流为合并口径，而利润字段为归母口径。此次未将它送入账户回测，也未计作实测策略。
 
+### 首个同时达到三条主线的挑战者
+
+[Q 批](round-q/freeze.md)的 DSQ04 用三等份本金分别持有每股权益增长的大行、盈利与价格同时改善的公司、公共网络龙头。100 万元普通账户的税后年化为 17.133%，比六槽高 2.355 个百分点；最大回撤 11.209%，浅 3.177 个百分点；实收净分红 657,779.74 元，多 46.61%。按实际日历计算的年化同样领先 2.250 个百分点。双倍成本、额外延迟、波动及夏普均通过。2020、2022、2023 独立账户领先，2021、2024、2025 落后；去掉领先最多的 2020 年，其余五年平均落后 0.441 个百分点。故通过 11/13，保留为三项达标的历史策略，固定六槽继续为主动基准。另四项亦各过 11/13。[独立签发及五份登记](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-q/signed-historical-deliveries.json>)
+
+DSQ04 核过 760 笔实际成交、97 笔现金权益、517 条税批次，以及 17,854 条逐日逐证券持仓估值。现金到账总额 687,079.38 元，扣实际已缴税 29,299.64 元；期末净值 2,859,162.64 元，按期末持股补税后的净值 2,854,981.97 元。最大回撤从 2026-06-12 到 07-03。两笔最大的现金来自 510880，375,600 份乘 0.143 元得 53,710.80 元，335,900 份乘 0.142 元得 47,697.80 元；另核建发股份 30,900 股乘 0.70 元得 21,630 元。[实际原账核对](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-q/three-threshold-DSQ04-raw-audit.json>) · [基金 2026 分红公告](https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-01-16/510880_20260116_DSHH.pdf) · [基金 2025 分红公告](https://www.sse.com.cn/disclosure/fund/announcement/c/new/2025-01-16/510880_20250116_OUB0.pdf) · [建发分派实施公告](https://epaper.stcn.com/pic/202405/14/b2b19abe4f9a9a91afe01a3ae80c8ae8.pdf#page=2)
+
+Q 受理至签发 248.06 秒，至独立报告 332.53 秒，独立客户端用 55.08 秒。288 本首算、64 本同流复用，2,277 个归档对象中有 1,830 个新对象。已核五个原组合与逐月合并的 840 个角色月，以及两条定价以上的同股合并、逐日现金与税。按冻结顺序继续 [P-R3](round-p-r3/freeze.md)，其后在确有需要时检验 [R 的跨行业相对趋势](round-r/freeze.md)。[服务阶段](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-q/machine-clock.json>) · [合并同股的原账对照](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-q/signed-merge-audit.json>)
+
 ## 固定工作量的机器实验
 
 2026-12-02 对 R1 的 122,009,440 字节 ZIP 做 A/B/B/A。A 直接从 NAS 解包，B 先用 1 MiB 缓冲顺序复制至临时本地文件再解包。四遍分别用新目录，逐文件核过全部 2,557 项、156,949,572 个展开字节，树摘要均为 `026713486bf837d6356ee0e1dfd54bac1705114cbdfefd2f7aeb9f6eb812f350`。直接读取两遍为 2.18、2.24 秒，预复制为 3.56、3.40 秒，中位数增加 57.5%。保留原有直接读取。该实验使用系统正常文件缓存，计时限于传输、解包和准备清单检查，另行全树复核的时间单列。复算中签名与相同账表反复读取仍可单独研究。[四次机器原数及完整性凭据](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/performance/input-zip-ab.json>)

@@ -65,6 +65,11 @@
 | DSO03 市场规模风格接棒 | 13.298% | 13.472% | 454,808.09 | 未达 | 2 / 0 | 1.59 | 0.49 / 1.51 |
 | DSO04 银行与宽基同步下跌时收缩风险 | 14.233% | 13.147% | 513,643.62 | 未达 | 7 / 0 | 1.66 | 0.46 / 1.43 |
 | DSO05 优先买较平稳的向上突破 | 14.028% | 13.149% | 540,296.97 | 未达 | 6 / 0 | 1.62 | 0.50 / 1.51 |
+| DSQ01 以三分之一盈利改善股分散银行 | 17.717% | 12.203% | 666,296.53 | 未达 | 11 / 0 | 2.66 | 0.64 / 3.36 |
+| DSQ02 按两组波动分担风险 | 17.296% | 12.458% | 674,966.41 | 未达 | 11 / 0 | 2.39 | 0.65 / 1.16 |
+| DSQ03 把增长预算在企业与行业间分散 | 18.890% | 12.035% | 672,050.27 | 未达 | 11 / 0 | 2.49 | 0.56 / 1.30 |
+| DSQ04 给增长组合预留一部分公共网络防守 | 17.133% | 11.209% | 657,779.74 | 通过 | 11 / 0 | 3.55 | 0.61 / 1.57 |
+| DSQ05 增长股在自身跌势中让出风险预算 | 17.214% | 12.511% | 654,395.04 | 未达 | 11 / 0 | 2.50 | 0.61 / 1.57 |
 
 每个角色对应四情景、八个独立账户。账户秒数直接测量实际回放；一个角色若复用另一角色的完整同序目标，关联至实际计算角色。回放之外还有准备、排队、独立核账、证据签发、取回、复算和最终登记。相异策略、账表数量与共享程度会改变总耗时，批间时间差不能直接解释为代码提速率。
 
@@ -82,4 +87,5 @@
 | N | b22990f98a7749bbbb74174437b61b87 | 320 / 32 | 235.98 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-n/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-n/machine-clock.json>) |
 | N-R3 | cbf17a80a073491ba043775dd96b1ce0 | 320 / 32 | 214.49 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-n-r3/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-n-r3/machine-clock.json>) |
 | O | 6a787ea0e4b049df9b76603d466179bc | 320 / 32 | 226.95 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-o/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-o/machine-clock.json>) |
+| Q | 4fdc7fb7e2e645c1b0524343aa04ec9e | 288 / 64 | 248.06 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-q/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-q/machine-clock.json>) |
 
