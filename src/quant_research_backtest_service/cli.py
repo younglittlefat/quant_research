@@ -125,6 +125,7 @@ def dispatch(args):
         serve(BacktestAPI(jobs, registry, settings['tokens'], prepare_dividend=prepare), args.port)
         return None
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from quant_research.adapters import placement
     from .worker import Worker, runtime_build_sha256
     try:
         raw_key = bytes.fromhex(args.private_key_file.read_text(encoding='ascii').strip())
@@ -132,7 +133,7 @@ def dispatch(args):
     except (UnicodeError, ValueError) as exc:
         raise ServiceError('invalid_worker_signing_key') from exc
     worker = Worker(jobs, registry, archive, work_root=args.work_root, build_sha256=runtime_build_sha256(),
-                    key_id=args.key_id, signing_key=signer)
+                    key_id=args.key_id, signing_key=signer, compute_placement=placement.apply())
     if args.once:
         job = worker.step()
         return BacktestAPI._status(job) if job else {'state': 'idle'}

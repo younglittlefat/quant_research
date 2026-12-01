@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant_research_signal_runtime.dividend_broader_features import _StockHistory
+from quant_research_signal_runtime.dividend_paid_history import PaidStockHistory
 from quant_research_signal_runtime import dividend_sector_features as runtime
 from quant_research_signals.dividend_broader import POOL_ROLES
 
@@ -19,7 +19,7 @@ def test_paid_quarters_use_pay_date_current_share_units_and_visible_terms():
         ("20221231", "20230202", "20230203", "20230209", "20230201", 0., 1., False),
         ("20221231", "20221226", "20221227", None, "20230310", 1., 0., False),
     ], columns=fields)
-    history = _StockHistory(close, close.shift(), None, events)
+    history = PaidStockHistory(close, close.shift(), None, events)
     def matrix(day):
         history.advance(day)
         return history.quarterly_payments(day, 2022)

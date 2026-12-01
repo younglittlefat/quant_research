@@ -11,7 +11,7 @@ from quant_research.core.audit import audit_cash_account
 from quant_research.core.experiment import EvidenceError
 from quant_research.markets.book import CashMarket
 from quant_research.markets.cash_account import replay, tax_rate
-from quant_research.markets.dividend_income import DividendTaxBook
+from quant_research.markets.dividend_income import DividendTaxBook, _date
 from quant_research.markets.trading_units import BOARD
 
 
@@ -19,6 +19,19 @@ STOCK = "600000.SH"
 ETF = "510880.SH"
 OTHER_ETF = "510300.SH"
 PRINCIPAL = 1_000_000.
+
+
+def test_action_date_literals_keep_nanosecond_and_fallback_semantics():
+    for value in ("20240229", "2024-02-29", "2024-02-29 00:00:00", "1677-09-22", "2262-04-11",
+                  "2024-02-29T12:00:00+08:00", "1677-09-21", "2262-04-12", "20190229",
+                  "2024-00-00 00:00:00", "no exchange date", None, pd.NaT, 20240229):
+        expected = pd.to_datetime(value, errors="coerce")
+        actual = _date(value)
+        assert type(actual) is type(expected)
+        if isinstance(expected, pd.Timestamp):
+            assert actual == expected and actual.unit == expected.unit
+        else:
+            assert actual is expected
 
 
 def market(dates, prices, *, stocks=(STOCK,), actions=(), issues=()):
@@ -62,6 +75,17 @@ def run(m, orders, *, initial_cash=PRINCIPAL, audit=True, **kwargs):
     if audit:
         assert audit_cash_account(result, initial_cash=initial_cash, execution_units=BOARD)["status"] == "passed"
     return result
+
+
+def test_large_fill_still_defers_small_reversal_and_exact_ceiling_allows_it():
+    days = pd.bdate_range("2024-01-02", periods=6)
+    account = run(market(days, {STOCK: 10.}), Orders({
+        days[1]: {STOCK: buy(.0105)},
+        days[2]: {STOCK: sell(100)},
+        days[3]: {STOCK: sell(200)},
+    }))
+    assert account["orders"].fill_quantity.tolist() == [1000, 0, -200]
+    assert account["orders"].status.tolist() == ["filled", "adjacent_reversal_cooldown", "filled"]
 
 
 def test_stock_golden_cash_receivable_and_short_holding_tax():

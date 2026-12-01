@@ -1,13 +1,13 @@
 """Point-in-time formation features for the dividend lane's expanding-universe batch."""
-from bisect import bisect_right
 from collections import deque
-from math import isfinite, prod
+from math import isfinite
 
 import numpy as np
 import pandas as pd
 
 from quant_research_signals.dividend_broader import POOL_ROLES, broader_weights
-from .dividend_search_features import _effective_terms, _quote_history, _STOCK_EVENT_VERSION, _TARGET_COLUMNS
+from .dividend_paid_history import PaidStockHistory, _quote_history
+from .dividend_search_features import _TARGET_COLUMNS
 
 
 class _Statements:
@@ -49,98 +49,6 @@ def equity_ratios(code, end, day, company, balance):
     return tuple(result)
 
 
-class _StockHistory:
-    """Recalculate action adjustments only when a new version can affect this stock."""
-    def __init__(self, close, reference, adv, events):
-        self.close, self.adv = close, adv
-        self.previous = close.shift()
-        self.unadjusted = close.div(self.previous)
-        last_close = close.ffill().shift()
-        reset = (last_close - reference).abs().gt(.01 * 1.01)
-        self.resets = {ex: (last_close.at[ex], reference.at[ex]) for ex in close.index[reset]}
-        self.versions = ()
-        self.events = events
-        if events is not None:
-            announced = pd.to_datetime(events.publication) + pd.Timedelta(days=1)
-            effective = pd.to_datetime(events.ex_date)
-            available = pd.concat([announced, effective], axis=1).max(axis=1).dt.strftime("%Y%m%d")
-            self.events = events.loc[announced.notna() & effective.notna()].assign(
-                first_visible=available).sort_values("first_visible")
-            self.versions = self.events.first_visible.to_list()
-        self.version_count = -1
-
-    def advance(self, day):
-        count = bisect_right(self.versions, day)
-        if self.version_count == count:
-            return
-        self.version_count = count
-        visible = self.events.iloc[:count] if count else None
-        terms, unresolved = _effective_terms(visible, day, True)
-        for ex, (previous, reference) in self.resets.items():
-            if ex not in terms:
-                unresolved.add(ex)
-            else:
-                cash, shares = terms[ex]
-                if abs((previous - cash) / (1 + shares) - reference) > .01 * 1.01:
-                    unresolved.add(ex)
-        self.unknown = sorted(unresolved)
-        self.splits = [(ex, 1 + shares) for ex, (_, shares) in terms.items() if shares != 0]
-        gross = self.unadjusted.copy()
-        for ex, (cash, shares) in terms.items():
-            if ex in gross.index:
-                gross.at[ex] = (self.close.at[ex] * (1 + shares) + cash) / self.previous.at[ex]
-        gross.loc[gross.index.intersection(self.unknown)] = np.nan
-        self.gross = gross.to_numpy()
-        self.cash_rows = []
-        if visible is not None:
-            rows = visible.sort_values("publication").drop_duplicates(_STOCK_EVENT_VERSION, keep="last")
-            for r in rows.itertuples(index=False):
-                if r.cash_per_share == 0 and not r.conflict:
-                    continue
-                self.cash_rows.append((r.record_date, r.ex_date, r.pay_date, r.cash_per_share,
-                                       r.ex_date in unresolved or r.conflict))
-
-    def wealth(self, index):
-        gross = self.gross[max(0, index - 125):index + 1]
-        valid = gross[np.isfinite(gross)]
-        return float(np.prod(valid)) if len(valid) >= 100 else None
-
-    def restate(self, dated, day, value):
-        if not isinstance(dated, str) or bisect_right(self.unknown, dated) < bisect_right(self.unknown, day):
-            return None
-        return value / prod(factor for ex, factor in self.splits if dated < ex <= day)
-
-    def _paid_amounts(self, day, last_year):
-        first_year = last_year - 2
-        for record, ex, pay, cash, ambiguous in self.cash_rows:
-            if not isinstance(pay, str):
-                # A possibly paid entitlement without a date can belong to any subsequent year.
-                if int(ex[:4]) <= last_year:
-                    yield None, None
-                continue
-            year = int(pay[:4])
-            if first_year <= year <= last_year and pay <= day:
-                amount = None if ambiguous or not np.isfinite(cash) else self.restate(record, day, cash)
-                yield pay, amount
-
-    def annual_payments(self, day, last_year):
-        totals = [0., 0., 0.]
-        for pay, amount in self._paid_amounts(day, last_year):
-            if amount is None:
-                return None
-            totals[last_year - int(pay[:4])] += amount
-        return tuple(totals)
-
-    def quarterly_payments(self, day, last_year):
-        years = [[0.] * 4 for _ in range(3)]
-        for pay, amount in self._paid_amounts(day, last_year):
-            if amount is None:
-                return None
-            quarter = (int(pay[4:6]) - 1) // 3
-            years[last_year - int(pay[:4])][quarter] += amount
-        return tuple(tuple(quarters) for quarters in years)
-
-
 class PaidStockFormations:
     """The frozen four-role, 24-formation pool with same-day source checks."""
     def __init__(self, raw, stock):
@@ -158,7 +66,7 @@ class PaidStockFormations:
     def stock(self, code):
         if code not in self.history:
             events = self.events.get_group(code) if code in self.events.groups else None
-            self.history[code] = _StockHistory(*_quote_history(self.raw, code, self.calendar), events)
+            self.history[code] = PaidStockHistory(*_quote_history(self.raw, code, self.calendar), events)
         return self.history[code]
 
     def eligible(self, day, sp, targets, named=()):

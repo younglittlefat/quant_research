@@ -5,7 +5,7 @@ import pytest
 
 from quant_research.lanes.dividend_income import LANE, MECHANISMS, DividendIncomeResearch, TaxAwarePolicy
 from quant_research.lanes.capital import initial_cash_for
-from quant_research_signal_runtime.dividend_features import paid_panel, sector_at
+from quant_research_signal_runtime.dividend_features import finance_at, paid_panel, sector_at
 from quant_research_signals.dividend_income import after_tax_switch, mixed_income, persistent_income
 
 
@@ -22,6 +22,49 @@ def test_cash_history_respects_publication_pay_clock_and_share_units():
     assert panel.loc["A", "yield_ttm"] == .1
     panel, _ = paid_panel(events, "20191101", prices)
     assert panel.loc["A", "yield_ttm"] == .2
+
+
+def test_paid_panel_finance_cutoff_keeps_all_dates_for_cash_features():
+    events = pd.DataFrame([
+        ("OLD", "20160101", "20160201", "20160202", "20160203", 1., 0.),
+        ("SPLIT", "20200601", "20200610", "20200611", "20200615", 2., 0.),
+        ("SPLIT", "20200620", "20200625", "20200626", "20200626", 0., 1.),
+        ("PLAIN", "20200601", "20200610", "20200611", "20200615", 2., 0.),
+    ], columns="ts_code publication record_date ex_date pay_date cash_per_share share_ratio".split())
+    events["conflict"] = False
+    events["end_date"] = ["20151231", "20191231", "20191231", "20191231"]
+    events["payout_bound"] = [150., 200., 0., 400.]
+    prices = pd.Series(dict(SPLIT=10., PLAIN=10., OLD=10., NEVER=10.))
+    all_dates, all_bounds = paid_panel(events, "20200630", prices)
+    panel, recent_bounds = paid_panel(events, "20200630", prices, payout_since="20181230")
+    pd.testing.assert_frame_equal(panel, all_dates, check_exact=True)
+    pd.testing.assert_series_equal(recent_bounds, all_bounds[all_bounds.index.get_level_values("fiscal") >= "20181230"],
+                                   check_exact=True)
+    assert panel["yield_ttm"].to_dict() == {"SPLIT": .1, "PLAIN": .2, "OLD": 0., "NEVER": 0.}
+    assert panel.loc["OLD", "paid_years"] == 0
+    assert pd.isna(panel.loc["NEVER", "paid_years"])
+
+
+def test_annual_statement_period_slice_preserves_latest_version_and_left_joins():
+    dates = "ts_code end_date ann_date f_ann_date available".split()
+
+    def frame(rows, field):
+        return pd.DataFrame([(code, end, publication, publication, publication, value)
+                             for code, end, publication, value in rows], columns=[*dates, field])
+
+    income = frame([("B", "20191231", "20200301", 2.), ("A", "20211231", "20220301", 5.),
+                    ("A", "20211231", "20220301", 7.), ("A", "20211231", "20220430", 9.),
+                    ("A", "20201231", "20210301", 3.), ("B", "20201231", "20200301", 4.),
+                    ("C", "20220430", "20220301", 99.)], "income")
+    balance = frame([("A", "20201231", "20210301", 4.), ("B", "20201231", "20210301", 1.)], "assets")
+    cashflow = frame([("A", "20211231", "20220301", 2.), ("B", "20201231", "20210301", 1.)], "cash")
+    tables = [income, balance, cashflow]
+    ordered = [f.sort_values(["end_date", "ts_code", "available"]) for f in tables]
+    expected = finance_at(tables, "20220430").query("end_date >= '20201231'").reset_index(drop=True)
+    current = finance_at(ordered, "20220430", period_start="20201231")
+    pd.testing.assert_frame_equal(current, expected, check_exact=True)
+    assert current.income.tolist() == [7., 4.]
+    assert pd.isna(current.assets.iloc[0])
 
 
 def test_rank_uses_fixed_slots_and_industry_exposures():

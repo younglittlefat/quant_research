@@ -1,5 +1,6 @@
 """Assemble the frozen dividend-search inputs as each formation becomes visible."""
 
+from bisect import bisect_right
 from collections import deque
 from math import isfinite, prod
 from statistics import median
@@ -8,10 +9,10 @@ import numpy as np
 import pandas as pd
 
 from quant_research_signals.dividend_search import BASE, POOL_ROLES, search_weights
+from .dividend_paid_history import PaidStockHistory, _economic_history, _quote_history
 
 
 _TARGET_COLUMNS = ("formation_date", "role", "ts_code", "target_weight", "priority")
-_STOCK_EVENT_VERSION = ["end_date", "record_date", "ex_date"]
 _ANNUAL_FIELDS = {"income": ["n_income_attr_p", "comp_type"],
                   "balance": ["total_assets"], "cashflow": ["n_cashflow_act"]}
 
@@ -49,92 +50,31 @@ def _surplus(row, code, day, conflicts):
     return (min(income, cash) - payout) / assets
 
 
-def _effective_terms(events, day, is_stock):
-    """Read only versions visible at this formation, in their record-share units."""
-    if events is None:
-        return {}, set()
-    visible = events.loc[events.publication.lt(day) & events.ex_date.le(day)]
-    if is_stock:
-        visible = visible.sort_values("publication").drop_duplicates(_STOCK_EVENT_VERSION, keep="last")
-
-    terms, unresolved = {}, set()
-    for ex, rows in visible.groupby("ex_date"):
-        cash = rows.cash_per_share.to_numpy(float)
-        shares = rows.share_ratio.to_numpy(float)
-        valid = (not rows.conflict.any() and np.isfinite(cash).all() and np.isfinite(shares).all()
-                 and (cash >= 0).all() and rows.record_date.nunique() == 1
-                 and rows.record_date.lt(ex).all() and len(rows) == 1)
-        if valid and is_stock:
-            valid = (shares >= 0).all()
-        if not valid or (1 + shares[0]) <= 0:
-            unresolved.add(ex)
-        elif cash[0] or shares[0]:
-            terms[ex] = (cash[0], shares[0])
-    return terms, unresolved
-
-
-def _quote_history(raw, code, calendar):
-    q = pd.read_parquet(raw / "quotes_verified" / (code + ".parquet"),
-                        columns=["ts_code", "trade_date", "close", "pre_close", "volume", "amount"])
-    if not q.ts_code.eq(code).all() or q.trade_date.duplicated().any() or not q.trade_date.isin(calendar).all():
-        raise ValueError(f"malformed frozen dividend-search quotes {code}")
-    q = q.set_index("trade_date").reindex(calendar)
-    # Tushare amount is in thousands of CNY. The common filter has a full 20-session window.
-    amount = q.amount.where(np.isfinite(q.amount) & q.amount.gt(0)) * 1000
-    close = q.close.where(np.isfinite(q.close) & q.close.gt(0) & np.isfinite(q.volume) & q.volume.gt(0))
-    return close, q.pre_close, amount.rolling(20, min_periods=20).mean()
-
-
-def _economic_history(close, reference, events, day, is_stock):
-    terms, unresolved = _effective_terms(events, day, is_stock)
-    visible_close = close.loc[:day]
-    previous = visible_close.ffill().shift()
-    reference = reference.loc[:day]
-    tolerance = (.01 if is_stock else .001) * 1.01
-    breaks = (previous - reference).abs().gt(tolerance)
-    for ex in breaks.index[breaks]:
-        if ex not in terms:
-            unresolved.add(ex)
-            continue
-        cash, share_ratio = terms[ex]
-        implied = (previous.at[ex] - cash) / (1 + share_ratio)
-        if abs(implied - reference.at[ex]) > tolerance:
-            unresolved.add(ex)
-
-    # Prior close comes from the adjacent exchange session. An omitted session creates no return.
-    recent = visible_close.iloc[-127:]
-    economic = recent.copy()
-    for ex in economic.index.intersection(terms):
-        cash, share_ratio = terms[ex]
-        economic.at[ex] = recent.at[ex] * (1 + share_ratio) + cash
-    returns = economic.div(recent.shift()).sub(1)
-    returns.loc[returns.index.intersection(unresolved)] = np.nan
-    return returns, terms, unresolved
-
-
-def _history_medians(past, code, terms, unresolved):
-    split_factors = {ex: 1 + shares for ex, (_, shares) in terms.items() if shares != 0}
-    last_unknown = max(unresolved, default="")
+def _history_medians(past, code, splits, last_unknown):
     yields, payouts = [], []
     for day, panel in past:
-        if day < last_unknown or code not in panel.index:
+        if day < last_unknown or code not in panel:
             continue
-        price, cash_yield = panel.loc[code]
+        price, cash_yield = panel[code]
         if np.isfinite(price) and np.isfinite(cash_yield) and price > 0 and cash_yield > 0:
             yields.append(cash_yield)
-            payouts.append(price * cash_yield / prod(factor for ex, factor in split_factors.items() if day < ex))
+            payouts.append(price * cash_yield / prod(factor for ex, factor in splits if day < ex))
     if len(yields) < 6:
         return np.nan, np.nan
     return median(yields), median(payouts)
 
 
 def _risk_scores(returns, base):
-    recent = returns.iloc[-63:].dropna()
-    downside = np.sqrt(recent.clip(upper=0).pow(2).mean()) if len(recent) >= 20 else np.nan
-    paired = pd.concat([returns.iloc[-126:-21], base.iloc[-126:-21]], axis=1).dropna()
+    recent = returns.iloc[-63:].dropna().to_numpy()
+    downside = np.sqrt(np.square(np.minimum(recent, 0.)).mean()) if len(recent) >= 20 else np.nan
+    stock, fund = returns.iloc[-126:-21], base.iloc[-126:-21]
+    if not stock.index.equals(fund.index):
+        stock, fund = stock.align(fund, join="inner")
+    a, b = stock.to_numpy(), fund.to_numpy()
+    common = ~np.isnan(a) & ~np.isnan(b)
     strength = np.nan
-    if len(paired) >= 40:
-        stock_wealth, base_wealth = paired.add(1).prod()
+    if common.sum() >= 40:
+        stock_wealth, base_wealth = (1 + a[common]).prod(), (1 + b[common]).prod()
         if base_wealth > 0 and isfinite(base_wealth) and isfinite(stock_wealth):
             strength = stock_wealth / base_wealth - 1
     return downside, strength
@@ -154,6 +94,7 @@ class SearchFormations:
         self.fund = fund.loc[fund.ts_code.eq(BASE)]
         self.conflicts = _statement_conflicts(raw)
         self.quotes = {}
+        self.histories = {}
         self.past = deque(maxlen=24)
         self.previous_dss05 = ()
         self.records = []
@@ -175,14 +116,23 @@ class SearchFormations:
 
         base_close, base_reference, _ = self._quotes(BASE)
         base_returns, _, _ = _economic_history(base_close, base_reference, self.fund, day, False)
+        index = self.calendar.get_loc(day)
+        window = slice(max(0, index - 126), index + 1)
         rows = []
         for code, data in sp.loc[pool].iterrows():
             close, reference, adv = self._quotes(code)
             if pd.notna(close.at[day]) and close.at[day] != data.price:
                 raise ValueError(f"inconsistent frozen dividend-search formation close {day} {code}")
-            source = self.stock.get_group(code) if code in self.stock.groups else None
-            returns, terms, unresolved = _economic_history(close, reference, source, day, True)
-            past_yield, past_dps = _history_medians(self.past, code, terms, unresolved)
+            if code not in self.histories:
+                source = self.stock.get_group(code) if code in self.stock.groups else None
+                self.histories[code] = PaidStockHistory(close, reference, adv, source)
+            history = self.histories[code]
+            history.advance(day)
+            returns = pd.Series(history.gross[window] - 1., index=self.calendar[window])
+            returns.iat[0] = np.nan
+            known_breaks = bisect_right(history.unknown, day)
+            last_break = history.unknown[known_breaks - 1] if known_breaks else ""
+            past_yield, past_dps = _history_medians(self.past, code, history.splits, last_break)
             annual = financial.loc[code] if code in financial.index else None
             downside, strength = _risk_scores(returns, base_returns)
             rows.append(dict(code=code, sector=data.sector, price=data.price, yield_ttm=data.yield_ttm,
@@ -193,7 +143,7 @@ class SearchFormations:
 
         picks = search_weights(rows, self.previous_dss05)
         self.previous_dss05 = tuple(code for code in picks["DSS05"] if code != BASE)
-        self.past.append((day, sp[["price", "yield_ttm"]].copy()))
+        self.past.append((day, dict(zip(sp.index, zip(sp.price, sp.yield_ttm)))))
         for role, weights in picks.items():
             self.records.extend((day, role, code, weight, priority)
                                 for priority, (code, weight) in enumerate(weights.items()))

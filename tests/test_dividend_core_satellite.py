@@ -112,6 +112,11 @@ def test_full_core_matches_passive_and_return_to_core_uses_sale_proceeds():
     assert sales.ts_code.tolist() == [ALTERNATE]
     assert changed["orders"].query("ts_code == @CORE").iloc[-1].fill_quantity >= 29_000
     runner._verify_orders(changed, m, {"delay": 1, "cost_multiple": 1.}, tactical, "candidate", days)
+    # Remove both sides of an exit to keep their target IDs consistent. The prior holding still requires the exit.
+    missing_exit = {**changed, **{name: changed[name].loc[~changed[name].target_id.isin(sales.target_id)]
+                                 for name in ("orders", "targets")}}
+    with pytest.raises(ServiceError, match="dividend_executed_targets_differ"):
+        runner._verify_orders(missing_exit, m, {"delay": 1, "cost_multiple": 1.}, tactical, "candidate", days)
     runner._verify_distributions(changed, m, days)
     corrupted = {**changed, "corporate_actions": changed["corporate_actions"].assign(cash=0.)}
     with pytest.raises(ServiceError, match="dividend_distribution_entitlement_differs"):

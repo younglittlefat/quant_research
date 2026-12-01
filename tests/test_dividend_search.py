@@ -4,9 +4,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant_research_signal_runtime.dividend_search_features import (
-    _economic_history, _history_medians, _quote_history, _risk_scores, _surplus,
-)
+from quant_research_signal_runtime.dividend_paid_history import _economic_history, _quote_history
+from quant_research_signal_runtime.dividend_search_features import _history_medians, _risk_scores, _surplus
 from quant_research_signals.dividend_search import BASE, ROLES, search_weights
 
 
@@ -63,12 +62,12 @@ def test_rank_buffer_keeps_rank_30_not_rank_31_and_never_new_future_members():
 
 def test_paid_history_rolls_already_paid_per_share_through_only_effective_splits():
     dates = pd.date_range("2020-01-01", periods=6, freq="ME").strftime("%Y%m%d")
-    past = [(day, pd.DataFrame({"price": [10.], "yield_ttm": [.1]}, index=["A"])) for day in dates]
-    terms = {"20200630": (0, 1.), "20200715": (0, .25)}
-    historical_yield, historical_dps = _history_medians(past, "A", terms, set())
+    past = [(day, {"A": (10., .1)}) for day in dates]
+    splits = [("20200630", 2.), ("20200715", 1.25)]
+    historical_yield, historical_dps = _history_medians(past, "A", splits, "")
     assert historical_yield == .1
     assert historical_dps == .4
-    assert all(np.isnan(n) for n in _history_medians(past, "A", terms, {"20200215"}))
+    assert all(np.isnan(n) for n in _history_medians(past, "A", splits, "20200215"))
 
 
 def test_adv_is_twenty_consecutive_sessions_in_thousand_yuan_through_formation(tmp_path):

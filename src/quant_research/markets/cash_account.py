@@ -108,21 +108,25 @@ class ExecutionPolicyHistory:
             rows = self.rows
         else:
             cutoff = current.strftime('%Y-%m-%d')
+            symbol = _normalize_symbol(intent)
             executed_days, all_days, rows = set(), set(), []
             deferred_days = config.deferred_accumulation_days if config.deferred_accumulation_enabled else 0
             for entry in self._entries:
                 row, date = entry[0], entry[2][0]
                 if date >= cutoff:
                     continue
-                # Entries are grouped in descending ISO date order. Once both
-                # calendars are covered, finish that date (including all ties).
-                if (date not in all_days and len(all_days) >= deferred_days
+                new_date = date not in all_days
+                if (new_date and len(all_days) >= deferred_days
                         and len(executed_days) >= config.reversal_lookback_days):
                     break
                 all_days.add(date)
-                if _history_row_is_executed(row):
+                new_execution_date = date not in executed_days and _history_row_is_executed(row)
+                if new_execution_date:
                     executed_days.add(date)
-                rows.append(row)
+                # Other symbols only establish the two ordered date calendars.
+                # Keep every row of this symbol and one witness for each date.
+                if new_date or new_execution_date or entry[3][1] == symbol:
+                    rows.append(row)
         result = apply_daily_signal_execution_policy([intent], as_of_date=day, strategy_id=strategy_id,
                                                     history_orders=rows, config=config)
         result['execution_policy']['history_order_count'] = len(self._entries)
@@ -242,6 +246,7 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
     previous_month = None
     history = ExecutionPolicyHistory()
     execution_policy = ExecutionPolicyConfig(min_notional=500.)
+    policy_detail_notional = max(execution_policy.min_notional, execution_policy.reversal_notional)
     for day in days:
         policy_day = day.strftime('%Y-%m-%d')
         before = lots.held()
@@ -395,9 +400,12 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
                     reason = "occupied_position_slots"
             if not reason and delta:
                 intent = {"symbol":code,"action":"buy" if delta>0 else "sell","shares":abs(delta),"estimated_value":abs(delta)*price,"execution_price":price,"reason":"target_out_exit" if delta<0 and (request.get("target_weight")==0 or request.get("forced")) else "rebalance"}
-                policy_check = history.check_intent(intent, policy_day, execution_policy, "common_fire_account")
-                if policy_check["deferred_orders"]:
-                    reason = policy_check["deferred_orders"][0]["defer_reason"]
+                # Both deferral rules use strict notional ceilings. Larger orders
+                # still enter the history if filled, for later small-order checks.
+                if intent["estimated_value"] < policy_detail_notional:
+                    policy_check = history.check_intent(intent, policy_day, execution_policy, "common_fire_account")
+                    if policy_check["deferred_orders"]:
+                        reason = policy_check["deferred_orders"][0]["defer_reason"]
             target_id = f"{day:%Y%m%d}:{code}"
             target_rows.append({"target_id": target_id, "formation": formation, "trade_date": day, "ts_code": code, "target_weight": request.get("target_weight", np.nan), "requested_quantity": delta, "reason": request["reason"]})
             filled, fee, tax = 0, 0., 0.

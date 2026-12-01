@@ -129,8 +129,10 @@ def _evidence_files(output):
 
 
 class Worker:
-    def __init__(self, jobs, registry, archive, *, work_root, build_sha256, key_id, signing_key):
+    def __init__(self, jobs, registry, archive, *, work_root, build_sha256, key_id, signing_key,
+                 compute_placement=None):
         self.jobs = jobs
+        self.compute_placement = compute_placement
         self.registry = registry
         self.archive = archive
         self.work_root = Path(work_root).resolve(strict=True)
@@ -219,13 +221,17 @@ class Worker:
                 require(not audit_path.exists(), 'verification_without_replay')
                 job = tx.update(job, 'replaying', failure=None, stage_seconds=None)
                 started = time.perf_counter()
+                cpu_started = time.process_time()
                 attempt = uuid.uuid4().hex
                 output = run_dir / attempt
                 output.mkdir()
                 receipt = replay(plan['execution'], output)
                 require(isinstance(receipt, dict) and receipt, 'invalid_replay_receipt')
                 replay_seconds = time.perf_counter() - started
-                saved_replay = {'attempt': attempt, 'receipt': receipt, 'replay_seconds': replay_seconds}
+                saved_replay = {'attempt': attempt, 'receipt': receipt, 'replay_seconds': replay_seconds,
+                                'replay_process_cpu_seconds': time.process_time() - cpu_started}
+                if self.compute_placement is not None:
+                    saved_replay['compute_placement'] = self.compute_placement
                 self._write_checkpoint(replay_path, job, saved_replay)
             else:
                 require(run_id_valid(saved_replay.get('attempt')), 'invalid_replay_attempt')
@@ -238,12 +244,14 @@ class Worker:
             verification_seconds = None
             if saved_audit is None:
                 job = tx.update(job, 'verifying', failure=None, stage_seconds=replay_seconds)
+                cpu_started = time.process_time()
                 audit = verify(plan['execution'], output, saved_replay['receipt'])
                 _checked_audit(plan, audit)
                 saved_audit = {'report': audit, 'attested_at': now(), 'replay_sha256': canonical_hash(saved_replay),
                                'files': _evidence_files(output)}
                 verification_seconds = time.perf_counter() - started
                 saved_audit['verification_seconds'] = verification_seconds
+                saved_audit['verification_process_cpu_seconds'] = time.process_time() - cpu_started
                 self._write_checkpoint(audit_path, job, saved_audit)
             else:
                 require(saved_audit.get('replay_sha256') == canonical_hash(saved_replay), 'verification_replay_differs')

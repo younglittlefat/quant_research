@@ -146,9 +146,15 @@ class DividendTaxBook:
 
 
 ISSUE_COLUMNS = "event_id ts_code record_date ex_date pay_date error source_ref affects_positions".split()
+_ACTION_DATE_LITERAL = re.compile(r"[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2}(?: 00:00:00)?")
 
 
 def _date(value):
+    if type(value) is str and _ACTION_DATE_LITERAL.fullmatch(value):
+        try:
+            return pd.Timestamp(value).as_unit("ns")
+        except (ValueError, OverflowError):
+            pass
     return pd.to_datetime(value, errors="coerce")
 
 
@@ -210,8 +216,11 @@ def prepare_actions(market):
                 raise ValueError("unresolved record, ex or investor payment chronology")
             if any(market.calendar[0] <= d <= market.calendar[-1] and d not in market.day_index for d in (record, ex)):
                 raise ValueError("record or ex date is absent from the observed trading calendar")
-            i = market.calendar.searchsorted(pay)
-            expected_pay_session = market.calendar[i] if i < len(market.calendar) else pay
+            expected_pay_session = pay
+            if pay not in market.day_index:
+                i = market.calendar.searchsorted(pay)
+                if i < len(market.calendar):
+                    expected_pay_session = market.calendar[i]
             if event["pay_session"] != expected_pay_session:
                 raise ValueError("payment session differs from investor payment date and trading calendar")
             for key in ("cash_per_share", "share_ratio", "taxable_bonus_per_share"):

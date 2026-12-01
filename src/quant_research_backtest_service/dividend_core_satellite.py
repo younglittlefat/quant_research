@@ -19,6 +19,7 @@ from quant_research.markets.trading_units import BOARD
 from quant_research_signals.dividend_core_satellite import ALTERNATE, CODES, CORE, RULES
 
 from .child import call
+from .parquet_ledger import read_ledger, write_ledger
 from .protocol import account_matrix, canonical_bytes, digest, exact_fields, parse_json, require
 from .qualification import SCHEMA as QUALIFICATION_SCHEMA
 
@@ -270,7 +271,7 @@ def replay(execution, output, archive, build, trial):
         frame = targets[row["role"]]
         result = cash_account.replay(market, CoreSatelliteTargets(frame), **_account_options(definition, row))
         for table in TABLES:
-            result[table].to_parquet(path / (table + ".parquet"), index=False)
+            write_ledger(path / (table + ".parquet"), result[table])
     return {"build": build, "trial": trial, "accounts": len(matrix(definition)),
             "formation_sha256": _sha(canonical_bytes(decisions))}
 
@@ -343,7 +344,7 @@ def verify(execution, output, receipt, archive, build, trial):
     decision_by_day = {pd.Timestamp(row["formation_date"]): row for row in decisions}
     for index, row in enumerate(matrix(definition)):
         path = output / f"account-{index:03}"
-        book = {table: pd.read_parquet(path / (table + ".parquet")) for table in TABLES}
+        book = {table: read_ledger(path / (table + ".parquet"))[0] for table in TABLES}
         options = _account_options(definition, row)
         sessions = market.calendar[(market.calendar >= options["start"]) & (market.calendar <= options["end"])]
         require(pd.DatetimeIndex(book["daily_equity"].trade_date).equals(sessions), "dividend_account_dates_differ")
@@ -380,8 +381,11 @@ def _verify_orders(book, market, options, targets, role, sessions):
             and orders.set_index("target_id").requested_quantity.equals(
                 observed.set_index("target_id").requested_quantity), "dividend_duplicate_or_unmatched_orders")
     positions = book["positions"]
-    previous = {day: set(frame.loc[frame.position_before.gt(0), "ts_code"])
-                for day, frame in positions.groupby("trade_date")} if len(positions) else {}
+    previous = {}
+    if len(positions):
+        held = positions.loc[positions.position_before.gt(0), ["trade_date", "ts_code"]]
+        for day, code in held.itertuples(index=False, name=None):
+            previous.setdefault(day, set()).add(code)
     expected = []
     for day in sessions:
         formation = market.prior_session(day, options["delay"])

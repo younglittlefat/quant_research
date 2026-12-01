@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from quant_research.core.experiment import canonical_hash
-from quant_research.lanes.dividend_income import DividendTargets, LANE
+from quant_research.lanes.dividend_income import DividendIncomeResearch, DividendTargets, LANE
 from quant_research.markets.book import CashMarket
 from quant_research.markets.cash_account import replay
 from quant_research.markets.trading_units import BOARD
@@ -75,3 +75,42 @@ def test_research_role_targets_match_actual_cash_account_requests_and_delay(scen
     other_scenario = "normal" if scenario == "delayed" else "delayed"
     with pytest.raises(AssertionError):
         search.evaluate({**row, "scenario": other_scenario}, ledgers, targets, calendar)
+
+
+def test_batch_reuses_only_identical_ordered_ordinary_targets_and_verifies_every_ledger(tmp_path, monkeypatch):
+    days = pd.DatetimeIndex(["2019-12-31", "2020-01-02", "2020-01-03"])
+    target = pd.DataFrame(dict(formation_date=[days[0]] * 2, ts_code=["A", "B"],
+                               target_weight=[.4, .6], priority=[0, 1]))
+    roles = ("ordinary", "alias", "priority", "weight", "base", "DIV03")
+    adapter = DividendIncomeResearch.__new__(DividendIncomeResearch)
+    frames = [target, target.copy(), target.assign(priority=[1, 0]), target.assign(target_weight=[.39, .6]),
+              target, target]
+    adapter.packet = {"targets": pd.concat([frame.assign(role=role) for role, frame in zip(roles, frames)],
+                                           ignore_index=True)}
+    adapter.market = CashMarket(days, ["A", "B"], set(), {}, [], [], set(), {}, {})
+    monkeypatch.setattr(mixed, "SCENARIOS", {"normal": (1., 1, 1_000_000.)})
+    monkeypatch.setattr(mixed, "COHORTS", ("2020",))
+    physical, audited = [], []
+    def account(_adapter, row, _target):
+        physical.append(row["role"])
+        return {key: pd.DataFrame({"marker": [row["role"]]}) for key in mixed.TABLES}
+    def evaluate(row, ledgers, _target, _calendar):
+        assert ledgers["orders"].marker.item() == ("ordinary" if row["role"] == "alias" else row["role"])
+        audited.append(row["role"])
+        return {**row, "status": "verified"}
+    monkeypatch.setattr(mixed, "_account", account)
+    receipt = mixed.replay_accounts(adapter, roles, {}, tmp_path, accept_gap=mixed.liquidation_gap)
+    assert physical == ["ordinary", "priority", "weight", "base", "DIV03"]
+    assert receipt["replay_work"]["reused_accounts"] == 1
+    assert receipt["replay_work"]["ledger_files"] == len(roles) * len(mixed.TABLES)
+    def verify(receipt):
+        return mixed.verify_accounts(adapter, roles, {}, tmp_path, receipt, accept_gap=mixed.liquidation_gap,
+                                     evaluate=evaluate, scope="fixture", audit_version="fixture")
+    result = verify(receipt)
+    assert audited == list(roles)
+    a, b = result["accounts"][:2]
+    assert a["computation_id"] == b["computation_id"] and a["evidence"][1:] != b["evidence"][1:]
+    path = tmp_path / "alias/normal/2020/accounting.parquet"
+    pd.DataFrame({"marker": ["different"]}).to_parquet(path, index=False)
+    with pytest.raises(ValueError, match="dividend_shared_account_evidence_differs"):
+        verify(receipt)

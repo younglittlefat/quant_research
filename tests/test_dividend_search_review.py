@@ -6,8 +6,19 @@ import pandas as pd
 import pytest
 
 from quant_research_signal_runtime.dividend_research import summarize
-from quant_research_signal_runtime.dividend_search_review import COHORTS, SCENARIOS, attribution_sources, evaluate, recalculate
+from quant_research_signal_runtime.dividend_search_review import COHORTS, SCENARIOS, attribution_sources, evaluate, read_signed_table, recalculate
 from test_dividend_income_cash_account import PRINCIPAL, STOCK, Orders, buy, event, market, run, sell
+
+
+def test_table_decoder_uses_the_bytes_compared_with_the_signed_digest(tmp_path):
+    path = tmp_path / 'daily_equity.parquet'
+    original = pd.DataFrame({'value': [1.25, 2.50]}, index=pd.date_range('2020-01-01', periods=2))
+    original.to_parquet(path)
+    digest = sha256(path.read_bytes()).hexdigest()
+    pd.testing.assert_frame_equal(read_signed_table(path, digest), pd.read_parquet(path), check_exact=True)
+    (original + 1).to_parquet(path)
+    with pytest.raises(ValueError, match='dividend_review_table_digest_differs'):
+        read_signed_table(path, digest)
 
 
 def books():

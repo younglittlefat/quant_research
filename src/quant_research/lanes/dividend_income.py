@@ -146,13 +146,14 @@ class DividendIncomeResearch:
         decisions = targets.formation_date.drop_duplicates().sort_values()
         return targets, {"role": role, "receipt": targets.copy(), "decisions": list(decisions)}
 
+    @staticmethod
+    def account_policy(role):
+        return {"base": PassiveDividendFund, "DIV03": TaxAwarePolicy}.get(role, DividendTargets)
+
     def account(self, role, targets, *, start, end, initial_cash, multiple, delay):
-        if role == "base":
-            policy = PassiveDividendFund(targets)
-        elif role == "DIV03":
-            policy = TaxAwarePolicy(targets, self.packet["yields"], multiple)
-        else:
-            policy = DividendTargets(targets)
+        policy_type = DividendIncomeResearch.account_policy(role)
+        policy = (policy_type(targets, self.packet["yields"], multiple) if policy_type is TaxAwarePolicy
+                  else policy_type(targets))
         return cash_account.replay(self.market, policy, initial_cash=initial_cash, start=start, end=end,
                                    cost_multiple=multiple, delay=delay, dividend_income=True, execution_units=BOARD)
 

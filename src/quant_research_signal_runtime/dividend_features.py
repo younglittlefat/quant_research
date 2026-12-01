@@ -121,20 +121,30 @@ def sector_at(industry, day):
     return single.loc[single["nunique"].eq(1), "first"].to_dict()
 
 
-def finance_at(tables, day):
+def finance_at(tables, day, *, period_start=None):
+    """Join the latest visible annual statements, optionally from a sorted period slice."""
     out = []
     for table in tables:
-        visible = table.loc[table.available.lt(day) & table.end_date.lt(day)].sort_values(
-            ["ts_code", "end_date", "available"])
+        if period_start is None:
+            visible = table.loc[table.available.lt(day) & table.end_date.lt(day)].sort_values(
+                ["ts_code", "end_date", "available"])
+        else:
+            # These tables are sorted once by period, code and publication. Concatenated
+            # periods already put newer statements last for each issuer.
+            lo, hi = table.end_date.searchsorted([period_start, day])
+            part = table.iloc[lo:hi]
+            visible = part.loc[part.available.lt(day)]
         out.append(visible.drop_duplicates(["ts_code", "end_date"], keep="last").drop(
             columns=["available", "ann_date", "f_ann_date"]))
     # Retain the newest disclosed income period. A missing corresponding statement stays missing.
     latest = out[0].drop_duplicates("ts_code", keep="last")
+    if period_start is not None:
+        latest = latest.sort_values("ts_code")
     return latest.merge(out[1], how="left", on=["ts_code", "end_date"]).merge(
         out[2], how="left", on=["ts_code", "end_date"])
 
 
-def paid_panel(events, day, month_prices):
+def paid_panel(events, day, month_prices, *, payout_since=None):
     visible = events.loc[events.publication.lt(day) & events.ex_date.le(day)].copy()
     if "ledger_version" in visible:
         visible = visible.sort_values("publication").drop_duplicates(
@@ -145,13 +155,12 @@ def paid_panel(events, day, month_prices):
         repeated = visible.duplicated(["ts_code","record_date","ex_date","pay_date",
                                        "cash_per_share","share_ratio"], keep=False)
         bad |= repeated
-    unknown = visible.loc[bad].copy()
+    unknown = visible.loc[bad]
     known_splits = visible.loc[~visible.conflict & visible.share_ratio.fillna(0).ne(0),
                                ["ts_code", "ex_date", "share_ratio"]]
-    visible = visible.loc[~bad]
-    visible = visible.sort_values(["ts_code", "ex_date", "record_date"])
     splits = known_splits
-    paid = visible.loc[visible.pay_date.le(day) & visible.cash_per_share.gt(0)].copy()
+    paid = visible.loc[~bad & visible.pay_date.le(day) & visible.cash_per_share.gt(0)].sort_values(
+        ["ts_code", "ex_date", "record_date"])
     paid["per_current"] = paid.cash_per_share.astype(float)
     if len(splits) and len(paid):
         factors = splits.assign(factor=1.+splits.share_ratio).groupby(
@@ -181,10 +190,14 @@ def paid_panel(events, day, month_prices):
     panel.loc[panel.index.isin(incomplete), "stable_yield"] = np.nan
     panel.loc[panel.index.isin(incomplete), "paid_years"] = np.nan
     if "payout_bound" in paid:
-        paid["fiscal"] = paid.end_date.str[:4] + "1231"
-        grouped = paid.groupby(["ts_code", "fiscal"])
+        source = paid[["ts_code", "end_date", "payout_bound"]].assign(fiscal=paid.end_date.str[:4] + "1231")
+        if payout_since is not None:
+            # Only reports still within the finance window will be joined. Older
+            # payments still participate in both cash features above.
+            source = source.loc[source.fiscal.ge(payout_since)]
+        grouped = source.groupby(["ts_code", "fiscal"])
         bound = grouped.payout_bound.sum(min_count=1).where(grouped.payout_bound.count().eq(grouped.size()))
-        annual = paid[paid.end_date.str.endswith("1231", na=False)].set_index(["ts_code", "fiscal"]).index
+        annual = source[source.end_date.str.endswith("1231", na=False)].set_index(["ts_code", "fiscal"]).index
         ambiguous = pd.MultiIndex.from_arrays([unknown.ts_code, unknown.end_date.str[:4]+"1231"])
         return panel, bound[bound.index.isin(annual) & ~bound.index.isin(ambiguous)]
     return panel, None
@@ -214,9 +227,10 @@ def build(root, stock, fund, *, observe=None):
     industry = pd.read_parquet(root / "industry.parquet")
     reports = {p.stem: pd.read_parquet(p) for p in (root / "holdings").glob("*.parquet")}
     statements = [pd.read_parquet(root / (k+".parquet")) for k in ("income", "balance", "cashflow")]
-    for t in statements:
+    for i, t in enumerate(statements):
         t["available"] = np.maximum(t.ann_date.fillna(""), t.f_ann_date.fillna(""))
         t.loc[t.available.eq(""), "available"] = "99999999"
+        statements[i] = t.loc[t.end_date.notna()].sort_values(["end_date", "ts_code", "available"])
     stock = stock.assign(publication=stock.imp_ann_date, cash_per_share=stock.cash_div_tax, share_ratio=stock.stk_div)
     all_targets, features, cover = [], [], []
     verified = sorted((root / "monthly_verified").glob("*.parquet"))
@@ -231,12 +245,12 @@ def build(root, stock, fund, *, observe=None):
             active = master.list_date.le(day) & (master.delist_date.isna() | master.delist_date.gt(day))
             q = quotes[quotes.data_type.eq(category)].set_index("ts_code").close_price
             return q[q.index.isin(master.index[active])]
-        sp, paid = paid_panel(stock, day, prices(stocks, "stock"))
-        ft, _ = paid_panel(fund, day, prices(ETFs.loc[ETFs.index.isin(funds)], "etf"))
-        financial = finance_at(statements, day).set_index(["ts_code", "end_date"])
-        financial["payout"] = paid
         cutoff = (pd.Timestamp(day) - pd.DateOffset(months=18)).strftime("%Y%m%d")
-        financial = financial.reset_index().query("end_date >= @cutoff").set_index("ts_code")
+        sp, paid = paid_panel(stock, day, prices(stocks, "stock"), payout_since=cutoff)
+        ft, _ = paid_panel(fund, day, prices(ETFs.loc[ETFs.index.isin(funds)], "etf"))
+        financial = finance_at(statements, day, period_start=cutoff).set_index(["ts_code", "end_date"])
+        financial["payout"] = paid
+        financial = financial.reset_index().set_index("ts_code")
         is_financial = financial.comp_type.astype(str).isin(["2", "3", "4", "7"])
         valid = (financial.payout.gt(0) & financial.n_income_attr_p.ge(financial.payout) &
                  ((~is_financial & financial.n_cashflow_act.ge(financial.payout)) |

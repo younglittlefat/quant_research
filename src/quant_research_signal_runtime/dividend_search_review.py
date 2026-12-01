@@ -20,6 +20,7 @@ from quant_research.core.evaluation import metrics
 from quant_research.core.experiment import canonical_hash
 from quant_research.markets.trading_units import BOARD
 from quant_research_backtest_service.dividend_first_round import COHORTS, SCENARIOS, TABLES
+from quant_research_backtest_service.parquet_ledger import read_ledger
 from quant_research_backtest_service.protocol import parse_json, plan_filename, require, verify_attestation
 from .dividend_service_results import current_signed
 from .dividend_features import sector_at
@@ -153,6 +154,10 @@ def _account_key(row):
     return row["role"], row["scenario"], row["cohort"]
 
 
+def read_signed_table(path, expected_sha):
+    return read_ledger(path, expected_sha=expected_sha)[0]
+
+
 def attribution_sources(root, packet_sha):
     raw = (root / "prepared/manifest.json").read_bytes()
     require(sha256(raw).hexdigest() == packet_sha, "dividend_review_attribution_packet_differs")
@@ -184,22 +189,27 @@ def review(envelope, release_sha, trial, definition_sha, run, original, source_r
     for scenario, cohort in product(SCENARIOS, COHORTS):
         receipt, path, _ = original.account("base", scenario, cohort)
         require(receipt["audit"]["status"] == "passed", "dividend_review_original_base_unavailable")
-        calendars[scenario, cohort] = pd.read_parquet(path("daily_equity.parquet"))
+        name = "daily_equity.parquet"
+        calendars[scenario, cohort] = read_signed_table(path(name), receipt["files"][name])
     stocks, sectors, attribution_ref = attribution_sources(source_root, original.release["sources"]["packet"])
     accounts, explanations = {}, {}
     for entry in manifest["accounts"]:
         role, scenario, cohort = key = _account_key(entry)
         row = rows[key]
         prefix = "/".join(key) + "/"
-        paths = {ref["path"][len(prefix):]: store.object_path(ref["sha256"])
+        digests = {ref["path"][len(prefix):]: ref["sha256"]
                  for ref in entry["evidence"] if ref["path"].startswith(prefix)}
-        require(parse_json(paths["audit.json"].read_bytes()) == row, "dividend_review_account_receipt_differs")
+        require(parse_json(store.object_path(digests["audit.json"]).read_bytes()) == row,
+                "dividend_review_account_receipt_differs")
         if row["status"] == "unavailable":
             require(role != "base" and row["reason"] and "metrics" not in row, "dividend_review_invalid_unavailable")
             account = {"status": "unavailable", "reason": row["reason"]}
         else:
             require(row["status"] == "verified" and row["audit"]["status"] == "passed", "dividend_review_invalid_status")
-            tables = {name: pd.read_parquet(paths[name + ".parquet"]) for name in TABLES}
+            tables = {}
+            for name in TABLES:
+                digest = digests[name + ".parquet"]
+                tables[name] = read_signed_table(store.object_path(digest), digest)
             baseline = calendars[scenario, cohort]
             if role == "base":
                 pd.testing.assert_frame_equal(tables["daily_equity"], baseline, check_exact=True)

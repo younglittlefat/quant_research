@@ -2,8 +2,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant_research_signal_runtime.dividend_broader_features import _Statements, _StockHistory, equity_ratios
-from quant_research_signal_runtime.dividend_search_features import _economic_history
+from quant_research_signal_runtime.dividend_broader_features import _Statements, equity_ratios
+from quant_research_signal_runtime.dividend_paid_history import PaidStockHistory, _economic_history
 
 
 def dividends(events):
@@ -22,7 +22,7 @@ def test_three_paid_years_in_current_share_units_and_entry_restatement_use_only_
         # A later correction applied on the day after announcement revises the historical per-share amount.
         ("20201231", "20210304", "20210305", "20210308", "20220930", 2.5, 0., False),
     ])
-    history = _StockHistory(close, close.shift(), pd.Series(dtype=float), events)
+    history = PaidStockHistory(close, close.shift(), pd.Series(dtype=float), events)
     history.advance("20220131")
     assert history.annual_payments("20220131", 2021) == (3., 2., 1.)
     assert history.restate("20210331", "20220131", 3.) == 3.
@@ -41,7 +41,7 @@ def test_unexplained_reference_and_absent_session_match_breadth_input_and_block_
     reference.iloc[91] -= .3
     reference.iloc[113] -= 1.4
     events = dividends([("20191231", calendar[112], calendar[113], calendar[130], calendar[111], 1.4, 0., False)])
-    history = _StockHistory(close, reference, pd.Series(dtype=float), events)
+    history = PaidStockHistory(close, reference, pd.Series(dtype=float), events)
     for i in (99, 108, 120, 139):
         day = calendar[i]
         history.advance(day)

@@ -133,6 +133,32 @@ def test_history_window_handles_alternate_date_spelling_and_original_ties():
             strategy_id='s', config=cfg, history_orders=history.rows)
 
 
+def test_policy_history_retains_unrelated_witnesses_for_both_lookbacks():
+    history = ExecutionPolicyHistory()
+    for day, symbol, status, action in (
+        ('2024-02-01', 'A', 'executed', 'sell'),
+        ('2024-02-02', 'A', 'deferred', 'buy'),
+        ('2024-02-03', 'B', 'executed', 'buy'),
+        ('2024-02-03', 'Z', 'deferred', 'buy'),
+        ('2024-02-04', 'A', 'deferred', 'buy'),
+        ('2024-02-04', 'B', 'executed', 'buy'),
+        ('2024-02-04', 'Z', 'deferred', 'buy'),
+    ):
+        entry = build_execution_policy_history_entries(
+            [dict(symbol=symbol, action=action, shares=100, estimated_value=200.)],
+            as_of_date=day, strategy_id='s', execution_status=status)[0]
+        if status == 'deferred':
+            entry.update(execution_policy_decision='defer', defer_reason='below_min_notional')
+        history.merge([entry])
+    order = dict(symbol='A', action='buy', shares=100, estimated_value=400.)
+    config = ExecutionPolicyConfig(reversal_lookback_days=2, deferred_accumulation_days=2)
+    expected = apply_daily_signal_execution_policy([order], as_of_date='2024-02-05',
+        strategy_id='s', config=config, history_orders=history.rows)
+    assert expected['decisions'][0]['history_match'] is None
+    assert expected['decisions'][0]['deferred_accumulation']['prior_dates'] == ['2024-02-04']
+    assert history.check_intent(order, '2024-02-05', config, 's') == expected
+
+
 def dividend_rows():
     base = dict(div_proc='实施', end_date='20231231', record_date='20240105', ex_date='20240108', pay_date='20240108',
                 div_listdate='20240110', ann_date='20231220', imp_ann_date='20231228', cash_div_tax=.5, stk_div=0.,

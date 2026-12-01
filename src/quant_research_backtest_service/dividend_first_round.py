@@ -1,7 +1,9 @@
 """Replay the original mixed-stock/ETF dividend study from operator-frozen source inputs."""
 from contextlib import contextmanager
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 from zipfile import ZipFile
 
 import numpy as np
@@ -11,11 +13,12 @@ from quant_research.adapters.storage import file_hash, write_json
 from quant_research.core.audit import audit_cash_account
 from quant_research.core.experiment import EvidenceError, canonical_hash
 from quant_research.lanes.adapters import Context
-from quant_research.lanes.dividend_income import DividendIncomeResearch, INITIAL_CASH, LANE
+from quant_research.lanes.dividend_income import DividendIncomeResearch, DividendTargets, INITIAL_CASH, LANE
 from quant_research.markets.trading_units import BOARD
 from quant_research_signal_runtime.dividend_features import build, normalize_events
 from quant_research_signal_runtime.dividend_research import role_market, summarize
 from quant_research_signal_runtime.dividend_sources import persist
+from .parquet_ledger import read_ledger, write_ledger
 from .protocol import parse_json, require
 
 TRIAL = "dividend-income-20261201:first-round"
@@ -99,23 +102,58 @@ def role_accounts(adapter, roles):
         adapter.market = full
 
 
+def _identical_roles(adapter, roles):
+    """Share only within this frozen execution, with the same ordinary policy and entire target stream.
+
+    Equal ordered streams imply the same role_market including source issues for unheld names.
+    The passive reinvestment and tax-lot policies have different account semantics.
+    """
+    owners, groups = {}, {}
+    for role in roles:
+        owner = role
+        if DividendIncomeResearch.account_policy(role) is DividendTargets:
+            raw = adapter.role_targets(role).to_parquet(index=False)
+            owner = owners.setdefault(sha256(raw).digest(), role)
+        groups.setdefault(owner, []).append(role)
+    return groups
+
+
 def replay_accounts(adapter, roles, execution, output, *, accept_gap):
+    started = perf_counter()
     formation = output / "formation.parquet"
     persist(formation, adapter.packet["targets"])
-    for row, target in role_accounts(adapter, roles):
-        path = output / row["role"] / row["scenario"] / row["cohort"]
-        path.mkdir(parents=True)
+    groups = _identical_roles(adapter, roles)
+    work = dict(fresh_accounts=0, reused_accounts=0, ledger_files=0, ledger_bytes=0,
+                account_seconds=0., parquet_encode_seconds=0., ledger_write_seconds=0.)
+    for row, target in role_accounts(adapter, groups):
+        members = [{**row, "role": role} for role in groups[row["role"]]]
+        paths = [output / item["role"] / item["scenario"] / item["cohort"] for item in members]
+        for path in paths:
+            path.mkdir(parents=True)
+        work["fresh_accounts"] += 1
+        work["reused_accounts"] += len(members) - 1
+        tick = perf_counter()
         try:
             tables = _account(adapter, row, target)
         except EvidenceError as exc:
-            if not accept_gap(row, exc):
+            if not all(accept_gap(item, exc) for item in members):
                 raise
-            write_json(path / "blocked.json", {**row, "status": "unavailable", "reason": str(exc)})
+            work["account_seconds"] += perf_counter() - tick
+            for item, path in zip(members, paths):
+                write_json(path / "blocked.json", {**item, "status": "unavailable", "reason": str(exc)})
             continue
+        work["account_seconds"] += perf_counter() - tick
         require(set(tables) == set(TABLES), "dividend_tables_differ")
         for name, table in tables.items():
-            persist(path / (name + ".parquet"), table)
-    return {"accounts": len(matrix(roles)), "formation": file_hash(formation), "inputs": execution}
+            primary, *copies = [path / (name + ".parquet") for path in paths]
+            size, encoding, writing = write_ledger(primary, table, mirrors=copies)
+            work["parquet_encode_seconds"] += encoding
+            work["ledger_write_seconds"] += writing
+            work["ledger_files"] += len(paths)
+            work["ledger_bytes"] += size * len(paths)
+    formation_hash = file_hash(formation)
+    work["total_seconds"] = perf_counter() - started
+    return {"accounts": len(matrix(roles)), "formation": formation_hash, "inputs": execution, "replay_work": work}
 
 
 def replay(archive, execution, output):
@@ -144,9 +182,27 @@ def verified_summary(row, tables, _target, calendar):
 
 
 def verify_accounts(adapter, roles, execution, output, receipt, *, accept_gap, evaluate, scope, audit_version):
-    require(receipt == {"accounts": len(matrix(roles)), "formation": file_hash(output / "formation.parquet"),
-                        "inputs": execution}, "dividend_replay_receipt_differs")
+    started = perf_counter()
+    work = receipt.get("replay_work")
+    expected = {"accounts": len(matrix(roles)), "formation": file_hash(output / "formation.parquet"), "inputs": execution}
+    # Already completed legacy replay checkpoints carry the original three-field receipt.
+    groups = _identical_roles(adapter, roles) if work is not None else {role: [role] for role in roles}
+    if work is not None:
+        counts = {"fresh_accounts", "reused_accounts", "ledger_files", "ledger_bytes"}
+        times = {"account_seconds", "parquet_encode_seconds", "ledger_write_seconds", "total_seconds"}
+        require(isinstance(work, dict) and work.keys() == counts | times and
+                all(type(work[k]) is int and work[k] >= 0 for k in counts) and
+                all(type(work[k]) in (int, float) and np.isfinite(work[k]) and work[k] >= 0 for k in times) and
+                work["fresh_accounts"] == len(matrix(groups)) and
+                work["reused_accounts"] == expected["accounts"] - work["fresh_accounts"],
+                "dividend_replay_work_differs")
+        expected["replay_work"] = work
+    require(receipt == expected, "dividend_replay_receipt_differs")
     pd.testing.assert_frame_equal(pd.read_parquet(output / "formation.parquet"), adapter.packet["targets"], check_exact=True)
+    owners = {member: owner for owner, members in groups.items() for member in members}
+    alias_evidence = {}
+    read_files = read_bytes = 0
+    read_seconds = audit_seconds = 0.
     accounts, summaries = [], []
     for row, target in role_accounts(adapter, roles):
         path = output / row["role"] / row["scenario"] / row["cohort"]
@@ -162,19 +218,38 @@ def verify_accounts(adapter, roles, execution, output, receipt, *, accept_gap, e
             summary = parse_json(blocked.read_bytes())
             evidence = [blocked]
         else:
-            tables = {name: pd.read_parquet(path / (name + ".parquet")) for name in TABLES}
+            tick = perf_counter()
+            tables, hashes = {}, []
+            owner = owners[row["role"]]
+            for name in TABLES:
+                tables[name], data = read_ledger(path / (name + ".parquet"))
+                read_files += 1
+                read_bytes += len(data)
+                if len(groups[owner]) > 1:
+                    hashes.append(sha256(data).digest())
+            if hashes:
+                key = (owner, row["scenario"], row["cohort"])
+                require(alias_evidence.setdefault(key, hashes) == hashes, "dividend_shared_account_evidence_differs")
+            read_seconds += perf_counter() - tick
+            tick = perf_counter()
             summary = evaluate(row, tables, target, adapter.market.calendar)
+            audit_seconds += perf_counter() - tick
             evidence = [path / (name + ".parquet") for name in TABLES]
         write_json(path / "audit.json", summary, compact=True)
-        accounts.append({**row, "computation_id": canonical_hash([execution, receipt["formation"], row]),
+        computation = {**row, "role": owners[row["role"]]}
+        accounts.append({**row, "computation_id": canonical_hash([execution, receipt["formation"], computation]),
                          "evidence": ["formation.parquet", *(p.relative_to(output).as_posix()
                                       for p in [*evidence, path / "audit.json"])]})
         summaries.append(summary)
-    return {"accounts": accounts, "audit_version": audit_version,
-            "evaluation": {"accounts": summaries, "scope": scope,
-                           "qualification": {"basis": "operator_frozen_raw_inputs_and_regenerated_signals",
-                                             "production_adoption_certified": False,
-                                             "live_opening_tradability_certified": False}}}
+    evaluation = {"accounts": summaries, "scope": scope,
+                  "qualification": {"basis": "operator_frozen_raw_inputs_and_regenerated_signals",
+                                    "production_adoption_certified": False, "live_opening_tradability_certified": False}}
+    if work is not None:
+        require((read_files, read_bytes) == (work["ledger_files"], work["ledger_bytes"]), "dividend_ledger_volume_differs")
+        evaluation["replay_work"] = work
+        evaluation["verification_work"] = {"ledger_read_decode_seconds": read_seconds, "account_audit_seconds": audit_seconds,
+                                           "total_seconds": perf_counter() - started}
+    return {"accounts": accounts, "audit_version": audit_version, "evaluation": evaluation}
 
 
 def verify(archive, execution, output, receipt):

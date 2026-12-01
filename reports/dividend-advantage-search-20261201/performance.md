@@ -22,3 +22,17 @@
 
 - 复核旧服务回执、首轮三个阶段及双 ETF 每笔作业的排队区间。一个已签名股票对照连续账户的初次采样中，公司行动准备约占 72%，重复解析日期 10,049 次。同一市场的多资金、多情景账户反复承担这一成本。正在测量优化及其适用范围。
 - 第一轮服务核验后的 3,008 张原账存在相同的空问题表等对象；376 本完整账户的身份全都不同。只有逐表读取或经过经济身份核对的同角色复用可以计入对应收益。B、C 中已知有相同机制控制，A 批中不存在完全相同的整期角色，成交次序也须纳入身份。
+
+### 账户与证据链实测
+
+同一台 Windows 主机、相同历史输入、进程内重复测试。表中每行单独计时，不能相加或据此推算整轮倍数。原始逐次记录存放在[性能证据目录](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/performance>)。
+
+| 同工作量 | 原版 | 新版 | 验收 |
+| --- | ---: | ---: | --- |
+| 6 本原签名账户，用覆盖不同机制的账户中位墙钟相加，单 P 核、3 对交替 | 11.747 秒 | 2.269 秒 | **5.18 倍**。进程 CPU 时间 10.141 → 2.016 秒，48 张表的各列、顺序、类型及审计结果一致。含税后换股、部门对照、被动 ETF 和份额合并。被动单 ETF 账的 CPU 基本持平。[逐本记录](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/performance/core-ab-final.json>) |
+| 双 ETF 6 本原签名账户，5,748 账户日，48 张表的编码写入、读回、独立核账和汇总，8 次交替 | 3.780 秒 | 1.137 秒 | **3.33 倍**。写入 1.919 → 0.356 秒，读回 0.662 → 0.580 秒，核账与汇总 1.187 → 0.214 秒。48 个 SHA 和完整金融摘要一致。[逐次记录](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/performance/dcs-io-audit-balanced.json>) |
+| 研究方从服务归档回读 6 本原签名账户，包括独立核账，8 次交替 | 0.379 秒 | 0.287 秒 | **1.32 倍**。先核实际读取字节的 SHA，再解码同一份数据。服务签发时钟之外的收益。[逐次记录](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/performance/consumer-read-balanced.json>) |
+
+公司行动的常规日期走统一日期解析；异常格式保留原解析行为。成交约束仍检查小额订单、近期反向交易和递延订单。确定超过这两个金额阈值的订单跳过无效历史扫描，成交后仍进入其他订单可见的历史。写账、核账和独立报告复用同一种单表传输，共享独立服务工作进程采用已有的性能核设置，并把实际设置和进程 CPU 秒数写入签名阶段回执。同一批内只有完整目标流、买入顺序和普通执行规则都相同的角色可共用一次回放；每个逻辑账户仍单独出表和核验。
+
+另做了两个反向检验。缓存分笔红利税中间数对慢账的 CPU 节约 11.5%，但行业对照墙钟略增，保留原税账实现。155.8 MB 的冻结 ZIP 共 2,554 个成员，暖读下先复制到本地再复验耗时约 1.98 秒，直接展开约 1.86 秒，沿用原方式。[税账实验](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/performance/potential-prototypes-ab.json>) · [ZIP 实验](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/performance/zip-ab.json>)

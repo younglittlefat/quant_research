@@ -182,6 +182,7 @@ def test_historical_child_keeps_frozen_machine_and_process_identity():
 def test_retry_resumes_verification_and_sealing_reads_exact_files(tmp_path, monkeypatch):
     queue = QueueFixture()
     worker, api = make_worker(tmp_path, plan(), queue)
+    worker.compute_placement = {'status': 'homogeneous'}
     calls = []
 
     def replay(execution, output):
@@ -209,6 +210,11 @@ def test_retry_resumes_verification_and_sealing_reads_exact_files(tmp_path, monk
     finished = worker.step()
     assert calls == ['replay', 'verify', 'verify']
     assert finished['state'] == 'succeeded'
+    run_dir = tmp_path / 'engineering' / finished['run_id']
+    replay_record = worker._checkpoint(run_dir / 'replay.json', finished)
+    audit_record = worker._checkpoint(run_dir / 'verification.json', finished)
+    assert replay_record['compute_placement'] == {'status': 'homogeneous'}
+    assert replay_record['replay_process_cpu_seconds'] >= 0 and audit_record['verification_process_cpu_seconds'] >= 0
     result = validate(worker, finished['attestation'])
     with pytest.raises(ServiceError, match='attestation_scope_differs'):
         validate(worker, finished['attestation'], trial='trial-other')

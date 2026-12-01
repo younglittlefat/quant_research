@@ -71,7 +71,7 @@ def persist(store, files):
                         pass
             else:
                 publish_once(path, raw)
-        require(path.read_bytes() == raw, 'existing_dividend_evidence_differs')
+        # stage_object hashes the source against the supplied identity before archiving its bytes.
         objects.append(store.stage_object(path, sha256(raw).hexdigest()))
     store.register_objects(objects)
     sizes = {obj['sha256']: obj['byte_size'] for obj in objects}
@@ -183,7 +183,6 @@ def publish(args, store, session, revision):
             markdown(full) == inputs['review.md'].decode('utf8') and full['base_books_matched'] == 32, 'readback_differs')
     refs = {name: ref(folder / name, data) for name, data in inputs.items()}
     files, entries = candidate_deliveries(full, parse_json(args.analysis.read_bytes()), folder, refs, frozen_revision, original.store)
-    files.update({folder / name: data for name, data in inputs.items()})
     summary = dict(schema='dividend_search_signed_historical_batch_v1', environment='engineering', study_id=study,
                    service_run_id=run, service_trial_id=trial, operator_release_sha256=args.release_sha256,
                    artifact_ref=full['artifact_ref'], current_original_base_run=full['original_base_run_id'],
@@ -193,6 +192,8 @@ def publish(args, store, session, revision):
     index = ref(index_path, files[index_path])
     require(all(not path.exists() or path.read_bytes() == content for path, content in files.items()),
             'existing_dividend_publication_differs')
+    # The input files above were already read and checked against the signed account reconstruction.
+    files.update({folder / name: data for name, data in inputs.items()})
     result = {'study': study, 'run': run, 'receipts': len(entries), 'index_sha256': index['sha256']}
     if args.apply:
         ledger = MySQLResearchLedger(LANE, workspace=args.workspace, store=store)

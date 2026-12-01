@@ -4,7 +4,7 @@ import pandas as pd
 
 from quant_research_signals.dividend_sectors import BASE, NAMED_BANKS, sector_weights
 from .dividend_broader_features import PaidStockFormations
-from .dividend_search_features import _economic_history, _quote_history
+from .dividend_paid_history import _economic_history, _quote_history
 
 
 class SectorFormations(PaidStockFormations):
