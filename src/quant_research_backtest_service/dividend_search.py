@@ -33,6 +33,7 @@ INDEX_INCOME = "a674c0ad05628817e14c793925d0e9e3046a0db19f32267c829d136b56564d95
 PROFIT_LEADERS_R3 = "d65a488dd0518be9905f04ca5985a3c4c6db561fb9e6e1ab91ee5ef13705993c"
 LEADER_CONFIRMATION_R3 = "0d1a4223209cc49d53b9a0cbbc16b7c645d4a2cbc42124bdebfe250494a3e626"
 SLEEVE_LEADERSHIP = "c560ca6fb33fa3f9979b9975b3f43e769614ed294b58fa58cd438da19644a417"
+GROWTH_BUDGET = "c0d544121479e89d35f92df6f966240be313feb08a6bc3f03fcfd4abfe940fb4"
 ORIGINAL_MARKET = (mixed.INPUT, mixed.PACKET)
 REVISED_MARKET = (
     "8ebe40421b30e4a594fc3f5413ec6c7a2be682b6aad5f62503f6c0304e11a64b",
@@ -62,6 +63,7 @@ CANDIDATES = {
     LEADER_CONFIRMATION: ("DSN01", "DSN02", "DSN03", "DSN04", "DSN05"),
     INDEX_INCOME: ("DSO01", "DSO02", "DSO03", "DSO04", "DSO05"),
     SLEEVE_LEADERSHIP: ("DSP01", "DSP02", "DSP03", "DSP04", "DSP05"),
+    GROWTH_BUDGET: ("DSQ01", "DSQ02", "DSQ03", "DSQ04", "DSQ05"),
 }
 APPROVED = {
     NARROW_POOL: ("dividend-advantage-search-20261201-a", NARROW_POOL, ORIGINAL_MARKET),
@@ -84,6 +86,7 @@ APPROVED = {
     PROFIT_LEADERS_R3: ("dividend-active-challenger-20261201-m-r3", PROFIT_LEADERS, CORRECTED_LEADER_MARKET),
     LEADER_CONFIRMATION_R3: ("dividend-active-challenger-20261201-n-r3", LEADER_CONFIRMATION, CORRECTED_LEADER_MARKET),
     SLEEVE_LEADERSHIP: ("dividend-active-challenger-20261201-p-r3", SLEEVE_LEADERSHIP, CORRECTED_LEADER_MARKET),
+    GROWTH_BUDGET: ("dividend-active-challenger-20261201-q", GROWTH_BUDGET, CORRECTED_LEADER_MARKET),
 }
 
 
@@ -189,6 +192,10 @@ def prepared_adapter(archive, execution, roles):
         from quant_research_signal_runtime.dividend_sleeve_leadership_features import DividendSleeveLeadershipFormations
 
         observers[SLEEVE_LEADERSHIP] = DividendSleeveLeadershipFormations
+    elif family == GROWTH_BUDGET:
+        from quant_research_signal_runtime.dividend_growth_budget_features import DividendGrowthBudgetFormations
+
+        observers[GROWTH_BUDGET] = DividendGrowthBudgetFormations
     observer = observers[family]
     sources = {k: execution[k] for k in ("input_zip_sha256", "packet_sha256")}
     with mixed.inputs(archive, sources, approved=market) as root:
