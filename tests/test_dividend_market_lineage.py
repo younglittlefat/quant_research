@@ -5,9 +5,26 @@ from io import BytesIO
 from zipfile import ZipFile
 
 import pytest
+import pandas as pd
 
 from quant_research_backtest_service.protocol import ServiceError
 from quant_research_signal_runtime.dividend_market_lineage import MANIFEST, verify_members
+from quant_research_signal_runtime.dividend_issuer_lineage import verify_income_changes
+
+
+def test_issuer_income_change_is_restricted_to_the_paid_stock_and_date():
+    frame = pd.DataFrame({'ts_code':['002352.SZ','002352.SZ','600900.SH'],
+                          'formation_date':['20241031','20241129','20241129'],
+                          'yield_ttm':[.02,.03,.04], 'paid_years':[3,3,3], 'stable_yield':[.01,.01,.01],
+                          'covered':[True,True,True], 'price':[20.,22.,23.]})
+    correct = frame.copy()
+    correct.loc[1,'yield_ttm'] = .06
+    assert verify_income_changes(frame, correct) == {'002352.SZ': 1}
+    for index, field in ((0,'yield_ttm'), (2,'yield_ttm'), (1,'price')):
+        invalid = correct.copy()
+        invalid.loc[index,field] = .07
+        with pytest.raises(AssertionError):
+            verify_income_changes(frame, invalid)
 
 
 def encoded(value):
