@@ -38,6 +38,7 @@ TREND_DIVERSIFICATION = "c6b7f0287fa5fd02fec49a1b3a01ce68943cb742e84dad98c84fd61
 CORE_RISK_BUDGET = "5b7061e3eb7092fbd02ea914fcacae9a0dab190eddf1416a46b4c59820476f79"
 CASH_COVERAGE = "0e9f84b28329b0af0115bf8ed7b4fc8b83a8e42939d3b35b75268b33f5be2444"
 DEFENSIVE_DIVERSIFICATION = "120052a8fae72cf0d304af329728f41a48a083b3160422f558797c2b68c9b791"
+TRAILING_RISK = "5b737061b5809edb375e251a85ba75bd2d5eafd68bc56b425a54f323870d6656"
 ORIGINAL_MARKET = (mixed.INPUT, mixed.PACKET)
 REVISED_MARKET = (
     "8ebe40421b30e4a594fc3f5413ec6c7a2be682b6aad5f62503f6c0304e11a64b",
@@ -72,6 +73,7 @@ CANDIDATES = {
     CORE_RISK_BUDGET: ("DST01", "DST02", "DST03", "DST04", "DST05"),
     CASH_COVERAGE: ("DSU01", "DSU02", "DSU03", "DSU04", "DSU05"),
     DEFENSIVE_DIVERSIFICATION: ("DSV01", "DSV02", "DSV03", "DSV04", "DSV05"),
+    TRAILING_RISK: ("DSW01", "DSW02", "DSW03", "DSW04", "DSW05"),
 }
 APPROVED = {
     NARROW_POOL: ("dividend-advantage-search-20261201-a", NARROW_POOL, ORIGINAL_MARKET),
@@ -100,6 +102,7 @@ APPROVED = {
     CASH_COVERAGE: ("dividend-active-challenger-20261201-u", CASH_COVERAGE, CORRECTED_LEADER_MARKET),
     DEFENSIVE_DIVERSIFICATION: ("dividend-active-challenger-20261201-v", DEFENSIVE_DIVERSIFICATION,
                                 CORRECTED_LEADER_MARKET),
+    TRAILING_RISK: ("dividend-active-challenger-20261201-w", TRAILING_RISK, CORRECTED_LEADER_MARKET),
 }
 
 
@@ -227,6 +230,10 @@ def prepared_adapter(archive, execution, roles):
         )
 
         observers[DEFENSIVE_DIVERSIFICATION] = DividendDefensiveDiversificationFormations
+    elif family == TRAILING_RISK:
+        from quant_research_signal_runtime.dividend_trailing_risk_features import DividendTrailingRiskFormations
+
+        observers[TRAILING_RISK] = DividendTrailingRiskFormations
     observer = observers[family]
     sources = {k: execution[k] for k in ("input_zip_sha256", "packet_sha256")}
     with mixed.inputs(archive, sources, approved=market) as root:
@@ -237,8 +244,8 @@ def prepared_adapter(archive, execution, roles):
         if family == RELATIVE_VALUE:
             require(not targets.ts_code.eq("511010.SH").any(), "unexpected_dividend_observation_bond_target")
         days = set(targets.loc[targets.role.eq("base"), "formation_date"])
-        if family == INTRAMONTH_RISK:
-            check_intramonth_calendar(targets, days, adapter.market.calendar)
+        if family in (INTRAMONTH_RISK, TRAILING_RISK):
+            check_intramonth_calendar(targets, days, adapter.market.calendar, family=family)
         else:
             require(all(set(group.formation_date) == days for _, group in targets.groupby("role")),
                     "dividend_search_formation_calendar_differs")
@@ -246,9 +253,12 @@ def prepared_adapter(archive, execution, roles):
         yield adapter
 
 
-def check_intramonth_calendar(targets, month_ends, calendar):
-    """Check the extra dates allowed by the approved J contract before any account runs."""
-    monthly_roles = {"base", "control_DSJ01", "control_DSJ02", "control_DSJ03"}
+def check_intramonth_calendar(targets, month_ends, calendar, *, family=INTRAMONTH_RISK):
+    """Check each frozen intramonth formation calendar before any account runs."""
+    monthly_roles = {
+        INTRAMONTH_RISK: {"base", "control_DSJ01", "control_DSJ02", "control_DSJ03"},
+        TRAILING_RISK: {"base", "control_DSW01", "control_DSW05"},
+    }[family]
     require(len(month_ends) == 84 and month_ends <= set(calendar), "dividend_intramonth_anchors_differ")
     first, last = min(month_ends), max(month_ends)
     sessions = set(calendar[(calendar >= first) & (calendar <= last)])
@@ -273,8 +283,12 @@ def check_intramonth_calendar(targets, month_ends, calendar):
             stream[day] = weights
             previous = weights
         streams[role] = stream
-    require(streams["DSJ02"] == streams["control_DSJ04"] == streams["control_DSJ05"],
-            "dividend_intramonth_control_targets_differ")
+    if family == INTRAMONTH_RISK:
+        require(streams["DSJ02"] == streams["control_DSJ04"] == streams["control_DSJ05"],
+                "dividend_intramonth_control_targets_differ")
+    else:
+        weekly_dates = set(streams["DSW05"]) - month_ends
+        require(all(day.weekday() == 4 for day in weekly_dates), "dividend_intramonth_weekly_calendar_differs")
 
 
 def observed_quote_gap(row, exc):

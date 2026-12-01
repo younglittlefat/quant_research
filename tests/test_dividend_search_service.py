@@ -81,9 +81,12 @@ def test_account_ledger_reads_preserve_order_errors_and_decode_on_the_caller(tmp
     ("round-t", "DividendCoreRiskBudgetFormations"),
     ("round-u", "DividendCashCoverageFormations"),
     ("round-v", "DividendDefensiveDiversificationFormations"),
+    ("round-w", "DividendTrailingRiskFormations"),
 ])
 def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(batch, observer_name, monkeypatch):
-    revised_leader_source = batch.endswith("-r3") or batch in ("round-q", "round-r", "round-t", "round-u", "round-v")
+    revised_leader_source = batch.endswith("-r3") or batch in (
+        "round-q", "round-r", "round-t", "round-u", "round-v", "round-w",
+    )
     challenger = revised_leader_source or batch in (
         "round-f", "round-g", "round-h", "round-i", "round-j", "round-k", "round-l", "round-m", "round-n", "round-o",
     )
@@ -150,7 +153,7 @@ def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(bat
 
     def signals(root, observer):
         assert root == docs and observer.__name__ == observer_name
-        if batch == "round-j":
+        if batch in ("round-j", "round-w"):
             return pd.DataFrame([(role, code, day, 1., 0) for role in roles for day in calendar],
                                 columns=["role", "ts_code", "formation_date", "target_weight", "priority"]), {}
         return pd.DataFrame({"role": roles, "ts_code": code, "formation_date": "2019-12-31"}), {}
@@ -192,6 +195,30 @@ def test_intramonth_dates_keep_monthly_anchors_and_exact_control_streams():
     ):
         with pytest.raises(ValueError, match=reason):
             search.check_intramonth_calendar(invalid, days, calendar)
+
+
+def test_trailing_risk_uses_trading_fridays_only_for_the_weekly_candidate():
+    monthly = pd.date_range("2019-12-31", periods=84, freq=pd.offsets.MonthEnd())
+    thursday, friday = pd.Timestamp("2020-01-09"), pd.Timestamp("2020-01-10")
+    calendar = monthly.union([thursday, friday])
+    candidates = search.CANDIDATES[search.TRAILING_RISK]
+    roles = ["base", *candidates, *(f"control_{role}" for role in candidates)]
+    fields = ["role", "formation_date", "ts_code", "target_weight", "priority"]
+    targets = pd.DataFrame([(role, day, "510880.SH", 1., 0) for role in roles for day in monthly], columns=fields)
+    extra = pd.DataFrame([("DSW05", friday, "510880.SH", .25, 1),
+                          ("DSW05", friday, "601398.SH", .25, 0),
+                          ("control_DSW02", thursday, "510880.SH", .5, 0)], columns=fields)
+    days = set(monthly)
+    search.check_intramonth_calendar(pd.concat([targets, extra]), days, calendar, family=search.TRAILING_RISK)
+    for invalid, reason in (
+        (extra.replace(friday, thursday), "weekly_calendar_differs"),
+        (extra.replace("DSW05", "control_DSW01"), "formation_calendar_differs"),
+        (extra.replace("DSW05", "control_DSW05"), "formation_calendar_differs"),
+        (extra.assign(priority=[0, 1, 0]), "target_order_differs"),
+    ):
+        with pytest.raises(ValueError, match=reason):
+            search.check_intramonth_calendar(pd.concat([targets, invalid]), days, calendar,
+                                           family=search.TRAILING_RISK)
 
 
 def test_revised_market_opening_requires_the_bound_packet_and_first_round_remains_pinned(tmp_path):
