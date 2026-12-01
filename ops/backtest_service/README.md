@@ -55,6 +55,22 @@ $approved = @(& $python -s -B ./ops/backtest_service/admit.py $release native-va
 
 准入参数 `--definition-sha256` 校验提交文件的原始字节。普通提交和验签使用返回值 `definition_sha256`，它绑定规范化信号定义。返回的 `admission_ref` SHA-256 同时是新计划的 `plan_revision`。它归档原模板计划、原信号定义、提交字节和规范化新定义，并逐账户绑定继承的历史来源以及原、新市场和信号引用。签发回执通过计划摘要和版本绑定该证据。核验前将 `$run` 设为普通提交返回的运行 ID，等作业状态为 `succeeded`。
 
+### A 股现金分红的双 ETF 核心与卫星试验
+
+五个 DCS 候选各有被动和机制对照。每个试验包含八个独立账户窗口及四个情景，共 96 个逻辑账户。运营方使用包含 `dividend_core_satellite` runner 的隔离工程安装，从冻结文件准入。入参 `$release` 指向本次工程安装，源目录和预热文件按下例传入。定义和行情先核摘要，再写入工程归档并回读。[候选、来源和比较口径](../../reports/dividend-core-satellite-20261201/freeze.md)
+
+```powershell
+$python = 'D:/miniconda3/envs/backtesting/python.exe'
+$definition = './reports/dividend-core-satellite-20261201/definition.json'
+$sha = (Get-FileHash -LiteralPath $definition -Algorithm SHA256).Hash.ToLowerInvariant()
+$sources = '\\FNOS\backtesting_archive\quant_research\research\dividend-income-20261201'
+$warmup = '\\FNOS\backtesting_archive\quant_research\research\dividend-income-core-satellite-20261201\input\510880-warmup.parquet'
+& $python -s -B ./ops/backtest_service/admit.py $release dividend-core-satellite `
+  --definition $definition --definition-sha256 $sha --source-root $sources --warmup-file $warmup
+```
+
+研究方选择运营方给出的实例，用 `plans --lane a_share_dividend_income` 取试验 ID 与提交摘要，沿上文普通客户端入口提交、查询和验签。冻结定义的文件 SHA 和 `plans` 返回的各候选定义摘要分别使用。信号在隔离子进程按当时可见的未复权收盘和场内派现形成。账户逐日记原价、应收和实际现金，核验阶段重新形成目标，回读账表并核对成交时钟、现金、应收、费用和整手。签名结果为该工程环境的历史证据。
+
 ## 验收与恢复
 
 工程运行 `25f5bcbfbd9f4729892c7fa2598b4f27` 的独立现金账本核对覆盖 36 个逻辑角色对应的 31 个账户、7,533 个账户日、17,190 笔成交、2,161 条税务批次、432 条公司行动和 103,723 条持仓。17 项核对均通过。人民币金额差异阈值为 0.01 元，最大绝对差异为净值的 `6.999 × 10⁻¹⁰` 元。股息税率和目标形成日期按精确条件核对。核对器从已验签回执绑定的归档读回账本，以其中的成交价、估值价、股息金额和股息税基为输入，独立重算费用、股息税和每日现金及净值变动。行情供应商原始报价、公告原件和税务持仓批次来源属于另行核验的输入。

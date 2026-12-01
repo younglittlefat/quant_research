@@ -181,6 +181,17 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
     def fee_for(notional, day, code, sale):
         return transaction_cost(notional, day, code in market.stocks, sale, cost_multiple,
                                 statutory_fixed=dividend_income)
+
+    def affordable_target(code, price, allocation, day):
+        target = target_quantity(allocation/price, code, execution_units)
+        minimum, step, _ = units(code, execution_units)
+        buy_price = price*(1+slippage)
+        while target > 0 and target*buy_price+fee_for(target*buy_price, day, code, False) > allocation+1e-8:
+            target -= step
+            if target < minimum:
+                target = 0
+        return target
+
     if liquidity_mode not in ("adv20_1pct", "theoretical_treasury"):
         raise ValueError("unknown liquidity mode")
     if type(share_exchange) is StockShareExchange601989 and (
@@ -349,6 +360,7 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
                         break
         executable_requests = []
         investable = max(0., last_nav-reserve)
+
         for code, request in requests.items():
             old = quantities.get(code, 0)
             quote = market.quote(day, code)
@@ -359,23 +371,18 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
                 delta = -old
             elif not np.isfinite(price) or price <= 0:
                 delta = None
+            elif request.get("invest_available_cash", False):
+                delta = 0  # Buy-only requests size against actual cash after preceding sales.
             else:
-                reinvest_cash = request.get("invest_available_cash", False)
-                allocation = (max(0., cash-reserve-(tax_book.payable if dividend_income else 0.))
-                              if reinvest_cash else investable*request["target_weight"])
-                target = target_quantity(allocation/price, code, execution_units)
-                minimum, step, _ = units(code, execution_units)
-                buy_price = price*(1+slippage)
-                while target > 0 and target*buy_price+fee_for(target*buy_price, day, code, False) > allocation+1e-8:
-                    target -= step
-                    if target < minimum:
-                        target = 0
-                delta = target if reinvest_cash else target-old
+                delta = affordable_target(code, price, investable*request["target_weight"], day)-old
             executable_requests.append((code, request, old, quote, delta))
         # Sales precede buys; priority among buys is the frozen signal rank.
         executable_requests.sort(key=lambda row: (0 if row[4] is not None and row[4] < 0 else 1, row[1].get("priority", 999999), row[0]))
         for code, request, old, quote, delta in executable_requests:
             price = quote["open"]
+            if delta == 0 and request.get("invest_available_cash", False):
+                allocation = max(0., cash-reserve-(tax_book.payable if dividend_income else 0.))
+                delta = affordable_target(code, price, allocation, day)
             reason = market.execution_block(day, code, quote)
             if (exchange is not None and code == exchange.event.old_code
                     and day >= exchange.event.effective_date and request.get("target_weight", 0) > 0):

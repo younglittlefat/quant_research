@@ -20,6 +20,8 @@ def main():
         item = plan["trial_id"]
         if plan["runner"] == "historical":
             item = item.rsplit(":", 1)[-1]
+        elif plan["runner"] == "dividend_core_satellite":
+            item = plan["execution"]["candidate"]
         elif plan["runner"] in ("aer_reconstruction", "t43_reconstruction", "fire53_reconstruction",
                                  "fire_reserve_reconstruction", "trend_recent_reconstruction"):
             item = plan["execution"]["item"]

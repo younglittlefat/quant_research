@@ -212,6 +212,11 @@ def main():
     variant.add_argument("--trial-id", required=True)
     variant.add_argument("--definition", type=Path, required=True)
     variant.add_argument("--definition-sha256", required=True, help="SHA-256 of the submitted definition file bytes")
+    dividend = subs.add_parser("dividend-core-satellite", help="Admit the frozen two-ETF dividend study")
+    dividend.add_argument("--definition", type=Path, required=True)
+    dividend.add_argument("--definition-sha256", required=True)
+    dividend.add_argument("--source-root", type=Path, required=True)
+    dividend.add_argument("--warmup-file", type=Path, required=True)
     args = parser.parse_args()
     root = args.release.resolve(strict=True)
     sys.path.insert(0, str(root / "src"))
@@ -458,6 +463,29 @@ def main():
                 row = register(ident, execution, template["accounts"], "t43_reconstruction")
                 results.append({**row, "cohort": cohort, "opening_policy": mode,
                                 "plan_file": str(directory / plan_filename(row["trial_id"], row["definition_sha256"]))})
+    elif args.action == "dividend-core-satellite":
+        from quant_research_backtest_service.dividend_core_satellite import (
+            LANE, RUNNER, SOURCE_FILES, WARMUP_FILE, load_market, matrix, validate_definition)
+
+        if settings["environment"] != "engineering" and not settings["environment"].startswith("engineering-"):
+            raise ValueError("Dividend study admission requires an independent engineering installation")
+        raw_definition = args.definition.read_bytes()
+        if sha256(raw_definition).hexdigest() != args.definition_sha256:
+            raise ValueError("Dividend definition bytes differ")
+        definition = parse_json(raw_definition)
+        validate_definition(definition)
+        raw_sources = {name: (args.warmup_file if name == WARMUP_FILE else args.source_root / name).read_bytes()
+                       for name in sorted(SOURCE_FILES)}
+        load_market(raw_sources, definition)
+        definition_ref = archive_bytes(raw_definition)
+        source_refs = {name: archive_bytes(raw) for name, raw in raw_sources.items()}
+        for candidate in sorted(definition["candidates"]):
+            execution = {"definition_ref": definition_ref, "candidate": candidate, "sources": source_refs}
+            identifier = dict(trial_id=f"{definition['study_id']}:{candidate}", task_id=definition["study_id"],
+                              lane=LANE, definition_sha256=canonical_hash(
+                                  {"definition_sha256": definition_ref["sha256"], "candidate": candidate}),
+                              plan_revision=canonical_hash(execution))
+            results.append(register(identifier, execution, matrix(definition), RUNNER))
     elif args.action == "native-variant":
         if settings["environment"] != "engineering":
             raise ValueError("Signal variants use the engineering installation")

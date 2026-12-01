@@ -104,6 +104,9 @@ def _main():
         elif operation == 'native-signal':
             from .listed_cash_runner import generate_native_signal
             result = generate_native_signal(packet)
+        elif operation == 'dividend-core-signal':
+            from quant_research_signals.dividend_core_satellite import form_signals
+            result = form_signals(packet)
         else:
             raise ServiceError('unknown_worker_operation')
     sys.stdout.buffer.write(canonical_bytes(result))

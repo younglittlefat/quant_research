@@ -71,13 +71,25 @@ def _listed_cash_runner(archive, build, *, native=False):
             lambda execution, output, receipt: verify_cash_group(execution, output, receipt, archive, build, native=native))
 
 
+def _dividend_runner(archive, build, plan):
+    from .dividend_core_satellite import replay, verify
+    trial = plan['trial_id']
+    require(plan['definition_sha256'] == canonical_hash(
+        {'definition_sha256': plan['execution']['definition_ref']['sha256'],
+         'candidate': plan['execution']['candidate']}), 'dividend_candidate_definition_differs')
+    require(plan['plan_revision'] == canonical_hash(plan['execution']), 'dividend_plan_revision_differs')
+    return (lambda execution, output: replay(execution, output, archive, build, trial),
+            lambda execution, output, receipt: verify(execution, output, receipt, archive, build, trial))
+
+
 RUNNERS = {'historical': _historical_runner, 'listed_cash': _listed_cash_runner,
            'trend_recent_reconstruction': lambda archive, build: _historical_runner(archive, build, family='recent54'),
            'aer_reconstruction': lambda archive, build: _historical_runner(archive, build, family='aer'),
            't43_reconstruction': lambda archive, build: _historical_runner(archive, build, family='t43'),
            'fire53_reconstruction': lambda archive, build: _historical_runner(archive, build, family='fire53'),
            'fire_reserve_reconstruction': lambda archive, build: _historical_runner(archive, build, family='fire-reserve'),
-           'listed_cash_native': lambda archive, build: _listed_cash_runner(archive, build, native=True)}
+            'listed_cash_native': lambda archive, build: _listed_cash_runner(archive, build, native=True),
+            'dividend_core_satellite': _dividend_runner}
 
 
 def _checked_audit(plan, audit):
@@ -179,7 +191,11 @@ class Worker:
                 candidates = [item for item in plan['execution']['accounts'] if item.get('role') == 'candidate']
                 require(candidates and all(item.get('signal_definition_sha256') == plan['definition_sha256']
                                            for item in candidates), 'candidate_definition_differs')
-            replay, verify = RUNNERS[plan['runner']](self.archive, self.build_sha256)
+            runner = RUNNERS[plan['runner']]
+            if plan['runner'] == 'dividend_core_satellite':
+                replay, verify = runner(self.archive, self.build_sha256, plan)
+            else:
+                replay, verify = runner(self.archive, self.build_sha256)
             run_dir = self.work_root / self.jobs.environment / job['run_id']
             run_dir.mkdir(parents=True, exist_ok=True)
             require(run_dir.resolve() == run_dir, 'unsafe_work_directory')

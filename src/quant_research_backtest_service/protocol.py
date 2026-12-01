@@ -107,7 +107,7 @@ class PlanRegistry:
             require(isinstance(plan['execution'], dict) and plan['runner'] in ('historical', 'listed_cash', 'listed_cash_native',
                                                                               'aer_reconstruction', 't43_reconstruction',
                                                                               'fire53_reconstruction', 'fire_reserve_reconstruction',
-                                                                              'trend_recent_reconstruction')
+                                                                              'trend_recent_reconstruction', 'dividend_core_satellite')
                     and plan['disclosure'] in ('owner', 'restricted'), 'invalid_plan_policy')
             account_matrix(plan['accounts'], bare=True)
             key = (plan['trial_id'], plan['definition_sha256'])
