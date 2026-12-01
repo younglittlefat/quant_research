@@ -133,6 +133,7 @@ def load_market(root, codes, stock_codes, events, issues):
     for code, d in delisted.items():
         if d in calendar:
             issues.append(dict(ts_code=code, event_id=f"delisting:{code}", ex_date=str(d.date()),
+                               exposure_basis="ownership_at_delisting",
                                error="terminal security disposition requires source"))
     return CashMarket(calendar, codes, set(codes) & stock_codes, arrays, events, issues,
                       suspended, delisted, {})

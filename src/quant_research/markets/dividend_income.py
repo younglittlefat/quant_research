@@ -210,7 +210,12 @@ def action_issues(issues, positions, days):
                     session = days[days.searchsorted(record, side="right") - 1]
                     affects = position.get(session, 0) > 0
             elif pd.notna(ex):
-                affects = days[0] <= ex <= days[-1] and position.loc[position.index <= ex].gt(0).any()
+                if days[0] <= ex <= days[-1]:
+                    if issue.get("exposure_basis") == "ownership_at_delisting":
+                        prior = position.loc[position.index < ex]
+                        affects = (not prior.empty and prior.iloc[-1] > 0) or position.get(ex, 0) > 0
+                    else:
+                        affects = position.loc[position.index <= ex].gt(0).any()
             else:
                 affects = position.gt(0).any()
         rows.append({**issue, "record_date": record, "ex_date": ex, "pay_date": _date(issue.get("pay_date")),

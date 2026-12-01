@@ -63,3 +63,14 @@ def test_uneconomic_exit_or_unknown_yield_sends_no_sell_or_rebalance():
     for trailing in ({"new":.05001,"old":.05}, {"new":.05}):
         policy = TaxAwarePolicy(target, {day:trailing}, 1.)
         assert policy.requests_with_account(day, day+pd.Timedelta(days=1), observation) == {}
+
+
+def test_terminal_event_uses_remaining_shares_at_delisting():
+    from quant_research.markets.dividend_income import action_issues
+    days = pd.date_range("2024-01-01", periods=5)
+    issues = [dict(ts_code=c, event_id="end:"+c, ex_date=days[-1], exposure_basis="ownership_at_delisting",
+                   error="terminal entitlement unresolved") for c in ("exited","held")]
+    positions = pd.DataFrame([("exited",days[0],200),("exited",days[1],0),("held",days[0],100)],
+                             columns=["ts_code","trade_date","position_after"])
+    assert action_issues(issues,positions,days).set_index("ts_code").affects_positions.to_dict() == {
+        "exited":False,"held":True}
