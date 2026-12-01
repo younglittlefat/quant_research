@@ -16,7 +16,7 @@ from quant_research_backtest_service import dividend_search as search
 from quant_research_backtest_service.protocol import parse_json
 
 
-@pytest.mark.parametrize("batch", ["round-a", "round-b"])
+@pytest.mark.parametrize("batch", ["round-a", "round-b", "round-c"])
 def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(batch):
     docs = Path(__file__).resolve().parents[1] / "reports/dividend-advantage-search-20261201" / batch
     data = {}

@@ -110,27 +110,40 @@ class _StockHistory:
             return None
         return value / prod(factor for ex, factor in self.splits if dated < ex <= day)
 
-    def annual_payments(self, day, last_year):
-        totals = {y: 0. for y in range(last_year - 2, last_year + 1)}
-        missing = set()
+    def _paid_amounts(self, day, last_year):
+        first_year = last_year - 2
         for record, ex, pay, cash, ambiguous in self.cash_rows:
             if not isinstance(pay, str):
                 # A possibly paid entitlement without a date can belong to any subsequent year.
-                missing.update(y for y in totals if y >= int(ex[:4]))
+                if int(ex[:4]) <= last_year:
+                    yield None, None
                 continue
             year = int(pay[:4])
-            if pay > day or year not in totals:
-                continue
-            amount = None if ambiguous or not np.isfinite(cash) else self.restate(record, day, cash)
+            if first_year <= year <= last_year and pay <= day:
+                amount = None if ambiguous or not np.isfinite(cash) else self.restate(record, day, cash)
+                yield pay, amount
+
+    def annual_payments(self, day, last_year):
+        totals = [0., 0., 0.]
+        for pay, amount in self._paid_amounts(day, last_year):
             if amount is None:
-                missing.add(year)
-            else:
-                totals[year] += amount
-        return None if missing else tuple(totals[y] for y in sorted(totals, reverse=True))
+                return None
+            totals[last_year - int(pay[:4])] += amount
+        return tuple(totals)
+
+    def quarterly_payments(self, day, last_year):
+        years = [[0.] * 4 for _ in range(3)]
+        for pay, amount in self._paid_amounts(day, last_year):
+            if amount is None:
+                return None
+            quarter = (int(pay[4:6]) - 1) // 3
+            years[last_year - int(pay[:4])][quarter] += amount
+        return tuple(tuple(quarters) for quarters in years)
 
 
-class BroaderFormations:
-    def __init__(self, raw, stock, fund):
+class PaidStockFormations:
+    """The frozen four-role, 24-formation pool with same-day source checks."""
+    def __init__(self, raw, stock):
         self.raw = raw
         calendar = pd.read_parquet(raw / "calendar.parquet", columns=["cal_date"]).cal_date
         self.calendar = pd.Index(calendar[calendar.ge("20191101")], name="trade_date")
@@ -138,13 +151,8 @@ class BroaderFormations:
             raise ValueError("invalid dividend-search calendar")
         self.events = stock.assign(publication=stock.imp_ann_date, cash_per_share=stock.cash_div_tax,
                                    share_ratio=stock.stk_div).groupby("ts_code", sort=False)
-        dates = ["ts_code", "end_date", "ann_date", "f_ann_date"]
-        self.company = _Statements(pd.read_parquet(raw / "income.parquet", columns=[*dates, "comp_type"]), ["comp_type"])
-        amounts = ["total_hldr_eqy_exc_min_int", "total_assets"]
-        self.balance = _Statements(pd.read_parquet(raw / "balance.parquet", columns=[*dates, *amounts]), amounts)
         self.history = {}
         self.pool = deque(maxlen=24)
-        self.state = None
         self.records = []
 
     def stock(self, code):
@@ -153,17 +161,13 @@ class BroaderFormations:
             self.history[code] = _StockHistory(*_quote_history(self.raw, code, self.calendar), events)
         return self.history[code]
 
-    def observe(self, day, sp, financial, targets):
-        if sp.index.has_duplicates or financial.index.has_duplicates:
+    def eligible(self, day, sp, targets, named=()):
+        if sp.index.has_duplicates:
             raise ValueError("duplicate dividend-search panel rows")
         names = {code for role in POOL_ROLES for code, weight in targets[role].items() if weight > 0}
         self.pool.append(names)
-        pool = set.union(*self.pool).intersection(sp.index)
-        self.company.advance(day)
-        self.balance.advance(day)
+        pool = set.union(*self.pool).union(named).intersection(sp.index)
         index = self.calendar.get_loc(day)
-        last_year = (pd.Timestamp(day) + pd.Timedelta(days=1)).year - 1
-        rows = []
         for r in sp.loc[sorted(pool)].itertuples():
             if not (pd.notna(r.yield_ttm) and r.yield_ttm > 0 and r.price > 0
                     and pd.notna(r.sector) and r.sector not in ("", "未知")):
@@ -178,6 +182,36 @@ class BroaderFormations:
             if pd.isna(close):
                 raise ValueError(f"eligible monthly price lacks a daily close for {code} on {day}")
             history.advance(day)
+            yield r, history, adv
+
+    def collect(self, day, weights):
+        for role, selections in weights.items():
+            for priority, (code, value) in enumerate(selections.items()):
+                self.records.append((day, role, code, value, priority))
+
+    def targets(self):
+        return pd.DataFrame.from_records(self.records, columns=_TARGET_COLUMNS)
+
+
+class BroaderFormations(PaidStockFormations):
+    def __init__(self, raw, stock, fund):
+        super().__init__(raw, stock)
+        dates = ["ts_code", "end_date", "ann_date", "f_ann_date"]
+        self.company = _Statements(pd.read_parquet(raw / "income.parquet", columns=[*dates, "comp_type"]), ["comp_type"])
+        amounts = ["total_hldr_eqy_exc_min_int", "total_assets"]
+        self.balance = _Statements(pd.read_parquet(raw / "balance.parquet", columns=[*dates, *amounts]), amounts)
+        self.state = None
+
+    def observe(self, day, sp, financial, targets):
+        if financial.index.has_duplicates:
+            raise ValueError("duplicate dividend-search panel rows")
+        self.company.advance(day)
+        self.balance.advance(day)
+        index = self.calendar.get_loc(day)
+        last_year = (pd.Timestamp(day) + pd.Timedelta(days=1)).year - 1
+        rows = []
+        for r, history, adv in self.eligible(day, sp, targets):
+            code = r.Index
             period = financial.at[code, "end_date"] if code in financial.index else None
             rows.append(dict(code=code, sector=r.sector, price=r.price, yield_ttm=r.yield_ttm,
                              stable_yield=r.stable_yield, adv20=adv, trailing_wealth=history.wealth(index),
@@ -187,9 +221,4 @@ class BroaderFormations:
             return self.history[code].restate(entry, day, amount)
 
         weights, self.state = broader_weights(day, rows, self.state, restated_entry_dps=restated_entry_dps)
-        for role, selections in weights.items():
-            for priority, (code, value) in enumerate(selections.items()):
-                self.records.append((day, role, code, value, priority))
-
-    def targets(self):
-        return pd.DataFrame.from_records(self.records, columns=_TARGET_COLUMNS)
+        self.collect(day, weights)

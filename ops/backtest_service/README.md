@@ -75,6 +75,16 @@ $job = Get-Content -Raw -Encoding utf8 "$folder/submission.json" | ConvertFrom-J
 
 签发后运行 `python -m quant_research_signal_runtime.dividend_search_review --help` 可查看独立复算入口。输入是签名回执、运营方事前固定的发行快照摘要、提交身份与首轮签名研究根。复算器核对交易、逐日现金、税后收益和原始被动账户，再按已冻结的年度及压力判据逐项输出结果。
 
+操作员在提交回测前登记冻结，签发和复算后逐候选登记经济复盘。下例中 `$session` 是中央活动研究会话的 `lane/run_id`，`$round` 是 Git 中该轮目录的相对路径，`$commit` 是冻结文件所在的完整提交 SHA，`$folder` 是对应的 NAS 批次目录。首次冻结用 `--criteria-path` 指定该提交中的标准文件。沿用标准时用 `--criteria-from` 指定同一会话下之前冻结的研究 ID。
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path src).Path
+python ops/backtest_service/publish_dividend_search.py freeze --session $session --folder $folder --round-path $round --commit $commit --criteria-from $priorStudy --apply
+python ops/backtest_service/publish_dividend_search.py publish --session $session --folder $folder --release-sha256 $pinnedRelease --analysis $analysisFile --apply
+```
+
+`--apply` 执行写入，省略时执行只读核对。`$pinnedRelease` 取自操作员留存的发行 ZIP 摘要。`$analysisFile` 是以候选 ID 为键的 JSON，每项含 `classification` 以及 `hypothesis`、`pnl_drivers`、`risk_and_regimes`、`cost_and_exposure`、`controls_and_qualification`、`decision` 六段人工复盘。批索引登记为 `operational_review`；每个候选通过 `record_deliveries` 登记为该研究会话的工程签名历史观察。Base 和去机制对照随批索引保留。重复执行同一批次可回读相同证据，修改已登记内容会报告冲突。
+
 ### A 股现金分红的双 ETF 核心与卫星试验
 
 **研究 agent 直接使用已有的 `reserves` 共享实例。** 研究方可以从五种已准入机制中选择候选，设定核心权重，按下方示例写入 JSON。普通客户端会在这个实例校验并登记冻结定义。实例使用原端口 18778。[实际验收与逐账户比较](../../reports/dividend-core-satellite-20261201/README.md#后续研究如何运行)

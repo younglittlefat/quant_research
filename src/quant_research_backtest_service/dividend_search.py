@@ -15,9 +15,11 @@ RUNNER = "dividend_search"
 SCHEMA = "qr-dividend-search-v1"
 NARROW_POOL = "710e22446652c9fd3f2e5972a435e78bc700f654e4a94362e4a9b63a0b0c8917"
 BROAD_POOL = "cd06f4eb738184b642ef978192a71b476411280fa1d9a660149856e5e2926afe"
+SECTOR_POOL = "1c7d95917e568c737b2b03f5dbae2c0921c4258f507c330488fcc2d57daaa762"
 APPROVED = {
     NARROW_POOL: ("DSS01", "DSS02", "DSS03", "DSS04", "DSS05"),
     BROAD_POOL: ("DSB01", "DSB02", "DSB03", "DSB04", "DSB05"),
+    SECTOR_POOL: ("DSC01", "DSC02", "DSC03", "DSC04", "DSC05"),
 }
 
 
@@ -61,8 +63,10 @@ def approved_roles(archive, plan):
 def prepared_adapter(archive, execution, roles):
     from quant_research_signal_runtime.dividend_broader_features import BroaderFormations
     from quant_research_signal_runtime.dividend_search_features import SearchFormations
+    from quant_research_signal_runtime.dividend_sector_features import SectorFormations
 
-    observer = {NARROW_POOL: SearchFormations, BROAD_POOL: BroaderFormations}[execution["freeze_ref"]["sha256"]]
+    observers = {NARROW_POOL: SearchFormations, BROAD_POOL: BroaderFormations, SECTOR_POOL: SectorFormations}
+    observer = observers[execution["freeze_ref"]["sha256"]]
     sources = {k: execution[k] for k in ("input_zip_sha256", "packet_sha256")}
     with mixed.inputs(archive, sources) as root:
         adapter = DividendIncomeResearch(LANE, Context(root))
