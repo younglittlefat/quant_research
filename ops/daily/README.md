@@ -38,6 +38,26 @@ Get-ScheduledTask -TaskPath '\' -TaskName 'QuantResearch-Daily-*' |
 
 交易启动日志按北京时间归档到引擎的 `results/evidence/ths_trader/auto_trade_workers/launcher`，同目录的每次执行子目录有独立 stdout 和 stderr。业务回执、逐阶段事件和截图在 `results/evidence/ths_trader/auto_trade`。交易证据保留当天及此前 14 个自然日，截图为质量 95 的 JPEG。旧版累计启动日志仍在原路径，生产迁移时单独核对其近 15 天内容。
 
+## 2026-12-01 同花顺持仓读取故障与自动恢复
+
+09:35 执行的两笔趋势 ETF 买单均已成交。券商记录显示，09:37:35 成交软件 ETF（159852）1,700 份，09:41:03 成交金融科技 ETF（159851）1,400 份。其余三个实盘策略当天没有待提交订单。09:41:58 的持仓查询返回零行和非零资产，旧同步逻辑仍写出了空持仓快照。09:45 的客户端截图同时显示 9 行持仓和拷贝数据验证码。当天没有采集到故障发生前的前台窗口变化，无法将这次故障归因于用户移动鼠标。
+
+本次现场验证解除后，09:48 通过成交及持仓同步入口恢复了四个实盘策略的快照。09:50 的计划任务核对后于 09:52:42 返回 `no_remaining_orders`，没有重复提交。09:57 使用修复后的代码再次对账，券商共 9 种证券，趋势、银行等权、FIRE、AER 分别有 2、2、6、1 项持仓，部分证券由策略共同持有。报告有历史重复行、无效行及未成交意图的警告，当次持仓没有核对错误。
+
+**已部署行为。** Windows 交易任务每次启动新进程，读取引擎主干版本 `f99cadeb8`。读取持仓、当日委托及成交时，程序核对券商窗口和前台焦点。失焦时尝试恢复前台并重新读取。上一轮拷贝数据验证框持续占用界面时，核对进程、所属主窗口、验证提示及唯一取消按钮，只取消过期的复制请求，再由 EasyTrader 按正常流程发起全新的读取及验证。遇到其他弹窗或持续异常时，当前读取返回失败，后续调度按原券商对账规则恢复。每次查询最多读取两次；故障恢复只作用于查询。
+
+**保护与排查。** 零行持仓须有账户市值为零的佐证。成交账本仍持有的证券从券商持仓表缺失时，整个同步批次停止更新快照，报告写出 `broker_positions_missing_ledger_symbols` 及证券代码。查询证据目录下的 `index.jsonl` 记录 `window.not_ready`、`copy.restart`、`window.ready`、`read.invalid`、`read.recovered` 和最终失败状态，供区分失焦、复制验证和其他弹窗。先对券商当日委托和成交，再看持仓同步报告的 `errors`、`written_paths` 与各策略持仓数。
+
+**验收。** 196 项相关隔离回归全部通过。另在实际客户端的只读查询中制造了一次未完成的持仓表复制。新读取器识别并取消了遗留验证框，EasyTrader 重新验证后读回 9 行，整个复测无需人工输入。现场证据保存在引擎 `results/evidence/ths_trader/` 下。
+
+| 证据 | 相对证据根的路径 |
+| --- | --- |
+| 原始执行报告 | `auto_trade/ths_auto_trade_20261201_093502_0c8074ac/auto_trade_report.json` |
+| 现场截图 | `window_capture/20261201/ths_window_capture_20261201_094502_540/0001_ths.selected_window.png` |
+| 成交、持仓恢复 | `portfolio_sync/incident_recovery_20261201_094720/recovery.json` |
+| 正常调度补查 | `auto_trade/ths_auto_trade_20261201_095002_10fcdc8a/auto_trade_report.json` |
+| 自动重新验证现场验收 | `portfolio_sync/incident_recovery_20261201_094720/abandoned_copy_probe/acceptance.json` |
+
 ## 回退
 
 在空闲窗口禁用七个正式任务。用部署时的同一解释器运行 `backend_owner.py backend`，恢复原 API 定时器配置。用 `migrate_cron.py restore <备份文件>` 恢复 cron，若发现后来又改过 crontab，按备份逐条合并。用原始 XML 重新注册三项 Windows 任务，重启后端、检查健康状态和下一触发时间后，移除已禁用的新任务。两套交易任务同时启用会产生重复调度。
