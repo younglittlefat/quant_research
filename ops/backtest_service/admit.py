@@ -223,6 +223,8 @@ def main():
     dividend.add_argument("--definition-sha256", required=True)
     dividend.add_argument("--source-root", type=Path, required=True)
     dividend.add_argument("--warmup-file", type=Path, required=True)
+    first = subs.add_parser("dividend-first-round", help="Replay the frozen original mixed dividend study")
+    first.add_argument("--request", required=True, type=Path)
     args = parser.parse_args()
     root = args.release.resolve(strict=True)
     sys.path.insert(0, str(root / "src"))
@@ -456,6 +458,21 @@ def main():
                 row = register(ident, execution, template["accounts"], "t43_reconstruction")
                 results.append({**row, "cohort": cohort, "opening_policy": mode,
                                 "plan_file": str(directory / plan_filename(row["trial_id"], row["definition_sha256"]))})
+    elif args.action == "dividend-first-round":
+        from quant_research_backtest_service.dividend_first_round import INPUT, PACKET, TRIAL, LANE, matrix
+        if settings["environment"] != "engineering" or file_hash(args.request) != (
+                "ea06a4a1896a96aede157ddac62b7f40c90deb28234e66cd0711e27afcceb3f5"):
+            raise ValueError("Expected the original dividend study operator request")
+        request = parse_json(args.request.read_bytes())
+        source = Path(request["frozen_inputs"]["path"])
+        if file_hash(source) != INPUT or request["packet"]["sha256"] != PACKET:
+            raise ValueError("Frozen first-round dividend input mismatch")
+        store.register_objects([store.stage_object(source, INPUT)])
+        store.resolve(INPUT)
+        execution = {"input_zip_sha256": INPUT, "packet_sha256": PACKET}
+        identifier = dict(trial_id=TRIAL, task_id=request["task"], lane=LANE,
+                          definition_sha256=canonical_hash(request["definitions"]), plan_revision=canonical_hash(execution))
+        results.append(register(identifier, execution, matrix(), "dividend_first_round"))
     elif args.action == "dividend-core-satellite":
         from quant_research_backtest_service.dividend_core_satellite import (
             LANE, RUNNER, SOURCE_FILES, V2, WARMUP_FILE, load_market, matrix, validate_definition)

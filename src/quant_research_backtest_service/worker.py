@@ -82,7 +82,13 @@ def _dividend_runner(archive, build, plan):
             lambda execution, output, receipt: verify(execution, output, receipt, archive, build, trial))
 
 
-RUNNERS = {'historical': _historical_runner, 'listed_cash': _listed_cash_runner,
+def _dividend_first_round(archive, _build):
+    from .dividend_first_round import replay, verify
+    return (lambda execution, output: replay(archive, execution, output),
+            lambda execution, output, receipt: verify(archive, execution, output, receipt))
+
+
+RUNNERS = {'dividend_first_round': _dividend_first_round, 'historical': _historical_runner, 'listed_cash': _listed_cash_runner,
            'trend_recent_reconstruction': lambda archive, build: _historical_runner(archive, build, family='recent54'),
            'aer_reconstruction': lambda archive, build: _historical_runner(archive, build, family='aer'),
            't43_reconstruction': lambda archive, build: _historical_runner(archive, build, family='t43'),
