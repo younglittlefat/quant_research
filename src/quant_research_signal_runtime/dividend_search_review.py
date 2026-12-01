@@ -22,7 +22,7 @@ from quant_research.core.evaluation import metrics
 from quant_research.core.experiment import canonical_hash
 from quant_research.markets.trading_units import BOARD
 from quant_research_backtest_service.dividend_first_round import COHORTS, SCENARIOS, TABLES
-from quant_research_backtest_service.parquet_ledger import read_ledger
+from quant_research_backtest_service.parquet_ledger import read_ledger, read_verified_tables
 from quant_research_backtest_service.protocol import parse_json, plan_filename, require, verify_attestation
 from .dividend_service_results import current_signed
 from .dividend_features import sector_at
@@ -298,10 +298,11 @@ def review(envelope, release_sha, trial, definition_sha, run, original, source_r
             account = {"status": "unavailable", "reason": row["reason"]}
         else:
             require(row["status"] == "verified" and row["audit"]["status"] == "passed", "dividend_review_invalid_status")
-            tables = {}
+            members = []
             for name in TABLES:
                 digest = digests[name + ".parquet"]
-                tables[name] = read_signed_table(store.object_path(digest), digest)
+                members.append((name, store.object_path(digest), digest))
+            tables = read_verified_tables(members)
             baseline = calendars[scenario, cohort]
             if role == "base":
                 pd.testing.assert_frame_equal(tables["daily_equity"], baseline, check_exact=True)

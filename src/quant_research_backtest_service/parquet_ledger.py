@@ -21,12 +21,25 @@ def write_ledger(path, frame, *, mirrors=()):
     return len(data), encoded - start, perf_counter() - encoded
 
 
-def read_ledger(path, *, expected_sha=None):
-    """Decode the single read, retaining the original bytes for evidence checks."""
+def _verified_bytes(path, expected_sha):
     data = path.read_bytes()
     if expected_sha is not None:
         require(sha256(data).hexdigest() == expected_sha, "dividend_review_table_digest_differs")
+    return data
+
+
+def read_ledger(path, *, expected_sha=None):
+    """Decode the single read, retaining the original bytes for evidence checks."""
+    data = _verified_bytes(path, expected_sha)
     return pd.read_parquet(BytesIO(data)), data
+
+
+def read_verified_tables(members):
+    """Fetch one account's signed CAS members with two readers; decode in ledger order."""
+    members = tuple(members)
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix='qr-signed-read') as readers:
+        raw = readers.map(_verified_bytes, (path for _, path, _ in members), (digest for _, _, digest in members))
+        return {name: pd.read_parquet(BytesIO(data)) for (name, _, _), data in zip(members, raw)}
 
 
 def read_ledgers(path, names):

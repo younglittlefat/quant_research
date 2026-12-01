@@ -55,3 +55,5 @@ R2 另有七条公司事件限制，涉及三次实际权益。中国海油 2022
 ## 固定工作量的机器实验
 
 2026-12-02 对 R1 的 122,009,440 字节 ZIP 做 A/B/B/A。A 直接从 NAS 解包，B 先用 1 MiB 缓冲顺序复制至临时本地文件再解包。四遍分别用新目录，逐文件核过全部 2,557 项、156,949,572 个展开字节，树摘要均为 `026713486bf837d6356ee0e1dfd54bac1705114cbdfefd2f7aeb9f6eb812f350`。直接读取两遍为 2.18、2.24 秒，预复制为 3.56、3.40 秒，中位数增加 57.5%。保留原有直接读取。该实验使用系统正常文件缓存，计时限于传输、解包和准备清单检查，另行全树复核的时间单列。复算中签名与相同账表反复读取仍可单独研究。[四次机器原数及完整性凭据](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/performance/input-zip-ab.json>)
+
+另一项核验实验对 DSM02 的 32 本签名账户（八周期、四情景）逐本读取八张原表，保留 SHA 核对，重算净值、逐日现金、股息税和风险。完成一次预热，按 B/A/A/B/A/B/B/A 重复八遍。原串行方式读表解码的中位数 0.824 秒，两条读取线程为 0.477 秒；含账户全项复算为 1.192 → 0.849 秒，提速 1.40 倍。八遍完整输出逐值相同。已在后续客户端按账户限用两个读取线程。不将这段局部收益乘到整个服务；独立账户引擎、签发与 MySQL 登记均另计。[精确工作量与八次复算](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/performance/signed-account-ab.json>) · [复现入口](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/performance/signed-account-ab.py>)

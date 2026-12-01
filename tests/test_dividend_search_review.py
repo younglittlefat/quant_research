@@ -163,3 +163,19 @@ def test_attribution_resolves_the_frozen_industry_on_the_record_date(tmp_path):
     path.write_bytes(b"changed")
     with pytest.raises(ValueError, match="industry_differs"):
         attribution_sources(tmp_path, digest)
+
+
+def test_two_reader_signed_tables_preserve_frames_and_reject_wrong_member(tmp_path):
+    from quant_research_backtest_service.parquet_ledger import read_verified_tables
+    frame = pd.DataFrame({'amount': [1.25, 2.75]})
+    members = []
+    for name in ('orders', 'cash'):
+        path = tmp_path / (name + '.parquet')
+        frame.to_parquet(path, index=False)
+        members.append((name, path, sha256(path.read_bytes()).hexdigest()))
+    loaded = read_verified_tables(iter(members))
+    assert list(loaded) == ['orders', 'cash']
+    for item in loaded.values():
+        pd.testing.assert_frame_equal(item, frame, check_exact=True)
+    with pytest.raises(ValueError, match='dividend_review_table_digest_differs'):
+        read_verified_tables([members[0], ('cash', members[1][1], '0' * 64)])
