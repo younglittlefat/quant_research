@@ -49,14 +49,20 @@ def _volatility_jump(combined, history):
     return combined, combined
 
 
-def core_risk_budget_weights(ordinary, sleeves, history):
-    rotating, balanced, combined = (sleeves[k] for k in ("X", "Y", "C"))
+def income_core_allocations(sleeves):
+    rotating, balanced = sleeves["X"], sleeves["Y"]
     earnings, network = sleeves["B"], sleeves["V"]
+    return (blend(((1 - THIRD, rotating), (THIRD, balanced))),
+            blend(((HALF, rotating), (QUARTER, earnings), (QUARTER, network))))
+
+
+def core_risk_budget_weights(ordinary, sleeves, history):
+    first, second = income_core_allocations(sleeves)
+    rotating, earnings, network, combined = (sleeves[k] for k in ("X", "B", "V", "C"))
     scale = _budget_scale(history)
     pairs = (
-        (blend(((1 - THIRD, rotating), (THIRD, balanced))), ordinary),
-        (blend(((HALF, rotating), (QUARTER, earnings), (QUARTER, network))),
-         blend(((HALF, rotating), (HALF, earnings)))),
+        (first, ordinary),
+        (second, blend(((HALF, rotating), (HALF, earnings)))),
         ({code: weight * scale for code, weight in combined.items()}, combined),
         _synchronized_weakness(combined, network, history),
         _volatility_jump(combined, history),
