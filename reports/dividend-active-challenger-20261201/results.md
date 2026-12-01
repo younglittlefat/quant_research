@@ -20,6 +20,21 @@
 | DSH03 用股息履约和银行净值趋势决定季外敞口 | 12.972% | 17.341% | 617,359.69 | 未达 | 4 / 0 | 1.97 | 0.55 / 1.55 |
 | DSH04 用历史登记优势在 ETF 与大行之间部分切换 | 14.897% | 13.862% | 582,906.99 | 未达 | 7 / 0 | 2.43 | 0.57 / 1.68 |
 | DSH05 捕捉股息重估，同时限制高价回落 | 受限 | 受限 | 受限 | 待证 | 0 / 13 | 2.48 | 0.61 / 1.43 |
+| DSI01 让现金来源不同的部门竞争半仓 | 13.537% | 23.115% | 413,278.59 | 未达 | 0 / 0 | 2.90 | 0.58 / 1.69 |
+| DSI02 单位下跌风险的行业上升幅度 | 9.007% | 27.074% | 420,720.75 | 未达 | 0 / 0 | 2.55 | 0.62 / 1.98 |
+| DSI03 让能源与公共网络同时用股息和趋势挑战银行 | 16.208% | 28.069% | 479,382.19 | 未达 | 5 / 0 | 2.24 | 0.57 / 1.65 |
+| DSI04 在行业趋势反转前分步降低敞口 | 7.985% | 27.721% | 408,363.68 | 未达 | 0 / 0 | 2.82 | 0.63 / 1.09 |
+| DSI05 买入派息优势刚刚扩大的行业 | 6.297% | 24.987% | 364,718.51 | 未达 | 0 / 0 | 2.03 | 0.59 / 1.48 |
+| DSJ01 大行组合作为资本保护指标 | 12.210% | 12.685% | 363,217.83 | 未达 | 3 / 0 | 2.52 | 0.55 / 1.48 |
+| DSJ02 用现金收入余量支付避险成本 | 12.150% | 12.225% | 454,114.50 | 未达 | 4 / 0 | 2.18 | 0.58 / 4.38 |
+| DSJ03 要求银行与宽基红利同时走弱 | 11.711% | 13.650% | 436,209.17 | 未达 | 3 / 0 | 2.19 | 0.55 / 1.06 |
+| DSJ04 大行独自承压时转给更广的派息股 | 12.781% | 13.619% | 511,748.66 | 未达 | 6 / 0 | 2.06 | 0.54 / 1.43 |
+| DSJ05 慢确认快恢复的持仓纪律 | 11.650% | 14.497% | 482,978.36 | 未达 | 4 / 0 | 2.25 | 0.56 / 1.56 |
+| DSK01 大行内部的盈利买价 | 15.128% | 14.771% | 424,900.07 | 未达 | 4 / 0 | 1.66 | 0.45 / 1.48 |
+| DSK02 股东的每股权益积累 | 15.964% | 13.147% | 604,351.41 | 未达 | 9 / 0 | 1.52 | 0.46 / 1.56 |
+| DSK03 银行扩选先看资本缓冲 | 7.100% | 27.868% | 493,786.19 | 未达 | 4 / 0 | 1.45 | 0.44 / 1.47 |
+| DSK04 非金融企业用经营现金验证盈利买价 | 6.998% | 17.265% | 501,569.27 | 未达 | 4 / 0 | 2.79 | 0.57 / 1.54 |
+| DSK05 估值便宜是否抵得住长期盈利收缩 | 14.475% | 15.173% | 603,037.46 | 未达 | 4 / 0 | 1.31 | 0.47 / 1.51 |
 
 每个角色对应四情景、八个独立账户。账户秒数直接测量实际回放；一个角色若复用另一角色的完整同序目标，关联至实际计算角色。回放之外还有准备、排队、独立核账、证据签发、取回、复算和最终登记。相异策略、账表数量与共享程度会改变总耗时，批间时间差不能直接解释为代码提速率。
 
@@ -28,4 +43,7 @@
 | F | 37df95d25433421085a9fc0c3a6d6a8f | 256 / 96 | 261.65 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-f/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-f/machine-clock.json>) |
 | G | 4e17b8659a5449d5baef667d574cf619 | 352 / 0 | 259.66 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-g/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-g/machine-clock.json>) |
 | H | 95861521d9e1455e86a7fef24ecac57a | 320 / 32 | 281.07 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-h/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-h/machine-clock.json>) |
+| I | 769eb2514ec746a3a4b7b1ba97baf532 | 352 / 0 | 258.70 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-i/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-i/machine-clock.json>) |
+| J | ac6c582ba665456eb856068cce002621 | 256 / 96 | 208.64 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-j/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-j/machine-clock.json>) |
+| K | e15f7b5ad7a14e39a063755b6c0078e6 | 352 / 0 | 243.80 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-k/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-k/machine-clock.json>) |
 
