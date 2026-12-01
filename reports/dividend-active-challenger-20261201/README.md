@@ -82,6 +82,14 @@ Q 受理至签发 248.06 秒，至独立报告 332.53 秒，独立客户端用 5
 
 P 受理至签发 251.31 秒，至独立报告 345.51 秒。机器分别用 105.17 秒回放、98.66 秒核验、46.84 秒签发归档，客户端独立复算 53.87 秒。本次 352 本全部在账户引擎首算，2,521 个归档对象需新写 1,926 个。回查发现 Q 的 352 本账含 280 种八表摘要，P 有 316 种。账户引擎的同目标复用与最终账表字节相同是两个统计口径。之后可按同一账间八表、收盘日历和初始资本完全相同的情况测复算复用，仍须分别检查每个角色的签名、归属、服务账指标及限制；这里记录的 72/36 组可复用账表不代表已经实现某种墙钟提速。[两份签名中的逐表重复计数](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/performance/q-p-signed-duplicate-inventory.json>)
 
+### 跨行业趋势改善了年度胜数，仍有代价
+
+[R 批](round-r/freeze.md)的五份回执都已归档。将 Q04 的大行槽换成行业相对趋势后，DSR01 在 2021 年也领先，完整年度达到四胜。但与 Q04 相比，期末少 7,991.18 元、实收少 51,728.60 元，回撤深 1.073 个百分点。DSR04 按过去协方差配置三种收入来源，回撤降至 11.030%，其余压力下实收亦足，普通净年化却只有 16.023%。DSR05 年化 17.253%、实收 607,345.80 元，回撤 13.712%，且与自己的机制对照在 32 本账户八张表上全部相同。五项均未过 13 门。另查 F 至 R 共 75 个签名直接对照（含两批历史来源复测），其中没有任何一个同时达到三条主线。[五份正式结果](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-r/signed-historical-deliveries.json>) · [全部直接对照](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/matched-controls-75.json>)
+
+R 的服务受理至签发 248.34 秒，至独立报告 339.93 秒，独立复算 59.23 秒。288 本首算、64 本复用，涉及 DSR01 与 control_DSR02、DSR05 与其直接对照。15 个完整服务批次累计签发 5,280 本角色账户，4,832 本首算、448 本复用。逐批受理至签发的机器墙钟合计 3,646 秒，受理至客户端报告合计 5,293 秒；后者包含前者。部署、数据核对和研究者在批次间的工作另计。[R 的逐阶段计时](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-r/machine-clock.json>)
+
+若 [T](round-t/freeze.md) 仍无合格者，[U](round-u/freeze.md)将研究两年现金流和归母利润均能覆盖各年已付股息的非金融公司。完整的当时股池与现存日线覆盖不同，U 只按此前 D 真实使用的滚动股池确定资格，防止按今天剩下的价格文件倒选股票。
+
 ## 固定工作量的机器实验
 
 2026-12-02 对 R1 的 122,009,440 字节 ZIP 做 A/B/B/A。A 直接从 NAS 解包，B 先用 1 MiB 缓冲顺序复制至临时本地文件再解包。四遍分别用新目录，逐文件核过全部 2,557 项、156,949,572 个展开字节，树摘要均为 `026713486bf837d6356ee0e1dfd54bac1705114cbdfefd2f7aeb9f6eb812f350`。直接读取两遍为 2.18、2.24 秒，预复制为 3.56、3.40 秒，中位数增加 57.5%。保留原有直接读取。该实验使用系统正常文件缓存，计时限于传输、解包和准备清单检查，另行全树复核的时间单列。复算中签名与相同账表反复读取仍可单独研究。[四次机器原数及完整性凭据](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/performance/input-zip-ab.json>)

@@ -75,6 +75,11 @@
 | DSQ03 把增长预算在企业与行业间分散 | 18.890% | 12.035% | 672,050.27 | 未达 | 11 / 0 | 2.49 | 0.56 / 1.30 |
 | DSQ04 给增长组合预留一部分公共网络防守 | 17.133% | 11.209% | 657,779.74 | 通过 | 11 / 0 | 3.55 | 0.61 / 1.57 |
 | DSQ05 增长股在自身跌势中让出风险预算 | 17.214% | 12.511% | 654,395.04 | 未达 | 11 / 0 | 2.50 | 0.61 / 1.57 |
+| DSR01 让行业趋势承担原来的大行预算 | 17.084% | 12.283% | 606,051.14 | 未达 | 11 / 0 | 3.78 | 0.65 / 3.68 |
+| DSR02 只为已有独立行业敞口的趋势配置本金 | 17.194% | 12.273% | 605,485.83 | 未达 | 11 / 0 | 3.56 | 0.61 / 1.54 |
+| DSR03 让利润与行业的价格信号分别确认其资金 | 15.968% | 12.993% | 564,328.09 | 未达 | 8 / 0 | 3.33 | 0.60 / 1.63 |
+| DSR04 用过去组合之间的协方差分散风险 | 16.023% | 11.030% | 576,469.66 | 未达 | 10 / 0 | 3.58 | 0.60 / 1.56 |
+| DSR05 只在进攻组合有同步损失时增加公共网络收入 | 17.253% | 13.712% | 607,345.80 | 未达 | 11 / 0 | 3.72 | 0.66 / 3.19 |
 
 每个角色对应四情景、八个独立账户。账户秒数直接测量实际回放；一个角色若复用另一角色的完整同序目标，关联至实际计算角色。回放之外还有准备、排队、独立核账、证据签发、取回、复算和最终登记。相异策略、账表数量与共享程度会改变总耗时，批间时间差不能直接解释为代码提速率。
 
@@ -94,4 +99,5 @@
 | O | 6a787ea0e4b049df9b76603d466179bc | 320 / 32 | 226.95 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-o/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-o/machine-clock.json>) |
 | P-R3 | 91b78dabdecd4f0bb9c4c545f1d6dcc6 | 352 / 0 | 251.31 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-p-r3/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-p-r3/machine-clock.json>) |
 | Q | 4fdc7fb7e2e645c1b0524343aa04ec9e | 288 / 64 | 248.06 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-q/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-q/machine-clock.json>) |
+| R | 70da9a3f6bb64307a47cdd75c3588ea8 | 288 / 64 | 248.34 | [全部周期及财务归因](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-r/review.md>) · [原始服务时钟](<//FNOS/backtesting_archive/quant_research/research/dividend-active-challenger-20261201/round-r/machine-clock.json>) |
 
