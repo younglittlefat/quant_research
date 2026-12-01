@@ -73,9 +73,15 @@ def test_account_ledger_reads_preserve_order_errors_and_decode_on_the_caller(tmp
     ("round-m", "DividendProfitLeaderFormations"),
     ("round-n", "DividendLeaderConfirmationFormations"),
     ("round-o", "DividendIndexIncomeFormations"),
+    ("round-m-r3", "DividendProfitLeaderFormations"),
+    ("round-n-r3", "DividendLeaderConfirmationFormations"),
+    ("round-p-r3", "DividendSleeveLeadershipFormations"),
 ])
 def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(batch, observer_name, monkeypatch):
-    challenger = batch in ("round-f", "round-g", "round-h", "round-i", "round-j", "round-k", "round-l", "round-m", "round-n", "round-o")
+    revised_leader_source = batch.endswith("-r3")
+    challenger = revised_leader_source or batch in (
+        "round-f", "round-g", "round-h", "round-i", "round-j", "round-k", "round-l", "round-m", "round-n", "round-o",
+    )
     report = "dividend-active-challenger-20261201" if challenger else "dividend-advantage-search-20261201"
     docs = Path(__file__).resolve().parents[1] / "reports" / report / batch
     data = {}
@@ -95,6 +101,8 @@ def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(bat
     other = (mixed.INPUT, mixed.PACKET) if revised_source else search.REVISED_MARKET
     if batch in ("round-m", "round-n", "round-o"):
         market, other = search.LEADER_MARKET, search.REVISED_MARKET
+    if revised_leader_source:
+        market, other = search.CORRECTED_LEADER_MARKET, search.LEADER_MARKET
     assert market[0] != other[0] and market[1] != other[1]
     execution = dict(input_zip_sha256=market[0], packet_sha256=market[1],
                      definition_ref=ref(docs / "definition.json"), freeze_ref=ref(docs / "freeze.md"))

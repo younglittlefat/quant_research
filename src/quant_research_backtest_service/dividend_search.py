@@ -30,6 +30,9 @@ RELATIVE_VALUE = "14b69fd03162783182f8fab6f4a771d962759eba0bb0eaf1194bb8d9776c13
 PROFIT_LEADERS = "1510d334d74bbe7789b32196092ffc22b84c9906e455ae7f9a541e1ae842e56b"
 LEADER_CONFIRMATION = "0bdd5e1fd6ca4b8d75b7f1bf398e72f9010341bd73fd4c836f26ebdf501a4eac"
 INDEX_INCOME = "a674c0ad05628817e14c793925d0e9e3046a0db19f32267c829d136b56564d95"
+PROFIT_LEADERS_R3 = "d65a488dd0518be9905f04ca5985a3c4c6db561fb9e6e1ab91ee5ef13705993c"
+LEADER_CONFIRMATION_R3 = "0d1a4223209cc49d53b9a0cbbc16b7c645d4a2cbc42124bdebfe250494a3e626"
+SLEEVE_LEADERSHIP = "c560ca6fb33fa3f9979b9975b3f43e769614ed294b58fa58cd438da19644a417"
 ORIGINAL_MARKET = (mixed.INPUT, mixed.PACKET)
 REVISED_MARKET = (
     "8ebe40421b30e4a594fc3f5413ec6c7a2be682b6aad5f62503f6c0304e11a64b",
@@ -38,6 +41,10 @@ REVISED_MARKET = (
 LEADER_MARKET = (
     "d5d230edb7f24f5ad79485bb4e96e7fc1bcd2ab860a626b24ec0f664c0ddfb49",
     "a4ed3f0b433465c2c9a44d35db16dbb0c0a63e16a990a491468275146aabd734",
+)
+CORRECTED_LEADER_MARKET = (
+    "f1a599fb50b16ef79b5894eea44452243c142d2e3538d7ea7891e518ba1a1be0",
+    "8fd04f8e3b3f97fe333594cb4d22e87216da4a7efd9011c2895725a76f30a32c",
 )
 CANDIDATES = {
     NARROW_POOL: ("DSS01", "DSS02", "DSS03", "DSS04", "DSS05"),
@@ -54,6 +61,7 @@ CANDIDATES = {
     PROFIT_LEADERS: ("DSM01", "DSM02", "DSM03", "DSM04", "DSM05"),
     LEADER_CONFIRMATION: ("DSN01", "DSN02", "DSN03", "DSN04", "DSN05"),
     INDEX_INCOME: ("DSO01", "DSO02", "DSO03", "DSO04", "DSO05"),
+    SLEEVE_LEADERSHIP: ("DSP01", "DSP02", "DSP03", "DSP04", "DSP05"),
 }
 APPROVED = {
     NARROW_POOL: ("dividend-advantage-search-20261201-a", NARROW_POOL, ORIGINAL_MARKET),
@@ -73,6 +81,9 @@ APPROVED = {
     PROFIT_LEADERS: ("dividend-active-challenger-20261201-m", PROFIT_LEADERS, LEADER_MARKET),
     LEADER_CONFIRMATION: ("dividend-active-challenger-20261201-n", LEADER_CONFIRMATION, LEADER_MARKET),
     INDEX_INCOME: ("dividend-active-challenger-20261201-o", INDEX_INCOME, LEADER_MARKET),
+    PROFIT_LEADERS_R3: ("dividend-active-challenger-20261201-m-r3", PROFIT_LEADERS, CORRECTED_LEADER_MARKET),
+    LEADER_CONFIRMATION_R3: ("dividend-active-challenger-20261201-n-r3", LEADER_CONFIRMATION, CORRECTED_LEADER_MARKET),
+    SLEEVE_LEADERSHIP: ("dividend-active-challenger-20261201-p-r3", SLEEVE_LEADERSHIP, CORRECTED_LEADER_MARKET),
 }
 
 
@@ -174,6 +185,10 @@ def prepared_adapter(archive, execution, roles):
         from quant_research_signal_runtime.dividend_index_income_features import DividendIndexIncomeFormations
 
         observers[INDEX_INCOME] = DividendIndexIncomeFormations
+    elif family == SLEEVE_LEADERSHIP:
+        from quant_research_signal_runtime.dividend_sleeve_leadership_features import DividendSleeveLeadershipFormations
+
+        observers[SLEEVE_LEADERSHIP] = DividendSleeveLeadershipFormations
     observer = observers[family]
     sources = {k: execution[k] for k in ("input_zip_sha256", "packet_sha256")}
     with mixed.inputs(archive, sources, approved=market) as root:
