@@ -112,3 +112,9 @@ B 修订版首次有效运行 `2c329aaeb1b5489aa32dcccc9fe6e30c` 的首次受理
 C 首次运行 `67c898f7e5ec4d2288bd072cdeaf8d4f` 从首次受理到签发为 **332.87 秒**，回放 138.80 秒、独立核账 123.18 秒、归档签发 70.18 秒。320 本首算、32 本在完全相同的角色内共享结果；2,541 个不同归档对象中新写入 2,310 个、72,920,306 字节。独立重算并出报告另用 78.84 秒。计入客户端观察成功、验签与回执读取，从受理到比较报告可读约 **444.59 秒**。[C 的服务时钟、归档与工量](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/round-c-r1/machine-clock.json>) · [客户端计时](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/round-c-r1/client-clock.json>)
 
 D 批五种全新机制复用了同一套代码。288 本实际首算、64 本同批复用，共签发 352 本。首次受理至签发 **297.04 秒**，回放 124.70 秒、核验 115.47 秒、归档签发 55.25 秒。2,171 个不同对象中新写入 1,933 个、63,400,139 字节。独立复算及生成报告另用 61.84 秒，计入客户端观察、验签和取件后，受理至报告可读共 **391.16 秒**。D 找到达标者，后续机制的现金流与估值使用同一独立账户与签名入口。[D 完整服务事件](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/round-d/machine-clock.json>) · [D 客户端实测](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/round-d/client-clock.json>)
+
+## 交付回归与清理
+
+最终在主干跑通分红信号、个人账户、发行人数据修订、研究报告、出版和独立回测服务的 166 个测试，含隔离 MySQL 表上的并发提交与工人互斥。11 份已签发工单及 1 份失败工单的临时文件逐一核对大小与 SHA-256 后移除，共 30,497 个、932,349,413 字节。另核实一份未采用的工程原型无有效引用，保留 D 盘恢复副本后从工程归档下架。两项合计 1,054,358,866 字节，按逻辑文件大小计。[清理清单及回读凭据](<//FNOS/backtesting_archive/quant_research/research/dividend-advantage-search-20261201/performance/worker-retirement.json>)
+
+清理后，普通客户端再次从共享服务验签。回读的 `artifact.sha256` 在首轮 384 本为 `5556b4bc315ecd4d9519964b6c77b5a5bc2c6edcc3216b6ef4292cf80dc663c1`，在 D 批 352 本为 `3a7328c6a08d9d1032172891385a9fcd904f049bb2544be3d44e3f249d73dd99`。两组均可从正式归档取证。四批研究的中央登记及原始首轮基准可继续按原身份查询。
