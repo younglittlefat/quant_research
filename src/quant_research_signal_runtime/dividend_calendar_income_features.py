@@ -10,6 +10,14 @@ from .dividend_features import fund_registry
 from .dividend_paid_history import _economic_history, _quote_history
 
 
+def stock_record_score(history, day, months, price):
+    def restate(record, cash):
+        return history.restate(record, day, cash)
+
+    amounts = record_month_amounts(day, months, history.cash_rows, restate)
+    return record_income_score(amounts, price)
+
+
 class IssuerRecordHistory:
     """Use only the reports attributed to this ETF's issuer for cash and units."""
 
@@ -64,14 +72,10 @@ class DividendCalendarIncomeFormations(PaidStockFormations):
         daily_returns = {BASE: base.iloc[-126:].to_numpy()}
         rows = []
         for r, history, adv in self.eligible(day, sp, targets, NAMED_BANKS):
-            def restate(record, cash):
-                return history.restate(record, day, cash)
-
             code = r.Index
-            amounts = record_month_amounts(day, months, history.cash_rows, restate)
             rows.append(dict(code=code, sector=r.sector, price=r.price, yield_ttm=r.yield_ttm,
                              stable_yield=r.stable_yield, adv20=adv,
-                             record_income_score=record_income_score(amounts, r.price)))
+                             record_income_score=stock_record_score(history, day, months, r.price)))
             daily_returns[code] = history.gross[max(0, index - 125):index + 1] - 1.
         self.last_day = day
         return rows, daily_returns, self.issuer.score(day, months)
