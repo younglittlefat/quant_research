@@ -144,13 +144,12 @@ def _stagger(day, selected, eligible, previous):
     return _with_base({code: SLOT * count / 12 for code, count in counts.items()}), state
 
 
-def income_risk_weights(day, rows, daily_returns, previous=None):
-    """Compose all ten targets. The runtime tags every row with its actual rolling membership."""
+def stable_stock_rows(rows):
+    """Apply the shared D-batch eligibility and input validation."""
     rows = list(rows)
     codes = {row["code"] for row in rows}
     if len(codes) != len(rows) or BASE in codes:
         raise ValueError("expected distinct dividend stock rows")
-    _valid_returns(daily_returns)
     stable = []
     for row in rows:
         numeric = [row[k] for k in ("price", "yield_ttm", "stable_yield", "adv20")]
@@ -159,7 +158,24 @@ def income_risk_weights(day, rows, daily_returns, previous=None):
         if (all(_positive(x) for x in numeric) and row["adv20"] >= 5_000_000 and
                 row["sector"] not in (None, "", "未知")):
             stable.append(row)
-    banks = sorted(r["code"] for r in stable if r["sector"] == "银行" and r["code"] in NAMED_BANKS)
+    return stable
+
+
+def named_bank_rows(stable):
+    banks = {r["code"]: r for r in stable if r["sector"] == "银行" and r["code"] in NAMED_BANKS}
+    return {code: banks[code] for code in NAMED_BANKS if code in banks}
+
+
+def fixed_bank_slots(banks):
+    """Exact D-batch fixed six-bank slots before account-weight conversion."""
+    return _with_base(dict.fromkeys(banks, Fraction(1, 6)))
+
+
+def income_risk_weights(day, rows, daily_returns, previous=None):
+    """Compose all ten targets. The runtime tags every row with its actual rolling membership."""
+    stable = stable_stock_rows(rows)
+    _valid_returns(daily_returns)
+    banks = named_bank_rows(stable)
     bank_weights = dict.fromkeys(banks, Fraction(1, len(banks))) if banks else {BASE: Fraction(1)}
     _, wealth = anchor_wealth(bank_weights, daily_returns)
     scale = Fraction(1, 2) if wealth is not None and wealth < 1 else Fraction(1)
@@ -170,7 +186,7 @@ def income_risk_weights(day, rows, daily_returns, previous=None):
     industry, industry_control = _income_allocation(ranked)
     staggered, state = _stagger(day, selected, sectors, previous)
     targets = {
-        "DSD01": bank_weights, "control_DSD01": _with_base(dict.fromkeys(banks, Fraction(1, 6))),
+        "DSD01": bank_weights, "control_DSD01": fixed_bank_slots(banks),
         "DSD02": {c: w * scale for c, w in bank_weights.items()}, "control_DSD02": bank_weights,
         "DSD03": _tilt(ordinary, sectors, daily_returns), "control_DSD03": ordinary,
         "DSD04": industry, "control_DSD04": industry_control,
