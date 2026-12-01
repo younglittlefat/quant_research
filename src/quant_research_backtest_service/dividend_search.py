@@ -27,10 +27,15 @@ SECTOR_LEADERSHIP = "824768b8abd0d3be0882cf887de10755c6f256be0f254638ca32e2536ea
 INTRAMONTH_RISK = "973c60c2d5c556c31e8e69c978ca1d453217ccfaba7d429656628098bd5c1791"
 CAPITAL_QUALITY = "5cf5ff2697b7e6458dfffaa8b684ab32fbfc17cc382f202886431d5cc11690d1"
 RELATIVE_VALUE = "14b69fd03162783182f8fab6f4a771d962759eba0bb0eaf1194bb8d9776c130a"
+PROFIT_LEADERS = "1510d334d74bbe7789b32196092ffc22b84c9906e455ae7f9a541e1ae842e56b"
 ORIGINAL_MARKET = (mixed.INPUT, mixed.PACKET)
 REVISED_MARKET = (
     "8ebe40421b30e4a594fc3f5413ec6c7a2be682b6aad5f62503f6c0304e11a64b",
     "2cc2d857801380e8518efb6570e82a07fc891849d17c06e18d500613bd2de54a",
+)
+LEADER_MARKET = (
+    "d5d230edb7f24f5ad79485bb4e96e7fc1bcd2ab860a626b24ec0f664c0ddfb49",
+    "a4ed3f0b433465c2c9a44d35db16dbb0c0a63e16a990a491468275146aabd734",
 )
 CANDIDATES = {
     NARROW_POOL: ("DSS01", "DSS02", "DSS03", "DSS04", "DSS05"),
@@ -44,6 +49,7 @@ CANDIDATES = {
     INTRAMONTH_RISK: ("DSJ01", "DSJ02", "DSJ03", "DSJ04", "DSJ05"),
     CAPITAL_QUALITY: ("DSK01", "DSK02", "DSK03", "DSK04", "DSK05"),
     RELATIVE_VALUE: ("DSL01", "DSL02", "DSL03", "DSL04", "DSL05"),
+    PROFIT_LEADERS: ("DSM01", "DSM02", "DSM03", "DSM04", "DSM05"),
 }
 APPROVED = {
     NARROW_POOL: ("dividend-advantage-search-20261201-a", NARROW_POOL, ORIGINAL_MARKET),
@@ -60,6 +66,7 @@ APPROVED = {
     INTRAMONTH_RISK: ("dividend-active-challenger-20261201-j", INTRAMONTH_RISK, REVISED_MARKET),
     CAPITAL_QUALITY: ("dividend-active-challenger-20261201-k", CAPITAL_QUALITY, REVISED_MARKET),
     RELATIVE_VALUE: ("dividend-active-challenger-20261201-l", RELATIVE_VALUE, REVISED_MARKET),
+    PROFIT_LEADERS: ("dividend-active-challenger-20261201-m", PROFIT_LEADERS, LEADER_MARKET),
 }
 
 
@@ -149,6 +156,10 @@ def prepared_adapter(archive, execution, roles):
         from quant_research_signal_runtime.dividend_relative_value_features import DividendRelativeValueFormations
 
         observers[RELATIVE_VALUE] = DividendRelativeValueFormations
+    elif family == PROFIT_LEADERS:
+        from quant_research_signal_runtime.dividend_profit_leader_features import DividendProfitLeaderFormations
+
+        observers[PROFIT_LEADERS] = DividendProfitLeaderFormations
     observer = observers[family]
     sources = {k: execution[k] for k in ("input_zip_sha256", "packet_sha256")}
     with mixed.inputs(archive, sources, approved=market) as root:
