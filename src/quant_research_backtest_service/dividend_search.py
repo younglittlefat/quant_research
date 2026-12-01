@@ -35,6 +35,7 @@ LEADER_CONFIRMATION_R3 = "0d1a4223209cc49d53b9a0cbbc16b7c645d4a2cbc42124bdebfe25
 SLEEVE_LEADERSHIP = "c560ca6fb33fa3f9979b9975b3f43e769614ed294b58fa58cd438da19644a417"
 GROWTH_BUDGET = "c0d544121479e89d35f92df6f966240be313feb08a6bc3f03fcfd4abfe940fb4"
 TREND_DIVERSIFICATION = "c6b7f0287fa5fd02fec49a1b3a01ce68943cb742e84dad98c84fd61c378c2574"
+CORE_RISK_BUDGET = "5b7061e3eb7092fbd02ea914fcacae9a0dab190eddf1416a46b4c59820476f79"
 ORIGINAL_MARKET = (mixed.INPUT, mixed.PACKET)
 REVISED_MARKET = (
     "8ebe40421b30e4a594fc3f5413ec6c7a2be682b6aad5f62503f6c0304e11a64b",
@@ -66,6 +67,7 @@ CANDIDATES = {
     SLEEVE_LEADERSHIP: ("DSP01", "DSP02", "DSP03", "DSP04", "DSP05"),
     GROWTH_BUDGET: ("DSQ01", "DSQ02", "DSQ03", "DSQ04", "DSQ05"),
     TREND_DIVERSIFICATION: ("DSR01", "DSR02", "DSR03", "DSR04", "DSR05"),
+    CORE_RISK_BUDGET: ("DST01", "DST02", "DST03", "DST04", "DST05"),
 }
 APPROVED = {
     NARROW_POOL: ("dividend-advantage-search-20261201-a", NARROW_POOL, ORIGINAL_MARKET),
@@ -90,6 +92,7 @@ APPROVED = {
     SLEEVE_LEADERSHIP: ("dividend-active-challenger-20261201-p-r3", SLEEVE_LEADERSHIP, CORRECTED_LEADER_MARKET),
     GROWTH_BUDGET: ("dividend-active-challenger-20261201-q", GROWTH_BUDGET, CORRECTED_LEADER_MARKET),
     TREND_DIVERSIFICATION: ("dividend-active-challenger-20261201-r", TREND_DIVERSIFICATION, CORRECTED_LEADER_MARKET),
+    CORE_RISK_BUDGET: ("dividend-active-challenger-20261201-t", CORE_RISK_BUDGET, CORRECTED_LEADER_MARKET),
 }
 
 
@@ -203,6 +206,10 @@ def prepared_adapter(archive, execution, roles):
         from quant_research_signal_runtime.dividend_trend_diversification_features import DividendTrendDiversificationFormations
 
         observers[TREND_DIVERSIFICATION] = DividendTrendDiversificationFormations
+    elif family == CORE_RISK_BUDGET:
+        from quant_research_signal_runtime.dividend_core_risk_budget_features import DividendCoreRiskBudgetFormations
+
+        observers[CORE_RISK_BUDGET] = DividendCoreRiskBudgetFormations
     observer = observers[family]
     sources = {k: execution[k] for k in ("input_zip_sha256", "packet_sha256")}
     with mixed.inputs(archive, sources, approved=market) as root:
