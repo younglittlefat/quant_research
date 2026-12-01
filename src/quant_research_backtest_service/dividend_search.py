@@ -29,6 +29,7 @@ CAPITAL_QUALITY = "5cf5ff2697b7e6458dfffaa8b684ab32fbfc17cc382f202886431d5cc1169
 RELATIVE_VALUE = "14b69fd03162783182f8fab6f4a771d962759eba0bb0eaf1194bb8d9776c130a"
 PROFIT_LEADERS = "1510d334d74bbe7789b32196092ffc22b84c9906e455ae7f9a541e1ae842e56b"
 LEADER_CONFIRMATION = "0bdd5e1fd6ca4b8d75b7f1bf398e72f9010341bd73fd4c836f26ebdf501a4eac"
+INDEX_INCOME = "a674c0ad05628817e14c793925d0e9e3046a0db19f32267c829d136b56564d95"
 ORIGINAL_MARKET = (mixed.INPUT, mixed.PACKET)
 REVISED_MARKET = (
     "8ebe40421b30e4a594fc3f5413ec6c7a2be682b6aad5f62503f6c0304e11a64b",
@@ -52,6 +53,7 @@ CANDIDATES = {
     RELATIVE_VALUE: ("DSL01", "DSL02", "DSL03", "DSL04", "DSL05"),
     PROFIT_LEADERS: ("DSM01", "DSM02", "DSM03", "DSM04", "DSM05"),
     LEADER_CONFIRMATION: ("DSN01", "DSN02", "DSN03", "DSN04", "DSN05"),
+    INDEX_INCOME: ("DSO01", "DSO02", "DSO03", "DSO04", "DSO05"),
 }
 APPROVED = {
     NARROW_POOL: ("dividend-advantage-search-20261201-a", NARROW_POOL, ORIGINAL_MARKET),
@@ -70,6 +72,7 @@ APPROVED = {
     RELATIVE_VALUE: ("dividend-active-challenger-20261201-l", RELATIVE_VALUE, REVISED_MARKET),
     PROFIT_LEADERS: ("dividend-active-challenger-20261201-m", PROFIT_LEADERS, LEADER_MARKET),
     LEADER_CONFIRMATION: ("dividend-active-challenger-20261201-n", LEADER_CONFIRMATION, LEADER_MARKET),
+    INDEX_INCOME: ("dividend-active-challenger-20261201-o", INDEX_INCOME, LEADER_MARKET),
 }
 
 
@@ -167,6 +170,10 @@ def prepared_adapter(archive, execution, roles):
         from quant_research_signal_runtime.dividend_leader_confirmation_features import DividendLeaderConfirmationFormations
 
         observers[LEADER_CONFIRMATION] = DividendLeaderConfirmationFormations
+    elif family == INDEX_INCOME:
+        from quant_research_signal_runtime.dividend_index_income_features import DividendIndexIncomeFormations
+
+        observers[INDEX_INCOME] = DividendIndexIncomeFormations
     observer = observers[family]
     sources = {k: execution[k] for k in ("input_zip_sha256", "packet_sha256")}
     with mixed.inputs(archive, sources, approved=market) as root:
