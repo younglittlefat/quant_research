@@ -57,6 +57,8 @@ $approved = @(& $python -s -B ./ops/backtest_service/admit.py $release native-va
 
 ### A 股现金分红的双 ETF 核心与卫星试验
 
+**研究 agent 直接使用已有的 `reserves` 共享实例。** 研究方可以从五种已准入机制中选择候选，设定核心权重，按下方示例写入 JSON。普通客户端会在这个实例校验并登记冻结定义。实例使用原端口 18778。[实际验收与逐账户比较](../../reports/dividend-core-satellite-20261201/README.md#后续研究如何运行)
+
 五个 DCS 候选各有被动和机制对照。每个试验包含八个独立账户窗口及四个情景，共 96 个逻辑账户。运营方使用包含 `dividend_core_satellite` runner 的隔离工程安装，从冻结文件准入。入参 `$release` 指向本次工程安装，源目录和预热文件按下例传入。定义和行情先核摘要，再写入工程归档并回读。[候选、来源和比较口径](../../reports/dividend-core-satellite-20261201/freeze.md)
 
 ```powershell
@@ -89,9 +91,15 @@ $warmup = '\\FNOS\backtesting_archive\quant_research\research\dividend-income-co
 运营方可在共享实例的受保护 `config.json` 中配置 `dividend_prepare`。字段为同一安装内已准入 v1 模板的 `trial_id`、`definition_sha256`、整个模板的规范 `plan_sha256`，以及可调用准备入口且已在模板中授权的 `principals`。缺省关闭。启用后，普通研究方在该实例上提交此前已冻结的 v2 文件。
 
 ```powershell
+$env:QR_BACKTEST_INSTANCE = 'reserves'
+$definition = './definition.json'
 $prepared = & ./ops/backtest_service/client.ps1 prepare-dividend --definition $definition | ConvertFrom-Json -DateKind String
-$p = $prepared.plans[0]
-& ./ops/backtest_service/client.ps1 submit --trial-id $p.trial_id --definition-sha256 $p.definition_sha256 --idempotency-key $requestKey
+if ($LASTEXITCODE -ne 0) { throw '研究定义登记失败' }
+foreach ($p in $prepared.plans) {
+    $key = "dividend-$($p.definition_sha256)"
+    & ./ops/backtest_service/client.ps1 submit --trial-id $p.trial_id --definition-sha256 $p.definition_sha256 --idempotency-key $key
+    if ($LASTEXITCODE -ne 0) { throw "提交失败 $($p.trial_id)" }
+}
 ```
 
 服务归档提交原件，原子登记整个研究的计划。重试须使用相同文件字节。同一个研究 ID 的其他文件版本返回冲突。可用 `plans --lane a_share_dividend_income` 找回计划，并沿 `status`、`result`、`verify` 取完整回执。运营方在研究结束后用 `freeze_release.py` 归档受保护计划和安装公钥。快照包含 `plans/prepared-dividend/` 的计划清单，可将其中的试验与单独留存的签名回执、归档账表核对。
