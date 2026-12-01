@@ -37,6 +37,7 @@ GROWTH_BUDGET = "c0d544121479e89d35f92df6f966240be313feb08a6bc3f03fcfd4abfe940fb
 TREND_DIVERSIFICATION = "c6b7f0287fa5fd02fec49a1b3a01ce68943cb742e84dad98c84fd61c378c2574"
 CORE_RISK_BUDGET = "5b7061e3eb7092fbd02ea914fcacae9a0dab190eddf1416a46b4c59820476f79"
 CASH_COVERAGE = "0e9f84b28329b0af0115bf8ed7b4fc8b83a8e42939d3b35b75268b33f5be2444"
+DEFENSIVE_DIVERSIFICATION = "120052a8fae72cf0d304af329728f41a48a083b3160422f558797c2b68c9b791"
 ORIGINAL_MARKET = (mixed.INPUT, mixed.PACKET)
 REVISED_MARKET = (
     "8ebe40421b30e4a594fc3f5413ec6c7a2be682b6aad5f62503f6c0304e11a64b",
@@ -70,6 +71,7 @@ CANDIDATES = {
     TREND_DIVERSIFICATION: ("DSR01", "DSR02", "DSR03", "DSR04", "DSR05"),
     CORE_RISK_BUDGET: ("DST01", "DST02", "DST03", "DST04", "DST05"),
     CASH_COVERAGE: ("DSU01", "DSU02", "DSU03", "DSU04", "DSU05"),
+    DEFENSIVE_DIVERSIFICATION: ("DSV01", "DSV02", "DSV03", "DSV04", "DSV05"),
 }
 APPROVED = {
     NARROW_POOL: ("dividend-advantage-search-20261201-a", NARROW_POOL, ORIGINAL_MARKET),
@@ -96,6 +98,8 @@ APPROVED = {
     TREND_DIVERSIFICATION: ("dividend-active-challenger-20261201-r", TREND_DIVERSIFICATION, CORRECTED_LEADER_MARKET),
     CORE_RISK_BUDGET: ("dividend-active-challenger-20261201-t", CORE_RISK_BUDGET, CORRECTED_LEADER_MARKET),
     CASH_COVERAGE: ("dividend-active-challenger-20261201-u", CASH_COVERAGE, CORRECTED_LEADER_MARKET),
+    DEFENSIVE_DIVERSIFICATION: ("dividend-active-challenger-20261201-v", DEFENSIVE_DIVERSIFICATION,
+                                CORRECTED_LEADER_MARKET),
 }
 
 
@@ -217,6 +221,12 @@ def prepared_adapter(archive, execution, roles):
         from quant_research_signal_runtime.dividend_cash_coverage_features import DividendCashCoverageFormations
 
         observers[CASH_COVERAGE] = DividendCashCoverageFormations
+    elif family == DEFENSIVE_DIVERSIFICATION:
+        from quant_research_signal_runtime.dividend_defensive_diversification_features import (
+            DividendDefensiveDiversificationFormations,
+        )
+
+        observers[DEFENSIVE_DIVERSIFICATION] = DividendDefensiveDiversificationFormations
     observer = observers[family]
     sources = {k: execution[k] for k in ("input_zip_sha256", "packet_sha256")}
     with mixed.inputs(archive, sources, approved=market) as root:
