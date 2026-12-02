@@ -192,3 +192,14 @@ def test_strict_actions_reject_equal_total_wrong_etf_dividend_allocation(kind, f
                                opening_rejection=a.opening_rejection)['status'] == 'passed'
     with pytest.raises(AssertionError):
         a.audit(changed, targets)
+
+
+
+def test_r65_named_pure_mechanisms_are_explicitly_registered():
+    names = ('trend58_close_overlay', 'trend58_close_overlay_simple',
+             'trend58_strength_tilt', 'trend58_strength_neutral',
+             'trend58_strength_reverse', 'trend58_age_persistence',
+             'trend58_age_reverse', 'trend58_class_budget',
+             'trend58_class_budgeted_parent', 'trend58_coloss_blend',
+             'trend58_coloss_budgeted_parent')
+    assert all(MECHANISMS[name] is getattr(spiral, name) for name in names)

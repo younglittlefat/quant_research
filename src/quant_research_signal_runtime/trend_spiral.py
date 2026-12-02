@@ -17,6 +17,12 @@ from quant_research_signals.model import AdmittedInput, SignalSpec
 
 
 MECHANISMS = {function.__name__: function for function in (
+    signals.trend58_close_overlay, signals.trend58_close_overlay_simple,
+    signals.trend58_strength_tilt, signals.trend58_strength_neutral,
+    signals.trend58_strength_reverse, signals.trend58_age_persistence,
+    signals.trend58_age_reverse, signals.trend58_class_budget,
+    signals.trend58_class_budgeted_parent, signals.trend58_coloss_blend,
+    signals.trend58_coloss_budgeted_parent,
     signals.first_trade_direction, signals.first_trade_high_q,
     signals.first_trade_high_q_budgeted, signals.surprise_close_acceptance,
     signals.close_acceptance_simple, signals.coloss_soft_budget,

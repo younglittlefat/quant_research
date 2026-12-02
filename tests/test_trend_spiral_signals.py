@@ -369,3 +369,160 @@ def test_new_panels_leave_existing_frozen_roles_exact_and_named_new_controls_fin
         target = next(iter(policy(extended).targets.values()))
         assert np.isfinite(target.to_numpy()).all(), policy.__name__
         assert target.ge(0).all().all() and target.le(.1875 + 1e-12).all().all()
+
+
+
+def test_r65_risk_step_allows_diversifying_increment_at_parent_boundary():
+    dates = pd.bdate_range('2024-01-02', periods=63)
+    wave = np.linspace(-1., 1., 63)
+    wave /= wave.std(ddof=1)
+    wave *= .45 / np.sqrt(252)
+    parent = pd.Series([.1] + [0.] * 6, index=spiral.SYMBOLS)
+    q = pd.Series([0., 1.] + [0.] * 5, index=spiral.SYMBOLS)
+    returns = pd.DataFrame({spiral.SYMBOLS[0]: wave, spiral.SYMBOLS[1]: -wave}, index=dates)
+    assert spiral._risk_feasible_step({'returns': returns}, dates[-1], parent, q, .1875) == pytest.approx(.1875)
+    returns[spiral.SYMBOLS[1]] = wave
+    assert spiral._risk_feasible_step({'returns': returns}, dates[-1], parent, q, .1875) == pytest.approx(0.)
+
+
+def test_r65_waterfill_preserves_gross_and_reports_infeasible_capacity():
+    score = pd.Series([9., 1., 1.], index=spiral.SYMBOLS[:3])
+    target = spiral._capped_waterfill(score, .3)
+    assert target.iloc[0] == pytest.approx(.1875)
+    assert target.iloc[1] == pytest.approx(.05625)
+    assert target.iloc[2] == pytest.approx(.05625)
+    assert target.sum() == pytest.approx(.3)
+    assert spiral._capped_waterfill(score, 0.).eq(0).all()
+    assert spiral._capped_waterfill(score.iloc[:1], .1875).iloc[0] == pytest.approx(.1875)
+    with pytest.raises(SignalError, match='capacity'):
+        spiral._capped_waterfill(score, .75)
+
+
+def test_r65_overlay_preserves_parent_when_no_close_acceptance():
+    values = _market_with_raw()
+    values['volume_shares'] = values['amount'] / (values['raw_close'] * np.exp(.01))
+    parent = spiral.trend58_reference(values).targets['reference']
+    for policy in (spiral.trend58_close_overlay, spiral.trend58_close_overlay_simple):
+        assert next(iter(policy(values).targets.values())).equals(parent)
+
+
+def test_r65_overlay_adds_only_ready_leg_and_preserves_parent_weights():
+    values = _market_with_raw()
+    dates = values['prices'].index
+    first = values['decision_dates'][0]
+    step = np.arange(len(dates), dtype=float)
+    for i, code in enumerate(spiral.SYMBOLS):
+        direction = -.001 if 2 <= i <= 5 else .001
+        daily = direction + .0001 * np.sin(step / (6 + i) + i)
+        values['prices'][code] = 10 * np.cumprod(1 + daily)
+        values['amount'][code] = 1_000_000.
+    extra = spiral.SYMBOLS[-1]
+    shock = dates[dates <= first][-10]
+    # One negative, high-amount day makes T58 M negative while 63-day
+    # cumulative adjusted return and positive close acceptance remain positive.
+    daily = .001 + .0001 * np.sin(step / 13)
+    daily[dates.get_loc(shock)] = -.03
+    values['prices'][extra] = 10 * np.cumprod(1 + daily)
+    values['amount'].loc[shock, extra] = 1_000_000_000.
+    values['raw_close'] = values['prices'].copy()
+    values['volume_shares'] = values['amount'] / (values['raw_close'] * np.exp(-.01))
+    parent = spiral.trend58_reference(values).targets['reference'].loc[first]
+    overlay = spiral.trend58_close_overlay(values).targets['candidate'].loc[first]
+    assert parent[extra] == 0 and overlay[extra] > 0
+    assert np.allclose(overlay.loc[list(spiral.SYMBOLS[:2])], parent.loc[list(spiral.SYMBOLS[:2])])
+    assert overlay.sum() > parent.sum()
+    oldest = values['amount'].loc[:first].tail(126).index[0]
+    values['amount'].loc[oldest, extra] = np.nan
+    missing = spiral.trend58_close_overlay(values).targets['candidate'].loc[first]
+    assert missing.equals(parent)
+
+
+def test_r65_strength_public_arms_keep_parent_gross_caps_and_risk():
+    values = _market()
+    step = np.arange(len(values['prices']), dtype=float)
+    for i, code in enumerate(spiral.SYMBOLS):
+        daily = .0008 + .00012 * i + .00014 * np.sin(step / (4 + i) + i)
+        values['prices'][code] = 10 * np.cumprod(1 + daily)
+        values['amount'][code] = 1_000_000.
+    day = values['decision_dates'][0]
+    view = spiral._inputs(values)
+    parent = spiral.trend58_reference(values).targets['reference'].loc[day]
+    candidate = spiral.trend58_strength_tilt(values).targets['candidate'].loc[day]
+    neutral = spiral.trend58_strength_neutral(values).targets['control'].loc[day]
+    reverse = spiral.trend58_strength_reverse(values).targets['control'].loc[day]
+    history = view['returns'].loc[:day].tail(63)
+    magnitude = (history * view['amount'].loc[history.index]).sum() / view['amount'].loc[history.index].sum()
+    selected = magnitude.index[magnitude.gt(0)]
+    assert len(selected) == 7
+    rank = pd.Series({code: (int(magnitude.lt(magnitude[code]).sum()) +
+                             (int(magnitude.eq(magnitude[code]).sum()) + 1) / 2) / len(selected)
+                      for code in selected})
+    inverse = 1 / view['sigma'].loc[day, selected]
+    def direct_waterfill(score, gross):
+        lo, hi = 0., 1.
+        while np.minimum(.1875, hi * score).sum() < gross:
+            hi *= 2
+        for _ in range(80):
+            middle = (lo + hi) / 2
+            if np.minimum(.1875, middle * score).sum() < gross:
+                lo = middle
+            else:
+                hi = middle
+        return np.minimum(.1875, hi * score)
+    gross = float(parent.sum())
+    expected = (direct_waterfill(inverse * (1 + rank), gross),
+                direct_waterfill(inverse, gross),
+                direct_waterfill(inverse * (2 - rank), gross))
+    covariance = history.cov().to_numpy() * 252
+    for observed, formed in zip((candidate, neutral, reverse), expected):
+        assert observed.sum() == pytest.approx(gross, abs=1e-10)
+        assert observed.ge(0).all() and observed.le(.1875 + 1e-12).all()
+        risk = np.sqrt(max(0., observed.to_numpy() @ covariance @ observed.to_numpy()))
+        assert risk <= .045 + 1e-10
+        assert np.allclose(observed.loc[selected], formed, rtol=0, atol=1e-10)
+    assert not np.allclose(candidate, neutral)
+    assert not np.allclose(candidate, reverse)
+
+
+def test_r65_age_resets_on_nonpositive_then_new_positive_and_at_cohort_start():
+    values = _market()
+    dates = values['prices'].index
+    first, second, third = values['decision_dates'][:3]
+    step = np.arange(len(dates), dtype=float)
+    daily = .001 + .0001 * np.sin(step / 5)
+    daily[(dates > first) & (dates <= second)] = -.02
+    daily[(dates > second) & (dates <= third)] = .03
+    code = spiral.SYMBOLS[0]
+    values['prices'][code] = 10 * np.cumprod(1 + daily)
+    values['amount'][code] = 1_000_000.
+    for policy, role in ((spiral.trend58_age_persistence, 'candidate'),
+                         (spiral.trend58_age_reverse, 'control')):
+        trace = policy(values).details[role]['formation_trace']
+        assert [trace.iloc[i]['age'][code] for i in range(3)] == [1, 0, 1]
+    annual = values['sessions'][values['sessions'] >= pd.Timestamp('2020-07-01')]
+    reset = dict(values, sessions=annual, decision_dates=annual[:-1:20])
+    trace = spiral.trend58_age_persistence(reset).details['candidate']['formation_trace']
+    assert set(trace.iloc[0]['age'].values()) <= {0, 1}
+    assert trace.iloc[0]['formation_date'] == annual[0]
+
+
+def test_r65_category_budget_and_blend_keep_caps_and_budget_residual():
+    values = _market()
+    first = values['decision_dates'][0]
+    view = spiral._inputs(values)
+    parent = spiral.trend58_reference(values).targets['reference'].loc[first]
+    coloss = spiral.downside_coloss_severity(values).targets['candidate'].loc[first]
+    blend = spiral.trend58_coloss_blend(values).targets['candidate'].loc[first]
+    assert np.allclose(blend, .5 * parent + .5 * coloss)
+    control = spiral.trend58_coloss_budgeted_parent(values)
+    trace = control.details['control']['formation_trace']
+    assert np.allclose(trace.requested_candidate_gross - trace.realized_target_gross,
+                       trace.gross_residual)
+    category = spiral.trend58_class_budget(values).targets['candidate']
+    assert category.max().max() <= .1875 + 1e-12
+    assert category.loc[values['decision_dates'], list(spiral.SYMBOLS[:3])].sum(axis=1).max() <= .375 + 1e-12
+    assert category.loc[values['decision_dates'], list(spiral.SYMBOLS[3:])].sum(axis=1).max() <= .375 + 1e-12
+    values['prices'].loc[:first, list(spiral.SYMBOLS[:3])] = np.nan
+    values['observed'].loc[:first, list(spiral.SYMBOLS[:3])] = False
+    empty_equity = spiral.trend58_class_budget(values).targets['candidate'].loc[first]
+    assert empty_equity.loc[list(spiral.SYMBOLS[:3])].eq(0).all()

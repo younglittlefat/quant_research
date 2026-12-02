@@ -673,3 +673,242 @@ def passive_seven(values, *, role='passive', policy_config_sha256='', source_gat
         return target, {'available_count': int((target > 0).sum())}
     return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
                       source_gate_sha256=source_gate_sha256)
+
+
+# Round 65 proposals are pure formation policies. Their declarations and roles are
+# admitted by the caller; none of these functions reads accounts or research results.
+
+
+def _trend58_parent(view, day):
+    chosen, valid, magnitude = _amount_magnitude(view, day, relative=False)
+    return _allocate(view, day, chosen), chosen, valid, magnitude
+
+
+def _risk_feasible_step(view, day, parent, direction, upper):
+    """Largest feasible scalar under the existing 63-session covariance cap."""
+    from quant_research_signals.operators import covariance_sigma
+
+    if upper <= 0 or not direction.ne(0).any():
+        return 0.0
+    active = parent.index[parent.ne(0) | direction.ne(0)]
+    history = view['returns'].loc[:day, active].tail(63)
+    require(len(history) == 63 and history.notna().all().all(), 'risk history incomplete')
+    covariance = history.cov().to_numpy() * 252
+    p, q = parent.loc[active].to_numpy(), direction.loc[active].to_numpy()
+    a = float(q @ covariance @ q)
+    b = float(p @ covariance @ q)
+    c = float(p @ covariance @ p - .045 ** 2)
+    tolerance = 1e-12
+    require(np.isfinite([a, b, c]).all() and a >= -tolerance and c <= tolerance,
+            'parent risk or covariance differs from frozen cap')
+    a, c = max(0.0, a), min(0.0, c)
+    boundary = lambda step: a * step * step + 2 * b * step + c
+    if boundary(upper) <= tolerance:
+        step = float(upper)
+    elif a > 1e-14:
+        discriminant = max(0.0, b * b - a * c)
+        root = (-c / (np.sqrt(discriminant) + b) if b > 0
+                else (-b + np.sqrt(discriminant)) / a)
+        step = float(min(upper, max(0.0, root)))
+    elif b > 0:
+        step = float(min(upper, max(0.0, -c / (2 * b))))
+    else:
+        raise ValueError('risk step has no feasible numerical boundary')
+    result = p + step * q
+    require(covariance_sigma(result, covariance) <= .045 + 1e-10,
+            'risk step exceeds frozen cap')
+    return step
+
+
+def _close_overlay(view, day, *, surprise_weighted):
+    parent, _, valid, magnitude = _trend58_parent(view, day)
+    eligible, weighted, simple, facts = _close_acceptance(view, day)
+    acceptance = weighted if surprise_weighted else simple
+    momentum = view['prices'].loc[day] / view['prices'].shift(63).loc[day] - 1
+    added = (valid & magnitude.le(0) & eligible & acceptance.gt(0)
+             & np.isfinite(momentum) & momentum.gt(0))
+    q = _empty(view)
+    if added.any():
+        inverse = 1 / view['sigma'].loc[day, added]
+        q.loc[added] = inverse / inverse.sum()
+        upper = min(max(0.0, .75 - float(parent.sum())),
+                    float((.1875 / q.loc[added]).min()))
+        increment = _risk_feasible_step(view, day, parent, q, upper)
+    else:
+        increment = 0.0
+    target = parent + increment * q
+    return target, {**facts, 'parent_gross': float(parent.sum()),
+                    'added_count': int(added.sum()), 'risk_feasible_increment': increment,
+                    'candidate_gross': float(target.sum())}
+
+
+def trend58_close_overlay(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
+    """Add positive close-acceptance legs using only T58's unused risk room."""
+    def rule(view, day):
+        return _close_overlay(view, day, surprise_weighted=True)
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def trend58_close_overlay_simple(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
+    """Same additive sleeve with simple, rather than amount-surprise, acceptance."""
+    def rule(view, day):
+        return _close_overlay(view, day, surprise_weighted=False)
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def _capped_waterfill(score, gross):
+    """Unique capped proportional target at a feasible fixed gross."""
+    require(np.isfinite(score).all() and score.gt(0).all() and gross >= 0,
+            'invalid waterfill score or gross')
+    capacity = len(score) * .1875
+    require(gross <= capacity + 1e-12, 'waterfill gross exceeds selected capacity')
+    result = pd.Series(0.0, index=score.index)
+    if gross <= 0 or not len(score):
+        return result
+    if abs(gross - capacity) <= 1e-12:
+        result.loc[:] = .1875
+        return result
+    remaining, open_legs = float(gross), score.index
+    for _ in range(len(score)):
+        proportional = remaining * score.loc[open_legs] / score.loc[open_legs].sum()
+        capped = proportional.ge(.1875)
+        if not capped.any():
+            result.loc[open_legs] = proportional
+            break
+        result.loc[open_legs[capped]] = .1875
+        remaining -= .1875 * int(capped.sum())
+        open_legs = open_legs[~capped]
+        if not len(open_legs):
+            break
+    require(abs(float(result.sum()) - gross) <= 1e-10,
+            'waterfill residual differs from fixed gross')
+    return result
+
+
+def _strength_tilt(view, day, *, factor):
+    parent, chosen, _, magnitude = _trend58_parent(view, day)
+    eligible = chosen.index[chosen]
+    if not len(eligible):
+        return parent, {'selected_count': 0, 'parent_gross': 0.0, 'interpolation': 0.0}
+    rank = magnitude.loc[eligible].rank(method='average', ascending=True) / len(eligible)
+    inverse = 1 / view['sigma'].loc[day, eligible]
+    score = inverse * factor(rank)
+    require(np.isfinite(score).all() and score.gt(0).all(), 'invalid strength factor')
+    z = _empty(view)
+    z.loc[eligible] = _capped_waterfill(score, float(parent.sum()))
+    interpolation = _risk_feasible_step(view, day, parent, z - parent, 1.0)
+    target = parent + interpolation * (z - parent)
+    return target, {'selected_count': len(eligible), 'parent_gross': float(parent.sum()),
+                    'interpolation': interpolation, 'rank': rank.to_dict(),
+                    'rank_distinct': int(rank.nunique()),
+                    'realized_target_gross': float(target.sum())}
+
+
+def trend58_strength_tilt(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
+    def rule(view, day):
+        return _strength_tilt(view, day, factor=lambda rank: 1 + rank)
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def trend58_strength_neutral(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
+    def rule(view, day):
+        return _strength_tilt(view, day, factor=lambda rank: pd.Series(1., index=rank.index))
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def trend58_strength_reverse(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
+    def rule(view, day):
+        return _strength_tilt(view, day, factor=lambda rank: 2 - rank)
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def _age_allocation(values, *, reverse, role, policy_config_sha256, source_gate_sha256):
+    age = pd.Series(0, index=SYMBOLS, dtype=int)
+    def rule(view, day):
+        nonlocal age
+        _, chosen, _, _ = _trend58_parent(view, day)
+        age = age.where(chosen, 0) + chosen.astype(int)
+        eligible = chosen.index[chosen]
+        if reverse:
+            score = (1 / (1 + age.loc[eligible])) / view['sigma'].loc[day, eligible]
+        else:
+            score = (age.loc[eligible] / (1 + age.loc[eligible])) / view['sigma'].loc[day, eligible]
+        target = _allocate(view, day, chosen, score)
+        return target, {'selected_count': len(eligible), 'age': age.to_dict()}
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def trend58_age_persistence(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
+    return _age_allocation(values, reverse=False, role=role,
+                           policy_config_sha256=policy_config_sha256,
+                           source_gate_sha256=source_gate_sha256)
+
+
+def trend58_age_reverse(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
+    return _age_allocation(values, reverse=True, role=role,
+                           policy_config_sha256=policy_config_sha256,
+                           source_gate_sha256=source_gate_sha256)
+
+
+def _class_target(view, day):
+    from quant_research_signals.trend import live_risk_cap
+    _, chosen, _, _ = _trend58_parent(view, day)
+    target = _empty(view)
+    for group in (SYMBOLS[:3], SYMBOLS[3:]):
+        eligible = [code for code in group if chosen[code]]
+        if eligible:
+            inverse = 1 / view['sigma'].loc[day, eligible]
+            target.loc[eligible] = (.375 * inverse / inverse.sum()).clip(upper=.1875)
+    return live_risk_cap(target, view, day), chosen
+
+
+def trend58_class_budget(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
+    def rule(view, day):
+        target, chosen = _class_target(view, day)
+        return target, {'selected_count': int(chosen.sum()),
+                        'equity_gross': float(target.loc[list(SYMBOLS[:3])].sum()),
+                        'commodity_gross': float(target.loc[list(SYMBOLS[3:])].sum())}
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def trend58_class_budgeted_parent(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
+    def rule(view, day):
+        candidate, chosen = _class_target(view, day)
+        parent = _allocate(view, day, chosen)
+        target = _budget_limited(view, day, parent, float(candidate.sum()))
+        return target, {**_budget_trace(candidate, target),
+                        'selected_count': int(chosen.sum())}
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def _trend58_coloss_blend(view, day):
+    parent, _, _, _ = _trend58_parent(view, day)
+    coloss_chosen, _, facts = _low_selection(view, day, downside=True)
+    coloss = _allocate(view, day, coloss_chosen)
+    return .5 * parent + .5 * coloss, parent, facts
+
+
+def trend58_coloss_blend(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
+    def rule(view, day):
+        target, parent, facts = _trend58_coloss_blend(view, day)
+        return target, {**facts, 'parent_gross': float(parent.sum()),
+                        'blended_gross': float(target.sum())}
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def trend58_coloss_budgeted_parent(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
+    def rule(view, day):
+        candidate, parent, facts = _trend58_coloss_blend(view, day)
+        target = _budget_limited(view, day, parent, float(candidate.sum()))
+        return target, {**facts, **_budget_trace(candidate, target)}
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
