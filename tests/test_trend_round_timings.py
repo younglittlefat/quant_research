@@ -55,3 +55,14 @@ def test_main_publishes_complete_bytes_once_and_refuses_different_bytes(tmp_path
         timings.main(args)
     assert output.read_bytes() == original
     assert not list(output.parent.glob('.*.tmp'))
+
+
+def test_client_wall_is_unknown_until_measured(tmp_path):
+    wall = tmp_path / 'collect-wall.json'
+    assert timings.optional_wall(wall) is None
+    for value in (0, 12.25):
+        wall.write_text(json.dumps({'wall_seconds': value}))
+        assert timings.optional_wall(wall) == value
+    wall.write_text(json.dumps({'wall_seconds': -1}))
+    with pytest.raises(ValueError, match='trend_timing_invalid_client_wall'):
+        timings.optional_wall(wall)

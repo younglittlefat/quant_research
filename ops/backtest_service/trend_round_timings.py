@@ -4,6 +4,7 @@ import argparse
 from datetime import datetime
 from hashlib import sha256
 import json
+import math
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -211,6 +212,16 @@ def optional_json(path):
     return parse_json(path.read_bytes()) if path.is_file() else None
 
 
+def optional_wall(path):
+    record = optional_json(path)
+    if record is None:
+        return None
+    value = record['wall_seconds']
+    require(type(value) in (float, int) and math.isfinite(value) and value >= 0,
+            'trend_timing_invalid_client_wall')
+    return value
+
+
 def build_report(round_dir, installation=None):
     round_dir = Path(round_dir).resolve(strict=True)
     release = optional_json(round_dir/'release-install.stdout.json')
@@ -307,8 +318,6 @@ def build_report(round_dir, installation=None):
                     totals['worker_stress_report_wall_seconds_sum']-
                     totals['verification_outer_unattributed_wall_seconds_sum']) < 1e-4,
                 'trend_timing_verify_total_partition_differs')
-    result_wall = optional_json(round_dir/'continuous-result-wall.json')
-    verify_wall = optional_json(round_dir/'continuous-verify-wall.json')
     worker_pids = {row['compute_placement']['pid'] for row in ordered if row['compute_placement']}
     return {
         'schema': 'trend_signed_service_stage_timings_v1',
@@ -323,11 +332,13 @@ def build_report(round_dir, installation=None):
         'separate_nonfinancial_wall': {
             'freeze_entry': optional_json(round_dir/'freeze-wall.json'),
             'submission_entry': optional_json(round_dir/'submission-wall.json'),
-            'continuous_client_result_fetch_wall_seconds': result_wall['wall_seconds'] if result_wall else None,
-            'continuous_client_verify_wall_seconds': verify_wall['wall_seconds'] if verify_wall else None,
-            'other_client_verify_wall_seconds': None, 'collect_wall_seconds': None,
-            'numeric_review_wall_seconds': None, 'economic_publication_wall_seconds': None,
-            'closeout_wall_seconds': None,
+            'continuous_client_result_fetch_wall_seconds': optional_wall(round_dir/'continuous-result-wall.json'),
+            'continuous_client_verify_wall_seconds': optional_wall(round_dir/'continuous-verify-wall.json'),
+            'other_client_verify_wall_seconds': None,
+            'collect_wall_seconds': optional_wall(round_dir/'collect-wall.json'),
+            'numeric_review_wall_seconds': optional_wall(round_dir/'numeric-review-wall.json'),
+            'economic_publication_wall_seconds': optional_wall(round_dir/'publish-wall.json'),
+            'closeout_wall_seconds': optional_wall(round_dir/'closeout-wall.json'),
         },
         'resource_observation': {
             'observed_at_utc': None, 'worker_pid': next(iter(worker_pids)) if len(worker_pids)==1 else None,

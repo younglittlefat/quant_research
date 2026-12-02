@@ -76,7 +76,7 @@ python ops/backtest_service/publish_trend_round.py publish --runtime $runtime --
 
 新趋势结果同时包含[固定区间的趋势期净收益贡献](../../docs/research-framework/trend-income-attribution.md)。每个计划绑定具体 registry SHA；同日标签、区间身份和起点跨策略共用，年度只切片。后续追加须通过 `validate_extension`，不能重算旧区间来配合策略收益。
 
-八个作业成功后可用下列命令生成本轮计时表。入口读取冻结安装、签名检查点和服务事件，给出整批墙钟、单 worker 回放、独立核验、封存及各作业排队时间。多作业排队会重叠。遇到重试时，单独披露前次尝试的耗时及缺失项。输出放在研究任务的 `derived` 目录中，可用同一命令复核已写入的结果。
+八个作业成功后可用下列命令生成本轮计时表。入口读取冻结安装、签名检查点和服务事件，给出整批墙钟、单 worker 回放、独立核验、封存及各作业排队时间。多作业排队会重叠。遇到重试时，单独披露前次尝试的耗时及缺失项。输出放在研究任务的 `derived` 目录中。采集、数值复核、发布和结案分别读取已有客户端计时回执；尚未结束的阶段显示为空。阶段回执齐备后如需更新快照，使用新的输出文件名。
 
 ```powershell
 python ops/backtest_service/trend_round_timings.py --round-dir $round --output (Join-Path (Split-Path $round) 'derived/service-timings-v1.json')
