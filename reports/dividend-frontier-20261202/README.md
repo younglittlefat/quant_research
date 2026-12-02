@@ -40,3 +40,8 @@ DSY04 把单股上限释放的资金投向共同下跌程度较低的网络派�
 ## 第三批与停止条件
 
 Z 批共五个候选，以原 T 高收益组合和 DSV03 为对照。DSZ01 年化 19.555%、最大回撤 11.295%，其回撤越过上限；DSZ04 同时满足收益增量和回撤容差，其他候选均未命中。Z 服务受理至签发 234.57 秒。三批服务派发总计 751.28 秒，832 本首次计算、224 本复用完全相同的有序目标，三批均无服务失败重试。上述服务墙钟不含方案编写、部署、客户端复算、来源审计及登记时间。AA 备选草稿在命中后停止，金融派发为零。[Z 冻结](round-z/freeze.md) · [Z 独立服务复算](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/round-z/review.md>) · [Z 计时](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/round-z/machine-clock.json>)
+
+
+财务和运行复核完成。Z 中的 DSV03、三个原 T 波动对照和原 T 全投对照，均对回各自原始签名的 32 本账户、每本 8 张表。收益策略的原报价、逐笔成交、实付股息及税批次对回 96 本账户。分红相关自动化回归 330 项通过。2026-12-02 北京时间 13:32:57 提交事前判据，14:25:58 收到 Z 批签名结果，两者间约 53 分钟；源审、经济登记及归档另耗时间，各研究人员投入没有完整单独计量。三批已从中央回读，并核对持久存档后清除服务端 9,510 个临时文件、230,884,015 字节；清理后重新验签了 Z 的 352 本账户。本机审阅快照和未派发草稿集中在 D 盘 cleanup，宿主策略阻止删除临时快照。[Z 的原 T/V 对照](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/round-z/historical-control-parity.json>) · [清理回执](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/round-z/worker-retirement.json>)
+
+中央 MySQL 结案键为 `a_share_dividend_income/dividend-income-20261201/dividend-frontier-20261202/search-closeout`。可从索引找回 15 个候选结果、逐批签名账户和来源审计。[整轮归档索引](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/search-closeout.json>)
