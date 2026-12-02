@@ -17,6 +17,8 @@ if (!$old -and $configuration.store_prefix -ne 'qr_bt_eng_') {
     if ($running) { $old = (Resolve-Path -LiteralPath $running.Actions.WorkingDirectory).Path }
 }
 if ($old) {
+    # Persisted CLI paths may use forward slashes; task actions use native paths.
+    $old = (Resolve-Path -LiteralPath $old).Path
     $previous = Get-Content -LiteralPath (Join-Path $old 'installation.json') -Raw | ConvertFrom-Json
     if ($previous.store_prefix -ne $configuration.store_prefix) {
         throw 'The old and new releases must serve the same queue'
