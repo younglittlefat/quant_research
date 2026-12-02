@@ -14,10 +14,22 @@ from quant_research_signal_runtime import adapter, trend_deployed
 from quant_research_signal_runtime.trend_provider import SignalTrend, declared_close_orders
 from quant_research_signals import trend_spiral as signals
 from quant_research_signals import trend_price_direction as price_direction
+from quant_research_signals import trend_recovery_allocation as recovery_allocation
 from quant_research_signals.model import AdmittedInput, SignalSpec
 
 
 MECHANISMS = {function.__name__: function for function in (
+    recovery_allocation.trend_long_decline_recovery,
+    recovery_allocation.trend_recovery_no_short_gate,
+    recovery_allocation.trend_tail_hedge_overlay,
+    recovery_allocation.trend_tail_hedge_reverse,
+    recovery_allocation.trend_tail_hedge_budgeted_parent,
+    recovery_allocation.trend_reverse_downside_cap,
+    recovery_allocation.trend_reverse_upside_cap,
+    recovery_allocation.trend_equity_slot_redeploy,
+    recovery_allocation.trend_equity_slot_cash,
+    recovery_allocation.trend_amount_recency,
+    recovery_allocation.trend_amount_reverse_decay,
     price_direction.trend_cost_basis_above, price_direction.trend_cost_equal_amount,
     price_direction.trend_fast_risk_cap, price_direction.trend_lagged_risk_cap,
     price_direction.trend_channel_fast_exit, price_direction.trend_channel_slow_exit,
