@@ -113,6 +113,7 @@
     "markets/share_exchange.py",
     "markets/trading_units.py",
     "markets/trend_account.py",
+    "markets/trend_opening_policy.py",
     "markets/weight_account.py",
     "markets/weight_integrity.py",
     "runner.py"
