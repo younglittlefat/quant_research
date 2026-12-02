@@ -315,14 +315,24 @@ def _component_target(data, day, signals, scores, holdings, risk, clusters, capi
     return dict(to_buy=to_buy, to_sell=to_sell, to_hold=to_hold, target_positions=targets)
 
 
-def family_mix_target(data: Mapping[str, pd.DataFrame], day: str, portfolio: Mapping[str, Any],
-                      component_signals: Mapping[str, Mapping[str, int]], config: Mapping[str, Any]) -> dict:
-    """Compose component decisions against this account's actual snapshot."""
-    holdings = {s:dict(h) for s,h in sorted(portfolio["holdings"].items())}
+def family_mix_market_statistics(data: Mapping[str, pd.DataFrame], day: str,
+                                 config: Mapping[str, Any]) -> tuple[pd.DataFrame, dict[str, int]]:
+    """Compute market-only scores and clusters for one formation window."""
     scores = momentum_scores(data, day, config["scoring"]["momentum_weights"])
     cc = config.get("clustering") or {}
     clusters = cluster_assignments(data, window=cc.get("correlation_window",60),
                                    threshold=cc.get("cut_threshold",0.5), method=cc.get("linkage_method","average"))
+    return scores, clusters
+
+
+def family_mix_target(data: Mapping[str, pd.DataFrame], day: str, portfolio: Mapping[str, Any],
+                      component_signals: Mapping[str, Mapping[str, int]], config: Mapping[str, Any],
+                      *, market_statistics=None) -> dict:
+    """Compose component decisions against this account's actual snapshot."""
+    holdings = {s:dict(h) for s,h in sorted(portfolio["holdings"].items())}
+    cc = config.get("clustering") or {}
+    scores, clusters = (family_mix_market_statistics(data, day, config)
+                        if market_statistics is None else market_statistics)
     rc = config.get("risk") or {}
     risk = risk_status(data, holdings, day, atr_window=rc.get("atr_window",14),
                        atr_multiplier=rc.get("atr_multiplier",2.0),

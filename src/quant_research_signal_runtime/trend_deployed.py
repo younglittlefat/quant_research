@@ -3,15 +3,35 @@ from __future__ import annotations
 
 from datetime import timedelta
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from io import StringIO
 from typing import Callable, Mapping
 
 import pandas as pd
 
-from quant_research_signals.trend_deployed import family_mix_target
+from quant_research_signals.trend_deployed import family_mix_target, family_mix_market_statistics
 from quant_research_signals.trend_components import scan_component as native_scan_component
 from quant_research_signals.trend_orders import trade_orders, execution_policy, actionable_target
+
+
+MARKET_STATISTICS_SCHEMA = 'trend_market_statistics_v1'
+
+
+@lru_cache(maxsize=1)
+def _market_statistics_source_identity():
+    from quant_research.adapters.storage import file_hash
+    return file_hash(Path(__file__))
+
+
+def _market_statistics_key(quotes, day, symbols, fingerprints, config):
+    from quant_research.core.experiment import canonical_hash
+    return canonical_hash({'schema': MARKET_STATISTICS_SCHEMA,
+                           'implementation': {'market': quotes.scan_identity,
+                                              'bridge': _market_statistics_source_identity()},
+                           'day': day, 'ordered_symbols': list(symbols),
+                           'frames': fingerprints, 'scoring': config['scoring'],
+                           'clustering': config.get('clustering') or {}})
 
 
 @dataclass(frozen=True)
@@ -116,6 +136,7 @@ def decision(day: str, portfolio: Mapping, *, quotes: pd.DataFrame | PreparedTre
     # with its complete frozen source identity participates in shared reuse.
     if scan_component is not native_scan_component:
         cache = None
+    market_cache = content_cache('market') if cache is not None else None
     fingerprints = {}
     if cache is not None:
         from quant_research.runner import frame_identity
@@ -143,7 +164,21 @@ def decision(day: str, portfolio: Mapping, *, quotes: pd.DataFrame | PreparedTre
             symbol: scan(symbol, frame, component)
             for symbol, frame in frames.items()
         }
-    return complete_decision(day, portfolio, frames=frames, component_signals=scanned, config=config)
+    market_statistics = None
+    if market_cache is not None:
+        key = _market_statistics_key(quotes, day, symbols, fingerprints, config)
+        cached = market_cache.get(key)
+        if cached is None:
+            # Retain one private copy; this decision owns the computed value.
+            market_statistics = family_mix_market_statistics(frames, day, config)
+            scores, clusters = market_statistics
+            saved = (scores.copy(deep=True), dict(clusters))
+            size = int(scores.memory_usage(index=True, deep=True).sum()) + len(clusters)*128 + 1024
+            market_cache.put(key, saved, size)
+        else:
+            market_statistics = (cached[0].copy(deep=True), dict(cached[1]))
+    return complete_decision(day, portfolio, frames=frames, component_signals=scanned,
+                             config=config, market_statistics=market_statistics)
 
 
 def effective_config(config: Mapping) -> dict:
@@ -214,9 +249,10 @@ def _validate_frozen_family_mix(config: Mapping) -> None:
 
 
 def complete_decision(day: str, portfolio: Mapping, *, frames: Mapping[str,pd.DataFrame],
-                      component_signals: Mapping, config: Mapping):
+                      component_signals: Mapping, config: Mapping, market_statistics=None):
     """Compose signals, orders and policy from admitted frames and account state."""
-    values=family_mix_target(frames,day,portfolio,component_signals,config)
+    values=family_mix_target(frames,day,portfolio,component_signals,config,
+                             market_statistics=market_statistics)
     orders,target=trade_orders(frames,day,portfolio,values["target_portfolio"],
                                values["signals"],values["scores"],
                                enable_t1=(config.get("risk") or {}).get("enable_t1_restriction",True))
