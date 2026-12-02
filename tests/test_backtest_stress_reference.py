@@ -127,3 +127,22 @@ def test_three_native_failures_match_independently_removed_orders():
         assert result["metrics"] == risk(gold)
         assert result["baseline_fills_with_suppressed_intent"] >= 3
     assert len({case["metrics"]["total_return"] for case in results}) == 3
+
+
+def test_historical_trend_string_booking_dates_reconcile_with_datetime_calendar(tmp_path):
+    dates = pd.bdate_range("2025-01-06", periods=3)
+    stamps = dates.strftime("%Y-%m-%d")
+    tables = {
+        "daily_equity": pd.DataFrame({"trade_date": dates, "daily_return": [0, .02, -1/102]}),
+        "daily_account": pd.DataFrame({"trade_date": stamps, "reported_nav": [100,102,101]}),
+        "positions": pd.DataFrame({"trade_date": stamps, "ts_code": ["A"]*3, "market_value": [50,52,51]}),
+        "fills": pd.DataFrame({"trade_date": [stamps[0]], "ts_code": ["A"], "fill_notional": [50.], "cost": [0.]}),
+        "corporate_actions": pd.DataFrame(columns=["trade_date","ts_code","kind","receivable_delta"]),
+        "execution_contract": pd.DataFrame({"initial_cash": [100.]}),
+    }
+    for name, frame in tables.items():
+        frame.to_parquet(tmp_path/(name + ".parquet"), index=False)
+    row = {**ACCOUNTS[0], "computation_id": "a"*64, "evidence": [k + ".parquet" for k in tables]}
+    report = ref.Reference([row]).report(tmp_path, {"accounts": [row], "evaluation": {}})
+    year = report["roles"]["candidate"]["concentration"]["years"]["2025"]
+    assert year["net_pnl"] == 1 and year["share_of_positive_pnl"] == 1

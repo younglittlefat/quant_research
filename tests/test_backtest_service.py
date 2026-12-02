@@ -401,6 +401,15 @@ def test_listed_cash_native_isolated_signal_runs_and_reconciles(tmp_path, countr
     manifest = validate(worker, finished['attestation'], definition=approved_definition)
     summary = manifest['evaluation']['accounts'][0]
     assert summary['fills'] >= 2
+    reference = manifest["evaluation"]["stress_reference"]["roles"]["candidate"]
+    assert reference["concentration"]["status"] == "available"
+    cases = {s["case"]: s for s in reference["execution"]["samples"]}
+    assert cases["omit_instrument"]["status"] == "available"
+    # The skipped exit can retain a delisted instrument. The native engine must preserve
+    # the gap, and the independently verified ordinary account still has its qualification.
+    if cases["miss_rebalances"]["status"] == "unavailable":
+        assert "last trade" in cases["miss_rebalances"]["reason"]
+        assert reference["execution"]["status"] == "partial"
     qualification = manifest['evaluation']['qualification']
     assert qualification['basis'] == 'listed_cash_engineering'
     assert qualification['source_evidence'] == {
