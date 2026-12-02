@@ -1,5 +1,7 @@
 # 分红策略挑战 DSV03
 
+**已结束。** 15 个新候选中，按实付股息重配银行仓位的 DSZ04 达到事前增收标准。100 万元普通账户税后年化 19.965%，最大回撤 11.171%。回撤距容许上限仅 0.0183 个百分点，双倍成本与延迟成交情景均未保住增收门槛。[结果、七个独立年度与压力测试](results.md)
+
 目标是找到在同资金、同周期、同执行规则下满足[双路径判据](criteria.md)的分红策略。这批历史已经用于研究，所有新结果按历史探索解释。
 
 2026-12-02 中央登记的分红母会话仍为 active，已通过 continue 记录新授权；挑战以单独的冻结文件和研究编号登记，沿用原首轮被动签名账户。基准账、选择依据及来源见[DSV03 原报告](../dividend-active-challenger-20261201/qualified.md)。累计实收净分红、波动、盈利集中度与执行压力随结论披露。
@@ -33,3 +35,8 @@
 | DSY05 个股价格确认 | 17.501% | 11.841% | 669,892.24 元 | 35 |
 
 DSY04 把单股上限释放的资金投向共同下跌程度较低的网络派息股，相比将这部分留现金的直接对照，年化高 0.879 个百分点，最大回撤相同。与 DSV03 比，年化高 1.471 个百分点、回撤加深 0.605 个百分点，两项都未达到增收路径。分期买入与更早降仓也损失收益。Y 的全部 352 本账户完成，服务受理至签发 252.72 秒，失败重试为零。两批累计十个候选均完成了八周期、四情景。第三批检验已签 T 组合的收益是否能在更分散或市场广度转弱时有防守的配置中保留。[Y 冻结](round-y/freeze.md) · [Y 签名复算](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/round-y/review.md>) · [控制身份审计](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/round-y/formation-audit.json>) · [服务计时](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/round-y/machine-clock.json>)
+
+
+## 第三批与停止条件
+
+Z 批共五个候选，以原 T 高收益组合和 DSV03 为对照。DSZ01 年化 19.555%、最大回撤 11.295%，其回撤越过上限；DSZ04 同时满足收益增量和回撤容差，其他候选均未命中。Z 服务受理至签发 234.57 秒。三批服务派发总计 751.28 秒，832 本首次计算、224 本复用完全相同的有序目标，三批均无服务失败重试。上述服务墙钟不含方案编写、部署、客户端复算、来源审计及登记时间。AA 备选草稿在命中后停止，金融派发为零。[Z 冻结](round-z/freeze.md) · [Z 独立服务复算](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/round-z/review.md>) · [Z 计时](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/round-z/machine-clock.json>)
