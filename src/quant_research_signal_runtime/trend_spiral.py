@@ -21,6 +21,8 @@ from quant_research_signals import trend_forecast_allocation as forecast_allocat
 from quant_research_signals import trend_market_clock as market_clock
 from quant_research_signals import trend_traded_price as traded_price
 from quant_research_signals import trend_loss_state_allocation as loss_state_allocation
+from quant_research_signals import trend_support_allocation as support_allocation
+from quant_research_signals import trend_entry_exit as entry_exit
 from quant_research_signals.model import AdmittedInput, SignalSpec
 
 
@@ -29,6 +31,7 @@ CALENDAR_CHECKED_RULES = (
     *market_clock.MARKET_CLOCK_RULES, *traded_price.TRADED_PRICE_RULES,
     loss_state_allocation.trend_parent_loss_weighted_variance,
     loss_state_allocation.trend_parent_gain_weighted_variance,
+    *support_allocation.SUPPORT_ALLOCATION_RULES, *entry_exit.ENTRY_EXIT_RULES,
 )
 
 MECHANISMS = {function.__name__: function for function in (
