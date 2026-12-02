@@ -16,10 +16,12 @@ from quant_research_signals import trend_spiral as signals
 from quant_research_signals import trend_price_direction as price_direction
 from quant_research_signals import trend_recovery_allocation as recovery_allocation
 from quant_research_signals import trend_horizon_allocation as horizon_allocation
+from quant_research_signals import trend_phase_allocation as phase_allocation
 from quant_research_signals.model import AdmittedInput, SignalSpec
 
 
 MECHANISMS = {function.__name__: function for function in (
+    *phase_allocation.R69_FUNCTIONS,
     horizon_allocation.trend_horizon_sleeves,
     horizon_allocation.trend_horizon_long_only,
     horizon_allocation.trend_loss_share_trim,
@@ -267,11 +269,14 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
     range_mechanisms = {'trend_range_expansion', 'trend_range_close63'}
     range_roles = {role for role, declaration in roles.items()
                    if declaration['mechanism'] in range_mechanisms}
+    new_roles = {role for role, declaration in roles.items()
+                 if MECHANISMS.get(declaration['mechanism']) in phase_allocation.R69_FUNCTIONS}
+    if range_roles or new_roles:
+        require(prices.index[prices.index >= pd.Timestamp(runtime['dates'][0])].equals(all_dates),
+                'trend round quote dates differ from source calendar')
     range_view = None
     range_hashes = None
     if range_roles:
-        require(prices.index[prices.index >= pd.Timestamp(runtime['dates'][0])].equals(all_dates),
-                'trend round quote dates differ from source calendar')
         range_values = dict(values)
         for name in ('observed_high', 'observed_low', 'observed_close', 'observed_adj_factor'):
             range_values[name] = source.pivot(index='trade_date', columns='ts_code', values=name).reindex_like(prices)
