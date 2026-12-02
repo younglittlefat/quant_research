@@ -5,7 +5,8 @@ import pytest
 
 from quant_research.core.experiment import EvidenceError
 from quant_research.markets import trend_account
-from quant_research_signal_runtime.trend_spiral import TrendRoundAccount
+from quant_research_signal_runtime.trend_spiral import MECHANISMS, TrendRoundAccount
+from quant_research_signals import trend_spiral as spiral
 from quant_research_backtest_service.trend_opening_policy import opening_policy
 
 
@@ -19,6 +20,20 @@ def account():
     targets = pd.DataFrame(.1, index=days, columns=['510300.SH'])
     details = dict(decision_mode='declared_target_policy', decisions=days[:-1:20])
     return a, targets, details
+
+
+def test_next_round_functions_have_explicit_runtime_bindings():
+    names = (
+        'first_trade_direction', 'first_trade_high_q', 'first_trade_high_q_budgeted',
+        'surprise_close_acceptance', 'close_acceptance_simple', 'coloss_soft_budget',
+        'coloss_t43_budgeted', 'portfolio_tail_budget',
+        'portfolio_tail_t43_budgeted', 'daily_leadership',
+        'cumulative_strength_same_ready', 'positive_momentum_budgeted',
+    )
+    assert all(MECHANISMS[name] is getattr(spiral, name) for name in names)
+    assert MECHANISMS['turnover_surprise'] is spiral.turnover_surprise
+    assert MECHANISMS['downside_coloss_severity'] is spiral.downside_coloss_severity
+    assert MECHANISMS['tail_es_redistribution'] is spiral.tail_es_redistribution
 
 
 def test_normal_is_audited_and_fault_is_independent_cash_account():

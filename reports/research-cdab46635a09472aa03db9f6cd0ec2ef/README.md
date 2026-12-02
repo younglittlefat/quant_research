@@ -94,3 +94,7 @@
 已采纳最小接回优化：将完整签名清单交给公共 `freeze_tree(expected_files=..., io_workers=4)`。2020单cohort523文件、6.46MB的A/B/B/A使用D盘独立投影和已有CAS，未计MySQL登记、客户端验签及整批collect；归档子阶段约3.09秒→0.81秒，全部清单和manifest字节一致。局部全函数分别11.526/5.501/5.634/7.718秒，冷暖差异保留，不能套用于576.877秒整批。证据 SHA `2f6585cb879a1bcfd9d85166050729d1fc31ad39084e2e1e1eb8068824e11d4a`；进程峰RSS约143MB。
 
 临时工程测试副本在 `D:/cleanup/trend-spiral-20261202/projection-abba-scratch`；生产原账、输入、签名、失败及性能原件保留NAS。普通文档历史仅用Git。
+
+中央 task-progress 已核：N=5、M=5、R=5，8周期40格均完整，ready=true；所有已回测候选复盘覆盖100%，未绑定结果为零。第63轮可按完整负结果结案，持续搜寻目标尚未达到。
+
+纯信号有界cProfile发现重复63日金额中位数每连续角色约0.53秒；卖压每角色约3.77秒主要耗在逐日Pandas操作。下一轮不复用卖压方向，暂不为该局部热点扩大优化；证据 `derived/trend-round-signal-cprofile-v1/validation.json`，SHA `de16bab6c1410e3c17d2acee747e63dfa0190a832999126438e0413ff0dc4e41`。

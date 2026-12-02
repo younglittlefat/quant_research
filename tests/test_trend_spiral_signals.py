@@ -24,6 +24,22 @@ def _market():
             'prices': prices, 'amount': amount, 'observed': observed}
 
 
+def _market_with_raw():
+    values = _market()
+    prices, amount = values['prices'], values['amount']
+    step = np.arange(len(prices), dtype=float)
+    opened = pd.DataFrame(index=prices.index, columns=prices.columns, dtype=float)
+    volume = pd.DataFrame(index=prices.index, columns=prices.columns, dtype=float)
+    for i, symbol in enumerate(spiral.SYMBOLS):
+        previous = prices[symbol].shift(1).fillna(prices[symbol])
+        log_move = np.log(prices[symbol] / previous)
+        opened[symbol] = previous * np.exp((.15 + i * .1) * log_move)
+        acceptance = .002 * np.sin(step / (12 + i) + i) + (.0005 if i < 4 else -.0005)
+        volume[symbol] = amount[symbol] / (prices[symbol] * np.exp(-acceptance))
+    return {**values, 'raw_close': prices.copy(), 'observed_open': opened,
+            'volume_shares': volume}
+
+
 def test_phase_is_explicit_per_cohort_and_targets_cover_full_calendar():
     values = _market()
     result = spiral.t43_reference(values)
@@ -198,3 +214,158 @@ def test_all_named_policies_form_finite_nonnegative_targets():
         assert np.isfinite(target.to_numpy()).all(), policy.__name__
         assert target.ge(0).all().all(), policy.__name__
         assert target.le(.1875 + 1e-12).all().all(), policy.__name__
+
+
+def test_first_trade_q_uses_observed_first_trade_and_cashes_out_on_one_missing_leg():
+    values = _market_with_raw()
+    day = values['decision_dates'][0]
+    view = spiral._inputs(values)
+    selected, high, facts = spiral._first_trade_q(view, day)
+    dates = values['prices'].loc[:day].tail(64).index
+    prior = values['prices'].loc[dates].shift(1).iloc[1:]
+    current = values['prices'].loc[dates].iloc[1:]
+    opened = values['observed_open'].loc[dates].iloc[1:]
+    raw = values['raw_close'].loc[dates].iloc[1:]
+    gap = np.log((opened * current / raw) / prior)
+    within = np.log(raw / opened)
+    q = gap.pow(2).sum() / (gap.pow(2).sum() + within.pow(2).sum())
+    assert facts['history_ready']
+    assert pd.Series(facts['q']).loc[q.index].equals(q)
+    assert selected.equals(q.gt(q.median()) & gap.sum().gt(0))
+    assert high.equals(q.gt(q.median()))
+    candidate = spiral.first_trade_direction(values).targets['candidate'].loc[day]
+    control = spiral.first_trade_high_q(values).targets['control'].loc[day]
+    assert candidate.loc[~selected].eq(0).all()
+    assert control.loc[~high].eq(0).all()
+    values['observed_open'].loc[dates[-3], spiral.SYMBOLS[-1]] = np.nan
+    assert spiral.first_trade_direction(values).targets['candidate'].loc[day].sum() == 0
+    assert spiral.first_trade_high_q(values).targets['control'].loc[day].sum() == 0
+
+
+def test_close_acceptance_uses_prior_median_and_shared_control_ready_set():
+    values = _market_with_raw()
+    day = values['decision_dates'][0]
+    view = spiral._inputs(values)
+    eligible, weighted, simple, facts = spiral._close_acceptance(view, day)
+    recent = values['amount'].loc[:day].tail(63)
+    prior_median = values['amount'].shift(1).rolling(63, min_periods=63).median().loc[recent.index]
+    reading = np.log(values['raw_close'].loc[recent.index] /
+                     (recent / values['volume_shares'].loc[recent.index]))
+    surprise = recent / prior_median
+    expected = (reading * surprise).sum() / surprise.sum()
+    assert facts['history_ready'] and eligible.all()
+    assert np.allclose(weighted, expected)
+    assert np.allclose(simple, reading.mean())
+    older = values['amount'].loc[:day].tail(126).index[0]
+    values['amount'].loc[older, spiral.SYMBOLS[-1]] = 0.
+    ready, _, _, facts = spiral._close_acceptance(spiral._inputs(values), day)
+    assert facts['eligible_count'] == 6 and not ready.iloc[-1]
+    values['amount'].loc[older, spiral.SYMBOLS[-1]] = np.nan
+    ready, _, _, facts = spiral._close_acceptance(spiral._inputs(values), day)
+    assert facts['eligible_count'] == 6 and not ready.iloc[-1]
+
+
+def test_soft_coloss_and_portfolio_tail_use_t43_legs_and_fixed_weight_tail_days():
+    values = _market_with_raw()
+    view = spiral._inputs(values)
+    day = values['decision_dates'][0]
+    soft, chosen, facts = spiral._soft_coloss(view, day)
+    eligible = chosen.index[chosen]
+    assert len(eligible) >= 2 and soft.le(.1875 + 1e-12).all()
+    losses = (-view['returns'].loc[:day, eligible].tail(63)).clip(lower=0)
+    for symbol in eligible:
+        others = eligible.drop(symbol)
+        direct = np.mean([np.mean(losses[symbol] * losses[other]) for other in others])
+        assert facts['severity'][symbol] == pytest.approx(direct)
+    tail, parent, trace = spiral._portfolio_tail(view, day)
+    history = view['returns'].loc[:day, parent.index[parent.gt(0)]].tail(63)
+    worst = history.mul(parent[parent.gt(0)], axis=1).sum(axis=1).sort_values(kind='stable').index[:7]
+    assert trace['tail_dates'] == [str(d.date()) for d in worst]
+    assert (tail <= parent + 1e-12).all()
+    matched = spiral._budget_limited(view, day, parent, float(tail.sum()))
+    assert matched.sum() <= tail.sum() + 1e-12
+
+
+def test_soft_coloss_zero_joint_loss_keeps_t43_and_tail_ties_use_earlier_dates():
+    values = _market_with_raw()
+    step = np.arange(len(values['prices']), dtype=float)
+    for i, symbol in enumerate(spiral.SYMBOLS):
+        daily = .001 + .0002 * np.sin(step / (9 + i) + i)
+        values['prices'][symbol] = 10 * np.cumprod(1 + daily)
+    view = spiral._inputs(values)
+    day = values['decision_dates'][0]
+    target, chosen, facts = spiral._soft_coloss(view, day)
+    assert facts['fallback'] == 'zero_severity'
+    assert target.equals(spiral._allocate(view, day, chosen))
+
+    view = spiral._inputs(_market_with_raw())
+    selected = spiral._t43_selection(view, day).index[spiral._t43_selection(view, day)]
+    earliest_eight = view['returns'].loc[:day].tail(63).index[:8]
+    view['returns'].loc[earliest_eight, selected] = -.5
+    _, _, trace = spiral._portfolio_tail(view, day)
+    assert trace['tail_dates'] == [str(d.date()) for d in earliest_eight[:7]]
+
+
+def test_daily_leadership_strict_median_ties_and_all_seven_history_gate():
+    values = _market_with_raw()
+    day = values['decision_dates'][0]
+    view = spiral._inputs(values)
+    ready, frequency, momentum, facts = spiral._leadership(view, day)
+    history = view['returns'].loc[:day].tail(63)
+    expected = history.gt(history.median(axis=1), axis=0).mean()
+    assert facts['history_ready'] and ready.all()
+    assert frequency.equals(expected)
+    assert np.allclose(momentum, values['prices'].loc[day] /
+                       values['prices'].shift(63).loc[day] - 1)
+    dates = values['prices'].loc[:day].tail(64).index
+    same = values['prices'][spiral.SYMBOLS[0]].to_numpy()[:, None]
+    values['prices'].loc[:, :] = np.repeat(same, len(spiral.SYMBOLS), axis=1)
+    tied = spiral.daily_leadership(values).targets['candidate'].loc[day]
+    assert tied.sum() == 0
+    values = _market_with_raw()
+    values['prices'].loc[dates[-5], spiral.SYMBOLS[-1]] = np.nan
+    values['observed'].loc[dates[-5], spiral.SYMBOLS[-1]] = False
+    assert spiral.daily_leadership(values).targets['candidate'].loc[day].sum() == 0
+    assert spiral.cumulative_strength_same_ready(values).targets['control'].loc[day].sum() == 0
+
+
+def test_budgeted_controls_preserve_unallocated_cash_and_trace_target_gross():
+    values = _market_with_raw()
+    view = spiral._inputs(values)
+    day = values['decision_dates'][0]
+    reference = pd.Series([.1875, .0375, .0375, .0375, .0375, 0., 0.],
+                          index=spiral.SYMBOLS)
+    candidate = pd.Series([.1875] * 4 + [0.] * 3, index=spiral.SYMBOLS)
+    target = spiral._budget_limited(view, day, reference, .75)
+    assert target.sum() == pytest.approx(.5208333333333333)
+    trace = spiral._budget_trace(candidate, target)
+    assert trace['requested_candidate_gross'] == pytest.approx(.75)
+    assert trace['realized_target_gross'] == pytest.approx(target.sum())
+    assert trace['gross_residual'] == pytest.approx(.2291666666666667)
+
+    for policy in (spiral.first_trade_high_q_budgeted, spiral.coloss_t43_budgeted,
+                   spiral.portfolio_tail_t43_budgeted, spiral.positive_momentum_budgeted):
+        result = policy(values)
+        formation = result.details['control']['formation_trace']
+        assert set(trace) <= set(formation.columns)
+        assert np.allclose(formation.requested_candidate_gross -
+                           formation.realized_target_gross, formation.gross_residual)
+        assert np.allclose(formation.realized_target_gross, formation.target_gross)
+        assert (formation.gross_residual >= -1e-12).all()
+
+
+def test_new_panels_leave_existing_frozen_roles_exact_and_named_new_controls_finite():
+    original, extended = _market(), _market_with_raw()
+    for policy in (spiral.turnover_surprise, spiral.downside_coloss_severity,
+                   spiral.tail_es_redistribution, spiral.t43_reference):
+        assert next(iter(policy(original).targets.values())).equals(
+            next(iter(policy(extended).targets.values())))
+    for policy in (spiral.first_trade_direction, spiral.first_trade_high_q,
+                   spiral.first_trade_high_q_budgeted, spiral.surprise_close_acceptance,
+                   spiral.close_acceptance_simple, spiral.coloss_soft_budget,
+                   spiral.coloss_t43_budgeted, spiral.portfolio_tail_budget,
+                   spiral.portfolio_tail_t43_budgeted, spiral.daily_leadership,
+                   spiral.cumulative_strength_same_ready, spiral.positive_momentum_budgeted):
+        target = next(iter(policy(extended).targets.values()))
+        assert np.isfinite(target.to_numpy()).all(), policy.__name__
+        assert target.ge(0).all().all() and target.le(.1875 + 1e-12).all().all()

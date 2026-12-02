@@ -5,7 +5,6 @@ module performs source IO and account adaptation; pure hypotheses stay in signal
 """
 import json
 
-import numpy as np
 import pandas as pd
 
 from quant_research.continuity.contracts import environment_identity, require
@@ -18,6 +17,12 @@ from quant_research_signals.model import AdmittedInput, SignalSpec
 
 
 MECHANISMS = {function.__name__: function for function in (
+    signals.first_trade_direction, signals.first_trade_high_q,
+    signals.first_trade_high_q_budgeted, signals.surprise_close_acceptance,
+    signals.close_acceptance_simple, signals.coloss_soft_budget,
+    signals.coloss_t43_budgeted, signals.portfolio_tail_budget,
+    signals.portfolio_tail_t43_budgeted, signals.daily_leadership,
+    signals.cumulative_strength_same_ready, signals.positive_momentum_budgeted,
     signals.turnover_surprise, signals.downside_coloss_severity,
     signals.equity_gold_response, signals.synchronous_sell_pressure,
     signals.tail_es_redistribution, signals.trend58_reference,
@@ -204,9 +209,15 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
     prices = source.pivot(index='trade_date', columns='ts_code', values='adjusted_close').reindex(
         columns=list(signals.SYMBOLS))
     amount = source.pivot(index='trade_date', columns='ts_code', values='amount_cny').reindex_like(prices)
+    raw_close = source.pivot(index='trade_date', columns='ts_code', values='close').reindex_like(prices)
+    observed_close = source.pivot(index='trade_date', columns='ts_code', values='observed_close').reindex_like(prices)
+    require(raw_close.equals(observed_close), 'raw and observed close differ in admitted macro source')
+    observed_open = source.pivot(index='trade_date', columns='ts_code', values='observed_open').reindex_like(prices)
+    volume_shares = source.pivot(index='trade_date', columns='ts_code', values='volume_shares').reindex_like(prices)
     # Preserve admitted valuation bars exactly as the historical reference
     # formulas do. Opening tradability is an independent execution decision.
-    values = dict(prices=prices, amount=amount, observed=prices.notna() & prices.gt(0),
+    values = dict(prices=prices, amount=amount, raw_close=raw_close, observed_open=observed_open,
+                  volume_shares=volume_shares, observed=prices.notna() & prices.gt(0),
                   sessions=sessions, decision_dates=sessions[:-1:20])
     view_refs = {name: {**ref, 'path': str(resolve(ref))} for name, ref in refs.items()}
     view = AdmittedInput(values, view_refs, tuple(runtime['limitations']))

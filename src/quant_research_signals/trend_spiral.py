@@ -389,6 +389,276 @@ def tail_es_equal_gross(values, *, role='control', policy_config_sha256='', sour
                       source_gate_sha256=source_gate_sha256)
 
 
+def _source_panels(view, *names):
+    panels = []
+    for name in names:
+        panel = view.get(name)
+        require(isinstance(panel, pd.DataFrame) and panel.index.equals(view['prices'].index)
+                and panel.columns.equals(view['prices'].columns),
+                f'{name} source panel does not align with adjusted prices')
+        panels.append(panel.where(view['observed'].astype(bool)))
+    return panels
+
+
+def _budget_limited(view, day, reference, gross):
+    from quant_research_signals.trend import live_risk_cap
+    if gross <= 0 or reference.sum() <= 0:
+        return _empty(view)
+    target = (reference * (gross / reference.sum())).clip(upper=.1875)
+    return live_risk_cap(target, view, day)
+
+
+def _budget_trace(candidate, target):
+    requested, realized = float(candidate.sum()), float(target.sum())
+    return {'requested_candidate_gross': requested, 'realized_target_gross': realized,
+            'gross_residual': requested - realized}
+
+
+def _first_trade_q(view, day):
+    raw, opened = _source_panels(view, 'raw_close', 'observed_open')
+    prices = view['prices'].loc[:day].tail(64)
+    empty = pd.Series(False, index=SYMBOLS)
+    if len(prices) != 64:
+        return empty, empty, {'history_ready': False}
+    raw, opened = raw.loc[prices.index], opened.loc[prices.index]
+    valid = (np.isfinite(prices).all().all() and prices.gt(0).all().all()
+             and np.isfinite(raw.iloc[1:]).all().all() and raw.iloc[1:].gt(0).all().all()
+             and np.isfinite(opened.iloc[1:]).all().all() and opened.iloc[1:].gt(0).all().all()
+             and bool(_valid(view, day).all()))
+    if not valid:
+        return empty, empty, {'history_ready': False}
+    current = prices.iloc[1:]
+    previous = prices.shift(1).iloc[1:]
+    gap = np.log((opened.iloc[1:] * current / raw.iloc[1:]) / previous)
+    intraday = np.log(raw.iloc[1:] / opened.iloc[1:])
+    denominator = gap.pow(2).sum() + intraday.pow(2).sum()
+    if (not np.isfinite(gap).all().all() or not np.isfinite(intraday).all().all()
+            or not np.isfinite(denominator).all() or not denominator.gt(0).all()):
+        return empty, empty, {'history_ready': False}
+    q = gap.pow(2).sum() / denominator
+    high = q.gt(q.median())
+    direction = gap.sum().gt(0)
+    return high & direction, high, {'history_ready': True, 'q': q.to_dict(),
+                                    'gap_sum': gap.sum().to_dict(),
+                                    'high_q_count': int(high.sum())}
+
+
+def first_trade_direction(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
+    """High first-trade jump share with a positive 63-session jump direction."""
+    def rule(view, day):
+        chosen, _, facts = _first_trade_q(view, day)
+        return _allocate(view, day, chosen), {**facts, 'selected_count': int(chosen.sum())}
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def first_trade_high_q(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
+    """Remove only the jump direction gate from the same observed-open Q."""
+    def rule(view, day):
+        _, high, facts = _first_trade_q(view, day)
+        return _allocate(view, day, high), {**facts, 'selected_count': int(high.sum())}
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def first_trade_high_q_budgeted(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
+    """Equal-weight high-Q legs under the direction candidate's gross budget."""
+    def rule(view, day):
+        chosen, high, facts = _first_trade_q(view, day)
+        candidate = _allocate(view, day, chosen)
+        target = _budget_limited(view, day, high.astype(float), float(candidate.sum()))
+        return target, {**facts, **_budget_trace(candidate, target),
+                        'selected_count': int(high.sum())}
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def _close_acceptance(view, day):
+    raw, volume = _source_panels(view, 'raw_close', 'volume_shares')
+    amount = view['amount']
+    history = amount.loc[:day].tail(126)
+    empty = pd.Series(False, index=SYMBOLS)
+    blank = pd.Series(np.nan, index=SYMBOLS)
+    if len(history) != 126:
+        return empty, blank, blank, {'history_ready': False, 'eligible_count': 0}
+    recent = history.iloc[-63:]
+    median = amount.shift(1).rolling(63, min_periods=63).median().loc[recent.index]
+    raw, volume = raw.loc[recent.index], volume.loc[recent.index]
+    eligible = (_valid(view, day) & np.isfinite(history).all() & np.isfinite(raw).all()
+                & np.isfinite(volume).all() & history.gt(0).all() & median.gt(0).all()
+                & raw.gt(0).all() & volume.gt(0).all())
+    if int(eligible.sum()) < 3:
+        return empty, blank, blank, {'history_ready': False,
+                                     'eligible_count': int(eligible.sum())}
+    usable = eligible.index[eligible]
+    vwap = recent[usable] / volume[usable]
+    reading = np.log(raw[usable] / vwap)
+    surprise = recent[usable] / median[usable]
+    weighted, simple = blank.copy(), blank.copy()
+    weighted.loc[usable] = (reading * surprise).sum() / surprise.sum()
+    simple.loc[usable] = reading.mean()
+    eligible.loc[usable] &= (np.isfinite(reading).all() & np.isfinite(surprise).all()
+                             & surprise.sum().gt(0) & np.isfinite(weighted.loc[usable])
+                             & np.isfinite(simple.loc[usable]))
+    if int(eligible.sum()) < 3:
+        return empty, weighted, simple, {'history_ready': False,
+                                         'eligible_count': int(eligible.sum())}
+    return eligible, weighted, simple, {'history_ready': True,
+                                        'eligible_count': int(eligible.sum())}
+
+
+def surprise_close_acceptance(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
+    """Prior-median amount surprise weights raw-close versus full-day A/V."""
+    def rule(view, day):
+        eligible, weighted, _, facts = _close_acceptance(view, day)
+        chosen = eligible & weighted.gt(0)
+        return _allocate(view, day, chosen), {**facts, 'selected_count': int(chosen.sum()),
+                                              'weighted_acceptance': weighted.to_dict()}
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def close_acceptance_simple(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
+    """Simple mean C/V signal on the candidate's identical 126-day ready set."""
+    def rule(view, day):
+        eligible, _, simple, facts = _close_acceptance(view, day)
+        chosen = eligible & simple.gt(0)
+        return _allocate(view, day, chosen), {**facts, 'selected_count': int(chosen.sum()),
+                                              'simple_acceptance': simple.to_dict()}
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def _soft_coloss(view, day):
+    chosen = _t43_selection(view, day)
+    eligible = chosen.index[chosen]
+    facts = {'eligible_count': len(eligible), 'history_ready': bool(len(eligible))}
+    if len(eligible) < 2:
+        return _allocate(view, day, chosen), chosen, {**facts, 'fallback': 'fewer_than_two'}
+    history = view['returns'].loc[:day, eligible].tail(63)
+    loss = (-history).clip(lower=0)
+    matrix = loss.T.dot(loss) / 63
+    severity = (matrix.sum(axis=1) - pd.Series(np.diag(matrix), index=eligible)) / (len(eligible) - 1)
+    positive = severity[severity.gt(0)]
+    if positive.empty:
+        return _allocate(view, day, chosen), chosen, {**facts, 'fallback': 'zero_severity',
+                                                       'severity': severity.to_dict()}
+    median = float(positive.median())
+    score = (1 / view['sigma'].loc[day, eligible]) / (1 + severity / median)
+    return _allocate(view, day, chosen, score), chosen, {**facts, 'severity': severity.to_dict(),
+                                                        'positive_median': median}
+
+
+def coloss_soft_budget(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
+    """Downweight joint-loss severity only among T43 positive-252 legs."""
+    def rule(view, day):
+        target, _, facts = _soft_coloss(view, day)
+        return target, facts
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def coloss_t43_budgeted(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
+    """Original T43 composition under the soft-budget candidate's gross budget."""
+    def rule(view, day):
+        candidate, chosen, facts = _soft_coloss(view, day)
+        parent = _allocate(view, day, chosen)
+        target = _budget_limited(view, day, parent, float(candidate.sum()))
+        return target, {**facts, **_budget_trace(candidate, target)}
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def _portfolio_tail(view, day):
+    from quant_research_signals.trend import live_risk_cap
+    chosen = _t43_selection(view, day)
+    parent = _allocate(view, day, chosen)
+    eligible = parent.index[parent.gt(0)]
+    if len(eligible) < 2:
+        return parent, parent, {'eligible_count': len(eligible), 'tail_dates': []}
+    history = view['returns'].loc[:day, eligible].tail(63)
+    portfolio = history.mul(parent.loc[eligible], axis=1).sum(axis=1)
+    worst = portfolio.sort_values(kind='stable').index[:7]
+    contribution = parent.loc[eligible] * (-history.loc[worst].mean()).clip(lower=0)
+    budget = float(contribution.sum() / len(eligible))
+    target = parent.copy()
+    for symbol in eligible:
+        if contribution[symbol] > 0:
+            target[symbol] *= min(1., budget / contribution[symbol])
+    target = live_risk_cap(target, view, day)
+    return target, parent, {'eligible_count': len(eligible),
+                            'tail_dates': [str(tail_day.date()) for tail_day in worst],
+                            'tail_contribution': contribution.to_dict(), 'per_leg_budget': budget}
+
+
+def portfolio_tail_budget(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
+    """Reduce T43 weights by their contribution on fixed-weight portfolio tail days."""
+    def rule(view, day):
+        target, _, facts = _portfolio_tail(view, day)
+        return target, facts
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def portfolio_tail_t43_budgeted(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
+    """Original T43 mix under the portfolio-tail candidate's gross budget."""
+    def rule(view, day):
+        candidate, parent, facts = _portfolio_tail(view, day)
+        target = _budget_limited(view, day, parent, float(candidate.sum()))
+        return target, {**facts, **_budget_trace(candidate, target)}
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def _leadership(view, day):
+    history = view['returns'].loc[:day, list(SYMBOLS)].tail(63)
+    empty = pd.Series(False, index=SYMBOLS)
+    blank = pd.Series(np.nan, index=SYMBOLS)
+    if len(history) != 63 or not history.notna().all().all() or not bool(_valid(view, day).all()):
+        return empty, blank, blank, {'history_ready': False}
+    daily_median = history.median(axis=1)
+    frequency = history.gt(daily_median, axis=0).mean()
+    momentum = view['prices'].loc[day] / view['prices'].shift(63).loc[day] - 1
+    if not np.isfinite(momentum).all():
+        return empty, frequency, momentum, {'history_ready': False}
+    return pd.Series(True, index=SYMBOLS), frequency, momentum, {
+        'history_ready': True, 'frequency': frequency.to_dict(), 'momentum63': momentum.to_dict()}
+
+
+def daily_leadership(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
+    """Require a majority of daily cross-sectional wins and positive 63-day return."""
+    def rule(view, day):
+        ready, frequency, momentum, facts = _leadership(view, day)
+        chosen = ready & frequency.gt(.5) & momentum.gt(0)
+        return _allocate(view, day, chosen), {**facts, 'selected_count': int(chosen.sum())}
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def cumulative_strength_same_ready(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
+    """Old cumulative relative-strength rule with the new all-seven cash gate."""
+    def rule(view, day):
+        ready, _, momentum, facts = _leadership(view, day)
+        chosen = ready & momentum.gt(momentum.median()) if ready.all() else ready
+        return _allocate(view, day, chosen), {**facts, 'selected_count': int(chosen.sum())}
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
+def positive_momentum_budgeted(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
+    """Equal-weight positive 63-day legs under the daily-leadership gross budget."""
+    def rule(view, day):
+        ready, frequency, momentum, facts = _leadership(view, day)
+        chosen = ready & frequency.gt(.5) & momentum.gt(0)
+        candidate = _allocate(view, day, chosen)
+        positive = ready & momentum.gt(0)
+        target = _budget_limited(view, day, positive.astype(float), float(candidate.sum()))
+        return target, {**facts, **_budget_trace(candidate, target),
+                        'selected_count': int(positive.sum())}
+    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                      source_gate_sha256=source_gate_sha256)
+
+
 def cash_reference(values, *, role='cash', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         return _empty(view), {}
