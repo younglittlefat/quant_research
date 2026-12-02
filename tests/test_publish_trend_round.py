@@ -5,7 +5,11 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
+import pandas as pd
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from ops.backtest_service import publish_trend_round as publisher
 from quant_research.core.experiment import canonical_hash
@@ -168,3 +172,172 @@ def test_projection_preserves_signed_manifest_bytes(tmp_path):
     publisher._project_original(archive, production, bundle, root)
     assert (root / next(iter(bundle['files']))).read_bytes() == raw
     assert archived == [root, root]
+
+
+def test_review_rolling_and_calendar_sensitivity_use_actual_dates():
+    dates = pd.bdate_range('2020-01-02', '2023-02-03')
+    daily = pd.Series(np.full(len(dates), .0001), index=dates)
+    twelve = publisher._review_rolling(daily, 12)
+    thirty_six = publisher._review_rolling(daily, 36)
+    assert twelve['status'] == thirty_six['status'] == 'available'
+    assert twelve['windows'] > thirty_six['windows'] > 0
+    assert twelve['latest']['end'] == str(dates[-1].date())
+    sensitivity = publisher._calendar_sensitivity(daily)
+    expected = (1.0001 ** len(dates)) ** (365.2425 / (dates[-1] - dates[0]).days) - 1
+    assert sensitivity['annual_return'] == pytest.approx(expected)
+
+
+def test_review_numeric_keeps_stop_routes_separate_from_original_false_qualification(monkeypatch):
+    candidates = {f'X{i}': f'candidate_{i}' for i in range(1, 6)}
+    controls = {item: [f'control_{i}'] for i, item in enumerate(candidates, 1)}
+    roles = set(candidates.values()) | publisher.COMMON_ROLES | {
+        control for values in controls.values() for control in values}
+    plan = {'statistical_plan': {'block_sessions': 20, 'bootstrap_draws': 2000,
+                                 'seed': 731, 'holm_family': 5},
+            'delivery_contract': {'mandate_sha256': 'a' * 64}}
+    rows = [{'cohort': cohort, 'item_id': item, 'plan': plan}
+            for cohort in publisher.COHORT_ORDER for item in candidates]
+    criteria = {'min_annual_return_gap': .01, 'min_stress_return_gap': 0.,
+                'max_volatility_increment': 0., 'max_drawdown_increment': 0.,
+                'min_sharpe_gap': .1, 'target_power': .8,
+                'minimum_effective_interventions': 12}
+    mandate = {'target': 'Base20', 'benchmarks': {'Base20': {}}, 'qualification': {'function': 'qualify'},
+               'efficiency_policy': {'service_execution_ref': {'sha256': 't' * 64}},
+               'criteria': criteria, 'statistics': {'min_sessions': 60, 'block_sessions': 20,
+               'bootstrap_draws': 100, 'alpha': .05, 'max_confirmations': 2}}
+    monkeypatch.setattr(publisher, '_frozen_qualification', lambda *args: {'sha256': 'q' * 64})
+
+    def cohort_values(group, workspace, transport, service_plan):
+        cohort = group[0]['cohort']
+        year = 2020 if cohort == 'continuous' else int(cohort[-4:])
+        dates = pd.bdate_range(f'{year}-01-02', periods=90 if cohort == 'continuous' else 30)
+        daily, audits, books, performance = {}, {}, {}, {}
+        for role in roles:
+            rate = .0002 if role == 'candidate_1' else (.0001 if role == 'trend58' else 0.)
+            for scenario in publisher.SCENARIOS:
+                values = pd.Series(np.full(len(dates), rate), index=dates)
+                daily[role, scenario] = values
+                audits[role, scenario] = {'status': 'passed'}
+                performance[f'{role}/{scenario}'] = {'metrics_252': publisher.metrics(values)}
+            if role in set(candidates.values()) | {'family_mix'}:
+                books[role] = {
+                    'daily_equity': pd.DataFrame({'trade_date': dates,
+                                                  'daily_return': daily[role, 'normal'].to_numpy()}),
+                    'daily_account': pd.DataFrame({'trade_date': dates, 'reported_nav':
+                                                   np.full(len(dates), 100000.)}),
+                    'positions': pd.DataFrame({'trade_date': dates, 'ts_code': 'ETF',
+                                               'market_value': np.full(len(dates), 10000.)}),
+                    'fills': pd.DataFrame({'ts_code': pd.Series(dtype=str)}),
+                    'execution_contract': pd.DataFrame({'initial_cash': [100000.]})}
+        return ({'roles': performance}, daily, audits, books, candidates, controls)
+
+    monkeypatch.setattr(publisher, '_review_cohort', cohort_values)
+    result = publisher.review_numeric(rows, mandate, Path('.'), {},
+                                      {cohort: {} for cohort in publisher.COHORT_ORDER})
+    winning = result['candidates']['X1']
+    assert winning['stop_routes']['return_plus_2pp_t43_drawdown']['passed'] is True
+    assert winning['stop_goal_met'] is True
+    assert winning['original_evaluator_continuous_diagnostic']['qualification']['checks']['point_in_time'] is False
+    assert winning['original_evaluator_continuous_diagnostic']['status'] == 'blocked_qualification'
+    assert winning['original_qualification_annual_diagnostic']['eligible'] is False
+    assert winning['scientific_diagnostic_roles']['controls'] == ['control:cash', 'control:control_1']
+    assert winning['exploratory_holm_five']['adjusted_p'] >= winning['exploratory_holm_five']['raw_p']
+    assert result['candidates']['X2']['stop_goal_met'] is False
+
+
+def test_review_requires_complete_signed_evaluation_and_reads_alias_once(tmp_path, monkeypatch):
+    item, candidate, cohort = 'X1', 'candidate_1', 'continuous'
+    peers = publisher.COMMON_ROLES | {'direct'}
+    jobs = [('candidate:' + scenario, 'candidate', *contract, False)
+            for scenario, contract in publisher.SCENARIOS.items()]
+    jobs += [(f'control:{peer}:{scenario}', peer, *contract, False)
+             for peer in sorted(peers) for scenario, contract in publisher.SCENARIOS.items()]
+    inventory, results, signed_accounts = {}, {}, []
+    for name, target, _, _, _ in jobs:
+        role = candidate if target == 'candidate' else target
+        scenario = name.rsplit(':', 1)[-1]
+        # Candidate and cash share original bytes; review must not load that book twice.
+        identity = {'role': 'cash' if role in (candidate, 'cash') else role,
+                    'scenario': scenario}
+        aid = canonical_hash(identity)
+        inventory[name] = {'account_id': aid, 'identity': identity}
+        results[name] = {**inventory[name], 'manifest_sha256': 'm' * 64,
+                         'audit': {'status': 'passed'}}
+        signed_accounts.append({'role': role, 'cohort': cohort, 'scenario': scenario,
+                                'computation_id': aid})
+    shared = {'envelope_ref': {'path': str(tmp_path / 'envelope.json'), 'sha256': 'e' * 64},
+              'verification_ref': {'path': str(tmp_path / 'verify.json'), 'sha256': 'v' * 64},
+              'artifact_bundle_ref': {'path': str(tmp_path / 'bundle.json'), 'sha256': 'b' * 64},
+              'service_artifact_ref': {'sha256': 'b' * 64, 'bytes': 2}}
+    (tmp_path / 'envelope.json').write_bytes(b'{}')
+    plan = {'account_jobs': jobs, 'signed_suite': {'candidate_role': candidate,
+            'plan_sha256': 'p' * 64, 'definition_sha256': 'd' * 64},
+            'delivery_contract': {'sessions': ['2020-01-02', '2020-01-03']}}
+    row = {'cohort': cohort, 'item_id': item, 'account_root': tmp_path,
+           'plan': plan, 'workload': {'native_accounts': inventory,
+                                    'base_equivalences': {'base:candidate:normal':
+                                        {'native_role': 'control:family_mix:normal'}}},
+           'result': {'accounts': results,
+                      'base_accounts': {'base:candidate:normal': results['control:family_mix:normal']},
+                      'signed_service': shared}}
+    keys = {f'{role}/{scenario}' for role in peers | {candidate} for scenario in publisher.SCENARIOS}
+    evaluation = {'scope': 'trend_following_round', 'cohort': cohort,
+                  'candidates': {item: candidate}, 'controls': {item: ['direct']},
+                  'period': {'start': '2020-01-02', 'end': '2020-01-03', 'sessions': 2,
+                             'initial_cash_cny': 100000, 'annualization_sessions': 252},
+                  'comparisons': {item: {f'{peer}/{scenario}': {} for peer in peers
+                                         for scenario in publisher.SCENARIOS}},
+                  'activity': {key: {} for key in keys},
+                  'trend_attribution': {key: {'status': 'unavailable'} for key in keys},
+                  'trend_attribution_registry_ref': None,
+                  'qualification': {'production_adoption_certified': False,
+                                    'live_opening_tradability_certified': False}}
+    zero = pd.Series([0., 0.], index=pd.to_datetime(plan['delivery_contract']['sessions']))
+    expected_pair = publisher.paired_metrics(zero, zero)
+    for pair in evaluation['comparisons'][item]:
+        evaluation['comparisons'][item][pair] = expected_pair
+    service_plan = {'trial_id': 'trial', 'plan_revision': 1,
+                    'definition_sha256': 'd' * 64, 'build_sha256': 'b' * 64,
+                    'accounts': [{'role': row['role'], 'cohort': cohort, 'scenario': row['scenario']}
+                                 for row in signed_accounts]}
+    plan['signed_suite']['plan_sha256'] = canonical_hash(service_plan)
+    transport = {'key_id': 'key', 'task_id': 'task', 'lane': publisher.LANE,
+                 'environment': 'engineering', 'build_sha256': 'b' * 64}
+    signer = Ed25519PrivateKey.generate()
+    transport['public_key_hex'] = signer.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
+    manifest = {'accounts': signed_accounts, 'evaluation': evaluation,
+                'key_id': 'key', 'environment': 'engineering', 'task_id': 'task',
+                'lane': publisher.LANE, 'trial_id': 'trial', 'plan_revision': 1,
+                'plan_sha256': canonical_hash(service_plan),
+                'definition_sha256': 'd' * 64, 'build_sha256': 'b' * 64,
+                'artifact_ref': shared['service_artifact_ref']}
+    envelope = {'manifest': manifest, 'signature': signer.sign(publisher.canonical_bytes(manifest)).hex()}
+    monkeypatch.setattr(publisher, 'verify_ref', lambda *args: tmp_path / 'envelope.json')
+    monkeypatch.setattr(publisher, 'read_json', lambda path: envelope)
+    monkeypatch.setattr(publisher, 'file_hash', lambda path: 'm' * 64)
+    loaded = []
+    def load_account(self, aid, identity, required):
+        loaded.append(aid)
+        dates = pd.to_datetime(plan['delivery_contract']['sessions'])
+        return ({'daily_equity': pd.DataFrame({'trade_date': dates,
+                                               'daily_return': [0., 0.]}),
+                 'daily_account': pd.DataFrame(), 'positions': pd.DataFrame(),
+                 'fills': pd.DataFrame(), 'execution_contract': pd.DataFrame()},
+                {'identity': identity, 'audit': {'status': 'passed'}})
+    monkeypatch.setattr(publisher.RunStore, 'load_account', load_account)
+    monkeypatch.setattr(publisher, 'summarize_account', lambda *args, **kwargs: {'periods': {}})
+    monkeypatch.setattr(publisher, 'compare_summaries', lambda *args: {})
+    publisher._review_cohort([row], tmp_path, transport, service_plan)
+    assert len(loaded) == len(set(loaded)) == len(jobs) - len(publisher.SCENARIOS)
+    envelope['signature'] = '0' * 128
+    with pytest.raises(Exception, match='trend_review_signature_invalid'):
+        publisher._review_cohort([row], tmp_path, transport, service_plan)
+    evaluation['comparisons'][item]['cash/normal']['annual_return_gap'] = 1.
+    envelope['signature'] = signer.sign(publisher.canonical_bytes(manifest)).hex()
+    with pytest.raises(Exception, match='trend_review_signed_comparison_differs'):
+        publisher._review_cohort([row], tmp_path, transport, service_plan)
+    del evaluation['comparisons']
+    envelope['signature'] = signer.sign(publisher.canonical_bytes(manifest)).hex()
+    with pytest.raises(Exception, match='trend_review_signed_evaluation_incomplete'):
+        publisher._review_cohort([row], tmp_path, transport, service_plan)

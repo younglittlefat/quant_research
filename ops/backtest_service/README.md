@@ -57,6 +57,25 @@ $approved = @(& $python -s -B ./ops/backtest_service/admit.py $release native-va
 
 准入参数 `--definition-sha256` 校验提交文件的原始字节。普通提交和验签使用返回值 `definition_sha256`，它绑定规范化信号定义。返回的 `admission_ref` SHA-256 同时是新计划的 `plan_revision`。它归档原模板计划、原信号定义、提交字节和规范化新定义，并逐账户绑定继承的历史来源以及原、新市场和信号引用。签发回执通过计划摘要和版本绑定该证据。核验前将 `$run` 设为普通提交返回的运行 ID，等作业状态为 `succeeded`。
 
+### 趋势多候选、同周期研究
+
+趋势信号使用 `quant_research_signals.trend_spiral`，来源与原生账户适配使用 `quant_research_signal_runtime.trend_spiral`。已有 `t43-salvage` 工程实例可运行操作员已准入的 `trend_round` 计划；每个 cohort 一个作业，共用对手及控制账户。新定义仍先冻结、准入，再通过普通客户端提交，不能在研究脚本内重放资金。
+
+`publish_trend_round.py` 负责事前登记、验签接回原生比较、只读分析及经济复盘登记。`$folder` 是本次 NAS 原生比较目录，`$runtime`、`$definition`、`$release` 是该次冻结输入及实际安装；`$runs` 为 cohort 到已提交运行号的映射。
+
+```powershell
+python ops/backtest_service/publish_trend_round.py freeze --runtime $runtime --definition $definition --release $release --folder $folder --apply
+# 用 client.ps1 提交准入计划，全部 succeeded 后接回原账。
+python ops/backtest_service/publish_trend_round.py collect --runtime $runtime --definition $definition --release $release --folder $folder --instance t43-salvage --runs $runs --apply
+python ops/backtest_service/publish_trend_round.py review --folder $folder --review-output $numericReview
+# 研究者依据原账与数值报告填写每个 comparison 的六段解释。
+python ops/backtest_service/publish_trend_round.py publish --runtime $runtime --definition $definition --release $release --folder $folder --analysis $analysis --apply
+```
+
+`review` 不重算资金、不写中央研究状态，读取已登记计划的冻结 mandate。它验签、读取去重账表，核对服务指标，并给出连续停止条件、七个独立年度、滚动 12/36 月及原评价器诊断。诊断使用直属机制控制、现金及真实部署 Base，不将所有市场参考另加为晋级门。停止条件满足、历史研究完成、科学资格和实盘点名分别呈现。`publish` 的六段解释须由研究者审阅，不能只填机器数字。
+
+新趋势结果同时包含[固定区间的趋势期净收益贡献](../../docs/research-framework/trend-income-attribution.md)。每个计划绑定具体 registry SHA；同日标签、区间身份和起点跨策略共用，年度只切片。后续追加须通过 `validate_extension`，不能重算旧区间来配合策略收益。
+
 ### A 股现金分红首轮的历史复测
 
 共享实例 `reserves` 的 `dividend-income-20261201:first-round` 同时执行首轮五个候选和七个对照。它从原冻结输入重建每月目标，在七个独立年度和一个连续窗口分别运行普通成本、双倍成本、延迟成交及 50 万元情景。账户核验覆盖分红到账、税款、份额变化和逐日净值。已知的基金清算估值缺口在签名清单中有单独的失败记录。[结果与服务运行 ID](../../reports/dividend-income-20261201/README.md#复核方法)

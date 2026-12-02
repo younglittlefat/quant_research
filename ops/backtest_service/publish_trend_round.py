@@ -14,16 +14,26 @@ import shutil
 import subprocess
 from tempfile import NamedTemporaryFile
 
+import pandas as pd
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
 from quant_research.adapters.central import CentralStore
 from quant_research.adapters.research_efficiency import workload_rows
 from quant_research.adapters.storage import RunStore, file_hash, read_json, write_json
 from quant_research.continuity.campaign_delivery import comparison_spec, final_result, prepare_base, verify_contract
 from quant_research.continuity.delivery import ANALYSIS_FIELDS
+from quant_research.continuity.account_summary import summarize_account, compare_summaries
+from quant_research.continuity.contracts import verify_ref
+from quant_research.continuity.provider_binding import _signed_service_scope
 from quant_research.continuity.session import (economic_reviews, load_session, record_deliveries,
                                                 reference, register_campaign, register_campaign_comparison)
 from quant_research.continuity.central_ledger import MySQLResearchLedger
 from quant_research.core.experiment import Experiment, canonical_hash, validate_campaign
-from quant_research_backtest_service.protocol import (member_name, parse_json, plan_filename, require,
+from quant_research.core.evaluation import (benchmark_trial_v1, block_evidence, holm, metrics,
+                                            paired_metrics, session_returns)
+from quant_research_signal_runtime import trend_qualification
+from quant_research_backtest_service.protocol import (canonical_bytes, member_name, parse_json, plan_filename, require,
                                                         verify_attestation)
 from quant_research_backtest_service.trend_opening_policy import POLICY
 from quant_research_backtest_service.trend_round import (COHORTS, COMMON_ROLES, SCENARIOS, _identity, _prepare,
@@ -503,31 +513,434 @@ def publish(ledger, rows, analyses, *, apply):
     return {'reviews': len(refs), 'registered': True}
 
 
+def _frozen_review_rows(ledger, folder):
+    """Read registered plans after collect without forming signals or consulting the latest mandate."""
+    task, _, _ = load_session(ledger, materialize_accounts=False)
+    state = ledger.status()['state']
+    registered = {row['comparison_id']: row for row in task['comparisons']}
+    rows, binding = [], None
+    for cohort in COHORT_ORDER:
+        cohort_root = folder / cohort
+        paths = sorted(cohort_root.glob('*/plan.json'))
+        require(paths, 'trend_review_missing_frozen_cohort:' + cohort)
+        for plan_path in paths:
+            item_id = plan_path.parent.name
+            workload_path = plan_path.parent / 'items' / item_id / 'workload.json'
+            require(workload_path.is_file(), 'trend_review_missing_workload:' + item_id)
+            plan, workload = read_json(plan_path), read_json(workload_path)
+            require(plan['experiments'][0]['item_id'] == item_id and
+                    workload['item_id'] == item_id and
+                    plan['signed_suite']['trial_id'] and
+                    plan['delivery_contract']['mandate_sha256'],
+                    'trend_review_frozen_plan_differs')
+            current = (plan['delivery_contract']['version'],
+                       plan['delivery_contract']['mandate_sha256'])
+            require(binding is None or binding == current, 'trend_review_mixed_mandates')
+            binding = current
+            mandate = verify_contract(state, plan)
+            account_root = folder / cohort / '_accounts'
+            spec = comparison_spec(state, reference(plan_path), reference(workload_path),
+                                   account_root, ledger.workspace)
+            require(registered.get(spec['comparison_id']) == spec,
+                    'trend_review_unregistered_comparison')
+            result_path = Path(workload['result_path'])
+            require(result_path.is_file(), 'trend_review_missing_collected_result')
+            result = read_json(result_path)
+            final_result(spec, ledger.workspace, result=result)
+            require(result.get('signed_service') and result.get('deployment_allowed') is False,
+                    'trend_review_requires_signed_collected_result')
+            rows.append({'cohort': cohort, 'item_id': item_id, 'plan': plan,
+                         'workload': workload, 'account_root': account_root,
+                         'result': result, 'result_ref': reference(result_path),
+                         'comparison_id': spec['comparison_id']})
+    inventory = {row['item_id'] for row in rows if row['cohort'] == 'continuous'}
+    require(len(inventory) >= 5 and all({row['item_id'] for row in rows if row['cohort'] == cohort} == inventory
+                                        for cohort in COHORT_ORDER) and
+            len(rows) == len(inventory) * len(COHORT_ORDER),
+            'trend_review_comparison_inventory_incomplete')
+    transport, approved, _, _ = _signed_service_scope(task, mandate, ledger.workspace)
+    for row in rows:
+        service_plan = approved[row['cohort']]
+        suite = row['plan']['signed_suite']
+        require(suite['trial_id'] == service_plan['trial_id'] and
+                suite['plan_sha256'] == canonical_hash(service_plan) and
+                suite['definition_sha256'] == service_plan['definition_sha256'] and
+                suite['build_sha256'] == service_plan['build_sha256'],
+                'trend_review_unapproved_service_plan')
+    return rows, mandate, transport, approved
+
+
+def _frozen_qualification(mandate, workspace):
+    provider = mandate.get('qualification')
+    require(isinstance(provider, dict) and provider.get('function') == 'qualify' and
+            provider.get('dependency_mode') == 'frozen', 'trend_review_qualification_not_frozen')
+    source = provider['entrypoint']
+    frozen = verify_ref(source, workspace)
+    current = Path(trend_qualification.__file__).resolve()
+    require(file_hash(current) == source['sha256'] == file_hash(frozen) and
+            current.stat().st_size == source['bytes'] == frozen.stat().st_size and
+            provider['dependency_modules']['quant_research_signal_runtime.trend_qualification'] == source,
+            'trend_review_qualification_source_differs')
+    return source
+
+
+def _review_rolling(daily, months):
+    """Every complete calendar-month lookback, retaining actual account returns."""
+    first, windows = daily.index[0], []
+    for end in daily.index:
+        cutoff = end - pd.DateOffset(months=months)
+        if cutoff < first:
+            continue
+        section = daily[(daily.index > cutoff) & (daily.index <= end)]
+        if len(section) < 2:
+            continue
+        windows.append({'start': str(section.index[0].date()), 'end': str(end.date()),
+                        **metrics(section)})
+    if not windows:
+        return {'status': 'unavailable', 'reason': 'No complete calendar lookback in this account.'}
+    return {'status': 'available', 'months': months, 'windows': len(windows),
+            'basis': '(end minus calendar months, end], 252-session annualization',
+            'latest': windows[-1],
+            'worst_annual_return': min(windows, key=lambda row: row['annual_return']),
+            'best_annual_return': max(windows, key=lambda row: row['annual_return']),
+            'deepest_drawdown': min(windows, key=lambda row: row['max_drawdown'])}
+
+
+def _calendar_sensitivity(daily):
+    span = (daily.index[-1] - daily.index[0]).days
+    require(span > 0, 'trend_review_calendar_span_missing')
+    total = metrics(daily)['total_return']
+    return {'annual_return': float((1 + total) ** (365.2425 / span) - 1),
+            'elapsed_calendar_days_first_to_last': span, 'year_days': 365.2425}
+
+
+def _weighted_annual_gap(returns, item_role, peer, scenario):
+    pairs = [paired_metrics(returns[cohort][item_role, scenario], returns[cohort][peer, scenario])
+             for cohort in COHORT_ORDER if cohort != 'continuous']
+    sessions = sum(pair['candidate']['sessions'] for pair in pairs)
+    return {'weighted': {'annual_return_gap': sum(pair['annual_return_gap'] * pair['candidate']['sessions']
+                                                  for pair in pairs) / sessions},
+            'weighting': 'matched_trading_sessions', 'sessions': sessions}
+
+
+def _review_cohort(group, workspace, transport, service_plan):
+    cohort = group[0]['cohort']
+    require(all(row['cohort'] == cohort and row['account_root'] == group[0]['account_root'] for row in group),
+            'trend_review_cohort_mixed')
+    inventory, candidates, controls = {}, {}, {}
+    signed = group[0]['result']['signed_service']
+    for row in group:
+        plan, workload, result = row['plan'], row['workload'], row['result']
+        require(result['signed_service'] == signed and
+                result['accounts'].keys() == workload['native_accounts'].keys(),
+                'trend_review_collected_result_differs')
+        item_id, candidate = row['item_id'], plan['signed_suite']['candidate_role']
+        candidates[item_id] = candidate
+        controls[item_id] = sorted({target for _, target, *_ in plan['account_jobs']
+                                    if target not in COMMON_ROLES | {'candidate'}})
+        for name, target, cost, delay, withdrawal in plan['account_jobs']:
+            scenario = name.rsplit(':', 1)[-1]
+            require(scenario in SCENARIOS and (cost, delay, withdrawal) == (*SCENARIOS[scenario], False),
+                    'trend_review_job_contract_differs')
+            role = candidate if target == 'candidate' else target
+            key = role, scenario
+            planned = workload['native_accounts'][name]
+            observed = result['accounts'][name]
+            require(observed['account_id'] == planned['account_id'] and
+                    observed['identity'] == planned['identity'] and
+                    observed['manifest_sha256'], 'trend_review_account_result_differs')
+            if key in inventory:
+                require(inventory[key] == observed, 'trend_review_shared_account_differs')
+            else:
+                inventory[key] = observed
+        for alias, equivalence in workload['base_equivalences'].items():
+            require(result['base_accounts'][alias] == result['accounts'][equivalence['native_role']] and
+                    equivalence['native_role'].startswith('control:family_mix:'),
+                    'trend_review_base_alias_differs')
+    require(len(inventory) == len({role for role, _ in inventory}) * len(SCENARIOS) and
+            set(inventory) == {(role, scenario) for role, _ in inventory for scenario in SCENARIOS},
+            'trend_review_role_matrix_incomplete')
+    envelope_path = verify_ref(signed['envelope_ref'], workspace)
+    verify_ref(signed['verification_ref'], workspace)
+    bundle_path = verify_ref(signed['artifact_bundle_ref'], workspace)
+    envelope = read_json(envelope_path)
+    manifest = envelope['manifest']
+    require(manifest['key_id'] == transport['key_id'] and
+            manifest['environment'] == transport['environment'] == 'engineering' and
+            manifest['task_id'] == transport['task_id'] and manifest['lane'] == transport['lane'] == LANE and
+            manifest['trial_id'] == service_plan['trial_id'] and
+            manifest['plan_revision'] == service_plan['plan_revision'] and
+            manifest['plan_sha256'] == canonical_hash(service_plan) and
+            manifest['definition_sha256'] == service_plan['definition_sha256'] and
+            manifest['build_sha256'] == service_plan['build_sha256'] == transport['build_sha256'] and
+            isinstance(envelope.get('signature'), str) and len(envelope['signature']) == 128,
+            'trend_review_signed_scope_differs')
+    require(signed['artifact_bundle_ref']['sha256'] == manifest['artifact_ref']['sha256'] and
+            bundle_path.stat().st_size == manifest['artifact_ref']['bytes'] and
+            signed['service_artifact_ref'] == manifest['artifact_ref'],
+            'trend_review_signed_artifact_differs')
+    try:
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(transport['public_key_hex'])).verify(
+            bytes.fromhex(envelope['signature']), canonical_bytes(manifest))
+    except (InvalidSignature, ValueError) as exc:
+        raise ValueError('trend_review_signature_invalid') from exc
+    evaluation = manifest.get('evaluation')
+    required = {'scope', 'candidates', 'controls', 'cohort', 'period', 'comparisons',
+                'activity', 'trend_attribution_registry_ref', 'trend_attribution', 'qualification'}
+    require(isinstance(evaluation, dict) and required <= set(evaluation) and
+            evaluation['scope'] == 'trend_following_round' and evaluation['cohort'] == cohort and
+            evaluation['candidates'] == candidates and
+            {item: sorted(values) for item, values in evaluation['controls'].items()} == controls and
+            set(evaluation['activity']) == set(evaluation['trend_attribution']) ==
+            {f'{role}/{scenario}' for role, scenario in inventory} and
+            evaluation['qualification'].get('production_adoption_certified') is False and
+            evaluation['qualification'].get('live_opening_tradability_certified') is False,
+            'trend_review_signed_evaluation_incomplete')
+    for item, peers in controls.items():
+        expected = {f'{peer}/{scenario}' for peer in COMMON_ROLES | set(peers) for scenario in SCENARIOS}
+        require(set(evaluation['comparisons'].get(item, {})) == expected,
+                'trend_review_signed_comparisons_incomplete')
+    signed_accounts = {(row['role'], row['scenario']): row['computation_id']
+                       for row in manifest['accounts']}
+    require(len(signed_accounts) == len(manifest['accounts']) and
+            {(row['role'], row['cohort'], row['scenario']) for row in manifest['accounts']} ==
+            {(row['role'], row['cohort'], row['scenario']) for row in service_plan['accounts']} and
+            signed_accounts == {key: value['account_id'] for key, value in inventory.items()} and
+            manifest['plan_sha256'] == group[0]['plan']['signed_suite']['plan_sha256'] and
+            manifest['definition_sha256'] == group[0]['plan']['signed_suite']['definition_sha256'],
+            'trend_review_signed_matrix_differs')
+    sessions = pd.DatetimeIndex(group[0]['plan']['delivery_contract']['sessions'])
+    period = evaluation['period']
+    require(period['sessions'] == len(sessions) and period['start'] == str(sessions[0].date()) and
+            period['end'] == str(sessions[-1].date()) and period['initial_cash_cny'] == 100000 and
+            period['annualization_sessions'] == 252, 'trend_review_signed_period_differs')
+    store = RunStore(group[0]['account_root'])
+    daily, summaries, audits, normal_books, performance, loaded = {}, {}, {}, {}, {}, {}
+    keep = set(candidates.values()) | {'family_mix'}
+    for (role, scenario), ref in sorted(inventory.items()):
+        aid, identity = ref['account_id'], ref['identity']
+        require(canonical_hash(identity) == aid, 'trend_review_account_id_differs')
+        if aid not in loaded:
+            tables, account_manifest = store.load_account(aid, identity, required=True)
+            path = group[0]['account_root'] / 'accounts' / aid / 'manifest.json'
+            require(file_hash(path) == ref['manifest_sha256'] and
+                    account_manifest['audit'] == ref['audit'] and
+                    account_manifest['audit']['status'] == 'passed' and
+                    account_manifest['audit'].get('implementation', {}).get('status', 'passed') == 'passed',
+                    'trend_review_original_account_differs')
+            values = session_returns(tables['daily_equity'], sessions)
+            summary = summarize_account(tables, identity, version=2)
+            loaded[aid] = (tables, account_manifest, values, summary, ref['manifest_sha256'])
+        tables, account_manifest, values, summary, digest = loaded[aid]
+        require(account_manifest['identity'] == identity and digest == ref['manifest_sha256'] and
+                account_manifest['audit'] == ref['audit'], 'trend_review_reused_account_differs')
+        daily[role, scenario], summaries[role, scenario] = values, summary
+        audits[role, scenario] = account_manifest['audit']
+        performance[f'{role}/{scenario}'] = {
+            'metrics_252': metrics(values), 'calendar_annualization_sensitivity': _calendar_sensitivity(values),
+            'account_summary': summary,
+            'signed_trend_attribution': evaluation['trend_attribution'][f'{role}/{scenario}']}
+        if cohort == 'continuous':
+            performance[f'{role}/{scenario}']['rolling_12m'] = _review_rolling(values, 12)
+            performance[f'{role}/{scenario}']['rolling_36m'] = _review_rolling(values, 36)
+        if scenario == 'normal' and role in keep:
+            normal_books[role] = {name: tables[name] for name in
+                                  ('daily_equity', 'daily_account', 'positions', 'fills', 'execution_contract')}
+    comparisons = {}
+    for item, role in candidates.items():
+        comparisons[item] = {}
+        for peer in sorted(COMMON_ROLES | set(controls[item])):
+            for scenario in SCENARIOS:
+                pair = paired_metrics(daily[role, scenario], daily[peer, scenario])
+                require(pair == evaluation['comparisons'][item][f'{peer}/{scenario}'],
+                        'trend_review_signed_comparison_differs')
+                comparisons[item][f'{peer}/{scenario}'] = {
+                    **pair,
+                    'account_summary_difference': compare_summaries(summaries[role, scenario],
+                                                                    summaries[peer, scenario])}
+    return {'cohort': cohort, 'period': period, 'roles': performance, 'comparisons': comparisons,
+            'approved_service_plan_sha256': canonical_hash(service_plan),
+            'original_account_manifests': {
+                f'{role}/{scenario}': {'account_id': ref['account_id'],
+                                       'manifest_sha256': ref['manifest_sha256']}
+                for (role, scenario), ref in sorted(inventory.items())},
+            'signed_evaluation_ref': signed['envelope_ref'],
+            'signed_qualification': evaluation['qualification'],
+            'signed_activity': evaluation['activity'],
+            'trend_attribution_registry_ref': evaluation['trend_attribution_registry_ref']}, \
+        daily, audits, normal_books, candidates, controls
+
+
+def review_numeric(rows, mandate, workspace, transport, approved_plans):
+    """Derive descriptive and frozen scientific evidence from collected original books only."""
+    qualification_ref = _frozen_qualification(mandate, workspace)
+    by_cohort = {cohort: [row for row in rows if row['cohort'] == cohort] for cohort in COHORT_ORDER}
+    require(all(by_cohort.values()), 'trend_review_missing_cohort')
+    item_rows = {row['item_id']: row for row in by_cohort['continuous']}
+    plans = {item: row['plan']['statistical_plan'] for item, row in item_rows.items()}
+    require(len(item_rows) >= 5 and all(value == next(iter(plans.values())) for value in plans.values()) and
+            next(iter(plans.values()))['holm_family'] == len(item_rows),
+            'trend_review_statistical_family_differs')
+    statistical = next(iter(plans.values()))
+    reports, returns, audits, books = {}, {}, {}, {}
+    candidates, controls = None, None
+    for cohort in COHORT_ORDER:
+        report, daily, cohort_audits, normal_books, item_map, item_controls = _review_cohort(
+            by_cohort[cohort], workspace, transport, approved_plans[cohort])
+        require(candidates is None or candidates == item_map and controls == item_controls,
+                'trend_review_candidate_map_differs')
+        candidates, controls = item_map, item_controls
+        reports[cohort], returns[cohort], audits[cohort], books[cohort] = (
+            report, daily, cohort_audits, normal_books)
+    base_role = mandate['target']
+    require(base_role in mandate['benchmarks'], 'trend_review_frozen_base_missing')
+    results, pvalues = {}, {}
+    for item, role in sorted(candidates.items()):
+        continuous = returns['continuous']
+        candidate, trend58, t43 = (continuous[key, 'normal'] for key in (role, 'trend58', 't43'))
+        paired_metrics(candidate, trend58)
+        paired_metrics(candidate, t43)
+        main, parent, live = metrics(candidate), metrics(trend58), metrics(t43)
+        drawdown = abs(main['max_drawdown'])
+        routes = {'return_plus_2pp_t43_drawdown': {
+            'annual_return': main['annual_return'] >= parent['annual_return'] + .02,
+            'drawdown': drawdown <= abs(live['max_drawdown'])},
+            'return_at_least_trend58_drawdown_minus_1_5pp': {
+                'annual_return': main['annual_return'] >= parent['annual_return'],
+                'drawdown': drawdown <= abs(parent['max_drawdown']) - .015}}
+        for value in routes.values():
+            value['passed'] = all(value.values())
+        candidate_books = {cohort: {'candidate:normal': books[cohort][role],
+                                    'deployed:normal': books[cohort]['family_mix']}
+                           for cohort in COHORT_ORDER}
+        qualification_audits = {cohort: {'candidate:normal': audits[cohort][role, 'normal'],
+                                         'deployed:normal': audits[cohort]['family_mix', 'normal']}
+                                  for cohort in COHORT_ORDER}
+        trial_daily = {f'candidate:{scenario}': continuous[role, scenario] for scenario in SCENARIOS}
+        trial_daily.update({f'{base_role}:{scenario}': continuous['family_mix', scenario]
+                            for scenario in SCENARIOS})
+        # The ordinary-trial control inventory was not preregistered for this
+        # descriptive campaign. Diagnose the frozen direct mechanisms and cash;
+        # keep TREND58, T43 and passive as separately reported references.
+        role_controls = sorted(set(controls[item]) | {'cash'})
+        for peer in role_controls:
+            trial_daily.update({f'control:{peer}:{scenario}': continuous[peer, scenario]
+                                for scenario in SCENARIOS})
+        def qualify(comparisons):
+            translated = {'deployed': comparisons[base_role],
+                          **{f'control:{peer}': comparisons[f'control:{peer}']
+                             for peer in role_controls}}
+            return trend_qualification.qualify_tables(
+                candidate_books['continuous'], mandate=mandate, comparisons=translated,
+                audits={f'{r}/{s}': audit for (r, s), audit in audits['continuous'].items()},
+                initial_cash=100000)
+        trial = benchmark_trial_v1(
+            trial_daily, mandate=mandate, variants=tuple(SCENARIOS),
+            roles=['candidate', *(f'control:{peer}' for peer in role_controls)],
+            trial_kind='exploratory', qualify=qualify,
+            verify_handoff=lambda ref: verify_ref(ref, workspace))
+        annual_comparisons = {}
+        for peer in ['family_mix', *role_controls]:
+            key = 'deployed' if peer == 'family_mix' else f'control:{peer}'
+            annual_comparisons[key] = {scenario: _weighted_annual_gap(returns, role, peer, scenario)
+                                       for scenario in SCENARIOS}
+        annual_qualification = trend_qualification.qualify_annual(
+            candidate_books, mandate=mandate, comparisons=annual_comparisons,
+            audits_by_cohort=qualification_audits, initial_cash=100000)
+        annual = {cohort: {'candidate': reports[cohort]['roles'][f'{role}/normal']['metrics_252'],
+                           'trend58': reports[cohort]['roles']['trend58/normal']['metrics_252'],
+                           't43': reports[cohort]['roles']['t43/normal']['metrics_252']}
+                  for cohort in COHORT_ORDER if cohort != 'continuous'}
+        worst_return = min(annual, key=lambda name: annual[name]['candidate']['annual_return'])
+        worst_drawdown = max(annual, key=lambda name: abs(annual[name]['candidate']['max_drawdown']))
+        block, draws, seed = (statistical[key] for key in ('block_sessions', 'bootstrap_draws', 'seed'))
+        if len(candidate) >= 3 * block:
+            inference = block_evidence(candidate.to_numpy() -
+                                       continuous['family_mix', 'normal'].to_numpy(),
+                                       block=block, draws=draws, seed=seed)
+            pvalues[item] = inference['one_sided_p']
+        else:
+            inference = {'status': 'unavailable', 'reason': 'Fewer than three frozen blocks.'}
+        results[item] = {
+            'candidate_role': role, 'direct_controls': controls[item],
+            'scientific_diagnostic_roles': {'benchmark': base_role,
+                                           'controls': [f'control:{peer}' for peer in role_controls],
+                                           'status': 'conditional_diagnostic_not_preregistered_ordinary_trial'},
+            'stop_routes': routes, 'stop_goal_met': any(value['passed'] for value in routes.values()),
+            'continuous_normal': {'candidate': main, 'trend58': parent, 't43': live},
+            'independent_annual': annual,
+            'worst_annual_return_cohort': worst_return,
+            'deepest_annual_drawdown_cohort': worst_drawdown,
+            'original_evaluator_continuous_diagnostic': trial,
+            'original_qualification_annual_diagnostic': annual_qualification,
+            'exploratory_block_vs_frozen_base': inference}
+    if set(pvalues) == set(candidates):
+        corrected = holm([pvalues[item] for item in sorted(candidates)])
+        for item, adjusted in zip(sorted(candidates), corrected):
+            results[item]['exploratory_holm_five'] = {
+                'status': 'available', 'raw_p': pvalues[item], 'adjusted_p': float(adjusted),
+                'family': sorted(candidates), 'comparison': 'candidate minus frozen Base, continuous normal',
+                'historical_sample_reused': True}
+    else:
+        for item in results:
+            results[item]['exploratory_holm_five'] = {
+                'status': 'unavailable', 'reason': 'An item lacks frozen block evidence.'}
+    return {'schema': 'trend_round_review_v1', 'status': 'derived_from_collected_original_accounts',
+            'mandate_sha256': rows[0]['plan']['delivery_contract']['mandate_sha256'],
+            'frozen_service_transport_ref': mandate['efficiency_policy']['service_execution_ref'],
+            'frozen_qualification_ref': qualification_ref,
+            'statistical_plan': statistical,
+            'cohorts': reports, 'candidates': results,
+            'scope': 'historically viewed exploratory engineering accounts; no production or live qualification'}
+
+
+def review(ledger, folder):
+    rows, mandate, transport, approved = _frozen_review_rows(ledger, folder)
+    return review_numeric(rows, mandate, ledger.workspace, transport, approved)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('freeze', 'collect', 'publish'))
-    parser.add_argument('--runtime', required=True, type=Path)
-    parser.add_argument('--definition', required=True, type=Path)
-    parser.add_argument('--release', required=True, type=Path, help='Installed engineering release directory')
+    parser.add_argument('action', choices=('freeze', 'collect', 'publish', 'review'))
+    parser.add_argument('--runtime', type=Path)
+    parser.add_argument('--definition', type=Path)
+    parser.add_argument('--release', type=Path, help='Installed engineering release directory')
     parser.add_argument('--folder', required=True, type=Path, help='Research round evidence root on NAS')
     parser.add_argument('--workspace', type=Path, default=WORKSPACE)
     parser.add_argument('--instance', help='Engineering service instance for collect')
     parser.add_argument('--runs', type=Path, help='JSON cohort-to-service-run map for collect')
     parser.add_argument('--analysis', type=Path, help='Researcher-authored comparison-to-six-section map')
+    parser.add_argument('--review-output', type=Path, help='Optional immutable derived JSON evidence path')
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args()
-    args.workspace, args.folder, args.release = (p.resolve() for p in
-                                                  (args.workspace, args.folder, args.release))
-    require(args.release.is_dir() and (args.release / 'installation.json').is_file(),
-            'trend_engineering_release_missing')
-    settings = read_json(args.release / 'installation.json')
-    require(settings['environment'] == 'engineering', 'trend_release_not_engineering')
+    args.workspace, args.folder = args.workspace.resolve(), args.folder.resolve()
     production = CentralStore()
     research_root = (production.archive_root / 'quant_research' / 'research').resolve()
     require(args.folder == research_root or research_root in args.folder.parents,
             'trend_round_expected_central_research_folder')
-    archive = CentralStore(prefix=settings['store_prefix'], archive_root=settings['archive_root'])
     ledger = MySQLResearchLedger(LANE, workspace=args.workspace, store=production)
+    if args.action == 'review':
+        require(not args.apply and not args.analysis and not args.runs and not args.instance,
+                'trend_review_is_read_only')
+        output = review(ledger, args.folder)
+        if args.review_output is not None:
+            path = args.review_output.resolve()
+            raw = (json.dumps(output, ensure_ascii=False, sort_keys=True,
+                              separators=(',', ':'), allow_nan=False) + '\n').encode()
+            ref = _retain_exact(path, raw)
+            print(json.dumps({'derived_review_ref': ref, 'candidates': len(output['candidates']),
+                              'cohorts': len(output['cohorts'])}, ensure_ascii=False))
+        else:
+            print(json.dumps(output, ensure_ascii=False, allow_nan=False))
+        return
+    require(args.runtime and args.definition and args.release and not args.review_output,
+            'trend_operational_inputs_incomplete')
+    args.release = args.release.resolve()
+    require(args.release.is_dir() and (args.release / 'installation.json').is_file(),
+            'trend_engineering_release_missing')
+    settings = read_json(args.release / 'installation.json')
+    require(settings['environment'] == 'engineering', 'trend_release_not_engineering')
+    archive = CentralStore(prefix=settings['store_prefix'], archive_root=settings['archive_root'])
     rows = prepare_freeze(ledger, archive, args.release, args.runtime.resolve(),
                           args.definition.resolve(), args.folder)
     if args.action == 'freeze':
