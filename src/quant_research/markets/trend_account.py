@@ -153,7 +153,7 @@ class PreparedQuotes:
 
 
 def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=None, progress=None, open_target_policy=None,
-           prepared=None, opening_rejection=None):
+           prepared=None, opening_rejection=None, strict_corporate_actions=False):
     assert delay in (1, 2) and cost in (1., 2.)
     initial_cash=initial_cash_for('trend_following',initial_cash)
     if open_target_policy is not None:
@@ -325,10 +325,11 @@ def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=No
     if opening_rejection is not None:
         tables['execution_contract']['opening_guard']='service_supplied'
     return tables, audit(tables, quotes, events, cost=cost, initial_cash=initial_cash, prepared=prepared,
-                         opening_rejection=opening_rejection)
+                         opening_rejection=opening_rejection, strict_corporate_actions=strict_corporate_actions)
 
 
-def audit(tables, quotes, events, *, cost, initial_cash=None, prepared=None, opening_rejection=None):
+def audit(tables, quotes, events, *, cost, initial_cash=None, prepared=None, opening_rejection=None,
+          strict_corporate_actions=False):
     """Rebuild balances independently, checking actual sources and decisions."""
     account, fills, positions = [tables[n] for n in ('daily_account', 'fills', 'positions')]
     contract = tables['execution_contract'].iloc[0]
@@ -379,6 +380,7 @@ def audit(tables, quotes, events, *, cost, initial_cash=None, prepared=None, ope
         assert all(r.trade_date == execution[decision.formation_date] for r in actual)
     assert set(actual_orders) <= expected_dates
     units, history, due = {}, {}, {}
+    expected_actions = [] if strict_corporate_actions else None
     def source_quantity(quantity, ratio, rounding):
         # A separate exact-rational implementation audits Decimal arithmetic.
         result = quantity*Fraction(str(ratio))
@@ -398,15 +400,31 @@ def audit(tables, quotes, events, *, cost, initial_cash=None, prepared=None, ope
             symbol = event['symbol']
             key = symbol+'_'+event['ex_date']
             if event['kind'] == 'split' and event['ex_date'] == day and day != dates[0]:
-                units[symbol] = source_quantity(units.get(symbol, 0), event['share_ratio'], event['rounding'])
+                old = units.get(symbol, 0)
+                updated = source_quantity(old, event['share_ratio'], event['rounding'])
+                units[symbol] = updated
+                if expected_actions is not None:
+                    expected_actions.append(dict(trade_date=day, ts_code=symbol, kind='split',
+                        quantity_before=old, quantity_after=updated, position_adjustment=updated-old,
+                        share_ratio=float(event['share_ratio']), rounding=event['rounding'],
+                        cash_paid=0., receivable_delta=0.))
             if event['kind'] == 'cash_dividend' and event['ex_date'] == day:
                 quantity = history.get(event['record_date'], {}).get(symbol, 0)
                 if event.get('entitlement_basis'):
                     basis = event['entitlement_basis']
                     quantity = source_quantity(quantity, basis['ratio'], basis['rounding'])
                 due[key] = quantity*event['cash_per_share']
+                if expected_actions is not None:
+                    expected_actions.append(dict(trade_date=day, ts_code=symbol, kind='dividend_ex',
+                        quantity_before=0, quantity_after=0, position_adjustment=0,
+                        share_ratio=1., rounding='none', cash_paid=0., receivable_delta=due[key]))
             if event['kind'] == 'cash_dividend' and event['pay_date'] == day:
-                cash += due.get(key, 0.)
+                amount = due.get(key, 0.)
+                cash += amount
+                if expected_actions is not None:
+                    expected_actions.append(dict(trade_date=day, ts_code=symbol, kind='dividend_pay',
+                        quantity_before=0, quantity_after=0, position_adjustment=0,
+                        share_ratio=1., rounding='none', cash_paid=amount, receivable_delta=-amount))
         if open_policy is not None:
             actual_orders_today=by_day.get(day,[])
             intended=[]
@@ -483,6 +501,10 @@ def audit(tables, quotes, events, *, cost, initial_cash=None, prepared=None, ope
                                  and targets.target_weight.astype(float).ge(0).all()))
     assert targets.groupby('formation_date').target_weight.sum().le(1.+1e-8).all()
     assert set(targets.ts_code) <= codes
+    if expected_actions is not None:
+        actual_actions = tables['corporate_actions'].reset_index(drop=True)
+        expected = pd.DataFrame(expected_actions, columns=ACTION_COLUMNS)
+        pd.testing.assert_frame_equal(actual_actions, expected, check_dtype=False, check_exact=True)
     scope = ('observed first-trade opening proxy; opening depth and historical first release remain uncertified'
              if opening_rejection is not None else
              'raw daily-bar simulation with conservative limits; opening depth and historical first release remain uncertified')

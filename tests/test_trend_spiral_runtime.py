@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from quant_research.core.experiment import EvidenceError
+from quant_research.markets import trend_account
 from quant_research_signal_runtime.trend_spiral import TrendRoundAccount
 from quant_research_backtest_service.trend_opening_policy import opening_policy
 
@@ -37,6 +38,16 @@ def test_normal_is_audited_and_fault_is_independent_cash_account():
     assert suppressed[0] == '2024-01-03'
 
 
+@pytest.mark.parametrize('cost,delay', [(1., 1), (2., 1), (1., 2)])
+def test_each_frozen_scenario_keeps_its_own_execution_contract(cost, delay):
+    a, targets, details = account()
+    tables, review = a.replay(targets, details, cost=cost, delay=delay,
+                              withdrawal=False, account_id='scenario')
+    contract = tables['execution_contract'].iloc[0]
+    assert (contract.cost, contract.delay, contract.initial_cash) == (cost, delay, 100000.)
+    assert review == a.audit(tables, targets, cost=cost)
+
+
 def test_audit_reforms_strategy_not_only_balances():
     a, targets, details = account()
     tables, _ = a.replay(targets, details, cost=1., delay=1, withdrawal=False, account_id='normal')
@@ -52,3 +63,117 @@ def test_replay_rejects_changed_formation_phase():
     details['decisions'] = a.sessions[1::20]
     with pytest.raises(EvidenceError, match='formation calendar'):
         a.replay(targets, details, cost=1., delay=1, withdrawal=False, account_id='bad')
+
+
+def test_independent_basis_audit_catches_saved_portfolio_tampering_after_split_and_reentry():
+    days = pd.bdate_range('2024-01-02', periods=7)
+    labels = days.strftime('%Y-%m-%d').tolist()
+    code = '510300.SH'
+    quotes = pd.DataFrame([dict(trade_date=day, ts_code=code,
+        open=1. if index < 3 else .5, observed_open=1. if index < 3 else .5,
+        close=1. if index < 3 else .5, pre_close=1. if index < 3 else .5,
+        high=1.01 if index < 3 else .51, low=.99 if index < 3 else .49,
+        volume_shares=10000, up_limit=1.1 if index < 3 else .55,
+        down_limit=.9 if index < 3 else .45,
+        opening_halt=False, full_session_halt=False, valuation_only=False)
+        for index, day in enumerate(days)])
+    events = [dict(kind='split', symbol=code, ex_date=labels[3], share_ratio=2.,
+                   rounding='exact_integer')]
+    schedule = {labels[0]: ('buy', 200), labels[1]: ('sell', 100),
+                labels[3]: ('sell', 200), labels[4]: ('buy', 100)}
+    def decide(day, portfolio):
+        action = schedule.get(day)
+        return {'orders': [] if action is None else [dict(symbol=code, action=action[0], shares=action[1])],
+                'target_portfolio': {'target_positions': {}}}
+    a = TrendRoundAccount(quotes, events, days, [code], {}, opening_policy=opening_policy)
+    a._decision = lambda targets: decide
+    targets = pd.DataFrame(index=days)
+    tables, original = trend_account.replay(quotes, events, labels, decide,
+        initial_cash=100000., opening_rejection=a.opening_rejection)
+    assert original['status'] == a.audit(tables, targets)['status'] == 'passed'
+    snapshots = {row.formation_date: json.loads(row.portfolio_json)['holdings']
+                 for row in tables['decisions'].itertuples()}
+    assert snapshots[labels[0]] == {}
+    assert snapshots[labels[2]][code]['cost_basis'] == pytest.approx(1.0005)
+    assert snapshots[labels[2]][code]['entry_date'] == labels[1]
+    assert snapshots[labels[3]][code]['cost_basis'] == pytest.approx(.50025)
+    assert snapshots[labels[4]] == {}
+    assert snapshots[labels[5]][code]['entry_date'] == labels[5]
+
+    for day, field, wrong in ((labels[3], 'cost_basis', 2.), (labels[5], 'entry_date', labels[1])):
+        changed = dict(tables, decisions=tables['decisions'].copy())
+        row = changed['decisions'].index[changed['decisions'].formation_date.eq(day)][0]
+        portfolio = json.loads(changed['decisions'].loc[row, 'portfolio_json'])
+        portfolio['holdings'][code][field] = wrong
+        changed['decisions'].loc[row, 'portfolio_json'] = json.dumps(portfolio)
+        # The original cash/share auditor accepts this corrupted decision state.
+        assert trend_account.audit(changed, quotes, events, cost=1., initial_cash=100000.,
+                                   opening_rejection=a.opening_rejection)['status'] == 'passed'
+        with pytest.raises(EvidenceError, match='cost basis or entry date'):
+            a.audit(changed, targets)
+
+    changed = dict(tables, decisions=tables['decisions'].copy())
+    portfolio = json.loads(changed['decisions'].loc[1, 'portfolio_json'])
+    portfolio['metadata']['execution_policy_history'] = [{'action': 'sell', 'symbol': code}]
+    changed['decisions'].loc[1, 'portfolio_json'] = json.dumps(portfolio)
+    assert trend_account.audit(changed, quotes, events, cost=1., initial_cash=100000.,
+                               opening_rejection=a.opening_rejection)['status'] == 'passed'
+    with pytest.raises(EvidenceError, match='holdings or metadata'):
+        a.audit(changed, targets)
+
+    changed = dict(tables, decisions=tables['decisions'].copy())
+    portfolio = json.loads(changed['decisions'].loc[1, 'portfolio_json'])
+    portfolio['holdings'][code]['stop_level'] = 100.
+    changed['decisions'].loc[1, 'portfolio_json'] = json.dumps(portfolio)
+    assert trend_account.audit(changed, quotes, events, cost=1., initial_cash=100000.,
+                               opening_rejection=a.opening_rejection)['status'] == 'passed'
+    with pytest.raises(EvidenceError, match='cost basis or entry date'):
+        a.audit(changed, targets)
+
+
+@pytest.mark.parametrize('kind,field', [('dividend_ex', 'receivable_delta'),
+                                        ('dividend_pay', 'cash_paid')])
+def test_strict_actions_reject_equal_total_wrong_etf_dividend_allocation(kind, field):
+    days = pd.bdate_range('2024-01-02', periods=8)
+    labels = days.strftime('%Y-%m-%d').tolist()
+    symbols = ['510300.SH', '518880.SH']
+    quotes = pd.DataFrame([dict(trade_date=day, ts_code=symbol,
+        open=price, observed_open=price, close=price, pre_close=price,
+        high=price * 1.01, low=price * .99, volume_shares=10000,
+        up_limit=price * 1.1, down_limit=price * .9,
+        opening_halt=False, full_session_halt=False, valuation_only=False)
+        for index, day in enumerate(days) for symbol in symbols
+        for price in [(.5 if symbol == symbols[1] and index >= 4 else 1.)]])
+    events = [dict(kind='cash_dividend', symbol=symbol, record_date=labels[2],
+                   ex_date=labels[3], pay_date=labels[5], cash_per_share=rate)
+              for symbol, rate in zip(symbols, (.1, .2))]
+    events.append(dict(kind='split', symbol=symbols[1], ex_date=labels[4],
+                       share_ratio=2., rounding='exact_integer'))
+    def decide(day, portfolio):
+        return {'orders': ([dict(symbol=symbol, action='buy', shares=100) for symbol in symbols]
+                           if day == labels[0] else []),
+                'target_portfolio': {'target_positions': {}}}
+    a = TrendRoundAccount(quotes, events, days, symbols, {}, opening_policy=opening_policy)
+    a._decision = lambda targets: decide
+    targets = pd.DataFrame(index=days)
+    tables, review = trend_account.replay(quotes, events, labels, decide,
+        initial_cash=100000., opening_rejection=a.opening_rejection,
+        strict_corporate_actions=True)
+    assert review['status'] == a.audit(tables, targets)['status'] == 'passed'
+    actions = tables['corporate_actions']
+    assert set(actions.kind) == {'dividend_ex', 'dividend_pay', 'split'}
+    assert actions.loc[actions.kind.eq('dividend_ex'), 'receivable_delta'].sum() == 30.
+    assert actions.loc[actions.kind.eq('dividend_pay'), 'cash_paid'].sum() == 30.
+
+    changed = dict(tables, corporate_actions=actions.copy())
+    rows = changed['corporate_actions'].index[changed['corporate_actions'].kind.eq(kind)].tolist()
+    assert len(rows) == 2
+    changed['corporate_actions'].loc[rows, field] = changed['corporate_actions'].loc[rows[::-1], field].to_numpy()
+    if kind == 'dividend_pay':
+        changed['corporate_actions'].loc[rows, 'receivable_delta'] = -changed['corporate_actions'].loc[rows, field]
+    assert changed['corporate_actions'].loc[rows, field].sum() == actions.loc[rows, field].sum()
+    # The old account audit ignores the action table; the optional new check binds each ETF.
+    assert trend_account.audit(changed, quotes, events, cost=1., initial_cash=100000.,
+                               opening_rejection=a.opening_rejection)['status'] == 'passed'
+    with pytest.raises(AssertionError):
+        a.audit(changed, targets)

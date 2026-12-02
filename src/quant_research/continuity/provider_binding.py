@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import json
 import platform
+import re
 import time
 
 from ..adapters.performance_gate import PerformanceGate
@@ -44,6 +45,17 @@ def _read(ref, workspace):
             'provider execution evidence needs path/sha256/bytes')
     path = verify_ref(ref, workspace)
     require(path.stat().st_size == ref['bytes'], 'provider execution evidence length changed')
+    return read_json(path)
+
+
+def _signed_read(ref, workspace):
+    """Session evidence has path/SHA; operational refs may also pin byte size."""
+    require(isinstance(ref, dict) and set(ref) in ({'path', 'sha256'},
+                                                 {'path', 'sha256', 'bytes'}),
+            'signed service evidence needs path and sha256')
+    path = verify_ref(ref, workspace)
+    require('bytes' not in ref or path.stat().st_size == ref['bytes'],
+            'signed service evidence length changed')
     return read_json(path)
 
 
@@ -270,6 +282,9 @@ def _limited_signal_serial(body, mandate, workspace, *, dispatch):
         return False
     if mode == 'signal_role_batch_v1':
         return _role_signal_serial(body, mandate, workspace, dispatch=dispatch)
+    if mode == 'signed_service_batch_v1':
+        _signed_service_scope(body, mandate, workspace)
+        return True
     require(mode == 'signal_limited_serial_v1', 'unknown research execution mode')
     require(mandate.get('purpose') == 'research' and body.get('scope') == 'research' and
             body.get('lane') == mandate.get('lane') == 'financial_sector_tactical_allocation' and
@@ -342,6 +357,242 @@ def _role_signal_serial(body, mandate, workspace, *, dispatch):
         elapsed = (datetime.now(timezone.utc)-datetime.fromisoformat(body['started_at'])).total_seconds()
         require(0 <= elapsed <= scope['task_seconds'], 'role batch task time budget exhausted')
     return True
+
+
+def _signed_service_scope(body, mandate, workspace):
+    """Check the frozen engineering transport, independent of financial versions."""
+    from quant_research_backtest_service.protocol import PlanRegistry
+    from quant_research_backtest_service.trend_round import COHORTS, SCENARIOS, suite_roles
+    from quant_research_backtest_service.trend_opening_policy import POLICY
+
+    policy = mandate.get('efficiency_policy', {})
+    require(policy.get('execution_mode') == 'signed_service_batch_v1' and
+            not policy.get('require_provider_pool') and body.get('provider_execution_ref') is None and
+            mandate.get('purpose') == body.get('scope') == 'research' and
+            body.get('lane') == mandate.get('lane') == 'trend_following',
+            'signed service mode conflicts with the task or native pool')
+    ref = policy.get('service_execution_ref')
+    transport = _signed_read(ref, workspace)
+    require(set(transport) == {'schema', 'task_id', 'lane', 'environment', 'build_sha256',
+                               'key_id', 'public_key_hex', 'plan_refs', 'base_provider_sha256',
+                               'store_prefix', 'archive_root', 'concurrency', 'process_tree_rss_bytes'} and
+            transport['schema'] == 'signed_service_batch_v1' and
+            transport['task_id'] == body['run_id'] and transport['lane'] == body['lane'] and
+            transport['environment'] == 'engineering' and
+            transport['concurrency'] == 1 and
+            type(transport['process_tree_rss_bytes']) is int and
+            0 < transport['process_tree_rss_bytes'] <= 8 << 30 and
+            isinstance(transport['key_id'], str) and transport['key_id'] and
+            isinstance(transport['public_key_hex'], str) and
+            len(transport['public_key_hex']) == 64 and
+            all(char in '0123456789abcdef' for char in transport['public_key_hex']) and
+            isinstance(transport['build_sha256'], str) and
+            len(transport['build_sha256']) == 64 and
+            all(char in '0123456789abcdef' for char in transport['build_sha256']) and
+            isinstance(transport['store_prefix'], str) and
+            re.fullmatch(r'qr_[a-z0-9_]*', transport['store_prefix']) is not None and
+            resolved_nas_unc(transport['archive_root']) is not None and
+            isinstance(transport['plan_refs'], dict) and
+            set(transport['plan_refs']) == COHORTS,
+            'signed service transport manifest differs')
+    base = mandate['benchmarks'][mandate['target']]
+    verify_provider(base, workspace)
+    execution_terms = mandate['execution']
+    require((execution_terms['cost_multiple'], execution_terms['delay_sessions']) == SCENARIOS['normal'] and
+            (execution_terms['stress_cost_multiple'], execution_terms['delay_sessions']) == SCENARIOS['cost'] and
+            (execution_terms['cost_multiple'], execution_terms['stress_delay_sessions']) == SCENARIOS['delay'],
+            'signed service financial execution terms differ')
+    require(base.get('function') == 'prepare_provider' and
+            base.get('dependency_mode') == 'frozen' and
+            base.get('config', {}).get('role') == 'family_mix' and
+            canonical_hash(base) == transport['base_provider_sha256'],
+            'signed service true Base provider differs')
+    definition_ref = base['config']['definition_ref']
+    definition = _signed_read(definition_ref, workspace)
+    suite_roles(definition, definition['candidate_id'])
+    runtime_ref = base['config']['runtime_ref']
+    runtime = _signed_read(runtime_ref, workspace)
+    require(isinstance(runtime.get('dates'), list) and runtime['dates'] and
+            all(isinstance(day, str) for day in runtime['dates']),
+            'signed service cohort calendar differs')
+    plans = {cohort: _signed_read(plan_ref, workspace)
+             for cohort, plan_ref in transport['plan_refs'].items()}
+    PlanRegistry(list(plans.values()))
+    for cohort, plan in plans.items():
+        execution = plan['execution']
+        expected = {(role, cohort, scenario)
+                    for role in definition['roles'] for scenario in SCENARIOS}
+        observed = {(row['role'], row['cohort'], row['scenario']) for row in plan['accounts']}
+        require(plan['task_id'] == body['run_id'] and plan['lane'] == body['lane'] and
+                plan['runner'] == 'trend_round' and plan['build_sha256'] == transport['build_sha256'] and
+                'research' in plan['principals'] and
+                plan['definition_sha256'] == definition_ref['sha256'] and
+                execution.get('schema') == 'trend_round_v1' and
+                execution.get('cohort') == cohort and
+                execution.get('candidate') == definition['candidate_id'] and
+                execution.get('initial_cash') == mandate['execution']['initial_cash'] and
+                execution.get('opening_policy') == POLICY and
+                execution.get('runtime_ref', {}).get('sha256') == runtime_ref['sha256'] and
+                execution.get('runtime_ref', {}).get('bytes') == runtime_ref['bytes'] and
+                execution.get('definition_ref', {}).get('sha256') == definition_ref['sha256'] and
+                execution.get('definition_ref', {}).get('bytes') == definition_ref['bytes'] and
+                len(plan['accounts']) == len(expected) and observed == expected,
+                'signed service approved plan or complete role matrix differs')
+    return transport, plans, runtime, definition
+
+
+def _signed_service_spec(spec, mandate, workspace, plans, runtime, definition):
+    from quant_research_backtest_service.trend_round import SCENARIOS
+
+    require(spec.get('kind') == 'campaign' and spec.get('plan_ref') and spec.get('workload_ref'),
+            'signed service requires a native campaign workload')
+    plan = _signed_read(spec['plan_ref'], workspace)
+    workload = _signed_read(spec['workload_ref'], workspace)
+    suite = plan.get('signed_suite', {})
+    matches = [(cohort, service_plan) for cohort, service_plan in plans.items()
+               if service_plan['trial_id'] == suite.get('trial_id')]
+    require(len(matches) == 1, 'signed service cohort is not approved')
+    cohort, service_plan = matches[0]
+    role = suite.get('candidate_role')
+    require(plan.get('lane') == service_plan['lane'] and
+            suite == {'trial_id': service_plan['trial_id'], 'candidate_role': role,
+                      'definition_sha256': service_plan['definition_sha256'],
+                      'plan_sha256': canonical_hash(service_plan),
+                      'build_sha256': service_plan['build_sha256']} and
+            role in definition['candidates'].values() and
+            definition['experiments'][role]['item_id'] == spec['item_id'] and
+            len(plan.get('experiments', [])) == 1 and
+            plan['experiments'][0]['item_id'] == spec['item_id'] and
+            spec['campaign_id'] == canonical_hash(plan) and
+            plan['delivery_contract']['mandate_sha256'] == spec['mandate_sha256'] and
+            plan['delivery_contract']['base_role'] == spec['base_role'] and
+            plan['delivery_contract']['sessions'] == spec['sessions'] and
+            spec['window'] == {'start': spec['sessions'][0], 'end': spec['sessions'][-1]} and
+            workload['plan_id'] == spec['campaign_id'] and
+            workload['native_accounts'] == {name: spec['accounts'][name] for name in workload['native_accounts']},
+            'signed service native campaign scope differs')
+    year = 2020 if cohort == 'continuous' else int(cohort.removeprefix('cash_start_'))
+    expected_sessions = (runtime['dates'] if cohort == 'continuous' else
+                         [day for day in runtime['dates'] if day[:4] == str(year)])
+    require(spec['sessions'] == expected_sessions and
+            spec['initial_cash'] == mandate['execution']['initial_cash'],
+            'signed service cohort calendar or capital differs')
+    expected_roles = {'family_mix', 't43', 'trend58', 'passive', 'cash', role,
+                      *definition['controls'][spec['item_id']]}
+    jobs = plan['account_jobs']
+    actual_roles = set()
+    for name, target, cost, delay, withdrawal in jobs:
+        scenario = name.rsplit(':', 1)[-1]
+        service_role = role if target == 'candidate' else target
+        require(scenario in SCENARIOS and (cost, delay) == SCENARIOS[scenario] and
+                withdrawal is False and name in workload['native_accounts'] and
+                workload['native_accounts'][name]['account_id'] ==
+                    spec['accounts'][name]['account_id'],
+                'signed service native account job differs')
+        actual_roles.add((service_role, scenario))
+    require(len(jobs) == len(expected_roles) * len(SCENARIOS) and
+            actual_roles == {(name, scenario) for name in expected_roles for scenario in SCENARIOS} and
+            set(workload['base_accounts']) == set(workload['base_equivalences']) ==
+                {'base:' + name for name, target, *_ in jobs if target == 'candidate'} and
+            workload['base_accounts'] == {name: spec['accounts'][name]
+                                          for name in workload['base_accounts']} and
+            all(spec['accounts'][name] == spec['accounts'][alias['native_role']]
+                for name, alias in workload['base_equivalences'].items()),
+            'signed service roles, scenarios or actual Base alias differ')
+    return cohort, service_plan, role, plan, workload
+
+
+def _signed_service_finish(body, mandate, workspace, spec, *, correct, evidence_refs):
+    """Verify one full signed suite, then its exact native campaign projection."""
+    from ..adapters.central import CentralStore
+    from .session import _operation_workloads
+    from quant_research_backtest_service.protocol import verify_attestation
+
+    transport, plans, runtime, definition = _signed_service_scope(body, mandate, workspace)
+    cohort, service_plan, candidate_role, plan, workload = _signed_service_spec(
+        spec, mandate, workspace, plans, runtime, definition)
+    require(correct is True and evidence_refs, 'signed service delivery lacks completed account evidence')
+    result_ref = next((ref for ref in evidence_refs
+                       if Path(ref['path']).resolve() == Path(spec['result_path']).resolve()), None)
+    require(result_ref is not None, 'signed service result is absent from delivery evidence')
+    result = _signed_read(result_ref, workspace)
+    signed = result.get('signed_service', {})
+    require(result.get('status') == 'completed' and
+            result.get('plan_id') == spec['campaign_id'] and
+            result.get('item_id') == spec['item_id'] and
+            result.get('delivery_comparison_id') == spec['comparison_id'] and
+            set(signed) == {'verification_ref', 'envelope_ref', 'artifact_bundle_ref',
+                            'service_artifact_ref'} and
+            result.get('base_equivalences') == workload['base_equivalences'] and
+            set(result.get('accounts', {})) == set(workload['native_accounts']) and
+            set(result.get('base_accounts', {})) == set(workload['base_accounts']),
+            'signed service campaign result differs')
+    envelope = _signed_read(signed['envelope_ref'], workspace)
+    proof = _signed_read(signed['verification_ref'], workspace)
+    bundle = _signed_read(signed['artifact_bundle_ref'], workspace)
+    artifact = signed['service_artifact_ref']
+    require(signed['artifact_bundle_ref']['sha256'] == artifact.get('sha256') and
+            verify_ref(signed['artifact_bundle_ref'], workspace).stat().st_size == artifact.get('bytes') and
+            envelope.get('manifest', {}).get('artifact_ref') == artifact and
+            proof.get('run_id') == envelope['manifest'].get('run_id') and
+            proof.get('trial_id') == service_plan['trial_id'] and
+            proof.get('scope') == transport['environment'] and
+            proof.get('verified_accounts') == len(service_plan['accounts']) and
+            proof.get('artifact') == artifact and
+            bundle.get('schema') == 1 and isinstance(bundle.get('files'), dict),
+            'signed service receipt or artifact differs')
+    key = ('signed_service_batch_v1', canonical_hash(service_plan),
+           signed['envelope_ref']['sha256'], artifact['sha256'],
+           transport['key_id'], transport['public_key_hex'], transport['build_sha256'])
+    operation = _operation_workloads.get()
+    cached = operation.get(key) if operation is not None else None
+    if cached is None:
+        archive = CentralStore(prefix=transport['store_prefix'], archive_root=transport['archive_root'])
+        with archive.batch_connections():
+            manifest = verify_attestation(
+                envelope, {transport['key_id']: transport['public_key_hex']},
+                environment=transport['environment'], trial_id=service_plan['trial_id'],
+                task_id=body['run_id'], lane=body['lane'],
+                definition_sha256=service_plan['definition_sha256'],
+                plan_revision=service_plan['plan_revision'],
+                expected_accounts=service_plan['accounts'], resolve_many=archive.resolve_many,
+                build_sha256=transport['build_sha256'],
+                plan_sha256=canonical_hash(service_plan),
+                resolve_expected=lambda sizes: archive.resolve_many(sizes, expected_sizes=sizes))
+        cached = manifest
+        if operation is not None:
+            operation[key] = cached
+    manifest = cached
+    matrix = {(row['role'], row['cohort'], row['scenario']): row for row in manifest['accounts']}
+    seen = {}
+    source = RunStore(spec['account_root'])
+    for name, target, _cost, _delay, _withdrawal in plan['account_jobs']:
+        role = candidate_role if target == 'candidate' else target
+        scenario = name.rsplit(':', 1)[-1]
+        expected = spec['accounts'][name]
+        aid = expected['account_id']
+        attested = matrix[role, cohort, scenario]
+        require(attested['computation_id'] == aid and
+                result['accounts'][name]['account_id'] == aid and
+                result['accounts'][name]['identity'] == expected['identity'],
+                'signed service computation identity differs')
+        member = 'accounts/' + aid + '/manifest.json'
+        evidence = next((ref for ref in attested['evidence'] if ref['path'] == member), None)
+        require(evidence is not None and bundle['files'].get(member, {}).get('sha256') ==
+                evidence['sha256'] and result['accounts'][name]['manifest_sha256'] ==
+                evidence['sha256'], 'signed service account manifest binding differs')
+        if aid not in seen:
+            _, local = source.load_account(aid, expected['identity'], required=True)
+            require(file_hash(source.root / member) == evidence['sha256'] and
+                    local['audit']['status'] == 'passed',
+                    'signed service original account audit or readback differs')
+            seen[aid] = local
+        require(result['accounts'][name]['audit'] == seen[aid]['audit'],
+                'signed service account audit differs')
+    for name, alias in workload['base_equivalences'].items():
+        require(result['base_accounts'][name] == result['accounts'][alias['native_role']] and
+                spec['accounts'][name] == spec['accounts'][alias['native_role']],
+                'signed service actual Base alias differs')
 
 
 def require_binding(body, mandate, workspace, *, dispatch=False):
@@ -749,6 +1000,11 @@ def campaign_accounts(body, mandate, workspace, comparison_id, work, cache, outp
 
 def start_delivery(body, mandate, workspace, spec):
     require(not _carried_comparison(body, spec['comparison_id']), 'completed carry cannot open another delivery')
+    if mandate.get('efficiency_policy', {}).get('execution_mode') == 'signed_service_batch_v1':
+        transport, plans, runtime, definition = _signed_service_scope(body, mandate, workspace)
+        _signed_service_spec(spec, mandate, workspace, plans, runtime, definition)
+        require(not Path(spec['result_path']).exists(), 'signed service result predates campaign registration')
+        return
     context = require_binding(body, mandate, workspace, dispatch=True)
     if context is None:
         return
@@ -776,6 +1032,10 @@ def finish_delivery(body, mandate, workspace, spec, *, correct, evidence_refs):
     if _carried_comparison(body, spec['comparison_id']):
         # Its original clock and acceptance already exist. The delivery API
         # still freshly verifies every account/review before reaching here.
+        return
+    if mandate.get('efficiency_policy', {}).get('execution_mode') == 'signed_service_batch_v1':
+        _signed_service_finish(body, mandate, workspace, spec,
+                               correct=correct, evidence_refs=evidence_refs)
         return
     context = require_binding(body, mandate, workspace)
     if context is None:

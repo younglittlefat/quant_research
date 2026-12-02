@@ -236,11 +236,150 @@ def final_result(spec, workspace, *, result=None, result_ref=None, session=None,
     return {**result['accounts'], **result['base_accounts']}
 
 
-def unexecuted_campaign_files(root, *, original_batch_ref=None, workspace=None):
+def _signed_service_old_jobs(descriptor, trial_id, definition_sha256):
+    """Read the original engineering queue, including later corrected-plan jobs."""
+    from ..adapters.central import CentralStore
+
+    store = CentralStore(prefix=descriptor['store_prefix'], archive_root=descriptor['archive_root'])
+    with store.connection() as connection, connection.cursor() as cursor:
+        cursor.execute('SET TRANSACTION READ ONLY')
+        cursor.execute('START TRANSACTION WITH CONSISTENT SNAPSHOT')
+        cursor.execute(f'SELECT run_id,sha256,body FROM {store.prefix}backtest_job '
+                       "WHERE environment=%s AND JSON_UNQUOTE(JSON_EXTRACT(body,'$.trial_id'))=%s "
+                       "AND JSON_UNQUOTE(JSON_EXTRACT(body,'$.definition_sha256'))=%s",
+                       (descriptor['environment'], trial_id, definition_sha256))
+        jobs = cursor.fetchall()
+    decoded = []
+    for run_id, digest, raw in jobs:
+        from quant_research_backtest_service.protocol import parse_json
+        job = parse_json(raw)
+        require(canonical_hash(job) == digest and job['run_id'] == run_id,
+                'signed service queue integrity differs')
+        decoded.append(job)
+    return decoded
+
+
+def _signed_service_repair_scope(signed_ref, old_ref, new_ref, body, workspace):
+    """Verify a frozen service plan and the actual absence of its old job/books."""
+    from ..core.nas_paths import resolved_nas_unc
+
+    evidence = read_json(verify_ref(signed_ref, workspace))
+    names = {'schema', 'task_id', 'old_plan_ref', 'new_plan_ref', 'old_service_plan_ref',
+             'new_service_plan_ref', 'old_service_admission_ref', 'new_service_admission_ref',
+             'old_service_descriptor_ref', 'new_service_descriptor_ref', 'failure_log_ref',
+             'account_root'}
+    require(set(evidence) == names and evidence['schema'] == 'signed_service_preaccount_absence_v1'
+            and evidence['task_id'] == body['run_id'] and evidence['old_plan_ref'] == old_ref
+            and evidence['new_plan_ref'] == new_ref, 'signed service repair evidence differs')
+    old = read_json(verify_ref(old_ref, workspace))
+    new = read_json(verify_ref(new_ref, workspace))
+    suites = []
+    refs = [signed_ref, evidence['failure_log_ref']]
+    verify_ref(evidence['failure_log_ref'], workspace)
+    descriptors = []
+    for side, native in (('old', old), ('new', new)):
+        plan_ref = evidence[side+'_service_plan_ref']
+        admission_ref = evidence[side+'_service_admission_ref']
+        descriptor_ref = evidence[side+'_service_descriptor_ref']
+        service = read_json(verify_ref(plan_ref, workspace))
+        admission = read_json(verify_ref(admission_ref, workspace))
+        descriptor = read_json(verify_ref(descriptor_ref, workspace))
+        refs.extend((plan_ref, admission_ref, descriptor_ref))
+        suite = native.get('signed_suite', {})
+        require(service.get('runner') == 'trend_round' and service.get('lane') == native['lane'] == body['lane']
+                and service.get('task_id') == body['run_id'] and 'research' in service.get('principals', [])
+                and suite == {'trial_id': service['trial_id'],
+                              'candidate_role': suite.get('candidate_role'),
+                              'definition_sha256': service['definition_sha256'],
+                              'plan_sha256': canonical_hash(service),
+                              'build_sha256': service['build_sha256']}
+                and native['initial_cash'] == service['execution']['initial_cash']
+                and service['execution']['cohort'] in ('continuous', *(f'cash_start_{year}' for year in range(2020, 2027)))
+                and any(account['role'] == suite['candidate_role'] and
+                        account['cohort'] == service['execution']['cohort']
+                        for account in service['accounts']),
+                'signed service repair plan differs from the native campaign')
+        config = native['delivery_contract']['base_provider']['config']
+        runtime_ref, definition_ref = config['runtime_ref'], config['definition_ref']
+        require(all(service['execution'][key] ==
+                    {name: ref[name] for name in ('sha256', 'bytes')}
+                    for key, ref in (('runtime_ref', runtime_ref), ('definition_ref', definition_ref)))
+                and config['role'] == 'family_mix',
+                'signed service repair changed the frozen runtime or definition')
+        runtime = read_json(verify_ref(runtime_ref, workspace))
+        verify_ref(definition_ref, workspace)
+        cohort = service['execution']['cohort']
+        days = (runtime['dates'] if cohort == 'continuous' else
+                [day for day in runtime['dates'] if day.startswith(cohort[-4:])])
+        require(days == native['delivery_contract']['sessions'],
+                'signed service cohort differs from the native execution calendar')
+        approved = [entry for entry in admission.get('plans', [])
+                    if all(entry.get(key) == service.get(key) for key in
+                           ('trial_id', 'task_id', 'lane', 'definition_sha256', 'plan_revision'))]
+        require(len(approved) == 1 and admission.get('release_evidence', {}).get('build_sha256') == service['build_sha256']
+                and Path(plan_ref['path']).parent.parent == Path(admission['release']),
+                'signed service repair lacks exact operator-approved plan')
+        descriptor_fields = {'schema', 'environment', 'store_prefix', 'archive_root', 'work_root',
+                             'build_sha256', 'key_id', 'public_key_hex', 'port'}
+        require(set(descriptor) == descriptor_fields and descriptor['schema'] == 'signed_service_public_descriptor_v1'
+                and descriptor['environment'] == 'engineering' and
+                descriptor['build_sha256'] == service['build_sha256'] and
+                resolved_nas_unc(descriptor['archive_root']) is not None and
+                resolved_nas_unc(descriptor['work_root']) is not None and
+                isinstance(descriptor['key_id'], str) and descriptor['key_id'] and
+                isinstance(descriptor['public_key_hex'], str) and descriptor['public_key_hex'],
+                'signed service descriptor is not the public engineering scope')
+        # The public projection must identify the installed release's real queue.
+        # Never archive or return installation.json, which names private key material.
+        installation = read_json(Path(admission['release'])/'installation.json')
+        require(all(descriptor[key] == installation[key] for key in
+                    ('environment', 'store_prefix', 'archive_root', 'work_root',
+                     'build_sha256', 'port')),
+                'signed service descriptor points to another engineering installation')
+        suites.append(service); descriptors.append(descriptor)
+    require(all(suites[0][key] == suites[1][key] for key in
+                ('trial_id', 'task_id', 'lane', 'definition_sha256', 'execution', 'accounts')) and
+            all(descriptors[0][key] == descriptors[1][key] for key in
+                ('environment', 'store_prefix', 'archive_root', 'work_root')),
+            'signed service repair changed trial, financial plan or queue namespace')
+    root = Path(old_ref['path']).resolve().parent
+    item = old['experiments'][0]['item_id']
+    workload_path = root/'items'/item/'workload.json'
+    require(root.name == item and workload_path.is_file() and
+            Path(evidence['account_root']).resolve() == (root.parent/'_accounts').resolve() and
+            resolved_nas_unc(evidence['account_root']) is not None,
+            'signed service repair does not name the actual original account root')
+    workload = read_json(workload_path)
+    require(workload.get('item_id') == item and workload.get('plan_id') == canonical_hash(old) and
+            Path(workload.get('result_path', '')).resolve() == (root/'items'/item/'result.json').resolve() and
+            workload.get('native_accounts') and workload.get('base_accounts') and
+            workload.get('base_equivalences'), 'signed service old workload differs from its frozen plan')
+    accounts = {**workload['native_accounts'], **workload['base_accounts']}
+    require(all(row['account_id'] == canonical_hash(row['identity']) for row in accounts.values()) and
+            all(alias['native_role'] in workload['native_accounts'] and
+                accounts[role] == workload['native_accounts'][alias['native_role']]
+                for role, alias in workload['base_equivalences'].items()),
+            'signed service old workload account identities or aliases differ')
+    account_root = Path(evidence['account_root'])
+    require(not any((account_root/'accounts'/row['account_id']).exists() for row in accounts.values()) and
+            not (root/'items'/item/'result.json').exists(),
+            'signed service repair cannot discard an original account or result')
+    jobs = _signed_service_old_jobs(descriptors[0], suites[0]['trial_id'], suites[0]['definition_sha256'])
+    for job in jobs:
+        require(job.get('plan_sha256') != canonical_hash(suites[0]),
+                'signed service old plan has a queued or completed job')
+    return {'root': root, 'planned': workload_path, 'refs': refs,
+            'old_service_plan_sha256': canonical_hash(suites[0])}
+
+
+def unexecuted_campaign_files(root, *, original_batch_ref=None, workspace=None, signed_service_scope=None):
     """Inspect an existing native run before freezing its zero-execution proof."""
     root = Path(root).resolve()
     require(root.is_dir(), 'campaign repair needs the original run directory or its frozen proof')
-    planned = None
+    planned = signed_service_scope['planned'] if signed_service_scope is not None else None
+    if signed_service_scope is not None:
+        require(original_batch_ref is None and root == signed_service_scope['root'],
+                'signed service repair cannot use the public role batch')
     if original_batch_ref is not None:
         batch = read_json(verify_ref(original_batch_ref, workspace))
         require(batch.get('schema') == 'signal_role_batch_v1', 'planned workload repair needs its public batch')
@@ -481,11 +620,39 @@ def validate_repair(row, body, state, workspace):
     # function and economic configuration must retain their original meaning.
     proof = read_json(verify_ref(row['unexecuted_ref'], workspace))
     root = Path(proof['root'])
-    require(proof.get('schema') == 1 and root == Path(old_ref['path']).resolve().parent.parent,
+    signed_service_ref = proof.get('signed_service_ref')
+    expected_root = Path(old_ref['path']).resolve().parent if signed_service_ref else Path(old_ref['path']).resolve().parent.parent
+    require(proof.get('schema') == 1 and root == expected_root and
+            not (signed_service_ref and proof.get('original_batch_ref')),
             'campaign repair proof belongs to another run')
     original_batch_ref = proof.get('original_batch_ref')
     a = old['delivery_contract']['base_provider']; b = new['delivery_contract']['base_provider']
-    if original_batch_ref is not None:
+    signed_scope = None
+    if signed_service_ref is not None:
+        signed_scope = _signed_service_repair_scope(signed_service_ref, old_ref, new_ref, body, workspace)
+        require(old_m.get('qualification') == new_m.get('qualification') and
+                old_m.get('period_coverage_policy') == new_m.get('period_coverage_policy') and
+                a['function'] == b['function'] == 'prepare_provider' and
+                a.get('config') == b.get('config') and
+                a.get('config', {}).get('role') == 'family_mix' and
+                old.get('signed_suite') and new.get('signed_suite') and
+                all(old['signed_suite'][key] == new['signed_suite'][key] for key in
+                    ('trial_id', 'candidate_role', 'definition_sha256')) and
+                {key: value for key, value in old.items() if key not in
+                    ('code_files', 'delivery_contract', 'signed_suite')} ==
+                {key: value for key, value in new.items() if key not in
+                    ('code_files', 'delivery_contract', 'signed_suite')} and
+                {key: value for key, value in old['delivery_contract'].items() if key not in
+                    ('version', 'mandate_sha256', 'base_provider')} ==
+                {key: value for key, value in new['delivery_contract'].items() if key not in
+                    ('version', 'mandate_sha256', 'base_provider')},
+                'signed service repair changed frozen economic terms')
+        for provider in (a, b):
+            implementation_refs.extend([provider['entrypoint'], *provider['dependencies']])
+            implementation_refs.extend(value for value in provider['config'].values()
+                                       if isinstance(value, dict) and 'path' in value and 'sha256' in value)
+        implementation_refs.extend(signed_scope['refs'])
+    elif original_batch_ref is not None:
         require(old_m.get('qualification') == new_m.get('qualification'),
                 'planned workload repair changes qualification provider')
         batch = read_json(verify_ref(original_batch_ref, workspace))
@@ -500,15 +667,18 @@ def validate_repair(row, body, state, workspace):
                 {k:v for k,v in a['config'].items() if k not in source_keys} ==
                 {k:v for k,v in b['config'].items() if k not in source_keys},
                 'campaign repair changes Base economic configuration')
-    expected_plan = old['lane']+'/plan.json'; expected_failure = old['lane']+'/delivery-summary.json'
+    expected_plan = 'plan.json' if signed_scope is not None else old['lane']+'/plan.json'
+    expected_failure = 'delivery-summary.json' if signed_scope is not None else old['lane']+'/delivery-summary.json'
     require(proof['files'].get(expected_plan) == old_ref and
             proof['files'].get(expected_failure) == row['failure_ref'],
             'campaign repair lacks original plan and failure evidence')
     refs = [old_ref, new_ref, row['failure_ref'], row['unexecuted_ref']] + implementation_refs
     for name, ref in proof['files'].items():
         member = (root/name).resolve()
-        planned_workload = (original_batch_ref is not None and
-                            name == old['lane']+'/items/'+old['experiments'][0]['item_id']+'/workload.json')
+        planned_workload = ((original_batch_ref is not None and
+                             name == old['lane']+'/items/'+old['experiments'][0]['item_id']+'/workload.json') or
+                            (signed_scope is not None and
+                             name == 'items/'+old['experiments'][0]['item_id']+'/workload.json'))
         require(member.is_relative_to(root) and str(member) == ref['path'] and
                 (Path(name).name not in ('workload.json', 'result.json', 'results.json') or planned_workload) and
                 '_accounts' not in Path(name).parts,
@@ -523,9 +693,14 @@ def validate_repair(row, body, state, workspace):
                         and event.get('phase') != 'account_result',
                         'campaign repair cannot discard account execution evidence')
     if root.exists():
-        require(unexecuted_campaign_files(root, original_batch_ref=original_batch_ref, workspace=workspace) ==
+        require(unexecuted_campaign_files(root, original_batch_ref=original_batch_ref, workspace=workspace,
+                                          signed_service_scope=signed_scope) ==
                 proof['files'], 'original campaign changed after repair evidence was frozen')
     failure = read_json(verify_ref(row['failure_ref'], workspace))
+    if signed_scope is not None:
+        signed = read_json(verify_ref(signed_service_ref, workspace))
+        require(failure.get('failure_log_ref') == signed['failure_log_ref'],
+                'signed service failure summary omits the original error log')
     items = {item['item_id'] for item in old['experiments']}
     failed = failure.get('items', [])
     require(failure.get('planned') == len(items) and failure.get('completed') == 0 and

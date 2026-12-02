@@ -150,6 +150,15 @@ def _audit_passed(audit):
                                             or audit['implementation'].get('status') == 'passed')
 
 
+def _scenario_contract_matches(tables, identity):
+    contract = tables['execution_contract']
+    if len(contract) != 1:
+        return False
+    row = contract.iloc[0]
+    return (row.delay == identity['delay'] and row.cost == identity['cost']
+            and row.initial_cash == identity['initial_cash'])
+
+
 @collection_reuse()
 def replay(execution, output, archive, build):
     _, definition, formed = _prepare(execution, archive)
@@ -170,6 +179,7 @@ def replay(execution, output, archive, build):
                                             withdrawal=False, account_id=aid)
             review = _audited_participation(review, tables, identity, delay)
             require(set(tables) == set(account.account_tables) and _audit_passed(review)
+                    and _scenario_contract_matches(tables, identity)
                     and opening_cash_start(tables, identity), 'trend_round_account_failed')
             store.save_account(aid, tables, identity, review)
             saved[aid] = file_hash(output / 'accounts' / aid / 'manifest.json')
@@ -248,6 +258,7 @@ def verify(execution, output, receipt, archive, build):
         tables, manifest = store.load_account(aid, identity, required=True)
         audit = _audited_participation(account.audit(tables, targets, cost), tables, identity, delay)
         require(audit == manifest['audit'] and _audit_passed(audit)
+                and _scenario_contract_matches(tables, identity)
                 and opening_cash_start(tables, identity), 'trend_round_independent_audit_failed')
         evidence_files = [(relative / 'manifest.json').as_posix()]
         evidence_files.extend((relative / ref['file']).as_posix() for ref in manifest['tables'].values())

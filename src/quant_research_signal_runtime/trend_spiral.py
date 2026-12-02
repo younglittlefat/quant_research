@@ -31,6 +31,65 @@ MECHANISMS = {function.__name__: function for function in (
 )}
 
 
+def _audit_portfolio_basis(tables, events, sessions, initial_cash):
+    """Rebuild decision-time basis and entry dates from verified fills and split sources."""
+    dates = pd.DatetimeIndex(sessions).strftime('%Y-%m-%d').tolist()
+    splits = {}
+    for event in events:
+        if event['kind'] == 'split':
+            splits.setdefault(event['ex_date'], []).append(event)
+    fills = {}
+    for fill in tables['fills'].itertuples():
+        fills.setdefault(fill.trade_date, []).append(fill)
+    decisions = {row.formation_date: row for row in tables['decisions'].itertuples()}
+    shares, costs, entries = {}, {}, {}
+    expected_metadata = {'initial_capital': initial_cash, 'cash_source': 'trade_history_ledger',
+                         'ledger_scope': 'trend_current_default_family_mix'}
+    for index, day in enumerate(dates):
+        if index:
+            for event in splits.get(day, ()):
+                symbol = event['symbol']
+                old = shares.get(symbol, 0)
+                if old:
+                    updated = trend_account.adjusted_shares(old, event)
+                    if updated:
+                        shares[symbol] = updated
+                        costs[symbol] /= float(event['share_ratio'])
+                    else:
+                        shares.pop(symbol)
+                        costs.pop(symbol)
+                        entries.pop(symbol)
+        for fill in fills.get(day, ()):
+            symbol, quantity = fill.ts_code, int(fill.fill_quantity)
+            if quantity > 0:
+                old = shares.get(symbol, 0)
+                updated = old + quantity
+                costs[symbol] = (costs.get(symbol, 0.) * old + quantity * float(fill.execution_price)) / updated
+                shares[symbol] = updated
+                entries.setdefault(symbol, day)
+            elif quantity < 0:
+                updated = shares.get(symbol, 0) + quantity
+                require(updated >= 0, 'basis audit sale exceeds actual holdings', day=day, symbol=symbol)
+                if updated:
+                    shares[symbol] = updated
+                else:
+                    shares.pop(symbol, None)
+                    costs.pop(symbol, None)
+                    entries.pop(symbol, None)
+        if day not in decisions:
+            continue
+        portfolio = json.loads(decisions[day].portfolio_json)
+        holdings = portfolio['holdings']
+        require(set(holdings) == set(shares) and portfolio.get('metadata') == expected_metadata,
+                'saved portfolio holdings or metadata differ from audited account state', day=day)
+        for symbol, holding in holdings.items():
+            require(set(holding) == {'shares', 'cost_basis', 'entry_date', 'value'}
+                    and int(holding['shares']) == shares[symbol]
+                    and abs(float(holding['cost_basis']) - costs[symbol]) <= 1e-10
+                    and holding['entry_date'] == entries[symbol],
+                    'saved portfolio cost basis or entry date differs from audited fills', day=day, symbol=symbol)
+
+
 class TrendRoundAccount(SignalTrend):
     """Reuse the native ETF books and independent audit, with explicit order admission."""
 
@@ -56,7 +115,9 @@ class TrendRoundAccount(SignalTrend):
         self._check(tables, targets)
         result = trend_account.audit(tables, self.quotes, self.events, cost=cost,
                                      initial_cash=self.initial_cash, prepared=self._prepared(),
-                                     opening_rejection=self.opening_rejection)
+                                     opening_rejection=self.opening_rejection,
+                                     strict_corporate_actions=True)
+        _audit_portfolio_basis(tables, self.events, self.sessions, self.initial_cash)
         decide = self._decision(targets)
         for row in tables['decisions'].itertuples():
             formed = decide(row.formation_date, json.loads(row.portfolio_json))
@@ -104,7 +165,8 @@ class TrendRoundAccount(SignalTrend):
 
         tables, audit = trend_account.replay(self.quotes, self.events, dates, decide,
             cost=cost, delay=delay, initial_cash=self.initial_cash,
-            prepared=self._prepared(), opening_rejection=self.opening_rejection)
+            prepared=self._prepared(), opening_rejection=self.opening_rejection,
+            strict_corporate_actions=True)
         self._check(tables, targets)
         return tables, audit
 

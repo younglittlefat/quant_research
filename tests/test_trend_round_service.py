@@ -10,7 +10,7 @@ import pandas as pd
 from quant_research_backtest_service.protocol import ServiceError
 from quant_research_backtest_service.trend_opening_policy import POLICY
 from quant_research_backtest_service import trend_round
-from quant_research_backtest_service.trend_round import _audited_participation, _audit_passed, _identity, _object, _prepare, _regimes, computation_files, matrix, suite_roles
+from quant_research_backtest_service.trend_round import _audited_participation, _audit_passed, _identity, _object, _prepare, _regimes, _scenario_contract_matches, computation_files, matrix, suite_roles
 from quant_research import runner as account_runner
 from quant_research.adapters.storage import content_cache
 from quant_research.core.experiment import canonical_hash
@@ -132,6 +132,15 @@ def test_implementation_audit_is_recomputed_and_failed_result_rejected(monkeypat
     assert called == [(tables, check, 2)]
     assert audit["implementation"]["status"] == "failed"
     assert not _audit_passed(audit)
+
+
+def test_scenario_identity_must_match_actual_native_execution_contract():
+    identity = {'delay': 2, 'cost': 1., 'initial_cash': 100000.}
+    tables = {'execution_contract': pd.DataFrame([identity])}
+    assert _scenario_contract_matches(tables, identity)
+    for field, wrong in (('delay', 1), ('cost', 2.), ('initial_cash', 50000.)):
+        altered = {'execution_contract': tables['execution_contract'].assign(**{field: wrong})}
+        assert not _scenario_contract_matches(altered, identity)
 
 
 def test_stress_fault_requires_cash_audit_but_not_required_instrument_participation(monkeypatch):

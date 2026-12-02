@@ -100,6 +100,172 @@ def planned_only_case(tmp_path):
     return row, body, {'versions': states}, roots, accounts
 
 
+def signed_service_case(tmp_path, monkeypatch):
+    """An approved service plan and a native workload, with no service job or book."""
+    from quant_research.continuity import campaign_delivery
+    from quant_research.continuity.campaign_delivery import unexecuted_campaign_files
+    from quant_research.core.experiment import canonical_hash
+    import quant_research.core.nas_paths as nas_paths
+
+    monkeypatch.setattr(nas_paths, 'resolved_nas_unc', lambda path: Path(path))
+    jobs = []
+    monkeypatch.setattr(campaign_delivery, '_signed_service_old_jobs',
+                        lambda descriptor, trial, definition: list(jobs))
+    source = tmp_path/'economic.py'; source.write_text('VERSION = 1\n', encoding='utf-8')
+    newer = tmp_path/'economic-v2.py'; newer.write_text('VERSION = 2\n', encoding='utf-8')
+    runtime = tmp_path/'runtime.json'; write_json(runtime, {'dates': ['2020-01-02', '2020-01-03']})
+    definition = tmp_path/'definition.json'; write_json(definition, {'candidate': 'TS63-01'})
+    failure_log = tmp_path/'native-freeze.stderr.log'
+    failure_log.write_text('role batch requires its frozen Base dispatcher\n', encoding='utf-8')
+    runtime_ref = {**session.reference(runtime), 'bytes': runtime.stat().st_size}
+    definition_ref = {**session.reference(definition), 'bytes': definition.stat().st_size}
+    config = {'role': 'family_mix', 'runtime_ref': runtime_ref,
+              'definition_ref': definition_ref}
+    plans = []; refs = []; service_plans = []; approvals = []; descriptors = []; versions = []
+    for number in range(2):
+        root = tmp_path/('old' if number == 0 else 'new')/'continuous'/'TS63-01'
+        release = tmp_path/('release-old' if number == 0 else 'release-new')
+        provider = {'function': 'prepare_provider', 'config': config, 'entrypoint': session.reference(
+            source if number == 0 else newer), 'dependencies': []}
+        mandate = {'lane': 'trend_following', 'target': 'deployed',
+                   'execution': {'initial_cash': 100000.}, 'constraints': {'holding_sessions': [20, 20]},
+                   'criteria': {'fixed': True}, 'statistics': {'alpha': .05}, 'qualification': {'fixed': True},
+                   'period_coverage_policy': {'fixed': True}, 'benchmarks': {'deployed': provider}}
+        versions.append({'mandate': mandate, 'sha256': canonical_hash(mandate)})
+        service = {'runner': 'trend_round', 'lane': 'trend_following', 'task_id': 'fixture-task',
+                   'trial_id': 'TS63-continuous', 'definition_sha256': 'a'*64,
+                   'build_sha256': str(number)*64, 'plan_revision': 'revision-'+str(number),
+                   'principals': ['research'],
+                   'execution': {'candidate': 'TS63-batch', 'cohort': 'continuous', 'initial_cash': 100000.,
+                                 'runtime_ref': {key: runtime_ref[key] for key in ('sha256', 'bytes')},
+                                 'definition_ref': {key: definition_ref[key] for key in ('sha256', 'bytes')}},
+                   'accounts': [{'role': 'candidate', 'cohort': 'continuous', 'scenario': 'normal'}]}
+        service_path = release/'plans'/'service.json'; write_json(service_path, service)
+        service_plans.append(session.reference(service_path))
+        admission = {'release': str(release), 'release_evidence': {'build_sha256': service['build_sha256']},
+                     'plans': [{key: service[key] for key in
+                                ('trial_id', 'task_id', 'lane', 'definition_sha256', 'plan_revision')}]}
+        admission_path = tmp_path/('admission-'+str(number)+'.json'); write_json(admission_path, admission)
+        approvals.append(session.reference(admission_path))
+        descriptor = {'schema': 'signed_service_public_descriptor_v1', 'environment': 'engineering',
+                      'store_prefix': 'qr_bt_fixture_', 'archive_root': str(tmp_path/'service-archive'),
+                      'work_root': str(tmp_path/'service-archive'/'runs'),
+                      'build_sha256': service['build_sha256'], 'key_id': 'fixture',
+                      'public_key_hex': 'ab'*32, 'port': 12345}
+        descriptor_path = tmp_path/('descriptor-'+str(number)+'.json'); write_json(descriptor_path, descriptor)
+        descriptors.append(session.reference(descriptor_path))
+        write_json(release/'installation.json', {key: descriptor[key] for key in
+                   ('environment', 'store_prefix', 'archive_root', 'work_root', 'build_sha256', 'port')})
+        plan = {'lane': 'trend_following', 'experiments': [{'item_id': 'TS63-01', 'formula': 'fixed'}],
+                'initial_cash': 100000., 'comparison_protocol': 'descriptive_comparison_v1',
+                'roles': ['candidate', 'family_mix'], 'account_jobs': ['candidate:normal'],
+                'target_directions': {'candidate': 1}, 'statistical_plan': {'block_sessions': 20},
+                'source_identities': {'quotes': 'fixed'}, 'code_files': {'economic': str(number)},
+                'signed_suite': {'trial_id': service['trial_id'], 'candidate_role': 'candidate',
+                                 'definition_sha256': service['definition_sha256'],
+                                 'plan_sha256': canonical_hash(service), 'build_sha256': service['build_sha256']},
+                'delivery_contract': {'version': number, 'mandate_sha256': versions[-1]['sha256'],
+                                      'base_role': 'deployed', 'base_provider': provider,
+                                      'sessions': ['2020-01-02', '2020-01-03'],
+                                      'required_tables': ['daily_equity']}}
+        plan_path = root/'plan.json'; write_json(plan_path, plan)
+        plans.append(plan); refs.append(session.reference(plan_path))
+        if number == 0:
+            candidate = {'identity': {'role': 'candidate', 'code': 'old'}, 'account_id': None}
+            family = {'identity': {'role': 'family_mix', 'code': 'old'}, 'account_id': None}
+            for account in (candidate, family): account['account_id'] = canonical_hash(account['identity'])
+            workload = {'item_id': 'TS63-01', 'plan_id': canonical_hash(plan),
+                        'native_accounts': {'candidate:normal': candidate,
+                                            'control:family_mix:normal': family},
+                        'base_accounts': {'base:candidate:normal': family},
+                        'base_equivalences': {'base:candidate:normal':
+                                              {'native_role': 'control:family_mix:normal'}},
+                        'result_path': str(root/'items'/'TS63-01'/'result.json')}
+            write_json(root/'items'/'TS63-01'/'workload.json', workload)
+    old_root = Path(refs[0]['path']).parent
+    failure = {'planned': 1, 'completed': 0, 'items': [
+        {'item_id': 'TS63-01', 'status': 'not_delivered', 'reason': 'transport rejected before accounts',
+         'result_path': None}], 'failure_log_ref': session.reference(failure_log)}
+    failure_path = old_root/'delivery-summary.json'; write_json(failure_path, failure)
+    signed = {'schema': 'signed_service_preaccount_absence_v1', 'task_id': 'fixture-task',
+              'old_plan_ref': refs[0], 'new_plan_ref': refs[1],
+              'old_service_plan_ref': service_plans[0], 'new_service_plan_ref': service_plans[1],
+              'old_service_admission_ref': approvals[0], 'new_service_admission_ref': approvals[1],
+              'old_service_descriptor_ref': descriptors[0], 'new_service_descriptor_ref': descriptors[1],
+              'failure_log_ref': session.reference(failure_log),
+              'account_root': str(old_root.parent/'_accounts')}
+    signed_path = tmp_path/'signed-service-absence.json'; write_json(signed_path, signed)
+    signed_ref = session.reference(signed_path)
+    body = {'run_id': 'fixture-task', 'lane': 'trend_following', 'comparisons': [], 'campaigns':
+            [{'plan_ref': ref, 'trial_ids': {}} for ref in refs]}
+    state = {'versions': versions}
+    scope = campaign_delivery._signed_service_repair_scope(signed_ref, refs[0], refs[1], body, tmp_path)
+    proof = {'schema': 1, 'root': str(old_root), 'signed_service_ref': signed_ref,
+             'files': unexecuted_campaign_files(old_root, signed_service_scope=scope, workspace=tmp_path)}
+    proof_path = tmp_path/'unexecuted.json'; write_json(proof_path, proof)
+    row = {'old_plan_ref': refs[0], 'new_plan_ref': refs[1],
+           'failure_ref': session.reference(failure_path), 'unexecuted_ref': session.reference(proof_path),
+           'reason': 'Correct source code before first service submission'}
+    return row, body, state, jobs, old_root
+
+
+def test_signed_service_preaccount_repair_preserves_old_workload(tmp_path, monkeypatch):
+    from quant_research.continuity.campaign_delivery import validate_repair
+    from quant_research.core.experiment import canonical_hash
+    row, body, state, jobs, old_root = signed_service_case(tmp_path, monkeypatch)
+    old_id, new_id, refs = validate_repair(row, body, state, tmp_path)
+    assert old_id != new_id
+    assert session.reference(old_root/'items'/'TS63-01'/'workload.json') in refs
+    jobs.append({'plan_sha256': 'new-plan', 'trial_id': 'TS63-continuous'})
+    assert validate_repair(row, body, state, tmp_path)[:2] == (old_id, new_id)
+    signed = read_json(read_json(row['unexecuted_ref']['path'])['signed_service_ref']['path'])
+    jobs.append({'plan_sha256': canonical_hash(read_json(signed['old_service_plan_ref']['path'])),
+                 'trial_id': 'TS63-continuous'})
+    with pytest.raises(EvidenceError, match='old plan has a queued'):
+        validate_repair(row, body, state, tmp_path)
+
+
+def test_signed_service_preaccount_repair_rejects_old_book_or_changed_source(tmp_path, monkeypatch):
+    from quant_research.continuity.campaign_delivery import validate_repair
+    row, body, state, _, old_root = signed_service_case(tmp_path, monkeypatch)
+    workload = read_json(old_root/'items'/'TS63-01'/'workload.json')
+    account_id = workload['native_accounts']['candidate:normal']['account_id']
+    (old_root.parent/'_accounts'/'accounts'/account_id).mkdir(parents=True)
+    with pytest.raises(EvidenceError, match='discard an original account'):
+        validate_repair(row, body, state, tmp_path)
+    (old_root.parent/'_accounts'/'accounts'/account_id).rmdir()
+    changed = read_json(row['new_plan_ref']['path'])
+    changed['source_identities'] = {'quotes': 'different'}
+    write_json(row['new_plan_ref']['path'], changed)
+    row['new_plan_ref'] = session.reference(row['new_plan_ref']['path'])
+    body['campaigns'][1]['plan_ref'] = row['new_plan_ref']
+    with pytest.raises(EvidenceError):
+        validate_repair(row, body, state, tmp_path)
+
+
+def test_signed_service_delivery_calls_finish_without_pool_binding(tmp_path, monkeypatch):
+    from quant_research.adapters.storage import file_hash
+    from quant_research.continuity import provider_binding
+
+    ledger, adapter, root = campaign_case(tmp_path, monkeypatch, periods=40)
+    run(ledger, adapter, root)
+    state = ledger.status()['state']
+    mandate = deepcopy(ledger.mandate(state))
+    mandate['efficiency_policy'] = {'execution_mode': 'signed_service_batch_v1',
+                                    'require_provider_pool': False}
+    ledger.revise({'mandate': mandate, 'reason': 'Fixture service transport after frozen account work',
+                   'authorization_ref': {'path': 'prices.csv',
+                                         'sha256': file_hash(tmp_path/'prices.csv')}})
+    session.prepare_session(ledger, run_id='campaign-round', resume=True)
+    observed = []
+    monkeypatch.setattr(provider_binding, 'finish_delivery',
+                        lambda body, mandate, workspace, spec, **kwargs:
+                        observed.append((spec['comparison_id'], kwargs['correct'], kwargs['evidence_refs'])))
+    review_all(ledger)
+    assert len(observed) == 1
+    assert observed[0][0].startswith('campaign:') and observed[0][1] is None and observed[0][2]
+
+
 def test_planned_zero_account_repair_retains_exact_physical_identities(tmp_path):
     from quant_research.continuity.campaign_delivery import validate_repair
     row, body, state, roots, _ = planned_only_case(tmp_path)

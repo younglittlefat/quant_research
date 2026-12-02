@@ -213,6 +213,9 @@ def prepare_freeze(ledger, archive, release, runtime_path, definition_path, fold
     plans = _service_plans(release, task['run_id'], sha256(runtime_raw).hexdigest(),
                            sha256(definition_raw).hexdigest(), definition['candidate_id'])
     mandate = state['versions'][state['active_version']]['mandate']
+    # Reject an incompatible transport before preparing every cohort's signals.
+    from quant_research.continuity.provider_binding import require_binding
+    require_binding(task, mandate, ledger.workspace, dispatch=True)
     result = []
     for cohort in COHORT_ORDER:
         service_plan = plans[cohort]

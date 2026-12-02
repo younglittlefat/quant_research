@@ -877,20 +877,24 @@ def register_campaign_comparison(ledger, *, plan_ref, workload_ref, account_root
     return spec
 
 
-def link_campaign_repair(ledger, *, old_plan_ref, new_plan_ref, failure_ref, reason, original_batch_ref=None):
+def link_campaign_repair(ledger, *, old_plan_ref, new_plan_ref, failure_ref, reason,
+                         original_batch_ref=None, signed_service_ref=None):
     """Link a failed, wholly unexecuted campaign to its unchanged replacement."""
     from .campaign_delivery import unexecuted_campaign_files, validate_repair
     from ..adapters.storage import RunStore
     state = ledger.status()['state']; body, path, revision = load_session(ledger, state=state)
-    require(body['status'] == 'active' and body['scope'] in ('research','historical_supplement') and reason,
+    require(body['status'] == 'active' and body['scope'] in ('research','historical_supplement') and reason
+            and not (original_batch_ref and signed_service_ref),
             'campaign repair needs an active research task and explanation')
     links = body.get('campaign_repairs', [])
     old = next((r for r in links if r['old_plan_ref'] == old_plan_ref), None)
     if old:
         require(old['new_plan_ref'] == new_plan_ref and old['failure_ref'] == failure_ref and old['reason'] == reason,
                 'campaign repair already has a different successor or evidence')
-        require(read_json(verify_ref(old['unexecuted_ref'], ledger.workspace)).get('original_batch_ref') ==
-                original_batch_ref, 'campaign repair changed its original batch')
+        old_proof = read_json(verify_ref(old['unexecuted_ref'], ledger.workspace))
+        require(old_proof.get('original_batch_ref') == original_batch_ref and
+                old_proof.get('signed_service_ref') == signed_service_ref,
+                'campaign repair changed its original execution route')
         validate_repair(old, body, state, ledger.workspace)
         return old
     edges = {r['old_plan_ref']['sha256']: r['new_plan_ref']['sha256'] for r in links}
@@ -900,11 +904,19 @@ def link_campaign_repair(ledger, *, old_plan_ref, new_plan_ref, failure_ref, rea
         seen.add(cursor)
         if cursor not in edges: break
         cursor = edges[cursor]
-    root = Path(old_plan_ref['path']).resolve().parent.parent
+    signed_scope = None
+    if signed_service_ref is not None:
+        from .campaign_delivery import _signed_service_repair_scope
+        signed_scope = _signed_service_repair_scope(signed_service_ref, old_plan_ref, new_plan_ref,
+                                                    body, ledger.workspace)
+    root = signed_scope['root'] if signed_scope is not None else Path(old_plan_ref['path']).resolve().parent.parent
     proof = {'schema': 1, 'root': str(root), 'files': unexecuted_campaign_files(
-        root, original_batch_ref=original_batch_ref, workspace=ledger.workspace)}
+        root, original_batch_ref=original_batch_ref, workspace=ledger.workspace,
+        signed_service_scope=signed_scope)}
     if original_batch_ref is not None:
         proof['original_batch_ref'] = original_batch_ref
+    if signed_service_ref is not None:
+        proof['signed_service_ref'] = signed_service_ref
     proof_path = path.parent/'campaign-repairs'/(canonical_hash(proof)+'.json')
     RunStore(proof_path.parent).freeze(proof_path.name, proof)
     row = {'old_plan_ref': old_plan_ref, 'new_plan_ref': new_plan_ref, 'failure_ref': failure_ref,
@@ -1232,7 +1244,9 @@ def record_deliveries(ledger, *, deliveries):
                 timer.event('research_delivery', **{**row, **timing_identity})
                 if exposure:
                     timer.event('evidence_available', evidence_kind='returns', evidence_refs=exposure)
-        if body.get('provider_execution_ref'):
+        if (body.get('provider_execution_ref') or
+                ledger.mandate(state).get('efficiency_policy', {}).get('execution_mode') ==
+                'signed_service_batch_v1'):
             from .provider_binding import finish_delivery
             terminal = {}
             for row, identity, exposure in pending:
