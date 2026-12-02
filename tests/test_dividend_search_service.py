@@ -82,15 +82,19 @@ def test_account_ledger_reads_preserve_order_errors_and_decode_on_the_caller(tmp
     ("round-u", "DividendCashCoverageFormations"),
     ("round-v", "DividendDefensiveDiversificationFormations"),
     ("round-w", "DividendTrailingRiskFormations"),
+    ("round-x", "DividendFrontierFormations"),
 ])
 def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(batch, observer_name, monkeypatch):
-    revised_leader_source = batch.endswith("-r3") or batch in (
+    frontier = batch in ("round-x",)
+    revised_leader_source = frontier or batch.endswith("-r3") or batch in (
         "round-q", "round-r", "round-t", "round-u", "round-v", "round-w",
     )
     challenger = revised_leader_source or batch in (
         "round-f", "round-g", "round-h", "round-i", "round-j", "round-k", "round-l", "round-m", "round-n", "round-o",
     )
     report = "dividend-active-challenger-20261201" if challenger else "dividend-advantage-search-20261201"
+    if frontier:
+        report = "dividend-frontier-20261202"
     docs = Path(__file__).resolve().parents[1] / "reports" / report / batch
     data = {}
 
