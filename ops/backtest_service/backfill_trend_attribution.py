@@ -349,6 +349,13 @@ def _preserve_failure(folder, streams, stage, exc, args):
 
 
 def run(args, store):
+    # CentralStore keeps each resolve's commit/rollback and byte verification,
+    # while reusing one catalog connection across the sequential backfill.
+    with store.batch_connections():
+        return _run_in_batch(args, store)
+
+
+def _run_in_batch(args, store):
     started_wall, started_cpu = time.perf_counter(), time.process_time()
     stage = 'frozen_inputs'
     inventory = load_inventory(args.inventory, args.inventory_sha256, store)
@@ -399,14 +406,16 @@ def run(args, store):
                        'inventory_ref': {'path': str(args.inventory), 'sha256': args.inventory_sha256},
                        'registry_ref': {'path': str(args.registry), 'sha256': args.registry_sha256},
                        **output_refs, 'counts': counts, 'input_counts': inventory['counts'],
-                       'cache': dict(reader.counters), 'timing': timing,
+                       'cache': dict(reader.counters), 'central_io': dict(store.measurements),
+                       'timing': timing,
                        'signature_verification': 'original_signature_reference_only',
                        'account_replay': False, 'central_result_rewritten': False}
             from quant_research.adapters.storage import write_json
             write_json(folder / 'summary.json', summary)
         return {'counts': counts, 'output': str(folder) if args.apply else None,
                 'complete': args.limit is None and args.start == 0,
-                'cache': dict(reader.counters), 'timing': timing}
+                'cache': dict(reader.counters), 'central_io': dict(store.measurements),
+                'timing': timing}
     except Exception as exc:
         if args.apply:
             _preserve_failure(folder, (account_stream, comparison_stream), stage, exc, args)

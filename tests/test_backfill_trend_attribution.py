@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from ops.backtest_service import backfill_trend_attribution as backfill
+from quant_research.adapters.central import CentralStore
 from quant_research.core.experiment import canonical_hash
 
 
@@ -168,3 +169,70 @@ def test_failed_streams_and_error_log_are_preserved(tmp_path):
     assert failure['stage'] == 'derive'
     assert failure['error'] == 'original table differs'
     assert set(failure['evidence_paths']) == {str(path) for path in failed}
+
+
+def test_run_reuses_one_injected_catalog_connection_and_still_hashes_each_resolve(tmp_path, monkeypatch):
+    records, opened = {}, []
+
+    class Cursor:
+        def __init__(self):
+            self.digest = None
+        def __enter__(self):
+            return self
+        def __exit__(self, *_args):
+            pass
+        def execute(self, sql, values):
+            assert sql.startswith('SELECT byte_size,uri FROM qr_object WHERE sha256=')
+            self.digest = values[0]
+        def fetchone(self):
+            return records.get(self.digest)
+
+    class Connection:
+        def __init__(self):
+            self.commits = self.rollbacks = self.closes = 0
+        def cursor(self):
+            return Cursor()
+        def commit(self):
+            self.commits += 1
+        def rollback(self):
+            self.rollbacks += 1
+        def close(self):
+            self.closes += 1
+
+    def connect():
+        connection = Connection()
+        opened.append(connection)
+        return connection
+
+    store = CentralStore(connect=connect, archive_root=tmp_path / 'archive')
+    inventory = _put(tmp_path, b'{"counts":{}}', 'inventory.json')
+    registry = _put(tmp_path, b'{}', 'registry.json')
+    for ref in (inventory, registry):
+        target = store.object_path(ref['sha256'])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(Path(ref['path']).read_bytes())
+        records[ref['sha256']] = (ref['bytes'], str(target))
+
+    monkeypatch.setattr(backfill, 'load_inventory',
+                        lambda path, digest, backend: backfill.frozen_json(path, digest, backend))
+    monkeypatch.setattr(backfill, 'load_registry',
+                        lambda path, digest, backend: (backfill.frozen_json(path, digest, backend), None))
+
+    def derive(_inventory, reader, **_kwargs):
+        reader.store.resolve(inventory['sha256'])
+        reader.store.resolve(registry['sha256'])
+        return {'comparisons': 0}
+
+    monkeypatch.setattr(backfill, 'derive', derive)
+    args = SimpleNamespace(inventory=Path(inventory['path']), inventory_sha256=inventory['sha256'],
+                           registry=Path(registry['path']), registry_sha256=registry['sha256'],
+                           output=tmp_path / 'output', apply=False, start=0, limit=1)
+    result = backfill.run(args, store)
+    assert len(opened) == 1
+    assert (opened[0].commits, opened[0].rollbacks, opened[0].closes) == (4, 0, 1)
+    assert result['central_io']['connections'] == 1
+    assert result['central_io']['catalog_queries'] == 4
+
+    store.object_path(inventory['sha256']).write_bytes(b'changed same length')
+    with store.batch_connections(), pytest.raises(Exception, match='registered archive object missing or changed'):
+        store.resolve(inventory['sha256'])
