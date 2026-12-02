@@ -360,6 +360,14 @@ def test_listed_cash_from_approved_targets_through_signed_tables(tmp_path, count
     finished = worker.step()
     assert finished['state'] == 'succeeded'
     manifest = validate(worker, finished['attestation'])
+    reference = manifest["evaluation"]["stress_reference"]["roles"]["candidate"]
+    assert reference["execution"]["status"] == reference["concentration"]["status"] == "available"
+    samples = {s["case"]: s for s in reference["execution"]["samples"]}
+    assert set(samples) == {"miss_buys", "miss_rebalances", "omit_instrument"}
+    for case in samples.values():
+        assert case["metrics"]["total_return"] == case["metrics"]["max_drawdown"] == 0
+        assert case["baseline_fills_with_suppressed_intent"] == 1
+    assert reference["concentration"]["years"]["2026"]["net_pnl"] == pytest.approx(-5.05 if cn else 0.)
     assert manifest['evaluation']['accounts'][0]['fills'] == 1
     assert manifest['evaluation']['accounts'][0]['ending_nav'] == ('9994.95' if cn else '10000.00')
     qualification = manifest['evaluation']['qualification']

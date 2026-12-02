@@ -612,7 +612,7 @@ def replay_cash(
     settlement_sessions: Sequence[date], instruments: Sequence[Instrument],
     quotes: Mapping[tuple[date, str], OpenQuote], orders: Sequence[CashOrder] = (),
     slippage: Slippage, dividends: Sequence[CashDividend] = (), splits: Sequence[StockSplit] = (),
-    max_stale_sessions: int = 0, account_id: str = "cash", targets: Sequence[CashTarget] = (),
+    max_stale_sessions: int = 0, account_id: str = "cash", targets: Sequence[CashTarget] = (), execution_fault=None,
 ) -> CashReplay:
     """Replay one independent, empty-start account under a frozen next-open contract.
 
@@ -695,7 +695,10 @@ def replay_cash(
                     raise ValueError(f"{day} {code}: required quote or suspension status missing")
                 _quote(profile, quotes[(day, code)], day, code)
             for order in sorted(by_day[day], key=lambda x: (x.side != "sell", x.order_id)):
-                filled, reason = account.execute(day, order, sellable, remaining)
+                if execution_fault is not None and execution_fault(day, order.instrument_id, order.side == "buy"):
+                    filled, reason = 0, "stress_order_omitted"
+                else:
+                    filled, reason = account.execute(day, order, sellable, remaining)
                 account.orders.append({
                     **vars(order), "filled_quantity": filled, "unfilled_quantity": order.quantity - filled,
                     "status": "filled" if filled == order.quantity else ("partial_expired" if filled else "expired"),

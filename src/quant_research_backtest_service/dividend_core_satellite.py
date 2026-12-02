@@ -19,6 +19,7 @@ from quant_research.markets.trading_units import BOARD
 from quant_research_signals.dividend_core_satellite import ALTERNATE, CODES, CORE, RULES
 
 from .child import call
+from .stress_reference import observe_book
 from .parquet_ledger import read_ledgers, write_ledger
 from .protocol import account_matrix, canonical_bytes, digest, exact_fields, parse_json, require
 from .qualification import SCHEMA as QUALIFICATION_SCHEMA
@@ -355,6 +356,12 @@ def verify(execution, output, receipt, archive, build, trial):
         _verify_distributions(book, market, sessions)
         summary = _account_summary(book, audit, sessions, included, mechanisms[row["role"]], row["role"])
         write_json(path / "audit.json", {**audit, "summary": summary}, compact=True)
+        def stress_replay(fault):
+            stressed = cash_account.replay(market, CoreSatelliteTargets(targets[row["role"]]),
+                                           execution_fault=fault, **options)
+            audit_cash_account(stressed, initial_cash=options["initial_cash"], execution_units=BOARD)
+            return stressed["daily_equity"]
+        observe_book(row, book, stress_replay)
         evaluations.append({**summary, **row, "initial_cash_cny": options["initial_cash"]})
         evidence = ["formation.json", f"{path.name}/audit.json",
                     *(f"{path.name}/{table}.parquet" for table in TABLES)]

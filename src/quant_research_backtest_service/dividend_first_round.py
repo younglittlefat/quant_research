@@ -19,6 +19,7 @@ from quant_research.markets.trading_units import BOARD
 from quant_research_signal_runtime.dividend_features import build, normalize_events
 from quant_research_signal_runtime.dividend_research import role_market, summarize
 from quant_research_signal_runtime.dividend_sources import persist
+from .stress_reference import observe_book
 from .parquet_ledger import read_ledgers, write_ledger
 from .protocol import parse_json, require
 
@@ -273,6 +274,22 @@ def verify_accounts(adapter, roles, execution, output, receipt, *, accept_gap, e
             tick = perf_counter()
             summary = evaluate(row, tables, target, adapter.market.calendar)
             audit_seconds += perf_counter() - tick
+            if summary.get("status") != "unavailable":
+                def stress_replay(fault):
+                    run = adapter.prepare_accounts(row["role"], target)
+                    cost, delay, capital = SCENARIOS[row["scenario"]]
+                    start, end = bounds(row["cohort"])
+                    book = run(start=start, end=end, initial_cash=capital, multiple=cost,
+                               delay=delay, execution_fault=fault)
+                    audit_cash_account(book, initial_cash=capital, execution_units=BOARD)
+                    return book["daily_equity"]
+                def sector_inputs():
+                    if "stress_industry" not in adapter.packet:
+                        adapter.packet["stress_industry"] = pd.read_parquet(adapter.stress_industry_path,
+                            columns=["ts_code", "in_date", "out_date", "l1_name"])
+                    return adapter.packet["stress_industry"], adapter.market.stocks
+                observe_book(row, tables, stress_replay, owner=owner,
+                             sector_inputs=sector_inputs if hasattr(adapter, "stress_industry_path") else None)
             evidence = [path / (name + ".parquet") for name in TABLES]
         write_json(path / "audit.json", summary, compact=True)
         computation = {**row, "role": owners[row["role"]]}
@@ -294,6 +311,7 @@ def verify_accounts(adapter, roles, execution, output, receipt, *, accept_gap, e
 def verify(archive, execution, output, receipt):
     with inputs(archive, execution) as root:
         adapter = DividendIncomeResearch(LANE, Context(root))
+        adapter.stress_industry_path = root / "input/industry.parquet"
         return verify_accounts(adapter, ROLES, execution, output, receipt, accept_gap=liquidation_gap,
                                evaluate=verified_summary, scope="first_round_historical_replay",
                                audit_version="dividend_mixed_history_v1")

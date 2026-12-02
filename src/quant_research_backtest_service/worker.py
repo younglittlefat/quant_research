@@ -245,8 +245,12 @@ class Worker:
             if saved_audit is None:
                 job = tx.update(job, 'verifying', failure=None, stage_seconds=replay_seconds)
                 cpu_started = time.process_time()
-                audit = verify(plan['execution'], output, saved_replay['receipt'])
+                from .stress_reference import collect_reference
+                with collect_reference(plan['accounts']) as stress:
+                    audit = verify(plan['execution'], output, saved_replay['receipt'])
                 _checked_audit(plan, audit)
+                if stress is not None:
+                    audit["evaluation"]["stress_reference"] = stress.report(output, audit)
                 saved_audit = {'report': audit, 'attested_at': now(), 'replay_sha256': canonical_hash(saved_replay),
                                'files': _evidence_files(output)}
                 verification_seconds = time.perf_counter() - started

@@ -195,6 +195,8 @@ def verify_cash_group(execution, output, receipt, archive, build, *, native=Fals
         accounts.append({**role, 'computation_id': computation_id, 'evidence': refs})
         summaries.append({**role, 'currency': result.currency, 'initial_cash': str(args['initial_cash']),
                           'ending_nav': str(result.daily[-1]['nav']), 'sessions': len(result.daily), 'fills': len(result.fills)})
+        from .stress_reference import observe_listed
+        observe_listed(role, result, args['initial_cash'], lambda fault: replay_cash(profile, **args, execution_fault=fault))
         source = {**role, 'profile_id': profile.profile_id, 'tax_status': profile.tax_status,
                   'market_input_sha256': item['input_ref']['sha256'], 'signal_input_sha256': data['signal_ref']['sha256']}
         if native:

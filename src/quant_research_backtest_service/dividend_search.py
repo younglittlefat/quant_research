@@ -250,6 +250,7 @@ def prepared_adapter(archive, execution, roles):
             require(all(set(group.formation_date) == days for _, group in targets.groupby("role")),
                     "dividend_search_formation_calendar_differs")
         adapter.packet.update(targets=targets, yields=yields)
+        adapter.stress_industry_path = root / "input/industry.parquet"
         yield adapter
 
 

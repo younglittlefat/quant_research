@@ -167,7 +167,8 @@ class _Books(dict):
 
 def replay(market, policy, *, initial_cash=50000., start="20190102", end="20251231",
            cost_multiple=1., withdrawal=False, delay=1, execution_units=LEGACY,
-           liquidity_mode="adv20_1pct", share_exchange=None, dividend_income=False, dividend_schedule=None):
+           liquidity_mode="adv20_1pct", share_exchange=None, dividend_income=False, dividend_schedule=None,
+           execution_fault=None):
     """Replay day-net targets and record every requested order.
 
     The mixed dividend account uses record-close tax lots and distinct ex,
@@ -411,6 +412,9 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
                     policy_check = history.check_intent(intent, policy_day, execution_policy, "common_fire_account")
                     if policy_check["deferred_orders"]:
                         reason = policy_check["deferred_orders"][0]["defer_reason"]
+            if (execution_fault is not None and not reason and delta and not request.get("forced")
+                    and execution_fault(day, code, delta > 0)):
+                reason = "stress_order_omitted"
             target_id = f"{day:%Y%m%d}:{code}"
             target_rows.append({"target_id": target_id, "formation": formation, "trade_date": day, "ts_code": code, "target_weight": request.get("target_weight", np.nan), "requested_quantity": delta, "reason": request["reason"]})
             filled, fee, tax = 0, 0., 0.

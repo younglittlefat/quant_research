@@ -62,6 +62,7 @@ def main():
     print(json.dumps({"run_id": args.run_id, "trial_id": args.trial_id, "scope": manifest["environment"],
                       "build_sha256": manifest["build_sha256"], "artifact": manifest["artifact_ref"],
                       "verified_accounts": len(manifest["accounts"]), "qualification": qualification,
+                      "stress_reference": manifest["evaluation"].get("stress_reference", {"status": "not_recorded"}),
                       "qualification_source": "signed_manifest" if qualification is not None else "absent_from_older_manifest"}))
 
 

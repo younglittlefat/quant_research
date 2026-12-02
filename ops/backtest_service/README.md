@@ -19,6 +19,8 @@
 
 引用结果时同时记录 `verify` 给出的 `scope`、`run_id`、`artifact.sha256` 和 `qualification`。历史结果的 `original_accounts_checked` 是已核对的不同账户数。`limitations` 中每一项给出有冻结证据的账户数和证据摘要，`unknown` 表示尚无相符的证据。早期签名缺此字段时，客户端显示 `qualification_source=absent_from_older_manifest`。本机工程结果不得登记为生产采用。
 
+新构建的 `result` 和 `verify` 默认返回签名结果中的 `stress_reference`。agent 按 `roles[角色]` 读取。用 `verified_scenarios` 查看同周期的费用、延迟等实跑对照，用 `execution_cohort` 和 `execution.samples` 查看漏买、错过调仓、剔除标的的原生重放。每个样本列出被选日期或证券、受影响意图数和收益风险变化。`concentration.years` 给出各年盈利最集中的交易标的，`sector_concentration` 在行业来源可用时给出行业组。回撤以负数表示，回撤差为正表示变浅。结果供研究解释，缺项读 `reason`。旧签名在 `verify` 中显示 `not_recorded`。[默认口径、兼容性与验收](../../docs/research-framework/backtest-stress-reference.md)
+
 新会话可直接复核已签发的两银行试验。下列命令只读回既有结果。它覆盖 64 个交易日、20 笔成交、39,396.40 元股息及 150.14 元 FIFO 股息补税。[独立核账记录](../../reports/independent-service-20261128/README.md)
 
 ```powershell

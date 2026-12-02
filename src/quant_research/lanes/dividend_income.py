@@ -157,14 +157,14 @@ class DividendIncomeResearch:
         policy_type = DividendIncomeResearch.account_policy(role)
         policies = {}
 
-        def account(*, start, end, initial_cash, multiple, delay):
+        def account(*, start, end, initial_cash, multiple, delay, execution_fault=None):
             cost_key = multiple if policy_type is TaxAwarePolicy else None
             if cost_key not in policies:
                 policies[cost_key] = (policy_type(targets, self.packet["yields"], multiple)
                                       if policy_type is TaxAwarePolicy else policy_type(targets))
             return cash_account.replay(market, policies[cost_key], initial_cash=initial_cash, start=start, end=end,
                                        cost_multiple=multiple, delay=delay, dividend_income=True,
-                                       dividend_schedule=schedule, execution_units=BOARD)
+                                       dividend_schedule=schedule, execution_units=BOARD, execution_fault=execution_fault)
         return account
 
     def account(self, role, targets, *, start, end, initial_cash, multiple, delay):
