@@ -18,12 +18,21 @@ from quant_research_signals import trend_recovery_allocation as recovery_allocat
 from quant_research_signals import trend_horizon_allocation as horizon_allocation
 from quant_research_signals import trend_phase_allocation as phase_allocation
 from quant_research_signals import trend_forecast_allocation as forecast_allocation
+from quant_research_signals import trend_market_clock as market_clock
+from quant_research_signals import trend_traded_price as traded_price
+from quant_research_signals import trend_loss_state_allocation as loss_state_allocation
 from quant_research_signals.model import AdmittedInput, SignalSpec
 
 
+CALENDAR_CHECKED_RULES = (
+    *phase_allocation.R69_FUNCTIONS, *forecast_allocation.R70_FUNCTIONS,
+    *market_clock.MARKET_CLOCK_RULES, *traded_price.TRADED_PRICE_RULES,
+    loss_state_allocation.trend_parent_loss_weighted_variance,
+    loss_state_allocation.trend_parent_gain_weighted_variance,
+)
+
 MECHANISMS = {function.__name__: function for function in (
-    *phase_allocation.R69_FUNCTIONS,
-    *forecast_allocation.R70_FUNCTIONS,
+    *CALENDAR_CHECKED_RULES,
     horizon_allocation.trend_horizon_sleeves,
     horizon_allocation.trend_horizon_long_only,
     horizon_allocation.trend_loss_share_trim,
@@ -272,8 +281,7 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
     range_roles = {role for role, declaration in roles.items()
                    if declaration['mechanism'] in range_mechanisms}
     new_roles = {role for role, declaration in roles.items()
-                 if MECHANISMS.get(declaration['mechanism']) in
-                 (*phase_allocation.R69_FUNCTIONS, *forecast_allocation.R70_FUNCTIONS)}
+                 if MECHANISMS.get(declaration['mechanism']) in CALENDAR_CHECKED_RULES}
     if range_roles or new_roles:
         require(prices.index[prices.index >= pd.Timestamp(runtime['dates'][0])].equals(all_dates),
                 'trend round quote dates differ from source calendar')
