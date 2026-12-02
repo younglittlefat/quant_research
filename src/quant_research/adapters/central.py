@@ -241,19 +241,29 @@ class CentralStore:
 
     def latest_completed_session(self, lane):
         """Discover the latest closed research task without changing its head."""
+        prefix = lane.replace('!', '!!').replace('%', '!%').replace('_', '!_') + '/%'
         with self.connection() as con, con.cursor() as cursor:
-            cursor.execute(f'SELECT r.revision,r.body FROM {self.prefix}head h '
+            # Current session keys are lane/run_id. Unscoped legacy keys still
+            # need the JSON lane check. Keep large bodies out of the sort.
+            cursor.execute(f'SELECT h.record_key,r.revision FROM {self.prefix}head h '
                 f'JOIN {self.prefix}record r ON r.kind=h.kind AND r.record_key=h.record_key '
                 "AND r.revision=h.revision WHERE h.kind='research_session' "
+                "AND (h.record_key LIKE %s ESCAPE '!' OR h.record_key NOT LIKE %s) "
                 "AND JSON_UNQUOTE(JSON_EXTRACT(r.body,'$.lane'))=%s "
                 "AND JSON_UNQUOTE(JSON_EXTRACT(r.body,'$.scope'))='research' "
                 "AND JSON_UNQUOTE(JSON_EXTRACT(r.body,'$.status'))='completed' "
                 "ORDER BY JSON_UNQUOTE(JSON_EXTRACT(r.body,'$.started_at')) DESC,h.record_key DESC LIMIT 1",
-                (lane,))
+                (prefix, '%/%', lane))
             row = cursor.fetchone()
-        if row is None:
-            return None
-        revision, raw = row
+            if row is None:
+                return None
+            key, revision = row
+            cursor.execute(f'SELECT body FROM {self.prefix}record '
+                           "WHERE kind='research_session' AND record_key=%s AND revision=%s",
+                           (key, revision))
+            selected = cursor.fetchone()
+        check(selected is not None, 'central record version missing')
+        raw, = selected
         body = json.loads(raw)
         check(canonical_hash(body) == revision, 'central record hash mismatch')
         check(body.get('lane') == lane and body.get('scope') == 'research'

@@ -142,14 +142,15 @@ def test_archive_final_readback_detects_corruption_after_registration(store, tmp
         store.archive_evidence([ref], tmp_path, progress=corrupt)
 
 
-def add_session(store, body, *, head=True, digest=None):
+def add_session(store, body, *, head=True, digest=None, key=None):
     digest = digest or canonical_hash(body)
+    key = key or body['run_id']
     with store.connection() as con, con.cursor() as cursor:
         cursor.execute('INSERT INTO qr_record VALUES (%s,%s,%s,%s)',
-                       ('research_session', body['run_id'], digest, encoded(body)))
+                       ('research_session', key, digest, encoded(body)))
         if head:
             cursor.execute('INSERT OR REPLACE INTO qr_head VALUES (%s,%s,%s)',
-                           ('research_session', body['run_id'], digest))
+                           ('research_session', key, digest))
     return digest
 
 
@@ -158,7 +159,7 @@ def test_latest_completed_session_uses_heads_lane_and_research_scope(store):
     base = {'lane':'lane','run_id':'old','scope':'research','status':'completed','started_at':'2026-01-01T00:00:00+00:00'}
     add_session(store, base)
     newest = {**base,'run_id':'newest','started_at':'2026-02-01T00:00:00+00:00'}
-    expected = add_session(store, newest)
+    expected = add_session(store, newest, key='lane/newest')
     for run, changes in [('active',{'status':'active'}), ('other',{'lane':'other'}),
                          ('fixture',{'scope':'engineering_fixture'})]:
         add_session(store, {**base,'run_id':run,'started_at':'2026-03-01T00:00:00+00:00',**changes})
