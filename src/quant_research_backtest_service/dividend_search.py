@@ -41,6 +41,7 @@ DEFENSIVE_DIVERSIFICATION = "120052a8fae72cf0d304af329728f41a48a083b3160422f5587
 TRAILING_RISK = "5b737061b5809edb375e251a85ba75bd2d5eafd68bc56b425a54f323870d6656"
 INCOME_FRONTIER = "3699d3efaed0ec70e5a5b3b0587ced077a552bd4789a4793f6e17c208a2eafdc"
 RISK_FRONTIER = "ec3998c182888e6b09df9ba95f99a90daa9ea750f0e2f1421411230cc94da6a0"
+BREADTH_FRONTIER = "2a71f3890c72998ec75cdec3cd0ac3bf2246e5c644d12871c877b7260000bf4d"
 ORIGINAL_MARKET = (mixed.INPUT, mixed.PACKET)
 REVISED_MARKET = (
     "8ebe40421b30e4a594fc3f5413ec6c7a2be682b6aad5f62503f6c0304e11a64b",
@@ -55,6 +56,7 @@ CORRECTED_LEADER_MARKET = (
     "8fd04f8e3b3f97fe333594cb4d22e87216da4a7efd9011c2895725a76f30a32c",
 )
 CANDIDATES = {
+    BREADTH_FRONTIER: ("DSZ01", "DSZ02", "DSZ03", "DSZ04", "DSZ05"),
     RISK_FRONTIER: ("DSY01", "DSY02", "DSY03", "DSY04", "DSY05"),
     INCOME_FRONTIER: ("DSX01", "DSX02", "DSX03", "DSX04", "DSX05"),
     NARROW_POOL: ("DSS01", "DSS02", "DSS03", "DSS04", "DSS05"),
@@ -80,6 +82,7 @@ CANDIDATES = {
     TRAILING_RISK: ("DSW01", "DSW02", "DSW03", "DSW04", "DSW05"),
 }
 APPROVED = {
+    BREADTH_FRONTIER: ("dividend-frontier-20261202-z", BREADTH_FRONTIER, CORRECTED_LEADER_MARKET),
     RISK_FRONTIER: ("dividend-frontier-20261202-y", RISK_FRONTIER, CORRECTED_LEADER_MARKET),
     INCOME_FRONTIER: ("dividend-frontier-20261202-x", INCOME_FRONTIER, CORRECTED_LEADER_MARKET),
     NARROW_POOL: ("dividend-advantage-search-20261201-a", NARROW_POOL, ORIGINAL_MARKET),
@@ -248,6 +251,10 @@ def prepared_adapter(archive, execution, roles):
         from quant_research_signal_runtime.dividend_frontier_y_features import DividendFrontierYFormations
 
         observers[RISK_FRONTIER] = DividendFrontierYFormations
+    if family == BREADTH_FRONTIER:
+        from quant_research_signal_runtime.dividend_frontier_z_features import DividendFrontierZFormations
+
+        observers[BREADTH_FRONTIER] = DividendFrontierZFormations
     observer = observers[family]
     sources = {k: execution[k] for k in ("input_zip_sha256", "packet_sha256")}
     with mixed.inputs(archive, sources, approved=market) as root:

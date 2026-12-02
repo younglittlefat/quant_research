@@ -82,11 +82,12 @@ def test_account_ledger_reads_preserve_order_errors_and_decode_on_the_caller(tmp
     ("round-u", "DividendCashCoverageFormations"),
     ("round-v", "DividendDefensiveDiversificationFormations"),
     ("round-w", "DividendTrailingRiskFormations"),
+    ("round-z", "DividendFrontierZFormations"),
     ("round-y", "DividendFrontierYFormations"),
     ("round-x", "DividendFrontierFormations"),
 ])
 def test_batch_definition_and_card_are_checked_and_no_result_can_be_injected(batch, observer_name, monkeypatch):
-    frontier = batch in ("round-x", "round-y",)
+    frontier = batch in ("round-x", "round-z", "round-y",)
     revised_leader_source = frontier or batch.endswith("-r3") or batch in (
         "round-q", "round-r", "round-t", "round-u", "round-v", "round-w",
     )
