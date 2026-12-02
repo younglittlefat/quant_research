@@ -123,11 +123,11 @@ def computation_files():
     from quant_research_signals import (model, trend, trend_components, trend_deployed,
                                         trend_orders, trend_spiral, trend_price_direction,
                                         trend_recovery_allocation, trend_horizon_allocation,
-                                        trend_phase_allocation)
+                                        trend_phase_allocation, trend_forecast_allocation)
 
     modules = (model, trend, trend_components, trend_deployed, trend_orders, trend_spiral,
                trend_price_direction, trend_recovery_allocation, trend_horizon_allocation,
-               trend_phase_allocation,
+               trend_phase_allocation, trend_forecast_allocation,
                adapter, deployed_bridge, trend_provider, runtime)
     files = {module.__name__: file_hash(Path(module.__file__)) for module in modules}
     files.update({'markets/trend_account.py': file_hash(Path(trend_account.__file__)),
