@@ -33,7 +33,7 @@ from quant_research.core.experiment import Experiment, canonical_hash, validate_
 from quant_research.core.evaluation import (benchmark_trial_v1, block_evidence, holm, metrics,
                                             paired_metrics, session_returns)
 from quant_research_signal_runtime import trend_qualification
-from quant_research_backtest_service.protocol import (canonical_bytes, member_name, parse_json, plan_filename, require,
+from quant_research_backtest_service.protocol import (canonical_bytes, exact_fields, member_name, parse_json, plan_filename, require,
                                                         verify_attestation)
 from quant_research_backtest_service.trend_opening_policy import POLICY
 from quant_research_backtest_service.trend_round import (COHORTS, COMMON_ROLES, SCENARIOS, _identity, _prepare,
@@ -571,6 +571,73 @@ def _frozen_review_rows(ledger, folder):
     return rows, mandate, transport, approved
 
 
+def _publish_frozen_rows(ledger, archive, release, runtime_path, definition_path, folder, settings):
+    """Use collected, centrally registered accounts without re-forming signals."""
+    task, _, _ = load_session(ledger, materialize_accounts=False)
+    require(task['status'] == 'active' and task['scope'] == 'research' and task['lane'] == LANE,
+            'trend_publish_needs_active_research_task')
+    rows, mandate, transport, approved = _frozen_review_rows(ledger, folder)
+    state = ledger.status()['state']
+    active = state['versions'][state['active_version']]
+    require(active['mandate'] == mandate and all(
+                row['plan']['delivery_contract']['version'] == state['active_version'] and
+                row['plan']['delivery_contract']['mandate_sha256'] == active['sha256']
+                for row in rows), 'trend_publish_active_mandate_differs_from_frozen_plan')
+    files = computation_files()
+    _release_source_check(release, files)
+    require(all(settings[key] == transport[key] for key in
+                ('environment', 'store_prefix', 'archive_root', 'build_sha256', 'key_id', 'public_key_hex'))
+            and transport['task_id'] == task['run_id'], 'trend_publish_release_or_task_differs')
+    runtime_raw, definition_raw = runtime_path.read_bytes(), definition_path.read_bytes()
+    runtime, definition = parse_json(runtime_raw), parse_json(definition_raw)
+    first = next(iter(approved.values()))['execution']
+    for raw, ref in ((runtime_raw, first['runtime_ref']),
+                     (definition_raw, first['definition_ref'])):
+        exact_fields(ref, ('sha256', 'bytes'), 'invalid_trend_source_ref')
+        require(len(raw) == ref['bytes'] and sha256(raw).hexdigest() == ref['sha256'],
+                'trend_publish_input_differs_from_frozen_suite')
+    candidates, controls = suite_roles(definition, definition['candidate_id'])
+    require(definition['source_identity'] == canonical_hash(runtime)
+            and runtime['initial_cash'] == definition['initial_cash'] == 100000
+            and definition['constraints'] == mandate['constraints']
+            and set(definition['classifications']) == set(candidates)
+            and set(definition['classifications'].values()) <=
+                {'new', 'inherited', 'variant', 'reopening', 'duplicate', 'unknown'},
+            'trend_publish_frozen_definition_differs')
+    refs = runtime['sources']
+    require(isinstance(refs, dict) and {'quotes', 'events', 'calendar', 'event_proofs'} <= set(refs),
+            'trend_publish_source_inventory_differs')
+    sizes = {}
+    for ref in (first['runtime_ref'], first['definition_ref'], *refs.values()):
+        exact_fields(ref, ('sha256', 'bytes'), 'invalid_trend_source_ref')
+        require(ref['sha256'] not in sizes or sizes[ref['sha256']] == ref['bytes'],
+                'trend_publish_source_identity_collision')
+        sizes[ref['sha256']] = ref['bytes']
+    archive.resolve_many(sizes, expected_sizes=sizes, io_workers=1)
+    release_plans = _service_plans(release, task['run_id'], sha256(runtime_raw).hexdigest(),
+                                   sha256(definition_raw).hexdigest(), definition['candidate_id'])
+    require(release_plans == approved and set(release_plans) == set(COHORT_ORDER),
+            'trend_publish_release_plans_differ')
+    require(all({row['item_id'] for row in rows if row['cohort'] == cohort} == set(candidates)
+                for cohort in {row['cohort'] for row in rows}),
+            'trend_publish_candidate_inventory_differs')
+    for row in rows:
+        role = row['plan']['signed_suite']['candidate_role']
+        item_id = row['item_id']
+        require(item_id in candidates and candidates[item_id] == role
+                and row['plan']['round_number'] == task['round_number']
+                and row['plan']['experiments'] == [definition['experiments'][role]]
+                and row['plan']['classification'] == definition['classifications'][item_id]
+                and row['plan']['code_files'] == row['workload']['computation_files'] == files
+                and row['plan']['signed_suite']['plan_sha256'] ==
+                    canonical_hash(approved[row['cohort']])
+                and set(controls[item_id]) <= set(definition['roles']),
+                'trend_publish_registered_plan_differs_from_frozen_definition')
+        _base_provider_is_frozen(row['plan']['delivery_contract'], files,
+                                 approved[row['cohort']]['execution'])
+    return rows
+
+
 def _frozen_qualification(mandate, workspace):
     provider = mandate.get('qualification')
     require(isinstance(provider, dict) and provider.get('function') == 'qualify' and
@@ -942,8 +1009,11 @@ def main():
     settings = read_json(args.release / 'installation.json')
     require(settings['environment'] == 'engineering', 'trend_release_not_engineering')
     archive = CentralStore(prefix=settings['store_prefix'], archive_root=settings['archive_root'])
-    rows = prepare_freeze(ledger, archive, args.release, args.runtime.resolve(),
-                          args.definition.resolve(), args.folder)
+    rows = (_publish_frozen_rows(ledger, archive, args.release, args.runtime.resolve(),
+                                 args.definition.resolve(), args.folder, settings)
+            if args.action == 'publish' else
+            prepare_freeze(ledger, archive, args.release, args.runtime.resolve(),
+                           args.definition.resolve(), args.folder))
     if args.action == 'freeze':
         output = freeze(ledger, rows, apply=args.apply)
     elif args.action == 'collect':

@@ -3,6 +3,7 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -106,6 +107,105 @@ def test_service_inventory_requires_all_eight_admitted_cohorts(tmp_path):
     (plans / publisher.plan_filename('suite-continuous', 'b' * 64)).unlink()
     with pytest.raises(Exception, match='trend_service_cohorts_incomplete'):
         publisher._service_plans(tmp_path, 'active-run', 'a' * 64, 'b' * 64, 'TS63-batch')
+
+
+def test_publish_action_uses_frozen_rows_without_forming_targets(tmp_path, monkeypatch):
+    release = tmp_path / 'release'
+    release.mkdir()
+    (release / 'installation.json').write_text('{"environment":"engineering","archive_root":"scratch","store_prefix":"qr_test_"}')
+    folder = tmp_path / 'quant_research' / 'research' / 'round'
+    folder.mkdir(parents=True)
+    analysis = tmp_path / 'analysis.json'
+    analysis.write_text('{}')
+    seen = []
+    monkeypatch.setattr(publisher, 'CentralStore', lambda **kwargs: SimpleNamespace(archive_root=tmp_path))
+    monkeypatch.setattr(publisher, 'MySQLResearchLedger', lambda *args, **kwargs: object())
+    monkeypatch.setattr(publisher, 'prepare_freeze', lambda *args: pytest.fail('publish re-formed targets'))
+    monkeypatch.setattr(publisher, '_publish_frozen_rows', lambda *args: ['registered'])
+    monkeypatch.setattr(publisher, 'publish', lambda ledger, rows, analyses, *, apply:
+                        seen.append((rows, analyses, apply)) or {'reviews': 1})
+    monkeypatch.setattr(sys, 'argv', ['publish_trend_round', 'publish', '--folder', str(folder),
+                        '--release', str(release), '--runtime', str(tmp_path / 'runtime.json'),
+                        '--definition', str(tmp_path / 'definition.json'), '--analysis', str(analysis)])
+    publisher.main()
+    assert seen == [(['registered'], {}, False)]
+
+
+def test_publish_frozen_rows_checks_all_cas_objects_and_exact_candidate_inventory(tmp_path, monkeypatch):
+    cohort = 'continuous'
+    monkeypatch.setattr(publisher, 'COHORT_ORDER', (cohort,))
+    candidates = {f'X{i}': f'candidate_{i}' for i in range(1, 6)}
+    controls = {item: [] for item in candidates}
+    objects = {}
+    def stored(raw):
+        ref = {'sha256': sha256(raw).hexdigest(), 'bytes': len(raw)}
+        objects[ref['sha256']] = raw
+        return ref
+    sources = {name: stored(name.encode()) for name in
+               ('quotes', 'events', 'calendar', 'event_proofs', 'extra_declared_source')}
+    runtime = {'initial_cash': 100000, 'sources': sources}
+    runtime_path = tmp_path / 'runtime.json'
+    runtime_path.write_text(json.dumps(runtime))
+    runtime_ref = stored(runtime_path.read_bytes())
+    constraints = {'assets': ['ETF']}
+    definition = {'candidate_id': 'suite', 'initial_cash': 100000, 'source_identity': canonical_hash(runtime),
+                  'constraints': constraints, 'candidates': candidates, 'controls': controls,
+                  'roles': {role: {} for role in candidates.values()},
+                  'experiments': {role: {'item_id': item} for item, role in candidates.items()},
+                  'classifications': {item: 'new' for item in candidates}}
+    definition_path = tmp_path / 'definition.json'
+    definition_path.write_text(json.dumps(definition))
+    definition_ref = stored(definition_path.read_bytes())
+    execution = {'runtime_ref': runtime_ref, 'definition_ref': definition_ref}
+    approved = {cohort: {'execution': execution}}
+    files = {'quant_research_signal_runtime.trend_spiral': 'c' * 64}
+    provider = {'function': 'prepare_provider', 'entrypoint': {'sha256': files['quant_research_signal_runtime.trend_spiral']},
+                'config': {'role': 'family_mix', 'runtime_ref': runtime_ref, 'definition_ref': definition_ref}}
+    mandate = {'constraints': constraints, 'benchmarks': {'Base': provider}}
+    version = {'mandate': mandate, 'sha256': 'm' * 64}
+    state = {'active_version': 0, 'versions': [version]}
+    task = {'status': 'active', 'scope': 'research', 'lane': publisher.LANE,
+            'run_id': 'run', 'round_number': 66}
+    ledger = SimpleNamespace(status=lambda: {'state': state})
+    settings = dict.fromkeys(('environment', 'store_prefix', 'archive_root', 'build_sha256',
+                              'key_id', 'public_key_hex'), 'same')
+    transport = {**settings, 'task_id': 'run'}
+    rows = [{'cohort': cohort, 'item_id': item,
+             'plan': {'round_number': 66, 'experiments': [definition['experiments'][role]],
+                      'classification': 'new', 'code_files': files,
+                      'signed_suite': {'candidate_role': role, 'plan_sha256': canonical_hash(approved[cohort])},
+                      'delivery_contract': {'version': 0, 'mandate_sha256': version['sha256'],
+                                            'base_provider': provider}},
+             'workload': {'computation_files': files}}
+            for item, role in candidates.items()]
+    reads = []
+    def resolve_many(sizes, *, expected_sizes, io_workers):
+        assert sizes == expected_sizes and io_workers == 1
+        reads.append(set(sizes))
+        for digest, size in sizes.items():
+            raw = objects[digest]
+            assert len(raw) == size and sha256(raw).hexdigest() == digest
+    archive = SimpleNamespace(resolve_many=resolve_many)
+    monkeypatch.setattr(publisher, 'load_session', lambda *args, **kwargs: (task, None, None))
+    monkeypatch.setattr(publisher, '_frozen_review_rows', lambda *args: (rows, mandate, transport, approved))
+    monkeypatch.setattr(publisher, 'computation_files', lambda: files)
+    monkeypatch.setattr(publisher, '_release_source_check', lambda *args: None)
+    monkeypatch.setattr(publisher, '_service_plans', lambda *args: approved)
+    monkeypatch.setattr(publisher, 'suite_roles', lambda *args: (candidates, controls))
+    assert publisher._publish_frozen_rows(ledger, archive, tmp_path, runtime_path, definition_path,
+                                          tmp_path, settings) == rows
+    assert reads == [set(objects)]  # Both execution roots and every declared source are read back.
+    for ref in (runtime_ref, definition_ref, sources['extra_declared_source']):
+        original = objects[ref['sha256']]
+        objects[ref['sha256']] = original + b'x'
+        with pytest.raises(AssertionError):
+            publisher._publish_frozen_rows(ledger, archive, tmp_path, runtime_path, definition_path,
+                                           tmp_path, settings)
+        objects[ref['sha256']] = original
+    rows.pop()
+    with pytest.raises(Exception, match='trend_publish_candidate_inventory_differs'):
+        publisher._publish_frozen_rows(ledger, archive, tmp_path, runtime_path, definition_path,
+                                       tmp_path, settings)
 
 
 def test_freeze_registers_plan_before_its_workload(tmp_path, monkeypatch):
