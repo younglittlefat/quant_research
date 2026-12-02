@@ -39,9 +39,12 @@ def _finance(view, day, parent, previous, chosen):
     require(prior.gt(0).all() and parent.loc[list(chosen)].eq(0).all(),
             'chosen exits differ from original parent transition')
     h = pd.Series(0., index=SYMBOLS)
-    h.loc[list(chosen)] = prior * min(1., gross/available)
-    requested = float(h.sum())
-    optimum = h + (1. - requested/gross)*parent
+    requested = min(available, gross)
+    h.loc[list(chosen)] = prior * (requested/available)
+    # Compute the residual from the contractual budget, not the rounded sum
+    # of the individual exit weights.  In particular U >= G leaves exactly
+    # zero of the old parent, even when sum(h) rounds a few ulps above G.
+    optimum = h + ((gross-requested)/gross)*parent
     require(optimum.ge(0).all() and optimum.le(.1875 + 1e-12).all()
             and abs(float(optimum.sum())-gross) <= 1e-10,
             'financed transfer violates parent gross or original leg cap')

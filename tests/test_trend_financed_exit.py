@@ -108,6 +108,63 @@ def test_prior_exit_weight_above_current_gross_is_scaled_and_gross_preserved():
     assert target.sum() == pytest.approx(parent.sum())
 
 
+@pytest.mark.parametrize('previous_weights,current_gross,expected_request', [
+    ((.03, .02), .10, .05),   # 0 < U < G: the parent finances exactly U.
+    ((.06, .04), .10, .10),   # U = G: no residual parent leg.
+    ((.11, .07), .10, .10),   # U > G: scaled exit weights use all of G.
+])
+def test_two_exit_budget_branches_keep_exact_nonnegative_parent(
+        previous_weights, current_gross, expected_request):
+    view, day = view_with_returns(.001)
+    parent, previous = weights(current=current_gross, prior_exit=0.)
+    chosen = (spiral.SYMBOLS[1], spiral.SYMBOLS[2])
+    previous.loc[list(chosen)] = previous_weights
+    target, facts = financed._finance(view, day, parent, previous, chosen)
+    available = sum(previous_weights)
+    h = np.asarray(previous_weights) * (min(available, current_gross)/available)
+    expected_parent = current_gross-min(available, current_gross)
+    assert facts['requested_transfer'] == pytest.approx(expected_request)
+    assert facts['risk_step'] == pytest.approx(1.)
+    np.testing.assert_allclose(target.loc[list(chosen)], h, rtol=0, atol=1e-15)
+    assert target.iloc[0] == pytest.approx(expected_parent, abs=1e-15)
+    assert target.ge(0.).all()
+    assert target.sum() == pytest.approx(parent.sum(), abs=1e-15)
+
+
+def test_realistic_two_exit_rounding_counterexample_never_creates_negative_parent():
+    """Original sum(h) was one ulp above G and made the old parent negative."""
+    view, day = view_with_returns(.001)
+    parent, previous = weights(current=0., prior_exit=0.)
+    parent.iloc[:3] = [0.04708912659948306, 0.03863848216219946,
+                       0.045169874231409356]
+    chosen = (spiral.SYMBOLS[3], spiral.SYMBOLS[4])
+    previous.loc[list(chosen)] = [0.13416197334580515, 0.06090341341606677]
+    gross = float(parent.sum())
+    available = float(previous.loc[list(chosen)].sum())
+    old_h = previous.loc[list(chosen)] * min(1., gross/available)
+    assert float(old_h.sum()) > gross
+    assert 1.-float(old_h.sum())/gross < 0.
+    target, facts = financed._finance(view, day, parent, previous, chosen)
+    assert facts['requested_transfer'] == gross
+    assert facts['risk_step'] == pytest.approx(1.)
+    assert target.loc[parent.gt(0)].eq(0.).all()  # Strict zero, not tolerance clipping.
+    assert target.ge(0.).all()
+    assert target.sum() == pytest.approx(gross, abs=1e-15)
+
+
+def test_u_above_g_with_two_exits_still_uses_original_risk_interpolation():
+    view, day = view_with_returns(.025)
+    parent, previous = weights(current=.10, prior_exit=0.)
+    chosen = (spiral.SYMBOLS[1], spiral.SYMBOLS[2])
+    previous.loc[list(chosen)] = [.12, .06]
+    target, facts = financed._finance(view, day, parent, previous, chosen)
+    assert facts['requested_transfer'] == pytest.approx(.10)
+    assert 0. < facts['risk_step'] < 1.
+    assert facts['actual_transfer'] == pytest.approx(facts['risk_step']*.10)
+    assert target.ge(0.).all()
+    assert target.sum() == pytest.approx(parent.sum(), abs=1e-12)
+
+
 def test_negative_covariance_allows_full_funded_transfer():
     view, day = view_with_returns(.012, inverse=True)
     parent, previous = weights(current=.1, prior_exit=.05)
