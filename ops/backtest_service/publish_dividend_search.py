@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
+from zipfile import ZipFile
 from tempfile import TemporaryDirectory
 
 from quant_research.adapters.central import CentralStore
@@ -16,8 +18,13 @@ from quant_research.core.experiment import EvidenceError, canonical_hash
 from quant_research.lanes.dividend_income import LANE
 from quant_research_backtest_service.admission import publish_once
 from quant_research_backtest_service.dividend_search import SCHEMA
-from quant_research_backtest_service.protocol import member_name, parse_json, require, token
-from quant_research_signal_runtime.dividend_search_review import active_reference_books, frozen_active_comparison, frozen_research_criteria, markdown, review
+from quant_research_backtest_service.jobs import ACTIVE
+from quant_research_backtest_service.worker import runtime_build_sha256
+from quant_research_backtest_service.protocol import digest, member_name, parse_json, plan_filename, require, token
+from quant_research_signal_runtime.dividend_search_review import (
+    active_reference_books, attribution_sources, frozen_active_comparison, frozen_research_criteria, markdown, review,
+    signed_evidence,
+)
 from quant_research_signal_runtime.dividend_service_results import current_signed
 
 
@@ -179,7 +186,7 @@ def candidate_deliveries(full, analyses, folder, refs, frozen_revision, original
     return files, entries
 
 
-def publish(args, store, session, revision):
+def frozen_inputs(args, store, session):
     folder = args.folder
     definition_raw = (folder / 'definition.json').read_bytes()
     definition = parse_json(definition_raw)
@@ -195,27 +202,182 @@ def publish(args, store, session, revision):
     require(comparison == frozen.get('active_reference'), 'frozen_active_reference_differs')
     require(frozen_research_criteria(inputs['freeze.md'], comparison) == frozen.get('research_criteria'),
             'frozen_research_criteria_differs')
-    inputs.update({name: (folder / name).read_bytes() for name in RESULT_FILES})
+    return frozen, frozen_revision, inputs
+
+
+def review_identity():
+    """Invalidate retained reviews on a change to the review implementation or its dependencies."""
+    require(Path(review.__code__.co_filename).resolve().is_relative_to(WORKSPACE / 'src'),
+            'mixed_dividend_review_runtime')
+    from quant_research_observatory import benchmarks, benchmark_evidence
+    client_sources = [Path(__file__), Path(benchmarks.__file__), Path(benchmark_evidence.__file__)]
+    require(all(path.resolve().is_relative_to(WORKSPACE) for path in client_sources), 'mixed_dividend_review_runtime')
+    return canonical_hash([runtime_build_sha256(), *[sha256(path.read_bytes()).hexdigest() for path in client_sources]])
+
+
+def original_base(store, frozen):
+    prior = parse_json(read_ref(store, frozen['prior_base']))
+    root = Path(frozen['prior_base']['path']).parents[2]
+    original = current_signed(root)
+    require(original.release['run_id'] == prior['run_id'], 'signed_base_differs')
+    return original, root
+
+
+def checked_report(args, store, frozen, frozen_revision, original, root, inputs, *, retain=False, refresh=False):
+    study = frozen['study']
     trial = study + ':batch'
     identity = frozen['inputs']['definition.json']['sha256']
-    submitted = parse_json(inputs['submission.json'])
-    checked = parse_json(inputs['verification.json'])
+    submitted, checked, envelope = (parse_json(inputs[name]) for name in ('submission.json', 'verification.json', 'envelope.json'))
     run = submitted['run_id']
-    require(submitted['trial_id'] == trial and submitted['definition_sha256'] == identity and checked['scope'] == 'engineering'
-            and checked['run_id'] == run and checked['trial_id'] == trial, 'submission_or_verification_differs')
-    prior = parse_json(read_ref(store, frozen['prior_base']))
-    prior_root = Path(frozen['prior_base']['path']).parents[2]
-    original = current_signed(prior_root)
-    require(original.release['run_id'] == prior['run_id'], 'signed_base_differs')
-    full = review(parse_json(inputs['envelope.json']), args.release_sha256, trial, identity, run, original, prior_root)
+    require(submitted['trial_id'] == trial and submitted['definition_sha256'] == identity and
+            checked['scope'] == 'engineering' and checked['run_id'] == run and checked['trial_id'] == trial,
+            'submission_or_verification_differs')
+    binding = dict(freeze_revision=frozen_revision, release_sha256=args.release_sha256,
+                   signed_base=original.release, review_runtime=review_identity(),
+                   evidence={name: sha256(inputs[name]).hexdigest() for name in RESULT_FILES[:3]})
+    path = key(args.session, study, 'independent-review/' + canonical_hash(binding))
+    cached = existing_freeze(store, path)
+    if cached is not None and not refresh:
+        require(cached['binding'] == binding, 'review_receipt_binding_differs')
+        retained_json = read_ref(store, cached['reports']['review.json'])
+        full = parse_json(retained_json)
+        manifest, definition, freeze_text, market = signed_evidence(
+            original.store, envelope, args.release_sha256, trial, identity, run)
+        comparison = frozen_active_comparison(freeze_text, definition)
+        provenance = active_reference_books(original.store, comparison, market, central=store)[1] if comparison else {}
+        attribution = attribution_sources(root, original.release['sources']['packet'], provenance.get('market_lineage'))[2]
+        require(all(full['active_reference'][k] == v for k, v in provenance.items()) and
+                full['attribution_sources'] == attribution and full['artifact_ref'] == manifest['artifact_ref'],
+                'review_receipt_source_differs')
+        mode = 'reused'
+    else:
+        full = review(envelope, args.release_sha256, trial, identity, run, original, root)
+        mode = 'recalculated'
+    content = {'review.json': (json.dumps(full, ensure_ascii=False, allow_nan=False, indent=2) + '\n').encode(),
+               'review.md': markdown(full).encode()}
+    if mode == 'reused':
+        content['review.json'] = retained_json
+        require(read_ref(store, cached['reports']['review.md']) == content['review.md'], 'review_receipt_markdown_differs')
+    # Check the exact bytes used for publication even if another process changes a working copy.
+    for name in content:
+        file = args.folder / name
+        stored = inputs.get(name)
+        if stored is None and file.exists():
+            stored = file.read_bytes()
+        if stored is not None:
+            if name == 'review.json' and mode == 'recalculated':
+                require(parse_json(stored) == full, 'independent_review_output_conflict')
+                content[name] = stored
+            else:
+                require(stored == content[name], 'independent_review_output_conflict')
+            require(file.read_bytes() == stored, 'independent_review_output_conflict')
+    refs = {name: ref(args.folder / name, raw) for name, raw in content.items()}
+    receipt = dict(schema='dividend_independent_review_v1', binding=binding, reports=refs)
+    require(cached is None or cached == receipt, 'review_receipt_differs')
+    n = sum(len(periods) for scenarios in full['accounts'].values() for periods in scenarios.values())
+    require(full['artifact_ref'] == checked['artifact'] and full['build_sha256'] == checked['build_sha256'] and
+            n == checked['verified_accounts'] and full['base_books_matched'] == 32, 'readback_differs')
+    evaluation = envelope['manifest']['evaluation']
+    for name, expected in (('qualification', evaluation.get('qualification')),
+                           ('stress_reference', evaluation.get('stress_reference', {'status': 'not_recorded'})),
+                           ('qualification_source', 'signed_manifest' if evaluation.get('qualification') is not None
+                            else 'absent_from_older_manifest')):
+        require(name not in checked or checked[name] == expected, 'verification_summary_differs')
+    if retain:
+        require(binding['review_runtime'] == review_identity(), 'review_runtime_changed_during_collection')
+        outputs = {**{name: inputs[name] for name in ('verification.json', 'envelope.json')}, **content}
+        persist(store, {args.folder / name: data for name, data in outputs.items()})
+        store.seed('operational_review', path, receipt)
+        require(store.get('operational_review', path)[0] == receipt, 'review_receipt_registration_differs')
+    return full, mode
+
+
+def service_json(instance, *arguments, build):
+    require(re.fullmatch('[a-z0-9][a-z0-9-]*', instance), 'invalid_service_instance')
+    env = dict(os.environ, QR_BACKTEST_INSTANCE=instance, QR_BACKTEST_EXPECT_SUBMIT_BUILD=build)
+    env.pop('QR_BACKTEST_RELEASE_NAME', None)
+    return subprocess.check_output(['pwsh', '-NoProfile', '-File', str(Path(__file__).with_name('client.ps1')),
+                                    *arguments], env=env)
+
+
+def collect(args, store, session, revision, *, refresh=False):
+    # The independent report requires the full research environment, before any job is submitted.
+    from quant_research_signal_runtime.dividend_report import explain_account  # noqa: F401
+
+    frozen, frozen_revision, inputs = frozen_inputs(args, store, session)
+    original, root = original_base(store, frozen)
+    study, identity = frozen['study'], frozen['inputs']['definition.json']['sha256']
+    trial = study + ':batch'
+    with ZipFile(original.store.resolve(args.release_sha256)) as bundle:
+        plan = parse_json(bundle.read('plans/' + plan_filename(trial, identity)))
+        release = parse_json(bundle.read('release-manifest.json'))
+    require(plan['trial_id'] == trial and plan['definition_sha256'] == identity and plan['runner'] == 'dividend_search'
+            and plan['execution']['freeze_ref']['sha256'] == frozen['inputs']['freeze.md']['sha256']
+            and plan['build_sha256'] == release['build_sha256'] and release['environment'] == 'engineering',
+            'collection_plan_differs')
+    if not args.apply:
+        return dict(study=study, trial=trial, planned_accounts=len(plan['accounts']))
+    folder = args.folder
+
+    def obtain(name, validate, *command):
+        file = folder / name
+        raw = file.read_bytes() if file.exists() else service_json(args.instance, *command, build=release['build_sha256'])
+        value = parse_json(raw)
+        validate(value)
+        if name == 'submission.json' and not file.exists():
+            # Keep the original job locator across disconnects; publish proofs only after independent verification.
+            persist(store, {file: raw})
+        inputs[name] = raw
+        return value
+
+    def check_job(job):
+        require(re.fullmatch('[a-f0-9]{32}', job['run_id']) and job['trial_id'] == trial and
+                job['definition_sha256'] == identity, 'collection_submission_differs')
+
+    job = obtain('submission.json', check_job, 'submit', '--trial-id', trial, '--definition-sha256', identity,
+                 '--idempotency-key', 'dividend-' + study + '-' + identity[:16])
+    run = job['run_id']
+    if not all((folder / name).is_file() for name in ('verification.json', 'envelope.json')):
+        while True:
+            state = parse_json(service_json(args.instance, 'status', run, build=release['build_sha256']))
+            require(state['run_id'] == run and state['trial_id'] == trial and state['definition_sha256'] == identity,
+                    'collection_status_differs')
+            if state['state'] == 'succeeded':
+                break
+            require(state['state'] in ACTIVE, f"collection_service_state_{state['state']}:{state.get('failure')}")
+            time.sleep(5)
+
+    def check_proof(proof):
+        require(proof['build_sha256'] == release['build_sha256'] and proof['verified_accounts'] == len(plan['accounts'])
+                and proof['run_id'] == run and proof['trial_id'] == trial and proof['scope'] == 'engineering',
+                'collection_verification_differs')
+
+    proof = obtain('verification.json', check_proof, 'verify', run, trial, identity)
+
+    def check_envelope(envelope):
+        manifest = envelope['manifest']
+        require(manifest['run_id'] == run and manifest['definition_sha256'] == identity and
+                manifest['artifact_ref'] == proof['artifact'] and manifest['build_sha256'] == proof['build_sha256'],
+                'collection_envelope_differs')
+
+    obtain('envelope.json', check_envelope, 'result', run)
+    full, mode = checked_report(args, store, frozen, frozen_revision, original, root, inputs, retain=True, refresh=refresh)
+    return dict(study=study, run=run, verified_accounts=proof['verified_accounts'], review=mode,
+                candidates=list(full['candidates']))
+
+
+def publish(args, store, session, revision):
+    folder = args.folder
+    frozen, frozen_revision, inputs = frozen_inputs(args, store, session)
+    study, comparison = frozen['study'], frozen.get('active_reference')
+    inputs.update({name: (folder / name).read_bytes() for name in RESULT_FILES})
+    original, root = original_base(store, frozen)
+    full, mode = checked_report(args, store, frozen, frozen_revision, original, root, inputs)
+    trial, run = full['trial_id'], full['run_id']
     if comparison:
         active = full['active_reference']
         require(all(active[k] == value for k, value in comparison.items()) and active['books_matched'] == 32,
                 'signed_active_reference_differs')
-    count = sum(len(periods) for accounts in full['accounts'].values() for periods in accounts.values())
-    require(full == parse_json(inputs['review.json']) and full['artifact_ref'] == checked['artifact'] and
-            full['build_sha256'] == checked['build_sha256'] and count == checked['verified_accounts'] and
-            markdown(full) == inputs['review.md'].decode('utf8') and full['base_books_matched'] == 32, 'readback_differs')
     refs = {name: ref(folder / name, data) for name, data in inputs.items()}
     files, entries = candidate_deliveries(full, parse_json(args.analysis.read_bytes()), folder, refs, frozen_revision, original.store)
     summary = dict(schema='dividend_search_signed_historical_batch_v1', environment='engineering', study_id=study,
@@ -233,7 +395,7 @@ def publish(args, store, session, revision):
             'existing_dividend_publication_differs')
     # The input files above were already read and checked against the signed account reconstruction.
     files.update({folder / name: data for name, data in inputs.items()})
-    result = {'study': study, 'run': run, 'receipts': len(entries), 'index_sha256': index['sha256']}
+    result = {'study': study, 'run': run, 'receipts': len(entries), 'index_sha256': index['sha256'], 'review': mode}
     if args.apply:
         ledger = MySQLResearchLedger(LANE, workspace=args.workspace, store=store)
         active, _, _ = load_session(ledger, materialize_accounts=False)
@@ -261,8 +423,11 @@ def main():
     criteria.add_argument('--criteria-path', help='Git-relative criteria file in --commit')
     post = commands.add_parser('publish', help='Verify signed accounts and register historical candidate reviews')
     post.add_argument('--analysis', type=Path, required=True)
-    post.add_argument('--release-sha256', required=True, help='Independently pinned operator release ZIP digest')
-    for sub in (pre, post):
+    collect_cmd = commands.add_parser('collect', help='Submit or resume an admitted study and independently review it')
+    collect_cmd.add_argument('--instance', required=True, help='Existing engineering service instance')
+    for command in (collect_cmd, post):
+        command.add_argument('--release-sha256', required=True, help='Independently pinned operator release ZIP digest')
+    for sub in (pre, collect_cmd, post):
         sub.add_argument('--workspace', type=Path, default=WORKSPACE)
         sub.add_argument('--session', required=True, help='Active central lane/run_id')
         sub.add_argument('--folder', type=Path, required=True, help='Round directory under the shared research archive')
@@ -277,7 +442,8 @@ def main():
     session, revision = store.get('research_session', args.session)
     require(session['lane'] == LANE and LANE + '/' + session['run_id'] == args.session and
             session['status'] == 'active' and session.get('dividend_service_result'), 'unexpected_dividend_session')
-    result = (freeze if args.command == 'freeze' else publish)(args, store, session, revision)
+    require(args.command == 'freeze' or digest(args.release_sha256), 'invalid_pinned_release')
+    result = {'freeze': freeze, 'collect': collect, 'publish': publish}[args.command](args, store, session, revision)
     print(json.dumps({'applied': args.apply, **result}))
 
 

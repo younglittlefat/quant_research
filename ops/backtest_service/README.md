@@ -91,8 +91,11 @@ $job = Get-Content -Raw -Encoding utf8 "$folder/submission.json" | ConvertFrom-J
 ```powershell
 $env:PYTHONPATH = (Resolve-Path src).Path
 python ops/backtest_service/publish_dividend_search.py freeze --session $session --folder $folder --round-path $round --commit $commit --criteria-from $priorStudy --apply
+python ops/backtest_service/publish_dividend_search.py collect --session $session --folder $folder --instance reserves --release-sha256 $pinnedRelease --apply
 python ops/backtest_service/publish_dividend_search.py publish --session $session --folder $folder --release-sha256 $pinnedRelease --analysis $analysisFile --apply
 ```
+
+在完整研究仓库运行这三条命令。领取已准入的计划时，`collect` 保留原运行号，等待独立服务签发，下载验签结果并逐账复算，生成 `review.json` 和 `review.md`。中断后用相同参数重跑；服务若返回失败状态，先按运行号处理该阶段。阅读报告，写好经济复盘，再用 `publish` 登记。首次复算的中央回执绑定冻结版本、发行、签名材料、原被动基准和复算代码。登记时重新验签、逐件校验账表字节并核对基准和归因源。匹配的回执可以省去第二遍现金、风险和税务复算；没有匹配回执时执行完整复算。[实测与适用范围](../../reports/dividend-frontier-20261202/performance.md)
 
 `--apply` 执行写入，省略时执行只读核对。`$pinnedRelease` 取自操作员留存的发行 ZIP 摘要。`$analysisFile` 是以候选 ID 为键的 JSON，每项含 `classification` 以及 `hypothesis`、`pnl_drivers`、`risk_and_regimes`、`cost_and_exposure`、`controls_and_qualification`、`decision` 六段人工复盘。批索引登记为 `operational_review`；每个候选通过 `record_deliveries` 登记为该研究会话的工程签名历史观察。Base 和去机制对照随批索引保留。重复执行同一批次可回读相同证据，修改已登记内容会报告冲突。
 

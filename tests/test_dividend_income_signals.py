@@ -5,7 +5,7 @@ import pytest
 
 from quant_research.lanes.dividend_income import LANE, MECHANISMS, DividendIncomeResearch, TaxAwarePolicy
 from quant_research.lanes.capital import initial_cash_for
-from quant_research_signal_runtime.dividend_features import finance_at, paid_panel, sector_at
+from quant_research_signal_runtime.dividend_features import PaidPanelIndex, finance_at, paid_panel, sector_at
 from quant_research_signals.dividend_income import after_tax_switch, mixed_income, persistent_income
 
 
@@ -117,3 +117,27 @@ def test_terminal_event_uses_remaining_shares_at_delisting():
                              columns=["ts_code","trade_date","position_after"])
     assert action_issues(issues,positions,days).set_index("ts_code").affects_positions.to_dict() == {
         "exited":False,"held":True}
+
+
+def test_paid_index_queries_out_of_order_and_retains_first_visible_revision():
+    rows = [
+        ("A", "20191231", "20200301", "20200302", "20200303", "20200305", 1., 0.),
+        ("A", "20191231", "20200401", "20200302", "20200303", "20200305", 2., 0.),
+        ("A", "20200331", "20200402", "20200302", "20200303", "20200305", 2., 0.),
+        ("B", "20191231", "20200301", "20200302", "20200303", "20200305", 2., 0.),
+        ("B", "20200331", "20200305", "20200402", "20200403", None, 0., 1.),
+    ]
+    events = pd.DataFrame(rows, columns="ts_code end_date publication record_date ex_date pay_date cash_per_share share_ratio".split())
+    events = events.assign(ledger_version=True, conflict=False, payout_bound=100.)
+    # Non-consecutive source indexes occur in the issuer-correction slice.
+    index = PaidPanelIndex(events.set_axis([9, 4, 7, 22, 19]))
+    prices = pd.Series({'A': 10., 'B': 10.})
+    last, bounds = index.panel("20200403", prices)
+    assert pd.isna(last.at['A', 'yield_ttm']) and 'A' not in bounds.index.get_level_values('ts_code')
+    assert last.at['B', 'yield_ttm'] == .1
+    for day, expected in [('20200402', .2), ('20200401', .1), ('20200304', 0.), ('20200305', .1)]:
+        panel, _ = index.panel(day, prices)
+        assert panel.at['A', 'yield_ttm'] == expected
+    again, again_bounds = index.panel("20200403", prices)
+    pd.testing.assert_frame_equal(again, last, check_exact=True)
+    pd.testing.assert_series_equal(again_bounds, bounds, check_exact=True)

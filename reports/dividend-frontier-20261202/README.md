@@ -45,3 +45,5 @@ Z 批共五个候选，以原 T 高收益组合和 DSV03 为对照。DSZ01 年�
 财务和运行复核完成。Z 中的 DSV03、三个原 T 波动对照和原 T 全投对照，均对回各自原始签名的 32 本账户、每本 8 张表。收益策略的原报价、逐笔成交、实付股息及税批次对回 96 本账户。分红相关自动化回归 330 项通过。2026-12-02 北京时间 13:32:57 提交事前判据，14:25:58 收到 Z 批签名结果，两者间约 53 分钟；源审、经济登记及归档另耗时间，各研究人员投入没有完整单独计量。三批已从中央回读，并核对持久存档后清除服务端 9,510 个临时文件、230,884,015 字节；清理后重新验签了 Z 的 352 本账户。本机审阅快照和未派发草稿集中在 D 盘 cleanup，宿主策略阻止删除临时快照。[Z 的原 T/V 对照](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/round-z/historical-control-parity.json>) · [清理回执](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/round-z/worker-retirement.json>)
 
 中央 MySQL 结案键为 `a_share_dividend_income/dividend-income-20261201/dividend-frontier-20261202/search-closeout`。可从索引找回 15 个候选结果、逐批签名账户和来源审计。[整轮归档索引](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/search-closeout.json>)
+
+2026-12-02 分红 Z 批的公共派息特征、独立复算回执、正确性与墙钟见[性能验收](performance.md)。

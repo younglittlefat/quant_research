@@ -19,6 +19,10 @@ if ($env:QR_BACKTEST_RELEASE_NAME) {
     $release = (Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $serviceRoot 'active-release.txt')).Trim()
 }
 $settings = Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $release 'installation.json') | ConvertFrom-Json
+if ($Arguments[0] -eq 'submit' -and $env:QR_BACKTEST_EXPECT_SUBMIT_BUILD -and
+    $settings.build_sha256 -cne $env:QR_BACKTEST_EXPECT_SUBMIT_BUILD) {
+    throw 'Active engineering build differs from the pinned submission release.'
+}
 $env:QR_BACKTEST_URL = "http://127.0.0.1:$($settings.port)"
 $privateDirectory = Split-Path -Parent $settings.key_file
 $env:QR_BACKTEST_TOKEN_FILE = Join-Path $privateDirectory 'client.token'

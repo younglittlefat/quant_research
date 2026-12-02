@@ -224,40 +224,84 @@ def finance_at(tables, day, *, period_start=None):
         out[2], how="left", on=["ts_code", "end_date"])
 
 
+class PaidPanelIndex:
+    """Index one immutable event vintage; each query applies its own publication and cash cutoffs."""
+    def __init__(self, events):
+        self.events = events.reset_index(drop=True).copy()
+        e = self.events
+        self.versioned = "ledger_version" in e
+        # One ordered date vocabulary supports publication, ex, record and cash payment.
+        self.days = pd.Index(pd.unique(pd.concat([e.publication, e.ex_date, e.record_date, e.pay_date],
+                                                 ignore_index=True).dropna())).sort_values()
+        self.publication = self.days.get_indexer(e.publication)
+        self.ex = self.days.get_indexer(e.ex_date)
+        self.pay = self.days.get_indexer(e.pay_date)
+        self.announced = (self.publication >= 0) & (self.ex >= 0)
+        self.bad = (e.conflict | e.record_date.isna() | e.cash_per_share.isna() |
+                    (e.cash_per_share.gt(0) & e.pay_date.isna())).to_numpy(dtype=bool)
+        self.positive = e.cash_per_share.gt(0).fillna(False).to_numpy(dtype=bool)
+        self.split = (~e.conflict & e.share_ratio.fillna(0).ne(0)).to_numpy(dtype=bool)
+        self.order = e.groupby(["ts_code", "ex_date", "record_date"], dropna=False, sort=True).ngroup().to_numpy()
+        if self.versioned:
+            self.business = e.groupby(["ts_code", "end_date", "record_date", "ex_date"],
+                                      dropna=False, sort=False).ngroup().to_numpy()
+            self.alias = e.groupby(["ts_code", "record_date", "ex_date", "pay_date", "cash_per_share", "share_ratio"],
+                                   dropna=False, sort=False).ngroup().to_numpy()
+        # Disjoint integer intervals per issuer allow an as-of lookup on (issuer, date).
+        issuer = pd.factorize(e.ts_code, sort=True)[0].astype(np.int64)
+        self.stride = len(self.days) + 1
+        self.end_key = issuer * self.stride + self.stride - 1
+        self.record_key = issuer * self.stride + self.days.get_indexer(e.record_date)
+        self.split_key = issuer * self.stride + self.ex
+        e["year"] = pd.to_numeric(e.pay_date.str[:4], errors="coerce")
+        if "payout_bound" in e:
+            e["fiscal"] = e.end_date.str[:4] + "1231"
+
+    def panel(self, day, month_prices, *, payout_since=None):
+        e = self.events
+        before = self.days.searchsorted(day, side="left")
+        through = self.days.searchsorted(day, side="right")
+        rows = np.flatnonzero(self.announced & (self.publication < before) & (self.ex < through))
+        if self.versioned:
+            # Match the historical single-column publication sort even for tied aliases.
+            rows = rows[np.argsort(e.publication.to_numpy()[rows], kind="quicksort")]
+            rows = rows[~pd.Index(self.business[rows]).duplicated(keep="last")]
+        bad = self.bad[rows]
+        if self.versioned:
+            bad |= pd.Index(self.alias[rows]).duplicated(keep=False)
+        unknown = e.iloc[rows[bad]]
+        paid_rows = rows[~bad & self.positive[rows] & (self.pay[rows] >= 0) & (self.pay[rows] < through)]
+        paid_rows = paid_rows[np.argsort(self.order[paid_rows], kind="stable")]
+        columns = ["ts_code", "pay_date", "year", "cash_per_share"]
+        if "payout_bound" in e:
+            columns += ["end_date", "fiscal", "payout_bound"]
+        paid = e[columns].iloc[paid_rows].copy()
+        values = paid.cash_per_share.to_numpy(dtype=float, copy=True)
+        splits = rows[self.split[rows]]
+        if len(splits) and len(paid_rows):
+            factors = pd.Series(1. + e.share_ratio.to_numpy()[splits], index=self.split_key[splits]).groupby(level=0).prod()
+            cumulative = factors.groupby(factors.index // self.stride).cumprod()
+            keys = cumulative.index.to_numpy()
+
+            def factor_at(query):
+                pos = np.searchsorted(keys, query, side="right") - 1
+                matching = (pos >= 0) & (keys[pos] // self.stride == query // self.stride)
+                return np.where(matching, cumulative.to_numpy()[pos], 1.)
+
+            values *= factor_at(self.record_key[paid_rows]) / factor_at(self.end_key[paid_rows])
+        paid["per_current"] = values
+        return _paid_summary(paid, unknown, day, month_prices, payout_since)
+
+
 def paid_panel(events, day, month_prices, *, payout_since=None):
-    visible = events.loc[events.publication.lt(day) & events.ex_date.le(day)].copy()
-    if "ledger_version" in visible:
-        visible = visible.sort_values("publication").drop_duplicates(
-            ["ts_code","end_date","record_date","ex_date"], keep="last")
-    bad = visible.conflict | visible.record_date.isna() | visible.cash_per_share.isna() | (
-        visible.cash_per_share.gt(0) & visible.pay_date.isna())
-    if "ledger_version" in visible:
-        repeated = visible.duplicated(["ts_code","record_date","ex_date","pay_date",
-                                       "cash_per_share","share_ratio"], keep=False)
-        bad |= repeated
-    unknown = visible.loc[bad]
-    known_splits = visible.loc[~visible.conflict & visible.share_ratio.fillna(0).ne(0),
-                               ["ts_code", "ex_date", "share_ratio"]]
-    splits = known_splits
-    paid = visible.loc[~bad & visible.pay_date.le(day) & visible.cash_per_share.gt(0)].sort_values(
-        ["ts_code", "ex_date", "record_date"])
-    paid["per_current"] = paid.cash_per_share.astype(float)
-    if len(splits) and len(paid):
-        factors = splits.assign(factor=1.+splits.share_ratio).groupby(
-            ["ts_code", "ex_date"], as_index=False).factor.prod()
-        factors["factor"] = factors.groupby("ts_code").factor.cumprod()
-        final_factor = factors.groupby("ts_code").factor.last()
-        factors["unit_day"] = pd.to_datetime(factors.ex_date)
-        left = paid[["ts_code", "record_date"]].assign(row=paid.index,
-                                                       unit_day=pd.to_datetime(paid.record_date))
-        at_record = pd.merge_asof(left.sort_values("unit_day"), factors.sort_values("unit_day"),
-                                  on="unit_day", by="ts_code").set_index("row").factor
-        paid["per_current"] *= at_record.fillna(1.) / paid.ts_code.map(final_factor).fillna(1.)
+    return PaidPanelIndex(events).panel(day, month_prices, payout_since=payout_since)
+
+
+def _paid_summary(paid, unknown, day, month_prices, payout_since):
     cutoff = pd.Timestamp(day)
     ttm = (cutoff - pd.DateOffset(years=1)).strftime("%Y%m%d")
     last_year = (cutoff + pd.Timedelta(days=1)).year - 1
     trailing = paid.loc[paid.pay_date.gt(ttm)].groupby("ts_code").per_current.sum()
-    paid["year"] = paid.pay_date.str[:4].astype(int)
     yearly = paid.groupby(["ts_code", "year"]).per_current.sum().unstack().reindex(
         columns=range(last_year-2, last_year+1)).fillna(0)
     panel = month_prices.to_frame("price")
@@ -270,7 +314,7 @@ def paid_panel(events, day, month_prices, *, payout_since=None):
     panel.loc[panel.index.isin(incomplete), "stable_yield"] = np.nan
     panel.loc[panel.index.isin(incomplete), "paid_years"] = np.nan
     if "payout_bound" in paid:
-        source = paid[["ts_code", "end_date", "payout_bound"]].assign(fiscal=paid.end_date.str[:4] + "1231")
+        source = paid[["ts_code", "end_date", "payout_bound", "fiscal"]]
         if payout_since is not None:
             # Only reports still within the finance window will be joined. Older
             # payments still participate in both cash features above.
@@ -326,6 +370,8 @@ def build(root, stock, fund, *, observe=None):
     verified = sorted((root / "monthly_verified").glob("*.parquet"))
     if {p.name for p in verified} != {p.name for p in (root/"monthly").glob("*.parquet")}:
         raise ValueError("incomplete market-wide formation snapshot")
+    parent_index, fund_index = PaidPanelIndex(parent_stock), PaidPanelIndex(fund)
+    amended_index = PaidPanelIndex(amended_stock) if amended_stock is not None else None
     for path in verified:
         day = path.stem
         quotes = pd.read_parquet(path)
@@ -337,13 +383,13 @@ def build(root, stock, fund, *, observe=None):
             return q[q.index.isin(master.index[active])]
         cutoff = (pd.Timestamp(day) - pd.DateOffset(months=18)).strftime("%Y%m%d")
         stock_prices = prices(stocks, "stock")
-        sp, paid = paid_panel(parent_stock, day, stock_prices, payout_since=cutoff)
-        if amended_stock is not None:
-            corrected, payout = paid_panel(amended_stock, day, stock_prices.loc[stock_prices.index.isin(amended_codes)],
+        sp, paid = parent_index.panel(day, stock_prices, payout_since=cutoff)
+        if amended_index is not None:
+            corrected, payout = amended_index.panel(day, stock_prices.loc[stock_prices.index.isin(amended_codes)],
                                            payout_since=cutoff)
             sp.loc[corrected.index, corrected.columns] = corrected
             paid = pd.concat([paid.loc[~paid.index.get_level_values("ts_code").isin(amended_codes)], payout])
-        ft, _ = paid_panel(fund, day, prices(ETFs.loc[ETFs.index.isin(funds)], "etf"))
+        ft, _ = fund_index.panel(day, prices(ETFs.loc[ETFs.index.isin(funds)], "etf"))
         financial = finance_at(statements, day, period_start=cutoff).set_index(["ts_code", "end_date"])
         financial["payout"] = paid
         financial = financial.reset_index().set_index("ts_code")

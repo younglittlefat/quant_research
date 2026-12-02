@@ -111,3 +111,112 @@ def test_dsv03_candidate_delivery_exposes_new_gate_separately_from_legacy_result
     assert detail['research_gate'] == gate['research_gate']
     assert detail['result']['historical_gate_passed'] is False
     assert detail['environment'] == 'engineering' and detail['research_scope'] == 'observed_history'
+
+
+def test_retained_review_rechecks_evidence_and_rejects_edits(tmp_path, monkeypatch):
+    args = SimpleNamespace(folder=tmp_path, session='session', release_sha256='release')
+    frozen = {'study': 'study', 'inputs': {'definition.json': {'sha256': 'definition'}}}
+    original = SimpleNamespace(store=Mock(), release={'sources': {'packet': 'packet'}})
+    full = {'artifact_ref': {'sha256': 'artifact'}, 'build_sha256': 'build', 'base_books_matched': 32,
+            'attribution_sources': {'source': 'packet'}, 'accounts': {'base': {'normal': {'2020': {}}}}}
+    proof = {'run_id': 'run', 'trial_id': 'study:batch', 'scope': 'engineering',
+             'artifact': full['artifact_ref'], 'build_sha256': 'build', 'verified_accounts': 1}
+    envelope = {'manifest': {'evaluation': {}, 'artifact_ref': full['artifact_ref']}}
+    evidence = {'verification.json': admin.encode(proof), 'envelope.json': admin.encode(envelope),
+                'submission.json': admin.encode(dict(run_id='run', trial_id='study:batch', definition_sha256='definition'))}
+    store = Mock()
+    records = {}
+    store.seed.side_effect = lambda kind, key, body: records.setdefault(key, body)
+    store.get.side_effect = lambda kind, key: (records[key], 'revision')
+    monkeypatch.setattr(admin, 'existing_freeze', lambda store, key: records.get(key))
+    monkeypatch.setattr(admin, 'persist', lambda store, mapping: [p.write_bytes(data) for p, data in mapping.items()])
+    blobs = {}
+    def read_ref(store, ref):
+        return blobs[ref['sha256']]
+    monkeypatch.setattr(admin, 'read_ref', read_ref)
+    runtime = Mock(return_value='build-1')
+    compute = Mock(return_value=full)
+    signature = Mock(return_value=(envelope['manifest'], {}, b'plain freeze', {}))
+    monkeypatch.setattr(admin, 'review_identity', runtime)
+    monkeypatch.setattr(admin, 'review', compute)
+    monkeypatch.setattr(admin, 'markdown', lambda report: 'review')
+    monkeypatch.setattr(admin, 'signed_evidence', signature)
+    monkeypatch.setattr(admin, 'attribution_sources', lambda *args: (None, None, full['attribution_sources']))
+    def verify(retain=False):
+        return admin.checked_report(args, store, frozen, 'freeze', original, tmp_path, evidence, retain=retain)[1]
+    assert verify(True) == 'recalculated'
+    for file in tmp_path.iterdir():
+        raw = file.read_bytes()
+        blobs[admin.sha256(raw).hexdigest()] = raw
+    assert verify() == 'reused'
+    assert compute.call_count == signature.call_count == 1
+    signature.side_effect = ValueError('bad signed evidence')
+    with pytest.raises(ValueError, match='bad signed evidence'):
+        verify()
+    signature.side_effect = None
+    (tmp_path/'review.md').write_bytes(b'changed')
+    with pytest.raises(ValueError, match='independent_review_output_conflict'):
+        verify()
+    (tmp_path/'review.md').unlink()
+    assert verify(True) == 'reused' and (tmp_path/'review.md').read_bytes() == b'review'
+    runtime.return_value = 'build-2'
+    assert verify() == 'recalculated'
+    assert compute.call_count == 2
+    evidence['verification.json'] = admin.encode({**proof, 'stress_reference': {'invented': True}})
+    with pytest.raises(ValueError, match='verification_summary_differs'):
+        verify()
+
+
+@pytest.mark.parametrize('failure', [None, 'verification_failed'])
+def test_collect_resumes_one_service_job_and_does_not_commit_failed_evidence(tmp_path, monkeypatch, failure):
+    from zipfile import ZipFile
+    from quant_research_backtest_service.protocol import plan_filename
+    study, identity, run = 'study', 'b' * 64, 'a' * 32
+    trial = study + ':batch'
+    plan = dict(trial_id=trial, definition_sha256=identity, runner='dividend_search',
+                execution={'freeze_ref': {'sha256': 'spec'}}, accounts=[{}], build_sha256='build')
+    archive = tmp_path/'release.zip'
+    with ZipFile(archive, 'w') as bundle:
+        bundle.writestr('plans/'+plan_filename(trial, identity), admin.encode(plan))
+        bundle.writestr('release-manifest.json', admin.encode({'environment': 'engineering', 'build_sha256': 'build'}))
+    original = Mock()
+    original.store.resolve.return_value = archive
+    frozen = {'study': study, 'inputs': {'definition.json': {'sha256': identity}, 'freeze.md': {'sha256': 'spec'}}}
+    monkeypatch.setattr(admin, 'frozen_inputs', lambda *a: (frozen, 'revision', {}))
+    monkeypatch.setattr(admin, 'original_base', lambda *a: (original, tmp_path))
+    job = dict(run_id=run, trial_id=trial, definition_sha256=identity)
+    proof = dict(run_id=run, trial_id=trial, verified_accounts=1, build_sha256='build', scope='engineering', artifact={})
+    env = {'manifest': {**job, 'artifact_ref': {}, 'build_sha256': 'build'}}
+    states = iter(['replaying', failure or 'succeeded', 'succeeded'])
+    calls = []
+    def service(instance, action, *args, build):
+        assert instance == 'reserves' and build == 'build'
+        calls.append(action)
+        if action == 'status':
+            return admin.encode({**job, 'state': next(states)})
+        if action == 'submit':
+            assert args[-1] == 'dividend-study-' + identity[:16]
+        return admin.encode({'submit': job, 'verify': proof, 'result': env}[action])
+    monkeypatch.setattr(admin, 'service_json', service)
+    monkeypatch.setattr(admin.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(admin, 'persist', lambda store, files: [p.write_bytes(raw) for p, raw in files.items()])
+    def checked(args, store, frozen, revision, original, root, inputs, **kw):
+        assert kw['retain'] and admin.parse_json(inputs['envelope.json']) == env
+        for name in ('envelope.json', 'verification.json'):
+            (tmp_path/name).write_bytes(inputs[name])
+        return {'candidates': {'candidate': {}}}, 'recalculated'
+    monkeypatch.setattr(admin, 'checked_report', checked)
+    args = SimpleNamespace(folder=tmp_path, instance='reserves', apply=False, release_sha256='release')
+    assert admin.collect(args, None, {}, 'revision')['planned_accounts'] == 1 and not calls
+    args.apply = True
+    if failure:
+        with pytest.raises(ValueError, match=failure):
+            admin.collect(args, None, {}, 'revision')
+        assert (tmp_path/'submission.json').is_file() and not (tmp_path/'envelope.json').exists()
+    assert admin.collect(args, None, {}, 'revision')['run'] == run
+    before = list(calls)
+    assert admin.collect(args, None, {}, 'revision')['run'] == run
+    assert calls == before and calls.count('submit') == calls.count('result') == calls.count('verify') == 1
+    (tmp_path/'submission.json').write_bytes(admin.encode({**job, 'trial_id': 'another:batch'}))
+    with pytest.raises(ValueError, match='collection_submission_differs'):
+        admin.collect(args, None, {}, 'revision')
