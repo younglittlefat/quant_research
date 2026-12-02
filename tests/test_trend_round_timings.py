@@ -1,0 +1,57 @@
+"""Boundaries of the read-only trend service timing entry point."""
+
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+
+MODULE = Path(__file__).resolve().parents[1] / 'ops' / 'backtest_service' / 'trend_round_timings.py'
+spec = importlib.util.spec_from_file_location('trend_round_timings', MODULE)
+timings = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(timings)
+
+
+def event(sequence, state, second):
+    return {'sequence': sequence, 'state': state,
+            'updated_at': f'2026-12-02T00:00:{second:02d}+00:00'}
+
+
+def test_retry_queues_are_separate_and_resume_can_start_at_verification():
+    events = [event(0, 'queued', 0), event(1, 'replaying', 2),
+              event(2, 'replay_failed', 8), event(3, 'queued', 10),
+              event(4, 'verifying', 15), event(5, 'sealing', 20)]
+    waits = timings.queue_intervals(events)
+    assert [(row['start_state'], row['seconds']) for row in waits] == [('replaying', 2), ('verifying', 5)]
+    missing = timings.queue_intervals([event(0, 'queued', 0), event(1, 'queued', 10),
+                                       event(2, 'sealing', 12)])
+    assert missing[0]['seconds'] is None and missing[1]['seconds'] == 2
+
+
+def test_optimized_python_still_rejects_wrong_frozen_sha(tmp_path):
+    source = tmp_path/'frozen.json'
+    source.write_bytes(b'original')
+    code = ("import importlib.util; s=importlib.util.spec_from_file_location('t',r'"+str(MODULE)+"'); "
+            "m=importlib.util.module_from_spec(s); s.loader.exec_module(m); "
+            "m.read_ref({'path':r'"+str(source)+"','bytes':8,'sha256':'0'*64})")
+    result = subprocess.run([sys.executable, '-O', '-B', '-c', code], capture_output=True, text=True)
+    assert result.returncode != 0 and 'trend_timing_frozen_reference_changed' in result.stderr
+
+
+def test_main_publishes_complete_bytes_once_and_refuses_different_bytes(tmp_path, monkeypatch):
+    round_dir = tmp_path/'round'; round_dir.mkdir()
+    output = tmp_path/'derived'/'timings.json'
+    monkeypatch.setattr(timings, 'build_report', lambda *_: {'totals': {'value': 1}})
+    args = ['--round-dir', str(round_dir), '--output', str(output)]
+    assert timings.main(args) == 0
+    original = output.read_bytes()
+    assert json.loads(original)['totals']['value'] == 1
+    assert timings.main(args) == 0 and output.read_bytes() == original
+    monkeypatch.setattr(timings, 'build_report', lambda *_: {'totals': {'value': 2}})
+    with pytest.raises(FileExistsError):
+        timings.main(args)
+    assert output.read_bytes() == original
+    assert not list(output.parent.glob('.*.tmp'))

@@ -76,6 +76,13 @@ python ops/backtest_service/publish_trend_round.py publish --runtime $runtime --
 
 新趋势结果同时包含[固定区间的趋势期净收益贡献](../../docs/research-framework/trend-income-attribution.md)。每个计划绑定具体 registry SHA；同日标签、区间身份和起点跨策略共用，年度只切片。后续追加须通过 `validate_extension`，不能重算旧区间来配合策略收益。
 
+八个作业成功后可用下列命令生成本轮计时表。入口读取冻结安装、签名检查点和服务事件，给出整批墙钟、单 worker 回放、独立核验、封存及各作业排队时间。多作业排队会重叠。遇到重试时，单独披露前次尝试的耗时及缺失项。输出放在研究任务的 `derived` 目录中，可用同一命令复核已写入的结果。
+
+```powershell
+python ops/backtest_service/trend_round_timings.py --round-dir $round --output (Join-Path (Split-Path $round) 'derived/service-timings-v1.json')
+```
+
+
 ### A 股现金分红首轮的历史复测
 
 共享实例 `reserves` 的 `dividend-income-20261201:first-round` 同时执行首轮五个候选和七个对照。它从原冻结输入重建每月目标，在七个独立年度和一个连续窗口分别运行普通成本、双倍成本、延迟成交及 50 万元情景。账户核验覆盖分红到账、税款、份额变化和逐日净值。已知的基金清算估值缺口在签名清单中有单独的失败记录。[结果与服务运行 ID](../../reports/dividend-income-20261201/README.md#复核方法)
