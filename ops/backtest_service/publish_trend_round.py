@@ -387,7 +387,8 @@ def _project_original(archive, production, bundle, root):
                 temporary.unlink(missing_ok=True)
         require(file_hash(destination) == ref['sha256'] and destination.stat().st_size == ref['byte_size'],
                 'trend_signed_projection_changed')
-    production.freeze_tree(root)
+    production.freeze_tree(root, expected_files={name: {'sha256': ref['sha256'], 'bytes': ref['byte_size']}
+                                                 for name, ref in members.items()}, io_workers=4)
 
 
 def _result_ref(row, signed, role, scenario):

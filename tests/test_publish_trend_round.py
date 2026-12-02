@@ -166,12 +166,14 @@ def test_projection_preserves_signed_manifest_bytes(tmp_path):
                         {'sha256': digest, 'byte_size': len(raw)}}}
     archive = SimpleNamespace(resolve_many=lambda sizes, expected_sizes: {digest: source})
     archived = []
-    production = SimpleNamespace(freeze_tree=lambda root: archived.append(root))
+    production = SimpleNamespace(freeze_tree=lambda root, **options: archived.append((root, options)))
     root = tmp_path / 'projection'
     publisher._project_original(archive, production, bundle, root)
     publisher._project_original(archive, production, bundle, root)
     assert (root / next(iter(bundle['files']))).read_bytes() == raw
-    assert archived == [root, root]
+    options = {'expected_files': {next(iter(bundle['files'])): {'sha256': digest, 'bytes': len(raw)}},
+               'io_workers': 4}
+    assert archived == [(root, options), (root, options)]
 
 
 def test_review_rolling_and_calendar_sensitivity_use_actual_dates():
