@@ -7,6 +7,8 @@ from quant_research.core.experiment import EvidenceError
 from quant_research.markets import trend_account
 from quant_research_signal_runtime.trend_spiral import MECHANISMS, TrendRoundAccount
 from quant_research_signals import trend_spiral as spiral
+from quant_research_signals import trend_price_direction as price_direction
+from quant_research_backtest_service.trend_round import computation_files
 from quant_research_backtest_service.trend_opening_policy import opening_policy
 
 
@@ -203,3 +205,15 @@ def test_r65_named_pure_mechanisms_are_explicitly_registered():
              'trend58_class_budgeted_parent', 'trend58_coloss_blend',
              'trend58_coloss_budgeted_parent')
     assert all(MECHANISMS[name] is getattr(spiral, name) for name in names)
+def test_r66_named_mechanisms_are_explicitly_registered():
+    names = ('trend_cost_basis_above', 'trend_cost_equal_amount',
+             'trend_fast_risk_cap', 'trend_lagged_risk_cap',
+             'trend_channel_fast_exit', 'trend_channel_slow_exit',
+             'trend_metal_gold_cycle', 'trend_metal_gold_cycle_reverse',
+             'trend_metal_gold_cycle_budgeted_parent',
+             'trend_market_residual', 'trend_unadjusted_mean')
+    assert all(MECHANISMS[name] is getattr(price_direction, name) for name in names)
+
+
+def test_r66_pure_module_is_part_of_native_account_computation_identity():
+    assert 'quant_research_signals.trend_price_direction' in computation_files()

@@ -256,10 +256,20 @@ class Worker:
                 with collect_reference(plan['accounts']) as stress:
                     audit = verify(plan['execution'], output, saved_replay['receipt'])
                 _checked_audit(plan, audit)
+                stress_report_seconds = None
                 if stress is not None:
+                    if plan['runner'] == 'trend_round':
+                        stress_started = time.perf_counter()
                     audit["evaluation"]["stress_reference"] = stress.report(output, audit)
+                    if plan['runner'] == 'trend_round':
+                        stress_report_seconds = time.perf_counter() - stress_started
                 saved_audit = {'report': audit, 'attested_at': now(), 'replay_sha256': canonical_hash(saved_replay),
                                'files': _evidence_files(output)}
+                if plan['runner'] == 'trend_round':
+                    saved_audit['diagnostic_timing'] = {
+                        'schema': 'trend_round_worker_timing_v1',
+                        'clock': 'process_local_perf_counter',
+                        'stress_report_wall_seconds': stress_report_seconds}
                 verification_seconds = time.perf_counter() - started
                 saved_audit['verification_seconds'] = verification_seconds
                 saved_audit['verification_process_cpu_seconds'] = time.process_time() - cpu_started

@@ -6,6 +6,7 @@ import pytest
 
 from quant_research_signals.model import SignalError
 from quant_research_signals import trend_spiral as spiral
+from quant_research_signals import trend_price_direction as price_direction
 from quant_research_signals import trend
 
 
@@ -526,3 +527,170 @@ def test_r65_category_budget_and_blend_keep_caps_and_budget_residual():
     values['observed'].loc[:first, list(spiral.SYMBOLS[:3])] = False
     empty_equity = spiral.trend58_class_budget(values).targets['candidate'].loc[first]
     assert empty_equity.loc[list(spiral.SYMBOLS[:3])].eq(0).all()
+def test_r66_cost_proxy_matches_direct_weighted_harmonic_price():
+    values = _market()
+    day = values['decision_dates'][0]
+    view = spiral._inputs(values)
+    chosen, facts = price_direction._cost_basis_selection(view, day, amount_weighted=True)
+    prices = view['prices'].loc[:day].tail(63)
+    amount = view['amount'].loc[:day].tail(63)
+    direct = amount.sum() / (amount / prices).sum()
+    assert pd.Series(facts['cost_basis_proxy']).loc[direct.index].equals(direct)
+    assert chosen.equals(view['prices'].loc[day].gt(direct) & spiral._valid(view, day))
+    equal, _ = price_direction._cost_basis_selection(view, day, amount_weighted=False)
+    harmonic = 63 / (1 / prices).sum()
+    assert equal.equals(view['prices'].loc[day].gt(harmonic) & spiral._valid(view, day))
+
+
+def test_r66_fast_and_lagged_risk_use_disjoint_21_session_windows():
+    values = _market()
+    day = values['decision_dates'][0]
+    view = spiral._inputs(values)
+    parent, _, _, _ = spiral._trend58_parent(view, day)
+    fast, fast_facts = price_direction._fast_risk_target(view, day, lagged=False)
+    lag, lag_facts = price_direction._fast_risk_target(view, day, lagged=True)
+    held = parent.index[parent.gt(0)]
+    if len(held):
+        history = view['returns'].loc[:day, held].tail(42)
+        for target, facts, window in ((fast, fast_facts, history.iloc[-21:]),
+                                      (lag, lag_facts, history.iloc[:21])):
+            volatility = (window.to_numpy() @ parent.loc[held].to_numpy()).std(ddof=1) * np.sqrt(252)
+            factor = min(1., .045 / volatility) if volatility > 0 else 1.
+            assert facts['risk_sigma21'] == pytest.approx(volatility)
+            assert np.allclose(target, parent * factor)
+
+
+def test_r66_channel_state_breaks_fast_exit_but_not_slow_and_is_causal():
+    values = _market()
+    dates = values['prices'].index
+    prices = values['prices'].copy()
+    code = spiral.SYMBOLS[0]
+    prices[code] = 100.
+    prices.iloc[80:105, prices.columns.get_loc(code)] = 110.
+    prices.iloc[105:, prices.columns.get_loc(code)] = 105.
+    view = spiral._inputs(dict(values, prices=prices))
+    fast = price_direction._channel_states(view, 20)
+    slow = price_direction._channel_states(view, 63)
+    assert fast.iloc[80][code] and slow.iloc[80][code]
+    assert not fast.iloc[105][code] and slow.iloc[105][code]
+    changed = prices.copy();changed.iloc[106:, changed.columns.get_loc(code)] *= 2
+    earlier = price_direction._channel_states(spiral._inputs(dict(values, prices=changed)), 20)
+    assert fast.iloc[:106][code].equals(earlier.iloc[:106][code])
+
+
+def test_r66_metal_cycle_and_budget_control_keep_fallback_and_cash_residual():
+    values = _market()
+    day = values['decision_dates'][0]
+    view = spiral._inputs(values)
+    target, parent, facts = price_direction._metal_gold_target(view, day, defensive_when_above=False)
+    assert (target <= parent + 1e-12).all() if facts['defensive'] else target.equals(parent)
+    if facts['defensive']:
+        excluded = [code for code in spiral.SYMBOLS if code not in (spiral.GOLD, '159985.SZ')]
+        assert target.loc[excluded].eq(0).all()
+    values['prices'].loc[:day, '159980.SZ'] = np.nan
+    values['observed'].loc[:day, '159980.SZ'] = False
+    missing_view = spiral._inputs(values)
+    missing, baseline, missing_facts = price_direction._metal_gold_target(missing_view, day, defensive_when_above=False)
+    assert not missing_facts['history_ready'] and missing.equals(baseline)
+    budget = price_direction.trend_metal_gold_cycle_budgeted_parent(values)
+    trace = budget.details['control']['formation_trace']
+    assert np.allclose(trace.requested_candidate_gross - trace.realized_target_gross,
+                       trace.gross_residual)
+
+
+def test_r66_residual_intercept_and_unadjusted_control_share_ready_set():
+    values = _market()
+    view = spiral._inputs(values)
+    day = values['decision_dates'][0]
+    chosen, facts = price_direction._market_residual_selection(view, day, remove_factor=True)
+    unadjusted, control = price_direction._market_residual_selection(view, day, remove_factor=False)
+    assert set(facts['beta_estimated']) == set(control['beta_estimated'])
+    assert all(value == 0 for value in control['beta_applied'].values())
+    assert facts['beta_applied'] == facts['beta_estimated']
+    history = view['returns'].loc[:day].tail(63)
+    for code, beta in facts['beta_estimated'].items():
+        others = list(set(facts['beta_estimated']) - {code})
+        common = history.loc[:, others].mean(axis=1)
+        assert beta == pytest.approx(history[code].cov(common) / common.var(ddof=1))
+        assert facts['intercept'][code] == pytest.approx((history[code] - beta * common).mean())
+        assert control['intercept'][code] == pytest.approx(history[code].mean())
+    assert chosen.loc[list(set(spiral.SYMBOLS) - set(facts['beta_estimated']))].eq(False).all()
+    assert unadjusted.loc[list(set(spiral.SYMBOLS) - set(control['beta_estimated']))].eq(False).all()
+    earlier = price_direction.trend_market_residual(values).targets['candidate'].loc[day]
+    changed = _market()
+    changed['prices'].loc[changed['prices'].index > day] *= 3
+    assert price_direction.trend_market_residual(changed).targets['candidate'].loc[day].equals(earlier)
+
+
+def test_r66_channel_annual_cohort_inherits_only_source_path_state():
+    values = _market()
+    annual = values['sessions'][values['sessions'] >= pd.Timestamp('2020-07-01')]
+    code = spiral.SYMBOLS[0]
+    values['prices'][code] = 100.
+    rise = annual[0] - pd.offsets.BDay(10)
+    values['prices'].loc[rise:, code] = 110.
+    reset = dict(values, sessions=annual, decision_dates=annual[:-1:20])
+    target = price_direction.trend_channel_fast_exit(reset).targets['candidate'].loc[annual[0]]
+    assert target[code] > 0
+
+
+def test_r66_cycle_rechecks_risk_after_removing_diversifying_leg(monkeypatch):
+    dates = pd.bdate_range('2024-01-02', periods=63)
+    wave = np.linspace(-1., 1., 63)
+    wave /= wave.std(ddof=1)
+    wave *= .4 / np.sqrt(252)
+    returns = pd.DataFrame({spiral.GOLD: wave, '159980.SZ': -.9 * wave}, index=dates)
+    parent = pd.Series(0., index=spiral.SYMBOLS)
+    parent[spiral.GOLD] = parent['159980.SZ'] = .1875
+    monkeypatch.setattr(price_direction, '_trend58_parent', lambda view, day: (parent, None, None, None))
+    monkeypatch.setattr(price_direction, '_metal_gold_state',
+                        lambda view, day: (True, False, {'history_ready': True}))
+    target, _, facts = price_direction._metal_gold_target({'returns': returns}, dates[-1],
+                                                  defensive_when_above=False)
+    assert facts['defensive']
+    assert 0 < target[spiral.GOLD] < parent[spiral.GOLD]
+    assert target['159980.SZ'] == 0
+    realized_risk = target[spiral.GOLD] * .4
+    assert realized_risk == pytest.approx(.045)
+
+
+def test_r66_equal_amount_public_control_uses_harmonic_proxy():
+    values = _market()
+    day = values['decision_dates'][0]
+    view = spiral._inputs(values)
+    prices = view['prices'].loc[:day].tail(63)
+    harmonic = 63 / (1 / prices).sum()
+    expected = spiral._allocate(view, day, spiral._valid(view, day) &
+                                view['prices'].loc[day].gt(harmonic))
+    observed = price_direction.trend_cost_equal_amount(values).targets['control'].loc[day]
+    assert np.allclose(observed, expected)
+
+
+def test_r66_nonfinite_or_missing_channel_bar_clears_until_new_breakout():
+    values = _market()
+    code = spiral.SYMBOLS[0]
+    for broken in (np.inf, np.nan):
+        prices = values['prices'].copy()
+        prices[code] = 100.
+        prices.iloc[80:155, prices.columns.get_loc(code)] = 110.
+        prices.iloc[90, prices.columns.get_loc(code)] = broken
+        prices.iloc[155:, prices.columns.get_loc(code)] = 120.
+        state = price_direction._channel_states({'prices': prices}, 20)
+        assert state.iloc[89][code]
+        assert not state.iloc[90][code]
+        assert not state.iloc[154][code]
+        assert state.iloc[155][code]
+
+
+def test_r66_metal_gold_exact_ratio_tie_is_defensive_only_in_candidate():
+    values = _market()
+    values['prices']['159980.SZ'] = 2 * values['prices'][spiral.GOLD]
+    day = values['decision_dates'][0]
+    view = spiral._inputs(values)
+    ready, above, facts = price_direction._metal_gold_state(view, day)
+    assert ready and not above and facts['centered_spread'] == 0
+    defended, parent, _ = price_direction._metal_gold_target(view, day, defensive_when_above=False)
+    reversed_target, _, reverse_facts = price_direction._metal_gold_target(view, day, defensive_when_above=True)
+    assert reversed_target.equals(parent) and not reverse_facts['defensive']
+    excluded = [code for code in spiral.SYMBOLS if code not in (spiral.GOLD, '159985.SZ')]
+    assert defended.loc[excluded].eq(0).all()

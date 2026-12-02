@@ -13,10 +13,17 @@ from quant_research.markets import trend_account
 from quant_research_signal_runtime import adapter, trend_deployed
 from quant_research_signal_runtime.trend_provider import SignalTrend, declared_close_orders
 from quant_research_signals import trend_spiral as signals
+from quant_research_signals import trend_price_direction as price_direction
 from quant_research_signals.model import AdmittedInput, SignalSpec
 
 
 MECHANISMS = {function.__name__: function for function in (
+    price_direction.trend_cost_basis_above, price_direction.trend_cost_equal_amount,
+    price_direction.trend_fast_risk_cap, price_direction.trend_lagged_risk_cap,
+    price_direction.trend_channel_fast_exit, price_direction.trend_channel_slow_exit,
+    price_direction.trend_metal_gold_cycle, price_direction.trend_metal_gold_cycle_reverse,
+    price_direction.trend_metal_gold_cycle_budgeted_parent,
+    price_direction.trend_market_residual, price_direction.trend_unadjusted_mean,
     signals.trend58_close_overlay, signals.trend58_close_overlay_simple,
     signals.trend58_strength_tilt, signals.trend58_strength_neutral,
     signals.trend58_strength_reverse, signals.trend58_age_persistence,

@@ -1,6 +1,7 @@
 """Protected, source-formed trend comparisons on one independently funded cohort."""
 
 from hashlib import sha256
+from time import perf_counter
 from pathlib import Path
 
 import pandas as pd
@@ -119,9 +120,11 @@ def computation_files():
     from quant_research.markets import trend_account, trend_opening_policy
     from quant_research_signal_runtime import adapter, trend_deployed as deployed_bridge
     from quant_research_signal_runtime import trend_provider, trend_spiral as runtime
-    from quant_research_signals import model, trend, trend_components, trend_deployed, trend_orders, trend_spiral
+    from quant_research_signals import (model, trend, trend_components, trend_deployed,
+                                        trend_orders, trend_spiral, trend_price_direction)
 
     modules = (model, trend, trend_components, trend_deployed, trend_orders, trend_spiral,
+               trend_price_direction,
                adapter, deployed_bridge, trend_provider, runtime)
     files = {module.__name__: file_hash(Path(module.__file__)) for module in modules}
     files.update({'markets/trend_account.py': file_hash(Path(trend_account.__file__)),
@@ -161,10 +164,13 @@ def _scenario_contract_matches(tables, identity):
 
 @collection_reuse()
 def replay(execution, output, archive, build):
+    started = perf_counter()
     _, definition, formed = _prepare(execution, archive)
+    prepared_at = perf_counter()
     files = computation_files()
     formations = _formations(output, formed, verify=False)
     write_json(output / 'formations.json', formations)
+    formed_at = perf_counter()
     store = RunStore(output)
     accounts = {}
     saved = {}
@@ -185,7 +191,14 @@ def replay(execution, output, archive, build):
             saved[aid] = file_hash(output / 'accounts' / aid / 'manifest.json')
         accounts[f'{role}/{scenario}'] = {'account_id': aid,
                                          'manifest_sha256': saved[aid]}
-    return {'execution_sha256': canonical_hash(execution), 'formations': formations, 'accounts': accounts}
+    ended = perf_counter()
+    return {'execution_sha256': canonical_hash(execution), 'formations': formations, 'accounts': accounts,
+            'diagnostic_timing': {
+                'schema': 'trend_round_timing_v1', 'clock': 'process_local_perf_counter',
+                'prepare_wall_seconds': prepared_at - started,
+                'formation_persistence_wall_seconds': formed_at - prepared_at,
+                'account_loop_wall_seconds': ended - formed_at,
+                'total_wall_seconds': ended - started}}
 
 
 def _stress_daily(account, targets, details, cost, delay, aid, fault):
@@ -231,8 +244,10 @@ def _regimes(runtime, formed, archive):
 
 @collection_reuse()
 def verify(execution, output, receipt, archive, build):
+    started = perf_counter()
     require(receipt['execution_sha256'] == canonical_hash(execution), 'trend_round_replay_plan_differs')
     runtime, definition, formed = _prepare(execution, archive)
+    prepared_at = perf_counter()
     try:
         regimes = _regimes(runtime, formed, archive)
         regime_unavailable = None
@@ -243,9 +258,12 @@ def verify(execution, output, receipt, archive, build):
     formations = _formations(output, formed, verify=True)
     require(formations == receipt['formations'] == read_json(output / 'formations.json'),
             'trend_round_formations_differ')
+    sources_checked_at = perf_counter()
     store = RunStore(output)
     accounts, returns, activity, attribution = [], {}, {}, {}
+    account_audit_seconds = stress_observe_seconds = attribution_seconds = 0.0
     for row in matrix(execution, definition):
+        account_started = perf_counter()
         role, scenario = row['role'], row['scenario']
         account, targets, details = formed[role]
         cost, delay = SCENARIOS[scenario]
@@ -260,6 +278,7 @@ def verify(execution, output, receipt, archive, build):
         require(audit == manifest['audit'] and _audit_passed(audit)
                 and _scenario_contract_matches(tables, identity)
                 and opening_cash_start(tables, identity), 'trend_round_independent_audit_failed')
+        account_audit_seconds += perf_counter() - account_started
         evidence_files = [(relative / 'manifest.json').as_posix()]
         evidence_files.extend((relative / ref['file']).as_posix() for ref in manifest['tables'].values())
         evidence_files.extend(ref['path'] for ref in formations[role]['files'].values())
@@ -268,13 +287,18 @@ def verify(execution, output, receipt, archive, build):
         returns[role, scenario] = session_returns(tables['daily_equity'], account.sessions)
         def stressed_daily(fault):
             return _stress_daily(account, targets, details, cost, delay, aid, fault)
+        observation_started = perf_counter()
         observe_trend(row, tables, stressed_daily)
+        stress_observe_seconds += perf_counter() - observation_started
+        attribution_started = perf_counter()
         attribution[f'{role}/{scenario}'] = (regime_unavailable if regime_unavailable is not None
                                              else summarize(tables, regimes, symbols=account.assets))
+        attribution_seconds += perf_counter() - attribution_started
         fills = tables['fills']
         activity[f'{role}/{scenario}'] = {'orders': len(fills), 'filled_orders': int(fills.fill_quantity.ne(0).sum()),
                                         'opening_reasons': fills.reason.value_counts().to_dict(),
                                         'last_nav': float(tables['daily_account'].reported_nav.iloc[-1])}
+    loop_done = perf_counter()
     require(set(receipt['accounts']) == {f'{row["role"]}/{row["scenario"]}' for row in accounts},
             'trend_round_replay_matrix_differs')
     candidates, controls = suite_roles(definition, execution['candidate'])
@@ -289,8 +313,8 @@ def verify(execution, output, receipt, archive, build):
     period = {'start': str(first[0].date()), 'end': str(first[-1].date()),
               'sessions': len(first), 'initial_cash_cny': 100000,
               'annualization_sessions': 252}
-    return {'audit_version': 'trend_round_observed_open_v1', 'accounts': accounts,
-            'evaluation': {'scope': 'trend_following_round', 'candidate': execution['candidate'],
+    report = {'audit_version': 'trend_round_observed_open_v1', 'accounts': accounts,
+              'evaluation': {'scope': 'trend_following_round', 'candidate': execution['candidate'],
                            'candidates': candidates, 'controls': controls,
                            'cohort': execution['cohort'], 'period': period,
                            'comparisons': comparisons, 'activity': activity,
@@ -302,3 +326,16 @@ def verify(execution, output, receipt, archive, build):
                                              'production_adoption_certified': False,
                                              'live_opening_tradability_certified': False,
                                              'limitations': [DEPTH_LIMITATION, 'historically_exposed_window']}}}
+    ended = perf_counter()
+    report['diagnostic_timing'] = {
+        'schema': 'trend_round_timing_v1', 'clock': 'process_local_perf_counter',
+        'prepare_wall_seconds': prepared_at - started,
+        'registry_and_formation_check_wall_seconds': sources_checked_at - prepared_at,
+        'account_read_audit_wall_seconds': account_audit_seconds,
+        'stress_observe_wall_seconds': stress_observe_seconds,
+        'fixed_trend_attribution_wall_seconds': attribution_seconds,
+        'other_account_loop_wall_seconds': (loop_done - sources_checked_at - account_audit_seconds
+                                            - stress_observe_seconds - attribution_seconds),
+        'comparison_and_report_wall_seconds': ended - loop_done,
+        'total_wall_seconds': ended - started}
+    return report
