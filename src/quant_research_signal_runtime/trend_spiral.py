@@ -15,10 +15,21 @@ from quant_research_signal_runtime.trend_provider import SignalTrend, declared_c
 from quant_research_signals import trend_spiral as signals
 from quant_research_signals import trend_price_direction as price_direction
 from quant_research_signals import trend_recovery_allocation as recovery_allocation
+from quant_research_signals import trend_horizon_allocation as horizon_allocation
 from quant_research_signals.model import AdmittedInput, SignalSpec
 
 
 MECHANISMS = {function.__name__: function for function in (
+    horizon_allocation.trend_horizon_sleeves,
+    horizon_allocation.trend_horizon_long_only,
+    horizon_allocation.trend_loss_share_trim,
+    horizon_allocation.trend_loss_share_budgeted_parent,
+    horizon_allocation.trend_economic_buckets,
+    horizon_allocation.trend_economic_single_bucket,
+    horizon_allocation.trend_range_expansion,
+    horizon_allocation.trend_range_close63,
+    horizon_allocation.trend_episode_anchor,
+    horizon_allocation.trend_episode_budgeted_parent,
     recovery_allocation.trend_long_decline_recovery,
     recovery_allocation.trend_recovery_no_short_gate,
     recovery_allocation.trend_tail_hedge_overlay,
@@ -246,13 +257,28 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
                   sessions=sessions, decision_dates=sessions[:-1:20])
     view_refs = {name: {**ref, 'path': str(resolve(ref))} for name, ref in refs.items()}
     view = AdmittedInput(values, view_refs, tuple(runtime['limitations']))
-    hashes = {name: ref['sha256'] for name, ref in refs.items()}
-    hashes['prepared_values'] = adapter.input_fingerprint(values)
+    base_hashes = {name: ref['sha256'] for name, ref in refs.items()}
+    base_hashes['prepared_values'] = adapter.input_fingerprint(values)
     code = adapter.source_identity()
     environment = environment_identity()
     roles = definition['roles']
     require({'candidate', 't43', 'trend58', 'family_mix', 'passive', 'cash'} <= set(roles),
             'trend round misses a compulsory comparator')
+    range_mechanisms = {'trend_range_expansion', 'trend_range_close63'}
+    range_roles = {role for role, declaration in roles.items()
+                   if declaration['mechanism'] in range_mechanisms}
+    range_view = None
+    range_hashes = None
+    if range_roles:
+        require(prices.index[prices.index >= pd.Timestamp(runtime['dates'][0])].equals(all_dates),
+                'trend round quote dates differ from source calendar')
+        range_values = dict(values)
+        for name in ('observed_high', 'observed_low', 'observed_close', 'observed_adj_factor'):
+            range_values[name] = source.pivot(index='trade_date', columns='ts_code', values=name).reindex_like(prices)
+        require((range_values['observed_close'] * range_values['observed_adj_factor']).equals(prices),
+                'observed adjusted close differs from admitted adjusted close')
+        range_view = AdmittedInput(range_values, view_refs, tuple(runtime['limitations']))
+        range_hashes = {**base_hashes, 'prepared_values': adapter.input_fingerprint(range_values)}
     specs = {}
     for role, declaration in roles.items():
         if role == 'family_mix':
@@ -262,14 +288,20 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
         require(function is not None and declaration['parameters'] == {}, 'unapproved signal mechanism/parameters')
         specs[role] = SignalSpec(definition=definition['experiments'].get(role, definition['experiment']), mechanism=function,
             parameters={'role': role, 'policy_config_sha256': canonical_hash(declaration),
-                        'source_gate_sha256': canonical_hash(refs)}, input_hashes=hashes, code_files=code,
+                        'source_gate_sha256': canonical_hash(refs)},
+            input_hashes=range_hashes if role in range_roles else base_hashes, code_files=code,
             clock=definition['clock'], roles=(role,), limitations=tuple(runtime['limitations']),
             environment=environment)
-    bundles = adapter.build_signals_once(tuple(specs.values()), view)
+    bundles = {}
+    base_roles = [role for role in specs if role not in range_roles]
+    if base_roles:
+        bundles.update(zip(base_roles, adapter.build_signals_once(tuple(specs[role] for role in base_roles), view)))
+    if range_roles:
+        selected = [role for role in specs if role in range_roles]
+        bundles.update(zip(selected, adapter.build_signals_once(tuple(specs[role] for role in selected), range_view)))
     account = TrendRoundAccount(quotes, events, sessions, signals.SYMBOLS, refs,
                                 opening_policy=opening_policy)
-    result = {role: (account, *adapter.legacy_output(bundle, role))
-              for role, bundle in zip(specs, bundles)}
+    result = {role: (account, *adapter.legacy_output(bundles[role], role)) for role in specs}
     base = TrendRoundAccount(quotes, events, sessions, runtime['base_symbols'], refs,
                              opening_policy=opening_policy, native=runtime['configuration'])
     result['family_mix'] = (base, pd.DataFrame(index=sessions), {
