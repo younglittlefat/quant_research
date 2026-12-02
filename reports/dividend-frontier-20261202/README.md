@@ -21,3 +21,15 @@
 | DSX05 | 16.925% | 11.876% | 616,602.20 元 | 79 |
 
 现金流覆盖的非金融派息股每个月都有可选证券（每月 8–65 只），DSX01 仍落后 DSV03。选择盈利相对强势时增配的 DSX03 改善年化 0.824 个百分点，回撤加深 0.204 个百分点。银行拥挤才引入非银行派息股的 DSX04 回撤浅 0.302 个百分点，年化降低 1.752 个百分点。X 的五项都未达标，启动已预先冻结的 Y 批。X 服务受理至签发 263.99 秒，其中账户回放 111.82 秒、核验 111.97 秒、归档签名 37.27 秒。完整客户端报告首次在服务发行目录缺少报告依赖，改从同一 Git 提交的完整审阅快照读取后通过；金融账户沿原运行号复用，服务失败重试为零。[X 冻结](round-x/freeze.md) · [X 签名复算](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/round-x/review.md>) · [形成审计](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/round-x/formation-audit.json>) · [服务计时](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/round-x/machine-clock.json>)
+
+## 第二批 Y
+
+| 机制 | 税后年化 | 最大回撤幅度 | 净分红 | 相对直接对照变化月数 |
+|---|---:|---:|---:|---:|
+| DSY01 增量分两期确认 | 15.434% | 11.517% | 505,878.56 元 | 84 |
+| DSY02 当前目标风险预算 | 16.476% | 10.978% | 570,910.94 元 | 51 |
+| DSY03 收入来源相对强弱 | 19.219% | 17.286% | 675,868.92 元 | 74 |
+| DSY04 超重部分再投低共同跌幅网络股 | 18.831% | 11.294% | 716,212.52 元 | 51 |
+| DSY05 个股价格确认 | 17.501% | 11.841% | 669,892.24 元 | 35 |
+
+DSY04 把单股上限释放的资金投向共同下跌程度较低的网络派息股，相比将这部分留现金的直接对照，年化高 0.879 个百分点，最大回撤相同。与 DSV03 比，年化高 1.471 个百分点、回撤加深 0.605 个百分点，两项都未达到增收路径。分期买入与更早降仓也损失收益。Y 的全部 352 本账户完成，服务受理至签发 252.72 秒，失败重试为零。两批累计十个候选均完成了八周期、四情景。第三批检验已签 T 组合的收益是否能在更分散或市场广度转弱时有防守的配置中保留。[Y 冻结](round-y/freeze.md) · [Y 签名复算](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/round-y/review.md>) · [控制身份审计](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/round-y/formation-audit.json>) · [服务计时](<//FNOS/backtesting_archive/quant_research/research/dividend-frontier-20261202/round-y/machine-clock.json>)
