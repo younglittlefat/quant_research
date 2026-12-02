@@ -9,7 +9,7 @@ import pytest
 from quant_research_signal_runtime.dividend_research import summarize
 from quant_research_signal_runtime import dividend_search_review as reviewer
 from quant_research_signal_runtime.dividend_search_review import (
-    COHORTS, SCENARIOS, TABLES, attribution_sources, calendar_sensitivity, evaluate,
+    COHORTS, SCENARIOS, TABLES, attribution_sources, calendar_sensitivity, dual_path_evaluate, evaluate,
     frozen_active_control, match_active_book, read_signed_table, recalculate,
 )
 from test_dividend_income_cash_account import PRINCIPAL, STOCK, Orders, buy, event, market, run, sell
@@ -84,6 +84,36 @@ def test_size_sensitivity_does_not_change_million_yuan_gate_but_undefined_sharpe
     assert evaluate(candidate, base)["unavailable"] == ["normal.sharpe"]
 
 
+@pytest.mark.parametrize(('annual', 'drawdown', 'expected', 'route'), [
+    (.08, .17, True, 'drawdown_first'),
+    (.10, .205, True, 'return_first'),
+    (.07999999999, .17, False, None),
+    (.09999999999, .205, False, None),
+    (.10, .20500000001, False, None),
+    (.08, .17000000001, False, None),
+])
+def test_dsv03_two_routes_use_unrounded_normal_continuous_values(annual, drawdown, expected, route):
+    candidate, reference = books()
+    candidate['normal', 'continuous'].update(annual_return=annual, max_drawdown=drawdown,
+                                              net_cash=0, sharpe=None)
+    candidate['high_cost', 'continuous'] = {'status': 'unavailable', 'reason': 'stress'}
+    candidate['normal', '2020'] = {'status': 'unavailable', 'reason': 'annual'}
+    result = dual_path_evaluate(candidate, reference)
+    assert result['passed'] is expected
+    if route:
+        assert result['routes'][route] is True
+    assert not evaluate(candidate, reference)['historical_gate_passed']
+
+
+def test_dsv03_two_routes_require_verified_comparator_and_candidate():
+    candidate, reference = books()
+    candidate['normal', 'continuous'] = {'status': 'unavailable', 'reason': 'no account'}
+    assert dual_path_evaluate(candidate, reference)['passed'] is None
+    candidate, reference = books()
+    reference['normal', 'continuous'] = {'status': 'unavailable', 'reason': 'no account'}
+    assert dual_path_evaluate(candidate, reference)['passed'] is None
+
+
 def test_active_comparator_must_be_declared_once_and_present_as_a_frozen_control():
     definition = {"controls": ["control_DSF01", "control_DSF02"]}
     frozen = "- 主动基准复现角色：`control_DSF01`\n".encode()
@@ -108,6 +138,18 @@ def test_frozen_historical_reference_requires_a_unique_pinned_registration_and_c
                 role + cert.replace(b"historical-research-reference", b"invalid")):
         with pytest.raises(ValueError, match="invalid_reference_declaration"):
             reviewer.frozen_active_comparison(bad, definition)
+
+
+def test_dsv03_criteria_requires_exact_single_line_and_registered_reference():
+    comparison = {'batch_role': 'control_DSX01', 'reference_key': 'registered', 'reference_sha256': 'a' * 64}
+    marker = (reviewer.DUAL_PATH_MARKER + '\n').encode()
+    assert reviewer.frozen_research_criteria(marker, comparison) == reviewer.DUAL_PATH_CRITERIA
+    assert reviewer.frozen_research_criteria(b'old freeze', comparison) is None
+    for bad, reference in ((marker * 2, comparison), (b' ' + marker, comparison),
+                           (marker.replace(b'v1', b'v2'), comparison),
+                           (marker, {'batch_role': 'control_DSX01', 'reference_sha256': 'a' * 64})):
+        with pytest.raises(ValueError, match='invalid_research_criteria'):
+            reviewer.frozen_research_criteria(bad, reference)
 
 
 def test_registered_reference_pins_real_candidate_books_and_preserves_original_market_attribution(tmp_path, monkeypatch):
@@ -194,6 +236,17 @@ def test_report_names_registered_reference_without_changing_legacy_description()
     result = reviewer.markdown({**report, "active_reference": dynamic})
     assert "`DSV03`" in result and "`central-key`" in result and "b" * 64 in result
     assert "固定六槽" not in result and "相对 510880" in result
+    verdict['research_gate'] = {'passed': False, 'annual_return_gap': 0.01,
+                                'drawdown_improvement': 0.01,
+                                'routes': {'drawdown_first': False, 'return_first': False}}
+    updated = reviewer.markdown({**report, 'active_reference': dynamic,
+                                 'research_criteria': reviewer.DUAL_PATH_CRITERIA})
+    assert '双路径研究判定' in updated and '原 13 项' in updated
+    assert '| DSX01 |' in updated and '| 通过 | 未通过 |' in updated
+    assert '不构成生产采用' in updated
+    table = next(i for i, line in enumerate(updated.splitlines()) if line.startswith('| 候选或对照 |'))
+    lines = updated.splitlines()
+    assert lines[table].count('|') == lines[table + 1].count('|') == lines[table + 2].count('|')
 
 
 def test_calendar_cagr_sensitivity_does_not_replace_the_252_session_gate():

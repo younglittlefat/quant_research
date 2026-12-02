@@ -17,7 +17,7 @@ from quant_research.lanes.dividend_income import LANE
 from quant_research_backtest_service.admission import publish_once
 from quant_research_backtest_service.dividend_search import SCHEMA
 from quant_research_backtest_service.protocol import member_name, parse_json, require, token
-from quant_research_signal_runtime.dividend_search_review import active_reference_books, frozen_active_comparison, markdown, review
+from quant_research_signal_runtime.dividend_search_review import active_reference_books, frozen_active_comparison, frozen_research_criteria, markdown, review
 from quant_research_signal_runtime.dividend_service_results import current_signed
 
 
@@ -107,8 +107,11 @@ def freeze(args, store, session, revision):
                 framework_session_revision=old['framework_session_revision'] if old else revision,
                 freeze_git=args.commit, inputs=refs, prior_base=session['dividend_service_result'], status='frozen_before_accounts')
     comparison = frozen_active_comparison(raw['freeze.md'], definition)
+    criteria = frozen_research_criteria(raw['freeze.md'], comparison)
     if comparison:
         body['active_reference'] = comparison
+    if criteria:
+        body['research_criteria'] = criteria
     if old:
         require(old == body, 'conflicting_dividend_freeze')
     else:
@@ -118,7 +121,10 @@ def freeze(args, store, session, revision):
         if 'reference_key' in comparison:
             storage = parse_json(prior)['engineering_storage']
             archive = CentralStore(prefix=storage['prefix'], archive_root=storage['archive_root'])
-            active_reference_books(archive, comparison, central=store)
+            verified = active_reference_books(archive, comparison, central=store)
+            if criteria:
+                _, provenance = verified
+                require(provenance['role'] == 'DSV03', 'dividend_review_wrong_research_reference')
         else:
             store.resolve(comparison['reference_sha256'])
     files = {args.folder / name: data for name, data in raw.items()}
@@ -140,7 +146,12 @@ def candidate_deliveries(full, analyses, folder, refs, frozen_revision, original
                 ('new', 'inherited', 'variant', 'reopening', 'duplicate', 'unknown') and
                 all(isinstance(a[k], str) and a[k].strip() for k in ANALYSIS_FIELDS), 'candidate_analysis_missing')
         output = folder / 'economic-reviews' / role
-        report = '# ' + role + ' 经济复盘\n\n' + '\n\n'.join(
+        decision = ''
+        if 'research_criteria' in full:
+            state = {True: '通过', False: '未通过', None: '受限'}[gate['research_gate']['passed']]
+            decision = ('研究判据：' + full['research_criteria'] + '；本轮研究判定：' + state +
+                        '。原 13 项历史结论仅供参照。账户属于工程历史观察，不代表生产采用。\n\n')
+        report = '# ' + role + ' 经济复盘\n\n' + decision + '\n\n'.join(
             '## ' + title + '\n\n' + a[k].strip() for k, title in zip(ANALYSIS_FIELDS, TITLES)) + '\n'
         files[output / 'review.md'] = report.encode()
         accounts = full['accounts'][role]
@@ -158,6 +169,9 @@ def candidate_deliveries(full, analyses, folder, refs, frozen_revision, original
                    human_economic_review=ref(output / 'review.md', report.encode()))
         if 'active_reference' in full:
             row['active_reference'] = full['active_reference']
+        if 'research_criteria' in full:
+            row['research_criteria'] = full['research_criteria']
+            row['research_gate'] = gate['research_gate']
         result_path = output / 'result.json'
         files[result_path] = encode(row)
         entries.append(dict(item_id=f"{full['study_id']}/{role}/signed-historical", classification=a['classification'],
@@ -179,6 +193,8 @@ def publish(args, store, session, revision):
             (not (folder/CRITERIA).exists() or (folder/CRITERIA).read_bytes() == inputs[CRITERIA]), 'frozen_spec_changed')
     comparison = frozen_active_comparison(inputs['freeze.md'], definition)
     require(comparison == frozen.get('active_reference'), 'frozen_active_reference_differs')
+    require(frozen_research_criteria(inputs['freeze.md'], comparison) == frozen.get('research_criteria'),
+            'frozen_research_criteria_differs')
     inputs.update({name: (folder / name).read_bytes() for name in RESULT_FILES})
     trial = study + ':batch'
     identity = frozen['inputs']['definition.json']['sha256']
@@ -208,6 +224,8 @@ def publish(args, store, session, revision):
                    freeze_record_revision=frozen_revision, entries=entries, evidence=refs)
     if comparison:
         summary['active_reference'] = full['active_reference']
+    if 'research_criteria' in full:
+        summary['research_criteria'] = full['research_criteria']
     index_path = folder / 'signed-historical-deliveries.json'
     files[index_path] = encode(summary)
     index = ref(index_path, files[index_path])

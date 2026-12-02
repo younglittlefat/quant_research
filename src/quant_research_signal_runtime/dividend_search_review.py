@@ -35,6 +35,8 @@ ACTIVE_REFERENCE_SHA = "9aa941079fc2f5ab82faca227405f3343e4fdeb5169ed9071ad8548c
 ACTIVE_ROLE_MARKER = "- 主动基准复现角色："
 REFERENCE_MARKER = "- 主动基准证书："
 REFERENCE_STATUS = "historically_qualified_research_comparator"
+DUAL_PATH_MARKER = "- 研究判据：DSV03 双路径 v1"
+DUAL_PATH_CRITERIA = "DSV03 双路径 v1"
 CALENDAR_YEAR_DAYS = 365.2425
 
 
@@ -60,6 +62,15 @@ def frozen_active_comparison(freeze, definition):
     return {"batch_role": role, "reference_key": match[1], "reference_sha256": match[2]}
 
 
+def frozen_research_criteria(freeze, comparison):
+    lines = [line for line in freeze.decode("utf8").splitlines() if "研究判据" in line]
+    if not lines:
+        return None
+    require(lines == [DUAL_PATH_MARKER] and comparison is not None and "reference_key" in comparison,
+            "dividend_review_invalid_research_criteria")
+    return DUAL_PATH_CRITERIA
+
+
 def calendar_cagr(account):
     elapsed = (pd.Timestamp(account["end"]) - pd.Timestamp(account["start"])).days
     return (account["ending_nav"] / account["initial_cash"]) ** (CALENDAR_YEAR_DAYS / elapsed) - 1
@@ -77,6 +88,20 @@ def calendar_sensitivity(candidate, base):
 def _difference(candidate, base, field):
     # Compare decimal representations of the full reported precision. No presentation rounding.
     return Decimal(str(candidate[field])) - Decimal(str(base[field]))
+
+
+def dual_path_evaluate(candidate, reference):
+    """Score the frozen DSV03 normal continuous account at full reported precision."""
+    c, b = (books["normal", "continuous"] for books in (candidate, reference))
+    if c["status"] != "verified" or b["status"] != "verified":
+        return {"passed": None, "annual_return_gap": None, "drawdown_improvement": None,
+                "routes": {"drawdown_first": None, "return_first": None}}
+    annual = _difference(c, b, "annual_return")
+    drawdown = _difference(b, c, "max_drawdown")
+    routes = {"drawdown_first": annual >= 0 and drawdown >= Decimal(".0300"),
+              "return_first": annual >= Decimal(".0200") and drawdown >= Decimal("-.0050")}
+    return {"passed": any(routes.values()), "annual_return_gap": float(annual),
+            "drawdown_improvement": float(drawdown), "routes": routes}
 
 
 def evaluate(candidate, base):
@@ -311,9 +336,12 @@ def review(envelope, release_sha, trial, definition_sha, run, original, source_r
     store = original.store
     manifest, definition, freeze, market = signed_evidence(store, envelope, release_sha, trial, definition_sha, run)
     comparison = frozen_active_comparison(freeze, definition)
+    criteria = frozen_research_criteria(freeze, comparison)
     active = comparison["batch_role"] if comparison else None
     comparator = active or "base"
     active_books, provenance = active_reference_books(store, comparison, market) if active else ({}, {})
+    if criteria:
+        require(provenance["role"] == "DSV03", "dividend_review_wrong_research_reference")
     active_matched = 0
     summaries = manifest["evaluation"]["accounts"]
     rows = {_account_key(row): row for row in summaries}
@@ -361,6 +389,8 @@ def review(envelope, release_sha, trial, definition_sha, run, original, source_r
     verdicts = {}
     for candidate in definition["candidates"]:
         verdict = evaluate(accounts[candidate], accounts[comparator])
+        if criteria:
+            verdict["research_gate"] = dual_path_evaluate(accounts[candidate], accounts[comparator])
         if active:
             normal = verdict["checks"]["normal"]
             primary = [normal[key] for key in ("net_annual_return", "maximum_drawdown", "net_cash_dividends")]
@@ -387,6 +417,7 @@ def review(envelope, release_sha, trial, definition_sha, run, original, source_r
             "review_code_sha256": sha256(Path(__file__).read_bytes()).hexdigest(),
             "original_base_run_id": original.release["run_id"], "base_books_matched": len(calendars),
             **({"active_reference": provenance} if active else {}),
+            **({"research_criteria": criteria} if criteria else {}),
             "attribution_sources": attribution_ref, "explanations": explanations,
             "candidates": verdicts, "controls": definition["controls"],
             "accounts": {role: {s: {c: data[s, c] for c in COHORTS} for s in SCENARIOS}
@@ -395,6 +426,7 @@ def review(envelope, release_sha, trial, definition_sha, run, original, source_r
 
 def markdown(report):
     reference = report.get("active_reference")
+    criteria = report.get("research_criteria")
     comparator = reference["batch_role"] if reference else "base"
     lines = ["# 分红策略历史比较", "",
              f"运行 `{report['run_id']}`。{report['base_books_matched']} 个被动账户逐日与首轮签名账本一致。最大回撤按正数列示。", ""]
@@ -405,8 +437,10 @@ def markdown(report):
     elif reference:
         lines += [f"主动基准为固定六槽。`{comparator}` 的 {reference['books_matched']} 个账户，各 {reference['tables_per_book']} 张明细表与 D 批签名角色 `{reference['role']}` 逐行相等。原运行 `{reference['run_id']}`。",
                   "表中净年化、压力与规模情景年化差采用合同的 252 个交易日年化。增益、完整年度胜数和历史标准均相对固定六槽计算。", ""]
-    lines += ["| 候选或对照 | 普通净年化 | 回撤 | 年化波动 | 夏普 | 累计净分红 | 双倍成本年化差 | 延迟年化差 | 50 万元年化差 | 完整年度胜数 | 历史标准 |",
-              "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
+    if criteria:
+        lines += [f"研究判据：{criteria}。仅比较同批复现 DSV03 的普通连续账户原始数值：年化不低且回撤至少浅 3 pp，或年化至少高 2 pp 且回撤最多深 0.5 pp。原 13 项及其他情景仅供披露；此处不构成生产采用。", ""]
+    lines += ["| 候选或对照 | 普通净年化 | 回撤 | 年化波动 | 夏普 | 累计净分红 | 双倍成本年化差 | 延迟年化差 | 50 万元年化差 | 完整年度胜数 | " + ("原 13 项 | 双路径研究判定 |" if criteria else "历史标准 |"),
+              "|---|" + "---:|" * 9 + "---|" * (2 if criteria else 1)]
     base = report["accounts"][comparator]
     for role in ("base", *report["candidates"], *report["controls"]):
         books = report["accounts"][role]
@@ -420,6 +454,9 @@ def markdown(report):
         gate = report["candidates"].get(role)
         values += ([f"{gate['year_return_wins']}/{gate['available_full_years']}",
                     "通过" if gate["historical_gate_passed"] else "未通过"] if gate else ["—", "对照"])
+        if criteria:
+            values.append(({True: "通过", False: "未通过", None: "受限"}[gate["research_gate"]["passed"]]
+                           if gate else "对照"))
         lines.append("| " + " | ".join([role, *values]) + " |")
     if reference:
         lines.extend(_active_markdown(report, comparator))
@@ -529,7 +566,8 @@ def main():
                 except FileExistsError:
                     pass
             require(path.read_bytes() == content, "dividend_review_output_conflict")
-    print(json.dumps({k: v["historical_gate_passed"] for k, v in report["candidates"].items()}))
+    print(json.dumps({k: (v["research_gate"]["passed"] if "research_criteria" in report else v["historical_gate_passed"])
+                      for k, v in report["candidates"].items()}))
 
 
 if __name__ == "__main__":
