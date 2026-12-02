@@ -112,6 +112,62 @@ def build_regimes(quotes, sessions, source_calendar, symbols=None):
     return pd.concat(regimes, ignore_index=True)[list(LABEL_COLUMNS)]
 
 
+def validate_extension(previous_labels, new_labels):
+    """Reject any revision to frozen labels; allow only new ETFs or tail dates.
+
+    This compares the five persisted fields exactly. Recomputing labels from a
+    revised price source is permitted only when its previously covered rows
+    remain byte-equivalent at the field level.
+    """
+    def checked(frame, name):
+        if not isinstance(frame, pd.DataFrame) or not set(LABEL_COLUMNS) <= set(frame):
+            raise AttributionUnavailable(f'{name} registry label columns missing')
+        selected = frame[list(LABEL_COLUMNS)].copy()
+        if selected[['trade_date', 'ts_code', 'regime', 'episode_id', 'episode_start']].isna().any().any():
+            raise AttributionUnavailable(f'{name} registry contains null label fields')
+        try:
+            dates = pd.to_datetime(selected.trade_date)
+            starts = pd.to_datetime(selected.episode_start)
+        except (TypeError, ValueError) as exc:
+            raise AttributionUnavailable(f'{name} registry contains invalid dates') from exc
+        if (dates.dt.normalize().ne(dates).any() or starts.dt.normalize().ne(starts).any()
+                or selected.duplicated(['ts_code', 'trade_date']).any()
+                or not set(selected.regime) <= set(REGIMES)
+                or not selected.ts_code.map(lambda value: isinstance(value, str) and bool(value)).all()):
+            raise AttributionUnavailable(f'{name} registry labels invalid or duplicated')
+        return selected.sort_values(['ts_code', 'trade_date']).reset_index(drop=True)
+
+    previous = checked(previous_labels, 'previous')
+    current = checked(new_labels, 'new')
+    if current.empty:
+        raise AttributionUnavailable('new registry labels empty')
+    old_keys = pd.MultiIndex.from_frame(previous[['ts_code', 'trade_date']])
+    new_keys = pd.MultiIndex.from_frame(current[['ts_code', 'trade_date']])
+    if not old_keys.isin(new_keys).all():
+        raise AttributionUnavailable('new registry deletes a previously frozen ETF/date label')
+    if len(previous):
+        retained = current.set_index(['ts_code', 'trade_date']).loc[old_keys].reset_index()[list(LABEL_COLUMNS)]
+        try:
+            pd.testing.assert_frame_equal(previous, retained, check_exact=True, check_dtype=True)
+        except AssertionError as exc:
+            raise AttributionUnavailable('new registry revises a previously frozen label field') from exc
+        added = current.loc[~new_keys.isin(old_keys)]
+        old_ends = previous.groupby('ts_code').trade_date.max()
+        if any(day <= old_ends[symbol] for symbol, day in added[['ts_code', 'trade_date']].itertuples(index=False)
+               if symbol in old_ends):
+            raise AttributionUnavailable('new registry inserts a date inside previous ETF coverage')
+    else:
+        added = current
+    changed = current.regime.ne(current.groupby('ts_code').regime.shift())
+    runs = changed.groupby(current.ts_code).cumsum()
+    starts = current.groupby([current.ts_code, runs]).trade_date.transform('first')
+    expected_id = current.ts_code + ':' + current.regime + ':' + starts.dt.strftime('%Y-%m-%d')
+    if not current.episode_start.equals(starts) or not current.episode_id.equals(expected_id):
+        raise AttributionUnavailable('new registry resets or changes an episode identity')
+    return {'status': 'passed', 'previous_rows': len(previous), 'appended_rows': len(added),
+            'new_symbols': sorted(set(current.ts_code) - set(previous.ts_code))}
+
+
 def registry_view(labels, sessions, *, symbols=None, as_of):
     """Slice immutable labels while deriving global episode bounds from that version.
 

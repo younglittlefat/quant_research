@@ -144,7 +144,8 @@ def _campaign_plan(task, state, mandate, definition, experiment, candidate_role,
             'quota': validate_campaign([Experiment(**experiment)], minimum=1, maximum=1),
             'source_identities': account.sources, 'role_source_identities': {'family_mix': base.sources},
             'code_files': files, 'initial_cash': 100000, 'statistical_plan': {
-                'block_sessions': 20, 'bootstrap_draws': 2000, 'seed': 731, 'holm_family': 5,
+                'block_sessions': 20, 'bootstrap_draws': 2000, 'seed': 731,
+                'holm_family': len(definition['candidates']),
                 'historical_sample_reused': True},
             'roles': roles, 'comparison_protocol': 'descriptive_comparison_v1',
             'account_jobs': jobs, 'target_directions': {'candidate': 1, **{role: 0 for role in controls}},
@@ -159,6 +160,40 @@ def _campaign_plan(task, state, mandate, definition, experiment, candidate_role,
     return plan
 
 
+def _base_provider_is_frozen(binding, files, execution):
+    provider = binding['base_provider']
+    config = provider.get('config', {})
+    require(provider.get('function') == 'prepare_provider' and
+            provider.get('entrypoint', {}).get('sha256') ==
+            files['quant_research_signal_runtime.trend_spiral'] and
+            config.get('role') == 'family_mix' and
+            config.get('runtime_ref', {}).get('sha256') == execution['runtime_ref']['sha256'] and
+            config.get('definition_ref', {}).get('sha256') == execution['definition_ref']['sha256'],
+            'trend_true_base_provider_differs')
+
+
+def _reuse_base_proof(proof, plan, native):
+    """Reuse one cohort's prepared Base identity, never account state or a role label."""
+    binding, family_rows, prepared, provider_sha = proof
+    require(plan['delivery_contract'] == binding and
+            provider_sha == canonical_hash(binding['base_provider']),
+            'trend_reused_base_contract_differs')
+    bases, aliases = {}, {}
+    for scenario in SCENARIOS:
+        family = 'control:family_mix:' + scenario
+        name = 'base:candidate:' + scenario
+        row = native[family]
+        identity = prepared[name]
+        require(row == family_rows[family] and
+                identity['computation_files']['provider'] == provider_sha and
+                {k: v for k, v in identity.items() if k != 'computation_files'} ==
+                {k: v for k, v in row['identity'].items() if k != 'computation_files'},
+                'trend_reused_base_identity_differs')
+        bases[name] = row
+        aliases[name] = {'native_role': family, 'prepared_identity': identity}
+    return bases, aliases
+
+
 def prepare_freeze(ledger, archive, release, runtime_path, definition_path, folder):
     """Form exact account identities without executing or writing an account."""
     task, _, _ = load_session(ledger, materialize_accounts=False)
@@ -168,8 +203,7 @@ def prepare_freeze(ledger, archive, release, runtime_path, definition_path, fold
     runtime_raw, definition_raw = runtime_path.read_bytes(), definition_path.read_bytes()
     runtime, definition = parse_json(runtime_raw), parse_json(definition_raw)
     candidates, controls = suite_roles(definition, definition['candidate_id'])
-    require(set(candidates) == {f'TS63-{i:02d}' for i in range(1, 6)} and
-            definition['initial_cash'] == 100000 and len(COHORT_ORDER) == 8 and
+    require(definition['initial_cash'] == 100000 and
             set(definition['classifications']) == set(candidates) and
             set(definition['classifications'].values()) <=
             {'new', 'inherited', 'variant', 'reopening', 'duplicate', 'unknown'},
@@ -191,6 +225,9 @@ def prepare_freeze(ledger, archive, release, runtime_path, definition_path, fold
         identities = {(role, scenario): _identity(scenario, *formed[role], files=files)
                       for role in definition['roles'] for scenario in SCENARIOS}
         base = formed['family_mix'][0]
+        # The exact pinned prepare_provider reads cohort/config, not experiment.
+        # Prove it once, then reuse only its prepared identities within this cohort.
+        base_proof = None
         for item_id, role in sorted(candidates.items()):
             account = formed[role][0]
             experiment = definition['experiments'][role]
@@ -198,13 +235,21 @@ def prepare_freeze(ledger, archive, release, runtime_path, definition_path, fold
                     and experiment['lane'] == LANE, 'trend_experiment_task_differs')
             plan = _campaign_plan(task, state, mandate, definition, experiment, role, controls[item_id],
                                   account, base, files, service_plan)
+            _base_provider_is_frozen(plan['delivery_contract'], files, execution)
             jobs = plan['account_jobs']
             native = _native_inventory(jobs, identities, role)
-            bases, work, aliases = prepare_base(ledger, account, plan, Experiment(**experiment), native)
-            require(not work and len(aliases) == 3 and
-                    all(aliases['base:candidate:' + scenario]['native_role'] ==
-                        'control:family_mix:' + scenario for scenario in SCENARIOS),
-                    'trend_true_base_alias_unproved')
+            if base_proof is None:
+                bases, work, aliases = prepare_base(ledger, account, plan, Experiment(**experiment), native)
+                require(not work and len(aliases) == len(SCENARIOS) and
+                        all(aliases['base:candidate:' + scenario]['native_role'] ==
+                            'control:family_mix:' + scenario for scenario in SCENARIOS),
+                        'trend_true_base_alias_unproved')
+                prepared = {name: aliases[name]['prepared_identity'] for name in aliases}
+                base_proof = (plan['delivery_contract'],
+                              {name: native[name] for name in native if name.startswith('control:family_mix:')},
+                              prepared, canonical_hash(plan['delivery_contract']['base_provider']))
+            else:
+                bases, aliases = _reuse_base_proof(base_proof, plan, native)
             item_root = folder / cohort / item_id
             plan_path = item_root / 'plan.json'
             workload_path = item_root / 'items' / item_id / 'workload.json'
@@ -223,7 +268,8 @@ def prepare_freeze(ledger, archive, release, runtime_path, definition_path, fold
             result.append({'cohort': cohort, 'item_id': item_id, 'plan': plan, 'workload': workload,
                            'plan_path': plan_path, 'workload_path': workload_path,
                            'account_root': account_root, 'service_plan': service_plan})
-    require(len(result) == 40, 'trend_round_comparison_inventory_incomplete')
+    require(len(result) == len(candidates) * len(COHORT_ORDER),
+            'trend_round_comparison_inventory_incomplete')
     return result
 
 
@@ -267,7 +313,8 @@ def _service_receipt(instance, service_plan, run_id, archive, trust):
     manifest = envelope['manifest']
     expected = {(row['role'], row['cohort'], row['scenario']) for row in service_plan['accounts']}
     actual = {(row['role'], row['cohort'], row['scenario']) for row in manifest['accounts']}
-    require(actual == expected and len(actual) == 54 and proof['verified_accounts'] == 54 and
+    require(actual == expected and len(actual) == len(service_plan['accounts']) and
+            proof['verified_accounts'] == len(service_plan['accounts']) and
             proof['scope'] == manifest['environment'] == 'engineering' and
             proof['run_id'] == manifest['run_id'] == run_id and
             proof['trial_id'] == manifest['trial_id'] == trial and
@@ -371,7 +418,8 @@ def collect(ledger, archive, production, rows, runs, instance, trust, *, apply):
                 require(signed['by_role'][role, scenario]['computation_id'] == job['account_id'],
                         'trend_signed_account_identity_differs')
         if not apply:
-            outputs.append({'cohort': cohort, 'run_id': runs[cohort], 'verified_accounts': 54})
+            outputs.append({'cohort': cohort, 'run_id': runs[cohort],
+                            'verified_accounts': len(service_plan['accounts'])})
             continue
         _project_original(archive, production, signed['bundle'], account_root)
         signed_dir = account_root.parent / 'signed-service'
@@ -407,7 +455,8 @@ def collect(ledger, archive, production, rows, runs, instance, trust, *, apply):
             final_result(spec, ledger.workspace, result=result)
             RunStore(Path(row['workload']['result_path']).parent).freeze('result.json', result)
         _archive_files(production, [Path(row['workload']['result_path']) for row in group])
-        outputs.append({'cohort': cohort, 'run_id': runs[cohort], 'verified_accounts': 54})
+        outputs.append({'cohort': cohort, 'run_id': runs[cohort],
+                        'verified_accounts': len(service_plan['accounts'])})
     return outputs
 
 

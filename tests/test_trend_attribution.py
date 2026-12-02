@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 
 from quant_research_backtest_service.trend_attribution import (
-    AttributionUnavailable, build_regimes, registry_view, summarize,
+    AttributionUnavailable, build_regimes, registry_view, summarize, validate_extension,
 )
 
 
@@ -46,6 +46,78 @@ def test_registry_append_preserves_existing_daily_labels_and_global_episode_id()
     assert view.iloc[0].episode_start == pd.Timestamp('2019-03-01')
     assert view.iloc[0].episode_end == calendar[-1]
     assert view.iloc[0].ongoing
+
+
+def test_extension_accepts_future_prices_and_new_symbol_without_relabeling():
+    quotes, calendar = source(end='2019-07-01')
+    old_calendar = calendar[calendar <= pd.Timestamp('2019-06-03')]
+    previous = build_regimes(quotes.loc[quotes.trade_date.isin(old_calendar)], old_calendar,
+                             old_calendar, ['ETF'])
+    extended = build_regimes(quotes, calendar, calendar, ['ETF'])
+    extra = extended.copy()
+    extra['ts_code'] = 'NEW'
+    extra['episode_id'] = extra.episode_id.str.replace('ETF:', 'NEW:', regex=False)
+    future = pd.concat([extended, extra], ignore_index=True)
+    result = validate_extension(previous, future)
+    assert result == {'status': 'passed', 'previous_rows': len(previous),
+                      'appended_rows': len(future) - len(previous), 'new_symbols': ['NEW']}
+    assert extended.iloc[-1].episode_id == previous.iloc[-1].episode_id
+
+
+def test_extension_rejects_historical_price_revision_and_corrupt_future_append():
+    quotes, calendar = source(end='2019-07-01')
+    old_calendar = calendar[calendar <= pd.Timestamp('2019-06-03')]
+    previous = build_regimes(quotes.loc[quotes.trade_date.isin(old_calendar)], old_calendar,
+                             old_calendar, ['ETF'])
+    revised = quotes.copy()
+    revised.loc[revised.trade_date.dt.to_period('M').eq(pd.Period('2018-02')), 'adjusted_close'] = 100.
+    changed = build_regimes(revised, calendar, calendar, ['ETF'])
+    with pytest.raises(AttributionUnavailable, match='revises a previously frozen label'):
+        validate_extension(previous, changed)
+    future = build_regimes(quotes, calendar, calendar, ['ETF'])
+    future.loc[future.trade_date.eq(pd.Timestamp('2019-03-01')), 'regime'] = 'mixed'
+    with pytest.raises(AttributionUnavailable, match='revises a previously frozen label'):
+        validate_extension(previous, future)
+
+
+@pytest.mark.parametrize('field,value', [
+    ('trade_date', pd.Timestamp('2019-05-30')),
+    ('ts_code', 'OTHER'),
+    ('regime', 'mixed'),
+    ('episode_id', 'ETF:up:2019-03-02'),
+    ('episode_start', pd.Timestamp('2019-03-02')),
+])
+def test_extension_rejects_any_changed_frozen_field(field, value):
+    quotes, calendar = source()
+    previous = build_regimes(quotes, calendar, calendar, ['ETF'])
+    changed = previous.copy()
+    changed.loc[changed.trade_date.eq(pd.Timestamp('2019-03-01')), field] = value
+    with pytest.raises(AttributionUnavailable):
+        validate_extension(previous, changed)
+
+
+def test_extension_rejects_inserted_history_and_episode_reset_but_year_slice_keeps_start():
+    quotes, calendar = source()
+    previous = build_regimes(quotes, calendar, calendar, ['ETF'])
+    with_gap = previous.loc[previous.trade_date.ne(pd.Timestamp('2019-03-01'))].reset_index(drop=True)
+    with pytest.raises(AttributionUnavailable, match='deletes a previously frozen'):
+        validate_extension(previous, with_gap)
+    inserted = pd.concat([previous, pd.DataFrame([{
+        'trade_date': pd.Timestamp('2019-03-02'), 'ts_code': 'ETF', 'regime': 'up',
+        'episode_id': 'ETF:up:2019-03-01', 'episode_start': pd.Timestamp('2019-03-01')}])],
+        ignore_index=True)
+    with pytest.raises(AttributionUnavailable, match='inserts a date inside'):
+        validate_extension(previous, inserted)
+    appended = pd.concat([previous, pd.DataFrame([{
+        'trade_date': pd.Timestamp('2019-06-04'), 'ts_code': 'ETF', 'regime': 'up',
+        'episode_id': 'ETF:up:2019-06-04', 'episode_start': pd.Timestamp('2019-06-04')}])],
+        ignore_index=True)
+    with pytest.raises(AttributionUnavailable, match='episode identity'):
+        validate_extension(previous, appended)
+    annual = registry_view(previous, pd.DatetimeIndex(['2019-04-01', '2019-05-01']),
+                           symbols=['ETF'], as_of=str(calendar[-1].date()))
+    assert annual.episode_start.eq(pd.Timestamp('2019-03-01')).all()
+    assert annual.episode_id.eq('ETF:up:2019-03-01').all()
 
 
 def test_registry_variable_symbol_end_and_pre_ipo_unknown_slots():

@@ -50,10 +50,12 @@ def test_native_plan_binds_exact_base_and_scenarios():
                                                             SimpleNamespace(date=lambda: '2020-01-03')],
                               account_tables=('daily_equity',), sources={'q': 'one'})
     base = SimpleNamespace(sources={'q': 'one', 'native_config': 'two'})
-    definition = {'constraints': m['constraints'], 'classifications': {'TS63-01': 'variant'},
+    definition = {'constraints': m['constraints'], 'classifications': {'ALT-01': 'variant'},
+                  'candidates': {'ALT-01': 'candidate',
+                                 **{f'ALT-{i:02d}': f'candidate_{i:02d}' for i in range(2, 7)}},
                   'roles': {'candidate': {'mechanism': 'turnover_surprise'}}}
     service = {'trial_id': 'suite', 'definition_sha256': 'b' * 64, 'build_sha256': 'c' * 64}
-    plan = publisher._campaign_plan(task, state, m, definition, experiment(), 'candidate',
+    plan = publisher._campaign_plan(task, state, m, definition, experiment('ALT-01'), 'candidate',
                                     ['turnover_unweighted'], account, base, {'code': 'd' * 64}, service)
     assert len(plan['account_jobs']) == 21
     assert plan['delivery_contract']['base_provider'] == m['benchmarks']['Base20']
@@ -61,6 +63,26 @@ def test_native_plan_binds_exact_base_and_scenarios():
     assert plan['role_source_identities']['family_mix'] == base.sources
     assert plan['signed_suite']['candidate_role'] == 'candidate'
     assert plan['comparison_protocol'] == 'descriptive_comparison_v1'
+    assert plan['statistical_plan']['holm_family'] == 6
+
+
+def test_base_preparation_is_reused_only_for_identical_family_identity():
+    provider = {'function': 'prepare_provider', 'config': {'role': 'family_mix'}}
+    binding = {'base_provider': provider, 'sessions': ['2020-01-02', '2020-01-03']}
+    family = {'identity': {'sources': {'raw': 'x'}, 'cost': 1., 'computation_files': {'service': 'a'}},
+              'account_id': 'account'}
+    first = {'control:family_mix:' + scenario: family for scenario in publisher.SCENARIOS}
+    prepared_identity = {'sources': {'raw': 'x'}, 'cost': 1.,
+                         'computation_files': {'provider': canonical_hash(provider)}}
+    proof = (binding, first, {'base:candidate:' + scenario: prepared_identity
+                              for scenario in publisher.SCENARIOS}, canonical_hash(provider))
+    bases, aliases = publisher._reuse_base_proof(proof, {'delivery_contract': binding}, dict(first))
+    assert set(bases) == {'base:candidate:' + scenario for scenario in publisher.SCENARIOS}
+    assert all(aliases[name]['prepared_identity'] is prepared_identity for name in aliases)
+    changed = dict(first)
+    changed['control:family_mix:cost'] = {**family, 'account_id': 'other'}
+    with pytest.raises(Exception, match='trend_reused_base_identity_differs'):
+        publisher._reuse_base_proof(proof, {'delivery_contract': binding}, changed)
 
 
 def test_service_inventory_requires_all_eight_admitted_cohorts(tmp_path):
