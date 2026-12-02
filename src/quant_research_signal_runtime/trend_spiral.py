@@ -23,6 +23,11 @@ from quant_research_signals import trend_traded_price as traded_price
 from quant_research_signals import trend_loss_state_allocation as loss_state_allocation
 from quant_research_signals import trend_support_allocation as support_allocation
 from quant_research_signals import trend_entry_exit as entry_exit
+from quant_research_signals import trend_equity_state_switch as equity_state_switch
+from quant_research_signals import trend_path_risk as path_risk
+from quant_research_signals import trend_dual_confirmation as dual_confirmation
+from quant_research_signals import trend_diversification as diversification
+from quant_research_signals import trend_financed_exit as financed_exit
 from quant_research_signals.model import AdmittedInput, SignalSpec
 
 
@@ -32,6 +37,19 @@ CALENDAR_CHECKED_RULES = (
     loss_state_allocation.trend_parent_loss_weighted_variance,
     loss_state_allocation.trend_parent_gain_weighted_variance,
     *support_allocation.SUPPORT_ALLOCATION_RULES, *entry_exit.ENTRY_EXIT_RULES,
+    equity_state_switch.trend_equity_state_switch,
+    equity_state_switch.trend_equity_state_reverse,
+    equity_state_switch.trend_equity_state_half,
+    equity_state_switch.trend_equity_state_budgeted_minimum,
+    *path_risk.PATH_RULES,
+    dual_confirmation.trend_dual_confirmed_reinvestment,
+    dual_confirmation.trend_parent_leg_reinvestment,
+    dual_confirmation.trend_t43_disagreed_reinvestment,
+    dual_confirmation.trend_r70_budgeted_reinvestment,
+    *diversification.DIVERSIFICATION_RULES,
+    financed_exit.trend_financed_profitable_exit,
+    financed_exit.trend_financed_all_exits,
+    financed_exit.trend_financed_entry_gain_exits,
 )
 
 MECHANISMS = {function.__name__: function for function in (

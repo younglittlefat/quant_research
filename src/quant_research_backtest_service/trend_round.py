@@ -125,13 +125,17 @@ def computation_files():
                                         trend_recovery_allocation, trend_horizon_allocation,
                                         trend_phase_allocation, trend_forecast_allocation,
                                         trend_market_clock, trend_traded_price, trend_loss_state_allocation,
-                                        trend_support_allocation, trend_entry_exit)
+                                        trend_support_allocation, trend_entry_exit,
+                                        trend_equity_state_switch, trend_path_risk, trend_dual_confirmation,
+                                        trend_diversification, trend_financed_exit)
 
     modules = (model, trend, trend_components, trend_deployed, trend_orders, trend_spiral,
                trend_price_direction, trend_recovery_allocation, trend_horizon_allocation,
                trend_phase_allocation, trend_forecast_allocation,
                trend_market_clock, trend_traded_price, trend_loss_state_allocation,
-               trend_support_allocation, trend_entry_exit, adapter, deployed_bridge, trend_provider, runtime)
+               trend_support_allocation, trend_entry_exit, trend_equity_state_switch, trend_path_risk,
+               trend_dual_confirmation, trend_diversification, trend_financed_exit,
+               adapter, deployed_bridge, trend_provider, runtime)
     files = {module.__name__: file_hash(Path(module.__file__)) for module in modules}
     files.update({'markets/trend_account.py': file_hash(Path(trend_account.__file__)),
                   'markets/trend_opening_policy.py': file_hash(Path(trend_opening_policy.__file__)),
