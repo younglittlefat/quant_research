@@ -6,6 +6,8 @@ import pytest
 from quant_research.core.experiment import EvidenceError
 from quant_research_backtest_service.historical_trend_legacy import _module
 from quant_research_backtest_service.trend_opening_policy import corrected_engine, opening_policy, prepare_account_engine
+from quant_research.markets import trend_account
+from quant_research.continuity.period_coverage import opening_cash_start
 
 
 DATES = ['2024-01-16', '2024-01-17']
@@ -61,6 +63,43 @@ def test_later_same_day_volume_and_range_cannot_change_opening_orders():
     assert outcomes[0]['fills'].fill_quantity.tolist() == [100]
     for name, table in outcomes[0].items():
         pd.testing.assert_frame_equal(table, outcomes[1][name], check_exact=True)
+
+
+def test_current_account_opening_guard_ignores_full_day_fields_and_audits_rejections():
+    def decide(day, portfolio):
+        return {'orders': [{'symbol': CODE, 'action': 'buy', 'shares': 100}],
+                'target_portfolio': {'target_positions': {CODE: {'target_weight': .1}}}}
+
+    outcomes = []
+    for market in (quotes(), quotes(high=1.0, low=1.0, volume_shares=0)):
+        guard = opening_policy(market, DATES)
+        prepared = trend_account.PreparedQuotes(market, DATES)
+        tables, review = trend_account.replay(market, [], DATES, decide, initial_cash=100000.,
+                                              prepared=prepared, opening_rejection=guard)
+        assert review['status'] == 'passed'
+        assert tables['fills'].fill_quantity.tolist() == [100]
+        outcomes.append(tables)
+    for name in outcomes[0]:
+        pd.testing.assert_frame_equal(outcomes[0][name], outcomes[1][name], check_exact=True)
+
+    blocked = quotes(opening_halt=True, valuation_only=True)
+    guard = opening_policy(blocked, DATES)
+    books, _ = trend_account.replay(blocked, [], DATES, decide, initial_cash=100000., opening_rejection=guard)
+    assert books['fills'].reason.tolist() == ['known_opening_halt']
+    altered = {name: table.copy() for name, table in books.items()}
+    altered['fills'].loc[0, 'reason'] = 'filled'
+    with pytest.raises(AssertionError):
+        trend_account.audit(altered, blocked, [], cost=1., initial_cash=100000., opening_rejection=guard)
+
+
+def test_empty_first_signal_keeps_independently_funded_opening_cash():
+    market = quotes()
+    def empty(day, portfolio):
+        return {'orders': [], 'target_portfolio': {'target_positions': {}}}
+    books, review = trend_account.replay(market, [], DATES, empty, initial_cash=100000.,
+                                         opening_rejection=opening_policy(market, DATES))
+    assert review['status'] == 'passed'
+    assert opening_cash_start(books, {'initial_cash': 100000.})
 
 
 def test_prepared_frozen_market_preserves_frames_and_independent_audit():

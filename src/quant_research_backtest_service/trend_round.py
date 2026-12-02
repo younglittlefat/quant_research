@@ -1,0 +1,293 @@
+"""Protected, source-formed trend comparisons on one independently funded cohort."""
+
+from hashlib import sha256
+from pathlib import Path
+
+import pandas as pd
+
+from quant_research import runner as account_runner
+from quant_research.adapters.storage import RunStore, collection_reuse, file_hash, json_value, read_json, write_json
+from quant_research.continuity.period_coverage import opening_cash_start
+from quant_research.continuity.implementation import inspect_participation
+from quant_research.core.evaluation import paired_metrics, session_returns
+from quant_research.core.experiment import canonical_hash
+
+from .protocol import exact_fields, parse_json, require, token
+from .stress_reference import observe_trend
+from .trend_attribution import (AttributionUnavailable, LABEL_COLUMNS, POLICY as ATTRIBUTION_POLICY,
+                                registry_view, summarize, unavailable)
+from .trend_opening_policy import DEPTH_LIMITATION, POLICY, opening_policy
+
+
+SCENARIOS = {'normal': (1., 1), 'cost': (2., 1), 'delay': (1., 2)}
+COHORTS = {'continuous', *(f'cash_start_{year}' for year in range(2020, 2027))}
+COMMON_ROLES = {'t43', 'trend58', 'family_mix', 'passive', 'cash'}
+
+
+def suite_roles(definition, suite):
+    roles, candidates, controls = (definition.get(key) for key in ('roles', 'candidates', 'controls'))
+    require(token(suite) and suite == definition.get('candidate_id')
+            and isinstance(roles, dict) and all(token(role) for role in roles)
+            and isinstance(candidates, dict) and len(candidates) >= 5
+            and all(token(candidate_id) and token(role) for candidate_id, role in candidates.items())
+            and len(set(candidates.values())) == len(candidates)
+            and not (set(candidates.values()) & COMMON_ROLES)
+            and isinstance(controls, dict) and set(controls) == set(candidates),
+            'invalid_trend_round_suite')
+    chosen = []
+    for candidate_id in sorted(candidates):
+        owned = controls[candidate_id]
+        require(isinstance(owned, list) and all(token(role) for role in owned),
+                'invalid_trend_round_controls')
+        chosen.extend(owned)
+    require(len(chosen) == len(set(chosen)) and not (set(chosen) & (COMMON_ROLES | set(candidates.values())))
+            and set(roles) == COMMON_ROLES | set(candidates.values()) | set(chosen),
+            'invalid_trend_round_roles')
+    experiments = definition.get('experiments')
+    require(isinstance(experiments, dict) and set(candidates.values()) <= set(experiments)
+            and all(isinstance(experiments[role], dict)
+                    and experiments[role].get('item_id') == candidate_id
+                    for candidate_id, role in candidates.items()),
+            'invalid_trend_round_experiments')
+    return candidates, controls
+
+
+def _object(archive, ref):
+    exact_fields(ref, ('sha256', 'bytes'), 'invalid_trend_source_ref')
+    path = archive.resolve(ref['sha256'])
+    raw = path.read_bytes()
+    require(len(raw) == ref['bytes'] and sha256(raw).hexdigest() == ref['sha256'],
+            'trend_source_ref_changed')
+    return path, raw
+
+
+def _prepare(execution, archive):
+    exact_fields(execution, ('schema', 'runtime_ref', 'definition_ref', 'cohort', 'candidate',
+                             'initial_cash', 'opening_policy'), 'invalid_trend_round_execution')
+    require(execution['schema'] == 'trend_round_v1' and execution['cohort'] in COHORTS
+            and execution['initial_cash'] == 100000 and execution['opening_policy'] == POLICY,
+            'invalid_trend_round_contract')
+    runtime = parse_json(_object(archive, execution['runtime_ref'])[1])
+    definition = parse_json(_object(archive, execution['definition_ref'])[1])
+    suite_roles(definition, execution['candidate'])
+    roles = definition['roles']
+
+    def resolve(ref):
+        return _object(archive, ref)[0]
+
+    from quant_research_signal_runtime.trend_spiral import prepare
+    formed = prepare(runtime, definition, execution['cohort'], resolve, opening_policy=opening_policy)
+    require(isinstance(formed, dict) and set(formed) == set(roles), 'trend_formation_roles_differ')
+    first_candidate = next(iter(definition['candidates'].values()))
+    common_sessions = formed[first_candidate][0].sessions
+    for role, value in formed.items():
+        require(isinstance(value, tuple) and len(value) == 3, 'invalid_trend_formation')
+        account, targets, details = value
+        require(account.initial_cash == 100000 and account.sessions.equals(common_sessions)
+                and isinstance(targets, pd.DataFrame)
+                and isinstance(details, dict) and {'decisions', 'receipt'} <= set(details)
+                and isinstance(details['receipt'], pd.DataFrame), 'invalid_trend_formation')
+        account.preflight(targets, details)
+    return runtime, definition, formed
+
+
+def matrix(execution, definition):
+    return [{'role': role, 'cohort': execution['cohort'], 'scenario': scenario}
+            for role in definition['roles'] for scenario in SCENARIOS]
+
+
+def _formations(output, formed, *, verify):
+    folder = output / 'formations'
+    folder.mkdir(exist_ok=True)
+    result = {}
+    for role, (_, targets, details) in formed.items():
+        frames = {'targets': targets.reset_index(), 'receipt': details['receipt']}
+        refs = {}
+        for label, frame in frames.items():
+            path = folder / f'{role}-{label}.parquet'
+            if verify:
+                pd.testing.assert_frame_equal(pd.read_parquet(path), frame, check_exact=True)
+            else:
+                frame.to_parquet(path, index=False)
+            refs[label] = {'path': path.relative_to(output).as_posix(), 'sha256': file_hash(path)}
+        result[role] = {'files': refs, 'decisions': [str(day) for day in details['decisions']]}
+    return result
+
+
+def computation_files():
+    """The shared economic source identity for service and native campaign accounts."""
+    from quant_research.markets import trend_account, trend_opening_policy
+    from quant_research_signal_runtime import adapter, trend_deployed as deployed_bridge
+    from quant_research_signal_runtime import trend_provider, trend_spiral as runtime
+    from quant_research_signals import model, trend, trend_components, trend_deployed, trend_orders, trend_spiral
+
+    modules = (model, trend, trend_components, trend_deployed, trend_orders, trend_spiral,
+               adapter, deployed_bridge, trend_provider, runtime)
+    files = {module.__name__: file_hash(Path(module.__file__)) for module in modules}
+    files.update({'markets/trend_account.py': file_hash(Path(trend_account.__file__)),
+                  'markets/trend_opening_policy.py': file_hash(Path(trend_opening_policy.__file__)),
+                  'quant_research_backtest_service.trend_round': file_hash(Path(__file__)),
+                  'quant_research_backtest_service.trend_opening_policy': file_hash(
+                      Path(__file__).with_name('trend_opening_policy.py'))})
+    return files
+
+
+def _identity(scenario, account, targets, details, *, files):
+    cost, delay = SCENARIOS[scenario]
+    return json_value(account_runner.account_identity(account, targets, details, cost=cost, delay=delay,
+                                                      withdrawal=False, computation_files=files))
+
+
+def _audited_participation(audit, tables, identity, delay):
+    audit = dict(audit)
+    if 'implementation_check' in identity:
+        audit['implementation'] = inspect_participation(tables, identity['implementation_check'], delay)
+    return json_value(audit)
+
+
+def _audit_passed(audit):
+    return audit['status'] == 'passed' and ('implementation' not in audit
+                                            or audit['implementation'].get('status') == 'passed')
+
+
+@collection_reuse()
+def replay(execution, output, archive, build):
+    _, definition, formed = _prepare(execution, archive)
+    files = computation_files()
+    formations = _formations(output, formed, verify=False)
+    write_json(output / 'formations.json', formations)
+    store = RunStore(output)
+    accounts = {}
+    saved = {}
+    for row in matrix(execution, definition):
+        role, scenario = row['role'], row['scenario']
+        account, targets, details = formed[role]
+        cost, delay = SCENARIOS[scenario]
+        identity = _identity(scenario, account, targets, details, files=files)
+        aid = canonical_hash(identity)
+        if aid not in saved:
+            tables, review = account.replay(targets, details, cost=cost, delay=delay,
+                                            withdrawal=False, account_id=aid)
+            review = _audited_participation(review, tables, identity, delay)
+            require(set(tables) == set(account.account_tables) and _audit_passed(review)
+                    and opening_cash_start(tables, identity), 'trend_round_account_failed')
+            store.save_account(aid, tables, identity, review)
+            saved[aid] = file_hash(output / 'accounts' / aid / 'manifest.json')
+        accounts[f'{role}/{scenario}'] = {'account_id': aid,
+                                         'manifest_sha256': saved[aid]}
+    return {'execution_sha256': canonical_hash(execution), 'formations': formations, 'accounts': accounts}
+
+
+def _stress_daily(account, targets, details, cost, delay, aid, fault):
+    stressed, review = account.replay(targets, details, cost=cost, delay=delay,
+                                      withdrawal=False, account_id=aid, fault=fault)
+    require(review['status'] == 'passed', 'trend_round_stress_audit_failed')
+    return stressed['daily_equity']
+
+
+def _regimes(runtime, formed, archive):
+    declaration = runtime.get('trend_attribution')
+    if not isinstance(declaration, dict) or 'registry_ref' not in declaration:
+        raise AttributionUnavailable('frozen trend registry reference missing')
+    manifest = parse_json(_object(archive, declaration['registry_ref'])[1])
+    fields = {'policy', 'source_refs', 'calendar_ref', 'labels_ref', 'coverage', 'as_of', 'hash'}
+    if not isinstance(manifest, dict) or not fields <= set(manifest):
+        raise AttributionUnavailable('frozen trend registry manifest fields missing')
+    require(manifest['policy'] == ATTRIBUTION_POLICY
+            and manifest['hash'] == canonical_hash({key: value for key, value in manifest.items() if key != 'hash'}),
+            'trend_attribution_registry_identity_differs')
+    if not isinstance(manifest['source_refs'], dict) or not isinstance(manifest['coverage'], dict):
+        raise AttributionUnavailable('frozen trend registry provenance or coverage missing')
+    for ref in (*manifest['source_refs'].values(), manifest['calendar_ref'], manifest['labels_ref']):
+        exact_fields(ref, ('sha256', 'bytes'), 'invalid_trend_registry_ref')
+    labels = pd.read_parquet(_object(archive, manifest['labels_ref'])[0])
+    if not set(LABEL_COLUMNS) <= set(labels):
+        raise AttributionUnavailable('frozen registry label columns missing')
+    coverage = manifest['coverage']
+    if (coverage.get('start') != str(pd.to_datetime(labels.trade_date).min().date())
+            or coverage.get('end') != str(pd.to_datetime(labels.trade_date).max().date())
+            or sorted(coverage.get('symbols', [])) != sorted(labels.ts_code.unique())):
+        raise AttributionUnavailable('frozen trend registry coverage differs')
+    if 'by_symbol' in coverage:
+        observed = {str(symbol): {'start': str(group.trade_date.min().date()),
+                                   'end': str(group.trade_date.max().date())}
+                    for symbol, group in labels.assign(trade_date=pd.to_datetime(labels.trade_date)).groupby('ts_code')}
+        if coverage['by_symbol'] != observed:
+            raise AttributionUnavailable('frozen trend registry per-ETF coverage differs')
+    first = next(iter(formed.values()))[0]
+    assets = sorted({symbol for account, _, _ in formed.values() for symbol in account.assets})
+    return registry_view(labels, first.sessions, symbols=assets, as_of=manifest['as_of'])
+
+
+@collection_reuse()
+def verify(execution, output, receipt, archive, build):
+    require(receipt['execution_sha256'] == canonical_hash(execution), 'trend_round_replay_plan_differs')
+    runtime, definition, formed = _prepare(execution, archive)
+    try:
+        regimes = _regimes(runtime, formed, archive)
+        regime_unavailable = None
+    except AttributionUnavailable as exc:
+        regimes = None
+        regime_unavailable = unavailable(exc)
+    files = computation_files()
+    formations = _formations(output, formed, verify=True)
+    require(formations == receipt['formations'] == read_json(output / 'formations.json'),
+            'trend_round_formations_differ')
+    store = RunStore(output)
+    accounts, returns, activity, attribution = [], {}, {}, {}
+    for row in matrix(execution, definition):
+        role, scenario = row['role'], row['scenario']
+        account, targets, details = formed[role]
+        cost, delay = SCENARIOS[scenario]
+        identity = _identity(scenario, account, targets, details, files=files)
+        aid = canonical_hash(identity)
+        relative = Path('accounts') / aid
+        require(receipt['accounts'][f'{role}/{scenario}'] == {'account_id': aid,
+                'manifest_sha256': file_hash(output / relative / 'manifest.json')},
+                'trend_round_account_identity_differs')
+        tables, manifest = store.load_account(aid, identity, required=True)
+        audit = _audited_participation(account.audit(tables, targets, cost), tables, identity, delay)
+        require(audit == manifest['audit'] and _audit_passed(audit)
+                and opening_cash_start(tables, identity), 'trend_round_independent_audit_failed')
+        evidence_files = [(relative / 'manifest.json').as_posix()]
+        evidence_files.extend((relative / ref['file']).as_posix() for ref in manifest['tables'].values())
+        evidence_files.extend(ref['path'] for ref in formations[role]['files'].values())
+        evidence_files.append('formations.json')
+        accounts.append({**row, 'computation_id': aid, 'evidence': evidence_files})
+        returns[role, scenario] = session_returns(tables['daily_equity'], account.sessions)
+        def stressed_daily(fault):
+            return _stress_daily(account, targets, details, cost, delay, aid, fault)
+        observe_trend(row, tables, stressed_daily)
+        attribution[f'{role}/{scenario}'] = (regime_unavailable if regime_unavailable is not None
+                                             else summarize(tables, regimes, symbols=account.assets))
+        fills = tables['fills']
+        activity[f'{role}/{scenario}'] = {'orders': len(fills), 'filled_orders': int(fills.fill_quantity.ne(0).sum()),
+                                        'opening_reasons': fills.reason.value_counts().to_dict(),
+                                        'last_nav': float(tables['daily_account'].reported_nav.iloc[-1])}
+    require(set(receipt['accounts']) == {f'{row["role"]}/{row["scenario"]}' for row in accounts},
+            'trend_round_replay_matrix_differs')
+    candidates, controls = suite_roles(definition, execution['candidate'])
+    comparisons = {
+        candidate_id: {
+            f'{peer}/{scenario}': paired_metrics(returns[role, scenario], returns[peer, scenario])
+            for peer in sorted(COMMON_ROLES | set(controls[candidate_id])) for scenario in SCENARIOS
+        }
+        for candidate_id, role in sorted(candidates.items())
+    }
+    first = formed[next(iter(candidates.values()))][0].sessions
+    period = {'start': str(first[0].date()), 'end': str(first[-1].date()),
+              'sessions': len(first), 'initial_cash_cny': 100000,
+              'annualization_sessions': 252}
+    return {'audit_version': 'trend_round_observed_open_v1', 'accounts': accounts,
+            'evaluation': {'scope': 'trend_following_round', 'candidate': execution['candidate'],
+                           'candidates': candidates, 'controls': controls,
+                           'cohort': execution['cohort'], 'period': period,
+                           'comparisons': comparisons, 'activity': activity,
+                           'trend_attribution_registry_ref': (runtime.get('trend_attribution') or {}).get('registry_ref'),
+                           'trend_attribution': attribution,
+                           'opening_policy': execution['opening_policy'],
+                           'qualification': {'schema': 'qr-backtest-qualification-v1',
+                                             'basis': 'operator_frozen_raw_etf_inputs',
+                                             'production_adoption_certified': False,
+                                             'live_opening_tradability_certified': False,
+                                             'limitations': [DEPTH_LIMITATION, 'historically_exposed_window']}}}

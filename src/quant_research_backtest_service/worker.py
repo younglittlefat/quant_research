@@ -93,6 +93,12 @@ def _dividend_search(archive, build, plan):
     return runner(archive, build, plan)
 
 
+def _trend_round(archive, build):
+    from .trend_round import replay, verify
+    return (lambda execution, output: replay(execution, output, archive, build),
+            lambda execution, output, receipt: verify(execution, output, receipt, archive, build))
+
+
 RUNNERS = {'dividend_first_round': _dividend_first_round, 'dividend_search': _dividend_search,
            'historical': _historical_runner, 'listed_cash': _listed_cash_runner,
            'trend_recent_reconstruction': lambda archive, build: _historical_runner(archive, build, family='recent54'),
@@ -101,7 +107,8 @@ RUNNERS = {'dividend_first_round': _dividend_first_round, 'dividend_search': _di
            'fire53_reconstruction': lambda archive, build: _historical_runner(archive, build, family='fire53'),
            'fire_reserve_reconstruction': lambda archive, build: _historical_runner(archive, build, family='fire-reserve'),
             'listed_cash_native': lambda archive, build: _listed_cash_runner(archive, build, native=True),
-            'dividend_core_satellite': _dividend_runner}
+            'dividend_core_satellite': _dividend_runner,
+            'trend_round': _trend_round}
 
 
 def _checked_audit(plan, audit):

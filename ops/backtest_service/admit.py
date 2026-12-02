@@ -227,6 +227,15 @@ def main():
     search.add_argument("--definition", type=Path, required=True)
     search.add_argument("--definition-sha256", required=True)
     search.add_argument("--freeze", type=Path, required=True)
+    trend_round = subs.add_parser("trend-round", help="Admit a source-formed trend comparison on one cohort")
+    trend_round.add_argument("--runtime", type=Path, required=True)
+    trend_round.add_argument("--runtime-sha256", required=True)
+    trend_round.add_argument("--definition", type=Path, required=True)
+    trend_round.add_argument("--definition-sha256", required=True)
+    trend_round.add_argument("--candidate", required=True)
+    trend_round.add_argument("--cohort", required=True)
+    trend_round.add_argument("--trial-id", required=True)
+    trend_round.add_argument("--task-id", required=True)
     first = subs.add_parser("dividend-first-round", help="Replay the frozen original mixed dividend study")
     first.add_argument("--request", required=True, type=Path)
     args = parser.parse_args()
@@ -251,7 +260,40 @@ def main():
         return admission_helper("archive_approved_bytes")(store, raw)
 
     results = []
-    if args.action == "history":
+    if args.action == "trend-round":
+        from quant_research_backtest_service.trend_round import COHORTS, matrix, suite_roles
+        from quant_research_backtest_service.trend_opening_policy import POLICY
+        if settings["environment"] != "engineering" or args.cohort not in COHORTS:
+            raise ValueError("Trend round requires an admitted engineering cohort")
+        if not token(args.trial_id) or not token(args.task_id) or not token(args.candidate):
+            raise ValueError("Invalid trend trial, task or candidate identity")
+        runtime_raw, definition_raw = args.runtime.read_bytes(), args.definition.read_bytes()
+        if (sha256(runtime_raw).hexdigest() != args.runtime_sha256
+                or sha256(definition_raw).hexdigest() != args.definition_sha256):
+            raise ValueError("Trend runtime or definition digest differs")
+        runtime, definition = parse_json(runtime_raw), parse_json(definition_raw)
+        sources = runtime.get("sources")
+        if not isinstance(sources, dict) or set(sources) != {"quotes", "events", "calendar", "event_proofs"}:
+            raise ValueError("Trend source graph or comparison roles differ")
+        suite_roles(definition, args.candidate)
+        for label, ref in sources.items():
+            if not isinstance(ref, dict) or set(ref) != {"sha256", "bytes"}:
+                raise ValueError(f"Trend {label} source reference differs")
+            resolved = store.resolve(ref["sha256"])
+            if resolved.stat().st_size != ref["bytes"] or file_hash(resolved) != ref["sha256"]:
+                raise ValueError(f"Trend {label} source bytes differ")
+        execution = {"schema": "trend_round_v1", "runtime_ref": archive_bytes(runtime_raw),
+                     "definition_ref": archive_bytes(definition_raw), "cohort": args.cohort,
+                     "candidate": args.candidate, "initial_cash": 100000, "opening_policy": POLICY}
+        ident = {"trial_id": args.trial_id, "task_id": args.task_id, "lane": "trend_following",
+                 "definition_sha256": args.definition_sha256, "plan_revision": canonical_hash(execution)}
+        for path in directory.glob("*.json"):
+            prior = parse_json(path.read_bytes())
+            if prior["trial_id"] == args.trial_id and (prior["definition_sha256"] != args.definition_sha256
+                                                      or prior["plan_revision"] != ident["plan_revision"]):
+                raise ValueError("Trend trial already identifies another frozen contract")
+        results.append(register(ident, execution, matrix(execution, definition), "trend_round"))
+    elif args.action == "history":
         result_bindings = None
         if args.retiring_results is not None:
             if not args.retiring_results_sha256:

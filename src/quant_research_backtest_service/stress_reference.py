@@ -229,3 +229,34 @@ def observe_listed(row, book, capital, replay):
         return execution_samples(daily, fills, lambda fault: listed_daily(replay(fault), capital), diagnostic_error)
     active.observe(row, daily, lambda: listed_pnl(book), run)
 
+
+def observe_trend(row, book, replay):
+    """Add native trend attribution and delayed-order fault probes to the advisory stress result."""
+    active = _active.get()
+    if active is None or row["cohort"] not in (active.main.get(row["role"]), active.sample.get(row["role"])):
+        return
+    daily = book["daily_equity"].copy()
+    marks = book["daily_account"][["trade_date", "reported_nav"]].copy()
+    daily["trade_date"] = pd.to_datetime(daily.trade_date)
+    marks["trade_date"] = pd.to_datetime(marks.trade_date)
+    daily = daily.merge(marks, on="trade_date", validate="1:1")
+    daily["nav_cny"] = daily.reported_nav
+
+    def pnl():
+        _, wide = trend_attribute(book)
+        return wide.rename_axis(index="trade_date", columns="ts_code").stack().rename(
+            "pnl_contribution_cny").reset_index()
+
+    def probes():
+        fills = ((fill.trade_date, fill.ts_code, fill.fill_quantity > 0)
+                 for fill in book["fills"].loc[book["fills"].fill_quantity.ne(0)].itertuples())
+        return execution_samples(daily, fills, replay, diagnostic_error)
+
+    # Each trend trial is one cohort, so the generic sampler would otherwise
+    # repeat full fault replays for every annual cohort and the continuous book.
+    # Keep risk and attribution everywhere; use the latest annual cash start for
+    # the execution sensitivity sample.
+    execution_probe = (probes if row["cohort"] == "cash_start_2026" else
+                       lambda: unavailable("trend execution faults sampled on cash_start_2026"))
+    active.observe(row, daily, pnl, execution_probe)
+

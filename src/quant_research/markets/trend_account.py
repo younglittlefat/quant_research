@@ -62,7 +62,8 @@ def entitlement_shares(quantity, event):
 
 
 # The only quote fields the account and its audit read or test for.
-QUOTE_FIELDS = ('open', 'close', 'high', 'low', 'pre_close', 'volume', 'volume_shares', 'valuation_only', 'up_limit', 'down_limit')
+QUOTE_FIELDS = ('open', 'close', 'high', 'low', 'pre_close', 'volume', 'volume_shares', 'valuation_only', 'up_limit', 'down_limit',
+                'observed_open', 'opening_halt', 'full_session_halt')
 
 
 _RECORDS = {}
@@ -152,7 +153,7 @@ class PreparedQuotes:
 
 
 def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=None, progress=None, open_target_policy=None,
-           prepared=None):
+           prepared=None, opening_rejection=None):
     assert delay in (1, 2) and cost in (1., 2.)
     initial_cash=initial_cash_for('trend_following',initial_cash)
     if open_target_policy is not None:
@@ -231,12 +232,15 @@ def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=No
             price = op*(1+sign*5.*cost/10000)
             quantity, reason = request, 'filled'
             split_since = any(formation < e['ex_date'] <= day for e in splits.get(symbol, ()))
-            volume = quote['volume_shares'] if 'volume_shares' in quote else quote['volume']
+            opening_reason = opening_rejection(quote, side, price) if opening_rejection is not None else None
+            volume = (quote['volume_shares'] if 'volume_shares' in quote else quote['volume']) if opening_rejection is None else None
             if split_since and open_target_policy is None:
                 quantity, reason = 0, 'cancel_pre_split_quantity'
-            elif bool(quote.get('valuation_only', False)) or volume <= 0 or quote['high'] == quote['low'] or abs(op/float(quote['pre_close'])-1) >= .095:
+            elif opening_reason is not None:
+                quantity, reason = 0, opening_reason
+            elif opening_rejection is None and (bool(quote.get('valuation_only', False)) or volume <= 0 or quote['high'] == quote['low'] or abs(op/float(quote['pre_close'])-1) >= .095):
                 quantity, reason = 0, 'conservative_daily_bar_guard'
-            elif ('up_limit' in quote and side == 'buy' and op >= quote['up_limit']-1e-9) or ('down_limit' in quote and side == 'sell' and op <= quote['down_limit']+1e-9):
+            elif opening_rejection is None and (('up_limit' in quote and side == 'buy' and op >= quote['up_limit']-1e-9) or ('down_limit' in quote and side == 'sell' and op <= quote['down_limit']+1e-9)):
                 quantity, reason = 0, 'opening_price_at_limit'
             elif side == 'buy':
                 quantity = min(quantity, max(0, int((cash-5)/(price*1.0003)//100)*100))//100*100
@@ -318,14 +322,20 @@ def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=No
     if open_target_policy is not None:
         tables['execution_contract']['open_target_policy_json']=json.dumps(open_target_policy,sort_keys=True)
         tables['execution_contract']['engine_version']='trend_cash_share_v3_open_target'
-    return tables, audit(tables, quotes, events, cost=cost, initial_cash=initial_cash, prepared=prepared)
+    if opening_rejection is not None:
+        tables['execution_contract']['opening_guard']='service_supplied'
+    return tables, audit(tables, quotes, events, cost=cost, initial_cash=initial_cash, prepared=prepared,
+                         opening_rejection=opening_rejection)
 
 
-def audit(tables, quotes, events, *, cost, initial_cash=None, prepared=None):
+def audit(tables, quotes, events, *, cost, initial_cash=None, prepared=None, opening_rejection=None):
     """Rebuild balances independently, checking actual sources and decisions."""
     account, fills, positions = [tables[n] for n in ('daily_account', 'fills', 'positions')]
     contract = tables['execution_contract'].iloc[0]
     open_policy=json.loads(contract.open_target_policy_json) if 'open_target_policy_json' in contract.index else None
+    assert ('opening_guard' in contract.index) == (opening_rejection is not None)
+    if opening_rejection is not None:
+        assert contract.opening_guard == 'service_supplied'
     expected_cash=initial_cash_for('trend_following',initial_cash)
     assert contract.cost == cost and contract.delay in (1, 2) and contract.initial_cash == expected_cash
     dates = account.trade_date.astype(str).tolist()
@@ -423,20 +433,30 @@ def audit(tables, quotes, events, *, cost, initial_cash=None, prepared=None):
             assert abs(fill.open-q['open']) < 1e-10
             price = float(q['open'])*(1+(1 if fill.side == 'buy' else -1)*cost*5./10000)
             assert abs(fill.execution_price-price) < 1e-10
+            if opening_rejection is not None:
+                opening_reason = opening_rejection(q, fill.side, price)
+                split_since = any(fill.formation_date < e['ex_date'] <= day for e in splits.get(fill.ts_code, ()))
+                if split_since and open_policy is None:
+                    assert fill.fill_quantity == 0 and fill.reason == 'cancel_pre_split_quantity'
+                elif opening_reason is not None:
+                    assert fill.fill_quantity == 0 and fill.reason == opening_reason
+                elif fill.fill_quantity:
+                    assert fill.reason != 'conservative_daily_bar_guard'
             fee = max(5., abs(fill.fill_quantity*price)*.0003) if fill.fill_quantity else 0.
             assert abs(fill.cost-fee) < 1e-9
             assert abs(fill.fill_notional-fill.fill_quantity*price) < 1e-8
             if fill.fill_quantity:
-                volume = q['volume_shares'] if 'volume_shares' in q else q['volume']
-                assert not bool(q.get('valuation_only', False)) and volume > 0 and q['high'] != q['low']
-                assert abs(float(q['open'])/q['pre_close']-1) < .095
+                if opening_rejection is None:
+                    volume = q['volume_shares'] if 'volume_shares' in q else q['volume']
+                    assert not bool(q.get('valuation_only', False)) and volume > 0 and q['high'] != q['low']
+                    assert abs(float(q['open'])/q['pre_close']-1) < .095
                 assert open_policy is not None or not any(fill.formation_date < e['ex_date'] <= day for e in splits.get(fill.ts_code, ()))
                 if fill.side == 'buy':
                     assert fill.fill_quantity % 100 == 0
-                    assert 'up_limit' not in q or q['open'] < q['up_limit']-1e-9
+                    assert opening_rejection is not None or 'up_limit' not in q or q['open'] < q['up_limit']-1e-9
                 else:
                     assert abs(fill.fill_quantity) <= units.get(fill.ts_code, 0)
-                    assert 'down_limit' not in q or q['open'] > q['down_limit']+1e-9
+                    assert opening_rejection is not None or 'down_limit' not in q or q['open'] > q['down_limit']+1e-9
             cash -= fill.fill_quantity*price+fee
             units[fill.ts_code] = units.get(fill.ts_code, 0)+int(fill.fill_quantity)
             assert cash >= -1e-8 and all(x >= 0 for x in units.values())
@@ -459,9 +479,12 @@ def audit(tables, quotes, events, *, cost, initial_cash=None, prepared=None):
     np.testing.assert_allclose(tables['daily_equity'].daily_return, account.reported_nav.pct_change().fillna(0.), rtol=0, atol=1e-12)
     targets = tables['targets']
     assert sorted(expected_targets) == sorted((r.formation_date, r.ts_code, r.target_weight) for r in targets.itertuples())
-    assert np.isfinite(targets.target_weight).all() and targets.target_weight.ge(0).all()
+    assert (not len(targets) or (np.isfinite(targets.target_weight.astype(float)).all()
+                                 and targets.target_weight.astype(float).ge(0).all()))
     assert targets.groupby('formation_date').target_weight.sum().le(1.+1e-8).all()
     assert set(targets.ts_code) <= codes
+    scope = ('observed first-trade opening proxy; opening depth and historical first release remain uncertified'
+             if opening_rejection is not None else
+             'raw daily-bar simulation with conservative limits; opening depth and historical first release remain uncertified')
     return {'status': 'passed', 'days': len(account), 'orders': len(fills), 'max_cash_nav_error': worst,
-        'delay_sessions': delay, 'all_in_window_orders_accounted': True,
-        'scope': 'raw daily-bar simulation with conservative limits; opening depth and historical first release remain uncertified'}
+        'delay_sessions': delay, 'all_in_window_orders_accounted': True, 'scope': scope}

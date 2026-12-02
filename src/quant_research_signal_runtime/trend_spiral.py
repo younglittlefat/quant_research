@@ -1,0 +1,218 @@
+"""Frozen ETF signals and the deployed family mix on one independent cash account.
+
+The service injects both content resolution and its approved opening rule. This
+module performs source IO and account adaptation; pure hypotheses stay in signals.
+"""
+import json
+
+import numpy as np
+import pandas as pd
+
+from quant_research.continuity.contracts import environment_identity, require
+from quant_research.core.experiment import canonical_hash
+from quant_research.markets import trend_account
+from quant_research_signal_runtime import adapter, trend_deployed
+from quant_research_signal_runtime.trend_provider import SignalTrend, declared_close_orders
+from quant_research_signals import trend_spiral as signals
+from quant_research_signals.model import AdmittedInput, SignalSpec
+
+
+MECHANISMS = {function.__name__: function for function in (
+    signals.turnover_surprise, signals.downside_coloss_severity,
+    signals.equity_gold_response, signals.synchronous_sell_pressure,
+    signals.tail_es_redistribution, signals.trend58_reference,
+    signals.trend58_unweighted, signals.trend58_no_trend,
+    signals.low_correlation_reference, signals.low_correlation_no_selection,
+    signals.equity_gold_fixed, signals.equity_gold_reverse,
+    signals.sell_pressure_equal, signals.sell_pressure_equal_gross,
+    signals.tail_es_equal_gross, signals.t43_reference,
+    signals.cash_reference, signals.passive_seven,
+    signals.trend58_reverse, signals.t43_no_trend,
+)}
+
+
+class TrendRoundAccount(SignalTrend):
+    """Reuse the native ETF books and independent audit, with explicit order admission."""
+
+    def __init__(self, quotes, events, sessions, assets, source_refs, *, opening_policy, native=None):
+        self.assets, self.sessions = list(assets), pd.DatetimeIndex(sessions)
+        self.initial_cash = 100000.
+        self.quotes = quotes.loc[quotes.ts_code.isin(assets)].copy()
+        self.events = [event for event in events if event['symbol'] in assets]
+        self.sources = {name: ref['sha256'] for name, ref in source_refs.items()}
+        self.source_gate = canonical_hash(source_refs)
+        self.execution_sources = dict(self.sources)
+        if native:
+            self.sources['native_config'] = canonical_hash(native)
+        self.account_window = dict(start=str(sessions[0].date()), end=str(sessions[-1].date()))
+        self.session = dict(calendar=pd.DataFrame({'trade_date': sessions}),
+                            initial_positions={}, initial_cash=self.initial_cash)
+        self.native = native
+        self.mode = 'native' if native else 'weights'
+        self.opening_rejection = opening_policy(self.quotes, self.sessions.strftime('%Y-%m-%d').tolist())
+        self._native_market = trend_deployed.prepare_market(self.quotes, assets) if native else None
+
+    def audit(self, tables, targets, cost=1.):
+        self._check(tables, targets)
+        result = trend_account.audit(tables, self.quotes, self.events, cost=cost,
+                                     initial_cash=self.initial_cash, prepared=self._prepared(),
+                                     opening_rejection=self.opening_rejection)
+        decide = self._decision(targets)
+        for row in tables['decisions'].itertuples():
+            formed = decide(row.formation_date, json.loads(row.portfolio_json))
+            require(json.loads(json.dumps(formed, sort_keys=True, default=str)) == json.loads(row.result_json),
+                    'orders differ from the frozen strategy and actual account state', day=row.formation_date)
+        return result
+
+    def _decision(self, targets):
+        dates = self.sessions.strftime('%Y-%m-%d').tolist()
+        rows = dict(zip(dates, targets.to_dict('records')))
+        decisions = set(dates[:-1:20])
+        close = self._closes()
+
+        def decide(day, portfolio):
+            if self.native:
+                return trend_deployed.decision(day, portfolio, quotes=self._native_market,
+                                                symbols=self.assets, config=self.native)
+            weights = rows[day]
+            orders = declared_close_orders(weights, portfolio['holdings'], portfolio['total_value'],
+                lambda symbol: close[day, symbol]) if day in decisions else []
+            return {'orders': orders,
+                    'target_portfolio': {'target_positions': {
+                        symbol: {'target_weight': float(weight)} for symbol, weight in weights.items()}},
+                    'decision_model': 'declared_close_target_policy', 'decision_date': day}
+        return decide
+
+    def replay(self, targets, details, *, cost, delay, withdrawal, account_id, fault=None):
+        require(not withdrawal and (cost, delay) in ((1., 1), (2., 1), (1., 2)),
+                'trend round execution leaves frozen scenarios')
+        self.preflight(targets, details)
+        dates = self.sessions.strftime('%Y-%m-%d').tolist()
+        expected = self.sessions[:-1] if self.native else self.sessions[:-1:20]
+        require(pd.DatetimeIndex(details['decisions']).equals(expected), 'account formation calendar differs')
+        execution_days = {day: dates[i+delay] for i, day in enumerate(dates[:-delay])}
+        form = self._decision(targets)
+
+        def decide(day, portfolio):
+            result = form(day, portfolio)
+            # Faults suppress intentions before execution. The evolving account
+            # then forms subsequent orders from its actual cash and holdings.
+            if fault is not None and day in execution_days:
+                result = dict(result, orders=[order for order in result['orders'] if not fault(
+                    execution_days[day], order['symbol'], order['action'] == 'buy')])
+            return result
+
+        tables, audit = trend_account.replay(self.quotes, self.events, dates, decide,
+            cost=cost, delay=delay, initial_cash=self.initial_cash,
+            prepared=self._prepared(), opening_rejection=self.opening_rejection)
+        self._check(tables, targets)
+        return tables, audit
+
+
+def _read(ref, resolve):
+    return json.loads(resolve(ref).read_bytes())
+
+
+def prepare(runtime, definition, cohort, resolve, *, opening_policy):
+    """Rebuild signal targets from operator-pinned raw inputs, never client weights."""
+    require(runtime['initial_cash'] == definition['initial_cash'] == 100000., 'trend round capital differs')
+    require(definition['symbols'] == list(signals.SYMBOLS), 'trend round pool differs')
+    require(definition['calendar_policy'] == 'independent_cohort_first_session_then_20',
+            'trend round formation calendar differs')
+    require(definition['source_identity'] == canonical_hash(runtime), 'trend definition source changed')
+    all_dates = pd.DatetimeIndex(runtime['dates'])
+    require(all_dates.is_unique and all_dates.is_monotonic_increasing
+            and str(all_dates[0].date()) == '2020-01-02', 'trend round source calendar differs')
+    cohorts = {'continuous': all_dates, **{f'cash_start_{year}': all_dates[all_dates.year == year]
+                                          for year in range(2020, 2027)}}
+    require(cohort in cohorts and len(cohorts[cohort]) > 1, 'trend round cohort unavailable')
+    sessions = cohorts[cohort]
+    refs = runtime['sources']
+    for ref in refs.values():
+        resolve(ref)
+    quotes = pd.read_parquet(resolve(refs['quotes']))
+    quotes['trade_date'] = pd.to_datetime(quotes.trade_date)
+    require(not quotes.duplicated(['trade_date', 'ts_code']).any(), 'duplicate trend round quote')
+    require(quotes.source_admitted.all() and quotes.source_checks_passed.all(), 'unadmitted source row')
+    events = _read(refs['events'], resolve)
+    calendar = _read(refs['calendar'], resolve)
+    require(calendar['sessions'] == runtime['dates'], 'source calendar and runtime differ')
+    require(runtime['limitations'], 'source limitations must be retained')
+    source = quotes.loc[quotes.ts_code.isin(signals.SYMBOLS)]
+    prices = source.pivot(index='trade_date', columns='ts_code', values='adjusted_close').reindex(
+        columns=list(signals.SYMBOLS))
+    amount = source.pivot(index='trade_date', columns='ts_code', values='amount_cny').reindex_like(prices)
+    # Preserve admitted valuation bars exactly as the historical reference
+    # formulas do. Opening tradability is an independent execution decision.
+    values = dict(prices=prices, amount=amount, observed=prices.notna() & prices.gt(0),
+                  sessions=sessions, decision_dates=sessions[:-1:20])
+    view_refs = {name: {**ref, 'path': str(resolve(ref))} for name, ref in refs.items()}
+    view = AdmittedInput(values, view_refs, tuple(runtime['limitations']))
+    hashes = {name: ref['sha256'] for name, ref in refs.items()}
+    hashes['prepared_values'] = adapter.input_fingerprint(values)
+    code = adapter.source_identity()
+    environment = environment_identity()
+    roles = definition['roles']
+    require({'candidate', 't43', 'trend58', 'family_mix', 'passive', 'cash'} <= set(roles),
+            'trend round misses a compulsory comparator')
+    specs = {}
+    for role, declaration in roles.items():
+        if role == 'family_mix':
+            require(declaration == {'mechanism': 'family_mix', 'parameters': {}}, 'family mix definition changed')
+            continue
+        function = MECHANISMS.get(declaration['mechanism'])
+        require(function is not None and declaration['parameters'] == {}, 'unapproved signal mechanism/parameters')
+        specs[role] = SignalSpec(definition=definition['experiments'].get(role, definition['experiment']), mechanism=function,
+            parameters={'role': role, 'policy_config_sha256': canonical_hash(declaration),
+                        'source_gate_sha256': canonical_hash(refs)}, input_hashes=hashes, code_files=code,
+            clock=definition['clock'], roles=(role,), limitations=tuple(runtime['limitations']),
+            environment=environment)
+    bundles = adapter.build_signals_once(tuple(specs.values()), view)
+    account = TrendRoundAccount(quotes, events, sessions, signals.SYMBOLS, refs,
+                                opening_policy=opening_policy)
+    result = {role: (account, *adapter.legacy_output(bundle, role))
+              for role, bundle in zip(specs, bundles)}
+    base = TrendRoundAccount(quotes, events, sessions, runtime['base_symbols'], refs,
+                             opening_policy=opening_policy, native=runtime['configuration'])
+    result['family_mix'] = (base, pd.DataFrame(index=sessions), {
+        'decision_mode': 'stateful_native', 'decisions': sessions[:-1],
+        'receipt': pd.DataFrame({'formation_date': sessions, 'decision_mode': 'stateful_native',
+                                'source_gate_sha256': canonical_hash(refs)})})
+    for role, (account, targets, details) in result.items():
+        account.preflight(targets, details)
+        if role != 'family_mix':
+            from quant_research.continuity.implementation import prepare_check
+            try:
+                details['_implementation_check'] = prepare_check(account, targets, details, sessions,
+                                                                   definition['constraints'])
+            except ValueError as exc:
+                raise ValueError(f'{role}/{cohort}: {exc}') from exc
+    return result
+
+
+def prepare_provider(request):
+    """The central campaign's Base binding uses the same frozen service factory."""
+    from quant_research.adapters.central import CentralStore
+    from quant_research.continuity.contracts import verify_ref
+    from quant_research.markets.trend_opening_policy import opening_policy
+    config = request['config']
+    require(request['lane'] == 'trend_following' and request['execution']['initial_cash'] == 100000.,
+            'central trend request differs')
+    runtime = json.loads(verify_ref(config['runtime_ref'], request['workspace']).read_bytes())
+    definition = json.loads(verify_ref(config['definition_ref'], request['workspace']).read_bytes())
+    dates = pd.DatetimeIndex(runtime['dates'])
+    names = {'continuous': dates, **{f'cash_start_{year}': dates[dates.year == year]
+                                    for year in range(2020, 2027)}}
+    matched = [name for name, days in names.items() if request['window'] == {
+        'start': str(days[0].date()), 'end': str(days[-1].date())}]
+    require(len(matched) == 1, 'central trend window does not match one independently funded cohort')
+    store = CentralStore()
+    def resolve(ref):
+        path = store.resolve(ref['sha256'])
+        require(path.stat().st_size == ref['bytes'], 'central source size changed')
+        return path
+    formed = prepare(runtime, definition, matched[0], resolve, opening_policy=opening_policy)
+    role = config['role']
+    require(role in formed, 'central trend role is not frozen')
+    account, targets, details = formed[role]
+    return dict(adapter=account, targets=targets, details=details, sessions=account.sessions)
