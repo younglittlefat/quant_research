@@ -328,8 +328,16 @@ def freeze(ledger, rows, *, apply):
             plan_ref = reference(plan_path)
             register_campaign(ledger, plan_ref=plan_ref)
             RunStore(workload_path.parent).freeze(workload_path.name, row['workload'])
-            register_campaign_comparison(ledger, plan_ref=plan_ref, workload_ref=reference(workload_path),
-                                         account_root=row['account_root'])
+            workload_ref = reference(workload_path)
+            spec = register_campaign_comparison(ledger, plan_ref=plan_ref, workload_ref=workload_ref,
+                                                account_root=row['account_root'])
+            conditions = {name: account['identity'] for name, account in spec['accounts'].items()}
+            if any(conditions[candidate].get('execution_sources') !=
+                   conditions[base].get('execution_sources')
+                   for candidate, base in spec['pairs'].values()):
+                from quant_research.continuity.trend_single_etf_contract import execution_sources
+                require(execution_sources(spec, conditions, ledger.workspace) is not None,
+                        'trend_mixed_sources_lack_frozen_proof')
         task, _, _ = load_session(ledger, materialize_accounts=False)
     require(expected <= {row['comparison_id'] for row in task['comparisons']},
             'trend_round_registration_incomplete')
@@ -528,6 +536,13 @@ def publish(ledger, rows, analyses, *, apply, previous_reviews=None):
     require(set(analyses) == set(ids), 'trend_analysis_inventory_incomplete')
     if previous_reviews is not None:
         require(set(previous_reviews) == set(ids), 'trend_previous_review_inventory_differs')
+    saved_deliveries = {}
+    saved_revisions = []
+    if previous_reviews is not None and apply:
+        task, _, _ = load_session(ledger, materialize_accounts=False)
+        saved_deliveries = {row['comparison_id']: row for row in task['deliveries']
+                            if row.get('comparison_id') in ids}
+        saved_revisions = task.get('delivery_review_revisions', [])
     reviews = []
     for cid, row in ids.items():
         analysis = analyses[cid]
@@ -571,13 +586,25 @@ def publish(ledger, rows, analyses, *, apply, previous_reviews=None):
         refs = [_retain_exact(row['output'], verify_ref(ref, ledger.workspace).read_bytes())
                 for row, ref in zip(reviews, rebuilt)]
     _archive_files(ledger.store, [Path(row['output']) for row in reviews])
-    deliveries = [{'item_id': cid, 'comparison_id': cid,
-                   'classification': analyses[cid]['classification'], 'status': 'completed',
-                   'result_ref': reference(Path(ids[cid]['workload']['result_path'])),
-                   'economic_review_ref': ref,
-                   **({'previous_economic_review_ref': previous_reviews[cid]}
-                      if previous_reviews is not None else {})}
-                  for cid, ref in zip(ids, refs)]
+    deliveries = []
+    for cid, ref in zip(ids, refs):
+        old = saved_deliveries.get(cid)
+        if old is not None:
+            require(previous_reviews is not None and
+                    old.get('economic_review_ref') in (previous_reviews[cid], ref),
+                    'trend_previous_review_receipt_differs')
+        linked_revision = old is not None and any(
+            revision.get('comparison_id') == cid and
+            revision.get('previous_economic_review_ref') == previous_reviews[cid] and
+            revision.get('economic_review_ref') == ref for revision in saved_revisions)
+        replacing = old is not None and (old.get('economic_review_ref') == previous_reviews[cid]
+                                         or linked_revision)
+        deliveries.append({'item_id': cid, 'comparison_id': cid,
+                           'classification': analyses[cid]['classification'], 'status': 'completed',
+                           'result_ref': reference(Path(ids[cid]['workload']['result_path'])),
+                           'economic_review_ref': ref,
+                           **({'previous_economic_review_ref': previous_reviews[cid]}
+                              if replacing else {})})
     record_deliveries(ledger, deliveries=deliveries)
     return {'reviews': len(refs), 'registered': True}
 

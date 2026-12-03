@@ -50,8 +50,9 @@ def execution_sources(spec, conditions, workspace):
     family = {**extended, 'native_config': canonical_hash(runtime['configuration'])}
     item = spec['item_id']
     common = {'cash', 'family_mix', 'passive', 'passive8', 't43', 'trend58'}
-    legacy_control_mechanisms = {'trend_global_seven_class_strength',
-                                 'trend_joint_holding_shortfall'}
+    # The native runtime selects seven or eight input legs from this registered
+    # function identity. Use that same rule for the frozen source proof.
+    from quant_research_signal_runtime.trend_spiral import EIGHT_RULES, MECHANISMS
     controls = set(definition['controls'][item])
     require(len(controls) == len(definition['controls'][item]) and
             definition['candidates'][item] == plan['signed_suite']['candidate_role'] and
@@ -76,9 +77,10 @@ def execution_sources(spec, conditions, workspace):
             plan['role_source_identities']['passive8'] == extended and
             all(plan['role_source_identities'][role] == original
                 for role in ('cash', 'passive', 't43', 'trend58')) and
-            all(plan['role_source_identities'][role] ==
-                (original if definition['roles'][role]['mechanism'] in legacy_control_mechanisms
-                 else extended) for role in controls),
+            all(definition['roles'][role]['mechanism'] in MECHANISMS and
+                plan['role_source_identities'][role] ==
+                (extended if MECHANISMS[definition['roles'][role]['mechanism']] in EIGHT_RULES
+                 else original) for role in controls),
             'single-ETF role sources differ from frozen runtime')
     expected = {}
     for name, identity in conditions.items():

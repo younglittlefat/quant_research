@@ -2,6 +2,8 @@
 from copy import deepcopy
 from hashlib import sha256
 import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,7 +21,7 @@ def _ref(path, value):
     return {'path': str(path), 'sha256': sha256(raw).hexdigest(), 'bytes': len(raw)}
 
 
-def _contract(tmp_path):
+def _contract(tmp_path, *, old_mechanism='trend_joint_holding_shortfall'):
     original = {name: {'sha256': name[0] * 64} for name in
                 ('quotes', 'events', 'calendar', 'event_proofs')}
     addition = {name: {'sha256': name[-1] * 64} for name in original}
@@ -40,7 +42,7 @@ def _contract(tmp_path):
              {'candidate': 'trend_global_class_strength', 'cash': 'cash_reference',
               'family_mix': 'family_mix', 'passive': 'passive_seven',
               'passive8': 'passive_eight', 't43': 't43_reference',
-              'trend58': 'trend58_reference', 'old_control': 'trend_joint_holding_shortfall',
+              'trend58': 'trend58_reference', 'old_control': old_mechanism,
               'eight_control': 'trend_global_class_equal'}.items()}
     definition = {'initial_cash': 100000., 'runtime_ref': {key: runtime_ref[key] for key in ('sha256', 'bytes')},
                   'source_identity': canonical_hash(runtime), 'symbols': SYMBOLS, 'roles': roles,
@@ -70,8 +72,10 @@ def _contract(tmp_path):
     return spec, conditions
 
 
-def test_signed_single_etf_roles_bind_both_complete_source_domains(tmp_path):
-    spec, conditions = _contract(tmp_path)
+@pytest.mark.parametrize('old_mechanism', ['trend_joint_holding_shortfall',
+                                           'trend_winning_economic_class'])
+def test_signed_single_etf_roles_bind_both_complete_source_domains(tmp_path, old_mechanism):
+    spec, conditions = _contract(tmp_path, old_mechanism=old_mechanism)
     matched = execution_sources(spec, conditions, tmp_path)
     assert len(matched) == len(conditions) == 10
     assert len(matched['candidate:normal']) == len(matched['base:candidate:normal']) == 11
@@ -115,7 +119,7 @@ def test_frozen_plan_cannot_approve_an_extra_source_key(tmp_path):
 
 
 def test_old_seven_control_cannot_claim_the_eight_asset_domain(tmp_path):
-    spec, conditions = _contract(tmp_path)
+    spec, conditions = _contract(tmp_path, old_mechanism='trend_winning_economic_class')
     plan = json.loads((tmp_path/'plan.json').read_text(encoding='utf-8'))
     extended = plan['source_identities']
     plan['role_source_identities']['old_control'] = extended
@@ -124,3 +128,44 @@ def test_old_seven_control_cannot_claim_the_eight_asset_domain(tmp_path):
     conditions['control:old_control:normal'] = {'sources': extended, 'execution_sources': extended}
     with pytest.raises(EvidenceError, match='single-ETF role sources differ'):
         execution_sources(spec, conditions, tmp_path)
+
+
+@pytest.mark.parametrize('tampered', [False, True])
+def test_trend_freeze_proves_mixed_sources_before_funding(tmp_path, monkeypatch, tampered):
+    from ops.backtest_service import publish_trend_round as publisher
+
+    spec, conditions = _contract(tmp_path, old_mechanism='trend_winning_economic_class')
+    if tampered:
+        plan = json.loads((tmp_path/'plan.json').read_text(encoding='utf-8'))
+        plan['role_source_identities']['old_control']['unapproved'] = 'x' * 64
+        spec['plan_ref'] = _ref(tmp_path/'tampered-plan.json', plan)
+        spec['campaign_id'] = canonical_hash(plan)
+    spec.update(accounts={role: {'identity': identity} for role, identity in conditions.items()},
+                pairs={'control:old_control:normal': ['candidate:normal', 'control:old_control:normal']},
+                candidate_id='candidate-id', result_path=str(tmp_path/'unfunded-result.json'))
+    plan_path = Path(spec['plan_ref']['path'])
+    plan = json.loads(plan_path.read_text(encoding='utf-8'))
+    workload_path = tmp_path/'workload.json'
+    workload_path.write_text('{}')
+    row = {'cohort': 'continuous', 'item_id': 'NEXT-01', 'plan': plan,
+           'workload': {'result_path': spec['result_path']}, 'plan_path': plan_path,
+           'workload_path': workload_path, 'account_root': tmp_path/'_accounts'}
+    ledger = SimpleNamespace(workspace=tmp_path, store=None, status=lambda: {'state': {}})
+    comparisons = []
+    def registered_comparison(*_args, **_kwargs):
+        comparisons.append({'comparison_id': 'campaign:' + canonical_hash(plan) + ':NEXT-01'})
+        return spec
+
+    monkeypatch.setattr(publisher.RunStore, 'freeze', lambda *_args: None)
+    monkeypatch.setattr(publisher, 'register_campaign', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(publisher, 'register_campaign_comparison', registered_comparison)
+    monkeypatch.setattr(publisher, 'load_session',
+                        lambda *_args, **_kwargs: ({'comparisons': comparisons}, None, None))
+
+    if tampered:
+        with pytest.raises(EvidenceError, match='single-ETF role sources differ'):
+            publisher.freeze(ledger, [row], apply=True)
+        assert len(comparisons) == 1
+    else:
+        assert publisher.freeze(ledger, [row], apply=True)['comparisons'] == 1
+        assert len(comparisons) == 1

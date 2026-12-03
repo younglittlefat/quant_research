@@ -16,9 +16,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from ops.backtest_service import publish_trend_round as publisher
 from quant_research.core.experiment import canonical_hash, EvidenceError
+from quant_research_backtest_service.protocol import ServiceError
 
 
-def test_revised_review_preserves_first_bytes_and_links_the_exact_previous_ref(tmp_path, monkeypatch):
+@pytest.mark.parametrize('already_registered', [False, True])
+def test_revised_review_preserves_first_bytes_and_links_only_a_saved_previous_ref(
+        tmp_path, monkeypatch, already_registered):
     ledger = SimpleNamespace(workspace=tmp_path, store=None)
     plan = {'classification': 'variant'}
     cid = 'campaign:' + canonical_hash(plan) + ':TS-02'
@@ -33,6 +36,8 @@ def test_revised_review_preserves_first_bytes_and_links_the_exact_previous_ref(t
     original.write_text(json.dumps({'comparison_id': cid, 'complete': False}))
     previous = publisher.reference(original)
     registered = []
+    task = {'deliveries': ([{'comparison_id': cid, 'economic_review_ref': previous}]
+                           if already_registered else []), 'delivery_review_revisions': []}
 
     def rebuilt(_ledger, *, reviews):
         path = reviews[0]['output']
@@ -41,16 +46,32 @@ def test_revised_review_preserves_first_bytes_and_links_the_exact_previous_ref(t
 
     monkeypatch.setattr(publisher, '_archive_files', lambda *_: None)
     monkeypatch.setattr(publisher, 'economic_reviews', rebuilt)
+    monkeypatch.setattr(publisher, 'load_session',
+                        lambda _ledger, **_kwargs: (task, None, None))
     monkeypatch.setattr(publisher, 'record_deliveries', lambda _, *, deliveries: registered.extend(deliveries))
     with pytest.raises(Exception, match='trend_existing_evidence_differs'):
         publisher.publish(ledger, source, analyses, apply=True)
     assert not registered and publisher.reference(original) == previous
     publisher.publish(ledger, source, analyses, apply=True, previous_reviews={cid: previous})
-    assert registered[0]['previous_economic_review_ref'] == publisher.reference(original) == previous
+    assert registered[0].get('previous_economic_review_ref') == (previous if already_registered else None)
+    assert publisher.reference(original) == previous
     revision = registered[0]['economic_review_ref']
     assert Path(revision['path']).name == f"economic-review-after-{previous['sha256']}.json"
     assert json.loads(Path(revision['path']).read_bytes())['complete']
     assert not list(tmp_path.glob('.economic-reviews-*'))
+    task['deliveries'] = [{'comparison_id': cid, 'economic_review_ref': revision}]
+    if already_registered:
+        task['delivery_review_revisions'] = [{
+            'comparison_id': cid, 'previous_economic_review_ref': previous,
+            'economic_review_ref': revision}]
+    registered.clear()
+    publisher.publish(ledger, source, analyses, apply=True, previous_reviews={cid: previous})
+    assert registered[0]['economic_review_ref'] == revision
+    assert registered[0].get('previous_economic_review_ref') == (previous if already_registered else None)
+
+    task['deliveries'][0]['economic_review_ref'] = {'path': 'wrong', 'sha256': '0' * 64}
+    with pytest.raises(ServiceError, match='trend_previous_review_receipt_differs'):
+        publisher.publish(ledger, source, analyses, apply=True, previous_reviews={cid: previous})
 
 
 def experiment(item='TS63-01'):
@@ -347,7 +368,7 @@ def test_freeze_registers_plan_before_its_workload(tmp_path, monkeypatch, fault)
         return connection
 
     store = publisher.CentralStore(connect=connect, archive_root=tmp_path)
-    ledger = SimpleNamespace(store=store)
+    ledger = SimpleNamespace(store=store, workspace=tmp_path, status=lambda: {'state': {}})
 
     def put(cursor, kind, key, body):
         nonlocal task, revision
@@ -386,6 +407,7 @@ def test_freeze_registers_plan_before_its_workload(tmp_path, monkeypatch, fault)
             ledger.store.put('research_session', 'trend', {
                 **task, 'comparisons': [*task['comparisons'], comparison]}, expected=expected)
             steps.append('comparison')
+        return {**comparison, 'accounts': {}, 'pairs': {}}
 
     monkeypatch.setattr(publisher, 'register_campaign', registered_plan)
     monkeypatch.setattr(publisher, 'register_campaign_comparison', registered_comparison)
