@@ -29,6 +29,9 @@ def execution_sources(spec, conditions, workspace):
     from quant_research_signal_runtime.trend_spiral import (
         EIGHT_RULES, INDUSTRY_REFERENCES, INDUSTRY_RULES, MECHANISMS, is_industry_pool)
     from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS
+    from quant_research_signal_runtime import trend_growth_sources
+    from quant_research_signals.trend_growth import GROWTH_RULES
+    growth_refs = trend_growth_sources.source_refs(runtime, definition)
     industry = is_industry_pool(definition, runtime)
     require(canonical_hash(plan) == spec.get('campaign_id') and
             plan['signed_suite']['definition_sha256'] == definition_ref['sha256'] and
@@ -36,7 +39,7 @@ def execution_sources(spec, conditions, workspace):
             definition.get('runtime_ref') == {k: runtime_ref[k] for k in ('sha256', 'bytes')} and
             definition.get('source_identity') == canonical_hash(runtime) and
             definition.get('initial_cash') == runtime.get('initial_cash') == plan.get('initial_cash') and
-            (industry or definition.get('symbols') == list(EIGHT_SYMBOLS)),
+            (industry or bool(growth_refs) or definition.get('symbols') == list(EIGHT_SYMBOLS)),
             'single-ETF frozen plan, runtime or definition differs')
     extension = runtime['eight_asset_extension']
     require(set(runtime['sources']) == {'quotes', 'events', 'calendar', 'event_proofs'} and
@@ -50,16 +53,18 @@ def execution_sources(spec, conditions, workspace):
                 'eight_old_prefix_quotes': extension['old_prefix_quotes_ref']['sha256'],
                 'eight_full_calendar': extension['full_calendar_ref']['sha256'],
                 **{'eight_' + name: ref['sha256'] for name, ref in extension['sources'].items()}}
+    extended.update({name: ref['sha256'] for name, ref in growth_refs.items()})
     family = {**extended, 'native_config': canonical_hash(runtime['configuration'])}
     item = spec['item_id']
     common = {'cash', 'family_mix', 'passive', 'passive8', 't43', 'trend58'}
     # The native runtime selects seven or eight input legs from this registered
     # function identity. Use that same rule for the frozen source proof.
-    extended_functions = (*EIGHT_RULES, *INDUSTRY_RULES) if industry else EIGHT_RULES
-    if industry:
-        common.update(INDUSTRY_REFERENCES)
+    extended_functions = (*EIGHT_RULES, *(INDUSTRY_RULES if industry else GROWTH_RULES if growth_refs else ()))
+    references = INDUSTRY_REFERENCES if industry else (trend_growth_sources.REFERENCES if growth_refs else {})
+    if references:
+        common.update(references)
         require(all(definition['roles'].get(role) == {'mechanism': mechanism, 'parameters': {}}
-                    for role, mechanism in INDUSTRY_REFERENCES.items()),
+                    for role, mechanism in references.items()),
                 'industry suite comparator mechanism differs')
     controls = set(definition['controls'][item])
     require(len(controls) == len(definition['controls'][item]) and
@@ -83,8 +88,7 @@ def execution_sources(spec, conditions, workspace):
             plan['source_identities'] == extended and
             plan['role_source_identities']['family_mix'] == family and
             plan['role_source_identities']['passive8'] == extended and
-            (not industry or all(plan['role_source_identities'][role] == extended
-                                 for role in INDUSTRY_REFERENCES)) and
+            all(plan['role_source_identities'][role] == extended for role in references) and
             all(plan['role_source_identities'][role] == original
                 for role in ('cash', 'passive', 't43', 'trend58')) and
             all(definition['roles'][role]['mechanism'] in MECHANISMS and

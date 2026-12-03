@@ -742,7 +742,9 @@ def _publish_frozen_rows(ledger, archive, release, runtime_path, definition_path
     extension_refs = (() if extra is None else
                       (extra['manifest_ref'], extra['old_prefix_quotes_ref'],
                        extra['full_calendar_ref'], *extra['sources'].values()))
-    for ref in (first['runtime_ref'], first['definition_ref'], *refs.values(), *extension_refs):
+    from quant_research_signal_runtime.trend_growth_sources import source_refs
+    growth_refs = source_refs(runtime, definition)
+    for ref in (first['runtime_ref'], first['definition_ref'], *refs.values(), *extension_refs, *growth_refs.values()):
         exact_fields(ref, ('sha256', 'bytes'), 'invalid_trend_source_ref')
         require(ref['sha256'] not in sizes or sizes[ref['sha256']] == ref['bytes'],
                 'trend_publish_source_identity_collision')

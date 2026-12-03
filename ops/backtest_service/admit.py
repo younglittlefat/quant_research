@@ -38,13 +38,15 @@ def _trend_source_refs(runtime, definition):
     if not isinstance(sources, dict) or set(sources) != {'quotes', 'events', 'calendar', 'event_proofs'}:
         raise ValueError('Trend source graph or comparison roles differ')
     symbols = definition.get('symbols')
+    from quant_research_signal_runtime.trend_growth_sources import source_refs
+    growth_refs = source_refs(runtime, definition)
     extension = runtime.get('eight_asset_extension')
     if symbols == list(SYMBOLS):
         if extension is not None:
             raise ValueError('Seven-ETF plan declares an unrelated eight-ETF source')
         return sources
     from quant_research_signal_runtime.trend_spiral import is_industry_pool
-    expanded_pool = is_industry_pool(definition, runtime) or symbols == list(EIGHT_SYMBOLS)
+    expanded_pool = bool(growth_refs) or is_industry_pool(definition, runtime) or symbols == list(EIGHT_SYMBOLS)
     if not expanded_pool or not isinstance(extension, dict) or set(extension) != {
             'symbol', 'manifest_ref', 'old_prefix_quotes_ref', 'full_calendar_ref', 'sources'}:
         raise ValueError('Eight-ETF plan lacks its complete frozen source declaration')
@@ -55,7 +57,7 @@ def _trend_source_refs(runtime, definition):
     return {**sources, 'eight_manifest': extension['manifest_ref'],
             'eight_old_prefix_quotes': extension['old_prefix_quotes_ref'],
             'eight_full_calendar': extension['full_calendar_ref'],
-            **{'eight_' + key: ref for key, ref in extra.items()}}
+            **{'eight_' + key: ref for key, ref in extra.items()}, **growth_refs}
 
 
 def _checked_trend_source_refs(runtime, definition, store, file_hash):
