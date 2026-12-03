@@ -7,9 +7,10 @@ import pandas as pd
 import pytest
 
 from quant_research_signals import trend_leadership as leadership
+from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS
 
 
-SYMBOLS = (*leadership.EIGHT_SYMBOLS,
+SYMBOLS = (*EIGHT_SYMBOLS,
            '159870.SZ', '159851.SZ', '159807.SZ', '159994.SZ', '159819.SZ',
            '159901.SZ', '159998.SZ', '159842.SZ', '159747.SZ', '159735.SZ',
            '159996.SZ', '159852.SZ', '159869.SZ', '159845.SZ', '159740.SZ',

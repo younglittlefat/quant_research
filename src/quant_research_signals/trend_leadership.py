@@ -6,7 +6,6 @@ from math import ceil, sqrt
 import numpy as np
 import pandas as pd
 
-from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS
 from quant_research_signals.trend_global_rotation import GROUPS
 from quant_research_signals.trend_industry_rotation import _group_scores, _prepared, _target, _winner
 from quant_research_signals.trend_spiral import calculate_trend_targets
@@ -157,7 +156,7 @@ def _channel_policy(*, control):
                     active[col] = False
                     pending[col].clear()
                     continue
-                if active[col] and np.isfinite(low[pos, col]) and price < low[pos, col]:
+                if np.isfinite(low[pos, col]) and price < low[pos, col]:
                     active[col] = False
                     pending[col].clear()
                     continue  # Exit wins over a new breakout on this close.
