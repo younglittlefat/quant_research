@@ -335,7 +335,9 @@ def test_review_numeric_keeps_stop_routes_separate_from_original_false_qualifica
 
     monkeypatch.setattr(publisher, '_review_cohort', cohort_values)
     result = publisher.review_numeric(rows, mandate, Path('.'), {},
-                                      {cohort: {} for cohort in publisher.COHORT_ORDER})
+                                      {cohort: {} for cohort in publisher.COHORT_ORDER},
+                                      criteria={'scope': 'continuous_normal', 'annualization_sessions': 252,
+                                                'routes': publisher.BASE_STUDY_ROUTES})
     winning = result['candidates']['X1']
     assert winning['stop_routes']['return_plus_2pp_t43_drawdown']['passed'] is True
     assert winning['stop_goal_met'] is True
@@ -443,3 +445,37 @@ def test_review_requires_complete_signed_evaluation_and_reads_alias_once(tmp_pat
     envelope['signature'] = signer.sign(publisher.canonical_bytes(manifest)).hex()
     with pytest.raises(Exception, match='trend_review_signed_evaluation_incomplete'):
         publisher._review_cohort([row], tmp_path, transport, service_plan)
+
+
+@pytest.mark.parametrize('annual,loss,expected', [
+    (.30, .30, True), (.60, .50, True), (.36, .42, False),
+    (.29999999999, .10, False), (.30, .30000000001, False), (.31, 0., True),
+])
+def test_high_return_route_uses_the_signed_continuous_study_definition(annual, loss, expected):
+    base = {'annual_return': .064, 'max_drawdown': -.060}
+    candidate = {'annual_return': annual, 'max_drawdown': -loss}
+    criteria = {'scope': 'continuous_normal', 'annualization_sessions': 252,
+                'routes': publisher.BASE_STUDY_ROUTES}
+    name = 'high_return_30pct_drawdown_within_annual_return'
+    assert name not in publisher._study_routes(criteria, candidate, base, base)
+    criteria['routes'] = [*criteria['routes'], publisher.HIGH_RETURN_ROUTE]
+    assert publisher._study_routes(criteria, candidate, base, base)[name]['passed'] is expected
+    criteria['routes'] = [*publisher.BASE_STUDY_ROUTES, {'annual_return_min': .20}]
+    with pytest.raises(ValueError, match='unrecognized_frozen_study_routes'):
+        publisher._study_routes(criteria, candidate, base, base)
+
+
+def test_continuous_drawdown_episode_matches_recovery_and_unrecovered_funding():
+    dates = pd.bdate_range('2025-12-30', periods=5)
+    daily = pd.Series([.25, 0., -.5, .25, .60], index=dates)
+    episode = publisher._continuous_drawdown_episode(daily)
+    assert episode == {'max_drawdown_magnitude': .5, 'status': 'recovered',
+                       'peak_close': str(dates[1].date()), 'peak_at_initial_funding': False,
+                       'trough_close': str(dates[2].date()), 'recovery_close': str(dates[4].date()),
+                       'gain_required_from_trough': 1.}
+    start_down = pd.Series([-.5, .5], index=dates[:2])
+    remaining = publisher._continuous_drawdown_episode(start_down)
+    assert remaining['peak_at_initial_funding'] and remaining['peak_close'] is None
+    assert remaining['status'] == 'underwater_at_cutoff' and remaining['recovery_close'] is None
+    assert remaining['max_drawdown_magnitude'] == -publisher.metrics(start_down)['max_drawdown']
+    assert publisher._continuous_drawdown_episode(start_down.abs())['status'] == 'no_drawdown'

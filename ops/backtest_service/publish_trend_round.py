@@ -14,6 +14,7 @@ import shutil
 import subprocess
 from tempfile import NamedTemporaryFile
 
+import numpy as np
 import pandas as pd
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -839,7 +840,61 @@ def _review_cohort(group, workspace, transport, service_plan):
         daily, audits, normal_books, candidates, controls
 
 
-def review_numeric(rows, mandate, workspace, transport, approved_plans):
+BASE_STUDY_ROUTES = [
+    {'annual_return_gap_to_trend58_min': .02, 'drawdown_magnitude_max_reference': 't43'},
+    {'annual_return_gap_to_trend58_min': 0., 'drawdown_magnitude_improvement_to_trend58_min': .015},
+]
+HIGH_RETURN_ROUTE = {'annual_return_min': .30, 'drawdown_magnitude_max_reference': 'candidate_annual_return'}
+
+
+def _continuous_drawdown_episode(daily):
+    """Locate the deepest loss, including the initial cash peak and an unrecovered last drawdown."""
+    nav = np.r_[1., np.cumprod(1. + daily.to_numpy(dtype=float))]
+    peaks = np.maximum.accumulate(nav)
+    loss = 1. - nav / peaks
+    trough = int(np.argmax(loss))
+    depth = float(loss[trough])
+    if depth == 0.:
+        return {'max_drawdown_magnitude': 0., 'status': 'no_drawdown',
+                'peak_close': None, 'trough_close': None, 'recovery_close': None,
+                'peak_at_initial_funding': False, 'gain_required_from_trough': 0.}
+    # Use the most recent visit to that high before the first deepest trough.
+    peak = int(np.flatnonzero(nav[:trough] == peaks[trough])[-1])
+    recovered = np.flatnonzero(nav[trough + 1:] >= peaks[trough])
+    return {'max_drawdown_magnitude': depth,
+            'status': 'recovered' if len(recovered) else 'underwater_at_cutoff',
+            'peak_close': str(daily.index[peak - 1].date()) if peak else None,
+            'peak_at_initial_funding': peak == 0,
+            'trough_close': str(daily.index[trough - 1].date()),
+            'recovery_close': str(daily.index[trough + int(recovered[0])].date()) if len(recovered) else None,
+            'gain_required_from_trough': float(peaks[trough] / nav[trough] - 1.)}
+
+
+def _study_routes(criteria, main, parent, live):
+    declared = criteria['routes']
+    require(criteria['scope'] == 'continuous_normal' and criteria['annualization_sessions'] == 252
+            and declared in (BASE_STUDY_ROUTES, BASE_STUDY_ROUTES + [HIGH_RETURN_ROUTE]),
+            'trend_review_unrecognized_frozen_study_routes')
+    annual = main['annual_return']
+    drawdown = abs(main['max_drawdown'])
+    checks = {
+        'return_plus_2pp_t43_drawdown': {
+            'annual_return': annual >= parent['annual_return'] + .02,
+            'drawdown': drawdown <= abs(live['max_drawdown'])},
+        'return_at_least_trend58_drawdown_minus_1_5pp': {
+            'annual_return': annual >= parent['annual_return'],
+            'drawdown': drawdown <= abs(parent['max_drawdown']) - .015},
+    }
+    if HIGH_RETURN_ROUTE in declared:
+        checks['high_return_30pct_drawdown_within_annual_return'] = {
+            'annual_return': annual >= HIGH_RETURN_ROUTE['annual_return_min'],
+            'drawdown': drawdown <= annual}
+    for result in checks.values():
+        result['passed'] = result['annual_return'] and result['drawdown']
+    return checks
+
+
+def review_numeric(rows, mandate, workspace, transport, approved_plans, *, criteria):
     """Derive descriptive and frozen scientific evidence from collected original books only."""
     qualification_ref = _frozen_qualification(mandate, workspace)
     by_cohort = {cohort: [row for row in rows if row['cohort'] == cohort] for cohort in COHORT_ORDER}
@@ -869,15 +924,7 @@ def review_numeric(rows, mandate, workspace, transport, approved_plans):
         paired_metrics(candidate, trend58)
         paired_metrics(candidate, t43)
         main, parent, live = metrics(candidate), metrics(trend58), metrics(t43)
-        drawdown = abs(main['max_drawdown'])
-        routes = {'return_plus_2pp_t43_drawdown': {
-            'annual_return': main['annual_return'] >= parent['annual_return'] + .02,
-            'drawdown': drawdown <= abs(live['max_drawdown'])},
-            'return_at_least_trend58_drawdown_minus_1_5pp': {
-                'annual_return': main['annual_return'] >= parent['annual_return'],
-                'drawdown': drawdown <= abs(parent['max_drawdown']) - .015}}
-        for value in routes.values():
-            value['passed'] = all(value.values())
+        routes = _study_routes(criteria, main, parent, live)
         candidate_books = {cohort: {'candidate:normal': books[cohort][role],
                                     'deployed:normal': books[cohort]['family_mix']}
                            for cohort in COHORT_ORDER}
@@ -942,6 +989,11 @@ def review_numeric(rows, mandate, workspace, transport, approved_plans):
             'original_evaluator_continuous_diagnostic': trial,
             'original_qualification_annual_diagnostic': annual_qualification,
             'exploratory_block_vs_frozen_base': inference}
+        if HIGH_RETURN_ROUTE in criteria['routes']:
+            episode = _continuous_drawdown_episode(candidate)
+            require(episode['max_drawdown_magnitude'] == abs(main['max_drawdown']),
+                    'trend_review_continuous_drawdown_episode_differs')
+            results[item]['continuous_drawdown_episode'] = episode
     if set(pvalues) == set(candidates):
         corrected = holm([pvalues[item] for item in sorted(candidates)])
         for item, adjusted in zip(sorted(candidates), corrected):
@@ -964,7 +1016,11 @@ def review_numeric(rows, mandate, workspace, transport, approved_plans):
 
 def review(ledger, folder):
     rows, mandate, transport, approved = _frozen_review_rows(ledger, folder)
-    return review_numeric(rows, mandate, ledger.workspace, transport, approved)
+    definition_ref = rows[0]['plan']['delivery_contract']['base_provider']['config']['definition_ref']
+    require(all(plan['definition_sha256'] == definition_ref['sha256'] for plan in approved.values()),
+            'trend_review_study_definition_differs')
+    definition = read_json(verify_ref(definition_ref, ledger.workspace))
+    return review_numeric(rows, mandate, ledger.workspace, transport, approved, criteria=definition['criteria'])
 
 
 def main():

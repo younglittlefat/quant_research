@@ -217,3 +217,57 @@ def test_r66_named_mechanisms_are_explicitly_registered():
 
 def test_r66_pure_module_is_part_of_native_account_computation_identity():
     assert 'quant_research_signals.trend_price_direction' in computation_files()
+
+
+def test_full_history_rules_bind_official_prewarm_before_any_signal(tmp_path, monkeypatch):
+    from quant_research.core.experiment import canonical_hash
+    from quant_research_signal_runtime import trend_spiral as runtime
+
+    official = ['2019-12-09', '2019-12-10', '2019-12-11', '2020-01-02', '2020-01-03']
+    dates = official[-2:]
+    paths = {key: tmp_path / key for key in ('quotes', 'events', 'calendar')}
+    paths['calendar'].write_text(json.dumps({'sessions': dates}), encoding='utf8')
+    paths['events'].write_text('[]', encoding='utf8')
+    refs = {key: {'sha256': key} for key in paths}
+    source = {'initial_cash': 100000., 'dates': dates, 'sources': refs, 'limitations': ['fixture']}
+    roles = {name: {'mechanism': 'trend58_reference', 'parameters': {}}
+             for name in ('candidate', 'trend58', 't43', 'cash', 'passive')}
+    roles['family_mix'] = {'mechanism': 'family_mix', 'parameters': {}}
+    definition = {'initial_cash': 100000., 'source_identity': canonical_hash(source), 'roles': roles,
+                  'symbols': list(spiral.SYMBOLS), 'calendar_policy': 'independent_cohort_first_session_then_20',
+                  'full_formation_calendar_sha256': canonical_hash(official),
+                  'experiments': {}, 'experiment': {}, 'clock': {}}
+    def write_dates(rows):
+        pd.DataFrame([dict(trade_date=day, ts_code=code, adjusted_close=1., close=1., observed_close=1.,
+                           observed_open=1., volume_shares=100., amount_cny=100., source_admitted=True,
+                           source_checks_passed=True) for day in rows for code in spiral.SYMBOLS]
+                     ).to_parquet(paths['quotes'])
+
+    class ReachedBuilder(Exception):
+        pass
+
+    def stop_before_signals(specs, data):
+        raise ReachedBuilder
+
+    monkeypatch.setattr(runtime.adapter, 'build_signals_once', stop_before_signals)
+    monkeypatch.setattr(runtime.adapter, 'source_identity', lambda: {})
+    monkeypatch.setattr(runtime, 'environment_identity', lambda: {})
+    def prepare():
+        runtime.prepare(source, definition, 'continuous', lambda ref: paths[ref['sha256']],
+                        opening_policy=lambda *_: None)
+
+    for corrupted in (official[:1] + official[2:], official[:2] + ['2019-12-15'] + official[2:]):
+        write_dates(corrupted)
+        for function in runtime.FULL_CALENDAR_RULES:
+            roles['candidate']['mechanism'] = function.__name__
+            with pytest.raises(EvidenceError, match='complete formation calendar differs'):
+                prepare()
+    write_dates(official)
+    with pytest.raises(ReachedBuilder):
+        prepare()
+    definition.pop('full_formation_calendar_sha256')
+    with pytest.raises(EvidenceError, match='complete formation calendar differs'):
+        prepare()
+    roles['candidate']['mechanism'] = 'trend58_reference'
+    with pytest.raises(ReachedBuilder):
+        prepare()

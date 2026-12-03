@@ -28,10 +28,29 @@ from quant_research_signals import trend_path_risk as path_risk
 from quant_research_signals import trend_dual_confirmation as dual_confirmation
 from quant_research_signals import trend_diversification as diversification
 from quant_research_signals import trend_financed_exit as financed_exit
+from quant_research_signals import trend_breakout_leadership
+from quant_research_signals import trend_holding_shortfall
+from quant_research_signals import trend_calendar_signals
+from quant_research_signals import trend_full_capital_rotation
 from quant_research_signals.model import AdmittedInput, SignalSpec
 
 
+FULL_CALENDAR_RULES = (
+    trend_breakout_leadership.trend_breakout_leader,
+    trend_breakout_leadership.trend_breakout_active_equal,
+    trend_breakout_leadership.trend_breakout_gross_leader,
+    trend_holding_shortfall.trend_joint_holding_shortfall,
+    trend_holding_shortfall.trend_marginal_holding_shortfall,
+    trend_holding_shortfall.trend_tail_risk_matched_variance,
+    trend_calendar_signals.trend_completed_up_full,
+    trend_calendar_signals.trend_completed_ready_full,
+    trend_calendar_signals.trend_completed_up_fixed_slots,
+    trend_calendar_signals.trend_completed_up_risk_capped,
+    *trend_full_capital_rotation.OFFENSIVE_ROTATION_RULES,
+)
+
 CALENDAR_CHECKED_RULES = (
+    *FULL_CALENDAR_RULES,
     *phase_allocation.R69_FUNCTIONS, *forecast_allocation.R70_FUNCTIONS,
     *market_clock.MARKET_CLOCK_RULES, *traded_price.TRADED_PRICE_RULES,
     loss_state_allocation.trend_parent_loss_weighted_variance,
@@ -306,6 +325,10 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
     if range_roles or new_roles:
         require(prices.index[prices.index >= pd.Timestamp(runtime['dates'][0])].equals(all_dates),
                 'trend round quote dates differ from source calendar')
+    if any(MECHANISMS.get(roles[role]['mechanism']) in FULL_CALENDAR_RULES for role in new_roles):
+        full_dates = prices.index.strftime('%Y-%m-%d').tolist()
+        require(canonical_hash(full_dates) == definition.get('full_formation_calendar_sha256'),
+                'trend round complete formation calendar differs from the frozen official sessions')
     range_view = None
     range_hashes = None
     if range_roles:

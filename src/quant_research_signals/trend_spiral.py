@@ -65,7 +65,8 @@ def _allocate(view, day, selected, score=None):
 
 
 def _calculate(values, rule, *, role, policy_config_sha256, source_gate_sha256,
-               required_instruments=()):
+               required_instruments=(), max_leg_weight=.1875):
+    require(0 < max_leg_weight <= 1., 'invalid declared leg limit for cash account')
     view = _inputs(values)
     sessions, decisions = view['sessions'], view['decision_dates']
     weights = pd.DataFrame(np.nan, index=sessions, columns=SYMBOLS)
@@ -73,7 +74,7 @@ def _calculate(values, rule, *, role, policy_config_sha256, source_gate_sha256,
     for day in decisions:
         target, facts = rule(view, day)
         require(target.index.equals(pd.Index(SYMBOLS)), 'target does not cover the frozen pool')
-        require(np.isfinite(target).all() and target.ge(0).all() and target.le(.1875 + 1e-12).all(),
+        require(np.isfinite(target).all() and target.ge(0).all() and target.le(max_leg_weight + 1e-12).all(),
                 'target has invalid or oversized leg')
         require(target.sum() <= 1 + 1e-12, 'target gross exceeds capital')
         weights.loc[day] = target
