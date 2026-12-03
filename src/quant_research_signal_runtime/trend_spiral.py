@@ -34,11 +34,13 @@ from quant_research_signals import trend_calendar_signals
 from quant_research_signals import trend_full_capital_rotation
 from quant_research_signals import trend_eight_universe as eight_universe
 from quant_research_signals import trend_global_rotation, trend_global_breakout, trend_global_equity_budget
+from quant_research_signals import trend_offensive
 from quant_research_signals.model import AdmittedInput, SignalSpec
 
 
 EIGHT_RULES = (
     *eight_universe.EIGHT_RULES,
+    *trend_offensive.OFFENSIVE_RULES,
     trend_global_rotation.trend_global_class_strength,
     trend_global_rotation.trend_global_class_equal,
     trend_global_rotation.trend_global_class_winner,
@@ -408,6 +410,10 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
                                 values='amount_cny').reindex_like(eight_prices),
                             raw_close=eight_source.pivot(index='trade_date', columns='ts_code',
                                 values='close').reindex_like(eight_prices),
+                            observed_close=eight_source.pivot(index='trade_date', columns='ts_code',
+                                values='observed_close').reindex_like(eight_prices),
+                            observed_adj_factor=eight_source.pivot(index='trade_date', columns='ts_code',
+                                values='observed_adj_factor').reindex_like(eight_prices),
                             observed_open=eight_source.pivot(index='trade_date', columns='ts_code',
                                 values='observed_open').reindex_like(eight_prices),
                             volume_shares=eight_source.pivot(index='trade_date', columns='ts_code',
