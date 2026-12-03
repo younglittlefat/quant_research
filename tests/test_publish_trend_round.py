@@ -783,3 +783,25 @@ def test_signed_book_comparison_validates_bytes_and_decodes_equal_values(tmp_pat
     (right / 'targets.parquet').write_bytes(b'changed')
     with pytest.raises(Exception, match='trend_signed_book_member_changed'):
         publisher.compare_books((claim, left, a), (claim, right, b))
+
+
+def test_offensive_route_uses_both_unrounded_returns_and_each_funded_year():
+    criteria = {'scope': 'continuous_and_independent_annual_normal', 'annualization_sessions': 252,
+                'routes': [publisher.OFFENSIVE_ROUTE]}
+    annual = {cohort: {'candidate': {'annual_return': .30, 'sessions': 240}}
+              for cohort in publisher.COHORT_ORDER if cohort != 'continuous'}
+    def outcome(continuous):
+        return publisher._study_routes(criteria, {'annual_return': continuous, 'max_drawdown': -.61},
+                                       {}, {}, annual=annual)['offensive_continuous_and_annual_30pct']
+    assert outcome(.30)['passed']
+    assert not outcome(.2999999999)['passed']
+    annual['cash_start_2020']['candidate'].update(annual_return=.59, sessions=140)
+    annual['cash_start_2021']['candidate']['annual_return'] = .10
+    assert not outcome(.34)['passed']
+    annual['cash_start_2020']['candidate']['sessions'] = 240
+    result = outcome(.34)
+    assert result['passed'] and result['years_at_or_above_floor'] == 6
+    assert result['weighted_annual_return'] == pytest.approx((.59 + .10 + 5*.30)/7)
+    del annual['cash_start_2026']
+    with pytest.raises(Exception, match='trend_review_offensive_missing_annual_cohort'):
+        outcome(.50)

@@ -98,6 +98,21 @@ def load_plan(ref, workspace, *, lane, started_at):
     return {**plan, 'sessions': sessions, 'plan_sha256': ref['sha256']}, refs
 
 
+def validate_fixed_research_horizon(plan, task, mandate, workspace):
+    """An explicitly revised mandate may pin a new study to a prior same-lane cutoff."""
+    pin = mandate.get('fixed_research_horizon')
+    require(task['scope'] == 'research' and isinstance(pin, dict)
+            and pin.get('task_id') == task['run_id'] and pin.get('lane') == task['lane']
+            and pin.get('prior_period_plan_ref') == plan['inherited_period_plan_ref']
+            and pin.get('authorization_ref') == plan['inheritance_authorization_ref']
+            and pin.get('cutoff') == plan['cutoff'], 'research period differs from authorized fixed horizon')
+    prior = read_json(verify_ref(pin['prior_period_plan_ref'], workspace))
+    authorization = read_json(verify_ref(pin['authorization_ref'], workspace))
+    require(prior['lane'] == task['lane'] and authorization.get('task_id') == task['run_id']
+            and authorization.get('fixed_period_plan_ref') == pin['prior_period_plan_ref']
+            and authorization.get('cutoff') == pin['cutoff'], 'fixed horizon source or owner scope differs')
+
+
 def cohorts(plan):
     sessions = plan['sessions']
     result = {'continuous': sessions}

@@ -691,3 +691,29 @@ def test_shared_binding_sources_are_read_once_per_call_and_changed_paths_still_f
     binding['bindings'][0]['recovery_evidence_refs'].append({'path':str(altered),'sha256':proof['sha256']})
     write_json(file,binding);body['historical_definition_bindings'][0]['binding_ref']=reference(file)
     with pytest.raises(EvidenceError):period_coverage.supplement_admission([design],body,tmp_path)
+
+
+def test_fixed_research_horizon_binds_current_task_owner_and_prior_lane(tmp_path):
+    from quant_research.continuity.period_coverage import validate_fixed_research_horizon
+    from quant_research.adapters.storage import write_json
+    from quant_research.continuity.session import reference
+    cutoff = '2026-12-02'
+    task = {'run_id': 'research-current', 'scope': 'research', 'lane': 'trend_following'}
+    prior = tmp_path/'original.json'
+    write_json(prior, {'lane': 'trend_following'})
+    source = reference(prior)
+    owner = tmp_path/'owner.json'
+    write_json(owner, {'task_id': task['run_id'], 'cutoff': cutoff, 'fixed_period_plan_ref': source})
+    auth = reference(owner)
+    plan = {'cutoff': cutoff, 'inherited_period_plan_ref': source, 'inheritance_authorization_ref': auth}
+    pin = {'task_id': task['run_id'], 'lane': task['lane'], 'cutoff': cutoff,
+           'prior_period_plan_ref': source, 'authorization_ref': auth}
+    validate_fixed_research_horizon(plan, task, {'fixed_research_horizon': pin}, tmp_path)
+    for changed in [{}, {**pin, 'task_id': 'different'}, {**pin, 'cutoff': '2026-12-03'}]:
+        with pytest.raises(Exception, match='authorized fixed horizon'):
+            validate_fixed_research_horizon(plan, task, {'fixed_research_horizon': changed}, tmp_path)
+    write_json(prior, {'lane': 'other'})
+    different_source = reference(prior)
+    with pytest.raises(Exception, match='source or owner scope'):
+        validate_fixed_research_horizon({**plan, 'inherited_period_plan_ref': different_source}, task,
+                                       {'fixed_research_horizon': {**pin, 'prior_period_plan_ref': different_source}}, tmp_path)

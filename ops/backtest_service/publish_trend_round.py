@@ -10,6 +10,7 @@ from contextlib import nullcontext
 from hashlib import sha256
 from io import BytesIO
 import json
+from math import fsum
 import os
 from pathlib import Path
 import re
@@ -963,6 +964,7 @@ BASE_STUDY_ROUTES = [
     {'annual_return_gap_to_trend58_min': 0., 'drawdown_magnitude_improvement_to_trend58_min': .015},
 ]
 HIGH_RETURN_ROUTE = {'annual_return_min': .30, 'drawdown_magnitude_max_reference': 'candidate_annual_return'}
+OFFENSIVE_ROUTE = {'continuous_annual_return_min': .30, 'session_weighted_independent_annual_return_min': .30}
 
 
 def _continuous_drawdown_episode(daily):
@@ -988,8 +990,28 @@ def _continuous_drawdown_episode(daily):
             'gain_required_from_trough': float(peaks[trough] / nav[trough] - 1.)}
 
 
-def _study_routes(criteria, main, parent, live):
+def _study_routes(criteria, main, parent, live, *, annual=None):
     declared = criteria['routes']
+    if criteria['scope'] == 'continuous_and_independent_annual_normal':
+        require(criteria['annualization_sessions'] == 252 and declared == [OFFENSIVE_ROUTE],
+                'trend_review_unrecognized_frozen_study_routes')
+        require(annual is not None and set(annual) == set(COHORT_ORDER) - {'continuous'},
+                'trend_review_offensive_missing_annual_cohort')
+        years = [row['candidate'] for row in annual.values()]
+        require(all(type(year['sessions']) is int and year['sessions'] >= 2
+                    and np.isfinite(year['annual_return']) for year in years)
+                and np.isfinite(main['annual_return']), 'trend_review_invalid_annual_metrics')
+        floor = OFFENSIVE_ROUTE['session_weighted_independent_annual_return_min']
+        sessions = sum(year['sessions'] for year in years)
+        # Center at the frozen floor so seven exact boundary values still compare equal.
+        gap = fsum(year['sessions'] * (year['annual_return'] - floor) for year in years) / sessions
+        continuous_pass = main['annual_return'] >= OFFENSIVE_ROUTE['continuous_annual_return_min']
+        return {'offensive_continuous_and_annual_30pct': {
+            'continuous_annual_return': main['annual_return'], 'weighted_annual_return': floor + gap,
+            'weighted_annual_return_gap_to_floor': gap, 'annual_sessions': sessions,
+            'years_at_or_above_floor': sum(year['annual_return'] >= floor for year in years),
+            'continuous_passed': continuous_pass, 'weighted_annual_passed': gap >= 0.,
+            'passed': continuous_pass and gap >= 0.}}
     require(criteria['scope'] == 'continuous_normal' and criteria['annualization_sessions'] == 252
             and declared in (BASE_STUDY_ROUTES, BASE_STUDY_ROUTES + [HIGH_RETURN_ROUTE]),
             'trend_review_unrecognized_frozen_study_routes')
@@ -1045,7 +1067,6 @@ def review_numeric(rows, mandate, workspace, transport, approved_plans, *, crite
         paired_metrics(candidate, trend58)
         paired_metrics(candidate, t43)
         main, parent, live = metrics(candidate), metrics(trend58), metrics(t43)
-        routes = _study_routes(criteria, main, parent, live)
         candidate_books = {cohort: {'candidate:normal': books[cohort][role],
                                     'deployed:normal': books[cohort]['family_mix']}
                            for cohort in COHORT_ORDER}
@@ -1087,6 +1108,7 @@ def review_numeric(rows, mandate, workspace, transport, approved_plans, *, crite
                            'trend58': reports[cohort]['roles']['trend58/normal']['metrics_252'],
                            't43': reports[cohort]['roles']['t43/normal']['metrics_252']}
                   for cohort in COHORT_ORDER if cohort != 'continuous'}
+        routes = _study_routes(criteria, main, parent, live, annual=annual)
         worst_return = min(annual, key=lambda name: annual[name]['candidate']['annual_return'])
         worst_drawdown = max(annual, key=lambda name: abs(annual[name]['candidate']['max_drawdown']))
         block, draws, seed = (statistical[key] for key in ('block_sessions', 'bootstrap_draws', 'seed'))
@@ -1110,7 +1132,7 @@ def review_numeric(rows, mandate, workspace, transport, approved_plans, *, crite
             'original_evaluator_continuous_diagnostic': trial,
             'original_qualification_annual_diagnostic': annual_qualification,
             'exploratory_block_vs_frozen_base': inference}
-        if HIGH_RETURN_ROUTE in criteria['routes']:
+        if HIGH_RETURN_ROUTE in criteria['routes'] or OFFENSIVE_ROUTE in criteria['routes']:
             episode = _continuous_drawdown_episode(candidate)
             require(episode['max_drawdown_magnitude'] == abs(main['max_drawdown']),
                     'trend_review_continuous_drawdown_episode_differs')
