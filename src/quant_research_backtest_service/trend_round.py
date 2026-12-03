@@ -25,14 +25,25 @@ COHORTS = {'continuous', *(f'cash_start_{year}' for year in range(2020, 2027))}
 COMMON_ROLES = {'t43', 'trend58', 'family_mix', 'passive', 'cash'}
 
 
+def common_roles(definition):
+    """Keep old suites unchanged; the eight-ETF suite adds one shared comparator."""
+    from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS
+    return COMMON_ROLES | ({'passive8'} if definition.get('symbols') == list(EIGHT_SYMBOLS) else set())
+
+
+def _comparison_peers(definition, controls, candidate_id):
+    return sorted(common_roles(definition) | set(controls[candidate_id]))
+
+
 def suite_roles(definition, suite):
     roles, candidates, controls = (definition.get(key) for key in ('roles', 'candidates', 'controls'))
+    shared = common_roles(definition)
     require(token(suite) and suite == definition.get('candidate_id')
             and isinstance(roles, dict) and all(token(role) for role in roles)
             and isinstance(candidates, dict) and len(candidates) >= 5
             and all(token(candidate_id) and token(role) for candidate_id, role in candidates.items())
             and len(set(candidates.values())) == len(candidates)
-            and not (set(candidates.values()) & COMMON_ROLES)
+            and not (set(candidates.values()) & shared)
             and isinstance(controls, dict) and set(controls) == set(candidates),
             'invalid_trend_round_suite')
     chosen = []
@@ -41,8 +52,8 @@ def suite_roles(definition, suite):
         require(isinstance(owned, list) and all(token(role) for role in owned),
                 'invalid_trend_round_controls')
         chosen.extend(owned)
-    require(len(chosen) == len(set(chosen)) and not (set(chosen) & (COMMON_ROLES | set(candidates.values())))
-            and set(roles) == COMMON_ROLES | set(candidates.values()) | set(chosen),
+    require(len(chosen) == len(set(chosen)) and not (set(chosen) & (shared | set(candidates.values())))
+            and set(roles) == shared | set(candidates.values()) | set(chosen),
             'invalid_trend_round_roles')
     experiments = definition.get('experiments')
     require(isinstance(experiments, dict) and set(candidates.values()) <= set(experiments)
@@ -130,6 +141,8 @@ def computation_files():
                                         trend_diversification, trend_financed_exit,
                                         trend_breakout_leadership, trend_holding_shortfall,
                                         trend_calendar_signals, trend_full_capital_rotation)
+    from quant_research_signals import (trend_eight_universe, trend_global_rotation,
+                                        trend_global_breakout, trend_global_equity_budget)
 
     modules = (model, trend, trend_components, trend_deployed, trend_orders, trend_spiral,
                trend_price_direction, trend_recovery_allocation, trend_horizon_allocation,
@@ -138,7 +151,9 @@ def computation_files():
                trend_support_allocation, trend_entry_exit, trend_equity_state_switch, trend_path_risk,
                trend_dual_confirmation, trend_diversification, trend_financed_exit,
                trend_breakout_leadership, trend_holding_shortfall, trend_calendar_signals,
-               trend_full_capital_rotation, adapter, deployed_bridge, trend_provider, runtime)
+               trend_full_capital_rotation, trend_eight_universe, trend_global_rotation,
+               trend_global_breakout, trend_global_equity_budget, adapter, deployed_bridge,
+               trend_provider, runtime)
     files = {module.__name__: file_hash(Path(module.__file__)) for module in modules}
     files.update({'markets/trend_account.py': file_hash(Path(trend_account.__file__)),
                   'markets/trend_opening_policy.py': file_hash(Path(trend_opening_policy.__file__)),
@@ -318,7 +333,7 @@ def verify(execution, output, receipt, archive, build):
     comparisons = {
         candidate_id: {
             f'{peer}/{scenario}': paired_metrics(returns[role, scenario], returns[peer, scenario])
-            for peer in sorted(COMMON_ROLES | set(controls[candidate_id])) for scenario in SCENARIOS
+            for peer in _comparison_peers(definition, controls, candidate_id) for scenario in SCENARIOS
         }
         for candidate_id, role in sorted(candidates.items())
     }

@@ -29,6 +29,44 @@ def publish(directory, name, data):
         raise ValueError("Conflicting plan under an existing immutable identity") from exc
 
 
+def _trend_source_refs(runtime, definition):
+    """List every direct CAS input before registering an optional eight-ETF plan."""
+    from quant_research_signals.trend_spiral import SYMBOLS
+    from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS
+
+    sources = runtime.get('sources')
+    if not isinstance(sources, dict) or set(sources) != {'quotes', 'events', 'calendar', 'event_proofs'}:
+        raise ValueError('Trend source graph or comparison roles differ')
+    symbols = definition.get('symbols')
+    extension = runtime.get('eight_asset_extension')
+    if symbols == list(SYMBOLS):
+        if extension is not None:
+            raise ValueError('Seven-ETF plan declares an unrelated eight-ETF source')
+        return sources
+    if symbols != list(EIGHT_SYMBOLS) or not isinstance(extension, dict) or set(extension) != {
+            'symbol', 'manifest_ref', 'old_prefix_quotes_ref', 'full_calendar_ref', 'sources'}:
+        raise ValueError('Eight-ETF plan lacks its complete frozen source declaration')
+    extra = extension['sources']
+    if extension['symbol'] != '513500.SH' or not isinstance(extra, dict) or set(extra) != {
+            'quotes', 'events', 'calendar', 'event_proofs'}:
+        raise ValueError('Eight-ETF source asset or graph differs')
+    return {**sources, 'eight_manifest': extension['manifest_ref'],
+            'eight_old_prefix_quotes': extension['old_prefix_quotes_ref'],
+            'eight_full_calendar': extension['full_calendar_ref'],
+            **{'eight_' + key: ref for key, ref in extra.items()}}
+
+
+def _checked_trend_source_refs(runtime, definition, store, file_hash):
+    sources = _trend_source_refs(runtime, definition)
+    for label, ref in sources.items():
+        if not isinstance(ref, dict) or set(ref) != {'sha256', 'bytes'}:
+            raise ValueError(f'Trend {label} source reference differs')
+        resolved = store.resolve(ref['sha256'])
+        if resolved.stat().st_size != ref['bytes'] or file_hash(resolved) != ref['sha256']:
+            raise ValueError(f'Trend {label} source bytes differ')
+    return sources
+
+
 def descriptor_rows(paths):
     for path in paths:
         files = sorted(path.rglob("*.json")) if path.is_dir() else [path]
@@ -272,16 +310,8 @@ def main():
                 or sha256(definition_raw).hexdigest() != args.definition_sha256):
             raise ValueError("Trend runtime or definition digest differs")
         runtime, definition = parse_json(runtime_raw), parse_json(definition_raw)
-        sources = runtime.get("sources")
-        if not isinstance(sources, dict) or set(sources) != {"quotes", "events", "calendar", "event_proofs"}:
-            raise ValueError("Trend source graph or comparison roles differ")
+        sources = _checked_trend_source_refs(runtime, definition, store, file_hash)
         suite_roles(definition, args.candidate)
-        for label, ref in sources.items():
-            if not isinstance(ref, dict) or set(ref) != {"sha256", "bytes"}:
-                raise ValueError(f"Trend {label} source reference differs")
-            resolved = store.resolve(ref["sha256"])
-            if resolved.stat().st_size != ref["bytes"] or file_hash(resolved) != ref["sha256"]:
-                raise ValueError(f"Trend {label} source bytes differ")
         execution = {"schema": "trend_round_v1", "runtime_ref": archive_bytes(runtime_raw),
                      "definition_ref": archive_bytes(definition_raw), "cohort": args.cohort,
                      "candidate": args.candidate, "initial_cash": 100000, "opening_policy": POLICY}

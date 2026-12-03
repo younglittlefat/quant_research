@@ -18,13 +18,13 @@ SYMBOLS = (
 CN, GOLD = '510300.SH', '518880.SH'
 
 
-def _inputs(values):
+def _inputs(values, *, symbols=SYMBOLS):
     sessions = pd.DatetimeIndex(values['sessions'])
     decisions = pd.DatetimeIndex(values['decision_dates'])
     prices = values['prices']
     amount = values['amount']
     observed = values['observed']
-    require(list(prices.columns) == list(SYMBOLS), 'macro seven order differs from frozen universe')
+    require(list(prices.columns) == list(symbols), 'declared trend symbol order differs from frozen universe')
     require(prices.index.is_unique and prices.index.is_monotonic_increasing,
             'price observations must be unique and ordered')
     require(prices.index.equals(amount.index) and prices.columns.equals(amount.columns),
@@ -65,15 +65,15 @@ def _allocate(view, day, selected, score=None):
 
 
 def _calculate(values, rule, *, role, policy_config_sha256, source_gate_sha256,
-               required_instruments=(), max_leg_weight=.1875):
+               required_instruments=(), max_leg_weight=.1875, symbols=SYMBOLS):
     require(0 < max_leg_weight <= 1., 'invalid declared leg limit for cash account')
-    view = _inputs(values)
+    view = _inputs(values, symbols=symbols)
     sessions, decisions = view['sessions'], view['decision_dates']
-    weights = pd.DataFrame(np.nan, index=sessions, columns=SYMBOLS)
+    weights = pd.DataFrame(np.nan, index=sessions, columns=symbols)
     records = []
     for day in decisions:
         target, facts = rule(view, day)
-        require(target.index.equals(pd.Index(SYMBOLS)), 'target does not cover the frozen pool')
+        require(target.index.equals(pd.Index(symbols)), 'target does not cover the frozen pool')
         require(np.isfinite(target).all() and target.ge(0).all() and target.le(max_leg_weight + 1e-12).all(),
                 'target has invalid or oversized leg')
         require(target.sum() <= 1 + 1e-12, 'target gross exceeds capital')
@@ -90,7 +90,7 @@ def _calculate(values, rule, *, role, policy_config_sha256, source_gate_sha256,
                       'required_instruments': list(required_instruments),
                       'participation': {code: 'holding' for code in required_instruments}}
     return Calculation({role: weights.ffill().fillna(0.0)}, decisions, {role: receipt},
-                       implementation, {'universe': list(SYMBOLS), 'role': role},
+                       implementation, {'universe': list(symbols), 'role': role},
                        {role: {'decision_mode': 'declared_target_policy',
                                'formation_trace': pd.DataFrame(records)}})
 

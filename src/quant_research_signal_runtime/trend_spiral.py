@@ -32,10 +32,33 @@ from quant_research_signals import trend_breakout_leadership
 from quant_research_signals import trend_holding_shortfall
 from quant_research_signals import trend_calendar_signals
 from quant_research_signals import trend_full_capital_rotation
+from quant_research_signals import trend_eight_universe as eight_universe
+from quant_research_signals import trend_global_rotation, trend_global_breakout, trend_global_equity_budget
 from quant_research_signals.model import AdmittedInput, SignalSpec
 
 
+EIGHT_RULES = (
+    *eight_universe.EIGHT_RULES,
+    trend_global_rotation.trend_global_class_strength,
+    trend_global_rotation.trend_global_class_equal,
+    trend_global_rotation.trend_global_class_winner,
+    trend_global_rotation.trend_global_downside_pair,
+    trend_global_rotation.trend_global_raw_class_pair,
+    trend_global_rotation.trend_global_downside_two,
+    trend_global_rotation.trend_global_challenger,
+    trend_global_rotation.trend_global_reselect,
+    trend_global_rotation.trend_global_hold_positive,
+    trend_global_breakout.trend_global_relative_breakout,
+    trend_global_breakout.trend_global_relative_equal,
+    trend_global_breakout.trend_global_gross_leader,
+    trend_global_equity_budget.trend_global_us_substitution,
+    trend_global_equity_budget.trend_global_us_unconditional,
+    trend_global_equity_budget.trend_global_asia_substitution,
+)
+
+
 FULL_CALENDAR_RULES = (
+    trend_global_rotation.trend_global_seven_class_strength,
     trend_breakout_leadership.trend_breakout_leader,
     trend_breakout_leadership.trend_breakout_active_equal,
     trend_breakout_leadership.trend_breakout_gross_leader,
@@ -50,7 +73,7 @@ FULL_CALENDAR_RULES = (
 )
 
 CALENDAR_CHECKED_RULES = (
-    *FULL_CALENDAR_RULES,
+    *FULL_CALENDAR_RULES, *EIGHT_RULES,
     *phase_allocation.R69_FUNCTIONS, *forecast_allocation.R70_FUNCTIONS,
     *market_clock.MARKET_CLOCK_RULES, *traded_price.TRADED_PRICE_RULES,
     loss_state_allocation.trend_parent_loss_weighted_variance,
@@ -269,10 +292,69 @@ def _read(ref, resolve):
     return json.loads(resolve(ref).read_bytes())
 
 
+def _eight_source(runtime, quotes, events, resolve):
+    """Add the one separately frozen ETF without altering the legacy 27 rows."""
+    extension = runtime['eight_asset_extension']
+    require(set(extension) == {'symbol', 'manifest_ref', 'old_prefix_quotes_ref',
+                               'full_calendar_ref', 'sources'}
+            and extension['symbol'] == '513500.SH'
+            and set(extension['sources']) == {'quotes', 'events', 'calendar', 'event_proofs'},
+            'eight-ETF source declaration differs')
+    manifest = _read(extension['manifest_ref'], resolve)
+    require(manifest['schema'] == 'sp500_513500_through_20261202_source_manifest_v1'
+            and manifest['source_rows'] == {'old_exact': 2123, 'added': 40, 'total': 2163,
+                                            'calendar_sessions': 1676,
+                                            'pre2020_warmup_quote_rows_retained': 487}
+            and manifest['preflight']['corrected_quotes_ref']['sha256'] ==
+                extension['sources']['quotes']['sha256']
+            and manifest['old95_source']['sources']['quotes']['sha256'] ==
+                extension['old_prefix_quotes_ref']['sha256'],
+            'eight-ETF corrected source manifest differs')
+    sources = extension['sources']
+    for ref in (*sources.values(), extension['old_prefix_quotes_ref'],
+                extension['full_calendar_ref']):
+        resolve(ref)
+    added = pd.read_parquet(resolve(sources['quotes']))
+    prefix = pd.read_parquet(
+        resolve(extension['old_prefix_quotes_ref']),
+        filters=[('ts_code', '==', '513500.SH')],
+    ).reset_index(drop=True)
+    require(len(added) == 2163 and len(prefix) == 2123
+            and added.ts_code.eq('513500.SH').all()
+            and added.trade_date.is_unique and not quotes.ts_code.eq('513500.SH').any()
+            and added.source_admitted.all() and added.source_checks_passed.all(),
+            'eight-ETF quote coverage or source gate differs')
+    added['trade_date'] = pd.to_datetime(added.trade_date)
+    require(added.trade_date.is_monotonic_increasing
+            and added.iloc[:len(prefix)].reset_index(drop=True).equals(prefix),
+            'eight-ETF old95 quote prefix differs')
+    full_calendar = _read(extension['full_calendar_ref'], resolve)
+    full_dates = pd.DatetimeIndex(day for day in full_calendar['full_sessions']
+                                  if day <= runtime['dates'][-1])
+    require(added.trade_date.reset_index(drop=True).equals(pd.Series(full_dates))
+            and full_dates[0] == pd.Timestamp('2018-01-02'),
+            'eight-ETF full official quote calendar differs')
+    calendar = _read(sources['calendar'], resolve)
+    require(calendar['sessions'] == runtime['dates'],
+            'eight-ETF financial calendar differs')
+    added_events = _read(sources['events'], resolve)
+    require(all(event['symbol'] == '513500.SH' for event in added_events),
+            'eight-ETF corporate actions leave the single-source scope')
+    extended_refs = {**runtime['sources'], 'eight_manifest': extension['manifest_ref'],
+                     'eight_old_prefix_quotes': extension['old_prefix_quotes_ref'],
+                     'eight_full_calendar': extension['full_calendar_ref'],
+                     **{'eight_' + name: ref for name, ref in sources.items()}}
+    return pd.concat([quotes, added], ignore_index=True), [*events, *added_events], extended_refs
+
+
 def prepare(runtime, definition, cohort, resolve, *, opening_policy):
     """Rebuild signal targets from operator-pinned raw inputs, never client weights."""
     require(runtime['initial_cash'] == definition['initial_cash'] == 100000., 'trend round capital differs')
-    require(definition['symbols'] == list(signals.SYMBOLS), 'trend round pool differs')
+    eight_mode = definition['symbols'] == list(eight_universe.EIGHT_SYMBOLS)
+    require(definition['symbols'] == list(signals.SYMBOLS) or eight_mode,
+            'trend round pool differs')
+    require(('eight_asset_extension' in runtime) == eight_mode,
+            'eight-ETF source and definition scope differ')
     require(definition['calendar_policy'] == 'independent_cohort_first_session_then_20',
             'trend round formation calendar differs')
     require(definition['source_identity'] == canonical_hash(runtime), 'trend definition source changed')
@@ -294,6 +376,11 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
     calendar = _read(refs['calendar'], resolve)
     require(calendar['sessions'] == runtime['dates'], 'source calendar and runtime differ')
     require(runtime['limitations'], 'source limitations must be retained')
+    if eight_mode:
+        extended_quotes, extended_events, eight_refs = _eight_source(
+            runtime, quotes, events, resolve)
+    else:
+        extended_quotes = extended_events = eight_refs = None
     source = quotes.loc[quotes.ts_code.isin(signals.SYMBOLS)]
     prices = source.pivot(index='trade_date', columns='ts_code', values='adjusted_close').reindex(
         columns=list(signals.SYMBOLS))
@@ -312,11 +399,40 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
     view = AdmittedInput(values, view_refs, tuple(runtime['limitations']))
     base_hashes = {name: ref['sha256'] for name, ref in refs.items()}
     base_hashes['prepared_values'] = adapter.input_fingerprint(values)
+    if eight_mode:
+        eight_source = extended_quotes.loc[extended_quotes.ts_code.isin(eight_universe.EIGHT_SYMBOLS)]
+        eight_prices = eight_source.pivot(index='trade_date', columns='ts_code',
+                                          values='adjusted_close').reindex(
+                                              columns=list(eight_universe.EIGHT_SYMBOLS))
+        eight_values = dict(prices=eight_prices,
+                            amount=eight_source.pivot(index='trade_date', columns='ts_code',
+                                values='amount_cny').reindex_like(eight_prices),
+                            raw_close=eight_source.pivot(index='trade_date', columns='ts_code',
+                                values='close').reindex_like(eight_prices),
+                            observed_open=eight_source.pivot(index='trade_date', columns='ts_code',
+                                values='observed_open').reindex_like(eight_prices),
+                            volume_shares=eight_source.pivot(index='trade_date', columns='ts_code',
+                                values='volume_shares').reindex_like(eight_prices),
+                            observed=eight_prices.notna() & eight_prices.gt(0),
+                            sessions=sessions, decision_dates=sessions[:-1:20],
+                            seven_values=values)
+        eight_view_refs = {name: {**ref, 'path': str(resolve(ref))}
+                           for name, ref in eight_refs.items()}
+        eight_view = AdmittedInput(eight_values, eight_view_refs,
+                                   tuple(runtime['limitations']))
+        eight_hashes = {name: ref['sha256'] for name, ref in eight_refs.items()}
+        eight_hashes['prepared_values'] = adapter.input_fingerprint(eight_values)
     code = adapter.source_identity()
     environment = environment_identity()
     roles = definition['roles']
     require({'candidate', 't43', 'trend58', 'family_mix', 'passive', 'cash'} <= set(roles),
             'trend round misses a compulsory comparator')
+    if eight_mode:
+        require(roles.get('passive8') == {'mechanism': 'passive_eight', 'parameters': {}},
+                'eight-ETF suite needs its same-pool passive comparator')
+    eight_roles = {role for role, declaration in roles.items()
+                   if MECHANISMS.get(declaration['mechanism']) in EIGHT_RULES}
+    require(not eight_roles or eight_mode, 'eight-ETF role lacks the single-asset extension')
     range_mechanisms = {'trend_range_expansion', 'trend_range_close63'}
     range_roles = {role for role, declaration in roles.items()
                    if declaration['mechanism'] in range_mechanisms}
@@ -325,6 +441,12 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
     if range_roles or new_roles:
         require(prices.index[prices.index >= pd.Timestamp(runtime['dates'][0])].equals(all_dates),
                 'trend round quote dates differ from source calendar')
+    if eight_roles:
+        require(eight_prices.index[eight_prices.index >= all_dates[0]].equals(all_dates),
+                'eight-ETF quote dates differ from source calendar')
+        require(canonical_hash(eight_prices.index.strftime('%Y-%m-%d').tolist()) ==
+                definition.get('full_formation_calendar_sha256'),
+                'eight-ETF complete formation calendar differs from the frozen official sessions')
     if any(MECHANISMS.get(roles[role]['mechanism']) in FULL_CALENDAR_RULES for role in new_roles):
         full_dates = prices.index.strftime('%Y-%m-%d').tolist()
         require(canonical_hash(full_dates) == definition.get('full_formation_calendar_sha256'),
@@ -348,26 +470,38 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
         require(function is not None and declaration['parameters'] == {}, 'unapproved signal mechanism/parameters')
         specs[role] = SignalSpec(definition=definition['experiments'].get(role, definition['experiment']), mechanism=function,
             parameters={'role': role, 'policy_config_sha256': canonical_hash(declaration),
-                        'source_gate_sha256': canonical_hash(refs)},
-            input_hashes=range_hashes if role in range_roles else base_hashes, code_files=code,
+                        'source_gate_sha256': canonical_hash(eight_refs if role in eight_roles else refs)},
+            input_hashes=(eight_hashes if role in eight_roles else
+                          range_hashes if role in range_roles else base_hashes), code_files=code,
             clock=definition['clock'], roles=(role,), limitations=tuple(runtime['limitations']),
             environment=environment)
     bundles = {}
-    base_roles = [role for role in specs if role not in range_roles]
+    base_roles = [role for role in specs if role not in range_roles | eight_roles]
     if base_roles:
         bundles.update(zip(base_roles, adapter.build_signals_once(tuple(specs[role] for role in base_roles), view)))
     if range_roles:
         selected = [role for role in specs if role in range_roles]
         bundles.update(zip(selected, adapter.build_signals_once(tuple(specs[role] for role in selected), range_view)))
+    if eight_roles:
+        selected = [role for role in specs if role in eight_roles]
+        bundles.update(zip(selected, adapter.build_signals_once(
+            tuple(specs[role] for role in selected), eight_view)))
     account = TrendRoundAccount(quotes, events, sessions, signals.SYMBOLS, refs,
                                 opening_policy=opening_policy)
-    result = {role: (account, *adapter.legacy_output(bundles[role], role)) for role in specs}
-    base = TrendRoundAccount(quotes, events, sessions, runtime['base_symbols'], refs,
+    eight_account = (TrendRoundAccount(extended_quotes, extended_events, sessions,
+                     eight_universe.EIGHT_SYMBOLS, eight_refs, opening_policy=opening_policy)
+                     if eight_mode else None)
+    result = {role: (eight_account if role in eight_roles else account,
+                     *adapter.legacy_output(bundles[role], role)) for role in specs}
+    base = TrendRoundAccount(extended_quotes if eight_mode else quotes,
+                             extended_events if eight_mode else events,
+                             sessions, runtime['base_symbols'],
+                             eight_refs if eight_mode else refs,
                              opening_policy=opening_policy, native=runtime['configuration'])
     result['family_mix'] = (base, pd.DataFrame(index=sessions), {
         'decision_mode': 'stateful_native', 'decisions': sessions[:-1],
         'receipt': pd.DataFrame({'formation_date': sessions, 'decision_mode': 'stateful_native',
-                                'source_gate_sha256': canonical_hash(refs)})})
+                                'source_gate_sha256': canonical_hash(eight_refs if eight_mode else refs)})})
     for role, (account, targets, details) in result.items():
         account.preflight(targets, details)
         if role != 'family_mix':

@@ -38,6 +38,7 @@ from quant_research_backtest_service.protocol import (canonical_bytes, exact_fie
                                                         verify_attestation)
 from quant_research_backtest_service.trend_opening_policy import POLICY
 from quant_research_backtest_service.trend_round import (COHORTS, COMMON_ROLES, SCENARIOS, _identity, _prepare,
+                                                          common_roles,
                                                           computation_files, matrix, suite_roles)
 
 
@@ -120,8 +121,8 @@ def _binding(state, task, mandate, account):
             'required_tables': list(account.account_tables), 'implementation_checks': True}
 
 
-def _jobs(owned_controls):
-    peers = sorted(COMMON_ROLES | set(owned_controls))
+def _jobs(owned_controls, shared_roles=COMMON_ROLES):
+    peers = sorted(shared_roles | set(owned_controls))
     jobs = [('candidate:' + scenario, 'candidate', cost, delay, False)
             for scenario, (cost, delay) in SCENARIOS.items()]
     jobs.extend(('control:' + role + ':' + scenario, role, cost, delay, False)
@@ -139,9 +140,19 @@ def _native_inventory(jobs, identities, candidate_role):
     return result
 
 
+def _item_role_sources(formed, definition, item_id, controls):
+    """Declare only this candidate's signed comparison accounts."""
+    peers = common_roles(definition) | set(controls[item_id])
+    require('candidate' not in peers, 'trend_candidate_source_override')
+    return {role: formed[role][0].sources for role in sorted(peers)}
+
+
 def _campaign_plan(task, state, mandate, definition, experiment, candidate_role, controls,
-                   account, base, files, service_plan):
-    jobs = _jobs(controls)
+                   account, base, files, service_plan, *, role_sources=None):
+    jobs = _jobs(controls, common_roles(definition))
+    require(role_sources is None or (isinstance(role_sources, dict) and
+            set(role_sources) == common_roles(definition) | set(controls) and
+            'candidate' not in role_sources), 'trend_item_role_sources_differ')
     binding = _binding(state, task, mandate, account)
     require(mandate['constraints'] == definition['constraints'] and
             {name: (float(cost), delay) for name, (cost, delay) in SCENARIOS.items()} ==
@@ -153,7 +164,9 @@ def _campaign_plan(task, state, mandate, definition, experiment, candidate_role,
     plan = {'lane': LANE, 'round_number': task['round_number'], 'experiments': [experiment],
             'classification': definition['classifications'][experiment['item_id']],
             'quota': validate_campaign([Experiment(**experiment)], minimum=1, maximum=1),
-            'source_identities': account.sources, 'role_source_identities': {'family_mix': base.sources},
+            'source_identities': account.sources,
+            'role_source_identities': (role_sources if role_sources is not None
+                                       else {'family_mix': base.sources}),
             'code_files': files, 'initial_cash': 100000, 'statistical_plan': {
                 'block_sessions': 20, 'bootstrap_draws': 2000, 'seed': 731,
                 'holm_family': len(definition['candidates']),
@@ -248,7 +261,9 @@ def prepare_freeze(ledger, archive, release, runtime_path, definition_path, fold
             require(experiment['item_id'] == item_id and experiment['round_number'] == task['round_number']
                     and experiment['lane'] == LANE, 'trend_experiment_task_differs')
             plan = _campaign_plan(task, state, mandate, definition, experiment, role, controls[item_id],
-                                  account, base, files, service_plan)
+                                  account, base, files, service_plan,
+                                  role_sources=(_item_role_sources(formed, definition, item_id, controls)
+                                                if 'passive8' in common_roles(definition) else None))
             _base_provider_is_frozen(plan['delivery_contract'], files, execution)
             jobs = plan['account_jobs']
             native = _native_inventory(jobs, identities, role)
@@ -609,7 +624,11 @@ def _publish_frozen_rows(ledger, archive, release, runtime_path, definition_path
     require(isinstance(refs, dict) and {'quotes', 'events', 'calendar', 'event_proofs'} <= set(refs),
             'trend_publish_source_inventory_differs')
     sizes = {}
-    for ref in (first['runtime_ref'], first['definition_ref'], *refs.values()):
+    extra = runtime.get('eight_asset_extension')
+    extension_refs = (() if extra is None else
+                      (extra['manifest_ref'], extra['old_prefix_quotes_ref'],
+                       extra['full_calendar_ref'], *extra['sources'].values()))
+    for ref in (first['runtime_ref'], first['definition_ref'], *refs.values(), *extension_refs):
         exact_fields(ref, ('sha256', 'bytes'), 'invalid_trend_source_ref')
         require(ref['sha256'] not in sizes or sizes[ref['sha256']] == ref['bytes'],
                 'trend_publish_source_identity_collision')
@@ -692,7 +711,7 @@ def _weighted_annual_gap(returns, item_role, peer, scenario):
             'weighting': 'matched_trading_sessions', 'sessions': sessions}
 
 
-def _review_cohort(group, workspace, transport, service_plan):
+def _review_cohort(group, workspace, transport, service_plan, shared_roles=COMMON_ROLES):
     cohort = group[0]['cohort']
     require(all(row['cohort'] == cohort and row['account_root'] == group[0]['account_root'] for row in group),
             'trend_review_cohort_mixed')
@@ -706,7 +725,7 @@ def _review_cohort(group, workspace, transport, service_plan):
         item_id, candidate = row['item_id'], plan['signed_suite']['candidate_role']
         candidates[item_id] = candidate
         controls[item_id] = sorted({target for _, target, *_ in plan['account_jobs']
-                                    if target not in COMMON_ROLES | {'candidate'}})
+                                    if target not in shared_roles | {'candidate'}})
         for name, target, cost, delay, withdrawal in plan['account_jobs']:
             scenario = name.rsplit(':', 1)[-1]
             require(scenario in SCENARIOS and (cost, delay, withdrawal) == (*SCENARIOS[scenario], False),
@@ -766,7 +785,7 @@ def _review_cohort(group, workspace, transport, service_plan):
             evaluation['qualification'].get('live_opening_tradability_certified') is False,
             'trend_review_signed_evaluation_incomplete')
     for item, peers in controls.items():
-        expected = {f'{peer}/{scenario}' for peer in COMMON_ROLES | set(peers) for scenario in SCENARIOS}
+        expected = {f'{peer}/{scenario}' for peer in shared_roles | set(peers) for scenario in SCENARIOS}
         require(set(evaluation['comparisons'].get(item, {})) == expected,
                 'trend_review_signed_comparisons_incomplete')
     signed_accounts = {(row['role'], row['scenario']): row['computation_id']
@@ -818,7 +837,7 @@ def _review_cohort(group, workspace, transport, service_plan):
     comparisons = {}
     for item, role in candidates.items():
         comparisons[item] = {}
-        for peer in sorted(COMMON_ROLES | set(controls[item])):
+        for peer in sorted(shared_roles | set(controls[item])):
             for scenario in SCENARIOS:
                 pair = paired_metrics(daily[role, scenario], daily[peer, scenario])
                 require(pair == evaluation['comparisons'][item][f'{peer}/{scenario}'],
@@ -894,7 +913,8 @@ def _study_routes(criteria, main, parent, live):
     return checks
 
 
-def review_numeric(rows, mandate, workspace, transport, approved_plans, *, criteria):
+def review_numeric(rows, mandate, workspace, transport, approved_plans, *, criteria,
+                   shared_roles=COMMON_ROLES):
     """Derive descriptive and frozen scientific evidence from collected original books only."""
     qualification_ref = _frozen_qualification(mandate, workspace)
     by_cohort = {cohort: [row for row in rows if row['cohort'] == cohort] for cohort in COHORT_ORDER}
@@ -908,8 +928,10 @@ def review_numeric(rows, mandate, workspace, transport, approved_plans, *, crite
     reports, returns, audits, books = {}, {}, {}, {}
     candidates, controls = None, None
     for cohort in COHORT_ORDER:
-        report, daily, cohort_audits, normal_books, item_map, item_controls = _review_cohort(
-            by_cohort[cohort], workspace, transport, approved_plans[cohort])
+        args = (by_cohort[cohort], workspace, transport, approved_plans[cohort])
+        report, daily, cohort_audits, normal_books, item_map, item_controls = (
+            _review_cohort(*args) if shared_roles == COMMON_ROLES else
+            _review_cohort(*args, shared_roles))
         require(candidates is None or candidates == item_map and controls == item_controls,
                 'trend_review_candidate_map_differs')
         candidates, controls = item_map, item_controls
@@ -1020,7 +1042,8 @@ def review(ledger, folder):
     require(all(plan['definition_sha256'] == definition_ref['sha256'] for plan in approved.values()),
             'trend_review_study_definition_differs')
     definition = read_json(verify_ref(definition_ref, ledger.workspace))
-    return review_numeric(rows, mandate, ledger.workspace, transport, approved, criteria=definition['criteria'])
+    return review_numeric(rows, mandate, ledger.workspace, transport, approved,
+                          criteria=definition['criteria'], shared_roles=common_roles(definition))
 
 
 def main():
