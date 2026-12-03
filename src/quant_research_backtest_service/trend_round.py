@@ -30,8 +30,11 @@ COMMON_ROLES = {'t43', 'trend58', 'family_mix', 'passive', 'cash'}
 
 
 def common_roles(definition):
-    """Keep old suites unchanged; the eight-ETF suite adds one shared comparator."""
+    """Return the funded comparators required by the declared ETF opportunity set."""
     from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS
+    from quant_research_signal_runtime.trend_spiral import INDUSTRY_POOL, INDUSTRY_REFERENCES
+    if definition.get('suite_pool') == INDUSTRY_POOL:
+        return COMMON_ROLES | {'passive8', *INDUSTRY_REFERENCES}
     return COMMON_ROLES | ({'passive8'} if definition.get('symbols') == list(EIGHT_SYMBOLS) else set())
 
 
@@ -149,7 +152,7 @@ def computation_files():
                                         trend_calendar_signals, trend_full_capital_rotation)
     from quant_research_signals import (trend_eight_universe, trend_global_rotation,
                                         trend_global_breakout, trend_global_equity_budget,
-                                        trend_offensive)
+                                        trend_offensive, trend_industry_rotation)
 
     modules = (model, trend, trend_components, trend_deployed, trend_orders, trend_spiral,
                trend_price_direction, trend_recovery_allocation, trend_horizon_allocation,
@@ -159,7 +162,7 @@ def computation_files():
                trend_dual_confirmation, trend_diversification, trend_financed_exit,
                trend_breakout_leadership, trend_holding_shortfall, trend_calendar_signals,
                trend_full_capital_rotation, trend_eight_universe, trend_global_rotation,
-               trend_global_breakout, trend_global_equity_budget, trend_offensive,
+               trend_global_breakout, trend_global_equity_budget, trend_offensive, trend_industry_rotation,
                adapter, deployed_bridge,
                trend_provider, runtime)
     files = {module.__name__: file_hash(Path(module.__file__)) for module in modules}

@@ -43,7 +43,9 @@ def _trend_source_refs(runtime, definition):
         if extension is not None:
             raise ValueError('Seven-ETF plan declares an unrelated eight-ETF source')
         return sources
-    if symbols != list(EIGHT_SYMBOLS) or not isinstance(extension, dict) or set(extension) != {
+    from quant_research_signal_runtime.trend_spiral import is_industry_pool
+    expanded_pool = is_industry_pool(definition, runtime) or symbols == list(EIGHT_SYMBOLS)
+    if not expanded_pool or not isinstance(extension, dict) or set(extension) != {
             'symbol', 'manifest_ref', 'old_prefix_quotes_ref', 'full_calendar_ref', 'sources'}:
         raise ValueError('Eight-ETF plan lacks its complete frozen source declaration')
     extra = extension['sources']

@@ -5,6 +5,7 @@ module performs source IO and account adaptation; pure hypotheses stay in signal
 """
 import json
 
+import numpy as np
 import pandas as pd
 
 from quant_research.continuity.contracts import environment_identity, require
@@ -34,8 +35,22 @@ from quant_research_signals import trend_calendar_signals
 from quant_research_signals import trend_full_capital_rotation
 from quant_research_signals import trend_eight_universe as eight_universe
 from quant_research_signals import trend_global_rotation, trend_global_breakout, trend_global_equity_budget
-from quant_research_signals import trend_offensive
+from quant_research_signals import trend_offensive, trend_industry_rotation
 from quant_research_signals.model import AdmittedInput, SignalSpec
+
+
+INDUSTRY_POOL = 'fixed_original_eight_plus_base20'
+INDUSTRY_REFERENCES = {role: 'trend_industry_' + role for role in ('passive28', 'leader28', 'leader8')}
+INDUSTRY_RULES = trend_industry_rotation.INDUSTRY_RULES
+
+
+def is_industry_pool(definition, runtime):
+    if definition.get('suite_pool') != INDUSTRY_POOL:
+        return False
+    symbols = [*eight_universe.EIGHT_SYMBOLS, *runtime['base_symbols']]
+    require(len(symbols) == len(set(symbols)) == 28 and definition['symbols'] == symbols,
+            'industry universe must contain the complete ordered eight and Base20 pools')
+    return True
 
 
 EIGHT_RULES = (
@@ -75,7 +90,7 @@ FULL_CALENDAR_RULES = (
 )
 
 CALENDAR_CHECKED_RULES = (
-    *FULL_CALENDAR_RULES, *EIGHT_RULES,
+    *FULL_CALENDAR_RULES, *EIGHT_RULES, *INDUSTRY_RULES,
     *phase_allocation.R69_FUNCTIONS, *forecast_allocation.R70_FUNCTIONS,
     *market_clock.MARKET_CLOCK_RULES, *traded_price.TRADED_PRICE_RULES,
     loss_state_allocation.trend_parent_loss_weighted_variance,
@@ -348,10 +363,33 @@ def _eight_source(runtime, quotes, events, resolve):
     return pd.concat([quotes, added], ignore_index=True), [*events, *added_events], extended_refs
 
 
+def _industry_values(quotes, definition, sessions, dates):
+    symbols = definition['symbols']
+    groups = definition['industry_groups']
+    members = [symbol for group in groups.values() for symbol in group['members']]
+    require(len(groups) == 14 and len(members) == len(set(members)) == 17 and
+            set(members) == set(symbols[8:]) - {'159901.SZ', '159845.SZ', '159866.SZ'} and
+            all(group['members'] and group['region_reference'] in ('510300.SH', '159920.SZ')
+                for group in groups.values()), 'industry index or regional reference inventory differs')
+    require(set(quotes.ts_code) == set(symbols), 'industry market does not cover all frozen slots')
+    def panel(field):
+        return quotes.pivot(index='trade_date', columns='ts_code', values=field).reindex(columns=symbols)
+    close, factor = panel('observed_close'), panel('observed_adj_factor')
+    prices = close * factor
+    observed = (np.isfinite(prices) & close.gt(0) & factor.gt(0) & prices.eq(panel('adjusted_close')))
+    amount = panel('observed_amount') * 1000.
+    require(amount.equals(panel('amount_cny').where(amount.notna())),
+            'industry observed amount units differ from admitted CNY')
+    require(prices.index.equals(dates), 'industry observations do not match the frozen calendar')
+    return {'prices': prices.where(observed), 'observed': observed, 'amount': amount,
+            'industry_groups': groups, 'sessions': sessions, 'decision_dates': sessions[:-1:20]}
+
+
 def prepare(runtime, definition, cohort, resolve, *, opening_policy):
     """Rebuild signal targets from operator-pinned raw inputs, never client weights."""
     require(runtime['initial_cash'] == definition['initial_cash'] == 100000., 'trend round capital differs')
-    eight_mode = definition['symbols'] == list(eight_universe.EIGHT_SYMBOLS)
+    industry_mode = is_industry_pool(definition, runtime)
+    eight_mode = industry_mode or definition['symbols'] == list(eight_universe.EIGHT_SYMBOLS)
     require(definition['symbols'] == list(signals.SYMBOLS) or eight_mode,
             'trend round pool differs')
     require(('eight_asset_extension' in runtime) == eight_mode,
@@ -427,6 +465,10 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
                                    tuple(runtime['limitations']))
         eight_hashes = {name: ref['sha256'] for name, ref in eight_refs.items()}
         eight_hashes['prepared_values'] = adapter.input_fingerprint(eight_values)
+    if industry_mode:
+        industry_values = _industry_values(extended_quotes, definition, sessions, eight_prices.index)
+        industry_view = AdmittedInput(industry_values, eight_view_refs, tuple(runtime['limitations']))
+        industry_hashes = {**eight_hashes, 'prepared_values': adapter.input_fingerprint(industry_values)}
     code = adapter.source_identity()
     environment = environment_identity()
     roles = definition['roles']
@@ -438,6 +480,12 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
     eight_roles = {role for role, declaration in roles.items()
                    if MECHANISMS.get(declaration['mechanism']) in EIGHT_RULES}
     require(not eight_roles or eight_mode, 'eight-ETF role lacks the single-asset extension')
+    industry_roles = {role for role, declaration in roles.items()
+                      if MECHANISMS.get(declaration['mechanism']) in INDUSTRY_RULES}
+    require(not industry_roles or industry_mode, 'industry roles need the fixed 28-ETF pool')
+    if industry_mode:
+        require(all(roles.get(role) == {'mechanism': name, 'parameters': {}}
+                    for role, name in INDUSTRY_REFERENCES.items()), 'industry suite lacks its funded controls')
     range_mechanisms = {'trend_range_expansion', 'trend_range_close63'}
     range_roles = {role for role, declaration in roles.items()
                    if declaration['mechanism'] in range_mechanisms}
@@ -446,7 +494,7 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
     if range_roles or new_roles:
         require(prices.index[prices.index >= pd.Timestamp(runtime['dates'][0])].equals(all_dates),
                 'trend round quote dates differ from source calendar')
-    if eight_roles:
+    if eight_roles or industry_roles:
         require(eight_prices.index[eight_prices.index >= all_dates[0]].equals(all_dates),
                 'eight-ETF quote dates differ from source calendar')
         require(canonical_hash(eight_prices.index.strftime('%Y-%m-%d').tolist()) ==
@@ -466,6 +514,13 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
                 'observed adjusted close differs from admitted adjusted close')
         range_view = AdmittedInput(range_values, view_refs, tuple(runtime['limitations']))
         range_hashes = {**base_hashes, 'prepared_values': adapter.input_fingerprint(range_values)}
+    input_hashes = dict.fromkeys(roles, base_hashes)
+    if range_roles:
+        input_hashes.update(dict.fromkeys(range_roles, range_hashes))
+    if eight_roles:
+        input_hashes.update(dict.fromkeys(eight_roles, eight_hashes))
+    if industry_roles:
+        input_hashes.update(dict.fromkeys(industry_roles, industry_hashes))
     specs = {}
     for role, declaration in roles.items():
         if role == 'family_mix':
@@ -473,15 +528,19 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
             continue
         function = MECHANISMS.get(declaration['mechanism'])
         require(function is not None and declaration['parameters'] == {}, 'unapproved signal mechanism/parameters')
+        extended_role = role in eight_roles or role in industry_roles
         specs[role] = SignalSpec(definition=definition['experiments'].get(role, definition['experiment']), mechanism=function,
             parameters={'role': role, 'policy_config_sha256': canonical_hash(declaration),
-                        'source_gate_sha256': canonical_hash(eight_refs if role in eight_roles else refs)},
-            input_hashes=(eight_hashes if role in eight_roles else
-                          range_hashes if role in range_roles else base_hashes), code_files=code,
+                        'source_gate_sha256': canonical_hash(eight_refs if extended_role else refs)},
+            input_hashes=input_hashes[role], code_files=code,
             clock=definition['clock'], roles=(role,), limitations=tuple(runtime['limitations']),
             environment=environment)
     bundles = {}
-    base_roles = [role for role in specs if role not in range_roles | eight_roles]
+    base_roles = [role for role in specs if role not in range_roles | eight_roles | industry_roles]
+    if industry_roles:
+        selected = sorted(industry_roles)
+        bundles.update(zip(selected, adapter.build_signals_once(tuple(specs[role] for role in selected),
+                                                                 industry_view)))
     if base_roles:
         bundles.update(zip(base_roles, adapter.build_signals_once(tuple(specs[role] for role in base_roles), view)))
     if range_roles:
@@ -496,8 +555,12 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
     eight_account = (TrendRoundAccount(extended_quotes, extended_events, sessions,
                      eight_universe.EIGHT_SYMBOLS, eight_refs, opening_policy=opening_policy)
                      if eight_mode else None)
-    result = {role: (eight_account if role in eight_roles else account,
-                     *adapter.legacy_output(bundles[role], role)) for role in specs}
+    industry_account = (TrendRoundAccount(extended_quotes, extended_events, sessions, definition['symbols'],
+                                          eight_refs, opening_policy=opening_policy) if industry_mode else None)
+    accounts = dict.fromkeys(specs, account)
+    accounts.update(dict.fromkeys(eight_roles, eight_account))
+    accounts.update(dict.fromkeys(industry_roles, industry_account))
+    result = {role: (accounts[role], *adapter.legacy_output(bundles[role], role)) for role in specs}
     base = TrendRoundAccount(extended_quotes if eight_mode else quotes,
                              extended_events if eight_mode else events,
                              sessions, runtime['base_symbols'],

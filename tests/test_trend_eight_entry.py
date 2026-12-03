@@ -321,3 +321,34 @@ def test_existing_registry_rows_survive_a_single_symbol_tail():
     changed.loc[0, 'regime'] = 'mixed'
     with pytest.raises(ValueError):
         validate_extension(old, changed)
+
+
+def test_industry_pool_keeps_all_original_slots_and_observed_market_fields():
+    from quant_research_signal_runtime.trend_spiral import INDUSTRY_POOL, _industry_values, is_industry_pool
+    topics = [f'theme{i:02}' for i in range(17)]
+    base = [*topics, '159901.SZ', '159845.SZ', '159866.SZ']
+    symbols = [*EIGHT_SYMBOLS, *base]
+    groups = {topic: {'members': [topic], 'region_reference': '510300.SH'} for topic in topics[:14]}
+    for first, second in zip(topics, topics[14:]):
+        groups[first]['members'].append(second)
+    definition = {'symbols': symbols, 'suite_pool': INDUSTRY_POOL, 'industry_groups': groups}
+    dates = pd.date_range('2020-01-02', periods=3)
+    quotes = pd.MultiIndex.from_product([dates, symbols], names=['trade_date', 'ts_code']).to_frame(index=False)
+    quotes = quotes.assign(observed_close=2., observed_adj_factor=1.5, adjusted_close=3.,
+                          observed_amount=8., amount_cny=8000.)
+    quotes.loc[0, ['observed_close', 'observed_amount']] = float('nan')
+    quotes.loc[0, 'amount_cny'] = 0.
+    assert is_industry_pool(definition, {'base_symbols': base})
+    with pytest.raises(ValueError, match='complete ordered'):
+        is_industry_pool({**definition, 'symbols': symbols[:-1]}, {'base_symbols': base})
+    assert {'passive8', 'passive28', 'leader8', 'leader28'} <= common_roles(definition)
+    values = _industry_values(quotes, definition, dates, dates)
+    assert list(values['prices']) == symbols and values['decision_dates'].equals(dates[:-1:20])
+    assert pd.isna(values['amount'].iloc[0, 0]) and pd.isna(values['prices'].iloc[0, 0])
+    assert not values['observed'].iloc[0, 0] and values['amount'].iloc[1, 0] == 8000.
+    wrong = quotes.copy()
+    wrong.loc[1, 'amount_cny'] = 8.
+    with pytest.raises(ValueError, match='amount units'):
+        _industry_values(wrong, definition, dates, dates)
+    with pytest.raises(ValueError, match='inventory differs'):
+        _industry_values(quotes, {**definition, 'industry_groups': {}}, dates, dates)
