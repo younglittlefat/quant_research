@@ -78,6 +78,22 @@ def test_trend_round_rejects_missing_peer_and_wrong_candidate(tmp_path):
         _prepare(execution, archive)
 
 
+def test_only_declared_direct_controls_can_fund_several_comparisons():
+    contract = definition()
+    shared = "turnover_unweighted"
+    contract["controls"]["TS63-05"].append(shared)
+    with pytest.raises(ServiceError, match="invalid_trend_round_roles"):
+        suite_roles(contract, contract["candidate_id"])
+    contract["shared_direct_controls"] = [shared]
+    _, controls = suite_roles(contract, contract["candidate_id"])
+    for item in ("TS63-01", "TS63-05"):
+        assert shared in trend_round._comparison_peers(contract, controls, item)
+    assert sum(row["role"] == shared for row in matrix({"cohort": "continuous"}, contract)) == 3
+    contract["controls"]["TS63-05"].append(shared)
+    with pytest.raises(ServiceError, match="invalid_trend_round_controls"):
+        suite_roles(contract, contract["candidate_id"])
+
+
 def test_trend_round_rejects_missing_mapping_and_reused_control():
     contract = definition()
     assert len(contract["roles"]) == 18

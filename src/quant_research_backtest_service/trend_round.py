@@ -53,14 +53,20 @@ def suite_roles(definition, suite):
             and not (set(candidates.values()) & shared)
             and isinstance(controls, dict) and set(controls) == set(candidates),
             'invalid_trend_round_suite')
-    chosen = []
+    declared_shared = definition.get('shared_direct_controls', [])
+    require(isinstance(declared_shared, list) and all(token(role) for role in declared_shared)
+            and len(declared_shared) == len(set(declared_shared)),
+            'invalid_trend_round_shared_controls')
+    uses = Counter()
     for candidate_id in sorted(candidates):
         owned = controls[candidate_id]
-        require(isinstance(owned, list) and all(token(role) for role in owned),
+        require(isinstance(owned, list) and all(token(role) for role in owned)
+                and len(owned) == len(set(owned)),
                 'invalid_trend_round_controls')
-        chosen.extend(owned)
-    require(len(chosen) == len(set(chosen)) and not (set(chosen) & (shared | set(candidates.values())))
-            and set(roles) == shared | set(candidates.values()) | set(chosen),
+        uses.update(owned)
+    repeated = {role for role, count in uses.items() if count > 1}
+    require(repeated == set(declared_shared) and not (uses.keys() & (shared | set(candidates.values())))
+            and set(roles) == shared | set(candidates.values()) | uses.keys(),
             'invalid_trend_round_roles')
     experiments = definition.get('experiments')
     require(isinstance(experiments, dict) and set(candidates.values()) <= set(experiments)
