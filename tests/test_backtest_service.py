@@ -212,6 +212,24 @@ def test_trend_round_reuses_only_signed_reference_cells_and_recovers_verificatio
             lane=registered['lane'], definition_sha256=registered['definition_sha256'],
             plan_revision=registered['plan_revision'], expected_accounts=registered['accounts'],
             build_sha256=registered['build_sha256'], resolve_many=worker.archive.resolve_many)
+        run_dir = tmp_path / queue.environment / result['run_id']
+        replay = worker._checkpoint(run_dir / 'replay.json', result)['receipt']['diagnostic_timing']
+        verify = worker._checkpoint(run_dir / 'verification.json', result)['report']['diagnostic_timing']
+        for role, work in replay['account_work_by_role'].items():
+            reused = sum('reference_source' in row for row in manifest['accounts'] if row['role'] == role)
+            assert work['accounts'] == work['replayed_accounts'] + work['reused_reference_accounts'] + work['aliased_accounts']
+            assert work['accounts'] == verify['account_work_by_role'][role]['accounts'] == 3
+            assert work['reused_reference_accounts'] == verify['account_work_by_role'][role]['reused_reference_accounts'] == reused
+            if work['replayed_accounts'] == 0:
+                assert work['replay_wall_seconds'] == work['save_wall_seconds'] == 0
+        replay_measured = sum(work[k] for work in replay['account_work_by_role'].values()
+                              for k in ('replay_wall_seconds', 'reference_lookup_copy_wall_seconds', 'save_wall_seconds'))
+        verify_measured = sum(work[k] for work in verify['account_work_by_role'].values()
+                              for k in ('load_decode_wall_seconds', 'independent_audit_wall_seconds'))
+        assert replay['account_loop_residual_wall_seconds'] >= 0
+        assert verify['account_read_audit_residual_wall_seconds'] >= 0
+        assert replay_measured + replay['account_loop_residual_wall_seconds'] == pytest.approx(replay['account_loop_wall_seconds'])
+        assert verify_measured + verify['account_read_audit_residual_wall_seconds'] == pytest.approx(verify['account_read_audit_wall_seconds'])
         return {(row['role'], row['scenario']): row for row in manifest['accounts']}
 
     enqueue(0)

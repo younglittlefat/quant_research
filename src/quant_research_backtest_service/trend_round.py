@@ -211,6 +211,9 @@ def replay(execution, output, archive, build, *, load_reference=None):
     financial_sources = dependency_digests() if load_reference is not None else {}
     accounts = {}
     saved = {}
+    role_work = {role: {'accounts': 0, 'replayed_accounts': 0, 'reused_reference_accounts': 0, 'aliased_accounts': 0,
+                        'replay_wall_seconds': 0.0, 'reference_lookup_copy_wall_seconds': 0.0, 'save_wall_seconds': 0.0}
+                 for role in formed}
     jobs = []
     for row in matrix(execution, definition):
         identity = _identity(row['scenario'], *formed[row['role']], files=files)
@@ -221,30 +224,47 @@ def replay(execution, output, archive, build, *, load_reference=None):
         account, targets, details = formed[role]
         cost, delay = SCENARIOS[scenario]
         origin = None
+        work = role_work[role]
+        work['accounts'] += 1
         if aid not in saved:
             if load_reference is not None and multiplicity[aid] == 1:
+                reference_started = perf_counter()
                 key = input_digest(execution, runtime, definition, role, account, identity, financial_sources)
                 origin = references.materialize(row, key, aid, identity, account.account_tables)
+                work['reference_lookup_copy_wall_seconds'] += perf_counter() - reference_started
             if origin is None:
+                replay_started = perf_counter()
                 tables, review = account.replay(targets, details, cost=cost, delay=delay,
                                                 withdrawal=False, account_id=aid)
+                work['replay_wall_seconds'] += perf_counter() - replay_started
+                work['replayed_accounts'] += 1
                 review = _audited_participation(review, tables, identity, delay)
                 require(set(tables) == set(account.account_tables) and _audit_passed(review)
                         and _scenario_contract_matches(tables, identity)
                         and opening_cash_start(tables, identity), 'trend_round_account_failed')
+                save_started = perf_counter()
                 store.save_account(aid, tables, identity, review)
+                work['save_wall_seconds'] += perf_counter() - save_started
+            else:
+                work['reused_reference_accounts'] += 1
             saved[aid] = file_hash(output / 'accounts' / aid / 'manifest.json')
+        else:
+            work['aliased_accounts'] += 1
         accounts[f'{role}/{scenario}'] = {'account_id': aid,
                                          'manifest_sha256': saved[aid]}
         if origin is not None:
             accounts[f'{role}/{scenario}']['reference_source'] = origin
     ended = perf_counter()
+    measured = sum(work[key] for work in role_work.values()
+                   for key in ('replay_wall_seconds', 'reference_lookup_copy_wall_seconds', 'save_wall_seconds'))
     return {'execution_sha256': canonical_hash(execution), 'formations': formations, 'accounts': accounts,
             'diagnostic_timing': {
                 'schema': 'trend_round_timing_v1', 'clock': 'process_local_perf_counter',
                 'prepare_wall_seconds': prepared_at - started,
                 'formation_persistence_wall_seconds': formed_at - prepared_at,
                 'account_loop_wall_seconds': ended - formed_at,
+                'account_work_by_role': role_work,
+                'account_loop_residual_wall_seconds': ended - formed_at - measured,
                 'total_wall_seconds': ended - started}}
 
 
@@ -311,6 +331,8 @@ def verify(execution, output, receipt, archive, build, *, load_reference=None):
     references = ReferenceBooks(archive, output, load_reference)
     financial_sources = dependency_digests()
     accounts, returns, activity, attribution = [], {}, {}, {}
+    role_work = {role: {'accounts': 0, 'reused_reference_accounts': 0,
+                        'load_decode_wall_seconds': 0.0, 'independent_audit_wall_seconds': 0.0} for role in formed}
     account_audit_seconds = stress_observe_seconds = attribution_seconds = 0.0
     for row in matrix(execution, definition):
         account_started = perf_counter()
@@ -324,11 +346,18 @@ def verify(execution, output, receipt, archive, build, *, load_reference=None):
         origin = recorded.pop('reference_source', None)
         require(recorded == {'account_id': aid, 'manifest_sha256': file_hash(output / relative / 'manifest.json')},
                 'trend_round_account_identity_differs')
+        load_started = perf_counter()
         tables, manifest = store.load_account(aid, identity, required=True)
+        audit_started = perf_counter()
         audit = _audited_participation(account.audit(tables, targets, cost), tables, identity, delay)
         require(set(tables) == set(account.account_tables) and audit == manifest['audit'] and _audit_passed(audit)
                 and _scenario_contract_matches(tables, identity)
                 and opening_cash_start(tables, identity), 'trend_round_independent_audit_failed')
+        work = role_work[role]
+        work['independent_audit_wall_seconds'] += perf_counter() - audit_started
+        work['load_decode_wall_seconds'] += audit_started - load_started
+        work['accounts'] += 1
+        work['reused_reference_accounts'] += int(origin is not None)
         key = input_digest(execution, runtime, definition, role, account, identity, financial_sources)
         account_audit_seconds += perf_counter() - account_started
         evidence_files = [(relative / 'manifest.json').as_posix()]
@@ -390,11 +419,15 @@ def verify(execution, output, receipt, archive, build, *, load_reference=None):
                                              'live_opening_tradability_certified': False,
                                              'limitations': [DEPTH_LIMITATION, 'historically_exposed_window']}}}
     ended = perf_counter()
+    measured = sum(work[key] for work in role_work.values()
+                   for key in ('load_decode_wall_seconds', 'independent_audit_wall_seconds'))
     report['diagnostic_timing'] = {
         'schema': 'trend_round_timing_v1', 'clock': 'process_local_perf_counter',
         'prepare_wall_seconds': prepared_at - started,
         'registry_and_formation_check_wall_seconds': sources_checked_at - prepared_at,
         'account_read_audit_wall_seconds': account_audit_seconds,
+        'account_work_by_role': role_work,
+        'account_read_audit_residual_wall_seconds': account_audit_seconds - measured,
         'stress_observe_wall_seconds': stress_observe_seconds,
         'fixed_trend_attribution_wall_seconds': attribution_seconds,
         'other_account_loop_wall_seconds': (loop_done - sources_checked_at - account_audit_seconds

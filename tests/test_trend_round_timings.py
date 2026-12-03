@@ -32,6 +32,20 @@ def test_retry_queues_are_separate_and_resume_can_start_at_verification():
     assert missing[0]['seconds'] is None and missing[1]['seconds'] == 2
 
 
+def test_role_work_adds_substages_across_cohorts_and_leaves_old_diagnostics_unknown():
+    stage = {'replay_diagnostic': {'account_work_by_role': {'trend58': {'accounts': 3, 'replayed_accounts': 0,
+                 'reused_reference_accounts': 3, 'replay_wall_seconds': 0., 'reference_lookup_copy_wall_seconds': .25}},
+                 'account_loop_residual_wall_seconds': .5}}
+    group = 'replay_diagnostic'
+    combined = timings.diagnostic_role_totals([stage, stage], group)
+    assert combined['trend58'] == {'accounts': 6, 'replayed_accounts': 0, 'reused_reference_accounts': 6,
+                                  'replay_wall_seconds': 0., 'reference_lookup_copy_wall_seconds': .5}
+    assert timings.diagnostic_total([stage, stage], group, 'account_loop_residual_wall_seconds') == 1.
+    legacy = {group: {'account_loop_wall_seconds': 10.}}
+    assert timings.diagnostic_role_totals([stage, legacy], group) is None
+    assert timings.diagnostic_total([stage, legacy], group, 'account_loop_residual_wall_seconds') is None
+
+
 def test_optimized_python_still_rejects_wrong_frozen_sha(tmp_path):
     source = tmp_path/'frozen.json'
     source.write_bytes(b'original')

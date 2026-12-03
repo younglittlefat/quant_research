@@ -157,6 +157,7 @@ def summarize_run(cohort, run_id, job, events, plan, settings, transport, store,
 
     queue_sum = (sum(row['seconds'] for row in waits) if all(row['seconds'] is not None for row in waits)
                  else None)
+    replay_work = diagnostic_role_totals([{'replay': replay_diag}], 'replay')
     timing = {
         'queue_wait_seconds': queue_sum,
         'replay_prepare_plus_account_wall_seconds': replay['replay_seconds'],
@@ -167,7 +168,10 @@ def summarize_run(cohort, run_id, job, events, plan, settings, transport, store,
         'worker_start_to_success_wall_seconds': seconds(waits[-1]['started_at'], success_event['updated_at']),
         'submit_to_success_wall_seconds': seconds(events[0]['updated_at'], success_event['updated_at']),
         'prepare_only_seconds': replay_diag['prepare_wall_seconds'] if replay_diag else None,
-        'account_replay_only_seconds': None, 'stress_only_seconds': None,
+        'account_replay_only_seconds': (sum(work['replay_wall_seconds'] for work in replay_work.values())
+                                        if replay_work and all('replay_wall_seconds' in work for work in replay_work.values())
+                                        else None),
+        'stress_only_seconds': None,
         'trend_attribution_only_seconds': verify_diag['fixed_trend_attribution_wall_seconds'] if verify_diag else None,
         'seal_process_cpu_seconds': None,
         'replay_diagnostic': replay_diag, 'verification_diagnostic': verify_diag,
@@ -205,8 +209,25 @@ def total(stages, key):
 
 
 def diagnostic_total(stages, group, key):
-    values = [stage[group][key] if stage[group] is not None else None for stage in stages]
+    values = [(stage[group] or {}).get(key) for stage in stages]
     return sum(values) if all(value is not None for value in values) else None
+
+
+def diagnostic_role_totals(stages, group):
+    """Report a full batch's measured role work, including resumed checkpoints."""
+    totals = {}
+    for stage in stages:
+        roles = (stage[group] or {}).get('account_work_by_role')
+        if not isinstance(roles, dict) or not roles:
+            return None
+        for role, work in roles.items():
+            if not isinstance(work, dict) or not all(type(value) in (float, int) and math.isfinite(value)
+                                                     for value in work.values()):
+                return None
+            role_total = totals.setdefault(role, {})
+            for metric, value in work.items():
+                role_total[metric] = role_total.get(metric, 0) + value
+    return totals
 
 
 def optional_json(path):
@@ -331,6 +352,15 @@ def build_report(round_dir, installation=None):
         'replay_outer_unattributed_wall_seconds_sum': total(stages, 'replay_outer_unattributed_wall_seconds'),
         'verification_outer_unattributed_wall_seconds_sum': total(stages, 'verification_outer_unattributed_wall_seconds'),
     }
+    role_substages = {
+        'replay_account_work_by_role': diagnostic_role_totals(stages, 'replay_diagnostic'),
+        'verification_account_work_by_role': diagnostic_role_totals(stages, 'verification_diagnostic'),
+        'replay_account_loop_residual_wall_seconds_sum': diagnostic_total(
+            stages, 'replay_diagnostic', 'account_loop_residual_wall_seconds'),
+        'verification_account_read_audit_residual_wall_seconds_sum': diagnostic_total(
+            stages, 'verification_diagnostic', 'account_read_audit_residual_wall_seconds'),
+    }
+    totals.update({key: value for key, value in role_substages.items() if value is not None})
     # R64 used the shorter spelling. Keep both old consumers' fields exact.
     totals['batch_submit_to_last_success_wall_seconds'] = totals['batch_first_submit_to_last_success_wall_seconds']
     if totals['replay_diagnostic_wall_seconds_sum']['total_wall_seconds'] is not None:
