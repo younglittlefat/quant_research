@@ -31,6 +31,7 @@ def execution_sources(spec, conditions, workspace):
     from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS
     from quant_research_signal_runtime import trend_growth_sources
     from quant_research_signals.trend_growth import GROWTH_RULES
+    from quant_research_signals.trend_macro_offense import MACRO_RULES
     growth_refs = trend_growth_sources.source_refs(runtime, definition)
     industry = is_industry_pool(definition, runtime)
     require(canonical_hash(plan) == spec.get('campaign_id') and
@@ -60,6 +61,8 @@ def execution_sources(spec, conditions, workspace):
     # The native runtime selects seven or eight input legs from this registered
     # function identity. Use that same rule for the frozen source proof.
     extended_functions = (*EIGHT_RULES, *(INDUSTRY_RULES if industry else GROWTH_RULES if growth_refs else ()))
+    if growth_refs and definition.get('macro_source_contract'):
+        extended_functions += MACRO_RULES
     references = INDUSTRY_REFERENCES if industry else (trend_growth_sources.REFERENCES if growth_refs else {})
     if references:
         common.update(references)

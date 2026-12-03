@@ -11,7 +11,7 @@ import pandas as pd
 from quant_research.continuity.contracts import environment_identity, require
 from quant_research.core.experiment import canonical_hash
 from quant_research.markets import trend_account
-from quant_research_signal_runtime import adapter, trend_deployed, trend_growth_sources
+from quant_research_signal_runtime import adapter, trend_deployed, trend_growth_sources, trend_macro_sources
 from quant_research_signal_runtime.trend_provider import SignalTrend, declared_close_orders
 from quant_research_signals import trend_spiral as signals
 from quant_research_signals import trend_price_direction as price_direction
@@ -35,7 +35,7 @@ from quant_research_signals import trend_calendar_signals
 from quant_research_signals import trend_full_capital_rotation
 from quant_research_signals import trend_eight_universe as eight_universe
 from quant_research_signals import trend_global_rotation, trend_global_breakout, trend_global_equity_budget
-from quant_research_signals import trend_offensive, trend_industry_rotation, trend_leadership, trend_growth
+from quant_research_signals import trend_offensive, trend_industry_rotation, trend_leadership, trend_growth, trend_macro_offense
 from quant_research_signals.model import AdmittedInput, SignalSpec
 
 
@@ -90,7 +90,7 @@ FULL_CALENDAR_RULES = (
 )
 
 CALENDAR_CHECKED_RULES = (
-    *FULL_CALENDAR_RULES, *EIGHT_RULES, *INDUSTRY_RULES, *trend_growth.GROWTH_RULES,
+    *FULL_CALENDAR_RULES, *EIGHT_RULES, *INDUSTRY_RULES, *trend_growth.GROWTH_RULES, *trend_macro_offense.MACRO_RULES,
     *phase_allocation.R69_FUNCTIONS, *forecast_allocation.R70_FUNCTIONS,
     *market_clock.MARKET_CLOCK_RULES, *traded_price.TRADED_PRICE_RULES,
     loss_state_allocation.trend_parent_loss_weighted_variance,
@@ -474,6 +474,9 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
     if expanded_mode:
         expanded_values = (trend_growth_sources.formation_values(extended_quotes, nav, sessions, eight_prices.index)
                            if growth_mode else _industry_values(extended_quotes, definition, sessions, eight_prices.index))
+        if definition.get('macro_source_contract'):
+            expanded_values['macro_facts'] = trend_macro_sources.formation_facts(
+                runtime, definition, resolve, expanded_values['decision_dates'])
         expanded_view = AdmittedInput(expanded_values, eight_view_refs, tuple(runtime['limitations']))
         expanded_hashes = {**eight_hashes, 'prepared_values': adapter.input_fingerprint(expanded_values)}
     code = adapter.source_identity()
@@ -491,9 +494,13 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
                       if MECHANISMS.get(declaration['mechanism']) in INDUSTRY_RULES}
     growth_roles = {role for role, declaration in roles.items()
                     if MECHANISMS.get(declaration['mechanism']) in trend_growth.GROWTH_RULES}
+    macro_roles = {role for role, declaration in roles.items()
+                   if MECHANISMS.get(declaration['mechanism']) in trend_macro_offense.MACRO_RULES}
+    require(not macro_roles or (growth_mode and definition.get('macro_source_contract') == trend_macro_sources.CONTRACT),
+            'US macro role lacks its nine-market observations')
     require(not industry_roles or industry_mode, 'industry roles need the fixed 28-ETF pool')
     require(not growth_roles or growth_mode, 'growth roles need the fixed nine-ETF pool')
-    expanded_roles = industry_roles | growth_roles
+    expanded_roles = industry_roles | growth_roles | macro_roles
     if expanded_mode:
         references = trend_growth_sources.REFERENCES if growth_mode else INDUSTRY_REFERENCES
         require(all(roles.get(role) == {'mechanism': name, 'parameters': {}}

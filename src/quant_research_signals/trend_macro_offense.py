@@ -111,22 +111,18 @@ def _switch(state, day, triggered, selected, *, mechanism):
     }
 
 
-def _compute(values, policy, **identity):
-    return _run(values, policy, **identity)
-
-
 def trend_macro_term_lead(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
     def policy(view, state, day):
         triggered = _term_price(state, day) and _normal_term(view, day)
         return _switch(state, day, triggered, (GROWTH,), mechanism='term_lead')
-    return _compute(values, policy, role=role, policy_config_sha256=policy_config_sha256,
+    return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
                     source_gate_sha256=source_gate_sha256)
 
 
 def trend_macro_relative_only(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def policy(view, state, day):
         return _switch(state, day, _term_price(state, day), (GROWTH,), mechanism='relative_only')
-    return _compute(values, policy, role=role, policy_config_sha256=policy_config_sha256,
+    return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
                     source_gate_sha256=source_gate_sha256)
 
 
@@ -134,7 +130,7 @@ def trend_macro_term_sp500(values, *, role='control', policy_config_sha256='', s
     def policy(view, state, day):
         triggered = _term_price(state, day) and _normal_term(view, day)
         return _switch(state, day, triggered, (SP500,), mechanism='term_sp500')
-    return _compute(values, policy, role=role, policy_config_sha256=policy_config_sha256,
+    return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
                     source_gate_sha256=source_gate_sha256)
 
 
@@ -142,7 +138,7 @@ def trend_macro_panic_release(values, *, role='candidate', policy_config_sha256=
     def policy(view, state, day):
         triggered = _growth_positive(state, day, 20) and _panic_release(view, day)
         return _switch(state, day, triggered, (GROWTH,), mechanism='panic_release')
-    return _compute(values, policy, role=role, policy_config_sha256=policy_config_sha256,
+    return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
                     source_gate_sha256=source_gate_sha256)
 
 
@@ -150,7 +146,7 @@ def trend_macro_panic_sp500(values, *, role='control', policy_config_sha256='', 
     def policy(view, state, day):
         triggered = _growth_positive(state, day, 20) and _panic_release(view, day)
         return _switch(state, day, triggered, (SP500,), mechanism='panic_sp500')
-    return _compute(values, policy, role=role, policy_config_sha256=policy_config_sha256,
+    return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
                     source_gate_sha256=source_gate_sha256)
 
 
@@ -158,7 +154,7 @@ def trend_macro_recent_positive(values, *, role='control', policy_config_sha256=
     def policy(view, state, day):
         return _switch(state, day, _growth_positive(state, day, 20), (GROWTH,),
                        mechanism='recent_positive')
-    return _compute(values, policy, role=role, policy_config_sha256=policy_config_sha256,
+    return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
                     source_gate_sha256=source_gate_sha256)
 
 
@@ -166,7 +162,7 @@ def trend_macro_real_discount(values, *, role='candidate', policy_config_sha256=
     def policy(view, state, day):
         triggered = _growth_positive(state, day, 126) and _real_declines(view, day)
         return _switch(state, day, triggered, (GROWTH,), mechanism='real_discount')
-    return _compute(values, policy, role=role, policy_config_sha256=policy_config_sha256,
+    return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
                     source_gate_sha256=source_gate_sha256)
 
 
@@ -174,7 +170,7 @@ def trend_macro_nominal_discount(values, *, role='control', policy_config_sha256
     def policy(view, state, day):
         triggered = _growth_positive(state, day, 126) and _nominal_declines(view, day)
         return _switch(state, day, triggered, (GROWTH,), mechanism='nominal_discount')
-    return _compute(values, policy, role=role, policy_config_sha256=policy_config_sha256,
+    return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
                     source_gate_sha256=source_gate_sha256)
 
 
@@ -182,7 +178,7 @@ def trend_macro_price_growth126(values, *, role='control', policy_config_sha256=
     def policy(view, state, day):
         return _switch(state, day, _growth_positive(state, day, 126), (GROWTH,),
                        mechanism='price_growth126')
-    return _compute(values, policy, role=role, policy_config_sha256=policy_config_sha256,
+    return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
                     source_gate_sha256=source_gate_sha256)
 
 
@@ -191,7 +187,7 @@ def trend_macro_inflation_cyclicals(values, *, role='candidate', policy_config_s
         ranked = _commodities(state, day)
         triggered = bool(ranked) and _breakeven_rises(view, day)
         return _switch(state, day, triggered, ranked[:1], mechanism='inflation_cyclicals')
-    return _compute(values, policy, role=role, policy_config_sha256=policy_config_sha256,
+    return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
                     source_gate_sha256=source_gate_sha256)
 
 
@@ -200,7 +196,7 @@ def trend_macro_inflation_equal(values, *, role='control', policy_config_sha256=
         ranked = _commodities(state, day)
         triggered = bool(ranked) and _breakeven_rises(view, day)
         return _switch(state, day, triggered, ranked, mechanism='inflation_equal')
-    return _compute(values, policy, role=role, policy_config_sha256=policy_config_sha256,
+    return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
                     source_gate_sha256=source_gate_sha256)
 
 
@@ -208,7 +204,7 @@ def trend_macro_cyclical_price(values, *, role='control', policy_config_sha256='
     def policy(view, state, day):
         ranked = _commodities(state, day)
         return _switch(state, day, bool(ranked), ranked[:1], mechanism='cyclical_price')
-    return _compute(values, policy, role=role, policy_config_sha256=policy_config_sha256,
+    return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
                     source_gate_sha256=source_gate_sha256)
 
 
@@ -216,7 +212,7 @@ def trend_macro_insurance_premium(values, *, role='candidate', policy_config_sha
     def policy(view, state, day):
         triggered = _growth_positive(state, day, 63) and _insurance_exceeds_realized(view, day)
         return _switch(state, day, triggered, (GROWTH,), mechanism='insurance_premium')
-    return _compute(values, policy, role=role, policy_config_sha256=policy_config_sha256,
+    return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
                     source_gate_sha256=source_gate_sha256)
 
 
@@ -224,7 +220,7 @@ def trend_macro_premium_sp500(values, *, role='control', policy_config_sha256=''
     def policy(view, state, day):
         triggered = _growth_positive(state, day, 63) and _insurance_exceeds_realized(view, day)
         return _switch(state, day, triggered, (SP500,), mechanism='premium_sp500')
-    return _compute(values, policy, role=role, policy_config_sha256=policy_config_sha256,
+    return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
                     source_gate_sha256=source_gate_sha256)
 
 
@@ -232,7 +228,7 @@ def trend_macro_growth_price63(values, *, role='control', policy_config_sha256='
     def policy(view, state, day):
         return _switch(state, day, _growth_positive(state, day, 63), (GROWTH,),
                        mechanism='growth_price63')
-    return _compute(values, policy, role=role, policy_config_sha256=policy_config_sha256,
+    return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
                     source_gate_sha256=source_gate_sha256)
 
 

@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 
 from quant_research.continuity.contracts import require
+from quant_research_signal_runtime import trend_macro_sources
 from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS
 
 
@@ -18,6 +19,7 @@ _INPUTS = {'source_manifest', 'quotes', 'events', 'event_proofs', 'old95',
 
 
 def source_refs(runtime, definition):
+    macro_refs = trend_macro_sources.source_refs(runtime, definition)
     extension = runtime.get('growth_market_extension')
     if definition.get('suite_pool') != POOL:
         require(extension is None, 'unexpected Nasdaq ETF source outside its declared pool')
@@ -25,7 +27,7 @@ def source_refs(runtime, definition):
     require(definition.get('symbols') == list(SYMBOLS) and isinstance(extension, dict)
             and set(extension) == _INPUTS | {'asset'} and extension['asset'] == SYMBOL,
             'growth market pool or source inventory differs')
-    return {'growth_' + name: extension[name] for name in sorted(_INPUTS)}
+    return {**{'growth_' + name: extension[name] for name in sorted(_INPUTS)}, **macro_refs}
 
 
 def _match(proof, ref):
