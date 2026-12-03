@@ -222,6 +222,31 @@ def optional_wall(path):
     return value
 
 
+def freeze_client_walls(round_dir):
+    first = optional_json(round_dir/'freeze-wall.json')
+    result = {'freeze_entry': first}
+    retries = list(round_dir.glob('freeze-retry[0-9]*-wall.json'))
+    if not retries:
+        return result
+    require(first is not None, 'trend_timing_freeze_first_attempt_missing')
+    entries = [first, *sorted((parse_json(p.read_bytes()) for p in retries),
+                              key=lambda e: datetime.fromisoformat(e['started_at']))]
+    for i, entry in enumerate(entries):
+        wall = entry['wall_seconds']
+        require(type(wall) in (int, float) and math.isfinite(wall) and wall >= 0
+                and seconds(entry['started_at'], entry['ended_at']) >= 0,
+                'trend_timing_invalid_client_wall')
+        if i:
+            require(seconds(entries[i-1]['ended_at'], entry['started_at']) >= 0,
+                    'trend_timing_overlapping_freeze_attempts')
+    result['freeze_attempts'] = {
+        'entries': entries, 'failed_attempts': sum(e['returncode'] != 0 for e in entries),
+        'active_machine_wall_seconds': sum(e['wall_seconds'] for e in entries),
+        'elapsed_start_first_to_finish_last': seconds(first['started_at'], entries[-1]['ended_at']),
+    }
+    return result
+
+
 def build_report(round_dir, installation=None):
     round_dir = Path(round_dir).resolve(strict=True)
     release = optional_json(round_dir/'release-install.stdout.json')
@@ -330,7 +355,7 @@ def build_report(round_dir, installation=None):
         'single_worker': transport['concurrency'] == 1,
         'cohorts': cohorts, 'totals': totals,
         'separate_nonfinancial_wall': {
-            'freeze_entry': optional_json(round_dir/'freeze-wall.json'),
+            **freeze_client_walls(round_dir),
             'submission_entry': optional_json(round_dir/'submission-wall.json'),
             'continuous_client_result_fetch_wall_seconds': optional_wall(round_dir/'continuous-result-wall.json'),
             'continuous_client_verify_wall_seconds': optional_wall(round_dir/'continuous-verify-wall.json'),

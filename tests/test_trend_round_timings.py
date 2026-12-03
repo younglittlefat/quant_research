@@ -66,3 +66,24 @@ def test_client_wall_is_unknown_until_measured(tmp_path):
     wall.write_text(json.dumps({'wall_seconds': -1}))
     with pytest.raises(ValueError, match='trend_timing_invalid_client_wall'):
         timings.optional_wall(wall)
+
+
+def test_freeze_attempts_include_failure_and_elapsed_gap_once(tmp_path):
+    def receipt(start, end, code):
+        return {'started_at': event(0, '', start)['updated_at'],
+                'ended_at': event(0, '', end)['updated_at'],
+                'wall_seconds': end-start, 'returncode': code}
+
+    first, retry = receipt(1, 4, 1), receipt(8, 15, 0)
+    (tmp_path/'freeze-wall.json').write_text(json.dumps(first))
+    assert timings.freeze_client_walls(tmp_path) == {'freeze_entry': first}
+    path = tmp_path/'freeze-retry1-wall.json'
+    path.write_text(json.dumps(retry))
+    # The separate human-readable aggregate must not be counted as another run.
+    (tmp_path/'freeze-all-attempts-wall.json').write_text('{}')
+    assert timings.freeze_client_walls(tmp_path)['freeze_attempts'] == {
+        'entries': [first, retry], 'failed_attempts': 1, 'active_machine_wall_seconds': 10,
+        'elapsed_start_first_to_finish_last': 14}
+    path.write_text(json.dumps(receipt(3, 10, 0)))
+    with pytest.raises(ValueError, match='overlapping_freeze_attempts'):
+        timings.freeze_client_walls(tmp_path)
