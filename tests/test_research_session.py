@@ -1,9 +1,11 @@
 from pathlib import Path
 from types import SimpleNamespace
+from contextlib import nullcontext
 import json
 import sys
 import pytest
 
+from quant_research.adapters.central import CentralStore
 from quant_research.adapters.storage import ResearchTiming, RunStore, read_json, write_json, timing_context
 from quant_research.adapters.research_efficiency import summarize, timestamp
 from quant_research.core.experiment import EvidenceError, canonical_hash
@@ -219,9 +221,10 @@ def test_actual_dependency_mismatch_and_frozen_restore(tmp_path, monkeypatch):
     assert 'runner.py' in result['_dependency_receipt']['shared_runtime']
 
 
-class ArchiveFixture:
+class ArchiveFixture(CentralStore):
     """No SQL substitute for production; bounded CAS behavior for recovery faults."""
     def __init__(self, root):
+        super().__init__(archive_root=root)
         self.root=root; self.root.mkdir(); self.frozen=0; self.records={}
         # The real readonly inventory path asks its store for a reader factory.
         # This file-backed fixture has no SQL connection to clone.
@@ -239,9 +242,6 @@ class ArchiveFixture:
         return {'sha256':ref['sha256']}
     def register_objects(self,objects): pass
     def object_path(self,digest): return self.root/digest
-    def archive_evidence(self, refs, workspace, **kwargs):
-        from quant_research.adapters.central import CentralStore
-        return CentralStore.archive_evidence(self, refs, workspace, **kwargs)
     def resolve(self,digest): return self.root/digest
     def resolve_many(self,digests):
         from quant_research.adapters.storage import file_hash
@@ -292,6 +292,34 @@ def test_closeout_recovery_does_not_repeat_freeze_or_reset_clock(tmp_path, monke
     assert session.close_session(ledger, **args)['already_published']
     events=[json.loads(line) for line in Path(task['timing_path']).read_text().splitlines()]
     assert sum(e['event']=='task_started' for e in events)==sum(e['event']=='task_finished' for e in events)==1
+
+
+@pytest.mark.parametrize('lane, mode, workers', [('trend_following', 'signed_service_batch_v1', 4),
+                                                ('trend_following', None, None),
+                                                ('another_lane', 'signed_service_batch_v1', None)])
+def test_first_closeout_opts_into_parallel_archive_only_for_signed_trend(tmp_path, monkeypatch, lane, mode, workers):
+    class ArchiveReached(Exception):
+        pass
+
+    evidence = tmp_path / 'evidence.json'
+    write_json(evidence, {'result': 'fixture'})
+    ref = session.reference(evidence)
+    body = {'lane': lane, 'run_id': 'fixture', 'scope': 'research', 'round_scope': 'fixture',
+            'status': 'active', 'started_at': '2026-12-03', 'deliveries': [{'result_ref': ref}]}
+
+    def archive(refs, workspace, **kwargs):
+        assert refs == [ref] and workspace == tmp_path
+        assert kwargs.get('io_workers') == workers
+        raise ArchiveReached
+
+    ledger = SimpleNamespace(workspace=tmp_path, store=SimpleNamespace(archive_evidence=archive),
+                             status=lambda: {'state': {'lease': None, 'trials': {}}},
+                             mandate=lambda state: {'efficiency_policy': {'execution_mode': mode}})
+    monkeypatch.setattr(session, 'task_logs', lambda *args: ())
+    monkeypatch.setattr(session, 'export', lambda *args: None)
+    with pytest.raises(ArchiveReached):
+        session._prepare_closeout(ledger, body, tmp_path / 'session.json',
+                                  SimpleNamespace(stage=lambda name: nullcontext()), [ref], (), 'fixture', (), None)
 
 
 def test_closeout_collects_reports_and_delivery_evidence_but_requires_round_completion(tmp_path):

@@ -377,34 +377,56 @@ class CentralStore:
                     key = hashlib.sha256(source.encode('utf-8')).hexdigest()
                     c.execute(f'INSERT IGNORE INTO {self.prefix}source VALUES (%s,%s,%s)',(key,item['sha256'],source))
 
-    def archive_evidence(self, refs, workspace, *, progress=None):
+    def archive_evidence(self, refs, workspace, *, progress=None, io_workers=1):
         """Verify all declared paths, then register and read back each SHA once."""
-        refs = list(refs)
+        check(type(io_workers) is int and 1 <= io_workers <= 4, 'invalid artifact archive I/O worker count')
+        with ExitStack() as stack:
+            pool = (stack.enter_context(ThreadPoolExecutor(max_workers=io_workers, thread_name_prefix='qr-evidence'))
+                    if io_workers > 1 else None)
+            return self._archive_evidence(list(refs), Path(workspace), progress, io_workers, pool)
+
+    def _archive_evidence(self, refs, workspace, progress, io_workers, pool):
         paths = {}
         counts = {'refs': len(refs), 'distinct_paths': 0, 'unique_objects': 0, 'restored_paths': 0}
         def notify(phase, completed, total):
             if progress:
                 progress(phase, {**counts, 'completed': completed, 'total': total})
+
+        def absolute(name):
+            return (workspace / name).resolve()
+
+        def verified(key):
+            path, digest = key
+            if path.is_file():
+                check(file_hash(path) == digest, 'local evidence missing or changed')
+                return path
+            return None
+
         notify('verify', 0, len(refs))
+        if pool is not None:
+            names = dict.fromkeys(ref['path'] for ref in refs)
+            locations = dict(zip(names, pool.map(absolute, names)))
         # Deduplicate path+SHA, not SHA alone: a corrupt second local copy must fail.
         for index, ref in enumerate(refs, 1):
-            path = (Path(workspace)/ref['path']).resolve()
+            path = locations[ref['path']] if pool is not None else absolute(ref['path'])
             digest = ref['sha256']
             self.object_path(digest)
             key = (path, digest)
             if key not in paths:
-                if path.is_file():
-                    check(file_hash(path) == digest, 'local evidence missing or changed')
-                    paths[key] = path
-                else:
-                    paths[key] = None
-            if index % 500 == 0:
+                paths[key] = None if pool is not None else verified(key)
+            if pool is None and index % 500 == 0:
                 notify('verify', index, len(refs))
+        if pool is not None:
+            for index, (key, path) in enumerate(zip(paths, pool.map(verified, paths)), 1):
+                paths[key] = path
+                if index % 500 == 0:
+                    notify('verify', index, len(refs))
         counts['distinct_paths'] = len({key[0] for key in paths})
         missing = [key for key, path in paths.items() if path is None]
         if missing:
             check(os.environ.get('QR_STORAGE_BACKEND') != 'offline', 'offline evidence is missing')
-            resolved = self.resolve_many(digest for _, digest in missing)
+            options = {'io_workers': io_workers} if pool is not None else {}
+            resolved = self.resolve_many((digest for _, digest in missing), **options)
             for key in missing:
                 paths[key] = resolved[key[1]]
             counts['restored_paths'] = len(missing)
@@ -415,8 +437,10 @@ class CentralStore:
         notify('verify', len(refs), len(refs))
         objects = []
         notify('stage', 0, len(sources))
-        for index, (digest, path) in enumerate(sources.items(), 1):
-            objects.append(self.stage_object(path, digest))
+        staged = ((self.stage_object(path, digest) for digest, path in sources.items()) if pool is None
+                  else self._stage_verified_objects(pool, sources, recheck_source=True))
+        for index, item in enumerate(staged, 1):
+            objects.append(item)
             if index % 500 == 0:
                 notify('stage', index, len(sources))
         notify('stage', len(sources), len(sources))
@@ -425,7 +449,9 @@ class CentralStore:
             self.register_objects(objects)
             notify('register', len(objects), len(objects))
             notify('readback', 0, len(objects))
-            self.resolve_many(sources)
+            options = ({'expected_sizes': {item['sha256']: item['byte_size'] for item in objects},
+                        'io_workers': io_workers} if pool is not None else {})
+            self.resolve_many(sources, **options)
             notify('readback', len(objects), len(objects))
         return counts
 
@@ -446,11 +472,13 @@ class CentralStore:
             self.measurements['catalog_queries'] += 1
             self.measurements['catalog_seconds'] += time.perf_counter()-started
 
-    def resolve_many(self, digests, *, expected_sizes=None, io_workers=4):
+    def resolve_many(self, digests, *, expected_sizes=None, io_workers=None):
         """One catalog connection per bounded bundle; every byte hash still checked."""
         digests = list(dict.fromkeys(digests))
         if expected_sizes is not None:
             check(set(digests) == set(expected_sizes), 'incomplete expected archive object sizes')
+            io_workers = 4 if io_workers is None else io_workers
+        if io_workers is not None:
             check(type(io_workers) is int and 1 <= io_workers <= 4, 'invalid artifact archive I/O worker count')
         rows = {}
         with self.connection() as con, con.cursor() as cursor:
@@ -475,7 +503,7 @@ class CentralStore:
                 check(observed == {'sha256': digest, 'bytes': size}, 'registered archive object missing or changed')
             return digest, path
 
-        if expected_sizes is not None:
+        if io_workers is not None:
             with ThreadPoolExecutor(max_workers=io_workers, thread_name_prefix='qr-artifact-readback') as pool:
                 return dict(pool.map(verify_object, digests))
         if len(digests) < 32:
@@ -518,33 +546,12 @@ class CentralStore:
             check(expected[name] == observed, VERIFIED_TREE_CHANGED)
             return name, observed['sha256']
 
-        # Only the owner writes the catalog. Keep measurements on file workers
-        # private during the I/O and merge them even on an interrupted rename.
-        measurement_lock = threading.Lock()
-
-        def stage(entry):
-            digest, name = entry
-            started = time.perf_counter()
-            measurements = {}
-            try:
-                item = self._stage_known_object(paths[name], digest, measurements)
-                measurements['stage_files'] = 1
-                measurements['stage_seconds'] = time.perf_counter() - started
-                return digest, item
-            finally:
-                with measurement_lock:
-                    for key, value in measurements.items():
-                        if key == 'cas_sharing_events':
-                            self.measurements.setdefault(key, []).extend(value)
-                        else:
-                            self.measurements[key] = self.measurements.get(key, 0) + value
-
         with ThreadPoolExecutor(max_workers=io_workers, thread_name_prefix='qr-artifact') as pool:
             logical = dict(pool.map(verify, sorted(paths)))
             unique = {}
             for name, digest in logical.items():
-                unique.setdefault(digest, name)
-            objects = dict(pool.map(stage, unique.items()))
+                unique.setdefault(digest, paths[name])
+            objects = {item['sha256']: item for item in self._stage_verified_objects(pool, unique)}
         check(all(objects[digest]['byte_size'] == expected[name]['bytes']
                   for name, digest in logical.items()), VERIFIED_TREE_CHANGED)
         manifest = root / 'artifact_bundle.json'
@@ -553,6 +560,32 @@ class CentralStore:
         bundle = self.stage_object(manifest)
         self.register_objects([*objects.values(), bundle])
         return {'path': str(manifest), 'sha256': bundle['sha256'], 'uri': bundle['uri']}
+
+    def _stage_verified_objects(self, pool, sources, *, recheck_source=False):
+        # Only the owner writes the catalog. Keep measurements on file workers
+        # private during the I/O and merge them even on an interrupted rename.
+        measurement_lock = threading.Lock()
+
+        def stage(entry):
+            digest, source = entry
+            started = time.perf_counter()
+            measurements = {}
+            try:
+                if recheck_source:
+                    check(file_hash(source) == digest, 'source hash differs from registered evidence')
+                item = self._stage_known_object(source, digest, measurements)
+                measurements['stage_files'] = 1
+                measurements['stage_seconds'] = time.perf_counter() - started
+                return item
+            finally:
+                with measurement_lock:
+                    for key, value in measurements.items():
+                        if key == 'cas_sharing_events':
+                            self.measurements.setdefault(key, []).extend(value)
+                        else:
+                            self.measurements[key] = self.measurements.get(key, 0) + value
+
+        return pool.map(stage, sources.items())
 
     def restore_tree(self, digest, destination):
         destination=Path(destination).resolve()

@@ -1531,8 +1531,12 @@ def _prepare_closeout(ledger, body, path, timer, evidence_refs, log_paths, concl
             print(f"closeout: evidence {phase} {counts['completed']}/{counts['total']}",
                   file=sys.stderr, flush=True)
         # Content dedup is operation-local; every distinct local path is checked.
+        signed_trend = (body['lane'] == 'trend_following' and body['scope'] == 'research' and
+                        ledger.mandate(state).get('efficiency_policy', {}).get('execution_mode') ==
+                        'signed_service_batch_v1')
         with timer.stage('evidence_archive'):
-            archive_counts = ledger.store.archive_evidence(evidence_refs, ledger.workspace, progress=archive_progress)
+            archive_counts = ledger.store.archive_evidence(evidence_refs, ledger.workspace, progress=archive_progress,
+                                                           **({'io_workers': 4} if signed_trend else {}))
     if not (root/'result.json').exists():
         write_json(root/'result.json', {'schema': 1, 'run_id': body['run_id'], 'lane': body['lane'],
                'scope': body['scope'], 'round_scope': body.get('round_scope'),

@@ -49,12 +49,14 @@ def evidence(tmp_path, name, raw):
     return {'path': str(path), 'sha256': file_hash(path)}
 
 
-def test_archive_batches_and_deduplicates_content_after_path_validation(store, tmp_path):
+@pytest.mark.parametrize('workers', [1, 4])
+def test_archive_batches_and_deduplicates_content_after_path_validation(store, tmp_path, workers):
     a = evidence(tmp_path, 'a', b'first')
     alias = evidence(tmp_path, 'alias', b'first')
     b = evidence(tmp_path, 'b', b'second')
     updates = []
-    result = store.archive_evidence([a, alias, b, a], tmp_path, progress=lambda *row:updates.append(row))
+    result = store.archive_evidence([a, alias, b, a], tmp_path, progress=lambda *row:updates.append(row),
+                                    io_workers=workers)
     assert result == {'refs': 4, 'distinct_paths': 3, 'unique_objects': 2, 'restored_paths': 0}
     assert store.measurements['connections'] == 2
     assert store.measurements['stage_files'] == 2
@@ -93,7 +95,8 @@ def test_object_batch_conflicts_leave_no_partial_catalog_writes(store,conflict):
 
 
 @pytest.mark.parametrize('conflict', ['corrupt_alias', 'conflicting_digest'])
-def test_archive_rejects_every_local_path_claim_before_dedup(store, tmp_path, conflict):
+@pytest.mark.parametrize('workers', [1, 4])
+def test_archive_rejects_every_local_path_claim_before_dedup(store, tmp_path, conflict, workers):
     a = evidence(tmp_path, 'a', b'valid')
     if conflict == 'corrupt_alias':
         bad = evidence(tmp_path, 'alias', b'wrong')
@@ -101,19 +104,20 @@ def test_archive_rejects_every_local_path_claim_before_dedup(store, tmp_path, co
     else:
         bad = {**a, 'sha256': '0'*64}
     with pytest.raises(EvidenceError, match='local evidence missing or changed'):
-        store.archive_evidence([a, bad], tmp_path)
+        store.archive_evidence([a, bad], tmp_path, io_workers=workers)
     assert store.measurements['stage_files'] == 0
     assert store.measurements['connections'] == 0
 
 
-def test_missing_local_refs_use_one_batched_resolve_and_missing_object_fails(store, tmp_path, monkeypatch):
+@pytest.mark.parametrize('workers', [1, 4])
+def test_missing_local_refs_use_one_batched_resolve_and_missing_object_fails(store, tmp_path, monkeypatch, workers):
     monkeypatch.delenv('QR_STORAGE_BACKEND', raising=False)
     refs = [evidence(tmp_path, name, name.encode()) for name in ('a','b')]
     store.archive_evidence(refs, tmp_path)
     for name in ('a','b'):
         (tmp_path/name).rename(tmp_path/(name+'.retained'))
     before = store.measurements['connections']
-    result = store.archive_evidence(refs, tmp_path)
+    result = store.archive_evidence(refs, tmp_path, io_workers=workers)
     assert result['restored_paths'] == 2
     assert store.measurements['connections']-before == 3
     with pytest.raises(EvidenceError, match='object is not registered'):
@@ -124,22 +128,75 @@ def test_missing_local_refs_use_one_batched_resolve_and_missing_object_fails(sto
 
 
 @pytest.mark.parametrize('changed', ['local', 'archive'])
-def test_archive_has_no_cross_operation_verification_cache(store, tmp_path, changed):
+@pytest.mark.parametrize('workers', [1, 4])
+def test_archive_has_no_cross_operation_verification_cache(store, tmp_path, changed, workers):
     ref = evidence(tmp_path, 'a', b'original')
     store.archive_evidence([ref], tmp_path)
     target = tmp_path/'a' if changed == 'local' else store.object_path(ref['sha256'])
     target.write_bytes(b'changed')
     with pytest.raises(EvidenceError, match='changed|corrupt'):
-        store.archive_evidence([ref], tmp_path)
+        store.archive_evidence([ref], tmp_path, io_workers=workers)
 
 
-def test_archive_final_readback_detects_corruption_after_registration(store, tmp_path):
+@pytest.mark.parametrize('workers', [1, 4])
+def test_archive_final_readback_detects_corruption_after_registration(store, tmp_path, workers):
     ref = evidence(tmp_path, 'a', b'original')
     def corrupt(phase, counts):
         if phase == 'register' and counts['completed']:
             store.object_path(ref['sha256']).write_bytes(b'corrupt')
     with pytest.raises(EvidenceError, match='archive object missing or changed'):
-        store.archive_evidence([ref], tmp_path, progress=corrupt)
+        store.archive_evidence([ref], tmp_path, progress=corrupt, io_workers=workers)
+
+
+def test_parallel_archive_rechecks_the_selected_source_for_an_existing_object(store, tmp_path, monkeypatch):
+    ref = evidence(tmp_path, 'a', b'original')
+    store.archive_evidence([ref], tmp_path)
+    monkeypatch.setattr(store, 'register_objects', lambda _: pytest.fail('unexpected catalog write'))
+
+    def mutate(phase, counts):
+        if phase == 'verify' and counts['completed'] == counts['total']:
+            (tmp_path/'a').write_bytes(b'changed after verification')
+
+    with pytest.raises(EvidenceError, match='source hash differs'):
+        store.archive_evidence([ref], tmp_path, progress=mutate, io_workers=4)
+    assert store.object_path(ref['sha256']).read_bytes() == b'original'
+
+
+def test_parallel_archive_interruption_resumes_with_one_owner_catalog_write(store, tmp_path, monkeypatch):
+    from threading import Barrier, get_ident
+
+    refs = [evidence(tmp_path, f'path-{idx}', f'content-{idx}'.encode()) for idx in range(4)]
+    original_stage = store._stage_known_object
+    barrier = Barrier(4, timeout=5)
+    threads = set()
+
+    def interrupt(source, digest, measurements):
+        threads.add(get_ident())
+        barrier.wait()
+        if digest == refs[-1]['sha256']:
+            raise OSError('interrupted CAS stage')
+        return original_stage(source, digest, measurements)
+
+    monkeypatch.setattr(store, '_stage_known_object', interrupt)
+    with pytest.raises(OSError, match='interrupted CAS stage'):
+        store.archive_evidence(refs, tmp_path, io_workers=4)
+    owner = get_ident()
+    assert len(threads) == 4 and owner not in threads
+    assert store.measurements['connections'] == 0
+    assert all(store.object_path(ref['sha256']).is_file() for ref in refs[:-1])
+    original_register = store.register_objects
+    registrations = []
+
+    def register(objects):
+        registrations.append(get_ident())
+        return original_register(objects)
+
+    monkeypatch.setattr(store, '_stage_known_object', original_stage)
+    monkeypatch.setattr(store, 'register_objects', register)
+    assert store.archive_evidence(refs, tmp_path, io_workers=4)['unique_objects'] == len(refs)
+    assert registrations == [owner]
+    assert [store.resolve(ref['sha256']).read_bytes() for ref in refs] == [
+        (tmp_path / f'path-{idx}').read_bytes() for idx in range(len(refs))]
 
 
 def add_session(store, body, *, head=True, digest=None, key=None):
