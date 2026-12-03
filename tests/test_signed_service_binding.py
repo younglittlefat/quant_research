@@ -28,16 +28,23 @@ def session_saved(path, value):
 
 
 @pytest.fixture
-def case(tmp_path, monkeypatch):
+def case(tmp_path, monkeypatch, request):
     monkeypatch.setattr(binding, 'resolved_nas_unc', lambda path: Path(path))
     candidates = {f'ITEM{i}': 'candidate' if i == 1 else f'candidate_{i:02d}'
                   for i in range(1, 6)}
     controls = {f'ITEM{i}': [f'control_{i}'] for i in range(1, 6)}
-    roles = {name: {} for name in {'t43', 'trend58', 'family_mix', 'passive', 'cash',
-                                   *candidates.values(), *(f'control_{i}' for i in range(1, 6))}}
+    shared = {'t43', 'trend58', 'family_mix', 'passive', 'cash'}
+    expanded = getattr(request, 'param', None) == 'global_eight'
+    if expanded:
+        shared.add('passive8')
+    roles = {name: {} for name in {*shared, *candidates.values(), *(f'control_{i}' for i in range(1, 6))}}
     definition = {'candidate_id': 'suite', 'candidates': candidates, 'controls': controls,
                   'roles': roles, 'experiments': {role: {'item_id': item}
                                                   for item, role in candidates.items()}}
+    if expanded:
+        from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS
+        definition['symbols'] = list(EIGHT_SYMBOLS)
+        roles['passive8'] = {'mechanism': 'passive_eight', 'parameters': {}}
     dates = ['2020-01-02', '2020-01-03', '2021-01-04', '2021-01-05']
     runtime_ref = saved(tmp_path / 'runtime.json', {'dates': dates})
     definition_ref = saved(tmp_path / 'definition.json', definition)
@@ -87,7 +94,7 @@ def case(tmp_path, monkeypatch):
     jobs = []
     for scenario, (cost, delay) in SCENARIOS.items():
         jobs.append(('candidate:' + scenario, 'candidate', cost, delay, False))
-    for role in sorted({'t43', 'trend58', 'family_mix', 'passive', 'cash', 'control_1'}):
+    for role in sorted(shared | {'control_1'}):
         for scenario, (cost, delay) in SCENARIOS.items():
             jobs.append(('control:' + role + ':' + scenario, role, cost, delay, False))
     native = {}
@@ -121,6 +128,7 @@ def case(tmp_path, monkeypatch):
     return locals()
 
 
+@pytest.mark.parametrize('case', ['original', 'global_eight'], indirect=True)
 def test_signed_scope_and_native_subset_reject_missing_roles_build_task_and_base_alias(case):
     body, mandate, tmp_path = case['body'], case['mandate'], case['tmp_path']
     binding.start_delivery(body, mandate, tmp_path, case['spec'])

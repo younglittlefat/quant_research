@@ -442,7 +442,7 @@ def _signed_service_scope(body, mandate, workspace):
 
 
 def _signed_service_spec(spec, mandate, workspace, plans, runtime, definition):
-    from quant_research_backtest_service.trend_round import SCENARIOS
+    from quant_research_backtest_service.trend_round import SCENARIOS, common_roles
 
     require(spec.get('kind') == 'campaign' and spec.get('plan_ref') and spec.get('workload_ref'),
             'signed service requires a native campaign workload')
@@ -477,8 +477,7 @@ def _signed_service_spec(spec, mandate, workspace, plans, runtime, definition):
     require(spec['sessions'] == expected_sessions and
             spec['initial_cash'] == mandate['execution']['initial_cash'],
             'signed service cohort calendar or capital differs')
-    expected_roles = {'family_mix', 't43', 'trend58', 'passive', 'cash', role,
-                      *definition['controls'][spec['item_id']]}
+    expected_roles = common_roles(definition) | {role, *definition['controls'][spec['item_id']]}
     jobs = plan['account_jobs']
     actual_roles = set()
     for name, target, cost, delay, withdrawal in jobs:
