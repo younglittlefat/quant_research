@@ -14,3 +14,5 @@ def pytest_configure(config):
 @pytest.fixture(autouse=True)
 def offline_storage(monkeypatch):
     monkeypatch.setenv('QR_STORAGE_BACKEND','offline')
+    # Fixture target generation can also emit events into an inherited live clock.
+    monkeypatch.delenv('QR_RESEARCH_CONTEXT', raising=False)
