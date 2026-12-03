@@ -75,6 +75,19 @@ Get-ScheduledTask -TaskPath '\' -TaskName 'QuantResearch-Daily-*' |
 
 入口日志在 `artifacts/daily-ops/logs`。每个数据更新步骤仍写原工作区的业务日志。任务退出码、策略就绪状态和券商成交回报分别检查。
 
+## 下线单个每日交易策略
+
+在实际 Windows backtesting 根目录，用调度清单里的 Python 运行以下入口。流程适用于在生产配置中单独登记、按券商成交历史记账的策略。应在连续竞价窗口操作，并与当日计划交易错开。
+
+1. 运行 `python -B -m automation.ths_trader.strategy_retirement --dry-run <策略ID>`。检查输出中的策略 ID、交易日、证券代码、卖出份额、券商总持仓和限价。入口用 MySQL 成交账本核定份额，并核对券商持仓、可用份额和当天的未结委托。共持证券仅按目标策略账的份额填单。需要给复核期间的价格波动留一个最小价位时，可在 dry run 加 `--price-buffer-ticks 1`。留存通过的 `plan.json`，路径由命令输出。
+2. 在生产 `config/local/daily_signal_scheduler.yaml` 对应策略条目设置 `retiring: true`，保留 `enabled: true`，使该策略继续参加持仓和现金对账。重载已缓存配置的后端。核对自动交易和信号生成已跳过这个策略。
+3. 运行 `python -B -m automation.ths_trader.strategy_retirement --apply <plan.json>`。入口重新核对同日份额与未结委托，最新买一价达到预案限价才以该限价提交。每笔 EasyTrader 委托按券商编号登记成交归属。报价降到预案限价以下时，重新 dry run。委托仍挂单且需改价时，可用 `--cancel-open <plan.json> --entrust-no <券商委托号>` 撤销本预案的单笔卖单。确认旧委托终止并对账后，再按剩余份额生成新预案。提交结果不确定时，先凭券商委托和成交回报核实原单状态，再继续。
+4. 运行 `python -B -m automation.ths_trader.strategy_retirement --reconcile <plan.json>`。以实际成交更新共享账户并核对原策略的成交归属、剩余份额和现金，出具 `reconcile.json`。确认 `ready_to_disable` 后，将该条目的 `enabled` 改为 `false`，移除 `retiring`，将最后一笔清仓成交日写入 `params.ths_sync.ledger_end_date`，然后重载后端。读回信号、自动交易名单和结账快照。卖出款留在券商账户。日终对账会补记券商稍后发布的关账日及以前的成交费用，关账日之后的新成交按当时的启用策略归属。
+
+操作回执和券商证据保存在执行引擎的 `results/evidence/ths_trader/retirement`。保留预案、执行及对账回执，按委托号追溯费用和交割。
+
+2026-12-03，原趋势跟踪默认组合 `trend_current_default_family_mix` 完成清仓。券商记录显示 13:55:37 卖出 `159851.SZ` 2,500 份，成交价 0.578 元。14:07:20 卖出 `159852.SZ` 1,700 份，成交价 0.645 元。两笔毛成交额共 2,541.50 元，旧策略持仓归零，其余策略的持仓和账面现金逐本核对一致。盘中两笔回执的费用均未列出，旧账以 12 月 3 日为归属截止日，后续由日终同步补齐券商交割费用。实际停用配置已重载。最终对账见执行引擎证据根下的 `retirement/retire_20261203_140344_426a61bd/reconcile.json`。
+
 交易恢复版本需要同时部署 backtesting 执行器和本目录脚本，再重新登记任务并重启后端，使计划任务与后端使用同一个 Windows 同花顺互斥锁。先核对现有执行进程和券商当日委托、成交，保留旧故障回执。计划任务给交易子进程 12 分钟，超时前的 Python 调用栈写入本次 stderr。无窗口启动器管理这次执行的进程树。
 
 交易启动日志按北京时间归档到引擎的 `results/evidence/ths_trader/auto_trade_workers/launcher`，同目录的每次执行子目录有独立 stdout 和 stderr。业务回执、逐阶段事件和截图在 `results/evidence/ths_trader/auto_trade`。交易证据保留当天及此前 14 个自然日，截图为质量 95 的 JPEG。旧版累计启动日志仍在原路径，生产迁移时单独核对其近 15 天内容。
