@@ -80,9 +80,12 @@ AER 例子的原始输入键为 `base/returns/observed/drought_release`；准备
 | 已支付股息与送转股 | `fire.paid_yield` 在原合同窗口的形成网格上每 12 个日期取一次，按送转股可用日折算，并检查前三年支付记录的有效性。`adapter.prepare_fire_financials(..., paid=True)` 自动调用。合同按经济除权日折算且只检查过去 365 天支付记录时，使用 `fire.ex_date_paid_features(frame, actions, dates=formation_dates)`，其中 `formation_dates` 是合同指定的 `pd.DatetimeIndex`。两种算法都按本次事件重算。 |
 | 支付后持有延续 | 上述可用日准备 → `fire.margin_retention`；每次调用从空的选股状态开始，账户另行记录真实持仓。 |
 | 整仓 ETF 定期轮换 | `preparation.aer_panels` → `aer.whole_base_rotation`；`day_night_scores` / `return_sign_scores` 分别表达公式，共享 20 会话形成、逐日资格与全角色共同 Base 上限 |
+| 趋势螺旋按 20 会话形成 | `trend_spiral.calculate_trend_targets` 接收冻结会话、形成日、同序价格／成交额／观察掩码和纯规则 `rule(view, day)`。规则返回完整目标及形成事实，由入口生成逐日目标、实际形成日、回执和实施声明。 |
 | 发布事件叠加 | `aer.release_overlay` + 具名 source rule；明确最少发布数、`age`、是否仅形成日检查新来源及风险上限类型 |
 
 `release_overlay(age=None)` 明确表示原合同没有失效年龄，不能用极大天数近似。A201 的三条月度来源只在下一次形成/恢复时检查，使用 `minimum_releases=3, source_on_refresh=True`；日频发布验证和有限失效年龄仍为旧调用的默认行为。不能为复用接口悄悄改变源检查日。
+
+趋势螺旋规则可调用 `trend_spiral.trend58_parent(view, day)`，依序取得 TREND58 目标、入选掩码、有效掩码和信号强度。重用原配权时调用 `trend_spiral.allocate_trend_weights(view, day, selected, score=None)`。省略评分时使用 63 会话年化波动率的倒数，自定义评分须在入选标的上有限且为正。历史冻结代码仍可导入原私有名称。
 
 新增机制优先在所属模块写纯函数，复用实际相同的语义；新来源规则、不同运算顺序或不同控制保留具名实现。新增文件须纳入实际导入及源码身份，不能漏报依赖。当前只支持有限非负权重；不支持的 `policy_inputs` 仍拒绝，实际持仓/成交状态策略仍走原每账户新实例协议。
 

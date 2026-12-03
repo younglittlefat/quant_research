@@ -166,6 +166,65 @@ def test_publish_action_uses_frozen_rows_without_forming_targets(tmp_path, monke
     assert seen == [(['registered'], {}, False)]
 
 
+def test_collect_action_uses_preregistered_rows_before_results_exist(tmp_path, monkeypatch):
+    release = tmp_path / 'release'
+    release.mkdir()
+    (release / 'installation.json').write_text('{"environment":"engineering","archive_root":"scratch","store_prefix":"qr_test_"}')
+    folder = tmp_path / 'quant_research' / 'research' / 'round'
+    folder.mkdir(parents=True)
+    runs = tmp_path / 'runs.json'
+    runs.write_text('{}')
+    monkeypatch.setattr(publisher, 'CentralStore', lambda **kwargs: SimpleNamespace(archive_root=tmp_path))
+    monkeypatch.setattr(publisher, 'MySQLResearchLedger', lambda *args, **kwargs: object())
+    monkeypatch.setattr(publisher, 'prepare_freeze', lambda *args: pytest.fail('collect re-formed targets'))
+    checked = []
+    def frozen(*args, for_collect):
+        checked.append(for_collect)
+        return ['registered']
+    monkeypatch.setattr(publisher, '_publish_frozen_rows', frozen)
+    monkeypatch.setattr(publisher, 'collect', lambda _, __, ___, rows, *args, **kwargs: rows)
+    monkeypatch.setattr(sys, 'argv', ['publish_trend_round', 'collect', '--folder', str(folder),
+                        '--release', str(release), '--runtime', str(tmp_path / 'runtime.json'),
+                        '--definition', str(tmp_path / 'definition.json'), '--runs', str(runs),
+                        '--instance', 'test'])
+    publisher.main()
+    assert checked == [True]
+
+
+def test_review_finds_named_completed_task_without_active_pointer(tmp_path, monkeypatch):
+    task_id = 'research-' + '1' * 32
+    folder = tmp_path / task_id / 'round75' / 'native-comparisons'
+    record = {'run_id': task_id, 'scope': 'research', 'lane': publisher.LANE, 'status': 'completed',
+              'comparisons': [{'kind': 'campaign', 'account_root': str(folder / 'continuous' / '_accounts')}]}
+    def central_get(kind, key):
+        assert (kind, key) == ('research_session', publisher.LANE + '/' + task_id)
+        return record, canonical_hash(record)
+    ledger = SimpleNamespace(workspace=tmp_path, store=SimpleNamespace(get=central_get))
+    monkeypatch.setattr(publisher, 'load_session', lambda *args, **kwargs: pytest.fail('used current pointer'))
+    assert publisher._task_review_folder(ledger, task_id, tmp_path) == (record, folder)
+    record['comparisons'][0]['account_root'] = str(tmp_path / 'another-task' / 'continuous' / '_accounts')
+    with pytest.raises(Exception, match='trend_review_task_evidence_root_differs'):
+        publisher._task_review_folder(ledger, task_id, tmp_path)
+
+
+def test_registered_spec_rejects_replaced_workload(tmp_path, monkeypatch):
+    plan = tmp_path / 'plan.json'
+    workload = tmp_path / 'workload.json'
+    plan.write_text('{}')
+    workload.write_text('{}')
+    cid = 'campaign:' + canonical_hash({}) + ':case'
+    spec = {'comparison_id': cid, 'plan_ref': publisher.reference(plan),
+            'workload_ref': publisher.reference(workload)}
+    row = {'plan': {}, 'item_id': 'case', 'plan_path': plan, 'workload_path': workload,
+           'account_root': tmp_path, 'spec': spec}
+    task = {'comparisons': [spec]}
+    monkeypatch.setattr(publisher, 'comparison_spec', lambda *args: spec)
+    assert publisher._registered_spec({}, task, row, tmp_path) == spec
+    workload.write_text('{"changed":true}')
+    with pytest.raises(Exception, match='trend_round_registered_comparison_changed'):
+        publisher._registered_spec({}, task, row, tmp_path)
+
+
 def test_publish_frozen_rows_checks_all_cas_objects_and_exact_candidate_inventory(tmp_path, monkeypatch):
     cohort = 'continuous'
     monkeypatch.setattr(publisher, 'COHORT_ORDER', (cohort,))
@@ -514,3 +573,26 @@ def test_continuous_drawdown_episode_matches_recovery_and_unrecovered_funding():
     assert remaining['status'] == 'underwater_at_cutoff' and remaining['recovery_close'] is None
     assert remaining['max_drawdown_magnitude'] == -publisher.metrics(start_down)['max_drawdown']
     assert publisher._continuous_drawdown_episode(start_down.abs())['status'] == 'no_drawdown'
+
+
+def test_signed_book_comparison_validates_bytes_and_decodes_equal_values(tmp_path):
+    left, right = tmp_path / 'left', tmp_path / 'right'
+    left.mkdir()
+    right.mkdir()
+    frame = pd.DataFrame({'quantity': [0, 100]})
+    frame.to_parquet(left / 'targets.parquet', compression=None)
+    frame.to_parquet(right / 'targets.parquet', compression='gzip')
+    frame.to_parquet(left / 'fills.parquet')
+    (right / 'fills.parquet').write_bytes((left / 'fills.parquet').read_bytes())
+    def manifest(root):
+        return {p.name: {'path': p.name, 'bytes': p.stat().st_size,
+                         'sha256': sha256(p.read_bytes()).hexdigest()} for p in root.iterdir()}
+    a, b = manifest(left), manifest(right)
+    claim = {'period': {'sessions': 2}, 'trend_attribution_registry_ref': {'sha256': 'f' * 64}}
+    compared = publisher.compare_books((claim, left, a), (claim, right, b))
+    assert compared['same_period'] and compared['same_fixed_trend_registry']
+    assert {name: row['result'] for name, row in compared['tables'].items()} == {
+        'fills.parquet': 'same_signed_bytes', 'targets.parquet': 'same_values'}
+    (right / 'targets.parquet').write_bytes(b'changed')
+    with pytest.raises(Exception, match='trend_signed_book_member_changed'):
+        publisher.compare_books((claim, left, a), (claim, right, b))

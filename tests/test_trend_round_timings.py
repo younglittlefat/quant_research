@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -88,3 +89,27 @@ def test_client_attempts_include_failure_and_elapsed_gap_once(tmp_path, stage):
     path.write_text(json.dumps(receipt(3, 10, 0)))
     with pytest.raises(ValueError, match='overlapping_client_attempts'):
         timings.client_attempt_walls(tmp_path, stage)
+
+
+def test_task_id_resolves_unique_round_and_checks_transport_identity(tmp_path, monkeypatch):
+    task_id = 'research-' + '1' * 32
+    task = tmp_path / 'quant_research' / 'research' / task_id
+    round_dir = task / 'round75'
+    round_dir.mkdir(parents=True)
+    (round_dir / 'service-transport-v1.json').touch()
+    monkeypatch.setattr(timings, 'CentralStore', lambda: SimpleNamespace(archive_root=tmp_path))
+    checked = []
+    def report(root, installation):
+        checked.append(root)
+        return {'task_id': task_id, 'totals': {}}
+    monkeypatch.setattr(timings, 'build_report', report)
+    output = tmp_path / 'timings.json'
+    assert timings.main(['--task-id', task_id, '--output', str(output)]) == 0
+    assert checked == [round_dir]
+    assert json.loads(output.read_bytes())['task_id'] == task_id
+
+    with pytest.raises(Exception, match='trend_timing_output_inside_frozen_round'):
+        timings.main(['--task-id', task_id, '--output', str(task / 'derived.json')])
+    monkeypatch.setattr(timings, 'build_report', lambda *_: {'task_id': 'other', 'totals': {}})
+    with pytest.raises(Exception, match='trend_timing_frozen_task_differs'):
+        timings.main(['--task-id', task_id, '--output', str(output)])

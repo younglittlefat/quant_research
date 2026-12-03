@@ -6,6 +6,7 @@ Collect only projects independently verified service bytes; it never replays mon
 
 import argparse
 from hashlib import sha256
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -28,8 +29,10 @@ from quant_research.continuity.account_summary import summarize_account, compare
 from quant_research.continuity.contracts import verify_ref
 from quant_research.continuity.provider_binding import _signed_service_scope
 from quant_research.continuity.session import (economic_reviews, load_session, record_deliveries,
-                                                reference, register_campaign, register_campaign_comparison)
+                                                reference, register_campaign, register_campaign_comparison,
+                                                verify_workspace_runtime)
 from quant_research.continuity.central_ledger import MySQLResearchLedger
+from quant_research.continuity.session_io import ReadCatalog
 from quant_research.core.experiment import Experiment, canonical_hash, validate_campaign
 from quant_research.core.evaluation import (benchmark_trial_v1, block_evidence, holm, metrics,
                                             paired_metrics, session_returns)
@@ -413,27 +416,25 @@ def _result_ref(row, signed, role, scenario):
     expected_id = planned[row['job']]['account_id']
     require(service['computation_id'] == expected_id, 'trend_service_account_identity_differs')
     path = 'accounts/' + expected_id + '/manifest.json'
-    manifest = read_json(row['account_root'] / path)
+    raw = (row['account_root'] / path).read_bytes()
+    manifest = parse_json(raw)
+    digest = sha256(raw).hexdigest()
     require(manifest['identity'] == planned[row['job']]['identity'] and
-            manifest['audit']['status'] == 'passed' and
-            file_hash(row['account_root'] / path) == signed['bundle']['files'][path]['sha256'],
+            manifest['audit']['status'] == 'passed' and digest == signed['bundle']['files'][path]['sha256'],
             'trend_signed_account_readback_differs')
-    return {**planned[row['job']], 'audit': manifest['audit'], 'manifest_sha256': file_hash(row['account_root'] / path),
+    return {**planned[row['job']], 'audit': manifest['audit'], 'manifest_sha256': digest,
             'reused': True, 'cache_origin': 'signed_service'}
 
 
 def collect(ledger, archive, production, rows, runs, instance, trust, *, apply):
     """Verify each full signed suite, then bind only the item's frozen subset."""
-    task, _, _ = load_session(ledger, materialize_accounts=False)
     state = ledger.status()['state']
+    task, _, _ = load_session(ledger, state=state, materialize_accounts=False)
     expected = {'campaign:' + canonical_hash(row['plan']) + ':' + row['item_id'] for row in rows}
     require(expected <= {row['comparison_id'] for row in task['comparisons']} and
             set(runs) == set(COHORT_ORDER), 'trend_round_not_fully_preregistered')
-    registered = {row['comparison_id']: row for row in task['comparisons']}
     for row in rows:
-        spec = comparison_spec(state, reference(row['plan_path']), reference(row['workload_path']),
-                               row['account_root'], ledger.workspace)
-        require(registered[spec['comparison_id']] == spec, 'trend_round_registered_comparison_changed')
+        _registered_spec(state, task, row, ledger.workspace)
     outputs = []
     for cohort in COHORT_ORDER:
         group = [row for row in rows if row['cohort'] == cohort]
@@ -463,9 +464,12 @@ def collect(ledger, archive, production, rows, runs, instance, trust, *, apply):
                     'envelope_ref': reference(signed_dir / 'envelope.json'),
                     'artifact_bundle_ref': reference(signed_dir / 'artifact_bundle.json'),
                     'service_artifact_ref': signed['manifest']['artifact_ref']}
+        state = ledger.status()['state']
+        current, _, _ = load_session(ledger, state=state, materialize_accounts=False)
+        require(current['run_id'] == task['run_id'] and current['status'] == 'active',
+                'trend_collect_task_changed')
         for row in group:
-            spec = comparison_spec(ledger.status()['state'], reference(row['plan_path']),
-                                   reference(row['workload_path']), account_root, ledger.workspace)
+            spec = _registered_spec(state, current, row, ledger.workspace)
             role = row['plan']['signed_suite']['candidate_role']
             accounts = {}
             for name in row['workload']['native_accounts']:
@@ -550,12 +554,25 @@ def publish(ledger, rows, analyses, *, apply, previous_reviews=None):
     return {'reviews': len(refs), 'registered': True}
 
 
-def _frozen_review_rows(ledger, folder):
-    """Read registered plans after collect without forming signals or consulting the latest mandate."""
-    task, _, _ = load_session(ledger, materialize_accounts=False)
-    state = ledger.status()['state']
-    registered = {row['comparison_id']: row for row in task['comparisons']}
+def _registered_spec(state, task, row, workspace):
+    plan_ref = reference(row['plan_path'])
+    workload_ref = reference(row['workload_path'])
+    cid = 'campaign:' + canonical_hash(row['plan']) + ':' + row['item_id']
+    registered = next((spec for spec in task['comparisons'] if spec['comparison_id'] == cid), None)
+    require(registered is not None and registered['plan_ref'] == plan_ref and
+            registered['workload_ref'] == workload_ref, 'trend_round_registered_comparison_changed')
+    spec = comparison_spec(state, plan_ref, workload_ref, row['account_root'], workspace)
+    require(registered == spec == row.get('spec', spec), 'trend_round_registered_comparison_changed')
+    return spec
+
+
+def _registered_rows(ledger, folder, *, task=None, state=None):
+    """Authenticate the preregistered matrix before any result exists."""
+    state = ledger.status()['state'] if state is None else state
+    if task is None:
+        task, _, _ = load_session(ledger, state=state, materialize_accounts=False)
     rows, binding = [], None
+    folder = folder.resolve()
     for cohort in COHORT_ORDER:
         cohort_root = folder / cohort
         paths = sorted(cohort_root.glob('*/plan.json'))
@@ -564,9 +581,13 @@ def _frozen_review_rows(ledger, folder):
             item_id = plan_path.parent.name
             workload_path = plan_path.parent / 'items' / item_id / 'workload.json'
             require(workload_path.is_file(), 'trend_review_missing_workload:' + item_id)
-            plan, workload = read_json(plan_path), read_json(workload_path)
+            plan_raw, workload_raw = plan_path.read_bytes(), workload_path.read_bytes()
+            plan, workload = parse_json(plan_raw), parse_json(workload_raw)
+            result_path = workload_path.with_name('result.json')
             require(plan['experiments'][0]['item_id'] == item_id and
                     workload['item_id'] == item_id and
+                    result_path.resolve().is_relative_to(folder) and
+                    Path(workload['result_path']).resolve() == result_path.resolve() and
                     plan['signed_suite']['trial_id'] and
                     plan['delivery_contract']['mandate_sha256'],
                     'trend_review_frozen_plan_differs')
@@ -575,21 +596,15 @@ def _frozen_review_rows(ledger, folder):
             require(binding is None or binding == current, 'trend_review_mixed_mandates')
             binding = current
             mandate = verify_contract(state, plan)
-            account_root = folder / cohort / '_accounts'
-            spec = comparison_spec(state, reference(plan_path), reference(workload_path),
-                                   account_root, ledger.workspace)
-            require(registered.get(spec['comparison_id']) == spec,
-                    'trend_review_unregistered_comparison')
-            result_path = Path(workload['result_path'])
-            require(result_path.is_file(), 'trend_review_missing_collected_result')
-            result = read_json(result_path)
-            final_result(spec, ledger.workspace, result=result)
-            require(result.get('signed_service') and result.get('deployment_allowed') is False,
-                    'trend_review_requires_signed_collected_result')
-            rows.append({'cohort': cohort, 'item_id': item_id, 'plan': plan,
-                         'workload': workload, 'account_root': account_root,
-                         'result': result, 'result_ref': reference(result_path),
-                         'comparison_id': spec['comparison_id']})
+            row = {'cohort': cohort, 'item_id': item_id, 'plan': plan, 'workload': workload,
+                   'plan_path': plan_path, 'workload_path': workload_path,
+                   'account_root': cohort_root / '_accounts'}
+            spec = _registered_spec(state, task, row, ledger.workspace)
+            require(spec['plan_ref']['sha256'] == sha256(plan_raw).hexdigest() and
+                    spec['workload_ref']['sha256'] == sha256(workload_raw).hexdigest(),
+                    'trend_round_registered_comparison_changed')
+            row.update(comparison_id=spec['comparison_id'], spec=spec)
+            rows.append(row)
     inventory = {row['item_id'] for row in rows if row['cohort'] == 'continuous'}
     require(len(inventory) >= 5 and all({row['item_id'] for row in rows if row['cohort'] == cohort} == inventory
                                         for cohort in COHORT_ORDER) and
@@ -604,15 +619,39 @@ def _frozen_review_rows(ledger, folder):
                 suite['definition_sha256'] == service_plan['definition_sha256'] and
                 suite['build_sha256'] == service_plan['build_sha256'],
                 'trend_review_unapproved_service_plan')
+        row['service_plan'] = service_plan
     return rows, mandate, transport, approved
 
 
-def _publish_frozen_rows(ledger, archive, release, runtime_path, definition_path, folder, settings):
-    """Use collected, centrally registered accounts without re-forming signals."""
+def _frozen_review_rows(ledger, folder, *, task=None, state=None):
+    """Add collected original bytes to the centrally registered comparison matrix."""
+    rows, mandate, transport, approved = _registered_rows(ledger, folder, task=task, state=state)
+    for row in rows:
+        result_path = Path(row['workload']['result_path'])
+        require(result_path.is_file(), 'trend_review_missing_collected_result')
+        raw = result_path.read_bytes()
+        result = parse_json(raw)
+        final_result(row['spec'], ledger.workspace, result=result)
+        require(result.get('signed_service') and result.get('deployment_allowed') is False,
+                'trend_review_requires_signed_collected_result')
+        result_ref = _bytes_ref(result_path, raw)
+        if task is not None and task['status'] == 'completed':
+            require(any(delivery.get('comparison_id') == row['comparison_id'] and
+                        delivery['result_ref'] == result_ref and delivery['status'] == 'completed'
+                        for delivery in task['deliveries']), 'trend_review_delivered_result_differs')
+        row.update(result=result, result_ref=result_ref)
+    return rows, mandate, transport, approved
+
+
+def _publish_frozen_rows(ledger, archive, release, runtime_path, definition_path, folder, settings,
+                         *, for_collect=False):
+    """Revalidate original source bytes and native plans without forming targets."""
+    action = 'collect' if for_collect else 'publish'
     task, _, _ = load_session(ledger, materialize_accounts=False)
     require(task['status'] == 'active' and task['scope'] == 'research' and task['lane'] == LANE,
-            'trend_publish_needs_active_research_task')
-    rows, mandate, transport, approved = _frozen_review_rows(ledger, folder)
+            'trend_' + action + '_needs_active_research_task')
+    rows, mandate, transport, approved = (_registered_rows(ledger, folder, task=task) if for_collect else
+                                           _frozen_review_rows(ledger, folder))
     state = ledger.status()['state']
     active = state['versions'][state['active_version']]
     require(active['mandate'] == mandate and all(
@@ -661,6 +700,14 @@ def _publish_frozen_rows(ledger, archive, release, runtime_path, definition_path
     require(all({row['item_id'] for row in rows if row['cohort'] == cohort} == set(candidates)
                 for cohort in {row['cohort'] for row in rows}),
             'trend_publish_candidate_inventory_differs')
+    if for_collect:
+        from quant_research.continuity.provider_binding import _signed_service_spec
+        require(all(plan['accounts'] == matrix(plan['execution'], definition) for plan in approved.values()),
+                'trend_service_plan_matrix_differs')
+        for row in rows:
+            cohort, *_ = _signed_service_spec(row['spec'], mandate, ledger.workspace,
+                                              approved, runtime, definition)
+            require(cohort == row['cohort'], 'trend_collect_native_cohort_differs')
     for row in rows:
         role = row['plan']['signed_suite']['candidate_role']
         item_id = row['item_id']
@@ -731,6 +778,34 @@ def _weighted_annual_gap(returns, item_role, peer, scenario):
             'weighting': 'matched_trading_sessions', 'sessions': sessions}
 
 
+def _review_attestation(signed, workspace, transport, service_plan):
+    envelope_path = verify_ref(signed['envelope_ref'], workspace)
+    verify_ref(signed['verification_ref'], workspace)
+    bundle_path = verify_ref(signed['artifact_bundle_ref'], workspace)
+    envelope = read_json(envelope_path)
+    manifest = envelope['manifest']
+    require(manifest['key_id'] == transport['key_id'] and
+            manifest['environment'] == transport['environment'] == 'engineering' and
+            manifest['task_id'] == transport['task_id'] and manifest['lane'] == transport['lane'] == LANE and
+            manifest['trial_id'] == service_plan['trial_id'] and
+            manifest['plan_revision'] == service_plan['plan_revision'] and
+            manifest['plan_sha256'] == canonical_hash(service_plan) and
+            manifest['definition_sha256'] == service_plan['definition_sha256'] and
+            manifest['build_sha256'] == service_plan['build_sha256'] == transport['build_sha256'] and
+            isinstance(envelope.get('signature'), str) and len(envelope['signature']) == 128,
+            'trend_review_signed_scope_differs')
+    require(signed['artifact_bundle_ref']['sha256'] == manifest['artifact_ref']['sha256'] and
+            bundle_path.stat().st_size == manifest['artifact_ref']['bytes'] and
+            signed['service_artifact_ref'] == manifest['artifact_ref'],
+            'trend_review_signed_artifact_differs')
+    try:
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(transport['public_key_hex'])).verify(
+            bytes.fromhex(envelope['signature']), canonical_bytes(manifest))
+    except (InvalidSignature, ValueError) as exc:
+        raise ValueError('trend_review_signature_invalid') from exc
+    return manifest, bundle_path
+
+
 def _review_cohort(group, workspace, transport, service_plan, shared_roles=COMMON_ROLES):
     cohort = group[0]['cohort']
     require(all(row['cohort'] == cohort and row['account_root'] == group[0]['account_root'] for row in group),
@@ -768,30 +843,7 @@ def _review_cohort(group, workspace, transport, service_plan, shared_roles=COMMO
     require(len(inventory) == len({role for role, _ in inventory}) * len(SCENARIOS) and
             set(inventory) == {(role, scenario) for role, _ in inventory for scenario in SCENARIOS},
             'trend_review_role_matrix_incomplete')
-    envelope_path = verify_ref(signed['envelope_ref'], workspace)
-    verify_ref(signed['verification_ref'], workspace)
-    bundle_path = verify_ref(signed['artifact_bundle_ref'], workspace)
-    envelope = read_json(envelope_path)
-    manifest = envelope['manifest']
-    require(manifest['key_id'] == transport['key_id'] and
-            manifest['environment'] == transport['environment'] == 'engineering' and
-            manifest['task_id'] == transport['task_id'] and manifest['lane'] == transport['lane'] == LANE and
-            manifest['trial_id'] == service_plan['trial_id'] and
-            manifest['plan_revision'] == service_plan['plan_revision'] and
-            manifest['plan_sha256'] == canonical_hash(service_plan) and
-            manifest['definition_sha256'] == service_plan['definition_sha256'] and
-            manifest['build_sha256'] == service_plan['build_sha256'] == transport['build_sha256'] and
-            isinstance(envelope.get('signature'), str) and len(envelope['signature']) == 128,
-            'trend_review_signed_scope_differs')
-    require(signed['artifact_bundle_ref']['sha256'] == manifest['artifact_ref']['sha256'] and
-            bundle_path.stat().st_size == manifest['artifact_ref']['bytes'] and
-            signed['service_artifact_ref'] == manifest['artifact_ref'],
-            'trend_review_signed_artifact_differs')
-    try:
-        Ed25519PublicKey.from_public_bytes(bytes.fromhex(transport['public_key_hex'])).verify(
-            bytes.fromhex(envelope['signature']), canonical_bytes(manifest))
-    except (InvalidSignature, ValueError) as exc:
-        raise ValueError('trend_review_signature_invalid') from exc
+    manifest, _ = _review_attestation(signed, workspace, transport, service_plan)
     evaluation = manifest.get('evaluation')
     required = {'scope', 'candidates', 'controls', 'cohort', 'period', 'comparisons',
                 'activity', 'trend_attribution_registry_ref', 'trend_attribution', 'qualification'}
@@ -1056,8 +1108,33 @@ def review_numeric(rows, mandate, workspace, transport, approved_plans, *, crite
             'scope': 'historically viewed exploratory engineering accounts; no production or live qualification'}
 
 
-def review(ledger, folder):
-    rows, mandate, transport, approved = _frozen_review_rows(ledger, folder)
+def _task_review_folder(ledger, task_id, research_root):
+    """Look up the central task directly, independent of the active workspace pointer."""
+    require(re.fullmatch(r'research-[0-9a-f]{32}', task_id), 'trend_review_invalid_task_id')
+    verify_workspace_runtime(ledger.workspace)
+    task, revision = ledger.store.get('research_session', LANE + '/' + task_id)
+    require(canonical_hash(task) == revision and task['run_id'] == task_id and
+            task['scope'] == 'research' and task['lane'] == LANE,
+            'trend_review_central_task_differs')
+    roots = {Path(spec['account_root']).resolve().parent.parent
+             for spec in task['comparisons'] if spec.get('kind') == 'campaign'}
+    task_root = research_root / task_id
+    require(len(roots) == 1 and next(iter(roots)).is_relative_to(task_root),
+            'trend_review_task_evidence_root_differs')
+    return task, next(iter(roots))
+
+
+def _review_rows(ledger, folder, task):
+    state = None
+    if task is not None:
+        # Named historical reads never take the lane's mutation/stream lock.
+        with ledger.store.connection() as connection, connection.cursor() as cursor:
+            state, _, _ = ledger._read(cursor)
+    return _frozen_review_rows(ledger, folder, task=task, state=state)
+
+
+def review(ledger, folder, *, task=None):
+    rows, mandate, transport, approved = _review_rows(ledger, folder, task)
     definition_ref = rows[0]['plan']['delivery_contract']['base_provider']['config']['definition_ref']
     require(all(plan['definition_sha256'] == definition_ref['sha256'] for plan in approved.values()),
             'trend_review_study_definition_differs')
@@ -1066,13 +1143,113 @@ def review(ledger, folder):
                           criteria=definition['criteria'], shared_roles=common_roles(definition))
 
 
+def _signed_book(rows, workspace, transport, service_plan, cohort, role, scenario):
+    group = [row for row in rows if row['cohort'] == cohort]
+    first = group[0]
+    signed, root = first['result']['signed_service'], first['account_root']
+    require(all(row['result']['signed_service'] == signed and row['account_root'] == root for row in group),
+            'trend_book_comparison_cohort_differs')
+    manifest, bundle_path = _review_attestation(signed, workspace, transport, service_plan)
+    matrix = {(row['role'], row['cohort'], row['scenario']): row for row in manifest['accounts']}
+    require(len(matrix) == len(manifest['accounts']) and set(matrix) ==
+            {(row['role'], row['cohort'], row['scenario']) for row in service_plan['accounts']},
+            'trend_review_signed_matrix_differs')
+    require((role, cohort, scenario) in matrix, 'trend_signed_book_role_unavailable:' + role)
+    claim = matrix[role, cohort, scenario]
+    found = [row['result']['accounts'][name]
+             for row in group for name, target, *_ in row['plan']['account_jobs']
+             if name.rsplit(':', 1)[-1] == scenario and
+             (row['plan']['signed_suite']['candidate_role'] if target == 'candidate' else target) == role]
+    require(found and all(ref == found[0] for ref in found) and
+            found[0]['account_id'] == claim['computation_id'] and
+            canonical_hash(found[0]['identity']) == claim['computation_id'],
+            'trend_signed_book_identity_differs')
+    bundle_raw = bundle_path.read_bytes()
+    require(sha256(bundle_raw).hexdigest() == manifest['artifact_ref']['sha256'],
+            'trend_review_signed_artifact_differs')
+    bundle = parse_json(bundle_raw)
+    require(bundle['schema'] == 1, 'trend_signed_bundle_invalid')
+    prefix = 'accounts/' + claim['computation_id'] + '/'
+    formations = {f'formations/{role}-{name}.parquet': f'formation-{name}.parquet'
+                  for name in ('targets', 'receipt')}
+    claimed = [ref for ref in claim['evidence']
+               if ref['path'].startswith(prefix) or ref['path'] in formations]
+    members = {ref['path']: ref for ref in claimed}
+    require(len(members) == len(claimed) and all(
+                member_name(name) and name in bundle['files'] and
+                bundle['files'][name]['sha256'] == ref['sha256'] and
+                bundle['files'][name]['byte_size'] == ref['bytes'] for name, ref in members.items()),
+            'trend_signed_book_members_differ')
+    name = prefix + 'manifest.json'
+    require(name in members and members[name]['sha256'] == found[0]['manifest_sha256'],
+            'trend_signed_book_manifest_differs')
+    account = parse_json(_signed_book_bytes(root, members[name]))
+    require(account['identity'] == found[0]['identity'] and account['audit'] == found[0]['audit'] and
+            account['audit']['status'] == 'passed' and
+            set(first['plan']['delivery_contract']['required_tables']) <= set(account['tables']) and
+            all(prefix + ref['file'] in members and members[prefix + ref['file']]['sha256'] == ref['sha256']
+                for ref in account['tables'].values()), 'trend_signed_book_manifest_differs')
+    evaluation = manifest['evaluation']
+    return {'task_id': manifest['task_id'], 'run_id': manifest['run_id'], 'account_id': claim['computation_id'],
+            'account_manifest_sha256': found[0]['manifest_sha256'], 'envelope_ref': signed['envelope_ref'],
+            'role': role, 'scenario': scenario, 'period': evaluation['period'], 'identity': account['identity'],
+            'trend_attribution_registry_ref': evaluation['trend_attribution_registry_ref'],
+            'signed_trend_attribution': evaluation['trend_attribution'][f'{role}/{scenario}']}, root, {
+                formations.get(name, name.removeprefix(prefix)): ref
+                for name, ref in members.items() if name.endswith('.parquet')}
+
+
+def _signed_book_bytes(root, ref):
+    path = (root / ref['path']).resolve()
+    require(path.is_relative_to(root.resolve()), 'trend_signed_book_member_escapes_root')
+    raw = path.read_bytes()
+    require(len(raw) == ref['bytes'] and sha256(raw).hexdigest() == ref['sha256'],
+            'trend_signed_book_member_changed')
+    return raw
+
+
+def compare_books(left, right):
+    """Check the complete originally signed table sets and exact decoded differences."""
+    a, a_root, a_refs = left
+    b, b_root, b_refs = right
+    tables = {}
+    for name in sorted(a_refs.keys() | b_refs.keys()):
+        one, two = a_refs.get(name), b_refs.get(name)
+        a_raw = _signed_book_bytes(a_root, one) if one else None
+        b_raw = _signed_book_bytes(b_root, two) if two else None
+        if one is None or two is None:
+            comparison = 'only_right' if one is None else 'only_left'
+        elif one['sha256'] == two['sha256']:
+            comparison = 'same_signed_bytes'
+        else:
+            try:
+                pd.testing.assert_frame_equal(pd.read_parquet(BytesIO(a_raw)),
+                                              pd.read_parquet(BytesIO(b_raw)), check_exact=True)
+            except AssertionError:
+                comparison = 'different_values_or_schema'
+            else:
+                comparison = 'same_values'
+        tables[name] = {'result': comparison, 'left': one, 'right': two}
+    return {'left': a, 'right': b, 'tables': tables,
+            'same_period': a['period'] == b['period'],
+            'same_fixed_trend_registry': a['trend_attribution_registry_ref'] ==
+                                         b['trend_attribution_registry_ref']}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('freeze', 'collect', 'publish', 'review'))
+    parser.add_argument('action', choices=('freeze', 'collect', 'publish', 'review', 'compare-books'))
     parser.add_argument('--runtime', type=Path)
     parser.add_argument('--definition', type=Path)
     parser.add_argument('--release', type=Path, help='Installed engineering release directory')
-    parser.add_argument('--folder', required=True, type=Path, help='Research round evidence root on NAS')
+    location = parser.add_mutually_exclusive_group(required=True)
+    location.add_argument('--folder', type=Path, help='Native comparison root on NAS')
+    location.add_argument('--task-id', help='Central research task ID for historical readback')
+    parser.add_argument('--other-task-id', help='Second central task for compare-books')
+    parser.add_argument('--cohort', choices=COHORT_ORDER, default='continuous')
+    parser.add_argument('--scenario', choices=tuple(SCENARIOS), default='normal')
+    parser.add_argument('--role', help='Signed service role for compare-books')
+    parser.add_argument('--other-role', help='Second signed service role for compare-books')
     parser.add_argument('--workspace', type=Path, default=WORKSPACE)
     parser.add_argument('--instance', help='Engineering service instance for collect')
     parser.add_argument('--runs', type=Path, help='JSON cohort-to-service-run map for collect')
@@ -1084,18 +1261,41 @@ def main():
     args = parser.parse_args()
     require(args.previous_reviews is None or args.action == 'publish',
             'trend_previous_reviews_require_publication')
-    args.workspace, args.folder = args.workspace.resolve(), args.folder.resolve()
-    production = CentralStore()
+    args.workspace = args.workspace.resolve()
+    production = ReadCatalog() if args.task_id is not None else CentralStore()
     research_root = (production.archive_root / 'quant_research' / 'research').resolve()
-    require(args.folder == research_root or research_root in args.folder.parents,
-            'trend_round_expected_central_research_folder')
     ledger = MySQLResearchLedger(LANE, workspace=args.workspace, store=production)
-    if args.action == 'review':
+    task = None
+    if args.task_id is not None:
+        require(args.action in ('review', 'compare-books'), 'trend_review_task_id_is_read_only')
+        task, args.folder = _task_review_folder(ledger, args.task_id, research_root)
+    else:
+        args.folder = args.folder.resolve()
+    require(args.folder.is_relative_to(research_root), 'trend_round_expected_central_research_folder')
+    if args.action in ('review', 'compare-books'):
         require(not args.apply and not args.analysis and not args.runs and not args.instance,
                 'trend_review_is_read_only')
-        output = review(ledger, args.folder)
         if args.review_output is not None:
             path = args.review_output.resolve()
+            if task is not None and task['status'] == 'completed':
+                require(not path.is_relative_to(research_root / task['run_id']),
+                        'trend_review_output_inside_frozen_task')
+        if args.action == 'compare-books':
+            require(task is not None and args.role and args.other_role and args.review_output is None,
+                    'trend_book_comparison_needs_task_and_roles')
+            rows, _, transport, approved = _review_rows(ledger, args.folder, task)
+            args_left = (rows, ledger.workspace, transport, approved[args.cohort], args.cohort)
+            args_right = args_left
+            if args.other_task_id and args.other_task_id != args.task_id:
+                other, other_folder = _task_review_folder(ledger, args.other_task_id, research_root)
+                rows, _, transport, approved = _review_rows(ledger, other_folder, other)
+                args_right = (rows, ledger.workspace, transport, approved[args.cohort], args.cohort)
+            output = compare_books(_signed_book(*args_left, args.role, args.scenario),
+                                   _signed_book(*args_right, args.other_role, args.scenario))
+            print(json.dumps(output, ensure_ascii=False, allow_nan=False))
+            return
+        output = review(ledger, args.folder, task=task)
+        if args.review_output is not None:
             raw = (json.dumps(output, ensure_ascii=False, sort_keys=True,
                               separators=(',', ':'), allow_nan=False) + '\n').encode()
             ref = _retain_exact(path, raw)
@@ -1112,11 +1312,13 @@ def main():
     settings = read_json(args.release / 'installation.json')
     require(settings['environment'] == 'engineering', 'trend_release_not_engineering')
     archive = CentralStore(prefix=settings['store_prefix'], archive_root=settings['archive_root'])
-    rows = (_publish_frozen_rows(ledger, archive, args.release, args.runtime.resolve(),
-                                 args.definition.resolve(), args.folder, settings)
-            if args.action == 'publish' else
-            prepare_freeze(ledger, archive, args.release, args.runtime.resolve(),
-                           args.definition.resolve(), args.folder))
+    inputs = (ledger, archive, args.release, args.runtime.resolve(), args.definition.resolve(), args.folder)
+    if args.action == 'freeze':
+        rows = prepare_freeze(*inputs)
+    elif args.action == 'collect':
+        rows = _publish_frozen_rows(*inputs, settings, for_collect=True)
+    else:
+        rows = _publish_frozen_rows(*inputs, settings)
     if args.action == 'freeze':
         output = freeze(ledger, rows, apply=args.apply)
     elif args.action == 'collect':

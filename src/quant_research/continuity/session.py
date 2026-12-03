@@ -3,7 +3,7 @@
 This stores task identity and evidence references, not a second research state
 machine. It cannot select a strategy or authorize a lane transition.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
 from functools import wraps
@@ -1095,7 +1095,7 @@ def economic_reviews(ledger, *, reviews):
     This does not register anything or lend authority to a later mutation.
     record_deliveries independently revalidates the current state and CAS.
     """
-    from .delivery import build_review, inspect_comparison
+    from .delivery import account_projections, build_review, inspect_comparison
     # The public batch entry already validates a finite, nonempty JSON list.
     # A direct empty sequence is a no-op, just like zero pending deliveries.
     if not reviews:
@@ -1108,15 +1108,24 @@ def economic_reviews(ledger, *, reviews):
             from .period_coverage import load_plan
             period = load_plan(body['period_plan_ref'], ledger.workspace,
                                lane=body['lane'], started_at=body['started_at'])
-        results = []
-        for entry in reviews:
-            trial_id, comparison_id = entry.get('trial_id'), entry.get('comparison_id')
-            require(trial_id or comparison_id, 'economic review needs a registered comparison identity')
-            spec = _comparison(body, trial_id=trial_id, comparison_id=comparison_id)
-            observed, _, _ = inspect_comparison(spec, body, state, ledger.workspace, loaded_period_plan=period)
-            results.append(build_review(spec, **{key: entry[key] for key in
-                ('report_ref', 'analysis', 'evidence_refs', 'output')}, workspace=ledger.workspace, observed=observed))
-        return results
+        reads = nullcontext()
+        if (body['lane'] == 'trend_following' and
+                ledger.mandate(state).get('efficiency_policy', {}).get('execution_mode') ==
+                'signed_service_batch_v1'):
+            ids = {entry.get('comparison_id') for entry in reviews
+                   if isinstance(entry.get('comparison_id'), str)}
+            reads = account_projections(
+                (spec for spec in body['comparisons'] if spec['comparison_id'] in ids), single_root=True)
+        with reads:
+            results = []
+            for entry in reviews:
+                trial_id, comparison_id = entry.get('trial_id'), entry.get('comparison_id')
+                require(trial_id or comparison_id, 'economic review needs a registered comparison identity')
+                spec = _comparison(body, trial_id=trial_id, comparison_id=comparison_id)
+                observed, _, _ = inspect_comparison(spec, body, state, ledger.workspace, loaded_period_plan=period)
+                results.append(build_review(spec, **{key: entry[key] for key in
+                    ('report_ref', 'analysis', 'evidence_refs', 'output')}, workspace=ledger.workspace, observed=observed))
+            return results
 
 
 def record_delivery(ledger, *, item_id, classification, status, result_ref, trial_id=None, comparison_id=None, economic_review_ref=None):
@@ -1172,6 +1181,22 @@ def record_deliveries(ledger, *, deliveries):
     state = ledger.status()['state']
     body, path, revision = load_session(ledger, state=state)
     require(body['status'] == 'active', 'completed task cannot accept deliveries')
+    signed = (body['lane'] == 'trend_following' and
+              ledger.mandate(state).get('efficiency_policy', {}).get('execution_mode') ==
+              'signed_service_batch_v1')
+    if not signed:
+        return _record_deliveries(ledger, deliveries, state, body, path, revision)
+    from .delivery import account_projections
+    ids = {entry.get('comparison_id') for entry in deliveries
+           if isinstance(entry, dict) and isinstance(entry.get('comparison_id'), str)}
+    specs = [spec for spec in body['comparisons'] if spec['comparison_id'] in ids]
+    # Each newly sealed campaign is inspected before and after attaching the
+    # delivery. Eligibility and evidence are still computed for both states.
+    with account_projections(specs + specs, single_root=True):
+        return _record_deliveries(ledger, deliveries, state, body, path, revision)
+
+
+def _record_deliveries(ledger, deliveries, state, body, path, revision):
     # Keep the authenticated input untouched until every item passes.
     body = {**body, 'deliveries': list(body['deliveries'])}
     period_plan = None
@@ -1469,8 +1494,11 @@ def _prepare_closeout(ledger, body, path, timer, evidence_refs, log_paths, concl
     evidence_refs = [*evidence_refs, *[r['result_ref'] for r in body['deliveries']]]
     with timer.stage('evidence_collect'):
         evidence_refs, documents = collect_documents(body, ledger.workspace, evidence_refs, report_dirs, document_metadata)
-    with timer.stage('prearchive_verify'):
-        verify_closeout_refs(evidence_refs, ledger.workspace)
+    # Central archive_evidence verifies every collected path, including new
+    # reports, before registration and then verifies the durable objects again.
+    if not getattr(ledger, 'store', None):
+        with timer.stage('prearchive_verify'):
+            verify_closeout_refs(evidence_refs, ledger.workspace)
     identity = canonical_hash({'evidence_refs': evidence_refs, 'conclusion': conclusion, 'deliveries': body['deliveries'],
                                'documents': documents, 'round_scope': body.get('round_scope'),
                                **({'period_scope_ref':body['period_scope_ref']} if body.get('period_scope_ref') else {})})
@@ -1480,6 +1508,8 @@ def _prepare_closeout(ledger, body, path, timer, evidence_refs, log_paths, concl
     if receipt_path.exists():
         receipt = read_json(receipt_path)
         if getattr(ledger, 'store', None):
+            with timer.stage('prearchive_verify'):
+                verify_closeout_refs(evidence_refs, ledger.workspace)
             ledger.store.resolve(receipt['archive']['sha256'])
             ledger.store.resolve_many(ref['sha256'] for ref in evidence_refs)
         if body['status'] == 'completed':

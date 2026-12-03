@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 import math
 from pathlib import Path
+import re
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
@@ -388,15 +389,29 @@ def build_report(round_dir, installation=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--round-dir', type=Path, required=True)
+    location = parser.add_mutually_exclusive_group(required=True)
+    location.add_argument('--round-dir', type=Path)
+    location.add_argument('--task-id', help='Central trend research task ID')
     parser.add_argument('--installation', type=Path,
                         help='installed release installation.json; inferred from release-install.stdout.json when present')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
-    round_dir = args.round_dir.resolve(strict=True)
+    if args.task_id is not None:
+        require(re.fullmatch(r'research-[0-9a-f]{32}', args.task_id),
+                'trend_timing_invalid_task_id')
+        task_root = (CentralStore().archive_root / 'quant_research' / 'research' / args.task_id).resolve()
+        transports = sorted(task_root.glob('*/service-transport-v1.json'))
+        require(len(transports) == 1, 'trend_timing_task_round_directory_ambiguous_or_absent')
+        round_dir = transports[0].parent.resolve(strict=True)
+        require(round_dir.is_relative_to(task_root), 'trend_timing_task_round_directory_differs')
+    else:
+        round_dir = args.round_dir.resolve(strict=True)
+        task_root = round_dir
     output = args.output.resolve()
-    require(not output.is_relative_to(round_dir), 'trend_timing_output_inside_frozen_round')
+    require(not output.is_relative_to(task_root), 'trend_timing_output_inside_frozen_round')
     report = build_report(round_dir, args.installation)
+    require(args.task_id is None or report['task_id'] == args.task_id,
+            'trend_timing_frozen_task_differs')
     raw = canonical_bytes(report)+b'\n'
     output.parent.mkdir(parents=True, exist_ok=True)
     publish_once(output, raw)

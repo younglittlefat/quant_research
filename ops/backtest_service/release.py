@@ -9,6 +9,11 @@ from shutil import copy2
 import subprocess
 import sys
 
+if __package__:
+    from .host import WORKER_THREAD_VARS, worker_environment
+else:
+    from host import WORKER_THREAD_VARS, worker_environment
+
 
 def save(path, value):
     with path.open("x", encoding="utf8") as out:
@@ -23,9 +28,21 @@ def main():
     parser.add_argument("--archive-root", type=Path, required=True)
     parser.add_argument("--port", type=int, default=18766)
     parser.add_argument("--store-prefix", default="qr_bt_eng_", help="Isolated engineering queue and archive catalog")
+    parser.add_argument('--worker-hash-seed', type=int, help='Fixed Python startup hash seed for this worker')
+    parser.add_argument('--worker-numeric-threads', type=int,
+                        help='Set OMP, OpenBLAS, MKL and NumExpr threads for this worker')
     args = parser.parse_args()
     if not re.fullmatch(r"qr_bt_eng_(?:[a-z0-9_]{1,22}_)?", args.store_prefix):
         parser.error("use an engineering table prefix beginning with qr_bt_eng_")
+    profile = {}
+    if args.worker_hash_seed is not None:
+        profile['PYTHONHASHSEED'] = str(args.worker_hash_seed)
+    if args.worker_numeric_threads is not None:
+        profile.update(dict.fromkeys(WORKER_THREAD_VARS, str(args.worker_numeric_threads)))
+    try:
+        worker_environment(profile)
+    except ValueError as exc:
+        parser.error(str(exc))
     state = args.state_root.resolve(strict=True)
     archive = args.archive_root.resolve(strict=True)
     if not str(archive).startswith("\\\\") or not any(p.lower() == "tests" for p in archive.parts):
@@ -64,10 +81,13 @@ def main():
         "store_prefix":prefix, "plans":[], "plan_dir":str(plans),
         "tokens":{"research":sha256(token.read_text("ascii").strip().encode("ascii")).hexdigest()}})
     key_id = "eng-" + sha256(bytes.fromhex(public)).hexdigest()[:16]
-    save(install / "installation.json", {"schema":1, "environment":"engineering", "store_prefix":prefix,
+    settings = {"schema":1, "environment":"engineering", "store_prefix":prefix,
         "archive_root":str(archive), "work_root":str(work), "port":args.port, "key_id":key_id,
         "key_file":str(private_key), "public_key_hex":public, "build_sha256":build,
-        "parent_commit":subprocess.check_output(["git","-C",str(repo),"rev-parse","HEAD"],text=True).strip()})
+        "parent_commit":subprocess.check_output(["git","-C",str(repo),"rev-parse","HEAD"],text=True).strip()}
+    if profile:
+        settings['worker_environment'] = profile
+    save(install / "installation.json", settings)
     print(json.dumps({"release":str(install),"build_sha256":build,"port":args.port}))
 
 

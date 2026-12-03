@@ -241,12 +241,14 @@ def test_signed_finish_verifies_real_signature_full_bundle_and_native_identities
                     assert path.stat().st_size == expected_sizes[digest]
             return {digest: objects[digest] for digest in values}
 
+    loaded = []
     class Source:
         def __init__(self, root):
             self.root = Path(root)
         def load_account(self, aid, identity, *, required):
             local = read_json(self.root / 'accounts' / aid / 'manifest.json')
             assert required and local['identity'] == identity
+            loaded.append(aid)
             return {}, local
 
     monkeypatch.setattr(central, 'CentralStore', lambda **_kwargs: Archive())
@@ -256,9 +258,21 @@ def test_signed_finish_verifies_real_signature_full_bundle_and_native_identities
         for _ in range(2):
             binding.finish_delivery(case['body'], case['mandate'], tmp_path, spec,
                                     correct=True, evidence_refs=[result_ref])
+        assert len(loaded) == len(set(loaded)) == len(case['native'])
+        path = root / 'accounts' / loaded[0] / 'manifest.json'
+        raw = path.read_bytes()
+        path.write_bytes(raw + b' ')
+        with pytest.raises(Exception, match='account changed during registration'):
+            binding.finish_delivery(case['body'], case['mandate'], tmp_path, spec,
+                                    correct=True, evidence_refs=[result_ref])
+        path.write_bytes(raw)
     finally:
         session._operation_workloads.reset(token)
     assert len(opened) == 1
+    binding.finish_delivery(case['body'], case['mandate'], tmp_path, spec,
+                            correct=True, evidence_refs=[result_ref])
+    assert len(opened) == 2
+    assert len(loaded) == 2 * len(case['native'])
 
     valid = read_json(envelope_ref['path'])
     wrong = deepcopy(valid['manifest'])

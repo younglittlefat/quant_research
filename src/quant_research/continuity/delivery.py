@@ -1,6 +1,7 @@
 """Evidence checks for one research round; execution and qualification stay lane-owned."""
 from pathlib import Path
 from collections import Counter
+from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 import math
@@ -124,7 +125,7 @@ def comparison_spec(state, trial_id, account_root, accounts, candidate_role):
             'window': trial['window'], 'initial_cash': mandate['execution']['initial_cash']}
 
 
-# Only one delivery.progress call owns these verified projections. No task cache.
+# One account inspection operation owns these short-lived verified projections.
 _progress_accounts = ContextVar('delivery_progress_accounts', default=None)
 
 
@@ -192,7 +193,11 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
     daily = {}; refs = []; missing = []; errors = []; summaries = {}; period_analysis = {}
     from .account_summary import summarize_account, compare_summaries
     period_digest = None
-    if _progress_accounts.get() is not None:
+    operation = _progress_accounts.get()
+    if operation is not None:
+        if operation.get('single_root') and operation.get('root') != actual_root:
+            operation['memo'].clear()
+            operation['root'] = actual_root
         try: period_digest = canonical_hash(period_plan)
         except (TypeError, ValueError): pass
     starts = {}
@@ -226,7 +231,6 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
             observed_candidate = True
         try:
             store = store or RunStore(actual_root)
-            operation = _progress_accounts.get()
             manifest_sha = file_hash(manifest_path)
             aid = row['account_id']
             if frozen_refs and role in frozen_refs:
@@ -247,11 +251,11 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
                         store.verify_account_files(aid, row['identity'])
                         require(file_hash(manifest_path) == manifest_sha and signature is not None
                                 and _account_signature(manifest_path) == signature,
-                                'account changed while progress verified original bytes', role=role)
+                                'account changed while rechecking original bytes', role=role)
                         cached['signatures'][manifest_path] = signature
                     else:
                         require(signature == previous,
-                                'account changed during progress after full verification', role=role)
+                                'account changed during operation after full verification', role=role)
                     daily[role] = cached['daily'].copy()
                     summaries[role] = deepcopy(cached['summary'])
                     if period_plan is not None:
@@ -306,7 +310,7 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
                                    'implementation':check})
             if operation is not None and key is not None and signature is not None:
                 require(_account_signature(manifest_path) == signature,
-                        'account changed while progress verified original bytes', role=role)
+                        'account changed while rechecking original bytes', role=role)
                 # Failed implementation/audit projections are never promoted or reused.
                 if len(errors) == errors_start and operation['remaining'][aid] > 0:
                     operation['memo'].setdefault(aid, {})[key] = {
@@ -531,21 +535,26 @@ def inspect_comparison(spec, body, state, workspace, *, loaded_period_plan=None)
     return observed, eligible and observed['complete'], evidence
 
 
-def progress(body, state, workspace, *, store=None):
-    # All history and all original gates still run; only exact repeated account
-    # projections may reuse their first full verification in this one operation.
+@contextmanager
+def account_projections(specs, *, single_root=False):
+    """Reuse successful scoped projections without retaining decoded books."""
     try:
-        remaining = Counter(r['account_id']
-                            for s in body.get('comparisons', []) for r in s['accounts'].values())
+        remaining = Counter(r['account_id'] for spec in specs for r in spec['accounts'].values())
     except (KeyError, TypeError, ValueError, OSError):
         remaining = Counter()
-    operation = {'memo':{}, 'remaining':remaining}
+    operation = {'memo': {}, 'remaining': remaining, 'single_root': single_root}
     token = _progress_accounts.set(operation)
     try:
-        return _progress(body, state, workspace, store=store)
+        yield
     finally:
-        operation['memo'].clear(); operation['remaining'].clear()
+        operation['memo'].clear()
+        operation['remaining'].clear()
         _progress_accounts.reset(token)
+
+
+def progress(body, state, workspace, *, store=None):
+    with account_projections(body.get('comparisons', [])):
+        return _progress(body, state, workspace, store=store)
 
 
 def _progress(body, state, workspace, *, store=None):

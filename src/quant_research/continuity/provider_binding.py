@@ -563,8 +563,17 @@ def _signed_service_finish(body, mandate, workspace, spec, *, correct, evidence_
             operation[key] = cached
     manifest = cached
     matrix = {(row['role'], row['cohort'], row['scenario']): row for row in manifest['accounts']}
-    seen = {}
+    from .delivery import _account_signature
+
     source = RunStore(spec['account_root'])
+    # The registration operation owns this memo. Bound it to one physical
+    # cohort and one verified suite. A new registration always reads again.
+    scope = (str(source.root.resolve()), key)
+    seen = {}
+    if operation is not None:
+        saved_scope, saved = operation.get('signed_service_native_readback', (None, {}))
+        seen = saved if saved_scope == scope else seen
+        operation['signed_service_native_readback'] = scope, seen
     for name, target, _cost, _delay, _withdrawal in plan['account_jobs']:
         role = candidate_role if target == 'candidate' else target
         scenario = name.rsplit(':', 1)[-1]
@@ -580,14 +589,25 @@ def _signed_service_finish(body, mandate, workspace, spec, *, correct, evidence_
         require(evidence is not None and bundle['files'].get(member, {}).get('sha256') ==
                 evidence['sha256'] and result['accounts'][name]['manifest_sha256'] ==
                 evidence['sha256'], 'signed service account manifest binding differs')
-        if aid not in seen:
+        path = source.root / member
+        digest = evidence['sha256']
+        signature = _account_signature(path)
+        address = (aid, digest)
+        if address not in seen:
             _, local = source.load_account(aid, expected['identity'], required=True)
-            require(file_hash(source.root / member) == evidence['sha256'] and
-                    local['audit']['status'] == 'passed',
+            require(file_hash(path) == digest and local['audit']['status'] == 'passed' and
+                    local['identity'] == expected['identity'],
                     'signed service original account audit or readback differs')
-            seen[aid] = local
-        require(result['accounts'][name]['audit'] == seen[aid]['audit'],
-                'signed service account audit differs')
+            require(signature is None or _account_signature(path) == signature,
+                    'signed service account changed during readback')
+            audit = local['audit']
+            if signature is not None:
+                seen[address] = signature, audit
+        else:
+            previous, audit = seen[address]
+            require(signature == previous and file_hash(path) == digest,
+                    'signed service account changed during registration')
+        require(result['accounts'][name]['audit'] == audit, 'signed service account audit differs')
     for name, alias in workload['base_equivalences'].items():
         require(result['base_accounts'][name] == result['accounts'][alias['native_role']] and
                 spec['accounts'][name] == spec['accounts'][alias['native_role']],

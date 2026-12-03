@@ -61,6 +61,16 @@ $approved = @(& $python -s -B ./ops/backtest_service/admit.py $release native-va
 
 趋势信号使用 `quant_research_signals.trend_spiral`，来源与原生账户适配使用 `quant_research_signal_runtime.trend_spiral`。已有 `t43-salvage` 工程实例可运行操作员已准入的 `trend_round` 计划；每个 cohort 一个作业，共用对手及控制账户。新定义仍先冻结、准入，再通过普通客户端提交，不能在研究脚本内重放资金。
 
+操作员准入 `trend-round` 时可用 `--reference-run RUN_ID` 指定同一 cohort 已成功签发的前序作业。前序来自另一服务构建时，同时传 `--reference-release OLD_INSTALL`。两个安装沿用同一受保护队列、档案根和签名状态目录。准入将原计划归档并加入新计划，普通提交参数仍为试验 ID 与定义摘要。
+
+服务只复用 T43、TREND58 和七槽被动三类账户。前序签名须已记录这些对照的输入证明，而且实际代码依赖、库环境、目标、行情与权益来源、起账及成交合同须逐情景匹配。未指定前序、签名或账表不可验、任一输入不一致时，受影响账户按本轮合同首算。命中的账表仍通过本轮独立核验，回执保留本轮账户身份、前序运行和原签回执。跨 worker 进程复用要求同一已固定的 Python 哈希种子和数值线程环境。
+
+创建需要跨进程复用对照的工程安装时，为前后版本使用同一组 worker 参数。`--worker-numeric-threads` 同时设置 OMP、OpenBLAS、MKL 和 NumExpr。安装把参数写入 `installation.json`，原有 `start.ps1` 或 `activate.ps1` 启动的 Python worker 会按该配置初始化。现有安装和未指定参数的新安装继续沿用启动环境。
+
+```powershell
+& $python -s -B ./ops/backtest_service/release.py $install --state-root $stateRoot --archive-root $archiveRoot --store-prefix $storePrefix --port $port --worker-hash-seed 0 --worker-numeric-threads 1
+```
+
 `publish_trend_round.py` 负责事前登记、验签接回原生比较、只读分析及经济复盘登记。`$folder` 是本次 NAS 原生比较目录，`$runtime`、`$definition`、`$release` 是该次冻结输入及实际安装；`$runs` 为 cohort 到已提交运行号的映射。
 
 ```powershell
@@ -71,6 +81,8 @@ python ops/backtest_service/publish_trend_round.py review --folder $folder --rev
 # 研究者依据原账与数值报告填写每个 comparison 的六段解释。
 python ops/backtest_service/publish_trend_round.py publish --runtime $runtime --definition $definition --release $release --folder $folder --analysis $analysis --apply
 ```
+
+`collect` 直接重验中央事前登记的计划和工作量。它核对冻结定义、全部来源字节、安装、八套计划与三种情景，再验签和接回账表。首次采集时可以没有本地 `result.json`。中断后用同一运行号和原目录重试。
 
 已登记复盘因比较双方的执行来源被判不同而缺少配对时，先核冻结计划的角色来源，以及原账和签名。在原比较合同能证明来源可比后，将中央当前每个比较 ID 对应的旧复盘引用（`path`、`sha256`）写入 JSON 映射，再给同一条 `publish` 命令增加 `--previous-reviews $previousReviews`。入口保留首次复盘文件，核对原配对、账户证据和六段解释，对补全后的比较重新验签，全部通过才提交中央修订。原引用和修订引用均可回读。[第 75 轮恢复记录](../../reports/research-28e6867cab3943bd90f7933b24915169/README.md#经济复盘登记的来源核对与恢复)
 
@@ -83,6 +95,37 @@ python ops/backtest_service/publish_trend_round.py publish --runtime $runtime --
 ```powershell
 python ops/backtest_service/trend_round_timings.py --round-dir $round --output (Join-Path (Split-Path $round) 'derived/service-timings-v1.json')
 ```
+
+#### 按中央任务 ID 复核已结案轮次
+
+用报告或中央历史中的 `research-…` 任务 ID。以下是第 75 轮的完整查询，输出写到本次工程目录。只查数值时也可省略 `--review-output`，将报告送到标准输出。计时需要原安装目录仍可读，路径变化时传入原版本的 `--installation`。
+
+```powershell
+$python = 'D:/miniconda3/envs/backtesting/python.exe'
+$env:PYTHONPATH = (Resolve-Path ./src).Path
+$taskId = 'research-28e6867cab3943bd90f7933b24915169'
+$review = Join-Path $env:TEMP "$taskId-numeric-review.json"
+$timing = Join-Path $env:TEMP "$taskId-stage-timings.json"
+& $python -s -B ./ops/backtest_service/publish_trend_round.py review --task-id $taskId --review-output $review
+& $python -s -B ./ops/backtest_service/trend_round_timings.py --task-id $taskId --output $timing
+```
+
+| 查询 | JSON 字段 |
+| --- | --- |
+| 七个独立起账年度及对应 TREND58、T43 | `candidates.<候选 ID>.independent_annual` |
+| 同一周期、同一成交情景的候选与基准及控制逐账配对 | `cohorts.<周期>.comparisons.<候选 ID>`，账户及清单摘要见 `original_account_manifests` |
+| 固定趋势区间净贡献及所用注册表 | `cohorts.<周期>.roles.<角色/情景>.signed_trend_attribution` 与该周期的 `trend_attribution_registry_ref` |
+| 服务阶段及冻结、接回、复盘、登记、结案墙钟 | `cohorts`、`totals`、`separate_nonfinancial_wall` |
+
+查两本原始账表时用 `compare-books`。指定报告中服务实际签名的角色。下面核对第 75 轮与第 74 轮在 2022 年独立起账、普通成交下的 TREND58，省略 `--other-task-id` 则在同一轮比较两个角色。输出含双方运行 ID、原清单及固定趋势归因，逐表标记签名字节相同、解码后精确相同、字段值或表结构不同、单侧缺表。
+
+```powershell
+& $python -s -B ./ops/backtest_service/publish_trend_round.py compare-books --task-id $taskId `
+  --other-task-id research-ebee5285aed24c7b80ae26e598a08ee5 --cohort cash_start_2022 `
+  --role trend58 --other-role trend58 --scenario normal
+```
+
+
 
 
 ### A 股现金分红首轮的历史复测
