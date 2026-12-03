@@ -7,7 +7,7 @@ import pytest
 from quant_research_signals import trend_forecast_allocation as forecast
 from quant_research_signals import trend_loss_state_allocation as loss_state
 from quant_research_signals.operators import covariance_sigma
-from quant_research_signals.trend_spiral import SYMBOLS, _inputs, _trend58_parent
+from quant_research_signals.trend_spiral import SYMBOLS, _inputs, trend58_parent
 
 
 def _market(*, positive=2, sessions=82):
@@ -101,7 +101,7 @@ def test_normal_calculate_uses_real_parent_held_set_and_original_risk():
         trace = result.details['audited']['formation_trace']
         view = _inputs(values)
         for day in result.decisions:
-            parent, _, _, _ = _trend58_parent(view, day)
+            parent, _, _, _ = trend58_parent(view, day)
             target = result.targets['audited'].loc[day]
             facts = trace.loc[trace['formation_date'].eq(day)].iloc[0]
             held = parent.index[parent.gt(0)]
@@ -120,7 +120,7 @@ def test_normal_calculate_uses_real_parent_held_set_and_original_risk():
 def test_single_parent_leg_has_unique_same_gross_solution():
     values = _market(positive=1, sessions=2)
     day = values['decision_dates'][0]
-    parent, _, _, _ = _trend58_parent(_inputs(values), day)
+    parent, _, _, _ = trend58_parent(_inputs(values), day)
     assert int(parent.gt(0).sum()) == 1
     for fn in (loss_state.trend_parent_loss_weighted_variance,
                loss_state.trend_parent_gain_weighted_variance):
@@ -133,7 +133,7 @@ def test_single_parent_leg_has_unique_same_gross_solution():
 def test_empty_parent_stays_cash_and_incomplete_held_history_rejects(monkeypatch):
     values = _market(sessions=2)
     zero = pd.Series(0., index=SYMBOLS)
-    monkeypatch.setattr(loss_state, '_trend58_parent',
+    monkeypatch.setattr(loss_state, 'trend58_parent',
                         lambda view, day: (zero, None, None, None))
     for fn in (loss_state.trend_parent_loss_weighted_variance,
                loss_state.trend_parent_gain_weighted_variance):
@@ -142,7 +142,7 @@ def test_empty_parent_stays_cash_and_incomplete_held_history_rejects(monkeypatch
         assert facts['held_count'] == facts['risk_step'] == 0
     parent = zero.copy()
     parent.iloc[0] = .1
-    monkeypatch.setattr(loss_state, '_trend58_parent',
+    monkeypatch.setattr(loss_state, 'trend58_parent',
                         lambda view, day: (parent, None, None, None))
     day = values['decision_dates'][0]
     values['observed'].loc[values['prices'].index[

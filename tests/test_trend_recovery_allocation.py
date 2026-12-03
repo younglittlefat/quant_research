@@ -34,7 +34,7 @@ def fixed_parent(monkeypatch, held='510300.SH', weight=.1):
     parent = pd.Series(0., index=spiral.SYMBOLS)
     parent[held] = weight
     ready = pd.Series(True, index=spiral.SYMBOLS)
-    monkeypatch.setattr(r67, '_trend58_parent', lambda view, day: (parent.copy(), None, ready, None))
+    monkeypatch.setattr(r67, 'trend58_parent', lambda view, day: (parent.copy(), None, ready, None))
     return parent
 
 
@@ -198,7 +198,7 @@ def test_r67_equity_slot_redistributes_only_existing_commodities(monkeypatch):
     parent = pd.Series(0., index=spiral.SYMBOLS)
     parent.loc[list(spiral.SYMBOLS[:3])] = .1
     parent['518880.SH'], parent['159980.SZ'] = .08, .05
-    monkeypatch.setattr(r67, '_trend58_parent', lambda view, day: (parent.copy(), None, None, None))
+    monkeypatch.setattr(r67, 'trend58_parent', lambda view, day: (parent.copy(), None, None, None))
     candidate, _ = target(r67.trend_equity_slot_redeploy, values)
     cash, _ = target(r67.trend_equity_slot_cash, values)
     assert candidate.loc[list(spiral.SYMBOLS[:3])].sum() <= .1875+1e-12
@@ -217,7 +217,7 @@ def test_r67_equity_slot_rechecks_covariance_cap(monkeypatch):
     parent = pd.Series(0., index=spiral.SYMBOLS)
     parent.loc[list(spiral.SYMBOLS[:3])] = .1
     parent['518880.SH'] = .1
-    monkeypatch.setattr(r67, '_trend58_parent', lambda view, day: (parent.copy(), None, None, None))
+    monkeypatch.setattr(r67, 'trend58_parent', lambda view, day: (parent.copy(), None, None, None))
     step = np.arange(len(values['prices']))
     for code in spiral.SYMBOLS:
         values = replace_returns(values, code, .015*np.sin(step/3))

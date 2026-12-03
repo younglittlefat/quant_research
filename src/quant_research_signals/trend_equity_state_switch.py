@@ -5,7 +5,7 @@ import numpy as np
 from quant_research_signals.model import require
 from quant_research_signals.trend_forecast_allocation import trend_held_minimum_variance
 from quant_research_signals.trend_spiral import (
-    CN, _budget_limited, _budget_trace, _calculate,
+    CN, _budget_limited, _budget_trace, calculate_trend_targets,
     portfolio_tail_budget,
 )
 
@@ -48,9 +48,9 @@ def _combined(values, choice, *, role, policy_config_sha256, source_gate_sha256)
                  **choice_facts}
         return target, facts
 
-    return _calculate(values, rule, role=role,
-                      policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role,
+                                   policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _forward(view, day, q, tail, minimum):

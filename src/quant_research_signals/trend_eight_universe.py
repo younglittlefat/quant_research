@@ -7,7 +7,7 @@ same-cohort passive comparator; it never executes an account.
 
 import pandas as pd
 
-from quant_research_signals.trend_spiral import SYMBOLS, _calculate
+from quant_research_signals.trend_spiral import SYMBOLS, calculate_trend_targets
 
 
 EIGHT_SYMBOLS = (*SYMBOLS, '513500.SH')
@@ -16,10 +16,10 @@ EIGHT_SYMBOLS = (*SYMBOLS, '513500.SH')
 def calculate_eight(values, rule, *, role, policy_config_sha256,
                     source_gate_sha256, max_leg_weight=1.0):
     """Run a named eight-asset pure rule on the original 20-session clock."""
-    return _calculate(values, rule, role=role,
-                      policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256,
-                      max_leg_weight=max_leg_weight, symbols=EIGHT_SYMBOLS)
+    return calculate_trend_targets(values, rule, role=role,
+                                   policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256,
+                                   max_leg_weight=max_leg_weight, symbols=EIGHT_SYMBOLS)
 
 
 def passive_eight(values, *, role='passive8', policy_config_sha256='', source_gate_sha256=''):

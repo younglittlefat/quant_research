@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS, calculate_eight
-from quant_research_signals.trend_spiral import SYMBOLS, _calculate
+from quant_research_signals.trend_spiral import SYMBOLS, calculate_trend_targets
 
 US = '513500.SH'
 GROUPS = (('510300.SH', '159920.SZ', '513520.SH', US), ('518880.SH',),
@@ -50,7 +50,7 @@ def _class_policy(values, allocate, *, seven=False, **identity):
                 target.loc[list(members)] = float(weight / len(members))
         return target, {'positive_classes': len(positive), 'gross': float(target.sum())}
 
-    entry = _calculate if seven else calculate_eight
+    entry = calculate_trend_targets if seven else calculate_eight
     return entry(values, rule, max_leg_weight=1., **identity)
 
 

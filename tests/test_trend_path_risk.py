@@ -37,7 +37,7 @@ def case():
 def test_missing_history_parent_budget_and_no_future(fn,monkeypatch):
     vals=case()
     p=pd.Series([.10,.18,.08,0,0,0,0],index=SYMBOLS)
-    monkeypatch.setattr(path,'_trend58_parent',lambda view,day:(p.copy(),None,None,None))
+    monkeypatch.setattr(path,'trend58_parent',lambda view,day:(p.copy(),None,None,None))
     day=vals['decision_dates'][0]
     role='x'
     target=fn(vals,role=role).targets[role].loc[day]

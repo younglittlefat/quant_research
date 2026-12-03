@@ -12,7 +12,7 @@ from quant_research_signals.model import require
 from quant_research_signals.trend_forecast_allocation import (
     _box_minimum_variance, _original_risk_step,
 )
-from quant_research_signals.trend_spiral import _calculate, _empty, _trend58_parent
+from quant_research_signals.trend_spiral import calculate_trend_targets, _empty, trend58_parent
 
 
 def _state_covariances(returns, parent_weights):
@@ -60,7 +60,7 @@ def _select_gain(loss_matrix, gain_matrix):
 
 
 def _loss_state_target(view, day, *, select):
-    parent, _, _, _ = _trend58_parent(view, day)
+    parent, _, _, _ = trend58_parent(view, day)
     held = parent.index[parent.gt(0)]
     gross = float(parent.sum())
     if held.empty:
@@ -97,9 +97,9 @@ def trend_parent_loss_weighted_variance(values, *, role='candidate',
     """Emphasize counterfactual down days of the formation-date parent."""
     def rule(view, day):
         return _loss_state_target(view, day, select=_select_loss)
-    return _calculate(values, rule, role=role,
-                      policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role,
+                                   policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_parent_gain_weighted_variance(values, *, role='control',
@@ -107,6 +107,6 @@ def trend_parent_gain_weighted_variance(values, *, role='control',
     """Mirror control emphasizing counterfactual up days of the same parent."""
     def rule(view, day):
         return _loss_state_target(view, day, select=_select_gain)
-    return _calculate(values, rule, role=role,
-                      policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role,
+                                   policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)

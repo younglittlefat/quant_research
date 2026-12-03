@@ -6,7 +6,7 @@ import pandas as pd
 from quant_research_signals.model import require
 from quant_research_signals.trend_forecast_allocation import trend_held_minimum_variance
 from quant_research_signals.trend_spiral import (
-    SYMBOLS, _budget_limited, _budget_trace, _calculate, _risk_feasible_step,
+    SYMBOLS, _budget_limited, _budget_trace, calculate_trend_targets, _risk_feasible_step,
     t43_reference, trend58_reference,
 )
 
@@ -115,9 +115,9 @@ def _policy(values, selector, *, role, policy_config_sha256, source_gate_sha256)
         return _augment(view, day, parent.loc[day], trend58.loc[day],
                         t43.loc[day], selector)
 
-    return _calculate(values, rule, role=role,
-                      policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role,
+                                   policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_dual_confirmed_reinvestment(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
@@ -148,6 +148,6 @@ def trend_r70_budgeted_reinvestment(values, *, role='control', policy_config_sha
         target = _budget_limited(view, day, original, float(candidate.sum()))
         return target, {**facts, **_budget_trace(candidate, target)}
 
-    return _calculate(values, rule, role=role,
-                      policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role,
+                                   policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)

@@ -29,10 +29,26 @@ def _aroon(values, period: int, maximum: bool) -> np.ndarray:
 
 
 def _supertrend(high, low, close, period: int, multiplier: float) -> np.ndarray:
+    tr = None
+    if (all(type(series) is np.ndarray and series.ndim == 1 and series.dtype == np.float64
+            for series in (high, low, close))
+            and len(high) == len(low) == len(close) > 0
+            and all(np.isfinite(series).all() for series in (high, low, close))):
+        # This is the same ordered row maximum with the first bar's spread.
+        # Leave nonfinite observations and overflow to the original pandas path.
+        with np.errstate(over="ignore", invalid="ignore"):
+            spread = high - low
+            ranges = spread.copy()
+            ranges[1:] = np.maximum.reduce((
+                spread[1:], np.abs(high[1:] - close[:-1]), np.abs(low[1:] - close[:-1]),
+            ))
+        if np.isfinite(ranges).all():
+            tr = pd.Series(ranges)
     high,low,close=pd.Series(high),pd.Series(low),pd.Series(close)
-    spread=high-low
-    tr=pd.concat((spread,abs(high-close.shift(1)),abs(low-close.shift(1))),axis=1).max(axis=1)
-    tr.iloc[0]=spread.iloc[0]
+    if tr is None:
+        spread=high-low
+        tr=pd.concat((spread,abs(high-close.shift(1)),abs(low-close.shift(1))),axis=1).max(axis=1)
+        tr.iloc[0]=spread.iloc[0]
     atr=tr.ewm(span=period,adjust=False).mean()
     atr.iloc[:period-1]=np.nan
     middle=(high+low)/2.0

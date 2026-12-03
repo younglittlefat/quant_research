@@ -6,7 +6,7 @@ import pandas as pd
 from quant_research_signals.trend import live_risk_cap
 from quant_research_signals.trend_horizon_allocation import AGRICULTURE, EQUITY, GOLD, INDUSTRIAL
 from quant_research_signals.trend_recovery_allocation import _add_unheld
-from quant_research_signals.trend_spiral import SYMBOLS, _calculate, _empty, _trend58_parent
+from quant_research_signals.trend_spiral import SYMBOLS, calculate_trend_targets, _empty, trend58_parent
 
 
 GROUPS = (EQUITY, GOLD, INDUSTRIAL, AGRICULTURE)
@@ -31,7 +31,7 @@ def _exit_extension(values, select, *, role, policy_config_sha256, source_gate_s
 
     def rule(view, day):
         nonlocal previous, previous_price
-        parent, _, _, _ = _trend58_parent(view, day)
+        parent, _, _, _ = trend58_parent(view, day)
         close = view['prices'].loc[day]
         sigma = view['sigma'].loc[day]
         held = parent.gt(0)
@@ -62,8 +62,8 @@ def _exit_extension(values, select, *, role, policy_config_sha256, source_gate_s
         previous = parent.copy()
         return target, facts
 
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_profitable_exit_extension(values, *, role='candidate', policy_config_sha256='',
@@ -133,7 +133,7 @@ def _new_entry_policy(values, allocate, *, role, policy_config_sha256, source_ga
 
     def rule(view, day):
         nonlocal previous
-        parent, _, _, _ = _trend58_parent(view, day)
+        parent, _, _, _ = trend58_parent(view, day)
         active = parent.gt(0)
         entering = active & ~previous
         mature, supporting = _outside_group_support(view, day)
@@ -148,8 +148,8 @@ def _new_entry_policy(values, allocate, *, role, policy_config_sha256, source_ga
                         'other_supporting_groups': supporting.to_dict(),
                         'parent_gross': float(parent.sum()), 'target_gross': float(target.sum())}
 
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_confirm_new_entries(values, *, role='candidate', policy_config_sha256='',

@@ -36,7 +36,7 @@ def first(function, values):
 def set_parent(monkeypatch, weights):
     parent = pd.Series(0., index=spiral.SYMBOLS)
     parent.update(pd.Series(weights))
-    monkeypatch.setattr(phase, '_trend58_parent', lambda view, day:
+    monkeypatch.setattr(phase, 'trend58_parent', lambda view, day:
                         (parent.copy(), parent.gt(0), pd.Series(True, index=parent.index), None))
     return parent
 

@@ -2,7 +2,7 @@
 import numpy as np
 
 from quant_research_signals.trend_price_direction import _channel_states
-from quant_research_signals.trend_spiral import _calculate, _valid
+from quant_research_signals.trend_spiral import calculate_trend_targets, _valid
 
 
 def _best(scores, selected):
@@ -43,7 +43,7 @@ def _breakout_policy(values, allocate, **contract):
         target = allocate(score, active, ready)
         return target, {'channel_exit_window': 20, 'ranking_sessions': 20,
                         'ready_count': int(ready.sum()), 'active_count': int(active.sum())}
-    return _calculate(values, rule, max_leg_weight=1., **contract)
+    return calculate_trend_targets(values, rule, max_leg_weight=1., **contract)
 
 
 def trend_breakout_leader(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):

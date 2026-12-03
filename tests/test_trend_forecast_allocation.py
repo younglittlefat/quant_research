@@ -119,7 +119,7 @@ def test_completed_tilt_neutral_reverse_same_gross_and_opposite_order(monkeypatc
     values['prices'][codes[1]] = values['prices'][codes[0]]
     parent = pd.Series(0., index=spiral.SYMBOLS)
     parent.loc[list(codes)] = .1
-    monkeypatch.setattr(forecast, '_trend58_parent',
+    monkeypatch.setattr(forecast, 'trend58_parent',
                         lambda view, day: (parent.copy(), parent.gt(0),
                                            parent.gt(0), None))
     monkeypatch.setattr(forecast, '_completed_labels',

@@ -9,7 +9,7 @@ from quant_research_signals.trend_entry_exit import (
 )
 from quant_research_signals.trend_forecast_allocation import _original_risk_step
 from quant_research_signals.trend_spiral import (
-    SYMBOLS, _calculate, trend58_reference,
+    SYMBOLS, calculate_trend_targets, trend58_reference,
 )
 
 
@@ -68,9 +68,9 @@ def _policy(values, exit_rule, *, role, policy_config_sha256, source_gate_sha256
         return _finance(view, day, parent.loc[day], previous,
                         trace.loc[day, 'chosen_exits'])
 
-    return _calculate(values, rule, role=role,
-                      policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role,
+                                   policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_financed_profitable_exit(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):

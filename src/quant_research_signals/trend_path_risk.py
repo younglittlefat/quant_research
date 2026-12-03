@@ -3,7 +3,7 @@
 import numpy as np
 
 from quant_research_signals.model import require
-from quant_research_signals.trend_spiral import _calculate, _trend58_parent
+from quant_research_signals.trend_spiral import calculate_trend_targets, trend58_parent
 from quant_research_signals.trend_support_allocation import _qp_target, _sample
 
 
@@ -34,7 +34,7 @@ def _path_matrix(prices, sample, distance, moment):
 
 def _path_allocation(values, distance, moment, *, role, policy_config_sha256, source_gate_sha256):
     def rule(view, day):
-        parent, _, _, _ = _trend58_parent(view, day)
+        parent, _, _, _ = trend58_parent(view, day)
         held = parent.index[parent.gt(0.)]
         history = view['prices'].loc[:day, held].tail(146).to_numpy(dtype=float)
         ready = (len(held) > 0 and len(history) == 146
@@ -48,8 +48,8 @@ def _path_allocation(values, distance, moment, *, role, policy_config_sha256, so
         target, step, _ = _qp_target(view, day, parent, held, matrix)
         return target, dict(details, risk_step=step, target_gross=float(target.sum()))
 
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_underwater_overlap(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):

@@ -5,7 +5,7 @@ from scipy.optimize import minimize
 
 from quant_research_signals.model import require
 from quant_research_signals.trend_forecast_allocation import _original_risk_step
-from quant_research_signals.trend_spiral import _calculate, _empty, _trend58_parent
+from quant_research_signals.trend_spiral import calculate_trend_targets, _empty, trend58_parent
 from quant_research_signals.trend_support_allocation import LEG_CAP, _sample
 
 
@@ -80,7 +80,7 @@ def _diversified_weights(matrix, volatility, parent, cap):
 
 def _allocation(values, risk_matrix, *, role, policy_config_sha256, source_gate_sha256):
     def rule(view, day):
-        parent, _, _, _ = _trend58_parent(view, day)
+        parent, _, _, _ = trend58_parent(view, day)
         held = parent.index[parent.gt(0.)]
         gross = float(parent.sum())
         if not len(held):
@@ -98,8 +98,8 @@ def _allocation(values, risk_matrix, *, role, policy_config_sha256, source_gate_
                         'optimized_diversification_ratio': ratio,
                         'target_gross': float(target.sum())}
 
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_held_diversification_ratio(values, *, role='candidate',

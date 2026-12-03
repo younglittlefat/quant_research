@@ -55,7 +55,14 @@ def _valid(view, day):
     return view['prices'].loc[day].gt(0) & view['sigma'].loc[day].gt(0)
 
 
-def _allocate(view, day, selected, score=None):
+def allocate_trend_weights(view, day, selected, score=None):
+    """Allocate among selected symbols in the prepared view at a formation date.
+
+    Pass a symbol-indexed boolean Series. Omit score for inverse annualized
+    63-session volatility. Custom scores must be finite and positive on
+    selected symbols. The allocation clips normalized weights at 0.25,
+    scales them by 0.75 and applies the 4.5% annualized portfolio volatility cap.
+    """
     eligible = selected.index[selected]
     if score is None:
         score = 1 / view['sigma'].loc[day, eligible]
@@ -64,8 +71,16 @@ def _allocate(view, day, selected, score=None):
     return weighted_target(view, day, selected, score.loc[eligible])
 
 
-def _calculate(values, rule, *, role, policy_config_sha256, source_gate_sha256,
-               required_instruments=(), max_leg_weight=.1875, symbols=SYMBOLS):
+def calculate_trend_targets(values, rule, *, role, policy_config_sha256, source_gate_sha256,
+                            required_instruments=(), max_leg_weight=.1875, symbols=SYMBOLS):
+    """Form a role's targets and receipt on the cohort's 20-session clock.
+
+    Pass date-indexed prices, amount and observed panels in declared symbol
+    order, plus sessions and decision_dates. The pure callback
+    rule(view, day) returns a full symbol-indexed target Series and its facts.
+    The calculation carries targets between formation dates and retains the
+    actual decision index, trace and implementation declaration.
+    """
     require(0 < max_leg_weight <= 1., 'invalid declared leg limit for cash account')
     view = _inputs(values, symbols=symbols)
     sessions, decisions = view['sessions'], view['decision_dates']
@@ -113,22 +128,22 @@ def turnover_surprise(values, *, role='candidate', policy_config_sha256='', sour
     """Positive 63-session return weighted by own historical amount surprise."""
     def rule(view, day):
         chosen, valid, signal = _amount_magnitude(view, day, relative=True)
-        return _allocate(view, day, chosen), {'valid_count': int(valid.sum()),
+        return allocate_trend_weights(view, day, chosen), {'valid_count': int(valid.sum()),
                                               'selected_count': int(chosen.sum()),
                                               'signal': signal.to_dict()}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend58_reference(values, *, role='reference', policy_config_sha256='', source_gate_sha256=''):
     """Original 63-session amount-weighted magnitude and inverse-vol allocation."""
     def rule(view, day):
         chosen, valid, signal = _amount_magnitude(view, day, relative=False)
-        return _allocate(view, day, chosen), {'valid_count': int(valid.sum()),
+        return allocate_trend_weights(view, day, chosen), {'valid_count': int(valid.sum()),
                                               'selected_count': int(chosen.sum()),
                                               'signal': signal.to_dict()}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend58_unweighted(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
@@ -136,9 +151,9 @@ def trend58_unweighted(values, *, role='control', policy_config_sha256='', sourc
     def rule(view, day):
         signal = view['returns'].rolling(63, min_periods=63).mean().loc[day]
         chosen = _valid(view, day) & signal.gt(0)
-        return _allocate(view, day, chosen), {'selected_count': int(chosen.sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+        return allocate_trend_weights(view, day, chosen), {'selected_count': int(chosen.sum())}
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend58_reverse(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
@@ -146,9 +161,9 @@ def trend58_reverse(values, *, role='control', policy_config_sha256='', source_g
     def rule(view, day):
         _, valid, signal = _amount_magnitude(view, day, relative=False)
         chosen = valid & signal.lt(0)
-        return _allocate(view, day, chosen), {'selected_count': int(chosen.sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+        return allocate_trend_weights(view, day, chosen), {'selected_count': int(chosen.sum())}
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend58_no_trend(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
@@ -156,13 +171,13 @@ def trend58_no_trend(values, *, role='control', policy_config_sha256='', source_
     from quant_research_signals.trend import live_risk_cap
     def rule(view, day):
         chosen, valid, _ = _amount_magnitude(view, day, relative=False)
-        parent = _allocate(view, day, chosen)
-        neutral = _allocate(view, day, valid)
+        parent = allocate_trend_weights(view, day, chosen)
+        neutral = allocate_trend_weights(view, day, valid)
         target = (live_risk_cap((neutral * parent.sum() / neutral.sum()).clip(upper=.1875), view, day)
                   if neutral.sum() > 0 else neutral)
         return target, {'parent_gross': float(parent.sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _low_selection(view, day, *, downside):
@@ -192,18 +207,18 @@ def downside_coloss_severity(values, *, role='candidate', policy_config_sha256='
     """Select below-median severity of joint daily losses, without a trend gate."""
     def rule(view, day):
         chosen, _, facts = _low_selection(view, day, downside=True)
-        return _allocate(view, day, chosen), facts
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+        return allocate_trend_weights(view, day, chosen), facts
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def low_correlation_reference(values, *, role='reference', policy_config_sha256='', source_gate_sha256=''):
     """Original below-median absolute 63-session correlation selector."""
     def rule(view, day):
         chosen, _, facts = _low_selection(view, day, downside=False)
-        return _allocate(view, day, chosen), facts
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+        return allocate_trend_weights(view, day, chosen), facts
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def low_correlation_no_selection(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
@@ -211,9 +226,9 @@ def low_correlation_no_selection(values, *, role='control', policy_config_sha256
         _, valid, facts = _low_selection(view, day, downside=True)
         if not facts['history_ready']:
             valid[:] = False
-        return _allocate(view, day, valid), facts
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+        return allocate_trend_weights(view, day, valid), facts
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _gold_response(view, day):
@@ -246,24 +261,24 @@ def equity_gold_response(values, *, role='candidate', policy_config_sha256='', s
     def rule(view, day):
         on, _, facts = _gold_response(view, day)
         return _gold_target(on), facts
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def equity_gold_fixed(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         _, _, facts = _gold_response(view, day)
         return _gold_target(facts['history_ready']), facts
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256, required_instruments=(GOLD,))
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256, required_instruments=(GOLD,))
 
 
 def equity_gold_reverse(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         _, on, facts = _gold_response(view, day)
         return _gold_target(on), facts
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _sell_pressure(view, day):
@@ -306,8 +321,8 @@ def synchronous_sell_pressure(values, *, role='candidate', policy_config_sha256=
         target = (_gold_target(view['prices'].loc[day, GOLD] > 0) if stressed
                   else _equal_target(view, day, .75))
         return target, {**facts, 'stress_state': stressed}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def sell_pressure_equal(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
@@ -315,8 +330,8 @@ def sell_pressure_equal(values, *, role='control', policy_config_sha256='', sour
         stressed, facts = _sell_pressure(view, day)
         return (_equal_target(view, day, .75) if facts['history_ready'] else _empty(view)), {
             **facts, 'stress_state': stressed}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def sell_pressure_equal_gross(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
@@ -330,8 +345,8 @@ def sell_pressure_equal_gross(values, *, role='control', policy_config_sha256=''
         else:
             target = _equal_target(view, day, .75)
         return target, {**facts, 'stress_state': stressed}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _t43_selection(view, day):
@@ -341,18 +356,18 @@ def _t43_selection(view, day):
 def t43_reference(values, *, role='reference', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         chosen = _t43_selection(view, day)
-        return _allocate(view, day, chosen), {'selected_count': int(chosen.sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+        return allocate_trend_weights(view, day, chosen), {'selected_count': int(chosen.sum())}
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def t43_no_trend(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     """Original T43 mechanism-removal control: valid 63-session risk legs."""
     def rule(view, day):
         valid = _valid(view, day) & view['momentum252'].loc[day].notna()
-        return _allocate(view, day, valid), {'selected_count': int(valid.sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+        return allocate_trend_weights(view, day, valid), {'selected_count': int(valid.sum())}
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _tail_weights(view, day):
@@ -367,15 +382,15 @@ def _tail_weights(view, day):
     if not len(eligible):
         return _empty(view), chosen, tail.to_dict()
     score = 1 / view['sigma'].loc[day, eligible] / tail
-    return _allocate(view, day, chosen, score), chosen, tail.to_dict()
+    return allocate_trend_weights(view, day, chosen, score), chosen, tail.to_dict()
 
 
 def tail_es_redistribution(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         target, chosen, tail = _tail_weights(view, day)
         return target, {'selected_count': int(chosen.sum()), 'tail_loss': tail}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def tail_es_equal_gross(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
@@ -386,8 +401,8 @@ def tail_es_equal_gross(values, *, role='control', policy_config_sha256='', sour
             target.loc[chosen] = candidate.sum() / chosen.sum()
         return target, {'selected_count': int(chosen.sum()), 'candidate_gross': float(candidate.sum()),
                         'tail_loss': tail}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _source_panels(view, *names):
@@ -448,30 +463,30 @@ def first_trade_direction(values, *, role='candidate', policy_config_sha256='', 
     """High first-trade jump share with a positive 63-session jump direction."""
     def rule(view, day):
         chosen, _, facts = _first_trade_q(view, day)
-        return _allocate(view, day, chosen), {**facts, 'selected_count': int(chosen.sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+        return allocate_trend_weights(view, day, chosen), {**facts, 'selected_count': int(chosen.sum())}
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def first_trade_high_q(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     """Remove only the jump direction gate from the same observed-open Q."""
     def rule(view, day):
         _, high, facts = _first_trade_q(view, day)
-        return _allocate(view, day, high), {**facts, 'selected_count': int(high.sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+        return allocate_trend_weights(view, day, high), {**facts, 'selected_count': int(high.sum())}
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def first_trade_high_q_budgeted(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     """Equal-weight high-Q legs under the direction candidate's gross budget."""
     def rule(view, day):
         chosen, high, facts = _first_trade_q(view, day)
-        candidate = _allocate(view, day, chosen)
+        candidate = allocate_trend_weights(view, day, chosen)
         target = _budget_limited(view, day, high.astype(float), float(candidate.sum()))
         return target, {**facts, **_budget_trace(candidate, target),
                         'selected_count': int(high.sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _close_acceptance(view, day):
@@ -513,10 +528,10 @@ def surprise_close_acceptance(values, *, role='candidate', policy_config_sha256=
     def rule(view, day):
         eligible, weighted, _, facts = _close_acceptance(view, day)
         chosen = eligible & weighted.gt(0)
-        return _allocate(view, day, chosen), {**facts, 'selected_count': int(chosen.sum()),
+        return allocate_trend_weights(view, day, chosen), {**facts, 'selected_count': int(chosen.sum()),
                                               'weighted_acceptance': weighted.to_dict()}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def close_acceptance_simple(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
@@ -524,10 +539,10 @@ def close_acceptance_simple(values, *, role='control', policy_config_sha256='', 
     def rule(view, day):
         eligible, _, simple, facts = _close_acceptance(view, day)
         chosen = eligible & simple.gt(0)
-        return _allocate(view, day, chosen), {**facts, 'selected_count': int(chosen.sum()),
+        return allocate_trend_weights(view, day, chosen), {**facts, 'selected_count': int(chosen.sum()),
                                               'simple_acceptance': simple.to_dict()}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _soft_coloss(view, day):
@@ -535,18 +550,18 @@ def _soft_coloss(view, day):
     eligible = chosen.index[chosen]
     facts = {'eligible_count': len(eligible), 'history_ready': bool(len(eligible))}
     if len(eligible) < 2:
-        return _allocate(view, day, chosen), chosen, {**facts, 'fallback': 'fewer_than_two'}
+        return allocate_trend_weights(view, day, chosen), chosen, {**facts, 'fallback': 'fewer_than_two'}
     history = view['returns'].loc[:day, eligible].tail(63)
     loss = (-history).clip(lower=0)
     matrix = loss.T.dot(loss) / 63
     severity = (matrix.sum(axis=1) - pd.Series(np.diag(matrix), index=eligible)) / (len(eligible) - 1)
     positive = severity[severity.gt(0)]
     if positive.empty:
-        return _allocate(view, day, chosen), chosen, {**facts, 'fallback': 'zero_severity',
+        return allocate_trend_weights(view, day, chosen), chosen, {**facts, 'fallback': 'zero_severity',
                                                        'severity': severity.to_dict()}
     median = float(positive.median())
     score = (1 / view['sigma'].loc[day, eligible]) / (1 + severity / median)
-    return _allocate(view, day, chosen, score), chosen, {**facts, 'severity': severity.to_dict(),
+    return allocate_trend_weights(view, day, chosen, score), chosen, {**facts, 'severity': severity.to_dict(),
                                                         'positive_median': median}
 
 
@@ -555,25 +570,25 @@ def coloss_soft_budget(values, *, role='candidate', policy_config_sha256='', sou
     def rule(view, day):
         target, _, facts = _soft_coloss(view, day)
         return target, facts
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def coloss_t43_budgeted(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     """Original T43 composition under the soft-budget candidate's gross budget."""
     def rule(view, day):
         candidate, chosen, facts = _soft_coloss(view, day)
-        parent = _allocate(view, day, chosen)
+        parent = allocate_trend_weights(view, day, chosen)
         target = _budget_limited(view, day, parent, float(candidate.sum()))
         return target, {**facts, **_budget_trace(candidate, target)}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _portfolio_tail(view, day):
     from quant_research_signals.trend import live_risk_cap
     chosen = _t43_selection(view, day)
-    parent = _allocate(view, day, chosen)
+    parent = allocate_trend_weights(view, day, chosen)
     eligible = parent.index[parent.gt(0)]
     if len(eligible) < 2:
         return parent, parent, {'eligible_count': len(eligible), 'tail_dates': []}
@@ -597,8 +612,8 @@ def portfolio_tail_budget(values, *, role='candidate', policy_config_sha256='', 
     def rule(view, day):
         target, _, facts = _portfolio_tail(view, day)
         return target, facts
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def portfolio_tail_t43_budgeted(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
@@ -607,8 +622,8 @@ def portfolio_tail_t43_budgeted(values, *, role='control', policy_config_sha256=
         candidate, parent, facts = _portfolio_tail(view, day)
         target = _budget_limited(view, day, parent, float(candidate.sum()))
         return target, {**facts, **_budget_trace(candidate, target)}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _leadership(view, day):
@@ -631,9 +646,9 @@ def daily_leadership(values, *, role='candidate', policy_config_sha256='', sourc
     def rule(view, day):
         ready, frequency, momentum, facts = _leadership(view, day)
         chosen = ready & frequency.gt(.5) & momentum.gt(0)
-        return _allocate(view, day, chosen), {**facts, 'selected_count': int(chosen.sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+        return allocate_trend_weights(view, day, chosen), {**facts, 'selected_count': int(chosen.sum())}
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def cumulative_strength_same_ready(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
@@ -641,9 +656,9 @@ def cumulative_strength_same_ready(values, *, role='control', policy_config_sha2
     def rule(view, day):
         ready, _, momentum, facts = _leadership(view, day)
         chosen = ready & momentum.gt(momentum.median()) if ready.all() else ready
-        return _allocate(view, day, chosen), {**facts, 'selected_count': int(chosen.sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+        return allocate_trend_weights(view, day, chosen), {**facts, 'selected_count': int(chosen.sum())}
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def positive_momentum_budgeted(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
@@ -651,20 +666,20 @@ def positive_momentum_budgeted(values, *, role='control', policy_config_sha256='
     def rule(view, day):
         ready, frequency, momentum, facts = _leadership(view, day)
         chosen = ready & frequency.gt(.5) & momentum.gt(0)
-        candidate = _allocate(view, day, chosen)
+        candidate = allocate_trend_weights(view, day, chosen)
         positive = ready & momentum.gt(0)
         target = _budget_limited(view, day, positive.astype(float), float(candidate.sum()))
         return target, {**facts, **_budget_trace(candidate, target),
                         'selected_count': int(positive.sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def cash_reference(values, *, role='cash', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         return _empty(view), {}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def passive_seven(values, *, role='passive', policy_config_sha256='', source_gate_sha256=''):
@@ -672,17 +687,40 @@ def passive_seven(values, *, role='passive', policy_config_sha256='', source_gat
     def rule(view, day):
         target = _equal_target(view, day, 1.0)
         return target, {'available_count': int((target > 0).sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 # Round 65 proposals are pure formation policies. Their declarations and roles are
 # admitted by the caller; none of these functions reads accounts or research results.
 
 
-def _trend58_parent(view, day):
+def trend58_parent(view, day):
+    """Return TREND58 weights, selected mask, valid mask and weighted returns.
+
+    The magnitude is the 63-session amount-weighted return at day.
+    """
     chosen, valid, magnitude = _amount_magnitude(view, day, relative=False)
-    return _allocate(view, day, chosen), chosen, valid, magnitude
+    return allocate_trend_weights(view, day, chosen), chosen, valid, magnitude
+
+
+# Keep historical import names as functions so frozen source verification
+# can bind each loaded function to its own declared name.
+def _allocate(view, day, selected, score=None):
+    return allocate_trend_weights(view, day, selected, score)
+
+
+def _calculate(values, rule, *, role, policy_config_sha256, source_gate_sha256,
+               required_instruments=(), max_leg_weight=.1875, symbols=SYMBOLS):
+    return calculate_trend_targets(
+        values, rule, role=role, policy_config_sha256=policy_config_sha256,
+        source_gate_sha256=source_gate_sha256, required_instruments=required_instruments,
+        max_leg_weight=max_leg_weight, symbols=symbols,
+    )
+
+
+def _trend58_parent(view, day):
+    return trend58_parent(view, day)
 
 
 def _risk_feasible_step(view, day, parent, direction, upper):
@@ -722,7 +760,7 @@ def _risk_feasible_step(view, day, parent, direction, upper):
 
 
 def _close_overlay(view, day, *, surprise_weighted):
-    parent, _, valid, magnitude = _trend58_parent(view, day)
+    parent, _, valid, magnitude = trend58_parent(view, day)
     eligible, weighted, simple, facts = _close_acceptance(view, day)
     acceptance = weighted if surprise_weighted else simple
     momentum = view['prices'].loc[day] / view['prices'].shift(63).loc[day] - 1
@@ -747,16 +785,16 @@ def trend58_close_overlay(values, *, role='candidate', policy_config_sha256='', 
     """Add positive close-acceptance legs using only T58's unused risk room."""
     def rule(view, day):
         return _close_overlay(view, day, surprise_weighted=True)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend58_close_overlay_simple(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     """Same additive sleeve with simple, rather than amount-surprise, acceptance."""
     def rule(view, day):
         return _close_overlay(view, day, surprise_weighted=False)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _capped_waterfill(score, gross):
@@ -789,7 +827,7 @@ def _capped_waterfill(score, gross):
 
 
 def _strength_tilt(view, day, *, factor):
-    parent, chosen, _, magnitude = _trend58_parent(view, day)
+    parent, chosen, _, magnitude = trend58_parent(view, day)
     eligible = chosen.index[chosen]
     if not len(eligible):
         return parent, {'selected_count': 0, 'parent_gross': 0.0, 'interpolation': 0.0}
@@ -810,39 +848,39 @@ def _strength_tilt(view, day, *, factor):
 def trend58_strength_tilt(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         return _strength_tilt(view, day, factor=lambda rank: 1 + rank)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend58_strength_neutral(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         return _strength_tilt(view, day, factor=lambda rank: pd.Series(1., index=rank.index))
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend58_strength_reverse(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         return _strength_tilt(view, day, factor=lambda rank: 2 - rank)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _age_allocation(values, *, reverse, role, policy_config_sha256, source_gate_sha256):
     age = pd.Series(0, index=SYMBOLS, dtype=int)
     def rule(view, day):
         nonlocal age
-        _, chosen, _, _ = _trend58_parent(view, day)
+        _, chosen, _, _ = trend58_parent(view, day)
         age = age.where(chosen, 0) + chosen.astype(int)
         eligible = chosen.index[chosen]
         if reverse:
             score = (1 / (1 + age.loc[eligible])) / view['sigma'].loc[day, eligible]
         else:
             score = (age.loc[eligible] / (1 + age.loc[eligible])) / view['sigma'].loc[day, eligible]
-        target = _allocate(view, day, chosen, score)
+        target = allocate_trend_weights(view, day, chosen, score)
         return target, {'selected_count': len(eligible), 'age': age.to_dict()}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend58_age_persistence(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
@@ -859,7 +897,7 @@ def trend58_age_reverse(values, *, role='control', policy_config_sha256='', sour
 
 def _class_target(view, day):
     from quant_research_signals.trend import live_risk_cap
-    _, chosen, _, _ = _trend58_parent(view, day)
+    _, chosen, _, _ = trend58_parent(view, day)
     target = _empty(view)
     for group in (SYMBOLS[:3], SYMBOLS[3:]):
         eligible = [code for code in group if chosen[code]]
@@ -875,25 +913,25 @@ def trend58_class_budget(values, *, role='candidate', policy_config_sha256='', s
         return target, {'selected_count': int(chosen.sum()),
                         'equity_gross': float(target.loc[list(SYMBOLS[:3])].sum()),
                         'commodity_gross': float(target.loc[list(SYMBOLS[3:])].sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend58_class_budgeted_parent(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         candidate, chosen = _class_target(view, day)
-        parent = _allocate(view, day, chosen)
+        parent = allocate_trend_weights(view, day, chosen)
         target = _budget_limited(view, day, parent, float(candidate.sum()))
         return target, {**_budget_trace(candidate, target),
                         'selected_count': int(chosen.sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _trend58_coloss_blend(view, day):
-    parent, _, _, _ = _trend58_parent(view, day)
+    parent, _, _, _ = trend58_parent(view, day)
     coloss_chosen, _, facts = _low_selection(view, day, downside=True)
-    coloss = _allocate(view, day, coloss_chosen)
+    coloss = allocate_trend_weights(view, day, coloss_chosen)
     return .5 * parent + .5 * coloss, parent, facts
 
 
@@ -902,8 +940,8 @@ def trend58_coloss_blend(values, *, role='candidate', policy_config_sha256='', s
         target, parent, facts = _trend58_coloss_blend(view, day)
         return target, {**facts, 'parent_gross': float(parent.sum()),
                         'blended_gross': float(target.sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend58_coloss_budgeted_parent(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
@@ -911,5 +949,5 @@ def trend58_coloss_budgeted_parent(values, *, role='control', policy_config_sha2
         candidate, parent, facts = _trend58_coloss_blend(view, day)
         target = _budget_limited(view, day, parent, float(candidate.sum()))
         return target, {**facts, **_budget_trace(candidate, target)}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)

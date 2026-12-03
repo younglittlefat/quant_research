@@ -12,7 +12,7 @@ import pandas as pd
 from quant_research_signals.trend_horizon_allocation import (
     AGRICULTURE, EQUITY, GOLD, INDUSTRIAL,
 )
-from quant_research_signals.trend_spiral import SYMBOLS, _calculate
+from quant_research_signals.trend_spiral import SYMBOLS, calculate_trend_targets
 
 
 GROUPS = (
@@ -115,8 +115,8 @@ def _all_positive_groups(groups, winner):
 def _category_policy(values, allocation, *, role, policy_config_sha256, source_gate_sha256):
     def rule(view, day):
         return _category_target(view, day, allocation)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256, max_leg_weight=1.0)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256, max_leg_weight=1.0)
 
 
 def trend_winning_economic_class(values, *, role='candidate',
@@ -181,8 +181,8 @@ def _incumbent_policy(values, keep, *, role, policy_config_sha256, source_gate_s
                         'selected_symbol': incumbent,
                         'target_gross': float(target.sum())}
 
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256, max_leg_weight=1.0)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256, max_leg_weight=1.0)
 
 
 def trend_incumbent_winner(values, *, role='candidate',
@@ -220,8 +220,8 @@ def trend_equal_positive_winners(values, *, role='control',
                         'positive_count': len(positive),
                         'selected_symbols': list(positive),
                         'target_gross': float(target.sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256, max_leg_weight=1.0)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256, max_leg_weight=1.0)
 
 
 OFFENSIVE_ROTATION_RULES = (

@@ -12,8 +12,8 @@ import pandas as pd
 from quant_research_signals.model import require
 from quant_research_signals.trend import live_risk_cap
 from quant_research_signals.trend_spiral import (
-    SYMBOLS, _allocate, _amount_magnitude, _calculate, _capped_waterfill,
-    _empty, _risk_feasible_step, _trend58_parent, _valid,
+    SYMBOLS, allocate_trend_weights, _amount_magnitude, calculate_trend_targets, _capped_waterfill,
+    _empty, _risk_feasible_step, trend58_parent, _valid,
 )
 
 
@@ -77,7 +77,7 @@ def _completed_policy(values, orientation, *, role, policy_config_sha256, source
     signal_cache = {}
 
     def rule(view, day):
-        parent, _, _, _ = _trend58_parent(view, day)
+        parent, _, _, _ = trend58_parent(view, day)
         held = parent.index[parent.gt(0)]
         gross = float(parent.sum())
         if held.empty:
@@ -99,8 +99,8 @@ def _completed_policy(values, orientation, *, role, policy_config_sha256, source
             fact['ready'] for fact in facts.values()), 'edges': edges,
             'historical_labels': facts, 'risk_step': step,
             'target_gross': float(target.sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_completed_signal_tilt(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
@@ -187,7 +187,7 @@ def _box_minimum_variance(matrix, gross, cap=.1875):
 
 def _held_variance_policy(values, diagonal, *, role, policy_config_sha256, source_gate_sha256):
     def rule(view, day):
-        parent, _, _, _ = _trend58_parent(view, day)
+        parent, _, _, _ = trend58_parent(view, day)
         held = parent.index[parent.gt(0)]
         gross = float(parent.sum())
         if held.empty:
@@ -208,8 +208,8 @@ def _held_variance_policy(values, diagonal, *, role, policy_config_sha256, sourc
                         'qp_zero_legs': int((optimum <= 1e-10).sum()),
                         'qp_full_cap_legs': int((optimum >= .1875 - 1e-10).sum()),
                         'risk_step': step, 'target_gross': float(target.sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_held_minimum_variance(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
@@ -253,11 +253,11 @@ def _regression_policy(values, endpoint, *, role, policy_config_sha256, source_g
     def rule(view, day):
         slope, ends, ready = _price_path_signs(view, day)
         selected = ends if endpoint else slope
-        return _allocate(view, day, selected), {
+        return allocate_trend_weights(view, day, selected), {
             'ready_count': int(ready.sum()), 'selected_count': int(selected.sum()),
             'slope_endpoint_disagreements': int((slope != ends).sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_regression_slope(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
@@ -346,13 +346,13 @@ def _directional_policy(values, fixed_anchor, *, role, policy_config_sha256, sou
         sigma = view['sigma'].loc[day]
         selected = (states.loc[day].eq(1) & _valid(view, day)
                     & np.isfinite(sigma))
-        return _allocate(view, day, selected), {
+        return allocate_trend_weights(view, day, selected), {
             'up_state_count': int(states.loc[day].eq(1).sum()),
             'selected_count': int(selected.sum()),
             'confirmed_switches_through_day': int(switches.loc[day].sum())}
 
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_directional_change(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
@@ -417,12 +417,12 @@ def _variance_policy(values, choose, *, role, policy_config_sha256, source_gate_
         selected = pd.Series(
             {symbol: (bool(choose(ratios[symbol], fast[symbol], slow[symbol]))
                       if ready[symbol] else False) for symbol in SYMBOLS})
-        return _allocate(view, day, selected), {
+        return allocate_trend_weights(view, day, selected), {
             'ready_count': int(ready.sum()), 'selected_count': int(selected.sum()),
             'fast_branch_count': int((ready & ratios.gt(1.)).sum()),
             'fast_slow_disagreements': int((ready & (fast != slow)).sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_variance_clock_choice(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
@@ -440,8 +440,8 @@ def trend_variance_clock_reverse(values, *, role='control', policy_config_sha256
 def trend_variance_clock_fixed_mix(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         ratios, fast, slow, ready = _variance_clock(view, day)
-        fast_target = _allocate(view, day, ready & fast)
-        slow_target = _allocate(view, day, ready & slow)
+        fast_target = allocate_trend_weights(view, day, ready & fast)
+        slow_target = allocate_trend_weights(view, day, ready & slow)
         combined = (fast_target + slow_target) / 2.
         return live_risk_cap(combined, view, day), {
             'ready_count': int(ready.sum()),
@@ -449,8 +449,8 @@ def trend_variance_clock_fixed_mix(values, *, role='control', policy_config_sha2
             'slow_selected_count': int((ready & slow).sum()),
             'fast_branch_count': int((ready & ratios.gt(1.)).sum()),
             'pre_final_risk_gross': float(combined.sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 R70_FUNCTIONS = (

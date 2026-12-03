@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from quant_research_signals import trend_market_clock as clock
-from quant_research_signals.trend_spiral import SYMBOLS, _inputs, _trend58_parent
+from quant_research_signals.trend_spiral import SYMBOLS, _inputs, trend58_parent
 from quant_research_signals.operators import covariance_sigma
 
 
@@ -301,7 +301,7 @@ def test_rebound_majority_uses_true_parent_and_reallocates_same_gross():
     values = rebound_market()
     day = values['decision_dates'][0]
     view = _inputs(values)
-    parent, _, _, _ = _trend58_parent(view, day)
+    parent, _, _, _ = trend58_parent(view, day)
     code = SYMBOLS[6]
     assert parent[code] == 0. and parent.sum() > 0.
     target, facts, _ = at_first(clock.trend_rebound_breadth, values)
@@ -323,7 +323,7 @@ def test_rebound_majority_uses_true_parent_and_reallocates_same_gross():
 def test_rebound_even_breadth_tie_separates_both_controls():
     values = rebound_market(other_up_count=3)
     day = values['decision_dates'][0]
-    parent, _, _, _ = _trend58_parent(_inputs(values), day)
+    parent, _, _, _ = trend58_parent(_inputs(values), day)
     majority, facts, _ = at_first(clock.trend_rebound_breadth, values)
     no_breadth, no_facts, _ = at_first(clock.trend_rebound_no_breadth, values)
     nonmajority, non_facts, _ = at_first(clock.trend_rebound_nonmajority, values)
@@ -341,7 +341,7 @@ def test_rebound_two_legs_split_one_quarter_by_inverse_volatility():
     values = rebound_market(two_rebounds=True)
     day = values['decision_dates'][0]
     view = _inputs(values)
-    parent, _, _, _ = _trend58_parent(view, day)
+    parent, _, _, _ = trend58_parent(view, day)
     target, facts, _ = at_first(clock.trend_rebound_breadth, values)
     added = list(SYMBOLS[-2:])
     assert parent.loc[added].eq(0).all()
@@ -367,7 +367,7 @@ def test_rebound_requires_three_other_mature_legs_and_strict_price_turn():
     for fn in (clock.trend_rebound_breadth, clock.trend_rebound_no_breadth,
                clock.trend_rebound_nonmajority):
         target, facts, _ = at_first(fn, values)
-        parent, _, _, _ = _trend58_parent(_inputs(values), day)
+        parent, _, _, _ = trend58_parent(_inputs(values), day)
         assert facts['ready_count'] == 3
         assert facts['base_rebound_count'] == facts['selected_count'] == 0
         assert target.equals(parent)
@@ -401,7 +401,7 @@ def test_rebound_original_covariance_cap_limits_full_rotation(monkeypatch):
     values['observed'] = values['prices'].notna()
     parent = pd.Series(0., index=SYMBOLS)
     parent[SYMBOLS[0]] = .15
-    monkeypatch.setattr(clock, '_trend58_parent',
+    monkeypatch.setattr(clock, 'trend58_parent',
                         lambda view, day: (parent, None, None, None))
     target, facts, _ = at_first(clock.trend_rebound_breadth, values)
     assert facts['selected_count'] == 1
@@ -421,7 +421,7 @@ def test_rebound_original_covariance_cap_limits_full_rotation(monkeypatch):
 def test_rebound_parent_cash_does_not_create_new_exposure(monkeypatch):
     values = rebound_market()
     parent = pd.Series(0., index=SYMBOLS)
-    monkeypatch.setattr(clock, '_trend58_parent',
+    monkeypatch.setattr(clock, 'trend58_parent',
                         lambda view, day: (parent, None, None, None))
     for fn in (clock.trend_rebound_breadth, clock.trend_rebound_no_breadth,
                clock.trend_rebound_nonmajority):

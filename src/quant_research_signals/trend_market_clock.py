@@ -12,7 +12,7 @@ import pandas as pd
 from quant_research_signals.trend import live_risk_cap
 from quant_research_signals.trend_forecast_allocation import _original_risk_step
 from quant_research_signals.trend_spiral import (
-    SYMBOLS, _allocate, _calculate, _empty, _trend58_parent,
+    SYMBOLS, allocate_trend_weights, calculate_trend_targets, _empty, trend58_parent,
 )
 
 
@@ -64,24 +64,24 @@ def trend_slow_dual_momentum(values, *, role='candidate', policy_config_sha256='
     """Positive 252-session return, then four strongest eligible returns."""
     def rule(view, day):
         return _top_four(view, day, rank_score=_rank_momentum, positive_only=True)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_slow_dual_low_volatility(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     """Same positive set, slots, and budget; rank by lower 63-session risk."""
     def rule(view, day):
         return _top_four(view, day, rank_score=_rank_low_volatility, positive_only=True)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_slow_relative_only(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     """Same slow ranking and readiness, with the positive-return gate removed."""
     def rule(view, day):
         return _top_four(view, day, rank_score=_rank_momentum, positive_only=False)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _amount_horizon(amounts):
@@ -135,7 +135,7 @@ def _activity_target(view, day, *, horizon):
     for code in current:
         k = horizon(code, current, old)
         chosen[code] = bool(prices[code].iloc[-1] > prices[code].iloc[-(k + 1)])
-    return _allocate(view, day, chosen), {
+    return allocate_trend_weights(view, day, chosen), {
         'ready_count': len(current), 'selected_count': int(chosen.sum()),
         'current_horizon': current, 'old_horizon': old,
     }
@@ -157,24 +157,24 @@ def trend_activity_horizon(values, *, role='candidate', policy_config_sha256='',
     """Let the most recent 252 amounts choose today's whole-session lookback."""
     def rule(view, day):
         return _activity_target(view, day, horizon=_current_horizon)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_activity_fixed63(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     """Same 253/272 readiness and allocation with a fixed 63-session return."""
     def rule(view, day):
         return _activity_target(view, day, horizon=_fixed_horizon)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_activity_lag20(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     """Apply the horizon known 20 sessions ago to today's price history."""
     def rule(view, day):
         return _activity_target(view, day, horizon=_old_horizon)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _rebound_breadth(view, day, parent):
@@ -219,7 +219,7 @@ def _rebound_nonmajority(base, majority):
 
 
 def _rebound_target(view, day, *, select):
-    parent, _, _, _ = _trend58_parent(view, day)
+    parent, _, _, _ = trend58_parent(view, day)
     gross = float(parent.sum())
     base, majority, other_up, other_ready, ready_count = _rebound_breadth(
         view, day, parent)
@@ -250,24 +250,24 @@ def trend_rebound_breadth(values, *, role='candidate', policy_config_sha256='', 
     """Move one quarter of the true parent gross into majority-backed rebounds."""
     def rule(view, day):
         return _rebound_target(view, day, select=_rebound_majority)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_rebound_no_breadth(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     """Same rebound and risk rules without other-leg majority confirmation."""
     def rule(view, day):
         return _rebound_target(view, day, select=_rebound_any)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_rebound_nonmajority(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     """Only rebounds with no strict majority among other mature legs."""
     def rule(view, day):
         return _rebound_target(view, day, select=_rebound_nonmajority)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 MARKET_CLOCK_RULES = (

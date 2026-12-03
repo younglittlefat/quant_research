@@ -11,7 +11,7 @@ from scipy.optimize import linprog
 from quant_research_signals.model import require
 from quant_research_signals.trend_equity_state_switch import trend_equity_state_budgeted_minimum
 from quant_research_signals.trend_forecast_allocation import _box_minimum_variance
-from quant_research_signals.trend_spiral import SYMBOLS, _calculate
+from quant_research_signals.trend_spiral import SYMBOLS, calculate_trend_targets
 
 
 LEG_CAP = .1875
@@ -248,7 +248,7 @@ def _policy(values, target_rule, *, role, policy_config_sha256, source_gate_sha2
         target, facts = target_rule(view, day, parent, sample)
         return target, {'holding_history_ready': True, **facts}
 
-    result = _calculate(values, rule, role=role,
+    result = calculate_trend_targets(values, rule, role=role,
                         policy_config_sha256=policy_config_sha256,
                         source_gate_sha256=source_gate_sha256)
     require(result.decisions.equals(original.decisions),

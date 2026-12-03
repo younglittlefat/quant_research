@@ -7,7 +7,7 @@ on its original 20-session cohort clock; this module does not execute trades.
 import numpy as np
 import pandas as pd
 
-from quant_research_signals.trend_spiral import SYMBOLS, _allocate, _calculate
+from quant_research_signals.trend_spiral import SYMBOLS, allocate_trend_weights, calculate_trend_targets
 
 
 def _completed_month_prices(view, day):
@@ -53,7 +53,7 @@ def _month_policy(values, allocate, **contract):
         target = allocate(view, day, ready, chosen)
         return target, {'ready_count': int(ready.sum()), 'up_count': int(chosen.sum()),
                         'last_completed_month': str(monthly.index[-1]) if len(monthly) else None}
-    return _calculate(values, rule, max_leg_weight=1., **contract)
+    return calculate_trend_targets(values, rule, max_leg_weight=1., **contract)
 
 
 def _up_full(view, day, ready, up):
@@ -69,7 +69,7 @@ def _up_slots(view, day, ready, up):
 
 
 def _up_capped(view, day, ready, up):
-    return _allocate(view, day, up)
+    return allocate_trend_weights(view, day, up)
 
 
 def trend_completed_up_full(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):

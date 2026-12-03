@@ -6,9 +6,9 @@ import pandas as pd
 from quant_research_signals.model import require
 from quant_research_signals.trend import live_risk_cap
 from quant_research_signals.trend_spiral import (
-    SYMBOLS, _allocate, _budget_limited, _budget_trace, _calculate,
+    SYMBOLS, allocate_trend_weights, _budget_limited, _budget_trace, calculate_trend_targets,
     _capped_waterfill, _empty, _risk_feasible_step, _strength_tilt,
-    _trend58_parent, _valid,
+    trend58_parent, _valid,
 )
 
 
@@ -32,7 +32,7 @@ def _add_unheld(view, day, parent, chosen, *, slot=None):
 
 
 def _recovery(view, day, *, require_short):
-    parent, _, parent_ready, _ = _trend58_parent(view, day)
+    parent, _, parent_ready, _ = trend58_parent(view, day)
     prices = view['prices'].loc[:day].tail(253)
     chosen = pd.Series(False, index=SYMBOLS)
     if len(prices) != 253:
@@ -57,19 +57,19 @@ def _recovery(view, day, *, require_short):
 def trend_long_decline_recovery(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         return _recovery(view, day, require_short=True)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_recovery_no_short_gate(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         return _recovery(view, day, require_short=False)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _hedge(view, day, *, reverse):
-    parent, _, _, _ = _trend58_parent(view, day)
+    parent, _, _, _ = trend58_parent(view, day)
     held = parent.index[parent.gt(0)]
     if not len(held):
         return parent, {'parent_gross': 0., 'history_ready': False,
@@ -112,25 +112,25 @@ def _hedge(view, day, *, reverse):
 def trend_tail_hedge_overlay(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         return _hedge(view, day, reverse=False)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_tail_hedge_reverse(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         return _hedge(view, day, reverse=True)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_tail_hedge_budgeted_parent(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         candidate, facts = _hedge(view, day, reverse=False)
-        parent, _, _, _ = _trend58_parent(view, day)
+        parent, _, _, _ = trend58_parent(view, day)
         target = _budget_limited(view, day, parent, float(candidate.sum()))
         return target, {**facts, **_budget_trace(candidate, target)}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _reverse_side_cap(view, day, *, downside):
@@ -154,19 +154,19 @@ def _reverse_side_cap(view, day, *, downside):
 def trend_reverse_downside_cap(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         return _reverse_side_cap(view, day, downside=True)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_reverse_upside_cap(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         return _reverse_side_cap(view, day, downside=False)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _equity_slot(view, day, *, redeploy):
-    parent, _, _, _ = _trend58_parent(view, day)
+    parent, _, _, _ = trend58_parent(view, day)
     equities = list(SYMBOLS[:3])
     gross_equity = float(parent.loc[equities].sum())
     if gross_equity <= .1875:
@@ -197,15 +197,15 @@ def _equity_slot(view, day, *, redeploy):
 def trend_equity_slot_redeploy(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         return _equity_slot(view, day, redeploy=True)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_equity_slot_cash(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         return _equity_slot(view, day, redeploy=False)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _amount_decay(view, day, *, recent):
@@ -232,14 +232,14 @@ def _amount_decay(view, day, *, recent):
 def trend_amount_recency(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         chosen, facts = _amount_decay(view, day, recent=True)
-        return _allocate(view, day, chosen), facts
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+        return allocate_trend_weights(view, day, chosen), facts
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_amount_reverse_decay(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         chosen, facts = _amount_decay(view, day, recent=False)
-        return _allocate(view, day, chosen), facts
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+        return allocate_trend_weights(view, day, chosen), facts
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)

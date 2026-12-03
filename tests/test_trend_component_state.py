@@ -172,6 +172,35 @@ def test_aroon_tied_extremes_use_the_most_recent_occurrence():
                                   [np.nan, np.nan, 100. / 3., 100., 100.])
 
 
+@pytest.mark.parametrize("input_kind", ["finite", "missing", "masked", "overflow"])
+def test_supertrend_preserves_true_range_and_direction(input_kind, monkeypatch):
+    high = np.array([-0., 0., 9., 11., 8., 3., 1., 13., 8.])
+    low = np.array([0., 0., 5., 4., 3., 1., 0., 10., 7.])
+    close = np.array([0., 0., 6., 9., 6., 1., 0., 12., 7.])
+    if input_kind == "missing":
+        close[3] = np.nan
+    elif input_kind == "masked":
+        high = np.ma.masked_where(np.arange(len(high)) == 2, high)
+    elif input_kind == "overflow":
+        high[4], low[4] = 1e308, -1e308
+
+    ranges = []
+    ewm = pd.Series.ewm
+
+    def record_ranges(series, *args, **kwargs):
+        ranges.append(series.to_numpy().copy())
+        return ewm(series, *args, **kwargs)
+
+    monkeypatch.setattr(pd.Series, "ewm", record_ranges)
+    with np.errstate(over="ignore", invalid="ignore"):
+        expected = oracle._supertrend(high, low, close, 3, 1.)
+        result = actual._supertrend(high, low, close, 3, 1.)
+    np.testing.assert_array_equal(result, expected)
+    assert len(ranges) == 2
+    assert ranges[0].dtype == ranges[1].dtype
+    assert ranges[0].tobytes() == ranges[1].tobytes()
+
+
 def test_aroon_preserves_missing_observations_in_masked_price_arrays():
     values = np.ma.array([2., 99., 3., 7.], mask=[False, True, False, False])
     np.testing.assert_array_equal(actual._aroon(values, 2, True),

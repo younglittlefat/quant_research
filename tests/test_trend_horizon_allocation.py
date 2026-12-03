@@ -36,7 +36,7 @@ def fixed_parent(monkeypatch, weights):
     parent = pd.Series(0., index=spiral.SYMBOLS)
     parent.update(pd.Series(weights))
     chosen = parent.gt(0)
-    monkeypatch.setattr(horizon, '_trend58_parent',
+    monkeypatch.setattr(horizon, 'trend58_parent',
                         lambda view, day: (parent.copy(), chosen.copy(), chosen.copy(), None))
     return parent
 
@@ -227,7 +227,7 @@ def test_episode_anchor_pause_rejoin_and_new_cohort_resets(monkeypatch):
         w = pd.Series(0., index=spiral.SYMBOLS)
         w[symbol] = states[day]
         return w, w.gt(0), w.gt(0), None
-    monkeypatch.setattr(horizon, '_trend58_parent', parent)
+    monkeypatch.setattr(horizon, 'trend58_parent', parent)
     monkeypatch.setattr(horizon, 'live_risk_cap', lambda weights, view, day: weights)
     account = horizon.trend_episode_anchor(values).targets['candidate'].loc[decisions, symbol]
     assert account.tolist() == pytest.approx([.1,0.,.1,.1,.1,0.,.1])

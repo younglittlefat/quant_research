@@ -7,7 +7,7 @@ import pandas as pd
 
 from quant_research_signals.model import require
 from quant_research_signals.trend_spiral import (
-    SYMBOLS, GOLD, _valid, _allocate, _calculate, _trend58_parent,
+    SYMBOLS, GOLD, _valid, allocate_trend_weights, calculate_trend_targets, trend58_parent,
     _budget_limited, _budget_trace,
 )
 
@@ -40,21 +40,21 @@ def _cost_basis_selection(view, day, *, amount_weighted):
 def trend_cost_basis_above(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         chosen, facts = _cost_basis_selection(view, day, amount_weighted=True)
-        return _allocate(view, day, chosen), facts
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+        return allocate_trend_weights(view, day, chosen), facts
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_cost_equal_amount(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         chosen, facts = _cost_basis_selection(view, day, amount_weighted=False)
-        return _allocate(view, day, chosen), facts
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+        return allocate_trend_weights(view, day, chosen), facts
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _fast_risk_target(view, day, *, lagged):
-    parent, _, _, _ = _trend58_parent(view, day)
+    parent, _, _, _ = trend58_parent(view, day)
     held = parent.index[parent.gt(0)]
     if not len(held):
         return parent, {'parent_gross': 0.0, 'risk_window': 'lagged_21' if lagged else 'current_21'}
@@ -75,15 +75,15 @@ def _fast_risk_target(view, day, *, lagged):
 def trend_fast_risk_cap(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         return _fast_risk_target(view, day, lagged=False)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_lagged_risk_cap(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         return _fast_risk_target(view, day, lagged=True)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _channel_states(view, exit_window, *, through=None):
@@ -106,10 +106,10 @@ def _channel_policy(values, *, exit_window, role, policy_config_sha256, source_g
         if states is None:
             states = _channel_states(view, exit_window, through=view['decision_dates'][-1])
         chosen = states.loc[day] & _valid(view, day)
-        return _allocate(view, day, chosen), {'selected_count': int(chosen.sum()),
+        return allocate_trend_weights(view, day, chosen), {'selected_count': int(chosen.sum()),
                                                'channel_exit_window': exit_window}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_channel_fast_exit(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
@@ -141,7 +141,7 @@ def _metal_gold_state(view, day):
 
 def _metal_gold_target(view, day, *, defensive_when_above):
     from quant_research_signals.trend import live_risk_cap
-    parent, _, _, _ = _trend58_parent(view, day)
+    parent, _, _, _ = trend58_parent(view, day)
     ready, above, facts = _metal_gold_state(view, day)
     defensive = ready and (above if defensive_when_above else not above)
     target = parent.copy()
@@ -157,16 +157,16 @@ def trend_metal_gold_cycle(values, *, role='candidate', policy_config_sha256='',
     def rule(view, day):
         target, _, facts = _metal_gold_target(view, day, defensive_when_above=False)
         return target, facts
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_metal_gold_cycle_reverse(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         target, _, facts = _metal_gold_target(view, day, defensive_when_above=True)
         return target, facts
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_metal_gold_cycle_budgeted_parent(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
@@ -174,8 +174,8 @@ def trend_metal_gold_cycle_budgeted_parent(values, *, role='control', policy_con
         candidate, parent, facts = _metal_gold_target(view, day, defensive_when_above=False)
         target = _budget_limited(view, day, parent, float(candidate.sum()))
         return target, {**facts, **_budget_trace(candidate, target)}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _market_residual_selection(view, day, *, remove_factor):
@@ -212,14 +212,14 @@ def _market_residual_selection(view, day, *, remove_factor):
 def trend_market_residual(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         chosen, facts = _market_residual_selection(view, day, remove_factor=True)
-        return _allocate(view, day, chosen), facts
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+        return allocate_trend_weights(view, day, chosen), facts
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_unadjusted_mean(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def rule(view, day):
         chosen, facts = _market_residual_selection(view, day, remove_factor=False)
-        return _allocate(view, day, chosen), facts
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+        return allocate_trend_weights(view, day, chosen), facts
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)

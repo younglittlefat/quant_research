@@ -16,8 +16,8 @@ from quant_research_signals.trend_horizon_allocation import (
     AGRICULTURE, EQUITY, GOLD, INDUSTRIAL,
 )
 from quant_research_signals.trend_spiral import (
-    SYMBOLS, _allocate, _budget_limited, _calculate, _capped_waterfill, _empty,
-    _t43_selection, _trend58_parent,
+    SYMBOLS, allocate_trend_weights, _budget_limited, calculate_trend_targets, _capped_waterfill, _empty,
+    _t43_selection, trend58_parent,
 )
 
 
@@ -63,7 +63,7 @@ def _mature_extra(view, day):
 
 
 def _support_target(view, day, *, extra_selection):
-    parent, _, _, _ = _trend58_parent(view, day)
+    parent, _, _, _ = trend58_parent(view, day)
     gross = float(parent.sum())
     held = parent.index[parent.gt(0)]
     mature = _mature_extra(view, day)
@@ -98,7 +98,7 @@ def _support_target(view, day, *, extra_selection):
 
 
 def _positive_t43(view, day, mature):
-    original_target = _allocate(view, day, _t43_selection(view, day))
+    original_target = allocate_trend_weights(view, day, _t43_selection(view, day))
     return mature & original_target.gt(0)
 
 
@@ -111,8 +111,8 @@ def trend_union_minimum_variance(values, *, role='candidate',
     """Use T43 positive mature legs to expand the true TREND58 support."""
     def rule(view, day):
         return _support_target(view, day, extra_selection=_positive_t43)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_mature_universe_minimum_variance(values, *, role='control',
@@ -120,12 +120,12 @@ def trend_mature_universe_minimum_variance(values, *, role='control',
     """Same support QP and readiness, with the extra-leg T43 sign removed."""
     def rule(view, day):
         return _support_target(view, day, extra_selection=_all_mature)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _holding_horizon_target(view, day, *, matrix_builder):
-    parent, _, _, _ = _trend58_parent(view, day)
+    parent, _, _, _ = trend58_parent(view, day)
     held = parent.index[parent.gt(0)]
     if not len(held):
         return parent, {'parent_gross': 0., 'held_count': 0,
@@ -166,8 +166,8 @@ def trend_holding_horizon_minimum_variance(values, *, role='candidate',
     """Price the 20-session hold with 221 completed overlapping windows."""
     def rule(view, day):
         return _holding_horizon_target(view, day, matrix_builder=_twenty_day_matrix)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_long_daily_minimum_variance(values, *, role='control',
@@ -175,8 +175,8 @@ def trend_long_daily_minimum_variance(values, *, role='control',
     """Same 240-day readiness and parent support, using ordinary daily risk."""
     def rule(view, day):
         return _holding_horizon_target(view, day, matrix_builder=_daily_matrix)
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def _group_evidence(view, day):
@@ -261,7 +261,7 @@ def _group_diagonal(view, day, eligible, budget, sigma):
 
 
 def _group_target(view, day, *, group_score, leg_allocator):
-    parent, _, _, _ = _trend58_parent(view, day)
+    parent, _, _, _ = trend58_parent(view, day)
     gross = float(parent.sum())
     evidence, _, sigma, ready = _group_evidence(view, day)
     active = [(label, group) for label, group in evidence.items() if group['positive']]
@@ -297,8 +297,8 @@ def _group_policy(values, *, group_score, leg_allocator, role,
         target, _, facts = _group_target(view, day, group_score=group_score,
                                         leg_allocator=leg_allocator)
         return target, facts
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 def trend_group_strength_allocation(values, *, role='candidate',
@@ -332,8 +332,8 @@ def trend_group_budgeted_parent(values, *, role='control',
         return target, {**facts, 'requested_candidate_gross': float(candidate.sum()),
                         'realized_target_gross': float(target.sum()),
                         'gross_residual': float(candidate.sum()-target.sum())}
-    return _calculate(values, rule, role=role, policy_config_sha256=policy_config_sha256,
-                      source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, rule, role=role, policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256)
 
 
 SUPPORT_ALLOCATION_RULES = (

@@ -7,7 +7,7 @@ import pandas as pd
 
 from quant_research_signals.model import require
 from quant_research_signals.trend_spiral import (
-    SYMBOLS, _allocate, _calculate, _source_panels,
+    SYMBOLS, allocate_trend_weights, calculate_trend_targets, _source_panels,
 )
 
 
@@ -86,7 +86,7 @@ def _traded_price_target(view, day, level, exact_comparison):
         rounding_guard = 256 * np.finfo(float).eps * max(price, threshold)
         selected[code] = (difference > 0 if abs(difference) > rounding_guard
                           else exact_comparison(view, day, code))
-    target = _allocate(view, day, selected)
+    target = allocate_trend_weights(view, day, selected)
     return target, {'ready': list(ready.index[ready]),
                     'selected': list(selected.index[selected]),
                     'level': {code: float(reference[code]) for code in ready.index[ready]},
@@ -112,21 +112,21 @@ def traded_price_close_mean_target(view, day):
 
 
 def trend_traded_price_pooled(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
-    return _calculate(values, traded_price_pooled_target, role=role,
-                       policy_config_sha256=policy_config_sha256,
-                       source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, traded_price_pooled_target, role=role,
+                                    policy_config_sha256=policy_config_sha256,
+                                    source_gate_sha256=source_gate_sha256)
 
 
 def trend_traded_price_daily_equal(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
-    return _calculate(values, traded_price_daily_equal_target, role=role,
-                       policy_config_sha256=policy_config_sha256,
-                       source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, traded_price_daily_equal_target, role=role,
+                                    policy_config_sha256=policy_config_sha256,
+                                    source_gate_sha256=source_gate_sha256)
 
 
 def trend_traded_price_close_mean(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
-    return _calculate(values, traded_price_close_mean_target, role=role,
-                       policy_config_sha256=policy_config_sha256,
-                       source_gate_sha256=source_gate_sha256)
+    return calculate_trend_targets(values, traded_price_close_mean_target, role=role,
+                                    policy_config_sha256=policy_config_sha256,
+                                    source_gate_sha256=source_gate_sha256)
 
 
 TRADED_PRICE_RULES = (

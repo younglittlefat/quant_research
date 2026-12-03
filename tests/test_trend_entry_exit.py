@@ -30,7 +30,7 @@ def controlled_parents(monkeypatch, values, allocations):
         weights = mapping[day]
         return weights, weights.gt(0), weights.notna(), weights.copy()
 
-    monkeypatch.setattr(rules, '_trend58_parent', parent)
+    monkeypatch.setattr(rules, 'trend58_parent', parent)
     return mapping
 
 

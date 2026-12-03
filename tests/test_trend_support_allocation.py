@@ -38,7 +38,7 @@ def parent_as(monkeypatch, weights):
         selected = p.gt(0)
         return p.copy(), selected, selected.copy(), pd.Series(0., index=p.index)
 
-    monkeypatch.setattr(support, '_trend58_parent', fixed)
+    monkeypatch.setattr(support, 'trend58_parent', fixed)
     return p
 
 
@@ -108,7 +108,7 @@ def test_union_uses_actual_positive_t43_target_not_only_signal(monkeypatch):
     day = values['decision_dates'][0]
     mature = support._mature_extra(view, day)
     assert support._positive_t43(view, day, mature).any()
-    monkeypatch.setattr(support, '_allocate',
+    monkeypatch.setattr(support, 'allocate_trend_weights',
                         lambda view, day, selected: pd.Series(0., index=spiral.SYMBOLS))
     assert not support._positive_t43(view, day, mature).any()
     target, facts, _ = first(support.trend_union_minimum_variance, values)

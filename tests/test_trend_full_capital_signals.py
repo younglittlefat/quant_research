@@ -4,7 +4,7 @@ import pytest
 
 from quant_research_signals import trend_breakout_leadership as breakout
 from quant_research_signals import trend_calendar_signals as monthly
-from quant_research_signals.trend_spiral import SYMBOLS, _calculate, _empty
+from quant_research_signals.trend_spiral import SYMBOLS, calculate_trend_targets, _empty
 
 
 def panel():
@@ -30,11 +30,11 @@ def test_full_budget_does_not_change_original_leg_limit():
         return weights, {}
     kwargs = dict(role='control', policy_config_sha256='', source_gate_sha256='')
     with pytest.raises(ValueError, match='oversized leg'):
-        _calculate(data, single, **kwargs)
-    full = _calculate(data, single, max_leg_weight=1., **kwargs).targets['control']
+        calculate_trend_targets(data, single, **kwargs)
+    full = calculate_trend_targets(data, single, max_leg_weight=1., **kwargs).targets['control']
     assert full.iloc[:, 0].eq(1.).all()
     with pytest.raises(ValueError, match='invalid declared leg limit'):
-        _calculate(data, single, max_leg_weight=1.1, **kwargs)
+        calculate_trend_targets(data, single, max_leg_weight=1.1, **kwargs)
 
 
 def test_breakout_recovers_two_active_legs_and_concentrates_only_at_formation():

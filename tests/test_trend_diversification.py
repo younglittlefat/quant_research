@@ -48,7 +48,7 @@ def test_original_support_risk_budget_and_future_perturbation(rule,monkeypatch):
     dates = pd.bdate_range('2019-01-01',periods=180)
     t = np.arange(len(dates))
     p = pd.Series([.13,.11,.06,0.,0.,0.,0.], index=SYMBOLS)
-    monkeypatch.setattr(div, '_trend58_parent', lambda view,day:(p.copy(),None,None,None))
+    monkeypatch.setattr(div, 'trend58_parent', lambda view,day:(p.copy(),None,None,None))
     prices = pd.DataFrame({s:100.*np.exp(.0002*t+.006*np.sin(t/(3+i))) for i,s in enumerate(SYMBOLS)},index=dates)
     day = dates[-19]
     sessions = dates[-19:-17]

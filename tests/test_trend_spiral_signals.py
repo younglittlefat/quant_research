@@ -1,9 +1,12 @@
 """Pure formation checks for the frozen trend spiral signals."""
 
+from inspect import signature
+
 import numpy as np
 import pandas as pd
 import pytest
 
+from quant_research_signal_runtime import adapter
 from quant_research_signals.model import SignalError
 from quant_research_signals import trend_spiral as spiral
 from quant_research_signals import trend_price_direction as price_direction
@@ -39,6 +42,13 @@ def _market_with_raw():
         volume[symbol] = amount[symbol] / (prices[symbol] * np.exp(-acceptance))
     return {**values, 'raw_close': prices.copy(), 'observed_open': opened,
             'volume_shares': volume}
+
+
+def test_public_trend_spiral_operators_keep_historical_imports():
+    assert signature(spiral._calculate) == signature(spiral.calculate_trend_targets)
+    assert signature(spiral._allocate) == signature(spiral.allocate_trend_weights)
+    assert signature(spiral._trend58_parent) == signature(spiral.trend58_parent)
+    adapter.verify_code(adapter.source_identity(), spiral.trend58_reference)
 
 
 def test_phase_is_explicit_per_cohort_and_targets_cover_full_calendar():
@@ -297,7 +307,7 @@ def test_soft_coloss_zero_joint_loss_keeps_t43_and_tail_ties_use_earlier_dates()
     day = values['decision_dates'][0]
     target, chosen, facts = spiral._soft_coloss(view, day)
     assert facts['fallback'] == 'zero_severity'
-    assert target.equals(spiral._allocate(view, day, chosen))
+    assert target.equals(spiral.allocate_trend_weights(view, day, chosen))
 
     view = spiral._inputs(_market_with_raw())
     selected = spiral._t43_selection(view, day).index[spiral._t43_selection(view, day)]
@@ -546,7 +556,7 @@ def test_r66_fast_and_lagged_risk_use_disjoint_21_session_windows():
     values = _market()
     day = values['decision_dates'][0]
     view = spiral._inputs(values)
-    parent, _, _, _ = spiral._trend58_parent(view, day)
+    parent, _, _, _ = spiral.trend58_parent(view, day)
     fast, fast_facts = price_direction._fast_risk_target(view, day, lagged=False)
     lag, lag_facts = price_direction._fast_risk_target(view, day, lagged=True)
     held = parent.index[parent.gt(0)]
@@ -642,7 +652,7 @@ def test_r66_cycle_rechecks_risk_after_removing_diversifying_leg(monkeypatch):
     returns = pd.DataFrame({spiral.GOLD: wave, '159980.SZ': -.9 * wave}, index=dates)
     parent = pd.Series(0., index=spiral.SYMBOLS)
     parent[spiral.GOLD] = parent['159980.SZ'] = .1875
-    monkeypatch.setattr(price_direction, '_trend58_parent', lambda view, day: (parent, None, None, None))
+    monkeypatch.setattr(price_direction, 'trend58_parent', lambda view, day: (parent, None, None, None))
     monkeypatch.setattr(price_direction, '_metal_gold_state',
                         lambda view, day: (True, False, {'history_ready': True}))
     target, _, facts = price_direction._metal_gold_target({'returns': returns}, dates[-1],
@@ -660,7 +670,7 @@ def test_r66_equal_amount_public_control_uses_harmonic_proxy():
     view = spiral._inputs(values)
     prices = view['prices'].loc[:day].tail(63)
     harmonic = 63 / (1 / prices).sum()
-    expected = spiral._allocate(view, day, spiral._valid(view, day) &
+    expected = spiral.allocate_trend_weights(view, day, spiral._valid(view, day) &
                                 view['prices'].loc[day].gt(harmonic))
     observed = price_direction.trend_cost_equal_amount(values).targets['control'].loc[day]
     assert np.allclose(observed, expected)
