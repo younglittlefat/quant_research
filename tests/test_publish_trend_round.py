@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import sys
+from threading import Barrier, Lock, get_ident
 from types import SimpleNamespace
 
 import numpy as np
@@ -440,23 +441,120 @@ def test_signed_suite_rejects_missing_role_before_archive_access(monkeypatch):
         publisher._service_receipt('engineering', plan, 'r' * 32, object(), {})
 
 
-def test_projection_preserves_signed_manifest_bytes(tmp_path):
+@pytest.fixture
+def signed_projection(tmp_path, monkeypatch):
     raw = b'{"identity":{"example":1},"audit":{"status":"passed"},"tables":{}}\n'
-    digest = sha256(raw).hexdigest()
-    source = tmp_path / 'source'
-    source.write_bytes(raw)
-    bundle = {'files': {'accounts/' + 'a' * 64 + '/manifest.json':
-                        {'sha256': digest, 'byte_size': len(raw)}}}
-    archive = SimpleNamespace(resolve_many=lambda sizes, expected_sizes: {digest: source})
+    payloads = {f'accounts/{i // 2}/{i}.json': raw.replace(b':1', f':{i % 2}'.encode())
+                for i in range(8)}
+    files, sources = {}, {}
+    for name, content in payloads.items():
+        digest = sha256(content).hexdigest()
+        source = tmp_path / digest
+        source.write_bytes(content)
+        sources[digest] = source
+        files[name] = {'sha256': digest, 'byte_size': len(content)}
+
+    def resolve_many(digests, expected_sizes):
+        assert set(digests) == set(sources) and expected_sizes == {
+            ref['sha256']: ref['byte_size'] for ref in files.values()}
+        return sources
+
+    archive = SimpleNamespace(resolve_many=resolve_many)
+    production = publisher.CentralStore(archive_root=tmp_path / 'archive')
     archived = []
-    production = SimpleNamespace(freeze_tree=lambda root, **options: archived.append((root, options)))
+    caller = get_ident()
+
+    def register_objects(objects):
+        assert get_ident() == caller
+        archived.append(list(objects))
+
+    monkeypatch.setattr(production, 'register_objects', register_objects)
     root = tmp_path / 'projection'
-    publisher._project_original(archive, production, bundle, root)
-    publisher._project_original(archive, production, bundle, root)
-    assert (root / next(iter(bundle['files']))).read_bytes() == raw
-    options = {'expected_files': {next(iter(bundle['files'])): {'sha256': digest, 'bytes': len(raw)}},
-               'io_workers': 4}
-    assert archived == [(root, options), (root, options)]
+    return SimpleNamespace(archive=archive, production=production, bundle={'files': files},
+                           root=root, payloads=payloads, archived=archived, sources=sources)
+
+
+def test_projection_preserves_signed_manifest_bytes(signed_projection, monkeypatch):
+    case = signed_projection
+    copier = publisher.shutil.copyfileobj
+    barrier, lock = Barrier(4), Lock()
+    active, peak, copies = 0, 0, 0
+
+    def copy_together(source, destination):
+        nonlocal active, peak, copies
+        if Path(source.name) not in case.sources.values():
+            return copier(source, destination)
+        with lock:
+            active += 1
+            peak = max(active, peak)
+            copies += 1
+        try:
+            barrier.wait(timeout=10)
+            return copier(source, destination)
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(publisher.shutil, 'copyfileobj', copy_together)
+    publisher._project_original(case.archive, case.production, case.bundle, case.root)
+    manifest = (case.root / 'artifact_bundle.json').read_bytes()
+    publisher._project_original(case.archive, case.production, case.bundle, case.root)
+    assert copies == len(case.payloads) and peak == 4
+    assert all((case.root / name).read_bytes() == content for name, content in case.payloads.items())
+    assert (case.root / 'artifact_bundle.json').read_bytes() == manifest
+    assert len(case.archived) == 2 and case.archived[0] == case.archived[1]
+    assert {ref['sha256'] for ref in case.archived[0]} == {*case.sources, sha256(manifest).hexdigest()}
+
+
+def test_projection_removes_partial_copy_before_retry(signed_projection, monkeypatch):
+    case = signed_projection
+    copier = publisher.shutil.copyfileobj
+    failed_source = next(iter(case.sources.values()))
+
+    def interrupted(source, destination):
+        if Path(source.name) == failed_source:
+            destination.write(source.read(5))
+            raise OSError('interrupted signed copy')
+        return copier(source, destination)
+
+    monkeypatch.setattr(publisher.shutil, 'copyfileobj', interrupted)
+    with pytest.raises(OSError, match='interrupted signed copy'):
+        publisher._project_original(case.archive, case.production, case.bundle, case.root)
+    assert not case.archived and not list(case.root.rglob('signed-*'))
+    for path in case.root.rglob('*.json'):
+        assert path.read_bytes() == case.payloads[path.relative_to(case.root).as_posix()]
+
+    monkeypatch.setattr(publisher.shutil, 'copyfileobj', copier)
+    publisher._project_original(case.archive, case.production, case.bundle, case.root)
+    assert len(case.archived) == 1
+    assert all((case.root / name).read_bytes() == content for name, content in case.payloads.items())
+
+
+def test_projection_rejects_changed_source_and_preserves_competing_destination(signed_projection, monkeypatch):
+    case = signed_projection
+    name, content = next(iter(case.payloads.items()))
+    source = case.sources[sha256(content).hexdigest()]
+    changed = b'x' * len(content)
+    source.write_bytes(changed)
+    with pytest.raises(ValueError, match='trend_signed_copy_changed'):
+        publisher._project_original(case.archive, case.production, case.bundle, case.root)
+    assert not case.archived and not list(case.root.rglob('signed-*'))
+    source.write_bytes(content)
+
+    target = case.root / name
+    publish = Path.rename if publisher.os.name == 'nt' else publisher.os.link
+
+    def publish_with_competing_writer(temporary, destination):
+        if destination == target:
+            target.write_bytes(changed)
+        return publish(temporary, destination)
+
+    owner, method = (Path, 'rename') if publisher.os.name == 'nt' else (publisher.os, 'link')
+    monkeypatch.setattr(owner, method, publish_with_competing_writer)
+    with pytest.raises(ValueError, match='trend_signed_projection_changed'):
+        publisher._project_original(case.archive, case.production, case.bundle, case.root)
+    assert target.read_bytes() == changed
+    assert not case.archived and not list(case.root.rglob('signed-*'))
 
 
 def test_review_rolling_and_calendar_sensitivity_use_actual_dates():

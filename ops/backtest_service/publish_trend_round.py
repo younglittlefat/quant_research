@@ -5,6 +5,7 @@ Collect only projects independently verified service bytes; it never replays mon
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from hashlib import sha256
 from io import BytesIO
@@ -21,7 +22,7 @@ import pandas as pd
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from quant_research.adapters.central import CentralStore
+from quant_research.adapters.central import CentralStore, artifact_file_identity
 from quant_research.adapters.research_efficiency import workload_rows
 from quant_research.adapters.storage import RunStore, file_hash, read_json, write_json
 from quant_research.continuity.campaign_delivery import comparison_spec, final_result, prepare_base, verify_contract
@@ -394,27 +395,46 @@ def _project_original(archive, production, bundle, root):
     require(all(member_name(name) for name in members), 'trend_signed_bundle_unsafe_path')
     sizes = {ref['sha256']: ref['byte_size'] for ref in members.values()}
     sources = archive.resolve_many(sizes, expected_sizes=sizes)
-    for name, ref in members.items():
-        destination = (root / name).resolve()
-        require(destination.is_relative_to(root.resolve()), 'trend_signed_bundle_escapes_root')
-        destination.parent.mkdir(parents=True, exist_ok=True)
+    root = root.resolve()
+    expected = {name: {'sha256': ref['sha256'], 'bytes': ref['byte_size']} for name, ref in members.items()}
+    members_by_path = [(Path(name), ref) for name, ref in expected.items()]
+
+    directories = {}
+    for relative in sorted({path.parent for path, _ in members_by_path}):
+        directory = (root / relative).resolve()
+        require(directory.is_relative_to(root), 'trend_signed_bundle_escapes_root')
+        directory.mkdir(parents=True, exist_ok=True)
+        directories[relative] = directory
+
+    def project(entry):
+        path, ref = entry
+        destination = (directories[path.parent] / path.name).resolve()
+        require(destination.is_relative_to(root), 'trend_signed_bundle_escapes_root')
         if not destination.exists():
-            with NamedTemporaryFile(dir=destination.parent, prefix='signed-', delete=False) as tmp:
-                temporary = Path(tmp.name)
-                with sources[ref['sha256']].open('rb') as source:
-                    shutil.copyfileobj(source, tmp)
+            temporary = None
             try:
-                require(file_hash(temporary) == ref['sha256'], 'trend_signed_copy_changed')
+                with NamedTemporaryFile(dir=destination.parent, prefix='signed-', delete=False) as tmp:
+                    temporary = Path(tmp.name)
+                    with sources[ref['sha256']].open('rb') as source:
+                        shutil.copyfileobj(source, tmp)
+                require(artifact_file_identity(temporary) == ref, 'trend_signed_copy_changed')
                 try:
-                    temporary.rename(destination)
+                    # Windows rename and POSIX link both refuse an existing destination.
+                    if os.name == 'nt':
+                        temporary.rename(destination)
+                    else:
+                        os.link(temporary, destination)
                 except FileExistsError:
                     pass
             finally:
-                temporary.unlink(missing_ok=True)
-        require(file_hash(destination) == ref['sha256'] and destination.stat().st_size == ref['byte_size'],
-                'trend_signed_projection_changed')
-    production.freeze_tree(root, expected_files={name: {'sha256': ref['sha256'], 'bytes': ref['byte_size']}
-                                                 for name, ref in members.items()}, io_workers=4)
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+        require(artifact_file_identity(destination) == ref, 'trend_signed_projection_changed')
+
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix='qr-signed-projection') as pool:
+        for _ in pool.map(project, members_by_path):
+            pass
+    production.freeze_tree(root, expected_files=expected, io_workers=4)
 
 
 def _result_ref(row, signed, role, scenario):
