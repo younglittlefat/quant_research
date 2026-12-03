@@ -45,6 +45,51 @@ def _exact(actual, expected):
         expected, sort_keys=True, allow_nan=False)
 
 
+def test_frozen_market_reuses_facts_and_reprices_each_portfolio(oracle_case, monkeypatch):
+    day, portfolio, config, symbols, prepared, original_decision = oracle_case
+    monkeypatch.setattr(bridge, 'prepare_market', lambda quotes, pool: deepcopy(prepared))
+    model = bridge.FrozenFamilyMix(None, symbols, config)
+    first = model.decision(day, portfolio)
+    _exact(first, original_decision)
+    first['component_runs'][0]['signals'].clear()
+    first['scores'].clear()
+    _exact(model.decision(day, portfolio), original_decision)
+    other = deepcopy(portfolio)
+    other['cash'] = other['total_value'] = 200000.
+    other['holdings'] = {}
+    _exact(model.decision(day, other),
+           bridge.decision(day, other, quotes=prepared, symbols=symbols, config=config))
+    assert (model._daily.hits, model._daily.misses) == (2, 1)
+    fresh = bridge.FrozenFamilyMix(None, symbols, config)
+    assert fresh._daily.hits == fresh._daily.misses == 0
+
+
+def test_worker_scopes_reuse_only_identical_market_facts(oracle_case, monkeypatch):
+    day, portfolio, config, symbols, snapshot, expected = oracle_case
+    prepared = deepcopy(snapshot)
+    monkeypatch.setattr(bridge, 'prepare_market', lambda quotes, pool: deepcopy(prepared))
+    with bridge.family_mix_market_scope('replay'):
+        first = bridge.FrozenFamilyMix(None, symbols, config)
+        _exact(first.decision(day, portfolio), expected)
+    with bridge.family_mix_market_scope('verify'):
+        audit = bridge.FrozenFamilyMix(None, symbols, config)
+        assert audit._daily is not first._daily
+        _exact(audit.decision(day, portfolio), expected)
+    with bridge.family_mix_market_scope('replay'):
+        second = bridge.FrozenFamilyMix(None, symbols, config)
+        assert second._daily is first._daily
+        hits = second._daily.hits
+        _exact(second.decision(day, portfolio), expected)
+        assert second._daily.hits == hits + 1
+        symbol = next(iter(prepared.frames))
+        prepared.frames[symbol].iloc[-1, 0] *= 1.001
+        changed = bridge.FrozenFamilyMix(None, symbols, config)
+        assert changed._source != second._source
+        misses = changed._daily.misses
+        changed.decision(day, portfolio)
+        assert changed._daily.misses == misses + 1
+
+
 def test_market_cache_source_and_scope(oracle_case, monkeypatch):
     day, portfolio, config, symbols, prepared, expected = oracle_case
     kwargs = dict(quotes=prepared, symbols=symbols, config=config)

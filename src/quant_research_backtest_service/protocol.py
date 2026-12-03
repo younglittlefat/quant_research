@@ -216,10 +216,10 @@ def _readback(manifest, resolve_many, resolve_expected=None, verified_bundle_byt
             and all(path.stat().st_size == expected_sizes[sha] for sha, path in resolved.items()), 'bundle_member_readback_failed')
 
 
-def verify_attestation(envelope, trusted_keys, *, environment, trial_id, task_id, lane, definition_sha256,
-                       plan_revision, expected_accounts, resolve_many, build_sha256=None, run_id=None,
-                       plan_sha256=None, audit_version=None, resolve_expected=None, verified_bundle_bytes=None):
-    """Verify trusted Ed25519 public keys and every byte via the central archive resolver."""
+def verify_attestation_manifest(envelope, trusted_keys, *, environment, trial_id, task_id, lane, definition_sha256,
+                                plan_revision, expected_accounts, build_sha256=None, run_id=None,
+                                plan_sha256=None, audit_version=None):
+    """Authenticate signed claims. Callers must verify the archived members they consume."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
@@ -249,5 +249,16 @@ def verify_attestation(envelope, trusted_keys, *, environment, trial_id, task_id
     require(account_matrix(manifest['accounts'], bare=False) == account_matrix(expected_accounts, bare=True),
             'attestation_account_matrix_differs')
     require(all(digest(item.get('computation_id')) for item in manifest['accounts']), 'invalid_computation_identity')
+    return manifest
+
+
+def verify_attestation(envelope, trusted_keys, *, environment, trial_id, task_id, lane, definition_sha256,
+                       plan_revision, expected_accounts, resolve_many, build_sha256=None, run_id=None,
+                       plan_sha256=None, audit_version=None, resolve_expected=None, verified_bundle_bytes=None):
+    """Verify trusted Ed25519 public keys and every byte via the central archive resolver."""
+    manifest = verify_attestation_manifest(
+        envelope, trusted_keys, environment=environment, trial_id=trial_id, task_id=task_id, lane=lane,
+        definition_sha256=definition_sha256, plan_revision=plan_revision, expected_accounts=expected_accounts,
+        build_sha256=build_sha256, run_id=run_id, plan_sha256=plan_sha256, audit_version=audit_version)
     _readback(manifest, resolve_many, resolve_expected, verified_bundle_bytes)
     return manifest

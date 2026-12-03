@@ -1,5 +1,6 @@
 """Protected, source-formed trend comparisons on one independently funded cohort."""
 
+from collections import Counter
 from hashlib import sha256
 from time import perf_counter
 from pathlib import Path
@@ -13,11 +14,14 @@ from quant_research.continuity.implementation import inspect_participation
 from quant_research.core.evaluation import paired_metrics, session_returns
 from quant_research.core.experiment import canonical_hash
 
-from .protocol import exact_fields, parse_json, require, token
+from quant_research_signal_runtime.trend_deployed import family_mix_market_scope
+
+from .protocol import exact_fields, parse_json, require, run_id_valid, token
 from .stress_reference import observe_trend
 from .trend_attribution import (AttributionUnavailable, LABEL_COLUMNS, POLICY as ATTRIBUTION_POLICY,
                                 registry_view, summarize, unavailable)
 from .trend_opening_policy import DEPTH_LIMITATION, POLICY, opening_policy
+from .trend_reference_books import ATTESTATION_FILE, ReferenceBooks, dependency_digests, input_digest
 
 
 SCENARIOS = {'normal': (1., 1), 'cost': (2., 1), 'delay': (1., 2)}
@@ -74,10 +78,12 @@ def _object(archive, ref):
 
 
 def _prepare(execution, archive):
+    reference_fields = tuple(key for key in ('reference_run', 'reference_plan_ref') if key in execution)
     exact_fields(execution, ('schema', 'runtime_ref', 'definition_ref', 'cohort', 'candidate',
-                             'initial_cash', 'opening_policy'), 'invalid_trend_round_execution')
+                             'initial_cash', 'opening_policy', *reference_fields), 'invalid_trend_round_execution')
     require(execution['schema'] == 'trend_round_v1' and execution['cohort'] in COHORTS
-            and execution['initial_cash'] == 100000 and execution['opening_policy'] == POLICY,
+            and execution['initial_cash'] == 100000 and execution['opening_policy'] == POLICY
+            and (not reference_fields or run_id_valid(execution.get('reference_run'))),
             'invalid_trend_round_contract')
     runtime = parse_json(_object(archive, execution['runtime_ref'])[1])
     definition = parse_json(_object(archive, execution['definition_ref'])[1])
@@ -190,35 +196,48 @@ def _scenario_contract_matches(tables, identity):
             and row.initial_cash == identity['initial_cash'])
 
 
+@family_mix_market_scope('replay')
 @collection_reuse()
-def replay(execution, output, archive, build):
+def replay(execution, output, archive, build, *, load_reference=None):
     started = perf_counter()
-    _, definition, formed = _prepare(execution, archive)
+    runtime, definition, formed = _prepare(execution, archive)
     prepared_at = perf_counter()
     files = computation_files()
     formations = _formations(output, formed, verify=False)
     write_json(output / 'formations.json', formations)
     formed_at = perf_counter()
     store = RunStore(output)
+    references = ReferenceBooks(archive, output, load_reference)
+    financial_sources = dependency_digests() if load_reference is not None else {}
     accounts = {}
     saved = {}
+    jobs = []
     for row in matrix(execution, definition):
+        identity = _identity(row['scenario'], *formed[row['role']], files=files)
+        jobs.append((row, identity, canonical_hash(identity)))
+    multiplicity = Counter(aid for _, _, aid in jobs)
+    for row, identity, aid in jobs:
         role, scenario = row['role'], row['scenario']
         account, targets, details = formed[role]
         cost, delay = SCENARIOS[scenario]
-        identity = _identity(scenario, account, targets, details, files=files)
-        aid = canonical_hash(identity)
+        origin = None
         if aid not in saved:
-            tables, review = account.replay(targets, details, cost=cost, delay=delay,
-                                            withdrawal=False, account_id=aid)
-            review = _audited_participation(review, tables, identity, delay)
-            require(set(tables) == set(account.account_tables) and _audit_passed(review)
-                    and _scenario_contract_matches(tables, identity)
-                    and opening_cash_start(tables, identity), 'trend_round_account_failed')
-            store.save_account(aid, tables, identity, review)
+            if load_reference is not None and multiplicity[aid] == 1:
+                key = input_digest(execution, runtime, definition, role, account, identity, financial_sources)
+                origin = references.materialize(row, key, aid, identity, account.account_tables)
+            if origin is None:
+                tables, review = account.replay(targets, details, cost=cost, delay=delay,
+                                                withdrawal=False, account_id=aid)
+                review = _audited_participation(review, tables, identity, delay)
+                require(set(tables) == set(account.account_tables) and _audit_passed(review)
+                        and _scenario_contract_matches(tables, identity)
+                        and opening_cash_start(tables, identity), 'trend_round_account_failed')
+                store.save_account(aid, tables, identity, review)
             saved[aid] = file_hash(output / 'accounts' / aid / 'manifest.json')
         accounts[f'{role}/{scenario}'] = {'account_id': aid,
                                          'manifest_sha256': saved[aid]}
+        if origin is not None:
+            accounts[f'{role}/{scenario}']['reference_source'] = origin
     ended = perf_counter()
     return {'execution_sha256': canonical_hash(execution), 'formations': formations, 'accounts': accounts,
             'diagnostic_timing': {
@@ -270,8 +289,9 @@ def _regimes(runtime, formed, archive):
     return registry_view(labels, first.sessions, symbols=assets, as_of=manifest['as_of'])
 
 
+@family_mix_market_scope('verify')
 @collection_reuse()
-def verify(execution, output, receipt, archive, build):
+def verify(execution, output, receipt, archive, build, *, load_reference=None):
     started = perf_counter()
     require(receipt['execution_sha256'] == canonical_hash(execution), 'trend_round_replay_plan_differs')
     runtime, definition, formed = _prepare(execution, archive)
@@ -288,6 +308,8 @@ def verify(execution, output, receipt, archive, build):
             'trend_round_formations_differ')
     sources_checked_at = perf_counter()
     store = RunStore(output)
+    references = ReferenceBooks(archive, output, load_reference)
+    financial_sources = dependency_digests()
     accounts, returns, activity, attribution = [], {}, {}, {}
     account_audit_seconds = stress_observe_seconds = attribution_seconds = 0.0
     for row in matrix(execution, definition):
@@ -298,20 +320,30 @@ def verify(execution, output, receipt, archive, build):
         identity = _identity(scenario, account, targets, details, files=files)
         aid = canonical_hash(identity)
         relative = Path('accounts') / aid
-        require(receipt['accounts'][f'{role}/{scenario}'] == {'account_id': aid,
-                'manifest_sha256': file_hash(output / relative / 'manifest.json')},
+        recorded = dict(receipt['accounts'][f'{role}/{scenario}'])
+        origin = recorded.pop('reference_source', None)
+        require(recorded == {'account_id': aid, 'manifest_sha256': file_hash(output / relative / 'manifest.json')},
                 'trend_round_account_identity_differs')
         tables, manifest = store.load_account(aid, identity, required=True)
         audit = _audited_participation(account.audit(tables, targets, cost), tables, identity, delay)
-        require(audit == manifest['audit'] and _audit_passed(audit)
+        require(set(tables) == set(account.account_tables) and audit == manifest['audit'] and _audit_passed(audit)
                 and _scenario_contract_matches(tables, identity)
                 and opening_cash_start(tables, identity), 'trend_round_independent_audit_failed')
+        key = input_digest(execution, runtime, definition, role, account, identity, financial_sources)
         account_audit_seconds += perf_counter() - account_started
         evidence_files = [(relative / 'manifest.json').as_posix()]
         evidence_files.extend((relative / ref['file']).as_posix() for ref in manifest['tables'].values())
         evidence_files.extend(ref['path'] for ref in formations[role]['files'].values())
         evidence_files.append('formations.json')
-        accounts.append({**row, 'computation_id': aid, 'evidence': evidence_files})
+        verified = {**row, 'computation_id': aid, 'evidence': evidence_files}
+        if key is not None:
+            verified['reference_dependency_sha256'] = financial_sources[role]
+            verified['reference_input_sha256'] = key
+        if origin is not None:
+            references.verify(row, key, origin, manifest)
+            evidence_files.append(ATTESTATION_FILE)
+            verified['reference_source'] = origin
+        accounts.append(verified)
         returns[role, scenario] = session_returns(tables['daily_equity'], account.sessions)
         def stressed_daily(fault):
             return _stress_daily(account, targets, details, cost, delay, aid, fault)
@@ -329,6 +361,9 @@ def verify(execution, output, receipt, archive, build):
     loop_done = perf_counter()
     require(set(receipt['accounts']) == {f'{row["role"]}/{row["scenario"]}' for row in accounts},
             'trend_round_replay_matrix_differs')
+    multiplicity = Counter(row['computation_id'] for row in accounts)
+    require(all(multiplicity[row['computation_id']] == 1 for row in accounts if 'reference_source' in row),
+            'trend_round_reference_must_be_independent')
     candidates, controls = suite_roles(definition, execution['candidate'])
     comparisons = {
         candidate_id: {

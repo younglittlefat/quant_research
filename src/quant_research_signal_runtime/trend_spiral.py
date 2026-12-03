@@ -226,7 +226,7 @@ class TrendRoundAccount(SignalTrend):
         self.native = native
         self.mode = 'native' if native else 'weights'
         self.opening_rejection = opening_policy(self.quotes, self.sessions.strftime('%Y-%m-%d').tolist())
-        self._native_market = trend_deployed.prepare_market(self.quotes, assets) if native else None
+        self._native_policy = trend_deployed.FrozenFamilyMix(self.quotes, assets, native) if native else None
 
     def audit(self, tables, targets, cost=1.):
         self._check(tables, targets)
@@ -243,15 +243,14 @@ class TrendRoundAccount(SignalTrend):
         return result
 
     def _decision(self, targets):
+        if self.native:
+            return self._native_policy.decision
         dates = self.sessions.strftime('%Y-%m-%d').tolist()
         rows = dict(zip(dates, targets.to_dict('records')))
         decisions = set(dates[:-1:20])
         close = self._closes()
 
         def decide(day, portfolio):
-            if self.native:
-                return trend_deployed.decision(day, portfolio, quotes=self._native_market,
-                                                symbols=self.assets, config=self.native)
             weights = rows[day]
             orders = declared_close_orders(weights, portfolio['holdings'], portfolio['total_value'],
                 lambda symbol: close[day, symbol]) if day in decisions else []

@@ -1,7 +1,13 @@
 """Frozen trial identity rejects unapproved source bytes and incomplete comparisons."""
 
+from copy import deepcopy
 from hashlib import sha256
 import json
+import os
+from pathlib import Path
+from shutil import copytree
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -141,6 +147,100 @@ def test_scenario_identity_must_match_actual_native_execution_contract():
     for field, wrong in (('delay', 1), ('cost', 2.), ('initial_cash', 50000.)):
         altered = {'execution_contract': tables['execution_contract'].assign(**{field: wrong})}
         assert not _scenario_contract_matches(altered, identity)
+
+
+def test_reference_key_requires_exact_frozen_inputs_finance_and_registered_mechanism():
+    from quant_research_backtest_service.trend_reference_books import input_digest
+    from quant_research_signals.trend_spiral import SYMBOLS
+
+    sources = {key: {'sha256': str(idx) * 64, 'bytes': idx}
+               for idx, key in enumerate(('quotes', 'events', 'calendar', 'event_proofs'), 1)}
+    runtime = {'sources': sources}
+    execution = {'cohort': 'cash_start_2025', 'opening_policy': POLICY}
+    policy = {'mechanism': 't43_reference', 'parameters': {}}
+    contract = {'roles': {'t43': policy, 'uncertain': policy}, 'clock': {'execution': 'next raw open'},
+                'constraints': {'assets': list(SYMBOLS), 'holding_sessions': [20, 20], 'max_gross': 1.}}
+    account = SimpleNamespace(assets=list(SYMBOLS), mode='weights', native=None,
+                              sources={name: ref['sha256'] for name, ref in sources.items()})
+    identity = {'sources': account.sources, 'targets': 'targets', 'formation_receipt': 'receipt',
+                'initial_cash': 100000, 'delay': 1, 'cost': 1., 'withdrawal': False,
+                'execution_session': {'initial_positions': {}, 'calendar': 'calendar'},
+                'implementation_check': {'status': 'passed', 'constraints_sha256': 'old'}}
+    code = {'t43': 'a' * 64}
+    key = input_digest(execution, runtime, contract, 't43', account, identity, code)
+    assert key is not None
+    assert input_digest(execution, runtime, contract, 'uncertain', account, identity, code) is None
+
+    for field, value in {'targets': 'different weights', 'formation_receipt': 'changed receipt',
+                         'initial_cash': 200000, 'cost': 2., 'delay': 2, 'withdrawal': True,
+                         'execution_session': {'initial_positions': {'510300.SH': 100}}}.items():
+        assert input_digest(execution, runtime, contract, 't43', account, {**identity, field: value}, code) != key
+    for field, value in {'cohort': 'cash_start_2026', 'opening_policy': 'different_opening_rule'}.items():
+        assert input_digest({**execution, field: value}, runtime, contract, 't43', account, identity, code) != key
+    assert input_digest(execution, runtime, contract, 't43', account, identity, {'t43': 'b' * 64}) != key
+    assert input_digest(execution, runtime, contract, 't43', account,
+                        {**identity, 'computation_files': {'unrelated': 'b' * 64}}, code) == key
+
+    changed_runtime = deepcopy(runtime)
+    changed_runtime['sources']['event_proofs']['bytes'] += 1
+    assert input_digest(execution, changed_runtime, contract, 't43', account, identity, code) != key
+    changed_contract = deepcopy(contract)
+    changed_contract['roles']['t43'] = {'mechanism': 't43_no_trend', 'parameters': {}}
+    assert input_digest(execution, runtime, changed_contract, 't43', account, identity, code) is None
+
+
+def test_reference_dependency_scope_across_installed_builds(tmp_path):
+    from quant_research_backtest_service import trend_reference_books
+
+    actual = Path(trend_reference_books.__file__).resolve().parents[1]
+    installed = tmp_path / 'src'
+    for package in ('quant_research', 'quant_research_backtest_service',
+                    'quant_research_signal_runtime', 'quant_research_signals'):
+        copytree(actual / package, installed / package,
+                 ignore=lambda _, names: [name for name in names if name == '__pycache__'])
+    command = ('import json; from quant_research_backtest_service.worker import runtime_build_sha256; '
+               'from quant_research_backtest_service.trend_reference_books import dependency_digests; '
+               'print(json.dumps([runtime_build_sha256(), dependency_digests()]))')
+    env = {**os.environ, 'PYTHONPATH': str(installed)}
+
+    def fingerprints():
+        return json.loads(subprocess.check_output([sys.executable, '-B', '-s', '-c', command],
+                                                 cwd=tmp_path, env=env))
+
+    baseline_build, baseline = fingerprints()
+    assert set(baseline) == {'t43', 'trend58', 'passive'}
+    candidate = installed / 'quant_research_signals/trend_test_extra.py'
+    candidate.write_text('from quant_research_signals.trend_spiral import passive_seven\n\n'
+                         'def extra_candidate(values, **parameters):\n'
+                         '    return passive_seven(values, **parameters)\n', encoding='utf-8')
+    runtime = installed / 'quant_research_signal_runtime/trend_spiral.py'
+    text = runtime.read_text(encoding='utf-8').replace('from quant_research_signals.model import',
+        'from quant_research_signals import trend_test_extra\nfrom quant_research_signals.model import')
+    text = text.replace('MECHANISMS = {function.__name__: function for function in (\n',
+                        'MECHANISMS = {function.__name__: function for function in (\n    trend_test_extra.extra_candidate,\n')
+    runtime.write_text(text, encoding='utf-8')
+    next_build, next_reference = fingerprints()
+    assert next_build != baseline_build and next_reference == baseline
+
+    signals = installed / 'quant_research_signals/trend_spiral.py'
+    original = signals.read_text(encoding='utf-8')
+    old_rule = "view['momentum252'].loc[day].gt(0)"
+    assert old_rule in original
+    signals.write_text(original.replace(old_rule, "view['momentum252'].loc[day].gt(.01)", 1), encoding='utf-8')
+    _, changed = fingerprints()
+    assert changed['t43'] != baseline['t43']
+    assert changed['passive'] == baseline['passive'] and changed['trend58'] == baseline['trend58']
+    signals.write_text(original, encoding='utf-8')
+
+    for file, old, new in (('trend_account.py', 'ROUND_FLOOR', 'ROUND_HALF_UP'),
+                           ('trend_opening_policy.py', '_EPSILON = 1e-9', '_EPSILON = 1e-8')):
+        financial = installed / 'quant_research/markets' / file
+        original = financial.read_text(encoding='utf-8')
+        assert old in original
+        financial.write_text(original.replace(old, new), encoding='utf-8')
+        _, changed = fingerprints()
+        assert all(changed[role] != baseline[role] for role in baseline)
+        financial.write_text(original, encoding='utf-8')
 
 
 def test_stress_fault_requires_cash_audit_but_not_required_instrument_participation(monkeypatch):

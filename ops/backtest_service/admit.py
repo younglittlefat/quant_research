@@ -67,6 +67,36 @@ def _checked_trend_source_refs(runtime, definition, store, file_hash):
     return sources
 
 
+def _prior_trend_plan(release, run_id, cohort, settings, store):
+    from quant_research.core.experiment import canonical_hash
+    from quant_research_backtest_service.jobs import MySQLJobs
+    from quant_research_backtest_service.protocol import PlanRegistry, parse_json, verify_attestation_manifest
+
+    release = release.resolve(strict=True)
+    previous = parse_json((release / 'installation.json').read_bytes())
+    trust = ('environment', 'store_prefix', 'key_id', 'public_key_hex')
+    if (any(previous[key] != settings[key] for key in trust)
+            or Path(previous['archive_root']).resolve() != Path(settings['archive_root']).resolve()):
+        raise ValueError('Trend reference release must share the protected queue, archive and signing authority')
+    jobs = MySQLJobs(store, settings['environment'])
+    source = jobs.get(run_id)
+    if source is None or source['state'] != 'succeeded' or source['principal'] != 'research':
+        raise ValueError('Trend reference run must have a committed signed result')
+    config = parse_json((release / 'config.json').read_bytes())
+    registry = PlanRegistry(config['plans'], plan_dir=release / 'plans')
+    plan = registry.get(source['trial_id'], source['definition_sha256'], source['principal'])
+    if (plan['runner'] != 'trend_round' or plan['lane'] != 'trend_following'
+            or plan['execution']['cohort'] != cohort or canonical_hash(plan) != source['plan_sha256']
+            or plan['build_sha256'] != previous['build_sha256'] or plan['disclosure'] != 'owner'):
+        raise ValueError('Trend reference plan differs from the approved source cohort and release')
+    verify_attestation_manifest(source['attestation'], {previous['key_id']: previous['public_key_hex']},
+        environment=previous['environment'], trial_id=plan['trial_id'], task_id=plan['task_id'],
+        lane=plan['lane'], definition_sha256=plan['definition_sha256'], plan_revision=plan['plan_revision'],
+        expected_accounts=plan['accounts'], build_sha256=plan['build_sha256'], run_id=run_id,
+        plan_sha256=source['plan_sha256'], audit_version='trend_round_observed_open_v1')
+    return plan
+
+
 def descriptor_rows(paths):
     for path in paths:
         files = sorted(path.rglob("*.json")) if path.is_dir() else [path]
@@ -274,6 +304,8 @@ def main():
     trend_round.add_argument("--cohort", required=True)
     trend_round.add_argument("--trial-id", required=True)
     trend_round.add_argument("--task-id", required=True)
+    trend_round.add_argument("--reference-run", help="Optional same-cohort succeeded trend-round run ID")
+    trend_round.add_argument("--reference-release", type=Path, help="Retained service installation for a prior build")
     first = subs.add_parser("dividend-first-round", help="Replay the frozen original mixed dividend study")
     first.add_argument("--request", required=True, type=Path)
     args = parser.parse_args()
@@ -299,12 +331,17 @@ def main():
 
     results = []
     if args.action == "trend-round":
+        from quant_research_backtest_service.protocol import run_id_valid
         from quant_research_backtest_service.trend_round import COHORTS, matrix, suite_roles
         from quant_research_backtest_service.trend_opening_policy import POLICY
         if settings["environment"] != "engineering" or args.cohort not in COHORTS:
             raise ValueError("Trend round requires an admitted engineering cohort")
         if not token(args.trial_id) or not token(args.task_id) or not token(args.candidate):
             raise ValueError("Invalid trend trial, task or candidate identity")
+        if args.reference_run is not None and not run_id_valid(args.reference_run):
+            raise ValueError("Invalid trend reference run ID")
+        if args.reference_release is not None and args.reference_run is None:
+            raise ValueError("A trend reference release requires its run ID")
         runtime_raw, definition_raw = args.runtime.read_bytes(), args.definition.read_bytes()
         if (sha256(runtime_raw).hexdigest() != args.runtime_sha256
                 or sha256(definition_raw).hexdigest() != args.definition_sha256):
@@ -315,6 +352,11 @@ def main():
         execution = {"schema": "trend_round_v1", "runtime_ref": archive_bytes(runtime_raw),
                      "definition_ref": archive_bytes(definition_raw), "cohort": args.cohort,
                      "candidate": args.candidate, "initial_cash": 100000, "opening_policy": POLICY}
+        if args.reference_run is not None:
+            execution["reference_run"] = args.reference_run
+        if args.reference_release is not None:
+            prior = _prior_trend_plan(args.reference_release, args.reference_run, args.cohort, settings, store)
+            execution['reference_plan_ref'] = archive_bytes(canonical_bytes(prior))
         ident = {"trial_id": args.trial_id, "task_id": args.task_id, "lane": "trend_following",
                  "definition_sha256": args.definition_sha256, "plan_revision": canonical_hash(execution)}
         for path in directory.glob("*.json"):

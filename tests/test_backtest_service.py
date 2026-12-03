@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from hashlib import sha256
 import json
 import os
@@ -113,6 +113,161 @@ def make_worker(tmp_path, approved, queue):
     api = BacktestAPI(queue, registry, {'agent': sha256(TOKEN.encode()).hexdigest(),
                                         'other': sha256(('b' * 32).encode()).hexdigest()})
     return worker, api
+
+
+def test_trend_round_reuses_only_signed_reference_cells_and_recovers_verification(tmp_path, monkeypatch):
+    import pandas as pd
+
+    from quant_research.continuity.implementation import prepare_check
+    from quant_research_backtest_service import trend_round
+    from quant_research_backtest_service.trend_reference_books import MECHANISMS
+    from quant_research_signal_runtime.trend_spiral import TrendRoundAccount
+    from quant_research_signals.trend_spiral import SYMBOLS
+
+    cohort = 'cash_start_2025'
+    roles = {*trend_round.COMMON_ROLES, 'candidate', 'candidate_02', 'candidate_03', 'candidate_04', 'candidate_05'}
+    cold_id = 'a' * 32
+    sessions = pd.bdate_range('2025-01-02', periods=4)
+    quotes = pd.MultiIndex.from_product([sessions, SYMBOLS], names=['trade_date', 'ts_code']).to_frame(index=False)
+    quotes = quotes.assign(open=10., observed_open=10., pre_close=10., close=10., up_limit=11., down_limit=9.,
+                           opening_halt=False, full_session_halt=False, valuation_only=False, volume_shares=200000.)
+    sources = {key: {'sha256': str(i) * 64, 'bytes': i}
+               for i, key in enumerate(('quotes', 'events', 'calendar', 'event_proofs'), 1)}
+    calls = {'replay': [], 'audit': []}
+
+    class Account(TrendRoundAccount):
+        def replay(self, targets, details, **kwargs):
+            calls['replay'].append(details['receipt'].role.iloc[0])
+            return super().replay(targets, details, **kwargs)
+
+        def audit(self, tables, targets, cost):
+            calls['audit'].append(cost)
+            return super().audit(tables, targets, cost)
+
+    account = Account(quotes, [], sessions, SYMBOLS, sources, opening_policy=trend_round.opening_policy)
+    candidates = {f'item-{role}': role for role in roles if role.startswith('candidate')}
+    controls = {item: [] for item in candidates}
+
+    def definition(suite):
+        return {'candidate_id': suite, 'candidates': candidates, 'controls': controls,
+                'experiments': {role: {'item_id': item} for item, role in candidates.items()},
+                'roles': {role: {'mechanism': MECHANISMS.get(role, role), 'parameters': {}} for role in sorted(roles)},
+                'clock': {'formation': 'close', 'execution': 'next open'},
+                'constraints': {'assets': [*SYMBOLS, 'UNRELATED.SH'] if suite != 'cold' else list(SYMBOLS),
+                                'universe_policy': suite, 'holding_sessions': [20, 20], 'max_gross': 1.}}
+
+    def prepare(execution, archive):
+        suite = execution['candidate']
+        contract = definition(suite)
+        runtime = {'sources': sources, 'candidate_only_attachment': suite}
+        formed = {}
+        for role in roles:
+            targets = pd.DataFrame(0., index=sessions, columns=SYMBOLS)
+            targets.iloc[:, 0] = .2 if suite == 'changed' and role == 'trend58' else .1
+            details = {'receipt': pd.DataFrame({'role': [role] * len(sessions)}), 'decisions': sessions[:-1:20],
+                       'decision_mode': 'declared_target_policy', 'implementation': {'version': 2,
+                            'signal_start': str(sessions[0].date()), 'required_instruments': [], 'participation': {}}}
+            details['_implementation_check'] = prepare_check(account, targets, details, sessions, contract['constraints'])
+            formed[role] = (account, targets, details)
+        return runtime, contract, formed
+
+    monkeypatch.setattr(trend_round, '_prepare', prepare)
+    monkeypatch.setattr(trend_round, 'computation_files', lambda: {'account': TEST_BUILD})
+    frozen_dependencies = trend_round.dependency_digests()
+    monkeypatch.setattr(trend_round, 'dependency_digests', lambda: frozen_dependencies)
+    monkeypatch.setattr(trend_round, 'observe_trend', lambda *args: None)
+    monkeypatch.setattr('quant_research_backtest_service.stress_reference.collect_reference',
+                        lambda _: nullcontext())
+
+    def approval(name, reference=None, *, build=TEST_BUILD, prior_plan=None):
+        execution = {'candidate': name, 'cohort': cohort, 'opening_policy': trend_round.POLICY}
+        if reference is not None:
+            execution['reference_run'] = reference
+        if prior_plan is not None:
+            execution['reference_plan_ref'] = prior_plan
+        accounts = trend_round.matrix(execution, definition(name))
+        return {**plan('trend_round', execution, accounts), 'trial_id': name, 'task_id': f'task-{name}',
+                'lane': 'trend_following', 'plan_revision': canonical_hash(execution), 'build_sha256': build}
+
+    approved = [approval('cold')]
+    queue = QueueFixture()
+    previous = {}
+    queue.get = lambda run_id: previous.get(run_id)
+    worker, _ = make_worker(tmp_path, approved[0], queue)
+
+    def enqueue(index):
+        registered = approved[index]
+        request = {**REQUEST, 'trial_id': registered['trial_id'], 'idempotency_key': registered['trial_id']}
+        queue.submit('agent', request, canonical_hash(registered), 'owner')
+        queue.job['run_id'] = 'abcd'[index] * 32
+        for log in calls.values():
+            log.clear()
+
+    def check(result, index):
+        assert result['state'] == 'succeeded', result['failure']
+        registered = approved[index]
+        manifest = verify_attestation(
+            result['attestation'], {worker.key_id: worker.public_key.public_bytes_raw().hex()},
+            environment=queue.environment, trial_id=registered['trial_id'], task_id=registered['task_id'],
+            lane=registered['lane'], definition_sha256=registered['definition_sha256'],
+            plan_revision=registered['plan_revision'], expected_accounts=registered['accounts'],
+            build_sha256=registered['build_sha256'], resolve_many=worker.archive.resolve_many)
+        return {(row['role'], row['scenario']): row for row in manifest['accounts']}
+
+    enqueue(0)
+    cold = worker.step()
+    cold_cells = check(cold, 0)
+    previous[cold_id] = cold
+    assert len(calls['replay']) == len(cold_cells)
+    assert {role for (role, _), row in cold_cells.items() if 'reference_input_sha256' in row} == set(MECHANISMS)
+    assert all('reference_source' not in row for row in cold_cells.values())
+
+    prior_plan = worker.archive.save_input(approved[0])
+    new_build = '4' * 64
+    approved.extend(approval(name, cold_id, build=new_build, prior_plan=prior_plan)
+                    for name in ('hot', 'changed', 'invalid'))
+    monkeypatch.setattr(trend_round, 'computation_files', lambda: {'account': new_build})
+    worker = Worker(queue, PlanRegistry(approved[1:]), worker.archive, work_root=tmp_path,
+                    build_sha256=new_build, key_id=worker.key_id, signing_key=worker.signing_key)
+    enqueue(1)
+    original_audit = Account.audit
+
+    def interrupt(*args):
+        raise OSError('interrupted independent verifier')
+
+    monkeypatch.setattr(Account, 'audit', interrupt)
+    assert worker.step()['state'] == 'verification_failed'
+    assert len(calls['replay']) == len(cold_cells) - 9
+    assert not (set(calls['replay']) & set(MECHANISMS))
+    calls['replay'].clear()
+    monkeypatch.setattr(Account, 'audit', original_audit)
+    queue.update(queue.job, 'queued')
+    hot_cells = check(worker.step(), 1)
+    assert not calls['replay'] and len(calls['audit']) == len(cold_cells)
+    for cell, row in hot_cells.items():
+        if cell[0] in MECHANISMS:
+            before = cold_cells[cell]
+            assert row['reference_source']['run_id'] == cold_id
+            assert row['reference_source']['task_id'] == 'task-cold'
+            assert row['reference_source']['build_sha256'] == TEST_BUILD
+            assert row['reference_source']['account_id'] == before['computation_id'] != row['computation_id']
+            assert row['reference_input_sha256'] == before['reference_input_sha256']
+            ledger = lambda refs: {Path(ref['path']).name: ref['sha256'] for ref in refs
+                                   if ref['path'].startswith('accounts/') and ref['path'].endswith('.parquet')}
+            assert ledger(row['evidence']) == ledger(before['evidence'])
+        else:
+            assert 'reference_source' not in row
+
+    enqueue(2)
+    changed_cells = check(worker.step(), 2)
+    assert len(calls['replay']) == len(cold_cells) - 6
+    assert {role for (role, _), row in changed_cells.items() if 'reference_source' in row} == {'t43', 'passive'}
+
+    enqueue(3)
+    previous[cold_id] = {**cold, 'attestation': {**cold['attestation'], 'signature': '0' * 128}}
+    invalid_cells = check(worker.step(), 3)
+    assert len(calls['replay']) == len(cold_cells)
+    assert all('reference_source' not in row for row in invalid_cells.values())
 
 
 def submit(api, body=REQUEST, auth=TOKEN):

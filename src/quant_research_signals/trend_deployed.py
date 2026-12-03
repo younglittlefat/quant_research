@@ -17,9 +17,16 @@ from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.spatial.distance import squareform
 
 
+def _through(frame, cutoff):
+    # Service windows are sorted and already stop on the formation date.
+    if len(frame) and frame.index.is_monotonic_increasing and frame.index[-1] <= cutoff:
+        return frame
+    return frame.loc[frame.index <= cutoff]
+
+
 def macd_cross_signal(frame: pd.DataFrame, day: str, component: Mapping) -> int:
     """Frozen MACD component's date signal, including active buy filters."""
-    selected = frame[frame.index <= pd.Timestamp(day)]
+    selected = _through(frame, pd.Timestamp(day))
     if selected.empty or selected.index[-1] != pd.Timestamp(day) or len(selected) < 2:
         return 0
     params = component["params"]
@@ -82,7 +89,7 @@ def momentum_scores(data: Mapping[str, pd.DataFrame], day: str, weights: Mapping
     rows = []
     cutoff = pd.Timestamp(day)
     for symbol, frame in data.items():
-        selected = frame[frame.index <= cutoff]
+        selected = _through(frame, cutoff)
         score = np.nan
         if len(selected) >= min(periods):
             score = 0.0
@@ -140,7 +147,7 @@ def cluster_assignments(data: Mapping[str, pd.DataFrame], *, window: int = 60,
 
 
 def execution_quote(frame: pd.DataFrame, day: str) -> dict[str, Any]:
-    selected = frame[frame.index <= pd.Timestamp(day)]
+    selected = _through(frame, pd.Timestamp(day))
     if selected.empty:
         return dict(price=0.0, price_source="missing", execution_price=0.0,
                     execution_price_source="missing", price_date="", close=None,
@@ -166,21 +173,20 @@ def risk_status(data: Mapping[str, pd.DataFrame], holdings: dict[str, dict], day
     for symbol, holding in holdings.items():
         if symbol not in data:
             continue
-        frame = data[symbol][data[symbol].index <= pd.Timestamp(day)].copy()
+        frame = _through(data[symbol], pd.Timestamp(day))
         if frame.empty:
             continue
-        for raw, adjusted in (("raw_open", "open"), ("raw_high", "high"),
-                              ("raw_low", "low"), ("raw_close", "close")):
-            if raw in frame:
-                frame[adjusted] = frame[raw]
+        close_col = "raw_close" if "raw_close" in frame else "close"
         try:
             entered = pd.Timestamp(holding.get("entry_date", day))
             since = frame[frame.index >= entered]
             result = {"stop_loss": False, "time_stop": False, "reason": ""}
-            current = frame["close"].iloc[-1]
+            current = frame[close_col].iloc[-1]
             cost = holding.get("cost_basis", 0)
             if len(since) >= atr_window:
-                high, low, close = since["high"], since["low"], since["close"]
+                high = since["raw_high" if "raw_high" in since else "high"]
+                low = since["raw_low" if "raw_low" in since else "low"]
+                close = since[close_col]
                 tr = pd.DataFrame({"tr1": high-low, "tr2": abs(high-close.shift(1)),
                                    "tr3": abs(low-close.shift(1))}).max(axis=1)
                 atr = tr.rolling(window=atr_window).mean().iloc[-1]
@@ -209,7 +215,26 @@ def risk_status(data: Mapping[str, pd.DataFrame], holdings: dict[str, dict], day
     return status
 
 
-def _component_target(data, day, signals, scores, holdings, risk, clusters, capital, config):
+def _sizing_input(frame, day, sizing):
+    frame = _through(frame, pd.Timestamp(day))
+    if frame.empty:
+        return None
+    changes = frame["close"].pct_change().dropna()
+    if changes.empty:
+        return None
+    method = sizing["volatility_method"]
+    if method == "ewma":
+        vol = changes.ewm(alpha=1-sizing["ewma_lambda"], adjust=False).std().iloc[-1]
+    elif method == "std":
+        vol = changes.rolling(window=60).std().iloc[-1] if len(changes) >= 60 else np.nan
+    else:
+        raise ValueError("unsupported volatility method")
+    if pd.isna(vol) or vol < 0.0001:
+        vol = 0.0001
+    return vol, execution_quote(frame, day)
+
+
+def _component_target(data, day, signals, scores, holdings, risk, clusters, capital, config, sizing_inputs):
     scoring = config["scoring"]
     sizing = config["position_sizing"]
     clustering = config["clustering"]
@@ -257,24 +282,11 @@ def _component_target(data, day, signals, scores, holdings, risk, clusters, capi
     for symbol in selected:
         if symbol not in data:
             continue
-        frame = data[symbol][data[symbol].index <= pd.Timestamp(day)]
-        if frame.empty:
-            continue
-        changes = frame["close"].pct_change().dropna()
-        if changes.empty:
-            continue
-        method = sizing["volatility_method"]
-        if method == "ewma":
-            vol = changes.ewm(alpha=1-sizing["ewma_lambda"], adjust=False).std().iloc[-1]
-        elif method == "std":
-            vol = changes.rolling(window=60).std().iloc[-1] if len(changes) >= 60 else np.nan
-        else:
-            raise ValueError("unsupported volatility method")
-        if pd.isna(vol) or vol < 0.0001:
-            vol = 0.0001
-        if not np.isnan(vol) and vol > 0:
-            vols[symbol] = vol
-            quotes[symbol] = execution_quote(frame, day)
+        if symbol not in sizing_inputs:
+            sizing_inputs[symbol] = _sizing_input(data[symbol], day, sizing)
+        values = sizing_inputs[symbol]
+        if values is not None:
+            vols[symbol], quotes[symbol] = values
     if not vols:
         return dict(to_buy=to_buy, to_sell=to_sell, to_hold=to_hold, target_positions={})
     inv = {s: 1.0/v for s, v in vols.items()}
@@ -327,7 +339,7 @@ def family_mix_market_statistics(data: Mapping[str, pd.DataFrame], day: str,
 
 def family_mix_target(data: Mapping[str, pd.DataFrame], day: str, portfolio: Mapping[str, Any],
                       component_signals: Mapping[str, Mapping[str, int]], config: Mapping[str, Any],
-                      *, market_statistics=None) -> dict:
+                      *, market_statistics=None, sizing_inputs=None) -> dict:
     """Compose component decisions against this account's actual snapshot."""
     holdings = {s:dict(h) for s,h in sorted(portfolio["holdings"].items())}
     cc = config.get("clustering") or {}
@@ -339,13 +351,15 @@ def family_mix_target(data: Mapping[str, pd.DataFrame], day: str, portfolio: Map
                        time_stop_days=rc.get("time_stop_days",60),
                        time_stop_threshold=rc.get("time_stop_threshold",-0.05))
     components = config["production"]["manifest"]["family_mix_config"]["components"]
+    if sizing_inputs is None:
+        sizing_inputs = {}
     factor_total = sum(float(c["weight"]) for c in components)
     blended, reasons, runs = {}, {}, []
     for component in components:
         cid = component["component_id"]
         signals = dict(component_signals[cid])
         target = _component_target(data,day,signals,scores,holdings,risk,clusters,
-                                   float(portfolio["total_value"]),config)
+                                   float(portfolio["total_value"]),config,sizing_inputs)
         factor = float(component["weight"])/factor_total
         for symbol, position in target["target_positions"].items():
             blended[symbol] = blended.get(symbol,0.0)+factor*float(position.get("weight") or 0.0)

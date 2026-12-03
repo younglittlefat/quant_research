@@ -16,8 +16,9 @@ from quant_research.adapters.central import VERIFIED_TREE_CHANGED, artifact_file
 from quant_research.core.experiment import canonical_hash, EvidenceError
 from .historical_replay_cache import CHECKPOINT_SCHEMA, cache_configuration, publish_verified_books
 from .jobs import now
-from .protocol import (ATTESTATION_SCHEMA, ServiceError, account_matrix, canonical_bytes, digest, exact_fields,
-                       member_name, parse_json, require, run_id_valid, sign_manifest, token, verify_attestation)
+from .protocol import (ATTESTATION_SCHEMA, PlanRegistry, ServiceError, account_matrix, canonical_bytes, digest, exact_fields,
+                       member_name, parse_json, require, run_id_valid, sign_manifest, token, verify_attestation,
+                       verify_attestation_manifest)
 
 
 logger = logging.getLogger(__name__)
@@ -93,10 +94,11 @@ def _dividend_search(archive, build, plan):
     return runner(archive, build, plan)
 
 
-def _trend_round(archive, build):
+def _trend_round(archive, build, *, load_reference=None):
     from .trend_round import replay, verify
-    return (lambda execution, output: replay(execution, output, archive, build),
-            lambda execution, output, receipt: verify(execution, output, receipt, archive, build))
+    return (lambda execution, output: replay(execution, output, archive, build, load_reference=load_reference),
+            lambda execution, output, receipt: verify(execution, output, receipt, archive, build,
+                                                       load_reference=load_reference))
 
 
 RUNNERS = {'dividend_first_round': _dividend_first_round, 'dividend_search': _dividend_search,
@@ -192,6 +194,35 @@ class Worker:
                 return None
             return self._run(tx, job)
 
+    def _trend_reference(self, run_id, job, plan):
+        """Read a completed source from the worker's own queue and approved registry."""
+        require(run_id_valid(run_id) and run_id != job['run_id'], 'invalid_trend_reference_run')
+        source = self.jobs.get(run_id)
+        require(source is not None and source['state'] == 'succeeded'
+                and source['principal'] == job['principal'] and source['disclosure'] == job['disclosure'],
+                'trend_reference_requires_committed_success')
+        proof_ref = plan['execution'].get('reference_plan_ref')
+        if proof_ref is None:
+            registry = self.registry
+        else:
+            from .trend_round import _object
+
+            frozen_plan = parse_json(_object(self.archive, proof_ref)[1])
+            registry = PlanRegistry([frozen_plan])
+        previous = registry.get(source['trial_id'], source['definition_sha256'], job['principal'])
+        require(previous['runner'] == 'trend_round' and previous['lane'] == plan['lane']
+                and (proof_ref is not None or previous['build_sha256'] == self.build_sha256)
+                and previous['execution']['cohort'] == plan['execution']['cohort']
+                and canonical_hash(previous) == source['plan_sha256'], 'trend_reference_plan_differs')
+        envelope = source['attestation']
+        verify_attestation_manifest(
+            envelope, {self.key_id: self.public_key.public_bytes_raw().hex()}, environment=self.jobs.environment,
+            trial_id=previous['trial_id'], task_id=previous['task_id'], lane=previous['lane'],
+            definition_sha256=previous['definition_sha256'], plan_revision=previous['plan_revision'],
+            expected_accounts=previous['accounts'], build_sha256=previous['build_sha256'], run_id=run_id,
+            plan_sha256=source['plan_sha256'], audit_version='trend_round_observed_open_v1')
+        return envelope
+
     def _run(self, tx, job):
         failure_states = {'queued': 'replay_failed', 'replaying': 'replay_failed',
                           'verifying': 'verification_failed', 'sealing': 'seal_failed'}
@@ -215,6 +246,10 @@ class Worker:
             runner = RUNNERS[plan['runner']]
             if plan['runner'] in ('dividend_core_satellite', 'dividend_search'):
                 replay, verify = runner(self.archive, self.build_sha256, plan)
+            elif plan['runner'] == 'trend_round' and 'reference_run' in plan['execution']:
+                run_id = plan['execution']['reference_run']
+                replay, verify = runner(self.archive, self.build_sha256,
+                                        load_reference=lambda: self._trend_reference(run_id, job, plan))
             else:
                 replay, verify = runner(self.archive, self.build_sha256)
             run_dir = self.work_root / self.jobs.environment / job['run_id']

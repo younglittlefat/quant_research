@@ -1,11 +1,16 @@
 """Admitted trend quote and account-state bridge for native daily decisions."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
 from datetime import timedelta
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from io import StringIO
+from hashlib import sha256
+from threading import local
 from typing import Callable, Mapping
 
 import pandas as pd
@@ -121,8 +126,83 @@ def market_frames(quotes: pd.DataFrame | PreparedTrendMarket, symbols: list[str]
         raise ValueError("trend market pool differs from prepared pool")
     start = pd.Timestamp(day) - timedelta(days=500)
     end = pd.Timestamp(day)
-    return {symbol: frame.loc[start:end] for symbol,frame in prepared.frames.items()
-            if not frame.loc[start:end].empty}
+    windows = {symbol: frame.loc[start:end] for symbol, frame in prepared.frames.items()}
+    return {symbol: window for symbol, window in windows.items() if not window.empty}
+
+
+_active_market_cache = ContextVar('trend_family_mix_market_cache', default=None)
+_worker_caches = local()
+
+
+def family_mix_market_scope(phase):
+    """Retain bounded market facts across jobs on one worker, independently per phase."""
+    return contextmanager(_worker_market_phase)(phase)
+
+
+def _worker_market_phase(phase):
+    from quant_research.adapters.storage import ContentCache
+    if phase not in ('replay', 'verify'):
+        raise ValueError('unknown trend market phase')
+    cache = getattr(_worker_caches, phase, None)
+    if cache is None:
+        cache = ContentCache(64 << 20)
+        setattr(_worker_caches, phase, cache)
+    token = _active_market_cache.set(cache)
+    try:
+        yield
+    finally:
+        _active_market_cache.reset(token)
+
+
+def _frozen_market_identity(market, config):
+    from quant_research.core.experiment import canonical_hash
+    # prepare_market owns sorted numeric frames. Bind actual values, dtypes,
+    # timestamps, column order, pool order and policy before sharing any day.
+    frames = {}
+    for symbol, frame in market.frames.items():
+        digest = sha256(frame.index.asi8.tobytes())
+        for name in frame:
+            digest.update(frame[name].to_numpy().tobytes())
+        frames[symbol] = [digest.hexdigest(), list(frame.columns), list(map(str, frame.dtypes)),
+                          str(frame.index.dtype), frame.index.name]
+    return canonical_hash({'frames': frames, 'pool': list(market.symbols), 'config': config,
+                           'scan': market.scan_identity, 'bridge': _market_statistics_source_identity()})
+
+
+class FrozenFamilyMix:
+    """One owned quote snapshot, one policy and one replay or verification phase."""
+
+    def __init__(self, quotes, symbols, config):
+        from quant_research.adapters.storage import ContentCache
+
+        self._market = prepare_market(quotes, symbols)
+        self._config = effective_config(deepcopy(config))
+        self._components = self._config['production']['manifest']['family_mix_config']['components']
+        # Window frames and account decisions stay private to the current account.
+        shared = _active_market_cache.get()
+        self._daily = shared if shared is not None else ContentCache(64 << 20)
+        self._source = _frozen_market_identity(self._market, self._config) if shared is not None else None
+
+    def decision(self, day, portfolio):
+        frames = market_frames(self._market, self._market.symbols, day)
+        cache_key = (self._source, day)
+        cached = self._daily.get(cache_key)
+        if cached is None:
+            signals = {c['component_id']: {
+                s: native_scan_component(c['strategy'], f, day, c) for s, f in frames.items()
+            } for c in self._components}
+            statistics = family_mix_market_statistics(frames, day, self._config)
+            scores, clusters = statistics
+            size = int(scores.memory_usage(index=True, deep=True).sum())
+            # Reserve room for every symbol's lazily calculated sizing inputs.
+            size += 1024 + 128 * (len(clusters) + sum(map(len, signals.values()))) + 768 * len(frames)
+            sizing_inputs = {}
+            self._daily.put(cache_key, (signals, statistics, sizing_inputs), size)
+        else:
+            signals, statistics, sizing_inputs = cached
+        return complete_decision(day, portfolio, frames=frames, config=self._config,
+                                 component_signals=signals, market_statistics=statistics,
+                                 sizing_inputs=sizing_inputs)
 
 
 def decision(day: str, portfolio: Mapping, *, quotes: pd.DataFrame | PreparedTrendMarket, symbols: list[str],
@@ -249,10 +329,10 @@ def _validate_frozen_family_mix(config: Mapping) -> None:
 
 
 def complete_decision(day: str, portfolio: Mapping, *, frames: Mapping[str,pd.DataFrame],
-                      component_signals: Mapping, config: Mapping, market_statistics=None):
+                      component_signals: Mapping, config: Mapping, market_statistics=None, sizing_inputs=None):
     """Compose signals, orders and policy from admitted frames and account state."""
     values=family_mix_target(frames,day,portfolio,component_signals,config,
-                             market_statistics=market_statistics)
+                             market_statistics=market_statistics, sizing_inputs=sizing_inputs)
     orders,target=trade_orders(frames,day,portfolio,values["target_portfolio"],
                                values["signals"],values["scores"],
                                enable_t1=(config.get("risk") or {}).get("enable_t1_restriction",True))
