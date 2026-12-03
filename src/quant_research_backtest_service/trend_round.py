@@ -158,7 +158,7 @@ def computation_files():
                                         trend_calendar_signals, trend_full_capital_rotation)
     from quant_research_signals import (trend_eight_universe, trend_global_rotation,
                                         trend_global_breakout, trend_global_equity_budget,
-                                        trend_offensive, trend_industry_rotation)
+                                        trend_offensive, trend_industry_rotation, trend_leadership)
 
     modules = (model, trend, trend_components, trend_deployed, trend_orders, trend_spiral,
                trend_price_direction, trend_recovery_allocation, trend_horizon_allocation,
@@ -169,7 +169,7 @@ def computation_files():
                trend_breakout_leadership, trend_holding_shortfall, trend_calendar_signals,
                trend_full_capital_rotation, trend_eight_universe, trend_global_rotation,
                trend_global_breakout, trend_global_equity_budget, trend_offensive, trend_industry_rotation,
-               adapter, deployed_bridge,
+               trend_leadership, adapter, deployed_bridge,
                trend_provider, runtime)
     files = {module.__name__: file_hash(Path(module.__file__)) for module in modules}
     files.update({'markets/trend_account.py': file_hash(Path(trend_account.__file__)),

@@ -35,13 +35,13 @@ from quant_research_signals import trend_calendar_signals
 from quant_research_signals import trend_full_capital_rotation
 from quant_research_signals import trend_eight_universe as eight_universe
 from quant_research_signals import trend_global_rotation, trend_global_breakout, trend_global_equity_budget
-from quant_research_signals import trend_offensive, trend_industry_rotation
+from quant_research_signals import trend_offensive, trend_industry_rotation, trend_leadership
 from quant_research_signals.model import AdmittedInput, SignalSpec
 
 
 INDUSTRY_POOL = 'fixed_original_eight_plus_base20'
 INDUSTRY_REFERENCES = {role: 'trend_industry_' + role for role in ('passive28', 'leader28', 'leader8')}
-INDUSTRY_RULES = trend_industry_rotation.INDUSTRY_RULES
+INDUSTRY_RULES = (*trend_industry_rotation.INDUSTRY_RULES, *trend_leadership.LEADERSHIP_RULES)
 
 
 def is_industry_pool(definition, runtime):
