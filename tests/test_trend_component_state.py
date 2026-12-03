@@ -162,3 +162,17 @@ def test_one_state_scan_calculates_indicators_once(monkeypatch, strategy):
     frame = observed_frame()
     actual.component_state(strategy, frame, frame.index[-1], component(strategy))
     assert calls == [len(frame)]*expected_calls
+
+
+def test_aroon_tied_extremes_use_the_most_recent_occurrence():
+    values = np.array([2., 5., 5., 1., 1.])
+    np.testing.assert_array_equal(actual._aroon(values, 3, True),
+                                  [np.nan, np.nan, 100., 200. / 3., 100. / 3.])
+    np.testing.assert_array_equal(actual._aroon(values, 3, False),
+                                  [np.nan, np.nan, 100. / 3., 100., 100.])
+
+
+def test_aroon_preserves_missing_observations_in_masked_price_arrays():
+    values = np.ma.array([2., 99., 3., 7.], mask=[False, True, False, False])
+    np.testing.assert_array_equal(actual._aroon(values, 2, True),
+                                  [np.nan, np.nan, np.nan, 100.])

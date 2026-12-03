@@ -8,6 +8,19 @@ from .trend_deployed import macd_cross_signal
 
 
 def _aroon(values, period: int, maximum: bool) -> np.ndarray:
+    # Pandas rolling.apply handles masked arrays and ndarray subclasses with
+    # distinct missing-value semantics.  Preserve that path for all but plain
+    # finite float64 arrays of modest size.
+    if (type(values) is np.ndarray and values.ndim == 1 and values.dtype == np.float64
+            and type(period) is int and 1 <= period <= 256 and type(maximum) is bool
+            and len(values) >= period and (len(values)-period+1)*period <= 2_000_000
+            and bool(np.isfinite(values).all())):
+        windows = np.lib.stride_tricks.sliding_window_view(values, period)[:, ::-1]
+        bars = np.argmax(windows, axis=1) if maximum else np.argmin(windows, axis=1)
+        result = np.full(len(values), np.nan)
+        result[period-1:] = 100.0*(period-bars)/period
+        return result
+
     def score(window):
         recent_first=np.asarray(window,dtype=float)[::-1]
         bars=int(np.argmax(recent_first) if maximum else np.argmin(recent_first))
