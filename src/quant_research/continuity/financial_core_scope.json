@@ -71,6 +71,7 @@
     "continuity/provider_campaign.py",
     "continuity/stateful_implementation.py",
     "continuity/trend54_original42_contract.py",
+    "continuity/trend_single_etf_contract.py",
     "continuity/workflow.py",
     "core/__init__.py",
     "core/admission.py",

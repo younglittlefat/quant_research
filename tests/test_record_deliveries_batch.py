@@ -29,6 +29,30 @@ def events(ledger):
             if json.loads(x)['event'] in ('research_delivery', 'evidence_available')]
 
 
+def signed_mandate(ledger, monkeypatch):
+    original = ledger.mandate
+    monkeypatch.setattr(ledger, 'mandate', lambda state: {
+        **original(state), 'efficiency_policy': {'execution_mode': 'signed_service_batch_v1'}})
+
+
+def incomplete_saved_review(ledger, entry, tmp_path):
+    """Model the formerly committed partial review without changing account books."""
+    body, path, revision = session.load_session(ledger)
+    new = read_json(entry['economic_review_ref']['path'])
+    old = deepcopy(new)
+    key = next(iter(old['comparisons']))
+    old['comparisons'].pop(key)
+    old['cohorts'].pop(key)
+    old['complete'] = False
+    old['errors'] = [{'role': key, 'reason': 'candidate and comparison conditions differ'}]
+    old_path = tmp_path/'old-economic-review.json'
+    write_json(old_path, old)
+    old_ref = session.reference(old_path)
+    body['deliveries'][0]['economic_review_ref'] = old_ref
+    session._save(ledger, body, path, expected=revision)
+    return old_ref, old_path.read_bytes()
+
+
 def test_real_batch_audits_every_review_before_one_save_and_keeps_item_events(tmp_path, monkeypatch):
     ledger, entries = prepared(tmp_path, monkeypatch)
     counts = dict(state=0, load=0, save=0, inspect=0, review=0)
@@ -132,3 +156,121 @@ def test_period_plan_loaded_once_and_passed_to_each_item_inspection(tmp_path,mon
     monkeypatch.setattr(delivery,'inspect_comparison',inspect)
     session.record_deliveries(ledger,deliveries=entries)
     assert len(calls)==1 and seen==[plan,plan]
+
+
+def test_signed_service_finishes_before_save_and_failure_writes_nothing(tmp_path, monkeypatch):
+    ledger, entries = prepared(tmp_path, monkeypatch, count=1)
+    signed_mandate(ledger, monkeypatch)
+    body, path, revision = session.load_session(ledger)
+    before, before_events = path.read_bytes(), events(ledger)
+    from quant_research.continuity import provider_binding
+    monkeypatch.setattr(provider_binding, 'finish_delivery',
+                        lambda *a, **kw: (_ for _ in ()).throw(EvidenceError('continuity', 'signed audit failed')))
+    with pytest.raises(EvidenceError, match='signed audit failed'):
+        session.record_deliveries(ledger, deliveries=entries)
+    assert path.read_bytes() == before and session.load_session(ledger)[2] == revision
+    assert events(ledger) == before_events
+
+    order = []
+    original_save = session._save
+    monkeypatch.setattr(provider_binding, 'finish_delivery',
+                        lambda *a, **kw: order.append(('finish', kw['correct'], len(kw['evidence_refs']))))
+    def save(*a, **kw):
+        order.append(('save',))
+        return original_save(*a, **kw)
+    monkeypatch.setattr(session, '_save', save)
+    session.record_deliveries(ledger, deliveries=entries)
+    assert order[0][0] == 'finish' and order[0][1] is True and order[0][2] > 1
+    assert order[1] == ('save',)
+
+
+def test_signed_review_repair_is_preverified_and_does_not_duplicate_delivery(tmp_path, monkeypatch):
+    ledger, entries = prepared(tmp_path, monkeypatch, count=1)
+    session.record_deliveries(ledger, deliveries=entries)
+    old_ref, old_bytes = incomplete_saved_review(ledger, entries[0], tmp_path)
+    signed_mandate(ledger, monkeypatch)
+    body, path, revision = session.load_session(ledger)
+    before, before_events = path.read_bytes(), events(ledger)
+    repaired = {**entries[0], 'previous_economic_review_ref': old_ref}
+    from quant_research.continuity import provider_binding
+    monkeypatch.setattr(provider_binding, 'finish_delivery',
+                        lambda *a, **kw: (_ for _ in ()).throw(EvidenceError('continuity', 'signed audit failed')))
+    with pytest.raises(EvidenceError, match='signed audit failed'):
+        session.record_deliveries(ledger, deliveries=[repaired])
+    assert path.read_bytes() == before and session.load_session(ledger)[2] == revision
+    assert events(ledger) == before_events
+
+    calls = []
+    monkeypatch.setattr(provider_binding, 'finish_delivery',
+                        lambda *a, **kw: calls.append((kw['correct'], len(kw['evidence_refs']))))
+    assert session.record_deliveries(ledger, deliveries=[repaired])[0]['economic_review_ref'] == entries[0]['economic_review_ref']
+    body, _, _ = session.load_session(ledger)
+    assert len(body['deliveries']) == 1 and calls == [(True, body['delivery_review_revisions'][0]['evidence_count'])]
+    exposure = [entries[0]['result_ref'], *read_json(entries[0]['economic_review_ref']['path'])['account_refs']]
+    assert body['delivery_review_revisions'] == [{
+        'item_id': repaired['item_id'], 'comparison_id': body['deliveries'][0]['comparison_id'],
+        'previous_economic_review_ref': old_ref, 'economic_review_ref': entries[0]['economic_review_ref'],
+        'previous_session_revision': revision,
+        'evidence_sha256': canonical_hash(exposure), 'evidence_count': len(exposure)}]
+    after_events = events(ledger)
+    assert len(after_events) == len(before_events) + 1
+    assert after_events[-1]['event'] == 'evidence_available'
+    assert after_events[-1]['comparison_id'] == body['deliveries'][0]['comparison_id']
+    assert after_events[-1]['evidence_refs'] == exposure
+    assert (tmp_path/'old-economic-review.json').read_bytes() == old_bytes
+    assert session.record_deliveries(ledger, deliveries=[repaired]) == body['deliveries']
+    assert events(ledger) == after_events
+    assert len(calls) == 1
+
+
+def test_signed_review_repair_rejects_changed_analysis_or_wrong_previous_ref(tmp_path, monkeypatch):
+    ledger, entries = prepared(tmp_path, monkeypatch, count=1)
+    session.record_deliveries(ledger, deliveries=entries)
+    old_ref, _ = incomplete_saved_review(ledger, entries[0], tmp_path)
+    signed_mandate(ledger, monkeypatch)
+    body, path, revision = session.load_session(ledger)
+    before, before_events = path.read_bytes(), events(ledger)
+    from quant_research.continuity import provider_binding
+    monkeypatch.setattr(provider_binding, 'finish_delivery',
+                        lambda *a, **kw: pytest.fail('rejected repair reached signed finish'))
+    with pytest.raises(EvidenceError, match='explicit economic review repair'):
+        session.record_deliveries(ledger, deliveries=[{**entries[0],
+            'previous_economic_review_ref': entries[0]['economic_review_ref']}])
+    altered = deepcopy(read_json(entries[0]['economic_review_ref']['path']))
+    key = next(iter(altered['analysis']))
+    altered['analysis'][key] += ' changed'
+    path_changed = tmp_path/'changed-review.json'; write_json(path_changed, altered)
+    with pytest.raises(EvidenceError, match='changed frozen account or analysis evidence'):
+        session.record_deliveries(ledger, deliveries=[{**entries[0],
+            'economic_review_ref': session.reference(path_changed),
+            'previous_economic_review_ref': old_ref}])
+    assert path.read_bytes() == before and session.load_session(ledger)[2] == revision
+    assert events(ledger) == before_events
+
+
+def test_signed_review_repair_recovers_event_after_saved_revision(tmp_path, monkeypatch):
+    ledger, entries = prepared(tmp_path, monkeypatch, count=1)
+    session.record_deliveries(ledger, deliveries=entries)
+    old_ref, _ = incomplete_saved_review(ledger, entries[0], tmp_path)
+    signed_mandate(ledger, monkeypatch)
+    repaired = {**entries[0], 'previous_economic_review_ref': old_ref}
+    from quant_research.continuity import provider_binding
+    monkeypatch.setattr(provider_binding, 'finish_delivery', lambda *a, **kw: None)
+    original_event = session.ResearchTiming.event
+    with monkeypatch.context() as m:
+        def interrupted(timer, name, **fields):
+            if fields.get('review_repair_id'):
+                session.require(False, 'repair event interrupted')
+            return original_event(timer, name, **fields)
+        m.setattr(session.ResearchTiming, 'event', interrupted)
+        with pytest.raises(EvidenceError, match='repair event interrupted'):
+            session.record_deliveries(ledger, deliveries=[repaired])
+    body, _, _ = session.load_session(ledger)
+    assert body['deliveries'][0]['economic_review_ref'] == entries[0]['economic_review_ref']
+    assert len(body['delivery_review_revisions']) == 1
+    before = events(ledger)
+    assert session.record_deliveries(ledger, deliveries=[repaired]) == body['deliveries']
+    after = events(ledger)
+    assert len(after) == len(before) + 1 and after[-1]['review_repair_id'] == canonical_hash(body['delivery_review_revisions'][0])
+    assert session.record_deliveries(ledger, deliveries=[repaired]) == body['deliveries']
+    assert events(ledger) == after

@@ -1129,6 +1129,35 @@ def record_delivery(ledger, *, item_id, classification, status, result_ref, tria
     return staged if staged is not None else record_deliveries(ledger, deliveries=[entry])[0]
 
 
+def _verify_economic_review_replacement(old_ref, new_ref, spec, workspace):
+    """Allow only a previously incomplete pair projection to be completed."""
+    old = read_json(verify_ref(old_ref, workspace))
+    new = read_json(verify_ref(new_ref, workspace))
+    require(set(old) == set(new) and old.get('backtested') is True and
+            old.get('complete') is False and new.get('complete') is True and
+            old.get('missing_roles') == new.get('missing_roles') == [] and
+            new.get('errors') == [] and isinstance(old.get('errors'), list) and old['errors'],
+            'economic review replacement is not a completed pair projection')
+    differences = {'complete', 'errors', 'comparisons', 'cohorts'}
+    require(all(old[key] == new[key] for key in old if key not in differences),
+            'economic review replacement changed frozen account or analysis evidence')
+    require(isinstance(old.get('comparisons'), dict) and isinstance(new.get('comparisons'), dict) and
+            isinstance(old.get('cohorts'), dict) and isinstance(new.get('cohorts'), dict) and
+            all(new['comparisons'].get(key) == value for key, value in old['comparisons'].items()) and
+            all(new['cohorts'].get(key) == value for key, value in old['cohorts'].items()),
+            'economic review replacement changed existing comparisons')
+    repaired = set(new['comparisons']) - set(old['comparisons'])
+    errors = old['errors']
+    require(repaired and set(new['comparisons']) == set(spec['pairs']) and
+            set(new['cohorts']) == set(new['comparisons']) and
+            set(old['cohorts']) == set(old['comparisons']) and
+            len(errors) == len(repaired) and
+            {error.get('role') for error in errors} == repaired and
+            all(set(error) == {'role', 'reason'} and
+                error['reason'] == 'candidate and comparison conditions differ' for error in errors),
+            'economic review replacement includes unrelated failure or pair')
+
+
 @_workload_operation
 def record_deliveries(ledger, *, deliveries):
     """Validate a finite batch, then CAS the existing task once.
@@ -1157,9 +1186,18 @@ def record_deliveries(ledger, *, deliveries):
             loaded_plan = True
         return inspect_comparison(spec, body, state, ledger.workspace, loaded_period_plan=period_plan)
 
-    rows, pending = [], []
+    mandate = signed_service = None
+
+    def execution_policy():
+        nonlocal mandate, signed_service
+        if mandate is None:
+            mandate = ledger.mandate(state)
+            signed_service = mandate.get('efficiency_policy', {}).get('execution_mode') == 'signed_service_batch_v1'
+        return signed_service
+
+    rows, pending, repairs, repair_events = [], [], [], []
     allowed = {'item_id', 'classification', 'status', 'result_ref', 'trial_id',
-               'comparison_id', 'economic_review_ref'}
+               'comparison_id', 'economic_review_ref', 'previous_economic_review_ref'}
     for entry in deliveries:
         require(isinstance(entry, dict) and not set(entry).difference(allowed)
                 and {'item_id', 'classification', 'status', 'result_ref'} <= set(entry),
@@ -1168,6 +1206,7 @@ def record_deliveries(ledger, *, deliveries):
             ('item_id', 'classification', 'status', 'result_ref'))
         trial_id, comparison_id, economic_review_ref = (entry.get(k) for k in
             ('trial_id', 'comparison_id', 'economic_review_ref'))
+        previous_economic_review_ref = entry.get('previous_economic_review_ref')
         require(isinstance(item_id, str) and item_id, 'delivery item identity required')
         require(classification in ('new','inherited','variant','reopening','duplicate','unknown'), 'invalid delivery classification')
         require(status in ('completed', 'blocked'), 'invalid delivery status')
@@ -1208,11 +1247,38 @@ def record_deliveries(ledger, *, deliveries):
             row['economic_review_ref'] = economic_review_ref
             row['comparison_id'] = spec['comparison_id']
         old = next((r for r in body['deliveries'] if r['item_id'] == item_id), None)
-        require(old is None or old == row, 'delivery changed; use a new explicitly linked result identity')
+        repairing = old is not None and old != row
+        if repairing:
+            require(execution_policy() and status == 'completed' and spec is not None and
+                    previous_economic_review_ref == old.get('economic_review_ref') and
+                    economic_review_ref is not None and economic_review_ref != previous_economic_review_ref and
+                    {k: v for k, v in old.items() if k != 'economic_review_ref'} ==
+                    {k: v for k, v in row.items() if k != 'economic_review_ref'},
+                    'delivery changed; only an explicit economic review repair is allowed')
+            _verify_economic_review_replacement(previous_economic_review_ref,
+                                                economic_review_ref, spec, ledger.workspace)
+        else:
+            require(old is None or old == row, 'delivery changed; use a new explicitly linked result identity')
+            if previous_economic_review_ref is not None:
+                audit = next((audit for audit in body.get('delivery_review_revisions', [])
+                              if audit['item_id'] == item_id and
+                              audit['previous_economic_review_ref'] == previous_economic_review_ref and
+                              audit['economic_review_ref'] == economic_review_ref), None)
+                exposure = [result_ref, *observed['account_refs']] if observed is not None else None
+                require(old is not None and execution_policy() and audit is not None and
+                        observed is not None and eligible and observed['complete'] and
+                        audit['evidence_sha256'] == canonical_hash(exposure) and
+                        audit['evidence_count'] == len(exposure),
+                        'previous economic review reference is not a completed saved repair')
+                for ref in exposure: verify_ref(ref, ledger.workspace)
+                repair_events.append((audit, exposure))
         rows.append(row)
-        if old is not None:
+        if old is not None and not repairing:
             continue
-        body['deliveries'].append(row)
+        if repairing:
+            body['deliveries'][body['deliveries'].index(old)] = row
+        else:
+            body['deliveries'].append(row)
         timing_identity = {}
         if spec is None and trial_id:
             specs = [s for s in body.get('comparisons', []) if s.get('trial_id') == trial_id]
@@ -1236,28 +1302,73 @@ def record_deliveries(ledger, *, deliveries):
                 refs = [result_ref, *observed['account_refs']]
                 for ref in refs: verify_ref(ref, ledger.workspace)
                 exposure = refs
-        pending.append((row, timing_identity, exposure))
-    if pending:
-        _save(ledger, body, path, expected=revision)
-        with _session_timing_scope(body, path) as timer:
-            for row, timing_identity, exposure in pending:
-                timer.event('research_delivery', **{**row, **timing_identity})
-                if exposure:
-                    timer.event('evidence_available', evidence_kind='returns', evidence_refs=exposure)
-        if (body.get('provider_execution_ref') or
-                ledger.mandate(state).get('efficiency_policy', {}).get('execution_mode') ==
-                'signed_service_batch_v1'):
+        if repairing:
+            require(exposure is not None, 'economic review repair lacks complete eligible account evidence')
+            repairs.append((row, timing_identity, exposure))
+            audit = {'item_id': item_id, 'comparison_id': spec['comparison_id'],
+                     'previous_economic_review_ref': previous_economic_review_ref,
+                     'economic_review_ref': economic_review_ref,
+                     'previous_session_revision': revision,
+                     'evidence_sha256': canonical_hash(exposure), 'evidence_count': len(exposure)}
+            body['delivery_review_revisions'] = [*body.get('delivery_review_revisions', []), audit]
+            repair_events.append((audit, exposure))
+        else:
+            pending.append((row, timing_identity, exposure))
+    if pending or repairs:
+        terminal = {}
+        for row, identity, exposure in [*pending, *repairs]:
+            comparison_id = identity.get('comparison_id')
+            if comparison_id and (comparison_id not in terminal or exposure):
+                terminal[comparison_id] = (row, exposure)
+        if (terminal or body.get('provider_execution_ref')) and execution_policy():
             from .provider_binding import finish_delivery
-            terminal = {}
-            for row, identity, exposure in pending:
-                comparison_id = identity.get('comparison_id')
-                if comparison_id and (comparison_id not in terminal or exposure):
-                    terminal[comparison_id] = (row, exposure)
+            for comparison_id, (row, exposure) in terminal.items():
+                require(exposure is not None and row['status'] == 'completed',
+                        'signed service delivery lacks complete eligible account evidence')
+                spec = _comparison(body, comparison_id=comparison_id)
+                finish_delivery(body, mandate, ledger.workspace, spec,
+                                correct=True, evidence_refs=exposure)
+        _save(ledger, body, path, expected=revision)
+        if pending:
+            with _session_timing_scope(body, path) as timer:
+                for row, timing_identity, exposure in pending:
+                    timer.event('research_delivery', **{**row, **timing_identity})
+                    if exposure:
+                        timer.event('evidence_available', evidence_kind='returns', evidence_refs=exposure)
+        if body.get('provider_execution_ref') and not execution_policy():
+            from .provider_binding import finish_delivery
             for comparison_id, (row, exposure) in terminal.items():
                 spec = _comparison(body, comparison_id=comparison_id)
-                finish_delivery(body, ledger.mandate(state), ledger.workspace, spec,
+                finish_delivery(body, mandate, ledger.workspace, spec,
                     correct=True if exposure and row['status'] == 'completed' else None,
                     evidence_refs=exposure or [row['result_ref']])
+    if repair_events:
+        observed_events = {}
+        timing_path = Path(body['timing_path'])
+        if timing_path.exists():
+            with timing_path.open(encoding='utf-8') as stream:
+                for line in stream:
+                    event = json.loads(line)
+                    if event.get('event') == 'evidence_available' and event.get('review_repair_id'):
+                        prior = observed_events.setdefault(event['review_repair_id'], event)
+                        require(prior == event, 'economic review repair evidence event changed')
+        with _session_timing_scope(body, path) as timer:
+            for audit, exposure in repair_events:
+                repair_id = canonical_hash(audit)
+                existing = observed_events.get(repair_id)
+                if existing is not None:
+                    require(existing.get('evidence_kind') == 'returns' and
+                            existing.get('evidence_refs') == exposure and
+                            existing.get('comparison_id') == audit['comparison_id'] and
+                            existing.get('item_id') == audit['item_id'],
+                            'economic review repair evidence event differs')
+                else:
+                    require(timer.event('evidence_available', evidence_kind='returns',
+                            evidence_refs=exposure, comparison_id=audit['comparison_id'],
+                            item_id=audit['item_id'], review_repair_id=repair_id),
+                            'economic review repair evidence event was not recorded')
+                    observed_events[repair_id] = {'evidence_kind': 'returns', 'evidence_refs': exposure,
+                                                  'comparison_id': audit['comparison_id'], 'item_id': audit['item_id']}
     return rows
 
 

@@ -1,0 +1,126 @@
+"""Frozen, role-scoped source checks for a single ETF extension comparison."""
+from copy import deepcopy
+from hashlib import sha256
+import json
+
+import pytest
+
+from quant_research.continuity.trend_single_etf_contract import execution_sources
+from quant_research.core.experiment import EvidenceError, canonical_hash
+
+
+SYMBOLS = ['510300.SH', '159920.SZ', '513520.SH', '518880.SH',
+           '159980.SZ', '159981.SZ', '159985.SZ', '513500.SH']
+
+
+def _ref(path, value):
+    raw = (json.dumps(value, ensure_ascii=False, sort_keys=True) + '\n').encode()
+    path.write_bytes(raw)
+    return {'path': str(path), 'sha256': sha256(raw).hexdigest(), 'bytes': len(raw)}
+
+
+def _contract(tmp_path):
+    original = {name: {'sha256': name[0] * 64} for name in
+                ('quotes', 'events', 'calendar', 'event_proofs')}
+    addition = {name: {'sha256': name[-1] * 64} for name in original}
+    runtime = {'initial_cash': 100000., 'sources': original, 'configuration': {'pool': 'fixed20'},
+               'eight_asset_extension': {'symbol': '513500.SH', 'sources': addition,
+                   'manifest_ref': {'sha256': 'a' * 64},
+                   'old_prefix_quotes_ref': {'sha256': 'b' * 64},
+                   'full_calendar_ref': {'sha256': 'c' * 64}}}
+    runtime_ref = _ref(tmp_path/'runtime.json', runtime)
+    core = {name: ref['sha256'] for name, ref in original.items()}
+    extended = {**core, 'eight_manifest': 'a' * 64, 'eight_old_prefix_quotes': 'b' * 64,
+                'eight_full_calendar': 'c' * 64,
+                **{'eight_' + name: ref['sha256'] for name, ref in addition.items()}}
+    family = {**extended, 'native_config': canonical_hash(runtime['configuration'])}
+    common = {'cash': core, 'family_mix': family, 'passive': core, 'passive8': extended,
+              't43': core, 'trend58': core}
+    roles = {name: {'mechanism': mechanism} for name, mechanism in
+             {'candidate': 'trend_global_class_strength', 'cash': 'cash_reference',
+              'family_mix': 'family_mix', 'passive': 'passive_seven',
+              'passive8': 'passive_eight', 't43': 't43_reference',
+              'trend58': 'trend58_reference', 'old_control': 'trend_joint_holding_shortfall',
+              'eight_control': 'trend_global_class_equal'}.items()}
+    definition = {'initial_cash': 100000., 'runtime_ref': {key: runtime_ref[key] for key in ('sha256', 'bytes')},
+                  'source_identity': canonical_hash(runtime), 'symbols': SYMBOLS, 'roles': roles,
+                  'candidates': {'NEXT-01': 'candidate'},
+                  'controls': {'NEXT-01': ['old_control', 'eight_control']}}
+    definition_ref = _ref(tmp_path/'definition.json', definition)
+    peers = {**common, 'old_control': core, 'eight_control': extended}
+    jobs = [('candidate:normal', 'candidate', 1., 1, False),
+            *((f'control:{name}:normal', name, 1., 1, False) for name in sorted(peers))]
+    plan = {'source_identities': extended, 'role_source_identities': peers,
+            'strategy_keys': {'NEXT-01': 'trend_global_class_strength'},
+            'signed_suite': {'candidate_role': 'candidate',
+                             'definition_sha256': definition_ref['sha256']},
+            'delivery_contract': {'mandate_sha256': 'd' * 64,
+                'base_provider': {'config': {'role': 'family_mix', 'runtime_ref': runtime_ref,
+                                             'definition_ref': definition_ref}}},
+            'experiments': [{'item_id': 'NEXT-01'}], 'initial_cash': 100000.,
+            'account_jobs': jobs, 'roles': [row[0] for row in jobs]}
+    plan_ref = _ref(tmp_path/'plan.json', plan)
+    spec = {'kind': 'campaign', 'item_id': 'NEXT-01', 'plan_ref': plan_ref,
+            'campaign_id': canonical_hash(plan), 'mandate_sha256': 'd' * 64}
+    conditions = {name: {'sources': extended if target == 'candidate' else peers[target],
+                         'execution_sources': core if target in ('cash', 'passive', 't43',
+                                                                 'trend58', 'old_control') else extended}
+                  for name, target, *_ in jobs}
+    conditions['base:candidate:normal'] = {'sources': family, 'execution_sources': extended}
+    return spec, conditions
+
+
+def test_signed_single_etf_roles_bind_both_complete_source_domains(tmp_path):
+    spec, conditions = _contract(tmp_path)
+    matched = execution_sources(spec, conditions, tmp_path)
+    assert len(matched) == len(conditions) == 10
+    assert len(matched['candidate:normal']) == len(matched['base:candidate:normal']) == 11
+    assert len(matched['control:cash:normal']) == len(matched['control:old_control:normal']) == 4
+    assert len(matched['control:passive8:normal']) == 11
+
+
+@pytest.mark.parametrize('role,field,change', [
+    ('candidate:normal', 'execution_sources', {'quotes': 'wrong'}),
+    ('control:cash:normal', 'execution_sources', {'quotes': 'wrong'}),
+    ('candidate:normal', 'execution_sources', {'unapproved': 'x' * 64}),
+    ('control:old_control:normal', 'sources', {'unapproved': 'x' * 64}),
+    ('base:candidate:normal', 'execution_sources', {'unapproved': 'x' * 64}),
+])
+def test_single_etf_rejects_wrong_or_extra_sources(tmp_path, role, field, change):
+    spec, conditions = _contract(tmp_path)
+    changed = deepcopy(conditions)
+    changed[role][field].update(change)
+    with pytest.raises(EvidenceError, match='single-ETF account differs'):
+        execution_sources(spec, changed, tmp_path)
+
+
+def test_unbound_or_ordinary_campaign_cannot_use_mixed_sources(tmp_path):
+    spec, conditions = _contract(tmp_path)
+    assert execution_sources({**spec, 'kind': 'trial'}, conditions, tmp_path) is None
+    plan = json.loads((tmp_path/'plan.json').read_text(encoding='utf-8'))
+    plan.pop('signed_suite')
+    spec['plan_ref'] = _ref(tmp_path/'ordinary-plan.json', plan)
+    spec['campaign_id'] = canonical_hash(plan)
+    assert execution_sources(spec, conditions, tmp_path) is None
+
+
+def test_frozen_plan_cannot_approve_an_extra_source_key(tmp_path):
+    spec, conditions = _contract(tmp_path)
+    plan = json.loads((tmp_path/'plan.json').read_text(encoding='utf-8'))
+    plan['role_source_identities']['old_control']['unapproved'] = 'x' * 64
+    spec['plan_ref'] = _ref(tmp_path/'altered-plan.json', plan)
+    spec['campaign_id'] = canonical_hash(plan)
+    with pytest.raises(EvidenceError, match='single-ETF role sources differ'):
+        execution_sources(spec, conditions, tmp_path)
+
+
+def test_old_seven_control_cannot_claim_the_eight_asset_domain(tmp_path):
+    spec, conditions = _contract(tmp_path)
+    plan = json.loads((tmp_path/'plan.json').read_text(encoding='utf-8'))
+    extended = plan['source_identities']
+    plan['role_source_identities']['old_control'] = extended
+    spec['plan_ref'] = _ref(tmp_path/'wrong-domain-plan.json', plan)
+    spec['campaign_id'] = canonical_hash(plan)
+    conditions['control:old_control:normal'] = {'sources': extended, 'execution_sources': extended}
+    with pytest.raises(EvidenceError, match='single-ETF role sources differ'):
+        execution_sources(spec, conditions, tmp_path)

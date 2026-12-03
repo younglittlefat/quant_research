@@ -222,13 +222,13 @@ def optional_wall(path):
     return value
 
 
-def freeze_client_walls(round_dir):
-    first = optional_json(round_dir/'freeze-wall.json')
-    result = {'freeze_entry': first}
-    retries = list(round_dir.glob('freeze-retry[0-9]*-wall.json'))
+def client_attempt_walls(round_dir, stage):
+    first = optional_json(round_dir/f'{stage}-wall.json')
+    result = {f'{stage}_entry': first}
+    retries = list(round_dir.glob(f'{stage}-retry[0-9]*-wall.json'))
     if not retries:
         return result
-    require(first is not None, 'trend_timing_freeze_first_attempt_missing')
+    require(first is not None, 'trend_timing_first_attempt_missing')
     entries = [first, *sorted((parse_json(p.read_bytes()) for p in retries),
                               key=lambda e: datetime.fromisoformat(e['started_at']))]
     for i, entry in enumerate(entries):
@@ -238,8 +238,8 @@ def freeze_client_walls(round_dir):
                 'trend_timing_invalid_client_wall')
         if i:
             require(seconds(entries[i-1]['ended_at'], entry['started_at']) >= 0,
-                    'trend_timing_overlapping_freeze_attempts')
-    result['freeze_attempts'] = {
+                    'trend_timing_overlapping_client_attempts')
+    result[f'{stage}_attempts'] = {
         'entries': entries, 'failed_attempts': sum(e['returncode'] != 0 for e in entries),
         'active_machine_wall_seconds': sum(e['wall_seconds'] for e in entries),
         'elapsed_start_first_to_finish_last': seconds(first['started_at'], entries[-1]['ended_at']),
@@ -344,6 +344,7 @@ def build_report(round_dir, installation=None):
                     totals['verification_outer_unattributed_wall_seconds_sum']) < 1e-4,
                 'trend_timing_verify_total_partition_differs')
     worker_pids = {row['compute_placement']['pid'] for row in ordered if row['compute_placement']}
+    publication = client_attempt_walls(round_dir, 'publish').get('publish_attempts')
     return {
         'schema': 'trend_signed_service_stage_timings_v1',
         'source': 'MySQLJobs.get, integrity-checked event sequence, signed worker checkpoints, Ed25519 envelope, full CAS member readback',
@@ -355,14 +356,16 @@ def build_report(round_dir, installation=None):
         'single_worker': transport['concurrency'] == 1,
         'cohorts': cohorts, 'totals': totals,
         'separate_nonfinancial_wall': {
-            **freeze_client_walls(round_dir),
+            **client_attempt_walls(round_dir, 'freeze'),
             'submission_entry': optional_json(round_dir/'submission-wall.json'),
             'continuous_client_result_fetch_wall_seconds': optional_wall(round_dir/'continuous-result-wall.json'),
             'continuous_client_verify_wall_seconds': optional_wall(round_dir/'continuous-verify-wall.json'),
             'other_client_verify_wall_seconds': None,
             'collect_wall_seconds': optional_wall(round_dir/'collect-wall.json'),
             'numeric_review_wall_seconds': optional_wall(round_dir/'numeric-review-wall.json'),
-            'economic_publication_wall_seconds': optional_wall(round_dir/'publish-wall.json'),
+            'economic_publication_wall_seconds': (publication['active_machine_wall_seconds']
+                if publication else optional_wall(round_dir/'publish-wall.json')),
+            **({'publish_attempts': publication} if publication else {}),
             'closeout_wall_seconds': optional_wall(round_dir/'closeout-wall.json'),
         },
         'resource_observation': {

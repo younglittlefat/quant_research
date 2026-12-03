@@ -322,6 +322,17 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
     if spec.get('recovery_of'):
         from .campaign_recovery import comparison_identities
         conditions = comparison_identities(spec, workspace or Path.cwd())
+    mixed_execution = any(conditions.get(candidate, {}).get('execution_sources') !=
+                          conditions.get(base, {}).get('execution_sources')
+                          for candidate, base in spec['pairs'].values())
+    source_contract = None
+    source_contract_invalid = False
+    if mixed_execution:
+        try:
+            from .trend_single_etf_contract import execution_sources as planned_execution_sources
+            source_contract = planned_execution_sources(spec, conditions, workspace)
+        except (EvidenceError, KeyError, TypeError, ValueError, OSError):
+            source_contract_invalid = True
     for key,(candidate,base) in spec['pairs'].items():
         if candidate not in daily or base not in daily:
             continue
@@ -334,13 +345,17 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
             if 'execution_sources' in ia or 'execution_sources' in ib:
                 candidate_sources = ia.get('execution_sources')
                 base_sources = ib.get('execution_sources')
-                sources_match = (
+                same_sources = (
                     isinstance(candidate_sources, dict) and bool(candidate_sources)
                     and isinstance(base_sources, dict) and bool(base_sources)
                     and candidate_sources == base_sources
                     and isinstance(ia.get('sources'), dict) and isinstance(ib.get('sources'), dict)
                     and all(ia['sources'].get(k) == v for k, v in candidate_sources.items())
                     and all(ib['sources'].get(k) == v for k, v in base_sources.items()))
+                sources_match = (not source_contract_invalid and
+                    (candidate_sources == source_contract.get(candidate) and
+                     base_sources == source_contract.get(base)
+                     if source_contract is not None else same_sources))
             else:
                 sources_match = ia.get('sources') == ib.get('sources')
             if not a.index.equals(b.index) or not sources_match or any(ia.get(k) != ib.get(k)

@@ -16,6 +16,41 @@ from ops.backtest_service import publish_trend_round as publisher
 from quant_research.core.experiment import canonical_hash
 
 
+def test_revised_review_preserves_first_bytes_and_links_the_exact_previous_ref(tmp_path, monkeypatch):
+    ledger = SimpleNamespace(workspace=tmp_path, store=None)
+    plan = {'classification': 'variant'}
+    cid = 'campaign:' + canonical_hash(plan) + ':TS-02'
+    envelope = tmp_path/'envelope.json'
+    envelope.write_text('{}')
+    result = tmp_path/'result.json'
+    result.write_text(json.dumps({'signed_service': {'envelope_ref': publisher.reference(envelope)}}))
+    source = [{'plan': plan, 'item_id': 'TS-02', 'cohort': 'continuous',
+               'workload': {'result_path': str(result)}}]
+    analyses = {cid: {'classification': 'variant', **dict.fromkeys(publisher.ANALYSIS_FIELDS, 'analysis')}}
+    original = tmp_path/'economic-review.json'
+    original.write_text(json.dumps({'comparison_id': cid, 'complete': False}))
+    previous = publisher.reference(original)
+    registered = []
+
+    def rebuilt(_ledger, *, reviews):
+        path = reviews[0]['output']
+        path.write_text(json.dumps({'comparison_id': cid, 'complete': True}))
+        return [publisher.reference(path)]
+
+    monkeypatch.setattr(publisher, '_archive_files', lambda *_: None)
+    monkeypatch.setattr(publisher, 'economic_reviews', rebuilt)
+    monkeypatch.setattr(publisher, 'record_deliveries', lambda _, *, deliveries: registered.extend(deliveries))
+    with pytest.raises(Exception, match='trend_existing_evidence_differs'):
+        publisher.publish(ledger, source, analyses, apply=True)
+    assert not registered and publisher.reference(original) == previous
+    publisher.publish(ledger, source, analyses, apply=True, previous_reviews={cid: previous})
+    assert registered[0]['previous_economic_review_ref'] == publisher.reference(original) == previous
+    revision = registered[0]['economic_review_ref']
+    assert Path(revision['path']).name == f"economic-review-after-{previous['sha256']}.json"
+    assert json.loads(Path(revision['path']).read_bytes())['complete']
+    assert not list(tmp_path.glob('.economic-reviews-*'))
+
+
 def experiment(item='TS63-01'):
     return {'item_id': item, 'lane': 'trend_following', 'round_number': 63,
             'mechanism': 'relative turnover', 'hypothesis': 'surprise matters',

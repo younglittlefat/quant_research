@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 import numpy as np
 import pandas as pd
@@ -490,10 +490,12 @@ def collect(ledger, archive, production, rows, runs, instance, trust, *, apply):
     return outputs
 
 
-def publish(ledger, rows, analyses, *, apply):
+def publish(ledger, rows, analyses, *, apply, previous_reviews=None):
     """Register researcher-written six-section reviews through the native task API."""
     ids = {('campaign:' + canonical_hash(row['plan']) + ':' + row['item_id']): row for row in rows}
     require(set(analyses) == set(ids), 'trend_analysis_inventory_incomplete')
+    if previous_reviews is not None:
+        require(set(previous_reviews) == set(ids), 'trend_previous_review_inventory_differs')
     reviews = []
     for cid, row in ids.items():
         analysis = analyses[cid]
@@ -512,19 +514,37 @@ def publish(ledger, rows, analyses, *, apply):
                 'trend_existing_review_differs')
         if apply:
             _retain_exact(report, content.encode())
+        output = result_path.with_name('economic-review.json')
+        if previous_reviews is not None:
+            previous = previous_reviews[cid]
+            verified = verify_ref(previous, ledger.workspace)
+            require(verified.parent.resolve() == output.parent.resolve()
+                    and read_json(verified)['comparison_id'] == cid,
+                    'trend_previous_review_comparison_differs')
+            output = output.with_name('economic-review-after-' + previous['sha256'] + '.json')
         reviews.append({'comparison_id': cid, 'report_ref': _bytes_ref(report, content.encode()),
                         'analysis': {name: analysis[name] for name in ANALYSIS_FIELDS},
                         'evidence_refs': [reference(result_path), result['signed_service']['envelope_ref']],
-                        'output': result_path.with_name('economic-review.json')})
+                        'output': output})
     if not apply:
         return {'reviews': len(reviews), 'registered': False}
     _archive_files(ledger.store, [Path(row['report_ref']['path']) for row in reviews])
-    refs = economic_reviews(ledger, reviews=reviews)
+    # Compare the newly observed bytes before publishing to an occupied evidence path.
+    # In particular a changed comparator must not overwrite an already registered review.
+    with TemporaryDirectory(prefix='.economic-reviews-', dir=reviews[0]['output'].parent) as temporary:
+        staged = [{**row, 'output': Path(temporary)/f'{index}.json'}
+                  for index, row in enumerate(reviews)]
+        rebuilt = economic_reviews(ledger, reviews=staged)
+        require(len(rebuilt) == len(reviews), 'trend_rebuilt_review_inventory_differs')
+        refs = [_retain_exact(row['output'], verify_ref(ref, ledger.workspace).read_bytes())
+                for row, ref in zip(reviews, rebuilt)]
     _archive_files(ledger.store, [Path(row['output']) for row in reviews])
     deliveries = [{'item_id': cid, 'comparison_id': cid,
                    'classification': analyses[cid]['classification'], 'status': 'completed',
                    'result_ref': reference(Path(ids[cid]['workload']['result_path'])),
-                   'economic_review_ref': ref}
+                   'economic_review_ref': ref,
+                   **({'previous_economic_review_ref': previous_reviews[cid]}
+                      if previous_reviews is not None else {})}
                   for cid, ref in zip(ids, refs)]
     record_deliveries(ledger, deliveries=deliveries)
     return {'reviews': len(refs), 'registered': True}
@@ -1057,9 +1077,13 @@ def main():
     parser.add_argument('--instance', help='Engineering service instance for collect')
     parser.add_argument('--runs', type=Path, help='JSON cohort-to-service-run map for collect')
     parser.add_argument('--analysis', type=Path, help='Researcher-authored comparison-to-six-section map')
+    parser.add_argument('--previous-reviews', type=Path,
+                        help='Explicit comparison-to-review refs for correcting incomplete signed economic projections')
     parser.add_argument('--review-output', type=Path, help='Optional immutable derived JSON evidence path')
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args()
+    require(args.previous_reviews is None or args.action == 'publish',
+            'trend_previous_reviews_require_publication')
     args.workspace, args.folder = args.workspace.resolve(), args.folder.resolve()
     production = CentralStore()
     research_root = (production.archive_root / 'quant_research' / 'research').resolve()
@@ -1101,7 +1125,8 @@ def main():
                                      args.instance, settings, apply=args.apply)}
     else:
         require(args.analysis and args.analysis.is_file(), 'trend_publish_needs_analysis')
-        output = publish(ledger, rows, read_json(args.analysis), apply=args.apply)
+        options = {'previous_reviews': read_json(args.previous_reviews)} if args.previous_reviews else {}
+        output = publish(ledger, rows, read_json(args.analysis), apply=args.apply, **options)
     print(json.dumps({'applied': args.apply, **output}, ensure_ascii=False))
 
 

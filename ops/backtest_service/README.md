@@ -72,6 +72,8 @@ python ops/backtest_service/publish_trend_round.py review --folder $folder --rev
 python ops/backtest_service/publish_trend_round.py publish --runtime $runtime --definition $definition --release $release --folder $folder --analysis $analysis --apply
 ```
 
+已登记复盘因比较双方的执行来源被判不同而缺少配对时，先核冻结计划的角色来源，以及原账和签名。在原比较合同能证明来源可比后，将中央当前每个比较 ID 对应的旧复盘引用（`path`、`sha256`）写入 JSON 映射，再给同一条 `publish` 命令增加 `--previous-reviews $previousReviews`。入口保留首次复盘文件，核对原配对、账户证据和六段解释，对补全后的比较重新验签，全部通过才提交中央修订。原引用和修订引用均可回读。[第 75 轮恢复记录](../../reports/research-28e6867cab3943bd90f7933b24915169/README.md#经济复盘登记的来源核对与恢复)
+
 `review` 不重算资金、不写中央研究状态，读取已登记计划的冻结 mandate。它验签、读取去重账表，核对服务指标，并给出连续停止条件、七个独立年度、滚动 12/36 月及原评价器诊断。诊断使用直属机制控制、现金及真实部署 Base，不将所有市场参考另加为晋级门。停止条件满足、历史研究完成、科学资格和实盘点名分别呈现。`publish` 的六段解释须由研究者审阅，不能只填机器数字。
 
 新趋势结果同时包含[固定区间的趋势期净收益贡献](../../docs/research-framework/trend-income-attribution.md)。每个计划绑定具体 registry SHA；同日标签、区间身份和起点跨策略共用，年度只切片。后续追加须通过 `validate_extension`，不能重算旧区间来配合策略收益。
