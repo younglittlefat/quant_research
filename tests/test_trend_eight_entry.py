@@ -13,11 +13,13 @@ from quant_research_backtest_service.trend_attribution import validate_extension
 from quant_research_backtest_service.trend_round import (
     _comparison_peers, common_roles, matrix, suite_roles)
 from quant_research.markets.trend_opening_policy import opening_policy
+from quant_research_signal_runtime import trend_deployed
 from quant_research_signal_runtime.trend_spiral import TrendRoundAccount, _eight_source, EIGHT_RULES, MECHANISMS
 from quant_research_signals import trend_spiral as seven
 from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS, calculate_eight, passive_eight
 from ops.backtest_service import admit as admit_operator
 from ops.backtest_service import publish_trend_round as publisher
+from test_trend_component_policies import config as family_mix_config
 
 
 def _values():
@@ -257,7 +259,17 @@ def test_single_asset_source_is_only_appended_and_old_prefix_is_exact(tmp_path):
         _eight_source(altered, legacy, [], resolve)
 
 
-def test_original_asset_projection_and_events_are_unmodified_by_extended_source():
+def test_original_asset_projection_and_events_are_unmodified_by_extended_source(monkeypatch):
+    markets = []
+    prepare_market = trend_deployed.prepare_market
+
+    def capture_market(quotes, symbols):
+        prepared = prepare_market(quotes, symbols)
+        markets.append(prepared)
+        return prepared
+
+    monkeypatch.setattr(trend_deployed, 'prepare_market', capture_market)
+    config = family_mix_config()
     days = pd.bdate_range('2024-01-02', periods=23)
     codes = (*seven.SYMBOLS, 'B20.SH')
     def quote(day, code):
@@ -276,20 +288,23 @@ def test_original_asset_projection_and_events_are_unmodified_by_extended_source(
     old_events = [dict(symbol='B20.SH', kind='cash_dividend', ex_date='2024-01-05')]
     events = [*old_events, dict(symbol='513500.SH', kind='split', ex_date='2024-01-05')]
     original_base = TrendRoundAccount(old, old_events, days, ['B20.SH'], {'q': {'sha256': 'old'}},
-                                       opening_policy=opening_policy, native={'config': 'same'})
+                                       opening_policy=opening_policy, native=config)
     new_base = TrendRoundAccount(extended, events, days, ['B20.SH'],
                                   {'q': {'sha256': 'old'}, 'eight_q': {'sha256': 'added'}}, opening_policy=opening_policy,
-                                  native={'config': 'same'})
+                                  native=config)
     assert_frame_equal(original_base.quotes, new_base.quotes, check_exact=True)
-    assert original_base.events == new_base.events
-    assert original_base._native_market.frames['B20.SH'].equals(new_base._native_market.frames['B20.SH'])
+    assert original_base.events == new_base.events == old_events
+    old_market, new_market = markets
+    assert old_market.symbols == new_market.symbols == ('B20.SH',)
+    assert set(old_market.frames) == set(new_market.frames) == {'B20.SH'}
+    assert_frame_equal(old_market.frames['B20.SH'], new_market.frames['B20.SH'], check_exact=True)
     assert original_base.execution_sources != new_base.execution_sources
     old_seven = TrendRoundAccount(old, old_events, days, seven.SYMBOLS, {'q': {'sha256': 'old'}},
                                    opening_policy=opening_policy)
     new_seven = TrendRoundAccount(extended, events, days, seven.SYMBOLS, {'q': {'sha256': 'old'}},
                                    opening_policy=opening_policy)
     assert_frame_equal(old_seven.quotes, new_seven.quotes, check_exact=True)
-    assert old_seven.events == new_seven.events
+    assert old_seven.events == new_seven.events == []
 
 
 def test_existing_registry_rows_survive_a_single_symbol_tail():
