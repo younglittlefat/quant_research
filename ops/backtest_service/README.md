@@ -65,6 +65,8 @@ $approved = @(& $python -s -B ./ops/backtest_service/admit.py $release native-va
 
 服务只复用 T43、TREND58 和七槽被动三类账户。前序签名须已记录这些对照的输入证明，而且实际代码依赖、库环境、目标、行情与权益来源、起账及成交合同须逐情景匹配。未指定前序、签名或账表不可验、任一输入不一致时，受影响账户按本轮合同首算。命中的账表仍通过本轮独立核验，回执保留本轮账户身份、前序运行和原签回执。跨 worker 进程复用要求同一已固定的 Python 哈希种子和数值线程环境。
 
+R75 实测中这三类对照首算和保存共 10.124 秒，读取前序原件并核验复制耗时 18.596 秒。日常研究可沿用默认首算；需要跨轮账本溯源时再指定前序。连续研究的常驻 worker 会按实际行情和配置自动复用市场事实，仍独立核验每一笔账户。完整工作量、计时和复用边界见[趋势工程 A/B](../../docs/research-framework/trend-service-efficiency-20261203.md)。
+
 创建需要跨进程复用对照的工程安装时，为前后版本使用同一组 worker 参数。`--worker-numeric-threads` 同时设置 OMP、OpenBLAS、MKL 和 NumExpr。安装把参数写入 `installation.json`，原有 `start.ps1` 或 `activate.ps1` 启动的 Python worker 会按该配置初始化。现有安装和未指定参数的新安装继续沿用启动环境。
 
 ```powershell
