@@ -8,14 +8,22 @@ from quant_research.continuity.contracts import require
 
 
 POOL = 'original_nine_plus_early_domestic_industries'
+LISTED_POOL = 'original_nine_plus_pre2020_domestic_industries'
 REFERENCES = {'passive25': 'trend_mature_passive25', 'industry10': 'trend_mature_industry10'}
 KEYS = {'manifest', 'verification', 'quotes', 'events', 'event_proofs', 'industry_identity',
         'maturity', 'opening_uncertainty'}
 
 
+def references(definition):
+    pool = definition.get('suite_pool')
+    if pool == LISTED_POOL:
+        return {**REFERENCES, 'passive29': 'trend_listed_passive29', 'industry13': 'trend_listed_industry13'}
+    return REFERENCES if pool == POOL else {}
+
+
 def source_refs(runtime, definition):
     ext = runtime.get('mature_sector_extension')
-    if definition.get('suite_pool') != POOL:
+    if not references(definition):
         require(ext is None, 'unexpected domestic industry source outside its declared pool')
         return {}
     require(isinstance(ext, dict) and set(ext) == KEYS,
@@ -34,14 +42,23 @@ def load_market(runtime, definition, quotes, events, resolve):
     manifest, verification = proofs['sector_manifest'], proofs['sector_verification']
     identity, maturity = proofs['sector_industry_identity'], proofs['sector_maturity']
     members = manifest['members']
-    require(len(members) == 16 and members == sorted(set(members))
-            and definition['symbols'][9:] == members
-            and maturity['fixed_sector_etfs'] == members
-            and set(members).issubset(maturity['mature']['2019-12-31'])
+    prelisted = definition.get('suite_pool') == LISTED_POOL
+    initial, later = members[:16], members[16:]
+    require(len(initial) == 16 and initial == sorted(set(initial))
+            and set(initial).issubset(maturity['mature']['2019-12-31'])
+            and definition['symbols'][9:] == maturity['fixed_sector_etfs'] == members
             and definition['industry_groups'] == identity['grouping']
-            and len(identity['grouping']) == 10
-            and sorted(s for g in identity['grouping'].values() for s in g) == members,
+            and len(identity['grouping']) == (13 if prelisted else 10)
+            and sorted(s for g in identity['grouping'].values() for s in g) == sorted(set(members)),
             'frozen domestic sector group, ordered roster or maturity differs')
+    if prelisted:
+        first = maturity['short_history_first_127_sessions']
+        require(len(later) == 4 and later == sorted(first) and initial == maturity['initially_mature_sector_etfs']
+                and manifest['after_2019_maturity'] == first and not set(later).intersection(initial)
+                and all('2020-01-02' < day <= '2020-12-31' for day in first.values()),
+                'pre-2020 listed sector history or first observed maturity differs')
+    else:
+        require(not later, 'unexpected late-maturing sectors in frozen mature pool')
     require(_matches(verification['raw_manifest'], refs['sector_manifest'])
             and _matches(verification['quotes'], refs['sector_quotes'])
             and _matches(verification['first_print_limit'], refs['sector_opening_uncertainty'])

@@ -31,6 +31,7 @@ def execution_sources(spec, conditions, workspace):
     from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS
     from quant_research_signal_runtime import trend_growth_sources, trend_mature_sources
     from quant_research_signals.trend_mature_industries import MATURE_RULES
+    from quant_research_signals.trend_listed_industries import LISTED_RULES
     from quant_research_signals.trend_growth import GROWTH_RULES
     from quant_research_signals.trend_macro_offense import MACRO_RULES
     growth_refs = trend_growth_sources.source_refs(runtime, definition)
@@ -65,9 +66,12 @@ def execution_sources(spec, conditions, workspace):
     if growth_refs and definition.get('macro_source_contract'):
         extended_functions += MACRO_RULES
     references = INDUSTRY_REFERENCES if industry else (trend_growth_sources.REFERENCES if growth_refs else {})
-    if definition.get('suite_pool') == trend_mature_sources.POOL:
+    sector_references = trend_mature_sources.references(definition)
+    if sector_references:
         extended_functions += MATURE_RULES
-        references = {**references, **trend_mature_sources.REFERENCES}
+        if definition.get('suite_pool') == trend_mature_sources.LISTED_POOL:
+            extended_functions += LISTED_RULES
+        references = {**references, **sector_references}
     if references:
         common.update(references)
         require(all(definition['roles'].get(role) == {'mechanism': mechanism, 'parameters': {}}

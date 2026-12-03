@@ -35,7 +35,7 @@ from quant_research_signals import trend_calendar_signals
 from quant_research_signals import trend_full_capital_rotation
 from quant_research_signals import trend_eight_universe as eight_universe
 from quant_research_signals import trend_global_rotation, trend_global_breakout, trend_global_equity_budget
-from quant_research_signals import trend_offensive, trend_industry_rotation, trend_leadership, trend_growth, trend_macro_offense, trend_mature_industries
+from quant_research_signals import trend_offensive, trend_industry_rotation, trend_leadership, trend_growth, trend_macro_offense, trend_mature_industries, trend_listed_industries
 from quant_research_signals.model import AdmittedInput, SignalSpec
 
 
@@ -91,7 +91,7 @@ FULL_CALENDAR_RULES = (
 
 CALENDAR_CHECKED_RULES = (
     *FULL_CALENDAR_RULES, *EIGHT_RULES, *INDUSTRY_RULES, *trend_growth.GROWTH_RULES, *trend_macro_offense.MACRO_RULES,
-    *trend_mature_industries.MATURE_RULES,
+    *trend_mature_industries.MATURE_RULES, *trend_listed_industries.LISTED_RULES,
     *phase_allocation.R69_FUNCTIONS, *forecast_allocation.R70_FUNCTIONS,
     *market_clock.MARKET_CLOCK_RULES, *traded_price.TRADED_PRICE_RULES,
     loss_state_allocation.trend_parent_loss_weighted_variance,
@@ -391,7 +391,8 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
     require(runtime['initial_cash'] == definition['initial_cash'] == 100000., 'trend round capital differs')
     industry_mode = is_industry_pool(definition, runtime)
     growth_mode = bool(trend_growth_sources.source_refs(runtime, definition))
-    mature_mode = definition.get('suite_pool') == trend_mature_sources.POOL
+    sector_references = trend_mature_sources.references(definition)
+    mature_mode = bool(sector_references)
     expanded_mode = industry_mode or growth_mode
     eight_mode = expanded_mode or definition['symbols'] == list(eight_universe.EIGHT_SYMBOLS)
     require(definition['symbols'] == list(signals.SYMBOLS) or eight_mode,
@@ -484,12 +485,23 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
                 runtime, definition, resolve, expanded_values['decision_dates'])
         expanded_view = AdmittedInput(expanded_values, eight_view_refs, tuple(runtime['limitations']))
         expanded_hashes = {**eight_hashes, 'prepared_values': adapter.input_fingerprint(expanded_values)}
+    sector_domains = []
     if mature_mode:
-        mature_values = trend_growth_sources.formation_values(extended_quotes, nav, sessions, eight_prices.index,
-                                                              symbols=definition['symbols'])
-        mature_values['industry_groups'] = definition['industry_groups']
-        mature_view = AdmittedInput(mature_values, eight_view_refs, tuple(runtime['limitations']))
-        mature_hashes = {**eight_hashes, 'prepared_values': adapter.input_fingerprint(mature_values)}
+        # A prior sector role still sees exactly its original symbols and group membership.
+        domains = [(trend_mature_industries.MATURE_RULES, trend_mature_industries.SYMBOLS,
+                    {key: list(definition['industry_groups'][key]) for key in trend_mature_industries.INDUSTRY_GROUPS})]
+        if definition.get('suite_pool') == trend_mature_sources.LISTED_POOL:
+            domains.append((trend_listed_industries.LISTED_RULES, definition['symbols'], definition['industry_groups']))
+        for functions, assets, groups in domains:
+            selected = sorted(name for name, role in definition['roles'].items()
+                              if MECHANISMS.get(role['mechanism']) in functions)
+            if selected:
+                inputs = trend_growth_sources.formation_values(
+                    extended_quotes, nav, sessions, eight_prices.index, symbols=assets)
+                inputs['industry_groups'] = groups
+                sector_view = AdmittedInput(inputs, eight_view_refs, tuple(runtime['limitations']))
+                hashes = {**eight_hashes, 'prepared_values': adapter.input_fingerprint(inputs)}
+                sector_domains.append((selected, assets, sector_view, hashes))
     code = adapter.source_identity()
     environment = environment_identity()
     roles = definition['roles']
@@ -511,14 +523,15 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
             'US macro role lacks its nine-market observations')
     require(not industry_roles or industry_mode, 'industry roles need the fixed 28-ETF pool')
     require(not growth_roles or growth_mode, 'growth roles need the fixed nine-ETF pool')
-    mature_roles = {role for role, declaration in roles.items()
-                    if MECHANISMS.get(declaration['mechanism']) in trend_mature_industries.MATURE_RULES}
-    require(not mature_roles or mature_mode, 'mature industry role requires its sector sources')
+    sector_rules = (*trend_mature_industries.MATURE_RULES, *trend_listed_industries.LISTED_RULES)
+    mature_roles = {role for role, declaration in roles.items() if MECHANISMS.get(declaration['mechanism']) in sector_rules}
+    require(mature_roles == {name for selected, *_ in sector_domains for name in selected},
+            'industry role requires its declared sector domain')
     expanded_roles = industry_roles | growth_roles | macro_roles
     if expanded_mode:
         references = trend_growth_sources.REFERENCES if growth_mode else INDUSTRY_REFERENCES
         if mature_mode:
-            references = {**references, **trend_mature_sources.REFERENCES}
+            references = {**references, **sector_references}
         require(all(roles.get(role) == {'mechanism': name, 'parameters': {}}
                     for role, name in references.items()), 'expanded suite lacks its funded controls')
     range_mechanisms = {'trend_range_expansion', 'trend_range_close63'}
@@ -556,8 +569,8 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
         input_hashes.update(dict.fromkeys(eight_roles, eight_hashes))
     if expanded_roles:
         input_hashes.update(dict.fromkeys(expanded_roles, expanded_hashes))
-    if mature_roles:
-        input_hashes.update(dict.fromkeys(mature_roles, mature_hashes))
+    for selected, _, _, hashes in sector_domains:
+        input_hashes.update(dict.fromkeys(selected, hashes))
     specs = {}
     for role, declaration in roles.items():
         if role == 'family_mix':
@@ -574,10 +587,9 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
             environment=environment)
     bundles = {}
     base_roles = [role for role in specs if role not in range_roles | eight_roles | expanded_roles | mature_roles]
-    if mature_roles:
-        selected = sorted(mature_roles)
+    for selected, _, sector_view, _ in sector_domains:
         bundles.update(zip(selected, adapter.build_signals_once(tuple(specs[role] for role in selected),
-                                                                 mature_view)))
+                                                                 sector_view)))
     if expanded_roles:
         selected = sorted(expanded_roles)
         bundles.update(zip(selected, adapter.build_signals_once(tuple(specs[role] for role in selected),
@@ -602,10 +614,10 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
     accounts = dict.fromkeys(specs, account)
     accounts.update(dict.fromkeys(eight_roles, eight_account))
     accounts.update(dict.fromkeys(expanded_roles, expanded_account))
-    if mature_roles:
-        mature_account = TrendRoundAccount(extended_quotes, extended_events, sessions, definition['symbols'],
+    for selected, assets, _, _ in sector_domains:
+        sector_account = TrendRoundAccount(extended_quotes, extended_events, sessions, assets,
                                            eight_refs, opening_policy=opening_policy)
-        accounts.update(dict.fromkeys(mature_roles, mature_account))
+        accounts.update(dict.fromkeys(selected, sector_account))
     result = {role: (accounts[role], *adapter.legacy_output(bundles[role], role)) for role in specs}
     base = TrendRoundAccount(extended_quotes if eight_mode else quotes,
                              extended_events if eight_mode else events,
