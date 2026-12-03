@@ -1,5 +1,6 @@
 """Evidence checks for one research round; execution and qualification stay lane-owned."""
 from pathlib import Path
+from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISREG
 from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -133,11 +134,29 @@ def _account_signature(path):
     try:
         manifest = read_json(path)
         folder = path.parent.resolve()
-        tables = [(folder/info['file']).resolve() for info in manifest['tables'].values()]
-        require(all(p.is_relative_to(folder) for p in tables),
-                'account table path leaves root')
-        return tuple((str(p), s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_dev, s.st_ino)
-                     for p in [path.resolve(), *tables] for s in [p.stat()])
+        tables = []
+        for info in manifest['tables'].values():
+            name = info['file']
+            member = folder / name
+            # Resolve aliases, reparse points and any nonordinary Windows name
+            # using the same path containment check as the full reader.
+            if re.fullmatch(r'[A-Za-z0-9_-]+[.]parquet', name) and not Path(name).is_reserved():
+                meta = member.lstat()
+                if (S_ISREG(meta.st_mode) and
+                        not getattr(meta, 'st_file_attributes', 0) & FILE_ATTRIBUTE_REPARSE_POINT):
+                    tables.append((member, meta))
+                    continue
+            member = member.resolve()
+            require(member.is_relative_to(folder), 'account table path leaves root')
+            tables.append((member, None))
+        # Resolve the manifest separately so a redirected parent between the
+        # directory and manifest lookups still changes the signature.
+        stamps = []
+        for member, meta in [(path.resolve(), None), *tables]:
+            meta = member.stat() if meta is None else meta
+            stamps.append((str(member), meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns,
+                           meta.st_dev, meta.st_ino))
+        return tuple(stamps)
     except (EvidenceError, KeyError, ValueError, OSError):
         return None  # First miss still takes the original full-verification/error path.
 
@@ -241,8 +260,9 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
                 if summary_version == 2:
                     operation['remaining'][aid] -= 1
                 key = _projection_key(row, manifest_sha, spec, starts.get(role), summary_version, period_digest)
-                signature = _account_signature(manifest_path)
                 cached = operation['memo'].get(aid, {}).get(key)
+                if key is not None:
+                    signature = _account_signature(manifest_path)
                 if cached is not None:
                     previous = cached['signatures'].get(manifest_path)
                     if previous is None:
