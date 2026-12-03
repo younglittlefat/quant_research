@@ -172,8 +172,12 @@ def _session_scores(view, day):
              & shown.eq(raw).all())
     valid &= np.isfinite(factor).all() & factor.gt(0).all()
     valid &= (shown * factor).eq(prices.iloc[-63:]).all()
-    previous = view['prices'].shift(1).loc[opened.index]
-    valid &= np.isfinite(previous).all() & previous.gt(0).all()
+    previous_close = view['observed_close'].shift(1).loc[opened.index]
+    previous_factor = view['observed_adj_factor'].shift(1).loc[opened.index]
+    valid &= (np.isfinite(previous_close).all() & previous_close.gt(0).all()
+              & np.isfinite(previous_factor).all() & previous_factor.gt(0).all())
+    previous = previous_close * previous_factor
+    valid &= previous.eq(view['prices'].shift(1).loc[opened.index]).all()
     with np.errstate(divide='ignore', invalid='ignore'):
         intraday = np.log(shown / opened).sum(skipna=False)
         total = np.log(prices.iloc[-63:].to_numpy() / previous.to_numpy()).sum(axis=0)

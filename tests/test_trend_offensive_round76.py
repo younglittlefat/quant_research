@@ -5,6 +5,7 @@ import pandas as pd
 
 from quant_research_signal_runtime.trend_spiral import EIGHT_RULES, MECHANISMS
 from quant_research_signals import trend_offensive as offense
+from quant_research_signals import trend_global_rotation as parent_rotation
 from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS
 from quant_research_signals.trend_spiral import _inputs
 
@@ -76,6 +77,20 @@ def test_pair_dominance_and_first_control_share_frozen_pair(monkeypatch):
     pd.testing.assert_frame_equal(concentrated, first)
 
 
+def test_pair_selection_matches_signed_parent_on_wavy_prices():
+    values = market()
+    time = np.arange(len(values['prices']))
+    for i, code in enumerate(EIGHT_SYMBOLS):
+        values['prices'][code] *= np.exp(.02 * np.sin(.47 * time + i))
+    values['sessions'] = values['prices'].index[-222:]
+    values['decision_dates'] = values['sessions'][:-1:20]
+    view = _inputs(values, symbols=EIGHT_SYMBOLS)
+    parent = parent_rotation.trend_global_downside_pair(values, role='parent')
+    old_selections = parent.details['parent']['formation_trace'].selected
+    new_selections = [tuple(offense._pair(view, day)[0]) for day in values['decision_dates']]
+    assert any(new_selections) and old_selections.tolist() == new_selections
+
+
 def test_breakout_requires_three_subsequent_closes_and_does_not_look_ahead():
     values = market(160)
     code = EIGHT_SYMBOLS[0]
@@ -108,6 +123,23 @@ def test_intraday_uses_observed_segments_and_excludes_missing_open():
     values['observed_open'].iloc[-1, 0] = np.nan
     view = _inputs(values, symbols=EIGHT_SYMBOLS)
     assert np.isnan(offense._session_scores(view, values['prices'].index[-1])[0][winner])
+
+
+def test_intraday_all_three_roles_reject_missing_first_previous_observation():
+    values = market(160)
+    winner = EIGHT_SYMBOLS[0]
+    day = values['prices'].index[-1]
+    first_previous = values['prices'].index[-64]
+    view = _inputs(values, symbols=EIGHT_SYMBOLS)
+    assert all(np.isfinite(scores[winner]) for scores in offense._session_scores(view, day))
+    values['observed_close'].loc[first_previous, winner] = np.nan
+    view = _inputs(values, symbols=EIGHT_SYMBOLS)
+    assert all(np.isnan(scores[winner]) for scores in offense._session_scores(view, day))
+    assert all(np.isfinite(scores[EIGHT_SYMBOLS[1]]) for scores in offense._session_scores(view, day))
+    values['observed_close'].loc[first_previous, winner] = values['raw_close'].loc[first_previous, winner]
+    values['observed_adj_factor'].loc[first_previous, winner] = np.nan
+    view = _inputs(values, symbols=EIGHT_SYMBOLS)
+    assert all(np.isnan(scores[winner]) for scores in offense._session_scores(view, day))
     values['observed_open'].iloc[-1, 0] = values['observed_close'].iloc[-1, 0] * .98
     values['observed_adj_factor'].iloc[-1, 0] = np.nan
     view = _inputs(values, symbols=EIGHT_SYMBOLS)
