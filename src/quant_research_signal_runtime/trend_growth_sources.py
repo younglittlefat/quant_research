@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from quant_research.continuity.contracts import require
-from quant_research_signal_runtime import trend_macro_sources
+from quant_research_signal_runtime import trend_macro_sources, trend_mature_sources
 from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS
 
 
@@ -20,14 +20,16 @@ _INPUTS = {'source_manifest', 'quotes', 'events', 'event_proofs', 'old95',
 
 def source_refs(runtime, definition):
     macro_refs = trend_macro_sources.source_refs(runtime, definition)
+    sector_refs = trend_mature_sources.source_refs(runtime, definition)
     extension = runtime.get('growth_market_extension')
-    if definition.get('suite_pool') != POOL:
+    if not sector_refs and definition.get('suite_pool') != POOL:
         require(extension is None, 'unexpected Nasdaq ETF source outside its declared pool')
         return {}
-    require(definition.get('symbols') == list(SYMBOLS) and isinstance(extension, dict)
+    symbols = definition.get('symbols', [])
+    require((symbols[:9] if sector_refs else symbols) == list(SYMBOLS) and isinstance(extension, dict)
             and set(extension) == _INPUTS | {'asset'} and extension['asset'] == SYMBOL,
             'growth market pool or source inventory differs')
-    return {**{'growth_' + name: extension[name] for name in sorted(_INPUTS)}, **macro_refs}
+    return {**{'growth_' + name: extension[name] for name in sorted(_INPUTS)}, **macro_refs, **sector_refs}
 
 
 def _match(proof, ref):
@@ -95,11 +97,11 @@ def load_market(runtime, definition, quotes, events, resolve):
     return market, [*events, *added_events], refs, nav.set_index('nav_date')[['ann_date', 'adj_nav']].sort_index()
 
 
-def formation_values(quotes, nav, sessions, dates):
-    source = quotes.loc[quotes.ts_code.isin(SYMBOLS)]
+def formation_values(quotes, nav, sessions, dates, *, symbols=SYMBOLS):
+    source = quotes.loc[quotes.ts_code.isin(symbols)]
 
     def panel(name):
-        return source.pivot(index='trade_date', columns='ts_code', values=name).reindex(columns=SYMBOLS)
+        return source.pivot(index='trade_date', columns='ts_code', values=name).reindex(columns=symbols)
 
     close, factor = panel('observed_close'), panel('observed_adj_factor')
     prices = close * factor

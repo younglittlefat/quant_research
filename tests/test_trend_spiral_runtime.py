@@ -271,3 +271,25 @@ def test_full_history_rules_bind_official_prewarm_before_any_signal(tmp_path, mo
     roles['candidate']['mechanism'] = 'trend58_reference'
     with pytest.raises(ReachedBuilder):
         prepare()
+
+
+def test_nine_market_and_mature_industry_source_contracts_keep_separate_asset_lists():
+    from quant_research.core.experiment import EvidenceError
+    from quant_research_signal_runtime import trend_growth_sources as growth
+    from quant_research_signal_runtime import trend_mature_sources as mature
+    from quant_research_signals.trend_mature_industries import SYMBOLS
+
+    extra = {name: {'sha256': name} for name in mature.KEYS}
+    legacy = {'growth_market_extension': {**dict.fromkeys(growth._INPUTS, {}), 'asset': growth.SYMBOL}}
+    nine = {'suite_pool': growth.POOL, 'symbols': list(growth.SYMBOLS)}
+    full = {'suite_pool': mature.POOL, 'symbols': list(SYMBOLS)}
+    runtime = {**legacy, 'mature_sector_extension': extra}
+    assert not any(key.startswith('sector_') for key in growth.source_refs(legacy, nine))
+    assert growth.source_refs(runtime, full) == {
+        **growth.source_refs(legacy, nine), **{'sector_' + k: v for k, v in extra.items()}}
+    with pytest.raises(EvidenceError, match='outside its declared pool'):
+        growth.source_refs(runtime, nine)
+    with pytest.raises(EvidenceError, match='fixed source inventory'):
+        growth.source_refs(legacy, full)
+    with pytest.raises(EvidenceError, match='pool or source inventory'):
+        growth.source_refs(legacy, {**nine, 'symbols': list(SYMBOLS)})

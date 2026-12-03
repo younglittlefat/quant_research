@@ -34,6 +34,9 @@ def common_roles(definition):
     from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS
     from quant_research_signal_runtime.trend_spiral import INDUSTRY_POOL, INDUSTRY_REFERENCES
     from quant_research_signal_runtime.trend_growth_sources import POOL, REFERENCES
+    from quant_research_signal_runtime import trend_mature_sources
+    if definition.get('suite_pool') == trend_mature_sources.POOL:
+        return COMMON_ROLES | {'passive8', *REFERENCES, *trend_mature_sources.REFERENCES}
     if definition.get('suite_pool') == POOL:
         return COMMON_ROLES | {'passive8', *REFERENCES}
     if definition.get('suite_pool') == INDUSTRY_POOL:
@@ -162,8 +165,8 @@ def computation_files():
     from quant_research_signals import (trend_eight_universe, trend_global_rotation,
                                         trend_global_breakout, trend_global_equity_budget,
                                         trend_offensive, trend_industry_rotation, trend_leadership, trend_growth,
-                                        trend_macro_offense)
-    from quant_research_signal_runtime import trend_growth_sources, trend_macro_sources
+                                        trend_macro_offense, trend_mature_industries)
+    from quant_research_signal_runtime import trend_growth_sources, trend_macro_sources, trend_mature_sources
 
     modules = (model, trend, trend_components, trend_deployed, trend_orders, trend_spiral,
                trend_price_direction, trend_recovery_allocation, trend_horizon_allocation,
@@ -174,7 +177,8 @@ def computation_files():
                trend_breakout_leadership, trend_holding_shortfall, trend_calendar_signals,
                trend_full_capital_rotation, trend_eight_universe, trend_global_rotation,
                trend_global_breakout, trend_global_equity_budget, trend_offensive, trend_industry_rotation,
-               trend_leadership, trend_growth, trend_macro_offense, trend_growth_sources, trend_macro_sources,
+               trend_leadership, trend_growth, trend_macro_offense, trend_mature_industries,
+               trend_growth_sources, trend_macro_sources, trend_mature_sources,
                adapter, deployed_bridge,
                trend_provider, runtime)
     files = {module.__name__: file_hash(Path(module.__file__)) for module in modules}
