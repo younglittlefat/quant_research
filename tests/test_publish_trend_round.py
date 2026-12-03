@@ -1,5 +1,6 @@
 """Registration/projection checks only: no monetary replay or central writes."""
 
+from contextlib import nullcontext
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -13,7 +14,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from ops.backtest_service import publish_trend_round as publisher
-from quant_research.core.experiment import canonical_hash
+from quant_research.core.experiment import canonical_hash, EvidenceError
 
 
 def test_revised_review_preserves_first_bytes_and_links_the_exact_previous_ref(tmp_path, monkeypatch):
@@ -302,8 +303,9 @@ def test_publish_frozen_rows_checks_all_cas_objects_and_exact_candidate_inventor
                                        tmp_path, settings)
 
 
-def test_freeze_registers_plan_before_its_workload(tmp_path, monkeypatch):
-    rows, comparisons, steps = [], [], []
+@pytest.mark.parametrize('fault', [None, 'interrupted', 'cas', 'source'])
+def test_freeze_registers_plan_before_its_workload(tmp_path, monkeypatch, fault):
+    rows, steps, connections, transactions = [], [], [], []
     for item in ('TS63-01', 'TS63-02'):
         root = tmp_path / item
         plan = {'item': item}
@@ -313,24 +315,111 @@ def test_freeze_registers_plan_before_its_workload(tmp_path, monkeypatch):
                      'workload_path': root / 'items' / item / 'workload.json',
                      'account_root': tmp_path / '_accounts'})
 
+    source = tmp_path / 'source.json'
+    source.write_bytes(b'{}')
+    source_ref = publisher.reference(source)
+    task = {'campaigns': [], 'comparisons': []}
+    revision = canonical_hash(task)
+
+    class Connection:
+        def cursor(self):
+            return nullcontext(self)
+
+        def execute(self, sql, values):
+            assert sql.endswith('FOR UPDATE')
+
+        def fetchone(self):
+            return (revision,)
+
+        def commit(self):
+            transactions.append('commit')
+
+        def rollback(self):
+            transactions.append('rollback')
+
+        def close(self):
+            pass
+
+    def connect():
+        connection = Connection()
+        connections.append(connection)
+        return connection
+
+    store = publisher.CentralStore(connect=connect, archive_root=tmp_path)
+    ledger = SimpleNamespace(store=store)
+
+    def put(cursor, kind, key, body):
+        nonlocal task, revision
+        task = body
+        revision = canonical_hash(task)
+        return revision
+
+    monkeypatch.setattr(store, '_put', put)  # Keep the real CentralStore CAS check.
+
     def registered_plan(ledger, *, plan_ref):
         path = Path(plan_ref['path'])
-        assert path.is_file() and not (path.parent / 'items').exists()
-        steps.append('plan')
+        if plan_ref not in task['campaigns']:
+            assert path.is_file() and not (path.parent / 'items').exists()
+            ledger.store.put('research_session', 'trend', {
+                **task, 'campaigns': [*task['campaigns'], plan_ref]}, expected=revision)
+            steps.append('plan')
 
     def registered_comparison(ledger, *, plan_ref, workload_ref, account_root):
-        item = json.loads(Path(workload_ref['path']).read_text())['result_path']
-        item = Path(item).parent.name
-        comparisons.append({'comparison_id': 'campaign:' + canonical_hash(json.loads(Path(plan_ref['path']).read_text()))
-                         + ':' + item})
-        steps.append('comparison')
+        nonlocal task, revision
+        assert plan_ref in task['campaigns']
+        workload = publisher.read_json(publisher.verify_ref(workload_ref, tmp_path))
+        item = Path(workload['result_path']).parent.name
+        plan = publisher.read_json(publisher.verify_ref(plan_ref, tmp_path))
+        comparison = {'comparison_id': 'campaign:' + canonical_hash(plan) + ':' + item}
+        expected = revision
+        if item == 'TS63-02':
+            if fault == 'interrupted':
+                raise OSError('interrupted after freezing the workload')
+            if fault == 'cas':
+                task = {**task, 'concurrent_update': True}
+                revision = canonical_hash(task)
+            if fault == 'source':
+                source.write_bytes(b'{"changed":true}')
+        publisher.verify_ref(source_ref, tmp_path)
+        if comparison not in task['comparisons']:
+            ledger.store.put('research_session', 'trend', {
+                **task, 'comparisons': [*task['comparisons'], comparison]}, expected=expected)
+            steps.append('comparison')
 
     monkeypatch.setattr(publisher, 'register_campaign', registered_plan)
     monkeypatch.setattr(publisher, 'register_campaign_comparison', registered_comparison)
-    monkeypatch.setattr(publisher, 'load_session', lambda *a, **k: ({'comparisons': comparisons}, None, None))
-    output = publisher.freeze(object(), rows, apply=True)
+    monkeypatch.setattr(publisher, 'load_session', lambda *a, **k: (task, None, None))
+    expected = publisher.freeze(ledger, rows, apply=False)
+    assert not connections and not steps
+    cas_conflict = fault == 'cas'
+    if fault is not None:
+        error, match = {
+            'interrupted': (OSError, 'interrupted after freezing'),
+            'cas': (EvidenceError, 'publication head changed'),
+            'source': (EvidenceError, 'local evidence missing or changed'),
+        }[fault]
+        with pytest.raises(error, match=match):
+            publisher.freeze(ledger, rows, apply=True)
+        assert len(connections) == 1 and not store.batch_connections_active
+        assert steps == ['plan', 'comparison', 'plan']
+        assert transactions == ['commit'] * 3 + (['rollback'] if cas_conflict else [])
+        assert len(task['campaigns']) == 2 and len(task['comparisons']) == 1
+        frozen_bytes = {row[key]: row[key].read_bytes() for row in rows
+                        for key in ('plan_path', 'workload_path')}
+        if cas_conflict:
+            assert task['concurrent_update'] is True
+        else:
+            source.write_bytes(b'{}')
+        fault = None
+    else:
+        frozen_bytes = {}
+    output = publisher.freeze(ledger, rows, apply=True)
     assert steps == ['plan', 'comparison', 'plan', 'comparison']
-    assert output['comparisons'] == 2
+    assert output == expected
+    assert task.get('concurrent_update', False) is cas_conflict
+    assert transactions.count('commit') == 4
+    assert len(connections) == (2 if frozen_bytes else 1) and not store.batch_connections_active
+    assert all(path.read_bytes() == before for path, before in frozen_bytes.items())
     assert not (tmp_path / '_accounts').exists()
 
 

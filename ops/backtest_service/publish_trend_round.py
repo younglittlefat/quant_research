@@ -5,6 +5,7 @@ Collect only projects independently verified service bytes; it never replays mon
 """
 
 import argparse
+from contextlib import nullcontext
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -27,6 +28,7 @@ from quant_research.continuity.campaign_delivery import comparison_spec, final_r
 from quant_research.continuity.delivery import ANALYSIS_FIELDS
 from quant_research.continuity.account_summary import summarize_account, compare_summaries
 from quant_research.continuity.contracts import verify_ref
+from quant_research.continuity.ledger import reuse_verified_ledger_reads
 from quant_research.continuity.provider_binding import _signed_service_scope
 from quant_research.continuity.session import (economic_reviews, load_session, record_deliveries,
                                                 reference, register_campaign, register_campaign_comparison,
@@ -313,15 +315,20 @@ def freeze(ledger, rows, *, apply):
     if not apply:
         return {'comparisons': len(expected), 'service_suites': len({r['cohort'] for r in rows}),
                 'comparison_ids': sorted(expected)}
-    for row in rows:
-        plan_path, workload_path = row['plan_path'], row['workload_path']
-        RunStore(plan_path.parent).freeze(plan_path.name, row['plan'])
-        plan_ref = reference(plan_path)
-        register_campaign(ledger, plan_ref=plan_ref)
-        RunStore(workload_path.parent).freeze(workload_path.name, row['workload'])
-        register_campaign_comparison(ledger, plan_ref=plan_ref, workload_ref=reference(workload_path),
-                                     account_root=row['account_root'])
-    task, _, _ = load_session(ledger, materialize_accounts=False)
+    store = getattr(ledger, 'store', None)
+    connection_scope = (store.batch_connections()
+                        if store is not None and not store.batch_connections_active else nullcontext())
+    # Keep each registration's own transaction and fresh lane/evidence checks.
+    with reuse_verified_ledger_reads(), connection_scope:
+        for row in rows:
+            plan_path, workload_path = row['plan_path'], row['workload_path']
+            RunStore(plan_path.parent).freeze(plan_path.name, row['plan'])
+            plan_ref = reference(plan_path)
+            register_campaign(ledger, plan_ref=plan_ref)
+            RunStore(workload_path.parent).freeze(workload_path.name, row['workload'])
+            register_campaign_comparison(ledger, plan_ref=plan_ref, workload_ref=reference(workload_path),
+                                         account_root=row['account_root'])
+        task, _, _ = load_session(ledger, materialize_accounts=False)
     require(expected <= {row['comparison_id'] for row in task['comparisons']},
             'trend_round_registration_incomplete')
     return {'comparisons': len(expected), 'service_suites': len({r['cohort'] for r in rows}),
