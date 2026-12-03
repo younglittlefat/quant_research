@@ -85,7 +85,7 @@ AER 例子的原始输入键为 `base/returns/observed/drought_release`；准备
 
 `release_overlay(age=None)` 明确表示原合同没有失效年龄，不能用极大天数近似。A201 的三条月度来源只在下一次形成/恢复时检查，使用 `minimum_releases=3, source_on_refresh=True`；日频发布验证和有限失效年龄仍为旧调用的默认行为。不能为复用接口悄悄改变源检查日。
 
-趋势螺旋规则可调用 `trend_spiral.trend58_parent(view, day)`，依序取得 TREND58 目标、入选掩码、有效掩码和信号强度。重用原配权时调用 `trend_spiral.allocate_trend_weights(view, day, selected, score=None)`。省略评分时使用 63 会话年化波动率的倒数，自定义评分须在入选标的上有限且为正。历史冻结代码仍可导入原私有名称。
+趋势螺旋规则可调用 `trend_spiral.trend58_parent(view, day)`，依序取得 TREND58 目标、入选掩码、有效掩码和信号强度。重用原配权时调用 `trend_spiral.allocate_trend_weights(view, day, selected, score=None)`。省略评分时使用 63 会话年化波动率的倒数，自定义评分须在入选标的上有限且为正。历史冻结代码仍可导入原私有名称。年度资金账、同角色跨轮对账及完整计时可按任务 ID 查询。[独立服务和验收记录](trend-service-efficiency-20261203.md)
 
 新增机制优先在所属模块写纯函数，复用实际相同的语义；新来源规则、不同运算顺序或不同控制保留具名实现。新增文件须纳入实际导入及源码身份，不能漏报依赖。当前只支持有限非负权重；不支持的 `policy_inputs` 仍拒绝，实际持仓/成交状态策略仍走原每账户新实例协议。
 
