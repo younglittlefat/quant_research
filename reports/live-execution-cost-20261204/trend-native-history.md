@@ -1,6 +1,6 @@
 # 原生趋势账户的历史执行成本复测
 
-已验签并核对 43 / 47 格。实盘成本仅改变原开盘价上的不利方向偏差，普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。全部角色及压力和延迟数据可从签名对账读回。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+已验签并核对 46 / 47 格。实盘成本仅改变原开盘价上的不利方向偏差，普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。全部角色及压力和延迟数据可从签名对账读回。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 佣金 原 → 新（元） | 滑点 原 → 新（元） | 对账 |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
@@ -35,9 +35,11 @@
 | TREND61-CLOSE-VWAP | cash_start_2021 | +1.7560% → +1.3076% | 4.0596% → 4.0673% | 280.00 → 285.00 | 120.35 → 601.57 | [c7742073c4bb](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-CLOSE-VWAP-cash-start-2021.json>) |
 | TREND61-CLOSE-VWAP | cash_start_2022 | +4.0906% → +3.5932% | 2.2013% → 2.2924% | 210.00 → 210.00 | 123.68 → 617.63 | [ad9c7bf7648c](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-CLOSE-VWAP-cash-start-2022.json>) |
 | TREND61-CLOSE-VWAP | cash_start_2023 | +5.1715% → +4.5833% | 3.1886% → 3.1942% | 220.84 → 220.86 | 127.56 → 636.84 | [860d449da7d7](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-CLOSE-VWAP-cash-start-2023.json>) |
+| TREND61-CLOSE-VWAP | cash_start_2024 | +4.9342% → +4.2179% | 6.1789% → 6.5079% | 215.85 → 220.87 | 176.26 → 883.29 | [666f4bb1440d](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-CLOSE-VWAP-cash-start-2024.json>) |
 | TREND61-CLOSE-VWAP | cash_start_2025 | +11.6536% → +10.9688% | 4.0940% → 4.0774% | 296.58 → 296.59 | 178.29 → 887.92 | [6dc0bc2e5bb5](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-CLOSE-VWAP-cash-start-2025.json>) |
 | TREND61-CLOSE-VWAP | cash_start_2026 | +3.6333% → +3.2335% | 3.5297% → 3.5323% | 150.00 → 150.00 | 103.00 → 516.06 | [e286995e6e17](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-CLOSE-VWAP-cash-start-2026.json>) |
 | TREND61-LIQUIDITY-RECOVERY | cash_start_2021 | +2.8748% → +1.8512% | 4.0211% → 4.5001% | 293.85 → 303.73 | 239.37 → 1196.33 | [d3b0c08be8fe](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-LIQUIDITY-RECOVERY-cash-start-2021.json>) |
+| TREND61-LIQUIDITY-RECOVERY | cash_start_2022 | +1.0557% → +0.3725% | 5.7986% → 6.1777% | 325.00 → 325.00 | 173.65 → 866.64 | [16f636dac53d](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-LIQUIDITY-RECOVERY-cash-start-2022.json>) |
 | TREND61-LIQUIDITY-RECOVERY | cash_start_2023 | +2.9569% → +2.1116% | 3.9316% → 3.9426% | 350.43 → 355.44 | 217.45 → 1088.53 | [634812c7b279](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-LIQUIDITY-RECOVERY-cash-start-2023.json>) |
 | TREND61-LIQUIDITY-RECOVERY | cash_start_2024 | +6.3608% → +5.5310% | 5.0541% → 5.1895% | 301.41 → 301.41 | 212.47 → 1055.51 | [2037fc95dfbc](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-LIQUIDITY-RECOVERY-cash-start-2024.json>) |
 | TREND61-LIQUIDITY-RECOVERY | cash_start_2025 | +6.0905% → +4.8654% | 5.1595% → 5.4070% | 362.31 → 362.27 | 301.79 → 1501.56 | [e3906b473b9e](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-LIQUIDITY-RECOVERY-cash-start-2025.json>) |
@@ -47,3 +49,4 @@
 | TREND61-PATH-JACKKNIFE | cash_start_2023 | +3.8143% → +2.9812% | 3.7390% → 3.7324% | 235.00 → 240.00 | 200.61 → 998.99 | [1a45b0a304a0](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-PATH-JACKKNIFE-cash-start-2023.json>) |
 | TREND61-PATH-JACKKNIFE | cash_start_2024 | +6.0182% → +5.4392% | 5.9115% → 6.1038% | 181.08 → 176.09 | 146.95 → 731.45 | [4379b8430698](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-PATH-JACKKNIFE-cash-start-2024.json>) |
 | TREND61-PATH-JACKKNIFE | cash_start_2025 | +8.2441% → +7.5071% | 3.8385% → 3.8477% | 236.14 → 231.14 | 191.59 → 954.59 | [1302216f5d21](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-PATH-JACKKNIFE-cash-start-2025.json>) |
+| TREND61-PATH-JACKKNIFE | cash_start_2026 | +0.9822% → +0.6128% | 3.5983% → 3.6004% | 175.00 → 175.00 | 104.40 → 519.15 | [e9f59d351fbc](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-PATH-JACKKNIFE-cash-start-2026.json>) |
