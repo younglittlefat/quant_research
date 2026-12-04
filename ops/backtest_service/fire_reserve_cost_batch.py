@@ -13,10 +13,11 @@ from quant_research.core.experiment import canonical_hash
 from quant_research_backtest_service.historical_fire53 import FIRE_LIVE_DAILY_COST, SCHEMA as FIRE53_SCHEMA
 from quant_research_backtest_service.historical_fire_reserve import FRESH_SCHEMA
 from quant_research_backtest_service.jobs import FAILED, MySQLJobs
-from quant_research_backtest_service.protocol import PlanRegistry, ServiceError, require
+from quant_research_backtest_service.protocol import require
 
 from .compare_fire_execution_cost import paired_cash_books
 from .compare_trend_execution_cost import issued_round
+from .historical_cost_baselines import current_plans
 from .trend_execution_cost_batch import archive_json, matching_runs, registered_archive, verified_comparison_digest
 
 
@@ -63,55 +64,8 @@ def inventory(old_release, family=FAMILY):
 
 def inventory_historical(release, central_inventory):
     """Select the current signed FIRE historical books from frozen central deliveries."""
-    builds = defaultdict(list)
-    for path in sorted(release.parent.glob('*/installation.json')):
-        settings = read_json(path)
-        if settings['environment'] == 'engineering':
-            builds[settings['build_sha256']].append(path.parent)
-    delivered = {}
-    for task in read_json(central_inventory)['tasks']:
-        if task['lane'] != 'bank_fire_cashflow':
-            continue
-        for row in task['registered_results']:
-            for publication in row['public_references']:
-                ref = publication['result_ref']
-                path = Path(ref['path']) if ref else None
-                if path and 'service-results' in path.parts:
-                    delivered.setdefault((task['task_id'], row['comparison_id']), {})[ref['sha256']] = (path, ref)
-    effective = []
-    for (task, comparison), refs in sorted(delivered.items()):
-        candidates = {}
-        for digest, (path, ref) in refs.items():
-            require(file_hash(path) == digest and path.stat().st_size == ref['bytes'],
-                    'fire_history_central_result_bytes_differs')
-            result = read_json(path)
-            if not result.get('service_supersession'):
-                continue
-            require(result['delivery_comparison_id'] == comparison and result['lane'] == 'bank_fire_cashflow',
-                    'fire_history_central_comparison_differs')
-            candidates[result['service_run_id']] = result, ref
-        if not candidates:
-            continue
-        require(len(candidates) == 1, 'fire_history_central_result_ambiguous')
-        run, (result, ref) = next(iter(candidates.items()))
-        approval = result['service_supersession']['approval']
-        for installation in builds[result['build_sha256']]:
-            try:
-                plan = PlanRegistry([], plan_dir=installation / 'plans').get(
-                    comparison, approval['definition_sha256'], 'research')
-            except ServiceError as exc:
-                if exc.status != 404:
-                    raise
-                continue
-            if canonical_hash(plan) == approval['plan_sha256']:
-                break
-        else:
-            raise ValueError('fire_history_approved_plan_unavailable: ' + comparison)
-        if plan['runner'] != 'historical':
-            continue
-        require(plan['task_id'] == task and result['cohort'] == plan['execution']['cohort'],
-                'fire_history_approved_cohort_differs')
-        effective.append((task, comparison, installation, plan, run, ref))
+    effective = [row for row in current_plans(release, central_inventory, 'bank_fire_cashflow')
+                 if row[3]['runner'] == 'historical']
     names = [f"LC-{trial.rsplit(':', 1)[-1]}-{plan['execution']['cohort'].replace('_', '-')}"
              for _, trial, _, plan, _, _ in effective]
     duplicates = {name for name, count in Counter(names).items() if count > 1}

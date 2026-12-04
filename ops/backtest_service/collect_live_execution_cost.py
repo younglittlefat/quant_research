@@ -12,9 +12,12 @@ from quant_research_backtest_service.jobs import ACTIVE, FAILED, MySQLJobs
 from quant_research_backtest_service.protocol import require
 
 from .compare_fire_execution_cost import paired_cash_books
-from .compare_trend_execution_cost import compare, issued_round
+from .compare_trend_execution_cost import compare, compare_historical, issued_round
 from .fire_reserve_cost_batch import FAMILY, FIRE53, HISTORY, render_historical, render_report as render_fire
-from .trend_execution_cost_batch import archive_json, registered_archive, render_round, verified_comparison_digest
+from .trend_execution_cost_batch import (
+    HISTORY as TREND_HISTORY, archive_json, registered_archive, render_history, render_round,
+    verified_comparison_digest,
+)
 
 
 def configured(release, inventory, policy):
@@ -77,7 +80,7 @@ def commit_reports(paths, workspace):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    lanes = ('trend', 'fire', 'fire53', 'fire_history', 'fire_recovery')
+    lanes = ('trend', 'trend_history', 'fire', 'fire53', 'fire_history', 'fire_recovery')
     for lane in lanes:
         option = lane.replace('_', '-')
         parser.add_argument(f'--{option}-release', type=Path)
@@ -91,7 +94,7 @@ def main():
         if bool(release) != bool(inventory):
             parser.error(f'{lane} requires both release and inventory')
         if release:
-            policy = 'trend_live_daily_20261204' if lane == 'trend' else 'fire_live_daily_20261204'
+            policy = 'trend_live_daily_20261204' if lane.startswith('trend') else 'fire_live_daily_20261204'
             batches[lane] = configured(release, inventory, policy)
     if not batches:
         parser.error('select at least one frozen queue')
@@ -110,6 +113,12 @@ def main():
                 if number not in rendered and all(checked['trend'].get(row['new_trial']) == 'verified' for row in group):
                     paths.append(render_round(number, group, trend[2], trend[1]))
                     rendered.add(number)
+        if 'trend_history' in batches:
+            trend = batches['trend_history']
+            historical = checked['trend_history']
+            collect(trend, historical, family=TREND_HISTORY,
+                    baseline_family='t43_reconstruction', compare_result=compare_historical)
+            paths.append(render_history(trend[3], historical, trend[2], trend[1]))
         for lane, family in (('fire', FAMILY), ('fire53', FIRE53), ('fire_history', HISTORY), ('fire_recovery', HISTORY)):
             if lane not in batches:
                 continue

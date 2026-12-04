@@ -17,7 +17,36 @@ from quant_research_backtest_service.protocol import plan_filename, require
 from quant_research_backtest_service.trend_round import COHORTS, LIVE_DAILY_COST
 
 from .admit import _trend_source_refs
-from .compare_trend_execution_cost import compare, issued_round
+from .compare_trend_execution_cost import compare, compare_historical, issued_round
+from .historical_cost_baselines import current_plans
+
+
+HISTORY = 'trend_historical_cost'
+
+
+def history_inventory(release, central_inventory):
+    from quant_research_backtest_service.t43_reconstruction import CLASSIC, DEFINITIONS, TREND58_ITEM
+
+    rows = []
+    for task, trial, installed, plan, run, ref in current_plans(
+            release, central_inventory, 'trend_following', items=DEFINITIONS):
+        item = trial.rsplit(':', 1)[-1]
+        execution = plan['execution']
+        require(plan['runner'] == 't43_reconstruction' and execution['t43_opening_policy'] == CLASSIC
+                and plan['definition_sha256'] == DEFINITIONS[item], 'trend_cost_historical_baseline_scope_differs')
+        cohort = execution['cohort']
+        name = 'LC-' + item + '-' + cohort.replace('_', '-')
+        key = 'live-cost-20261204-' + name[3:].lower()
+        if item == TREND58_ITEM and cohort == 'cash_start_2026':
+            key = 'live-cost-20261204-trend58-historical-cash-2026'
+        rows.append({'item': item, 'cohort': cohort, 'new_trial': name, 'idempotency_key': key,
+                     'old_release': installed.name, 'old_trial': trial, 'old_run': run, 'central_result_ref': ref,
+                     'task_id': task, 'definition_sha256': plan['definition_sha256'],
+                     'plan_sha256': canonical_hash(plan), 'logical_accounts': len(plan['accounts'])})
+    require(len(rows) == len(DEFINITIONS) * len(COHORTS)
+            and {(row['item'], row['cohort']) for row in rows} == {(item, c) for item in DEFINITIONS for c in COHORTS},
+            'trend_cost_historical_missing_cohorts')
+    return rows
 
 
 def registered_archive(release):
@@ -121,7 +150,7 @@ def stage_inputs(old, new, execution, copied):
     return [old_paths[code] for code in codes], codes
 
 
-def dispatch_batch(units, release, settings, archive):
+def dispatch_batch(units, release, settings, archive, *, historical=False):
     copied = set()
     env = {**os.environ, 'QR_BACKTEST_RELEASE_NAME': release.name,
            'QR_BACKTEST_EXPECT_SUBMIT_BUILD': settings['build_sha256']}
@@ -140,13 +169,18 @@ def dispatch_batch(units, release, settings, archive):
             _, old = registered_archive(old_release)
             plan = read_json(old_release / 'plans' / plan_filename(row['old_trial'], row['definition_sha256']))
             require(canonical_hash(plan) == row['plan_sha256'], 'trend_cost_old_plan_changed')
-            execution = plan['execution']
-            (runtime, definition), (runtime_sha, definition_sha) = stage_inputs(old, archive, execution, copied)
-            subprocess.run([sys.executable, '-s', '-B', 'ops/backtest_service/admit.py', str(release), 'trend-round',
-                            '--runtime', str(runtime), '--runtime-sha256', runtime_sha,
-                            '--definition', str(definition), '--definition-sha256', definition_sha,
-                            '--candidate', execution['candidate'], '--cohort', row['cohort'], '--task-id', row['task_id'],
-                            '--trial-id', row['new_trial'], '--live-daily-cost'], check=True)
+            definition_sha = plan['definition_sha256']
+            if historical:
+                admit = ['trend-historical-cost', '--prior-release', str(old_release), '--prior-run', row['old_run']]
+            else:
+                execution = plan['execution']
+                (runtime, definition), (runtime_sha, _) = stage_inputs(old, archive, execution, copied)
+                admit = ['trend-round', '--runtime', str(runtime), '--runtime-sha256', runtime_sha,
+                         '--definition', str(definition), '--definition-sha256', definition_sha,
+                         '--candidate', execution['candidate'], '--cohort', row['cohort'], '--task-id', row['task_id'],
+                         '--live-daily-cost']
+            subprocess.run([sys.executable, '-s', '-B', 'ops/backtest_service/admit.py', str(release),
+                            *admit, '--trial-id', row['new_trial']], check=True)
             job = subprocess.run(['powershell.exe', '-NoProfile', '-File', 'ops/backtest_service/client.ps1', 'submit',
                                   '--trial-id', row['new_trial'], '--definition-sha256', definition_sha,
                                   '--idempotency-key', row['idempotency_key']], env=env, check=True,
@@ -180,7 +214,7 @@ def verified_comparison_digest(archive, path, before, after):
     return digest
 
 
-def collect_batch(units, release, settings, archive, output):
+def collect_batch(units, release, settings, archive, output, *, historical=False):
     service = MySQLJobs(archive, settings['environment'])
     jobs = service.find_submissions('research', [row['idempotency_key'] for row in units])
     statuses = []
@@ -193,9 +227,11 @@ def collect_batch(units, release, settings, archive, output):
                 path = output / f"{row['new_trial']}.json"
                 digest = verified_comparison_digest(archive, path, row['old_run'], job['run_id'])
                 if digest is None:
-                    old = issued_round(release.parent / row['old_release'], row['old_run'])
-                    new = issued_round(release, job['run_id'])
-                    digest = archive_json(archive, path, compare(old, new))
+                    old_family, new_family = ('t43_reconstruction', HISTORY) if historical else ('trend_round', 'trend_round')
+                    old = issued_round(release.parent / row['old_release'], row['old_run'], runner=old_family)
+                    new = issued_round(release, job['run_id'], runner=new_family)
+                    compare_pair = compare_historical if historical else compare
+                    digest = archive_json(archive, path, compare_pair(old, new))
                 status.update(state='verified', comparison_sha256=digest, comparison_path=str(path))
             except (OSError, ValueError, AssertionError) as error:
                 status.update(state='comparison_failed', error=str(error))
@@ -271,12 +307,46 @@ def render_round(number, rows, archive, directory):
     print(f"round {number}: {readme}", flush=True)
 
 
+def render_history(rows, checked, archive, directory):
+    complete = [row for row in rows if checked.get(row['new_trial']) == 'verified']
+    if not complete:
+        return None
+    readme = Path('reports/live-execution-cost-20261204/trend-history.md')
+    text = ['# T43 与 TREND58 的历史执行成本复测', '',
+            f'已验签并核对 {len(complete)} / {len(rows)} 格。实盘成本仅改变原开盘价上的不利方向偏差，'
+            '普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。'
+            '全部角色及压力和延迟数据可从签名对账读回。 '
+            '[修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)', '',
+            '| 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 佣金 原 → 新（元） | 滑点 原 → 新（元） | 对账 |',
+            '| --- | --- | ---: | ---: | ---: | ---: | --- |']
+    for row in sorted(complete, key=lambda r: (r['item'], r['cohort'] != 'continuous', r['cohort'])):
+        file = directory / (row['new_trial'] + '.json')
+        digest = file_hash(file)
+        archive.resolve_many([digest], expected_sizes={digest: file.stat().st_size})
+        result = read_json(file)
+        require(result['schema'] == 'trend_historical_cost_comparison_v1' and result['item'] == row['item']
+                and result['cohort'] == row['cohort'] and result['before']['run_id'] == row['old_run']
+                and len(result['by_role_scenario']) == row['logical_accounts'], 'trend_cost_historical_report_differs')
+        normal = result['by_role_scenario']['candidate/normal']
+        a, b = normal['before'], normal['after']
+        text.append(f"| {row['item']} | {row['cohort']} | {a['total_return']:+.4%} → {b['total_return']:+.4%} | "
+                    f"{abs(a['max_drawdown']):.4%} → {abs(b['max_drawdown']):.4%} | "
+                    f"{a['commission_cny']:.2f} → {b['commission_cny']:.2f} | "
+                    f"{a['slippage_cny']:.2f} → {b['slippage_cny']:.2f} | [{digest[:12]}](<{file.as_posix()}>) |")
+    raw = ('\n'.join(text) + '\n').encode('utf8')
+    if not readme.exists() or readme.read_bytes() != raw:
+        readme.write_bytes(raw)
+        return readme.resolve()
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('freeze', 'submit', 'collect', 'report'))
     parser.add_argument('--release', type=Path, required=True)
     parser.add_argument('--inventory', type=Path, required=True)
     parser.add_argument('--prior-release', type=Path)
+    parser.add_argument('--historical-central-inventory', type=Path)
     parser.add_argument('--first', type=int, default=63)
     parser.add_argument('--last', type=int, default=85)
     args = parser.parse_args()
@@ -285,11 +355,16 @@ def main():
     inventory = args.inventory.resolve()
     require(inventory.is_relative_to(archive.archive_root.resolve()), 'trend_cost_inventory_outside_engineering')
     if args.action == 'freeze':
-        if args.prior_release is None:
-            parser.error('--prior-release is required to freeze historical plans')
-        units = list(make_inventory(args.prior_release.resolve(strict=True), args.first, args.last))
+        if args.historical_central_inventory:
+            units = history_inventory(release, args.historical_central_inventory)
+        elif args.prior_release is not None:
+            units = list(make_inventory(args.prior_release.resolve(strict=True), args.first, args.last))
+        else:
+            parser.error('freeze requires --prior-release or --historical-central-inventory')
         payload = {'schema': 'trend_live_daily_replay_inventory_v1', 'build_sha256': settings['build_sha256'],
                    'cost_policy': LIVE_DAILY_COST, 'units': units}
+        if args.historical_central_inventory:
+            payload.update(runner=HISTORY, central_inventory_sha256=file_hash(args.historical_central_inventory))
         print(len(units), sum(row['logical_accounts'] for row in units), archive_json(archive, inventory, payload))
         return 0
     payload = read_json(inventory)
@@ -298,17 +373,27 @@ def main():
             'trend_cost_inventory_build_differs')
     digest = file_hash(inventory)
     archive.resolve_many([digest], expected_sizes={digest: inventory.stat().st_size})
-    units = [row for row in payload['units'] if args.first <= row['round'] <= args.last]
+    historical = payload.get('runner') == HISTORY
+    units = payload['units'] if historical else [row for row in payload['units'] if args.first <= row['round'] <= args.last]
     require(units, 'trend_cost_no_plans_in_range')
     if args.action == 'submit':
-        return dispatch_batch(units, release, settings, archive)
+        return dispatch_batch(units, release, settings, archive, historical=historical)
     if args.action == 'report':
+        if historical:
+            jobs = MySQLJobs(archive, settings['environment']).find_submissions('research',
+                                                                             [r['idempotency_key'] for r in units])
+            verified = {row['new_trial']: 'verified' for row in units if jobs.get(row['idempotency_key'])
+                        and jobs[row['idempotency_key']]['state'] == 'succeeded'
+                        and verified_comparison_digest(archive, inventory.parent / f"{row['new_trial']}.json",
+                                                       row['old_run'], jobs[row['idempotency_key']]['run_id']) is not None}
+            render_history(units, verified, archive, inventory.parent)
+            return 0
         for number in range(args.first, args.last + 1):
             rows = [row for row in units if row['round'] == number]
             if rows and all((inventory.parent / f"{row['new_trial']}.json").is_file() for row in rows):
                 render_round(number, rows, archive, inventory.parent)
         return 0
-    return collect_batch(units, release, settings, archive, inventory.parent)
+    return collect_batch(units, release, settings, archive, inventory.parent, historical=historical)
 
 
 if __name__ == '__main__':
