@@ -17,7 +17,7 @@
 | 76–80 | [76](../research-e8666d4a3fc3407a8e80bb2b1b007c5e/README.md) · [77](../research-4aaab2666e9a41969aba001aee1153ed/README.md) · [78](../research-56b0ab70b9a643259cbdbe114a7581e2/README.md) · [79](../research-4cdb11dad9fb467a8f56e572f1be60df/README.md) · [80](../research-c958edeb0c6d41b5b4cc5df5118fb53e/README.md) |
 | 81–85 | [81](../research-f57fcf6bb4a143fa859c9441a959a7a4/README.md) · [82](../research-8f0f8f5e1f724c80af0203d95304ebfb/README.md) · [83](../research-6ca4223517844f4f8189cd752d52a1cc/README.md) · [84](../research-1e5ce94a8446496f997369e5be14efda/README.md) · [85](../research-e0429658582c442f9a080bf1d5ff460f/README.md) |
 
-FIRE 的首次现金起账、独立形成试跑及 AER 的同费率复跑见各自研究报告。 [FIRE 候补](../salvage-reserves-fire-20261129/README.md) · [FIRE53](../salvage-fire53-20261129/README.md) · [FIRE68](../salvage-trend58-fire68-20261129/README.md) · [FIRE80](../research-fire-dividend-decomposition-20261118/README.md) · [AER](../research-45033db8c56d4c69964c347c5d90aaf2/README.md) · [其他市场原成本复跑](original-cost-control.md)
+FIRE 的首次现金起账、独立形成试跑及 AER 的同费率复跑见各自研究报告。 [FIRE 候补](../salvage-reserves-fire-20261129/README.md) · [FIRE53](../salvage-fire53-20261129/README.md) · [FIRE68](../salvage-trend58-fire68-20261129/README.md) · [FIRE80](../research-fire-dividend-decomposition-20261118/README.md) · [AER](../research-45033db8c56d4c69964c347c5d90aaf2/README.md) · [其他市场原成本复跑](original-cost-control.md) · [股息策略原成本复跑](dividend-original-cost.md)
 
 <!-- fire-historical-live-cost-comparison -->
 ## 历史账户执行成本复测

@@ -147,11 +147,26 @@ def compare_historical(before, after):
                'baseline_artifact_sha256': old['artifact_ref']['sha256'], 'cost_policy': LIVE_DAILY_COST}
     native = new_plan['runner'] == 'trend_historical_native_cost'
     version = 'historical_trend_native_live_daily_cost_v1' if native else 'historical_trend_live_daily_cost_v1'
+    previous = {key: value for key, value in old_execution.items() if key != 'verified_reuse'}
+    current = {key: value for key, value in new_execution.items() if key not in anchors}
+    controlled = native and 'trend_original_engine_ref' in current
+    if controlled:
+        original_code = previous.pop('trend_signal_code_refs')
+        restored_code = current.pop('trend_signal_code_refs')
+        require(all(name in restored_code and restored_code[name]['sha256'] == ref['sha256']
+                    for name, ref in original_code.items()), 'trend_cost_original_signal_code_differs')
+        current.pop('trend_original_engine_ref')
+        audits = {new_files[ref['path']] for account in new['accounts'] for ref in account['evidence']
+                  if Path(ref['path']).name.startswith('verification-')}
+        require(len(audits) == len({account['computation_id'] for account in new['accounts']})
+                and all(read_json(path)['exact_original_cost_control']['status'] == 'passed' for path in audits),
+                'trend_cost_controlled_engine_baseline_not_exact')
+    if native:
+        current.pop('live_cost_catalog_ref', None)
     require(old['audit_version'] == 'historical_exact_native_v1'
             and new['audit_version'] == version
             and all(new_execution[key] == value for key, value in anchors.items())
-            and {key: value for key, value in old_execution.items() if key != 'verified_reuse'}
-            == {key: value for key, value in new_execution.items() if key not in anchors}
+            and previous == current
             and all(old_plan[key] == new_plan[key] for key in ('task_id', 'lane', 'definition_sha256', 'accounts'))
             and old['evaluation']['cohorts'] == new['evaluation']['cohorts'],
             'trend_cost_historical_bundle_differs')

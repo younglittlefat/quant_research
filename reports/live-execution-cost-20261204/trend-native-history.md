@@ -1,9 +1,10 @@
 # 原生趋势账户的历史执行成本复测
 
-已验签并核对 46 / 47 格。实盘成本仅改变原开盘价上的不利方向偏差，普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。全部角色及压力和延迟数据可从签名对账读回。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+已验签并核对全部 47 格。实盘成本仅改变原开盘价上的不利方向偏差，普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。全部角色及压力和延迟数据可从签名对账读回。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 佣金 原 → 新（元） | 滑点 原 → 新（元） | 对账 |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
+| TREND62-CONFLICT-PRICE | cash_start_2020 | +1.1157% → +0.1999% | 4.7230% → 5.3217% | 460.00 → 455.00 | 234.59 → 1164.77 | [2ac54bea7eaa](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-recovered-20261204/LC-TREND62-CONFLICT-PRICE-cash-start-2020-R2-comparison.json>) |
 | TREND-R5-DOWNSIDE-BUDGET | continuous | +44.8323% → +41.0935% | 5.7654% → 5.8411% | 1525.19 → 1514.88 | 697.34 → 3434.57 | [52597341b05b](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND-R5-DOWNSIDE-BUDGET-continuous.json>) |
 | TREND-R5-DOWNSIDE-BUDGET | cash_start_2020 | +5.4441% → +4.9549% | 5.7654% → 5.8411% | 156.94 → 161.96 | 100.32 → 502.70 | [cf2eaad8187f](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND-R5-DOWNSIDE-BUDGET-cash-start-2020.json>) |
 | TREND-R5-DOWNSIDE-BUDGET | cash_start_2021 | +0.6647% → +0.2610% | 5.3827% → 5.4621% | 275.00 → 280.00 | 104.57 → 521.43 | [766c77da972c](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND-R5-DOWNSIDE-BUDGET-cash-start-2021.json>) |
