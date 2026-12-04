@@ -14,7 +14,7 @@ from quant_research.adapters.storage import file_hash, read_json
 from quant_research.core.evaluation import metrics, session_returns
 from quant_research.core.experiment import canonical_hash
 from quant_research_backtest_service.jobs import ACTIVE, MySQLJobs
-from quant_research_backtest_service.protocol import PlanRegistry, require
+from quant_research_backtest_service.protocol import PlanRegistry, ServiceError, require
 
 from .collect_live_execution_cost import commit_reports, retry_database
 from .compare_fire_execution_cost import paired_cash_books
@@ -61,6 +61,7 @@ def prepare(args, release, settings, archive, output):
             'historical_baseline_source_scope_differs')
     pilot, witness, _ = verified_baseline(release, args.pilot_run)
     require(pilot['lane'] == args.lane, 'historical_baseline_pilot_lane_differs')
+    registry = PlanRegistry([], plan_dir=release / 'plans')
     ready, blocked = [], []
     for plan in approved_originals(previous, source, args.lane):
         execution = plan['execution']
@@ -71,16 +72,27 @@ def prepare(args, release, settings, archive, output):
             item = plan['trial_id'].rsplit(':', 1)[-1]
             trial = f"LC-B-{item[:55]}-{execution['cohort']}-{canonical_hash(plan)[:12]}"
             key = trial.lower() + '-exact'
-            outcome = subprocess.run([sys.executable, '-s', '-B', 'ops/backtest_service/admit.py', str(release),
-                'historical-original-cost', '--prior-release', str(previous), '--prior-trial', plan['trial_id'],
-                '--definition-sha256', plan['definition_sha256'], '--trial-id', trial, '--central-inventory', str(source),
-                '--central-inventory-sha256', args.central_inventory_sha256], text=True, capture_output=True)
-            if outcome.returncode != 0:
-                blocked.append({'comparison_id': plan['trial_id'], 'cohort': execution['cohort'], 'trial': trial,
-                                'failure': outcome.stderr})
-                print(trial, 'blocked', flush=True)
-                continue
-            registered = PlanRegistry([], plan_dir=release / 'plans').get(trial, plan['definition_sha256'], 'research')
+            try:
+                registered = registry.get(trial, plan['definition_sha256'], 'research')
+            except ServiceError as error:
+                if error.status != 404:
+                    raise
+                outcome = subprocess.run([sys.executable, '-s', '-B', 'ops/backtest_service/admit.py', str(release),
+                    'historical-original-cost', '--prior-release', str(previous), '--prior-trial', plan['trial_id'],
+                    '--definition-sha256', plan['definition_sha256'], '--trial-id', trial, '--central-inventory', str(source),
+                    '--central-inventory-sha256', args.central_inventory_sha256], text=True, capture_output=True)
+                if outcome.returncode != 0:
+                    blocked.append({'comparison_id': plan['trial_id'], 'cohort': execution['cohort'], 'trial': trial,
+                                    'failure': outcome.stderr})
+                    print(trial, 'blocked', flush=True)
+                    continue
+                registered = registry.get(trial, plan['definition_sha256'], 'research')
+            additions = {'live_cost_catalog_ref', 'trend_original_engine_ref', 'trend_signal_code_refs'}
+            require(registered['runner'] == 'historical' and registered['build_sha256'] == settings['build_sha256']
+                    and all(registered[key] == plan[key] for key in ('task_id', 'lane', 'accounts', 'definition_sha256'))
+                    and {key: value for key, value in execution.items() if key not in additions | {'verified_reuse'}}
+                    == {key: value for key, value in registered['execution'].items() if key not in additions},
+                    'historical_baseline_existing_admission_differs')
             print(trial, 'approved', flush=True)
         ready.append({'comparison_id': plan['trial_id'], 'item': plan['trial_id'].rsplit(':', 1)[-1],
                       'cohort': execution['cohort'], 'previous_plan_sha256': canonical_hash(plan),
