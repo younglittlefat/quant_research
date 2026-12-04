@@ -1282,16 +1282,17 @@ def review_numeric(rows, mandate, workspace, transport, approved_plans, *, crite
             results[item]['continuous_drawdown_episode'] = episode
         if drawdown_study:
             results[item]['continuous_second_drawdown_episode'] = _second_continuous_drawdown_episode(candidate)
+    holm_field = 'exploratory_holm_five' if len(candidates) == 5 else 'exploratory_holm_family'
     if set(pvalues) == set(candidates):
         corrected = holm([pvalues[item] for item in sorted(candidates)])
         for item, adjusted in zip(sorted(candidates), corrected):
-            results[item]['exploratory_holm_five'] = {
+            results[item][holm_field] = {
                 'status': 'available', 'raw_p': pvalues[item], 'adjusted_p': float(adjusted),
                 'family': sorted(candidates), 'comparison': 'candidate minus frozen Base, continuous normal',
                 'historical_sample_reused': True}
     else:
         for item in results:
-            results[item]['exploratory_holm_five'] = {
+            results[item][holm_field] = {
                 'status': 'unavailable', 'reason': 'An item lacks frozen block evidence.'}
     return {'schema': 'trend_round_review_v1', 'status': 'derived_from_collected_original_accounts',
             'mandate_sha256': rows[0]['plan']['delivery_contract']['mandate_sha256'],

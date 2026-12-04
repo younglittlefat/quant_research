@@ -376,3 +376,10 @@ def test_trend_fault_probe_only_runs_on_latest_annual_cohort():
     with collect_reference(rows[1:]) as stress:
         observe_trend(rows[1], book, replay)
         assert calls
+
+
+def test_all_registered_trend_signal_modules_are_frozen_in_account_identity():
+    from quant_research_backtest_service.trend_round import computation_files
+    from quant_research_signal_runtime.trend_spiral import MECHANISMS
+    modules = {fn.__module__ for fn in MECHANISMS.values() if fn.__module__.startswith("quant_research_signals.")}
+    assert modules <= computation_files().keys()

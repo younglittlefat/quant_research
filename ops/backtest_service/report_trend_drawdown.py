@@ -2,7 +2,7 @@
 
 The notes are the researcher's interpretation and decision. This operator
 helper only reads signed, already collected accounts through the existing
-reviewer. The existing publish/resume path registers the 40 reviews and closes
+reviewer. The existing publish/resume path registers the funded reviews and closes
 the task after the researcher inspects these files.
 
 Notes JSON: {"TSxx-01": {"interpretation": "...", "decision": "..."}, ...}.
@@ -111,7 +111,7 @@ def build_analyses(task, definition, review, goals, notes, audit=None):
                                   f'双滑点净年化 {_pct(review["cohorts"][cohort]["roles"][role+"/cost"]["metrics_252"]["annual_return"])}，'
                                   f'延一日 {_pct(review["cohorts"][cohort]["roles"][role+"/delay"]["metrics_252"]["annual_return"])}。'),
             'controls_and_qualification': ('同周期、同资金的直接对照：' + '；'.join(control_lines) +
-                                           f'。四门槛复核：{checked}。五项属于历史探索；'
+                                           f'。四门槛复核：{checked}。本轮比较属于历史探索；'
                                            '首笔开盘时点、盘口深度及未来样本仍待独立证明。'),
             'decision': notes[item]['decision'].strip(),
         }
@@ -125,7 +125,7 @@ def build_analyses(task, definition, review, goals, notes, audit=None):
 def render_report(task_id, definition, review, goals, notes, *, audit=None, price=None):
     items = definition['candidates']
     lines = [f'# 趋势回撤研究 · {task_id}', '',
-             '本报告读取独立工程服务签名账户及已收集的 40 份比较。所有历史窗口在研究前已暴露。'
+             f'本报告读取独立工程服务签名账户及已收集的 {len(items) * len(COHORTS)} 份比较。所有历史窗口在研究前已暴露。'
              '数值达标仅为历史探索结论，实盘采用、开盘可交易性和未来样本资格仍需另行证明。', '',
              '## 四项冻结门槛', '',
              '| 候选 | 连续净年化 | 独立年度会话加权 | 最大回撤 | 夏普 | 四项全过 |',
@@ -279,7 +279,7 @@ def main(argv=None):
         verify_ref(ref, WORKSPACE)
     winners = [item for item in sorted(goals['candidates']) if goals['candidates'][item]['passed']]
     conclusion = ('四项冻结历史资金门槛通过：' + '、'.join(winners) if winners else
-                  '五项候选均未同时通过四项冻结历史资金门槛')
+                  f'{len(analysis)//len(COHORTS)}项候选均未同时通过四项冻结历史资金门槛')
     conclusion += f'。{len(analysis)} 份经济复盘随正式研究交付，实盘采用另行决定。'
     closeout = {'conclusion': conclusion, 'evidence_refs': refs, 'document_metadata': {
         'docs/research-framework/trend-offensive-drawdown-spiral.md': {

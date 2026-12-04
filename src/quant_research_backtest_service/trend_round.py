@@ -172,7 +172,14 @@ def computation_files():
                trend_growth_sources, trend_macro_sources, trend_mature_sources,
                adapter, deployed_bridge,
                trend_provider, runtime)
-    files = {module.__name__: file_hash(Path(module.__file__)) for module in modules}
+    # Registered signals must participate in both service account identity and
+    # the frozen native provider, even when a new lane module is introduced.
+    from importlib import import_module
+    signal_modules = {rule.__module__ for rule in runtime.MECHANISMS.values()
+                      if rule.__module__.startswith('quant_research_signals.')}
+    known = {module.__name__ for module in modules}
+    additions = [import_module(name) for name in sorted(signal_modules - known)]
+    files = {module.__name__: file_hash(Path(module.__file__)) for module in (*modules, *additions)}
     files.update({'markets/trend_account.py': file_hash(Path(trend_account.__file__)),
                   'markets/trend_opening_policy.py': file_hash(Path(trend_opening_policy.__file__)),
                   'quant_research_backtest_service.trend_round': file_hash(Path(__file__)),
