@@ -155,7 +155,7 @@ def computation_files():
                                         trend_global_breakout, trend_global_equity_budget,
                                         trend_offensive, trend_industry_rotation, trend_leadership, trend_growth,
                                         trend_macro_offense, trend_mature_industries, trend_listed_industries,
-                                        trend_drawdown)
+                                        trend_drawdown, trend_market_confirmation)
     from quant_research_signal_runtime import trend_growth_sources, trend_macro_sources, trend_mature_sources
 
     modules = (model, trend, trend_components, trend_deployed, trend_orders, trend_spiral,
@@ -168,7 +168,7 @@ def computation_files():
                trend_full_capital_rotation, trend_eight_universe, trend_global_rotation,
                trend_global_breakout, trend_global_equity_budget, trend_offensive, trend_industry_rotation,
                trend_leadership, trend_growth, trend_macro_offense, trend_mature_industries, trend_listed_industries,
-               trend_drawdown,
+               trend_drawdown, trend_market_confirmation,
                trend_growth_sources, trend_macro_sources, trend_mature_sources,
                adapter, deployed_bridge,
                trend_provider, runtime)
