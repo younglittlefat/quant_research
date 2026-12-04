@@ -1,9 +1,10 @@
 # T43 与 TREND58 的历史执行成本复测
 
-已验签并核对 4 / 16 格。实盘成本仅改变原开盘价上的不利方向偏差，普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。全部角色及压力和延迟数据可从签名对账读回。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+已验签并核对 5 / 16 格。实盘成本仅改变原开盘价上的不利方向偏差，普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。全部角色及压力和延迟数据可从签名对账读回。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 佣金 原 → 新（元） | 滑点 原 → 新（元） | 对账 |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
+| T43-CROSSASSET | continuous | +43.6233% → +39.9236% | 5.7413% → 5.8184% | 1570.40 → 1575.03 | 698.11 → 3442.59 | [e27abf75e7b3](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-history-20261204/LC-T43-CROSSASSET-continuous.json>) |
 | T43-CROSSASSET | cash_start_2021 | +0.4953% → +0.0566% | 4.8907% → 4.9711% | 300.00 → 295.00 | 110.66 → 552.51 | [ab368b7cf27d](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-history-20261204/LC-T43-CROSSASSET-cash-start-2021.json>) |
 | T43-CROSSASSET | cash_start_2024 | +4.1109% → +3.6002% | 4.7677% → 4.7965% | 250.42 → 245.39 | 114.64 → 567.68 | [b09948ce73b0](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-history-20261204/LC-T43-CROSSASSET-cash-start-2024.json>) |
 | TREND58-VOLUME-MAGNITUDE | cash_start_2022 | +0.8333% → +0.4030% | 7.2792% → 7.4846% | 235.57 → 235.59 | 113.04 → 564.67 | [84f6dbf7f002](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-history-20261204/LC-TREND58-VOLUME-MAGNITUDE-cash-start-2022.json>) |
