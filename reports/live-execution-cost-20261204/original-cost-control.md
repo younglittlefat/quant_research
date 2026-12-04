@@ -1,6 +1,6 @@
 # AER、FSTA 与 EMN 的原成本复跑
 
-在 `engineering` 已完成 45 / 84 个原合同作业的验签与账表对账。各案例使用原市场、原时间、原费率与账户规则重新计算。表中是候选普通情景，费用和资金轨迹均通过旧新账比对。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+在 `engineering` 已完成 59 / 84 个原合同作业的验签与账表对账。各案例使用原市场、原时间、原费率与账户规则重新计算。表中是候选普通情景，费用和资金轨迹均通过旧新账比对。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 原、新共同净收益 | 原、新共同最大回撤 | 新运行与签名产物 |
 | --- | --- | ---: | ---: | --- |
@@ -42,10 +42,24 @@
 | AER255-01 | cash_start_2025 | +4.6874% | 1.7540% | [`738f42bdb49a4a519dd48658e8729ac7`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-AER255-01-cash-start-2025.json>) · `5921e5d3b4ee` |
 | AER255-01 | cash_start_2026 | -0.2352% | 3.0189% | [`382b2c342e2544128d11fb9a30ecce11`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-AER255-01-cash-start-2026.json>) · `87e4360213a3` |
 | EMN56-01 | cash_start_2026 | -7.6507% | 22.6937% | [`eb025307f4634f7cb658e978b04eb96c`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-EMN56-01-cash-start-2026-98392052f7a4.json>) · `e99f69580e63` |
+| FSTA02-01 | continuous | -8.0751% | 53.1297% | [`1bc9f0a9359743a4af53fdabb349883f`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA02-01-continuous.json>) · `35f6878eea07` |
+| FSTA02-01 | cash_start_2020 | +23.7431% | 21.3656% | [`10d0004385f44dc4a706ef74d5993244`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA02-01-cash-start-2020.json>) · `79a7fb3259f8` |
 | FSTA02-01 | cash_start_2021 | +2.6087% | 11.3032% | [`fceb3e61701948aab75344c5b26b37a1`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA02-01-cash-start-2021.json>) · `960ce05c144a` |
+| FSTA02-01 | cash_start_2022 | -20.4800% | 28.0526% | [`b0a97bba6e7b4ffeabc019a9464e7462`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA02-01-cash-start-2022.json>) · `5e94060fa071` |
+| FSTA02-01 | cash_start_2024 | +26.9304% | 18.8212% | [`f5260da887554bd98ffe9c2906205c51`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA02-01-cash-start-2024.json>) · `a64a2e6f6446` |
 | FSTA02-01 | cash_start_2025 | +13.4800% | 13.0616% | [`c7e36229652f48bfbe7b8ed049168163`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA02-01-cash-start-2025.json>) · `c7e2311b769b` |
+| FSTA02-01 | cash_start_2026 | -15.6508% | 20.1392% | [`5e0039461f8d483b8a532e03262999f2`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA02-01-cash-start-2026.json>) · `eb555c860f41` |
+| FSTA08-04 | cash_start_2020 | +23.4940% | 20.0322% | [`ada565bb2349411db75ba753551d6f8f`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA08-04-cash-start-2020.json>) · `59c3deabf16e` |
+| FSTA08-04 | cash_start_2021 | +3.3555% | 10.6813% | [`f511d9f81e7a44d89bc27cbea65dbc89`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA08-04-cash-start-2021.json>) · `e5a53f3bf6f2` |
 | FSTA08-04 | cash_start_2024 | +28.1923% | 17.1271% | [`f9049e3d57784838965adc9e13c8d652`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA08-04-cash-start-2024.json>) · `02c0d6c0f6bc` |
+| FSTA08-04 | cash_start_2025 | +16.3919% | 12.3468% | [`6231076775a943b180e1b2df21c5a18a`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA08-04-cash-start-2025.json>) · `042669d5ca71` |
 | FSTA08-04 | cash_start_2026 | -16.0499% | 19.4293% | [`1fa4e442a5b64fd4a957c290dea132e7`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA08-04-cash-start-2026.json>) · `6c95a38e1de8` |
+| FSTA09-03 | continuous | +4.2584% | 48.2015% | [`61f5f18e1f2b44b78534db2f3c21f8a9`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA09-03-continuous.json>) · `cfd833767dd9` |
 | FSTA09-03 | cash_start_2021 | +2.5524% | 11.3895% | [`f78126cd4124419287ea37a3ea46ca2a`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA09-03-cash-start-2021.json>) · `429c852fbc45` |
+| FSTA09-03 | cash_start_2022 | -15.9297% | 24.2197% | [`889bee5de05541c88e84c1db6e855a31`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA09-03-cash-start-2022.json>) · `dd04eef9015e` |
+| FSTA09-03 | cash_start_2023 | -4.4460% | 17.1070% | [`651724b1788540069b649ad59300db75`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA09-03-cash-start-2023.json>) · `77fd51706fe7` |
+| FSTA09-03 | cash_start_2024 | +26.1864% | 17.9089% | [`7b9e1c1cda8a41408aa4c274a4230b48`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA09-03-cash-start-2024.json>) · `5316da55e992` |
+| FSTA09-03 | cash_start_2025 | +19.8565% | 12.5029% | [`3e3a0292954941569f046da64d2025c2`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA09-03-cash-start-2025.json>) · `8af691a9bd9a` |
+| FSTA09-03 | cash_start_2026 | -14.2044% | 18.3414% | [`d77c88a19f354b6c85aca4f74e6f74c0`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA09-03-cash-start-2026.json>) · `3c6b9a7c9d4d` |
 | FSTA10-01 | cash_start_2020 | +25.0861% | 18.7945% | [`76a816ff336e480ab18cf1b502ba57dd`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA10-01-cash-start-2020.json>) · `a745ffbaf014` |
 | FSTA10-02 | continuous | +1.9366% | 48.7044% | [`68a3a2bab15e4fd98d210ba53a589262`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA10-02-continuous.json>) · `6d2dafa47392` |
