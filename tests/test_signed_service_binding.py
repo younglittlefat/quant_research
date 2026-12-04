@@ -13,7 +13,9 @@ from quant_research.continuity import provider_binding as binding
 from quant_research.continuity import session
 from quant_research.core.experiment import canonical_hash
 from quant_research_backtest_service.protocol import ATTESTATION_SCHEMA, PLAN_SCHEMA, sign_manifest
-from quant_research_backtest_service.trend_round import COHORTS, SCENARIOS
+from quant_research_backtest_service.trend_round import (
+    COHORTS, LIVE_DAILY_COST, LIVE_DAILY_SLIPPAGE, SCENARIOS, execution_identity_fields,
+)
 from quant_research_backtest_service.trend_opening_policy import POLICY
 
 
@@ -34,7 +36,8 @@ def case(tmp_path, monkeypatch, request):
                   for i in range(1, 6)}
     controls = {f'ITEM{i}': [f'control_{i}'] for i in range(1, 6)}
     shared = {'t43', 'trend58', 'family_mix', 'passive', 'cash'}
-    expanded = getattr(request, 'param', None) == 'global_eight'
+    mode = getattr(request, 'param', None)
+    expanded = mode == 'global_eight'
     if expanded:
         shared.add('passive8')
     roles = {name: {} for name in {*shared, *candidates.values(), *(f'control_{i}' for i in range(1, 6))}}
@@ -75,6 +78,8 @@ def case(tmp_path, monkeypatch, request):
                    'accounts': [{'role': role, 'cohort': cohort, 'scenario': scenario}
                                 for role in roles for scenario in SCENARIOS], 'disclosure': 'owner'}
         plans[cohort] = service
+        if mode == 'live_daily':
+            service['execution']['cost_policy'] = LIVE_DAILY_COST
     plan_refs = {cohort: saved(tmp_path / 'plans' / (cohort + '.json'), plan)
                  for cohort, plan in plans.items()}
     signer = Ed25519PrivateKey.generate()
@@ -100,7 +105,8 @@ def case(tmp_path, monkeypatch, request):
     native = {}
     for name, target, _cost, _delay, _withdrawal in jobs:
         role = 'candidate' if target == 'candidate' else target
-        identity = {'role': role, 'scenario': name.rsplit(':', 1)[-1]}
+        scenario = name.rsplit(':', 1)[-1]
+        identity = {'role': role, 'scenario': scenario, **execution_identity_fields(service['execution'], scenario)}
         native[name] = {'identity': identity, 'account_id': canonical_hash(identity)}
     equivalences = {'base:candidate:' + scenario: {'native_role': 'control:family_mix:' + scenario,
                                                     'prepared_identity': {'base': scenario}}
@@ -128,7 +134,7 @@ def case(tmp_path, monkeypatch, request):
     return locals()
 
 
-@pytest.mark.parametrize('case', ['original', 'global_eight'], indirect=True)
+@pytest.mark.parametrize('case', ['original', 'global_eight', 'live_daily'], indirect=True)
 def test_signed_scope_and_native_subset_reject_missing_roles_build_task_and_base_alias(case):
     body, mandate, tmp_path = case['body'], case['mandate'], case['tmp_path']
     binding.start_delivery(body, mandate, tmp_path, case['spec'])
@@ -176,6 +182,30 @@ def test_signed_scope_and_native_subset_reject_missing_roles_build_task_and_base
         binding.start_delivery(body, mandate, tmp_path, annual_spec)
 
 
+@pytest.mark.parametrize('case', ['live_daily'], indirect=True)
+def test_signed_cost_policy_rejects_a_stale_cohort_or_candidate_address(case):
+    tmp_path = case['tmp_path']
+    altered = deepcopy(case['plans']['continuous'])
+    altered['execution'].pop('cost_policy')
+    transport = deepcopy(case['transport'])
+    transport['plan_refs']['continuous'] = saved(tmp_path / 'stale-cohort.json', altered)
+    mandate = deepcopy(case['mandate'])
+    mandate['efficiency_policy']['service_execution_ref'] = saved(tmp_path / 'mixed-cost-suite.json', transport)
+    with pytest.raises(Exception, match='cost policy differs across cohorts'):
+        binding.start_delivery(case['body'], mandate, tmp_path, case['spec'])
+
+    workload = deepcopy(case['workload'])
+    account = workload['native_accounts']['candidate:normal']
+    account['identity']['slippage_bps'] = 5
+    account['account_id'] = canonical_hash(account['identity'])
+    spec = deepcopy(case['spec'])
+    spec['accounts']['candidate:normal'] = account
+    spec['workload_ref'] = session_saved(tmp_path / 'stale-cost-workload.json', workload)
+    with pytest.raises(Exception, match='cost policy differs from the approved account job'):
+        binding.start_delivery(case['body'], case['mandate'], tmp_path, spec)
+
+
+@pytest.mark.parametrize('case', ['original', 'live_daily'], indirect=True)
 def test_signed_finish_verifies_real_signature_full_bundle_and_native_identities(case, monkeypatch):
     from quant_research.adapters import central
 
@@ -183,7 +213,8 @@ def test_signed_finish_verifies_real_signature_full_bundle_and_native_identities
     root = Path(spec['account_root'])
     service_accounts, members, objects = [], {}, {}
     for row in service['accounts']:
-        identity = {'role': row['role'], 'scenario': row['scenario']}
+        identity = {'role': row['role'], 'scenario': row['scenario'],
+                    **execution_identity_fields(service['execution'], row['scenario'])}
         aid = canonical_hash(identity)
         member = 'accounts/' + aid + '/manifest.json'
         ref = saved(tmp_path / 'signed' / member,
@@ -208,6 +239,9 @@ def test_signed_finish_verifies_real_signature_full_bundle_and_native_identities
                 'build_sha256': service['build_sha256'], 'audit_version': 'v1',
                 'attested_at': '2026-12-02T00:00:00Z', 'accounts': service_accounts,
                 'evaluation': {'status': 'passed'}, 'artifact_ref': artifact}
+    if 'cost_policy' in service['execution']:
+        manifest['audit_version'] = 'trend_round_live_daily_cost_v1'
+        manifest['evaluation'].update(cost_policy=LIVE_DAILY_COST, scenario_slippage_bps=LIVE_DAILY_SLIPPAGE)
     envelope_ref = session_saved(tmp_path / 'envelope.json', sign_manifest(manifest, case['signer']))
     proof_ref = session_saved(tmp_path / 'verification.json',
                       {'run_id': manifest['run_id'], 'trial_id': service['trial_id'],

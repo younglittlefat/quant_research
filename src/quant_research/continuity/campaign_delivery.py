@@ -60,7 +60,8 @@ def verify_contract(state, plan):
     return mandate
 
 
-def prepare_base(ledger, adapter, plan, experiment, native_accounts, *, current_native_accounts=None):
+def prepare_base(ledger, adapter, plan, experiment, native_accounts, *, current_native_accounts=None,
+                 signed_execution_fields=None):
     """Prove an existing control equals Base, or prepare Base's own native books."""
     from ..runner import account_identity
     mandate = verify_contract(ledger.status()['state'], plan)
@@ -88,6 +89,10 @@ def prepare_base(ledger, adapter, plan, experiment, native_accounts, *, current_
         identity = account_identity(prepared['adapter'], prepared['targets'], prepared['details'],
             cost=cost, delay=delay, withdrawal=withdrawal,
             computation_files={**request['runtime'], 'provider': canonical_hash(provider)})
+        if signed_execution_fields is not None:
+            fields = signed_execution_fields[role]
+            require(not identity.keys() & fields.keys(), 'signed Base identity fields overlap the provider identity')
+            identity.update(fields)
         # Targets, receipts, decisions, stateful sessions, capital, fees and
         # timing must all match. A role label alone never proves equivalence.
         comparable = {k:v for k,v in identity.items() if k != 'computation_files'}
@@ -97,6 +102,7 @@ def prepare_base(ledger, adapter, plan, experiment, native_accounts, *, current_
             accounts[name] = native_accounts[alias]
             equivalences[name] = {'native_role': alias, 'prepared_identity': identity}
         else:
+            require(signed_execution_fields is None, 'signed Base execution must alias a registered accounting role')
             accounts[name] = {'identity': identity, 'account_id': canonical_hash(identity)}
             work[name] = {'prepared': prepared, 'cost': cost, 'delay': delay, 'withdrawal': withdrawal}
     return accounts, work, equivalences
@@ -158,7 +164,8 @@ def comparison_spec(state, plan_ref, workload_ref, account_root, workspace):
         source_key = 'execution_sources' if 'execution_sources' in identity else 'sources'
         require(all(identity.get(k) == native[role]['identity'].get(k)
                     for k in (source_key,'engine','initial_cash','cost','delay','withdrawal','execution_session',
-                              'execution_units','slot_limit','account_window')),
+                              'execution_units','slot_limit','account_window','cost_policy','slippage_bps',
+                              'minimum_rebalance_notional')),
                 'campaign Base and candidate execution conditions differ')
         pairs[name] = [role, name]
     binding = plan['delivery_contract']; plan_id = canonical_hash(plan)

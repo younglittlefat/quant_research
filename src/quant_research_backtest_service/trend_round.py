@@ -46,6 +46,21 @@ def execution_options(execution, scenario):
     return options
 
 
+def execution_identity_fields(execution, scenario):
+    options = execution_options(execution, scenario)
+    return {'cost_policy': execution['cost_policy'], **options} if options else {}
+
+
+def check_cost_attestation(execution, manifest):
+    if 'cost_policy' in execution:
+        evaluation = manifest['evaluation']
+        require(manifest['audit_version'] == 'trend_round_live_daily_cost_v1'
+                and evaluation.get('cost_policy') == execution['cost_policy']
+                and evaluation.get('scenario_slippage_bps') == LIVE_DAILY_SLIPPAGE
+                and evaluation.get('minimum_rebalance_notional') == execution.get('minimum_rebalance_notional'),
+                'trend signed execution-cost attestation differs from the plan')
+
+
 def common_roles(definition):
     """Return the funded comparators required by the declared ETF opportunity set."""
     from quant_research_signal_runtime.trend_spiral import suite_binding
@@ -214,8 +229,8 @@ def _identity(scenario, account, targets, details, *, files, execution=None):
     cost, delay = SCENARIOS[scenario]
     identity = account_runner.account_identity(account, targets, details, cost=cost, delay=delay,
                                                withdrawal=False, computation_files=files)
-    if execution is not None and 'cost_policy' in execution:
-        identity.update(cost_policy=execution['cost_policy'], **execution_options(execution, scenario))
+    if execution is not None:
+        identity.update(execution_identity_fields(execution, scenario))
     return json_value(identity)
 
 

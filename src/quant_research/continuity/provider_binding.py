@@ -362,7 +362,7 @@ def _role_signal_serial(body, mandate, workspace, *, dispatch):
 def _signed_service_scope(body, mandate, workspace):
     """Check the frozen engineering transport, independent of financial versions."""
     from quant_research_backtest_service.protocol import PlanRegistry
-    from quant_research_backtest_service.trend_round import COHORTS, SCENARIOS, suite_roles
+    from quant_research_backtest_service.trend_round import COHORTS, SCENARIOS, execution_identity_fields, suite_roles
     from quant_research_backtest_service.trend_opening_policy import POLICY
 
     policy = mandate.get('efficiency_policy', {})
@@ -418,6 +418,8 @@ def _signed_service_scope(body, mandate, workspace):
     plans = {cohort: _signed_read(plan_ref, workspace)
              for cohort, plan_ref in transport['plan_refs'].items()}
     PlanRegistry(list(plans.values()))
+    require(len({canonical_hash(execution_identity_fields(plan['execution'], 'normal'))
+                 for plan in plans.values()}) == 1, 'signed service cost policy differs across cohorts')
     for cohort, plan in plans.items():
         execution = plan['execution']
         expected = {(role, cohort, scenario)
@@ -442,7 +444,7 @@ def _signed_service_scope(body, mandate, workspace):
 
 
 def _signed_service_spec(spec, mandate, workspace, plans, runtime, definition):
-    from quant_research_backtest_service.trend_round import SCENARIOS, common_roles
+    from quant_research_backtest_service.trend_round import SCENARIOS, common_roles, execution_identity_fields
 
     require(spec.get('kind') == 'campaign' and spec.get('plan_ref') and spec.get('workload_ref'),
             'signed service requires a native campaign workload')
@@ -488,6 +490,11 @@ def _signed_service_spec(spec, mandate, workspace, plans, runtime, definition):
                 workload['native_accounts'][name]['account_id'] ==
                     spec['accounts'][name]['account_id'],
                 'signed service native account job differs')
+        identity = workload['native_accounts'][name]['identity']
+        price_fields = {key: identity[key] for key in ('cost_policy', 'slippage_bps', 'minimum_rebalance_notional')
+                        if key in identity}
+        require(price_fields == execution_identity_fields(service_plan['execution'], scenario),
+                'signed service cost policy differs from the approved account job', role=name)
         actual_roles.add((service_role, scenario))
     require(len(jobs) == len(expected_roles) * len(SCENARIOS) and
             actual_roles == {(name, scenario) for name in expected_roles for scenario in SCENARIOS} and
@@ -506,6 +513,7 @@ def _signed_service_finish(body, mandate, workspace, spec, *, correct, evidence_
     from ..adapters.central import CentralStore
     from .session import _operation_workloads
     from quant_research_backtest_service.protocol import verify_attestation
+    from quant_research_backtest_service.trend_round import check_cost_attestation
 
     transport, plans, runtime, definition = _signed_service_scope(body, mandate, workspace)
     cohort, service_plan, candidate_role, plan, workload = _signed_service_spec(
@@ -562,6 +570,7 @@ def _signed_service_finish(body, mandate, workspace, spec, *, correct, evidence_
         if operation is not None:
             operation[key] = cached
     manifest = cached
+    check_cost_attestation(service_plan['execution'], manifest)
     matrix = {(row['role'], row['cohort'], row['scenario']): row for row in manifest['accounts']}
     from .delivery import _account_signature
 

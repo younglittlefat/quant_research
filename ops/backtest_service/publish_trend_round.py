@@ -45,8 +45,9 @@ from quant_research_backtest_service.protocol import (canonical_bytes, exact_fie
                                                         verify_attestation)
 from quant_research_backtest_service.trend_opening_policy import POLICY
 from quant_research_backtest_service.trend_round import (COHORTS, COMMON_ROLES, SCENARIOS, _identity, _prepare,
-                                                          common_roles,
-                                                          computation_files, matrix, suite_roles)
+                                                          check_cost_attestation, common_roles,
+                                                          computation_files, execution_identity_fields,
+                                                          matrix, suite_roles)
 try:  # Direct script invocation and package import use different module roots.
     from .verify_trend_drawdown import check_metrics as check_drawdown_metrics, _verify_incumbent
 except ImportError:
@@ -116,6 +117,8 @@ def _service_plans(release, task_id, runtime_sha, definition_sha, suite):
         require(path.name == plan_filename(plan['trial_id'], definition_sha), 'trend_service_plan_name_differs')
         result[cohort] = plan
     require(set(result) == set(COHORT_ORDER), 'trend_service_cohorts_incomplete')
+    require(len({canonical_hash(execution_identity_fields(plan['execution'], 'normal'))
+                 for plan in result.values()}) == 1, 'trend_service_cost_policy_differs_across_cohorts')
     return result
 
 
@@ -260,8 +263,10 @@ def prepare_freeze(ledger, archive, release, runtime_path, definition_path, fold
                 service_plan['accounts'] == matrix(execution, definition),
                 'trend_service_plan_matrix_differs')
         _, _, formed = _prepare(execution, archive)
-        identities = {(role, scenario): _identity(scenario, *formed[role], files=files)
+        identities = {(role, scenario): _identity(scenario, *formed[role], files=files, execution=execution)
                       for role in definition['roles'] for scenario in SCENARIOS}
+        base_execution = ({'candidate:' + scenario: execution_identity_fields(execution, scenario)
+                           for scenario in SCENARIOS} if 'cost_policy' in execution else None)
         base = formed['family_mix'][0]
         # The exact pinned prepare_provider reads cohort/config, not experiment.
         # Prove it once, then reuse only its prepared identities within this cohort.
@@ -279,7 +284,8 @@ def prepare_freeze(ledger, archive, release, runtime_path, definition_path, fold
             jobs = plan['account_jobs']
             native = _native_inventory(jobs, identities, role)
             if base_proof is None:
-                bases, work, aliases = prepare_base(ledger, account, plan, Experiment(**experiment), native)
+                bases, work, aliases = prepare_base(ledger, account, plan, Experiment(**experiment), native,
+                                                    signed_execution_fields=base_execution)
                 require(not work and len(aliases) == len(SCENARIOS) and
                         all(aliases['base:candidate:' + scenario]['native_role'] ==
                             'control:family_mix:' + scenario for scenario in SCENARIOS),
@@ -404,6 +410,7 @@ def _service_receipt(instance, service_plan, run_id, archive, trust):
                        run_id=run_id, plan_sha256=canonical_hash(service_plan),
                        resolve_expected=lambda sizes: archive.resolve_many(sizes, expected_sizes=sizes),
                        verified_bundle_bytes=bundle_raw)
+    check_cost_attestation(service_plan['execution'], manifest)
     bundle = parse_json(bundle_raw)
     require(bundle['schema'] == 1 and isinstance(bundle['files'], dict), 'trend_signed_bundle_invalid')
     by_role = {(row['role'], row['scenario']): row for row in manifest['accounts']}

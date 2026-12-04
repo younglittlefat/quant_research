@@ -63,6 +63,8 @@ $approved = @(& $python -s -B ./ops/backtest_service/admit.py $release native-va
 
 实盘成本复测用 `admit.py … trend-round --live-daily-cost` 和新试验 ID 登记原输入、原角色及原周期。三条情景的单边开盘价代理为普通 25 bps、成本压力 50 bps、延迟 25 bps。独立核验会检查实际扣费、价格、滑点归因和执行合同，验签结果标注日线代理的限制。历史计划仍按其登记的原合同查询和验签。[修复规格和重跑进度](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
+新趋势研究从 `admit_trend_suite.py … --live-daily-cost` 准入八个周期。冻结的真实 Base 证明和每个候选、对照的账户身份均绑定实际成本。中央接回拒绝混用成本的周期、旧成本的账户和与试验计划不符的签名成本声明。当前工程研究若已冻结，按登记计划与原运行号接回。 [统一修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+
 T43 和 TREND58 的原合同签名使用 `admit.py … trend-historical-cost`，指定 `--prior-release`、`--prior-run` 和新 `--trial-id`。FIRE 首次独立起账使用 `fire-cash-start-cost`，已签的 FIRE 历史原合同另加 `--historical-exact-baseline`。准入保留冻结角色、日期、本金及来源，新旧回执用原账户定义和形成证据配对。仅在旧对象目录缺项时刷新可核验的只读目录，保留原摘要与运行。 [成本复测规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 操作员准入 `trend-round` 时可用 `--reference-run RUN_ID` 指定同一 cohort 已成功签发的前序作业。前序来自另一服务构建时，同时传 `--reference-release OLD_INSTALL`。两个安装沿用同一受保护队列、档案根和签名状态目录。准入将原计划归档并加入新计划，普通提交参数仍为试验 ID 与定义摘要。

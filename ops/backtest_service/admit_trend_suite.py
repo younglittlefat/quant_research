@@ -149,6 +149,7 @@ def main(argv=None):
     parser.add_argument('--prior-transport', type=Path)
     parser.add_argument('--reference-release', type=Path)
     parser.add_argument('--reference-runs', type=Path)
+    parser.add_argument('--live-daily-cost', action='store_true', help='Use the validated 25/50 bps daily proxy')
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args(argv)
     if not re.fullmatch(r'research-[0-9a-f]{32}', args.task_id):
@@ -157,6 +158,8 @@ def main(argv=None):
         parser.error('Invalid trial prefix')
     if bool(args.reference_release) != bool(args.reference_runs):
         parser.error('Reference release and eight reference runs must be supplied together')
+    if args.live_daily_cost and args.reference_runs:
+        parser.error('The live daily cost suite requires funded accounts at the new cost')
     round_dir = args.round_dir.resolve(strict=True)
     previous_release = args.prior_release.resolve(strict=True)
     release = args.release.resolve()
@@ -205,6 +208,8 @@ def main(argv=None):
                    '--cohort', cohort, '--trial-id', trial]
         if runs:
             command += ['--reference-run', runs[cohort], '--reference-release', args.reference_release]
+        if args.live_daily_cost:
+            command.append('--live-daily-cost')
         _run(command, release)
         plan_path = release / 'plans' / plan_filename(trial, digest)
         plan = read_json(plan_path)
