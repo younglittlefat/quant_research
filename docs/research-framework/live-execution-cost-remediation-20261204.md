@@ -108,6 +108,15 @@ A 股股息中央当前 119 条完成引用来自一份首轮交付及 25 个搜
 
 补充 AER 40 格全部完成原成本验签和逐表复现。两次内存不足分别影响 AER255-02 的 2022 格和 FSTA11-02 的 2024 格，关闭本任务已结束的工程服务后沿原运行编号重试。AER 格已验签并接回。逐份检查最先准入的 14 个趋势目录，其补充目录均未增加原档案索引。其余已具完整原档案索引的趋势计划直接用原目录，历史信号代码、实际资金账和签名验证继续逐格执行。 [AER 补充逐格结果](../../reports/live-execution-cost-20261204/original-baseline-aer.md)
 
+补充 397 格已全部提交。下表链接的清单保存原比较、原结果、获准计划和提交键。股息的 31 个原成本作业独立排队，随签名回写逐策略结果。
+
+| 补充基线 | 格数 | 冻结清单 SHA256 |
+| --- | ---: | --- |
+| AER | 40 | [`17d37392dec09a061973a04a9fc79f572fad1129b398954dcb86bd1a2375e12c`](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/aer-first-baseline-inventory.json>) |
+| FSTA | 254 | [`56d57d6b23e4ccf6958d0e93f4158e8d0e3cbb34c4f475392891ab4954997f88`](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-fsta-originals-20261204/fsta-first-baseline-inventory.json>) |
+| 趋势 | 47 | [`c492dbad69c4cb3ca456f2e6f6e8dc83a19b68b4e98ddd87e2e03a3c08456e8b`](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/trend-first-baseline-inventory.json>) |
+| FIRE | 56 | [`6c00cc95bcc1edf33c8b8a9def47a204513181f5bf5a9bc784cff05dc86fb761`](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/fire-first-baseline-inventory.json>) |
+
 小额调仓仍采用 500 元。以匹配样本的成交金额中位数计算，5 元最低佣金约 59.2 bps，高于趋势普通成交价代理的 25 bps。门槛试跑显示，少付佣金可能同时改变持仓路径和净收益，应按策略和账户规模验证后再调整。后续按委托号补齐目标金额、下单时点、到达买卖一、成交拆分、扣款和券商费率生效日，可分别验证执行时差、点差、佣金和其他费用。 [门槛试跑](../../reports/research-cdab46635a09472aa03db9f6cd0ec2ef/README.md#交易额门槛复测)
 
 ## 已留存的工程安装
@@ -125,4 +134,8 @@ A 股股息中央当前 119 条完成引用来自一份首轮交付及 25 个搜
 | FIRE 历史恢复 | `41c5d9a8890bccc51caf247b43280d6de8c86b49e38740b19523f327adf56b5b` | [31 格](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/signed-fire-recovery-release-31-plans.zip>) |
 | AER、FSTA、EMN 原成本复跑 | `ebcbd8dafb2487249e75454608a030712fc6c61f8bd2283c16d184928a885b56` | [84 格](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/signed-original-cost-release-84-plans.zip>) |
 | 股息原成本复跑 | `f36c3c5c9a3accdbb277281251cff85f98e630bacc1bf948ced0af32b2ba561f` | [31 格](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/signed-dividend-all-same-cost-release.zip>) |
+| 补充 AER 基线 | `629307ed812e2a6005ef71bbb47ec2849be73f79be0569684298bdf9bb125352` | [AER 包](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/aer-first-baseline-release.zip>) |
+| 补充 FSTA 基线 | `8065776b1ae882d7b7e502df930e1a62f4979095e4e1892e176df61736bf02ae` | [FSTA 包](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-fsta-originals-20261204/fsta-first-baseline-inventory.zip>) |
+| 补充趋势基线 | `186028889106f1aa7d91b7bd27963aa975565d6fc4b1b5d3c78900a8fb802453` | [趋势包](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/trend-first-baseline-inventory.zip>) |
+| 补充 FIRE 基线 | `729ec899c77d9c8a195ad6eff6abfa64e7f51be13108193ba50150e213eefbf9` | [FIRE 包](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/fire-first-baseline-inventory.zip>) |
 | 交易额门槛 | `46c4e583521f3aecfa94b694417b0a5dc8bd685ce756d4321736431db09f5620` | [两格](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-20261204/order-floor/signed-order-floor-release.zip>) |
