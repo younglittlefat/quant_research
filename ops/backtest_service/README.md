@@ -239,6 +239,8 @@ foreach ($p in $prepared.plans) {
 
 ## 本机工程部署
 
+Rust 迁移的独立联调命令、验收证据和切换条件见 [Rust 工程入口](../../rust/backtest-service/README.md)。
+
 运行时使用 backtesting 解释器和当前 Windows 用户既有的 NAS/MySQL 配置。安装程序将代码复制到独立版本目录并校验构建摘要。归档与运行产物使用 `backtesting_archive/quant_research/tests` 下专用子目录。私钥和 bearer 文件放到操作者预先设置专属 ACL 的目录。服务配置只存 bearer 摘要。
 
 1. 用 `release.py INSTALL --state-root PRIVATE_DIR --archive-root ENGINEERING_NAS_ROOT --port PORT` 创建全新版本，运行 `python INSTALL/host.py INSTALL initialize` 建立工程表。已有版本和批准过的同名计划如有内容冲突会拒绝覆盖。

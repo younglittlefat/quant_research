@@ -1,0 +1,20 @@
+[package]
+name = "qr-backtest"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std"] }
+hex = "0.4"
+mysql = { version = "28", default-features = false, features = ["minimal-rust"] }
+ryu = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "raw_value"] }
+sha2 = "0.10"
+subtle = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
+uuid = { version = "1", features = ["v4"] }
