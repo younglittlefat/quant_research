@@ -1,6 +1,6 @@
 # 股息研究的原成本复跑
 
-已完成 24 / 31 个作业的验签和逐表对账。普通连续账户的收益和回撤列于下表。各年度、压力、对照及缺数账户详见签名对账。
+已完成 25 / 31 个作业的验签和逐表对账。普通连续账户的收益和回撤列于下表。各年度、压力、对照及缺数账户详见签名对账。
 
 | 策略 | 原、新共同累计净收益 | 原、新共同最大回撤 | 回执 |
 | --- | ---: | ---: | --- |
@@ -124,3 +124,8 @@
 | DSX03 | +203.3879% | 10.8928% | [a3af0860d609](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-x--batch-comparison.json>) |
 | DSX04 | +162.0699% | 10.3877% | [a3af0860d609](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-x--batch-comparison.json>) |
 | DSX05 | +182.5594% | 11.8761% | [a3af0860d609](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-x--batch-comparison.json>) |
+| DSY01 | +159.4639% | 11.5171% | [1bd7e8cd3525](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-y--batch-comparison.json>) |
+| DSY02 | +175.4263% | 10.9785% | [1bd7e8cd3525](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-y--batch-comparison.json>) |
+| DSY03 | +221.4748% | 17.2858% | [1bd7e8cd3525](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-y--batch-comparison.json>) |
+| DSY04 | +214.5897% | 11.2940% | [1bd7e8cd3525](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-y--batch-comparison.json>) |
+| DSY05 | +191.9314% | 11.8414% | [1bd7e8cd3525](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-y--batch-comparison.json>) |
