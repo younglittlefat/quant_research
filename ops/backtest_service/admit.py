@@ -245,7 +245,7 @@ def native_variant(template, trial_id, raw_definition, expected_sha, *, store, a
     return ident, {**template["execution"], "accounts": rows}, matrix, proof
 
 
-def _capture_fire_history_catalog(execution, destination):
+def _capture_historical_cost_catalog(execution, destination):
     from quant_research.adapters.central import CentralStore
     from quant_research.adapters.storage import file_hash, read_json
     from quant_research_backtest_service.historical_replay import _Accounts, _document
@@ -281,7 +281,7 @@ def _capture_fire_history_catalog(execution, destination):
                               observed_digests=observed, source_graph=False, register_only=True)
 
 
-def _fire_history_catalog(execution, store, archive_bytes):
+def _historical_cost_catalog(execution, store, archive_bytes):
     import quant_research
     from quant_research_backtest_service.child import PROCESS_KEYS, _environment
 
@@ -290,15 +290,29 @@ def _fire_history_catalog(execution, store, archive_bytes):
     config = _environment(process, False, Path(quant_research.__file__).resolve().parents[1])
     env = {k: v for k, v in os.environ.items() if k not in PROCESS_KEYS}
     env.update(config)
-    with TemporaryDirectory(prefix='qr-fire-history-catalog-') as scratch:
+    with TemporaryDirectory(prefix='qr-history-cost-catalog-') as scratch:
         destination = Path(scratch) / 'archive-catalog.json'
         program = ('import json,sys; from pathlib import Path; '
-                   'from ops.backtest_service.admit import _capture_fire_history_catalog; '
-                   '_capture_fire_history_catalog(json.load(sys.stdin), Path(sys.argv[1]))')
+                   'from ops.backtest_service.admit import _capture_historical_cost_catalog; '
+                   '_capture_historical_cost_catalog(json.load(sys.stdin), Path(sys.argv[1]))')
         subprocess.run([sys.executable, '-s', '-B', '-c', program, str(destination)],
                        cwd=workspace, env=env, input=json.dumps(execution), text=True, check=True)
         reference = archive_bytes(destination.read_bytes())
         return {**reference, 'path': str(store.resolve(reference['sha256']))}
+
+
+def _missing_historical_contract_refs(execution):
+    from quant_research.adapters.storage import file_hash, read_json
+
+    catalog = execution['archive_catalog_ref']
+    path = Path(catalog['path'])
+    if file_hash(path) != catalog['sha256'] or path.stat().st_size != catalog['bytes']:
+        raise ValueError('The original historical read-only catalog changed')
+    objects = read_json(path)['objects']
+    workspace = Path(execution['workspace'])
+    return any(ref['sha256'] not in objects and not (workspace / ref['path']).is_file()
+               for key in ('plan_ref', 'workload_ref', 'result_ref', 'economic_review_ref', 'request_ref', 'mandate_ref')
+               if (ref := execution.get(key)))
 
 
 def main():
@@ -473,7 +487,7 @@ def main():
         if exact_fire or trend_historical:
             execution.pop('verified_reuse', None)
             if exact_fire and (args.refresh_original_catalog or 'archive_catalog_ref' not in execution):
-                execution['live_cost_catalog_ref'] = _fire_history_catalog(execution, store, archive_bytes)
+                execution['live_cost_catalog_ref'] = _historical_cost_catalog(execution, store, archive_bytes)
             execution.update(baseline_run_id=args.prior_run, baseline_plan_sha256=job['plan_sha256'],
                              baseline_artifact_sha256=baseline['artifact_ref']['sha256'])
             if trend_historical:
@@ -482,6 +496,8 @@ def main():
                 new_runner = 'fire_historical_cost'
         if same_terms:
             execution.pop('verified_reuse', None)
+            if _missing_historical_contract_refs(execution):
+                execution['live_cost_catalog_ref'] = _historical_cost_catalog(execution, store, archive_bytes)
         else:
             execution['cost_policy'] = LIVE_DAILY_COST if trend_historical else FIRE_LIVE_DAILY_COST
         ident = {'trial_id': args.trial_id, 'task_id': old_plan['task_id'], 'lane': old_plan['lane'],

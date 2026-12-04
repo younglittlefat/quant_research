@@ -484,7 +484,7 @@ def replay_historical(execution, output):
     """Create new funded books under the attempt path using the frozen cohorts."""
     from .historical_replay_catalog import historical_catalog_scope
 
-    with historical_catalog_scope(execution):
+    with historical_catalog_scope(_catalog_execution(execution)):
         return _replay_historical(execution, output)
 
 
@@ -520,6 +520,14 @@ def _priced_identity(workload, kwargs, identity, execution, live_cost):
 def _original_execution(execution, live_cost):
     if live_cost is not None:
         return {key: value for key, value in execution.items() if key not in LIVE_COST_EXECUTION_FIELDS}
+    if 'live_cost_catalog_ref' in execution:
+        return {key: value for key, value in execution.items() if key != 'live_cost_catalog_ref'}
+    return execution
+
+
+def _catalog_execution(execution):
+    if 'live_cost_catalog_ref' in execution:
+        return {**execution, 'archive_catalog_ref': execution['live_cost_catalog_ref']}
     return execution
 
 
@@ -581,7 +589,7 @@ def verify_historical(execution, output, replay_receipt):
     """Independently audit persisted books and compare every table with the original."""
     from .historical_replay_catalog import historical_catalog_scope
 
-    with historical_catalog_scope(execution):
+    with historical_catalog_scope(_catalog_execution(execution)):
         return _verify_historical(execution, output, replay_receipt)
 
 
@@ -708,18 +716,14 @@ def _verify_historical(execution, output, replay_receipt, *, live_cost=None):
 def replay_fire_cost(execution, output):
     from .historical_replay_catalog import historical_catalog_scope
 
-    scope = ({**execution, 'archive_catalog_ref': execution['live_cost_catalog_ref']}
-             if 'live_cost_catalog_ref' in execution else execution)
-    with historical_catalog_scope(scope):
+    with historical_catalog_scope(_catalog_execution(execution)):
         return _replay_historical(execution, output, live_cost='fire')
 
 
 def verify_fire_cost(execution, output, replay_receipt):
     from .historical_replay_catalog import historical_catalog_scope
 
-    scope = ({**execution, 'archive_catalog_ref': execution['live_cost_catalog_ref']}
-             if 'live_cost_catalog_ref' in execution else execution)
-    with historical_catalog_scope(scope):
+    with historical_catalog_scope(_catalog_execution(execution)):
         return _verify_historical(execution, output, replay_receipt, live_cost='fire')
 
 

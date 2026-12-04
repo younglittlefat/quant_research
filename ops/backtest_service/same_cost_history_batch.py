@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 import pandas as pd
+from pymysql.err import ProgrammingError
 
 from quant_research.adapters.storage import file_hash, read_json
 from quant_research.continuity.representative import compare_account_tables
@@ -47,7 +48,8 @@ def compare_same_cost(before, after):
     new_plan, new, new_files = after
     require(old['audit_version'] == new['audit_version'] == 'historical_exact_native_v1'
             and {key: value for key, value in old_plan['execution'].items() if key != 'verified_reuse'}
-            == new_plan['execution'] and all(old_plan[key] == new_plan[key]
+            == {key: value for key, value in new_plan['execution'].items() if key != 'live_cost_catalog_ref'}
+            and all(old_plan[key] == new_plan[key]
                 for key in ('task_id', 'lane', 'definition_sha256', 'accounts'))
             and all(old['evaluation'][key] == new['evaluation'][key]
                     for key in ('original_review_sha256', 'comparisons', 'cohorts')),
@@ -127,6 +129,13 @@ def main():
     if args.action == 'freeze':
         if args.central_inventory is None:
             parser.error('freeze needs the central delivery inventory')
+        try:
+            with archive.connection() as connection, connection.cursor() as cursor:
+                cursor.execute(f'SELECT sha256 FROM {archive.prefix}object LIMIT 0')
+        except ProgrammingError as error:
+            if error.args[0] != 1146:
+                raise
+            parser.error('initialize the installed engineering service before freezing its inventory')
         rows = inventory(release, args.central_inventory)
         require(rows and len({row['new_trial'] for row in rows}) == len(rows), 'same_cost_trial_inventory_differs')
         payload = {'schema': 'historical_same_cost_inventory_v1', 'cost_policy': COST_POLICY,
