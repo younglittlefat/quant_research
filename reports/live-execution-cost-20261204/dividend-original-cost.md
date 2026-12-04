@@ -1,6 +1,6 @@
 # 股息研究的原成本复跑
 
-已完成 22 / 31 个作业的验签和逐表对账。普通连续账户的收益和回撤列于下表。各年度、压力、对照及缺数账户详见签名对账。
+已完成 23 / 31 个作业的验签和逐表对账。普通连续账户的收益和回撤列于下表。各年度、压力、对照及缺数账户详见签名对账。
 
 | 策略 | 原、新共同累计净收益 | 原、新共同最大回撤 | 回执 |
 | --- | ---: | ---: | --- |
@@ -114,3 +114,8 @@
 | DSC03 | +77.0838% | 17.4471% | [bf39ea6bbd07](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-c-r1--batch-comparison.json>) |
 | DSC04 | 受限 | 受限 | [bf39ea6bbd07](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-c-r1--batch-comparison.json>) |
 | DSC05 | +75.8630% | 13.4078% | [bf39ea6bbd07](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-c-r1--batch-comparison.json>) |
+| DSD01 | +130.9359% | 14.3852% | [3a7328c6a08d](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-d--batch-comparison.json>) |
+| DSD02 | +98.2754% | 18.6291% | [3a7328c6a08d](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-d--batch-comparison.json>) |
+| DSD03 | +44.5150% | 17.8337% | [3a7328c6a08d](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-d--batch-comparison.json>) |
+| DSD04 | +61.6504% | 17.2837% | [3a7328c6a08d](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-d--batch-comparison.json>) |
+| DSD05 | +63.0811% | 14.0627% | [3a7328c6a08d](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-d--batch-comparison.json>) |
