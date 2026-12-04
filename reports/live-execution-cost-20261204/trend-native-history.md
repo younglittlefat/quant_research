@@ -1,6 +1,6 @@
 # 原生趋势账户的历史执行成本复测
 
-已验签并核对 36 / 47 格。实盘成本仅改变原开盘价上的不利方向偏差，普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。全部角色及压力和延迟数据可从签名对账读回。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+已验签并核对 37 / 47 格。实盘成本仅改变原开盘价上的不利方向偏差，普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。全部角色及压力和延迟数据可从签名对账读回。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 佣金 原 → 新（元） | 滑点 原 → 新（元） | 对账 |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
@@ -39,4 +39,5 @@
 | TREND61-LIQUIDITY-RECOVERY | cash_start_2025 | +6.0905% → +4.8654% | 5.1595% → 5.4070% | 362.31 → 362.27 | 301.79 → 1501.56 | [e3906b473b9e](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-LIQUIDITY-RECOVERY-cash-start-2025.json>) |
 | TREND61-LIQUIDITY-RECOVERY | cash_start_2026 | +3.5609% → +3.0339% | 3.3670% → 3.3697% | 215.00 → 210.00 | 126.98 → 634.53 | [8f9e13903c34](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-LIQUIDITY-RECOVERY-cash-start-2026.json>) |
 | TREND61-PATH-JACKKNIFE | cash_start_2021 | +5.6993% → +5.0075% | 6.3933% → 6.4281% | 230.43 → 230.33 | 165.55 → 825.76 | [35ab3cc6656b](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-PATH-JACKKNIFE-cash-start-2021.json>) |
+| TREND61-PATH-JACKKNIFE | cash_start_2023 | +3.8143% → +2.9812% | 3.7390% → 3.7324% | 235.00 → 240.00 | 200.61 → 998.99 | [1a45b0a304a0](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-PATH-JACKKNIFE-cash-start-2023.json>) |
 | TREND61-PATH-JACKKNIFE | cash_start_2025 | +8.2441% → +7.5071% | 3.8385% → 3.8477% | 236.14 → 231.14 | 191.59 → 954.59 | [1302216f5d21](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-PATH-JACKKNIFE-cash-start-2025.json>) |
