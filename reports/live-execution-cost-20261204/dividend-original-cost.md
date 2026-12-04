@@ -1,6 +1,6 @@
 # 股息研究的原成本复跑
 
-已完成 27 / 31 个作业的验签和逐表对账。普通连续账户的收益和回撤列于下表。各年度、压力、对照及缺数账户详见签名对账。
+已完成 29 / 31 个作业的验签和逐表对账。普通连续账户的收益和回撤列于下表。各年度、压力、对照及缺数账户详见签名对账。
 
 | 策略 | 原、新共同累计净收益 | 原、新共同最大回撤 | 回执 |
 | --- | ---: | ---: | --- |
@@ -135,3 +135,5 @@
 | DSZ04 | +235.0732% | 11.1710% | [330578139af8](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-z--batch-comparison.json>) |
 | DSZ05 | +221.8359% | 11.2530% | [330578139af8](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-z--batch-comparison.json>) |
 | DCS01 | +72.7198% | 19.0182% | [146c379db705](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-income-core-satellite-20261201--DCS01-comparison.json>) |
+| DCS02 | +67.9267% | 19.4036% | [98e2d2dee4a0](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-income-core-satellite-20261201--DCS02-comparison.json>) |
+| DCS03 | +72.0014% | 20.7685% | [77d5b85117c7](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-income-core-satellite-20261201--DCS03-comparison.json>) |
