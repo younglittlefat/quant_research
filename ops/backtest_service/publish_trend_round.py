@@ -33,7 +33,7 @@ from quant_research.continuity.contracts import verify_ref
 from quant_research.continuity.ledger import reuse_verified_ledger_reads
 from quant_research.continuity.provider_binding import _signed_service_scope
 from quant_research.continuity.session import (economic_reviews, load_session, record_deliveries,
-                                                reference, register_campaign, register_campaign_comparison,
+                                                reference, register_campaign, register_campaign_comparison, register_signed_campaign_batch,
                                                 verify_workspace_runtime)
 from quant_research.continuity.central_ledger import MySQLResearchLedger
 from quant_research.continuity.session_io import ReadCatalog
@@ -320,24 +320,39 @@ def freeze(ledger, rows, *, apply):
     store = getattr(ledger, 'store', None)
     connection_scope = (store.batch_connections()
                         if store is not None and not store.batch_connections_active else nullcontext())
-    # Keep each registration's own transaction and fresh lane/evidence checks.
     with reuse_verified_ledger_reads(), connection_scope:
-        for row in rows:
-            plan_path, workload_path = row['plan_path'], row['workload_path']
-            RunStore(plan_path.parent).freeze(plan_path.name, row['plan'])
-            plan_ref = reference(plan_path)
-            register_campaign(ledger, plan_ref=plan_ref)
-            RunStore(workload_path.parent).freeze(workload_path.name, row['workload'])
-            workload_ref = reference(workload_path)
-            spec = register_campaign_comparison(ledger, plan_ref=plan_ref, workload_ref=workload_ref,
-                                                account_root=row['account_root'])
-            conditions = {name: account['identity'] for name, account in spec['accounts'].items()}
-            if any(conditions[candidate].get('execution_sources') !=
-                   conditions[base].get('execution_sources')
-                   for candidate, base in spec['pairs'].values()):
-                from quant_research.continuity.trend_single_etf_contract import execution_sources
-                require(execution_sources(spec, conditions, ledger.workspace) is not None,
-                        'trend_mixed_sources_lack_frozen_proof')
+        # A full matrix has two durable boundaries. All plans are registered
+        # before creating workloads, and all workloads before submitting money.
+        if len(expected) >= 5 * len(COHORT_ORDER) and {r['cohort'] for r in rows} == set(COHORT_ORDER):
+            plan_refs = []
+            for row in rows:
+                path = row['plan_path']
+                RunStore(path.parent).freeze(path.name, row['plan'])
+                plan_refs.append(reference(path))
+            register_signed_campaign_batch(ledger, plan_refs=plan_refs)
+            workloads = []
+            for row, plan_ref in zip(rows, plan_refs):
+                path = row['workload_path']
+                RunStore(path.parent).freeze(path.name, row['workload'])
+                workloads.append((plan_ref, reference(path), row['account_root']))
+            register_signed_campaign_batch(ledger, workloads=workloads)
+        else:
+            for row in rows:
+                plan_path, workload_path = row['plan_path'], row['workload_path']
+                RunStore(plan_path.parent).freeze(plan_path.name, row['plan'])
+                plan_ref = reference(plan_path)
+                register_campaign(ledger, plan_ref=plan_ref)
+                RunStore(workload_path.parent).freeze(workload_path.name, row['workload'])
+                workload_ref = reference(workload_path)
+                spec = register_campaign_comparison(ledger, plan_ref=plan_ref, workload_ref=workload_ref,
+                                                    account_root=row['account_root'])
+                conditions = {name: account['identity'] for name, account in spec['accounts'].items()}
+                if any(conditions[candidate].get('execution_sources') !=
+                       conditions[base].get('execution_sources')
+                       for candidate, base in spec['pairs'].values()):
+                    from quant_research.continuity.trend_single_etf_contract import execution_sources
+                    require(execution_sources(spec, conditions, ledger.workspace) is not None,
+                            'trend_mixed_sources_lack_frozen_proof')
         task, _, _ = load_session(ledger, materialize_accounts=False)
     require(expected <= {row['comparison_id'] for row in task['comparisons']},
             'trend_round_registration_incomplete')
@@ -798,24 +813,37 @@ def _frozen_qualification(mandate, workspace):
 
 def _review_rolling(daily, months):
     """Every complete calendar-month lookback, retaining actual account returns."""
-    first, windows = daily.index[0], []
-    for end in daily.index:
-        cutoff = end - pd.DateOffset(months=months)
-        if cutoff < first:
-            continue
-        section = daily[(daily.index > cutoff) & (daily.index <= end)]
-        if len(section) < 2:
-            continue
-        windows.append({'start': str(section.index[0].date()), 'end': str(end.date()),
-                        **metrics(section)})
-    if not windows:
+    dates = daily.index
+    require(dates.is_unique and dates.is_monotonic_increasing, 'trend_review_unordered_rolling_calendar')
+    cutoffs = dates - pd.DateOffset(months=months)
+    starts = dates.searchsorted(cutoffs, side='right')
+    ends = np.flatnonzero((cutoffs >= dates[0]) & (np.arange(len(dates)) + 1 - starts >= 2))
+    if not len(ends):
         return {'status': 'unavailable', 'reason': 'No complete calendar lookback in this account.'}
-    return {'status': 'available', 'months': months, 'windows': len(windows),
+    values = daily.to_numpy(dtype=float)
+    # Rank in the same compounding order as metrics(). Compute the complete
+    # metrics only for the four reported windows. Equal extrema keep the first.
+    annual, drawdown = [], []
+    for end in ends:
+        section = values[starts[end]:end + 1]
+        if not np.isfinite(section).all() or (section <= -1).any():
+            metrics(section)  # Preserve the ordinary invalid-return diagnostic.
+        nav = np.cumprod(1 + section)
+        peaks = np.maximum.accumulate(nav).clip(min=1.)
+        annual.append(nav[-1] ** (252 / len(section)) - 1)
+        drawdown.append((nav / peaks - 1).min())
+
+    def row(i):
+        end = ends[i]
+        start = starts[end]
+        return {'start': str(dates[start].date()), 'end': str(dates[end].date()),
+                **metrics(values[start:end + 1])}
+
+    indices = range(len(ends))
+    return {'status': 'available', 'months': months, 'windows': len(ends),
             'basis': '(end minus calendar months, end], 252-session annualization',
-            'latest': windows[-1],
-            'worst_annual_return': min(windows, key=lambda row: row['annual_return']),
-            'best_annual_return': max(windows, key=lambda row: row['annual_return']),
-            'deepest_drawdown': min(windows, key=lambda row: row['max_drawdown'])}
+            'latest': row(-1), 'worst_annual_return': row(min(indices, key=annual.__getitem__)),
+            'best_annual_return': row(max(indices, key=annual.__getitem__)), 'deepest_drawdown': row(min(indices, key=drawdown.__getitem__))}
 
 
 def _calendar_sensitivity(daily):

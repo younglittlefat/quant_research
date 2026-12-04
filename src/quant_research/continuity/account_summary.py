@@ -30,7 +30,7 @@ def account_pnl(tables, initial_cash=50000.):
         'trade_date','ts_code','pnl_contribution_cny','shares','market_value_cny','weight'])
 
 
-def trend_attribute(tables):
+def _trend_pnl_inputs(tables):
     nav = tables['daily_account'].set_index('trade_date').reported_nav
     positions, fills, actions = [tables[k] for k in ['positions','fills','corporate_actions']]
     symbols = sorted(set(positions.ts_code) | set(fills.ts_code))
@@ -38,20 +38,32 @@ def trend_attribute(tables):
         if not len(frame): return pd.DataFrame(0., index=nav.index, columns=symbols)
         return frame.groupby(['trade_date','ts_code'])[value].sum().unstack().reindex(index=nav.index, columns=symbols).fillna(0.)
     values = matrix(positions, 'market_value')
-    pnl = values.diff().fillna(values.iloc[0])-matrix(fills,'fill_notional')-matrix(fills,'cost')
+    fees = matrix(fills, 'cost')
+    pnl = values.diff().fillna(values.iloc[0])-matrix(fills,'fill_notional')-fees
     pnl += matrix(actions[actions.kind.eq('dividend_ex')], 'receivable_delta')
     initial_cash=float(tables['execution_contract'].iloc[0].initial_cash)
     changes = nav.diff(); changes.iloc[0] = nav.iloc[0]-initial_cash
     np.testing.assert_allclose(pnl.sum(axis=1), changes, rtol=0, atol=1e-6)
+    return pnl, values, fees, nav, changes
+
+
+def trend_pnl(tables):
+    """Daily instrument P&L reconciled to this ledger's NAV, including ex-date claims."""
+    return _trend_pnl_inputs(tables)[0]
+
+
+def trend_attribute(tables):
+    pnl, values, fees, nav, changes = _trend_pnl_inputs(tables)
+    weights = values.div(nav, axis=0)
     return {'pnl_cny': {k: float(v) for k,v in pnl.sum().items()},
-        'fees_cny': {k: float(v) for k,v in matrix(fills,'cost').sum().items()},
-        'average_nav_weight': {k: float(v) for k,v in values.div(nav,axis=0).mean().items()},
-        'max_nav_weight': {k: float(v) for k,v in values.div(nav,axis=0).max().items()},
+        'fees_cny': {k: float(v) for k,v in fees.sum().items()},
+        'average_nav_weight': {k: float(v) for k,v in weights.mean().items()},
+        'max_nav_weight': {k: float(v) for k,v in weights.max().items()},
         'total_pnl_cny': float(pnl.to_numpy().sum()),
         'max_daily_nav_attribution_error': float(abs(pnl.sum(axis=1)-changes).max())}, pnl
 
 
-def summarize_account(tables, identity, *, signal_start=None, asset_classes=None, version=2):
+def summarize_account(tables, identity, *, signal_start=None, asset_classes=None, version=2, native_pnl=None):
     """Two denominators over the same funded account, never a new start or OOS claim."""
     daily = tables['daily_equity'].copy()
     daily['trade_date'] = pd.to_datetime(daily.trade_date)
@@ -91,7 +103,8 @@ def summarize_account(tables, identity, *, signal_start=None, asset_classes=None
     elif {'holding_ledger','order_ledger','corporate_action_ledger'} <= set(tables) and initial is not None and 'nav_cny' in daily:
         pnl = account_pnl(tables, initial_cash=initial)
     if version >= 2 and {'daily_account','positions','fills','corporate_actions','execution_contract'} <= set(tables):
-        _, native_pnl = trend_attribute(tables)
+        if native_pnl is None:
+            native_pnl = trend_pnl(tables)
         pnl = native_pnl.rename_axis(index='trade_date',columns='ts_code').stack().rename('pnl_contribution_cny').reset_index()
     if pnl is not None: pnl['trade_date'] = pd.to_datetime(pnl.trade_date)
     orders_name = next((name for name in ('order_ledger','orders','fills','trade_ledger') if name in tables), None)

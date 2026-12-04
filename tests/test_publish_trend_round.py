@@ -19,6 +19,73 @@ from quant_research.core.experiment import canonical_hash, EvidenceError
 from quant_research_backtest_service.protocol import ServiceError
 
 
+@pytest.mark.parametrize('flat', [True, False])
+def test_rolling_extrema_match_every_original_window_across_leap_days(flat):
+    dates = pd.bdate_range('2019-02-20', '2023-03-02').delete([7, 11, 713])
+    rng = np.random.default_rng(22)
+    daily = pd.Series(np.zeros(len(dates)) if flat else rng.normal(0, .012, len(dates)), index=dates)
+    for months in (12, 36):
+        expected = []
+        for end in dates:
+            cutoff = end - pd.DateOffset(months=months)
+            if cutoff >= dates[0]:
+                window = daily[(dates > cutoff) & (dates <= end)]
+                expected.append(dict(start=str(window.index[0].date()), end=str(end.date()),
+                                     **publisher.metrics(window)))
+        result = publisher._review_rolling(daily, months)
+        assert result['windows'] == len(expected)
+        assert result['latest'] == expected[-1]
+        assert result['best_annual_return'] == max(expected, key=lambda r: r['annual_return'])
+        assert result['worst_annual_return'] == min(expected, key=lambda r: r['annual_return'])
+        assert result['deepest_drawdown'] == min(expected, key=lambda r: r['max_drawdown'])
+
+
+@pytest.mark.parametrize('fault', [None, 'changed_head', 'early_workload', 'changed_input'])
+def test_signed_plan_batch_has_one_durable_boundary(tmp_path, monkeypatch, fault):
+    from copy import deepcopy
+    from quant_research.continuity import session
+
+    mandate = {'lane': 'trend_following', 'efficiency_policy': {'execution_mode': 'signed_service_batch_v1'}}
+    initial = {'scope': 'research', 'status': 'active', 'lane': 'trend_following', 'campaigns': []}
+    calls, saved = [], []
+
+    def status():
+        calls.append(1)
+        return {'state': {}, 'sha256': 'different' if fault == 'changed_head' and len(calls) > 1 else 'head'}
+
+    ledger = SimpleNamespace(workspace=tmp_path, store=None, status=status, mandate=lambda state: mandate)
+    monkeypatch.setattr(session, 'load_session', lambda *a, **kw: (deepcopy(initial), tmp_path/'state', 'initial'))
+    monkeypatch.setattr(session, '_save', lambda ledger, body, path, *, expected: saved.append((body, expected)))
+    refs = []
+    for number in range(2):
+        path = tmp_path / str(number) / 'plan.json'
+        path.parent.mkdir()
+        path.write_text(json.dumps({'lane': 'trend_following', 'experiments': [number]}))
+        refs.append(session.reference(path))
+    original = session._register_plan
+
+    def admit(*args):
+        result = original(*args)
+        if args[-1] == refs[-1]:
+            if fault == 'early_workload':
+                source = tmp_path/'0/items/item/workload.json'
+                source.parent.mkdir(parents=True)
+                source.write_text('{}')
+            elif fault == 'changed_input':
+                Path(refs[0]['path']).write_text('{}')
+        return result
+
+    monkeypatch.setattr(session, '_register_plan', admit)
+    if fault:
+        with pytest.raises(EvidenceError):
+            session.register_signed_campaign_batch(ledger, plan_refs=refs)
+        assert not saved
+    else:
+        session.register_signed_campaign_batch(ledger, plan_refs=refs)
+        assert len(saved) == 1 and saved[0][1] == 'initial'
+        assert [entry['plan_ref'] for entry in saved[0][0]['campaigns']] == refs
+
+
 @pytest.mark.parametrize('already_registered', [False, True])
 def test_revised_review_preserves_first_bytes_and_links_only_a_saved_previous_ref(
         tmp_path, monkeypatch, already_registered):

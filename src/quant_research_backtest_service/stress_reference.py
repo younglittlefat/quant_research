@@ -9,7 +9,7 @@ import pyarrow.parquet as pq
 
 import pandas as pd
 
-from quant_research.continuity.account_summary import account_pnl, trend_attribute
+from quant_research.continuity.account_summary import account_pnl, trend_pnl
 from .stress_native import (adverse_window, concentration, execution_samples, gaps, listed_daily, listed_pnl,
                            risk, sector_concentration)
 
@@ -174,7 +174,7 @@ class Reference:
                 names = ("daily_account", "fills", "corporate_actions", "execution_contract")
                 if all(name in paths for name in names):
                     tables = {name: pd.read_parquet(checked(name)) for name in names}
-                    _, wide = trend_attribute({**tables, "positions": position})
+                    wide = trend_pnl({**tables, "positions": position})
                     pnl = wide.rename_axis(index="trade_date", columns="ts_code").stack().rename("pnl_contribution_cny").reset_index()
                     native = tables["daily_account"][["trade_date", "reported_nav"]].copy()
                     native["trade_date"] = pd.to_datetime(native.trade_date)
@@ -243,7 +243,7 @@ def observe_trend(row, book, replay):
     daily["nav_cny"] = daily.reported_nav
 
     def pnl():
-        _, wide = trend_attribute(book)
+        wide = trend_pnl(book)
         return wide.rename_axis(index="trade_date", columns="ts_code").stack().rename(
             "pnl_contribution_cny").reset_index()
 

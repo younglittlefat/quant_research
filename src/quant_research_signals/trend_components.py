@@ -44,31 +44,34 @@ def _supertrend(high, low, close, period: int, multiplier: float) -> np.ndarray:
             ))
         if np.isfinite(ranges).all():
             tr = pd.Series(ranges)
-    high,low,close=pd.Series(high),pd.Series(low),pd.Series(close)
     if tr is None:
+        high,low,close=pd.Series(high),pd.Series(low),pd.Series(close)
         spread=high-low
         tr=pd.concat((spread,abs(high-close.shift(1)),abs(low-close.shift(1))),axis=1).max(axis=1)
         tr.iloc[0]=spread.iloc[0]
     atr=tr.ewm(span=period,adjust=False).mean()
     atr.iloc[:period-1]=np.nan
     middle=(high+low)/2.0
-    upper,lower=middle+multiplier*atr,middle-multiplier*atr
-    # Preserve pandas' ATR and arithmetic exactly; scalar indexing in the
-    # recursive band loop does not need pandas' index dispatch on every bar.
-    upper,lower,close,middle=(x.to_numpy() for x in (upper,lower,close,middle))
-    final_upper=np.full(len(close),np.nan);final_lower=np.full(len(close),np.nan)
+    width = multiplier * (atr.to_numpy() if type(high) is np.ndarray else atr)
+    upper, lower = np.asarray(middle + width), np.asarray(middle - width)
+    close, middle = np.asarray(close), np.asarray(middle)
     direction=np.full(len(close),np.nan)
     first=period-1
     if len(close)<=first:return direction
-    final_upper[first]=upper[first];final_lower[first]=lower[first]
-    direction[first]=1.0 if close[first]>=middle[first] else -1.0
-    for i in range(first+1,len(close)):
-        final_upper[i]=upper[i] if upper[i]<final_upper[i-1] or close[i-1]>final_upper[i-1] else final_upper[i-1]
-        final_lower[i]=lower[i] if lower[i]>final_lower[i-1] or close[i-1]<final_lower[i-1] else final_lower[i-1]
-        if direction[i-1]>0:
-            direction[i]=-1.0 if close[i]<final_lower[i] else 1.0
-        else:
-            direction[i]=1.0 if close[i]>final_upper[i] else -1.0
+    last_upper, last_lower, previous = upper[first], lower[first], close[first]
+    rising = bool(previous >= middle[first])
+    direction[first] = 1.0 if rising else -1.0
+    # Only the preceding bands are used. Iterate scalar prices while
+    # retaining the strict comparisons (including the NaN fallback).
+    bars = zip(upper[first+1:].tolist(), lower[first+1:].tolist(), close[first+1:].tolist())
+    for i, (hi, lo, price) in enumerate(bars, first+1):
+        if hi < last_upper or previous > last_upper:
+            last_upper = hi
+        if lo > last_lower or previous < last_lower:
+            last_lower = lo
+        rising = not (price < last_lower) if rising else price > last_upper
+        direction[i] = 1.0 if rising else -1.0
+        previous = price
     return direction
 
 
@@ -80,16 +83,15 @@ def _cross(left,right,i):
 def _supertrend_state(frame: pd.DataFrame, params: Mapping) -> tuple[bool, int]:
     period=int(params["supertrend_period"])
     trend=_supertrend(frame.high.to_numpy(),frame.low.to_numpy(),frame.close.to_numpy(),period,float(params["supertrend_multiplier"]))
-    position=False;pending=0
-    # A pending order fills before the next bar.  The last pending order is
-    # precisely what the historical daily adapter converts into a signal.
-    for i in range(period,len(frame)):
-        if pending:position=pending>0;pending=0
-        now,previous=trend[i],trend[i-1]
-        if pd.isna(now) or pd.isna(previous):continue
-        if position and previous>=0 and now<0:pending=-1
-        elif not position and previous<=0 and now>0:pending=1
-    return position, pending
+    valid = trend[period-1:]  # Every initialized direction is either -1 or +1.
+    if len(valid) < 2:
+        return False, 0
+    # The book starts flat, even when its first initialized band is rising.
+    # A negative-to-positive transition before the last bar is needed to hold.
+    held = bool(valid[-2] > 0 and np.any(valid[:-2] < 0))
+    if valid[-2] < 0 and valid[-1] > 0:
+        return held, 1
+    return held, -1 if held and valid[-1] < 0 else 0
 
 
 def _supertrend_signal(frame: pd.DataFrame, params: Mapping) -> int:

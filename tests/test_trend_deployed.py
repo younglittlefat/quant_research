@@ -2,12 +2,36 @@
 import copy
 import json
 
+import numpy as np
 import pandas as pd
 import pytest
 
 from quant_research_signal_runtime import trend_sources
 from quant_research_signal_runtime.trend_deployed import prepare_market
 from quant_research_signals.trend_orders import execution_policy, trade_orders
+
+
+@pytest.mark.parametrize('missing', [False, True])
+def test_momentum_tails_retain_independent_pandas_scores(missing):
+    from quant_research_signals.trend_deployed import momentum_scores
+
+    days = pd.bdate_range('2019-01-01', periods=161)
+    prices = np.exp(np.random.default_rng(31).normal(0., .016, len(days)).cumsum())
+    if missing:
+        prices[-33] = np.nan
+    frame = pd.DataFrame({'close': prices}, index=days)
+    for end in (23, 79, 130, 159):
+        close = frame.close.iloc[:end+1]
+        weights = {'120d': .3, '20d': .3, '60d': .4}
+        expected = 0.
+        for name, weight in sorted(weights.items()):
+            period = int(name[:-1])
+            if len(close) > period:
+                tail = close.tail(period)
+                volatility = np.log(tail / tail.shift(1)).dropna().std() * np.sqrt(252)
+                expected += weight * ((close.iloc[-1] / close.iloc[-period-1] - 1.) / volatility)
+        actual = momentum_scores({'ETF': frame}, str(days[end].date()), weights)
+        assert actual.raw_score.tolist() == [expected]
 
 
 def test_compact_quote_dates_do_not_become_1970_nanoseconds():

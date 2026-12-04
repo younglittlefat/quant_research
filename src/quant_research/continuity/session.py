@@ -809,9 +809,16 @@ def register_comparison(ledger, *, trial_id, account_root, accounts, candidate_r
 
 @_workload_operation
 def register_campaign(ledger, *, plan_ref, trial_ids=None):
-    """Register the existing campaign denominator, not a second economic ledger."""
+    state = ledger.status()['state']
+    body, path, revision = load_session(ledger, state=state)
+    row, added = _register_plan(ledger, state, body, plan_ref, trial_ids)
+    if added:
+        _save(ledger, body, path, expected=revision)
+    return row
+
+
+def _register_plan(ledger, state, body, plan_ref, trial_ids=None):
     plan = read_json(verify_ref(plan_ref, ledger.workspace))
-    body, path, revision = load_session(ledger)
     require(body['status'] == 'active' and body['scope'] in ('research','historical_supplement'), 'active research task required')
     require(not body.get('period_coverage_policy') or body.get('period_plan_ref'),
             'freeze period plan before registering economic campaign')
@@ -821,7 +828,6 @@ def register_campaign(ledger, *, plan_ref, trial_ids=None):
         require(plan.get('historical_supplement') == supplement_admission(plan['experiments'], body, ledger.workspace),
                 'campaign does not bind the original supplemental definitions')
     if body.get('round_key'):
-        state = ledger.status()['state']
         require(body.get('round_number') is not None
                 and state['rounds'].get(body['round_key']) == body['round_number']
                 and plan.get('round_number') == body['round_number']
@@ -833,7 +839,7 @@ def register_campaign(ledger, *, plan_ref, trial_ids=None):
     if old is None:
         if plan.get('delivery_contract'):
             from .campaign_delivery import verify_contract
-            verify_contract(ledger.status()['state'], plan)
+            verify_contract(state, plan)
             require(body['scope'] == 'historical_supplement' or
                     not list((Path(plan_ref['path']).parent/'items').glob('*/workload.json')),
                     'register native campaign before its first account workload')
@@ -841,14 +847,24 @@ def register_campaign(ledger, *, plan_ref, trial_ids=None):
             obj = ledger.store.stage_object(verify_ref(plan_ref, ledger.workspace), plan_ref['sha256'])
             ledger.store.register_objects([obj])
         body.setdefault('campaigns', []).append(row)
-        _save(ledger, body, path, expected=revision)
-    return row
+    return row, old is None
 
 
 @_workload_operation
 def register_campaign_comparison(ledger, *, plan_ref, workload_ref, account_root):
+    from .provider_binding import start_delivery
+    state = ledger.status()['state']
+    body, path, revision = load_session(ledger, state=state)
+    spec, added = _register_comparison(ledger, state, body, plan_ref, workload_ref, account_root)
+    if added:
+        start_delivery(body, ledger.mandate(state), ledger.workspace, spec)
+        body.setdefault('comparisons', []).append(spec)
+        _save(ledger, body, path, expected=revision)
+    return spec
+
+
+def _register_comparison(ledger, state, body, plan_ref, workload_ref, account_root):
     from .campaign_delivery import comparison_spec
-    state = ledger.status()['state']; body, path, revision = load_session(ledger, state=state)
     require(body['status'] == 'active' and body['scope'] in ('research','historical_supplement'), 'active research task required')
     require(any(row['plan_ref'] == plan_ref for row in body.get('campaigns', [])), 'campaign plan is not registered')
     spec = comparison_spec(state, plan_ref, workload_ref, account_root, ledger.workspace)
@@ -870,11 +886,64 @@ def register_campaign_comparison(ledger, *, plan_ref, workload_ref, account_root
         if getattr(ledger, 'store', None):
             obj = ledger.store.stage_object(verify_ref(workload_ref, ledger.workspace), workload_ref['sha256'])
             ledger.store.register_objects([obj])
-        from .provider_binding import start_delivery
-        start_delivery(body, ledger.mandate(state), ledger.workspace, spec)
-        body.setdefault('comparisons', []).append(spec)
+    return spec, old is None
+
+
+@_workload_operation
+def register_signed_campaign_batch(ledger, *, plan_refs=None, workloads=None):
+    """Commit one complete planning phase. All plans must be durable before any workload."""
+    from .provider_binding import _carried_comparison, _signed_service_scope, _signed_service_spec
+    entries = plan_refs if workloads is None else workloads
+    require((plan_refs is None) != (workloads is None) and isinstance(entries, (list, tuple)) and entries,
+            'expected one finite, nonempty signed campaign registration phase')
+    status = ledger.status()
+    state = status['state']
+    body, path, revision = load_session(ledger, state=state)
+    mandate = ledger.mandate(state)
+    require(body['status'] == 'active' and body['scope'] == 'research' and
+            body['lane'] == mandate['lane'] == 'trend_following' and
+            mandate.get('efficiency_policy', {}).get('execution_mode') == 'signed_service_batch_v1',
+            'batch registration requires active signed trend research')
+    changed = False
+    specs = []
+    new_plans = []
+    if plan_refs:
+        for ref in plan_refs:
+            _, added = _register_plan(ledger, state, body, ref)
+            if added:
+                new_plans.append(ref)
+            changed |= added
+    else:
+        _, plans, runtime, definition = _signed_service_scope(body, mandate, ledger.workspace)
+        for plan_ref, workload_ref, account_root in workloads:
+            spec, added = _register_comparison(ledger, state, body, plan_ref, workload_ref, account_root)
+            if added:
+                require(not _carried_comparison(body, spec['comparison_id']), 'completed carry cannot open another delivery')
+                _signed_service_spec(spec, mandate, ledger.workspace, plans, runtime, definition)
+                body.setdefault('comparisons', []).append(spec)
+            conditions = {key: value['identity'] for key, value in spec['accounts'].items()}
+            if any(conditions[a].get('execution_sources') != conditions[b].get('execution_sources')
+                   for a, b in spec['pairs'].values()):
+                from .trend_single_etf_contract import execution_sources
+                require(execution_sources(spec, conditions, ledger.workspace) is not None,
+                        'trend_mixed_sources_lack_frozen_proof')
+            specs.append(spec)
+            changed |= added
+    if changed:
+        # Immutable objects may have been staged. They acquire authority only
+        # through this revision CAS, after a fresh check of the lane head.
+        for ref in plan_refs or [ref for plan, work, _ in workloads for ref in (plan, work)]:
+            verify_ref(ref, ledger.workspace)
+        for ref in new_plans:
+            require(not any((Path(ref['path']).parent / 'items').glob('*/workload.json')),
+                    'register native campaign before its first account workload')
+        if specs:
+            _signed_service_scope(body, mandate, ledger.workspace)
+            require(all(not Path(spec['result_path']).exists() for spec in specs),
+                    'signed service result predates campaign registration')
+        require(ledger.status()['sha256'] == status['sha256'], 'lane changed during signed registration')
         _save(ledger, body, path, expected=revision)
-    return spec
+    return specs
 
 
 def link_campaign_repair(ledger, *, old_plan_ref, new_plan_ref, failure_ref, reason,
@@ -1194,10 +1263,10 @@ def record_deliveries(ledger, *, deliveries):
     # Each newly sealed campaign is inspected before and after attaching the
     # delivery. Eligibility and evidence are still computed for both states.
     with account_projections(specs + specs, single_root=True):
-        return _record_deliveries(ledger, deliveries, state, body, path, revision)
+        return _record_deliveries(ledger, deliveries, state, body, path, revision, signed=True)
 
 
-def _record_deliveries(ledger, deliveries, state, body, path, revision):
+def _record_deliveries(ledger, deliveries, state, body, path, revision, *, signed=False):
     # Keep the authenticated input untouched until every item passes.
     body = {**body, 'deliveries': list(body['deliveries'])}
     period_plan = None
@@ -1296,7 +1365,7 @@ def _record_deliveries(ledger, deliveries, state, body, path, revision):
                         audit['evidence_sha256'] == canonical_hash(exposure) and
                         audit['evidence_count'] == len(exposure),
                         'previous economic review reference is not a completed saved repair')
-                for ref in exposure: verify_ref(ref, ledger.workspace)
+                _verify_delivery_refs(exposure, ledger.workspace, signed=signed)
                 repair_events.append((audit, exposure))
         rows.append(row)
         if old is not None and not repairing:
@@ -1326,7 +1395,7 @@ def _record_deliveries(ledger, deliveries, state, body, path, revision):
                 observed, eligible, _ = inspect(spec)
             if eligible and observed['complete']:
                 refs = [result_ref, *observed['account_refs']]
-                for ref in refs: verify_ref(ref, ledger.workspace)
+                _verify_delivery_refs(refs, ledger.workspace, signed=signed)
                 exposure = refs
         if repairing:
             require(exposure is not None, 'economic review repair lacks complete eligible account evidence')
@@ -1406,8 +1475,18 @@ def record_evidence(ledger, *, evidence_kind, evidence_refs):
     return {'evidence_kind': evidence_kind, 'evidence_refs': evidence_refs}
 
 
+def _verify_delivery_refs(evidence_refs, workspace, *, signed):
+    from ..adapters.central import _EVIDENCE_READ
+    # An explicitly bound evidence reader belongs to its calling thread.
+    if signed and _EVIDENCE_READ.get() is None:
+        verify_closeout_refs(evidence_refs, workspace)
+    else:
+        for ref in evidence_refs:
+            verify_ref(ref, workspace)
+
+
 def verify_closeout_refs(evidence_refs, workspace):
-    """Recheck every collected source, including newly discovered reports, before publication."""
+    """Recheck every referenced byte in order before publishing a delivery or closing a session."""
     from ..adapters.storage import _parallel
     if len(evidence_refs) >= 32:
         _parallel(lambda ref: verify_ref(ref, workspace), evidence_refs)

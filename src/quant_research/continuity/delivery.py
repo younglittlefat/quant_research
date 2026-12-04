@@ -2,6 +2,7 @@
 from pathlib import Path
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISREG
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -134,29 +135,30 @@ def _account_signature(path):
     try:
         manifest = read_json(path)
         folder = path.parent.resolve()
-        tables = []
-        for info in manifest['tables'].values():
+        def stamp(member, meta):
+            return (str(member), meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns, meta.st_dev, meta.st_ino)
+
+        def member_stamp(info):
             name = info['file']
             member = folder / name
-            # Resolve aliases, reparse points and any nonordinary Windows name
-            # using the same path containment check as the full reader.
             if re.fullmatch(r'[A-Za-z0-9_-]+[.]parquet', name) and not Path(name).is_reserved():
                 meta = member.lstat()
-                if (S_ISREG(meta.st_mode) and
-                        not getattr(meta, 'st_file_attributes', 0) & FILE_ATTRIBUTE_REPARSE_POINT):
-                    tables.append((member, meta))
-                    continue
+                if S_ISREG(meta.st_mode) and not getattr(meta, 'st_file_attributes', 0) & FILE_ATTRIBUTE_REPARSE_POINT:
+                    return stamp(member, meta)
             member = member.resolve()
             require(member.is_relative_to(folder), 'account table path leaves root')
-            tables.append((member, None))
-        # Resolve the manifest separately so a redirected parent between the
-        # directory and manifest lookups still changes the signature.
-        stamps = []
-        for member, meta in [(path.resolve(), None), *tables]:
-            meta = member.stat() if meta is None else meta
-            stamps.append((str(member), meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns,
-                           meta.st_dev, meta.st_ino))
-        return tuple(stamps)
+            return stamp(member, member.stat())
+
+        members = manifest['tables'].values()
+        operation = _progress_accounts.get()
+        if operation is not None and folder.drive.startswith('\\\\') and len(members) > 1:
+            tables = tuple(operation['pool'].map(member_stamp, members))
+        else:
+            tables = tuple(map(member_stamp, members))
+        # Resolve the manifest separately after reading all members, so a
+        # redirected parent between the two lookups still changes the signature.
+        manifest_path = path.resolve()
+        return (stamp(manifest_path, manifest_path.stat()), *tables)
     except (EvidenceError, KeyError, ValueError, OSError):
         return None  # First miss still takes the original full-verification/error path.
 
@@ -210,7 +212,7 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
             actual_root = mirror
     store = RunStore(actual_root) if actual_root.exists() else None
     daily = {}; refs = []; missing = []; errors = []; summaries = {}; period_analysis = {}
-    from .account_summary import summarize_account, compare_summaries
+    from .account_summary import summarize_account, compare_summaries, trend_pnl
     period_digest = None
     operation = _progress_accounts.get()
     if operation is not None:
@@ -303,10 +305,17 @@ def _inspect_accounts(spec, *, frozen_refs=None, workspace=None, recovery_root=N
                     'account leaves frozen cohort', role=role)
             if spec.get('sessions'):
                 require(values.index.equals(pd.DatetimeIndex(spec['sessions'])), 'account has an incomplete frozen calendar', role=role)
-            summaries[role] = summarize_account(tables, row['identity'], signal_start=starts.get(role), version=summary_version)
+            # Both consumers use the same just-verified tables. Keep this projection
+            # inside the current book and preserve its native NAV reconciliation.
+            native_pnl = None
+            if period_plan is not None and summary_version >= 2 and {
+                    'daily_account', 'positions', 'fills', 'corporate_actions', 'execution_contract'} <= tables.keys():
+                native_pnl = trend_pnl(tables)
+            summaries[role] = summarize_account(tables, row['identity'], signal_start=starts.get(role),
+                                                version=summary_version, native_pnl=native_pnl)
             if period_plan is not None:
                 from .period_coverage import analyze
-                period_analysis[role] = analyze(tables, row['identity'], period_plan)
+                period_analysis[role] = analyze(tables, row['identity'], period_plan, native_pnl=native_pnl)
             daily[role] = values
             require(file_hash(manifest_path) == manifest_sha,
                     'account manifest changed while verifying original bytes', role=role)
@@ -531,7 +540,16 @@ def inspect_comparison(spec, body, state, workspace, *, loaded_period_plan=None)
         require(review['comparison_sha256'] == canonical_hash(spec), 'attempt review identity changed')
         evidence.extend([row['economic_review_ref'], review['report_ref'],
                          *_review_source_refs(review['evidence_refs'], workspace), *review['account_refs']])
-        hashes = {str(Path(r['path']).resolve()):r['sha256'] for r in review['account_refs']}
+        # Each saved role may repeat all nine physical files of its actual Base.
+        # Resolve aliases as before, once per distinct spelling in this review.
+        from ..adapters.storage import _parallel
+        refs = review['account_refs']
+        names = list(dict.fromkeys(r['path'] for r in refs))
+        if len(names) >= 32:
+            resolved = dict(zip(names, _parallel(lambda name: str(Path(name).resolve()), names)))
+            hashes = {resolved[r['path']]: r['sha256'] for r in refs}
+        else:
+            hashes = {str(Path(r['path']).resolve()): r['sha256'] for r in refs}
         attempt_refs = {role:{'account_id':account['account_id'], 'manifest_sha256':hashes[path]}
             for role,account in spec['accounts'].items()
             if (path := str((Path(spec['account_root'])/'accounts'/account['account_id']/'manifest.json').resolve())) in hashes}
@@ -562,13 +580,15 @@ def account_projections(specs, *, single_root=False):
         remaining = Counter(r['account_id'] for spec in specs for r in spec['accounts'].values())
     except (KeyError, TypeError, ValueError, OSError):
         remaining = Counter()
-    operation = {'memo': {}, 'remaining': remaining, 'single_root': single_root}
+    pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='account-evidence-stat')
+    operation = {'memo': {}, 'remaining': remaining, 'single_root': single_root, 'pool': pool}
     token = _progress_accounts.set(operation)
     try:
         yield
     finally:
         operation['memo'].clear()
         operation['remaining'].clear()
+        pool.shutdown(wait=True)
         _progress_accounts.reset(token)
 
 

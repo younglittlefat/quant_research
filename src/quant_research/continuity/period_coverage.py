@@ -475,7 +475,7 @@ def _period_flow_sum(series, dates):
     return total
 
 
-def analyze(tables, identity, plan):
+def analyze(tables, identity, plan, *, native_pnl=None):
     """Derive all periods from daily returns/flows without executing a new account."""
     d = tables['daily_equity'].copy()
     d['trade_date'] = _trade_dates(d)
@@ -496,8 +496,9 @@ def analyze(tables, identity, plan):
         frame = account_pnl(tables, identity['initial_cash']); frame['trade_date'] = _trade_dates(frame)
         pnl = frame.pivot_table(index='trade_date',columns='ts_code',values='pnl_contribution_cny',aggfunc='sum').reindex(dates).fillna(0.)
     elif {'daily_account','positions','fills','corporate_actions','execution_contract'} <= set(tables):
-        from .account_summary import trend_attribute
-        _, pnl = trend_attribute(tables); pnl.index = pd.to_datetime(pnl.index)
+        from .account_summary import trend_pnl
+        pnl = trend_pnl(tables) if native_pnl is None else native_pnl.copy(deep=False)
+        pnl.index = pd.to_datetime(pnl.index)
     elif {'holdings','trade_ledger'} <= set(tables) and 'nav' in d:
         holdings=tables['holdings'].copy(); orders=tables['trade_ledger'].copy()
         codes=sorted(set(holdings.ts_code)|set(orders.ts_code))

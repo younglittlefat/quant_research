@@ -7,7 +7,7 @@ inspired by long-horizon trend research, not a market timing signal or gate.
 import numpy as np
 import pandas as pd
 
-from quant_research.continuity.account_summary import trend_attribute
+from quant_research.continuity.account_summary import trend_pnl
 
 
 REGIMES = ('up', 'down', 'mixed', 'unknown')
@@ -235,7 +235,7 @@ def summarize(tables, regimes, *, symbols=None):
     book = tables['daily_account']
     if book.empty or tables['execution_contract'].empty:
         return unavailable('native account calendar or execution contract empty')
-    _, wide = trend_attribute(tables)
+    wide = trend_pnl(tables)
     initial = float(tables['execution_contract'].iloc[0].initial_cash)
     if not np.isfinite(initial) or initial <= 0:
         return unavailable('native initial cash invalid')

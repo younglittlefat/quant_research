@@ -94,13 +94,26 @@ def momentum_scores(data: Mapping[str, pd.DataFrame], day: str, weights: Mapping
         if len(selected) >= min(periods):
             score = 0.0
             valid = 0
+            close = selected["close"]
+            prices = close.to_numpy()
+            log_changes = None
+            if prices.dtype == np.float64 and min(periods) > 0:
+                recent_prices = prices[-max(periods):]
+                if np.isfinite(recent_prices).all() and (recent_prices > 0).all():
+                    # The first return in each historical tail was dropped.
+                    # All the other adjacent returns are shared across tails.
+                    log_changes = np.log(recent_prices[1:] / recent_prices[:-1])
             for period, weight in zip(periods, factors):
                 if len(selected) < period + 1:
                     continue
-                close = selected["close"]
                 period_return = close.iloc[-1] / close.iloc[-(period + 1)] - 1.0
-                recent = close.tail(period)
-                log_returns = np.log(recent / recent.shift(1)).dropna()
+                if log_changes is None:
+                    recent = close.tail(period)
+                    log_returns = np.log(recent / recent.shift(1)).dropna()
+                else:
+                    if period < 3:
+                        continue
+                    log_returns = pd.Series(log_changes[-(period - 1):], copy=False)
                 if len(log_returns) < 2:
                     continue
                 vol = log_returns.std() * np.sqrt(252)
@@ -125,7 +138,13 @@ def cluster_assignments(data: Mapping[str, pd.DataFrame], *, window: int = 60,
     for symbol, frame in data.items():
         if frame.empty or "close" not in frame:
             continue
-        series = frame.tail(window + 1)["close"].pct_change(fill_method=None).dropna()
+        close = frame.tail(window + 1)["close"]
+        prices = close.to_numpy()
+        if prices.dtype == np.float64 and len(prices) > 1 and np.isfinite(prices).all() and (prices > 0).all():
+            # Preserve each symbol's own dates before the outer alignment below.
+            series = pd.Series(prices[1:] / prices[:-1] - 1., index=close.index[1:])
+        else:
+            series = close.pct_change(fill_method=None).dropna()
         if len(series) >= window * 0.5:
             returns[symbol] = series
     if not returns:
