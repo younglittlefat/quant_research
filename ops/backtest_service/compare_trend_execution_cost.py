@@ -155,7 +155,9 @@ def compare_historical(before, after):
         restored_code = current.pop('trend_signal_code_refs')
         require(all(name in restored_code and restored_code[name]['sha256'] == ref['sha256']
                     for name, ref in original_code.items()), 'trend_cost_original_signal_code_differs')
-        current.pop('trend_original_engine_ref')
+        engine = current.pop('trend_original_engine_ref')
+        previous_engine = previous.pop('trend_original_engine_ref', engine)
+        require(previous_engine['sha256'] == engine['sha256'], 'trend_cost_original_engine_differs')
         audits = {new_files[ref['path']] for account in new['accounts'] for ref in account['evidence']
                   if Path(ref['path']).name.startswith('verification-')}
         require(len(audits) == len({account['computation_id'] for account in new['accounts']})
@@ -163,6 +165,7 @@ def compare_historical(before, after):
                 'trend_cost_controlled_engine_baseline_not_exact')
     if native:
         current.pop('live_cost_catalog_ref', None)
+        previous.pop('live_cost_catalog_ref', None)
     require(old['audit_version'] == 'historical_exact_native_v1'
             and new['audit_version'] == version
             and all(new_execution[key] == value for key, value in anchors.items())

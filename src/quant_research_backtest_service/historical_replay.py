@@ -305,6 +305,10 @@ class _Accounts:
             folder, manifest = _read_original_manifest(self.source_root, original, self.workspace)
             manifest, recovery = original_audit_view(self.execution, name, original, manifest)
             return folder, manifest, recovery
+        if self.plan['lane'] == 'financial_sector_tactical_allocation' and original['identity']['engine'] == 'PeriodFSTA':
+            folder, manifest = _read_original_manifest(self.source_root, original, self.workspace)
+            checks = _checked_account_audit(self.plan['lane'], original['audit'], manifest['audit'], manifest['audit'], name)
+            return folder, manifest, {'original_recovery_views': checks} if checks else {}
         folder, manifest = _manifest(self.source_root, original, self.workspace)
         return folder, manifest, {}
 

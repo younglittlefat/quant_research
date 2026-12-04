@@ -30,7 +30,8 @@ def paired_cash_books(old, new):
                 and second['audit_version'] == 'historical_fire_live_daily_cost_v1'
                 and all(new_plan['execution'][key] == value for key, value in baseline_fields.items())
                 and {key: value for key, value in new_plan['execution'].items() if key not in extra_fields}
-                == {key: value for key, value in old_plan['execution'].items() if key != 'verified_reuse'}
+                == {key: value for key, value in old_plan['execution'].items()
+                    if key not in ('verified_reuse', 'live_cost_catalog_ref')}
                 and a['cohorts'] == b['cohorts'] and a['comparisons'] == b['original_comparisons'],
                 'fire_cost_historical_baseline_differs')
         cohort = next(iter(b['cohorts'].values()))

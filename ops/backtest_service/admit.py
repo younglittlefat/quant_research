@@ -397,6 +397,13 @@ def main():
     same_cost.add_argument("--prior-release", required=True, type=Path)
     same_cost.add_argument("--prior-run", required=True)
     same_cost.add_argument("--trial-id", required=True)
+    original_cost = subs.add_parser('historical-original-cost', help='Generate the first signed exact baseline of an approved historical plan')
+    original_cost.add_argument('--prior-release', type=Path, required=True)
+    original_cost.add_argument('--prior-trial', required=True)
+    original_cost.add_argument('--definition-sha256', required=True)
+    original_cost.add_argument('--trial-id', required=True)
+    original_cost.add_argument('--central-inventory', type=Path, required=True)
+    original_cost.add_argument('--central-inventory-sha256', required=True)
     for label in ("t43", "trend58"):
         trend = subs.add_parser(label + "-reconstruction",
                                 help=f"Bind the original eight {label.upper()} comparisons to fresh Base scans")
@@ -460,7 +467,38 @@ def main():
         return admission_helper("archive_approved_bytes")(store, raw)
 
     results = []
-    if args.action in ("fire-cash-start-cost", "fire-reserve-cost", "trend-historical-cost", "historical-same-cost"):
+    if args.action == 'historical-original-cost':
+        from quant_research_backtest_service.historical_replay import LEGACY_SCHEMA, SCHEMA
+
+        previous = args.prior_release.resolve(strict=True)
+        old_settings = parse_json((previous / 'installation.json').read_bytes())
+        if (settings['environment'] != 'engineering' or old_settings['environment'] != 'engineering'
+                or previous.parent != root.parent or args.prior_trial == args.trial_id
+                or not token(args.trial_id) or file_hash(args.central_inventory) != args.central_inventory_sha256):
+            raise ValueError('Historical baseline request leaves the frozen engineering scope')
+        plan = PlanRegistry([], plan_dir=previous / 'plans').get(args.prior_trial, args.definition_sha256, 'research')
+        execution = dict(plan['execution'])
+        if (plan['runner'] != 'historical' or plan['build_sha256'] != old_settings['build_sha256']
+                or execution['schema'] not in (SCHEMA, LEGACY_SCHEMA)):
+            raise ValueError('A previously approved original-contract historical plan is required')
+        inventory = parse_json(args.central_inventory.read_bytes())
+        matches = [row for task in inventory['tasks'] if task['task_id'] == plan['task_id']
+                   and task['lane'] == plan['lane'] and task['state'] == 'completed'
+                   for row in task['registered_results'] if row['comparison_id'] == args.prior_trial]
+        if len(matches) != 1 or not any(ref['result_ref']
+                and ref['result_ref']['sha256'] == execution['result_ref']['sha256']
+                for ref in matches[0]['public_references']):
+            raise ValueError('The original result is not the frozen current central delivery')
+        execution.pop('verified_reuse', None)
+        if plan['lane'] == 'trend_following':
+            _restore_controlled_trend_code(execution)
+        if ('trend_original_engine_ref' in execution or 'archive_catalog_ref' not in execution
+                or _missing_historical_contract_refs(execution)):
+            execution['live_cost_catalog_ref'] = _historical_cost_catalog(execution, store, archive_bytes)
+        identifier = {**{key: plan[key] for key in ('task_id', 'lane', 'definition_sha256')},
+                      'trial_id': args.trial_id, 'plan_revision': canonical_hash(execution)}
+        results.append(register(identifier, execution, plan['accounts'], 'historical'))
+    elif args.action in ("fire-cash-start-cost", "fire-reserve-cost", "trend-historical-cost", "historical-same-cost"):
         from quant_research_backtest_service.historical_fire53 import FIRE_LIVE_DAILY_COST, SCHEMA as FIRE53_SCHEMA
         from quant_research_backtest_service.historical_fire_reserve import FRESH_SCHEMA
         from quant_research_backtest_service.historical_replay import LEGACY_SCHEMA, SCHEMA

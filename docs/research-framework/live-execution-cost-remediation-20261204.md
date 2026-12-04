@@ -53,7 +53,7 @@ T43 与 TREND58 的旧服务采用各自原始开盘合同，复测固定相同�
 
 趋势第 63–85 轮的 184 个作业已全部准入并下发，由独立队列中的一个 worker 顺序执行。重跑库存 SHA 为 `431619cf7a4ce4e62401583006747d806e26999301b81351c5acd3d433aeaa87`。第 63 轮八个周期、432 个新逻辑账户已完成完整前后对账并写入原报告。批量接回每格重验两组签名、原始输入、账表、固定形成和配对指标。每轮八格都核齐后再向研究报告写入全周期表。 [冻结趋势清单](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-20261204/trend-signed-r63-r85-inventory.json>)
 
-固定取第 63–73 轮共 88 个已对账周期，普通情景有 440 组候选配对。439 组净收益下降，1 组空仓持平，7 组由正转负。累计净收益变化的中位数为 −0.64 个百分点，最大回撤深度增加的中位数为 0.11 个百分点。同批 55 个连续候选前后都保有相对各轮真实 Base 的累计收益和回撤两项优势，实盘点名仍需按适用合同另行核对。同一 Base 及对照在同一计划内共享，跨轮重复角色不计为新增候选。 [验签接回日志](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-20261204/collector-20261204/scheduled-launcher.stdout.log>)
+第 63–85 轮 184 个作业均已验签、前后对账并回填 23 份研究报告。119 个候选的 952 个普通周期配对中，942 个净收益下降，10 个持平，30 个由正转负。累计净收益变化的中位数为 −1.12 个百分点，最大回撤深度变化的中位数为 +0.18 个百分点。汇总 SHA256 为 `16ce3b6d563718c2cc9d9dd51fbfdd19dd0f589659d07fc7c8880bed53310cf8`。 [签名配对汇总](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-20261204/trend-verified-summary.json>) · [23 轮逐策略报告](../../reports/live-execution-cost-20261204/README.md#研究报告)
 
 第 75 和 76 轮的真实 Base 在新成本下累计净收益都从 +0.32% 转为 −13.02%，最大回撤从 21.79% 加深至 24.21%。TS75-01 因基准回撤加深取得两项相对优势，自身回撤也从 22.40% 加深至 22.88%。TS76-03 在两个版本都空仓，因真实 Base 转为亏损而通过这两项数值比较。策略采用时应结合其自身持仓与成交。 [第 75 轮](../../reports/research-28e6867cab3943bd90f7933b24915169/README.md#连续账户相对真实基准的变化) · [第 76 轮](../../reports/research-e8666d4a3fc3407a8e80bb2b1b007c5e/README.md#连续账户相对真实基准的变化)
 
@@ -99,6 +99,10 @@ A 股股息中央当前 119 条完成引用来自一份首轮交付及 25 个搜
 趋势第 63–85 轮、中央采用的 63 个趋势历史格、首次 FIRE、100 个 FIRE 已签历史作业各沿冻结清单接回。AER、FSTA 和 EMN 的 84 个已签历史格均已按原成本提交复跑，修订构建为 `954d1817489a0735651936f1eb106c30f1645436f55f960bb9406d2cd5ffcae2`。成功的旧、新回执配对后写入研究报告。 [84 格冻结清单](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/same-cost-historical-inventory.json>)
 
 当前库中仍有尚未完成资金和来源比对的较早趋势、FIRE、AER、FSTA、EMN 以及 A 股股息报告。FSTA 部分旧复权份额合同的真实整股成交来源仍缺，EMN 的多头与对冲成本需要各自的费率和可执行报价，A 股股息需要按股票与 ETF 产品确认费率适用范围。分钟行情的缺口继续约束盘中成交模型。
+
+旧 `census-10` 的已批准计划与中央当前引用重新交叉后，有 397 个已完成任务的历史计划具备逐一相同的原 `result_ref` SHA，尚缺针对当前版本使用的完整签名底账。分布为 AER 40、FIRE 56、FSTA 254、趋势 47。FIRE 的 56 个计划还需冻结原账只读目录，FSTA 有 156 格原结果已离开原路径。计划通过首格独立重放和对账后才用于批量签发。对照中另有退役记录保留历史证据，只有当前采用的引用进入当前重算。 [中央当前交付库存](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-20261204/central-current-delivery-inventory.json>)
+
+小额调仓仍采用 500 元。以匹配样本的成交金额中位数计算，5 元最低佣金约 59.2 bps，高于趋势普通成交价代理的 25 bps。门槛试跑显示，少付佣金可能同时改变持仓路径和净收益，应按策略和账户规模验证后再调整。后续按委托号补齐目标金额、下单时点、到达买卖一、成交拆分、扣款和券商费率生效日，可分别验证执行时差、点差、佣金和其他费用。 [门槛试跑](../../reports/research-cdab46635a09472aa03db9f6cd0ec2ef/README.md#交易额门槛复测)
 
 ## 已留存的工程安装
 
