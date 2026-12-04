@@ -19,7 +19,7 @@ from quant_research.adapters.storage import file_hash, read_json, write_json
 from quant_research.continuity.provider_binding import reference
 from quant_research.core.experiment import canonical_hash
 from quant_research_backtest_service.protocol import plan_filename
-from quant_research_backtest_service.trend_round import COHORTS, suite_roles
+from quant_research_backtest_service.trend_round import COHORTS, LIVE_DAILY_COST, execution_identity_fields, suite_roles
 
 
 WORKSPACE = Path(__file__).resolve().parents[2]
@@ -49,6 +49,27 @@ def _reference_runs(path):
             isinstance(run, str) and run for run in runs.values()):
         raise ValueError('Reference runs must map all eight cohorts to run IDs')
     return runs
+
+
+def _suite_cost_policy(release, prefix, digest, requested, reference_runs):
+    frozen = set()
+    for cohort in COHORT_ORDER:
+        trial = prefix + '-' + cohort.replace('_', '-')
+        path = release / 'plans' / plan_filename(trial, digest)
+        if path.is_file():
+            execution = read_json(path)['execution']
+            frozen.add(bool(execution_identity_fields(execution, 'normal')))
+    if len(frozen) > 1:
+        raise ValueError('The already frozen cohort plans use different execution costs')
+    if frozen:
+        use_live, = frozen
+        if requested is not None and requested != use_live:
+            raise ValueError('A different cost policy requires a new suite trial prefix')
+    else:
+        use_live = not reference_runs if requested is None else requested
+    if use_live and reference_runs:
+        raise ValueError('The live daily cost suite requires funded accounts at the new cost')
+    return use_live
 
 
 def _install(release, previous):
@@ -149,7 +170,11 @@ def main(argv=None):
     parser.add_argument('--prior-transport', type=Path)
     parser.add_argument('--reference-release', type=Path)
     parser.add_argument('--reference-runs', type=Path)
-    parser.add_argument('--live-daily-cost', action='store_true', help='Use the validated 25/50 bps daily proxy')
+    costs = parser.add_mutually_exclusive_group()
+    costs.add_argument('--live-daily-cost', dest='live_daily_cost', action='store_true', default=None,
+                       help='Use the validated 25/50 bps daily proxy')
+    costs.add_argument('--legacy-daily-cost', dest='live_daily_cost', action='store_false',
+                       help='Use the original fee and slippage contract')
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args(argv)
     if not re.fullmatch(r'research-[0-9a-f]{32}', args.task_id):
@@ -158,8 +183,6 @@ def main(argv=None):
         parser.error('Invalid trial prefix')
     if bool(args.reference_release) != bool(args.reference_runs):
         parser.error('Reference release and eight reference runs must be supplied together')
-    if args.live_daily_cost and args.reference_runs:
-        parser.error('The live daily cost suite requires funded accounts at the new cost')
     round_dir = args.round_dir.resolve(strict=True)
     previous_release = args.prior_release.resolve(strict=True)
     release = args.release.resolve()
@@ -174,6 +197,8 @@ def main(argv=None):
     suite_roles(definition, definition['candidate_id'])
     prior = read_json(args.prior_transport) if args.prior_transport else None
     runs = _reference_runs(args.reference_runs)
+    digest, runtime_digest = file_hash(definition_path), file_hash(runtime)
+    use_live_cost = _suite_cost_policy(release, args.trial_prefix, digest, args.live_daily_cost, runs)
     if prior is not None:
         old_settings = read_json(previous_release / 'installation.json')
         if (prior['schema'] != 'signed_service_batch_v1' or
@@ -183,6 +208,7 @@ def main(argv=None):
     if not args.apply:
         print(json.dumps({'task_id': args.task_id, 'candidate': definition['candidate_id'],
                           'cohorts': COHORT_ORDER, 'release': str(release),
+                          'cost_policy': LIVE_DAILY_COST if use_live_cost else None,
                           'stage': 'ready_to_admit'}))
         return 0
     from quant_research.continuity.central_ledger import MySQLResearchLedger
@@ -194,7 +220,6 @@ def main(argv=None):
     if (provider['config']['definition_ref']['sha256'] != file_hash(definition_path) or
             provider['config']['runtime_ref']['sha256'] != file_hash(runtime)):
         raise ValueError('Frozen Base provider points to another runtime or definition')
-    digest, runtime_digest = file_hash(definition_path), file_hash(runtime)
     ledger = MySQLResearchLedger('trend_following', workspace=WORKSPACE)
     _archive(ledger, [*provider_sources, round_dir / 'provider.json',
                       round_dir / 'release-path.json'])
@@ -208,7 +233,7 @@ def main(argv=None):
                    '--cohort', cohort, '--trial-id', trial]
         if runs:
             command += ['--reference-run', runs[cohort], '--reference-release', args.reference_release]
-        if args.live_daily_cost:
+        if use_live_cost:
             command.append('--live-daily-cost')
         _run(command, release)
         plan_path = release / 'plans' / plan_filename(trial, digest)
