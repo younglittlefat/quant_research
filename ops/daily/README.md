@@ -94,6 +94,8 @@ Get-ScheduledTask -TaskPath '\' -TaskName 'QuantResearch-Daily-*' |
 
 2026-12-04，用户确认券商入金 191,000 元，并从已下线的趋势账划转 9,000 元给 FIRE。券商可用金额从 103,448.30 元增至 294,448.30 元。入账后 FIRE 累计投入 250,000 元，交易前现金 223,158.27 元、总值 250,893.87 元。趋势账剩余 549.20 元。原有的 38.82 元账户现金差额未分摊。MySQL 两本账和券商持仓同步已核对。入账预案和对账回执在执行引擎 `results/evidence/ths_trader/capital_flows/fire_20261204`。
 
+12 月 4 日的首轮交易因券商窗口失焦被预检拦截。恢复窗口后，FIRE 新增的 `511260.SH` 目标暴露了旧分红用最新信号标的匹配的问题。账本依据场内权益登记日和券商份额、金额核验归属，识别券商提前一天入账的场内红利，并纠正 9 月事件的场外登记日。6 月 29 日的 380.58 元和 9 月 22 日的 382.41 元仍归持有 300 份的 Top1。七本账的持仓和现金逐本重算一致。证据见本次增资目录的 `dividend_recovery_verified.json`。[6 月基金公告](https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-06-22/511260_20260622_BWI3.pdf) · [9 月基金公告](https://money.finance.sina.com.cn/fund/go.php/vAkFundInfo_JJGKXX/q/5553065.phtml)
+
 交易恢复版本需要同时部署 backtesting 执行器和本目录脚本，再重新登记任务并重启后端，使计划任务与后端使用同一个 Windows 同花顺互斥锁。先核对现有执行进程和券商当日委托、成交，保留旧故障回执。计划任务给交易子进程 12 分钟，超时前的 Python 调用栈写入本次 stderr。无窗口启动器管理这次执行的进程树。
 
 交易启动日志按北京时间归档到引擎的 `results/evidence/ths_trader/auto_trade_workers/launcher`，同目录的每次执行子目录有独立 stdout 和 stderr。业务回执、逐阶段事件和截图在 `results/evidence/ths_trader/auto_trade`。交易证据保留当天及此前 14 个自然日，截图为质量 95 的 JPEG。旧版累计启动日志仍在原路径，生产迁移时单独核对其近 15 天内容。
