@@ -1,6 +1,6 @@
 # T43 与 TREND58 的历史执行成本复测
 
-已验签并核对 13 / 16 格。实盘成本仅改变原开盘价上的不利方向偏差，普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。全部角色及压力和延迟数据可从签名对账读回。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+已验签并核对 14 / 16 格。实盘成本仅改变原开盘价上的不利方向偏差，普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。全部角色及压力和延迟数据可从签名对账读回。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 佣金 原 → 新（元） | 滑点 原 → 新（元） | 对账 |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
@@ -15,5 +15,6 @@
 | TREND58-VOLUME-MAGNITUDE | cash_start_2021 | +4.3755% → +3.6342% | 4.6198% → 4.7630% | 275.55 → 270.51 | 177.09 → 880.58 | [402f7e1a1456](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-history-20261204/LC-TREND58-VOLUME-MAGNITUDE-cash-start-2021.json>) |
 | TREND58-VOLUME-MAGNITUDE | cash_start_2022 | +0.8333% → +0.4030% | 7.2792% → 7.4846% | 235.57 → 235.59 | 113.04 → 564.67 | [84f6dbf7f002](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-history-20261204/LC-TREND58-VOLUME-MAGNITUDE-cash-start-2022.json>) |
 | TREND58-VOLUME-MAGNITUDE | cash_start_2023 | +4.6265% → +3.8776% | 3.4035% → 3.5848% | 326.44 → 326.39 | 185.43 → 924.31 | [f4d8d9800688](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-history-20261204/LC-TREND58-VOLUME-MAGNITUDE-cash-start-2023.json>) |
+| TREND58-VOLUME-MAGNITUDE | cash_start_2024 | +4.7364% → +4.2100% | 6.9343% → 7.1137% | 297.40 → 292.43 | 156.10 → 776.21 | [e6b23514474f](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-history-20261204/LC-TREND58-VOLUME-MAGNITUDE-cash-start-2024.json>) |
 | TREND58-VOLUME-MAGNITUDE | cash_start_2025 | +6.9792% → +6.3303% | 5.2236% → 5.2317% | 325.00 → 325.00 | 155.00 → 773.53 | [445978f5a2e2](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-history-20261204/LC-TREND58-VOLUME-MAGNITUDE-cash-start-2025.json>) |
 | TREND58-VOLUME-MAGNITUDE | cash_start_2026 | +4.5830% → +4.1878% | 2.9371% → 2.9394% | 220.00 → 220.00 | 98.79 → 493.97 | [74378149e612](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-history-20261204/LC-TREND58-VOLUME-MAGNITUDE-cash-start-2026.json>) |
