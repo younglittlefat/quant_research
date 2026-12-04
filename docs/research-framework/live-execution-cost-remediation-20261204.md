@@ -91,3 +91,17 @@ AER232-04、AER235-02-R2 保留 2/17 bps 单边日线代理及原佣金。从已
 ## 排队结果与剩余范围
 
 趋势第 63–85 轮、T43 与 TREND58 的历史格、首次 FIRE、中央签名接替的 100 个 FIRE 历史作业各沿冻结清单接回。成功的旧、新回执配对后才回填研究报告。修订安装先恢复首次失败中原因已定位的格。AER 完成已登记的代表复跑，其余 AER、其他早期趋势、FIRE 未签接替的旧结果、FSTA、EMN 和 A 股股息尚未形成全量可比结果。FSTA 旧复权份额合同的真实整股成交来源仍缺，EMN 的多头与对冲成本需要各自的费率和可执行报价，A 股股息需要按股票与 ETF 产品确认各自费率。分钟行情的缺口继续约束盘中成交模型。
+
+## 已留存的工程安装
+
+下列包已归档并核对 SHA256。签名回执、正式账表和各安装的失败日志沿其工程目录保留。
+
+| 范围 | 归档 SHA256 | 安装源码与计划 |
+| --- | --- | --- |
+| 趋势第 63–85 轮 | `414e8165d6f29177c542e754cac24a2a5fa22656de2a1c5060509525baed2211` | [184 格](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-20261204/signed-trend-release-184-plans.zip>) |
+| T43 与 TREND58 历史账户 | `77916227b942685e1526e96e9edf0250692d7e0e435993895462771d12f2a6df` | [16 格](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-trend-history-20261204/signed-historical-trend-release-16-plans.zip>) |
+| 原生历史趋势账户 | `88f3107cef571ce0c3cd67dbdacf29b39986dd8178f3b2059d2f0b2db6fdac07` | [47 格](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/signed-trend-native-release-47-plans.zip>) |
+| FIRE 首次现金起账 | `11fecad968a83094a87d64208eece048e127a63de6b7c149fde72a44c6643380` | [71 格](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/signed-fire-release-71-plans.zip>) |
+| FIRE 历史首轮 | `a33c01f4c6be0b78ed8280a3e0359c9e865a790a78f4d910a0e737946153c4bb` | [100 格](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/signed-fire-history-release-100-plans.zip>) |
+| FIRE 历史恢复 | `41c5d9a8890bccc51caf247b43280d6de8c86b49e38740b19523f327adf56b5b` | [31 格](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/signed-fire-recovery-release-31-plans.zip>) |
+| 交易额门槛 | `46c4e583521f3aecfa94b694417b0a5dc8bd685ce756d4321736431db09f5620` | [两格](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-20261204/order-floor/signed-order-floor-release.zip>) |
