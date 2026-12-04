@@ -1,6 +1,6 @@
 # AER、FSTA 与 EMN 的原成本复跑
 
-在 `engineering` 已完成 61 / 84 个原合同作业的验签与账表对账。各案例使用原市场、原时间、原费率与账户规则重新计算。表中是候选普通情景，费用和资金轨迹均通过旧新账比对。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+在 `engineering` 已完成 62 / 84 个原合同作业的验签与账表对账。各案例使用原市场、原时间、原费率与账户规则重新计算。表中是候选普通情景，费用和资金轨迹均通过旧新账比对。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 原、新共同净收益 | 原、新共同最大回撤 | 新运行与签名产物 |
 | --- | --- | ---: | ---: | --- |
@@ -49,6 +49,7 @@
 | FSTA02-01 | cash_start_2024 | +26.9304% | 18.8212% | [`f5260da887554bd98ffe9c2906205c51`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA02-01-cash-start-2024.json>) · `a64a2e6f6446` |
 | FSTA02-01 | cash_start_2025 | +13.4800% | 13.0616% | [`c7e36229652f48bfbe7b8ed049168163`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA02-01-cash-start-2025.json>) · `c7e2311b769b` |
 | FSTA02-01 | cash_start_2026 | -15.6508% | 20.1392% | [`5e0039461f8d483b8a532e03262999f2`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA02-01-cash-start-2026.json>) · `eb555c860f41` |
+| FSTA08-04 | continuous | +4.4200% | 46.1348% | [`365cb2b62e97494e935caa5347e9e1da`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA08-04-continuous.json>) · `f621ed48c847` |
 | FSTA08-04 | cash_start_2020 | +23.4940% | 20.0322% | [`ada565bb2349411db75ba753551d6f8f`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA08-04-cash-start-2020.json>) · `59c3deabf16e` |
 | FSTA08-04 | cash_start_2021 | +3.3555% | 10.6813% | [`f511d9f81e7a44d89bc27cbea65dbc89`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA08-04-cash-start-2021.json>) · `e5a53f3bf6f2` |
 | FSTA08-04 | cash_start_2023 | -4.4923% | 18.3529% | [`d0c4a0ba2a354aeab4831560e0439303`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-FSTA08-04-cash-start-2023.json>) · `19c1749772b3` |
