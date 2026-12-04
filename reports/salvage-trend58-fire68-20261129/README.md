@@ -2,6 +2,23 @@
 
 本次按顺序复原 TREND58-VOLUME-MAGNITUDE 和 FIRE68-04。每项都从 2020 年第一个交易日覆盖至 2026-09-30。七个独立年度分别空仓起步，另有一个连续账户跨年持仓。两项研究都使用已经看过的历史区间。
 
+<!-- fire-historical-live-cost-comparison -->
+## 历史账户执行成本复测
+
+已验签并完成前后对账 8 / 8 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+
+| 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 显性费用 原 → 新（元） | 新滑点（元） | 已付提款 原 → 新（元） | 对账 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| FIRE68-04 | cash_start_2026 | +1.8621% → +1.7217% | 10.3161% → 10.3540% | 2722.19 → 2739.24 | 1189.36 | 30000.00 → 30000.00 | [38c705c69c25](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE68-04-cash-start-2026.json>) |
+| FIRE68-04 | cash_start_2024 | +13.6977% → +13.5167% | 8.2576% → 8.2868% | 3282.57 → 3279.24 | 1401.21 | 40000.00 → 40000.00 | [f613d8b894ec](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE68-04-cash-start-2024.json>) |
+| FIRE68-04 | continuous | +65.2302% → +64.4202% | 24.7351% → 24.8372% | 25701.43 → 25642.17 | 9450.98 | 286109.71 → 286109.71 | [0e2f22db65e1](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE68-04-continuous.json>) |
+| FIRE68-04 | cash_start_2025 | +21.9894% → +21.9103% | 6.8069% → 6.8102% | 3145.18 → 3142.51 | 1342.49 | 40000.00 → 40000.00 | [8db99f1cdfee](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE68-04-cash-start-2025.json>) |
+| FIRE68-04 | cash_start_2021 | +17.9029% → +17.7269% | 6.8698% → 6.9417% | 4169.55 → 4164.87 | 1536.46 | 40000.00 → 40000.00 | [e3e0733373d2](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE68-04-cash-start-2021.json>) |
+| FIRE68-04 | cash_start_2022 | -9.0170% → -9.1885% | 15.1839% → 15.2249% | 4194.67 → 4211.24 | 1569.69 | 40000.00 → 40000.00 | [c9b347169178](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE68-04-cash-start-2022.json>) |
+| FIRE68-04 | cash_start_2023 | -3.6473% → -3.7896% | 9.9261% → 9.9926% | 2690.03 → 2688.42 | 1123.31 | 40000.00 → 40000.00 | [07c77578fd89](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE68-04-cash-start-2023.json>) |
+| FIRE68-04 | cash_start_2020 | -5.8770% → -6.0255% | 19.3455% → 19.4396% | 4275.50 → 4266.42 | 1588.91 | 40000.00 → 40000.00 | [e4ded939ac0a](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE68-04-cash-start-2020.json>) |
+<!-- /fire-historical-live-cost-comparison -->
+
 ## 两项策略各在检验什么
 
 **TREND58** 检验放量时的价格变化是否比普通价格变化更有预测力。每格本金 10 万元，保留原信号、反向信号、不加权趋势、父规则及真实部署基准。每个角色分别按正常、加倍成本、延迟执行三种情景起账。原版开盘判断会读取当日完整高低价及成交量。另建的修订版只使用冻结的开盘观察、已知停牌和方向价格带，并按每本账当时的持仓和现金生成订单。开盘首笔的可得时点及排队成交量仍有不确定性。
