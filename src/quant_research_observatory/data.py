@@ -25,6 +25,7 @@ LANE_NAMES = {
     'bank_fire_cashflow': 'FIRE 现金流',
     'equity_market_neutral': '股票市场中性',
     'financial_sector_tactical_allocation': '金融板块战术配置',
+    'a_share_dividend_income': 'A 股现金分红',
 }
 METRIC_NAMES = {'annual_return': 'annual_return', 'annual_volatility': 'annual_volatility',
                 'max_drawdown': 'max_drawdown', 'sharpe': 'sharpe', 'total_return': 'total_return', 'sessions': 'sessions'}

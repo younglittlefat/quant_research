@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 import pandas as pd
 import pytest
 
+from quant_research.lanes.adapters import REGISTRY
 from quant_research_observatory.app import DashboardService, create_app, normalized_nav
 from quant_research_observatory.benchmarks import BenchmarkStore
 
@@ -25,7 +26,7 @@ def test_initial_unknown_not_fabricated_and_read_only_routes():
     with TestClient(create_app(svc, start=False)) as client:
         body = client.get('/api/overview').json()
         assert body['stats'] == {} and body['generated_at'] is None
-        assert len(body['lanes']) == 5
+        assert {lane['id'] for lane in body['lanes']} == set(REGISTRY)
         assert all(not lane['stats'] for lane in body['lanes'])
         assert client.get('/api/lanes/trend_following').status_code == 503
         assert client.post('/api/refresh', headers={'Origin': 'https://external.invalid'}).status_code == 403
@@ -34,6 +35,19 @@ def test_initial_unknown_not_fabricated_and_read_only_routes():
         assert client.get('/static/../../pyproject.toml').status_code == 404
         assert client.get('/').status_code == 200
         assert client.post('/api/trade').status_code == 404
+
+
+def test_registered_dividend_lane_is_available_in_a_loaded_snapshot():
+    from test_observatory_data import fixture_index
+
+    svc = service()
+    svc._snapshot = {**fixture_index(), 'source_revision': 'one', 'generated_at': 'today', 'source': {}}
+    with TestClient(create_app(svc, start=False)) as client:
+        overview = client.get('/api/overview').json()
+        assert {lane['id'] for lane in overview['lanes']} == set(REGISTRY)
+        response = client.get('/api/lanes/a_share_dividend_income')
+        assert response.status_code == 200
+        assert response.json()['strategies'] == []
 
 
 def test_refresh_error_retains_last_success_and_does_not_leak_exception():

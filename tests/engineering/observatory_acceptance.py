@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from quant_research.core.evaluation import metrics
+from quant_research.lanes.adapters import REGISTRY
 
 
 def main():
@@ -27,7 +28,7 @@ def main():
         return value, time.perf_counter() - before
     overview, _ = get('/api/overview')
     assert not overview['refreshing'] and not overview['error']
-    assert len(overview['lanes']) == 5
+    assert {lane['id'] for lane in overview['lanes']} == set(REGISTRY)
     out = {'source_revision': overview['source_revision'], 'generated_at': overview['generated_at'],
            'stats': overview['stats'], 'lanes': [], 'metric_tolerance': 1e-10}
     latencies = []
@@ -36,6 +37,10 @@ def main():
         body, _ = get(route)
         assert len(body['strategies']) == lane['stats']['strategies']
         rows = [r for r in body['strategies'] if r['metrics']['annual_return'] is not None]
+        if not rows:
+            assert lane['stats']['continuous_count'] == 0, lane['id']
+            out['lanes'].append({'lane': lane['id'], 'status': 'no_completed_continuous_comparison'})
+            continue
         candidate = next((r for r in rows if r['excess_base'] is not None and r['excess_market'] is not None), rows[0])
         detail_route = '/api/strategies/' + lane['id'] + '/' + candidate['id']
         detail, cold = get(detail_route)
