@@ -20,7 +20,7 @@ from quant_research.core.experiment import canonical_hash
 SCHEMA = 'historical_campaign_replay_v1'
 LEGACY_SCHEMA = 'historical_legacy_campaign_replay_v1'
 LIVE_COST_EXECUTION_FIELDS = frozenset(('cost_policy', 'baseline_run_id', 'baseline_plan_sha256',
-                                       'baseline_artifact_sha256', 'live_cost_catalog_ref'))
+                                       'baseline_artifact_sha256', 'live_cost_catalog_ref', 'trend_original_engine_ref'))
 
 
 def _document(ref, workspace):
@@ -220,11 +220,12 @@ def _aer_account(provider, request, workspace, targets, details, *, historical_c
 
 
 class _Accounts:
-    def __init__(self, execution, output=None, *, original_tables=None):
+    def __init__(self, execution, output=None, *, original_tables=None, trend_original_engine_ref=None):
         self.execution = execution
         (self.workspace, self.plan, self.request, self.providers, self.accounts, self.gold,
          self.role_inputs, self.source_root, self.preparation_refs) = _load(execution)
         self.prepared = {}
+        self.trend_original_engine_ref = trend_original_engine_ref
         self.computation_file_sets = {}
         self.output = output
         self.original_frame = _frozen_frame if original_tables is None else original_tables.frame
@@ -243,6 +244,8 @@ class _Accounts:
         self.aer_packet = packet_roles and self.plan['lane'] == 'adaptive_etf_rotation' and self.engines == {'ActualDailyETF'}
         self.trend = None
         self.trend_packet = packet_roles and self.plan['lane'] == 'trend_following' and self.engines == {'SignalTrend'}
+        require(trend_original_engine_ref is None or self.trend_packet,
+                'the controlled historical engine witness requires a frozen trend signal packet')
         self.emn_source = None
         self.fsta_recovery = None
         if 'independent_signal_source_ref' in execution:
@@ -394,7 +397,8 @@ class _Accounts:
                         original_provider = self.providers['candidate']
                         packet = _document(original_provider['config']['packet_ref'], self.workspace)
                         self.trend = FrozenTrend(packet, original_provider, self.request, self.workspace,
-                                                 output=self.output, code_refs=self.execution.get('trend_signal_code_refs'))
+                                                 output=self.output, code_refs=self.execution.get('trend_signal_code_refs'),
+                                                 original_engine_ref=self.trend_original_engine_ref)
                     self.prepared[key] = self.trend.prepare(provider)
                 elif self.engines == {'SignalEMN'}:
                     from .historical_emn_packet import HistoricalEMNSource
@@ -544,7 +548,8 @@ def _replay_historical(execution, output, *, live_cost=None):
 
     start, cpu = perf_counter(), process_time()
     output = Path(output).resolve()
-    workload = _Accounts(_original_execution(execution, live_cost), output)
+    workload = _Accounts(_original_execution(execution, live_cost), output,
+                         trend_original_engine_ref=execution.get('trend_original_engine_ref'))
     require(not output.is_relative_to(workload.source_root) and not workload.source_root.is_relative_to(output),
             'historical attempt overlaps the original account root')
     if workload.formation_proof is not None:
@@ -600,7 +605,8 @@ def _verify_historical(execution, output, replay_receipt, *, live_cost=None):
     start, cpu = perf_counter(), process_time()
     output = Path(output)
     originals = OriginalTables()
-    workload = _Accounts(_original_execution(execution, live_cost), output, original_tables=originals)
+    workload = _Accounts(_original_execution(execution, live_cost), output, original_tables=originals,
+                         trend_original_engine_ref=execution.get('trend_original_engine_ref'))
     store = RunStore(output)
     refs = replay_receipt['accounts']
     require(replay_receipt['execution_sha256'] == canonical_hash(execution) and set(refs) == set(workload.gold),
@@ -611,7 +617,7 @@ def _verify_historical(execution, output, replay_receipt, *, live_cost=None):
         reference = refs[name]
         original_id, account_id = original['account_id'], reference['account_id']
         if original_id not in verified:
-            adapter, targets, _, kwargs, identity = workload.by_name(name)
+            adapter, targets, details, kwargs, identity = workload.by_name(name)
             options, identity = _priced_identity(workload, kwargs, identity, execution, live_cost)
             require(json_value(identity) == reference['identity'] and canonical_hash(identity) == account_id,
                     'historical readback does not match the replay code or inputs', role=name)
@@ -639,6 +645,14 @@ def _verify_historical(execution, output, replay_receipt, *, live_cost=None):
                 require(independent['status'] == 'passed' and independent == fresh_manifest['audit'],
                         'historical cost account independent audit differs', role=name)
                 table_checks, replay_only = {'exact_formation_tables': formed_tables}, {}
+                if workload.trend_original_engine_ref is not None:
+                    original_identity = original['identity']
+                    original_control, control_audit = adapter.replay(
+                        targets, details, **kwargs, account_id=original_id)
+                    require(control_audit['status'] == 'passed', 'historical trend original-cost control audit failed')
+                    table_checks['exact_original_cost_control'] = compare_account_tables(
+                        original_control, old, account_id=original_id, identity=original_identity,
+                        reference_id=original_id, reference_identity=original_identity)
             else:
                 comparison = compare_account_tables(fresh, old, account_id=account_id, identity=identity,
                                                     reference_id=original_id, reference_identity=original['identity'])
@@ -730,12 +744,12 @@ def verify_fire_cost(execution, output, replay_receipt):
 def replay_trend_cost(execution, output):
     from .historical_replay_catalog import historical_catalog_scope
 
-    with historical_catalog_scope(execution):
+    with historical_catalog_scope(_catalog_execution(execution)):
         return _replay_historical(execution, output, live_cost='trend')
 
 
 def verify_trend_cost(execution, output, replay_receipt):
     from .historical_replay_catalog import historical_catalog_scope
 
-    with historical_catalog_scope(execution):
+    with historical_catalog_scope(_catalog_execution(execution)):
         return _verify_historical(execution, output, replay_receipt, live_cost='trend')

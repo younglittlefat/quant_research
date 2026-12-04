@@ -7,6 +7,8 @@ import subprocess
 import sys
 from time import sleep
 
+from pymysql.err import OperationalError
+
 from quant_research.adapters.storage import file_hash, read_json
 from quant_research_backtest_service.jobs import ACTIVE, FAILED, MySQLJobs
 from quant_research_backtest_service.protocol import require
@@ -19,6 +21,17 @@ from .trend_execution_cost_batch import (
     HISTORY as TREND_HISTORY, NATIVE_HISTORY as TREND_NATIVE, archive_json, registered_archive, render_history, render_round,
     verified_comparison_digest,
 )
+
+
+def retry_database(action, *args, **kwargs):
+    for delay in (5, 15, 30, None):
+        try:
+            return action(*args, **kwargs)
+        except OperationalError as exc:
+            if delay is None or exc.args[0] not in (2003, 2006, 2013):
+                raise
+            print(f'{action.__name__} database connection error {exc.args[0]}, retry in {delay}s', flush=True)
+            sleep(delay)
 
 
 def configured(release, inventory, policy):
@@ -99,7 +112,7 @@ def main():
                 policy = SAME_COST
             else:
                 policy = 'trend_live_daily_20261204' if lane.startswith('trend') else 'fire_live_daily_20261204'
-            batches[lane] = configured(release, inventory, policy)
+            batches[lane] = retry_database(configured, release, inventory, policy)
     if not batches:
         parser.error('select at least one frozen queue')
     by_round = defaultdict(list)
@@ -112,40 +125,42 @@ def main():
         paths = []
         if 'trend' in batches:
             trend = batches['trend']
-            collect(trend, checked['trend'], family='trend_round', compare_result=compare)
+            retry_database(collect, trend, checked['trend'], family='trend_round', compare_result=compare)
             for number, group in sorted(by_round.items()):
                 if number not in rendered and all(checked['trend'].get(row['new_trial']) == 'verified' for row in group):
-                    paths.append(render_round(number, group, trend[2], trend[1]))
+                    paths.append(retry_database(render_round, number, group, trend[2], trend[1]))
                     rendered.add(number)
         for lane, family, baseline in (('trend_history', TREND_HISTORY, 't43_reconstruction'),
                                        ('trend_native', TREND_NATIVE, 'historical')):
             if lane in batches:
                 trend = batches[lane]
                 historical = checked[lane]
-                collect(trend, historical, family=family, baseline_family=baseline, compare_result=compare_historical)
-                paths.append(render_history(trend[3], historical, trend[2], trend[1], native=family == TREND_NATIVE))
+                retry_database(collect, trend, historical, family=family, baseline_family=baseline,
+                               compare_result=compare_historical)
+                paths.append(retry_database(render_history, trend[3], historical, trend[2], trend[1],
+                                            native=family == TREND_NATIVE))
         for lane, family in (('fire', FAMILY), ('fire53', FIRE53), ('fire_history', HISTORY), ('fire_recovery', HISTORY)):
             if lane not in batches:
                 continue
             fire = batches[lane]
             history = family == HISTORY
-            jobs = collect(fire, checked[lane], family=family, compare_result=paired_cash_books,
-                           baseline_family='historical' if history else None)
+            jobs = retry_database(collect, fire, checked[lane], family=family, compare_result=paired_cash_books,
+                                  baseline_family='historical' if history else None)
             count = sum(value == 'verified' for value in checked[lane].values())
             if count != fire_counts.get(lane):
                 if lane == 'fire_recovery':
-                    paths.append(render_fire(fire[3], jobs, fire[2], fire[1], historical=True,
+                    paths.append(retry_database(render_fire, fire[3], jobs, fire[2], fire[1], historical=True,
                         readme=Path('reports/live-execution-cost-20261204/fire-history-recoveries.md')))
                 elif history:
-                    paths.extend(render_historical(fire[3], jobs, fire[2], fire[1]))
+                    paths.extend(retry_database(render_historical, fire[3], jobs, fire[2], fire[1]))
                 else:
-                    paths.append(render_fire(fire[3], jobs, fire[2], fire[1], family))
+                    paths.append(retry_database(render_fire, fire[3], jobs, fire[2], fire[1], family))
                 fire_counts[lane] = count
         if 'same_history' in batches:
             original = batches['same_history']
             reported = checked['same_history']
-            collect(original, reported, family='historical', compare_result=compare_same_cost)
-            paths.append(render_same_cost(original[3], reported, original[2], original[1]))
+            retry_database(collect, original, reported, family='historical', compare_result=compare_same_cost)
+            paths.append(retry_database(render_same_cost, original[3], reported, original[2], original[1]))
         commit_reports(paths, workspace)
         closed = all(len(checked[lane]) == len(batch[3]) for lane, batch in batches.items())
         if closed or args.once:

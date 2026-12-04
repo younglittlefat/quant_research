@@ -258,7 +258,8 @@ def _capture_historical_cost_catalog(execution, destination):
     manifests = {}
     with observe_operator_lookups(production, execution.get('restored_source_refs')) as observed:
         originals = OriginalTables()
-        workload = _Accounts(execution, destination.parent / 'attempt', original_tables=originals)
+        workload = _Accounts(execution, destination.parent / 'attempt', original_tables=originals,
+                             trend_original_engine_ref=execution.get('trend_original_engine_ref'))
         _document(execution['economic_review_ref'], workload.workspace)
         prepared = set()
         for name, original in workload.gold.items():
@@ -275,7 +276,7 @@ def _capture_historical_cost_catalog(execution, destination):
     if prior := execution.get('archive_catalog_ref'):
         path = Path(prior['path'])
         if file_hash(path) != prior['sha256'] or path.stat().st_size != prior['bytes']:
-            raise ValueError('The original FIRE read-only catalog changed')
+            raise ValueError('The original historical read-only catalog changed')
         observed.update(read_json(path)['objects'])
     freeze_historical_catalog(execution, list(manifests.values()), destination, store=production,
                               observed_digests=observed, source_graph=False, register_only=True)
@@ -313,6 +314,38 @@ def _missing_historical_contract_refs(execution):
     return any(ref['sha256'] not in objects and not (workspace / ref['path']).is_file()
                for key in ('plan_ref', 'workload_ref', 'result_ref', 'economic_review_ref', 'request_ref', 'mandate_ref')
                if (ref := execution.get(key)))
+
+
+def _restore_controlled_trend_code(execution):
+    from quant_research.adapters.central import CentralStore
+    from quant_research.adapters.storage import file_hash
+    from quant_research.markets import trend_account
+    from quant_research_backtest_service.historical_replay import _document, SCHEMA
+    from quant_research_backtest_service.historical_replay_catalog import observe_operator_lookups
+    from quant_research_backtest_service.historical_replay_trend import CONTROLLED_ENGINE
+    from quant_research_backtest_service.historical_trend_packet_code import declared_trend_code, freeze_trend_code
+
+    if execution['schema'] != SCHEMA:
+        return
+    production = CentralStore()
+    workspace = Path(execution['workspace'])
+    with observe_operator_lookups(production, execution.get('restored_source_refs')):
+        bundle = _document(execution['request_ref'], workspace)
+        packet_ref = bundle['providers']['candidate']['config'].get('packet_ref')
+        if not packet_ref:
+            return
+        packet = _document(packet_ref, workspace)
+    engine = packet.get('engine')
+    if engine != {'module': trend_account.__name__, 'sha256': CONTROLLED_ENGINE}:
+        return
+    source = production.resolve(CONTROLLED_ENGINE)
+    if file_hash(source) != CONTROLLED_ENGINE:
+        raise ValueError('The original trend engine bytes changed')
+    execution['trend_original_engine_ref'] = {'path': str(source), 'sha256': CONTROLLED_ENGINE,
+                                              'bytes': source.stat().st_size}
+    graph = declared_trend_code(packet['cohorts'][execution['cohort']])
+    execution['trend_signal_code_refs'] = {**execution.get('trend_signal_code_refs', {}),
+                                           **freeze_trend_code(graph, production)}
 
 
 def main():
@@ -487,6 +520,9 @@ def main():
         if exact_fire or trend_historical:
             execution.pop('verified_reuse', None)
             if exact_fire and (args.refresh_original_catalog or 'archive_catalog_ref' not in execution):
+                execution['live_cost_catalog_ref'] = _historical_cost_catalog(execution, store, archive_bytes)
+            if trend_historical and native_trend and _missing_historical_contract_refs(execution):
+                _restore_controlled_trend_code(execution)
                 execution['live_cost_catalog_ref'] = _historical_cost_catalog(execution, store, archive_bytes)
             execution.update(baseline_run_id=args.prior_run, baseline_plan_sha256=job['plan_sha256'],
                              baseline_artifact_sha256=baseline['artifact_ref']['sha256'])

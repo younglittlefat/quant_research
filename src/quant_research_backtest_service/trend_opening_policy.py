@@ -192,14 +192,21 @@ def corrected_engine(engine, policy, *quote_frames):
 @contextmanager
 def priced_account(account, slippage_bps):
     """Use the verified price-only feature of the admitted historical market kernel."""
-    original = getattr(account, 'engine', None)
-    require(getattr(original, 'prepared_kernel_file', None) == trend_account.__file__,
+    from quant_research_signal_runtime.trend_provider import SignalTrend
+
+    field = 'engine'
+    if type(account) is SignalTrend and account.market_engine is trend_account and not hasattr(account, 'engine'):
+        require(account.mode != 'native' or getattr(account, 'native_decision', None) is not None,
+                'historical trend Base cannot price stored books')
+        field = 'market_engine'
+    original = getattr(account, field, None)
+    require(original is trend_account or getattr(original, 'prepared_kernel_file', None) == trend_account.__file__,
             'historical trend account cannot apply the price-only cost policy')
     priced = ModuleType(original.__name__)
     priced.__dict__.update(vars(original), replay=partial(original.replay, slippage_bps=slippage_bps),
                            audit=partial(original.audit, slippage_bps=slippage_bps))
-    account.engine = priced
+    setattr(account, field, priced)
     try:
         yield
     finally:
-        account.engine = original
+        setattr(account, field, original)

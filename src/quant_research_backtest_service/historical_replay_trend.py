@@ -16,6 +16,7 @@ from .historical_trend_provider_io import verify_trend_provider
 
 
 _SOURCE85_PROVIDER = 'bdae8902153ffd5e76113632de773afeb171857108bc2fefb72ff00baca7053e'
+CONTROLLED_ENGINE = 'd5a5961ccb365d54d5bed71e719c03db3dbdf4d810260f7c0306752597e8394f'
 
 
 def _replay_frozen_native(self, targets, details, **kwargs):
@@ -24,7 +25,8 @@ def _replay_frozen_native(self, targets, details, **kwargs):
 
 
 class FrozenTrend:
-    def __init__(self, packet, candidate_provider, request, workspace, *, output=None, code_refs=None):
+    def __init__(self, packet, candidate_provider, request, workspace, *, output=None, code_refs=None,
+                 original_engine_ref=None):
         self.packet, self.request, self.workspace = packet, request, workspace
         self.output = output
         self.code_refs = code_refs or {}
@@ -32,7 +34,15 @@ class FrozenTrend:
         self.account_type = None
         require(packet['schema'] == trend_provider.SCHEMA and packet['environment'] == environment_identity(),
                 'historical trend packet or interpreter environment differs')
-        require(packet['engine'] == {'module': trend_account.__name__, 'sha256': file_hash(trend_account.__file__)},
+        self.original_engine_ref = original_engine_ref
+        if original_engine_ref is None:
+            digest = file_hash(trend_account.__file__)
+        else:
+            digest = original_engine_ref['sha256']
+            original = verify_ref(original_engine_ref, workspace)
+            require(digest == CONTROLLED_ENGINE and original.stat().st_size == original_engine_ref['bytes'],
+                    'historical trend controlled engine witness differs')
+        require(packet['engine'] == {'module': trend_account.__name__, 'sha256': digest},
                 'historical trend account engine differs')
         config = candidate_provider['config']
         self.cohort = trend_provider._cohort(packet, config, request['window'])
@@ -66,6 +76,10 @@ class FrozenTrend:
             account = result['adapter']
             account.historical_replay_sources = {**getattr(account, 'historical_replay_sources', {}),
                                                  'signal_preparation_code': canonical_hash(self.code)}
+            if self.original_engine_ref is not None:
+                require(type(account) is trend_provider.SignalTrend and account.market_engine is trend_account,
+                        'historical trend role cannot verify the original account under the current engine')
+                account.historical_replay_sources['original_trend_account_engine'] = self.original_engine_ref['sha256']
             return result
 
     def _base(self):

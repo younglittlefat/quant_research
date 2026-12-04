@@ -366,6 +366,7 @@ class SignalTrend:
     # runtime and its provider instead); every table of a book is required (skeleton record 7.4).
     computation_dependencies = ('markets/trend_account.py',)
     account_tables = BASE_TABLES
+    market_engine = trend_account
 
     def __init__(self, packet, cohort, view, config, workspace):
         self.workspace = workspace
@@ -460,8 +461,8 @@ class SignalTrend:
     def audit(self, tables, targets, cost=1.):
         self._base_invariant()
         self._check(tables, targets)
-        result = trend_account.audit(tables, self.quotes, self.events, cost=cost, initial_cash=self.initial_cash,
-                                     prepared=self._prepared())
+        result = self.market_engine.audit(tables, self.quotes, self.events, cost=cost, initial_cash=self.initial_cash,
+                                           prepared=self._prepared())
         self._base_invariant()
         return result
 
@@ -482,7 +483,7 @@ class SignalTrend:
                 def decide(day, portfolio):
                     return decision(day, portfolio, quotes=market,
                                     symbols=self.native_decision['symbols'], config=config)
-                tables, audit = trend_account.replay(self.quotes, self.events,
+                tables, audit = self.market_engine.replay(self.quotes, self.events,
                     self.sessions.strftime('%Y-%m-%d').tolist(), decide, cost=cost, delay=delay,
                     initial_cash=self.initial_cash, prepared=self._prepared())
                 self._check(tables, targets)
@@ -510,8 +511,8 @@ class SignalTrend:
                                                lambda symbol: close[day, symbol])
             return {'orders': orders, 'target_portfolio': {'target_positions': target_positions},
                     'decision_model': 'declared_close_target_policy', 'decision_date': day}
-        tables, audit = trend_account.replay(self.quotes, self.events, dates, decide, cost=cost, delay=delay,
-                                             initial_cash=self.initial_cash, prepared=self._prepared())
+        tables, audit = self.market_engine.replay(self.quotes, self.events, dates, decide, cost=cost, delay=delay,
+                                                  initial_cash=self.initial_cash, prepared=self._prepared())
         self._check(tables, targets)
         return tables, audit
 

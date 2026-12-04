@@ -14,13 +14,15 @@ from quant_research.continuity.contracts import require, verify_ref
 _PREFIX = 'quant_research_signals.'
 _RUNTIME = 'quant_research_signal_runtime.'
 _SHARED = ('quant_research.lanes.stocks', 'quant_research.lanes.fsta', 'quant_research.adapters.market_inputs')
-_ORDER = ('quant_research.adapters.market_inputs', _PREFIX + 'aer_deployed_components', _PREFIX + 'aer_deployed',
-          _PREFIX + 'trend_components', _PREFIX + 'trend', _PREFIX + 'fire', _PREFIX + 'fire_dividend', _PREFIX + 'holdouts',
+_ORDER = ('quant_research.adapters.market_inputs', _PREFIX + 'preparation',
+          _PREFIX + 'aer_deployed_components', _PREFIX + 'aer_deployed', _PREFIX + 'trend_components',
+          _PREFIX + 'trend', _PREFIX + 'trend_deployed', _PREFIX + 'fire', _PREFIX + 'fire_dividend', _PREFIX + 'holdouts',
           _PREFIX + 'trend_comparable', _RUNTIME + 'release', _RUNTIME + 'trend_deployed', _RUNTIME + 'adapter')
 _IMPORTS = {
     _PREFIX + 'aer_deployed': {_PREFIX + 'aer_deployed_components'},
     _PREFIX + 'fire_dividend': {_PREFIX + 'fire'},
     _PREFIX + 'holdouts': {_PREFIX + 'fire', _PREFIX + 'trend'},
+    _PREFIX + 'trend_deployed': {_PREFIX + 'trend_components'},
     _PREFIX + 'trend_comparable': {_PREFIX + 'trend_components'},
     _RUNTIME + 'trend_deployed': {_PREFIX + 'trend_components'},
 }
@@ -32,14 +34,14 @@ def declared_trend_code(window):
     return graphs[0]
 
 
-def freeze_trend_code(code_files, store, restoration_root):
+def freeze_trend_code(code_files, store, restoration_root=None):
     result = {}
     for name, digest in code_files.items():
         path = Path(util.find_spec(name).origin)
         if file_hash(path) != digest:
             require(name in _ORDER, 'unimplemented historical trend source version', module=name)
-            restored = restoration_root / digest
-            archived = restored if restored.is_file() else store.resolve(digest)
+            restored = restoration_root / digest if restoration_root is not None else None
+            archived = restored if restored is not None and restored.is_file() else store.resolve(digest)
             require(file_hash(archived) == digest, 'historical trend archived signal code differs', module=name)
             result[name] = {'path': str(archived), 'sha256': digest, 'bytes': archived.stat().st_size}
     return result
