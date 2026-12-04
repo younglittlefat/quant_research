@@ -1,6 +1,6 @@
 # 原生趋势账户的历史执行成本复测
 
-已验签并核对 28 / 47 格。实盘成本仅改变原开盘价上的不利方向偏差，普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。全部角色及压力和延迟数据可从签名对账读回。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+已验签并核对 29 / 47 格。实盘成本仅改变原开盘价上的不利方向偏差，普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。全部角色及压力和延迟数据可从签名对账读回。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 佣金 原 → 新（元） | 滑点 原 → 新（元） | 对账 |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
@@ -15,6 +15,7 @@
 | TREND-R8-TAIL-BUDGET | cash_start_2021 | +0.6529% → +0.2398% | 5.3905% → 5.4971% | 285.00 → 270.00 | 107.43 → 525.09 | [c01bede4a553](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND-R8-TAIL-BUDGET-cash-start-2021.json>) |
 | TREND-R8-TAIL-BUDGET | cash_start_2023 | +4.6682% → +4.0765% | 3.4350% → 3.4470% | 305.12 → 300.13 | 147.04 → 732.91 | [c2718d3a8d77](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND-R8-TAIL-BUDGET-cash-start-2023.json>) |
 | TREND-R8-TAIL-BUDGET | cash_start_2024 | +4.4412% → +3.9810% | 4.9930% → 5.0696% | 265.81 → 260.83 | 120.86 → 605.56 | [a07b101c15d1](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND-R8-TAIL-BUDGET-cash-start-2024.json>) |
+| TREND-R8-TAIL-BUDGET | cash_start_2025 | +12.1283% → +11.7639% | 4.1768% → 4.0863% | 240.01 → 240.02 | 112.19 → 557.16 | [4ece5dd1e8ce](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND-R8-TAIL-BUDGET-cash-start-2025.json>) |
 | TREND-R8-TAIL-BUDGET | cash_start_2026 | +1.9221% → +1.7437% | 2.6298% → 2.6317% | 150.00 → 150.00 | 44.60 → 223.01 | [9bc6f6f5c48c](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND-R8-TAIL-BUDGET-cash-start-2026.json>) |
 | TREND60-LOW-CORRELATION | cash_start_2024 | +4.4644% → +3.8398% | 4.2898% → 4.4960% | 208.66 → 208.65 | 162.04 → 809.32 | [6d63b9f5f68d](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND60-LOW-CORRELATION-cash-start-2024.json>) |
 | TREND60-LOW-CORRELATION | cash_start_2025 | +6.6374% → +5.9831% | 4.1282% → 4.1748% | 201.88 → 201.81 | 145.44 → 721.40 | [334af99f6c1e](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND60-LOW-CORRELATION-cash-start-2025.json>) |
