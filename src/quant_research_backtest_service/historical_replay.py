@@ -18,6 +18,8 @@ from quant_research.core.experiment import canonical_hash
 
 SCHEMA = 'historical_campaign_replay_v1'
 LEGACY_SCHEMA = 'historical_legacy_campaign_replay_v1'
+FIRE_COST_EXECUTION_FIELDS = frozenset(('cost_policy', 'baseline_run_id', 'baseline_plan_sha256',
+                                       'baseline_artifact_sha256', 'live_cost_catalog_ref'))
 
 
 def _document(ref, workspace):
@@ -485,23 +487,29 @@ def replay_historical(execution, output):
         return _replay_historical(execution, output)
 
 
-def fire_cost_options(workload, cost):
+def fire_cost_options(workload, cost, policy):
     from .historical_fire53 import FIRE_LIVE_DAILY_COST
 
     require(workload.plan['lane'] == 'bank_fire_cashflow'
             and workload.engines in ({'PeriodFIRE'}, {'SignalFire'})
-            and workload.execution['cost_policy'] == FIRE_LIVE_DAILY_COST
+            and policy == FIRE_LIVE_DAILY_COST
             and 'verified_reuse' not in workload.execution and cost in (1., 2.),
             'historical FIRE cost comparison leaves the frozen account scope')
     return {'slippage_bps': int(5 * cost), 'statutory_fixed': True}
 
 
-def _priced_identity(workload, kwargs, identity, live_fire_cost):
+def _priced_identity(workload, kwargs, identity, execution, live_fire_cost):
     if not live_fire_cost:
-        require('cost_policy' not in workload.execution, 'historical exact replay requires the original cost')
+        require('cost_policy' not in execution, 'historical exact replay requires the original cost')
         return {}, identity
-    options = fire_cost_options(workload, kwargs['cost'])
-    return options, {**identity, 'cost_policy': workload.execution['cost_policy'], **options}
+    options = fire_cost_options(workload, kwargs['cost'], execution['cost_policy'])
+    return options, {**identity, 'cost_policy': execution['cost_policy'], **options}
+
+
+def _original_execution(execution, live_fire_cost):
+    if live_fire_cost:
+        return {key: value for key, value in execution.items() if key not in FIRE_COST_EXECUTION_FIELDS}
+    return execution
 
 
 def _replay_historical(execution, output, *, live_fire_cost=False):
@@ -509,7 +517,7 @@ def _replay_historical(execution, output, *, live_fire_cost=False):
 
     start, cpu = perf_counter(), process_time()
     output = Path(output).resolve()
-    workload = _Accounts(execution, output)
+    workload = _Accounts(_original_execution(execution, live_fire_cost), output)
     require(not output.is_relative_to(workload.source_root) and not workload.source_root.is_relative_to(output),
             'historical attempt overlaps the original account root')
     if workload.formation_proof is not None:
@@ -522,7 +530,7 @@ def _replay_historical(execution, output, *, live_fire_cost=False):
         original_id = original['account_id']
         if original_id not in computed:
             adapter, targets, details, kwargs, identity = workload.by_name(name)
-            options, identity = _priced_identity(workload, kwargs, identity, live_fire_cost)
+            options, identity = _priced_identity(workload, kwargs, identity, execution, live_fire_cost)
             account_id = canonical_hash(identity)
             if account_id not in materialized:
                 reused = cache.copy_verified(account_id, identity, store)
@@ -564,7 +572,7 @@ def _verify_historical(execution, output, replay_receipt, *, live_fire_cost=Fals
     start, cpu = perf_counter(), process_time()
     output = Path(output)
     originals = OriginalTables()
-    workload = _Accounts(execution, output, original_tables=originals)
+    workload = _Accounts(_original_execution(execution, live_fire_cost), output, original_tables=originals)
     store = RunStore(output)
     refs = replay_receipt['accounts']
     require(replay_receipt['execution_sha256'] == canonical_hash(execution) and set(refs) == set(workload.gold),
@@ -576,7 +584,7 @@ def _verify_historical(execution, output, replay_receipt, *, live_fire_cost=Fals
         original_id, account_id = original['account_id'], reference['account_id']
         if original_id not in verified:
             adapter, targets, _, kwargs, identity = workload.by_name(name)
-            options, identity = _priced_identity(workload, kwargs, identity, live_fire_cost)
+            options, identity = _priced_identity(workload, kwargs, identity, execution, live_fire_cost)
             require(json_value(identity) == reference['identity'] and canonical_hash(identity) == account_id,
                     'historical readback does not match the replay code or inputs', role=name)
             folder, saved_manifest, recovered = workload.original_manifest(name)
@@ -672,12 +680,16 @@ def _verify_historical(execution, output, replay_receipt, *, live_fire_cost=Fals
 def replay_fire_cost(execution, output):
     from .historical_replay_catalog import historical_catalog_scope
 
-    with historical_catalog_scope(execution):
+    scope = ({**execution, 'archive_catalog_ref': execution['live_cost_catalog_ref']}
+             if 'live_cost_catalog_ref' in execution else execution)
+    with historical_catalog_scope(scope):
         return _replay_historical(execution, output, live_fire_cost=True)
 
 
 def verify_fire_cost(execution, output, replay_receipt):
     from .historical_replay_catalog import historical_catalog_scope
 
-    with historical_catalog_scope(execution):
+    scope = ({**execution, 'archive_catalog_ref': execution['live_cost_catalog_ref']}
+             if 'live_cost_catalog_ref' in execution else execution)
+    with historical_catalog_scope(scope):
         return _verify_historical(execution, output, replay_receipt, live_fire_cost=True)

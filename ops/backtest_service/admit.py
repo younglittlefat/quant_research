@@ -3,9 +3,12 @@ import argparse
 from functools import lru_cache
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 from runpy import run_path
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 
 @lru_cache(maxsize=None)
@@ -242,6 +245,62 @@ def native_variant(template, trial_id, raw_definition, expected_sha, *, store, a
     return ident, {**template["execution"], "accounts": rows}, matrix, proof
 
 
+def _capture_fire_history_catalog(execution, destination):
+    from quant_research.adapters.central import CentralStore
+    from quant_research.adapters.storage import file_hash, read_json
+    from quant_research_backtest_service.historical_replay import _Accounts, _document
+    from quant_research_backtest_service.historical_replay_catalog import (
+        freeze_historical_catalog, observe_operator_lookups,
+    )
+    from quant_research_backtest_service.historical_readback import OriginalTables
+
+    production = CentralStore()
+    manifests = {}
+    with observe_operator_lookups(production, execution.get('restored_source_refs')) as observed:
+        originals = OriginalTables()
+        workload = _Accounts(execution, destination.parent / 'attempt', original_tables=originals)
+        _document(execution['economic_review_ref'], workload.workspace)
+        prepared = set()
+        for name, original in workload.gold.items():
+            key = workload.role_inputs[name]
+            if key not in prepared:
+                workload.by_name(name)
+                prepared.add(key)
+            account_id = original['account_id']
+            if account_id in manifests:
+                continue
+            folder, _, _ = workload.original_manifest(name)
+            manifests[account_id] = {'manifest_ref': {'path': str(folder / 'manifest.json'),
+                                                      'sha256': original['manifest_sha256']}}
+    if prior := execution.get('archive_catalog_ref'):
+        path = Path(prior['path'])
+        if file_hash(path) != prior['sha256'] or path.stat().st_size != prior['bytes']:
+            raise ValueError('The original FIRE read-only catalog changed')
+        observed.update(read_json(path)['objects'])
+    freeze_historical_catalog(execution, list(manifests.values()), destination, store=production,
+                              observed_digests=observed, source_graph=False, register_only=True)
+
+
+def _fire_history_catalog(execution, store, archive_bytes):
+    import quant_research
+    from quant_research_backtest_service.child import PROCESS_KEYS, _environment
+
+    workspace = Path(__file__).resolve().parents[2]
+    process = execution.get('process_environment', {'PYTHONHASHSEED': '0'})
+    config = _environment(process, False, Path(quant_research.__file__).resolve().parents[1])
+    env = {k: v for k, v in os.environ.items() if k not in PROCESS_KEYS}
+    env.update(config)
+    with TemporaryDirectory(prefix='qr-fire-history-catalog-') as scratch:
+        destination = Path(scratch) / 'archive-catalog.json'
+        program = ('import json,sys; from pathlib import Path; '
+                   'from ops.backtest_service.admit import _capture_fire_history_catalog; '
+                   '_capture_fire_history_catalog(json.load(sys.stdin), Path(sys.argv[1]))')
+        subprocess.run([sys.executable, '-s', '-B', '-c', program, str(destination)],
+                       cwd=workspace, env=env, input=json.dumps(execution), text=True, check=True)
+        reference = archive_bytes(destination.read_bytes())
+        return {**reference, 'path': str(store.resolve(reference['sha256']))}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("release", type=Path)
@@ -281,6 +340,8 @@ def main():
     fire_cost.add_argument("--trial-id", required=True)
     fire_cost.add_argument("--historical-exact-baseline", action="store_true",
                            help="Use a signed original-contract historical FIRE result as the baseline")
+    fire_cost.add_argument("--refresh-original-catalog", action="store_true",
+                           help="Freeze a supplemented read-only catalog for a historical FIRE re-admission")
     for label in ("t43", "trend58"):
         trend = subs.add_parser(label + "-reconstruction",
                                 help=f"Bind the original eight {label.upper()} comparisons to fresh Base scans")
@@ -351,6 +412,9 @@ def main():
         from quant_research_backtest_service.jobs import MySQLJobs
         from quant_research_backtest_service.protocol import run_id_valid, verify_attestation_manifest
 
+        if args.refresh_original_catalog and not args.historical_exact_baseline:
+            parser.error('A refreshed source catalog requires the historical exact baseline')
+
         prior_release = args.prior_release.resolve(strict=True)
         if (not run_id_valid(args.prior_run) or not token(args.trial_id)
                 or settings['environment'] != 'engineering'):
@@ -382,6 +446,8 @@ def main():
         new_runner = old_plan['runner']
         if args.historical_exact_baseline:
             execution.pop('verified_reuse', None)
+            if args.refresh_original_catalog or 'archive_catalog_ref' not in execution:
+                execution['live_cost_catalog_ref'] = _fire_history_catalog(execution, store, archive_bytes)
             execution.update(baseline_run_id=args.prior_run, baseline_plan_sha256=job['plan_sha256'],
                              baseline_artifact_sha256=baseline['artifact_ref']['sha256'])
             new_runner = 'fire_historical_cost'
