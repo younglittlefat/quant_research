@@ -5,7 +5,7 @@
 <!-- fire-historical-live-cost-comparison -->
 ## 历史账户执行成本复测
 
-已验签并完成前后对账 22 / 22 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+已验签并完成前后对账 29 / 31 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 显性费用 原 → 新（元） | 新滑点（元） | 已付提款 原 → 新（元） | 对账 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -31,4 +31,11 @@
 | FIRE43-01 | cash_start_2025 | +5.5713% → +5.5277% | 1.1017% → 1.0934% | 841.38 → 841.41 | 364.23 | 40000.00 → 40000.00 | [1ee92754901a](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE43-01-cash-start-2025-33f0cf7b76bb.json>) |
 | FIRE44-01 | continuous | +78.7749% → +77.7891% | 6.3047% → 6.3482% | 25985.24 → 25905.19 | 6354.37 | 286109.71 → 286109.71 | [9cec5ffb7c9d](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE44-01-continuous.json>) |
 | FIRE44-01 | cash_start_2022 | +3.1836% → +3.1101% | 3.2991% → 3.3042% | 3223.88 → 3201.66 | 809.40 | 40000.00 → 40000.00 | [8f0ad7cbbd14](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE44-01-cash-start-2022.json>) |
+| FIRE68-04 | continuous | +65.2302% → +64.4202% | 24.7351% → 24.8372% | 25701.43 → 25642.17 | 9450.98 | 286109.71 → 286109.71 | [0e2f22db65e1](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE68-04-continuous.json>) |
+| FIRE44-01 | cash_start_2023 | +12.3899% → +12.2659% | 4.2588% → 4.2552% | 4293.88 → 4330.52 | 1173.29 | 40000.00 → 40000.00 | [4b88500c382b](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE44-01-cash-start-2023.json>) |
+| FIRE68-04 | cash_start_2025 | +21.9894% → +21.9103% | 6.8069% → 6.8102% | 3145.18 → 3142.51 | 1342.49 | 40000.00 → 40000.00 | [8db99f1cdfee](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE68-04-cash-start-2025.json>) |
+| FIRE49-02 | cash_start_2024 | +17.9230% → +17.5884% | 17.6794% → 17.7290% | 3964.16 → 3955.41 | 1668.56 | 40000.00 → 40000.00 | [56c676f4bef4](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE49-02-cash-start-2024.json>) |
+| FIRE44-01 | cash_start_2020 | -1.0952% → -1.1861% | 5.5210% → 5.5291% | 4082.66 → 4033.20 | 1133.03 | 40000.00 → 40000.00 | [a93fe572c3da](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE44-01-cash-start-2020.json>) |
+| FIRE68-04 | cash_start_2021 | +17.9029% → +17.7269% | 6.8698% → 6.9417% | 4169.55 → 4164.87 | 1536.46 | 40000.00 → 40000.00 | [e3e0733373d2](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE68-04-cash-start-2021.json>) |
+| FIRE68-04 | cash_start_2022 | -9.0170% → -9.1885% | 15.1839% → 15.2249% | 4194.67 → 4211.24 | 1569.69 | 40000.00 → 40000.00 | [c9b347169178](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE68-04-cash-start-2022.json>) |
 <!-- /fire-historical-live-cost-comparison -->
