@@ -1,10 +1,8 @@
 """Re-form admitted trend strategies and the deployed Base before reading old books."""
 
-from contextlib import contextmanager
-from functools import partial
+from contextlib import nullcontext
 from pathlib import Path
 from time import perf_counter, process_time
-from types import ModuleType
 
 import pandas as pd
 
@@ -15,7 +13,6 @@ from quant_research.continuity.period_coverage import opening_cash_start
 from quant_research.continuity.representative import compare_account_tables
 from quant_research.core.evaluation import paired_metrics, session_returns
 from quant_research.core.experiment import canonical_hash
-from quant_research.markets import trend_account
 
 from .aer_reconstruction import pinned
 from .historical_readback import OriginalTables
@@ -25,7 +22,7 @@ from .historical_trend_legacy import LegacyTrendCampaign
 from .historical_trend_signals import TrendPeriodSignals
 from .qualification import historical_qualification
 from .trend_opening_policy import (
-    DEPTH_LIMITATION, ENGINE_SHA256, POLICY, corrected_engine, opening_policy, prepare_account_engine,
+    DEPTH_LIMITATION, ENGINE_SHA256, POLICY, corrected_engine, opening_policy, prepare_account_engine, priced_account,
 )
 from .trend_round import LIVE_DAILY_COST, LIVE_DAILY_SLIPPAGE
 
@@ -171,23 +168,8 @@ def _cost_bps(cost):
     return LIVE_DAILY_SLIPPAGE['normal' if cost == 1. else 'cost']
 
 
-@contextmanager
 def _execution_cost(account, execution, cost):
-    if 'cost_policy' not in execution:
-        yield
-        return
-    original = account.engine
-    require(getattr(original, 'prepared_kernel_file', None) == trend_account.__file__,
-            'historical trend account cannot apply the price-only cost policy')
-    rebound = ModuleType(original.__name__)
-    rate = _cost_bps(cost)
-    rebound.__dict__.update(vars(original), replay=partial(original.replay, slippage_bps=rate),
-                            audit=partial(original.audit, slippage_bps=rate))
-    account.engine = rebound
-    try:
-        yield
-    finally:
-        account.engine = original
+    return priced_account(account, _cost_bps(cost)) if 'cost_policy' in execution else nullcontext()
 
 
 def replay(execution, output, *, source_scratch):

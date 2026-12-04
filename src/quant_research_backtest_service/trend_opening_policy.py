@@ -1,7 +1,8 @@
 """Shared market preparation and the opening proxy for the byte-pinned trend account."""
 
 import ast
-from functools import cached_property
+from contextlib import contextmanager
+from functools import cached_property, partial
 from hashlib import sha256
 from pathlib import Path
 from types import ModuleType
@@ -186,3 +187,19 @@ def prepare_account_engine(engine, *quote_frames, policy=None):
 def corrected_engine(engine, policy, *quote_frames):
     """Apply the opening proxy to the pinned account."""
     return prepare_account_engine(engine, *quote_frames, policy=policy)
+
+
+@contextmanager
+def priced_account(account, slippage_bps):
+    """Use the verified price-only feature of the admitted historical market kernel."""
+    original = getattr(account, 'engine', None)
+    require(getattr(original, 'prepared_kernel_file', None) == trend_account.__file__,
+            'historical trend account cannot apply the price-only cost policy')
+    priced = ModuleType(original.__name__)
+    priced.__dict__.update(vars(original), replay=partial(original.replay, slippage_bps=slippage_bps),
+                           audit=partial(original.audit, slippage_bps=slippage_bps))
+    account.engine = priced
+    try:
+        yield
+    finally:
+        account.engine = original

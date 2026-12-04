@@ -441,9 +441,12 @@ def main():
             from quant_research_backtest_service.t43_reconstruction import CLASSIC, DEFINITIONS, ITEM
 
             item = old_plan['execution'].get('item', ITEM)
-            eligible = (old_plan['runner'] == 't43_reconstruction' and old_plan['lane'] == 'trend_following'
-                        and schema == LEGACY_SCHEMA and old_plan['execution'].get('t43_opening_policy') == CLASSIC
-                        and item in DEFINITIONS and DEFINITIONS[item] == old_plan['definition_sha256'])
+            native_trend = (old_plan['runner'] == 'historical' and schema in (SCHEMA, LEGACY_SCHEMA)
+                            and 'archive_catalog_ref' in old_plan['execution'])
+            source_reconstruction = (old_plan['runner'] == 't43_reconstruction' and schema == LEGACY_SCHEMA
+                                     and old_plan['execution'].get('t43_opening_policy') == CLASSIC
+                                     and item in DEFINITIONS and DEFINITIONS[item] == old_plan['definition_sha256'])
+            eligible = old_plan['lane'] == 'trend_following' and (native_trend or source_reconstruction)
         else:
             eligible = old_plan['lane'] == 'bank_fire_cashflow' and schema in schemas.get(old_plan['runner'], ())
         if not eligible or 'cost_policy' in old_plan['execution'] or canonical_hash(old_plan) != job['plan_sha256']:
@@ -464,7 +467,10 @@ def main():
                 execution['live_cost_catalog_ref'] = _fire_history_catalog(execution, store, archive_bytes)
             execution.update(baseline_run_id=args.prior_run, baseline_plan_sha256=job['plan_sha256'],
                              baseline_artifact_sha256=baseline['artifact_ref']['sha256'])
-            new_runner = 'trend_historical_cost' if trend_historical else 'fire_historical_cost'
+            if trend_historical:
+                new_runner = 'trend_historical_native_cost' if native_trend else 'trend_historical_cost'
+            else:
+                new_runner = 'fire_historical_cost'
         ident = {'trial_id': args.trial_id, 'task_id': old_plan['task_id'], 'lane': old_plan['lane'],
                  'definition_sha256': old_plan['definition_sha256'], 'plan_revision': canonical_hash(execution)}
         results.append(register(ident, execution, old_plan['accounts'], new_runner))

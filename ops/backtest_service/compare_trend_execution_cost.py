@@ -47,7 +47,7 @@ def issued_round(release, run_id, *, runner='trend_round'):
     return plan, manifest, {name: paths[ref['sha256']] for name, ref in files.items()}
 
 
-def account_rows(manifest, files, expected_slippage, minimum=None, *, historical=False):
+def account_rows(manifest, files, expected_slippage, minimum=None, *, historical=False, check_pairs=True):
     accounts, returns = {}, {}
     for row in manifest['accounts']:
         role, scenario = row['role'], row['scenario']
@@ -73,6 +73,8 @@ def account_rows(manifest, files, expected_slippage, minimum=None, *, historical
             'filled_orders': int(fills.fill_quantity.ne(0).sum()),
             'unfilled_quantity': int(fills.cancelled_quantity.abs().sum()),
         }
+    if not check_pairs:
+        return accounts
     comparisons = manifest['evaluation']['comparisons']
     if historical:
         for (role, scenario), daily in returns.items():
@@ -143,21 +145,29 @@ def compare_historical(before, after):
     old_execution, new_execution = old_plan['execution'], new_plan['execution']
     anchors = {'baseline_run_id': old['run_id'], 'baseline_plan_sha256': old['plan_sha256'],
                'baseline_artifact_sha256': old['artifact_ref']['sha256'], 'cost_policy': LIVE_DAILY_COST}
+    native = new_plan['runner'] == 'trend_historical_native_cost'
+    version = 'historical_trend_native_live_daily_cost_v1' if native else 'historical_trend_live_daily_cost_v1'
     require(old['audit_version'] == 'historical_exact_native_v1'
-            and new['audit_version'] == 'historical_trend_live_daily_cost_v1'
+            and new['audit_version'] == version
             and all(new_execution[key] == value for key, value in anchors.items())
             and {key: value for key, value in old_execution.items() if key != 'verified_reuse'}
             == {key: value for key, value in new_execution.items() if key not in anchors}
             and all(old_plan[key] == new_plan[key] for key in ('task_id', 'lane', 'definition_sha256', 'accounts'))
-            and old['evaluation']['cohorts'] == new['evaluation']['cohorts']
-            and old['evaluation']['formations'] == new['evaluation']['formations'],
+            and old['evaluation']['cohorts'] == new['evaluation']['cohorts'],
             'trend_cost_historical_bundle_differs')
-    old_rows = account_rows(old, old_files, None, historical=True)
-    new_rows = account_rows(new, new_files, LIVE_DAILY_SLIPPAGE, historical=True)
+    if native:
+        require(old['evaluation']['comparisons'] == new['evaluation']['original_comparisons'],
+                'trend_cost_recomputed_native_baseline_differs')
+    else:
+        require(old['evaluation']['formations'] == new['evaluation']['formations'],
+                'trend_cost_historical_formation_files_differ')
+    old_rows = account_rows(old, old_files, None, historical=True, check_pairs=not native)
+    new_rows = account_rows(new, new_files, LIVE_DAILY_SLIPPAGE, historical=True, check_pairs=not native)
     require(old_rows.keys() == new_rows.keys(), 'trend_cost_unmatched_historical_roles')
+    period = next(iter(old['evaluation']['cohorts'].values()))
     return {
-        'schema': 'trend_historical_cost_comparison_v1', 'item': old_execution['item'],
-        'cohort': old_execution['cohort'], 'period': old['evaluation']['cohorts']['base:candidate'],
+        'schema': 'trend_historical_cost_comparison_v1', 'item': old_execution['comparison_id'].rsplit(':', 1)[-1],
+        'cohort': old_execution['cohort'], 'period': period,
         'before': {key: old[key] for key in ('run_id', 'trial_id', 'environment', 'artifact_ref', 'build_sha256')},
         'after': {key: new[key] for key in ('run_id', 'trial_id', 'environment', 'artifact_ref', 'build_sha256')},
         'cost_policy': LIVE_DAILY_COST,
@@ -173,10 +183,15 @@ def main():
     parser.add_argument('--after-run', required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--historical', action='store_true')
+    parser.add_argument('--historical-native', action='store_true')
     args = parser.parse_args()
-    before_family, after_family = (('t43_reconstruction', 'trend_historical_cost') if args.historical else
-                                    ('trend_round', 'trend_round'))
-    comparison = compare_historical if args.historical else compare
+    if args.historical_native:
+        before_family, after_family = 'historical', 'trend_historical_native_cost'
+    elif args.historical:
+        before_family, after_family = 't43_reconstruction', 'trend_historical_cost'
+    else:
+        before_family = after_family = 'trend_round'
+    comparison = compare_historical if args.historical or args.historical_native else compare
     result = comparison(issued_round(args.before_release.resolve(), args.before_run, runner=before_family),
                         issued_round(args.after_release.resolve(), args.after_run, runner=after_family))
     if args.output.exists():

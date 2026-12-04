@@ -81,7 +81,8 @@ def _main():
         if operation in ('historical-replay', 'historical-verify', 'aer-replay', 'aer-verify',
                          't43-replay', 't43-verify', 'fire53-replay', 'fire53-verify',
                          'fire-reserve-replay', 'fire-reserve-verify', 'recent54-replay', 'recent54-verify',
-                         'fire-history-cost-replay', 'fire-history-cost-verify'):
+                         'fire-history-cost-replay', 'fire-history-cost-verify',
+                         'trend-history-cost-replay', 'trend-history-cost-verify'):
             if operation.startswith('recent54-'):
                 from .historical_trend_recent import replay, verify
             elif operation.startswith('t43-'):
@@ -94,6 +95,8 @@ def _main():
                 from .historical_fire_reserve import replay, verify
             elif operation.startswith('fire-history-cost-'):
                 from .historical_replay import replay_fire_cost as replay, verify_fire_cost as verify
+            elif operation.startswith('trend-history-cost-'):
+                from .historical_replay import replay_trend_cost as replay, verify_trend_cost as verify
             else:
                 from .historical_replay import replay_historical as replay, verify_historical as verify
             from quant_research.adapters.placement import apply as place

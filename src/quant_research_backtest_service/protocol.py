@@ -109,6 +109,7 @@ class PlanRegistry:
                                                                               'aer_reconstruction', 't43_reconstruction',
                                                                               'fire53_reconstruction', 'fire_reserve_reconstruction',
                                                                               'fire_historical_cost', 'trend_historical_cost',
+                                                                              'trend_historical_native_cost',
                                                                               'trend_recent_reconstruction', 'dividend_core_satellite',
                                                                               'dividend_first_round', 'dividend_search', 'trend_round')
                     and plan['disclosure'] in ('owner', 'restricted'), 'invalid_plan_policy')
