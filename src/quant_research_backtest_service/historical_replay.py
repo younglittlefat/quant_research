@@ -602,7 +602,7 @@ def _verify_historical(execution, output, replay_receipt, *, live_fire_cost=Fals
                 table_checks = {'exact_table_comparison': comparison}
                 replay_only = _checked_account_audit(workload.plan['lane'], independent, fresh_manifest['audit'],
                                                      saved_manifest['audit'], name)
-            if recovered:
+            if recovered and not live_fire_cost:
                 require(independent == original['audit'],
                         'historical FSTA recovery independently read persisted audit differs', role=name)
             verified_originals.append(original)

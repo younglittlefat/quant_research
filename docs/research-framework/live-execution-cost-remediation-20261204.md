@@ -56,10 +56,16 @@ FIRE 首批新版本 `fire_live_daily_20261204` 适用有完整冻结来源的�
 
 候补服务签发的 66 个首次现金起账计划已全部下发，共 1,656 个逻辑账户。另有 FIRE53-04 的五个首次现金起账计划已下发，共 105 个逻辑账户。五格清单 SHA256 为 `d3ffab8248f21bc5d438b6e5917dfb893318c7b3ed75e601338e5cca08e28fe0`。 [候补冻结清单](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/fire-signed-fresh-inventory.json>) · [FIRE53 冻结清单](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/fire53-five-fresh-inventory.json>) · [候补逐策略效果](../../reports/salvage-reserves-fire-20261129/README.md#实盘执行成本复测)
 
-原合同等价核验的 FIRE 历史计划使用 `fire_historical_cost` 独立入口。准入以旧签名、旧计划和旧产物为锚，重新核验全部形成表和交易日，按新成本独立审计每个账户，并重算旧账及新账的配对指标。原合同核验入口继续要求全部旧账表一致。先以 FIRE53-04 的 2024 年度作为代表，验证签名与前后账表后再决定能否覆盖各历史载体。
+原合同等价核验的 FIRE 历史计划使用 `fire_historical_cost` 独立入口。准入以旧签名、旧计划和旧产物为锚，重新核验全部形成表和交易日，按新成本独立审计每个账户，并重算旧账及新账的配对指标。原合同核验入口继续要求全部旧账表一致。FIRE53-04 的 2024 年度 21 个逻辑账户通过独立验签，累计净收益由 18.4782% 降至 18.2340%。环境为 `engineering`，旧运行 `76f01b94478a4fb69260ff0dc67f11ad`，新运行 `fd40c8c51688447b88fc33a49840e120`，新构建 `e16153b4e3554da40795666a77c4e7bfa89d0af9c9a80ababbf5e65d66f9840d`，签名产物 `0cf10ea9ff3799a2e13f06bd779ef61bffc2264f74ec6f6b42d8b0d93b3c3554`。 [逐角色账表对照](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-FIRE53-04-cash-start-2024.json>)
+
+以中央当前报告的结果引用、签名产物与保留安装交叉确认，冻结了 100 个历史作业、2,345 个逻辑账户，涵盖原逐期 FIRE 88 格、FIRE80-01 八格及较早选定历史四格。历史结论仍可沿原签名回读。冻结清单 SHA256 为 `5b0dc4dcd55889029537b6f68c29105cedaf20c051fd230e2c9e73e230535b65`。 [历史 FIRE 冻结清单](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/fire-historical-current-inventory.json>) · [历史候补逐策略结果](../../reports/live-execution-cost-20261204/README.md)
 
 ## 同费率复跑和订单门槛
 
 AER232-04、AER235-02-R2 保留 2/17 bps 单边日线代理及原佣金。从已登记的十六格重新提交并验签，共 216 个逻辑账户。旧新配对指标和 1,512 张资金账表一致，账户标识按对应签名映射。连续账户两候选的累计净收益分别为 66.7991% 和 55.7053%，变动均为零。对账 SHA256 为 `70388d180d1b83723a2ca03fe8ad2d99b2373035052f47c3a3ca9f962d29c9e4`。 [AER 复跑与当前收费边界](../../reports/research-45033db8c56d4c69964c347c5d90aaf2/README.md#实盘成本核对后的同条件复跑)
 
 趋势 1,000 与 2,000 元门槛的两个年度作业均在 `engineering` 独立验签，各 54 个逻辑账户。构建 `f45adadaebad1d269cd8da07ceab622eafc00fc1cad7ea1498544797139c9a36`。前者运行 `ec6bfbe5c0c34b76924d89a69f116a29`，签名产物 SHA256 `44d13c3743e37ced5f2fcf6f27f3ec2146e9f80af52d5cbc32b1e1ae26f2e61b`。后者运行 `e8f7bf16e0d14a91886bd4f0f8b33fc1`，签名产物 SHA256 `c4ffc96b7f3c275929679187947090c5ce765400582590b98678f792ac525261`。两次均重新复核信号形成表与完整资金账。普通路径四个活跃候选中，1,000 元门槛只有一项净收益改善，2,000 元门槛三项改善，TREND58 两档净收益均下降。 [候选与基准逐项影响](../../reports/research-cdab46635a09472aa03db9f6cd0ec2ef/README.md#交易额门槛复测)
+
+## 验证记录
+
+历史入口、回读、原账户核验及 FIRE 核心的两组回归分别有 40 个通过、1 个跳过，以及 45 个通过。另跑当前看板历史接替套件，主分支和本分支均为 1 个通过、10 个失败，均在构造模拟看板时缺 `a_share_dividend_income` lane，金融作业继续按实际服务回执验收。

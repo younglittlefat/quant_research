@@ -18,12 +18,30 @@ def paired_cash_books(old, new):
     old_plan, first, old_files = old
     new_plan, second, new_files = new
     a, b = first['evaluation'], second['evaluation']
-    require({k: v for k, v in new_plan['execution'].items() if k != 'cost_policy'} == old_plan['execution']
-            and new_plan['execution']['cost_policy'] == b['cost_policy'] == FIRE_LIVE_DAILY_COST
-            and second['audit_version'] == 'fire_cash_start_live_daily_cost_v1'
-            and all(old_plan[key] == new_plan[key] for key in ('accounts', 'definition_sha256', 'task_id', 'lane'))
-            and all(a[key] == b[key] for key in ('item', 'cohort', 'source_proof_ref', 'window', 'initial_cash')),
+    require(new_plan['execution']['cost_policy'] == b['cost_policy'] == FIRE_LIVE_DAILY_COST
+            and all(old_plan[key] == new_plan[key] for key in ('accounts', 'definition_sha256', 'task_id', 'lane')),
             'fire_cost_pair_contract_differs')
+    exact = new_plan['runner'] == 'fire_historical_cost'
+    if exact:
+        baseline_fields = {'baseline_run_id': first['run_id'], 'baseline_plan_sha256': first['plan_sha256'],
+                           'baseline_artifact_sha256': first['artifact_ref']['sha256']}
+        require(old_plan['runner'] == 'historical' and first['audit_version'] == 'historical_exact_native_v1'
+                and second['audit_version'] == 'historical_fire_live_daily_cost_v1'
+                and all(new_plan['execution'][key] == value for key, value in baseline_fields.items())
+                and {key: value for key, value in new_plan['execution'].items()
+                     if key != 'cost_policy' and key not in baseline_fields}
+                == {key: value for key, value in old_plan['execution'].items() if key != 'verified_reuse'}
+                and a['cohorts'] == b['cohorts'] and a['comparisons'] == b['original_comparisons'],
+                'fire_cost_historical_baseline_differs')
+        cohort = next(iter(b['cohorts'].values()))
+        item, period = b['item'], b['cohort']
+        window = {key: cohort[key] for key in ('start', 'end')}
+    else:
+        require({k: v for k, v in new_plan['execution'].items() if k != 'cost_policy'} == old_plan['execution']
+                and second['audit_version'] == 'fire_cash_start_live_daily_cost_v1'
+                and all(a[key] == b[key] for key in ('item', 'cohort', 'source_proof_ref', 'window', 'initial_cash')),
+                'fire_cost_cash_start_baseline_differs')
+        item, period, window = a['item'], a['cohort'], a['window']
     a_ids = {(row['role'], row['scenario']): row['computation_id'] for row in first['accounts']}
     b_ids = {(row['role'], row['scenario']): row['computation_id'] for row in second['accounts']}
     require(a_ids.keys() == b_ids.keys(), 'fire_cost_pair_account_matrix_differs')
@@ -64,14 +82,14 @@ def paired_cash_books(old, new):
             'delta': {key: after[key] - value for key, value in before.items()
                       if value is not None and after[key] is not None},
         }
-    for evaluation, returns in ((a, first_returns), (b, second_returns)):
+    for evaluation, returns in (() if exact else ((a, first_returns), (b, second_returns))):
         for key, signed in evaluation['comparisons'].items():
             role, scenario = key.split('/')
             require(paired_metrics(returns['candidate', scenario], returns[role, scenario]) == signed,
                     'fire_cost_signed_metrics_differ')
     return {
-        'schema': 'fire_live_daily_cost_comparison_v1', 'item': a['item'], 'cohort': a['cohort'],
-        'window': a['window'], 'cost_policy': b['cost_policy'], 'paired_formations': len(audited),
+        'schema': 'fire_live_daily_cost_comparison_v1', 'item': item, 'cohort': period,
+        'window': window, 'cost_policy': b['cost_policy'], 'paired_formations': len(audited),
         'before': {key: first[key] for key in ('run_id', 'trial_id', 'environment', 'artifact_ref', 'build_sha256')},
         'after': {key: second[key] for key in ('run_id', 'trial_id', 'environment', 'artifact_ref', 'build_sha256')},
         'by_role_scenario': reports,
@@ -84,10 +102,11 @@ def main():
         parser.add_argument(f'--{side}-release', type=Path, required=True)
         parser.add_argument(f'--{side}-run', required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--family', nargs=2, metavar=('BEFORE', 'AFTER'),
+                        default=('fire_reserve_reconstruction', 'fire_reserve_reconstruction'))
     args = parser.parse_args()
-    family = 'fire_reserve_reconstruction'
-    result = paired_cash_books(issued_round(args.before_release.resolve(), args.before_run, runner=family),
-                               issued_round(args.after_release.resolve(), args.after_run, runner=family))
+    result = paired_cash_books(issued_round(args.before_release.resolve(), args.before_run, runner=args.family[0]),
+                               issued_round(args.after_release.resolve(), args.after_run, runner=args.family[1]))
     settings = read_json(args.after_release / 'installation.json')
     archive = CentralStore(prefix=settings['store_prefix'], archive_root=settings['archive_root'])
     require(args.output.resolve().is_relative_to(archive.archive_root.resolve()), 'fire_cost_output_outside_engineering')

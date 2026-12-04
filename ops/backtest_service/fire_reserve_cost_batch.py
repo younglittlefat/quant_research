@@ -1,7 +1,7 @@
 """Reprice the issued FIRE reserve cash-start cohort plans."""
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 import os
 from pathlib import Path
@@ -13,7 +13,7 @@ from quant_research.core.experiment import canonical_hash
 from quant_research_backtest_service.historical_fire53 import FIRE_LIVE_DAILY_COST, SCHEMA as FIRE53_SCHEMA
 from quant_research_backtest_service.historical_fire_reserve import FRESH_SCHEMA
 from quant_research_backtest_service.jobs import MySQLJobs
-from quant_research_backtest_service.protocol import require
+from quant_research_backtest_service.protocol import PlanRegistry, ServiceError, require
 
 from .compare_fire_execution_cost import paired_cash_books
 from .compare_trend_execution_cost import issued_round
@@ -22,6 +22,7 @@ from .trend_execution_cost_batch import archive_json, matching_runs, registered_
 
 FAMILY = 'fire_reserve_reconstruction'
 FIRE53 = 'fire53_reconstruction'
+HISTORY = 'fire_historical_cost'
 FAMILIES = {
     FAMILY: (FRESH_SCHEMA, 'research-fire-reserves-salvage-20261129', 'salvage-reserves-fire-20261129'),
     FIRE53: (FIRE53_SCHEMA, 'research-fire53-salvage-20261129', 'salvage-fire53-20261129'),
@@ -60,7 +61,72 @@ def inventory(old_release, family=FAMILY):
         }
 
 
-def render_report(rows, jobs, archive, directory, family=FAMILY):
+def inventory_historical(release, central_inventory):
+    """Select the current signed FIRE historical books from frozen central deliveries."""
+    builds = defaultdict(list)
+    for path in sorted(release.parent.glob('*/installation.json')):
+        settings = read_json(path)
+        if settings['environment'] == 'engineering':
+            builds[settings['build_sha256']].append(path.parent)
+    delivered = {}
+    for task in read_json(central_inventory)['tasks']:
+        if task['lane'] != 'bank_fire_cashflow':
+            continue
+        for row in task['registered_results']:
+            for publication in row['public_references']:
+                ref = publication['result_ref']
+                path = Path(ref['path']) if ref else None
+                if path and 'service-results' in path.parts:
+                    delivered.setdefault((task['task_id'], row['comparison_id']), {})[ref['sha256']] = (path, ref)
+    effective = []
+    for (task, comparison), refs in sorted(delivered.items()):
+        candidates = {}
+        for digest, (path, ref) in refs.items():
+            require(file_hash(path) == digest and path.stat().st_size == ref['bytes'],
+                    'fire_history_central_result_bytes_differs')
+            result = read_json(path)
+            if not result.get('service_supersession'):
+                continue
+            require(result['delivery_comparison_id'] == comparison and result['lane'] == 'bank_fire_cashflow',
+                    'fire_history_central_comparison_differs')
+            candidates[result['service_run_id']] = result, ref
+        if not candidates:
+            continue
+        require(len(candidates) == 1, 'fire_history_central_result_ambiguous')
+        run, (result, ref) = next(iter(candidates.items()))
+        approval = result['service_supersession']['approval']
+        for installation in builds[result['build_sha256']]:
+            try:
+                plan = PlanRegistry([], plan_dir=installation / 'plans').get(
+                    comparison, approval['definition_sha256'], 'research')
+            except ServiceError as exc:
+                if exc.status != 404:
+                    raise
+                continue
+            if canonical_hash(plan) == approval['plan_sha256']:
+                break
+        else:
+            raise ValueError('fire_history_approved_plan_unavailable: ' + comparison)
+        if plan['runner'] != 'historical':
+            continue
+        require(plan['task_id'] == task and result['cohort'] == plan['execution']['cohort'],
+                'fire_history_approved_cohort_differs')
+        effective.append((task, comparison, installation, plan, run, ref))
+    names = [f"LC-{trial.rsplit(':', 1)[-1]}-{plan['execution']['cohort'].replace('_', '-')}"
+             for _, trial, _, plan, _, _ in effective]
+    duplicates = {name for name, count in Counter(names).items() if count > 1}
+    for name, (task, trial, install, plan, run, ref) in zip(names, effective):
+        if name in duplicates:
+            name += '-' + plan['plan_revision'][:12]
+        yield {
+            'old_release': install.name, 'old_run': run, 'old_trial': trial,
+            'definition_sha256': plan['definition_sha256'], 'new_trial': name,
+            'idempotency_key': 'live-cost-20261204-' + name[3:].lower().replace('-cash-start-', '-historical-'),
+            'logical_accounts': len(plan['accounts']), 'task_id': task, 'central_result_ref': ref,
+        }
+
+
+def render_report(rows, jobs, archive, directory, family=FAMILY, *, readme=None, historical=False):
     complete = []
     for row in rows:
         evidence = directory / f"{row['new_trial']}.json"
@@ -76,7 +142,7 @@ def render_report(rows, jobs, archive, directory, family=FAMILY):
         complete.append((report, evidence, digest))
     if not complete:
         return
-    title = '## 实盘执行成本复测'
+    title = '## 历史账户执行成本复测' if historical else '## 实盘执行成本复测'
     text = [
         title, '',
         f'已验签并完成前后对账 {len(complete)} / {len(rows)} 个独立服务计划。'
@@ -99,8 +165,10 @@ def render_report(rows, jobs, archive, directory, family=FAMILY):
                     f"{abs(a['max_drawdown']):.4%} → {abs(b['max_drawdown']):.4%} | "
                     f"{a['explicit_fees_cny']:.2f} → {b['explicit_fees_cny']:.2f} | {b['slippage_cny']:.2f} | {paid} | "
                     f"[{digest[:12]}](<{evidence.as_posix()}>) |")
-    readme = Path('reports') / FAMILIES[family][2] / 'README.md'
-    marker, end = '<!-- fire-live-cost-comparison -->', '<!-- /fire-live-cost-comparison -->'
+    if readme is None:
+        readme = Path('reports') / FAMILIES[family][2] / 'README.md'
+    tag = 'fire-historical-live-cost-comparison' if historical else 'fire-live-cost-comparison'
+    marker, end = f'<!-- {tag} -->', f'<!-- /{tag} -->'
     block = marker + '\n' + '\n'.join(text) + '\n' + end
     original = readme.read_bytes().decode('utf-8')
     if marker in original:
@@ -119,28 +187,52 @@ def render_report(rows, jobs, archive, directory, family=FAMILY):
     print(f'{len(complete)} / {len(rows)}: {readme}', flush=True)
 
 
+def render_historical(rows, jobs, archive, directory):
+    reports = defaultdict(list)
+    for row in rows:
+        item = row['old_trial'].rsplit(':', 1)[-1]
+        if item == 'FIRE53-04':
+            name = 'salvage-fire53-20261129'
+        elif item == 'FIRE68-04':
+            name = 'salvage-trend58-fire68-20261129'
+        elif row['task_id'] == 'research-fire-dividend-decomposition-20261118':
+            name = row['task_id']
+        else:
+            name = 'live-execution-cost-20261204'
+        reports[name].append(row)
+    return [render_report(group, jobs, archive, directory,
+                          readme=Path('reports') / name / 'README.md', historical=True)
+            for name, group in sorted(reports.items())]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('freeze', 'submit', 'collect', 'report'))
     parser.add_argument('--release', type=Path, required=True)
     parser.add_argument('--inventory', type=Path, required=True)
     parser.add_argument('--prior-release', type=Path)
-    parser.add_argument('--family', choices=FAMILIES, default=FAMILY)
+    parser.add_argument('--family', choices=(*FAMILIES, HISTORY), default=FAMILY)
+    parser.add_argument('--central-inventory', type=Path)
     args = parser.parse_args()
     release = args.release.resolve(strict=True)
     settings, archive = registered_archive(release)
     path = args.inventory.resolve()
     require(path.is_relative_to(archive.archive_root.resolve()), 'fire_cost_inventory_outside_engineering')
     if args.action == 'freeze':
-        if args.prior_release is None:
-            parser.error('--prior-release is required to freeze historical plans')
-        rows = list(inventory(args.prior_release.resolve(strict=True), args.family))
+        if args.family == HISTORY and args.central_inventory is not None:
+            rows = list(inventory_historical(release, args.central_inventory))
+        elif args.family != HISTORY and args.prior_release is not None:
+            rows = list(inventory(args.prior_release.resolve(strict=True), args.family))
+        else:
+            parser.error('freeze needs --central-inventory for historical or --prior-release for cash-start plans')
         require(rows and len({row['new_trial'] for row in rows}) == len(rows),
                 'fire_cost_duplicate_trial')
         payload = {'schema': 'fire_live_daily_replay_inventory_v1', 'build_sha256': settings['build_sha256'],
                    'cost_policy': FIRE_LIVE_DAILY_COST, 'units': rows}
         if args.family != FAMILY:
             payload['runner'] = args.family
+        if args.family == HISTORY:
+            payload['central_inventory_sha256'] = file_hash(args.central_inventory)
         print(len(rows), sum(row['logical_accounts'] for row in rows), archive_json(archive, path, payload))
         return 0
     frozen = read_json(path)
@@ -153,7 +245,10 @@ def main():
     jobs = MySQLJobs(archive, settings['environment']).find_submissions('research',
                                                                       [r['idempotency_key'] for r in rows])
     if args.action == 'report':
-        render_report(rows, jobs, archive, path.parent, args.family)
+        if args.family == HISTORY:
+            render_historical(rows, jobs, archive, path.parent)
+        else:
+            render_report(rows, jobs, archive, path.parent, args.family)
         return 0
     env = {**os.environ, 'QR_BACKTEST_RELEASE_NAME': release.name,
            'QR_BACKTEST_EXPECT_SUBMIT_BUILD': settings['build_sha256']}
@@ -170,9 +265,10 @@ def main():
             status['run_id'] = job['run_id']
         try:
             if args.action == 'submit' and not job:
+                options = ['--historical-exact-baseline'] if args.family == HISTORY else []
                 subprocess.run([sys.executable, '-s', '-B', 'ops/backtest_service/admit.py', str(release),
                                 'fire-cash-start-cost', '--prior-release', str(old_release),
-                                '--prior-run', row['old_run'], '--trial-id', trial], check=True)
+                                '--prior-run', row['old_run'], '--trial-id', trial, *options], check=True)
                 cp = subprocess.run(['powershell.exe', '-NoProfile', '-File', 'ops/backtest_service/client.ps1',
                                      'submit', '--trial-id', trial, '--definition-sha256', row['definition_sha256'],
                                      '--idempotency-key', row['idempotency_key']], env=env, check=True,
@@ -183,7 +279,8 @@ def main():
                 result = path.parent / f'{trial}.json'
                 digest = verified_comparison_digest(archive, result, row['old_run'], job['run_id'])
                 if digest is None:
-                    comparison = paired_cash_books(issued_round(old_release, row['old_run'], runner=args.family),
+                    original_family = 'historical' if args.family == HISTORY else args.family
+                    comparison = paired_cash_books(issued_round(old_release, row['old_run'], runner=original_family),
                                                    issued_round(release, job['run_id'], runner=args.family))
                     digest = archive_json(archive, result, comparison)
                 status.update(state='verified', comparison_sha256=digest)

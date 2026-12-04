@@ -13,7 +13,7 @@ from quant_research_backtest_service.protocol import require
 
 from .compare_fire_execution_cost import paired_cash_books
 from .compare_trend_execution_cost import compare, issued_round
-from .fire_reserve_cost_batch import FAMILY, render_report as render_fire
+from .fire_reserve_cost_batch import FAMILY, FIRE53, HISTORY, render_historical, render_report as render_fire
 from .trend_execution_cost_batch import archive_json, registered_archive, render_round, verified_comparison_digest
 
 
@@ -30,7 +30,7 @@ def configured(release, inventory, policy):
     return release, inventory.parent, archive, rows, jobs
 
 
-def collect(frozen, checked, *, family, compare_result):
+def collect(frozen, checked, *, family, compare_result, baseline_family=None):
     release, folder, archive, rows, jobs = frozen
     offered = jobs.find_submissions('research', [row['idempotency_key'] for row in rows])
     for row in rows:
@@ -52,7 +52,8 @@ def collect(frozen, checked, *, family, compare_result):
         try:
             digest = verified_comparison_digest(archive, destination, row['old_run'], job['run_id'])
             if digest is None:
-                before = issued_round(release.parent / row['old_release'], row['old_run'], runner=family)
+                before = issued_round(release.parent / row['old_release'], row['old_run'],
+                                      runner=baseline_family or family)
                 after = issued_round(release, job['run_id'], runner=family)
                 digest = archive_json(archive, destination, compare_result(before, after))
         except (ValueError, AssertionError) as exc:
@@ -65,7 +66,7 @@ def collect(frozen, checked, *, family, compare_result):
 
 
 def commit_reports(paths, workspace):
-    paths = [str(path.relative_to(workspace)) for path in paths if path is not None]
+    paths = sorted({str(path.relative_to(workspace)) for path in paths if path is not None})
     if not paths:
         return
     require(all(Path(path).parts[0] == 'reports' for path in paths), 'live_cost_collection_report_scope_differs')
@@ -76,37 +77,58 @@ def commit_reports(paths, workspace):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for lane in ('trend', 'fire'):
-        parser.add_argument(f'--{lane}-release', type=Path, required=True)
-        parser.add_argument(f'--{lane}-inventory', type=Path, required=True)
+    for lane in ('trend', 'fire', 'fire53', 'fire_history'):
+        option = lane.replace('_', '-')
+        parser.add_argument(f'--{option}-release', type=Path)
+        parser.add_argument(f'--{option}-inventory', type=Path)
     parser.add_argument('--once', action='store_true')
     args = parser.parse_args()
     workspace = Path.cwd().resolve()
-    trend = configured(args.trend_release, args.trend_inventory, 'trend_live_daily_20261204')
-    fire = configured(args.fire_release, args.fire_inventory, 'fire_live_daily_20261204')
+    batches = {}
+    for lane in ('trend', 'fire', 'fire53', 'fire_history'):
+        release, inventory = (getattr(args, f'{lane}_{kind}') for kind in ('release', 'inventory'))
+        if bool(release) != bool(inventory):
+            parser.error(f'{lane} requires both release and inventory')
+        if release:
+            policy = 'trend_live_daily_20261204' if lane == 'trend' else 'fire_live_daily_20261204'
+            batches[lane] = configured(release, inventory, policy)
+    if not batches:
+        parser.error('select at least one frozen queue')
     by_round = defaultdict(list)
-    for row in trend[3]:
-        by_round[row['round']].append(row)
-    checked_trend, checked_fire, rendered = {}, {}, set()
-    fire_count = -1
+    if 'trend' in batches:
+        for row in batches['trend'][3]:
+            by_round[row['round']].append(row)
+    checked = {lane: {} for lane in batches}
+    fire_counts, rendered = {}, set()
     while True:
         paths = []
-        collect(trend, checked_trend, family='trend_round', compare_result=compare)
-        for number, group in sorted(by_round.items()):
-            if number not in rendered and all(checked_trend.get(row['new_trial']) == 'verified' for row in group):
-                paths.append(render_round(number, group, trend[2], trend[1]))
-                rendered.add(number)
-        fire_jobs = collect(fire, checked_fire, family=FAMILY, compare_result=paired_cash_books)
-        count = sum(value == 'verified' for value in checked_fire.values())
-        if count != fire_count:
-            paths.append(render_fire(fire[3], fire_jobs, fire[2], fire[1]))
-            fire_count = count
+        if 'trend' in batches:
+            trend = batches['trend']
+            collect(trend, checked['trend'], family='trend_round', compare_result=compare)
+            for number, group in sorted(by_round.items()):
+                if number not in rendered and all(checked['trend'].get(row['new_trial']) == 'verified' for row in group):
+                    paths.append(render_round(number, group, trend[2], trend[1]))
+                    rendered.add(number)
+        for lane, family in (('fire', FAMILY), ('fire53', FIRE53), ('fire_history', HISTORY)):
+            if lane not in batches:
+                continue
+            fire = batches[lane]
+            history = family == HISTORY
+            jobs = collect(fire, checked[lane], family=family, compare_result=paired_cash_books,
+                           baseline_family='historical' if history else None)
+            count = sum(value == 'verified' for value in checked[lane].values())
+            if count != fire_counts.get(lane):
+                if history:
+                    paths.extend(render_historical(fire[3], jobs, fire[2], fire[1]))
+                else:
+                    paths.append(render_fire(fire[3], jobs, fire[2], fire[1], family))
+                fire_counts[lane] = count
         commit_reports(paths, workspace)
-        closed = len(checked_trend) == len(trend[3]) and len(checked_fire) == len(fire[3])
+        closed = all(len(checked[lane]) == len(batch[3]) for lane, batch in batches.items())
         if closed or args.once:
-            print('collection terminal', len(checked_trend), len(checked_fire), flush=True)
+            print('collection terminal', {lane: len(box) for lane, box in checked.items()}, flush=True)
             return int(not closed or any(value != 'verified'
-                                         for box in (checked_trend, checked_fire) for value in box.values()))
+                                         for box in checked.values() for value in box.values()))
         sleep(30)
 
 
