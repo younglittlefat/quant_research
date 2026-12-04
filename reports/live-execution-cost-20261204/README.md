@@ -9,7 +9,7 @@ T43 和 TREND58 的原合同复测，以及因归档来源或核验问题重新�
 <!-- fire-historical-live-cost-comparison -->
 ## 历史账户执行成本复测
 
-已验签并完成前后对账 64 / 81 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+已验签并完成前后对账 65 / 81 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 显性费用 原 → 新（元） | 新滑点（元） | 已付提款 原 → 新（元） | 对账 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -77,4 +77,5 @@ T43 和 TREND58 的原合同复测，以及因归档来源或核验问题重新�
 | FIRE44-01 | cash_start_2025 | +18.5485% → +18.4262% | 2.3381% → 2.3386% | 4291.20 → 4316.94 | 1136.86 | 40000.00 → 40000.00 | [00c48b563748](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-FIRE44-01-cash-start-2025.json>) |
 | FIRE43-01 | cash_start_2020 | +0.6332% → +0.5986% | 3.3341% → 3.3419% | 1061.98 → 1061.74 | 407.81 | 40000.00 → 40000.00 | [35d18823e052](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-FIRE43-01-cash-start-2020.json>) |
 | FIRE54-01 | continuous | +57.0849% → +55.7765% | 15.2978% → 15.3740% | 25069.72 → 24961.76 | 9135.71 | 286109.71 → 286109.71 | [651af0c0b568](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-FIRE54-01-continuous.json>) |
+| FIRE73-05 | cash_start_2026 | -2.4887% → -2.5891% | 4.1312% → 4.1601% | 2262.94 → 2263.31 | 1002.89 | 30000.00 → 30000.00 | [e453d8bdc119](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-FIRE73-05-cash-start-2026.json>) |
 <!-- /fire-historical-live-cost-comparison -->
