@@ -13,7 +13,7 @@
 <!-- fire-live-cost-comparison -->
 ## 实盘执行成本复测
 
-已验签并完成前后对账 48 / 66 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+已验签并完成前后对账 51 / 66 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 显性费用 原 → 新（元） | 新滑点（元） | 已付提款 原 → 新（元） | 对账 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -65,6 +65,9 @@
 | FIRE70-03 | cash_start_2022 | -4.0781% → -4.2161% | 17.0486% → 17.0611% | 5585.44 → 5564.03 | 2006.90 | 40000.00 → 40000.00 | [5cab7a288fd0](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/LC-FIRE70-03-cash-start-2022.json>) |
 | FIRE70-03 | cash_start_2023 | -5.0097% → -5.2160% | 10.5567% → 10.6143% | 4723.90 → 4697.83 | 1878.50 | 40000.00 → 40000.00 | [c801eb01306e](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/LC-FIRE70-03-cash-start-2023.json>) |
 | FIRE70-05 | cash_start_2020 | -6.5731% → -6.7182% | 13.2044% → 13.3002% | 3869.35 → 3869.39 | 1450.89 | 40000.00 → 40000.00 | [88e1b7eca6ac](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/LC-FIRE70-05-cash-start-2020.json>) |
+| FIRE70-05 | cash_start_2021 | +27.7760% → +27.5758% | 7.7404% → 7.8000% | 4497.73 → 4496.30 | 1644.89 | 40000.00 → 40000.00 | [f39f51e38000](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/LC-FIRE70-05-cash-start-2021.json>) |
+| FIRE70-05 | cash_start_2022 | -9.0014% → -9.0512% | 17.0486% → 17.0611% | 5312.24 → 5305.25 | 1923.54 | 40000.00 → 40000.00 | [b5d2ab901b2b](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/LC-FIRE70-05-cash-start-2022.json>) |
+| FIRE70-05 | cash_start_2023 | -1.3590% → -1.5507% | 6.3858% → 6.4238% | 4556.76 → 4526.39 | 1810.33 | 40000.00 → 40000.00 | [24bc2565d747](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/LC-FIRE70-05-cash-start-2023.json>) |
 <!-- /fire-live-cost-comparison -->
 
 ## FIRE49-02 经常利润下限的营业利润率
