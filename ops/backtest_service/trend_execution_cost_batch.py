@@ -169,6 +169,17 @@ def archive_json(archive, path, payload):
     return item['sha256']
 
 
+def verified_comparison_digest(archive, path, before, after):
+    if not path.exists():
+        return None
+    digest = file_hash(path)
+    archive.resolve_many([digest], expected_sizes={digest: path.stat().st_size})
+    data = read_json(path)
+    require(data['before']['run_id'] == before and data['after']['run_id'] == after,
+            'cost_existing_comparison_run_pair_differs')
+    return digest
+
+
 def collect_batch(units, release, settings, archive, output):
     service = MySQLJobs(archive, settings['environment'])
     jobs = service.find_submissions('research', [row['idempotency_key'] for row in units])
@@ -179,12 +190,13 @@ def collect_batch(units, release, settings, archive, output):
         status = {'trial': row['new_trial'], 'state': state, 'run_id': job['run_id'] if job else None}
         if state == 'succeeded':
             try:
-                old = issued_round(release.parent / row['old_release'], row['old_run'])
-                new = issued_round(release, job['run_id'])
-                report = compare(old, new)
                 path = output / f"{row['new_trial']}.json"
-                status.update(state='verified', comparison_sha256=archive_json(archive, path, report),
-                              comparison_path=str(path))
+                digest = verified_comparison_digest(archive, path, row['old_run'], job['run_id'])
+                if digest is None:
+                    old = issued_round(release.parent / row['old_release'], row['old_run'])
+                    new = issued_round(release, job['run_id'])
+                    digest = archive_json(archive, path, compare(old, new))
+                status.update(state='verified', comparison_sha256=digest, comparison_path=str(path))
             except (OSError, ValueError, AssertionError) as error:
                 status.update(state='comparison_failed', error=str(error))
         statuses.append(status)
@@ -255,6 +267,7 @@ def render_round(number, rows, archive, directory):
             contents = old[:first_section].rstrip() + '\n\n' + paragraph + '\n' + old[first_section:]
     if contents != old:
         readme.write_bytes(contents.encode('utf-8'))
+        return readme
     print(f"round {number}: {readme}", flush=True)
 
 

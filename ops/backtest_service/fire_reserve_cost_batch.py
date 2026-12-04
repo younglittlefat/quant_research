@@ -17,7 +17,7 @@ from quant_research_backtest_service.protocol import require
 
 from .compare_fire_execution_cost import paired_cash_books
 from .compare_trend_execution_cost import issued_round
-from .trend_execution_cost_batch import archive_json, matching_runs, registered_archive
+from .trend_execution_cost_batch import archive_json, matching_runs, registered_archive, verified_comparison_digest
 
 
 FAMILY = 'fire_reserve_reconstruction'
@@ -54,9 +54,68 @@ def inventory(old_release):
         }
 
 
+def render_report(rows, jobs, archive, directory):
+    complete = []
+    for row in rows:
+        evidence = directory / f"{row['new_trial']}.json"
+        job = jobs.get(row['idempotency_key'])
+        if not job or job['state'] != 'succeeded' or not evidence.is_file():
+            continue
+        digest = file_hash(evidence)
+        archive.resolve_many([digest], expected_sizes={digest: evidence.stat().st_size})
+        report = read_json(evidence)
+        require(report['schema'] == 'fire_live_daily_cost_comparison_v1'
+                and report['before']['run_id'] == row['old_run'] and report['after']['run_id'] == job['run_id']
+                and len(report['by_role_scenario']) == row['logical_accounts'], 'fire_cost_report_pair_differs')
+        complete.append((report, evidence, digest))
+    if not complete:
+        return
+    title = '## 实盘执行成本复测'
+    text = [
+        title, '',
+        f'已验签并完成前后对账 {len(complete)} / {len(rows)} 个独立服务计划。'
+        '各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。'
+        '佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。'
+        ' [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)', '',
+        '| 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 显性费用 原 → 新（元） | 新滑点（元） | 已付提款 原 → 新（元） | 对账 |',
+        '| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |',
+    ]
+    for report, evidence, digest in complete:
+        return_rows = report['by_role_scenario']
+        a, b = (return_rows['candidate/normal'][key] for key in ('before', 'after'))
+        withdrawal = return_rows.get('candidate/withdrawal')
+        paid = '—' if withdrawal is None else (
+            f"{withdrawal['before']['paid_withdrawal_cny']:.2f} → {withdrawal['after']['paid_withdrawal_cny']:.2f}")
+        item = report['item']
+        if 'share-exchange-' in report['after']['trial_id']:
+            item += '（' + report['after']['trial_id'].rsplit('-', 1)[-1] + '）'
+        text.append(f"| {item} | {report['cohort']} | {a['total_return']:+.4%} → {b['total_return']:+.4%} | "
+                    f"{abs(a['max_drawdown']):.4%} → {abs(b['max_drawdown']):.4%} | "
+                    f"{a['explicit_fees_cny']:.2f} → {b['explicit_fees_cny']:.2f} | {b['slippage_cny']:.2f} | {paid} | "
+                    f"[{digest[:12]}](<{evidence.as_posix()}>) |")
+    readme = Path('reports/salvage-reserves-fire-20261129/README.md')
+    marker, end = '<!-- fire-live-cost-comparison -->', '<!-- /fire-live-cost-comparison -->'
+    block = marker + '\n' + '\n'.join(text) + '\n' + end
+    original = readme.read_bytes().decode('utf-8')
+    if marker in original:
+        require(original.count(marker) == original.count(end) == 1, 'fire_cost_report_markers_differ')
+        start, stop = original.index(marker), original.index(end) + len(end)
+        updated = original[:start] + block + original[stop:]
+    else:
+        start = original.find('\n## ')
+        if start < 0:
+            updated = original.rstrip() + '\n\n' + block + '\n'
+        else:
+            updated = original[:start].rstrip() + '\n\n' + block + '\n' + original[start:]
+    if original != updated:
+        readme.write_bytes(updated.encode('utf-8'))
+        return readme.resolve()
+    print(f'{len(complete)} / {len(rows)}: {readme}', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('freeze', 'submit', 'collect'))
+    parser.add_argument('action', choices=('freeze', 'submit', 'collect', 'report'))
     parser.add_argument('--release', type=Path, required=True)
     parser.add_argument('--inventory', type=Path, required=True)
     parser.add_argument('--prior-release', type=Path)
@@ -83,6 +142,9 @@ def main():
     rows = frozen['units']
     jobs = MySQLJobs(archive, settings['environment']).find_submissions('research',
                                                                       [r['idempotency_key'] for r in rows])
+    if args.action == 'report':
+        render_report(rows, jobs, archive, path.parent)
+        return 0
     env = {**os.environ, 'QR_BACKTEST_RELEASE_NAME': release.name,
            'QR_BACKTEST_EXPECT_SUBMIT_BUILD': settings['build_sha256']}
     env.pop('QR_BACKTEST_INSTANCE', None)
@@ -108,10 +170,13 @@ def main():
                 submitted = json.loads(cp.stdout)
                 status.update(state=submitted['state'], run_id=submitted['run_id'])
             elif args.action == 'collect' and job and job['state'] == 'succeeded':
-                comparison = paired_cash_books(issued_round(old_release, row['old_run'], runner=FAMILY),
-                                               issued_round(release, job['run_id'], runner=FAMILY))
                 result = path.parent / f'{trial}.json'
-                status.update(state='verified', comparison_sha256=archive_json(archive, result, comparison))
+                digest = verified_comparison_digest(archive, result, row['old_run'], job['run_id'])
+                if digest is None:
+                    comparison = paired_cash_books(issued_round(old_release, row['old_run'], runner=FAMILY),
+                                                   issued_round(release, job['run_id'], runner=FAMILY))
+                    digest = archive_json(archive, result, comparison)
+                status.update(state='verified', comparison_sha256=digest)
         except (ValueError, OSError, AssertionError, subprocess.CalledProcessError) as error:
             status.update(state='failed', error=str(error))
         outcomes.append(status['state'])
