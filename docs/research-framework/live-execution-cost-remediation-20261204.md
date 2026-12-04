@@ -104,6 +104,8 @@ A 股股息中央当前 119 条完成引用来自一份首轮交付及 25 个搜
 
 补充范围的四个 2026 代表格均已签名。原成本对账中，AER255-04 的 21 个逻辑账户一致，普通收益 1.0679%。FSTA02-02 在复核旧账两种审计表示后，19 个逻辑账户全部一致，普通收益 −15.6200%。趋势与 FIRE 重计价分别完成 21 和 36 个逻辑账户，普通净收益为 −3.1810% → −5.1402% 与 2.7793% → 2.6635%。 [趋势补充对账](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-recovered-20261204/LC-TREND62-CONFLICT-PRICE-cash-start-2026-ORIG-comparison.json>) · [FIRE 补充对账](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/LC-FIRE80-03-cash-start-2026-ORIG-comparison.json>)
 
+补充作业基线通过原资金账表核验后独立签发。已取得基线签名的趋势和 FIRE 作业按原周期与角色重新计价，其余市场接回原合同对账。后续签名及失败原因沿各批工程日志保留。 [AER 批次](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/aer-follow-20261204/scheduled-launcher.stdout.log>) · [趋势批次](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/trend-follow-20261204/scheduled-launcher.stdout.log>) · [FIRE 批次](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/fire-follow-20261204/scheduled-launcher.stdout.log>) · [FSTA 批次](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-fsta-originals-20261204/dispatch-20261204/scheduled-launcher.stdout.log>)
+
 小额调仓仍采用 500 元。以匹配样本的成交金额中位数计算，5 元最低佣金约 59.2 bps，高于趋势普通成交价代理的 25 bps。门槛试跑显示，少付佣金可能同时改变持仓路径和净收益，应按策略和账户规模验证后再调整。后续按委托号补齐目标金额、下单时点、到达买卖一、成交拆分、扣款和券商费率生效日，可分别验证执行时差、点差、佣金和其他费用。 [门槛试跑](../../reports/research-cdab46635a09472aa03db9f6cd0ec2ef/README.md#交易额门槛复测)
 
 ## 已留存的工程安装

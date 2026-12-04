@@ -1,8 +1,8 @@
 # 实盘执行成本复测结果
 
-这里列出中央仍引用的 FIRE 历史账户在新成本假设下的配对结果。FIRE53、FIRE68 及分红拆解轮次同时沿其专项报告回填。每行链接到账表、运行号和签名产物。 [统一修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+趋势第 63–85 轮的 184 个作业已对账，119 个候选共有 952 个普通情景周期配对。942 格净收益下降，10 格持平，30 格由正转负。各轮研究报告已回填具体涨跌幅、回撤、佣金和滑点。 [完整修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md) · [趋势汇总证据](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-20261204/trend-verified-summary.json>)
 
-历史趋势包括 T43、TREND58 和其他按原生账得到的签名结果。FIRE 恢复表保留旧运行标识。 [T43 与 TREND58](trend-history.md) · [原生趋势](trend-native-history.md) · [FIRE 恢复](fire-history-recoveries.md)
+63 个历史趋势格和 171 个 FIRE 作业也已完成前后对账。FIRE53、FIRE68 及分红拆解回填于各自报告。FIRE 历史表在本页下方，恢复表保留首跑标识。 [T43 与 TREND58](trend-history.md) · [原生趋势](trend-native-history.md) · [FIRE 恢复](fire-history-recoveries.md)
 
 ![趋势与 FIRE 代表性年度账户的累计净收益](verified-return-comparison.png)
 
