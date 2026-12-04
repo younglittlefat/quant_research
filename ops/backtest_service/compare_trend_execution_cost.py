@@ -1,0 +1,154 @@
+"""Compare two issued trend rounds after verifying their full signed accounts."""
+
+import argparse
+from pathlib import Path
+
+import pandas as pd
+
+from quant_research.adapters.central import CentralStore
+from quant_research.adapters.storage import file_hash, read_json, write_json
+from quant_research.core.evaluation import metrics, paired_metrics, session_returns
+from quant_research.core.experiment import canonical_hash
+from quant_research_backtest_service.jobs import MySQLJobs
+from quant_research_backtest_service.protocol import parse_json, require, verify_attestation
+from quant_research_backtest_service.trend_round import LIVE_DAILY_COST, LIVE_DAILY_SLIPPAGE
+
+from .verify import approved_release
+
+
+def issued_round(release, run_id):
+    settings = read_json(release / 'installation.json')
+    store = CentralStore(prefix=settings['store_prefix'], archive_root=settings['archive_root'])
+    job = MySQLJobs(store, settings['environment']).get(run_id)
+    require(job and job['state'] == 'succeeded' and job['attestation'], 'trend_cost_run_not_signed')
+    envelope = job['attestation']
+    claims = envelope['manifest']
+    approved, plan = approved_release(release, claims['build_sha256'], claims['plan_sha256'],
+                                      claims['trial_id'], claims['definition_sha256'])
+    require(plan['runner'] == 'trend_round' and approved == settings and job['run_id'] == run_id
+            and all(job[key] == claims[key] for key in ('trial_id', 'definition_sha256', 'plan_sha256')),
+            'trend_cost_wrong_signed_run')
+    paths = {}
+
+    def resolve(sizes):
+        paths.update(store.resolve_many(sizes, expected_sizes=sizes, io_workers=4))
+        return paths
+
+    ref = claims['artifact_ref']
+    bundle = resolve({ref['sha256']: ref['bytes']})[ref['sha256']].read_bytes()
+    manifest = verify_attestation(
+        envelope, {settings['key_id']: settings['public_key_hex']}, environment=settings['environment'],
+        trial_id=plan['trial_id'], task_id=plan['task_id'], lane=plan['lane'],
+        definition_sha256=plan['definition_sha256'], plan_revision=plan['plan_revision'],
+        expected_accounts=plan['accounts'], resolve_many=store.resolve_many, build_sha256=settings['build_sha256'],
+        run_id=run_id, plan_sha256=canonical_hash(plan), resolve_expected=resolve, verified_bundle_bytes=bundle,
+    )
+    files = parse_json(bundle)['files']
+    return plan, manifest, {name: paths[ref['sha256']] for name, ref in files.items()}
+
+
+def account_rows(manifest, files, expected_slippage):
+    accounts, returns = {}, {}
+    for row in manifest['accounts']:
+        role, scenario = row['role'], row['scenario']
+        root = f"accounts/{row['computation_id']}"
+        contract, fills, cash, equity = (
+            pd.read_parquet(files[f'{root}/{name}.parquet'])
+            for name in ('execution_contract', 'fills', 'daily_account', 'daily_equity')
+        )
+        rates = contract.get('slippage_bps')
+        require(len(contract) == 1 and ((rates is None) if expected_slippage is None else
+                (rates is not None and rates.iloc[0] == expected_slippage[scenario])),
+                'trend_cost_unexpected_slippage')
+        daily = session_returns(equity, pd.DatetimeIndex(equity.trade_date))
+        returns[role, scenario] = daily
+        accounts[f'{role}/{scenario}'] = {
+            **metrics(daily), 'last_nav_cny': float(cash.reported_nav.iloc[-1]),
+            'commission_cny': float(fills.cost.sum()),
+            'slippage_cny': float(fills.slippage_cost.sum()),
+            'orders': len(fills),
+            'filled_orders': int(fills.fill_quantity.ne(0).sum()),
+            'unfilled_quantity': int(fills.cancelled_quantity.abs().sum()),
+        }
+    for item, block in manifest['evaluation']['comparisons'].items():
+        role = manifest['evaluation']['candidates'][item]
+        for path, values in block.items():
+            peer, scenario = path.split('/')
+            require(values == paired_metrics(returns[role, scenario], returns[peer, scenario]),
+                    'trend_cost_signed_metrics_differ')
+    for item, block in manifest['evaluation']['comparisons'].items():
+        role = manifest['evaluation']['candidates'][item]
+        for key, signed in block.items():
+            peer, scenario = key.split('/')
+            require(paired_metrics(returns[role, scenario], returns[peer, scenario]) == signed,
+                    'trend_cost_signed_metrics_differ')
+    return accounts
+
+
+def compare(before, after):
+    old_plan, old, old_files = before
+    new_plan, new, new_files = after
+    old_execution, new_execution = old_plan['execution'], new_plan['execution']
+    overrides = {'reference_run', 'reference_plan_ref', 'cost_policy'}
+    require({k: v for k, v in old_execution.items() if k not in overrides}
+            == {k: v for k, v in new_execution.items() if k not in overrides}
+            and old_execution.get('cost_policy') is None
+            and new_execution.get('cost_policy') == LIVE_DAILY_COST
+            and new['audit_version'] == 'trend_round_live_daily_cost_v1'
+            and new['evaluation']['scenario_slippage_bps'] == LIVE_DAILY_SLIPPAGE
+            and all(old_plan[k] == new_plan[k] for k in ('task_id', 'lane', 'definition_sha256', 'accounts'))
+            and all(old['evaluation'][k] == new['evaluation'][k]
+                    for k in ('period', 'candidates', 'controls', 'trend_attribution_registry_ref')),
+            'trend_cost_unmatched_pair')
+    formations = {name for name in old_files if name.startswith('formations/')}
+    require(formations and formations == {name for name in new_files if name.startswith('formations/')},
+            'trend_cost_unmatched_formation_files')
+    for name in sorted(formations):
+        if old_files[name].name != new_files[name].name:
+            pd.testing.assert_frame_equal(pd.read_parquet(old_files[name]), pd.read_parquet(new_files[name]),
+                                          check_exact=True)
+    old_rows = account_rows(old, old_files, None)
+    new_rows = account_rows(new, new_files, LIVE_DAILY_SLIPPAGE)
+    require(old_rows.keys() == new_rows.keys(), 'trend_cost_unmatched_account_roles')
+    return {
+        'schema': 'trend_live_daily_cost_comparison_v1', 'task_id': old['task_id'],
+        'cohort': old['evaluation']['cohort'], 'period': old['evaluation']['period'],
+        'definition_sha256': old['definition_sha256'], 'cost_policy': new_execution['cost_policy'],
+        'before': {key: old[key] for key in ('run_id', 'trial_id', 'environment', 'artifact_ref', 'build_sha256')},
+        'after': {key: new[key] for key in ('run_id', 'trial_id', 'environment', 'artifact_ref', 'build_sha256')},
+        'formation_tables_verified': len(formations), 'candidate_roles': old['evaluation']['candidates'],
+        'controls': old['evaluation']['controls'],
+        'paired_metrics': {'before': old['evaluation']['comparisons'], 'after': new['evaluation']['comparisons']},
+        'by_role_scenario': {
+            name: {'before': first, 'after': new_rows[name],
+                   'delta': {key: new_rows[name][key] - value
+                             for key, value in first.items() if value is not None and new_rows[name][key] is not None}}
+            for name, first in old_rows.items()
+        },
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--before-release', type=Path, required=True)
+    parser.add_argument('--before-run', required=True)
+    parser.add_argument('--after-release', type=Path, required=True)
+    parser.add_argument('--after-run', required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    result = compare(issued_round(args.before_release.resolve(), args.before_run),
+                     issued_round(args.after_release.resolve(), args.after_run))
+    if args.output.exists():
+        require(read_json(args.output) == result, 'trend_cost_comparison_already_differs')
+    else:
+        write_json(args.output, result)
+    release = read_json(args.after_release / 'installation.json')
+    store = CentralStore(prefix=release['store_prefix'], archive_root=release['archive_root'])
+    evidence = store.stage_object(args.output, file_hash(args.output))
+    store.register_objects([evidence])
+    store.resolve_many([evidence['sha256']], expected_sizes={evidence['sha256']: evidence['byte_size']})
+    print(f"{len(result['by_role_scenario'])} paired accounts, {args.output}, {evidence['sha256']}")
+
+
+if __name__ == '__main__':
+    main()

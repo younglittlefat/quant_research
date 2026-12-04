@@ -18,11 +18,16 @@ function Quote([string]$Value) {
     return '"' + $withoutTrailing + ('\' * (2 * $trailingCount)) + '"'
 }
 
+function Test-FullyQualifiedWindowsPath([string]$Path) {
+    $root = [IO.Path]::GetPathRoot($Path)
+    return ($root -match '^(?:[A-Z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)')
+}
+
 foreach ($path in @($Executable, $Pythonw, $RunnerPath)) {
-    if (-not [IO.Path]::IsPathFullyQualified($path) -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Executable or runner not found: $path" }
+    if (-not (Test-FullyQualifiedWindowsPath $path) -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Executable or runner not found: $path" }
 }
 foreach ($path in @($WorkingDirectory, $ControlRoot)) {
-    if (-not [IO.Path]::IsPathFullyQualified($path) -or -not (Test-Path -LiteralPath $path -PathType Container)) { throw "Directory not found: $path" }
+    if (-not (Test-FullyQualifiedWindowsPath $path) -or -not (Test-Path -LiteralPath $path -PathType Container)) { throw "Directory not found: $path" }
 }
 if ((Get-FileHash -LiteralPath $RunnerPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $RunnerSha256) { throw 'Frozen hidden-task runner changed' }
 $stdout = Join-Path $ControlRoot 'scheduled-launcher.stdout.log'
