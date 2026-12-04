@@ -459,7 +459,7 @@ def main():
             build_sha256=prior['build_sha256'], run_id=args.prior_run, plan_sha256=job['plan_sha256'],
             audit_version='historical_exact_native_v1' if exact_fire or trend_historical else schema,
         )
-        execution = {**old_plan['execution'], 'cost_policy': LIVE_DAILY_COST if trend_historical else FIRE_LIVE_DAILY_COST}
+        execution = dict(old_plan['execution'])
         new_runner = old_plan['runner']
         if exact_fire or trend_historical:
             execution.pop('verified_reuse', None)
@@ -471,6 +471,7 @@ def main():
                 new_runner = 'trend_historical_native_cost' if native_trend else 'trend_historical_cost'
             else:
                 new_runner = 'fire_historical_cost'
+        execution['cost_policy'] = LIVE_DAILY_COST if trend_historical else FIRE_LIVE_DAILY_COST
         ident = {'trial_id': args.trial_id, 'task_id': old_plan['task_id'], 'lane': old_plan['lane'],
                  'definition_sha256': old_plan['definition_sha256'], 'plan_revision': canonical_hash(execution)}
         results.append(register(ident, execution, old_plan['accounts'], new_runner))

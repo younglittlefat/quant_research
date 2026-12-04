@@ -1,10 +1,23 @@
-# FIRE 历史账户的执行成本复测
+# 实盘执行成本复测结果
 
 这里列出中央仍引用的 FIRE 历史账户在新成本假设下的配对结果。FIRE53、FIRE68 及分红拆解轮次同时沿其专项报告回填。每行链接到账表、运行号和签名产物。 [统一修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 历史趋势包括 T43、TREND58 和其他按原生账得到的签名结果。FIRE 恢复表保留旧运行标识。 [T43 与 TREND58](trend-history.md) · [原生趋势](trend-native-history.md) · [FIRE 恢复](fire-history-recoveries.md)
 
 ![趋势与 FIRE 代表性年度账户的累计净收益](verified-return-comparison.png)
+
+## 研究报告
+
+趋势研究各轮的前后表在八个周期全部对账后写回原报告。
+
+| 轮次 | 原研究报告 |
+| --- | --- |
+| 63–68 | [63](../research-cdab46635a09472aa03db9f6cd0ec2ef/README.md) · [64](../research-3b9373c162fe4c53844e352b56f285bf/README.md) · [65](../research-2ae4ca1e9e5945fba2ebf9a18e92800a/README.md) · [66](../research-d9f10a278cd34603a2ca36b8ed3f69eb/README.md) · [67](../research-7c6c64eef3e74fb59e6b62159881f07e/README.md) · [68](../research-43d0229fb06e472b80cab5855b23f79c/README.md) |
+| 69–75 | [69](../research-4194f961d5fc4f48bd4a39d2ec28ddf6/README.md) · [70](../research-752dbc21756543b9a71c40a788dd7f17/README.md) · [71](../research-15c4b1c5665b42f3a53fa104e26805a7/README.md) · [72](../research-fc4eca465f504b749e06330b44c55b9f/README.md) · [73](../research-e41f65a467ee437aa06e9d7798a6ebc5/README.md) · [74](../research-ebee5285aed24c7b80ae26e598a08ee5/README.md) · [75](../research-28e6867cab3943bd90f7933b24915169/README.md) |
+| 76–80 | [76](../research-e8666d4a3fc3407a8e80bb2b1b007c5e/README.md) · [77](../research-4aaab2666e9a41969aba001aee1153ed/README.md) · [78](../research-56b0ab70b9a643259cbdbe114a7581e2/README.md) · [79](../research-4cdb11dad9fb467a8f56e572f1be60df/README.md) · [80](../research-c958edeb0c6d41b5b4cc5df5118fb53e/README.md) |
+| 81–85 | [81](../research-f57fcf6bb4a143fa859c9441a959a7a4/README.md) · [82](../research-8f0f8f5e1f724c80af0203d95304ebfb/README.md) · [83](../research-6ca4223517844f4f8189cd752d52a1cc/README.md) · [84](../research-1e5ce94a8446496f997369e5be14efda/README.md) · [85](../research-e0429658582c442f9a080bf1d5ff460f/README.md) |
+
+FIRE 的首次现金起账、独立形成试跑及 AER 的同费率复跑见各自研究报告。 [FIRE 候补](../salvage-reserves-fire-20261129/README.md) · [FIRE53](../salvage-fire53-20261129/README.md) · [FIRE68](../salvage-trend58-fire68-20261129/README.md) · [FIRE80](../research-fire-dividend-decomposition-20261118/README.md) · [AER](../research-45033db8c56d4c69964c347c5d90aaf2/README.md)
 
 <!-- fire-historical-live-cost-comparison -->
 ## 历史账户执行成本复测
