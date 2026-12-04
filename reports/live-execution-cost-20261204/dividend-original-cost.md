@@ -1,6 +1,6 @@
 # 股息研究的原成本复跑
 
-已完成 17 / 31 个作业的验签和逐表对账。普通连续账户的收益和回撤列于下表。各年度、压力、对照及缺数账户详见签名对账。
+已完成 31 / 31 个作业的验签和逐表对账。普通连续账户的收益和回撤列于下表。各年度、压力、对照及缺数账户详见签名对账。
 
 | 策略 | 原、新共同累计净收益 | 原、新共同最大回撤 | 回执 |
 | --- | ---: | ---: | --- |
@@ -89,3 +89,53 @@
 | DST03 | +179.8784% | 11.8414% | [5cb534ac2bed](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-t--batch-comparison.json>) |
 | DST04 | +173.1943% | 11.8414% | [5cb534ac2bed](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-t--batch-comparison.json>) |
 | DST05 | +223.4046% | 11.8414% | [5cb534ac2bed](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-t--batch-comparison.json>) |
+| DSU01 | +159.8738% | 12.9013% | [9b44506c7fcc](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-u--batch-comparison.json>) |
+| DSU02 | +111.2209% | 16.1215% | [9b44506c7fcc](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-u--batch-comparison.json>) |
+| DSU03 | +149.9133% | 11.9354% | [9b44506c7fcc](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-u--batch-comparison.json>) |
+| DSU04 | +181.6864% | 12.8719% | [9b44506c7fcc](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-u--batch-comparison.json>) |
+| DSU05 | +165.2711% | 12.9013% | [9b44506c7fcc](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-u--batch-comparison.json>) |
+| DSV01 | +196.3769% | 10.9538% | [192aa89c73e5](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-v--batch-comparison.json>) |
+| DSV02 | +186.8969% | 11.0972% | [192aa89c73e5](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-v--batch-comparison.json>) |
+| DSV03 | +189.6058% | 10.6893% | [192aa89c73e5](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-v--batch-comparison.json>) |
+| DSV04 | +179.6457% | 10.9407% | [192aa89c73e5](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-v--batch-comparison.json>) |
+| DSV05 | +186.4154% | 11.4485% | [192aa89c73e5](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-v--batch-comparison.json>) |
+| DSS01 | +46.1954% | 20.6994% | [37d7fcfbf1cb](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-a-r1--batch-comparison.json>) |
+| DSS02 | +22.5203% | 27.5911% | [37d7fcfbf1cb](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-a-r1--batch-comparison.json>) |
+| DSS03 | +54.9799% | 20.5034% | [37d7fcfbf1cb](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-a-r1--batch-comparison.json>) |
+| DSS04 | +86.8171% | 25.1647% | [37d7fcfbf1cb](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-a-r1--batch-comparison.json>) |
+| DSS05 | +55.9052% | 25.8266% | [37d7fcfbf1cb](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-a-r1--batch-comparison.json>) |
+| DSB01 | 受限 | 受限 | [3c1ce9af56e5](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-b-r1--batch-comparison.json>) |
+| DSB02 | 受限 | 受限 | [3c1ce9af56e5](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-b-r1--batch-comparison.json>) |
+| DSB03 | +62.5262% | 19.8106% | [3c1ce9af56e5](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-b-r1--batch-comparison.json>) |
+| DSB04 | +55.8523% | 20.0766% | [3c1ce9af56e5](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-b-r1--batch-comparison.json>) |
+| DSB05 | +29.7135% | 23.0289% | [3c1ce9af56e5](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-b-r1--batch-comparison.json>) |
+| DSC01 | 受限 | 受限 | [bf39ea6bbd07](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-c-r1--batch-comparison.json>) |
+| DSC02 | 受限 | 受限 | [bf39ea6bbd07](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-c-r1--batch-comparison.json>) |
+| DSC03 | +77.0838% | 17.4471% | [bf39ea6bbd07](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-c-r1--batch-comparison.json>) |
+| DSC04 | 受限 | 受限 | [bf39ea6bbd07](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-c-r1--batch-comparison.json>) |
+| DSC05 | +75.8630% | 13.4078% | [bf39ea6bbd07](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-c-r1--batch-comparison.json>) |
+| DSD01 | +130.9359% | 14.3852% | [3a7328c6a08d](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-d--batch-comparison.json>) |
+| DSD02 | +98.2754% | 18.6291% | [3a7328c6a08d](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-d--batch-comparison.json>) |
+| DSD03 | +44.5150% | 17.8337% | [3a7328c6a08d](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-d--batch-comparison.json>) |
+| DSD04 | +61.6504% | 17.2837% | [3a7328c6a08d](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-d--batch-comparison.json>) |
+| DSD05 | +63.0811% | 14.0627% | [3a7328c6a08d](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-advantage-search-20261201-d--batch-comparison.json>) |
+| DSX01 | +156.9500% | 11.8175% | [a3af0860d609](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-x--batch-comparison.json>) |
+| DSX02 | +148.0708% | 12.0019% | [a3af0860d609](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-x--batch-comparison.json>) |
+| DSX03 | +203.3879% | 10.8928% | [a3af0860d609](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-x--batch-comparison.json>) |
+| DSX04 | +162.0699% | 10.3877% | [a3af0860d609](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-x--batch-comparison.json>) |
+| DSX05 | +182.5594% | 11.8761% | [a3af0860d609](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-x--batch-comparison.json>) |
+| DSY01 | +159.4639% | 11.5171% | [1bd7e8cd3525](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-y--batch-comparison.json>) |
+| DSY02 | +175.4263% | 10.9785% | [1bd7e8cd3525](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-y--batch-comparison.json>) |
+| DSY03 | +221.4748% | 17.2858% | [1bd7e8cd3525](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-y--batch-comparison.json>) |
+| DSY04 | +214.5897% | 11.2940% | [1bd7e8cd3525](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-y--batch-comparison.json>) |
+| DSY05 | +191.9314% | 11.8414% | [1bd7e8cd3525](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-y--batch-comparison.json>) |
+| DSZ01 | +227.5379% | 11.2953% | [330578139af8](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-z--batch-comparison.json>) |
+| DSZ02 | +192.2736% | 11.8414% | [330578139af8](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-z--batch-comparison.json>) |
+| DSZ03 | +213.7276% | 13.9348% | [330578139af8](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-z--batch-comparison.json>) |
+| DSZ04 | +235.0732% | 11.1710% | [330578139af8](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-z--batch-comparison.json>) |
+| DSZ05 | +221.8359% | 11.2530% | [330578139af8](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-frontier-20261202-z--batch-comparison.json>) |
+| DCS01 | +72.7198% | 19.0182% | [146c379db705](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-income-core-satellite-20261201--DCS01-comparison.json>) |
+| DCS02 | +67.9267% | 19.4036% | [98e2d2dee4a0](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-income-core-satellite-20261201--DCS02-comparison.json>) |
+| DCS03 | +72.0014% | 20.7685% | [77d5b85117c7](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-income-core-satellite-20261201--DCS03-comparison.json>) |
+| DCS04 | +42.7685% | 21.6102% | [813a71053bfd](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-income-core-satellite-20261201--DCS04-comparison.json>) |
+| DCS05 | +71.6633% | 19.1753% | [070cd9032f7c](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-income-core-satellite-20261201--DCS05-comparison.json>) |
