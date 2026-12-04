@@ -13,7 +13,7 @@
 <!-- fire-live-cost-comparison -->
 ## 实盘执行成本复测
 
-已验签并完成前后对账 65 / 66 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+已验签并完成前后对账 66 / 66 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 显性费用 原 → 新（元） | 新滑点（元） | 已付提款 原 → 新（元） | 对账 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -82,6 +82,7 @@
 | FIRE78-04 | cash_start_2021 | -0.2399% → -0.3168% | 8.7109% → 8.7369% | 2242.27 → 2244.24 | 891.81 | 40000.00 → 40000.00 | [6506e82403df](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/LC-FIRE78-04-cash-start-2021.json>) |
 | FIRE78-04 | cash_start_2022 | +5.5321% → +5.4536% | 10.8969% → 10.9022% | 3468.46 → 3465.31 | 1302.97 | 40000.00 → 40000.00 | [2aa3ef753c6d](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/LC-FIRE78-04-cash-start-2022.json>) |
 | FIRE78-04 | cash_start_2023 | -1.7481% → -1.8207% | 8.5837% → 8.5897% | 1672.50 → 1671.50 | 730.92 | 40000.00 → 40000.00 | [a1386dad8836](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/LC-FIRE78-04-cash-start-2023.json>) |
+| FIRE78-04 | continuous | +29.9372% → +29.4270% | 12.7442% → 12.7870% | 14033.94 → 13987.93 | 5138.43 | 286109.71 → 286109.71 | [96a599b773ce](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/LC-FIRE78-04-continuous.json>) |
 <!-- /fire-live-cost-comparison -->
 
 ## FIRE49-02 经常利润下限的营业利润率
