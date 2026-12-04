@@ -112,7 +112,7 @@ A 股股息中央当前 119 条完成引用来自一份首轮交付及 25 个搜
 
 补充 AER 40 格全部完成原成本验签和逐表复现。两次内存不足分别影响 AER255-02 的 2022 格和 FSTA11-02 的 2024 格，关闭本任务已结束的工程服务后沿原运行编号重试。AER 格已验签并接回。逐份检查最先准入的 14 个趋势目录，其补充目录均未增加原档案索引。其余已具完整原档案索引的趋势计划直接用原目录，历史信号代码、实际资金账和签名验证继续逐格执行。 [AER 补充逐格结果](../../reports/live-execution-cost-20261204/original-baseline-aer.md)
 
-补充 397 格已全部提交。下表链接的清单保存原比较、原结果、获准计划和提交键。股息的 31 个原成本作业独立排队，随签名回写逐策略结果。
+补充 397 格的原比较、原结果、获准计划和提交键见下表。股息的 31 个原成本作业已全部验签并逐表对账。[股息逐策略结果](../../reports/live-execution-cost-20261204/dividend-original-cost.md)
 
 | 补充基线 | 格数 | 冻结清单 SHA256 |
 | --- | ---: | --- |
@@ -120,6 +120,19 @@ A 股股息中央当前 119 条完成引用来自一份首轮交付及 25 个搜
 | FSTA | 254 | [`56d57d6b23e4ccf6958d0e93f4158e8d0e3cbb34c4f475392891ab4954997f88`](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-fsta-originals-20261204/fsta-first-baseline-inventory.json>) |
 | 趋势 | 47 | [`c492dbad69c4cb3ca456f2e6f6e8dc83a19b68b4e98ddd87e2e03a3c08456e8b`](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/trend-first-baseline-inventory.json>) |
 | FIRE | 56 | [`6c00cc95bcc1edf33c8b8a9def47a204513181f5bf5a9bc784cff05dc86fb761`](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/fire-first-baseline-inventory.json>) |
+
+### 2026-12-05 补充复跑收尾
+
+四个跟随任务均已正常退出，最后一批在北京时间 04:16 完成对账。按冻结清单核对 MySQL 终态，397 格原成本基线中 378 格已验签对账、19 格终态失败。FIRE 的 56 格和趋势有基线签名的 39 格均完成改价及前后对账。两批合计 473 份对账文件均已从 NAS 内容寻址目录按登记摘要读回，后续引用使用各格对应的签名回执。
+
+| 范围 | 原成本验签 | 改价验签 | 终态失败 |
+| --- | ---: | ---: | --- |
+| [AER](../../reports/live-execution-cost-20261204/original-baseline-aer.md) | 40 / 40 | — | 0 |
+| [FIRE](../../reports/live-execution-cost-20261204/original-baseline-fire.md) | 56 / 56 | 56 / 56 | 0 |
+| [趋势](../../reports/live-execution-cost-20261204/original-baseline-trend.md) | 39 / 47 | 39 / 39 | I24-A03 的 8 格共用同一个缺少导出函数的历史依赖 |
+| [FSTA](../../reports/live-execution-cost-20261204/original-baseline-fsta.md) | 243 / 254 | — | 6 格的源目录无法唯一定位候选，1 格缺少准入的旧账对象，4 格独立审计与原账不一致 |
+
+成功格的 MySQL 阶段事件按摘要读回。最后完成的趋势改价批次累计回放 7,469 秒、独立核验 7,585 秒、封存 58 秒。回放与核验各占约一半，后续同负载提速应优先测这两段。阶段累加未计排队、失败和客户端读回。上述失败仍保留原运行 ID 与错误，后续恢复需要先闭合对应的来源或审计差异。[趋势任务日志](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/trend-follow-20261204/scheduled-launcher.stdout.log>) · [FSTA 任务日志](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-fsta-originals-20261204/fsta-follow-20261204/scheduled-launcher.stdout.log>)
 
 小额调仓仍采用 500 元。以匹配样本的成交金额中位数计算，5 元最低佣金约 59.2 bps，高于趋势普通成交价代理的 25 bps。门槛试跑显示，少付佣金可能同时改变持仓路径和净收益，应按策略和账户规模验证后再调整。后续按委托号补齐目标金额、下单时点、到达买卖一、成交拆分、扣款和券商费率生效日，可分别验证执行时差、点差、佣金和其他费用。 [门槛试跑](../../reports/research-cdab46635a09472aa03db9f6cd0ec2ef/README.md#交易额门槛复测)
 
