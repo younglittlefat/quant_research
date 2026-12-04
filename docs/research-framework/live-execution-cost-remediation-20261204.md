@@ -55,3 +55,9 @@ FIRE 首批新版本 `fire_live_daily_20261204` 适用有完整冻结来源的�
 | FIRE66-01，2026 | `4deada9aca7f4323837c8d3b78021e0f` | `2d0a14030e1d41eaaaa46e2e38cd9e8c` | `0a92fff273fffffbb416b2e69282ed04a6fdb2159fc5c04f77f367e9ea488b41` | [完整对账](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/FIRE66-01-cash-start-2026.json>) |
 
 同一服务曾签发的 66 个首次现金起账计划覆盖 1,656 个逻辑账户，已冻结为可重复派发的下一批。77 个按原合同等价核验的历史计划仍需成本改变专用的复测入口。 [冻结 FIRE 清单](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/fire-signed-fresh-inventory.json>) · [候补报告的实盘成本对照](../../reports/salvage-reserves-20261129/README.md#fire-实盘成本复测)
+
+## 同费率复跑和订单门槛
+
+AER232-04、AER235-02-R2 保留 2/17 bps 单边日线代理及原佣金。从已登记的十六格重新提交并验签，共 216 个逻辑账户。旧新配对指标和 1,512 张资金账表一致，账户标识按对应签名映射。连续账户两候选的累计净收益分别为 66.7991% 和 55.7053%，变动均为零。对账 SHA256 为 `70388d180d1b83723a2ca03fe8ad2d99b2373035052f47c3a3ca9f962d29c9e4`。 [AER 复跑与当前收费边界](../../reports/research-45033db8c56d4c69964c347c5d90aaf2/README.md#实盘成本核对后的同条件复跑)
+
+趋势 1,000 与 2,000 元门槛的两个年度作业均在 `engineering` 独立验签，各 54 个逻辑账户。构建 `f45adadaebad1d269cd8da07ceab622eafc00fc1cad7ea1498544797139c9a36`。前者运行 `ec6bfbe5c0c34b76924d89a69f116a29`，签名产物 SHA256 `44d13c3743e37ced5f2fcf6f27f3ec2146e9f80af52d5cbc32b1e1ae26f2e61b`。后者运行 `e8f7bf16e0d14a91886bd4f0f8b33fc1`，签名产物 SHA256 `c4ffc96b7f3c275929679187947090c5ce765400582590b98678f792ac525261`。两次均重新复核信号形成表与完整资金账。普通路径四个活跃候选中，1,000 元门槛只有一项净收益改善，2,000 元门槛三项改善，TREND58 两档净收益均下降。 [候选与基准逐项影响](../../reports/research-cdab46635a09472aa03db9f6cd0ec2ef/README.md#交易额门槛复测)
