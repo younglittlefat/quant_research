@@ -24,6 +24,10 @@ from quant_research.markets import trend_opening_policy as shared_opening
 from quant_research_backtest_service import trend_opening_policy as service_opening
 from quant_research_backtest_service.stress_reference import collect_reference, observe_trend
 from quant_research_backtest_service.trend_attribution import POLICY as ATTRIBUTION_POLICY, AttributionUnavailable
+from quant_research_signal_runtime.trend_spiral import suite_binding, INDUSTRY_POOL
+from quant_research_signal_runtime.trend_growth_sources import POOL as GROWTH_POOL
+from quant_research_signal_runtime.trend_mature_sources import POOL as MATURE_POOL, LISTED_POOL
+from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS
 
 
 class Archive:
@@ -32,6 +36,25 @@ class Archive:
 
     def resolve(self, digest):
         return self.paths[digest]
+
+
+def test_frozen_pool_binding_agrees_with_service_common_roles():
+    from ops.backtest_service import publish_trend_round
+    assert publish_trend_round.COMMON_ROLES is trend_round.COMMON_ROLES
+    shared = {'t43', 'trend58', 'family_mix', 'passive', 'cash'}
+    expected = {
+        None: set(),
+        'eight': {'passive8'},
+        INDUSTRY_POOL: {'passive8', 'passive28', 'leader28', 'leader8'},
+        GROWTH_POOL: {'passive8', 'passive9'},
+        MATURE_POOL: {'passive8', 'passive9', 'passive25', 'industry10'},
+        LISTED_POOL: {'passive8', 'passive9', 'passive25', 'industry10', 'passive29', 'industry13'},
+    }
+    for pool, added in expected.items():
+        declaration = {'symbols': list(EIGHT_SYMBOLS) if pool == 'eight' else [],
+                       'suite_pool': pool}
+        assert suite_binding(declaration)['common_roles'] == shared | added
+        assert trend_round.common_roles(declaration) == shared | added
 
 
 def frozen(tmp_path, runtime, definition):

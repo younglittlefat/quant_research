@@ -110,6 +110,23 @@ def calculate_trend_targets(values, rule, *, role, policy_config_sha256, source_
                                'formation_trace': pd.DataFrame(records)}})
 
 
+def calculate_prepared_trend_targets(values, prepare_state, policy, *, symbols, role,
+                                     policy_config_sha256, source_gate_sha256):
+    """Reuse the formation clock with a state built from the admitted view once."""
+    state = None
+
+    def rule(view, day):
+        nonlocal state
+        if state is None:
+            state = prepare_state(view)
+        return policy(view, state, day)
+
+    return calculate_trend_targets(values, rule, role=role,
+                                   policy_config_sha256=policy_config_sha256,
+                                   source_gate_sha256=source_gate_sha256,
+                                   max_leg_weight=1., symbols=symbols)
+
+
 def _amount_magnitude(view, day, *, relative):
     history = view['returns'].loc[:day].tail(63)
     amount = view['amount'].loc[:day].tail(63)

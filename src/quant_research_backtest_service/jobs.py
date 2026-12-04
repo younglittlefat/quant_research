@@ -66,6 +66,29 @@ class MySQLJobs:
         with self.store.connection() as con, con.cursor() as cursor:
             return self._read(cursor, 'principal=%s AND idempotency_key=%s', (principal, key))
 
+    def find_submissions(self, principal, keys):
+        keys = tuple(keys)
+        if not keys:
+            return {}
+        placeholders = ','.join(['%s'] * len(keys))
+        with self.store.connection() as con, con.cursor() as cursor:
+            cursor.execute(f'SELECT idempotency_key,run_id,principal,state,event_no,sha256,body FROM {self.job_table} '
+                           f'WHERE environment=%s AND principal=%s AND idempotency_key IN ({placeholders})',
+                           (self.environment, principal, *keys))
+            return {key: self._decode(fields) for key, *fields in cursor.fetchall()}
+
+    def states(self, principal, run_ids):
+        """Lightweight polling only; terminal consumption authenticates the full record."""
+        ids = tuple(run_ids)
+        if not ids:
+            return {}
+        placeholders = ','.join(['%s'] * len(ids))
+        with self.store.connection() as con, con.cursor() as cursor:
+            cursor.execute(f'SELECT run_id,state FROM {self.job_table} '
+                           f'WHERE environment=%s AND principal=%s AND run_id IN ({placeholders})',
+                           (self.environment, principal, *ids))
+            return dict(cursor.fetchall())
+
     def submit(self, principal, request, plan_sha256, disclosure):
         recorded_at = now()
         key = request['idempotency_key']

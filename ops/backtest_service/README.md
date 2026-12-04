@@ -73,7 +73,7 @@ R75 实测中这三类对照首算和保存共 10.124 秒，读取前序原件�
 & $python -s -B ./ops/backtest_service/release.py $install --state-root $stateRoot --archive-root $archiveRoot --store-prefix $storePrefix --port $port --worker-hash-seed 0 --worker-numeric-threads 1
 ```
 
-`publish_trend_round.py` 负责事前登记、验签接回原生比较、只读分析及经济复盘登记。`$folder` 是本次 NAS 原生比较目录，`$runtime`、`$definition`、`$release` 是该次冻结输入及实际安装；`$runs` 为 cohort 到已提交运行号的映射。
+整轮操作与断点恢复使用[统一趋势入口](#趋势研究的整轮执行和断点恢复)。其底层 `publish_trend_round.py` 负责事前登记、验签接回原生比较、只读分析及经济复盘登记。`$folder` 是本次 NAS 原生比较目录，`$runtime`、`$definition`、`$release` 是该次冻结输入及实际安装；`$runs` 为 cohort 到已提交运行号的映射。
 
 ```powershell
 python ops/backtest_service/publish_trend_round.py freeze --runtime $runtime --definition $definition --release $release --folder $folder --apply
@@ -335,3 +335,20 @@ $env:QR_BACKTEST_INSTANCE = 'fire53-salvage'
 趋势的已登记原日线合同在一个回放或核验阶段内共用行情索引。FIRE 的独立年度账户按实际不同的资金账逐本审计，再为每个角色核对目标、形成记录、费用情景及评价。本次首算实验的两组都从合同规定的期初状态开始。[首算 A/B 与适用范围](../../reports/reserve-first-compute-20261130/README.md)
 
 规则和验收范围见[开发要求](../../docs/research-framework/independent-backtest-service-requirements.md)。
+
+
+## 趋势研究的整轮执行和断点恢复
+
+适用于已绑定 `signed_service_batch_v1` 的趋势任务。操作员先用原准入工具登记构建、研究定义、八个服务计划和同周期 Base，将服务传输引用和固定周期计划绑定到该任务。后续研究 agent 在仓库根目录设置 `PYTHONPATH` 为当前 checkout 的 `src`，使用下列同一入口。任务 ID 唯一决定定义、来源、角色和周期。
+
+```powershell
+$env:PYTHONPATH = Join-Path (Get-Location) 'src'
+$py = 'D:/miniconda3/envs/backtesting/python.exe'
+& $py -B -m ops.backtest_service.resume_trend_round --task-id $task
+& $py -B -m ops.backtest_service.resume_trend_round --task-id $task --instance $instance --apply --review-output $numericReview
+& $py -B -m ops.backtest_service.resume_trend_round --task-id $task --instance $instance --apply --analysis $analysis --closeout $closeout
+```
+
+第一个研究命令只查询。第二个命令补齐冻结登记、提交缺少的周期、等待独立服务并收集验签账表，最后可写出原研究目录内的数值复盘 JSON。已确认的运行映射沿用原 `service-runs.json`，冻结、派发检查、提交、轮询等待、收集、数值复盘、发布和结案会记下各次墙钟；等待与 worker 执行重叠。结案墙钟在结案返回后生成，可用原 `trend_round_timings.py` 派生读取。要先返回运行 ID 可加 `--no-wait`。进程断开后重跑同一命令，控制程序从服务原始幂等键恢复。已失败的周期返回原 run ID 和原因，进程以非零退出；操作员沿原服务流程修复。具名实例的构建、队列和验签公钥必须与任务一致。
+
+`needs_economic_analysis` 表示资金结果已就绪。研究者按已有六节格式给每个比较撰写经济复盘；`needs_closeout` 表示尚需研究结论与证据引用。最后一次调用通过原研究账本发布和结案。已结案任务只需第一条查询命令即可从中央交付与签名原件找回八个运行 ID 和产物摘要。新增机制只在框架中声明并完成原准入，每轮无需编写调度程序。验证记录见[趋势编排、复用和资产池整改](../../docs/research-framework/trend-spiral-maintainability-20261204.md)。

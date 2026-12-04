@@ -114,3 +114,13 @@ def formation_values(quotes, nav, sessions, dates, *, symbols=SYMBOLS):
     return {'prices': prices.where(valid), 'amount': amount, 'observed': valid,
             'sessions': sessions, 'decision_dates': sessions[:-1:20], 'opening_halts': halts,
             'published_nav': nav}
+
+
+def narrow_formation_values(values, symbols):
+    """Project a validated wider growth pool onto its ordered earlier round."""
+    ordered = list(symbols)
+    require(len(ordered) == len(set(ordered)) and
+            set(ordered) <= set(values['prices'].columns), 'growth sub-pool differs')
+    panels = {'prices', 'amount', 'observed', 'opening_halts'}
+    return {name: value.loc[:, ordered] if name in panels else value
+            for name, value in values.items()}

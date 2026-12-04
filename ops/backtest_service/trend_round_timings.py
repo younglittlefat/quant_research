@@ -1,7 +1,9 @@
 """Inspect eight frozen trend service runs without starting financial accounts."""
 
 import argparse
-from datetime import datetime
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from time import perf_counter
 from hashlib import sha256
 import json
 import math
@@ -244,6 +246,25 @@ def optional_wall(path):
     return value
 
 
+@contextmanager
+def client_stage(round_dir, stage):
+    """Record one actual attempt under the round operator lock; earlier timings are immutable."""
+    path = round_dir/f'{stage}-wall.json'
+    retry = 0
+    while path.exists():
+        retry += 1
+        path = round_dir/f'{stage}-retry{retry}-wall.json'
+    started, tic = datetime.now(timezone.utc), perf_counter()
+    code = 1
+    try:
+        yield
+        code = 0
+    finally:
+        record = dict(started_at=started.isoformat(), ended_at=datetime.now(timezone.utc).isoformat(),
+                      returncode=code, wall_seconds=perf_counter()-tic)
+        publish_once(path, canonical_bytes(record)+b'\n')
+
+
 def client_attempt_walls(round_dir, stage):
     first = optional_json(round_dir/f'{stage}-wall.json')
     result = {f'{stage}_entry': first}
@@ -375,7 +396,17 @@ def build_report(round_dir, installation=None):
                     totals['verification_outer_unattributed_wall_seconds_sum']) < 1e-4,
                 'trend_timing_verify_total_partition_differs')
     worker_pids = {row['compute_placement']['pid'] for row in ordered if row['compute_placement']}
-    publication = client_attempt_walls(round_dir, 'publish').get('publish_attempts')
+    client_stages = {stage: client_attempt_walls(round_dir, stage) for stage in
+                     ('submission', 'collect', 'numeric-review', 'publish', 'closeout',
+                      'dispatch-preflight', 'service-wait')}
+
+    def attempted_wall(stage):
+        attempts = client_stages[stage].get(stage+'_attempts')
+        if attempts:
+            return attempts['active_machine_wall_seconds']
+        return optional_wall(round_dir/f'{stage}-wall.json')
+
+    publication = client_stages['publish'].get('publish_attempts')
     return {
         'schema': 'trend_signed_service_stage_timings_v1',
         'source': 'MySQLJobs.get, integrity-checked event sequence, signed worker checkpoints, Ed25519 envelope, full CAS member readback',
@@ -392,12 +423,15 @@ def build_report(round_dir, installation=None):
             'continuous_client_result_fetch_wall_seconds': optional_wall(round_dir/'continuous-result-wall.json'),
             'continuous_client_verify_wall_seconds': optional_wall(round_dir/'continuous-verify-wall.json'),
             'other_client_verify_wall_seconds': None,
-            'collect_wall_seconds': optional_wall(round_dir/'collect-wall.json'),
-            'numeric_review_wall_seconds': optional_wall(round_dir/'numeric-review-wall.json'),
+            'collect_wall_seconds': attempted_wall('collect'),
+            'numeric_review_wall_seconds': attempted_wall('numeric-review'),
             'economic_publication_wall_seconds': (publication['active_machine_wall_seconds']
                 if publication else optional_wall(round_dir/'publish-wall.json')),
             **({'publish_attempts': publication} if publication else {}),
-            'closeout_wall_seconds': optional_wall(round_dir/'closeout-wall.json'),
+            'closeout_wall_seconds': attempted_wall('closeout'),
+            **{key: value for stage, entries in client_stages.items() if stage != 'publish'
+               for key, value in entries.items() if key.endswith('_attempts') or
+               (stage in ('dispatch-preflight', 'service-wait') and value is not None)},
         },
         'resource_observation': {
             'observed_at_utc': None, 'worker_pid': next(iter(worker_pids)) if len(worker_pids)==1 else None,

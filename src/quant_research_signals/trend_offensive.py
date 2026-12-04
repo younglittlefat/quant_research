@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS, calculate_eight
-from quant_research_signals.trend_global_rotation import GROUPS, _momentum
+from quant_research_signals.trend_global_rotation import GROUPS, observed_momentum
 
 
 EQUITIES = GROUPS[0]
@@ -68,7 +68,7 @@ def trend_offensive_class_handoff(values, *, role='candidate', policy_config_sha
 
 
 def _pair(view, day):
-    momentum = _momentum(view['prices'], day, 126)
+    momentum = observed_momentum(view['prices'], day, 126)
     downside = np.sqrt(view['returns'].loc[:day].tail(63).clip(upper=0.).pow(2).mean(skipna=False))
     eligible = momentum.gt(0.) & downside.gt(0.) & np.isfinite(downside)
     scores = (momentum / downside.where(eligible)).where(eligible)
@@ -107,10 +107,10 @@ def trend_offensive_pair_first(values, *, role='control', policy_config_sha256='
 
 def _breakout_pool(view, day, confirmed):
     prices = view['prices'].loc[:day]
-    positive126 = _momentum(prices, day, 126).gt(0.)
+    positive126 = observed_momentum(prices, day, 126).gt(0.)
     recent_returns = view['returns'].loc[:day].tail(63)
     ready = positive126 & recent_returns.notna().all() & np.isfinite(recent_returns).all()
-    momentum20 = _momentum(prices, day, 20)
+    momentum20 = observed_momentum(prices, day, 20)
     eligible, breakout_dates = [], {}
     for code in EIGHT_SYMBOLS:
         if not (ready[code] and np.isfinite(momentum20[code])):

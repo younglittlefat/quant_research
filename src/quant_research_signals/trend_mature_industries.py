@@ -6,9 +6,10 @@ import pandas as pd
 from quant_research_signals.model import require
 from quant_research_signals.trend_global_rotation import GROUPS
 from quant_research_signals.trend_growth import (
-    GROWTH, NINE_SYMBOLS, _class_target, _prepared,
+    GROWTH, NINE_SYMBOLS, growth_class_target, prepare_growth_state,
 )
-from quant_research_signals.trend_spiral import calculate_trend_targets
+from quant_research_signals.trend_industry_rotation import equal_target, highest_score
+from quant_research_signals.trend_spiral import calculate_prepared_trend_targets
 
 
 CHIP = '512480.SH'
@@ -38,7 +39,7 @@ def _prepare(view):
                     len(groups[key]) == len(INDUSTRY_GROUPS[key]) and
                     set(groups[key]) == set(INDUSTRY_GROUPS[key]) for key in INDUSTRY_GROUPS),
             'industry index members differ from frozen source')
-    state = _prepared(view)
+    state = prepare_growth_state(view)
     state['groups'] = {key: INDUSTRY_GROUPS[key] for key in sorted(groups)}
     state['amount'] = view['amount']
     state['returns'] = np.log(state['prices'] / state['prices'].shift(1))
@@ -46,13 +47,11 @@ def _prepare(view):
 
 
 def _zeros():
-    return pd.Series(0., index=SYMBOLS)
+    return equal_target(SYMBOLS)
 
 
 def _single(code):
-    target = _zeros()
-    target.at[code] = 1.
-    return target
+    return equal_target(SYMBOLS, (code,))
 
 
 def _group_target(members, selected):
@@ -65,24 +64,28 @@ def _group_target(members, selected):
     return target
 
 
-def _parent(state, day):
-    nine, facts = _class_target(state, day, GROUPS)
-    target = _zeros()
+def sector_parent_target(state, day, symbols):
+    nine, facts = growth_class_target(state, day, GROUPS)
+    target = equal_target(symbols)
     target.loc[list(NINE_SYMBOLS)] = nine.to_numpy()
     return target, facts
 
 
-def _finish(state, day, candidate, *, facts, parent=None):
+def finish_sector_target(state, day, candidate, facts, *, symbols, parent=None):
     if parent is None:
-        parent = _parent(state, day)
+        parent = sector_parent_target(state, day, symbols)
     fallback, parent_facts = parent
     target = candidate if candidate is not None else fallback
     return target, {**facts, 'parent_winning_class': parent_facts['winning_class'],
                     'parent_selected': parent_facts['selected']}
 
 
-def _winner(scores):
-    return min(scores, key=lambda key: (-scores[key], key)) if scores else None
+def _parent(state, day):
+    return sector_parent_target(state, day, SYMBOLS)
+
+
+def _finish(state, day, candidate, *, facts, parent=None):
+    return finish_sector_target(state, day, candidate, facts, symbols=SYMBOLS, parent=parent)
 
 
 def _lowest(scores):
@@ -207,18 +210,10 @@ def _segments(state, day):
 
 
 def _run(values, policy, *, role, policy_config_sha256, source_gate_sha256):
-    state = None
-
-    def rule(view, day):
-        nonlocal state
-        if state is None:
-            state = _prepare(view)
-        return policy(state, day)
-
-    return calculate_trend_targets(values, rule, role=role,
-                                   policy_config_sha256=policy_config_sha256,
-                                   source_gate_sha256=source_gate_sha256,
-                                   symbols=SYMBOLS, max_leg_weight=1.)
+    return calculate_prepared_trend_targets(
+        values, _prepare, lambda view, state, day: policy(state, day),
+        symbols=SYMBOLS, role=role, policy_config_sha256=policy_config_sha256,
+        source_gate_sha256=source_gate_sha256)
 
 
 def trend_mature_chip_relay(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
@@ -263,7 +258,7 @@ def trend_mature_diffusion_leader(values, *, role='control', policy_config_sha25
         rows, _, triggered = _breadth(state, day)
         eligible = {key: row['slow'] for key, row in rows.items()
                     if row['current'] > 0 and row['slow'] > 0}
-        chosen = _winner(eligible) if triggered else None
+        chosen = highest_score(eligible) if triggered else None
         target = _group_target({key: row['members'] for key, row in rows.items()}, (chosen,)) if chosen else None
         return _finish(state, day, target, facts={'trigger': triggered, 'selected_group': chosen})
     return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
@@ -273,7 +268,7 @@ def trend_mature_diffusion_leader(values, *, role='control', policy_config_sha25
 def trend_mature_sector_before_equity(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
     def policy(state, day):
         parent, rows, triggered = _early(state, day)
-        chosen = _winner({key: row['fast'] for key, row in rows.items()}) if triggered else None
+        chosen = highest_score({key: row['fast'] for key, row in rows.items()}) if triggered else None
         target = _group_target({key: row['members'] for key, row in rows.items()}, (chosen,)) if chosen else None
         return _finish(state, day, target, parent=parent,
                        facts={'trigger': triggered, 'selected_group': chosen})
@@ -304,7 +299,7 @@ def trend_mature_early_basket(values, *, role='control', policy_config_sha256=''
 def trend_mature_directional_turnover(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
     def policy(state, day):
         rows = _directional(state, day)
-        chosen = _winner({key: row['flow'] for key, row in rows.items()
+        chosen = highest_score({key: row['flow'] for key, row in rows.items()
                           if row['slow'] > 0 and row['flow'] > 0})
         target = _group_target({key: row['members'] for key, row in rows.items()}, (chosen,)) if chosen else None
         return _finish(state, day, target, facts={'trigger': chosen is not None,
@@ -317,7 +312,7 @@ def trend_mature_flow_price(values, *, role='control', policy_config_sha256='', 
     def policy(state, day):
         rows = _directional(state, day)
         trigger = any(row['slow'] > 0 and row['flow'] > 0 for row in rows.values())
-        chosen = _winner({key: row['slow'] for key, row in rows.items()
+        chosen = highest_score({key: row['slow'] for key, row in rows.items()
                           if row['slow'] > 0}) if trigger else None
         target = _group_target({key: row['members'] for key, row in rows.items()}, (chosen,)) if chosen else None
         return _finish(state, day, target, facts={'trigger': trigger, 'selected_group': chosen})
@@ -328,7 +323,7 @@ def trend_mature_flow_price(values, *, role='control', policy_config_sha256='', 
 def trend_mature_unweighted_direction(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def policy(state, day):
         rows = _directional(state, day)
-        chosen = _winner({key: row['unweighted'] for key, row in rows.items()
+        chosen = highest_score({key: row['unweighted'] for key, row in rows.items()
                           if row['slow'] > 0 and row['unweighted'] > 0})
         target = _group_target({key: row['members'] for key, row in rows.items()}, (chosen,)) if chosen else None
         return _finish(state, day, target, facts={'trigger': chosen is not None,
@@ -351,7 +346,7 @@ def trend_mature_stable_segments(values, *, role='candidate', policy_config_sha2
 def trend_mature_seg_price(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def policy(state, day):
         rows = _segments(state, day)
-        chosen = _winner({key: row['slow'] for key, row in rows.items()})
+        chosen = highest_score({key: row['slow'] for key, row in rows.items()})
         target = _group_target({key: row['members'] for key, row in rows.items()}, (chosen,)) if chosen else None
         return _finish(state, day, target, facts={'trigger': chosen is not None,
                                                   'selected_group': chosen})
@@ -362,7 +357,7 @@ def trend_mature_seg_price(values, *, role='control', policy_config_sha256='', s
 def trend_mature_seg_lump(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def policy(state, day):
         rows = _segments(state, day)
-        chosen = _winner({key: row['concentration'] for key, row in rows.items()})
+        chosen = highest_score({key: row['concentration'] for key, row in rows.items()})
         target = _group_target({key: row['members'] for key, row in rows.items()}, (chosen,)) if chosen else None
         return _finish(state, day, target, facts={'trigger': chosen is not None,
                                                   'selected_group': chosen})

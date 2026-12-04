@@ -5,10 +5,10 @@ import pandas as pd
 
 from quant_research_signals.model import require
 from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS
-from quant_research_signals.trend_spiral import calculate_trend_targets
+from quant_research_signals.trend_spiral import calculate_prepared_trend_targets
 
 
-def _prepared(view, symbols):
+def prepare_industry_state(view, symbols):
     require(tuple(symbols[:8]) == EIGHT_SYMBOLS and len(symbols) == 28,
             'industry universe differs from frozen 28-slot order')
     groups = view['industry_groups']
@@ -37,14 +37,14 @@ def _prepared(view, symbols):
             'breakout': breakout}
 
 
-def _target(symbols, selected=()):
+def equal_target(symbols, selected=()):
     target = pd.Series(0., index=symbols)
     if selected:
         target.loc[list(selected)] = 1. / len(selected)
     return target
 
 
-def _winner(scores):
+def highest_score(scores):
     """Highest score, with ascending frozen index or ETF code breaking ties."""
     return min(scores, key=lambda key: (-scores[key], key)) if scores else None
 
@@ -54,14 +54,14 @@ def _leader(state, day, pool, *, rank=126):
     score = state['momentum'][rank].loc[day]
     scores = {code: float(score[code]) for code in pool
               if pd.notna(mature[code]) and mature[code] > 0}
-    return _winner(scores)
+    return highest_score(scores)
 
 
 def _fallback(state, day):
     return _leader(state, day, EIGHT_SYMBOLS)
 
 
-def _group_scores(state, day, *, amount=False, region=False):
+def industry_group_scores(state, day, *, amount=False, region=False):
     momentum = state['momentum']
     scores = {}
     for index, group in state['groups'].items():
@@ -84,54 +84,54 @@ def _group_scores(state, day, *, amount=False, region=False):
 def _group_target(state, day, selected, groups):
     if selected is None:
         fallback = _fallback(state, day)
-        return _target(state['symbols'], (fallback,) if fallback else ()), {
+        return equal_target(state['symbols'], (fallback,) if fallback else ()), {
             'selected_group': None, 'fallback': fallback}
-    return _target(state['symbols'], groups[selected]['members']), {
+    return equal_target(state['symbols'], groups[selected]['members']), {
         'selected_group': selected, 'selected_members': groups[selected]['members'], 'fallback': None}
 
 
 def _breadth(state, day, *, gate):
-    groups = _group_scores(state, day)
+    groups = industry_group_scores(state, day)
     eligible = {index: row[126] for index, row in groups.items()
                 if row[126] > 0 and row[20] > 0}
     n, b = len(groups), len(eligible)
-    selected = _winner(eligible) if eligible and (not gate or n >= 3 and 2 * b > n) else None
+    selected = highest_score(eligible) if eligible and (not gate or n >= 3 and 2 * b > n) else None
     target, facts = _group_target(state, day, selected, groups)
     return target, {**facts, 'mature_groups': n, 'broad_positive_groups': b}
 
 
 def _regional(state, day, *, control=None):
-    groups = _group_scores(state, day, region=True)
+    groups = industry_group_scores(state, day, region=True)
     momentum = state['momentum']
     qualified = {index: row[63] - float(momentum[63].at[day, row['reference']])
                  for index, row in groups.items()
                  if row[126] > 0 and row[63] - momentum[63].at[day, row['reference']] > 0
                  and row[20] - momentum[20].at[day, row['reference']] > 0}
-    selected = _winner(qualified)
+    selected = highest_score(qualified)
     if control == 'index' and selected is not None:
         code = groups[selected]['reference']
-        return _target(state['symbols'], (code,)), {
+        return equal_target(state['symbols'], (code,)), {
             'selected_group': selected, 'selected_reference': code, 'fallback': None}
     if control == 'absolute' and selected is not None:
         absolute = {index: row[63] for index, row in groups.items() if row[126] > 0}
-        selected = _winner(absolute)
+        selected = highest_score(absolute)
     target, facts = _group_target(state, day, selected, groups)
     return target, {**facts, 'regional_qualified': len(qualified)}
 
 
 def _turnover(state, day, *, gate):
-    groups = _group_scores(state, day, amount=True)
+    groups = industry_group_scores(state, day, amount=True)
     eligible = {index: row[126] for index, row in groups.items()
                 if row[126] > 0 and (gate is None or
                                      gate == 'positive' and row['turnover'] > 0 or
                                      gate == 'reverse' and row['turnover'] <= 0)}
-    selected = _winner(eligible)
+    selected = highest_score(eligible)
     target, facts = _group_target(state, day, selected, groups)
     return target, {**facts, 'turnover_qualified': len(eligible)}
 
 
 def _market_scores(state, day, *, mode):
-    groups = _group_scores(state, day, region=True)
+    groups = industry_group_scores(state, day, region=True)
     returns = state['returns'].loc[:day].tail(63)
     if len(returns) != 63:
         return {}, groups
@@ -164,7 +164,7 @@ def _market_scores(state, day, *, mode):
 
 def _downmarket(state, day, *, mode):
     scores, groups = _market_scores(state, day, mode=mode)
-    target, facts = _group_target(state, day, _winner(scores), groups)
+    target, facts = _group_target(state, day, highest_score(scores), groups)
     return target, {**facts, 'market_qualified': len(scores)}
 
 
@@ -205,26 +205,18 @@ def _event_policy(state, day, *, mode):
     if mode == 'gross':
         selected = _leader(state, day, state['symbols'], rank=20) if eligible else None
     else:
-        selected = _winner(eligible)
-    return _target(state['symbols'], (selected,) if selected else ()), {
+        selected = highest_score(eligible)
+    return equal_target(state['symbols'], (selected,) if selected else ()), {
         'eligible_events': len(eligible), 'selected': selected,
         'breakout_date': str(dates[selected].date()) if selected in dates else None}
 
 
 def _run(values, policy, *, role, policy_config_sha256, source_gate_sha256):
     symbols = tuple(values['prices'].columns)
-    state = None
-
-    def rule(view, day):
-        nonlocal state
-        if state is None:
-            state = _prepared(view, symbols)
-        return policy(state, day)
-
-    return calculate_trend_targets(values, rule, role=role,
-                                   policy_config_sha256=policy_config_sha256,
-                                   source_gate_sha256=source_gate_sha256,
-                                   max_leg_weight=1.0, symbols=symbols)
+    return calculate_prepared_trend_targets(
+        values, lambda view: prepare_industry_state(view, symbols),
+        lambda view, state, day: policy(state, day), symbols=symbols, role=role,
+        policy_config_sha256=policy_config_sha256, source_gate_sha256=source_gate_sha256)
 
 
 def trend_industry_breadth(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
@@ -315,7 +307,7 @@ def trend_industry_passive28(values, *, role='passive28', policy_config_sha256='
 def trend_industry_leader28(values, *, role='leader28', policy_config_sha256='', source_gate_sha256=''):
     def leader(state, day):
         selected = _leader(state, day, state['symbols'])
-        return _target(state['symbols'], (selected,) if selected else ()), {'selected': selected}
+        return equal_target(state['symbols'], (selected,) if selected else ()), {'selected': selected}
     return _run(values, leader, role=role, policy_config_sha256=policy_config_sha256,
                 source_gate_sha256=source_gate_sha256)
 
@@ -323,7 +315,7 @@ def trend_industry_leader28(values, *, role='leader28', policy_config_sha256='',
 def trend_industry_leader8(values, *, role='leader8', policy_config_sha256='', source_gate_sha256=''):
     def leader(state, day):
         selected = _fallback(state, day)
-        return _target(state['symbols'], (selected,) if selected else ()), {'selected': selected}
+        return equal_target(state['symbols'], (selected,) if selected else ()), {'selected': selected}
     return _run(values, leader, role=role, policy_config_sha256=policy_config_sha256,
                 source_gate_sha256=source_gate_sha256)
 

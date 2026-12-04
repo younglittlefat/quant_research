@@ -614,6 +614,10 @@ def test_mysql_concurrent_submit_persists_single_job_and_worker_fence(tmp_path):
                                                                   {'agent': sha256(TOKEN.encode()).hexdigest()})), range(8)))
         ids = {job['run_id'] for _, job in results}
         assert len(ids) == 1 and [status for status, _ in results].count(202) == 1
+        key = REQUEST['idempotency_key']
+        assert jobs.find_submissions('agent', [key, 'missing']) == {key: jobs.find_submission('agent', key)}
+        assert jobs.states('agent', ids) == {next(iter(ids)): 'queued'}
+        assert jobs.find_submissions('other', [key]) == jobs.states('other', ids) == {}
         with jobs.worker() as first, jobs.worker() as other:
             assert other is None
             job = first.next()

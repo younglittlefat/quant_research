@@ -42,6 +42,23 @@ from quant_research_signals.model import AdmittedInput, SignalSpec
 INDUSTRY_POOL = 'fixed_original_eight_plus_base20'
 INDUSTRY_REFERENCES = {role: 'trend_industry_' + role for role in ('passive28', 'leader28', 'leader8')}
 INDUSTRY_RULES = (*trend_industry_rotation.INDUSTRY_RULES, *trend_leadership.LEADERSHIP_RULES)
+COMMON_ROLES = {'t43', 'trend58', 'family_mix', 'passive', 'cash'}
+
+
+def suite_binding(definition):
+    """Declare the frozen pool's funded controls and required source family."""
+    pool = definition.get('suite_pool')
+    sector_references = trend_mature_sources.references(definition)
+    industry = pool == INDUSTRY_POOL
+    growth = pool == trend_growth_sources.POOL or bool(sector_references)
+    eight = industry or growth or definition.get('symbols') == list(eight_universe.EIGHT_SYMBOLS)
+    references = (trend_growth_sources.REFERENCES if growth else
+                  INDUSTRY_REFERENCES if industry else {})
+    if sector_references:
+        references = {**references, **sector_references}
+    return {'industry': industry, 'growth': growth, 'sector_references': sector_references,
+            'eight': eight, 'references': references,
+            'common_roles': COMMON_ROLES | ({'passive8'} if eight else set()) | set(references)}
 
 
 def is_industry_pool(definition, runtime):
@@ -389,12 +406,15 @@ def _industry_values(quotes, definition, sessions, dates):
 def prepare(runtime, definition, cohort, resolve, *, opening_policy):
     """Rebuild signal targets from operator-pinned raw inputs, never client weights."""
     require(runtime['initial_cash'] == definition['initial_cash'] == 100000., 'trend round capital differs')
+    binding = suite_binding(definition)
     industry_mode = is_industry_pool(definition, runtime)
     growth_mode = bool(trend_growth_sources.source_refs(runtime, definition))
-    sector_references = trend_mature_sources.references(definition)
+    sector_references = binding['sector_references']
     mature_mode = bool(sector_references)
+    require(industry_mode == binding['industry'] and growth_mode == binding['growth'],
+            'trend round pool and source family differ')
     expanded_mode = industry_mode or growth_mode
-    eight_mode = expanded_mode or definition['symbols'] == list(eight_universe.EIGHT_SYMBOLS)
+    eight_mode = binding['eight']
     require(definition['symbols'] == list(signals.SYMBOLS) or eight_mode,
             'trend round pool differs')
     require(('eight_asset_extension' in runtime) == eight_mode,
@@ -478,8 +498,17 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
         eight_hashes = {name: ref['sha256'] for name, ref in eight_refs.items()}
         eight_hashes['prepared_values'] = adapter.input_fingerprint(eight_values)
     if expanded_mode:
-        expanded_values = (trend_growth_sources.formation_values(extended_quotes, nav, sessions, eight_prices.index)
-                           if growth_mode else _industry_values(extended_quotes, definition, sessions, eight_prices.index))
+        if growth_mode:
+            # R81/R82 contain the earlier nine-market and 25-slot views. Validate
+            # the widest frozen pool once, then retain each earlier ordered view.
+            wide_growth_values = trend_growth_sources.formation_values(
+                extended_quotes, nav, sessions, eight_prices.index,
+                symbols=definition['symbols'] if mature_mode else trend_growth_sources.SYMBOLS)
+            expanded_values = (trend_growth_sources.narrow_formation_values(
+                wide_growth_values, trend_growth_sources.SYMBOLS)
+                if mature_mode else wide_growth_values)
+        else:
+            expanded_values = _industry_values(extended_quotes, definition, sessions, eight_prices.index)
         if definition.get('macro_source_contract'):
             expanded_values['macro_facts'] = trend_macro_sources.formation_facts(
                 runtime, definition, resolve, expanded_values['decision_dates'])
@@ -496,8 +525,7 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
             selected = sorted(name for name, role in definition['roles'].items()
                               if MECHANISMS.get(role['mechanism']) in functions)
             if selected:
-                inputs = trend_growth_sources.formation_values(
-                    extended_quotes, nav, sessions, eight_prices.index, symbols=assets)
+                inputs = trend_growth_sources.narrow_formation_values(wide_growth_values, assets)
                 inputs['industry_groups'] = groups
                 sector_view = AdmittedInput(inputs, eight_view_refs, tuple(runtime['limitations']))
                 hashes = {**eight_hashes, 'prepared_values': adapter.input_fingerprint(inputs)}
@@ -529,11 +557,8 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
             'industry role requires its declared sector domain')
     expanded_roles = industry_roles | growth_roles | macro_roles
     if expanded_mode:
-        references = trend_growth_sources.REFERENCES if growth_mode else INDUSTRY_REFERENCES
-        if mature_mode:
-            references = {**references, **sector_references}
         require(all(roles.get(role) == {'mechanism': name, 'parameters': {}}
-                    for role, name in references.items()), 'expanded suite lacks its funded controls')
+                    for role, name in binding['references'].items()), 'expanded suite lacks its funded controls')
     range_mechanisms = {'trend_range_expansion', 'trend_range_close63'}
     range_roles = {role for role, declaration in roles.items()
                    if declaration['mechanism'] in range_mechanisms}
@@ -562,15 +587,35 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
                 'observed adjusted close differs from admitted adjusted close')
         range_view = AdmittedInput(range_values, view_refs, tuple(runtime['limitations']))
         range_hashes = {**base_hashes, 'prepared_values': adapter.input_fingerprint(range_values)}
-    input_hashes = dict.fromkeys(roles, base_hashes)
-    if range_roles:
-        input_hashes.update(dict.fromkeys(range_roles, range_hashes))
-    if eight_roles:
-        input_hashes.update(dict.fromkeys(eight_roles, eight_hashes))
-    if expanded_roles:
-        input_hashes.update(dict.fromkeys(expanded_roles, expanded_hashes))
-    for selected, _, _, hashes in sector_domains:
-        input_hashes.update(dict.fromkeys(selected, hashes))
+    base_roles = [role for role in roles if role != 'family_mix' and
+                  role not in range_roles | eight_roles | expanded_roles | mature_roles]
+    base_market = (quotes, events, refs)
+    extended_market = (extended_quotes, extended_events, eight_refs)
+    role_groups = []
+    role_binding = {}
+
+    def bind(selected, admitted, hashes, symbols, market, market_key, account_order):
+        if not selected:
+            return
+        group = {'roles': selected, 'view': admitted, 'hashes': hashes,
+                 'symbols': symbols, 'market': market, 'market_key': market_key,
+                 'account_order': account_order}
+        role_groups.append(group)
+        role_binding.update(dict.fromkeys(selected, group))
+
+    # Signal formation retains the prior sector, expanded, base, range, eight order.
+    for selected, assets, sector_view, hashes in sector_domains:
+        bind(selected, sector_view, hashes, assets, extended_market, 'extended', 3)
+    bind(sorted(expanded_roles), expanded_view if expanded_mode else None,
+         expanded_hashes if expanded_mode else None,
+         trend_growth_sources.SYMBOLS if growth_mode else definition['symbols'],
+         extended_market, 'extended', 2)
+    bind(base_roles, view, base_hashes, signals.SYMBOLS, base_market, 'base', 0)
+    bind([role for role in roles if role in range_roles], range_view, range_hashes,
+         signals.SYMBOLS, base_market, 'base', 0)
+    bind([role for role in roles if role in eight_roles], eight_view if eight_mode else None,
+         eight_hashes if eight_mode else None, eight_universe.EIGHT_SYMBOLS,
+         extended_market, 'extended', 1)
     specs = {}
     for role, declaration in roles.items():
         if role == 'family_mix':
@@ -578,46 +623,27 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
             continue
         function = MECHANISMS.get(declaration['mechanism'])
         require(function is not None and declaration['parameters'] == {}, 'unapproved signal mechanism/parameters')
-        extended_role = role in eight_roles or role in expanded_roles or role in mature_roles
+        group = role_binding[role]
         specs[role] = SignalSpec(definition=definition['experiments'].get(role, definition['experiment']), mechanism=function,
             parameters={'role': role, 'policy_config_sha256': canonical_hash(declaration),
-                        'source_gate_sha256': canonical_hash(eight_refs if extended_role else refs)},
-            input_hashes=input_hashes[role], code_files=code,
+                        'source_gate_sha256': canonical_hash(group['market'][2])},
+            input_hashes=group['hashes'], code_files=code,
             clock=definition['clock'], roles=(role,), limitations=tuple(runtime['limitations']),
             environment=environment)
     bundles = {}
-    base_roles = [role for role in specs if role not in range_roles | eight_roles | expanded_roles | mature_roles]
-    for selected, _, sector_view, _ in sector_domains:
-        bundles.update(zip(selected, adapter.build_signals_once(tuple(specs[role] for role in selected),
-                                                                 sector_view)))
-    if expanded_roles:
-        selected = sorted(expanded_roles)
-        bundles.update(zip(selected, adapter.build_signals_once(tuple(specs[role] for role in selected),
-                                                                 expanded_view)))
-    if base_roles:
-        bundles.update(zip(base_roles, adapter.build_signals_once(tuple(specs[role] for role in base_roles), view)))
-    if range_roles:
-        selected = [role for role in specs if role in range_roles]
-        bundles.update(zip(selected, adapter.build_signals_once(tuple(specs[role] for role in selected), range_view)))
-    if eight_roles:
-        selected = [role for role in specs if role in eight_roles]
+    for group in role_groups:
+        selected = group['roles']
         bundles.update(zip(selected, adapter.build_signals_once(
-            tuple(specs[role] for role in selected), eight_view)))
-    account = TrendRoundAccount(quotes, events, sessions, signals.SYMBOLS, refs,
-                                opening_policy=opening_policy)
-    eight_account = (TrendRoundAccount(extended_quotes, extended_events, sessions,
-                     eight_universe.EIGHT_SYMBOLS, eight_refs, opening_policy=opening_policy)
-                     if eight_mode else None)
-    expanded_assets = trend_growth_sources.SYMBOLS if growth_mode else definition['symbols']
-    expanded_account = (TrendRoundAccount(extended_quotes, extended_events, sessions, expanded_assets,
-                                          eight_refs, opening_policy=opening_policy) if expanded_mode else None)
-    accounts = dict.fromkeys(specs, account)
-    accounts.update(dict.fromkeys(eight_roles, eight_account))
-    accounts.update(dict.fromkeys(expanded_roles, expanded_account))
-    for selected, assets, _, _ in sector_domains:
-        sector_account = TrendRoundAccount(extended_quotes, extended_events, sessions, assets,
-                                           eight_refs, opening_policy=opening_policy)
-        accounts.update(dict.fromkeys(selected, sector_account))
+            tuple(specs[role] for role in selected), group['view'])))
+    accounts, account_cache = {}, {}
+    for group in sorted(role_groups, key=lambda row: row['account_order']):
+        key = (group['market_key'], tuple(group['symbols']))
+        if key not in account_cache:
+            quotes_for_group, events_for_group, refs_for_group = group['market']
+            account_cache[key] = TrendRoundAccount(
+                quotes_for_group, events_for_group, sessions, group['symbols'], refs_for_group,
+                opening_policy=opening_policy)
+        accounts.update(dict.fromkeys(group['roles'], account_cache[key]))
     result = {role: (accounts[role], *adapter.legacy_output(bundles[role], role)) for role in specs}
     base = TrendRoundAccount(extended_quotes if eight_mode else quotes,
                              extended_events if eight_mode else events,

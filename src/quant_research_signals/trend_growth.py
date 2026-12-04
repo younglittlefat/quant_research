@@ -8,7 +8,7 @@ import pandas as pd
 from quant_research_signals.model import require
 from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS
 from quant_research_signals.trend_global_rotation import GROUPS
-from quant_research_signals.trend_spiral import calculate_trend_targets
+from quant_research_signals.trend_spiral import calculate_prepared_trend_targets
 
 
 GROWTH = '159941.SZ'
@@ -17,7 +17,7 @@ SP500 = '513500.SH'
 NINE_SYMBOLS = (*EIGHT_SYMBOLS, GROWTH)
 
 
-def _prepared(view):
+def prepare_growth_state(view):
     prices = view['prices']
     valid = prices.gt(0) & np.isfinite(prices)
     momentum = {}
@@ -28,19 +28,19 @@ def _prepared(view):
     return {'prices': prices, 'valid': valid, 'momentum': momentum}
 
 
-def _equal(selected):
+def equal_growth_target(selected):
     target = pd.Series(0., index=NINE_SYMBOLS)
     if selected:
         target.loc[list(selected)] = 1. / len(selected)
     return target
 
 
-def _rank(scores):
+def rank_growth_scores(scores):
     return sorted((code for code in scores.index if pd.notna(scores[code]) and scores[code] > 0),
                   key=lambda code: (-float(scores[code]), code))
 
 
-def _class_target(state, day, groups):
+def growth_class_target(state, day, groups):
     scores = state['momentum'][252].loc[day]
     winner = None
     winning_score = Fraction()
@@ -52,27 +52,18 @@ def _class_target(state, day, groups):
         if mean > winning_score:
             winner, winning_score = group, mean
     selected = tuple(code for code in winner if scores[code] > 0) if winner else ()
-    return _equal(selected), {'winning_class': tuple(winner) if winner else (),
+    return equal_growth_target(selected), {'winning_class': tuple(winner) if winner else (),
                               'selected': selected}
 
 
-def _run(values, policy, *, role, policy_config_sha256, source_gate_sha256):
-    state = None
-
-    def rule(view, day):
-        nonlocal state
-        if state is None:
-            state = _prepared(view)
-        return policy(view, state, day)
-
-    return calculate_trend_targets(values, rule, role=role,
-                                   policy_config_sha256=policy_config_sha256,
-                                   source_gate_sha256=source_gate_sha256,
-                                   symbols=NINE_SYMBOLS, max_leg_weight=1.)
+def run_growth_policy(values, policy, *, role, policy_config_sha256, source_gate_sha256):
+    return calculate_prepared_trend_targets(
+        values, prepare_growth_state, policy, symbols=NINE_SYMBOLS, role=role,
+        policy_config_sha256=policy_config_sha256, source_gate_sha256=source_gate_sha256)
 
 
 def _class_rule(values, groups, **identity):
-    return _run(values, lambda view, state, day: _class_target(state, day, groups), **identity)
+    return run_growth_policy(values, lambda view, state, day: growth_class_target(state, day, groups), **identity)
 
 
 def trend_growth_separate_growth(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
@@ -87,19 +78,19 @@ def trend_growth_growth_in_equity(values, *, role='control', policy_config_sha25
 
 def _growth_gold_policy(view, state, day, *, equal):
     scores = state['momentum'][252].loc[day, [GROWTH, GOLD]]
-    selected = tuple(_rank(scores))
+    selected = tuple(rank_growth_scores(scores))
     if not equal:
         selected = selected[:1]
-    return _equal(selected), {'eligible': tuple(_rank(scores)), 'selected': selected}
+    return equal_growth_target(selected), {'eligible': tuple(rank_growth_scores(scores)), 'selected': selected}
 
 
 def trend_growth_growth_gold(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
-    return _run(values, lambda v, s, d: _growth_gold_policy(v, s, d, equal=False), role=role,
+    return run_growth_policy(values, lambda v, s, d: _growth_gold_policy(v, s, d, equal=False), role=role,
                 policy_config_sha256=policy_config_sha256, source_gate_sha256=source_gate_sha256)
 
 
 def trend_growth_pair_equal(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
-    return _run(values, lambda v, s, d: _growth_gold_policy(v, s, d, equal=True), role=role,
+    return run_growth_policy(values, lambda v, s, d: _growth_gold_policy(v, s, d, equal=True), role=role,
                 policy_config_sha256=policy_config_sha256, source_gate_sha256=source_gate_sha256)
 
 
@@ -109,9 +100,9 @@ def _hold(values, code, **identity):
     def policy(view, state, day):
         nonlocal seen
         seen |= bool(state['valid'].at[day, code])
-        return _equal((code,) if seen else ()), {'first_observation_reached': seen}
+        return equal_growth_target((code,) if seen else ()), {'first_observation_reached': seen}
 
-    return _run(values, policy, **identity)
+    return run_growth_policy(values, policy, **identity)
 
 
 def trend_growth_growth_hold(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
@@ -126,16 +117,16 @@ def trend_growth_gold_hold(values, *, role='control', policy_config_sha256='', s
 
 def _repair(values, *, substitute, **identity):
     def policy(view, state, day):
-        parent, _ = _class_target(state, day, GROUPS)
+        parent, _ = growth_class_target(state, day, GROUPS)
         m = state['momentum']
         slow, fast, recent = (m[k].at[day, GROWTH] for k in (252, 63, 20))
         us = m[63].at[day, SP500]
         triggered = (pd.notna(slow) and slow <= 0 and pd.notna(fast) and fast > 0
                      and pd.notna(recent) and recent > 0 and pd.notna(us) and fast > us)
-        target = _equal((substitute,)) if triggered else parent
+        target = equal_growth_target((substitute,)) if triggered else parent
         return target, {'repair_trigger': bool(triggered), 'selected': substitute if triggered else None}
 
-    return _run(values, policy, **identity)
+    return run_growth_policy(values, policy, **identity)
 
 
 def trend_growth_bear_repair(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
@@ -169,14 +160,14 @@ def _access(values, *, cash, **identity):
         nonlocal flags
         if flags is None:
             flags = _opening_flags(view)
-        ranked = _rank(state['momentum'][126].loc[day])
+        ranked = rank_growth_scores(state['momentum'][126].loc[day])
         top = ranked[0] if ranked else None
         triggered = top is not None and not _accessible(flags, day, top)
         selected = (None if cash else next((code for code in ranked if _accessible(flags, day, code)), None)) if triggered else top
-        return _equal((selected,) if selected else ()), {
+        return equal_growth_target((selected,) if selected else ()), {
             'price_leader': top, 'access_trigger': bool(triggered), 'selected': selected}
 
-    return _run(values, policy, **identity)
+    return run_growth_policy(values, policy, **identity)
 
 
 def trend_growth_opening_access(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
@@ -191,11 +182,11 @@ def trend_growth_access_cash(values, *, role='control', policy_config_sha256='',
 
 def trend_growth_price_leader9(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def policy(view, state, day):
-        ranked = _rank(state['momentum'][126].loc[day])
+        ranked = rank_growth_scores(state['momentum'][126].loc[day])
         selected = ranked[0] if ranked else None
-        return _equal((selected,) if selected else ()), {'selected': selected}
+        return equal_growth_target((selected,) if selected else ()), {'selected': selected}
 
-    return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
+    return run_growth_policy(values, policy, role=role, policy_config_sha256=policy_config_sha256,
                 source_gate_sha256=source_gate_sha256)
 
 
@@ -244,14 +235,14 @@ def _published(values, *, market, **identity):
             nav = _nav_panel(view)
         scores = state['momentum'][126].loc[day].copy()
         scores[GROWTH], end, anchor = _nav_score(nav, state, day, market=market)
-        ranked = _rank(scores)
+        ranked = rank_growth_scores(scores)
         selected = ranked[0] if ranked else None
-        return _equal((selected,) if selected else ()), {
+        return equal_growth_target((selected,) if selected else ()), {
             'selected': selected, 'nav_end': str(end.date()) if end is not None else None,
             'nav_anchor': str(anchor.date()) if anchor is not None else None,
             'growth_score': float(scores[GROWTH]) if pd.notna(scores[GROWTH]) else None}
 
-    return _run(values, policy, **identity)
+    return run_growth_policy(values, policy, **identity)
 
 
 def trend_growth_published_nav(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
@@ -269,7 +260,7 @@ def trend_growth_passive9(values, *, role='control', policy_config_sha256='', so
         target = state['valid'].loc[day].astype(float) / len(NINE_SYMBOLS)
         return target, {'visible_slots': int(state['valid'].loc[day].sum())}
 
-    return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
+    return run_growth_policy(values, policy, role=role, policy_config_sha256=policy_config_sha256,
                 source_gate_sha256=source_gate_sha256)
 
 

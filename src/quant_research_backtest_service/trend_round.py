@@ -15,6 +15,7 @@ from quant_research.core.evaluation import paired_metrics, session_returns
 from quant_research.core.experiment import canonical_hash
 
 from quant_research_signal_runtime.trend_deployed import family_mix_market_scope
+from quant_research_signal_runtime.trend_spiral import COMMON_ROLES
 
 from .protocol import exact_fields, parse_json, require, run_id_valid, token
 from .stress_reference import observe_trend
@@ -26,23 +27,10 @@ from .trend_reference_books import ATTESTATION_FILE, ReferenceBooks, dependency_
 
 SCENARIOS = {'normal': (1., 1), 'cost': (2., 1), 'delay': (1., 2)}
 COHORTS = {'continuous', *(f'cash_start_{year}' for year in range(2020, 2027))}
-COMMON_ROLES = {'t43', 'trend58', 'family_mix', 'passive', 'cash'}
-
-
 def common_roles(definition):
     """Return the funded comparators required by the declared ETF opportunity set."""
-    from quant_research_signals.trend_eight_universe import EIGHT_SYMBOLS
-    from quant_research_signal_runtime.trend_spiral import INDUSTRY_POOL, INDUSTRY_REFERENCES
-    from quant_research_signal_runtime.trend_growth_sources import POOL, REFERENCES
-    from quant_research_signal_runtime import trend_mature_sources
-    sector_references = trend_mature_sources.references(definition)
-    if sector_references:
-        return COMMON_ROLES | {'passive8', *REFERENCES, *sector_references}
-    if definition.get('suite_pool') == POOL:
-        return COMMON_ROLES | {'passive8', *REFERENCES}
-    if definition.get('suite_pool') == INDUSTRY_POOL:
-        return COMMON_ROLES | {'passive8', *INDUSTRY_REFERENCES}
-    return COMMON_ROLES | ({'passive8'} if definition.get('symbols') == list(EIGHT_SYMBOLS) else set())
+    from quant_research_signal_runtime.trend_spiral import suite_binding
+    return suite_binding(definition)['common_roles']
 
 
 def _comparison_peers(definition, controls, candidate_id):

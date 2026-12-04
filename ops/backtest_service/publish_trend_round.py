@@ -477,7 +477,55 @@ def _result_ref(row, signed, role, scenario):
             'reused': True, 'cache_origin': 'signed_service'}
 
 
-def collect(ledger, archive, production, rows, runs, instance, trust, *, apply):
+def _projected_result(row, signed, evidence):
+    role = row['plan']['signed_suite']['candidate_role']
+    accounts = {}
+    for name in row['workload']['native_accounts']:
+        target = next(j[1] for j in row['plan']['account_jobs'] if j[0] == name)
+        service_role = role if target == 'candidate' else target
+        scenario = name.rsplit(':', 1)[-1]
+        accounts[name] = _result_ref({**row, 'job': name}, signed, service_role, scenario)
+    bases = {name: accounts[alias['native_role']]
+             for name, alias in row['workload']['base_equivalences'].items()}
+    return {'status': 'completed', 'item_id': row['item_id'],
+            'plan_id': canonical_hash(row['plan']),
+            'delivery_comparison_id': row['spec']['comparison_id'],
+            'design': row['plan']['experiments'][0], 'accounts': accounts,
+            'base_accounts': bases, 'base_equivalences': row['workload']['base_equivalences'],
+            'qualification': signed['manifest']['evaluation'].get('qualification', {}),
+            'deployment_allowed': False, 'signed_service': evidence}
+
+
+def _collected_suite(group, workspace, settings, service_plan, run_id, production):
+    paths = [Path(row['workload']['result_path']) for row in group]
+    if not all(path.is_file() for path in paths):
+        return False
+    # A crash can leave a subset of comparison files. Reuse a whole cohort
+    # only after reproducing its exact projection from the original signed data.
+    results = [read_json(path) for path in paths]
+    evidence = results[0]['signed_service']
+    manifest, bundle_path = _review_attestation(evidence, workspace, settings, service_plan)
+    require(manifest['run_id'] == run_id, 'trend_collected_run_differs')
+    signed_dir = group[0]['account_root'].parent/'signed-service'
+    for key, name in (('envelope_ref', 'envelope.json'), ('verification_ref', 'verification.json'),
+                      ('artifact_bundle_ref', 'artifact_bundle.json')):
+        require(Path(evidence[key]['path']).resolve() == (signed_dir/name).resolve(),
+                'trend_collected_evidence_path_differs')
+    proof = read_json(verify_ref(evidence['verification_ref'], workspace))
+    require(proof['verified_accounts'] == len(service_plan['accounts']) and
+            proof['scope'] == manifest['environment'] and proof['run_id'] == run_id and
+            proof['trial_id'] == service_plan['trial_id'] and proof['artifact'] == manifest['artifact_ref'],
+            'trend_collected_verification_differs')
+    signed = {'manifest': manifest, 'bundle': read_json(bundle_path),
+              'by_role': {(a['role'], a['scenario']): a for a in manifest['accounts']}}
+    for row, result in zip(group, results):
+        require(result == _projected_result(row, signed, evidence), 'trend_collected_projection_differs')
+    # Complete the final archival boundary if interrupted just after the last write.
+    _archive_files(production, paths)
+    return True
+
+
+def collect(ledger, archive, production, rows, runs, instance, trust, *, apply, resume=False):
     """Verify each full signed suite, then bind only the item's frozen subset."""
     state = ledger.status()['state']
     task, _, _ = load_session(ledger, state=state, materialize_accounts=False)
@@ -490,6 +538,10 @@ def collect(ledger, archive, production, rows, runs, instance, trust, *, apply):
     for cohort in COHORT_ORDER:
         group = [row for row in rows if row['cohort'] == cohort]
         service_plan = group[0]['service_plan']
+        if resume and apply and _collected_suite(group, ledger.workspace, trust, service_plan, runs[cohort], production):
+            outputs.append({'cohort': cohort, 'run_id': runs[cohort],
+                            'verified_accounts': len(service_plan['accounts'])})
+            continue
         signed = _service_receipt(instance, service_plan, runs[cohort], archive, trust)
         account_root = group[0]['account_root']
         for row in group:
@@ -521,22 +573,7 @@ def collect(ledger, archive, production, rows, runs, instance, trust, *, apply):
                 'trend_collect_task_changed')
         for row in group:
             spec = _registered_spec(state, current, row, ledger.workspace)
-            role = row['plan']['signed_suite']['candidate_role']
-            accounts = {}
-            for name in row['workload']['native_accounts']:
-                target = next(j[1] for j in row['plan']['account_jobs'] if j[0] == name)
-                service_role = role if target == 'candidate' else target
-                scenario = name.rsplit(':', 1)[-1]
-                accounts[name] = _result_ref({**row, 'job': name}, signed, service_role, scenario)
-            bases = {name: accounts[alias['native_role']]
-                     for name, alias in row['workload']['base_equivalences'].items()}
-            result = {'status': 'completed', 'item_id': row['item_id'],
-                      'plan_id': canonical_hash(row['plan']),
-                      'delivery_comparison_id': spec['comparison_id'],
-                      'design': row['plan']['experiments'][0], 'accounts': accounts,
-                      'base_accounts': bases, 'base_equivalences': row['workload']['base_equivalences'],
-                      'qualification': signed['manifest']['evaluation'].get('qualification', {}),
-                      'deployment_allowed': False, 'signed_service': evidence}
+            result = _projected_result({**row, 'spec': spec}, signed, evidence)
             final_result(spec, ledger.workspace, result=result)
             RunStore(Path(row['workload']['result_path']).parent).freeze('result.json', result)
         _archive_files(production, [Path(row['workload']['result_path']) for row in group])
@@ -1214,7 +1251,7 @@ def review_numeric(rows, mandate, workspace, transport, approved_plans, *, crite
             'scope': 'historically viewed exploratory engineering accounts; no production or live qualification'}
 
 
-def _task_review_folder(ledger, task_id, research_root):
+def central_task(ledger, task_id):
     """Look up the central task directly, independent of the active workspace pointer."""
     require(re.fullmatch(r'research-[0-9a-f]{32}', task_id), 'trend_review_invalid_task_id')
     verify_workspace_runtime(ledger.workspace)
@@ -1222,12 +1259,21 @@ def _task_review_folder(ledger, task_id, research_root):
     require(canonical_hash(task) == revision and task['run_id'] == task_id and
             task['scope'] == 'research' and task['lane'] == LANE,
             'trend_review_central_task_differs')
+    return task
+
+
+def comparison_folder(task, research_root):
     roots = {Path(spec['account_root']).resolve().parent.parent
              for spec in task['comparisons'] if spec.get('kind') == 'campaign'}
-    task_root = research_root / task_id
+    task_root = research_root / task['run_id']
     require(len(roots) == 1 and next(iter(roots)).is_relative_to(task_root),
             'trend_review_task_evidence_root_differs')
-    return task, next(iter(roots))
+    return next(iter(roots))
+
+
+def _task_review_folder(ledger, task_id, research_root):
+    task = central_task(ledger, task_id)
+    return task, comparison_folder(task, research_root)
 
 
 def _review_rows(ledger, folder, task):

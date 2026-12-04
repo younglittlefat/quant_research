@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from quant_research_signals import trend_growth as growth
+from quant_research_signal_runtime import trend_growth_sources
 
 
 CN, GOLD, US, NDX = '510300.SH', '518880.SH', '513500.SH', '159941.SZ'
@@ -197,3 +198,22 @@ def test_passive9_keeps_unlisted_slot_cash_and_future_data_cannot_change_targets
     later['opening_halts'].loc[later['prices'].index[400]:] = True
     later['published_nav'].loc[later['prices'].index[400]:, 'adj_nav'] = 1e9
     assert {fn.__name__: _held(fn, later) for fn in growth.GROWTH_RULES} == baseline
+
+
+def test_wide_growth_formation_projects_exact_earlier_ordered_pool():
+    dates = pd.bdate_range('2024-01-02', periods=3)
+    symbols = ('A', 'B', 'C')
+    quotes = pd.DataFrame([
+        {'trade_date': day, 'ts_code': code, 'observed_close': float(i + 1),
+         'observed_adj_factor': 2., 'adjusted_close': 2. * (i + 1),
+         'opening_halt': False, 'full_session_halt': False,
+         'observed_amount': 3., 'amount_cny': 3000.}
+        for day in dates for i, code in enumerate(symbols)])
+    nav = pd.DataFrame({'adj_nav': [1.]})
+    wide = trend_growth_sources.formation_values(quotes, nav, dates[:2], dates, symbols=symbols)
+    projected = trend_growth_sources.narrow_formation_values(wide, ('C', 'A'))
+    direct = trend_growth_sources.formation_values(quotes, nav, dates[:2], dates, symbols=('C', 'A'))
+    for key in ('prices', 'amount', 'observed', 'opening_halts'):
+        pd.testing.assert_frame_equal(projected[key], direct[key], check_exact=True)
+    assert projected['published_nav'] is nav
+    assert projected['sessions'].equals(direct['sessions'])

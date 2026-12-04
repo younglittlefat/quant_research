@@ -51,6 +51,28 @@ def test_public_signal_works_with_tools_and_old_provider_execution_disabled(tmp_
         assert bundle.identity['executed_mechanism'].startswith('quant_research_signals.')
 
 
+def _selector_names(test):
+    """A local index over fixed column names cannot select a configured mechanism."""
+    names = {n: n.id for n in ast.walk(test) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    for gen in (n for n in ast.walk(test) if isinstance(n, ast.GeneratorExp) and len(n.generators) == 1):
+        clause = gen.generators[0]
+        if (isinstance(clause.target, ast.Name) and isinstance(clause.iter, ast.Tuple)
+                and all(isinstance(c, ast.Constant) and isinstance(c.value, str) for c in clause.iter.elts)):
+            for sub in ast.walk(gen.elt):
+                if isinstance(sub, ast.Subscript) and isinstance(sub.slice, ast.Name) and sub.slice.id == clause.target.id:
+                    names.pop(sub.slice, None)
+    return set(names.values())
+
+
+def test_fixed_column_scan_preserves_real_selectors():
+    def names(expr):
+        return _selector_names(ast.parse(expr, mode='eval').body)
+    assert 'name' not in names("all(valid(row[name]) for name in ('price','yield'))")
+    assert 'name' in names("name == 'attack' and all(valid(row[name]) for name in ('price','yield'))")
+    assert 'name' in names("any(name == 'attack' for name in config)")
+    assert 'name' in names("any(name == 'attack' for name in ('attack','defend'))")
+
+
 def test_mechanism_selector_branches_do_not_grow():
     # The lexical detector also sees the variable `name` used for an asset.
     # The one explicitly approved C889 prelisting guard is recorded exactly in
@@ -63,7 +85,7 @@ def test_mechanism_selector_branches_do_not_grow():
         for node in ast.walk(tree):
             if isinstance(node, (ast.If, ast.IfExp)):
                 test = node.test
-                if (any(isinstance(n, ast.Name) and n.id in selectors for n in ast.walk(test)) and
+                if (bool(_selector_names(test) & selectors) and
                         any(isinstance(n, ast.Constant) and isinstance(n.value, str) for n in ast.walk(test))):
                     observed[ast.unparse(test)] += 1
         assert not observed-Counter(allowed.get(path.name, {})), path

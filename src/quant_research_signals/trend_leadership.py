@@ -7,12 +7,13 @@ import numpy as np
 import pandas as pd
 
 from quant_research_signals.trend_global_rotation import GROUPS
-from quant_research_signals.trend_industry_rotation import _group_scores, _prepared, _target, _winner
-from quant_research_signals.trend_spiral import calculate_trend_targets
+from quant_research_signals.trend_industry_rotation import (industry_group_scores, prepare_industry_state,
+                                                           equal_target, highest_score)
+from quant_research_signals.trend_spiral import calculate_prepared_trend_targets
 
 
 def _prepare(view, symbols):
-    state = _prepared(view, symbols)
+    state = prepare_industry_state(view, symbols)
     prices = state['prices']
     positive = prices.gt(0) & np.isfinite(prices)
     ready253 = positive.rolling(253, min_periods=253).sum().eq(253)
@@ -38,7 +39,7 @@ def _classes(state, day):
 
 
 def _class_target(state, classes):
-    return _target(state['symbols'], classes[0][2] if classes else ())
+    return equal_target(state['symbols'], classes[0][2] if classes else ())
 
 
 def _satellite(state, day, *, control):
@@ -47,19 +48,19 @@ def _satellite(state, day, *, control):
     selected = None
     groups = {}
     if classes and classes[0][0] == 0:
-        groups = _group_scores(state, day, region=True)
+        groups = industry_group_scores(state, day, region=True)
         equity_members = set(classes[0][2])
         momentum = state['momentum'][63].loc[day]
         qualified = {index: row[63] - float(momentum[row['reference']])
                      for index, row in groups.items()
                      if row['reference'] in equity_members and row[126] > 0 and
                      row[63] - momentum[row['reference']] > 0}
-        selected = _winner(qualified)
+        selected = highest_score(qualified)
     if selected is None or control == 'core':
         return parent, {'parent_class': classes[0][0] if classes else None,
                         'selected_group': selected}
     chosen = (groups[selected]['reference'],) if control == 'index' else groups[selected]['members']
-    return .5 * parent + .5 * _target(state['symbols'], chosen), {
+    return .5 * parent + .5 * equal_target(state['symbols'], chosen), {
         'parent_class': 0, 'selected_group': selected, 'selected_members': chosen}
 
 
@@ -69,7 +70,7 @@ def _rank_policy(*, control):
 
     def policy(state, day):
         nonlocal previous_first, incumbent
-        groups = _group_scores(state, day)
+        groups = industry_group_scores(state, day)
         ranked = sorted((index for index, row in groups.items() if row[126] > 0),
                         key=lambda index: (-groups[index][126], index))
         first = ranked[0] if ranked else None
@@ -79,7 +80,7 @@ def _rank_policy(*, control):
         previous_first = first
         selected = (first if control == 'immediate' else
                     first if control == 'same_dates' and candidate is not None else candidate)
-        target = (_target(state['symbols'], groups[selected]['members']) if selected is not None
+        target = (equal_target(state['symbols'], groups[selected]['members']) if selected is not None
                   else _class_target(state, _classes(state, day)))
         return target, {'leader': first, 'held_group': candidate, 'selected_group': selected,
                         'eligible_groups': len(ranked)}
@@ -102,7 +103,7 @@ def _pullback(state, day, *, control):
             selected = min(top, key=lambda code: (-m20[code], code))
         else:
             selected = min(recovered, key=lambda code: (m20[code], code))
-    target = (_target(state['symbols'], (selected,)) if selected is not None
+    target = (equal_target(state['symbols'], (selected,)) if selected is not None
               else _class_target(state, _classes(state, day)))
     return target, {'old_positive': len(old_positive), 'old_top': tuple(top),
                     'recovered': len(recovered), 'selected': selected}
@@ -129,7 +130,7 @@ def _trail(state, day, *, control):
         if control != 'cash':
             selected = next((row for row in classes[1:]
                              if not _broken_class(state, day, row[2])[0]), None)
-    target = _target(state['symbols'], selected[2] if selected is not None else ())
+    target = equal_target(state['symbols'], selected[2] if selected is not None else ())
     return target, {'parent_class': classes[0][0], 'broken': broken,
                     'selected_class': selected[0] if selected is not None else None,
                     'class_loss': loss, 'class_sigma': sigma}
@@ -178,8 +179,8 @@ def _channel_policy(*, control):
         if control == 'same_dates' and eligible:
             eligible = {code: float(m20[code]) for code in state['symbols']
                         if pd.notna(m126[code]) and m126[code] > 0}
-        selected = _winner(eligible)
-        return _target(state['symbols'], (selected,) if selected else ()), {
+        selected = highest_score(eligible)
+        return equal_target(state['symbols'], (selected,) if selected else ()), {
             'active_count': sum(active), 'eligible_count': len(eligible), 'selected': selected}
 
     return policy
@@ -187,18 +188,10 @@ def _channel_policy(*, control):
 
 def _run(values, policy, *, role, policy_config_sha256, source_gate_sha256):
     symbols = tuple(values['prices'].columns)
-    state = None
-
-    def rule(view, day):
-        nonlocal state
-        if state is None:
-            state = _prepare(view, symbols)
-        return policy(state, day)
-
-    return calculate_trend_targets(values, rule, role=role,
-                                   policy_config_sha256=policy_config_sha256,
-                                   source_gate_sha256=source_gate_sha256,
-                                   max_leg_weight=1.0, symbols=symbols)
+    return calculate_prepared_trend_targets(
+        values, lambda view: _prepare(view, symbols),
+        lambda view, state, day: policy(state, day), symbols=symbols, role=role,
+        policy_config_sha256=policy_config_sha256, source_gate_sha256=source_gate_sha256)
 
 
 def trend_leadership_equity_satellite(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):

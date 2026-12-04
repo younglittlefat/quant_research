@@ -23,6 +23,11 @@ def _momentum(prices, day, length, *, logarithmic=False):
     return scores.where(np.isfinite(scores))
 
 
+def observed_momentum(prices, day, length, *, logarithmic=False):
+    """Public close-observed momentum score for the eight-ETF rules."""
+    return _momentum(prices, day, length, logarithmic=logarithmic)
+
+
 def _equal(symbols, selected):
     target = pd.Series(0., index=symbols)
     if selected:
@@ -35,7 +40,7 @@ def _class_policy(values, allocate, *, seven=False, **identity):
     groups = tuple(tuple(s for s in group if s in symbols) for group in GROUPS)
 
     def rule(view, day):
-        scores = _momentum(view['prices'], day, 252, logarithmic=True)
+        scores = observed_momentum(view['prices'], day, 252, logarithmic=True)
         positive = []
         for group in groups:
             values_ = scores.loc[list(group)]
@@ -92,7 +97,7 @@ def _pair_policy(values, *, adjusted, distinct_groups, **identity):
     group_by = {s: i for i, group in enumerate(GROUPS) for s in group}
 
     def rule(view, day):
-        momentum = _momentum(view['prices'], day, 126)
+        momentum = observed_momentum(view['prices'], day, 126)
         recent = view['returns'].loc[:day].tail(63)
         downside = np.sqrt(recent.clip(upper=0.).pow(2).mean(skipna=False))
         valid = momentum.gt(0.) & downside.gt(0.) & np.isfinite(downside)
@@ -144,7 +149,7 @@ def _winner_policy(values, switch, **identity):
 
     def rule(view, day):
         nonlocal incumbent
-        slow = _momentum(view['prices'], day, 252, logarithmic=True)
+        slow = observed_momentum(view['prices'], day, 252, logarithmic=True)
         sigma = view['sigma'].loc[day]
         pool = slow.where(slow.gt(0) & sigma.gt(0) & np.isfinite(sigma)).dropna()
         old = incumbent
@@ -154,7 +159,7 @@ def _winner_policy(values, switch, **identity):
             top = pool.idxmax()
             if old not in pool.index:
                 incumbent = top
-            elif top != old and switch(top, old, pool, _momentum(view['prices'], day, 20)):
+            elif top != old and switch(top, old, pool, observed_momentum(view['prices'], day, 20)):
                 incumbent = top
         return _equal(EIGHT_SYMBOLS, [incumbent] if incumbent else []), {
             'previous_intention': old, 'intention': incumbent, 'eligible': len(pool)}

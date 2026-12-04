@@ -4,13 +4,14 @@ import numpy as np
 import pandas as pd
 
 from quant_research_signals.model import require
-from quant_research_signals.trend_global_rotation import GROUPS
-from quant_research_signals.trend_growth import NINE_SYMBOLS, _class_target, _prepared
-from quant_research_signals.trend_macro_offense import _commodities
+from quant_research_signals.trend_growth import NINE_SYMBOLS, prepare_growth_state
+from quant_research_signals.trend_macro_offense import rank_commodities
+from quant_research_signals.trend_industry_rotation import equal_target, highest_score
 from quant_research_signals.trend_mature_industries import (
     INDUSTRY_GROUPS as MATURE_GROUPS, SYMBOLS as MATURE_SYMBOLS,
+    sector_parent_target, finish_sector_target,
 )
-from quant_research_signals.trend_spiral import calculate_trend_targets
+from quant_research_signals.trend_spiral import calculate_prepared_trend_targets
 
 
 CSI300 = '510300.SH'
@@ -38,20 +39,18 @@ def _prepare(view):
                     len(groups[key]) == len(INDUSTRY_GROUPS[key]) and
                     set(groups[key]) == set(INDUSTRY_GROUPS[key]) for key in INDUSTRY_GROUPS),
             'listed industry index members differ from frozen source')
-    state = _prepared(view)
+    state = prepare_growth_state(view)
     state['groups'] = {key: INDUSTRY_GROUPS[key] for key in sorted(INDUSTRY_GROUPS)}
     state['returns'] = np.log(state['prices'] / state['prices'].shift(1))
     return state
 
 
 def _zeros():
-    return pd.Series(0., index=SYMBOLS)
+    return equal_target(SYMBOLS)
 
 
 def _single(code):
-    target = _zeros()
-    target.at[code] = 1.
-    return target
+    return equal_target(SYMBOLS, (code,))
 
 
 def _basket(rows, selected):
@@ -64,28 +63,16 @@ def _basket(rows, selected):
 
 
 def _parent(state, day):
-    nine, facts = _class_target(state, day, GROUPS)
-    target = _zeros()
-    target.loc[list(NINE_SYMBOLS)] = nine.to_numpy()
-    return target, facts
+    return sector_parent_target(state, day, SYMBOLS)
 
 
 def _finish(state, day, candidate, facts, *, parent=None):
-    if parent is None:
-        parent = _parent(state, day)
-    return (candidate if candidate is not None else parent[0]), {
-        **facts, 'parent_winning_class': parent[1]['winning_class'],
-        'parent_selected': parent[1]['selected'],
-    }
+    return finish_sector_target(state, day, candidate, facts, symbols=SYMBOLS, parent=parent)
 
 
 def _score(state, day, length, code):
     value = state['momentum'][length].at[day, code]
     return float(value) if pd.notna(value) and np.isfinite(value) else None
-
-
-def _winner(scores):
-    return min(scores, key=lambda key: (-scores[key], key)) if scores else None
 
 
 def _rows(state, day, length):
@@ -201,31 +188,23 @@ def _highs(state, day):
 
 
 def _cyclical(state, day):
-    ranked = _commodities(state, day)
+    ranked = rank_commodities(state, day)
     winner = ranked[0] if ranked else None
     parent = (_single(winner), {'winning_class': (), 'selected': (winner,)}) if winner else _parent(state, day)
     return winner, parent
 
 
 def _run(values, policy, *, role, policy_config_sha256, source_gate_sha256):
-    state = None
-
-    def rule(view, day):
-        nonlocal state
-        if state is None:
-            state = _prepare(view)
-        return policy(state, day)
-
-    return calculate_trend_targets(values, rule, role=role,
-                                   policy_config_sha256=policy_config_sha256,
-                                   source_gate_sha256=source_gate_sha256,
-                                   symbols=SYMBOLS, max_leg_weight=1.)
+    return calculate_prepared_trend_targets(
+        values, _prepare, lambda view, state, day: policy(state, day),
+        symbols=SYMBOLS, role=role, policy_config_sha256=policy_config_sha256,
+        source_gate_sha256=source_gate_sha256)
 
 
 def trend_listed_prior_strength(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
     def policy(state, day):
         _, eligible = _prior_strength(state, day)
-        chosen = _winner({key: row['old'] for key, row in eligible.items()})
+        chosen = highest_score({key: row['old'] for key, row in eligible.items()})
         return _finish(state, day, _basket(eligible, (chosen,)) if chosen else None,
                        {'trigger': chosen is not None, 'selected_unit': chosen})
     return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
@@ -237,7 +216,7 @@ def trend_listed_present_strength(values, *, role='control', policy_config_sha25
         rows, eligible = _prior_strength(state, day)
         triggered = bool(eligible)
         current = {key: row for key, row in rows.items() if row['recent'] > 0}
-        chosen = _winner({key: row['current'] for key, row in current.items()}) if triggered else None
+        chosen = highest_score({key: row['current'] for key, row in current.items()}) if triggered else None
         return _finish(state, day, _basket(current, (chosen,)) if chosen else None,
                        {'trigger': triggered, 'selected_unit': chosen})
     return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
@@ -248,7 +227,7 @@ def trend_listed_skip_unconfirmed(values, *, role='control', policy_config_sha25
     def policy(state, day):
         rows, _ = _prior_strength(state, day)
         old = {key: row for key, row in rows.items() if row['old'] > 0}
-        chosen = _winner({key: row['old'] for key, row in old.items()})
+        chosen = highest_score({key: row['old'] for key, row in old.items()})
         return _finish(state, day, _basket(old, (chosen,)) if chosen else None,
                        {'trigger': chosen is not None, 'selected_unit': chosen})
     return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
@@ -258,7 +237,7 @@ def trend_listed_skip_unconfirmed(values, *, role='control', policy_config_sha25
 def trend_listed_residual_leader(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
     def policy(state, day):
         rows = _residual(state, day)
-        chosen = _winner({key: row['residual'] for key, row in rows.items() if row['residual'] > 0})
+        chosen = highest_score({key: row['residual'] for key, row in rows.items() if row['residual'] > 0})
         return _finish(state, day, _basket(rows, (chosen,)) if chosen else None,
                        {'trigger': chosen is not None, 'selected_group': chosen})
     return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
@@ -269,7 +248,7 @@ def trend_listed_raw_recent(values, *, role='control', policy_config_sha256='', 
     def policy(state, day):
         rows = _residual(state, day)
         triggered = any(row['residual'] > 0 for row in rows.values())
-        chosen = _winner({key: row['raw'] for key, row in rows.items()}) if triggered else None
+        chosen = highest_score({key: row['raw'] for key, row in rows.items()}) if triggered else None
         return _finish(state, day, _basket(rows, (chosen,)) if chosen else None,
                        {'trigger': triggered, 'selected_group': chosen})
     return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
@@ -280,7 +259,7 @@ def trend_listed_unit_beta(values, *, role='control', policy_config_sha256='', s
     def policy(state, day):
         rows = _residual(state, day)
         triggered = any(row['residual'] > 0 for row in rows.values())
-        chosen = _winner({key: row['unit'] for key, row in rows.items()}) if triggered else None
+        chosen = highest_score({key: row['unit'] for key, row in rows.items()}) if triggered else None
         return _finish(state, day, _basket(rows, (chosen,)) if chosen else None,
                        {'trigger': triggered, 'selected_group': chosen})
     return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
@@ -309,7 +288,7 @@ def trend_listed_relay_upstream(values, *, role='control', policy_config_sha256=
 def trend_listed_relay_one(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def policy(state, day):
         rows, triggered = _relay(state, day)
-        chosen = _winner({key: row['recent'] for key, row in rows.items()}) if triggered else None
+        chosen = highest_score({key: row['recent'] for key, row in rows.items()}) if triggered else None
         return _finish(state, day, _basket(rows, (chosen,)) if chosen else None,
                        {'trigger': triggered, 'selected_group': chosen})
     return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
@@ -330,7 +309,7 @@ def trend_listed_relay_independent(values, *, role='control', policy_config_sha2
 def trend_listed_relative_new_high(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
     def policy(state, day):
         rows, _ = _highs(state, day)
-        chosen = _winner({key: row['margin'] for key, row in rows.items()})
+        chosen = highest_score({key: row['margin'] for key, row in rows.items()})
         return _finish(state, day, _basket(rows, (chosen,)) if chosen else None,
                        {'trigger': chosen is not None, 'selected_group': chosen})
     return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
@@ -343,7 +322,7 @@ def trend_listed_break_leader(values, *, role='control', policy_config_sha256=''
         eligible = _rows(state, day, 252)
         eligible = {key: row for key, row in eligible.items() if _mean(state, day, 126, row['members']) > 0}
         triggered = bool(rows)
-        chosen = _winner({key: _mean(state, day, 126, row['members']) for key, row in eligible.items()}) if triggered else None
+        chosen = highest_score({key: _mean(state, day, 126, row['members']) for key, row in eligible.items()}) if triggered else None
         return _finish(state, day, _basket(eligible, (chosen,)) if chosen else None,
                        {'trigger': triggered, 'selected_group': chosen})
     return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
@@ -363,7 +342,7 @@ def trend_listed_break_market(values, *, role='control', policy_config_sha256=''
 def trend_listed_absolute_high(values, *, role='control', policy_config_sha256='', source_gate_sha256=''):
     def policy(state, day):
         _, rows = _highs(state, day)
-        chosen = _winner({key: row['margin'] for key, row in rows.items()})
+        chosen = highest_score({key: row['margin'] for key, row in rows.items()})
         return _finish(state, day, _basket(rows, (chosen,)) if chosen else None,
                        {'trigger': chosen is not None, 'selected_group': chosen})
     return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
