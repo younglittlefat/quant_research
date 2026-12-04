@@ -110,3 +110,5 @@
 资金对手及九候选的八周期四门槛均由第二位研究者从签名日账独立复算。[八周期独立复算与源账引用](<//FNOS/backtesting_archive/quant_research/research/research-e0429658582c442f9a080bf1d5ff460f/round85/independent-funded-audit/r85-independent-four-thresholds.json>)；[胜出者压力、归因和集中度](<//FNOS/backtesting_archive/quant_research/research/research-e0429658582c442f9a080bf1d5ff460f/round85/independent-funded-audit/r85-winner-diagnostics-v2.json>)。
 
 [第85轮正式比较、市场参照及各候选对照](../../reports/research-e0429658582c442f9a080bf1d5ff460f/README.md)。
+
+第85轮中央任务已结案。MySQL登记72份比较和72份经济复盘，NAS结案回读4,162个去重证据对象。结案后再次核对全部72份结果及其复盘的SHA-256。独立服务从首笔提交至最后验签用时798.9秒；客户端冻结261.8秒、收回账户234.0秒、数值复算101.8秒、登记发布808.9秒、结案归档回读352.8秒。服务与客户端等待重叠，不能相加。本轮结束后未发起第86轮资金试验。
