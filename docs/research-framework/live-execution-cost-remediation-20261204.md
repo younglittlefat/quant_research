@@ -106,6 +106,8 @@ A 股股息中央当前 119 条完成引用来自一份首轮交付及 25 个搜
 
 补充作业基线通过原资金账表核验后独立签发。已取得基线签名的趋势和 FIRE 作业按原周期与角色重新计价，其余市场接回原合同对账。后续签名及失败原因沿各批工程日志保留。 [AER 批次](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/aer-follow-20261204/scheduled-launcher.stdout.log>) · [趋势批次](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/trend-follow-20261204/scheduled-launcher.stdout.log>) · [FIRE 批次](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/fire-follow-20261204/scheduled-launcher.stdout.log>) · [FSTA 批次](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-historical-fsta-originals-20261204/dispatch-20261204/scheduled-launcher.stdout.log>)
 
+补充 AER 40 格全部完成原成本验签和逐表复现。两次内存不足分别影响 AER255-02 的 2022 格和 FSTA11-02 的 2024 格，关闭本任务已结束的工程服务后沿原运行编号重试。AER 格已验签并接回。逐份检查最先准入的 14 个趋势目录，其补充目录均未增加原档案索引。其余已具完整原档案索引的趋势计划直接用原目录，历史信号代码、实际资金账和签名验证继续逐格执行。 [AER 补充逐格结果](../../reports/live-execution-cost-20261204/original-baseline-aer.md)
+
 小额调仓仍采用 500 元。以匹配样本的成交金额中位数计算，5 元最低佣金约 59.2 bps，高于趋势普通成交价代理的 25 bps。门槛试跑显示，少付佣金可能同时改变持仓路径和净收益，应按策略和账户规模验证后再调整。后续按委托号补齐目标金额、下单时点、到达买卖一、成交拆分、扣款和券商费率生效日，可分别验证执行时差、点差、佣金和其他费用。 [门槛试跑](../../reports/research-cdab46635a09472aa03db9f6cd0ec2ef/README.md#交易额门槛复测)
 
 ## 已留存的工程安装

@@ -19,6 +19,8 @@
 
 FIRE 的首次现金起账、独立形成试跑及 AER 的同费率复跑见各自研究报告。 [FIRE 候补](../salvage-reserves-fire-20261129/README.md) · [FIRE53](../salvage-fire53-20261129/README.md) · [FIRE68](../salvage-trend58-fire68-20261129/README.md) · [FIRE80](../research-fire-dividend-decomposition-20261118/README.md) · [AER](../research-45033db8c56d4c69964c347c5d90aaf2/README.md) · [其他市场原成本复跑](original-cost-control.md) · [股息策略原成本复跑](dividend-original-cost.md)
 
+旧工程计划的补充复跑先核对中央当前结果和原始账表，AER 40 格已经验签。 [AER 补充逐格签名](original-baseline-aer.md) · [其余补充运行记录](../../docs/research-framework/live-execution-cost-remediation-20261204.md#排队结果与剩余范围)
+
 <!-- fire-historical-live-cost-comparison -->
 ## 历史账户执行成本复测
 

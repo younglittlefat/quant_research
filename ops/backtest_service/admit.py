@@ -492,8 +492,7 @@ def main():
         execution.pop('verified_reuse', None)
         if plan['lane'] == 'trend_following':
             _restore_controlled_trend_code(execution)
-        if ('trend_original_engine_ref' in execution or 'archive_catalog_ref' not in execution
-                or _missing_historical_contract_refs(execution)):
+        if 'archive_catalog_ref' not in execution or _missing_historical_contract_refs(execution):
             execution['live_cost_catalog_ref'] = _historical_cost_catalog(execution, store, archive_bytes)
         identifier = {**{key: plan[key] for key in ('task_id', 'lane', 'definition_sha256')},
                       'trial_id': args.trial_id, 'plan_revision': canonical_hash(execution)}
@@ -557,7 +556,8 @@ def main():
         new_runner = old_plan['runner']
         if exact_fire or trend_historical:
             execution.pop('verified_reuse', None)
-            if exact_fire and (args.refresh_original_catalog or 'archive_catalog_ref' not in execution):
+            if exact_fire and (args.refresh_original_catalog
+                               or not {'archive_catalog_ref', 'live_cost_catalog_ref'}.intersection(execution)):
                 execution['live_cost_catalog_ref'] = _historical_cost_catalog(execution, store, archive_bytes)
             if trend_historical and native_trend and _missing_historical_contract_refs(execution):
                 _restore_controlled_trend_code(execution)
