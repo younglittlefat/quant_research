@@ -2,6 +2,31 @@
 
 每格从 100 万元空仓开始，2020 至 2026 年分别起账，另有一个跨年连续账户。2026 年截止 9 月 30 日。每格有候选、去月份奖励的同池现金实现差对照、同池历史实付股息率对照、反向现金实现差和真实部署 I9A3。除反向诊断仅做普通情景，其余各做普通、双费用、延后两会话、提款和双费用提款。共 168 本新账，服务通过实际订单、持仓、现金、公司行动、税务和净值检验每个角色。2024、2025 和连续三格另通过原账全部 630 次逐表比对及 48 组配对指标复算。五个其余年份是这项策略的首次独立资金账。
 
+<!-- fire-live-cost-comparison -->
+
+<!-- fire-historical-live-cost-comparison -->
+## 历史账户执行成本复测
+
+已验签并完成前后对账 1 / 3 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+
+| 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 显性费用 原 → 新（元） | 新滑点（元） | 已付提款 原 → 新（元） | 对账 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| FIRE53-04 | cash_start_2024 | +18.4782% → +18.2340% | 9.2459% → 9.2752% | 3200.78 → 3197.47 | 1366.39 | 40000.00 → 40000.00 | [3ac914506294](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-FIRE53-04-cash-start-2024.json>) |
+<!-- /fire-historical-live-cost-comparison -->
+
+## 实盘执行成本复测
+
+已验签并完成前后对账 5 / 5 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+
+| 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 显性费用 原 → 新（元） | 新滑点（元） | 已付提款 原 → 新（元） | 对账 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| FIRE53-04 | cash_start_2020 | +10.1608% → +9.9825% | 7.1977% → 7.2305% | 4614.14 → 4611.60 | 1683.77 | 40000.00 → 40000.00 | [dcabc18d9c09](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/LC-FIRE53-04-cash-start-2020.json>) |
+| FIRE53-04 | cash_start_2021 | +3.2856% → +3.0875% | 9.6258% → 9.6302% | 3328.63 → 3324.83 | 1260.90 | 40000.00 → 40000.00 | [b654a5c04e58](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/LC-FIRE53-04-cash-start-2021.json>) |
+| FIRE53-04 | cash_start_2022 | -2.3934% → -2.5537% | 10.6391% → 10.6734% | 4447.10 → 4445.11 | 1630.80 | 40000.00 → 40000.00 | [919de8b29b03](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/LC-FIRE53-04-cash-start-2022.json>) |
+| FIRE53-04 | cash_start_2023 | -4.1033% → -4.2258% | 9.4004% → 9.4468% | 3214.37 → 3185.87 | 1279.22 | 40000.00 → 40000.00 | [62ed44f505b3](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/LC-FIRE53-04-cash-start-2023.json>) |
+| FIRE53-04 | cash_start_2026 | -3.1555% → -3.2670% | 10.5362% → 10.5784% | 2546.11 → 2546.45 | 1114.67 | 30000.00 → 30000.00 | [1fec00b70df8](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/LC-FIRE53-04-cash-start-2026.json>) |
+<!-- /fire-live-cost-comparison -->
+
 ## 来源与交易
 
 冻结代码按 2022-01-04 锚点每 60 个交易日形成，候选在同池现金实现差排序前 60 名中逐只选十股。现金实现差为经营现金流减去扣非利润，再除以总资产。行业最多两股，形成日前 365 日最近一次实际正额分红的月份若尚未覆盖，加 0.25 排序奖励。各股权重 5%，两只国债 ETF 权重为 35% 和 15%。股息率对照和候选保留原现金到账和送转股可用日规则。四个原选股角色各重新形成 28 组目标及回执，每组的列、顺序、类型和值均与冻结扩期原件一致。真实部署 I9A3 从相同原始银行、债券、黄金输入重新生成，14,263 行目标全部一致。[来源及校验摘要](<//FNOS/backtesting_archive/quant_research/tests/salvage-fire53-fsta08-20261129/fire53/source-attempt02/source-proof.json>)
