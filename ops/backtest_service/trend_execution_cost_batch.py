@@ -164,7 +164,7 @@ def stage_inputs(old, new, execution, copied):
     return [old_paths[code] for code in codes], codes
 
 
-def dispatch_batch(units, release, settings, archive, *, historical=False):
+def dispatch_batch(units, release, settings, archive, *, historical_action=None):
     copied = set()
     env = {**os.environ, 'QR_BACKTEST_RELEASE_NAME': release.name,
            'QR_BACKTEST_EXPECT_SUBMIT_BUILD': settings['build_sha256']}
@@ -184,8 +184,8 @@ def dispatch_batch(units, release, settings, archive, *, historical=False):
             plan = read_json(old_release / 'plans' / plan_filename(row['old_trial'], row['definition_sha256']))
             require(canonical_hash(plan) == row['plan_sha256'], 'trend_cost_old_plan_changed')
             definition_sha = plan['definition_sha256']
-            if historical:
-                admit = ['trend-historical-cost', '--prior-release', str(old_release), '--prior-run', row['old_run']]
+            if historical_action is not None:
+                admit = [historical_action, '--prior-release', str(old_release), '--prior-run', row['old_run']]
             else:
                 execution = plan['execution']
                 (runtime, definition), (runtime_sha, _) = stage_inputs(old, archive, execution, copied)
@@ -397,7 +397,8 @@ def main():
     units = payload['units'] if historical else [row for row in payload['units'] if args.first <= row['round'] <= args.last]
     require(units, 'trend_cost_no_plans_in_range')
     if args.action == 'submit':
-        return dispatch_batch(units, release, settings, archive, historical=historical)
+        return dispatch_batch(units, release, settings, archive,
+                              historical_action='trend-historical-cost' if historical else None)
     if args.action == 'report':
         if historical:
             jobs = MySQLJobs(archive, settings['environment']).find_submissions('research',

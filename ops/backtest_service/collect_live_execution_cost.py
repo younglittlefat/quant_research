@@ -14,6 +14,7 @@ from quant_research_backtest_service.protocol import require
 from .compare_fire_execution_cost import paired_cash_books
 from .compare_trend_execution_cost import compare, compare_historical, issued_round
 from .fire_reserve_cost_batch import FAMILY, FIRE53, HISTORY, render_historical, render_report as render_fire
+from .same_cost_history_batch import COST_POLICY as SAME_COST, compare_same_cost, render_same_cost
 from .trend_execution_cost_batch import (
     HISTORY as TREND_HISTORY, NATIVE_HISTORY as TREND_NATIVE, archive_json, registered_archive, render_history, render_round,
     verified_comparison_digest,
@@ -80,7 +81,7 @@ def commit_reports(paths, workspace):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    lanes = ('trend', 'trend_history', 'trend_native', 'fire', 'fire53', 'fire_history', 'fire_recovery')
+    lanes = ('trend', 'trend_history', 'trend_native', 'fire', 'fire53', 'fire_history', 'fire_recovery', 'same_history')
     for lane in lanes:
         option = lane.replace('_', '-')
         parser.add_argument(f'--{option}-release', type=Path)
@@ -94,7 +95,10 @@ def main():
         if bool(release) != bool(inventory):
             parser.error(f'{lane} requires both release and inventory')
         if release:
-            policy = 'trend_live_daily_20261204' if lane.startswith('trend') else 'fire_live_daily_20261204'
+            if lane == 'same_history':
+                policy = SAME_COST
+            else:
+                policy = 'trend_live_daily_20261204' if lane.startswith('trend') else 'fire_live_daily_20261204'
             batches[lane] = configured(release, inventory, policy)
     if not batches:
         parser.error('select at least one frozen queue')
@@ -137,6 +141,11 @@ def main():
                 else:
                     paths.append(render_fire(fire[3], jobs, fire[2], fire[1], family))
                 fire_counts[lane] = count
+        if 'same_history' in batches:
+            original = batches['same_history']
+            reported = checked['same_history']
+            collect(original, reported, family='historical', compare_result=compare_same_cost)
+            paths.append(render_same_cost(original[3], reported, original[2], original[1]))
         commit_reports(paths, workspace)
         closed = all(len(checked[lane]) == len(batch[3]) for lane, batch in batches.items())
         if closed or args.once:

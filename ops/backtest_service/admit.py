@@ -346,6 +346,10 @@ def main():
     legacy_trend_cost.add_argument("--prior-release", required=True, type=Path)
     legacy_trend_cost.add_argument("--prior-run", required=True)
     legacy_trend_cost.add_argument("--trial-id", required=True)
+    same_cost = subs.add_parser("historical-same-cost", help="Recompute an original cost contract from signed historical accounts")
+    same_cost.add_argument("--prior-release", required=True, type=Path)
+    same_cost.add_argument("--prior-run", required=True)
+    same_cost.add_argument("--trial-id", required=True)
     for label in ("t43", "trend58"):
         trend = subs.add_parser(label + "-reconstruction",
                                 help=f"Bind the original eight {label.upper()} comparisons to fresh Base scans")
@@ -409,7 +413,7 @@ def main():
         return admission_helper("archive_approved_bytes")(store, raw)
 
     results = []
-    if args.action in ("fire-cash-start-cost", "fire-reserve-cost", "trend-historical-cost"):
+    if args.action in ("fire-cash-start-cost", "fire-reserve-cost", "trend-historical-cost", "historical-same-cost"):
         from quant_research_backtest_service.historical_fire53 import FIRE_LIVE_DAILY_COST, SCHEMA as FIRE53_SCHEMA
         from quant_research_backtest_service.historical_fire_reserve import FRESH_SCHEMA
         from quant_research_backtest_service.historical_replay import LEGACY_SCHEMA, SCHEMA
@@ -418,8 +422,9 @@ def main():
         from quant_research_backtest_service.trend_round import LIVE_DAILY_COST
 
         trend_historical = args.action == 'trend-historical-cost'
-        exact_fire = not trend_historical and args.historical_exact_baseline
-        if not trend_historical and args.refresh_original_catalog and not exact_fire:
+        same_terms = args.action == 'historical-same-cost'
+        exact_fire = not (trend_historical or same_terms) and args.historical_exact_baseline
+        if not (trend_historical or same_terms) and args.refresh_original_catalog and not exact_fire:
             parser.error('A refreshed source catalog requires the historical exact baseline')
 
         prior_release = args.prior_release.resolve(strict=True)
@@ -447,6 +452,10 @@ def main():
                                      and old_plan['execution'].get('t43_opening_policy') == CLASSIC
                                      and item in DEFINITIONS and DEFINITIONS[item] == old_plan['definition_sha256'])
             eligible = old_plan['lane'] == 'trend_following' and (native_trend or source_reconstruction)
+        elif same_terms:
+            eligible = (old_plan['lane'] in ('adaptive_etf_rotation', 'financial_sector_tactical_allocation',
+                                            'equity_market_neutral') and old_plan['runner'] == 'historical'
+                        and schema in (SCHEMA, LEGACY_SCHEMA) and 'archive_catalog_ref' in old_plan['execution'])
         else:
             eligible = old_plan['lane'] == 'bank_fire_cashflow' and schema in schemas.get(old_plan['runner'], ())
         if not eligible or 'cost_policy' in old_plan['execution'] or canonical_hash(old_plan) != job['plan_sha256']:
@@ -457,7 +466,7 @@ def main():
             lane=old_plan['lane'], definition_sha256=old_plan['definition_sha256'],
             plan_revision=old_plan['plan_revision'], expected_accounts=old_plan['accounts'],
             build_sha256=prior['build_sha256'], run_id=args.prior_run, plan_sha256=job['plan_sha256'],
-            audit_version='historical_exact_native_v1' if exact_fire or trend_historical else schema,
+            audit_version='historical_exact_native_v1' if exact_fire or trend_historical or same_terms else schema,
         )
         execution = dict(old_plan['execution'])
         new_runner = old_plan['runner']
@@ -471,7 +480,10 @@ def main():
                 new_runner = 'trend_historical_native_cost' if native_trend else 'trend_historical_cost'
             else:
                 new_runner = 'fire_historical_cost'
-        execution['cost_policy'] = LIVE_DAILY_COST if trend_historical else FIRE_LIVE_DAILY_COST
+        if same_terms:
+            execution.pop('verified_reuse', None)
+        else:
+            execution['cost_policy'] = LIVE_DAILY_COST if trend_historical else FIRE_LIVE_DAILY_COST
         ident = {'trial_id': args.trial_id, 'task_id': old_plan['task_id'], 'lane': old_plan['lane'],
                  'definition_sha256': old_plan['definition_sha256'], 'plan_revision': canonical_hash(execution)}
         results.append(register(ident, execution, old_plan['accounts'], new_runner))
