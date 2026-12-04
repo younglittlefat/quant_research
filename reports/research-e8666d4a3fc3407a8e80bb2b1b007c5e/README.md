@@ -64,6 +64,10 @@
 | cash_start_2026 | `c02a686f440f4a79bc66a040c6a11195` | `81ece9ef382a4f70234cbdb647d6d8c81cb0e6c7a6d1cc810241818d6f7bd3e6` | [8af8e3af52bb](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-20261204/LC-TS76-cash-start-2026.json>) |
 <!-- /trend-live-cost-comparison -->
 
+### 连续账户相对真实基准的变化
+
+TS76-03 连续账户在两种成本下均为零收益、零回撤。新成本下同日历真实 Base 的累计净收益由 +0.32% 转为 −13.02%，使 TS76-03 在这组配对的收益和回撤上同时领先。领先来自 Base 的变化，策略仍处于空仓。 [连续周期签名对照](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-20261204/LC-TS76-continuous.json>)
+
 ## 两项收益门槛
 
 | 策略 | 连续净年化 | 独立年度加权净年化 | 连续最大回撤 | 连续波动 | 达30%年度数 | 固定上行期净贡献 |

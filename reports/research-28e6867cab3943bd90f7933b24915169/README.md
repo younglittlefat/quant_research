@@ -70,6 +70,10 @@
 | cash_start_2026 | `54117556fbb54e80a8c5864628ffcad3` | `d62388654fb299d39d476e00b5f2c4c47817d0979ec2286b71c684434ecc8cee` | [f2ed10b3461b](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-20261204/LC-TS75-cash-start-2026.json>) |
 <!-- /trend-live-cost-comparison -->
 
+### 连续账户相对真实基准的变化
+
+TS75-01 的累计净收益从 +144.76% 降到 +133.51%，最大回撤从 22.40% 加深到 22.88%。同日历真实 Base 的收益从 +0.32% 降到 −13.02%，最大回撤从 21.79% 加深到 24.21%，因此 TS75-01 在采用新成本后同时满足本轮相对 Base 的累计收益与回撤两项数值条件。 [连续周期签名对照](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-20261204/LC-TS75-continuous.json>)
+
 ## 首个达到降风险目标的连续账户
 
 TS75-02 在原七市场组合上增加一个受风控约束的替换选择。每 20 个交易日检查一次；若标普500 ETF 的长期涨幅为正、强于已持有的较弱亚洲股指 ETF，才考虑用原股票仓位换入。每次调换须维持组合总仓，同时满足原预测风险预算。84 次形成中有 42 次实际改变目标。
