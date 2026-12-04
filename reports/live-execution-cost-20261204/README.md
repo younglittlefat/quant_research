@@ -2,12 +2,14 @@
 
 这里列出中央仍引用的 FIRE 历史账户在新成本假设下的配对结果。FIRE53、FIRE68 及分红拆解轮次同时沿其专项报告回填。每行链接到账表、运行号和签名产物。 [统一修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
+T43 和 TREND58 的原合同复测，以及因归档来源或核验问题重新签发的 FIRE 周期，分别记录在配对结果中。 [历史趋势](trend-history.md) · [FIRE 恢复](fire-history-recoveries.md)
+
 ![趋势与 FIRE 代表性年度账户的累计净收益](verified-return-comparison.png)
 
 <!-- fire-historical-live-cost-comparison -->
 ## 历史账户执行成本复测
 
-已验签并完成前后对账 38 / 81 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+已验签并完成前后对账 39 / 81 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 显性费用 原 → 新（元） | 新滑点（元） | 已付提款 原 → 新（元） | 对账 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -49,4 +51,5 @@
 | FIRE-R6-03 | cash_start_2021 | +12.7804% → +12.5697% | 10.8635% → 10.8983% | 5837.12 → 5834.36 | 2080.89 | 40000.00 → 40000.00 | [29db570846e5](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-FIRE-R6-03-cash-start-2021.json>) |
 | FIRE69-03 | continuous | +33.1441% → +31.5138% | 22.6770% → 22.8662% | 40503.04 → 40199.47 | 14801.40 | 286109.71 → 286109.71 | [770837c2a119](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-FIRE69-03-continuous-a2ced6f6f8f0.json>) |
 | FIRE68-01 | cash_start_2024 | +13.1093% → +12.8881% | 4.6799% → 4.6856% | 4785.83 → 4780.90 | 1999.47 | 40000.00 → 40000.00 | [34e078451c78](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-FIRE68-01-cash-start-2024.json>) |
+| FIRE66-01 | continuous | +60.2108% → +58.3664% | 7.3288% → 7.4171% | 45516.23 → 45246.94 | 16853.88 | 286109.71 → 286109.71 | [8404c6154da6](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-FIRE66-01-continuous.json>) |
 <!-- /fire-historical-live-cost-comparison -->
