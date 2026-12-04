@@ -3,6 +3,7 @@ mod error;
 mod http;
 mod plan;
 mod queue;
+mod trend_ledger;
 mod wire;
 
 use error::{Error, Result};
@@ -75,10 +76,17 @@ fn run() -> Result<()> {
             println!("{}", wire::canonical(&status)?);
             Ok(())
         }
-        ["verify", release, envelope, run, trial, definition] => {
+        [command @ ("verify" | "reconcile-trend"), release, envelope, run, trial, definition] => {
             let envelope =
                 wire::parse(&fs::read(envelope).map_err(|_| Error::bad("envelope_unavailable"))?)?;
-            let proof = attestation::verify(Path::new(release), envelope, run, trial, definition)?;
+            let proof = attestation::verify(
+                Path::new(release),
+                envelope,
+                run,
+                trial,
+                definition,
+                *command == "reconcile-trend",
+            )?;
             println!("{}", wire::canonical(&proof)?);
             Ok(())
         }
@@ -92,7 +100,7 @@ fn main() {
         if err.code == "invalid_arguments" {
             eprintln!(
                 "qr-backtest initialize CONFIG | serve CONFIG PORT | retry CONFIG RUN_ID | \
-                       verify RELEASE ENVELOPE RUN_ID TRIAL_ID DEFINITION_SHA256"
+                       (verify|reconcile-trend) RELEASE ENVELOPE RUN_ID TRIAL_ID DEFINITION_SHA256"
             );
         }
         std::process::exit(1);

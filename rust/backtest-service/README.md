@@ -17,6 +17,7 @@
 | `http.rs` | 仅绑定环回地址、鉴权、受限请求与结果投影 |
 | `queue.rs` | 参数化 MySQL、幂等提交、CAS 和披露事件 |
 | `attestation.rs` | 用安装公钥、运行身份、目录与对象内容校验签名回执 |
+| `trend_ledger.rs` | 从旧趋势签名账表重建每个交易日的现金、持仓、应收和 NAV |
 
 ## 构建和检查
 
@@ -36,11 +37,13 @@ qr-backtest initialize CONFIG
 qr-backtest serve CONFIG PORT
 qr-backtest retry CONFIG RUN_ID
 qr-backtest verify RELEASE ENVELOPE RUN_ID TRIAL_ID DEFINITION_SHA256
+qr-backtest reconcile-trend RELEASE ENVELOPE RUN_ID TRIAL_ID DEFINITION_SHA256
 ```
 
 - 工程联调使用全新 MySQL 前缀和 NAS 工程根。以[现行服务入口](../../ops/backtest_service/README.md#本机工程部署)创建安装并准入样本。启动冻结 Python worker 作为本里程碑的账户对照，再在同一隔离实例用 Rust 提供 HTTP 接口。长驻任务使用[无窗口入口](../../docs/background-no-window.md)。
 - `client.ps1` 用隔离发布物的名称与端口进行 `plans`、`submit`、`status`、`result` 和 `verify`。同一请求键与内容返回原运行 ID，异内容冲突。
 - Rust 的 `verify` 读取旧或联调客户端取得的单个原始签名 envelope JSON。传入签发该结果的受信安装目录和显式试验、运行 ID 与定义摘要。命令输出的 `artifact` 对应所有成员都已核读的归档包。
+- `reconcile-trend` 使用相同验签和回读入口，直接读取 `trend_cash_share_v2_decimal` 历史账户的原始 Parquet。它核对形成到成交的交易日延迟、订单数量、佣金和滑点、现金、持仓、公司行动入账、应收和净值。适用范围为已签 v2 趋势账表的重建核对。行情、决策回调与独立金融签发仍按迁移清单验收。
 - 当前版本仅用于隔离验证。现役重跑的排空、全功能等价、恢复、性能和回切演练通过后，才按[采用验收](../../docs/research-framework/rust-backtest-service-requirements-20261205.md#实施顺序与评审门)启用正式入口。
 
 ## 已通过的工程联调

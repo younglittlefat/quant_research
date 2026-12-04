@@ -26,6 +26,7 @@ pub fn verify(
     run_id: &str,
     trial: &str,
     definition: &str,
+    reconcile_trend: bool,
 ) -> Result<Value> {
     let settings = wire::parse(
         &fs::read(release.join("installation.json"))
@@ -44,14 +45,35 @@ pub fn verify(
     )?;
     verify_members(manifest, &archive, &store)?;
     let evaluation = &manifest["evaluation"];
-    Ok(json!({
+    let mut proof = json!({
         "run_id":run_id,"trial_id":trial,"scope":manifest["environment"],"build_sha256":manifest["build_sha256"],
         "artifact":manifest["artifact_ref"],"verified_accounts":manifest["accounts"].as_array().unwrap().len(),
         "qualification":evaluation["qualification"],"qualification_source":if evaluation.get("qualification").is_some_and(|x|!x.is_null()) {
              "signed_manifest"
         } else {"absent_from_older_manifest"},
         "stress_reference":evaluation.get("stress_reference").cloned().unwrap_or_else(||json!({"status":"not_recorded"}))
-    }))
+    });
+    if reconcile_trend {
+        if plan["lane"] != "trend_following" || plan["runner"] != "historical" {
+            return Err(bad("unsupported_trend_reconciliation_plan"));
+        }
+        proof["trend_ledger_reconciliation"] =
+            crate::trend_ledger::reconcile(manifest, |member| read_member(&archive, member))?;
+    }
+    Ok(proof)
+}
+
+fn read_member(root: &Path, reference: &Value) -> Result<Vec<u8>> {
+    let sha = wire::text(reference, "sha256");
+    if !wire::digest(sha) {
+        return Err(bad("invalid_account_ref"));
+    }
+    let raw =
+        fs::read(coordinates(root, sha).0).map_err(|_| bad("bundle_member_readback_failed"))?;
+    if reference["bytes"].as_u64() != Some(raw.len() as u64) || wire::sha256(&raw) != sha {
+        return Err(bad("bundle_member_readback_failed"));
+    }
+    Ok(raw)
 }
 
 fn verify_manifest<'a>(
