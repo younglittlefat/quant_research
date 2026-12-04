@@ -92,7 +92,9 @@ AER232-04、AER235-02-R2 保留 2/17 bps 单边日线代理及原佣金。从已
 
 ## 排队结果与剩余范围
 
-趋势第 63–85 轮、T43 与 TREND58 的历史格、首次 FIRE、中央签名接替的 100 个 FIRE 历史作业各沿冻结清单接回。成功的旧、新回执配对后才回填研究报告。修订安装先恢复首次失败中原因已定位的格。AER 完成已登记的代表复跑，其余 AER、其他早期趋势、FIRE 未签接替的旧结果、FSTA、EMN 和 A 股股息尚未形成全量可比结果。FSTA 旧复权份额合同的真实整股成交来源仍缺，EMN 的多头与对冲成本需要各自的费率和可执行报价，A 股股息需要按股票与 ETF 产品确认各自费率。分钟行情的缺口继续约束盘中成交模型。
+趋势第 63–85 轮、中央采用的 63 个趋势历史格、首次 FIRE、100 个 FIRE 已签历史作业各沿冻结清单接回。AER、FSTA 和 EMN 的 84 个已签历史格均已按原成本提交复跑，修订构建为 `954d1817489a0735651936f1eb106c30f1645436f55f960bb9406d2cd5ffcae2`。成功的旧、新回执配对后写入研究报告。 [84 格冻结清单](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/same-cost-historical-inventory.json>)
+
+当前库中仍有尚未完成资金和来源比对的较早趋势、FIRE、AER、FSTA、EMN 以及 A 股股息报告。FSTA 部分旧复权份额合同的真实整股成交来源仍缺，EMN 的多头与对冲成本需要各自的费率和可执行报价，A 股股息需要按股票与 ETF 产品确认费率适用范围。分钟行情的缺口继续约束盘中成交模型。
 
 ## 已留存的工程安装
 
@@ -106,4 +108,5 @@ AER232-04、AER235-02-R2 保留 2/17 bps 单边日线代理及原佣金。从已
 | FIRE 首次现金起账 | `11fecad968a83094a87d64208eece048e127a63de6b7c149fde72a44c6643380` | [71 格](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/signed-fire-release-71-plans.zip>) |
 | FIRE 历史首轮 | `a33c01f4c6be0b78ed8280a3e0359c9e865a790a78f4d910a0e737946153c4bb` | [100 格](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/signed-fire-history-release-100-plans.zip>) |
 | FIRE 历史恢复 | `41c5d9a8890bccc51caf247b43280d6de8c86b49e38740b19523f327adf56b5b` | [31 格](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/signed-fire-recovery-release-31-plans.zip>) |
+| AER、FSTA、EMN 原成本复跑 | `ebcbd8dafb2487249e75454608a030712fc6c61f8bd2283c16d184928a885b56` | [84 格](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/signed-original-cost-release-84-plans.zip>) |
 | 交易额门槛 | `46c4e583521f3aecfa94b694417b0a5dc8bd685ce756d4321736431db09f5620` | [两格](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-20261204/order-floor/signed-order-floor-release.zip>) |
