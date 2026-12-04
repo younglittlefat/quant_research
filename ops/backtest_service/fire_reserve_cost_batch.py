@@ -10,7 +10,7 @@ import sys
 
 from quant_research.adapters.storage import file_hash, read_json
 from quant_research.core.experiment import canonical_hash
-from quant_research_backtest_service.historical_fire53 import FIRE_LIVE_DAILY_COST
+from quant_research_backtest_service.historical_fire53 import FIRE_LIVE_DAILY_COST, SCHEMA as FIRE53_SCHEMA
 from quant_research_backtest_service.historical_fire_reserve import FRESH_SCHEMA
 from quant_research_backtest_service.jobs import MySQLJobs
 from quant_research_backtest_service.protocol import require
@@ -21,9 +21,15 @@ from .trend_execution_cost_batch import archive_json, matching_runs, registered_
 
 
 FAMILY = 'fire_reserve_reconstruction'
+FIRE53 = 'fire53_reconstruction'
+FAMILIES = {
+    FAMILY: (FRESH_SCHEMA, 'research-fire-reserves-salvage-20261129', 'salvage-reserves-fire-20261129'),
+    FIRE53: (FIRE53_SCHEMA, 'research-fire53-salvage-20261129', 'salvage-fire53-20261129'),
+}
 
 
-def inventory(old_release):
+def inventory(old_release, family=FAMILY):
+    schema, task, _ = FAMILIES[family]
     settings, archive = registered_archive(old_release)
     succeeded = matching_runs(archive, settings)
     candidates = defaultdict(dict)
@@ -33,8 +39,8 @@ def inventory(old_release):
             continue
         for path in (installation.parent / 'plans').glob('*.json'):
             plan = read_json(path)
-            if (plan['build_sha256'] != metadata['build_sha256'] or plan['runner'] != FAMILY
-                    or plan['execution']['schema'] != FRESH_SCHEMA):
+            if (plan['build_sha256'] != metadata['build_sha256'] or plan['runner'] != family
+                    or plan['execution'].get('schema') != schema):
                 continue
             for run in succeeded.get(canonical_hash(plan), []):
                 candidates[plan['trial_id'], plan['definition_sha256']][run] = (installation.parent, plan)
@@ -44,7 +50,7 @@ def inventory(old_release):
         require(len(baseline) == 1, 'fire_cost_unclear_active_baseline')
         run, (release, plan) = next(iter(baseline.items()))
         parts = trial.split(':')
-        require(parts[0] == 'research-fire-reserves-salvage-20261129' and len(parts) in (3, 4),
+        require(parts[0] == task and len(parts) in (3, 4),
                 'fire_cost_unknown_trial_schema')
         yield {
             'old_release': release.name, 'old_run': run, 'old_trial': trial, 'definition_sha256': digest,
@@ -54,7 +60,7 @@ def inventory(old_release):
         }
 
 
-def render_report(rows, jobs, archive, directory):
+def render_report(rows, jobs, archive, directory, family=FAMILY):
     complete = []
     for row in rows:
         evidence = directory / f"{row['new_trial']}.json"
@@ -93,7 +99,7 @@ def render_report(rows, jobs, archive, directory):
                     f"{abs(a['max_drawdown']):.4%} → {abs(b['max_drawdown']):.4%} | "
                     f"{a['explicit_fees_cny']:.2f} → {b['explicit_fees_cny']:.2f} | {b['slippage_cny']:.2f} | {paid} | "
                     f"[{digest[:12]}](<{evidence.as_posix()}>) |")
-    readme = Path('reports/salvage-reserves-fire-20261129/README.md')
+    readme = Path('reports') / FAMILIES[family][2] / 'README.md'
     marker, end = '<!-- fire-live-cost-comparison -->', '<!-- /fire-live-cost-comparison -->'
     block = marker + '\n' + '\n'.join(text) + '\n' + end
     original = readme.read_bytes().decode('utf-8')
@@ -119,6 +125,7 @@ def main():
     parser.add_argument('--release', type=Path, required=True)
     parser.add_argument('--inventory', type=Path, required=True)
     parser.add_argument('--prior-release', type=Path)
+    parser.add_argument('--family', choices=FAMILIES, default=FAMILY)
     args = parser.parse_args()
     release = args.release.resolve(strict=True)
     settings, archive = registered_archive(release)
@@ -127,23 +134,26 @@ def main():
     if args.action == 'freeze':
         if args.prior_release is None:
             parser.error('--prior-release is required to freeze historical plans')
-        rows = list(inventory(args.prior_release.resolve(strict=True)))
+        rows = list(inventory(args.prior_release.resolve(strict=True), args.family))
         require(rows and len({row['new_trial'] for row in rows}) == len(rows),
                 'fire_cost_duplicate_trial')
         payload = {'schema': 'fire_live_daily_replay_inventory_v1', 'build_sha256': settings['build_sha256'],
                    'cost_policy': FIRE_LIVE_DAILY_COST, 'units': rows}
+        if args.family != FAMILY:
+            payload['runner'] = args.family
         print(len(rows), sum(row['logical_accounts'] for row in rows), archive_json(archive, path, payload))
         return 0
     frozen = read_json(path)
     require(frozen['schema'] == 'fire_live_daily_replay_inventory_v1'
             and frozen['cost_policy'] == FIRE_LIVE_DAILY_COST
+            and frozen.get('runner', FAMILY) == args.family
             and frozen['build_sha256'] == settings['build_sha256'], 'fire_cost_wrong_inventory')
     archive.resolve_many([file_hash(path)], expected_sizes={file_hash(path): path.stat().st_size})
     rows = frozen['units']
     jobs = MySQLJobs(archive, settings['environment']).find_submissions('research',
                                                                       [r['idempotency_key'] for r in rows])
     if args.action == 'report':
-        render_report(rows, jobs, archive, path.parent)
+        render_report(rows, jobs, archive, path.parent, args.family)
         return 0
     env = {**os.environ, 'QR_BACKTEST_RELEASE_NAME': release.name,
            'QR_BACKTEST_EXPECT_SUBMIT_BUILD': settings['build_sha256']}
@@ -161,7 +171,7 @@ def main():
         try:
             if args.action == 'submit' and not job:
                 subprocess.run([sys.executable, '-s', '-B', 'ops/backtest_service/admit.py', str(release),
-                                'fire-reserve-cost', '--prior-release', str(old_release),
+                                'fire-cash-start-cost', '--prior-release', str(old_release),
                                 '--prior-run', row['old_run'], '--trial-id', trial], check=True)
                 cp = subprocess.run(['powershell.exe', '-NoProfile', '-File', 'ops/backtest_service/client.ps1',
                                      'submit', '--trial-id', trial, '--definition-sha256', row['definition_sha256'],
@@ -173,8 +183,8 @@ def main():
                 result = path.parent / f'{trial}.json'
                 digest = verified_comparison_digest(archive, result, row['old_run'], job['run_id'])
                 if digest is None:
-                    comparison = paired_cash_books(issued_round(old_release, row['old_run'], runner=FAMILY),
-                                                   issued_round(release, job['run_id'], runner=FAMILY))
+                    comparison = paired_cash_books(issued_round(old_release, row['old_run'], runner=args.family),
+                                                   issued_round(release, job['run_id'], runner=args.family))
                     digest = archive_json(archive, result, comparison)
                 status.update(state='verified', comparison_sha256=digest)
         except (ValueError, OSError, AssertionError, subprocess.CalledProcessError) as error:

@@ -485,7 +485,26 @@ def replay_historical(execution, output):
         return _replay_historical(execution, output)
 
 
-def _replay_historical(execution, output):
+def fire_cost_options(workload, cost):
+    from .historical_fire53 import FIRE_LIVE_DAILY_COST
+
+    require(workload.plan['lane'] == 'bank_fire_cashflow'
+            and workload.engines in ({'PeriodFIRE'}, {'SignalFire'})
+            and workload.execution['cost_policy'] == FIRE_LIVE_DAILY_COST
+            and 'verified_reuse' not in workload.execution and cost in (1., 2.),
+            'historical FIRE cost comparison leaves the frozen account scope')
+    return {'slippage_bps': int(5 * cost), 'statutory_fixed': True}
+
+
+def _priced_identity(workload, kwargs, identity, live_fire_cost):
+    if not live_fire_cost:
+        require('cost_policy' not in workload.execution, 'historical exact replay requires the original cost')
+        return {}, identity
+    options = fire_cost_options(workload, kwargs['cost'])
+    return options, {**identity, 'cost_policy': workload.execution['cost_policy'], **options}
+
+
+def _replay_historical(execution, output, *, live_fire_cost=False):
     from .historical_replay_cache import VerifiedBooks
 
     start, cpu = perf_counter(), process_time()
@@ -503,13 +522,14 @@ def _replay_historical(execution, output):
         original_id = original['account_id']
         if original_id not in computed:
             adapter, targets, details, kwargs, identity = workload.by_name(name)
+            options, identity = _priced_identity(workload, kwargs, identity, live_fire_cost)
             account_id = canonical_hash(identity)
             if account_id not in materialized:
                 reused = cache.copy_verified(account_id, identity, store)
                 if reused:
                     reused_accounts += 1
                 else:
-                    tables, audit = adapter.replay(targets, details, **kwargs, account_id=account_id)
+                    tables, audit = adapter.replay(targets, details, **kwargs, account_id=account_id, **options)
                     audit = _participation(tables, audit, original['identity'])
                     require(set(workload.plan['delivery_contract']['required_tables']) <= set(tables)
                             and audit['status'] == 'passed', 'historical replay did not create a full audited account', role=name)
@@ -537,7 +557,7 @@ def verify_historical(execution, output, replay_receipt):
         return _verify_historical(execution, output, replay_receipt)
 
 
-def _verify_historical(execution, output, replay_receipt):
+def _verify_historical(execution, output, replay_receipt, *, live_fire_cost=False):
     from .historical_readback import OriginalTables
     from .qualification import historical_qualification
 
@@ -549,13 +569,14 @@ def _verify_historical(execution, output, replay_receipt):
     refs = replay_receipt['accounts']
     require(replay_receipt['execution_sha256'] == canonical_hash(execution) and set(refs) == set(workload.gold),
             'historical replay receipt differs from the original account plan')
-    verified, daily, evidence = {}, {}, []
+    verified, daily, prior_daily, evidence = {}, {}, {}, []
     verified_originals = []
     for name, original in workload.gold.items():
         reference = refs[name]
         original_id, account_id = original['account_id'], reference['account_id']
         if original_id not in verified:
             adapter, targets, _, kwargs, identity = workload.by_name(name)
+            options, identity = _priced_identity(workload, kwargs, identity, live_fire_cost)
             require(json_value(identity) == reference['identity'] and canonical_hash(identity) == account_id,
                     'historical readback does not match the replay code or inputs', role=name)
             folder, saved_manifest, recovered = workload.original_manifest(name)
@@ -564,11 +585,23 @@ def _verify_historical(execution, output, replay_receipt):
             require(file_hash(output / relative / 'manifest.json') == reference['manifest_sha256'],
                     'historical replay output manifest differs from its checkpoint')
             fresh, fresh_manifest = store.load_account(account_id, identity, required=True)
-            comparison = compare_account_tables(fresh, old, account_id=account_id, identity=identity,
-                                                reference_id=original_id, reference_identity=original['identity'])
-            independent = _participation(fresh, adapter.audit(fresh, targets, kwargs['cost']), original['identity'])
-            replay_only = _checked_account_audit(workload.plan['lane'], independent, fresh_manifest['audit'],
-                                                 saved_manifest['audit'], name)
+            independent = _participation(fresh, adapter.audit(fresh, targets, kwargs['cost'], **options),
+                                         original['identity'])
+            sessions = pd.DatetimeIndex(workload.plan['delivery_contract']['sessions'])
+            if live_fire_cost:
+                for table in ('frozen_targets', 'formation_receipt'):
+                    pd.testing.assert_frame_equal(fresh[table], old[table], check_exact=True)
+                pd.testing.assert_series_equal(fresh['daily_equity'].trade_date, old['daily_equity'].trade_date)
+                prior_daily[original_id] = session_returns(old['daily_equity'], sessions)
+                require(independent['status'] == 'passed' and independent == fresh_manifest['audit'],
+                        'historical FIRE cost account independent audit differs', role=name)
+                table_checks, replay_only = {'exact_formation_tables': ['frozen_targets', 'formation_receipt']}, {}
+            else:
+                comparison = compare_account_tables(fresh, old, account_id=account_id, identity=identity,
+                                                    reference_id=original_id, reference_identity=original['identity'])
+                table_checks = {'exact_table_comparison': comparison}
+                replay_only = _checked_account_audit(workload.plan['lane'], independent, fresh_manifest['audit'],
+                                                     saved_manifest['audit'], name)
             if recovered:
                 require(independent == original['audit'],
                         'historical FSTA recovery independently read persisted audit differs', role=name)
@@ -576,10 +609,10 @@ def _verify_historical(execution, output, replay_receipt):
             verification_file = f'verification-{original_id}.json'
             write_json(output / relative / verification_file, {'original_account_id': original_id,
                 'original_manifest_sha256': original['manifest_sha256'], 'new_account_id': account_id,
-                'exact_table_comparison': comparison, 'independent_audit': independent, **replay_only, **recovered})
+                **table_checks, 'independent_audit': independent, **replay_only, **recovered})
             files = [(relative / 'manifest.json').as_posix(), (relative / verification_file).as_posix()]
             files.extend((relative / ref['file']).as_posix() for ref in fresh_manifest['tables'].values())
-            returns = session_returns(fresh['daily_equity'], pd.DatetimeIndex(workload.plan['delivery_contract']['sessions']))
+            returns = session_returns(fresh['daily_equity'], sessions)
             verified[original_id] = reference, returns, files
         first, daily[name], files = verified[original_id]
         require(first == reference, 'historical logical alias has a different replay account')
@@ -606,7 +639,10 @@ def _verify_historical(execution, output, replay_receipt):
                          'sessions': len(values_index), 'initial_cash': workload.plan['initial_cash']}
         require(cohorts[name] == review['cohorts'][name], 'historical recorded comparison cohort differs', role=name)
         metrics[name] = paired_metrics(daily[candidate], daily[name])
-        require(json_value(metrics[name]) == values, 'historical recomputed paired metrics differ', role=name)
+        original_metrics = (paired_metrics(prior_daily[workload.gold[candidate]['account_id']],
+                                           prior_daily[workload.gold[name]['account_id']])
+                            if live_fire_cost else metrics[name])
+        require(json_value(original_metrics) == values, 'historical recomputed paired metrics differ', role=name)
     require(metrics and set(metrics) == set(daily) - candidates,
             'historical review does not cover the complete comparison account inventory')
     evaluation = {'original_review_sha256': execution['economic_review_ref']['sha256'],
@@ -619,6 +655,29 @@ def _verify_historical(execution, output, replay_receipt):
                 and replay_receipt['reused_verified_accounts'] == 0,
                 'Historical replay does not bind the independent proof and fresh funded accounts')
         evaluation['independent_signal_source_ref'] = workload.formation_proof.ref
+    audit_version = 'historical_exact_native_v1'
+    if live_fire_cost:
+        baseline_qualification = evaluation.pop('qualification')
+        evaluation.update(cost_policy=execution['cost_policy'], original_comparisons=review['comparisons'],
+                          original_service_run=execution['baseline_run_id'],
+                          original_service_artifact=execution['baseline_artifact_sha256'],
+                          baseline_qualification=baseline_qualification, cohort=execution['cohort'],
+                          item=execution['comparison_id'].rsplit(':', 1)[1])
+        audit_version = 'historical_fire_live_daily_cost_v1'
     write_json(output / 'evaluation.json', evaluation)
-    return {'audit_version': 'historical_exact_native_v1', 'accounts': evidence, 'evaluation': evaluation,
+    return {'audit_version': audit_version, 'accounts': evidence, 'evaluation': evaluation,
             'wall_seconds': perf_counter() - start, 'cpu_seconds': process_time() - cpu}
+
+
+def replay_fire_cost(execution, output):
+    from .historical_replay_catalog import historical_catalog_scope
+
+    with historical_catalog_scope(execution):
+        return _replay_historical(execution, output, live_fire_cost=True)
+
+
+def verify_fire_cost(execution, output, replay_receipt):
+    from .historical_replay_catalog import historical_catalog_scope
+
+    with historical_catalog_scope(execution):
+        return _verify_historical(execution, output, replay_receipt, live_fire_cost=True)

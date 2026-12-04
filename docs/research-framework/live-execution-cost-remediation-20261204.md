@@ -54,7 +54,9 @@ FIRE 首批新版本 `fire_live_daily_20261204` 适用有完整冻结来源的�
 | FIRE69-03，2020 | `556552c034b94b0f9b36d0639f722b84` | `87095a07bcd3455b943821144e293ef8` | `898d41e58c5dad9392f813121e00503aa5aee41d2f4d5b0ed4d1191e975555cc` | [完整对账](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/FIRE69-03-cash-start-2020.json>) |
 | FIRE66-01，2026 | `4deada9aca7f4323837c8d3b78021e0f` | `2d0a14030e1d41eaaaa46e2e38cd9e8c` | `0a92fff273fffffbb416b2e69282ed04a6fdb2159fc5c04f77f367e9ea488b41` | [完整对账](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/FIRE66-01-cash-start-2026.json>) |
 
-同一服务曾签发的 66 个首次现金起账计划覆盖 1,656 个逻辑账户，已冻结为可重复派发的下一批。77 个按原合同等价核验的历史计划仍需成本改变专用的复测入口。 [冻结 FIRE 清单](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/fire-signed-fresh-inventory.json>) · [候补报告的实盘成本对照](../../reports/salvage-reserves-20261129/README.md#fire-实盘成本复测)
+候补服务签发的 66 个首次现金起账计划已全部下发，共 1,656 个逻辑账户。另有 FIRE53-04 的五个首次现金起账计划已下发，共 105 个逻辑账户。五格清单 SHA256 为 `d3ffab8248f21bc5d438b6e5917dfb893318c7b3ed75e601338e5cca08e28fe0`。 [候补冻结清单](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/fire-signed-fresh-inventory.json>) · [FIRE53 冻结清单](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/fire53-five-fresh-inventory.json>) · [候补逐策略效果](../../reports/salvage-reserves-fire-20261129/README.md#实盘执行成本复测)
+
+原合同等价核验的 FIRE 历史计划使用 `fire_historical_cost` 独立入口。准入以旧签名、旧计划和旧产物为锚，重新核验全部形成表和交易日，按新成本独立审计每个账户，并重算旧账及新账的配对指标。原合同核验入口继续要求全部旧账表一致。先以 FIRE53-04 的 2024 年度作为代表，验证签名与前后账表后再决定能否覆盖各历史载体。
 
 ## 同费率复跑和订单门槛
 

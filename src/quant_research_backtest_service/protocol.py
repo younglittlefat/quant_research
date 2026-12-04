@@ -108,6 +108,7 @@ class PlanRegistry:
             require(isinstance(plan['execution'], dict) and plan['runner'] in ('historical', 'listed_cash', 'listed_cash_native',
                                                                               'aer_reconstruction', 't43_reconstruction',
                                                                               'fire53_reconstruction', 'fire_reserve_reconstruction',
+                                                                              'fire_historical_cost',
                                                                               'trend_recent_reconstruction', 'dividend_core_satellite',
                                                                               'dividend_first_round', 'dividend_search', 'trend_round')
                     and plan['disclosure'] in ('owner', 'restricted'), 'invalid_plan_policy')
