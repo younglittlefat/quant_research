@@ -7,7 +7,7 @@
 <!-- fire-historical-live-cost-comparison -->
 ## 历史账户执行成本复测
 
-已验签并完成前后对账 11 / 81 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+已验签并完成前后对账 14 / 81 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 显性费用 原 → 新（元） | 新滑点（元） | 已付提款 原 → 新（元） | 对账 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -22,4 +22,7 @@
 | FIRE65-02 | cash_start_2026 | -5.0064% → -5.0998% | 8.5940% → 8.6221% | 2007.50 → 2001.86 | 892.68 | 30000.00 → 30000.00 | [a00935b8c3b7](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-FIRE65-02-cash-start-2026.json>) |
 | FIRE70-03 | cash_start_2026 | +4.7495% → +4.5901% | 13.4321% → 13.4443% | 3742.81 → 3743.00 | 1593.27 | 30000.00 → 30000.00 | [dd8c3cfb52b9](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-FIRE70-03-cash-start-2026.json>) |
 | FIRE70-05 | cash_start_2024 | +21.6464% → +21.4004% | 12.2699% → 12.2753% | 4771.82 → 4749.87 | 1986.29 | 40000.00 → 40000.00 | [f6d9bdc16eb0](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-FIRE70-05-cash-start-2024.json>) |
+| F40-01 | cash_start_2023 | -14.6203% → -14.6675% | 20.1675% → 20.1561% | 2856.05 → 2829.77 | 1170.87 | 40000.00 → 40000.00 | [fcf0a05208eb](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-F40-01-cash-start-2023.json>) |
+| FIRE-R8-01 | cash_start_2020 | -3.0590% → -3.2423% | 22.3193% → 22.3932% | 4739.39 → 4734.35 | 1735.45 | 40000.00 → 40000.00 | [cd00270e4101](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-FIRE-R8-01-cash-start-2020.json>) |
+| FIRE-R8-01 | cash_start_2026 | -1.4410% → -1.5710% | 19.0411% → 19.0802% | 2872.06 → 2869.73 | 1238.68 | 30000.00 → 30000.00 | [5c76702fe8bb](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-FIRE-R8-01-cash-start-2026.json>) |
 <!-- /fire-historical-live-cost-comparison -->
