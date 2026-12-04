@@ -7,7 +7,7 @@
 <!-- fire-historical-live-cost-comparison -->
 ## 历史账户执行成本复测
 
-已验签并完成前后对账 21 / 81 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+已验签并完成前后对账 22 / 81 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 显性费用 原 → 新（元） | 新滑点（元） | 已付提款 原 → 新（元） | 对账 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -32,4 +32,5 @@
 | FIRE-R6-03 | cash_start_2023 | -5.5870% → -5.7032% | 11.5194% → 11.5255% | 2989.74 → 2988.12 | 1194.31 | 40000.00 → 40000.00 | [4d197a9b5d20](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-FIRE-R6-03-cash-start-2023.json>) |
 | F40-01 | cash_start_2020 | +19.3465% → +19.0478% | 15.2540% → 15.2609% | 5360.07 → 5356.20 | 1932.00 | 40000.00 → 40000.00 | [b2b319471014](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-F40-01-cash-start-2020.json>) |
 | FIRE70-05 | cash_start_2025 | +12.8779% → +12.7002% | 5.9257% → 5.9746% | 4560.27 → 4556.25 | 1910.84 | 40000.00 → 40000.00 | [3b2b045e662d](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-FIRE70-05-cash-start-2025.json>) |
+| F40-01 | cash_start_2024 | +21.0586% → +20.9111% | 15.2069% → 15.2275% | 2379.62 → 2363.67 | 1034.07 | 40000.00 → 40000.00 | [0c39c9d1ef62](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/LC-F40-01-cash-start-2024.json>) |
 <!-- /fire-historical-live-cost-comparison -->
