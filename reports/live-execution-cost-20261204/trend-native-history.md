@@ -1,6 +1,6 @@
 # 原生趋势账户的历史执行成本复测
 
-已验签并核对 21 / 47 格。实盘成本仅改变原开盘价上的不利方向偏差，普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。全部角色及压力和延迟数据可从签名对账读回。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+已验签并核对 22 / 47 格。实盘成本仅改变原开盘价上的不利方向偏差，普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。全部角色及压力和延迟数据可从签名对账读回。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 佣金 原 → 新（元） | 滑点 原 → 新（元） | 对账 |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
@@ -22,6 +22,7 @@
 | TREND61-CLOSE-VWAP | cash_start_2021 | +1.7560% → +1.3076% | 4.0596% → 4.0673% | 280.00 → 285.00 | 120.35 → 601.57 | [c7742073c4bb](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-CLOSE-VWAP-cash-start-2021.json>) |
 | TREND61-CLOSE-VWAP | cash_start_2022 | +4.0906% → +3.5932% | 2.2013% → 2.2924% | 210.00 → 210.00 | 123.68 → 617.63 | [ad9c7bf7648c](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-CLOSE-VWAP-cash-start-2022.json>) |
 | TREND61-CLOSE-VWAP | cash_start_2025 | +11.6536% → +10.9688% | 4.0940% → 4.0774% | 296.58 → 296.59 | 178.29 → 887.92 | [6dc0bc2e5bb5](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-CLOSE-VWAP-cash-start-2025.json>) |
+| TREND61-CLOSE-VWAP | cash_start_2026 | +3.6333% → +3.2335% | 3.5297% → 3.5323% | 150.00 → 150.00 | 103.00 → 516.06 | [e286995e6e17](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-CLOSE-VWAP-cash-start-2026.json>) |
 | TREND61-LIQUIDITY-RECOVERY | cash_start_2021 | +2.8748% → +1.8512% | 4.0211% → 4.5001% | 293.85 → 303.73 | 239.37 → 1196.33 | [d3b0c08be8fe](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-LIQUIDITY-RECOVERY-cash-start-2021.json>) |
 | TREND61-LIQUIDITY-RECOVERY | cash_start_2023 | +2.9569% → +2.1116% | 3.9316% → 3.9426% | 350.43 → 355.44 | 217.45 → 1088.53 | [634812c7b279](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-LIQUIDITY-RECOVERY-cash-start-2023.json>) |
 | TREND61-LIQUIDITY-RECOVERY | cash_start_2026 | +3.5609% → +3.0339% | 3.3670% → 3.3697% | 215.00 → 210.00 | 126.98 → 634.53 | [8f9e13903c34](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-LIQUIDITY-RECOVERY-cash-start-2026.json>) |
