@@ -43,6 +43,10 @@ FIRE 首批新版本 `fire_live_daily_20261204` 适用有完整冻结来源的�
 
 T43 与 TREND58 的旧服务采用各自原始开盘合同，复测固定相同形成、原开盘约束和资金，只改价格内不利偏差。中央当前交付共 16 格、288 个逻辑账户，冻结 SHA256 为 `365460439140f75401a4a41b0eebeb072fbbe95c48d970219f5918a6cbcd4835`。TREND58 的代表格在 2026-09-30 截止，累计净收益由 4.5830% 降至 4.1878%，佣金均为 220 元，价格内滑点由 98.79 元增至 493.97 元。24 个逻辑账户在 `engineering` 独立验签，旧运行 `b95b5101ea714a28b402db8f3dd7294f`，新运行 `fe16ea43f5574cd88d7789c91e823ef6`，构建 `184965ae8218707accb9e2c9d54d632d3bb6971595435299895fb2aca4d83c2e`，新签名产物 `228da421202429b7eafc3bbec4f0d6f47aef27dad7643a5ffc738b56aa752c1a`。 [代表周期对账](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-trend-history-20261204/LC-TREND58-VOLUME-MAGNITUDE-cash-start-2026.json>) · [全批冻结清单](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-trend-history-20261204/trend-historical-current-inventory.json>)
 
+上述 16 格均已验签并完成账表配对。普通连续账户中，T43 累计净收益从 43.6233% 降至 39.9236%，TREND58 从 53.9291% 降至 48.1209%，两者最大回撤均小幅加深。 [逐策略和周期](../../reports/live-execution-cost-20261204/trend-history.md)
+
+中央交付中另有 47 个采用历史原生账户重放的趋势计划、909 个逻辑账户，已冻结独立清单，SHA256 为 `1b601c011f9f35715e86c564fff401323f1ccab6bcb0e580542b5eb812d3f9f5`。准入保留原计划，并只向已核验的日线内核传递新价格参数。TREND61-LIQUIDITY-RECOVERY 的 2026 年度 24 个逻辑账户通过独立验签，普通累计净收益从 3.5609% 降至 3.0339%。环境为 `engineering`，旧运行 `265d0b77594a46fc88334b2b387d8313`，新运行 `89d036fc338d4b6683b8abfc396c41e5`，构建 `55b56299d58ad973c2d471cf331c65f966569484d53e4f89d07865d6e4367285`，签名产物 `3301646e3e52d2b93858b888f2b975b0936afdf2b98338e3727f686bc28cfc71`。 [原生趋势清单](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/trend-native-historical-inventory.json>) · [代表周期对账](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-LIQUIDITY-RECOVERY-cash-start-2026.json>)
+
 首格阶段失败保留于安装记录。Windows PowerShell 5.1 缺 `Path.IsPathFullyQualified`，已在共同无窗口入口改用路径根检查并成功启动两项隔离任务。队列表初始化前的提交返回 503，初始化同一命名空间后用原幂等键提交，未创建重复运行。
 
 趋势第 63–85 轮的 184 个作业已全部准入并下发，由独立队列中的一个 worker 顺序执行。重跑库存 SHA 为 `431619cf7a4ce4e62401583006747d806e26999301b81351c5acd3d433aeaa87`。第 63 轮八个周期、432 个新逻辑账户已完成完整前后对账并写入原报告。批量接回每格重验两组签名、原始输入、账表、固定形成和配对指标。每轮八格都核齐后再向研究报告写入全周期表。 [冻结趋势清单](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-20261204/trend-signed-r63-r85-inventory.json>)
@@ -65,6 +69,8 @@ T43 与 TREND58 的旧服务采用各自原始开盘合同，复测固定相同�
 以中央当前报告的结果引用、签名产物与保留安装交叉确认，冻结了 100 个历史作业、2,345 个逻辑账户，涵盖原逐期 FIRE 88 格、FIRE80-01 八格及较早选定历史四格。历史结论仍可沿原签名回读。冻结清单 SHA256 为 `5b0dc4dcd55889029537b6f68c29105cedaf20c051fd230e2c9e73e230535b65`。 [历史 FIRE 冻结清单](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-20261204/fire-historical-current-inventory.json>) · [历史候补逐策略结果](../../reports/live-execution-cost-20261204/README.md)
 
 首批保留了三类失败。FIRE80-01 和部分 FIRE49-02 的旧结果文件已迁至 NAS 内容寻址目录，原计划的只读目录缺少这些对象；已按原 SHA 读回代表文件。FIRE43/FIRE44 部分旧账的技术关联需要按旧凭证核验，新账的独立成本审计需要按新账户核验。FIRE68 的原形成证明严格比较原执行描述，复测费用和原服务身份已从传给提供者的描述中移出，由新签名计划单独绑定。修订安装及其重跑使用独立作业，保留首次失败的运行编号及日志。
+
+首批 100 个历史作业均已到达终态，69 格直接签发，31 格进入修订安装恢复。恢复清单覆盖 831 个逻辑账户，SHA256 为 `067f93e4ab71a86c590ccbeef4642bafbf24cf82a227c37aeac1042f095ef2ac`，包括先行签发的两批结果。 [最终恢复清单](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/fire-historical-recovery-inventory-03.json>)
 
 71 个首次现金起账计划全部验签并配对，普通情景的累计净收益全部下降，中位数下降 0.17 个百分点，最大回撤深度的变化中位数为 +0.04 个百分点。FIRE80-01 的连续格已在修订安装签发并对账，旧运行文件和失败摘要保留于清单。 [FIRE53 逐策略收益](../../reports/salvage-fire53-20261129/README.md#实盘执行成本复测) · [历史恢复结果](../../reports/live-execution-cost-20261204/fire-history-recoveries.md)
 

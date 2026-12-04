@@ -15,7 +15,7 @@ from .compare_fire_execution_cost import paired_cash_books
 from .compare_trend_execution_cost import compare, compare_historical, issued_round
 from .fire_reserve_cost_batch import FAMILY, FIRE53, HISTORY, render_historical, render_report as render_fire
 from .trend_execution_cost_batch import (
-    HISTORY as TREND_HISTORY, archive_json, registered_archive, render_history, render_round,
+    HISTORY as TREND_HISTORY, NATIVE_HISTORY as TREND_NATIVE, archive_json, registered_archive, render_history, render_round,
     verified_comparison_digest,
 )
 
@@ -80,7 +80,7 @@ def commit_reports(paths, workspace):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    lanes = ('trend', 'trend_history', 'fire', 'fire53', 'fire_history', 'fire_recovery')
+    lanes = ('trend', 'trend_history', 'trend_native', 'fire', 'fire53', 'fire_history', 'fire_recovery')
     for lane in lanes:
         option = lane.replace('_', '-')
         parser.add_argument(f'--{option}-release', type=Path)
@@ -113,12 +113,13 @@ def main():
                 if number not in rendered and all(checked['trend'].get(row['new_trial']) == 'verified' for row in group):
                     paths.append(render_round(number, group, trend[2], trend[1]))
                     rendered.add(number)
-        if 'trend_history' in batches:
-            trend = batches['trend_history']
-            historical = checked['trend_history']
-            collect(trend, historical, family=TREND_HISTORY,
-                    baseline_family='t43_reconstruction', compare_result=compare_historical)
-            paths.append(render_history(trend[3], historical, trend[2], trend[1]))
+        for lane, family, baseline in (('trend_history', TREND_HISTORY, 't43_reconstruction'),
+                                       ('trend_native', TREND_NATIVE, 'historical')):
+            if lane in batches:
+                trend = batches[lane]
+                historical = checked[lane]
+                collect(trend, historical, family=family, baseline_family=baseline, compare_result=compare_historical)
+                paths.append(render_history(trend[3], historical, trend[2], trend[1], native=family == TREND_NATIVE))
         for lane, family in (('fire', FAMILY), ('fire53', FIRE53), ('fire_history', HISTORY), ('fire_recovery', HISTORY)):
             if lane not in batches:
                 continue

@@ -54,6 +54,8 @@ FIRE 的 16 项候补在普通连续账户里全部落后于真实基准 I9A3 �
 
 ### FIRE 实盘成本复测
 
+已签的首次现金起账与原合同历史复测分别有逐策略、逐时期的前后账表。趋势历史候补沿原真实基准和原出入场合同复跑，成本对照也已接回。 [首次现金起账](../salvage-reserves-fire-20261129/README.md#实盘执行成本复测) · [FIRE 历史与恢复结果](../live-execution-cost-20261204/README.md) · [原生趋势对照](../live-execution-cost-20261204/trend-native-history.md)
+
 两个已签回的独立账户用相同来源、同一百万元本金、原提款和控制重新计算。普通路径单边在原始开盘价上计入 5 bps 不利偏差。成本压力路径单边 10 bps，最低佣金和法定费率各自按规则计算。 [规则与原证明](../../docs/research-framework/live-execution-cost-remediation-20261204.md#fire-试跑)
 
 | 账户 | 普通累计净收益 原 → 新 | 普通最大回撤 原 → 新 | 新价内滑点（元） | 提款路径已付 原 → 新（元） |

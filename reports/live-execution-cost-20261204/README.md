@@ -2,7 +2,7 @@
 
 这里列出中央仍引用的 FIRE 历史账户在新成本假设下的配对结果。FIRE53、FIRE68 及分红拆解轮次同时沿其专项报告回填。每行链接到账表、运行号和签名产物。 [统一修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
-T43 和 TREND58 的原合同复测，以及因归档来源或核验问题重新签发的 FIRE 周期，分别记录在配对结果中。 [历史趋势](trend-history.md) · [FIRE 恢复](fire-history-recoveries.md)
+历史趋势包括 T43、TREND58 和其他按原生账得到的签名结果。FIRE 恢复表保留旧运行标识。 [T43 与 TREND58](trend-history.md) · [原生趋势](trend-native-history.md) · [FIRE 恢复](fire-history-recoveries.md)
 
 ![趋势与 FIRE 代表性年度账户的累计净收益](verified-return-comparison.png)
 

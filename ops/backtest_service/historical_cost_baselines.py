@@ -13,7 +13,7 @@ def current_plans(release, central_inventory, lane, *, items=None):
     for path in sorted(release.parent.glob('*/installation.json')):
         settings = read_json(path)
         if settings['environment'] == 'engineering':
-            builds[settings['build_sha256']].append(path.parent)
+            builds[settings['build_sha256'], settings['key_id']].append(path.parent)
     delivered = {}
     for task in read_json(central_inventory)['tasks']:
         if task['lane'] != lane:
@@ -43,7 +43,7 @@ def current_plans(release, central_inventory, lane, *, items=None):
         require(len(candidates) == 1, 'cost_central_result_ambiguous')
         run, (result, ref) = next(iter(candidates.items()))
         approval = result['service_supersession']['approval']
-        for installation in builds[result['build_sha256']]:
+        for installation in builds[result['build_sha256'], approval['key_id']]:
             try:
                 plan = PlanRegistry([], plan_dir=installation / 'plans').get(
                     comparison, approval['definition_sha256'], 'research')

@@ -2,6 +2,23 @@
 
 本轮比较五项股息政策，检验相对增长、绝对增量、不减派收入、去现金跌价和三年现金底，是否改善真实 I9A3 Base 的收益、风险及提款后财富。定义、来源限制和验收见[需求](requirements.md)，历史依据见[前期调查](prestudy.md)。五项均属于同一家族的不同政策，不是五个独立机制。
 
+<!-- fire-historical-live-cost-comparison -->
+## 历史账户执行成本复测
+
+已验签并完成前后对账 8 / 8 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+
+| 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 显性费用 原 → 新（元） | 新滑点（元） | 已付提款 原 → 新（元） | 对账 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| FIRE80-01 | continuous | +77.7312% → +76.7089% | 7.6437% → 7.6803% | 36492.55 → 36287.93 | 8183.37 | 293617.46 → 293617.46 | [6760391e77d3](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE80-01-continuous.json>) |
+| FIRE80-01 | cash_start_2021 | -0.1436% → -0.2660% | 4.9625% → 4.9887% | 4277.93 → 4362.37 | 1052.59 | 40000.00 → 40000.00 | [93f5c5a5e6bc](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE80-01-cash-start-2021.json>) |
+| FIRE80-01 | cash_start_2022 | +5.6487% → +5.5154% | 4.4277% → 4.4401% | 4156.68 → 4171.00 | 1047.73 | 40000.00 → 40000.00 | [7230bb575697](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE80-01-cash-start-2022.json>) |
+| FIRE80-01 | cash_start_2020 | +5.0489% → +4.9145% | 4.9709% → 4.9768% | 6059.73 → 6035.84 | 1717.75 | 40000.00 → 40000.00 | [7ed9a119de02](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE80-01-cash-start-2020.json>) |
+| FIRE80-01 | cash_start_2026 | +2.9495% → +2.7932% | 7.6775% → 7.7139% | 4944.27 → 4939.20 | 1273.78 | 36666.67 → 36666.67 | [84240394e48f](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE80-01-cash-start-2026.json>) |
+| FIRE80-01 | cash_start_2025 | +15.7875% → +15.6057% | 2.6516% → 2.7015% | 5425.77 → 5270.32 | 1252.93 | 40000.00 → 40000.00 | [d892244aa05a](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE80-01-cash-start-2025.json>) |
+| FIRE80-01 | cash_start_2023 | +6.2962% → +6.1800% | 4.5145% → 4.5175% | 5026.13 → 4978.02 | 1205.72 | 40000.00 → 40000.00 | [7af1555ed9f3](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE80-01-cash-start-2023.json>) |
+| FIRE80-01 | cash_start_2024 | +25.1525% → +24.9716% | 4.1786% → 4.1771% | 5845.06 → 5830.44 | 1444.57 | 40000.00 → 40000.00 | [245aafa7c623](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE80-01-cash-start-2024.json>) |
+<!-- /fire-historical-live-cost-comparison -->
+
 ## 范围与当前结论
 
 每项均按100万元空仓，完成2020—2026七个独立年度和2020-01-02至2026-11-17真实连续账户。2026仅截至11月17日，不是全年收益。必要对照为真实Base、同池等权、反向排名、同源收入及旧D1/B2；普通、成本、T+2延迟、提款、提款成本沿原合同，反向控制仅普通账户。每项每周期31个经济账户，额外Base别名不计独立账户。
