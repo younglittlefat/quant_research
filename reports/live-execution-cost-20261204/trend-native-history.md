@@ -1,11 +1,12 @@
 # 原生趋势账户的历史执行成本复测
 
-已验签并核对 25 / 47 格。实盘成本仅改变原开盘价上的不利方向偏差，普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。全部角色及压力和延迟数据可从签名对账读回。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+已验签并核对 26 / 47 格。实盘成本仅改变原开盘价上的不利方向偏差，普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。全部角色及压力和延迟数据可从签名对账读回。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 佣金 原 → 新（元） | 滑点 原 → 新（元） | 对账 |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | TREND-R5-DOWNSIDE-BUDGET | continuous | +44.8323% → +41.0935% | 5.7654% → 5.8411% | 1525.19 → 1514.88 | 697.34 → 3434.57 | [52597341b05b](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND-R5-DOWNSIDE-BUDGET-continuous.json>) |
 | TREND-R5-DOWNSIDE-BUDGET | cash_start_2021 | +0.6647% → +0.2610% | 5.3827% → 5.4621% | 275.00 → 280.00 | 104.57 → 521.43 | [766c77da972c](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND-R5-DOWNSIDE-BUDGET-cash-start-2021.json>) |
+| TREND-R5-DOWNSIDE-BUDGET | cash_start_2022 | +6.7697% → +6.4980% | 4.4214% → 4.4528% | 185.00 → 185.00 | 67.09 → 334.54 | [1d8389820af5](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND-R5-DOWNSIDE-BUDGET-cash-start-2022.json>) |
 | TREND-R5-DOWNSIDE-BUDGET | cash_start_2023 | +4.9553% → +4.3097% | 3.5563% → 3.5652% | 285.12 → 290.13 | 146.51 → 735.00 | [dc8516ea5397](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND-R5-DOWNSIDE-BUDGET-cash-start-2023.json>) |
 | TREND-R5-DOWNSIDE-BUDGET | cash_start_2024 | +4.3423% → +3.8809% | 5.0077% → 5.0543% | 250.81 → 250.83 | 119.41 → 595.65 | [7615316abfbb](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND-R5-DOWNSIDE-BUDGET-cash-start-2024.json>) |
 | TREND-R5-DOWNSIDE-BUDGET | cash_start_2025 | +12.2742% → +11.7985% | 4.1309% → 4.1365% | 230.00 → 235.00 | 109.77 → 551.14 | [d8f27f321de7](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND-R5-DOWNSIDE-BUDGET-cash-start-2025.json>) |
