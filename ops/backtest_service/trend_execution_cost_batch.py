@@ -11,7 +11,7 @@ import sys
 
 from quant_research.adapters.central import CentralStore
 from quant_research.adapters.storage import file_hash, read_json, write_json
-from quant_research.core.experiment import canonical_hash
+from quant_research.core.experiment import EvidenceError, canonical_hash
 from quant_research_backtest_service.jobs import MySQLJobs
 from quant_research_backtest_service.protocol import plan_filename, require
 from quant_research_backtest_service.trend_round import COHORTS, LIVE_DAILY_COST
@@ -221,7 +221,14 @@ def verified_comparison_digest(archive, path, before, after):
     if not path.exists():
         return None
     digest = file_hash(path)
-    archive.resolve_many([digest], expected_sizes={digest: path.stat().st_size})
+    try:
+        archive.resolve_many([digest], expected_sizes={digest: path.stat().st_size})
+    except EvidenceError as error:
+        if (error.layer, error.reason) != ('central_storage', 'object is not registered'):
+            raise
+        # A database outage can interrupt after the report file is written. Rebuild the
+        # signed comparison before registering the existing bytes through archive_json.
+        return None
     data = read_json(path)
     require(data['before']['run_id'] == before and data['after']['run_id'] == after,
             'cost_existing_comparison_run_pair_differs')

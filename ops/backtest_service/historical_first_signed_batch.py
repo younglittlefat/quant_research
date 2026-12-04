@@ -12,7 +12,7 @@ import pandas as pd
 
 from quant_research.adapters.storage import file_hash, read_json
 from quant_research.core.evaluation import metrics, session_returns
-from quant_research.core.experiment import canonical_hash
+from quant_research.core.experiment import EvidenceError, canonical_hash
 from quant_research_backtest_service.jobs import ACTIVE, MySQLJobs
 from quant_research_backtest_service.protocol import PlanRegistry, ServiceError, require
 
@@ -139,11 +139,16 @@ def signed_control(release, row, job, archive, folder):
     path = folder / (row['trial'] + '-original-parity.json')
     if path.exists():
         digest = file_hash(path)
-        archive.resolve_many([digest], expected_sizes={digest: path.stat().st_size})
-        original = read_json(path)
-        require(original['run_id'] == job['run_id'] and original['comparison_id'] == row['comparison_id'],
-                'historical_baseline_existing_pair_differs')
-        return original
+        try:
+            archive.resolve_many([digest], expected_sizes={digest: path.stat().st_size})
+        except EvidenceError as error:
+            if (error.layer, error.reason) != ('central_storage', 'object is not registered'):
+                raise
+        else:
+            original = read_json(path)
+            require(original['run_id'] == job['run_id'] and original['comparison_id'] == row['comparison_id'],
+                    'historical_baseline_existing_pair_differs')
+            return original
     plan, manifest, files = verified_baseline(release, job['run_id'])
     require(manifest['plan_sha256'] == row['plan_sha256'] and plan['execution']['comparison_id'] == row['comparison_id'],
             'historical_baseline_verified_scope_differs')

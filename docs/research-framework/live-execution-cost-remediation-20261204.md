@@ -55,6 +55,8 @@ T43 与 TREND58 的旧服务采用各自原始开盘合同，复测固定相同�
 
 第 63–85 轮 184 个作业均已验签、前后对账并回填 23 份研究报告。119 个候选的 952 个普通周期配对中，942 个净收益下降，10 个持平，30 个由正转负。累计净收益变化的中位数为 −1.12 个百分点，最大回撤深度变化的中位数为 +0.18 个百分点。汇总 SHA256 为 `16ce3b6d563718c2cc9d9dd51fbfdd19dd0f589659d07fc7c8880bed53310cf8`。 [签名配对汇总](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-20261204/trend-verified-summary.json>) · [23 轮逐策略报告](../../reports/live-execution-cost-20261204/README.md#研究报告)
 
+第 83 轮的 2021 年对照文件写完后，目录登记曾因连接中断缺失。已沿原运行重新验签并重建对照，确认原文件逐字一致后完成归档，随后回填第 83 轮报告。接回程序以存储目录验证对照是否完成。 [该格的完整前后对账](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-20261204/LC-TS83-cash-start-2021.json>)
+
 第 75 和 76 轮的真实 Base 在新成本下累计净收益都从 +0.32% 转为 −13.02%，最大回撤从 21.79% 加深至 24.21%。TS75-01 因基准回撤加深取得两项相对优势，自身回撤也从 22.40% 加深至 22.88%。TS76-03 在两个版本都空仓，因真实 Base 转为亏损而通过这两项数值比较。策略采用时应结合其自身持仓与成交。 [第 75 轮](../../reports/research-28e6867cab3943bd90f7933b24915169/README.md#连续账户相对真实基准的变化) · [第 76 轮](../../reports/research-e8666d4a3fc3407a8e80bb2b1b007c5e/README.md#连续账户相对真实基准的变化)
 
 ## FIRE 试跑
