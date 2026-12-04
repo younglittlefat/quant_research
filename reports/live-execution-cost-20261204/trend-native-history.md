@@ -1,6 +1,6 @@
 # 原生趋势账户的历史执行成本复测
 
-已验签并核对 31 / 47 格。实盘成本仅改变原开盘价上的不利方向偏差，普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。全部角色及压力和延迟数据可从签名对账读回。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+已验签并核对 32 / 47 格。实盘成本仅改变原开盘价上的不利方向偏差，普通和延迟为单边 25 bps，压力为 50 bps。原候选、真实 Base 与控制共用各格政策。全部角色及压力和延迟数据可从签名对账读回。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 佣金 原 → 新（元） | 滑点 原 → 新（元） | 对账 |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
@@ -25,6 +25,7 @@
 | TREND60-PATH-EFFICIENCY | cash_start_2021 | +5.0428% → +4.4781% | 6.3730% → 6.4404% | 210.32 → 210.33 | 143.75 → 718.17 | [1e84dd5d6f70](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND60-PATH-EFFICIENCY-cash-start-2021.json>) |
 | TREND60-PATH-EFFICIENCY | cash_start_2022 | +2.8955% → +2.3330% | 3.6683% → 3.9147% | 230.13 → 230.14 | 130.38 → 649.12 | [0955ba552231](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND60-PATH-EFFICIENCY-cash-start-2022.json>) |
 | TREND60-PATH-EFFICIENCY | cash_start_2024 | +6.6913% → +6.1388% | 5.8962% → 6.0885% | 155.82 → 165.83 | 129.63 → 651.07 | [b946e1fd7785](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND60-PATH-EFFICIENCY-cash-start-2024.json>) |
+| TREND60-PATH-EFFICIENCY | cash_start_2025 | +8.1765% → +7.4793% | 3.8385% → 3.8477% | 236.14 → 231.14 | 182.66 → 909.46 | [ad17f6310317](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND60-PATH-EFFICIENCY-cash-start-2025.json>) |
 | TREND60-PATH-EFFICIENCY | cash_start_2026 | +0.5184% → +0.0984% | 3.8245% → 4.0130% | 175.00 → 175.00 | 108.04 → 538.40 | [0d48c9aa398a](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND60-PATH-EFFICIENCY-cash-start-2026.json>) |
 | TREND61-CLOSE-VWAP | cash_start_2021 | +1.7560% → +1.3076% | 4.0596% → 4.0673% | 280.00 → 285.00 | 120.35 → 601.57 | [c7742073c4bb](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-CLOSE-VWAP-cash-start-2021.json>) |
 | TREND61-CLOSE-VWAP | cash_start_2022 | +4.0906% → +3.5932% | 2.2013% → 2.2924% | 210.00 → 210.00 | 123.68 → 617.63 | [ad9c7bf7648c](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-trend-native-20261204/LC-TREND61-CLOSE-VWAP-cash-start-2022.json>) |
