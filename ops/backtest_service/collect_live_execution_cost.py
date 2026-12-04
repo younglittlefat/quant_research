@@ -77,7 +77,8 @@ def commit_reports(paths, workspace):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for lane in ('trend', 'fire', 'fire53', 'fire_history'):
+    lanes = ('trend', 'fire', 'fire53', 'fire_history', 'fire_recovery')
+    for lane in lanes:
         option = lane.replace('_', '-')
         parser.add_argument(f'--{option}-release', type=Path)
         parser.add_argument(f'--{option}-inventory', type=Path)
@@ -85,7 +86,7 @@ def main():
     args = parser.parse_args()
     workspace = Path.cwd().resolve()
     batches = {}
-    for lane in ('trend', 'fire', 'fire53', 'fire_history'):
+    for lane in lanes:
         release, inventory = (getattr(args, f'{lane}_{kind}') for kind in ('release', 'inventory'))
         if bool(release) != bool(inventory):
             parser.error(f'{lane} requires both release and inventory')
@@ -109,7 +110,7 @@ def main():
                 if number not in rendered and all(checked['trend'].get(row['new_trial']) == 'verified' for row in group):
                     paths.append(render_round(number, group, trend[2], trend[1]))
                     rendered.add(number)
-        for lane, family in (('fire', FAMILY), ('fire53', FIRE53), ('fire_history', HISTORY)):
+        for lane, family in (('fire', FAMILY), ('fire53', FIRE53), ('fire_history', HISTORY), ('fire_recovery', HISTORY)):
             if lane not in batches:
                 continue
             fire = batches[lane]
@@ -118,7 +119,10 @@ def main():
                            baseline_family='historical' if history else None)
             count = sum(value == 'verified' for value in checked[lane].values())
             if count != fire_counts.get(lane):
-                if history:
+                if lane == 'fire_recovery':
+                    paths.append(render_fire(fire[3], jobs, fire[2], fire[1], historical=True,
+                        readme=Path('reports/live-execution-cost-20261204/fire-history-recoveries.md')))
+                elif history:
                     paths.extend(render_historical(fire[3], jobs, fire[2], fire[1]))
                 else:
                     paths.append(render_fire(fire[3], jobs, fire[2], fire[1], family))

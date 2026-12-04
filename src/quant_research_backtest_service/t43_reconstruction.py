@@ -1,7 +1,10 @@
 """Re-form admitted trend strategies and the deployed Base before reading old books."""
 
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from time import perf_counter, process_time
+from types import ModuleType
 
 import pandas as pd
 
@@ -12,6 +15,7 @@ from quant_research.continuity.period_coverage import opening_cash_start
 from quant_research.continuity.representative import compare_account_tables
 from quant_research.core.evaluation import paired_metrics, session_returns
 from quant_research.core.experiment import canonical_hash
+from quant_research.markets import trend_account
 
 from .aer_reconstruction import pinned
 from .historical_readback import OriginalTables
@@ -23,6 +27,7 @@ from .qualification import historical_qualification
 from .trend_opening_policy import (
     DEPTH_LIMITATION, ENGINE_SHA256, POLICY, corrected_engine, opening_policy, prepare_account_engine,
 )
+from .trend_round import LIVE_DAILY_COST, LIVE_DAILY_SLIPPAGE
 
 
 ITEM = 'T43-CROSSASSET'
@@ -48,6 +53,9 @@ def _source(execution, output):
     sessions = binding['sessions']
     experiment, = plan['experiments']
     mode = execution['t43_opening_policy']
+    if 'cost_policy' in execution:
+        require(mode == CLASSIC and execution['cost_policy'] == LIVE_DAILY_COST,
+                'historical trend cost study requires the original opening contract')
     item = execution.get('item', ITEM)
     require(execution['schema'] == LEGACY_SCHEMA and execution['cohort'] in COHORTS and mode in (CLASSIC, POLICY)
             and item in DEFINITIONS and execution['comparison_id'] == f'campaign:{canonical_hash(plan)}:{item}'
@@ -152,7 +160,34 @@ def _account_identity(account, targets, details, provenance, execution, options)
         files['trend_account_kernel'] = file_hash(account.engine.prepared_kernel_file)
     if execution['t43_opening_policy'] == POLICY:
         files['t43_order_admission'] = file_hash(Path(corrected_engine.__code__.co_filename))
-    return json_value(runner.account_identity(account, targets, details, **options, computation_files=files))
+    identity = runner.account_identity(account, targets, details, **options, computation_files=files)
+    if 'cost_policy' in execution:
+        identity.update(cost_policy=LIVE_DAILY_COST, slippage_bps=_cost_bps(options['cost']))
+    return json_value(identity)
+
+
+def _cost_bps(cost):
+    require(cost in (1., 2.), 'historical trend cost scenario differs')
+    return LIVE_DAILY_SLIPPAGE['normal' if cost == 1. else 'cost']
+
+
+@contextmanager
+def _execution_cost(account, execution, cost):
+    if 'cost_policy' not in execution:
+        yield
+        return
+    original = account.engine
+    require(getattr(original, 'prepared_kernel_file', None) == trend_account.__file__,
+            'historical trend account cannot apply the price-only cost policy')
+    rebound = ModuleType(original.__name__)
+    rate = _cost_bps(cost)
+    rebound.__dict__.update(vars(original), replay=partial(original.replay, slippage_bps=rate),
+                            audit=partial(original.audit, slippage_bps=rate))
+    account.engine = rebound
+    try:
+        yield
+    finally:
+        account.engine = original
 
 
 def replay(execution, output, *, source_scratch):
@@ -171,7 +206,8 @@ def replay(execution, output, *, source_scratch):
             options = dict(cost=cost, delay=delay, withdrawal=withdrawal)
             identity = _account_identity(account, targets, details, provenance, execution, options)
             aid = canonical_hash(identity)
-            tables, audit = account.replay(targets, details, account_id=aid, **options)
+            with _execution_cost(account, execution, cost):
+                tables, audit = account.replay(targets, details, account_id=aid, **options)
             require(set(tables) == set(account.account_tables) and audit['status'] == 'passed'
                     and opening_cash_start(tables, identity), 'trend independent opening cash or audited books differ', role=name)
             store.save_account(aid, tables, identity, audit)
@@ -214,7 +250,8 @@ def _compare_original(workload, origins, name, aid, identity, tables, independen
 def verify(execution, output, receipt, *, source_scratch):
     start, cpu = perf_counter(), process_time()
     require(receipt['execution_sha256'] == canonical_hash(execution), 'trend replay belongs to another plan')
-    classic = execution['t43_opening_policy'] == CLASSIC
+    price_study = 'cost_policy' in execution
+    classic = execution['t43_opening_policy'] == CLASSIC and not price_study
     store = RunStore(output)
     accounts, returns, activity = [], {}, {}
     with historical_catalog_scope(execution):
@@ -236,7 +273,8 @@ def verify(execution, output, receipt, *, source_scratch):
             require(receipt['accounts'][name] == {'account_id': aid, 'identity': identity,
                     'manifest_sha256': file_hash(output / relative / 'manifest.json')}, 'trend audited account identity changed', role=name)
             fresh, manifest = store.load_account(aid, identity, required=True)
-            independent = json_value(account.audit(fresh, targets, cost))
+            with _execution_cost(account, execution, cost):
+                independent = json_value(account.audit(fresh, targets, cost))
             require(independent == manifest['audit'] and independent['status'] == 'passed'
                     and opening_cash_start(fresh, identity), 'trend independent persisted audit differs', role=name)
             if classic:
@@ -278,8 +316,14 @@ def verify(execution, output, receipt, *, source_scratch):
                 'schema': 'qr-backtest-qualification-v1', 'basis': 'historical_opening_price_proxy',
                 'production_adoption_certified': False, 'live_opening_tradability_certified': False,
                 'limitations': [DEPTH_LIMITATION, 'point_in_time_first_release_unverified', 'historically_exposed_window']}
+        if price_study:
+            evaluation.update(cost_policy=LIVE_DAILY_COST, scenario_slippage_bps=dict(LIVE_DAILY_SLIPPAGE),
+                              baseline_run_id=execution['baseline_run_id'],
+                              baseline_artifact_sha256=execution['baseline_artifact_sha256'])
     write_json(output / 'evaluation.json', evaluation)
     opening_audit = 't43_observed_open_v1' if execution.get('item', ITEM) == ITEM else 'trend_observed_open_v1'
+    if price_study:
+        opening_audit = 'historical_trend_live_daily_cost_v1'
     return {'audit_version': 'historical_exact_native_v1' if classic else opening_audit,
             'accounts': accounts, 'evaluation': evaluation,
             'wall_seconds': perf_counter() - start, 'cpu_seconds': process_time() - cpu}

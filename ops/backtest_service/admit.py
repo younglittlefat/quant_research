@@ -342,6 +342,10 @@ def main():
                            help="Use a signed original-contract historical FIRE result as the baseline")
     fire_cost.add_argument("--refresh-original-catalog", action="store_true",
                            help="Freeze a supplemented read-only catalog for a historical FIRE re-admission")
+    legacy_trend_cost = subs.add_parser("trend-historical-cost", help="Reprice a signed T43 or TREND58 original cohort")
+    legacy_trend_cost.add_argument("--prior-release", required=True, type=Path)
+    legacy_trend_cost.add_argument("--prior-run", required=True)
+    legacy_trend_cost.add_argument("--trial-id", required=True)
     for label in ("t43", "trend58"):
         trend = subs.add_parser(label + "-reconstruction",
                                 help=f"Bind the original eight {label.upper()} comparisons to fresh Base scans")
@@ -405,52 +409,62 @@ def main():
         return admission_helper("archive_approved_bytes")(store, raw)
 
     results = []
-    if args.action in ("fire-cash-start-cost", "fire-reserve-cost"):
+    if args.action in ("fire-cash-start-cost", "fire-reserve-cost", "trend-historical-cost"):
         from quant_research_backtest_service.historical_fire53 import FIRE_LIVE_DAILY_COST, SCHEMA as FIRE53_SCHEMA
         from quant_research_backtest_service.historical_fire_reserve import FRESH_SCHEMA
         from quant_research_backtest_service.historical_replay import LEGACY_SCHEMA, SCHEMA
         from quant_research_backtest_service.jobs import MySQLJobs
         from quant_research_backtest_service.protocol import run_id_valid, verify_attestation_manifest
+        from quant_research_backtest_service.trend_round import LIVE_DAILY_COST
 
-        if args.refresh_original_catalog and not args.historical_exact_baseline:
+        trend_historical = args.action == 'trend-historical-cost'
+        exact_fire = not trend_historical and args.historical_exact_baseline
+        if not trend_historical and args.refresh_original_catalog and not exact_fire:
             parser.error('A refreshed source catalog requires the historical exact baseline')
 
         prior_release = args.prior_release.resolve(strict=True)
         if (not run_id_valid(args.prior_run) or not token(args.trial_id)
                 or settings['environment'] != 'engineering'):
-            raise ValueError('Invalid FIRE cash-start cost study scope')
+            raise ValueError('Invalid historical execution-cost study scope')
         prior = parse_json((prior_release / 'installation.json').read_bytes())
         old_store = CentralStore(prefix=prior['store_prefix'], archive_root=prior['archive_root'])
         job = MySQLJobs(old_store, prior['environment']).get(args.prior_run)
         if (prior['environment'] != 'engineering' or not job or job['state'] != 'succeeded'
                 or not job['attestation'] or job['trial_id'] == args.trial_id):
-            raise ValueError('FIRE baseline is not a distinct issued engineering trial')
+            raise ValueError('Cost baseline is not a distinct issued engineering trial')
         old_plan = PlanRegistry([], plan_dir=prior_release / 'plans').get(
             job['trial_id'], job['definition_sha256'], 'research')
-        schemas = ({'historical': (SCHEMA, LEGACY_SCHEMA)} if args.historical_exact_baseline else
+        schemas = ({'historical': (SCHEMA, LEGACY_SCHEMA)} if exact_fire else
                    {'fire_reserve_reconstruction': (FRESH_SCHEMA,), 'fire53_reconstruction': (FIRE53_SCHEMA,)})
         schema = old_plan['execution'].get('schema')
-        if (old_plan['lane'] != 'bank_fire_cashflow' or schema not in schemas.get(old_plan['runner'], ())
-                or 'cost_policy' in old_plan['execution']
-                or canonical_hash(old_plan) != job['plan_sha256']):
-            raise ValueError('FIRE baseline is outside the selected historical contract')
+        if trend_historical:
+            from quant_research_backtest_service.t43_reconstruction import CLASSIC, DEFINITIONS, ITEM
+
+            item = old_plan['execution'].get('item', ITEM)
+            eligible = (old_plan['runner'] == 't43_reconstruction' and old_plan['lane'] == 'trend_following'
+                        and schema == LEGACY_SCHEMA and old_plan['execution'].get('t43_opening_policy') == CLASSIC
+                        and item in DEFINITIONS and DEFINITIONS[item] == old_plan['definition_sha256'])
+        else:
+            eligible = old_plan['lane'] == 'bank_fire_cashflow' and schema in schemas.get(old_plan['runner'], ())
+        if not eligible or 'cost_policy' in old_plan['execution'] or canonical_hash(old_plan) != job['plan_sha256']:
+            raise ValueError('Cost baseline is outside the selected historical contract')
         baseline = verify_attestation_manifest(
             job['attestation'], {prior['key_id']: prior['public_key_hex']},
             environment=prior['environment'], trial_id=job['trial_id'], task_id=old_plan['task_id'],
             lane=old_plan['lane'], definition_sha256=old_plan['definition_sha256'],
             plan_revision=old_plan['plan_revision'], expected_accounts=old_plan['accounts'],
             build_sha256=prior['build_sha256'], run_id=args.prior_run, plan_sha256=job['plan_sha256'],
-            audit_version='historical_exact_native_v1' if args.historical_exact_baseline else schema,
+            audit_version='historical_exact_native_v1' if exact_fire or trend_historical else schema,
         )
-        execution = {**old_plan['execution'], 'cost_policy': FIRE_LIVE_DAILY_COST}
+        execution = {**old_plan['execution'], 'cost_policy': LIVE_DAILY_COST if trend_historical else FIRE_LIVE_DAILY_COST}
         new_runner = old_plan['runner']
-        if args.historical_exact_baseline:
+        if exact_fire or trend_historical:
             execution.pop('verified_reuse', None)
-            if args.refresh_original_catalog or 'archive_catalog_ref' not in execution:
+            if exact_fire and (args.refresh_original_catalog or 'archive_catalog_ref' not in execution):
                 execution['live_cost_catalog_ref'] = _fire_history_catalog(execution, store, archive_bytes)
             execution.update(baseline_run_id=args.prior_run, baseline_plan_sha256=job['plan_sha256'],
                              baseline_artifact_sha256=baseline['artifact_ref']['sha256'])
-            new_runner = 'fire_historical_cost'
+            new_runner = 'trend_historical_cost' if trend_historical else 'fire_historical_cost'
         ident = {'trial_id': args.trial_id, 'task_id': old_plan['task_id'], 'lane': old_plan['lane'],
                  'definition_sha256': old_plan['definition_sha256'], 'plan_revision': canonical_hash(execution)}
         results.append(register(ident, execution, old_plan['accounts'], new_runner))

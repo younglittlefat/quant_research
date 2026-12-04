@@ -47,7 +47,7 @@ def issued_round(release, run_id, *, runner='trend_round'):
     return plan, manifest, {name: paths[ref['sha256']] for name, ref in files.items()}
 
 
-def account_rows(manifest, files, expected_slippage, minimum=None):
+def account_rows(manifest, files, expected_slippage, minimum=None, *, historical=False):
     accounts, returns = {}, {}
     for row in manifest['accounts']:
         role, scenario = row['role'], row['scenario']
@@ -73,18 +73,20 @@ def account_rows(manifest, files, expected_slippage, minimum=None):
             'filled_orders': int(fills.fill_quantity.ne(0).sum()),
             'unfilled_quantity': int(fills.cancelled_quantity.abs().sum()),
         }
-    for item, block in manifest['evaluation']['comparisons'].items():
-        role = manifest['evaluation']['candidates'][item]
-        for path, values in block.items():
-            peer, scenario = path.split('/')
-            require(values == paired_metrics(returns[role, scenario], returns[peer, scenario]),
-                    'trend_cost_signed_metrics_differ')
-    for item, block in manifest['evaluation']['comparisons'].items():
-        role = manifest['evaluation']['candidates'][item]
-        for key, signed in block.items():
-            peer, scenario = key.split('/')
-            require(paired_metrics(returns[role, scenario], returns[peer, scenario]) == signed,
-                    'trend_cost_signed_metrics_differ')
+    comparisons = manifest['evaluation']['comparisons']
+    if historical:
+        for (role, scenario), daily in returns.items():
+            if role != 'candidate':
+                name = role + ('' if scenario == 'normal' else '_' + scenario)
+                require(paired_metrics(returns['candidate', scenario], daily) == comparisons[name],
+                        'trend_cost_signed_historical_metrics_differ')
+    else:
+        for item, block in comparisons.items():
+            role = manifest['evaluation']['candidates'][item]
+            for key, signed in block.items():
+                peer, scenario = key.split('/')
+                require(paired_metrics(returns[role, scenario], returns[peer, scenario]) == signed,
+                        'trend_cost_signed_metrics_differ')
     return accounts
 
 
@@ -135,6 +137,34 @@ def compare(before, after):
     }
 
 
+def compare_historical(before, after):
+    old_plan, old, old_files = before
+    new_plan, new, new_files = after
+    old_execution, new_execution = old_plan['execution'], new_plan['execution']
+    anchors = {'baseline_run_id': old['run_id'], 'baseline_plan_sha256': old['plan_sha256'],
+               'baseline_artifact_sha256': old['artifact_ref']['sha256'], 'cost_policy': LIVE_DAILY_COST}
+    require(old['audit_version'] == 'historical_exact_native_v1'
+            and new['audit_version'] == 'historical_trend_live_daily_cost_v1'
+            and all(new_execution[key] == value for key, value in anchors.items())
+            and {key: value for key, value in old_execution.items() if key != 'verified_reuse'}
+            == {key: value for key, value in new_execution.items() if key not in anchors}
+            and all(old_plan[key] == new_plan[key] for key in ('task_id', 'lane', 'definition_sha256', 'accounts'))
+            and old['evaluation']['cohorts'] == new['evaluation']['cohorts']
+            and old['evaluation']['formations'] == new['evaluation']['formations'],
+            'trend_cost_historical_bundle_differs')
+    old_rows = account_rows(old, old_files, None, historical=True)
+    new_rows = account_rows(new, new_files, LIVE_DAILY_SLIPPAGE, historical=True)
+    require(old_rows.keys() == new_rows.keys(), 'trend_cost_unmatched_historical_roles')
+    return {
+        'schema': 'trend_historical_cost_comparison_v1', 'item': old_execution['item'],
+        'cohort': old_execution['cohort'], 'period': old['evaluation']['cohorts']['base:candidate'],
+        'before': {key: old[key] for key in ('run_id', 'trial_id', 'environment', 'artifact_ref', 'build_sha256')},
+        'after': {key: new[key] for key in ('run_id', 'trial_id', 'environment', 'artifact_ref', 'build_sha256')},
+        'cost_policy': LIVE_DAILY_COST,
+        'by_role_scenario': {key: {'before': old_rows[key], 'after': new_rows[key]} for key in old_rows},
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--before-release', type=Path, required=True)
@@ -142,9 +172,13 @@ def main():
     parser.add_argument('--after-release', type=Path, required=True)
     parser.add_argument('--after-run', required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--historical', action='store_true')
     args = parser.parse_args()
-    result = compare(issued_round(args.before_release.resolve(), args.before_run),
-                     issued_round(args.after_release.resolve(), args.after_run))
+    before_family, after_family = (('t43_reconstruction', 'trend_historical_cost') if args.historical else
+                                    ('trend_round', 'trend_round'))
+    comparison = compare_historical if args.historical else compare
+    result = comparison(issued_round(args.before_release.resolve(), args.before_run, runner=before_family),
+                        issued_round(args.after_release.resolve(), args.after_run, runner=after_family))
     if args.output.exists():
         require(read_json(args.output) == result, 'trend_cost_comparison_already_differs')
     else:

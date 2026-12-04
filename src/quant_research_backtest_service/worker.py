@@ -106,6 +106,7 @@ RUNNERS = {'dividend_first_round': _dividend_first_round, 'dividend_search': _di
            'trend_recent_reconstruction': lambda archive, build: _historical_runner(archive, build, family='recent54'),
            'aer_reconstruction': lambda archive, build: _historical_runner(archive, build, family='aer'),
            't43_reconstruction': lambda archive, build: _historical_runner(archive, build, family='t43'),
+           'trend_historical_cost': lambda archive, build: _historical_runner(archive, build, family='t43'),
            'fire53_reconstruction': lambda archive, build: _historical_runner(archive, build, family='fire53'),
            'fire_reserve_reconstruction': lambda archive, build: _historical_runner(archive, build, family='fire-reserve'),
            'fire_historical_cost': lambda archive, build: _historical_runner(archive, build, family='fire-history-cost'),

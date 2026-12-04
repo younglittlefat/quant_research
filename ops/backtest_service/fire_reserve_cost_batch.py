@@ -12,7 +12,7 @@ from quant_research.adapters.storage import file_hash, read_json
 from quant_research.core.experiment import canonical_hash
 from quant_research_backtest_service.historical_fire53 import FIRE_LIVE_DAILY_COST, SCHEMA as FIRE53_SCHEMA
 from quant_research_backtest_service.historical_fire_reserve import FRESH_SCHEMA
-from quant_research_backtest_service.jobs import MySQLJobs
+from quant_research_backtest_service.jobs import FAILED, MySQLJobs
 from quant_research_backtest_service.protocol import PlanRegistry, ServiceError, require
 
 from .compare_fire_execution_cost import paired_cash_books
@@ -126,6 +126,36 @@ def inventory_historical(release, central_inventory):
         }
 
 
+def recovery_inventory(prior_release, prior_inventory):
+    """Carry only diagnosed historical failures to the corrected build."""
+    settings, archive = registered_archive(prior_release)
+    frozen = read_json(prior_inventory)
+    digest = file_hash(prior_inventory)
+    require(frozen['runner'] == HISTORY and frozen['build_sha256'] == settings['build_sha256'],
+            'fire_history_recovery_prior_inventory_differs')
+    archive.resolve_many([digest], expected_sizes={digest: prior_inventory.stat().st_size})
+    jobs = MySQLJobs(archive, settings['environment']).find_submissions(
+        'research', [row['idempotency_key'] for row in frozen['units']])
+    for row in frozen['units']:
+        previous = jobs.get(row['idempotency_key'])
+        if previous is None or previous['state'] not in FAILED:
+            continue
+        require(previous['trial_id'] == row['new_trial'] and previous['definition_sha256'] == row['definition_sha256'],
+                'fire_history_recovery_run_differs')
+        root = Path(settings['work_root']) / settings['environment'] / previous['run_id']
+        expected_log = 'verify' if previous['state'] == 'verification_failed' else 'replay'
+        logs = [path for path in root.glob(f'*/fire-history-cost-{expected_log}.log') if path.stat().st_size > 0]
+        if len(logs) != 1:
+            continue
+        tail = logs[0].read_text(encoding='utf-8', errors='replace').splitlines()[-1]
+        refresh = 'historical object is absent from the admitted read-only catalog' in tail
+        corrected = ('Independent FIRE68 formations do not bind the original historical replay' in tail
+                     or 'historical FSTA recovery independently read persisted audit differs' in tail)
+        if refresh or corrected:
+            yield {**row, 'prior_cost_run': previous['run_id'], 'prior_failure': tail,
+                   'prior_failure_log_sha256': file_hash(logs[0]), 'refresh_original_catalog': refresh}
+
+
 def render_report(rows, jobs, archive, directory, family=FAMILY, *, readme=None, historical=False):
     complete = []
     for row in rows:
@@ -207,19 +237,24 @@ def render_historical(rows, jobs, archive, directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('freeze', 'submit', 'collect', 'report'))
+    parser.add_argument('action', choices=('freeze', 'freeze-recovery', 'submit', 'collect', 'report'))
     parser.add_argument('--release', type=Path, required=True)
     parser.add_argument('--inventory', type=Path, required=True)
     parser.add_argument('--prior-release', type=Path)
     parser.add_argument('--family', choices=(*FAMILIES, HISTORY), default=FAMILY)
     parser.add_argument('--central-inventory', type=Path)
+    parser.add_argument('--prior-inventory', type=Path)
     args = parser.parse_args()
     release = args.release.resolve(strict=True)
     settings, archive = registered_archive(release)
     path = args.inventory.resolve()
     require(path.is_relative_to(archive.archive_root.resolve()), 'fire_cost_inventory_outside_engineering')
-    if args.action == 'freeze':
-        if args.family == HISTORY and args.central_inventory is not None:
+    if args.action in ('freeze', 'freeze-recovery'):
+        if args.action == 'freeze-recovery':
+            if args.family != HISTORY or not args.prior_release or not args.prior_inventory:
+                parser.error('freeze-recovery requires the historical family, prior release and prior inventory')
+            rows = list(recovery_inventory(args.prior_release.resolve(strict=True), args.prior_inventory))
+        elif args.family == HISTORY and args.central_inventory is not None:
             rows = list(inventory_historical(release, args.central_inventory))
         elif args.family != HISTORY and args.prior_release is not None:
             rows = list(inventory(args.prior_release.resolve(strict=True), args.family))
@@ -231,7 +266,9 @@ def main():
                    'cost_policy': FIRE_LIVE_DAILY_COST, 'units': rows}
         if args.family != FAMILY:
             payload['runner'] = args.family
-        if args.family == HISTORY:
+        if args.action == 'freeze-recovery':
+            payload['prior_inventory_sha256'] = file_hash(args.prior_inventory)
+        elif args.family == HISTORY:
             payload['central_inventory_sha256'] = file_hash(args.central_inventory)
         print(len(rows), sum(row['logical_accounts'] for row in rows), archive_json(archive, path, payload))
         return 0
@@ -245,7 +282,11 @@ def main():
     jobs = MySQLJobs(archive, settings['environment']).find_submissions('research',
                                                                       [r['idempotency_key'] for r in rows])
     if args.action == 'report':
-        if args.family == HISTORY:
+        if 'prior_inventory_sha256' in frozen:
+            render_report(rows, jobs, archive, path.parent,
+                          readme=Path('reports/live-execution-cost-20261204/fire-history-recoveries.md'),
+                          historical=True)
+        elif args.family == HISTORY:
             render_historical(rows, jobs, archive, path.parent)
         else:
             render_report(rows, jobs, archive, path.parent, args.family)
@@ -266,6 +307,8 @@ def main():
         try:
             if args.action == 'submit' and not job:
                 options = ['--historical-exact-baseline'] if args.family == HISTORY else []
+                if row.get('refresh_original_catalog'):
+                    options.append('--refresh-original-catalog')
                 subprocess.run([sys.executable, '-s', '-B', 'ops/backtest_service/admit.py', str(release),
                                 'fire-cash-start-cost', '--prior-release', str(old_release),
                                 '--prior-run', row['old_run'], '--trial-id', trial, *options], check=True)
