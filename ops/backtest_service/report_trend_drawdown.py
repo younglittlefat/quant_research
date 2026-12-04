@@ -281,7 +281,10 @@ def main(argv=None):
     conclusion = ('四项冻结历史资金门槛通过：' + '、'.join(winners) if winners else
                   '五项候选均未同时通过四项冻结历史资金门槛')
     conclusion += f'。{len(analysis)} 份经济复盘随正式研究交付，实盘采用另行决定。'
-    closeout = {'conclusion': conclusion, 'evidence_refs': refs}
+    closeout = {'conclusion': conclusion, 'evidence_refs': refs, 'document_metadata': {
+        'docs/research-framework/trend-offensive-drawdown-spiral.md': {
+            'purpose': '记录趋势进攻策略的回撤改善标准、每轮检验和资金结论',
+            'status': 'current', 'retention_reason': '供后续研究复用同一门槛及已验证的历史结论。'}}}
     closeout_ref = _retain(study/'closeout-input.json', closeout)
     print(json.dumps({'stage': 'prepared', 'comparisons': len(analysis),
                       'signed_review_verification_seconds': checked_seconds,

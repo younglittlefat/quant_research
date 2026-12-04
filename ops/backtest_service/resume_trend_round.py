@@ -210,6 +210,19 @@ def _closeout(ledger, study, task_id, path):
             'trend_resume_closeout_input_differs')
     binding = {'schema': 'trend_closeout_input_v1', 'task_id': task_id, 'input': requested}
     binding_path = study/'closeout-binding.json'
+    if binding_path.is_file() and read_json(binding_path) != binding:
+        prior = read_json(binding_path)
+        before, after = prior.get('input', {}), requested
+        key = 'document_metadata'
+        require(prior.get('schema') == binding['schema'] and prior.get('task_id') == task_id
+                and {k: v for k, v in before.items() if k != key} ==
+                    {k: v for k, v in after.items() if k != key}
+                and isinstance(after.get(key), dict)
+                and all(after[key].get(k) == v for k, v in before.get(key, {}).items()),
+                'trend_resume_frozen_closeout_differs')
+        # A missing document registration may be supplied after a failed closeout.
+        # Retain the first request and bind the exact supplement to the published result.
+        binding_path = study / ('closeout-binding-' + canonical_hash(binding) + '.json')
     RunStore(study).freeze(binding_path.name, binding)
     receipt = close_session(ledger, **{**requested,
         'evidence_refs': [*requested['evidence_refs'], reference(binding_path)]})
@@ -219,7 +232,12 @@ def _closeout(ledger, study, task_id, path):
 
 def _completed_closeout_input(ledger, task, folder, requested, frozen):
     binding_path = (folder.parent/'closeout-binding.json').resolve()
-    refs = [ref for ref in frozen['evidence_refs'] if Path(ref['path']).resolve() == binding_path]
+    refs = []
+    for ref in frozen['evidence_refs']:
+        path = Path(ref['path']).resolve()
+        if path.parent == binding_path.parent and (path == binding_path or
+                re.fullmatch(r'closeout-binding-[0-9a-f]{64}\.json', path.name)):
+            refs.append(ref)
     if refs:
         require(len(refs) == 1, 'trend_resume_closeout_binding_differs')
         binding = read_json(verify_ref(refs[0], ledger.workspace))

@@ -271,6 +271,38 @@ def test_complete_closeout_input_is_frozen_and_checked(tmp_path, monkeypatch):
         runner._completed_closeout_input(ledger, {'run_id':task_id}, study/'native-comparisons', changed, frozen)
 
 
+def test_closeout_retains_failed_request_on_document_registration(tmp_path, monkeypatch):
+    study = tmp_path/'study'
+    study.mkdir()
+    ledger = SimpleNamespace(workspace=tmp_path)
+    task = {'run_id': 'research-'+'3'*32}
+    source = tmp_path/'input.json'
+    original = {'conclusion': 'same result', 'evidence_refs': []}
+    source.write_text(json.dumps(original))
+    def fail(*args, **kwargs):
+        raise ValueError('missing document metadata')
+    monkeypatch.setattr(runner, 'close_session', fail)
+    with pytest.raises(ValueError, match='missing document'):
+        runner._closeout(ledger, study, task['run_id'], source)
+    first = (study/'closeout-binding.json').read_bytes()
+    supplied = {**original, 'document_metadata': {'docs/goals.md': {'status': 'current'}}}
+    source.write_text(json.dumps(supplied))
+    observed = {}
+    def complete(ledger, **kwargs):
+        observed.update(kwargs)
+        return task
+    monkeypatch.setattr(runner, 'close_session', complete)
+    runner._closeout(ledger, study, task['run_id'], source)
+    assert (study/'closeout-binding.json').read_bytes() == first
+    assert len(list(study.glob('closeout-binding-*.json'))) == 1
+    runner._completed_closeout_input(ledger, task, study/'native-comparisons', supplied, observed)
+    with pytest.raises(ServiceError, match='published_closeout_differs'):
+        runner._completed_closeout_input(ledger, task, study/'native-comparisons', original, observed)
+    source.write_text(json.dumps({**supplied, 'conclusion': 'changed'}))
+    with pytest.raises(ServiceError, match='frozen_closeout_differs'):
+        runner._closeout(ledger, study, task['run_id'], source)
+
+
 def test_legacy_closeout_checks_document_metadata_and_rejects_new_directories(tmp_path):
     task_id = 'research-'+'3'*32
     ledger = SimpleNamespace(workspace=tmp_path)
