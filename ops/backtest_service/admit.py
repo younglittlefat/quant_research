@@ -314,6 +314,7 @@ def main():
     trend_round.add_argument("--task-id", required=True)
     trend_round.add_argument("--live-daily-cost", action="store_true",
                              help="Use the frozen 25/50 bps daily proxy instead of the historical contract")
+    trend_round.add_argument("--minimum-rebalance-notional", type=int, choices=(1000, 2000))
     trend_round.add_argument("--reference-run", help="Optional same-cohort succeeded trend-round run ID")
     trend_round.add_argument("--reference-release", type=Path, help="Retained service installation for a prior build")
     first = subs.add_parser("dividend-first-round", help="Replay the frozen original mixed dividend study")
@@ -388,6 +389,8 @@ def main():
             raise ValueError("A trend reference release requires its run ID")
         if args.live_daily_cost and args.reference_run is not None:
             raise ValueError("The live daily cost comparison must recompute accounts")
+        if args.minimum_rebalance_notional is not None and not args.live_daily_cost:
+            raise ValueError("An order-floor trial requires the live daily execution-cost policy")
         runtime_raw, definition_raw = args.runtime.read_bytes(), args.definition.read_bytes()
         if (sha256(runtime_raw).hexdigest() != args.runtime_sha256
                 or sha256(definition_raw).hexdigest() != args.definition_sha256):
@@ -400,6 +403,8 @@ def main():
                      "candidate": args.candidate, "initial_cash": 100000, "opening_policy": POLICY}
         if args.live_daily_cost:
             execution["cost_policy"] = LIVE_DAILY_COST
+        if args.minimum_rebalance_notional is not None:
+            execution["minimum_rebalance_notional"] = args.minimum_rebalance_notional
         if args.reference_run is not None:
             execution["reference_run"] = args.reference_run
         if args.reference_release is not None:

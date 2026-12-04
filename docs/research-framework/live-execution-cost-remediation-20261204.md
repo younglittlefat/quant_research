@@ -19,6 +19,8 @@
 
 FIRE 首批新版本 `fire_live_daily_20261204` 适用有完整冻结来源的首次现金起账服务计划。实盘银行股样本没有估出稳定的金额加权不利偏差，普通及延迟使用 5 bps、压力 10 bps 作为日线敏感性。维持原 10 bps 比例佣金敏感性和 5 元下限；压力仅加倍比例佣金与价差，法定税费和下限按原生效日规则单独计算。价格超出已冻结价格带拒单。试跑先取 FIRE69-03 的 2020 独立账户和 FIRE66-01 的 2026 独立账户，分别覆盖机制暖身及已生效期，原分红、权益、提款、真实 Base 及全部控制不变。
 
+趋势订单门槛试验使用第 63 轮 2026 年度的同一原始输入，与已登记的 25/50 bps 开盘代理账户做配对。对原政策已经允许的委托，在形成日收盘按股数乘原始收盘价，分别应用 1,000 和 2,000 元最低单额。全卖和原规则识别的强制风险减仓豁免。撤下的普通单随以后形成日的实际现金与持仓重新计算。原政策的撤单历史和目标权重沿用各角色自己的版本。先比全部角色的成交笔数、费用、净值和回撤，再据是否少付费用而失去有效调仓决定是否继续至其他周期。
+
 ## 全量盘点、验收和交付
 
 - 分母由中央收口记录、当前 `result_ref` 和独立服务已签回执交叉取得。每格保留 lane、原 task/trial、候选、真实基准、控制、周期、情景、当前结果、服务和文档引用。旧安装目录仍可提供签名证据。可运行计划、夹具、性能 A/B、未完成比较及退役补录单独登记。受替换的旧回执作为溯源，原比较只计一次。
@@ -31,10 +33,25 @@ FIRE 首批新版本 `fire_live_daily_20261204` 适用有完整冻结来源的�
 
 中央当前有 152 个任务头，AER 48、FIRE 47、趋势 42、FSTA 8、EMN 6、A 股现金分红 1。已完成研究 scope 的原比较数依次为 231、227、1,009、96、15。股息按自身发布流程已有 119 条完成交付及 7 条受阻。退役历史任务中仍有当前引用指向后续采用的签名复测，须逐格判断，不可按任务状态整批排除。旧安装留有已签结果，当前活动指针不是已签结果库存。
 
+中央交付冻结库存逐任务和比较去重后含 6,610 个完成结果键，包含重复历史用途、2,358 个非退役结果键及后来已签接替的记录。这是候选分母，须映射到真实可重算的同合同资金账户后再计重跑进度。冻结 SHA256 为 `d9c6588ad72cd487e539757933e2a77b7ef649451a67c5d859be07be1aafa8e7`。 [中央当前交付库存](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-20261204/central-current-delivery-inventory.json>)
+
 已识别的趋势第 63–85 轮为 23 轮、119 个候选、952 个候选周期比较、184 个服务作业、11,664 个逻辑账户。更早的趋势归因库存含 949 份真实市场候选比较、2,792 本去重账户，须与最新中央引用逐格去重。NAS 的 `index_minute_bar` 和 `etf_iopv_intraday_history` 各零行。原 AER 工程核验中，用现有凭据探测历史 ETF 分钟接口得到权限不足。已归档的少量个例只能证明该个例。 [早期趋势库存](../../reports/research-cdab46635a09472aa03db9f6cd0ec2ef/trend-attribution-registry.json) · [ETF 分钟权限回执摘要](../../reports/aer-cohorts-v1/source-and-funding-review.md#来源分级关闭边界与恢复)
 
 第 63 轮的 2026 年度独立账户已完成。旧、新两组各 54 账全部验签，36 张形成目标和形成回执逐表一致，99 组同情景配对指标由原净值重算。环境为 `engineering`，旧运行 `4f082894aee34901aed915e2ce1d44f6`，签名产物 `f96001bf75f063c1c1169591ad2bd2f5310fddc175dfe9119f353047e912abed`。新运行 `e2d38e5669194a468155adf1650c225e`，安装版本 `live-cost-20261204-58de89505`，构建 `fe4e4758bb2e41f4aef9bfe8da9fe6f066181779659bf30e387ec26cb3be0e0b`，签名产物 `17f79c8f3d0290d8d81baedc245f3dfcd1c50368b6478dbcac5d53a4517e0f4e`。逐角色三情景金额和比较见 [NAS 数值对账](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-20261204/ts63-cash-start-2026-comparison.json>)，SHA256 为 `17cd9f5fd54bcb70353e0311d7eb1466aa46e6001e76765b9f5f98cdcfb7af9a`。
 
-普通情景下五个候选有四个受到影响，累计净收益下降 0.2081–0.5179 个百分点，2026 年度空仓的 TS63-03 仍为零。真实 Base 由 −15.8439% 降至 −17.9502%，TREND58 由 +2.3791% 降至 +1.8922%。T43 参照由 +0.1850% 转为 −0.0652%，成交笔数由 44 变为 45。成本冲击改变账户资金状态和后续可买整手，收益及回撤变化须从逐日账取得。 [五候选前后表](../../reports/research-cdab46635a09472aa03db9f6cd0ec2ef/README.md#2026-年度执行成本复测)
+普通情景下五个候选有四个受到影响，累计净收益下降 0.2081–0.5179 个百分点，2026 年度空仓的 TS63-03 仍为零。真实 Base 由 −15.8439% 降至 −17.9502%，TREND58 由 +2.3791% 降至 +1.8922%。T43 参照由 +0.1850% 转为 −0.0652%，成交笔数由 44 变为 45。成本冲击改变账户资金状态和后续可买整手，收益及回撤变化须从逐日账取得。 [五候选全周期前后表](../../reports/research-cdab46635a09472aa03db9f6cd0ec2ef/README.md#实盘执行成本复测)
 
 首格阶段失败保留于安装记录。Windows PowerShell 5.1 缺 `Path.IsPathFullyQualified`，已在共同无窗口入口改用路径根检查并成功启动两项隔离任务。队列表初始化前的提交返回 503，初始化同一命名空间后用原幂等键提交，未创建重复运行。
+
+趋势第 63–85 轮的 184 个作业已全部准入并下发，由独立队列中的一个 worker 顺序执行。重跑库存 SHA 为 `431619cf7a4ce4e62401583006747d806e26999301b81351c5acd3d433aeaa87`。第 63 轮八个周期、432 个新逻辑账户已完成完整前后对账并写入原报告。批量接回每格重验两组签名、原始输入、账表、固定形成和配对指标。每轮八格都核齐后再向研究报告写入全周期表。 [冻结趋势清单](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-20261204/trend-signed-r63-r85-inventory.json>)
+
+## FIRE 试跑
+
+试跑环境为 `engineering`，安装 `live-cost-fire-20261204-3b0c2f5d2`，构建 `7b7e20ffce1da42aadfc5bd14f37e3b4369869d47c7265c909d5479a0b78c8cc`。FIRE69 和 FIRE66 每格旧、新各 26 个逻辑账户完整验签。各自去重后 10 和 20 对实际形成文件逐表一致，现金、价差、手续费、提款和同日期比较指标由账表复核。
+
+| 周期 | 旧服务运行 | 新服务运行 | 新签名产物 SHA256 | 逐角色前后 |
+| --- | --- | --- | --- | --- |
+| FIRE69-03，2020 | `556552c034b94b0f9b36d0639f722b84` | `87095a07bcd3455b943821144e293ef8` | `898d41e58c5dad9392f813121e00503aa5aee41d2f4d5b0ed4d1191e975555cc` | [完整对账](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/FIRE69-03-cash-start-2020.json>) |
+| FIRE66-01，2026 | `4deada9aca7f4323837c8d3b78021e0f` | `2d0a14030e1d41eaaaa46e2e38cd9e8c` | `0a92fff273fffffbb416b2e69282ed04a6fdb2159fc5c04f77f367e9ea488b41` | [完整对账](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/FIRE66-01-cash-start-2026.json>) |
+
+同一服务曾签发的 66 个首次现金起账计划覆盖 1,656 个逻辑账户，已冻结为可重复派发的下一批。77 个按原合同等价核验的历史计划仍需成本改变专用的复测入口。 [冻结 FIRE 清单](<//FNOS/backtesting_archive/quant_research/tests/live-execution-cost-fire-20261204/fire-signed-fresh-inventory.json>) · [候补报告的实盘成本对照](../../reports/salvage-reserves-20261129/README.md#fire-实盘成本复测)

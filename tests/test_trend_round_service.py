@@ -204,6 +204,25 @@ def test_live_daily_cost_policy_binds_all_three_scenarios_and_rejects_other_valu
         trend_round.execution_options({'cost_policy': 'unadmitted'}, 'normal')
 
 
+def test_minimum_trade_trial_preserves_exits_and_risk_reductions():
+    from quant_research_signal_runtime.trend_spiral import minimum_trade_rule
+
+    day = '2026-01-05'
+    orders = [
+        {'symbol': 'A', 'action': 'buy', 'shares': 100, 'reason': 'declared_rebalance'},
+        {'symbol': 'B', 'action': 'sell', 'shares': 100, 'reason': 'target_exit'},
+        {'symbol': 'C', 'action': 'sell', 'shares': 100, 'reason': 'risk cut'},
+        {'symbol': 'D', 'action': 'buy', 'shares': 200, 'reason': 'declared_rebalance'},
+    ]
+    portfolio = {'holdings': {'B': {'shares': 100}, 'C': {'shares': 200}}}
+    floor = minimum_trade_rule(lambda *_: {'orders': orders}, {(day, row['symbol']): 5. for row in orders}, 1000)
+    decision = floor(day, portfolio)
+    assert [row['symbol'] for row in decision['orders']] == ['B', 'C', 'D']
+    assert [row['symbol'] for row in decision['minimum_trade_deferred']] == ['A']
+    with pytest.raises(ServiceError, match='invalid_trend_round_minimum_rebalance_notional'):
+        trend_round.execution_options({'minimum_rebalance_notional': 1000}, 'normal')
+
+
 def test_reference_key_requires_exact_frozen_inputs_finance_and_registered_mechanism():
     from quant_research_backtest_service.trend_reference_books import input_digest
     from quant_research_signals.trend_spiral import SYMBOLS

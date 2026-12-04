@@ -32,10 +32,18 @@ COHORTS = {'continuous', *(f'cash_start_{year}' for year in range(2020, 2027))}
 
 
 def execution_options(execution, scenario):
+    minimum = execution.get('minimum_rebalance_notional')
+    require('minimum_rebalance_notional' not in execution
+            or (type(minimum) is int and minimum in (1000, 2000)
+                and execution.get('cost_policy') == LIVE_DAILY_COST),
+            'invalid_trend_round_minimum_rebalance_notional')
     if 'cost_policy' not in execution:
         return {}
     require(execution['cost_policy'] == LIVE_DAILY_COST, 'invalid_trend_round_cost_policy')
-    return {'slippage_bps': LIVE_DAILY_SLIPPAGE[scenario]}
+    options = {'slippage_bps': LIVE_DAILY_SLIPPAGE[scenario]}
+    if minimum is not None:
+        options['minimum_rebalance_notional'] = minimum
+    return options
 
 
 def common_roles(definition):
@@ -94,7 +102,7 @@ def _object(archive, ref):
 
 def _prepare(execution, archive):
     reference_fields = tuple(key for key in ('reference_run', 'reference_plan_ref') if key in execution)
-    cost_fields = ('cost_policy',) if 'cost_policy' in execution else ()
+    cost_fields = tuple(key for key in ('cost_policy', 'minimum_rebalance_notional') if key in execution)
     exact_fields(execution, ('schema', 'runtime_ref', 'definition_ref', 'cohort', 'candidate',
                              'initial_cash', 'opening_policy', *reference_fields, *cost_fields),
                  'invalid_trend_round_execution')
@@ -230,8 +238,8 @@ def _scenario_contract_matches(tables, identity):
     row = contract.iloc[0]
     return (row.delay == identity['delay'] and row.cost == identity['cost']
             and row.initial_cash == identity['initial_cash']
-            and ('slippage_bps' in row.index) == ('slippage_bps' in identity)
-            and row.get('slippage_bps') == identity.get('slippage_bps'))
+            and all((key in row.index) == (key in identity) and row.get(key) == identity.get(key)
+                    for key in ('slippage_bps', 'minimum_rebalance_notional')))
 
 
 @family_mix_market_scope('replay')
@@ -462,6 +470,8 @@ def verify(execution, output, receipt, archive, build, *, load_reference=None):
         report['audit_version'] = 'trend_round_live_daily_cost_v1'
         report['evaluation'].update(cost_policy=execution['cost_policy'],
                                     scenario_slippage_bps=dict(LIVE_DAILY_SLIPPAGE))
+        if 'minimum_rebalance_notional' in execution:
+            report['evaluation']['minimum_rebalance_notional'] = execution['minimum_rebalance_notional']
         report['evaluation']['qualification']['limitations'].append('daily_open_proxy_no_intraday_replay')
     ended = perf_counter()
     measured = sum(work[key] for work in role_work.values()

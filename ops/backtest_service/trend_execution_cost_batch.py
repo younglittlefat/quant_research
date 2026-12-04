@@ -192,9 +192,75 @@ def collect_batch(units, release, settings, archive, output):
     return int(any(row['state'] != 'verified' for row in statuses))
 
 
+def render_round(number, rows, archive, directory):
+    """Write a complete cohort comparison into the central task's Git report."""
+    require({row['cohort'] for row in rows} == COHORTS and len(rows) == len(COHORTS),
+            'trend_cost_report_requires_eight_cohorts')
+    task_id, = {row['task_id'] for row in rows}
+    body, _ = CentralStore().get('research_session', f'trend_following/{task_id}')
+    workspace = Path.cwd().resolve()
+    readme = (workspace / body['report_directory'] / 'README.md').resolve(strict=True)
+    require(readme.is_relative_to(workspace / 'reports'), 'trend_cost_report_outside_workspace')
+    ordered = sorted(rows, key=lambda row: (row['cohort'] != 'continuous', row['cohort']))
+    sources = []
+    for row in ordered:
+        path = directory / f"{row['new_trial']}.json"
+        digest = file_hash(path)
+        archive.resolve_many([digest], expected_sizes={digest: path.stat().st_size})
+        report = read_json(path)
+        require(report['schema'] == 'trend_live_daily_cost_comparison_v1'
+                and report['before']['run_id'] == row['old_run'] and report['after']['trial_id'] == row['new_trial']
+                and report['task_id'] == task_id and report['cohort'] == row['cohort']
+                and len(report['by_role_scenario']) == row['logical_accounts'], 'trend_cost_report_pair_differs')
+        sources.append((row['cohort'], path, digest, report))
+    lines = [
+        '## 实盘执行成本复测', '',
+        f'第 {number} 轮八个周期已独立复跑并验签，新旧各 {sum(row["logical_accounts"] for row in rows)} 个逻辑账户。'
+        '表中累计净收益及回撤均来自普通情景。相对同一原始开盘价，单边不利偏差从 5 bps 调至 25 bps。'
+        '每个周期均沿用原本金、信号、真实基准和控制。压力与延迟的逐角色结果见各期签名对账。'
+        ' [执行成本规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)', '',
+        '| 周期 | 策略 | 累计净收益 原 → 新 | 变化（百分点） | 最大回撤 原 → 新 | 佣金 原 → 新（元） | 滑点 原 → 新（元） |',
+        '| --- | --- | ---: | ---: | ---: | ---: | ---: |',
+    ]
+    for cohort, _, _, report in sources:
+        for item, role in sorted(report['candidate_roles'].items()):
+            account = report['by_role_scenario'][role + '/normal']
+            old, new = account['before'], account['after']
+            lines.append(
+                f"| {cohort} | {item} | {old['total_return']:+.4%} → {new['total_return']:+.4%} | "
+                f"{100*account['delta']['total_return']:+.4f} | "
+                f"{abs(old['max_drawdown']):.4%} → {abs(new['max_drawdown']):.4%} | "
+                f"{old['commission_cny']:.2f} → {new['commission_cny']:.2f} | "
+                f"{old['slippage_cny']:.2f} → {new['slippage_cny']:.2f} |")
+    lines.extend(['', '| 周期 | 新服务运行 | 签名产物 SHA256 | 已核验前后对账 |',
+                  '| --- | --- | --- | --- |'])
+    for cohort, path, digest, report in sources:
+        new = report['after']
+        lines.append(f"| {cohort} | `{new['run_id']}` | `{new['artifact_ref']['sha256']}` | "
+                     f"[{digest[:12]}](<{path.as_posix()}>) |")
+    marker = '<!-- trend-live-cost-comparison -->'
+    end = '<!-- /trend-live-cost-comparison -->'
+    paragraph = marker + '\n' + '\n'.join(lines) + '\n' + end
+    old = readme.read_bytes().decode('utf-8')
+    if marker in old:
+        require(old.count(marker) == old.count(end) == 1, 'trend_cost_report_marker_differs')
+        start = old.index(marker)
+        stop = old.index(end, start) + len(end)
+        contents = old[:start] + paragraph + old[stop:]
+    else:
+        first_section = old.find('\n## ')
+        if first_section < 0:
+            contents = old.rstrip() + '\n\n' + paragraph + '\n'
+        else:
+            contents = old[:first_section].rstrip() + '\n\n' + paragraph + '\n' + old[first_section:]
+    if contents != old:
+        readme.write_bytes(contents.encode('utf-8'))
+    print(f"round {number}: {readme}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('freeze', 'submit', 'collect'))
+    parser.add_argument('action', choices=('freeze', 'submit', 'collect', 'report'))
     parser.add_argument('--release', type=Path, required=True)
     parser.add_argument('--inventory', type=Path, required=True)
     parser.add_argument('--prior-release', type=Path)
@@ -223,6 +289,12 @@ def main():
     require(units, 'trend_cost_no_plans_in_range')
     if args.action == 'submit':
         return dispatch_batch(units, release, settings, archive)
+    if args.action == 'report':
+        for number in range(args.first, args.last + 1):
+            rows = [row for row in units if row['round'] == number]
+            if rows and all((inventory.parent / f"{row['new_trial']}.json").is_file() for row in rows):
+                render_round(number, rows, archive, inventory.parent)
+        return 0
     return collect_batch(units, release, settings, archive, inventory.parent)
 
 

@@ -16,7 +16,7 @@ from quant_research_backtest_service.trend_round import LIVE_DAILY_COST, LIVE_DA
 from .verify import approved_release
 
 
-def issued_round(release, run_id):
+def issued_round(release, run_id, *, runner='trend_round'):
     settings = read_json(release / 'installation.json')
     store = CentralStore(prefix=settings['store_prefix'], archive_root=settings['archive_root'])
     job = MySQLJobs(store, settings['environment']).get(run_id)
@@ -25,7 +25,7 @@ def issued_round(release, run_id):
     claims = envelope['manifest']
     approved, plan = approved_release(release, claims['build_sha256'], claims['plan_sha256'],
                                       claims['trial_id'], claims['definition_sha256'])
-    require(plan['runner'] == 'trend_round' and approved == settings and job['run_id'] == run_id
+    require(plan['runner'] == runner and approved == settings and job['run_id'] == run_id
             and all(job[key] == claims[key] for key in ('trial_id', 'definition_sha256', 'plan_sha256')),
             'trend_cost_wrong_signed_run')
     paths = {}
@@ -47,7 +47,7 @@ def issued_round(release, run_id):
     return plan, manifest, {name: paths[ref['sha256']] for name, ref in files.items()}
 
 
-def account_rows(manifest, files, expected_slippage):
+def account_rows(manifest, files, expected_slippage, minimum=None):
     accounts, returns = {}, {}
     for row in manifest['accounts']:
         role, scenario = row['role'], row['scenario']
@@ -60,6 +60,9 @@ def account_rows(manifest, files, expected_slippage):
         require(len(contract) == 1 and ((rates is None) if expected_slippage is None else
                 (rates is not None and rates.iloc[0] == expected_slippage[scenario])),
                 'trend_cost_unexpected_slippage')
+        require(('minimum_rebalance_notional' in contract) == (minimum is not None)
+                and (minimum is None or contract.minimum_rebalance_notional.iloc[0] == minimum),
+                'trend_cost_unexpected_order_floor')
         daily = session_returns(equity, pd.DatetimeIndex(equity.trade_date))
         returns[role, scenario] = daily
         accounts[f'{role}/{scenario}'] = {
@@ -89,11 +92,14 @@ def compare(before, after):
     old_plan, old, old_files = before
     new_plan, new, new_files = after
     old_execution, new_execution = old_plan['execution'], new_plan['execution']
-    overrides = {'reference_run', 'reference_plan_ref', 'cost_policy'}
+    minimum = new_execution.get('minimum_rebalance_notional')
+    overrides = {'reference_run', 'reference_plan_ref', 'cost_policy', 'minimum_rebalance_notional'}
     require({k: v for k, v in old_execution.items() if k not in overrides}
             == {k: v for k, v in new_execution.items() if k not in overrides}
-            and old_execution.get('cost_policy') is None
+            and 'minimum_rebalance_notional' not in old_execution
+            and old_execution.get('cost_policy') == (LIVE_DAILY_COST if minimum is not None else None)
             and new_execution.get('cost_policy') == LIVE_DAILY_COST
+            and new['evaluation'].get('minimum_rebalance_notional') == minimum
             and new['audit_version'] == 'trend_round_live_daily_cost_v1'
             and new['evaluation']['scenario_slippage_bps'] == LIVE_DAILY_SLIPPAGE
             and all(old_plan[k] == new_plan[k] for k in ('task_id', 'lane', 'definition_sha256', 'accounts'))
@@ -107,13 +113,14 @@ def compare(before, after):
         if old_files[name].name != new_files[name].name:
             pd.testing.assert_frame_equal(pd.read_parquet(old_files[name]), pd.read_parquet(new_files[name]),
                                           check_exact=True)
-    old_rows = account_rows(old, old_files, None)
-    new_rows = account_rows(new, new_files, LIVE_DAILY_SLIPPAGE)
+    old_rows = account_rows(old, old_files, LIVE_DAILY_SLIPPAGE if minimum is not None else None)
+    new_rows = account_rows(new, new_files, LIVE_DAILY_SLIPPAGE, minimum)
     require(old_rows.keys() == new_rows.keys(), 'trend_cost_unmatched_account_roles')
     return {
         'schema': 'trend_live_daily_cost_comparison_v1', 'task_id': old['task_id'],
         'cohort': old['evaluation']['cohort'], 'period': old['evaluation']['period'],
         'definition_sha256': old['definition_sha256'], 'cost_policy': new_execution['cost_policy'],
+        **({'minimum_rebalance_notional': minimum} if minimum is not None else {}),
         'before': {key: old[key] for key in ('run_id', 'trial_id', 'environment', 'artifact_ref', 'build_sha256')},
         'after': {key: new[key] for key in ('run_id', 'trial_id', 'environment', 'artifact_ref', 'build_sha256')},
         'formation_tables_verified': len(formations), 'candidate_roles': old['evaluation']['candidates'],

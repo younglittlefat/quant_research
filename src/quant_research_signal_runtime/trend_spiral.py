@@ -37,6 +37,7 @@ from quant_research_signals import trend_eight_universe as eight_universe
 from quant_research_signals import trend_global_rotation, trend_global_breakout, trend_global_equity_budget
 from quant_research_signals import trend_offensive, trend_industry_rotation, trend_leadership, trend_growth, trend_macro_offense, trend_mature_industries, trend_listed_industries, trend_drawdown, trend_market_confirmation, trend_opportunity_followup, trend_industrial_opportunity, trend_held_commodity_protection
 from quant_research_signals.model import AdmittedInput, SignalSpec
+from quant_research_signals.trend_orders import execution_policy
 
 
 INDUSTRY_POOL = 'fixed_original_eight_plus_base20'
@@ -247,6 +248,32 @@ def _audit_portfolio_basis(tables, events, sessions, initial_cash):
                     'saved portfolio cost basis or entry date differs from audited fills', day=day, symbol=symbol)
 
 
+def minimum_trade_rule(rule, close, minimum):
+    if minimum is None:
+        return rule
+
+    def decide(day, portfolio):
+        result = rule(day, portfolio)
+        orders = []
+        holdings = portfolio['holdings']
+        deferred = []
+        settings = {'min_notional': minimum, 'reversal_lookback_days': 0, 'deferred_accumulation_enabled': False}
+        for order in result['orders']:
+            shares, symbol = abs(int(order['shares'])), order['symbol']
+            full_exit = (order['action'] == 'sell'
+                         and shares == int(holdings.get(symbol, {}).get('shares', 0)))
+            price = close.get((day, symbol))
+            if not full_exit and price is not None and np.isfinite(price) and price > 0:
+                priced = dict(order, estimated_value=shares*float(price))
+                if execution_policy([priced], day, settings=settings)['deferred_orders']:
+                    deferred.append(priced)
+                    continue
+            orders.append(order)
+        return dict(result, orders=orders, minimum_trade_deferred=deferred)
+
+    return decide
+
+
 class TrendRoundAccount(SignalTrend):
     """Reuse the native ETF books and independent audit, with explicit order admission."""
 
@@ -268,7 +295,7 @@ class TrendRoundAccount(SignalTrend):
         self.opening_rejection = opening_policy(self.quotes, self.sessions.strftime('%Y-%m-%d').tolist())
         self._native_policy = trend_deployed.FrozenFamilyMix(self.quotes, assets, native) if native else None
 
-    def audit(self, tables, targets, cost=1., *, slippage_bps=None):
+    def audit(self, tables, targets, cost=1., *, slippage_bps=None, minimum_rebalance_notional=None):
         self._check(tables, targets)
         result = trend_account.audit(tables, self.quotes, self.events, cost=cost,
                                      initial_cash=self.initial_cash, prepared=self._prepared(),
@@ -276,6 +303,8 @@ class TrendRoundAccount(SignalTrend):
                                      strict_corporate_actions=True, slippage_bps=slippage_bps)
         _audit_portfolio_basis(tables, self.events, self.sessions, self.initial_cash)
         decide = self._decision(targets)
+        if minimum_rebalance_notional is not None:
+            decide = minimum_trade_rule(decide, self._closes(), minimum_rebalance_notional)
         for row in tables['decisions'].itertuples():
             formed = decide(row.formation_date, json.loads(row.portfolio_json))
             require(json.loads(json.dumps(formed, sort_keys=True, default=str)) == json.loads(row.result_json),
@@ -300,7 +329,8 @@ class TrendRoundAccount(SignalTrend):
                     'decision_model': 'declared_close_target_policy', 'decision_date': day}
         return decide
 
-    def replay(self, targets, details, *, cost, delay, withdrawal, account_id, fault=None, slippage_bps=None):
+    def replay(self, targets, details, *, cost, delay, withdrawal, account_id, fault=None, slippage_bps=None,
+               minimum_rebalance_notional=None):
         require(not withdrawal and (cost, delay) in ((1., 1), (2., 1), (1., 2)),
                 'trend round execution leaves frozen scenarios')
         self.preflight(targets, details)
@@ -309,6 +339,8 @@ class TrendRoundAccount(SignalTrend):
         require(pd.DatetimeIndex(details['decisions']).equals(expected), 'account formation calendar differs')
         execution_days = {day: dates[i+delay] for i, day in enumerate(dates[:-delay])}
         form = self._decision(targets)
+        if minimum_rebalance_notional is not None:
+            form = minimum_trade_rule(form, self._closes(), minimum_rebalance_notional)
 
         def decide(day, portfolio):
             result = form(day, portfolio)
@@ -323,6 +355,8 @@ class TrendRoundAccount(SignalTrend):
             cost=cost, delay=delay, initial_cash=self.initial_cash,
             prepared=self._prepared(), opening_rejection=self.opening_rejection,
             strict_corporate_actions=True, slippage_bps=slippage_bps)
+        if minimum_rebalance_notional is not None:
+            tables['execution_contract']['minimum_rebalance_notional'] = minimum_rebalance_notional
         self._check(tables, targets)
         return tables, audit
 
