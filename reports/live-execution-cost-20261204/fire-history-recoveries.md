@@ -5,7 +5,7 @@
 <!-- fire-historical-live-cost-comparison -->
 ## 历史账户执行成本复测
 
-已验签并完成前后对账 29 / 31 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+已验签并完成前后对账 31 / 31 个独立服务计划。各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 显性费用 原 → 新（元） | 新滑点（元） | 已付提款 原 → 新（元） | 对账 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -38,4 +38,6 @@
 | FIRE44-01 | cash_start_2020 | -1.0952% → -1.1861% | 5.5210% → 5.5291% | 4082.66 → 4033.20 | 1133.03 | 40000.00 → 40000.00 | [a93fe572c3da](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE44-01-cash-start-2020.json>) |
 | FIRE68-04 | cash_start_2021 | +17.9029% → +17.7269% | 6.8698% → 6.9417% | 4169.55 → 4164.87 | 1536.46 | 40000.00 → 40000.00 | [e3e0733373d2](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE68-04-cash-start-2021.json>) |
 | FIRE68-04 | cash_start_2022 | -9.0170% → -9.1885% | 15.1839% → 15.2249% | 4194.67 → 4211.24 | 1569.69 | 40000.00 → 40000.00 | [c9b347169178](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE68-04-cash-start-2022.json>) |
+| FIRE68-04 | cash_start_2023 | -3.6473% → -3.7896% | 9.9261% → 9.9926% | 2690.03 → 2688.42 | 1123.31 | 40000.00 → 40000.00 | [07c77578fd89](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE68-04-cash-start-2023.json>) |
+| FIRE68-04 | cash_start_2020 | -5.8770% → -6.0255% | 19.3455% → 19.4396% | 4275.50 → 4266.42 | 1588.91 | 40000.00 → 40000.00 | [e4ded939ac0a](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-fire-history-recovered-20261204/LC-FIRE68-04-cash-start-2020.json>) |
 <!-- /fire-historical-live-cost-comparison -->
