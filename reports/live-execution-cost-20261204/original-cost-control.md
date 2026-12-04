@@ -1,6 +1,6 @@
 # AER、FSTA 与 EMN 的原成本复跑
 
-在 `engineering` 已完成 75 / 84 个原合同作业的验签与账表对账。各案例使用原市场、原时间、原费率与账户规则重新计算。表中是候选普通情景，费用和资金轨迹均通过旧新账比对。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+在 `engineering` 已完成 76 / 84 个原合同作业的验签与账表对账。各案例使用原市场、原时间、原费率与账户规则重新计算。表中是候选普通情景，费用和资金轨迹均通过旧新账比对。 [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
 
 | 策略 | 周期 | 原、新共同净收益 | 原、新共同最大回撤 | 新运行与签名产物 |
 | --- | --- | ---: | ---: | --- |
@@ -48,6 +48,7 @@
 | EMN56-01 | cash_start_2020 | +0.8139% | 15.3292% | [`de94da237c6e48a091acd791f1c455a7`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-EMN56-01-cash-start-2020-bb97bda15f8b.json>) · `ae2ed9b83ef0` |
 | EMN56-01 | cash_start_2021 | +31.4699% | 15.1293% | [`efdc0c04d5f54cd5bad4a80aa8318bcf`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-EMN56-01-cash-start-2021-c202010d1b03.json>) · `7e52360dc496` |
 | EMN56-01 | cash_start_2022 | -7.7057% | 21.7697% | [`7d5cf97b50a7477c9a5d8d8deb14c997`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-EMN56-01-cash-start-2022-104c276bf736.json>) · `e23acc9105d1` |
+| EMN56-01 | cash_start_2022 | -7.2349% | 22.1745% | [`7417ad1740694fc0be84277697115cc3`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-EMN56-01-cash-start-2022-843506f034f9.json>) · `51df3f77b437` |
 | EMN56-01 | cash_start_2024 | +13.9972% | 17.4909% | [`084a24089d4440fba260ee5640626123`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-EMN56-01-cash-start-2024-c8be515ce79f.json>) · `9025e95e0fce` |
 | EMN56-01 | cash_start_2024 | +14.8084% | 17.5268% | [`ca83977bcc8d4dbaa2d1a9da52c3b8ff`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-EMN56-01-cash-start-2024-6e29f4482618.json>) · `be4e8890c3fa` |
 | EMN56-01 | cash_start_2025 | +18.0448% | 13.0724% | [`fff11f41a67b4fbc96303f125f1394f0`](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-original-restored-20261204/LC-ORIG-EMN56-01-cash-start-2025.json>) · `9e8cea38c680` |
