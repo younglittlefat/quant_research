@@ -153,8 +153,10 @@ class PreparedQuotes:
 
 
 def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=None, progress=None, open_target_policy=None,
-           prepared=None, opening_rejection=None, strict_corporate_actions=False):
+           prepared=None, opening_rejection=None, strict_corporate_actions=False, slippage_bps=None):
     assert delay in (1, 2) and cost in (1., 2.)
+    assert slippage_bps is None or (type(slippage_bps) in (int, float) and 0 <= slippage_bps < 10000)
+    applied_slippage = 5. * cost if slippage_bps is None else slippage_bps
     initial_cash=initial_cash_for('trend_following',initial_cash)
     if open_target_policy is not None:
         assert set(open_target_policy)=={'minimum_order_notional','symbol_order','preserve_odd_lot_residue'}
@@ -229,7 +231,7 @@ def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=No
             op = float(quote['open'])
             assert np.isfinite(op) and op > 0
             sign = 1 if side == 'buy' else -1
-            price = op*(1+sign*5.*cost/10000)
+            price = op*(1+sign*applied_slippage/10000)
             quantity, reason = request, 'filled'
             split_since = any(formation < e['ex_date'] <= day for e in splits.get(symbol, ()))
             opening_reason = opening_rejection(quote, side, price) if opening_rejection is not None else None
@@ -324,15 +326,23 @@ def replay(quotes, events, dates, decision, *, delay=1, cost=1., initial_cash=No
         tables['execution_contract']['engine_version']='trend_cash_share_v3_open_target'
     if opening_rejection is not None:
         tables['execution_contract']['opening_guard']='service_supplied'
+    if slippage_bps is not None:
+        tables['execution_contract']['slippage_bps'] = applied_slippage
     return tables, audit(tables, quotes, events, cost=cost, initial_cash=initial_cash, prepared=prepared,
-                         opening_rejection=opening_rejection, strict_corporate_actions=strict_corporate_actions)
+                         opening_rejection=opening_rejection, strict_corporate_actions=strict_corporate_actions,
+                         slippage_bps=slippage_bps)
 
 
 def audit(tables, quotes, events, *, cost, initial_cash=None, prepared=None, opening_rejection=None,
-          strict_corporate_actions=False):
+          strict_corporate_actions=False, slippage_bps=None):
     """Rebuild balances independently, checking actual sources and decisions."""
     account, fills, positions = [tables[n] for n in ('daily_account', 'fills', 'positions')]
     contract = tables['execution_contract'].iloc[0]
+    assert ('slippage_bps' in contract.index) == (slippage_bps is not None)
+    if slippage_bps is not None:
+        assert type(slippage_bps) in (int, float) and 0 <= slippage_bps < 10000
+        assert contract.slippage_bps == slippage_bps
+    applied_slippage = cost * 5. if slippage_bps is None else slippage_bps
     open_policy=json.loads(contract.open_target_policy_json) if 'open_target_policy_json' in contract.index else None
     assert ('opening_guard' in contract.index) == (opening_rejection is not None)
     if opening_rejection is not None:
@@ -449,8 +459,10 @@ def audit(tables, quotes, events, *, cost, initial_cash=None, prepared=None, ope
             assert np.sign(fill.requested_quantity) == (1 if fill.side == 'buy' else -1)
             q = source[(day, fill.ts_code)]
             assert abs(fill.open-q['open']) < 1e-10
-            price = float(q['open'])*(1+(1 if fill.side == 'buy' else -1)*cost*5./10000)
+            price = float(q['open'])*(1+(1 if fill.side == 'buy' else -1)*applied_slippage/10000)
             assert abs(fill.execution_price-price) < 1e-10
+            if slippage_bps is not None:
+                assert abs(fill.slippage_cost-abs(fill.fill_quantity*(price-float(q['open'])))) < 1e-8
             if opening_rejection is not None:
                 opening_reason = opening_rejection(q, fill.side, price)
                 split_since = any(fill.formation_date < e['ex_date'] <= day for e in splits.get(fill.ts_code, ()))

@@ -85,6 +85,30 @@ def test_independent_audit_rejects_forged_price_and_formation_date():
         account.audit(tables, quotes, [], cost=1., initial_cash=10000.)
 
 
+def test_versioned_slippage_is_charged_in_price_and_independently_checked():
+    from quant_research.markets import trend_account
+
+    dates, quotes = market()
+
+    def round_trip(day, portfolio):
+        side = {dates[0]: 'buy', dates[1]: 'sell'}.get(day)
+        orders = [dict(symbol='TEST.SH', action=side, shares=100)] if side else []
+        return {'orders': orders, 'target_portfolio': {'target_positions': {}}}
+
+    tables, audit = trend_account.replay(quotes, [], dates, round_trip, initial_cash=100000., slippage_bps=25)
+    fills = tables['fills']
+    assert audit['status'] == 'passed'
+    assert fills.execution_price.tolist() == pytest.approx([10.025, 9.975])
+    assert fills.slippage_cost.tolist() == pytest.approx([2.5, 2.5])
+    assert fills.cost.tolist() == [5., 5.]
+    assert tables['daily_account'].iloc[-1].reported_nav == pytest.approx(99985.)
+    with pytest.raises(AssertionError):
+        trend_account.audit(tables, quotes, [], cost=1., initial_cash=100000., slippage_bps=50)
+    fills.loc[0, 'slippage_cost'] = 0.
+    with pytest.raises(AssertionError):
+        trend_account.audit(tables, quotes, [], cost=1., initial_cash=100000., slippage_bps=25)
+
+
 def test_independent_audit_rejects_counterfactual_portfolio_input():
     dates, quotes = market()
     tables, _ = legacy_replay(quotes, [], dates, rule)

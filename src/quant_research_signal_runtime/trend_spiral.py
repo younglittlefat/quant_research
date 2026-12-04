@@ -268,12 +268,12 @@ class TrendRoundAccount(SignalTrend):
         self.opening_rejection = opening_policy(self.quotes, self.sessions.strftime('%Y-%m-%d').tolist())
         self._native_policy = trend_deployed.FrozenFamilyMix(self.quotes, assets, native) if native else None
 
-    def audit(self, tables, targets, cost=1.):
+    def audit(self, tables, targets, cost=1., *, slippage_bps=None):
         self._check(tables, targets)
         result = trend_account.audit(tables, self.quotes, self.events, cost=cost,
                                      initial_cash=self.initial_cash, prepared=self._prepared(),
                                      opening_rejection=self.opening_rejection,
-                                     strict_corporate_actions=True)
+                                     strict_corporate_actions=True, slippage_bps=slippage_bps)
         _audit_portfolio_basis(tables, self.events, self.sessions, self.initial_cash)
         decide = self._decision(targets)
         for row in tables['decisions'].itertuples():
@@ -300,7 +300,7 @@ class TrendRoundAccount(SignalTrend):
                     'decision_model': 'declared_close_target_policy', 'decision_date': day}
         return decide
 
-    def replay(self, targets, details, *, cost, delay, withdrawal, account_id, fault=None):
+    def replay(self, targets, details, *, cost, delay, withdrawal, account_id, fault=None, slippage_bps=None):
         require(not withdrawal and (cost, delay) in ((1., 1), (2., 1), (1., 2)),
                 'trend round execution leaves frozen scenarios')
         self.preflight(targets, details)
@@ -322,7 +322,7 @@ class TrendRoundAccount(SignalTrend):
         tables, audit = trend_account.replay(self.quotes, self.events, dates, decide,
             cost=cost, delay=delay, initial_cash=self.initial_cash,
             prepared=self._prepared(), opening_rejection=self.opening_rejection,
-            strict_corporate_actions=True)
+            strict_corporate_actions=True, slippage_bps=slippage_bps)
         self._check(tables, targets)
         return tables, audit
 

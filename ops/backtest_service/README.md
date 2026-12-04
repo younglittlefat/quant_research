@@ -61,6 +61,8 @@ $approved = @(& $python -s -B ./ops/backtest_service/admit.py $release native-va
 
 趋势信号使用 `quant_research_signals.trend_spiral`，来源与原生账户适配使用 `quant_research_signal_runtime.trend_spiral`。已有 `t43-salvage` 工程实例可运行操作员已准入的 `trend_round` 计划；每个 cohort 一个作业，共用对手及控制账户。新定义仍先冻结、准入，再通过普通客户端提交，不能在研究脚本内重放资金。
 
+实盘成本复测用 `admit.py … trend-round --live-daily-cost` 和新试验 ID 登记原输入、原角色及原周期。三条情景的单边开盘价代理为普通 25 bps、成本压力 50 bps、延迟 25 bps。独立核验会检查实际扣费、价格、滑点归因和执行合同，验签结果标注日线代理的限制。历史计划仍按其登记的原合同查询和验签。[修复规格和重跑进度](../../docs/research-framework/live-execution-cost-remediation-20261204.md)
+
 操作员准入 `trend-round` 时可用 `--reference-run RUN_ID` 指定同一 cohort 已成功签发的前序作业。前序来自另一服务构建时，同时传 `--reference-release OLD_INSTALL`。两个安装沿用同一受保护队列、档案根和签名状态目录。准入将原计划归档并加入新计划，普通提交参数仍为试验 ID 与定义摘要。
 
 服务只复用 T43、TREND58 和七槽被动三类账户。前序签名须已记录这些对照的输入证明，而且实际代码依赖、库环境、目标、行情与权益来源、起账及成交合同须逐情景匹配。未指定前序、签名或账表不可验、任一输入不一致时，受影响账户按本轮合同首算。命中的账表仍通过本轮独立核验，回执保留本轮账户身份、前序运行和原签回执。跨 worker 进程复用要求同一已固定的 Python 哈希种子和数值线程环境。

@@ -308,6 +308,8 @@ def main():
     trend_round.add_argument("--cohort", required=True)
     trend_round.add_argument("--trial-id", required=True)
     trend_round.add_argument("--task-id", required=True)
+    trend_round.add_argument("--live-daily-cost", action="store_true",
+                             help="Use the frozen 25/50 bps daily proxy instead of the historical contract")
     trend_round.add_argument("--reference-run", help="Optional same-cohort succeeded trend-round run ID")
     trend_round.add_argument("--reference-release", type=Path, help="Retained service installation for a prior build")
     first = subs.add_parser("dividend-first-round", help="Replay the frozen original mixed dividend study")
@@ -336,7 +338,7 @@ def main():
     results = []
     if args.action == "trend-round":
         from quant_research_backtest_service.protocol import run_id_valid
-        from quant_research_backtest_service.trend_round import COHORTS, matrix, suite_roles
+        from quant_research_backtest_service.trend_round import COHORTS, LIVE_DAILY_COST, matrix, suite_roles
         from quant_research_backtest_service.trend_opening_policy import POLICY
         if settings["environment"] != "engineering" or args.cohort not in COHORTS:
             raise ValueError("Trend round requires an admitted engineering cohort")
@@ -346,6 +348,8 @@ def main():
             raise ValueError("Invalid trend reference run ID")
         if args.reference_release is not None and args.reference_run is None:
             raise ValueError("A trend reference release requires its run ID")
+        if args.live_daily_cost and args.reference_run is not None:
+            raise ValueError("The live daily cost comparison must recompute accounts")
         runtime_raw, definition_raw = args.runtime.read_bytes(), args.definition.read_bytes()
         if (sha256(runtime_raw).hexdigest() != args.runtime_sha256
                 or sha256(definition_raw).hexdigest() != args.definition_sha256):
@@ -356,6 +360,8 @@ def main():
         execution = {"schema": "trend_round_v1", "runtime_ref": archive_bytes(runtime_raw),
                      "definition_ref": archive_bytes(definition_raw), "cohort": args.cohort,
                      "candidate": args.candidate, "initial_cash": 100000, "opening_policy": POLICY}
+        if args.live_daily_cost:
+            execution["cost_policy"] = LIVE_DAILY_COST
         if args.reference_run is not None:
             execution["reference_run"] = args.reference_run
         if args.reference_release is not None:

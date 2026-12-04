@@ -26,7 +26,18 @@ from .trend_reference_books import ATTESTATION_FILE, ReferenceBooks, dependency_
 
 
 SCENARIOS = {'normal': (1., 1), 'cost': (2., 1), 'delay': (1., 2)}
+LIVE_DAILY_COST = 'trend_live_daily_20261204'
+LIVE_DAILY_SLIPPAGE = {'normal': 25, 'cost': 50, 'delay': 25}
 COHORTS = {'continuous', *(f'cash_start_{year}' for year in range(2020, 2027))}
+
+
+def execution_options(execution, scenario):
+    if 'cost_policy' not in execution:
+        return {}
+    require(execution['cost_policy'] == LIVE_DAILY_COST, 'invalid_trend_round_cost_policy')
+    return {'slippage_bps': LIVE_DAILY_SLIPPAGE[scenario]}
+
+
 def common_roles(definition):
     """Return the funded comparators required by the declared ETF opportunity set."""
     from quant_research_signal_runtime.trend_spiral import suite_binding
@@ -83,12 +94,15 @@ def _object(archive, ref):
 
 def _prepare(execution, archive):
     reference_fields = tuple(key for key in ('reference_run', 'reference_plan_ref') if key in execution)
+    cost_fields = ('cost_policy',) if 'cost_policy' in execution else ()
     exact_fields(execution, ('schema', 'runtime_ref', 'definition_ref', 'cohort', 'candidate',
-                             'initial_cash', 'opening_policy', *reference_fields), 'invalid_trend_round_execution')
+                             'initial_cash', 'opening_policy', *reference_fields, *cost_fields),
+                 'invalid_trend_round_execution')
     require(execution['schema'] == 'trend_round_v1' and execution['cohort'] in COHORTS
             and execution['initial_cash'] == 100000 and execution['opening_policy'] == POLICY
-            and (not reference_fields or run_id_valid(execution.get('reference_run'))),
+            and (not reference_fields or (not cost_fields and run_id_valid(execution.get('reference_run')))),
             'invalid_trend_round_contract')
+    execution_options(execution, 'normal')
     runtime = parse_json(_object(archive, execution['runtime_ref'])[1])
     definition = parse_json(_object(archive, execution['definition_ref'])[1])
     suite_roles(definition, execution['candidate'])
@@ -188,10 +202,13 @@ def computation_files():
     return files
 
 
-def _identity(scenario, account, targets, details, *, files):
+def _identity(scenario, account, targets, details, *, files, execution=None):
     cost, delay = SCENARIOS[scenario]
-    return json_value(account_runner.account_identity(account, targets, details, cost=cost, delay=delay,
-                                                      withdrawal=False, computation_files=files))
+    identity = account_runner.account_identity(account, targets, details, cost=cost, delay=delay,
+                                               withdrawal=False, computation_files=files)
+    if execution is not None and 'cost_policy' in execution:
+        identity.update(cost_policy=execution['cost_policy'], **execution_options(execution, scenario))
+    return json_value(identity)
 
 
 def _audited_participation(audit, tables, identity, delay):
@@ -212,7 +229,9 @@ def _scenario_contract_matches(tables, identity):
         return False
     row = contract.iloc[0]
     return (row.delay == identity['delay'] and row.cost == identity['cost']
-            and row.initial_cash == identity['initial_cash'])
+            and row.initial_cash == identity['initial_cash']
+            and ('slippage_bps' in row.index) == ('slippage_bps' in identity)
+            and row.get('slippage_bps') == identity.get('slippage_bps'))
 
 
 @family_mix_market_scope('replay')
@@ -235,7 +254,7 @@ def replay(execution, output, archive, build, *, load_reference=None):
                  for role in formed}
     jobs = []
     for row in matrix(execution, definition):
-        identity = _identity(row['scenario'], *formed[row['role']], files=files)
+        identity = _identity(row['scenario'], *formed[row['role']], files=files, execution=execution)
         jobs.append((row, identity, canonical_hash(identity)))
     multiplicity = Counter(aid for _, _, aid in jobs)
     for row, identity, aid in jobs:
@@ -254,7 +273,8 @@ def replay(execution, output, archive, build, *, load_reference=None):
             if origin is None:
                 replay_started = perf_counter()
                 tables, review = account.replay(targets, details, cost=cost, delay=delay,
-                                                withdrawal=False, account_id=aid)
+                                                withdrawal=False, account_id=aid,
+                                                **execution_options(execution, scenario))
                 work['replay_wall_seconds'] += perf_counter() - replay_started
                 work['replayed_accounts'] += 1
                 review = _audited_participation(review, tables, identity, delay)
@@ -287,9 +307,9 @@ def replay(execution, output, archive, build, *, load_reference=None):
                 'total_wall_seconds': ended - started}}
 
 
-def _stress_daily(account, targets, details, cost, delay, aid, fault):
+def _stress_daily(account, targets, details, cost, delay, aid, fault, **options):
     stressed, review = account.replay(targets, details, cost=cost, delay=delay,
-                                      withdrawal=False, account_id=aid, fault=fault)
+                                      withdrawal=False, account_id=aid, fault=fault, **options)
     require(review['status'] == 'passed', 'trend_round_stress_audit_failed')
     return stressed['daily_equity']
 
@@ -358,7 +378,8 @@ def verify(execution, output, receipt, archive, build, *, load_reference=None):
         role, scenario = row['role'], row['scenario']
         account, targets, details = formed[role]
         cost, delay = SCENARIOS[scenario]
-        identity = _identity(scenario, account, targets, details, files=files)
+        options = execution_options(execution, scenario)
+        identity = _identity(scenario, account, targets, details, files=files, execution=execution)
         aid = canonical_hash(identity)
         relative = Path('accounts') / aid
         recorded = dict(receipt['accounts'][f'{role}/{scenario}'])
@@ -368,7 +389,7 @@ def verify(execution, output, receipt, archive, build, *, load_reference=None):
         load_started = perf_counter()
         tables, manifest = store.load_account(aid, identity, required=True)
         audit_started = perf_counter()
-        audit = _audited_participation(account.audit(tables, targets, cost), tables, identity, delay)
+        audit = _audited_participation(account.audit(tables, targets, cost, **options), tables, identity, delay)
         require(set(tables) == set(account.account_tables) and audit == manifest['audit'] and _audit_passed(audit)
                 and _scenario_contract_matches(tables, identity)
                 and opening_cash_start(tables, identity), 'trend_round_independent_audit_failed')
@@ -394,7 +415,7 @@ def verify(execution, output, receipt, archive, build, *, load_reference=None):
         accounts.append(verified)
         returns[role, scenario] = session_returns(tables['daily_equity'], account.sessions)
         def stressed_daily(fault):
-            return _stress_daily(account, targets, details, cost, delay, aid, fault)
+            return _stress_daily(account, targets, details, cost, delay, aid, fault, **options)
         observation_started = perf_counter()
         observe_trend(row, tables, stressed_daily)
         stress_observe_seconds += perf_counter() - observation_started
@@ -437,6 +458,11 @@ def verify(execution, output, receipt, archive, build, *, load_reference=None):
                                              'production_adoption_certified': False,
                                              'live_opening_tradability_certified': False,
                                              'limitations': [DEPTH_LIMITATION, 'historically_exposed_window']}}}
+    if 'cost_policy' in execution:
+        report['audit_version'] = 'trend_round_live_daily_cost_v1'
+        report['evaluation'].update(cost_policy=execution['cost_policy'],
+                                    scenario_slippage_bps=dict(LIVE_DAILY_SLIPPAGE))
+        report['evaluation']['qualification']['limitations'].append('daily_open_proxy_no_intraday_replay')
     ended = perf_counter()
     measured = sum(work[key] for work in role_work.values()
                    for key in ('load_decode_wall_seconds', 'independent_audit_wall_seconds'))

@@ -187,6 +187,22 @@ def test_scenario_identity_must_match_actual_native_execution_contract():
         altered = {'execution_contract': tables['execution_contract'].assign(**{field: wrong})}
         assert not _scenario_contract_matches(altered, identity)
 
+    live = dict(identity, slippage_bps=25)
+    new_tables = {'execution_contract': pd.DataFrame([live])}
+    assert _scenario_contract_matches(new_tables, live)
+    assert not _scenario_contract_matches(tables, live)
+    assert not _scenario_contract_matches(new_tables, identity)
+
+
+def test_live_daily_cost_policy_binds_all_three_scenarios_and_rejects_other_values():
+    execution = {'cost_policy': trend_round.LIVE_DAILY_COST}
+    assert {scenario: trend_round.execution_options(execution, scenario) for scenario in trend_round.SCENARIOS} == {
+        'normal': {'slippage_bps': 25}, 'cost': {'slippage_bps': 50}, 'delay': {'slippage_bps': 25},
+    }
+    assert trend_round.execution_options({}, 'normal') == {}
+    with pytest.raises(ServiceError, match='invalid_trend_round_cost_policy'):
+        trend_round.execution_options({'cost_policy': 'unadmitted'}, 'normal')
+
 
 def test_reference_key_requires_exact_frozen_inputs_finance_and_registered_mechanism():
     from quant_research_backtest_service.trend_reference_books import input_digest
