@@ -1,6 +1,6 @@
 # 股息研究的原成本复跑
 
-已完成 10 / 31 个作业的验签和逐表对账。普通连续账户的收益和回撤列于下表。各年度、压力、对照及缺数账户详见签名对账。
+已完成 11 / 31 个作业的验签和逐表对账。普通连续账户的收益和回撤列于下表。各年度、压力、对照及缺数账户详见签名对账。
 
 | 策略 | 原、新共同累计净收益 | 原、新共同最大回撤 | 回执 |
 | --- | ---: | ---: | --- |
@@ -54,3 +54,8 @@
 | DSM03 | +140.5280% | 19.6646% | [83aabebbdbde](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-m--batch-comparison.json>) |
 | DSM04 | +174.0954% | 16.4340% | [83aabebbdbde](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-m--batch-comparison.json>) |
 | DSM05 | +99.3594% | 16.6239% | [83aabebbdbde](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-m--batch-comparison.json>) |
+| DSN01 | +197.6558% | 17.4438% | [c2c860d7b52e](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-n-r3--batch-comparison.json>) |
+| DSN02 | +220.2146% | 24.8203% | [c2c860d7b52e](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-n-r3--batch-comparison.json>) |
+| DSN03 | +111.9527% | 13.5128% | [c2c860d7b52e](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-n-r3--batch-comparison.json>) |
+| DSN04 | +246.4005% | 23.0550% | [c2c860d7b52e](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-n-r3--batch-comparison.json>) |
+| DSN05 | +179.8236% | 16.9763% | [c2c860d7b52e](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-dividend-same-20261204/dividend-active-challenger-20261201-n-r3--batch-comparison.json>) |
