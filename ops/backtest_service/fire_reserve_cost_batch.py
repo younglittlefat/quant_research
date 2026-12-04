@@ -123,20 +123,20 @@ def render_report(rows, jobs, archive, directory, family=FAMILY, *, readme=None,
         require(report['schema'] == 'fire_live_daily_cost_comparison_v1'
                 and report['before']['run_id'] == row['old_run'] and report['after']['run_id'] == job['run_id']
                 and len(report['by_role_scenario']) == row['logical_accounts'], 'fire_cost_report_pair_differs')
-        complete.append((report, evidence, digest))
+        complete.append((report, evidence))
     if not complete:
         return
     title = '## 历史账户执行成本复测' if historical else '## 实盘执行成本复测'
     text = [
         title, '',
-        f'已验签并完成前后对账 {len(complete)} / {len(rows)} 个独立服务计划。'
+        f'在 `engineering` 环境已验签并完成前后对账 {len(complete)} / {len(rows)} 个计划。'
         '各行累计净收益和最大回撤取普通无提款情景，提款金额取对应普通提款情景。'
         '佣金下限与法定费用按冻结口径处理。各对照、压力与延迟的结果见每行的账表对照。'
         ' [修复规格](../../docs/research-framework/live-execution-cost-remediation-20261204.md)', '',
-        '| 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 显性费用 原 → 新（元） | 新滑点（元） | 已付提款 原 → 新（元） | 对账 |',
+        '| 策略 | 周期 | 累计净收益 原 → 新 | 最大回撤 原 → 新 | 显性费用 原 → 新（元） | 新滑点（元） | 已付提款 原 → 新（元） | 新运行与签名产物 |',
         '| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |',
     ]
-    for report, evidence, digest in complete:
+    for report, evidence in complete:
         return_rows = report['by_role_scenario']
         a, b = (return_rows['candidate/normal'][key] for key in ('before', 'after'))
         withdrawal = return_rows.get('candidate/withdrawal')
@@ -145,10 +145,11 @@ def render_report(rows, jobs, archive, directory, family=FAMILY, *, readme=None,
         item = report['item']
         if 'share-exchange-' in report['after']['trial_id']:
             item += '（' + report['after']['trial_id'].rsplit('-', 1)[-1] + '）'
+        run = report['after']
         text.append(f"| {item} | {report['cohort']} | {a['total_return']:+.4%} → {b['total_return']:+.4%} | "
                     f"{abs(a['max_drawdown']):.4%} → {abs(b['max_drawdown']):.4%} | "
                     f"{a['explicit_fees_cny']:.2f} → {b['explicit_fees_cny']:.2f} | {b['slippage_cny']:.2f} | {paid} | "
-                    f"[{digest[:12]}](<{evidence.as_posix()}>) |")
+                    f"[`{run['run_id']}`](<{evidence.as_posix()}>) · `{run['artifact_ref']['sha256'][:12]}` |")
     if readme is None:
         readme = Path('reports') / FAMILIES[family][2] / 'README.md'
     tag = 'fire-historical-live-cost-comparison' if historical else 'fire-live-cost-comparison'
