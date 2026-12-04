@@ -33,3 +33,37 @@ def test_daily_targets_reject_future_and_duplicate_definitions():
         DailyCarryPolicy(pd.concat([frame, frame]))
     with pytest.raises(EvidenceError, match='does not precede'):
         DailyCarryPolicy(frame).requests(pd.Timestamp('2020-01-02'), pd.Timestamp('2020-01-02'), {})
+
+
+def test_funded_fire_cost_proxy_audits_price_lots_and_statutory_fees_separately():
+    import numpy as np
+    from quant_research.core.audit import audit_cash_account
+    from quant_research.core.source_audit import cash_sources
+    from quant_research.markets import cash_account
+    from quant_research.markets.book import CashMarket, TargetPolicy
+
+    dates = pd.bdate_range('2026-01-05', periods=4)
+    symbol = '601939.SH'
+    arrays = {key: np.full((len(dates), 1), value) for key, value in
+              {'open': 10., 'close': 10., 'adv20': 100000., 'volume': 10000.,
+               'up_limit': 11., 'down_limit': 9., 'pre_close': 10.}.items()}
+    market = CashMarket(dates, [symbol], {symbol}, arrays, [], [], set(), {}, {})
+    policy = TargetPolicy(pd.DataFrame({'formation_date': dates[:2], 'ts_code': symbol, 'target_weight': [.15, 0.]}))
+    tables = cash_account.replay(market, policy, initial_cash=10000., start=str(dates[1]), end=str(dates[-1]),
+                                 cost_multiple=2., slippage_bps=10, statutory_fixed=True)
+    orders = tables['orders'].loc[lambda frame: frame.fill_quantity.ne(0)]
+    assert orders.fill_quantity.tolist() == [100, -100]
+    assert orders.execution_price.tolist() == pytest.approx([10.01, 9.99])
+    assert orders.slippage_cny.tolist() == pytest.approx([1., 1.])
+    assert orders.fee_cny.tolist() == pytest.approx([5.01001, 5.50949])
+    assert audit_cash_account(tables, initial_cash=10000.)['status'] == 'passed'
+    assert cash_sources(tables, market, cost_multiple=2., slippage_bps=10, statutory_fixed=True)['status'] == 'passed'
+    tables['orders'].loc[orders.index[0], 'slippage_cny'] = 0.
+    with pytest.raises(EvidenceError, match='slippage attribution'):
+        cash_sources(tables, market, cost_multiple=2., slippage_bps=10, statutory_fixed=True)
+
+    arrays['up_limit'][1, 0] = 10.005
+    guarded = cash_account.replay(market, policy, initial_cash=10000., start=str(dates[1]), end=str(dates[-1]),
+                                  cost_multiple=2., slippage_bps=10, statutory_fixed=True)
+    assert guarded['orders'].iloc[0].status == 'slippage_stock_price_limit'
+    assert not guarded['orders'].fill_quantity.ne(0).any()

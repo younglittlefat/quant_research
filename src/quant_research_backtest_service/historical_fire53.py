@@ -27,6 +27,7 @@ LANE = 'bank_fire_cashflow'
 ORIGINAL_TASK = 'research-period-fire-20261009'
 TASK = 'research-fire53-salvage-20261129'
 BASE = 'bank_fire_i9a3_exdiv_reentry_margin_veto'
+FIRE_LIVE_DAILY_COST = 'fire_live_daily_20261204'
 ORIGINAL_TRIALS = {
     'cash_start_2024': 'campaign:5fb9563a26b3daffa36bdeb77166dddd5979bc69c2bcbae39802db1fee2e64da:FIRE53-04',
     'cash_start_2025': 'campaign:5a767b61ba39d52c3307966f222bd3dba06440d1c4a71ef8d293651c4c9a7bfd:FIRE53-04',
@@ -167,6 +168,9 @@ def run_new_cash_starts(execution, output, replay_receipt, plan, formations, car
 
     start, cpu = perf_counter(), process_time()
     checking = replay_receipt is not None
+    cost_policy = execution.get('cost_policy')
+    if cost_policy is not None:
+        require(cost_policy == FIRE_LIVE_DAILY_COST, 'FIRE cash-start cost policy differs')
     identity_sha = canonical_hash(execution)
     if checking:
         require(replay_receipt['execution_sha256'] == identity_sha, 'FIRE53 cash-start replay identity differs')
@@ -192,11 +196,16 @@ def run_new_cash_starts(execution, output, replay_receipt, plan, formations, car
         adapter, targets, details = roles[stream]
         kwargs = {'cost': cost, 'delay': delay, 'withdrawal': withdrawal}
         identity = runner.account_identity(adapter, targets, details, **kwargs, computation_files=files[stream])
+        cost_options = {}
+        if cost_policy is not None:
+            require(cost in (1., 2.), 'FIRE cash-start cost scenario differs')
+            cost_options = {'slippage_bps': int(5 * cost), 'statutory_fixed': True}
+            identity.update(cost_policy=cost_policy, **cost_options)
         aid = canonical_hash(identity)
         relative = Path('accounts') / aid
         manifest_path = output / relative / 'manifest.json'
         if not checking and aid not in {row['account_id'] for row in books.values()}:
-            tables, audit = adapter.replay(targets, details, account_id=aid, **kwargs)
+            tables, audit = adapter.replay(targets, details, account_id=aid, **kwargs, **cost_options)
             audit = _participation(tables, audit, identity)
             require(audit['status'] == 'passed' and set(plan['delivery_contract']['required_tables']) <= set(tables),
                     'FIRE53 cash-start full account audit failed', role=name)
@@ -210,7 +219,7 @@ def run_new_cash_starts(execution, output, replay_receipt, plan, formations, car
             else:
                 tables, manifest = store.load_account(aid, identity, required=True)
                 independent_checks += 1
-                audit = _participation(tables, adapter.audit(tables, targets, cost), identity)
+                audit = _participation(tables, adapter.audit(tables, targets, cost, **cost_options), identity)
                 require(audit['status'] == 'passed' and json_value(audit) == manifest['audit'],
                         'FIRE53 cash-start independent audit differs', role=name)
                 frozen, formation = tables['frozen_targets'], tables['formation_receipt']
@@ -227,6 +236,8 @@ def run_new_cash_starts(execution, output, replay_receipt, plan, formations, car
                              'evidence': paths})
             returns[role, scenario] = series
             activity[name] = dict(facts)
+            if cost_options:
+                activity[name]['slippage_bps'] = cost_options['slippage_bps']
             if details.get('warmup_only'):
                 activity[name]['warmup_only'] = True
     timings = {'wall_seconds': perf_counter() - start, 'cpu_seconds': process_time() - cpu}
@@ -241,6 +252,10 @@ def run_new_cash_starts(execution, output, replay_receipt, plan, formations, car
                                   for (role, scenario), series in returns.items() if role != 'candidate'},
                   'qualification': {'basis': 'new_historical_cash_start', 'published_first_vintage_verified': False,
                                     'independent_confirmation': False, 'production_adoption_certified': False}}
+    if cost_policy is not None:
+        evaluation['cost_policy'] = cost_policy
+        evaluation['qualification']['limitations'] = ['daily_open_proxy_no_intraday_replay']
+        audit_version = 'fire_cash_start_live_daily_cost_v1'
     write_json(output / 'evaluation.json', evaluation)
     return {'audit_version': audit_version, 'accounts': evidence, 'evaluation': evaluation,
             'independent_account_checks': independent_checks, **timings}
@@ -255,7 +270,7 @@ def account_activity(tables):
     withdrawals = equity.loc[equity.withdrawal_cny.ne(0) | equity.unmet_withdrawal_cny.ne(0)]
     by_month = paid.groupby(pd.to_datetime(paid.trade_date).dt.strftime('%Y-%m')).cash.sum()
     last = equity.iloc[-1]
-    return {'end_nav_cny': float(last.nav_cny), 'end_wealth_cny': float(last.total_wealth_cny),
+    summary = {'end_nav_cny': float(last.nav_cny), 'end_wealth_cny': float(last.total_wealth_cny),
             'mean_cash_fraction': float((equity.cash_cny / equity.nav_cny).mean()), 'fees_cny': household['trade_fee_cny'],
             'tax_cny': household['tax_paid_cny'], 'filled_orders': int(orders.fill_quantity.ne(0).sum()),
             'paid_withdrawals_cny': float(equity.withdrawal_cny.sum()),
@@ -266,6 +281,9 @@ def account_activity(tables):
             'net_paid_coverage': household['net_paid_coverage'],
             'paid_dividends_by_month_cny': by_month.to_dict(),
             'withdrawal_dates': [str(day.date()) for day in pd.to_datetime(withdrawals.trade_date)]}
+    if 'slippage_cny' in orders:
+        summary['slippage_cny'] = float(orders.slippage_cny.sum())
+    return summary
 
 
 def replay(execution, output):

@@ -108,12 +108,13 @@ class FIRERound6(FIREReference):
         return allocation_feasibility(first, marks, initial_cash=self.initial_cash,
                                       required_instruments=self.required_instruments, reserve_fraction=.08)
 
-    def replay(self, targets, details, *, cost, delay, withdrawal, account_id):
+    def replay(self, targets, details, *, cost, delay, withdrawal, account_id, **execution_cost):
         policy = DailyCarryPolicy(targets, clock=self.clock) if details.get('mode') == 'deployed_daily_carry' else TargetPolicy(targets, slot_limit=14, clock=self.clock)
         result = cash_account.replay(self.market, policy, initial_cash=self.initial_cash,
             start=self.start, end=self.end, cost_multiple=cost, delay=delay, withdrawal=withdrawal,
-            execution_units=self.execution_units, share_exchange=self.share_exchange)
-        audit = self.audit(result, targets, cost)
+            execution_units=self.execution_units, share_exchange=self.share_exchange,
+            **execution_cost)
+        audit = self.audit(result, targets, cost, **execution_cost)
         for table in result.values():
             if isinstance(table, pd.DataFrame) and not len(table.columns):
                 table.columns = pd.Index([], dtype='object')

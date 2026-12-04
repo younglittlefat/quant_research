@@ -168,7 +168,7 @@ class _Books(dict):
 def replay(market, policy, *, initial_cash=50000., start="20190102", end="20251231",
            cost_multiple=1., withdrawal=False, delay=1, execution_units=LEGACY,
            liquidity_mode="adv20_1pct", share_exchange=None, dividend_income=False, dividend_schedule=None,
-           execution_fault=None):
+           execution_fault=None, slippage_bps=None, statutory_fixed=False):
     """Replay day-net targets and record every requested order.
 
     The mixed dividend account uses record-close tax lots and distinct ex,
@@ -178,14 +178,18 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
     """
     if dividend_income and (share_exchange is not None or type(delay) is not int or delay < 1):
         raise ValueError("Mixed dividend accounting requires a positive session delay and resolved share actions")
+    if slippage_bps is not None and (type(slippage_bps) not in (int, float) or not 0 <= slippage_bps < 10000):
+        raise ValueError("Invalid cash-security slippage")
     tax_book = DividendTaxBook(tax_rate) if dividend_income else None
     observe = getattr(policy, "requests_with_account", None) if dividend_income else None
     observations = deque(maxlen=delay) if observe is not None else None
-    slippage = .0005*cost_multiple if dividend_income else 0.
+    slippage = (slippage_bps / 10000 if slippage_bps is not None
+                else .0005 * cost_multiple if dividend_income else 0.)
+    capture_prices = dividend_income or slippage_bps is not None
 
     def fee_for(notional, day, code, sale):
         return transaction_cost(notional, day, code in market.stocks, sale, cost_multiple,
-                                statutory_fixed=dividend_income)
+                                statutory_fixed=dividend_income or statutory_fixed)
 
     def affordable_target(code, price, allocation, day):
         target = target_quantity(allocation/price, code, execution_units)
@@ -276,11 +280,13 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
                 event["paid"] = True
                 if event["entitlement"] or not dividend_income:
                     actions.append(action_row(day, event, "weekend_pay_open", 0))
+        if capture_prices:
+            execution_prices = {}
         if dividend_income:
             tax_paid = tax_book.collect(day, cash)
             cash -= tax_paid
             stock_fills = []
-            day_orders, execution_prices = {}, {}
+            day_orders = {}
         for event in by_ex[day]:
             code = event["ts_code"]
             record_quantity = sum(qty for _, qty in event["record_lots"])
@@ -362,11 +368,15 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
                     price = quote["open"]
                     if not np.isfinite(price) or price <= 0:
                         continue
-                    quantity = min(quantities[code], math.ceil((required+5)/(price*.997)/100)*100)
+                    sale_estimate = price * .997
+                    if slippage_bps is not None:
+                        sale_estimate *= 1 - slippage
+                    quantity = min(quantities[code], math.ceil((required+5)/sale_estimate/100)*100)
                     prior_request = requests.get(code, {})
                     requested_sale = quantities[code] if prior_request.get("target_weight") == 0 else 0
                     requests[code] = {"sale_quantity": max(quantity, requested_sale), "reason": "reserve_refill", "forced": True}
-                    required -= quantity*price*.997-5
+                    estimated_proceeds = quantity * price * .997 if slippage_bps is None else quantity * sale_estimate
+                    required -= estimated_proceeds - 5
                     if required <= 0:
                         break
         executable_requests = []
@@ -415,6 +425,11 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
             if (execution_fault is not None and not reason and delta and not request.get("forced")
                     and execution_fault(day, code, delta > 0)):
                 reason = "stress_order_omitted"
+            if slippage_bps is not None and not reason and delta:
+                modeled_price = price * (1 + slippage if delta > 0 else 1 - slippage)
+                band = market.execution_block(day, code, {**quote, 'open': modeled_price})
+                if band:
+                    reason = 'slippage_' + band
             target_id = f"{day:%Y%m%d}:{code}"
             target_rows.append({"target_id": target_id, "formation": formation, "trade_date": day, "ts_code": code, "target_weight": request.get("target_weight", np.nan), "requested_quantity": delta, "reason": request["reason"]})
             filled, fee, tax = 0, 0., 0.
@@ -463,10 +478,10 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
                     lots[code] = [lot for lot in lots[code] if lot.quantity]
                 if filled:
                     fee = fee_for(abs(filled)*execution_price, day, code, filled < 0)
-                    if dividend_income:
+                    if capture_prices:
                         execution_prices[code] = execution_price
-                        if code in market.stocks:
-                            stock_fills.append((code, filled))
+                    if dividend_income and code in market.stocks:
+                        stock_fills.append((code, filled))
                     cash -= filled*execution_price+fee+tax
                     costs += fee+tax
                     signed_notional += filled*execution_price
@@ -480,7 +495,7 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
             elif not reason:
                 reason = "no_quantity_change"
             orders.append({"target_id": target_id, "trade_date": day, "formation": formation, "ts_code": code, "old_quantity": old, "requested_quantity": delta, "fill_quantity": filled, "execution_price": execution_price, "fee_cny": fee, "dividend_tax_cny": tax, "cash_after": cash, "status": reason, "reason": request["reason"], "adv20_cny": quote["adv20"]})
-            if dividend_income:
+            if capture_prices:
                 orders[-1].update(raw_open_price=price,
                                   slippage_cny=abs(filled)*abs(execution_price-price) if filled else 0.)
             lots[code]  # the book exists from here on, as when its quantities were summed here
@@ -524,7 +539,7 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
             else:
                 close = market.mark(day, code, last_marks) if quantity or before.get(code, 0) else 0.
             price_before = last_marks.get(code, close)
-            op = execution_prices.get(code) if dividend_income else market.quote(day, code)["open"]
+            op = execution_prices.get(code) if capture_prices else market.quote(day, code)["open"]
             price_pnl = before.get(code, 0)*(close-price_before)
             if fills[code]:
                 price_pnl += fills[code]*(close-op)
@@ -562,7 +577,7 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
             exchange.capture(day, lots, events)
         reconciliation = {"trade_date": day, "cash_before": cash_before, "signed_fill_notional": signed_notional, "cost": costs, "cash_after": cash, "market_value": market_value, "reported_nav": nav, "external_cashflow": -posted, "settlement_cashflow": settlement, "receivables": receivable}
         reconciliations.append(reconciliation)
-        daily.append({"trade_date": day, "daily_return": change, "nav_cny": nav, "cash_cny": cash, "receivable_cny": receivable, "market_value_cny": market_value, "exposure": market_value/nav, "cost_cny": costs, "traded_cny": sum(abs(fills[c])*(execution_prices[c] if dividend_income else market.quote(day, c)["open"]) for c in fills if fills[c]), "withdrawal_cny": posted, "unmet_withdrawal_cny": monthly_due-posted, "forced_sale_count": forced_sales, "reserve_breach": bool(withdrawal and cash < max(0., reserve-monthly_due)-1e-6), "positions": len(current), "total_wealth_cny": nav+all_withdrawals})
+        daily.append({"trade_date": day, "daily_return": change, "nav_cny": nav, "cash_cny": cash, "receivable_cny": receivable, "market_value_cny": market_value, "exposure": market_value/nav, "cost_cny": costs, "traded_cny": sum(abs(fills[c])*(execution_prices[c] if capture_prices else market.quote(day, c)["open"]) for c in fills if fills[c]), "withdrawal_cny": posted, "unmet_withdrawal_cny": monthly_due-posted, "forced_sale_count": forced_sales, "reserve_breach": bool(withdrawal and cash < max(0., reserve-monthly_due)-1e-6), "positions": len(current), "total_wealth_cny": nav+all_withdrawals})
         if exchange is not None:
             rights_market_value = market_value-security_market_value
             reconciliation.update(security_market_value=security_market_value,
@@ -592,6 +607,9 @@ def replay(market, policy, *, initial_cash=50000., start="20190102", end="202512
     for name, columns in empty_schemas.items():
         if result[name].empty:
             result[name] = pd.DataFrame({col: pd.Series(dtype="object" if col in ("trade_date","ts_code","target_id","status","formation") else "float64") for col in columns.split()})
+    if slippage_bps is not None and result['orders'].empty:
+        result['orders'] = result['orders'].assign(raw_open_price=pd.Series(dtype=float),
+                                                    slippage_cny=pd.Series(dtype=float))
     if dividend_income:
         result["tax_ledger"] = pd.DataFrame(tax_book.rows, columns=TAX_COLUMNS)
         result["corporate_action_issues"] = action_issues(source_issues, result["positions"], days)

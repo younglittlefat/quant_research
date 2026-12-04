@@ -94,9 +94,10 @@ class FIREReference:
         return allocation_feasibility(first, marks, initial_cash=self.initial_cash,
                                       required_instruments=self.required_instruments, reserve_fraction=.08)
 
-    def audit(self, result, targets, cost=1.):
+    def audit(self, result, targets, cost=1., *, slippage_bps=None, statutory_fixed=False):
         audit = audit_cash_account(result, initial_cash=self.initial_cash, execution_units=self.execution_units)
-        audit['sources'] = cash_sources(result, self.market, cost_multiple=cost)
+        audit['sources'] = cash_sources(result, self.market, cost_multiple=cost,
+                                        slippage_bps=slippage_bps, statutory_fixed=statutory_fixed)
         if self.share_exchange is not None:
             from quant_research.core.share_exchange_audit import audit_share_exchange
             audit['share_exchange'] = audit_share_exchange(result, self.market, self.share_exchange)
@@ -106,12 +107,13 @@ class FIREReference:
             raise EvidenceError('execution_feasibility', 'required FIRE sleeve never held', instruments=sorted(missing))
         return audit
 
-    def replay(self, targets, details, *, cost, delay, withdrawal, account_id):
+    def replay(self, targets, details, *, cost, delay, withdrawal, account_id, **execution_cost):
         result = cash_account.replay(self.market, DailyCarryPolicy(targets, clock=self.clock),
                                     initial_cash=self.initial_cash, start=self.start, end=self.end,
                                     cost_multiple=cost, delay=delay, withdrawal=withdrawal,
-                                    execution_units=self.execution_units, share_exchange=self.share_exchange)
-        audit = self.audit(result, targets, cost)
+                                    execution_units=self.execution_units, share_exchange=self.share_exchange,
+                                    **execution_cost)
+        audit = self.audit(result, targets, cost, **execution_cost)
         # Empty native event tables have no economic rows. Parquet preserves an
         # object column index; normalizing it keeps exact readback verifiable.
         for table in result.values():

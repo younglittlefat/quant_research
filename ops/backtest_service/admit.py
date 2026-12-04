@@ -274,6 +274,10 @@ def main():
     fire53.add_argument("--original-descriptor-sha256", nargs=3, required=True)
     fire53.add_argument("--new-descriptors", type=Path, required=True)
     fire53.add_argument("--new-descriptors-sha256", required=True)
+    fire_cost = subs.add_parser("fire-reserve-cost", help="Reprice an issued FIRE reserve cash-start plan")
+    fire_cost.add_argument("--prior-release", required=True, type=Path)
+    fire_cost.add_argument("--prior-run", required=True)
+    fire_cost.add_argument("--trial-id", required=True)
     for label in ("t43", "trend58"):
         trend = subs.add_parser(label + "-reconstruction",
                                 help=f"Bind the original eight {label.upper()} comparisons to fresh Base scans")
@@ -336,7 +340,41 @@ def main():
         return admission_helper("archive_approved_bytes")(store, raw)
 
     results = []
-    if args.action == "trend-round":
+    if args.action == "fire-reserve-cost":
+        from quant_research_backtest_service.historical_fire53 import FIRE_LIVE_DAILY_COST
+        from quant_research_backtest_service.historical_fire_reserve import FRESH_SCHEMA
+        from quant_research_backtest_service.jobs import MySQLJobs
+        from quant_research_backtest_service.protocol import run_id_valid, verify_attestation_manifest
+
+        prior_release = args.prior_release.resolve(strict=True)
+        if (not run_id_valid(args.prior_run) or not token(args.trial_id)
+                or settings['environment'] != 'engineering'):
+            raise ValueError('Invalid FIRE reserve cost study scope')
+        prior = parse_json((prior_release / 'installation.json').read_bytes())
+        old_store = CentralStore(prefix=prior['store_prefix'], archive_root=prior['archive_root'])
+        job = MySQLJobs(old_store, prior['environment']).get(args.prior_run)
+        if (prior['environment'] != 'engineering' or not job or job['state'] != 'succeeded'
+                or not job['attestation'] or job['trial_id'] == args.trial_id):
+            raise ValueError('FIRE reserve baseline is not a distinct issued engineering trial')
+        old_plan = PlanRegistry([], plan_dir=prior_release / 'plans').get(
+            job['trial_id'], job['definition_sha256'], 'research')
+        if (old_plan['runner'] != 'fire_reserve_reconstruction' or old_plan['lane'] != 'bank_fire_cashflow'
+                or old_plan['execution']['schema'] != FRESH_SCHEMA or 'cost_policy' in old_plan['execution']
+                or canonical_hash(old_plan) != job['plan_sha256']):
+            raise ValueError('FIRE reserve baseline is outside the fresh cash-start contract')
+        verify_attestation_manifest(
+            job['attestation'], {prior['key_id']: prior['public_key_hex']},
+            environment=prior['environment'], trial_id=job['trial_id'], task_id=old_plan['task_id'],
+            lane=old_plan['lane'], definition_sha256=old_plan['definition_sha256'],
+            plan_revision=old_plan['plan_revision'], expected_accounts=old_plan['accounts'],
+            build_sha256=prior['build_sha256'], run_id=args.prior_run, plan_sha256=job['plan_sha256'],
+            audit_version=FRESH_SCHEMA,
+        )
+        execution = {**old_plan['execution'], 'cost_policy': FIRE_LIVE_DAILY_COST}
+        ident = {'trial_id': args.trial_id, 'task_id': old_plan['task_id'], 'lane': old_plan['lane'],
+                 'definition_sha256': old_plan['definition_sha256'], 'plan_revision': canonical_hash(execution)}
+        results.append(register(ident, execution, old_plan['accounts'], old_plan['runner']))
+    elif args.action == "trend-round":
         from quant_research_backtest_service.protocol import run_id_valid
         from quant_research_backtest_service.trend_round import COHORTS, LIVE_DAILY_COST, matrix, suite_roles
         from quant_research_backtest_service.trend_opening_policy import POLICY

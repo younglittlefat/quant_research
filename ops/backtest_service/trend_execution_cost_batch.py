@@ -1,0 +1,230 @@
+"""Freeze, admit and collect old/new cost comparisons using issued trend rounds."""
+
+import argparse
+from collections import defaultdict
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from quant_research.adapters.central import CentralStore
+from quant_research.adapters.storage import file_hash, read_json, write_json
+from quant_research.core.experiment import canonical_hash
+from quant_research_backtest_service.jobs import MySQLJobs
+from quant_research_backtest_service.protocol import plan_filename, require
+from quant_research_backtest_service.trend_round import COHORTS, LIVE_DAILY_COST
+
+from .admit import _trend_source_refs
+from .compare_trend_execution_cost import compare, issued_round
+
+
+def registered_archive(release):
+    settings = read_json(release / 'installation.json')
+    require(settings['environment'] == 'engineering', 'trend_cost_nonengineering_release')
+    return settings, CentralStore(prefix=settings['store_prefix'], archive_root=settings['archive_root'])
+
+
+def matching_runs(store, settings):
+    table = MySQLJobs(store, settings['environment']).job_table
+    with store.connection() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"SELECT run_id, JSON_UNQUOTE(JSON_EXTRACT(body,'$.plan_sha256')) FROM {table} "
+            "WHERE environment=%s AND state='succeeded'", (settings['environment'],),
+        )
+        result = defaultdict(list)
+        for run, plan in cursor.fetchall():
+            result[plan].append(run)
+    return result
+
+
+def _verified_json(ref):
+    path = Path(ref['path'])
+    require(file_hash(path) == ref['sha256'], 'trend_cost_current_delivery_hash_differs')
+    return read_json(path)
+
+
+def active_baseline(task, competing):
+    body, _ = CentralStore().get('research_session', f'trend_following/{task}')
+    observed = set()
+    for delivery in body['deliveries']:
+        if delivery['status'] == 'completed' and delivery.get('result_ref'):
+            signed = _verified_json(delivery['result_ref']).get('signed_service')
+            if signed is not None:
+                observed.add(_verified_json(signed['envelope_ref'])['manifest']['run_id'])
+    return competing & observed
+
+
+def make_inventory(prior_release, first, last):
+    settings, store = registered_archive(prior_release)
+    succeeded = matching_runs(store, settings)
+    units = defaultdict(dict)
+    for retained in sorted(prior_release.parent.glob('*/installation.json')):
+        old = read_json(retained)
+        if old['store_prefix'] != settings['store_prefix'] or old['archive_root'] != settings['archive_root']:
+            continue
+        for path in (retained.parent / 'plans').glob('*.json'):
+            plan = read_json(path)
+            if plan['runner'] != 'trend_round' or plan['build_sha256'] != old['build_sha256']:
+                continue
+            execution = plan['execution']
+            found = re.fullmatch(r'TS(\d+)-batch', execution['candidate'])
+            if not found or not first <= int(found[1]) <= last or 'cost_policy' in execution:
+                continue
+            cohort = execution['cohort']
+            plan_hash = canonical_hash(plan)
+            for run in succeeded.get(plan_hash, []):
+                units[int(found[1]), cohort][run] = {
+                    'old_release': retained.parent.name, 'old_trial': plan['trial_id'], 'old_run': run,
+                    'plan_sha256': plan_hash, 'definition_sha256': plan['definition_sha256'],
+                    'task_id': plan['task_id'], 'cohort': cohort, 'logical_accounts': len(plan['accounts']),
+                }
+    require(set(units) == {(number, cohort) for number in range(first, last + 1) for cohort in COHORTS},
+            'trend_cost_missing_signed_cohort')
+    selected = {}
+    for (number, cohort), rows in sorted(units.items()):
+        require(len({row['task_id'] for row in rows.values()}) == 1, 'trend_cost_competing_tasks')
+        if len(rows) > 1:
+            task = next(iter(rows.values()))['task_id']
+            if task not in selected:
+                selected[task] = active_baseline(
+                    task, {run for other in units.values() for run, row in other.items() if row['task_id'] == task})
+            active = selected[task] & rows.keys()
+            require(len(active) == 1, 'trend_cost_competing_baselines')
+            chosen = rows[active.pop()]
+        else:
+            chosen = next(iter(rows.values()))
+        yield {**chosen, 'round': number, 'new_trial': 'LC-' + chosen['old_trial'],
+               'idempotency_key': 'live-cost-20261204-' + chosen['old_trial'].lower()}
+
+
+def stage_inputs(old, new, execution, copied):
+    runtime_ref, definition_ref = execution['runtime_ref'], execution['definition_ref']
+    codes = runtime_ref['sha256'], definition_ref['sha256']
+    refs = {ref['sha256']: ref['bytes'] for ref in (runtime_ref, definition_ref)}
+    old_paths = old.resolve_many(codes, expected_sizes=refs)
+    runtime, definition = (read_json(old_paths[code]) for code in codes)
+    sources = list(_trend_source_refs(runtime, definition).values())
+    if 'source_manifest_ref' in runtime:
+        sources.append(runtime['source_manifest_ref'])
+    if 'trend_attribution' in runtime:
+        registry = runtime['trend_attribution']['registry_ref']
+        obj = old.resolve_many([registry['sha256']], expected_sizes={registry['sha256']: registry['bytes']})
+        sources.extend((registry, read_json(obj[registry['sha256']])['labels_ref']))
+    sizes = {ref['sha256']: ref['bytes'] for ref in sources if ref['sha256'] not in copied}
+    if sizes:
+        paths = old.resolve_many(sizes, expected_sizes=sizes, io_workers=4)
+        new.register_objects([new.stage_object(path, digest) for digest, path in paths.items()])
+        new.resolve_many(sizes, expected_sizes=sizes, io_workers=4)
+        copied.update(sizes)
+    return [old_paths[code] for code in codes], codes
+
+
+def dispatch_batch(units, release, settings, archive):
+    copied = set()
+    env = {**os.environ, 'QR_BACKTEST_RELEASE_NAME': release.name,
+           'QR_BACKTEST_EXPECT_SUBMIT_BUILD': settings['build_sha256']}
+    env.pop('QR_BACKTEST_INSTANCE', None)
+    service = MySQLJobs(archive, settings['environment'])
+    existing = service.find_submissions('research', [row['idempotency_key'] for row in units])
+    failed = False
+    for row in units:
+        if job := existing.get(row['idempotency_key']):
+            require((job['trial_id'], job['definition_sha256']) == (row['new_trial'], row['definition_sha256']),
+                    'trend_cost_existing_submission_differs')
+            print(row['new_trial'], job['run_id'], job['state'], flush=True)
+            continue
+        try:
+            old_release = release.parent / row['old_release']
+            _, old = registered_archive(old_release)
+            plan = read_json(old_release / 'plans' / plan_filename(row['old_trial'], row['definition_sha256']))
+            require(canonical_hash(plan) == row['plan_sha256'], 'trend_cost_old_plan_changed')
+            execution = plan['execution']
+            (runtime, definition), (runtime_sha, definition_sha) = stage_inputs(old, archive, execution, copied)
+            subprocess.run([sys.executable, '-s', '-B', 'ops/backtest_service/admit.py', str(release), 'trend-round',
+                            '--runtime', str(runtime), '--runtime-sha256', runtime_sha,
+                            '--definition', str(definition), '--definition-sha256', definition_sha,
+                            '--candidate', execution['candidate'], '--cohort', row['cohort'], '--task-id', row['task_id'],
+                            '--trial-id', row['new_trial'], '--live-daily-cost'], check=True)
+            job = subprocess.run(['powershell.exe', '-NoProfile', '-File', 'ops/backtest_service/client.ps1', 'submit',
+                                  '--trial-id', row['new_trial'], '--definition-sha256', definition_sha,
+                                  '--idempotency-key', row['idempotency_key']], env=env, check=True,
+                                 stdout=subprocess.PIPE, text=True, encoding='utf-8')
+            print(row['new_trial'], json.loads(job.stdout)['run_id'], 'submitted', flush=True)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            print(row['new_trial'], 'blocked', str(error), file=sys.stderr, flush=True)
+            failed = True
+    return int(failed)
+
+
+def archive_json(archive, path, payload):
+    if path.exists():
+        require(read_json(path) == payload, 'trend_cost_existing_evidence_differs')
+    else:
+        write_json(path, payload)
+    item = archive.stage_object(path, file_hash(path))
+    archive.register_objects([item])
+    archive.resolve_many([item['sha256']], expected_sizes={item['sha256']: item['byte_size']})
+    return item['sha256']
+
+
+def collect_batch(units, release, settings, archive, output):
+    service = MySQLJobs(archive, settings['environment'])
+    jobs = service.find_submissions('research', [row['idempotency_key'] for row in units])
+    statuses = []
+    for row in units:
+        job = jobs.get(row['idempotency_key'])
+        state = job['state'] if job else 'unsubmitted'
+        status = {'trial': row['new_trial'], 'state': state, 'run_id': job['run_id'] if job else None}
+        if state == 'succeeded':
+            try:
+                old = issued_round(release.parent / row['old_release'], row['old_run'])
+                new = issued_round(release, job['run_id'])
+                report = compare(old, new)
+                path = output / f"{row['new_trial']}.json"
+                status.update(state='verified', comparison_sha256=archive_json(archive, path, report),
+                              comparison_path=str(path))
+            except (OSError, ValueError, AssertionError) as error:
+                status.update(state='comparison_failed', error=str(error))
+        statuses.append(status)
+        print(json.dumps(status, ensure_ascii=True), flush=True)
+    return int(any(row['state'] != 'verified' for row in statuses))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=('freeze', 'submit', 'collect'))
+    parser.add_argument('--release', type=Path, required=True)
+    parser.add_argument('--inventory', type=Path, required=True)
+    parser.add_argument('--prior-release', type=Path)
+    parser.add_argument('--first', type=int, default=63)
+    parser.add_argument('--last', type=int, default=85)
+    args = parser.parse_args()
+    release = args.release.resolve(strict=True)
+    settings, archive = registered_archive(release)
+    inventory = args.inventory.resolve()
+    require(inventory.is_relative_to(archive.archive_root.resolve()), 'trend_cost_inventory_outside_engineering')
+    if args.action == 'freeze':
+        if args.prior_release is None:
+            parser.error('--prior-release is required to freeze historical plans')
+        units = list(make_inventory(args.prior_release.resolve(strict=True), args.first, args.last))
+        payload = {'schema': 'trend_live_daily_replay_inventory_v1', 'build_sha256': settings['build_sha256'],
+                   'cost_policy': LIVE_DAILY_COST, 'units': units}
+        print(len(units), sum(row['logical_accounts'] for row in units), archive_json(archive, inventory, payload))
+        return 0
+    payload = read_json(inventory)
+    require(payload['schema'] == 'trend_live_daily_replay_inventory_v1'
+            and payload['build_sha256'] == settings['build_sha256'] and payload['cost_policy'] == LIVE_DAILY_COST,
+            'trend_cost_inventory_build_differs')
+    digest = file_hash(inventory)
+    archive.resolve_many([digest], expected_sizes={digest: inventory.stat().st_size})
+    units = [row for row in payload['units'] if args.first <= row['round'] <= args.last]
+    require(units, 'trend_cost_no_plans_in_range')
+    if args.action == 'submit':
+        return dispatch_batch(units, release, settings, archive)
+    return collect_batch(units, release, settings, archive, inventory.parent)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

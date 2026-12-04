@@ -7,7 +7,8 @@ from .audit import _equal
 from .experiment import EvidenceError
 
 
-def cash_sources(result,market,cost_multiple=1., *, liquidity_mode='adv20_1pct'):
+def cash_sources(result,market,cost_multiple=1., *, liquidity_mode='adv20_1pct',
+                 slippage_bps=None, statutory_fixed=False):
     if liquidity_mode not in ('adv20_1pct', 'theoretical_treasury'):
         raise ValueError('unknown liquidity mode')
     if liquidity_mode == 'theoretical_treasury':
@@ -33,13 +34,27 @@ def cash_sources(result,market,cost_multiple=1., *, liquidity_mode='adv20_1pct')
     for r in result['orders'].itertuples():
         if not r.fill_quantity: continue
         quote=market.quote(r.trade_date,r.ts_code)
-        checks.append(_equal(r.execution_price,quote['open'],layer='execution',reason='cash-security fill differs from source open'))
-        n=abs(r.fill_quantity)*r.execution_price
+        opening=quote['open']
         stock=r.ts_code in market.stocks
+        expected=opening
+        if slippage_bps is not None:
+            expected=opening*(1+math.copysign(slippage_bps/10000,r.fill_quantity))
+            checks.append(_equal(r.raw_open_price, opening, layer='execution', reason='cash-security raw open differs'))
+            checks.append(_equal(r.slippage_cny, abs(r.fill_quantity*(expected-opening)),
+                                 layer='execution', reason='cash-security slippage attribution differs'))
+            outside = (expected >= quote['up_limit']-1e-6 or expected <= quote['down_limit']+1e-6
+                       if stock else abs(expected/quote['pre_close']-1) >= .095)
+            if outside:
+                raise EvidenceError('execution', 'modeled cash-security fill exceeds available price band')
+        checks.append(_equal(r.execution_price,expected,layer='execution',reason='cash-security fill differs from source price and approved slippage'))
+        n=abs(r.fill_quantity)*r.execution_price
         stamp=n*(.001 if r.trade_date<pd.Timestamp('2023-08-28') else .0005) if stock and r.fill_quantity<0 else 0.
         transfer=n*(.00002 if r.trade_date<pd.Timestamp('2022-04-29') else .00001) if stock else 0.
-        checks.append(_equal(r.fee_cny,cost_multiple*(max(5,n*.001)+stamp+transfer),layer='execution',reason='cash-security fee differs from frozen contract'))
-        if liquidity_mode == 'adv20_1pct' and n>quote['adv20']*.01+1e-5:
+        fee = (max(5, n*.001*cost_multiple)+stamp+transfer if statutory_fixed
+               else cost_multiple*(max(5,n*.001)+stamp+transfer))
+        checks.append(_equal(r.fee_cny,fee,layer='execution',reason='cash-security fee differs from frozen contract'))
+        capacity_notional = n if slippage_bps is None else abs(r.fill_quantity)*opening
+        if liquidity_mode == 'adv20_1pct' and capacity_notional>quote['adv20']*.01+1e-5:
             raise EvidenceError('execution','fill exceeds native liquidity capacity')
     for r in result['tax_ledger'].itertuples():
         bought,sold=pd.Timestamp(r.acquired),pd.Timestamp(r.trade_date)
