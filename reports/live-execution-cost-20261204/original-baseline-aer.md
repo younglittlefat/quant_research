@@ -1,6 +1,6 @@
 # AER 的原成本历史结果
 
-已验签对账 39 / 40 格。 准入受阻 0 格。
+已验签对账 40 / 40 格。 准入受阻 0 格。
 
 | 策略 | 周期 | 原 → 新净收益 | 原 → 新最大回撤 | 签名和对账 |
 | --- | --- | ---: | ---: | --- |
@@ -42,5 +42,5 @@
 | I77-D01 | cash_start_2026 | -3.0996% → -3.0996% | 5.7163% → 5.7163% | [f11d4e553adc](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/LC-B-I77-D01-cash_start_2026-aa366b47bebf-original-parity.json>) |
 | AER255-03 | continuous | +20.9390% → +20.9390% | 2.9651% → 2.9651% | [b26f761e47a8](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/LC-B-AER255-03-continuous-1a4c81027fb6-original-parity.json>) |
 | AER255-03 | cash_start_2020 | +1.1531% → +1.1531% | 1.8594% → 1.8594% | [3774c3bb3805](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/LC-B-AER255-03-cash_start_2020-e5cb95e7c492-original-parity.json>) |
-| AER255-02 | cash_start_2022 | replay_failed |  |  |
+| AER255-02 | cash_start_2022 | +2.6604% → +2.6604% | 0.9872% → 0.9872% | [7736ddd01b71](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/LC-B-AER255-02-cash_start_2022-a96117773eb0-original-parity.json>) |
 | AER255-05 | cash_start_2020 | +4.0643% → +4.0643% | 1.5655% → 1.5655% | [71a601b63d9d](<//fnos/backtesting_archive/quant_research/tests/live-execution-cost-historical-originals-20261204/LC-B-AER255-05-cash_start_2020-e0d624624b5b-original-parity.json>) |
