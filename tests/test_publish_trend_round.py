@@ -894,3 +894,49 @@ def test_offensive_route_uses_both_unrounded_returns_and_each_funded_year():
     del annual['cash_start_2026']
     with pytest.raises(Exception, match='trend_review_offensive_missing_annual_cohort'):
         outcome(.50)
+
+
+def test_drawdown_study_native_route_uses_all_four_checks():
+    from ops.backtest_service.verify_trend_drawdown import OPPONENT
+
+    criteria = {'scope': 'continuous_and_independent_annual_normal', 'annualization_sessions': 252,
+                'routes': [publisher.DRAWDOWN_ROUTE]}
+    annual = {cohort: {'candidate': {'annual_return': .30, 'sessions': 243}}
+              for cohort in publisher.COHORT_ORDER if cohort != 'continuous'}
+    main = {'annual_return': .30, 'max_drawdown': -(abs(OPPONENT['max_drawdown']) - .05),
+            'sharpe': OPPONENT['sharpe'] + .10}
+    def route():
+        return publisher._study_routes(criteria, main, {}, {}, annual=annual)['drawdown_four_thresholds']
+    assert route()['passed'] and len(route()['checks']) == 4
+    main['sharpe'] = OPPONENT['sharpe']
+    assert not route()['passed'] and not route()['checks']['continuous_sharpe']
+    main['sharpe'] = OPPONENT['sharpe'] + .10
+    main['max_drawdown'] = -.43
+    assert not route()['passed'] and not route()['checks']['continuous_max_drawdown']
+
+
+def test_second_distinct_drawdown_tie_and_unrecovered_final():
+    def daily(nav):
+        return pd.Series(np.asarray(nav[1:]) / np.asarray(nav[:-1]) - 1,
+                         index=pd.bdate_range('2025-01-02', periods=len(nav) - 1))
+
+    tied = daily([1., .8, 1., .8, 1.])
+    first = publisher._continuous_drawdown_episode(tied)
+    second = publisher._second_continuous_drawdown_episode(tied)
+    assert first['trough_close'] == str(tied.index[0].date())
+    assert second['trough_close'] == str(tied.index[2].date())
+    assert second['max_drawdown_magnitude'] == pytest.approx(.2)
+    assert second['status'] == 'recovered'
+
+    open_final = publisher._second_continuous_drawdown_episode(daily([1., .7, 1., .8]))
+    assert open_final['status'] == 'underwater_at_cutoff'
+    assert open_final['recovery_close'] is None
+    assert open_final['max_drawdown_magnitude'] == pytest.approx(.2)
+
+
+def test_second_drawdown_requires_two_separate_cycles():
+    dates = pd.bdate_range('2025-01-02', periods=3)
+    for values in ([0., 0., 0.], [-.2, -.1, .1]):
+        result = publisher._second_continuous_drawdown_episode(pd.Series(values, index=dates))
+        assert result == {'status': 'unavailable',
+                          'reason': 'fewer_than_two_distinct_drawdown_episodes'}

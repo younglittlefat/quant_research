@@ -35,7 +35,7 @@ from quant_research_signals import trend_calendar_signals
 from quant_research_signals import trend_full_capital_rotation
 from quant_research_signals import trend_eight_universe as eight_universe
 from quant_research_signals import trend_global_rotation, trend_global_breakout, trend_global_equity_budget
-from quant_research_signals import trend_offensive, trend_industry_rotation, trend_leadership, trend_growth, trend_macro_offense, trend_mature_industries, trend_listed_industries
+from quant_research_signals import trend_offensive, trend_industry_rotation, trend_leadership, trend_growth, trend_macro_offense, trend_mature_industries, trend_listed_industries, trend_drawdown
 from quant_research_signals.model import AdmittedInput, SignalSpec
 
 
@@ -109,6 +109,7 @@ FULL_CALENDAR_RULES = (
 CALENDAR_CHECKED_RULES = (
     *FULL_CALENDAR_RULES, *EIGHT_RULES, *INDUSTRY_RULES, *trend_growth.GROWTH_RULES, *trend_macro_offense.MACRO_RULES,
     *trend_mature_industries.MATURE_RULES, *trend_listed_industries.LISTED_RULES,
+    *trend_drawdown.DRAWDOWN_RULES,
     *phase_allocation.R69_FUNCTIONS, *forecast_allocation.R70_FUNCTIONS,
     *market_clock.MARKET_CLOCK_RULES, *traded_price.TRADED_PRICE_RULES,
     loss_state_allocation.trend_parent_loss_weighted_variance,
@@ -520,7 +521,8 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
         domains = [(trend_mature_industries.MATURE_RULES, trend_mature_industries.SYMBOLS,
                     {key: list(definition['industry_groups'][key]) for key in trend_mature_industries.INDUSTRY_GROUPS})]
         if definition.get('suite_pool') == trend_mature_sources.LISTED_POOL:
-            domains.append((trend_listed_industries.LISTED_RULES, definition['symbols'], definition['industry_groups']))
+            domains.append(((*trend_listed_industries.LISTED_RULES, *trend_drawdown.DRAWDOWN_RULES),
+                            definition['symbols'], definition['industry_groups']))
         for functions, assets, groups in domains:
             selected = sorted(name for name, role in definition['roles'].items()
                               if MECHANISMS.get(role['mechanism']) in functions)
@@ -551,7 +553,8 @@ def prepare(runtime, definition, cohort, resolve, *, opening_policy):
             'US macro role lacks its nine-market observations')
     require(not industry_roles or industry_mode, 'industry roles need the fixed 28-ETF pool')
     require(not growth_roles or growth_mode, 'growth roles need the fixed nine-ETF pool')
-    sector_rules = (*trend_mature_industries.MATURE_RULES, *trend_listed_industries.LISTED_RULES)
+    sector_rules = (*trend_mature_industries.MATURE_RULES, *trend_listed_industries.LISTED_RULES,
+                    *trend_drawdown.DRAWDOWN_RULES)
     mature_roles = {role for role, declaration in roles.items() if MECHANISMS.get(declaration['mechanism']) in sector_rules}
     require(mature_roles == {name for selected, *_ in sector_domains for name in selected},
             'industry role requires its declared sector domain')

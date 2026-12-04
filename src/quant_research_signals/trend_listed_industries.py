@@ -349,15 +349,22 @@ def trend_listed_absolute_high(values, *, role='control', policy_config_sha256='
                 source_gate_sha256=source_gate_sha256)
 
 
+def metal_equity_decision(state, day):
+    """The frozen TS82-05 target and gate, shared by funded successors."""
+    winner, parent = _cyclical(state, day)
+    slow = _score(state, day, 126, METAL)
+    fast = _score(state, day, 20, METAL)
+    future = _score(state, day, 126, FUTURE_METAL)
+    triggered = winner == FUTURE_METAL and slow is not None and slow > future and fast is not None and fast > 0
+    target, facts = _finish(state, day, _single(METAL) if triggered else None,
+                            {'trigger': triggered, 'commodity_parent': winner}, parent=parent)
+    return target, facts, winner, parent, triggered
+
+
 def trend_listed_metal_equity(values, *, role='candidate', policy_config_sha256='', source_gate_sha256=''):
     def policy(state, day):
-        winner, parent = _cyclical(state, day)
-        slow = _score(state, day, 126, METAL)
-        fast = _score(state, day, 20, METAL)
-        future = _score(state, day, 126, FUTURE_METAL)
-        triggered = winner == FUTURE_METAL and slow is not None and slow > future and fast is not None and fast > 0
-        return _finish(state, day, _single(METAL) if triggered else None,
-                       {'trigger': triggered, 'commodity_parent': winner}, parent=parent)
+        target, facts, _, _, _ = metal_equity_decision(state, day)
+        return target, facts
     return _run(values, policy, role=role, policy_config_sha256=policy_config_sha256,
                 source_gate_sha256=source_gate_sha256)
 

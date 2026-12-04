@@ -32,6 +32,7 @@ def execution_sources(spec, conditions, workspace):
     from quant_research_signal_runtime import trend_growth_sources, trend_mature_sources
     from quant_research_signals.trend_mature_industries import MATURE_RULES
     from quant_research_signals.trend_listed_industries import LISTED_RULES
+    from quant_research_signals.trend_drawdown import DRAWDOWN_RULES
     from quant_research_signals.trend_growth import GROWTH_RULES
     from quant_research_signals.trend_macro_offense import MACRO_RULES
     growth_refs = trend_growth_sources.source_refs(runtime, definition)
@@ -70,7 +71,7 @@ def execution_sources(spec, conditions, workspace):
     if sector_references:
         extended_functions += MATURE_RULES
         if definition.get('suite_pool') == trend_mature_sources.LISTED_POOL:
-            extended_functions += LISTED_RULES
+            extended_functions += (*LISTED_RULES, *DRAWDOWN_RULES)
         references = {**references, **sector_references}
     if references:
         common.update(references)

@@ -47,6 +47,10 @@ from quant_research_backtest_service.trend_opening_policy import POLICY
 from quant_research_backtest_service.trend_round import (COHORTS, COMMON_ROLES, SCENARIOS, _identity, _prepare,
                                                           common_roles,
                                                           computation_files, matrix, suite_roles)
+try:  # Direct script invocation and package import use different module roots.
+    from .verify_trend_drawdown import check_metrics as check_drawdown_metrics, _verify_incumbent
+except ImportError:
+    from verify_trend_drawdown import check_metrics as check_drawdown_metrics, _verify_incumbent
 
 
 WORKSPACE = Path(__file__).resolve().parents[2]
@@ -1059,6 +1063,10 @@ BASE_STUDY_ROUTES = [
 ]
 HIGH_RETURN_ROUTE = {'annual_return_min': .30, 'drawdown_magnitude_max_reference': 'candidate_annual_return'}
 OFFENSIVE_ROUTE = {'continuous_annual_return_min': .30, 'session_weighted_independent_annual_return_min': .30}
+DRAWDOWN_ROUTE = {'continuous_annual_return_min': .30,
+                  'session_weighted_independent_annual_return_min': .30,
+                  'continuous_max_drawdown_improvement_to_incumbent_min': .05,
+                  'continuous_sharpe_improvement_to_incumbent_min': .10}
 
 
 def _continuous_drawdown_episode(daily):
@@ -1084,8 +1092,40 @@ def _continuous_drawdown_episode(daily):
             'gain_required_from_trough': float(peaks[trough] / nav[trough] - 1.)}
 
 
+def _second_continuous_drawdown_episode(daily):
+    """Rank separate high-water drawdown cycles, including the open final cycle."""
+    nav = np.r_[1., np.cumprod(1. + daily.to_numpy(dtype=float))]
+    episodes = []
+    peak = 0
+    trough = None
+    for index in range(1, len(nav)):
+        if nav[index] >= nav[peak]:
+            if trough is not None:
+                episodes.append((1. - nav[trough] / nav[peak], peak, trough, index))
+                trough = None
+            peak = index
+        elif trough is None or nav[index] < nav[trough]:
+            trough = index
+    if trough is not None:
+        episodes.append((1. - nav[trough] / nav[peak], peak, trough, None))
+    if len(episodes) < 2:
+        return {'status': 'unavailable', 'reason': 'fewer_than_two_distinct_drawdown_episodes'}
+    depth, peak, trough, recovery = sorted(episodes, key=lambda row: (-row[0], row[2]))[1]
+    return {'status': 'recovered' if recovery is not None else 'underwater_at_cutoff',
+            'max_drawdown_magnitude': float(depth),
+            'peak_close': str(daily.index[peak - 1].date()) if peak else None,
+            'peak_at_initial_funding': peak == 0,
+            'trough_close': str(daily.index[trough - 1].date()),
+            'recovery_close': str(daily.index[recovery - 1].date()) if recovery else None}
+
+
 def _study_routes(criteria, main, parent, live, *, annual=None):
     declared = criteria['routes']
+    if criteria['scope'] == 'continuous_and_independent_annual_normal' and declared == [DRAWDOWN_ROUTE]:
+        require(criteria['annualization_sessions'] == 252 and annual is not None,
+                'trend_review_unrecognized_frozen_study_routes')
+        checked = check_drawdown_metrics(main, {cohort: row['candidate'] for cohort, row in annual.items()})
+        return {'drawdown_four_thresholds': checked}
     if criteria['scope'] == 'continuous_and_independent_annual_normal':
         require(criteria['annualization_sessions'] == 252 and declared == [OFFENSIVE_ROUTE],
                 'trend_review_unrecognized_frozen_study_routes')
@@ -1152,6 +1192,11 @@ def review_numeric(rows, mandate, workspace, transport, approved_plans, *, crite
         candidates, controls = item_map, item_controls
         reports[cohort], returns[cohort], audits[cohort], books[cohort] = (
             report, daily, cohort_audits, normal_books)
+    drawdown_study = criteria['routes'] == [DRAWDOWN_ROUTE]
+    if drawdown_study:
+        require(all('incumbent' in peers for peers in controls.values()),
+                'trend_review_incumbent_direct_control_missing')
+        _verify_incumbent({'cohorts': reports})
     base_role = mandate['target']
     require(base_role in mandate['benchmarks'], 'trend_review_frozen_base_missing')
     results, pvalues = {}, {}
@@ -1200,7 +1245,9 @@ def review_numeric(rows, mandate, workspace, transport, approved_plans, *, crite
             audits_by_cohort=qualification_audits, initial_cash=100000)
         annual = {cohort: {'candidate': reports[cohort]['roles'][f'{role}/normal']['metrics_252'],
                            'trend58': reports[cohort]['roles']['trend58/normal']['metrics_252'],
-                           't43': reports[cohort]['roles']['t43/normal']['metrics_252']}
+                           't43': reports[cohort]['roles']['t43/normal']['metrics_252'],
+                           **({'incumbent': reports[cohort]['roles']['incumbent/normal']['metrics_252']}
+                              if drawdown_study else {})}
                   for cohort in COHORT_ORDER if cohort != 'continuous'}
         routes = _study_routes(criteria, main, parent, live, annual=annual)
         worst_return = min(annual, key=lambda name: annual[name]['candidate']['annual_return'])
@@ -1219,18 +1266,22 @@ def review_numeric(rows, mandate, workspace, transport, approved_plans, *, crite
                                            'controls': [f'control:{peer}' for peer in role_controls],
                                            'status': 'conditional_diagnostic_not_preregistered_ordinary_trial'},
             'stop_routes': routes, 'stop_goal_met': any(value['passed'] for value in routes.values()),
-            'continuous_normal': {'candidate': main, 'trend58': parent, 't43': live},
+            'continuous_normal': {'candidate': main, 'trend58': parent, 't43': live,
+                                  **({'incumbent': reports['continuous']['roles']['incumbent/normal']['metrics_252']}
+                                     if drawdown_study else {})},
             'independent_annual': annual,
             'worst_annual_return_cohort': worst_return,
             'deepest_annual_drawdown_cohort': worst_drawdown,
             'original_evaluator_continuous_diagnostic': trial,
             'original_qualification_annual_diagnostic': annual_qualification,
             'exploratory_block_vs_frozen_base': inference}
-        if HIGH_RETURN_ROUTE in criteria['routes'] or OFFENSIVE_ROUTE in criteria['routes']:
+        if HIGH_RETURN_ROUTE in criteria['routes'] or OFFENSIVE_ROUTE in criteria['routes'] or drawdown_study:
             episode = _continuous_drawdown_episode(candidate)
             require(episode['max_drawdown_magnitude'] == abs(main['max_drawdown']),
                     'trend_review_continuous_drawdown_episode_differs')
             results[item]['continuous_drawdown_episode'] = episode
+        if drawdown_study:
+            results[item]['continuous_second_drawdown_episode'] = _second_continuous_drawdown_episode(candidate)
     if set(pvalues) == set(candidates):
         corrected = holm([pvalues[item] for item in sorted(candidates)])
         for item, adjusted in zip(sorted(candidates), corrected):
