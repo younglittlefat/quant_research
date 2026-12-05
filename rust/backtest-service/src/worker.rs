@@ -240,10 +240,20 @@ mod tests {
         store.initialize().unwrap();
         let request = |id: &str| json!({"trial_id":id,"definition_sha256":"a".repeat(64),"idempotency_key":id});
         let plan = json!({"disclosure":"owner"});
-        store.submit("research",&request("first"),&plan).unwrap();
+        let first = request("first");
+        let submissions = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..4).map(|_| scope.spawn(|| store.submit("research",&first,&plan).unwrap())).collect();
+            handles.into_iter().map(|handle|handle.join().unwrap()).collect::<Vec<_>>()
+        });
+        assert_eq!(submissions.iter().filter(|(_,created)| *created).count(),1);
+        assert!(submissions.iter().all(|(job,_)| job == &submissions[0].0));
+        let mut conflict = first.clone();
+        conflict["trial_id"] = json!("different");
+        assert_eq!(store.submit("research",&conflict,&plan).unwrap_err().code, "idempotency_conflict");
         store.submit("research",&request("second"),&plan).unwrap();
         {
             let mut queue = store.worker().unwrap().unwrap();
+            assert!(store.worker().unwrap().is_none());
             let job = queue.next_new().unwrap().unwrap();
             let failure = claim_prepared(&mut queue,&job,&"b".repeat(64),Err(Error::bad("aer_source_missing")),Instant::now()).unwrap();
             let Some(Claimed::Failed(failed)) = failure else { panic!("invalid new job must fail"); };
@@ -256,6 +266,22 @@ mod tests {
                 Err(Error::new("aer_source_unavailable",503)),Instant::now()).err().unwrap();
             assert_eq!(unavailable.code,"aer_source_unavailable");
             assert_eq!(queue.next_new().unwrap().unwrap(),next);
+            let claimed = queue.claim_new(&"b".repeat(64), &next).unwrap().unwrap();
+            let verifying = queue.transition(&claimed,"verifying",None,None).unwrap();
+            let stale = queue.transition(&claimed,"replay_failed",Some("late_failure"),None).unwrap_err();
+            assert_eq!(stale.code,"job_state_changed");
+            let failed = queue.transition(&verifying,"verification_failed",Some("audit_differs"),Some(1.)).unwrap();
+            assert!(failed["attestation"].is_null() && failed["exposed_at"].is_null());
+            assert_eq!(failed["sequence"].as_u64(),Some(3));
+            assert!(store.result(wire::text(&failed,"run_id"),"research").is_err());
+            let (third,_) = store.submit("research",&request("third"),&plan).unwrap();
+            let claimed = queue.claim_new(&"b".repeat(64),&third).unwrap().unwrap();
+            let verifying = queue.transition(&claimed,"verifying",None,None).unwrap();
+            let sealing = queue.transition(&verifying,"sealing",None,None).unwrap();
+            let failed = queue.transition(&sealing,"seal_failed",Some("archive_readback_failed"),None).unwrap();
+            assert!(failed["attestation"].is_null() && failed["exposed_at"].is_null());
+            assert!(store.result(wire::text(&failed,"run_id"),"research").is_err());
+            assert!(queue.next_new().unwrap().is_none());
         }
         // These exact names were created by this test's random namespace.
         let mut conn = store.connection().unwrap();

@@ -56,6 +56,10 @@ $env:PYTHONPATH = (Resolve-Path src).Path
 & D:/miniconda3/envs/backtesting/python.exe -s -B -m ops.backtest_service.review_order_cashflows $release $runId $trialId $definitionSha
 ```
 
+四条线后续工程回测应使用 `cargo build --release --locked` 生成的 `target/release/qr-backtest.exe`。从仓库根设置 `$env:PYTHONPATH = "$(Resolve-Path src);$(Resolve-Path .)"`。隔离工程安装 `rust-complete-research-88f2c2f8cd8a` 提供公共订单输入复用，每次独立审核重新打开冻结输入。研究端按前文设置 `QR_BACKTEST_RELEASE_NAME` 和提交构建摘要。部署新的独立工程安装时同步安装本仓库的提交客户端，连续户的提交准入允许等待 600 秒。
+
+四线验收脚本可在相同条件下重跑已冻结的工程样本。参数 `case` 取 `trend`、`fire`、`aer` 或 `dividend`。传 `--run RUN` 可只读已签结果。传 `--fresh-output 新目录` 时，先为目标安装启动正常服务及单个 worker，脚本用操作员入口冻结，普通客户端排队，验签后对照原签完整账户矩阵。测试 AER 前设置 `PYTHONHASHSEED=20261020`、趋势设置为 `0`，数值线程沿用冻结配置。工程目录和工程前缀以安装登记为准。[可执行验收](../../tests/engineering/four_lane_order_regression.py)
+
 引用结果时同时记录 `verify` 给出的 `scope`、`run_id`、`artifact.sha256` 和 `qualification`。历史结果的 `original_accounts_checked` 是已核对的不同账户数。`limitations` 中每一项给出有冻结证据的账户数和证据摘要，`unknown` 表示尚无相符的证据。早期签名缺此字段时，客户端显示 `qualification_source=absent_from_older_manifest`。本机工程结果不得登记为生产采用。
 
 新构建的 `result` 和 `verify` 默认返回签名结果中的 `stress_reference`。agent 按 `roles[角色]` 读取。用 `verified_scenarios` 查看同周期的费用、延迟等实跑对照，用 `execution_cohort` 和 `execution.samples` 查看漏买、错过调仓、剔除标的的原生重放。每个样本列出被选日期或证券、受影响意图数和收益风险变化。`concentration.years` 给出各年盈利最集中的交易标的，`sector_concentration` 在行业来源可用时给出行业组。回撤以负数表示，回撤差为正表示变浅。结果供研究解释，缺项读 `reason`。旧签名在 `verify` 中显示 `not_recorded`。[默认口径、兼容性与验收](../../docs/research-framework/backtest-stress-reference.md)

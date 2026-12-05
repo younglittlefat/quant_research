@@ -110,6 +110,13 @@ def approved_c889(request_ref, role_frame, *, workspace):
     return {**admitted, 'request_ref': request_ref}, actual.index[actual].strftime('%Y-%m-%d').tolist()
 
 
+def check_etf_targets(account, declared, *, event_days=None):
+    actual = pd.DataFrame(account['targets'], index=pd.DatetimeIndex(account['sessions']), columns=account['codes'])
+    pd.testing.assert_frame_equal(actual, declared, check_exact=True, check_names=False, check_dtype=False)
+    if event_days is not None:
+        require(account['target_event_dates'] == event_days, 'c889_order_event_clock_differs')
+
+
 def check_stock_targets(account, table, role, *, dividend):
     columns = ['formation_date', 'ts_code', 'target_weight']
     if dividend:
@@ -234,11 +241,8 @@ def external_study(source, target, digest_value, output, binary):
                 declared = pd.read_parquet(resolve(target_ref)).set_index('formation_date')
                 declared.index = pd.DatetimeIndex(declared.index).as_unit('ns')
                 declared_targets[row['role']] = declared
-            actual = pd.DataFrame(account['targets'], index=pd.DatetimeIndex(account['sessions']), columns=account['codes'])
-            pd.testing.assert_frame_equal(actual, declared_targets[row['role']], check_exact=True, check_names=False,
-                                         check_dtype=False)
-            if c889 and row['role'] == 'deployed':
-                require(account['target_event_dates'] == event_days, 'c889_order_event_clock_differs')
+            check_etf_targets(account, declared_targets[row['role']],
+                              event_days=event_days if c889 and row['role'] == 'deployed' else None)
         rows.append({**row, 'input_file': key + '.json', 'input_sha256': key, 'orders': orders})
         bindings.append(binding)
     if formation.get('schema') == 'qr-order-stock-formation-v1':

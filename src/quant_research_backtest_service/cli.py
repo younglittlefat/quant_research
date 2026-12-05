@@ -81,7 +81,8 @@ def _client(args):
     req = Request(args.url.rstrip('/') + route, data=data,
                   headers={'Authorization': 'Bearer ' + auth, 'Content-Type': 'application/json'})
     try:
-        with build_opener(_NoRedirect()).open(req, timeout=60) as response:
+        # Submission includes server-side preflight of the full frozen account matrix.
+        with build_opener(_NoRedirect()).open(req, timeout=600 if args.action == 'submit' else 60) as response:
             return parse_json(response.read())
     except HTTPError as exc:
         try:

@@ -105,3 +105,34 @@ def test_duplicate_order_fields_are_rejected_before_upload(tmp_path, monkeypatch
     monkeypatch.setattr(module, 'build_opener', lambda *args: pytest.fail('must not upload'))
     with pytest.raises(ValueError, match='duplicate_json_field'):
         module.main()
+
+
+def test_long_admitted_preflight_uses_original_key_for_normal_and_combined_submit(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from quant_research_backtest_service import cli
+
+    calls = []
+    class SlowService:
+        def open(self, request, timeout):
+            body = json.loads(request.data)
+            calls.append((request.full_url, body))
+            # R85 continuous took 281 s to prepare and exceeded the old 60 s submission timeout.
+            if timeout < 281:
+                raise TimeoutError()
+            return BytesIO(json.dumps(dict(trial_id='trial', definition_sha256='f'*64,
+                                           run_id='a'*32)).encode())
+    url = 'http://127.0.0.1:8765'
+    monkeypatch.setenv('QR_BACKTEST_TOKEN', 'a'*32)
+    monkeypatch.setenv('QR_BACKTEST_URL', url)
+    monkeypatch.setattr(cli, 'build_opener', lambda *args: SlowService())
+    args = SimpleNamespace(url=url, action='submit', trial_id='trial', definition_sha256='f'*64, idempotency_key='same')
+    assert cli._client(args)['run_id'] == 'a'*32
+    module = client()
+    spec = tmp_path/'admitted.json'
+    spec.write_text(json.dumps(dict(trial_id='trial', task_id='task', lane='trend_following',
+        admission_sha256='e'*64, use_admitted_inputs=True, accounts=[dict(role='candidate',
+        cohort='continuous', scenario='normal', input_sha256='b'*64, input_file='unused', orders=[])])))
+    monkeypatch.setattr(module, 'build_opener', lambda *args: SlowService())
+    monkeypatch.setattr(sys, 'argv', ['submit_orders', '--spec', str(spec), '--idempotency-key', 'same'])
+    module.main()
+    assert calls[0] == calls[-1] and calls[1][0].endswith('/order-plans')

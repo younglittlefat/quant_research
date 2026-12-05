@@ -122,6 +122,50 @@ pub(crate) fn signed_ready_dates(raw:&[u8])->Result<BTreeSet<String>> {
 
 /// Reproduce the standard paired evaluation and persisted-ledger stress facts.
 /// Original account comparison and signing are separate operations.
+#[cfg(test)]
+mod formation_clock_tests {
+    use super::signed_ready_dates;
+    use parquet::data_type::{BoolType, Int32Type, Int64Type};
+    use parquet::file::writer::SerializedFileWriter;
+    use parquet::schema::parser::parse_message_type;
+    use std::sync::Arc;
+
+    fn receipt(physical: &str, dates: &[i64]) -> Vec<u8> {
+        let schema = format!("message receipt {{ REQUIRED {physical}; REQUIRED BOOLEAN risk_ready; }}");
+        let mut writer = SerializedFileWriter::new(Vec::new(), Arc::new(parse_message_type(&schema).unwrap()),
+            Default::default()).unwrap();
+        let mut group = writer.next_row_group().unwrap();
+        let mut column = group.next_column().unwrap().unwrap();
+        if physical.starts_with("INT32") {
+            let days: Vec<i32> = dates.iter().map(|&d| i32::try_from(d).unwrap()).collect();
+            column.typed::<Int32Type>().write_batch(&days,None,None).unwrap();
+        } else {
+            column.typed::<Int64Type>().write_batch(dates,None,None).unwrap();
+        }
+        column.close().unwrap();
+        let mut flag = group.next_column().unwrap().unwrap();
+        let ready: Vec<_> = (0..dates.len()).map(|i| i==0).collect();
+        flag.typed::<BoolType>().write_batch(&ready,None,None).unwrap();
+        flag.close().unwrap();
+        group.close().unwrap();
+        writer.into_inner().unwrap()
+    }
+
+    #[test]
+    fn signed_parquet_ready_clock_preserves_days_and_rejects_out_of_order_or_intraday_rows() {
+        for (physical, day) in [("INT32 formation_date (DATE)",1i64),
+            ("INT64 formation_date (TIMESTAMP_MILLIS)",86_400_000),
+            ("INT64 formation_date (TIMESTAMP_MICROS)",86_400_000_000),
+            ("INT64 formation_date (TIMESTAMP(NANOS,false))",86_400_000_000_000)] {
+            let expected = ["1970-01-02".to_string()].into_iter().collect();
+            assert_eq!(signed_ready_dates(&receipt(physical,&[day,2*day])).unwrap(),expected);
+            assert!(signed_ready_dates(&receipt(physical,&[day,day])).is_err());
+            assert!(signed_ready_dates(&receipt(physical,&[2*day,day])).is_err());
+            if day>1 { assert!(signed_ready_dates(&receipt(physical,&[day+1])).is_err()); }
+        }
+    }
+}
+
 pub fn evaluate(plan:&Value,formation:&Formation,output:&Path,receipt:&Value,audited:&Value)->Result<Value> {
     if audited["status"]!="passed" || receipt["plan_sha256"]!=audited["plan_sha256"]
         || receipt["plan_sha256"]!=wire::hash(plan).map_err(|_|"aer_evaluation_scope")? {return Err("aer_evaluation_scope");}

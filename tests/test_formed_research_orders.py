@@ -1,9 +1,31 @@
 import pandas as pd
 import pytest
+import json
 
-from ops.backtest_service.formed_research_orders import check_stock_targets, study_matrix
+from ops.backtest_service.admit_research_orders import reference, trend_sources
+from ops.backtest_service.formed_research_orders import check_etf_targets, check_stock_targets, study_matrix
 from quant_research.core.fire_evaluation import VARIANTS
 from quant_research_backtest_service.protocol import ServiceError
+
+
+def test_trend_operator_resolves_labels_nested_in_the_frozen_registry_before_formation(tmp_path):
+    labels = tmp_path/'labels'
+    labels.write_bytes(b'frozen episode labels')
+    registry = tmp_path/'registry'
+    registry.write_text(json.dumps({'labels_ref': reference(labels)}))
+    paths = {reference(p)['sha256']: p for p in (labels, registry)}
+
+    class Archive:
+        def resolve_many(self, digests, *, expected_sizes):
+            result = {k: paths[k] for k in digests}
+            assert all(p.stat().st_size == expected_sizes[k] for k,p in result.items())
+            return result
+
+    runtime = {'trend_attribution': {'registry_ref': reference(registry)}}
+    assert trend_sources(Archive(), runtime) == paths
+    del paths[reference(labels)['sha256']]
+    with pytest.raises(KeyError):
+        trend_sources(Archive(), runtime)
 
 
 def test_formed_etf_plan_requires_the_prefrozen_comparator_in_every_scenario():
@@ -16,6 +38,17 @@ def test_formed_etf_plan_requires_the_prefrozen_comparator_in_every_scenario():
         study_matrix({**study, 'accounts':matrix[:-1]}, matrix)
     with pytest.raises(ServiceError, match='formed_study_scenarios_incomplete'):
         study_matrix({**study, 'accounts':matrix[:-1]}, matrix[:-1])
+
+
+def test_c889_preserves_the_instruction_clock_even_when_weights_are_unchanged():
+    dates = ['2020-01-02','2020-01-03','2020-01-06']
+    targets = pd.DataFrame({'510300.SH':[0., .5, .5]}, index=pd.DatetimeIndex(dates))
+    account = dict(targets=targets.values.tolist(), codes=list(targets), sessions=dates, target_event_dates=dates[1:2])
+    check_etf_targets(account, targets, event_days=dates[1:2])
+    with pytest.raises(ServiceError, match='c889_order_event_clock_differs'):
+        check_etf_targets({**account, 'target_event_dates':dates}, targets, event_days=dates[1:2])
+    with pytest.raises(AssertionError):
+        check_etf_targets(account, targets * 0, event_days=dates[1:2])
 
 
 def test_fire_study_requires_withdrawal_accounts_and_the_normal_reverse_control():
@@ -56,3 +89,17 @@ def test_stock_formation_preserves_prefix_and_rejects_a_late_publication_or_chan
         check_stock_targets(account, known.assign(available_at=pd.NaT), 'candidate', dividend=False)
     with pytest.raises(AssertionError):
         check_stock_targets(account, known.assign(target_weight=0.1), 'candidate', dividend=False)
+
+
+def test_dividend_selection_uses_its_own_announced_weights_and_same_day_cash_priority():
+    order = dict(formation_date='2020-03-31', ts_code='600000.SH', target_weight=.4, priority=1)
+    account = dict(sessions=['2020-03-31'], targets=[order])
+    source = pd.DataFrame([{**order, 'role':'alpha', 'available_at':'2020-03-30'},
+                           {**order, 'role':'control_alpha', 'target_weight':.8, 'available_at':'2020-03-27'}])
+    check_stock_targets(account, source, 'alpha', dividend=True)
+    with pytest.raises(AssertionError):
+        check_stock_targets(account, source, 'control_alpha', dividend=True)
+    with pytest.raises(AssertionError):
+        check_stock_targets(account, source.assign(priority=0), 'alpha', dividend=True)
+    with pytest.raises(ServiceError, match='stock_signal_published_after_formation'):
+        check_stock_targets(account, source.assign(available_at='2020-04-01'), 'alpha', dividend=True)

@@ -114,7 +114,7 @@ def main():
         return
     default_key = 'orders-' + sha256(canonical_bytes([plan['trial_id'], plan['definition_sha256'], spec['task_id']])).hexdigest()
     result = post('/runs', {'trial_id': plan['trial_id'], 'definition_sha256': plan['definition_sha256'],
-                            'idempotency_key': args.idempotency_key or default_key})
+                            'idempotency_key': args.idempotency_key or default_key}, timeout=600 if admission else 90)
     print(json.dumps({**result, 'trial_id': plan['trial_id'], 'definition_sha256': plan['definition_sha256']}, ensure_ascii=False))
 
 

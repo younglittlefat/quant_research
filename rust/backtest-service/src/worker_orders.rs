@@ -165,13 +165,45 @@ fn read_object(root: &Path, reference: &Value) -> Result<Vec<u8>> {
 
 struct Account {
     row: Value,
-    input: OrderInput,
+    input: Arc<OrderInput>,
     orders: Arc<Vec<StrategyOrder>>,
-    input_raw: Vec<u8>,
+    input_raw: Arc<Vec<u8>>,
     orders_raw: Arc<Vec<u8>>,
     legacy: Option<(Arc<Vec<u8>>,Arc<FormationOrderRules>)>,
     formation: Option<Value>,
     id: String,
+}
+
+// Share immutable market inputs within one preflight, replay or independent audit.
+// Every account still validates its own orders, decision trace and funding contract.
+#[derive(Default)]
+struct AccountInputs {
+    entries: BTreeMap<(String, bool), (Arc<Vec<u8>>, Arc<OrderInput>)>,
+    retained_bytes: usize,
+}
+
+impl AccountInputs {
+    fn load(&mut self, root: &Path, reference: &Value, formed_stock: bool, shared: bool)
+        -> Result<(Arc<Vec<u8>>, Arc<OrderInput>)> {
+        let meta: SourceRef = serde_json::from_value(reference.clone()).map_err(|_| invalid())?;
+        let key = (meta.sha256, formed_stock);
+        if let Some((raw, input)) = self.entries.get(&key) {
+            if raw.len() != meta.bytes { return Err(Error::bad("cash_orders_source_differs")); }
+            return Ok((raw.clone(), input.clone()));
+        }
+        let raw = Arc::new(read_object(root, reference)?);
+        let input = Arc::new(if formed_stock {
+            decode_formed_stock(&raw)?
+        } else {
+            decode_input(&wire::parse(&raw)?)?
+        });
+        const MAX_RAW_BYTES: usize = 32 * 1024 * 1024;
+        if shared && self.entries.len() < 32 && raw.len() <= MAX_RAW_BYTES - self.retained_bytes {
+            self.retained_bytes += raw.len();
+            self.entries.insert(key, (raw.clone(), input.clone()));
+        }
+        Ok((raw, input))
+    }
 }
 
 struct Prepared {
@@ -361,6 +393,10 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
     let bindings = plan["execution"]["accounts"].as_array().filter(|a|a.len()==declared.len()).ok_or_else(invalid)?;
     let mut seen = BTreeSet::new();
     let mut orders = BTreeMap::<String,(Arc<Vec<u8>>,Arc<Vec<StrategyOrder>>)>::new();
+    let mut input_refs = BTreeSet::new();
+    let repeated_inputs: BTreeSet<_> = bindings.iter().map(|row| wire::text(&row["input_ref"], "sha256"))
+        .filter(|digest| !input_refs.insert(*digest)).collect();
+    let mut inputs = AccountInputs::default();
     let mut legacy = BTreeMap::<String,(Arc<Vec<u8>>,Arc<FormationOrderRules>)>::new();
     for binding in bindings {
         if !valid_binding(binding) { return Err(invalid()); }
@@ -373,12 +409,8 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
         let order_ref = &binding["orders_ref"];
         let order_meta: SourceRef = serde_json::from_value(order_ref.clone()).map_err(|_| invalid())?;
         let order_hash = order_meta.sha256;
-        let input_raw = read_object(&self.root,input_ref)?;
-        let input = if binding["account_rule"] == FORMED_STOCK_RULE {
-            decode_formed_stock(&input_raw)?
-        } else {
-            decode_input(&wire::parse(&input_raw)?)?
-        };
+        let (input_raw, input) = inputs.load(&self.root, input_ref, binding["account_rule"] == FORMED_STOCK_RULE,
+            repeated_inputs.contains(wire::text(input_ref, "sha256")))?;
         if !orders.contains_key(&order_hash) {
             let raw = read_object(&self.root,order_ref)?;
             let list = serde_json::from_value::<Vec<StrategyOrder>>(wire::parse(&raw)?).map_err(|_| invalid())?;
@@ -391,7 +423,7 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
             orders_admission::check_end(admission, input.last_session()?)?;
         }
         if binding.get("account_rule").and_then(Value::as_str) != input.rule() { return Err(invalid()); }
-        if let OrderInput::ObservedTrend(input) = &input {
+        if let OrderInput::ObservedTrend(input) = input.as_ref() {
             if tuple[2] != input.scenario() {
                 return Err(Error::bad("trend_order_contract_scenario_differs"));
             }
@@ -407,7 +439,7 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
                 }
             }
         }
-        if let OrderInput::Etf(input, true) = &input {
+        if let OrderInput::Etf(input, true) = input.as_ref() {
             let scenario = match (input.cost_bps, input.execution_lag) {
                 (5, 1) => "normal", (20, 1) => "cost", (5, 2) => "delay", _ => return Err(invalid()),
             };
@@ -416,7 +448,7 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
                 return Err(Error::bad("etf_order_contract_scenario_differs"));
             }
         }
-        if let OrderInput::FormedStock(input) = &input {
+        if let OrderInput::FormedStock(input) = input.as_ref() {
             let scenario = match (plan["lane"].as_str(), input.initial_cash, input.cost_multiple, input.delay, input.withdrawal) {
                 (Some("a_share_dividend_income"), 1_000_000.0, 1.0, 1, false) => "normal",
                 (Some("a_share_dividend_income"), 1_000_000.0, 2.0, 1, false) => "high_cost",
@@ -448,7 +480,7 @@ fn for_each_account(&self, plan: &Value, mut visit: impl FnMut(Account, &Value) 
         };
         input.validate(&orders,formation.as_ref().map(|(_,rules)| rules.as_ref()))?;
         let row = json!({"role":tuple[0],"cohort":tuple[1],"scenario":tuple[2]});
-        let trace = match &input {
+        let trace = match input.as_ref() {
             OrderInput::ObservedTrend(input) if admission.is_some() => {
                 let key = tuple.join("/");
                 let trace = traces.and_then(|rows| rows.get(&key)).ok_or_else(invalid)?;
@@ -503,7 +535,7 @@ pub(crate) fn replay(plan: &Value, release: &Path, origin: &Value, output: &Path
     prepared.for_each_account(plan, |account, _| {
         let folder = output.join(&account.id);
         fs::create_dir(&folder).map_err(|_| invalid())?;
-        let files = match &account.input {
+        let files = match account.input.as_ref() {
             OrderInput::Stock(input) => {
                 let book = match &account.legacy {
                     Some((_,rules)) => stock_cash_account::replay_orders_with_formation(input,&account.orders,rules),
@@ -604,7 +636,7 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
             if packet["replay_files"][relative.as_str()] != *reference { return Err(invalid()); }
             tables.insert(name.clone(),serde_json::from_value::<TableRef>(reference.clone()).map_err(|_| invalid())?);
         }
-        let audit = match &account.input {
+        let audit = match account.input.as_ref() {
             OrderInput::Stock(input) => {
                 let result = match &account.legacy {
                     Some((_,rules)) => stock_cash_ledger_audit::audit_orders_with_formation(input,&account.orders,rules,&source.join(&account.id),&tables),
@@ -982,6 +1014,18 @@ mod tests {
             "targets":[],"policy":"formation","start":"2024-01-02","end":"2024-01-04",
             "execution_units":"a_share_board_v1","initial_cash":10000.0,"cost_multiple":1.0,
             "delay":0,"dividend_income":false,"withdrawal":false,"slippage_bps":0.0}));
+        let mut immutable_inputs = AccountInputs::default();
+        let first = immutable_inputs.load(&archive, &input, false, true).unwrap();
+        let second = immutable_inputs.load(&archive, &input, false, true).unwrap();
+        assert!(Arc::ptr_eq(&first.0,&second.0) && Arc::ptr_eq(&first.1,&second.1));
+        assert_eq!(immutable_inputs.retained_bytes, first.0.len());
+        let mut wrong_length = input.clone();
+        wrong_length["bytes"] = json!(first.0.len() + 1);
+        assert!(immutable_inputs.load(&archive, &wrong_length, false, true).is_err());
+        assert!(immutable_inputs.load(&archive, &input, true, true).is_err());
+        let mut fresh_stage = AccountInputs::default();
+        let uncached = fresh_stage.load(&archive, &input, false, false).unwrap();
+        assert!(fresh_stage.entries.is_empty() && !Arc::ptr_eq(&uncached.1, &first.1));
         let candidate = put(json!([
             {"trade_date":"2024-01-02","ts_code":"600000.SH","side":"buy","quantity":100,"price":{"rule":"market_open"}},
             {"trade_date":"2024-01-03","ts_code":"600000.SH","side":"sell","quantity":100,"price":{"rule":"open_limit","limit_price":9.9}}
@@ -1041,7 +1085,38 @@ mod tests {
         };
         plan["execution"]["admission_ref"] = install(&admission);
         let origin = preflight(&plan,&release).unwrap();
+        let mut observed_inputs = Vec::new();
+        prepare(&plan,&release).unwrap().for_each_account(&plan,|account,_| {
+            observed_inputs.push(account.input);
+            Ok(())
+        }).unwrap();
+        assert!(Arc::ptr_eq(&observed_inputs[0], &observed_inputs[1]));
+        assert!(!Arc::ptr_eq(&observed_inputs[0], &observed_inputs[2]));
         let receipt = replay(&plan,&release,&origin,&source).unwrap();
+        // Reverse the bound roles and repeat real funded execution. Compare the
+        // native table hashes by role (the new plan necessarily has new IDs).
+        let reversed_dir = root.join("reversed");
+        fs::create_dir(&reversed_dir).unwrap();
+        let mut reordered = plan.clone();
+        reordered["accounts"].as_array_mut().unwrap().reverse();
+        reordered["execution"]["accounts"].as_array_mut().unwrap().reverse();
+        let mut reordered_admission = admission.clone();
+        reordered_admission["accounts"] = reordered["execution"]["accounts"].clone();
+        reordered["execution"]["admission_ref"] = install(&reordered_admission);
+        let reordered_origin = preflight(&reordered,&release).unwrap();
+        let reordered_receipt = replay(&reordered,&release,&reordered_origin,&reversed_dir).unwrap();
+        let accounts = receipt["accounts"].as_array().unwrap();
+        assert_ne!(accounts[0]["tables"], accounts[1]["tables"]);
+        for (before, after) in accounts.iter().zip(reordered_receipt["accounts"].as_array().unwrap().iter().rev()) {
+            assert_eq!(before["account"], after["account"]);
+            assert_eq!(before["tables"], after["tables"]);
+        }
+        // The byte budget is a retention limit. A full cache still returns the
+        // correct independently decoded input for a new key without retaining it.
+        let mut full_cache = AccountInputs { retained_bytes: 32 * 1024 * 1024, ..Default::default() };
+        let one = full_cache.load(&archive, &input, false, true).unwrap();
+        let two = full_cache.load(&archive, &input, false, true).unwrap();
+        assert!(!Arc::ptr_eq(&one.1, &two.1) && one.0 == two.0 && full_cache.entries.is_empty());
         let packet = json!({"plan":plan,"origin":origin,"replay_receipt":receipt,"replay_files":worker::evidence_files(&source).unwrap()});
         let (report,files) = audit(&packet,&release,&source,&destination).unwrap();
         assert_eq!(report["accounts"].as_array().unwrap().len(),4);
