@@ -1,7 +1,7 @@
 """Verify signed four-lane research fixtures or rerun one on an isolated Rust service."""
 import argparse
 import json
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import math
 import os
 from pathlib import Path
@@ -213,10 +213,13 @@ def main():
     group.add_argument('--fresh-output', type=Path, help='New directory for an operator formation; requires a running service and worker')
     parser.add_argument('--order-trial', help='Distinct trial for a fresh timing sample')
     parser.add_argument('--max-wall-seconds', type=float, help='Budget from operator formation through signed readback')
+    parser.add_argument('--profile-output', type=Path, help='New Windows engineering directory for client RSS and host CPU/SMB samples')
     args = parser.parse_args()
     if args.max_wall_seconds is not None and not (args.fresh_output and args.order_trial
             and math.isfinite(args.max_wall_seconds) and args.max_wall_seconds > 0):
         parser.error('A positive wall-clock budget requires --fresh-output and a unique --order-trial')
+    if args.profile_output and (os.name != 'nt' or not args.fresh_output or not args.order_trial):
+        parser.error('Profiling requires Windows, --fresh-output and a unique --order-trial')
     release = args.release.resolve(strict=True)
     config = json.loads((release/'installation.json').read_bytes())
     assert config['environment'] == 'engineering'
@@ -229,13 +232,24 @@ def main():
         def client(*arguments):
             command = [shutil.which('pwsh') or 'powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(script), *arguments]
             return json.loads(subprocess.check_output(command, env=env))
-        clock = RunClock()
-        try:
-            run, reused = fresh(args.case, release, release.parent/source, digest, args.fresh_output, client,
-                        args.order_trial or 'four-lane-regression-' + args.case, args.max_wall_seconds is not None, clock)
-        finally:
-            timing = clock.report()
-            print(json.dumps(timing), flush=True)
+        with ExitStack() as observations:
+            if args.profile_output:
+                if __package__:
+                    from .service_performance import _observe
+                else:
+                    from service_performance import _observe
+                from quant_research_signal_runtime.observation import observe_process
+                args.profile_output.mkdir(parents=True, exist_ok=False)
+                observations.enter_context(_observe(args.profile_output, Path(config['archive_root']).anchor, 0))
+                observations.enter_context(observe_process(output=args.profile_output/'client-tree.json'))
+            clock = RunClock()
+            try:
+                run, reused = fresh(args.case, release, release.parent/source, digest, args.fresh_output, client,
+                                    args.order_trial or 'four-lane-regression-' + args.case,
+                                    args.max_wall_seconds is not None or bool(args.profile_output), clock)
+            finally:
+                timing = clock.report()
+                print(json.dumps(timing), flush=True)
         elapsed = None if reused else timing['wall_seconds']
     else:
         run, elapsed = args.run, None

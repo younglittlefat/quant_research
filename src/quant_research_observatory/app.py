@@ -68,7 +68,7 @@ class DashboardService:
         self._scope_views = {}
         self._live = {'status': 'loading', 'label': '实盘证据读取中', 'strategies': []}
         self._error = None
-        self._last_refresh = 0.
+        self._last_refresh = None
         self._index_token = None
         self._full_index_at = 0.
         self._instance = uuid.uuid4().hex
@@ -91,11 +91,16 @@ class DashboardService:
 
     def refresh(self):
         with self._lock:
-            if 'refresh' in self._pending or time.monotonic() - self._last_refresh < 15:
+            now = time.monotonic()
+            if 'refresh' in self._pending or (self._last_refresh is not None and now - self._last_refresh < 15):
                 return False
             self._pending.add('refresh')
-            self._last_refresh = time.monotonic()
-        self._worker.submit(self._refresh)
+            try:
+                self._worker.submit(self._refresh)
+            except RuntimeError:
+                self._pending.discard('refresh')
+                raise
+            self._last_refresh = now
         return True
 
     def _refresh(self):

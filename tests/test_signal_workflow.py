@@ -70,14 +70,26 @@ def test_representative_rejects_a_different_reference_before_preparation(tmp_pat
 
 @pytest.mark.parametrize('changed', [None, 'formula', 'source', 'code'])
 def test_batch_completed_selection_checks_requested_identity(tmp_path, monkeypatch, changed):
-    body = {'run_id': 'finished', 'status': 'completed', 'period_plan_ref': {'sha256': 'period'},
+    check_selection_identity(tmp_path, monkeypatch, pending=False, changed=changed)
+
+
+@pytest.mark.parametrize('changed', ['formula', 'source', 'code'])
+def test_pending_batch_checks_registered_identity_before_dispatch(tmp_path, monkeypatch, changed):
+    check_selection_identity(tmp_path, monkeypatch, pending=True, changed=changed)
+
+
+def check_selection_identity(tmp_path, monkeypatch, *, pending, changed):
+    from quant_research.continuity import cohort_batch
+    body = {'run_id': 'fixture', 'status': 'active' if pending else 'completed', 'period_plan_ref': {'sha256': 'period'},
             'comparisons': [{'item_id': 'one', 'comparison_id': 'original', 'window': {'start': '2020', 'end': '2021'}}]}
     windows = {'continuous': body['comparisons'][0]['window']}
     store = RunStore(tmp_path)
-    store.freeze('finished.json', {'fixture': 'already verified result'})
     body['comparisons'][0]['result_path'] = str(tmp_path/'finished.json')
-    body['deliveries'] = [{'item_id': 'original', 'status': 'completed',
-                           'result_ref': reference(tmp_path/'finished.json')}]
+    body['deliveries'] = []
+    if not pending:
+        store.freeze('finished.json', {'fixture': 'already verified result'})
+        body['deliveries'].append({'item_id': 'original', 'status': 'completed',
+                                   'result_ref': reference(tmp_path/'finished.json')})
     definition = {'item_id': 'one', 'formula': 'original'}
     packet = {'cohorts': windows, 'specifications': [{'definition': definition}]}
     store.freeze('packet.json', packet)
@@ -95,18 +107,24 @@ def test_batch_completed_selection_checks_requested_identity(tmp_path, monkeypat
     if changed == 'code':
         provider['dependencies'] = [{'sha256': 'changed'}]
     store.freeze('provider.json', provider)
-    store.freeze('batch.json', {'run_id': 'finished', 'period_plan_ref': body['period_plan_ref'],
+    store.freeze('batch.json', {'run_id': body['run_id'], 'period_plan_ref': body['period_plan_ref'],
                                'item_ids': ['one'], 'provider_ref': reference(tmp_path/'provider.json'),
                                'output_root': str(tmp_path/'output'), 'account_cache': str(tmp_path/'cache')})
     monkeypatch.setattr(workflow, 'task', lambda *args: body)
     monkeypatch.setattr(workflow, 'period_windows', lambda *args: ({}, windows))
-    monkeypatch.setattr(workflow, '_completed', lambda *args: True)
+    if not pending:
+        monkeypatch.setattr(workflow, '_completed', lambda *args: True)
+    monkeypatch.setattr(cohort_batch, 'dispatch', lambda *a, **k: pytest.fail('unexpected cohort dispatch'))
     monkeypatch.setattr(workflow, 'prepare', lambda *a, **k: pytest.fail('completed batch prepared again'))
     monkeypatch.setattr(workflow, 'run_campaign', lambda *a, **k: pytest.fail('completed batch replayed'))
     ledger = SimpleNamespace(workspace=tmp_path)
     if changed:
+        saved = deepcopy(body)
         with pytest.raises(ValueError, match='registered batch .* differs'):
             workflow.run_batch(ledger, plan_ref=reference(tmp_path/'batch.json'))
+        assert body == saved
+        assert not (tmp_path/'output').exists() and not (tmp_path/'cache').exists()
+        assert (tmp_path/'finished.json').exists() == (not pending)
         return
     result = workflow.run_batch(ledger, plan_ref=reference(tmp_path/'batch.json'))
     assert result['dispatched_cohorts'] == 0

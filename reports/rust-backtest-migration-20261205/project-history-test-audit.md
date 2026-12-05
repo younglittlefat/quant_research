@@ -15,6 +15,17 @@
 
 独立 MySQL/NAS 合成签发用例的运行 ID 为 `73a604d256444d35bee22625f9ba7bfe`，命名空间 `qr_bt_eng_rust_s_7ce693532c92_`，签名包 `ae2557d4b253d18a40889aa785cac556da8d5ee68f3e89170e7723d668f2671a`。这项测试覆盖实际事务与归档；生产计算、审核、签发的权限隔离和停写切换仍属于部署验收。[运行入口](../../tests/engineering/README.md#四条研究线的-rust-通用订单回归)
 
+### 非 Rust 路径定向补查
+
+OpenCode 另沿看板刷新、数据加载、批量派发、结案和中央查询的旧提交检查了生产函数及已有断言。
+
+| 提交与失效模式 | 对应回归 |
+| --- | --- |
+| `28fe1a5a` 看板重复生成整份快照 | 新测试用可控时钟和执行器调用真实 `DashboardService.refresh`。首次可在启动时立即提交，同时请求和未完成任务合并，15 秒边界可精确重试，读取失败后可继续刷新。还修复了刚开机时第一次刷新被限流、执行器拒绝提交后一直显示 pending 的问题。[看板刷新测试](../../tests/test_observatory_app.py) |
+| `37ba20f8` 已登记、未完成的批量任务错误派发 | 新增三个 pending 反例，分别变更公式、数据来源和 provider 代码。调用 `workflow.run_batch` 后，身份错误必须先于 worker／账户派发发生；原 comparison、delivery、结果文件、cache 和输出目录保持原状。[批量派发测试](../../tests/test_signal_workflow.py) |
+| `28fe1a5a`、`cb0c546b` 数据版本与前序查询 | 版本探测只取 head 和最新 event 指纹，清单内容变化失效，本地路径内容变化按 SHA 回读。旧无前缀会话 key 和损坏的版本摘要均有独立用例。[看板数据](../../tests/test_observatory_data.py) · [基准清单](../../tests/test_observatory_benchmarks.py) · [版本与归档](../../tests/test_round8_storage.py) |
+| `f2a96ce7` 结案中重复归档、错误扩大并发范围 | 既有测试覆盖仅对指定签名趋势模式使用 4 路 IO、串行与并行逐对象一致、临时失败和最终回读损坏、关闭账号目录与归档引用的先后关系。[结案派发](../../tests/test_research_session.py) · [存储](../../tests/test_round8_storage.py) · [信号结案](../../tests/test_signal_closeout.py) |
+
 审查日期：2026-12-06。目标是检查 D:/git/quant-research 自 Git 可达历史与现行代码中，跨 lane 的性能/修复失效机制及其测试覆盖，供 Rust 回测迁移 Root 直接安排工程回归。本文只提出可执行测试与审查结论；没有运行金融作业，也没有改动测试代码。
 
 ## 搜索范围、数量与边界

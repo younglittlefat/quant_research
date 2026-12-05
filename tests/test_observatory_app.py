@@ -21,6 +21,45 @@ def service():
                             live_loader=lambda: {'strategies': []})
 
 
+def test_refresh_coalesces_submissions_and_unlocks_after_failed_read(monkeypatch):
+    """28fe1a5a: one queued refresh, even at boot or with a slow data source."""
+    from quant_research_observatory import app
+    svc = service()
+    jobs, now = [], [0.]
+    monkeypatch.setattr(app.time, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(svc._worker, 'submit', jobs.append)
+    try:
+        assert svc.refresh() is True and jobs == [svc._refresh]
+        assert svc.refresh() is False
+        now[0] = 20.
+        assert svc.refresh() is False and len(jobs) == 1
+        jobs.pop()()  # Reader.build_snapshot raises before publication.
+        assert 'refresh' not in svc._pending and svc._error
+        assert svc.refresh() is True
+        jobs.pop()()
+        now[0] = 34.999
+        assert svc.refresh() is False and not jobs
+        now[0] = 35.
+        assert svc.refresh() is True and len(jobs) == 1
+    finally:
+        svc.close()
+
+
+def test_executor_refusal_does_not_reserve_a_refresh(monkeypatch):
+    svc = service()
+    def refused(callback):
+        raise RuntimeError('executor unavailable')
+    jobs = []
+    try:
+        monkeypatch.setattr(svc._worker, 'submit', refused)
+        with pytest.raises(RuntimeError, match='executor unavailable'):
+            svc.refresh()
+        monkeypatch.setattr(svc._worker, 'submit', jobs.append)
+        assert svc.refresh() is True and jobs == [svc._refresh]
+    finally:
+        svc.close()
+
+
 def test_initial_unknown_not_fabricated_and_read_only_routes():
     svc = service()
     with TestClient(create_app(svc, start=False)) as client:
