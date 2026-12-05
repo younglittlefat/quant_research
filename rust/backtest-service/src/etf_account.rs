@@ -21,23 +21,26 @@ fn invalid(message: impl Into<String>) -> ReplayError {
     ReplayError(message.into())
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
     pub sessions: Vec<String>,
     pub codes: Vec<String>,
     /// Target and quote cells use the declared session and symbol order.
+    #[serde(default)]
     pub targets: Vec<Vec<f64>>,
     pub quotes: Vec<Vec<Quote>>,
+    #[serde(default)]
     pub target_event_dates: Vec<String>,
     pub dividends: Vec<Dividend>,
     #[serde(default)]
     pub split_events: Vec<Split>,
     #[serde(default)]
     pub dividend_share_actions: BTreeMap<String, DividendBasis>,
-    pub cost_bps: u8,
+    pub cost_bps: u16,
     pub item_id: String,
     pub initial_cash: f64,
+    #[serde(default)]
     pub execution_lag: usize,
     #[serde(default = "enabled")]
     pub allow_decimal_share_actions: bool,
@@ -49,7 +52,7 @@ fn enabled() -> bool {
     true
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Quote {
     pub open: Option<f64>,
@@ -58,14 +61,14 @@ pub struct Quote {
     pub volume: Option<f64>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Session {
     pub clock: Clock,
     pub marks: Vec<Vec<SessionMark>>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Clock {
     FirstTradablePrint,
@@ -82,7 +85,7 @@ impl Clock {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionMark {
     pub eligible: bool,
@@ -145,7 +148,7 @@ pub enum Rounding {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ExecutionPolicy {
-    pub enabled: bool,
+    pub enabled: Option<bool>,
     pub min_notional: f64,
     pub reversal_lookback_days: i64,
     pub reversal_notional: f64,
@@ -159,7 +162,7 @@ pub struct ExecutionPolicy {
 impl Default for ExecutionPolicy {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: None,
             min_notional: 500.0,
             reversal_lookback_days: 3,
             reversal_notional: 2000.0,
@@ -191,10 +194,27 @@ pub enum Side {
     Buy,
 }
 
+/// The ETF account's view of a standard opening order. Orders on each date
+/// execute in input order. Positive quantities buy and negative quantities sell.
+#[derive(Clone, Copy)]
+pub struct OrderRequest<'a> {
+    pub trade_date: &'a str,
+    pub ts_code: &'a str,
+    pub quantity: i64,
+    pub limit_price: Option<f64>,
+}
+
+#[derive(Clone, Copy)]
+struct ScheduledOrder {
+    code: usize,
+    quantity: i64,
+    limit_price: Option<f64>,
+}
+
 #[derive(Clone, Copy, Serialize)]
 struct Identity<'a> {
     item_id: &'a str,
-    cost_bps: u8,
+    cost_bps: u16,
     window_id: &'static str,
 }
 
@@ -219,14 +239,14 @@ pub struct DailyEquity<'a> {
 #[derive(Serialize)]
 pub struct Order<'a> {
     trade_date: &'a str,
-    signal_date: &'a str,
+    signal_date: Option<&'a str>,
     #[serde(flatten)]
     identity: Identity<'a>,
     ts_code: &'a str,
     side: Side,
     requested_shares: i64,
     filled_shares: i64,
-    execution_price: f64,
+    execution_price: Option<f64>,
     reason: &'static str,
     commission_cny: f64,
     cash_after: f64,
@@ -347,13 +367,20 @@ impl Input {
         (quote, eligible)
     }
 
-    fn validate_axes(&self) -> Result<Vec<bool>> {
+    fn has_formation(&self) -> bool {
+        !self.targets.is_empty() || !self.target_event_dates.is_empty() || self.execution_lag != 0
+    }
+
+    fn validate_axes(&self, explicit: bool) -> Result<Vec<bool>> {
         let n_days = self.sessions.len();
         let n_codes = self.codes.len();
         if !positive(self.initial_cash) || self.execution_lag > 2 {
             return Err(invalid(
                 "ETF cash and execution lag must match the historical contract",
             ));
+        }
+        if explicit && self.cost_bps >= 10_000 {
+            return Err(invalid("ETF order costs require a whole basis-point rate of 0 to 9999"));
         }
         if n_days == 0
             || self.sessions.iter().any(|day| !valid_date(day))
@@ -369,14 +396,9 @@ impl Input {
                 "ETF universe must contain unique, nonempty symbols",
             ));
         }
-        if self.targets.len() != n_days
-            || self.quotes.len() != n_days
-            || self.targets.iter().any(|row| row.len() != n_codes)
-            || self.quotes.iter().any(|row| row.len() != n_codes)
+        if self.quotes.len() != n_days || self.quotes.iter().any(|row| row.len() != n_codes)
         {
-            return Err(invalid(
-                "ETF target or quote axes differ from its sessions and universe",
-            ));
+            return Err(invalid("ETF quote axes differ from its sessions and universe"));
         }
         if let Some(session) = &self.session {
             if session.marks.len() != n_days || session.marks.iter().any(|row| row.len() != n_codes)
@@ -401,6 +423,13 @@ impl Input {
                 }
             }
         }
+        let mut events = vec![false; n_days];
+        if explicit && !self.has_formation() {
+            return Ok(events);
+        }
+        if self.targets.len() != n_days || self.targets.iter().any(|row| row.len() != n_codes) {
+            return Err(invalid("ETF target axes differ from its sessions and universe"));
+        }
         if self
             .target_event_dates
             .windows(2)
@@ -408,7 +437,6 @@ impl Input {
         {
             return Err(invalid("ETF target event dates must be unique and ordered"));
         }
-        let mut events = vec![false; n_days];
         for day in &self.target_event_dates {
             let index = self
                 .sessions
@@ -443,6 +471,29 @@ impl Input {
         }
         Ok(events)
     }
+}
+
+fn index_orders(
+    input: &Input,
+    events: &[bool],
+    orders: &[OrderRequest<'_>],
+) -> Result<Vec<Vec<ScheduledOrder>>> {
+    let codes: BTreeMap<_, _> = input.codes.iter().map(String::as_str).zip(0..).collect();
+    let mut scheduled = vec![Vec::new(); input.sessions.len()];
+    for order in orders {
+        let day = input.sessions.binary_search_by(|date| date.as_str().cmp(order.trade_date))
+            .map_err(|_| invalid(format!("ETF order outside funded sessions: {}", order.trade_date)))?;
+        let code = *codes.get(order.ts_code)
+            .ok_or_else(|| invalid(format!("Unknown ETF order symbol: {}", order.ts_code)))?;
+        if matches!(order.quantity, 0 | i64::MIN)
+            || order.limit_price.is_some_and(|price| !positive(price))
+            || input.has_formation() && !day.checked_sub(input.execution_lag).is_some_and(|i| events[i])
+        {
+            return Err(invalid(format!("Invalid ETF order: {}/{}", order.trade_date, order.ts_code)));
+        }
+        scheduled[day].push(ScheduledOrder { code, quantity: order.quantity, limit_price: order.limit_price });
+    }
+    Ok(scheduled)
 }
 
 #[derive(Clone, Copy)]
@@ -696,12 +747,35 @@ impl Positions {
     }
 }
 
-fn commission(quantity: i64, price: f64, bps: u8) -> f64 {
-    if quantity == 0 {
-        return 0.0;
+#[derive(Clone, Copy)]
+struct Fees {
+    brokerage_rate: f64,
+    minimum: f64,
+    slippage_bps: f64,
+}
+
+impl Fees {
+    fn new(input: &Input, explicit: bool) -> Result<Self> {
+        let declared = input.execution_policy.as_ref().filter(|_| explicit);
+        let (brokerage_rate, minimum) = declared.map_or((0.0003, 5.0), |policy|
+            (policy.commission_rate, policy.min_fee));
+        let total_rate = f64::from(input.cost_bps) / 10_000.0;
+        if !(0.0..=total_rate).contains(&brokerage_rate) || !minimum.is_finite() || minimum < 0.0 {
+            return Err(invalid("ETF order brokerage must be nonnegative and no greater than total cost_bps, and minimum fee must be finite and nonnegative"));
+        }
+        let slippage_bps = if brokerage_rate == 0.0003 {
+            f64::from(input.cost_bps - 3)
+        } else {
+            (total_rate - brokerage_rate) * 10_000.0
+        };
+        Ok(Self { brokerage_rate, minimum, slippage_bps })
     }
-    let notional = quantity.unsigned_abs() as f64 * price;
-    (notional * 0.0003).max(5.0) + notional * f64::from(bps - 3) / 10000.0
+
+    fn commission(self, quantity: i64, price: f64) -> f64 {
+        if quantity == 0 { return 0.0; }
+        let notional = quantity.unsigned_abs() as f64 * price;
+        (notional * self.brokerage_rate).max(self.minimum) + notional * self.slippage_bps / 10_000.0
+    }
 }
 
 fn board_lot_quantity(lots: f64) -> Result<i64> {
@@ -712,9 +786,9 @@ fn board_lot_quantity(lots: f64) -> Result<i64> {
     Ok(lots as i64 * 100)
 }
 
-fn affordable_quantity(request: i64, cash: f64, price: f64, bps: u8) -> Result<i64> {
-    let mut quantity = request.min(board_lot_quantity((cash - 5.0).max(0.0) / price / 100.0)?);
-    while quantity > 0 && quantity as f64 * price + commission(quantity, price, bps) > cash + 1e-9 {
+fn affordable_quantity(request: i64, cash: f64, price: f64, fees: Fees) -> Result<i64> {
+    let mut quantity = request.min(board_lot_quantity((cash - fees.minimum).max(0.0) / price / 100.0)?);
+    while quantity > 0 && quantity as f64 * price + fees.commission(quantity, price) > cash + 1e-9 {
         quantity -= 100;
     }
     Ok(quantity)
@@ -738,15 +812,15 @@ impl ExecutionHistory {
         code: usize,
         side: Side,
         request: i64,
-        desired: i64,
+        liquidating: bool,
         price: f64,
     ) -> Option<&'static str> {
-        let reason = if side == Side::Sell && desired == 0 {
+        let reason = if liquidating {
             "target_out"
         } else {
             "rebalance"
         };
-        if !config.enabled
+        if config.enabled != Some(true)
             || (side == Side::Sell
                 && config
                     .forced_exit_reason_tokens
@@ -829,9 +903,30 @@ impl<'a> Book<'a> {
 }
 
 pub fn replay(input: &Input) -> Result<Book<'_>> {
-    let events = input.validate_axes()?;
+    replay_account(input, input.validate_axes(false)?, None)
+}
+
+pub fn validate_orders(input: &Input, orders: &[OrderRequest<'_>]) -> Result<()> {
+    let events = input.validate_axes(true)?;
+    Fees::new(input, true)?;
+    index_orders(input, &events, orders)?;
+    prepare_events(input)?;
+    Ok(())
+}
+
+pub fn replay_orders<'a>(input: &'a Input, orders: &[OrderRequest<'_>]) -> Result<Book<'a>> {
+    let events = input.validate_axes(true)?;
+    let scheduled = index_orders(input, &events, orders)?;
+    replay_account(input, events, Some(scheduled))
+}
+
+fn replay_account(
+    input: &Input,
+    events: Vec<bool>,
+    scheduled: Option<Vec<Vec<ScheduledOrder>>>,
+) -> Result<Book<'_>> {
     let (timeline, entitlements) = prepare_events(input)?;
-    let (window_id, cost_contract) = match input.cost_bps {
+    let (window_id, mut cost_contract) = match input.cost_bps {
         5 => (
             "full_cost5",
             "3bps brokerage/minimum CNY5 plus 2bps or 17bps slippage; cash interest zero",
@@ -848,18 +943,27 @@ pub fn replay(input: &Input) -> Result<Book<'_>> {
             "full_cost20",
             "3bps brokerage/minimum CNY5 plus 2bps or 17bps slippage; cash interest zero",
         ),
+        _ if scheduled.is_some() => (
+            "declared_cost",
+            "3bps brokerage/minimum CNY5 plus declared residual basis points; cash interest zero",
+        ),
         _ => {
             return Err(invalid(
                 "ETF cost must be one of the admitted 5, 8, 13 or 20 bps scenarios",
             ))
         }
     };
+    let fees = Fees::new(input, scheduled.is_some())?;
+    if scheduled.is_some() && (fees.brokerage_rate != 0.0003 || fees.minimum != 5.0) {
+        cost_contract = "declared brokerage with minimum fee, plus the residual of total cost_bps as slippage; cash interest zero";
+    }
     let identity = Identity {
         item_id: &input.item_id,
         cost_bps: input.cost_bps,
         window_id,
     };
     let mut policy = input.execution_policy.clone().unwrap_or_default();
+    policy.enabled = Some(policy.enabled.unwrap_or(scheduled.is_none()));
     if [
         policy.min_notional,
         policy.reversal_notional,
@@ -985,10 +1089,11 @@ pub fn replay(input: &Input) -> Result<Book<'_>> {
             )));
         }
         let (mut daily_fee, mut traded) = (0.0, 0.0);
-        if let Some(formation) = day_index
+        let formation = day_index
             .checked_sub(input.execution_lag)
-            .filter(|index| events[*index])
-        {
+            .filter(|index| events[*index]);
+        let mut formed = Vec::new();
+        if let (None, Some(formation)) = (&scheduled, formation) {
             let weights = &input.targets[formation];
             let mut desired = vec![0; weights.len()];
             let mut buys = Vec::new();
@@ -1015,8 +1120,6 @@ pub fn replay(input: &Input) -> Result<Book<'_>> {
                     .total_cmp(&weights[*left])
                     .then_with(|| input.codes[*left].cmp(&input.codes[*right]))
             });
-            // There is one desired state per symbol. A symbol cannot have a sale
-            // after a same-session buy. A failed or clipped order expires.
             for (side, codes) in [(Side::Sell, sells), (Side::Buy, buys)] {
                 for code in codes {
                     let gap = desired[code] - positions.get(code);
@@ -1025,71 +1128,81 @@ pub fn replay(input: &Input) -> Result<Book<'_>> {
                     } else {
                         gap.max(0)
                     };
-                    if request == 0 {
-                        continue;
+                    if request != 0 {
+                        formed.push(ScheduledOrder { code, quantity: request, limit_price: None });
                     }
-                    let (quote, eligible) = input.quote(day_index, code);
-                    let price = quote
-                        .open
-                        .ok_or_else(|| invalid("ETF order has no price mark"))?;
-                    let (quantity, reason) = if !eligible {
-                        (0, "execution_clock_block")
-                    } else if !quote.tradable(eligible) {
-                        (0, "missing_open_or_zero_volume")
-                    } else if side == Side::Sell && quote.ratio() <= 0.901 {
-                        (0, "limit_down_proxy_block")
-                    } else if side == Side::Buy && quote.ratio() >= 1.099 {
-                        (0, "limit_up_proxy_block")
-                    } else if let Some(reason) = history.deferral(
-                        &book.execution_policy,
-                        day_index,
-                        code,
-                        side,
-                        request,
-                        desired[code],
-                        price,
-                    ) {
-                        (0, reason)
-                    } else {
-                        let fill = if side == Side::Sell {
-                            request
-                        } else {
-                            affordable_quantity(request, cash, price, input.cost_bps)?
-                        };
-                        let reason = if fill == request {
-                            "filled"
-                        } else if fill == 0 {
-                            "cash_or_lot_constraint"
-                        } else {
-                            "partial_cash_or_lot_constraint"
-                        };
-                        (fill, reason)
-                    };
-                    let fee = commission(quantity, price, input.cost_bps);
-                    if quantity != 0 {
-                        let notional = quantity as f64 * price;
-                        cash -= notional + fee;
-                        positions.apply_fill(code, quantity)?;
-                        traded += notional.abs();
-                        daily_fee += fee;
-                        history.fill(day_index, code, side);
-                    }
-                    count(&mut book.branch_counts, reason);
-                    book.order_ledger.push(Order {
-                        trade_date: day,
-                        signal_date: &input.sessions[formation],
-                        identity,
-                        ts_code: &input.codes[code],
-                        side,
-                        requested_shares: request,
-                        filled_shares: quantity,
-                        execution_price: price,
-                        reason,
-                        commission_cny: fee,
-                        cash_after: cash,
-                    });
                 }
             }
+        }
+        let requests = scheduled.as_ref().map_or(formed.as_slice(), |days| days[day_index].as_slice());
+        for &ScheduledOrder { code, quantity: request, limit_price } in requests {
+            let side = if request < 0 { Side::Sell } else { Side::Buy };
+            let shares = positions.get(code);
+            let (quote, eligible) = input.quote(day_index, code);
+            let (quantity, reason) = if !eligible {
+                (0, "execution_clock_block")
+            } else if !quote.tradable(eligible) {
+                (0, "missing_open_or_zero_volume")
+            } else if side == Side::Sell && quote.ratio() <= 0.901 {
+                (0, "limit_down_proxy_block")
+            } else if side == Side::Buy && quote.ratio() >= 1.099 {
+                (0, "limit_up_proxy_block")
+            } else {
+                let price = quote.open.unwrap();
+                if limit_price.is_some_and(|limit| match side {
+                    Side::Buy => price > limit.next_up().next_up(),
+                    Side::Sell => price < limit.next_down().next_down(),
+                }) {
+                    (0, "limit_price_not_met")
+                } else if request < -shares {
+                    (0, "insufficient_position")
+                } else if let Some(reason) = history.deferral(
+                    &book.execution_policy, day_index, code, side, request,
+                    side == Side::Sell && request == -shares, price,
+                ) {
+                    (0, reason)
+                } else {
+                    let fill = if side == Side::Sell {
+                        request
+                    } else {
+                        let lot_request = if scheduled.is_some() { request / 100 * 100 } else { request };
+                        affordable_quantity(lot_request, cash, price, fees)?
+                    };
+                    let reason = if fill == request {
+                        "filled"
+                    } else if fill == 0 {
+                        "cash_or_lot_constraint"
+                    } else {
+                        "partial_cash_or_lot_constraint"
+                    };
+                    (fill, reason)
+                }
+            };
+            let mut fee = 0.0;
+            if quantity != 0 {
+                let price = quote.open.unwrap();
+                let notional = quantity as f64 * price;
+                fee = fees.commission(quantity, price);
+                cash -= notional + fee;
+                positions.apply_fill(code, quantity)?;
+                traded += notional.abs();
+                daily_fee += fee;
+                history.fill(day_index, code, side);
+            }
+            count(&mut book.branch_counts, reason);
+            book.order_ledger.push(Order {
+                trade_date: day,
+                signal_date: formation.map(|i| input.sessions[i].as_str()),
+                identity,
+                ts_code: &input.codes[code],
+                side,
+                requested_shares: request,
+                filled_shares: quantity,
+                execution_price: quote.open.filter(|price| price.is_finite()),
+                reason,
+                commission_cny: fee,
+                cash_after: cash,
+            });
         }
         if cash < -1e-6 {
             return Err(invalid(format!("ETF cash is negative: {day}")));

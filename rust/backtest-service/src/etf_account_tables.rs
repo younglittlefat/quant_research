@@ -10,7 +10,16 @@ pub fn encode_book(book: &crate::etf_account::Book<'_>) -> Result<Members> {
     encode_book_rows(&rows)
 }
 
+pub fn encode_order_book(book: &crate::etf_account::Book<'_>) -> Result<Members> {
+    let rows = serde_json::to_value(book).map_err(|error| invalid(error.to_string()))?;
+    encode_rows(&rows, true)
+}
+
 pub(crate) fn encode_book_rows(value: &Value) -> Result<Members> {
+    encode_rows(value, false)
+}
+
+fn encode_rows(value: &Value, declared_orders: bool) -> Result<Members> {
     let object = value
         .as_object()
         .ok_or_else(|| invalid("ETF ledger is not a table map"))?;
@@ -100,14 +109,22 @@ pub(crate) fn encode_book_rows(value: &Value) -> Result<Members> {
         let rows = rows(object, name)?;
         out.insert(
             name,
-            encode_table(name, rows, if rows.is_empty() { &[] } else { fields })?,
+            encode_table(name, rows, if rows.is_empty() && !declared_orders { &[] } else { fields })?,
         );
     }
     let name = "corporate_action_ledger";
     let original = rows(object, name)?;
     let has_split = original.iter().any(|row| row["phase"] == "split_pre_open");
     let mut fields = Vec::new();
-    if !original.is_empty() {
+    if original.is_empty() && declared_orders {
+        fields.extend([
+            ("trade_date", Date), ("posting_session", Date), ("item_id", Text), ("cost_bps", Int),
+            ("event_id", Text), ("ts_code", Text), ("phase", Text), ("entitled_shares", Int),
+            ("cash_per_share", Float), ("entitlement_cny", Float), ("cash_after", Float),
+            ("receivable_after", Float), ("window_id", Text), ("shares_before", Int),
+            ("shares_after", Int), ("shares_delta", Int), ("split_ratio", TextDtype),
+        ]);
+    } else if !original.is_empty() {
         fields.extend([
             ("trade_date", Date),
             ("posting_session", Date),

@@ -64,8 +64,8 @@ if ($Arguments.Count -ge 1 -and $Arguments[0] -eq 'plans') {
         & $python -s -B (Join-Path $PSScriptRoot 'plans.py') $release @filters
     }
     exit $LASTEXITCODE
-} elseif ($Arguments.Count -eq 4 -and $Arguments[0] -eq 'verify') {
-    & $python -B (Join-Path $PSScriptRoot 'verify.py') $release $Arguments[1] $Arguments[2] $Arguments[3]
+} elseif (($Arguments.Count -eq 4 -or ($Arguments.Count -eq 5 -and $Arguments[4] -eq '--tables')) -and $Arguments[0] -eq 'verify') {
+    & $python -B (Join-Path $PSScriptRoot 'verify.py') $release @($Arguments | Select-Object -Skip 1)
     exit $LASTEXITCODE
 } elseif ($Arguments.Count -gt 0 -and $Arguments[0] -eq 'submit-orders') {
     & $python -s -B (Join-Path $PSScriptRoot 'submit_orders.py') @($Arguments | Select-Object -Skip 1)

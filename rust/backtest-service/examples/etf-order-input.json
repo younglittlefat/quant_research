@@ -1,0 +1,15 @@
+{
+  "schema": "qr-etf-orders-v1",
+  "account": {
+    "sessions": ["2024-01-03", "2024-01-04"],
+    "codes": ["510300.SH"],
+    "quotes": [
+      [{"open": 4.0, "close": 4.0, "pre_close": 4.0, "volume": 10000.0}],
+      [{"open": 4.1, "close": 4.1, "pre_close": 4.0, "volume": 10000.0}]
+    ],
+    "dividends": [],
+    "cost_bps": 5,
+    "item_id": "etf-example",
+    "initial_cash": 2000.0
+  }
+}

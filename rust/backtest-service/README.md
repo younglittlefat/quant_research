@@ -2,6 +2,8 @@
 
 这里实现独立回测服务的 Rust 接替。一期迁移趋势、FIRE、AER 和红利四条研究线及共用能力，每条线对照 10 个不同策略的代表账务。其他研究线进入二期。本次禁止开展中断恢复、续作、回切及相关演练。[需求、迁移范围与切换验收](../../docs/research-framework/rust-backtest-service-requirements-20261205.md)
 
+当前先交付通用订单工程框架，供新研究开发及工程回测；选中样本尚未全部经过新订单入口的签发对照。后续还需验证未覆盖的历史账户合同、受信行情来源和权限隔离。需要正式受信回执的研究继续使用现有已采用服务。[本轮交付和 TODO](../../docs/research-framework/rust-backtest-service-requirements-20261205.md#本轮提前交付与后续工作)
+
 ## 工程版本的能力
 
 - 通用订单入口不按 lane 或策略名称限制：各角色分别提交订单与账户输入，Rust 日频开盘现金引擎按申报顺序撮合并生成账表，由独立审核子进程核对后归档签发。支持同一标的同日多笔、开盘价与开盘限价、资金竞争、T+1、停牌、价格限制、公司行动和适用的股息税。行情及账户输入由提交者提供，签名回执不认证行情来源。依赖账户状态的策略可先使用本地逐日交互生成订单，再通过普通服务提交和独立核账。
@@ -9,6 +11,7 @@
 - 逐日状态驱动订单也完成一笔隔离工程作业 `4c8ed628e9184308820a6418ec949913`：本地交互生成 3 日、13 笔订单，按输入原字节摘要提交后独立重放、核账、归档，并由旧客户端和 Rust 双方验签。回放与签发账表的委托及每日资金一致，包括分红小数的半分钱边界。签名包 SHA-256 `c75418b023db951d329305633c3b9210c918052083aeee95c25e7c05b6c04ab3`，工程证明 SHA-256 `63106c00385af192bd2ee4cffd38c572f93a7cd76954a8c3ff43d87158f2fa4b`；全部墙钟 18.26 秒，逐日交互 0.043 秒。该样本是合成验证，不证明 40 个历史策略已通过通用入口。
 - 首个真实历史订单账户 `FIRE66-01` 已通过普通客户端提交、独立核账、签发及双端验签，签发账表与旧签对照结果一致。工程运行 `ba205c73ab38431d93ff3be290356680`，签名包 SHA-256 `a1a49fd8ae71ca1b4b7c51d096b10c06188ee814c72784decd1910f08c848e9a`，工程证明 SHA-256 `7afbfb003a71905cd8aea0b6ebf1f4a141ea00d5b53a6210b58f4cb18b0ed472`，墙钟 30.44 秒。此账户使用旧签决策委托和目标，范围与差异见[对照记录](../../reports/rust-backtest-migration-20261205/README.md#fire66-通用订单工程验证)。
 - `FIRE54-01`、`FIRE65-02`、`FIRE69-03`、`FIRE70-05` 的连续候选普通账户随后分两批通过同一接口、独立核账、双端验签及旧签账表对照，1,914 笔非零原始委托和对应成交、现金、持仓、净值、公司行动及税务的共同字段一致。两批合计墙钟 70.07 秒，工程证明 SHA-256 `2c9b579debf746320b5fad28699fd25c2f24b75e9cfe5e0721b3df4caa66339b`。[逐账户记录](../../reports/rust-backtest-migration-20261205/README.md#fire-四个通用订单工程验证)
+- ETF 标准订单使用同一普通客户端和独立审核。`AER235-02` 的 248 笔原始委托、1,636 日净值、1,757 行持仓、238 行公司行动和 73 项分红权益与旧签共同字段逐项一致；其中 73 笔原委托未成交，未用成交数量代替原始请求。工程运行 `1cac01d5d69a4612b3294116cabe276a`，签名包 SHA-256 `4552da2e9432ec3a77e0d3f83bf86fb8d51dea1cd164271456cd8efb61eca5de`，证明 SHA-256 `19a5489d1b9d330e157352f7b092a5bbce69f68dad003ab15de77ec6a8b611e3`，墙钟 21.62 秒。旧客户端与 Rust 验签通过，已从验签结果直接读回账表。
 - `plans` 可列出旧安装批准的试验；`verify` 按旧安装信任锚校验签名、角色矩阵、MySQL 目录及 NAS 成员字节；`reconcile-trend` 可对部分已签趋势账表重建资金核对。历史签名和原运行 ID 保持原样。
 - `replay-trend` 是独立工程诊断入口：除已形成订单或冻结目标外，实验性 TREND62 路径可以校验并读取原始行情、事件和周期，从账户当日状态生成 Base 并回放。它不代表通用 runner，不能签发或发布。
 - 趋势选定的 10 个策略各有代表账户与旧签账表对照。TREND62 和 T43 已核对原生形成；其余 8 个原有对照使用旧签目标，不代表原始信号已迁移。8 个账户的 64 张表、367,656 个字段完全一致，并核验了 4,729 个账户日、899 笔成交和 479 项公司行动。
@@ -51,19 +54,43 @@ Pop-Location
 
 Rust 可执行文件自身使用 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_USER`、`MYSQL_PASSWORD` 和 `MYSQL_DATABASE`。沿用环境提供的授权。配置中的 `tokens` 字段存 SHA-256 摘要。工程服务仅接受 `engineering` 环境和 `qr_bt_eng_` 表命名空间。
 
+2026-12-05 本机已启动隔离工程安装 `rust-standard-order-research` 的服务和正常 worker，使用独立 MySQL 工程前缀及 NAS 工程根，未修改现有默认实例。新终端执行以下命令选定它；若当前终端已经设置 `QR_BACKTEST_INSTANCE`，先清除该变量。
+
+```powershell
+Remove-Item Env:QR_BACKTEST_INSTANCE -ErrorAction SilentlyContinue
+$env:QR_BACKTEST_RELEASE_NAME = 'rust-standard-order-research'
+```
+
+启动证明 SHA-256 `ca1ac2a7bef69f3df1681448b0a1b33a6f9c2879019db5579fecf9d409e7a73b`；运行 `6ea0af60ddcf47faa814d824129e1a90` 的股票和零费用 ETF 两个账户通过独立审核、签发、双端验签及账表读取。该安装仅供工程使用，不改变现有正式研究入口。
+
 通用订单使用现有客户端，例如在选定 Rust 工程安装后执行：
 
 ```powershell
 & ./ops/backtest_service/client.ps1 submit-orders --spec ./rust/backtest-service/examples/order-spec.json
 ```
 
-示例使用合成的 [账户行情输入](examples/order-input.json) 和 [两角色订单](examples/order-spec.json)。`input_file` 可相对规格文件；每个账户独立声明 `role`、`cohort`、`scenario`、输入和订单。订单以 `trade_date`、`ts_code`、`side`、正整数 `quantity` 和 `price` 表示；`price.rule` 为 `market_open` 或含 `limit_price` 的 `open_limit`。`trade_date` 是实际开盘执行日，当前要求 `delay=0`；未成交部分在当日结束。结果沿用 `status`、`result`、`verify`。服务收到并规范化的行情输入和订单随账户结果签入归档，同一输入在多个角色间只上传一次。
+示例使用合成的 [股票账户行情输入](examples/order-input.json) 和 [两角色订单](examples/order-spec.json)，ETF 使用 [账户输入](examples/etf-order-input.json) 和 [订单规格](examples/etf-order-spec.json)。`input_file` 可相对规格文件；每个账户独立声明 `role`、`cohort`、`scenario`、输入和订单。订单以 `trade_date`、`ts_code`、`side`、正整数 `quantity` 和 `price` 表示；`price.rule` 为 `market_open` 或含 `limit_price` 的 `open_limit`，后者对模拟开盘价施加限价，不保证按限价成交。`trade_date` 是实际开盘执行日；股票账户要求 `delay=0`，未成交部分在当日结束。结果沿用 `status`、`result`、`verify`。服务收到并规范化的行情输入和订单随账户结果签入归档，同一输入在多个角色间只上传一次。
 
-工程签名只认证提交的行情、订单与账务核验之间的一致性，未证明行情来源或正式采用资格。40 个已选策略虽已有旧路径代表账务对照，目前有五个 FIRE 策略的候选账户通过此新接口对照，不能据此认定一期替代完成。
+ETF 输入外层为 `{"schema":"qr-etf-orders-v1","account":{...}}`，采用冻结账户中声明的费用及权益规则。`cost_bps` 为 0–9999 的整数名义总成本基点，默认佣金率为 3 基点、最低佣金 5 元；可在 `execution_policy` 声明 `commission_rate` 和 `min_fee`，剩余基点作为滑点费用，佣金率不得超过名义总成本。零费用账户需同时声明 `cost_bps: 0`、`commission_rate: 0` 和 `min_fee: 0`。普通订单默认不启用历史最低委托金额和反向交易限制，历史账户可显式启用。ETF 的净值、订单和持仓表分别是 `daily_equity`、`order_ledger`、`holding_ledger`；股票对应 `daily_equity`、`orders`、`positions`。
+
+提交结果包含 `run_id`、`trial_id` 和 `definition_sha256`。作业成功后，`verify` 加 `--tables` 会先完成签名和所有归档成员核验，再返回每个角色、周期和情景的 Parquet 路径和摘要；路径可直接交给研究代码读取，无需额外复制账表。
+
+```powershell
+$submitted = & ./ops/backtest_service/client.ps1 submit-orders --spec ./rust/backtest-service/examples/etf-order-spec.json | ConvertFrom-Json -DateKind String
+& ./ops/backtest_service/client.ps1 status $submitted.run_id
+$verified = & ./ops/backtest_service/client.ps1 verify $submitted.run_id $submitted.trial_id $submitted.definition_sha256 --tables | ConvertFrom-Json -DateKind String
+$verified.accounts[0].tables | Where-Object { $_.name -in @('daily_equity.parquet', 'order_ledger.parquet') }
+$nav = ($verified.accounts[0].tables | Where-Object { $_.name -eq 'daily_equity.parquet' }).path
+& D:/miniconda3/envs/backtesting/python.exe -c "import pandas as pd, sys; print(pd.read_parquet(sys.argv[1]).tail())" $nav
+```
+
+示例须先选定隔离工程安装并启动服务及 worker；仅在 `status` 为 `succeeded` 后验签读表。新试验使用自己的试验 ID、账户行情和订单。返回的路径指向已核验的 NAS 对象，供读取时须保持 NAS 可达。
+
+工程签名只认证提交的行情、订单与账务核验之间的一致性，未证明行情来源或正式采用资格。40 个已选策略虽已有旧路径代表账务对照，目前有五个 FIRE 和一个 AER 策略的候选账户通过此新接口对照，不能据此认定一期替代完成。
 
 为复现必要的历史目标执行合同，账户可选填 `legacy_file`，内容为 `qr-legacy-formation-v1`、形成目标、形成到执行的交易日延迟和 `source_sha256`；可同时填 `legacy_sha256` 固定该文件原字节。此合同启用旧账户的最低委托额、近期反向交易限制和清仓例外，独立审核按形成时点及实际持仓重建例外。普通订单不受这些规则影响；是否使用合同由账户输入决定，不按策略或 lane 限制。`source_sha256` 是提交方的来源声明，本接口不凭此认证原始文件；签名归档实际收到的合同内容。
 
-需要根据账户状态下单时，使用与工程服务同一构建运行 `qr-backtest replay-order-days INPUT SHA256`。进程每个交易日输出一行 `opening` JSON，包含开盘账户现金、可用现金、应收、应付股息税、持仓、上一日权益和委托；策略从 stdin 回一行当天标准订单数组，无委托时回 `[]`。最后一行 `completed` 含输入摘要和完整账表。每个账户独立交互，并按实际发送顺序汇总其订单；普通提交规格的该账户可加 `input_sha256`，使用 `completed` 返回的原文件 SHA-256，客户端据此拒绝输入文件变化。
+股票策略需要根据账户状态下单时，使用与工程服务同一构建运行 `qr-backtest replay-order-days INPUT SHA256`。进程每个交易日输出一行 `opening` JSON，包含开盘账户现金、可用现金、应收、应付股息税、持仓、上一日权益和委托；策略从 stdin 回一行当天标准订单数组，无委托时回 `[]`。最后一行 `completed` 含输入摘要和完整账表。每个账户独立交互，并按实际发送顺序汇总其订单；普通提交规格的该账户可加 `input_sha256`，使用 `completed` 返回的原文件 SHA-256，客户端据此拒绝输入文件变化。ETF 暂不支持此逐日交互，依赖 ETF 账户反馈决定下一笔订单的策略继续使用适用的现有流程。
 
 `sellable_quantity` 表示已解锁份额，仍须经过停牌、价格限制和容量等撮合规则。交互每个交易日只接收一批开盘委托，不反馈当日上一笔成交供再次决策；不输出当日行情。换股锁定权益会列为不可卖持仓。显式订单的换股目前只支持独立审核已覆盖的 FIRE 601989 floor/ceil 合同；其余换股合同尚不能签发。普通服务签名不认证本地交互过程、策略代码或信号时点；本地账户反馈结果与签名账户的对应关系需按冻结输入和订单自行核对。
 

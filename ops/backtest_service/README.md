@@ -21,7 +21,9 @@
 
 Rust 安装的 `plans` 还显示 `rust_route`：`available_for_preflight` 表示已有对应适配器，提交时仍核对该计划的实际来源和合同；`not_migrated` 表示尚未实现。原 Python 安装的列表格式不变。
 
-Rust 工程安装另支持 `client.ps1 submit-orders --spec FILE`：研究方一次提交每个角色的订单和行情账户输入，服务冻结内容后沿普通队列核账签发，不要求登记策略名称或 lane。依赖账户状态的策略可先通过 `replay-order-days` 每日取得开盘状态并生成订单，再按输入摘要提交。命令、交互及完整合成示例见 [通用订单入口](../../rust/backtest-service/README.md#构建和检查)。当前范围是日频开盘，提交者提供的行情来源和本地策略时点不由该接口认证；回执不表示正式采用。原有历史计划和旧回执仍使用上面的命令。
+Rust 工程安装另支持 `client.ps1 submit-orders --spec FILE`：研究方一次提交每个角色的订单和行情账户输入，服务冻结内容后沿普通队列核账签发，不要求登记策略名称或 lane。股票策略可先通过 `replay-order-days` 每日取得开盘状态并生成订单，再按输入摘要提交；ETF 目前须提交已形成订单。`verify RUN TRIAL DEFINITION --tables` 在完整验签后按角色返回账表路径。命令、交互及股票和 ETF 示例见 [通用订单入口](../../rust/backtest-service/README.md#构建和检查)。当前范围是日频开盘，提交者提供的行情来源和本地策略时点不由该接口认证；回执不表示正式采用。原有历史计划和旧回执仍使用上面的命令。
+
+本机隔离 Rust 工程服务当前使用 `QR_BACKTEST_RELEASE_NAME=rust-standard-order-research`；新终端按[快速开始](../../rust/backtest-service/README.md#构建和检查)显式选择。现有默认服务与正式研究回执入口保持原样。
 
 引用结果时同时记录 `verify` 给出的 `scope`、`run_id`、`artifact.sha256` 和 `qualification`。历史结果的 `original_accounts_checked` 是已核对的不同账户数。`limitations` 中每一项给出有冻结证据的账户数和证据摘要，`unknown` 表示尚无相符的证据。早期签名缺此字段时，客户端显示 `qualification_source=absent_from_older_manifest`。本机工程结果不得登记为生产采用。
 

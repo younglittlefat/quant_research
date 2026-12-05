@@ -1,14 +1,14 @@
 //! Register lane-independent order plans against immutable engineering inputs.
-use crate::{dividend_preparation::InputArchive, error::{Error, Result}, plan, stock_cash_account::{self, FormationOrderRules, Input, StrategyOrder},
+use crate::{dividend_preparation::InputArchive, error::{Error, Result}, plan, stock_cash_account::{FormationOrderRules, StrategyOrder},
     wire, worker_orders};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs::{self, OpenOptions}, io::{ErrorKind, Write}, path::{Path, PathBuf}, sync::Arc};
 
 fn invalid() -> Error { Error::bad("invalid_cash_orders_preparation") }
 
-fn canonical_input(value: &Value) -> Result<(String,Input)> {
+fn canonical_input(value: &Value) -> Result<(String,worker_orders::OrderInput)> {
     let raw = wire::canonical(value)?;
-    let input = serde_json::from_value(wire::parse(raw.as_bytes())?).map_err(|_| invalid())?;
+    let input = worker_orders::decode_input(&wire::parse(raw.as_bytes())?)?;
     Ok((raw,input))
 }
 
@@ -26,8 +26,7 @@ fn prepared_plan(request: &Value, principal: &str, build: &str) -> Result<Value>
     let accounts = request["accounts"].as_array().filter(|rows|!rows.is_empty()).ok_or_else(invalid)?;
     let mut matrix = Vec::with_capacity(accounts.len());
     for account in accounts {
-        if !wire::fields(account,&["role","cohort","scenario","input_ref","orders_ref"])
-            && !wire::fields(account,&["role","cohort","scenario","input_ref","orders_ref","legacy_ref"]) { return Err(invalid()); }
+        if !worker_orders::valid_binding(account) { return Err(invalid()); }
         let mut names = vec!["input_ref","orders_ref"];
         if account.get("legacy_ref").is_some() { names.push("legacy_ref"); }
         for name in names {
@@ -60,7 +59,7 @@ impl Service {
         if !["trial_id","task_id","lane"].iter().all(|key|wire::token(wire::text(&request,key))) { return Err(invalid()); }
         let inputs = request["inputs"].as_object().filter(|v|!v.is_empty()).ok_or_else(invalid)?;
         let accounts = request["accounts"].as_array().filter(|v|!v.is_empty()).ok_or_else(invalid)?;
-        let mut decoded = BTreeMap::<String,Input>::new();
+        let mut decoded = BTreeMap::<String,worker_orders::OrderInput>::new();
         let mut encoded = BTreeMap::<String,String>::new();
         for (name,value) in inputs {
             if !wire::token(name) { return Err(invalid()); }
@@ -74,13 +73,13 @@ impl Service {
                 && !wire::fields(account,&["role","cohort","scenario","input_id","orders","legacy"]) { return Err(invalid()); }
             let input = decoded.get(wire::text(account,"input_id")).ok_or_else(invalid)?;
             let orders: Vec<StrategyOrder> = serde_json::from_value(account["orders"].clone()).map_err(|_| invalid())?;
-            if let Some(value) = account.get("legacy") {
+            let legacy = if let Some(value) = account.get("legacy") {
                 let raw = wire::canonical(value)?;
-                let rules: FormationOrderRules = serde_json::from_value(wire::parse(raw.as_bytes())?).map_err(|_| invalid())?;
-                stock_cash_account::validate_orders_with_formation(input,&orders,&rules).map_err(|_| invalid())?;
+                Some(serde_json::from_value::<FormationOrderRules>(wire::parse(raw.as_bytes())?).map_err(|_| invalid())?)
             } else {
-                stock_cash_account::validate_orders(input,&orders).map_err(|_| invalid())?;
-            }
+                None
+            };
+            input.validate(&orders,legacy.as_ref())?;
             matrix.push(json!({"role":account["role"],"cohort":account["cohort"],"scenario":account["scenario"]}));
         }
         plan::account_matrix(&json!(matrix),true)?;
@@ -98,6 +97,7 @@ impl Service {
             if !order_refs.contains_key(&sha) { order_refs.insert(sha.clone(),self.archive.put_bytes(raw.as_bytes())?); }
             let mut binding = json!({"role":account["role"],"cohort":account["cohort"],"scenario":account["scenario"],
                 "input_ref":input_refs[name],"orders_ref":order_refs[&sha]});
+            if let Some(rule) = decoded[name].rule() { binding["account_rule"] = json!(rule); }
             if let Some(value) = account.get("legacy") {
                 let raw = wire::canonical(value)?;
                 let sha = wire::sha256(raw.as_bytes());
@@ -165,8 +165,10 @@ mod tests {
             "record_date":"2024-01-02","ex_date":"2024-01-03","cash_per_share":0.100049999999999999,
             "share_ratio":0.0,"taxable_bonus_per_share":0.0}]"#).unwrap();
         let (raw,input) = canonical_input(&value).unwrap();
+        let worker_orders::OrderInput::Stock(input) = input else { panic!("stock fixture") };
         assert_eq!(input.actions[0].cash_per_share.to_string(),"0.10005");
-        let archived: Input = serde_json::from_value(wire::parse(raw.as_bytes()).unwrap()).unwrap();
+        let worker_orders::OrderInput::Stock(archived) = worker_orders::decode_input(&wire::parse(raw.as_bytes()).unwrap()).unwrap()
+            else { panic!("stock fixture") };
         assert_eq!(archived.actions[0].cash_per_share.to_string(),input.actions[0].cash_per_share.to_string());
     }
 

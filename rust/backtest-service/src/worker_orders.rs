@@ -1,6 +1,7 @@
 //! Lane-independent, frozen order submissions on the shared cash-account engine.
 use crate::{
-    error::{Error, Result}, native_sealing, plan, stock_cash_account::{self, FormationOrderRules, Input, StrategyOrder},
+    aer_ledger_audit, error::{Error, Result}, etf_account, etf_account_tables, native_sealing, plan,
+    stock_cash_account::{self, FormationOrderRules, Input, OrderSide, StrategyOrder},
     stock_cash_ledger_audit::{self, TableRef}, stock_cash_market::SourceRef, stock_cash_tables,
     wire, worker,
 };
@@ -8,8 +9,60 @@ use serde_json::{json, Map, Value};
 use std::{collections::{BTreeMap, BTreeSet}, fs::{self, OpenOptions}, io::Write, path::Path, sync::Arc};
 
 pub(crate) const SCHEMA: &str = "qr-cash-orders-v1";
+const ETF_RULE: &str = "etf_cash_v1";
 const AUDIT: &str = "cash_orders_v1";
 fn invalid() -> Error { Error::bad("invalid_cash_orders_contract") }
+
+pub(crate) enum OrderInput {
+    Stock(Input),
+    Etf(etf_account::Input),
+}
+
+pub(crate) fn decode_input(value: &Value) -> Result<OrderInput> {
+    if value.get("schema").is_some() {
+        if !wire::fields(value,&["schema","account"]) || value["schema"] != "qr-etf-orders-v1" {
+            return Err(invalid());
+        }
+        Ok(OrderInput::Etf(serde_json::from_value(value["account"].clone()).map_err(|_| invalid())?))
+    } else {
+        Ok(OrderInput::Stock(serde_json::from_value(value.clone()).map_err(|_| invalid())?))
+    }
+}
+
+fn etf_requests(orders: &[StrategyOrder]) -> Result<Vec<etf_account::OrderRequest<'_>>> {
+    orders.iter().map(|order| {
+        if order.quantity <= 0 { return Err(invalid()); }
+        Ok(etf_account::OrderRequest {
+            trade_date:&order.trade_date, ts_code:&order.ts_code,
+            quantity:if order.side == OrderSide::Buy { order.quantity } else { -order.quantity },
+            limit_price:order.price.limit(),
+        })
+    }).collect()
+}
+
+impl OrderInput {
+    pub(crate) fn rule(&self) -> Option<&'static str> {
+        match self { Self::Stock(_) => None, Self::Etf(_) => Some(ETF_RULE) }
+    }
+
+    pub(crate) fn validate(&self, orders: &[StrategyOrder], legacy: Option<&FormationOrderRules>) -> Result<()> {
+        match (self,legacy) {
+            (Self::Stock(input),Some(rules)) => stock_cash_account::validate_orders_with_formation(input,orders,rules).map_err(|_| invalid()),
+            (Self::Stock(input),None) => stock_cash_account::validate_orders(input,orders).map_err(|_| invalid()),
+            (Self::Etf(input),None) => etf_account::validate_orders(input,&etf_requests(orders)?).map_err(|_| invalid()),
+            (Self::Etf(_),Some(_)) => Err(invalid()),
+        }
+    }
+}
+
+pub(crate) fn valid_binding(value: &Value) -> bool {
+    match (value.get("account_rule"),value.get("legacy_ref")) {
+        (None,None) => wire::fields(value,&["role","cohort","scenario","input_ref","orders_ref"]),
+        (None,Some(_)) => wire::fields(value,&["role","cohort","scenario","input_ref","orders_ref","legacy_ref"]),
+        (Some(rule),None) => rule == ETF_RULE && wire::fields(value,&["role","cohort","scenario","input_ref","orders_ref","account_rule"]),
+        _ => false,
+    }
+}
 fn qualification() -> Value {
     json!({"schema":"qr-backtest-qualification-v1","basis":"strategy_declared_orders",
         "production_adoption_certified":false,"live_opening_tradability_certified":false,
@@ -41,7 +94,7 @@ fn read_object(root: &Path, reference: &Value) -> Result<Vec<u8>> {
 
 struct Account {
     row: Value,
-    input: Arc<Input>,
+    input: Arc<OrderInput>,
     orders: Arc<Vec<StrategyOrder>>,
     input_raw: Arc<Vec<u8>>,
     orders_raw: Arc<Vec<u8>>,
@@ -56,6 +109,7 @@ fn account_id(plan: &Value, binding: &Value) -> Result<String> {
     let mut identity = json!({"schema":"qr-cash-orders-account-v1","plan_sha256":wire::hash(plan)?,
         "build_sha256":plan["build_sha256"],"account":row,"input_ref":binding["input_ref"],"orders_ref":binding["orders_ref"]});
     if let Some(reference) = binding.get("legacy_ref") { identity["legacy_ref"] = reference.clone(); }
+    if let Some(rule) = binding.get("account_rule") { identity["account_rule"] = rule.clone(); }
     wire::hash(&identity)
 }
 
@@ -70,14 +124,13 @@ fn prepare(plan: &Value, release: &Path) -> Result<Prepared> {
     let declared = plan::account_matrix(&plan["accounts"],true)?;
     let bindings = plan["execution"]["accounts"].as_array().filter(|a|a.len()==declared.len()).ok_or_else(invalid)?;
     let mut seen = BTreeSet::new();
-    let mut inputs = BTreeMap::<String,(Arc<Vec<u8>>,Arc<Input>)>::new();
+    let mut inputs = BTreeMap::<String,(Arc<Vec<u8>>,Arc<OrderInput>)>::new();
     let mut orders = BTreeMap::<String,(Arc<Vec<u8>>,Arc<Vec<StrategyOrder>>)>::new();
     let mut legacy = BTreeMap::<String,(Arc<Vec<u8>>,Arc<FormationOrderRules>)>::new();
     let mut accounts = Vec::with_capacity(bindings.len());
     let plan_sha256 = wire::hash(plan)?;
     for binding in bindings {
-        if !wire::fields(binding,&["role","cohort","scenario","input_ref","orders_ref"])
-            && !wire::fields(binding,&["role","cohort","scenario","input_ref","orders_ref","legacy_ref"]) { return Err(invalid()); }
+        if !valid_binding(binding) { return Err(invalid()); }
         let keys = ["role","cohort","scenario"];
         let tuple = keys.map(|key| wire::text(binding,key).to_owned());
         if !declared.contains(&(tuple[0].clone(),tuple[1].clone(),tuple[2].clone())) || !seen.insert(tuple.clone()) {
@@ -91,7 +144,7 @@ fn prepare(plan: &Value, release: &Path) -> Result<Prepared> {
         let order_hash = order_meta.sha256;
         if !inputs.contains_key(&input_hash) {
             let raw = read_object(&root,input_ref)?;
-            let input = serde_json::from_value::<Input>(wire::parse(&raw)?).map_err(|_| invalid())?;
+            let input = decode_input(&wire::parse(&raw)?)?;
             inputs.insert(input_hash.clone(),(Arc::new(raw),Arc::new(input)));
         }
         if !orders.contains_key(&order_hash) {
@@ -104,6 +157,7 @@ fn prepare(plan: &Value, release: &Path) -> Result<Prepared> {
         if input_raw.len() != input_meta.bytes || orders_raw.len() != order_meta.bytes { return Err(invalid()); }
         let input = input.clone();
         let orders = orders.clone();
+        if binding.get("account_rule").and_then(Value::as_str) != input.rule() { return Err(invalid()); }
         let formation = if let Some(reference) = binding.get("legacy_ref") {
             let meta: SourceRef = serde_json::from_value(reference.clone()).map_err(|_| invalid())?;
             if !legacy.contains_key(&meta.sha256) {
@@ -113,12 +167,11 @@ fn prepare(plan: &Value, release: &Path) -> Result<Prepared> {
             }
             let (raw,rules) = legacy.get(&meta.sha256).ok_or_else(invalid)?;
             if raw.len() != meta.bytes { return Err(invalid()); }
-            stock_cash_account::validate_orders_with_formation(&input,&orders,rules).map_err(|_| invalid())?;
             Some((raw.clone(),rules.clone()))
         } else {
-            stock_cash_account::validate_orders(&input,&orders).map_err(|_| invalid())?;
             None
         };
+        input.validate(&orders,formation.as_ref().map(|(_,rules)| rules.as_ref()))?;
         let row = json!({"role":tuple[0],"cohort":tuple[1],"scenario":tuple[2]});
         let id = account_id(plan,binding)?;
         accounts.push(Account { row,input,orders,input_raw:input_raw.clone(),orders_raw:orders_raw.clone(),legacy:formation,id });
@@ -137,11 +190,16 @@ fn create(path: &Path, bytes: &[u8]) -> Result<Value> {
     Ok(json!({"sha256":wire::sha256(bytes),"bytes":bytes.len()}))
 }
 
-fn expected_tables(input: &Input) -> BTreeSet<&'static str> {
-    let mut names = BTreeSet::from(["daily_equity","orders","targets","positions","accounting","corporate_actions","tax_ledger"]);
-    if input.dividend_income { names.insert("corporate_action_issues"); }
-    if input.share_exchange.is_some() { names.insert("share_exchange_ledger"); }
-    names
+fn expected_tables(input: &OrderInput) -> BTreeSet<&'static str> {
+    match input {
+        OrderInput::Stock(input) => {
+            let mut names = BTreeSet::from(["daily_equity","orders","targets","positions","accounting","corporate_actions","tax_ledger"]);
+            if input.dividend_income { names.insert("corporate_action_issues"); }
+            if input.share_exchange.is_some() { names.insert("share_exchange_ledger"); }
+            names
+        }
+        OrderInput::Etf(_) => BTreeSet::from(["daily_equity","order_ledger","holding_ledger","corporate_action_ledger","dividend_entitlements"]),
+    }
 }
 
 pub(crate) fn replay(plan: &Value, release: &Path, origin: &Value, output: &Path) -> Result<Value> {
@@ -152,11 +210,20 @@ pub(crate) fn replay(plan: &Value, release: &Path, origin: &Value, output: &Path
     for account in &prepared.accounts {
         let folder = output.join(&account.id);
         fs::create_dir(&folder).map_err(|_| invalid())?;
-        let book = match &account.legacy {
-            Some((_,rules)) => stock_cash_account::replay_orders_with_formation(&account.input,&account.orders,rules),
-            None => stock_cash_account::replay_orders(&account.input,&account.orders),
-        }.map_err(|_| Error::bad("cash_orders_replay_failed"))?;
-        let files = stock_cash_tables::encode_book(&book,false).map_err(|_| invalid())?;
+        let files = match account.input.as_ref() {
+            OrderInput::Stock(input) => {
+                let book = match &account.legacy {
+                    Some((_,rules)) => stock_cash_account::replay_orders_with_formation(input,&account.orders,rules),
+                    None => stock_cash_account::replay_orders(input,&account.orders),
+                }.map_err(|_| Error::bad("cash_orders_replay_failed"))?;
+                stock_cash_tables::encode_book(&book,false).map_err(|_| invalid())?
+            }
+            OrderInput::Etf(input) => {
+                let book = etf_account::replay_orders(input,&etf_requests(&account.orders)?)
+                    .map_err(|_| Error::bad("cash_orders_replay_failed"))?;
+                etf_account_tables::encode_order_book(&book).map_err(|_| invalid())?
+            }
+        };
         if files.keys().copied().collect::<BTreeSet<_>>() != expected_tables(&account.input) { return Err(invalid()); }
         let mut refs = Map::new();
         for (name,bytes) in files { refs.insert(name.to_owned(),create(&folder.join(format!("{name}.parquet")),&bytes)?); }
@@ -188,10 +255,17 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
             if packet["replay_files"][relative.as_str()] != *reference { return Err(invalid()); }
             tables.insert(name.clone(),serde_json::from_value::<TableRef>(reference.clone()).map_err(|_| invalid())?);
         }
-        let audit = match &account.legacy {
-            Some((_,rules)) => stock_cash_ledger_audit::audit_orders_with_formation(&account.input,&account.orders,rules,&source.join(&account.id),&tables),
-            None => stock_cash_ledger_audit::audit_orders(&account.input,&account.orders,&source.join(&account.id),&tables),
-        }.map_err(|error| Error::bad(error.code))?;
+        let audit = match account.input.as_ref() {
+            OrderInput::Stock(input) => {
+                let result = match &account.legacy {
+                    Some((_,rules)) => stock_cash_ledger_audit::audit_orders_with_formation(input,&account.orders,rules,&source.join(&account.id),&tables),
+                    None => stock_cash_ledger_audit::audit_orders(input,&account.orders,&source.join(&account.id),&tables),
+                }.map_err(|error| Error::bad(error.code))?;
+                serde_json::to_value(result).map_err(|_| invalid())?
+            }
+            OrderInput::Etf(input) => aer_ledger_audit::audit_orders(input,&etf_requests(&account.orders)?,&source.join(&account.id),&row["tables"])
+                .map_err(Error::bad)?,
+        };
         let folder = destination.join(&account.id);
         fs::create_dir(&folder).map_err(|_| invalid())?;
         let mut evidence = Vec::new();
@@ -210,7 +284,6 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
             create(&folder.join(&file),&raw)?;
             evidence.push(format!("{}/{file}",account.id));
         }
-        let audit = serde_json::to_value(audit).map_err(|_| invalid())?;
         create(&folder.join("audit.json"),wire::canonical(&audit)?.as_bytes())?;
         evidence.push(format!("{}/audit.json",account.id));
         let mut signed_row = account.row.clone();
@@ -246,8 +319,20 @@ pub(crate) fn check_delivery(plan: &Value, report: &Value, files: &Value) -> Res
         }
         let evidence = row["evidence"].as_array().ok_or_else(invalid)?;
         let tables = audit["tables"].as_array().ok_or_else(invalid)?;
-        if ["daily_equity","orders","targets","positions","accounting","corporate_actions","tax_ledger"]
-            .iter().any(|required| !tables.iter().any(|name|name.as_str() == Some(*required))) { return Err(invalid()); }
+        if !valid_binding(binding) { return Err(invalid()); }
+        let actual_tables = tables.iter().map(|name|name.as_str().ok_or_else(invalid))
+            .collect::<Result<BTreeSet<_>>>()?;
+        let (required,allowed) = if binding.get("account_rule").is_some() {
+            let names = BTreeSet::from(["daily_equity","order_ledger","holding_ledger","corporate_action_ledger","dividend_entitlements"]);
+            (names.clone(),names)
+        } else {
+            (BTreeSet::from(["daily_equity","orders","targets","positions","accounting","corporate_actions","tax_ledger"]),
+             BTreeSet::from(["daily_equity","orders","targets","positions","accounting","corporate_actions","tax_ledger",
+                 "corporate_action_issues","share_exchange_ledger"]))
+        };
+        if actual_tables.len() != tables.len() || !required.is_subset(&actual_tables) || !actual_tables.is_subset(&allowed) {
+            return Err(invalid());
+        }
         let mut expected = BTreeSet::from([format!("{id}/audit.json")]);
         let mut sources = vec![&binding["input_ref"],&binding["orders_ref"]];
         if let Some(reference) = binding.get("legacy_ref") { sources.push(reference); }
@@ -260,8 +345,6 @@ pub(crate) fn check_delivery(plan: &Value, report: &Value, files: &Value) -> Res
         }
         for name in tables {
             let name = name.as_str().ok_or_else(invalid)?;
-            if !matches!(name,"daily_equity"|"orders"|"targets"|"positions"|"accounting"|"corporate_actions"
-                |"tax_ledger"|"corporate_action_issues"|"share_exchange_ledger") { return Err(invalid()); }
             expected.insert(format!("{id}/{name}.parquet"));
         }
         let actual = evidence.iter().map(|name|name.as_str().map(str::to_owned).ok_or_else(invalid))
@@ -320,10 +403,18 @@ mod tests {
                 {"formation_date":"2024-01-01","ts_code":"600000.SH","target_weight":0.2},
                 {"formation_date":"2024-01-02","ts_code":"600000.SH","target_weight":0.0}]}));
         let base = put(json!([]));
+        let etf = put(json!({"schema":"qr-etf-orders-v1","account":{
+            "sessions":["2024-01-03"],"codes":["510300.SH"],
+            "quotes":[[{"open":4.0,"close":4.0,"pre_close":4.0,"volume":10000.0}]],
+            "dividends":[],"cost_bps":5,"item_id":"etf-fixture","initial_cash":2000.0}}));
+        let etf_orders = put(json!([{"trade_date":"2024-01-03","ts_code":"510300.SH","side":"buy",
+            "quantity":100,"price":{"rule":"market_open"}}]));
         let roles = json!([{"role":"candidate","cohort":"continuous","scenario":"normal"},
-            {"role":"base","cohort":"continuous","scenario":"normal"}]);
+            {"role":"base","cohort":"continuous","scenario":"normal"},
+            {"role":"etf","cohort":"continuous","scenario":"normal"}]);
         let bindings = json!([{"role":"candidate","cohort":"continuous","scenario":"normal","input_ref":input,"orders_ref":candidate,"legacy_ref":legacy},
-            {"role":"base","cohort":"continuous","scenario":"normal","input_ref":input,"orders_ref":base}]);
+            {"role":"base","cohort":"continuous","scenario":"normal","input_ref":input,"orders_ref":base},
+            {"role":"etf","cohort":"continuous","scenario":"normal","input_ref":etf,"orders_ref":etf_orders,"account_rule":ETF_RULE}]);
         let plan = json!({"schema":"qr-backtest-plan-v1","trial_id":"orders-fixture","task_id":"task","lane":"custom_lane",
             "definition_sha256":"a".repeat(64),"plan_revision":"b".repeat(64),"build_sha256":"c".repeat(64),
             "principals":["research"],"runner":"historical","execution":{"schema":SCHEMA,"accounts":bindings},
@@ -332,8 +423,13 @@ mod tests {
         let receipt = replay(&plan,&release,&origin,&source).unwrap();
         let packet = json!({"plan":plan,"origin":origin,"replay_receipt":receipt,"replay_files":worker::evidence_files(&source).unwrap()});
         let (report,files) = audit(&packet,&release,&source,&destination).unwrap();
-        assert_eq!(report["accounts"].as_array().unwrap().len(),2);
+        assert_eq!(report["accounts"].as_array().unwrap().len(),3);
         assert!(report["account_audits"].as_array().unwrap().iter().all(|v|v["audit"]["status"] == "passed"));
+        let etf_id = report["accounts"][2]["computation_id"].as_str().unwrap();
+        let etf_rows = aer_ledger_audit::table(&source.join(etf_id),&packet["replay_receipt"]["accounts"][2]["tables"],"order_ledger").unwrap();
+        assert_eq!(etf_rows[0]["filled_shares"],100);
+        assert!((etf_rows[0]["commission_cny"].as_f64().unwrap()-5.08).abs() < 1e-9);
+        assert!((etf_rows[0]["cash_after"].as_f64().unwrap()-1594.92).abs() < 1e-9);
         let mut changed = report.clone();
         changed["accounts"][0]["computation_id"] = json!("0".repeat(64));
         assert!(check_delivery(&plan,&changed,&files).is_err());
@@ -347,6 +443,9 @@ mod tests {
         let mut changed = plan.clone();
         changed["execution"]["accounts"][0]["legacy_ref"]["sha256"] = json!("d".repeat(64));
         assert!(check_delivery(&changed,&report,&files).is_err());
+        let mut changed = plan.clone();
+        changed["execution"]["accounts"][2].as_object_mut().unwrap().remove("account_rule");
+        assert!(preflight(&changed,&release).is_err());
         crate::worker_fixture::cleanup(&root,"cash-orders-worker");
     }
 }

@@ -50,6 +50,7 @@ def main():
     parser.add_argument("run_id")
     parser.add_argument("trial_id")
     parser.add_argument("definition_sha256")
+    parser.add_argument("--tables", action="store_true", help="Return paths of verified account Parquet tables")
     args = parser.parse_args()
     root = args.release.resolve(strict=True)
     settings = json.loads((root / "installation.json").read_bytes())
@@ -64,8 +65,13 @@ def main():
                                       args.definition_sha256, claimed_key=claims["key_id"])
     archive = CentralStore(prefix=settings["store_prefix"], archive_root=settings["archive_root"])
 
+    resolved = {}
+
     def resolve_expected(sizes):
-        return archive.resolve_many(sizes, expected_sizes=sizes, io_workers=4)
+        paths = archive.resolve_many(sizes, expected_sizes=sizes, io_workers=4)
+        if args.tables:
+            resolved.update(paths)
+        return paths
 
     manifest = verify_attestation(response, {settings["key_id"]:settings["public_key_hex"]},
         environment=settings["environment"], trial_id=args.trial_id, definition_sha256=args.definition_sha256,
@@ -73,11 +79,20 @@ def main():
         expected_accounts=plan["accounts"], resolve_many=archive.resolve_many, build_sha256=settings["build_sha256"],
         run_id=args.run_id, plan_sha256=canonical_hash(plan), resolve_expected=resolve_expected)
     qualification = manifest['evaluation'].get('qualification')
-    print(json.dumps({"run_id": args.run_id, "trial_id": args.trial_id, "scope": manifest["environment"],
-                      "build_sha256": manifest["build_sha256"], "artifact": manifest["artifact_ref"],
-                      "verified_accounts": len(manifest["accounts"]), "qualification": qualification,
-                      "stress_reference": manifest["evaluation"].get("stress_reference", {"status": "not_recorded"}),
-                      "qualification_source": "signed_manifest" if qualification is not None else "absent_from_older_manifest"}))
+    result = {"run_id": args.run_id, "trial_id": args.trial_id, "scope": manifest["environment"],
+              "build_sha256": manifest["build_sha256"], "artifact": manifest["artifact_ref"],
+              "verified_accounts": len(manifest["accounts"]), "qualification": qualification,
+              "stress_reference": manifest["evaluation"].get("stress_reference", {"status": "not_recorded"}),
+              "qualification_source": "signed_manifest" if qualification is not None else "absent_from_older_manifest"}
+    if args.tables:
+        result["accounts"] = [
+            {**{key: account[key] for key in ("role", "cohort", "scenario", "computation_id")},
+             "tables": [{"name": Path(ref["path"]).name, "path": str(resolved[ref["sha256"]]),
+                         "sha256": ref["sha256"], "bytes": ref["bytes"]}
+                        for ref in account["evidence"] if ref["path"].endswith(".parquet")]}
+            for account in manifest["accounts"]
+        ]
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":
