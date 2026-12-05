@@ -261,12 +261,12 @@ def run_new_cash_starts(execution, output, replay_receipt, plan, formations, car
             'independent_account_checks': independent_checks, **timings}
 
 
-def account_activity(tables):
+def account_activity(tables, *, initial_cash=1e6):
     equity = tables['daily_equity']
     orders = tables['orders']
     paid = tables['corporate_actions']
     paid = paid.loc[paid.phase.isin(('pay_close', 'weekend_pay_open')) & paid.cash.gt(0)]
-    household = household_cash(tables, 1e6)
+    household = household_cash(tables, initial_cash)
     withdrawals = equity.loc[equity.withdrawal_cny.ne(0) | equity.unmet_withdrawal_cny.ne(0)]
     by_month = paid.groupby(pd.to_datetime(paid.trade_date).dt.strftime('%Y-%m')).cash.sum()
     last = equity.iloc[-1]

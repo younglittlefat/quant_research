@@ -49,6 +49,13 @@ $prepared = & ./ops/backtest_service/client.ps1 prepare-orders --spec (Join-Path
 - `accounts` 与清单逐格对应，每格附 `input_ref`、`account_rule`。ETF 和股票提交该格含冻结目标的账户输入，操作员用目标构建的 `form-target-orders` 基于该账户的实际余额、持仓和可成交情况形成原始委托。已有 `orders_ref` 时必须与重新形成的请求完全一致。趋势格提供冻结的收盘决策记录、`orders_ref` 和 `account_identity`。
 - AER 使用 C889 时，将公开领取请求的 `input_ref` 中的 SHA 和字节数写入策略及研究声明的 `c889_request_ref`，领取的 `native_base_ref` 写入策略。使用原 AER 的哈希种子和数值线程环境。操作员核对获准版本、实际交易日、全部载体权重与真实指令日，再把匹配的基准和目标摘要写入形成证据。
 
+从仓库根可进一步用 FIRE 或 AER 的原复盘函数读取已签订单账户。下面的命令核对安装、运行、试验、定义和归档，再按各账户的实际起始本金重算。FIRE 返回各角色的提现、分红、费用、补税及现金勾稽，AER 返回证券损益、逐日勾稽和滚动窗口归因。
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path src).Path
+& D:/miniconda3/envs/backtesting/python.exe -s -B -m ops.backtest_service.review_order_cashflows $release $runId $trialId $definitionSha
+```
+
 引用结果时同时记录 `verify` 给出的 `scope`、`run_id`、`artifact.sha256` 和 `qualification`。历史结果的 `original_accounts_checked` 是已核对的不同账户数。`limitations` 中每一项给出有冻结证据的账户数和证据摘要，`unknown` 表示尚无相符的证据。早期签名缺此字段时，客户端显示 `qualification_source=absent_from_older_manifest`。本机工程结果不得登记为生产采用。
 
 新构建的 `result` 和 `verify` 默认返回签名结果中的 `stress_reference`。agent 按 `roles[角色]` 读取。用 `verified_scenarios` 查看同周期的费用、延迟等实跑对照，用 `execution_cohort` 和 `execution.samples` 查看漏买、错过调仓、剔除标的的原生重放。每个样本列出被选日期或证券、受影响意图数和收益风险变化。`concentration.years` 给出各年盈利最集中的交易标的，`sector_concentration` 在行业来源可用时给出行业组。回撤以负数表示，回撤差为正表示变浅。结果供研究解释，缺项读 `reason`。旧签名在 `verify` 中显示 `not_recorded`。[默认口径、兼容性与验收](../../docs/research-framework/backtest-stress-reference.md)
