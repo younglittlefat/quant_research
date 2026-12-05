@@ -6,6 +6,23 @@
 
 参考材料包括[候补复测和逐格限制](../salvage-reserves-20261129/README.md)、[历史原费率对账](../live-execution-cost-20261204/original-cost-control.md)、[AER 原费率对账](../live-execution-cost-20261204/original-baseline-aer.md)、[FSTA 原费率对账](../live-execution-cost-20261204/original-baseline-fsta.md)和[分红核心与卫星验收](../dividend-core-satellite-20261201/README.md)。
 
+## 趋势与红利螺旋候选的通用订单迁移清单
+
+2026-12-05 按实际派发过的正式候选逐 ID 统计，两条线合计 **234 个**。以下数量是需要覆盖的策略数。实际迁移验收按冻结定义生成的原始委托、Rust 签名账和同版本参考逐项登记。旧服务的成本复测和专用内核的代表账可用作对照。
+
+| 研究段 | 候选范围 | 策略数 | 原始研究入口 |
+| --- | --- | ---: | --- |
+| 趋势 R63–75 | 每轮 `TS轮号-01…05` | 65 | [第一阶段](../../docs/research-framework/trend-spiral-improvement-20261202.md) |
+| 趋势 R76–82 | 每轮 01–05 | 35 | [进攻阶段](../../docs/research-framework/trend-offensive-spiral-20261203.md) |
+| 趋势 R83–85 | R83、R84 各 01–05，R85 为 01–09 | 19 | [回撤改善阶段](../../docs/research-framework/trend-offensive-drawdown-spiral.md) |
+| 红利 A–D | DSS、DSB、DSC、DSD 各 01–05 | 20 | [寻找主动基准](../dividend-advantage-search-20261201/README.md) |
+| 红利 F–R、T、U、V | DSF 到 DSR，以及 DST、DSU、DSV，各 01–05 | 80 | [挑战固定六槽](../dividend-active-challenger-20261201/README.md) |
+| 红利 X、Y、Z | DSX、DSY、DSZ 各 01–05 | 15 | [挑战 DSV03](../dividend-frontier-20261202/README.md) |
+
+趋势核对 [23 轮逐轮索引](../live-execution-cost-20261204/README.md)对应的 NAS 冻结清单及 184 份对账件。每轮八个周期的候选 ID 集合一致，按冻结定义、周期、任务和原运行匹配。119 个候选各有八周期、三情景，共 2,856 个候选账户格。被动参照、真实 Base 和控制作为配套角色随原计划核对。
+
+红利从[31 个已签作业的对账表](../live-execution-cost-20261204/dividend-original-cost.md)逐件核对候选角色或具名试验。表中 135 条候选记录，M、N 的来源修订各重签五个，去重得 125 个。主动搜寻开始前的首轮 DIV01–05、双 ETF 的 DCS01–05 共 10 个，单列为前序参考。实际三阶段搜寻为 115 个，各含八周期、四情景，共 3,680 个候选账户格；部分格依原合同受公司行动等证据限制。E、W 和 AA 仅有条件计划或草稿。DSV03 等候选后来担任基准，策略数只计一次，基准、固定六槽及去机制控制的账户仍须核对。
+
 ## FIRE66 通用订单工程验证
 
 `FIRE66-01` 的 `continuous` 候选普通账户以旧工程签名运行 `32390ff559b5435d9945d24ebc57853f` 为参考。提取原始形成时委托和目标后，通过隔离 Rust 工程安装的普通客户端提交；新运行 `ba205c73ab38431d93ff3be290356680` 经独立核账、归档、签发，旧客户端及 Rust 均验签通过。签名包 SHA-256 `a1a49fd8ae71ca1b4b7c51d096b10c06188ee814c72784decd1910f08c848e9a`，服务构建 `4c6c2b702f218ea1404430687a65bfe2d5be086e6eb790a2096e26366371cb64`，工程证明 SHA-256 `7afbfb003a71905cd8aea0b6ebf1f4a141ea00d5b53a6210b58f4cb18b0ed472`，提交至验签墙钟 30.44 秒。
