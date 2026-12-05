@@ -18,7 +18,7 @@ impl std::error::Error for ReplayError {}
 
 type Result<T> = std::result::Result<T, ReplayError>;
 
-fn invalid(message: impl Into<String>) -> ReplayError {
+pub(crate) fn invalid(message: impl Into<String>) -> ReplayError {
     ReplayError(message.into())
 }
 
@@ -199,6 +199,23 @@ pub(crate) fn index_orders<'a>(
     orders: &'a [StrategyOrder],
     funded: &std::ops::Range<usize>,
 ) -> Result<BTreeMap<usize, Vec<&'a StrategyOrder>>> {
+    check_order_contract(input)?;
+    let symbols: BTreeSet<_> = input.codes.iter().map(String::as_str).collect();
+    let mut scheduled = BTreeMap::<_, Vec<_>>::new();
+    for order in orders {
+        let session = calendar_member(&input.sessions, &order.trade_date)
+            .ok()
+            .filter(|day| funded.contains(day))
+            .ok_or_else(|| {
+                invalid(format!("Order outside funded sessions: {}", order.trade_date))
+            })?;
+        check_order(order, symbols.contains(order.ts_code.as_str()))?;
+        scheduled.entry(session).or_default().push(order);
+    }
+    Ok(scheduled)
+}
+
+fn check_order_contract(input: &Input) -> Result<()> {
     if input.delay != 0 {
         return Err(invalid("Explicit orders execute on their trade_date and require delay=0"));
     }
@@ -212,27 +229,32 @@ pub(crate) fn index_orders<'a>(
             "Explicit orders require a cash account without target-policy controls",
         ));
     }
-    let symbols: BTreeSet<_> = input.codes.iter().map(String::as_str).collect();
-    let mut scheduled = BTreeMap::<_, Vec<_>>::new();
-    for order in orders {
-        let session = calendar_member(&input.sessions, &order.trade_date)
-            .ok()
-            .filter(|day| funded.contains(day))
-            .ok_or_else(|| {
-                invalid(format!("Order outside funded sessions: {}", order.trade_date))
-            })?;
-        if !symbols.contains(order.ts_code.as_str())
-            || order.quantity <= 0
-            || order.price.limit().is_some_and(|price| !positive(price))
-        {
-            return Err(invalid(format!(
-                "Invalid order: {}/{}",
-                order.trade_date, order.ts_code
-            )));
+    if let Some(exchange) = input.share_exchange {
+        if !matches!(exchange, Exchange::Fire601989Floor | Exchange::Fire601989Ceil) {
+            return Err(invalid("Explicit orders require an independently audited exchange contract"));
         }
-        scheduled.entry(session).or_default().push(order);
+        let terms = exchange.terms();
+        if [terms.old_symbol, terms.new_symbol]
+            .into_iter()
+            .any(|symbol| !input.stocks.iter().any(|stock| stock == symbol))
+        {
+            return Err(invalid("Explicit orders require both exchange securities to be classified as stocks"));
+        }
+        if input.codes.iter().any(|code| code == terms.rights_symbol) {
+            return Err(invalid("Exchange rights cannot also be declared as a tradable security"));
+        }
     }
-    Ok(scheduled)
+    Ok(())
+}
+
+fn check_order(order: &StrategyOrder, known_symbol: bool) -> Result<()> {
+    if !known_symbol || order.quantity <= 0 || order.price.limit().is_some_and(|price| !positive(price)) {
+        return Err(invalid(format!(
+            "Invalid order: {}/{}",
+            order.trade_date, order.ts_code
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Default, Serialize)]
@@ -261,6 +283,25 @@ impl Book<'_> {
             ..Self::default()
         }
     }
+}
+
+#[derive(Serialize)]
+pub(crate) struct OpeningState<'a> {
+    trade_date: &'a str,
+    cash_cny: f64,
+    available_cash_cny: f64,
+    receivable_cny: f64,
+    dividend_tax_payable_cny: f64,
+    holdings: Vec<OpeningHolding<'a>>,
+    prior_close_equity: Option<&'a Equity<'a>>,
+    prior_orders: &'a [Order<'a>],
+}
+
+#[derive(Serialize)]
+struct OpeningHolding<'a> {
+    ts_code: &'a str,
+    quantity: i64,
+    sellable_quantity: i64,
 }
 
 #[derive(Serialize)]
@@ -842,6 +883,10 @@ struct Security {
 impl Security {
     fn quantity(&self) -> i64 {
         self.lots.iter().map(|lot| lot.quantity).sum()
+    }
+
+    fn sellable_quantity(&self, day: NaiveDate) -> i64 {
+        self.lots.iter().filter(|lot| lot.available <= day).map(|lot| lot.quantity).sum()
     }
 }
 
@@ -1488,7 +1533,22 @@ pub fn replay(input: &Input) -> Result<Book<'_>> {
 /// Replay one independently funded, long-only account against the supplied
 /// market data. Unfilled shares expire at the end of their opening auction.
 pub fn replay_orders<'a>(input: &'a Input, orders: &[StrategyOrder]) -> Result<Book<'a>> {
-    replay_account(input, Some(orders), &|_, _, _| false)
+    replay_account(input, OrderSource::Frozen(orders), &|_, _, _| false)
+}
+
+type DailyOrders<'a> = dyn FnMut(&OpeningState<'_>) -> Result<Vec<StrategyOrder>> + 'a;
+
+enum OrderSource<'a> {
+    Targets,
+    Frozen(&'a [StrategyOrder]),
+    Daily(&'a mut DailyOrders<'a>),
+}
+
+pub(crate) fn replay_order_days<'a>(
+    input: &'a Input,
+    mut next_orders: impl FnMut(&OpeningState<'_>) -> Result<Vec<StrategyOrder>>,
+) -> Result<Book<'a>> {
+    replay_account(input, OrderSource::Daily(&mut next_orders), &|_, _, _| false)
 }
 
 /// Validate the daily market, account terms and explicit order schedule
@@ -1506,18 +1566,24 @@ pub(crate) fn replay_with_omission<'a>(
     input: &'a Input,
     omit: &ExecutionOmission<'_>,
 ) -> Result<Book<'a>> {
-    replay_account(input, None, omit)
+    replay_account(input, OrderSource::Targets, omit)
 }
 
 fn replay_account<'a>(
     input: &'a Input,
-    orders: Option<&[StrategyOrder]>,
+    source: OrderSource<'_>,
     omit: &ExecutionOmission<'_>,
 ) -> Result<Book<'a>> {
-    let market = Prepared::new(input, orders.is_some())?;
-    let orders = orders
-        .map(|orders| index_orders(input, orders, &market.window))
-        .transpose()?;
+    let explicit_orders = !matches!(source, OrderSource::Targets);
+    let market = Prepared::new(input, explicit_orders)?;
+    let (frozen, mut daily) = match source {
+        OrderSource::Targets => (None, None),
+        OrderSource::Frozen(orders) => (Some(index_orders(input, orders, &market.window)?), None),
+        OrderSource::Daily(next_orders) => {
+            check_order_contract(input)?;
+            (None, Some(next_orders))
+        }
+    };
     let mixed = input.dividend_income;
     let costs = Costs {
         multiple: input.cost_multiple,
@@ -1536,7 +1602,7 @@ fn replay_account<'a>(
     } else {
         0.0
     };
-    let capture_prices = mixed || input.slippage_bps.is_some() || orders.is_some();
+    let capture_prices = mixed || input.slippage_bps.is_some() || explicit_orders;
     let (mut cash, mut last_nav, mut receivable) = (input.initial_cash, input.initial_cash, 0.0);
     let (mut total_withdrawals, mut previous_month) = (0.0, None);
     let mut securities: BTreeMap<usize, Security> = BTreeMap::new();
@@ -1546,7 +1612,7 @@ fn replay_account<'a>(
         .map(|_| Entitlement::default())
         .collect();
     let mut tax_book = TaxBook::default();
-    let mut book = if orders.is_some() {
+    let mut book = if explicit_orders {
         Book::empty_order_book(input)
     } else {
         Book::default()
@@ -1559,7 +1625,7 @@ fn replay_account<'a>(
         book.share_exchange_ledger = Some(Vec::new());
     }
     let mut history = History::default();
-    let mut observations = VecDeque::with_capacity(if orders.is_some() { 0 } else { input.delay });
+    let mut observations = VecDeque::with_capacity(if explicit_orders { 0 } else { input.delay });
     let mut next_lot = 0;
     let first = market.days[market.window.start];
     let issue_days: Vec<_> = input
@@ -1585,6 +1651,7 @@ fn replay_account<'a>(
         })
         .collect::<Result<_>>()?;
     let mut any_ex_entitlement = false;
+    let mut prior_orders_start = 0;
     for index in market.window.clone() {
         let day = market.days[index];
         let date = input.sessions[index].as_str();
@@ -1595,7 +1662,7 @@ fn replay_account<'a>(
             .copied()
             .unwrap_or(NaiveDate::MAX);
         let formation = index.checked_sub(input.delay);
-        let formation_date = if orders.is_some() {
+        let formation_date = if explicit_orders {
             date
         } else {
             formation.map_or("1677-09-21", |formation| &input.sessions[formation])
@@ -1624,10 +1691,9 @@ fn replay_account<'a>(
         let cash_before = cash;
         let payable_before = cents_value(tax_book.payable);
         let mut totals = DayFinancials::default();
-        let exchange_day = if let Some(state) = &mut exchange {
+        let mut exchange_day = if let Some(state) = &mut exchange {
             state.open(
                 date,
-                &input.quotes[index],
                 &mut securities,
                 &market.terms,
                 &entitlements,
@@ -1661,6 +1727,7 @@ fn replay_account<'a>(
         }
         let tax_paid = tax_book.collect(date, cash, &mut book.tax_ledger)?;
         cash -= tax_paid;
+        let mut reverse_splits = Vec::new();
         for &id in &schedule.ex {
             let terms = &market.terms[id];
             let event = &mut entitlements[id];
@@ -1677,13 +1744,13 @@ fn replay_account<'a>(
                     .map(|lot| (lot.id, lot.quantity))
                     .eq(event.record.iter().copied())
                     || security.lots.iter().any(|lot| lot.available > day)
-                    || !input.quotes[index][code].close.is_some_and(positive)
                 {
                     return Err(invalid(format!(
-                        "ETF reverse split requires unchanged available lots and a raw effect-session close: {}",
+                        "ETF reverse split requires unchanged available lots: {}",
                         terms.source.event_id
                     )));
                 }
+                reverse_splits.push(terms);
                 let exact = i128::from(record).checked_mul(ratio).ok_or_else(|| {
                     invalid("ETF reverse split exceeds its checked decimal range")
                 })?;
@@ -1796,11 +1863,49 @@ fn replay_account<'a>(
             .map(|(&code, security)| (code, security.quantity()))
             .filter(|(_, shares)| *shares > 0)
             .collect();
-        let mut requests = if let Some(orders) = &orders {
+        let daily_batch = if let Some(next_orders) = &mut daily {
+            let payable = cents_value(tax_book.payable);
+            let mut holdings: Vec<_> = held.iter().map(|(&code, &quantity)| OpeningHolding {
+                ts_code: &input.codes[code],
+                quantity,
+                sellable_quantity: securities[&code].sellable_quantity(day),
+            }).collect();
+            if let Some(state) = exchange.as_ref().filter(|state| state.units > 0) {
+                holdings.push(OpeningHolding {
+                    ts_code: state.terms.rights_symbol,
+                    quantity: state.units,
+                    sellable_quantity: 0,
+                });
+            }
+            let orders = next_orders(&OpeningState {
+                trade_date: date,
+                cash_cny: cash,
+                available_cash_cny: (cash - reserve - payable).max(0.0),
+                receivable_cny: receivable,
+                dividend_tax_payable_cny: payable,
+                holdings,
+                prior_close_equity: book.daily_equity.last(),
+                prior_orders: &book.orders[prior_orders_start..],
+            })?;
+            prior_orders_start = book.orders.len();
+            for order in &orders {
+                if order.trade_date != date {
+                    return Err(invalid(format!("Expected orders for {date}, received {}", order.trade_date)));
+                }
+                check_order(order, market.code_ids.contains_key(order.ts_code.as_str()))?;
+            }
             orders
-                .get(&index)
+        } else {
+            Vec::new()
+        };
+        let mut requests = if explicit_orders {
+            frozen
+                .as_ref()
+                .and_then(|orders| orders.get(&index))
                 .into_iter()
                 .flatten()
+                .copied()
+                .chain(&daily_batch)
                 .map(|order| Request {
                     code: market.code_ids[order.ts_code.as_str()],
                     weight: None,
@@ -1934,7 +2039,7 @@ fn replay_account<'a>(
             };
             sized.push((request, old, quote, units, delta));
         }
-        if orders.is_none() {
+        if !explicit_orders {
             sized.sort_by(|(left, _, _, _, left_delta), (right, _, _, _, right_delta)| {
                 (!left_delta.is_some_and(|q| q < 0))
                     .cmp(&!right_delta.is_some_and(|q| q < 0))
@@ -2095,12 +2200,7 @@ fn replay_account<'a>(
                         next_lot += 1;
                     }
                 } else {
-                    let available = security
-                        .lots
-                        .iter()
-                        .filter(|lot| lot.available <= day)
-                        .map(|lot| lot.quantity)
-                        .sum();
+                    let available = security.sellable_quantity(day);
                     let mut remaining = units.sell((-quantity).min(capacity), available);
                     let mut fifo: Vec<_> = (0..security.lots.len()).collect();
                     fifo.sort_by_key(|&i| (security.lots[i].acquired, security.lots[i].available));
@@ -2293,6 +2393,17 @@ fn replay_account<'a>(
         let posted = (cash - payable).max(0.0).min(monthly_due);
         cash -= posted;
         total_withdrawals += posted;
+        for terms in reverse_splits {
+            if !input.quotes[index][terms.code].close.is_some_and(positive) {
+                return Err(invalid(format!(
+                    "ETF reverse split requires a raw effect-session close: {}",
+                    terms.source.event_id
+                )));
+            }
+        }
+        if let Some(state) = &exchange {
+            state.value_transfers(&mut exchange_day, &input.quotes[index])?;
+        }
         let mut market_value = 0.0;
         let mut positions = 0;
         for &code in &market.sorted_codes {
@@ -2328,7 +2439,7 @@ fn replay_account<'a>(
             };
             let mut price_pnl = before as f64 * (close - previous_mark.unwrap_or(close));
             if let Some(fills) = fills {
-                price_pnl += if orders.is_some() {
+                price_pnl += if explicit_orders {
                     fill as f64 * close - fills.signed_notional
                 } else {
                     fill as f64 * (close - fills.legacy_price)
@@ -2359,7 +2470,7 @@ fn replay_account<'a>(
                     },
                 weight: Some(value / last_nav),
                 stale_valuation: current != 0 && !quote.close.is_some_and(f64::is_finite),
-                execution: orders.is_some().then(|| PositionExecution {
+                execution: explicit_orders.then(|| PositionExecution {
                     signed_fill_notional: fills.map_or(0.0, |item| item.signed_notional),
                     traded_cny: fills.map_or(0.0, |item| item.traded_cny),
                 }),
@@ -2787,7 +2898,6 @@ impl ExchangeState {
     fn open(
         &mut self,
         day: &str,
-        quotes: &[Quote],
         securities: &mut BTreeMap<usize, Security>,
         terms: &[ActionTerms<'_>],
         events: &[Entitlement],
@@ -2805,15 +2915,11 @@ impl ExchangeState {
                         "Frozen stock exchange recorded lot changed before lock",
                     ));
                 }
-                let mark = self.mark(quotes)?;
                 securities.get_mut(&self.old).unwrap().lots.clear();
                 *adjustments.entry(self.old).or_default() -= capture.lot.quantity;
                 self.units = capture.shares;
                 self.locked = true;
                 exchange.phase = Some("lock");
-                let value = self.units as f64 * mark;
-                exchange.transfers.insert(self.terms.old_symbol, -value);
-                exchange.transfers.insert(self.terms.rights_symbol, value);
             } else if current.is_some() {
                 return Err(invalid("Frozen stock exchange has no captured record lot"));
             }
@@ -2827,7 +2933,6 @@ impl ExchangeState {
         }
         if day == self.terms.release {
             if let Some(capture) = self.capture {
-                let mark = self.mark(quotes)?;
                 if self.units != capture.shares {
                     return Err(invalid("Frozen stock exchange release quantity differs"));
                 }
@@ -2841,12 +2946,21 @@ impl ExchangeState {
                 self.units = 0;
                 self.released = true;
                 exchange.phase = Some("release");
-                let value = shares as f64 * mark;
-                exchange.transfers.insert(self.terms.rights_symbol, -value);
-                exchange.transfers.insert(self.terms.new_symbol, value);
             }
         }
         Ok(exchange)
+    }
+
+    fn value_transfers(&self, exchange: &mut ExchangeDay, quotes: &[Quote]) -> Result<()> {
+        let (from, to, units) = match exchange.phase {
+            Some("lock") => (self.terms.old_symbol, self.terms.rights_symbol, self.units),
+            Some("release") => (self.terms.rights_symbol, self.terms.new_symbol, exchange.before),
+            _ => return Ok(()),
+        };
+        let value = units as f64 * self.mark(quotes)?;
+        exchange.transfers.insert(from, -value);
+        exchange.transfers.insert(to, value);
+        Ok(())
     }
 
     fn row<'a>(
@@ -2883,8 +2997,11 @@ impl ExchangeState {
             denominator: 10000,
             remainder: numerator % 10000,
             acquired: acquired.map(|day| day.to_string()),
-            original_available: available.map(|day| day.to_string()),
-            released_available: available.map(|day| day.max(self.release).to_string()),
+            original_available: available.filter(|&day| day != NaiveDate::MAX)
+                .map(|day| day.to_string()),
+            released_available: available.map(|day| {
+                if day == NaiveDate::MAX { self.release } else { day.max(self.release) }.to_string()
+            }),
             taxable_per_share: 0.0,
             rights_before: before,
             rights_adjustment: self.units - before,

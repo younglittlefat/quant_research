@@ -16,6 +16,7 @@ mod etf_account_tables;
 mod http;
 mod metrics;
 mod native_sealing;
+mod orders_interactive;
 mod orders_preparation;
 mod parquet_output;
 mod plan;
@@ -283,6 +284,7 @@ fn run() -> Result<()> {
             println!("{}", wire::canonical(&book)?);
             Ok(())
         }
+        ["replay-order-days", input, digest] => orders_interactive::run(Path::new(input), digest),
         [command @ ("verify" | "reconcile-trend"), release, envelope, run, trial, definition] => {
             let envelope =
                 wire::parse(&fs::read(envelope).map_err(|_| Error::bad("envelope_unavailable"))?)?;
@@ -308,7 +310,7 @@ fn main() {
             eprintln!(
                 "qr-backtest build-id | worker[-once] CONFIG RELEASE | initialize CONFIG | serve CONFIG PORT | \
                        (verify|reconcile-trend) RELEASE ENVELOPE RUN_ID TRIAL_ID DEFINITION_SHA256 | \
-                       replay-trend INPUT SHA256 | plans RELEASE [--lane LANE] [--item ITEM] [--cohort COHORT]"
+                       replay-trend INPUT SHA256 | replay-order-days INPUT SHA256 | +                       plans RELEASE [--lane LANE] [--item ITEM] [--cohort COHORT]"
             );
         }
         std::process::exit(1);

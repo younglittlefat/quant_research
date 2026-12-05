@@ -567,6 +567,12 @@ fn keyed_positions<'a>(
 fn decimal(value: &str) -> Result<(i128, i128)> {
     let invalid = || source("unsupported source decimal encoding for money or shares");
     let (mantissa, exponent) = value.split_once(['e', 'E']).unwrap_or((value, "0"));
+    let mantissa = if let Some(unsigned) = mantissa.strip_prefix('-') {
+        if !unsigned.bytes().all(|byte| matches!(byte, b'0' | b'.')) { return Err(invalid()); }
+        unsigned
+    } else {
+        mantissa.strip_prefix('+').unwrap_or(mantissa)
+    };
     let (whole, part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     let digits = format!("{whole}{part}");
     if digits.is_empty() || !digits.bytes().all(|x| x.is_ascii_digit()) {
@@ -957,14 +963,11 @@ fn verify_issues(
     let first = market.sessions[market.range.start];
     let last = market.sessions[market.range.end - 1];
     for (i, issue_row) in market.input.action_issues.iter().enumerate() {
-        let code = *market
-            .symbols
-            .get(issue_row.ts_code.as_str())
-            .ok_or_else(|| source(&issue_row.ts_code))?;
+        let code = market.symbols.get(issue_row.ts_code.as_str()).copied();
         let record = issue_row.record_date.as_deref().map(date).transpose()?;
         let ex = issue_row.ex_date.as_deref().map(date).transpose()?;
         let pay = issue_row.pay_date.as_deref().map(date).transpose()?;
-        let affected = if mixed {
+        let affected = if let Some(code) = code { if mixed {
             if let Some(record) = record {
                 if record < first || record > last {
                     false
@@ -1005,7 +1008,7 @@ fn verify_issues(
                         .get(&(day, code))
                         .is_some_and(|row| row.int("position_before").is_ok_and(|q| q > 0))
                 })
-        };
+        }} else { false };
         if affected {
             return Err(mismatch(
                 "stock_cash_audit_action",
@@ -1015,7 +1018,7 @@ fn verify_issues(
         if mixed {
             let row = &rows[i];
             if row.yes("affects_positions")?
-                || market.symbol(row)? != code
+                || row.text("ts_code")? != issue_row.ts_code
                 || row.maybe_text("event_id")? != issue_row.event_id.as_deref()
                 || row.maybe_date("record_date")? != record
                 || row.maybe_date("ex_date")? != ex
@@ -3011,9 +3014,9 @@ mod explicit_order_tests {
             "actions": [{
                 "event_id": "test-dividend", "ts_code": "600000.SH", "record_date": "2024-01-02",
                 "ex_date": "2024-01-03", "pay_date": "2024-01-04", "pay_session": "2024-01-04",
-                "cash_per_share": 0.1, "share_ratio": 0.0, "taxable_bonus_per_share": 0.0
+                "cash_per_share": 0.1, "share_ratio": 0.0, "taxable_bonus_per_share": -0.0
             }],
-            "action_issues": [], "delisted": {}, "pauses": {},
+            "action_issues": [{"ts_code":"000001.SZ","error":"outside this account"}], "delisted": {}, "pauses": {},
             "suspensions": [["2024-01-02", "600001.SH"]],
             "policy": "formation", "targets": [], "execution_units": "a_share_board_v1",
             "start": "2024-01-02", "end": "2024-01-04", "initial_cash": 2100.0,
@@ -3095,6 +3098,12 @@ mod explicit_order_tests {
         book["orders"][3]["status"] = json!("limit_price_not_met");
         book["orders"][3]["limit_price"] = json!(10.01);
         assert!(audit(&book).is_err());
+        book["orders"][3]["limit_price"] = json!(10.0);
+        book["corporate_action_issues"][0]["ts_code"] = json!("600000.SH");
+        assert!(audit(&book).is_err());
+        assert_eq!(decimal("-0.0").unwrap().0,0);
+        assert!(decimal("-0.01").is_err());
+        assert_eq!(decimal("+0.5").unwrap(),(5,10));
 
         let empty = stock_cash_account::replay_orders(&input, &[]).unwrap();
         let mut files = stock_cash_tables::encode_book(&empty, false).unwrap();

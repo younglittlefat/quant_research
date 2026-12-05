@@ -1,5 +1,6 @@
 """Checks for the authenticated, lane-independent order submission client."""
 from importlib.util import module_from_spec, spec_from_file_location
+from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path
@@ -24,7 +25,8 @@ def test_submission_uses_one_authenticated_request_for_owned_inputs_and_orders(t
              'price':{'rule':'market_open'}}
     spec_file = tmp_path / 'spec.json'
     spec_file.write_text(json.dumps({'trial_id':'trial','task_id':'task','lane':'any_lane','accounts':[
-        {'role':'candidate','cohort':'continuous','scenario':'normal','input_file':str(input_file),'orders':[order]},
+        {'role':'candidate','cohort':'continuous','scenario':'normal','input_file':str(input_file),
+         'input_sha256':sha256(input_file.read_bytes()).hexdigest(),'orders':[order]},
         {'role':'base','cohort':'continuous','scenario':'normal','input_file':str(input_file),'orders':[]}]}), encoding='utf8')
     calls = []
     reads = []
@@ -66,6 +68,24 @@ def test_submission_uses_one_authenticated_request_for_owned_inputs_and_orders(t
     assert first[1]['accounts'][0]['orders'] == [order]
     assert first[1]['accounts'][0]['input_id'] == first[1]['accounts'][1]['input_id']
     assert 'orders_ref' not in first[1]['accounts'][0]
+
+
+def test_frozen_input_change_is_rejected_before_upload(tmp_path, monkeypatch):
+    module = client()
+    input_file = tmp_path / 'input.json'
+    input_file.write_text('{"sessions":[]}', encoding='utf8')
+    spec_file = tmp_path / 'spec.json'
+    spec_file.write_text(json.dumps({'trial_id':'trial','task_id':'task','lane':'any_lane','accounts':[
+        {'role':'candidate','cohort':'continuous','scenario':'normal','input_file':str(input_file),
+         'input_sha256':'0'*64,'orders':[]}]}), encoding='utf8')
+    monkeypatch.setenv('QR_BACKTEST_TOKEN', 'a'*32)
+    monkeypatch.setenv('QR_BACKTEST_URL', 'http://127.0.0.1:8765')
+    monkeypatch.setattr(sys, 'argv', ['submit_orders', '--spec', str(spec_file)])
+    class Opener:
+        def open(self, *args, **kwargs): pytest.fail('must not upload changed input')
+    monkeypatch.setattr(module, 'build_opener', lambda *args: Opener())
+    with pytest.raises(ValueError, match='differs from the frozen input_sha256'):
+        module.main()
 
 
 def test_duplicate_order_fields_are_rejected_before_upload(tmp_path, monkeypatch):

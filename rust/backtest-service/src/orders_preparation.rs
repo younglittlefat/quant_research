@@ -6,6 +6,12 @@ use std::{collections::BTreeMap, fs::{self, OpenOptions}, io::{ErrorKind, Write}
 
 fn invalid() -> Error { Error::bad("invalid_cash_orders_preparation") }
 
+fn canonical_input(value: &Value) -> Result<(String,Input)> {
+    let raw = wire::canonical(value)?;
+    let input = serde_json::from_value(wire::parse(raw.as_bytes())?).map_err(|_| invalid())?;
+    Ok((raw,input))
+}
+
 pub(crate) struct Service {
     root: PathBuf,
     release: PathBuf,
@@ -52,9 +58,12 @@ impl Service {
         let inputs = request["inputs"].as_object().filter(|v|!v.is_empty()).ok_or_else(invalid)?;
         let accounts = request["accounts"].as_array().filter(|v|!v.is_empty()).ok_or_else(invalid)?;
         let mut decoded = BTreeMap::<String,Input>::new();
+        let mut encoded = BTreeMap::<String,String>::new();
         for (name,value) in inputs {
             if !wire::token(name) { return Err(invalid()); }
-            decoded.insert(name.clone(),serde_json::from_value(value.clone()).map_err(|_| invalid())?);
+            let (raw,input) = canonical_input(value)?;
+            decoded.insert(name.clone(),input);
+            encoded.insert(name.clone(),raw);
         }
         let mut matrix = Vec::with_capacity(accounts.len());
         for account in accounts {
@@ -71,8 +80,7 @@ impl Service {
         for account in accounts {
             let name = wire::text(account,"input_id");
             if !input_refs.contains_key(name) {
-                let raw = wire::canonical(&inputs[name])?;
-                input_refs.insert(name.to_owned(),self.archive.put_bytes(raw.as_bytes())?);
+                input_refs.insert(name.to_owned(),self.archive.put_bytes(encoded[name].as_bytes())?);
             }
             let raw = wire::canonical(&account["orders"])?;
             let sha = wire::sha256(raw.as_bytes());
@@ -127,5 +135,17 @@ mod tests {
         assert_eq!(plan["lane"],"custom_lane");
         request["accounts"][0]["orders_ref"]["sha256"] = json!("c".repeat(64));
         assert_ne!(prepared_plan(&request,"research",&"b".repeat(64)).unwrap()["definition_sha256"],plan["definition_sha256"]);
+    }
+
+    #[test]
+    fn validation_uses_the_same_normalized_decimal_as_the_archived_input() {
+        let mut value = wire::parse(include_bytes!("../examples/order-input.json")).unwrap();
+        value["actions"] = wire::parse(br#"[{"event_id":"dividend","ts_code":"600000.SH",
+            "record_date":"2024-01-02","ex_date":"2024-01-03","cash_per_share":0.100049999999999999,
+            "share_ratio":0.0,"taxable_bonus_per_share":0.0}]"#).unwrap();
+        let (raw,input) = canonical_input(&value).unwrap();
+        assert_eq!(input.actions[0].cash_per_share.to_string(),"0.10005");
+        let archived: Input = serde_json::from_value(wire::parse(raw.as_bytes()).unwrap()).unwrap();
+        assert_eq!(archived.actions[0].cash_per_share.to_string(),input.actions[0].cash_per_share.to_string());
     }
 }

@@ -52,7 +52,8 @@ def main():
     input_names = {}
     input_paths = {}
     for account in spec['accounts']:
-        if not isinstance(account, dict) or set(account) != {'role', 'cohort', 'scenario', 'input_file', 'orders'}:
+        required = {'role', 'cohort', 'scenario', 'input_file', 'orders'}
+        if not isinstance(account, dict) or not required <= set(account) <= required | {'input_sha256'}:
             raise ValueError('Each account requires role, cohort, scenario, input_file and orders')
         if not isinstance(account['orders'], list):
             raise ValueError('Orders must be a list')
@@ -60,15 +61,18 @@ def main():
             raise ValueError('input_file must be a path')
         input_path = (args.spec.parent / account['input_file']).resolve()
         if input_path not in input_paths:
-            content = parse_json(input_path.read_bytes())
+            raw = input_path.read_bytes()
+            content = parse_json(raw)
             digest = sha256(canonical_bytes(content)).hexdigest()
             if digest not in input_names:
                 name = f'input{len(inputs)}'
                 input_names[digest] = name
                 inputs[name] = content
-            input_paths[input_path] = input_names[digest]
+            input_paths[input_path] = (input_names[digest], sha256(raw).hexdigest())
+        if 'input_sha256' in account and account['input_sha256'] != input_paths[input_path][1]:
+            raise ValueError('input_file differs from the frozen input_sha256')
         bindings.append({key: account[key] for key in ('role', 'cohort', 'scenario')}
-                        | {'input_id': input_paths[input_path], 'orders': account['orders']})
+                        | {'input_id': input_paths[input_path][0], 'orders': account['orders']})
     plan = post('/order-plans', {key: spec[key] for key in ('trial_id', 'task_id', 'lane')}
                 | {'inputs': inputs, 'accounts': bindings})
     default_key = 'orders-' + sha256(canonical_bytes([plan['trial_id'], plan['definition_sha256'], spec['task_id']])).hexdigest()
