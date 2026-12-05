@@ -4,6 +4,8 @@
 
 ## 工程版本的能力
 
+- 通用订单入口不按 lane 或策略名称限制：各角色分别提交订单与账户输入，Rust 日频开盘现金引擎按申报顺序撮合并生成账表，由独立审核子进程核对后归档签发。支持同一标的同日多笔、开盘价与开盘限价、资金竞争、T+1、停牌、价格限制、公司行动和适用的股息税。行情及账户输入由提交者提供，签名回执不认证行情来源。当前只接受预先冻结的完整订单流，不支持依账户状态逐日交互生成订单。
+- 通用订单的隔离工程作业 `ef44b05af35042089db05ce3a61e205b` 覆盖候选及空仓 Base 两个账户和 13 笔合成委托；独立核账、普通客户端取回、新旧验签与签名源文件均通过。归档包 SHA-256 `f43a2eded9a9b72b5e1f775ec80ab1367ae53f4e55da158a163bdc5bf04d0d72`，工程证据摘要 `732a647c449f559a0560abbfc17342ec4280f74d0ac4540616d081840b5053fa`，端到端墙钟 19.13 秒。服务构建为 `8c74dbbba0741958650f63be0679357c5f56a73cf95e99f4ce6a32cc8c6b90d2`；联调后客户端增加同一路径仅一次读取共享输入，由定向测试覆盖。该样本不是 40 个真实策略通过新订单入口的对照。
 - `plans` 可列出旧安装批准的试验；`verify` 按旧安装信任锚校验签名、角色矩阵、MySQL 目录及 NAS 成员字节；`reconcile-trend` 可对部分已签趋势账表重建资金核对。历史签名和原运行 ID 保持原样。
 - `replay-trend` 是独立工程诊断入口：除已形成订单或冻结目标外，实验性 TREND62 路径可以校验并读取原始行情、事件和周期，从账户当日状态生成 Base 并回放。它不代表通用 runner，不能签发或发布。
 - 趋势选定的 10 个策略各有代表账户与旧签账表对照。TREND62 和 T43 已核对原生形成；其余 8 个仍以旧签目标作为输入，不代表原始信号已迁移。8 个账户的 64 张表、367,656 个字段完全一致，并核验了 4,729 个账户日、899 笔成交和 479 项公司行动。
@@ -20,7 +22,7 @@
 | 文件 | 职责 |
 | --- | --- |
 | `wire.rs` | 重复字段检查、协议身份和与 Python 对齐的规范 JSON |
-| `plan.rs` | 仅从运营方目录及配置读取已批准计划，包括已登记分红研究 |
+| `plan.rs`、`orders_preparation.rs` | 读取历史计划；为经认证的通用订单提交冻结输入和计划 |
 | `http.rs` | 仅绑定环回地址、鉴权、受限请求与结果投影 |
 | `queue.rs` | 参数化 MySQL、幂等提交、CAS 和披露事件 |
 | `attestation.rs` | 用安装公钥、运行身份、目录与对象内容校验签名回执 |
@@ -30,7 +32,7 @@
 | `etf_account.rs`、`stock_cash_account.rs` | ETF 与股票现金账户构件 |
 | `dividend_core_signal.rs`、`dividend_search_signal.rs`、`stock_cash_market.rs` | DCS 月度信号、部分股票选股排序及一期现金账户的冻结输入适配 |
 | `dividend_definition.rs`、`stock_cash_ledger_audit.rs` | DCS v2 定义检查与共用现金账表核对；审核边界见工程证据 |
-| `worker*.rs`、`queue.rs` | 现有队列的正常领取及单 owner、工程 CAS、计划分派和工程验证 |
+| `worker*.rs`、`queue.rs` | 现有队列的正常领取及单 owner、工程 CAS、计划分派和工程验证；`worker_orders.rs` 负责通用订单 |
 | `dividend_preparation.rs` | 根据受信模板和原始定义字节派生分红计划；工程实例可按配置启用准备入口 |
 | `native_sealing.rs` | 工程归档和签名构件。TREND62、FIRE、AER 及 DCS02 各有一笔真实工程作业已签发 |
 
@@ -44,6 +46,16 @@ Pop-Location
 ```
 
 Rust 可执行文件自身使用 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_USER`、`MYSQL_PASSWORD` 和 `MYSQL_DATABASE`。沿用环境提供的授权。配置中的 `tokens` 字段存 SHA-256 摘要。工程服务仅接受 `engineering` 环境和 `qr_bt_eng_` 表命名空间。
+
+通用订单使用现有客户端，例如在选定 Rust 工程安装后执行：
+
+```powershell
+& ./ops/backtest_service/client.ps1 submit-orders --spec ./rust/backtest-service/examples/order-spec.json
+```
+
+示例使用合成的 [账户行情输入](examples/order-input.json) 和 [两角色订单](examples/order-spec.json)。`input_file` 可相对规格文件；每个账户独立声明 `role`、`cohort`、`scenario`、输入和订单。订单以 `trade_date`、`ts_code`、`side`、正整数 `quantity` 和 `price` 表示；`price.rule` 为 `market_open` 或含 `limit_price` 的 `open_limit`。`trade_date` 是实际开盘执行日，当前要求 `delay=0`；未成交部分在当日结束。结果沿用 `status`、`result`、`verify`。服务收到并规范化的行情输入和订单随账户结果签入归档，同一输入在多个角色间只上传一次。
+
+工程签名只认证提交的行情、订单与账务核验之间的一致性，未证明行情来源或正式采用资格。策略若依赖前一日账户状态生成下一笔委托，仍需逐日交互能力或适用的历史合同转换；当前完整订单流接口不能直接运行这种回调。40 个已选策略虽已有旧路径代表账务对照，但尚未通过此新接口逐项对照，不能据此认定一期替代完成。
 
 运营命令如下。
 

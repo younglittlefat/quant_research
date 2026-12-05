@@ -199,7 +199,8 @@ class SignedBooks:
                 raise ValueError('Service run differs from central delivery')
             envelope = job['attestation']
             claim = envelope['manifest']
-            settings, plan = approved_release(release, claim['build_sha256'], job['plan_sha256'], trial, job['definition_sha256'])
+            settings, plan = approved_release(release, claim['build_sha256'], job['plan_sha256'], trial,
+                                              job['definition_sha256'], claimed_key=claim['key_id'])
             execution = plan['execution']
             if (settings['store_prefix'] != prefix or plan['lane'] != lane or execution.get('cohort') != 'continuous'
                     or claim['artifact_ref'] != receipt['artifact']):

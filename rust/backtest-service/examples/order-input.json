@@ -1,0 +1,26 @@
+{
+  "sessions": ["2024-01-02", "2024-01-03", "2024-01-04"],
+  "codes": ["600000.SH"],
+  "stocks": ["600000.SH"],
+  "quotes": [
+    [{"open": 10.0, "close": 10.0, "pre_close": 10.0, "volume": 9000.0, "adv20": 200000.0, "up_limit": 11.0, "down_limit": 9.0}],
+    [{"open": 10.0, "close": 10.0, "pre_close": 10.0, "volume": 9000.0, "adv20": 200000.0, "up_limit": 11.0, "down_limit": 9.0}],
+    [{"open": 10.0, "close": 10.0, "pre_close": 10.0, "volume": 9000.0, "adv20": 200000.0, "up_limit": 11.0, "down_limit": 9.0}]
+  ],
+  "actions": [],
+  "action_issues": [],
+  "suspensions": [],
+  "delisted": {},
+  "pauses": {},
+  "targets": [],
+  "policy": "formation",
+  "start": "2024-01-02",
+  "end": "2024-01-04",
+  "execution_units": "a_share_board_v1",
+  "initial_cash": 10000.0,
+  "cost_multiple": 1.0,
+  "delay": 0,
+  "dividend_income": false,
+  "withdrawal": false,
+  "slippage_bps": 0.0
+}

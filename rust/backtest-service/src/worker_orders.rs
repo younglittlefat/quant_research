@@ -1,0 +1,318 @@
+//! Lane-independent, frozen order submissions on the shared cash-account engine.
+use crate::{
+    error::{Error, Result}, native_sealing, plan, stock_cash_account::{self, Input, StrategyOrder},
+    stock_cash_ledger_audit::{self, TableRef}, stock_cash_market::SourceRef, stock_cash_tables,
+    wire, worker,
+};
+use serde_json::{json, Map, Value};
+use std::{collections::{BTreeMap, BTreeSet}, fs::{self, OpenOptions}, io::Write, path::Path, sync::Arc};
+
+pub(crate) const SCHEMA: &str = "qr-cash-orders-v1";
+const AUDIT: &str = "cash_orders_v1";
+fn invalid() -> Error { Error::bad("invalid_cash_orders_contract") }
+fn qualification() -> Value {
+    json!({"schema":"qr-backtest-qualification-v1","basis":"strategy_declared_orders",
+        "production_adoption_certified":false,"live_opening_tradability_certified":false,
+        "market_data_provenance_certified":false})
+}
+
+pub(crate) fn supports(plan: &Value) -> bool {
+    plan["runner"] == "historical" && plan["execution"]["schema"] == SCHEMA
+}
+
+fn read_object(root: &Path, reference: &Value) -> Result<Vec<u8>> {
+    let member: SourceRef = serde_json::from_value(reference.clone()).map_err(|_| invalid())?;
+    let digest = &member.sha256;
+    if !wire::digest(digest) || member.bytes == 0 { return Err(invalid()); }
+    let path = root.join("quant_research").join("objects").join("sha256")
+        .join(&digest[..2]).join(&digest[2..4]).join(digest);
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {},
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && path.parent().is_some_and(|p|p.is_dir()) =>
+            return Err(Error::bad("cash_orders_source_missing")),
+        Err(_) => return Err(Error::new("cash_orders_source_unavailable",503)),
+    }
+    let path = crate::checked_file(&path)?;
+    if !path.starts_with(root) { return Err(invalid()); }
+    let raw = fs::read(path).map_err(|_| Error::new("cash_orders_source_unavailable",503))?;
+    if raw.len() != member.bytes || wire::sha256(&raw) != *digest { return Err(Error::bad("cash_orders_source_differs")); }
+    Ok(raw)
+}
+
+struct Account {
+    row: Value,
+    input: Arc<Input>,
+    orders: Arc<Vec<StrategyOrder>>,
+    input_raw: Arc<Vec<u8>>,
+    orders_raw: Arc<Vec<u8>>,
+    id: String,
+}
+
+struct Prepared { plan_sha256: String, accounts: Vec<Account> }
+
+fn account_id(plan: &Value, binding: &Value) -> Result<String> {
+    let row = json!({"role":binding["role"],"cohort":binding["cohort"],"scenario":binding["scenario"]});
+    wire::hash(&json!({"schema":"qr-cash-orders-account-v1","plan_sha256":wire::hash(plan)?,
+        "build_sha256":plan["build_sha256"],"account":row,"input_ref":binding["input_ref"],"orders_ref":binding["orders_ref"]}))
+}
+
+fn prepare(plan: &Value, release: &Path) -> Result<Prepared> {
+    if !supports(plan) { return Err(invalid()); }
+    plan::check_plan(plan)?;
+    let installed = crate::checked_file(&release.join("installation.json"))?;
+    let settings = wire::parse(&fs::read(installed).map_err(|_| invalid())?)?;
+    let root = Path::new(wire::text(&settings,"archive_root"));
+    if !root.is_absolute() || settings["environment"] != "engineering" { return Err(invalid()); }
+    let root = root.canonicalize().map_err(|_| Error::new("cash_orders_source_unavailable",503))?;
+    let declared = plan::account_matrix(&plan["accounts"],true)?;
+    let bindings = plan["execution"]["accounts"].as_array().filter(|a|a.len()==declared.len()).ok_or_else(invalid)?;
+    let mut seen = BTreeSet::new();
+    let mut inputs = BTreeMap::<String,(Arc<Vec<u8>>,Arc<Input>)>::new();
+    let mut orders = BTreeMap::<String,(Arc<Vec<u8>>,Arc<Vec<StrategyOrder>>)>::new();
+    let mut accounts = Vec::with_capacity(bindings.len());
+    let plan_sha256 = wire::hash(plan)?;
+    for binding in bindings {
+        if !wire::fields(binding,&["role","cohort","scenario","input_ref","orders_ref"]) { return Err(invalid()); }
+        let keys = ["role","cohort","scenario"];
+        let tuple = keys.map(|key| wire::text(binding,key).to_owned());
+        if !declared.contains(&(tuple[0].clone(),tuple[1].clone(),tuple[2].clone())) || !seen.insert(tuple.clone()) {
+            return Err(invalid());
+        }
+        let input_ref = &binding["input_ref"];
+        let order_ref = &binding["orders_ref"];
+        let input_meta: SourceRef = serde_json::from_value(input_ref.clone()).map_err(|_| invalid())?;
+        let order_meta: SourceRef = serde_json::from_value(order_ref.clone()).map_err(|_| invalid())?;
+        let input_hash = input_meta.sha256;
+        let order_hash = order_meta.sha256;
+        if !inputs.contains_key(&input_hash) {
+            let raw = read_object(&root,input_ref)?;
+            let input = serde_json::from_value::<Input>(wire::parse(&raw)?).map_err(|_| invalid())?;
+            inputs.insert(input_hash.clone(),(Arc::new(raw),Arc::new(input)));
+        }
+        if !orders.contains_key(&order_hash) {
+            let raw = read_object(&root,order_ref)?;
+            let list = serde_json::from_value::<Vec<StrategyOrder>>(wire::parse(&raw)?).map_err(|_| invalid())?;
+            orders.insert(order_hash.clone(),(Arc::new(raw),Arc::new(list)));
+        }
+        let (input_raw,input) = inputs.get(&input_hash).ok_or_else(invalid)?;
+        let (orders_raw,orders) = orders.get(&order_hash).ok_or_else(invalid)?;
+        if input_raw.len() != input_meta.bytes || orders_raw.len() != order_meta.bytes { return Err(invalid()); }
+        let input = input.clone();
+        let orders = orders.clone();
+        stock_cash_account::validate_orders(&input,&orders).map_err(|_| invalid())?;
+        let row = json!({"role":tuple[0],"cohort":tuple[1],"scenario":tuple[2]});
+        let id = account_id(plan,binding)?;
+        accounts.push(Account { row,input,orders,input_raw:input_raw.clone(),orders_raw:orders_raw.clone(),id });
+    }
+    Ok(Prepared { plan_sha256,accounts })
+}
+
+pub(crate) fn preflight(plan: &Value, release: &Path) -> Result<Value> {
+    prepare(plan,release)?;
+    Ok(json!({"schema":"qr-cash-orders-origin-v1","plan_sha256":wire::hash(plan)?}))
+}
+
+fn create(path: &Path, bytes: &[u8]) -> Result<Value> {
+    let mut out = OpenOptions::new().write(true).create_new(true).open(path).map_err(|_| invalid())?;
+    out.write_all(bytes).map_err(|_| invalid())?;
+    Ok(json!({"sha256":wire::sha256(bytes),"bytes":bytes.len()}))
+}
+
+fn expected_tables(input: &Input) -> BTreeSet<&'static str> {
+    let mut names = BTreeSet::from(["daily_equity","orders","targets","positions","accounting","corporate_actions","tax_ledger"]);
+    if input.dividend_income { names.insert("corporate_action_issues"); }
+    if input.share_exchange.is_some() { names.insert("share_exchange_ledger"); }
+    names
+}
+
+pub(crate) fn replay(plan: &Value, release: &Path, origin: &Value, output: &Path) -> Result<Value> {
+    if origin["schema"] != "qr-cash-orders-origin-v1" || origin["plan_sha256"] != wire::hash(plan)?
+        || !wire::fields(origin,&["schema","plan_sha256"]) { return Err(invalid()); }
+    let prepared = prepare(plan,release)?;
+    let mut rows = Vec::with_capacity(prepared.accounts.len());
+    for account in &prepared.accounts {
+        let folder = output.join(&account.id);
+        fs::create_dir(&folder).map_err(|_| invalid())?;
+        let book = stock_cash_account::replay_orders(&account.input,&account.orders)
+            .map_err(|_| Error::bad("cash_orders_replay_failed"))?;
+        let files = stock_cash_tables::encode_book(&book,false).map_err(|_| invalid())?;
+        if files.keys().copied().collect::<BTreeSet<_>>() != expected_tables(&account.input) { return Err(invalid()); }
+        let mut refs = Map::new();
+        for (name,bytes) in files { refs.insert(name.to_owned(),create(&folder.join(format!("{name}.parquet")),&bytes)?); }
+        rows.push(json!({"account":account.row,"computation_id":account.id,"tables":refs}));
+    }
+    Ok(json!({"schema":"qr-cash-orders-replay-v1","plan_sha256":prepared.plan_sha256,"accounts":rows}))
+}
+
+pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: &Path) -> Result<(Value,Value)> {
+    let plan = &packet["plan"];
+    if packet["origin"] != json!({"schema":"qr-cash-orders-origin-v1","plan_sha256":wire::hash(plan)?})
+        || worker::evidence_files(source)? != packet["replay_files"] { return Err(invalid()); }
+    let prepared = prepare(plan,release)?;
+    let receipt = &packet["replay_receipt"];
+    if receipt["schema"] != "qr-cash-orders-replay-v1" || receipt["plan_sha256"] != prepared.plan_sha256 { return Err(invalid()); }
+    let rows = receipt["accounts"].as_array().filter(|a|a.len()==prepared.accounts.len()).ok_or_else(invalid)?;
+    let bindings = plan["execution"]["accounts"].as_array().filter(|a|a.len()==prepared.accounts.len()).ok_or_else(invalid)?;
+    let mut signed = Vec::new();
+    let mut audits = Vec::new();
+    let mut copied_inputs = BTreeSet::new();
+    fs::create_dir(destination.join("inputs")).map_err(|_| invalid())?;
+    for ((account,row),binding) in prepared.accounts.iter().zip(rows).zip(bindings) {
+        if row["account"] != account.row || row["computation_id"] != account.id { return Err(invalid()); }
+        let refs = row["tables"].as_object().ok_or_else(invalid)?;
+        if refs.keys().map(String::as_str).collect::<BTreeSet<_>>() != expected_tables(&account.input) { return Err(invalid()); }
+        let mut tables = BTreeMap::new();
+        for (name, reference) in refs {
+            let relative = format!("{}/{}.parquet",account.id,name);
+            if packet["replay_files"][relative.as_str()] != *reference { return Err(invalid()); }
+            tables.insert(name.clone(),serde_json::from_value::<TableRef>(reference.clone()).map_err(|_| invalid())?);
+        }
+        let audit = stock_cash_ledger_audit::audit_orders(&account.input,&account.orders,&source.join(&account.id),&tables)
+            .map_err(|error| Error::bad(error.code))?;
+        let folder = destination.join(&account.id);
+        fs::create_dir(&folder).map_err(|_| invalid())?;
+        let mut evidence = Vec::new();
+        for (reference,raw) in [(&binding["input_ref"],&account.input_raw),(&binding["orders_ref"],&account.orders_raw)] {
+            let sha = wire::text(reference,"sha256");
+            let name = format!("inputs/{sha}.json");
+            if copied_inputs.insert(name.clone()) { create(&destination.join(&name),raw)?; }
+            if !evidence.contains(&name) { evidence.push(name); }
+        }
+        for (name, reference) in refs {
+            let file = format!("{name}.parquet");
+            let raw = fs::read(source.join(&account.id).join(&file)).map_err(|_| invalid())?;
+            if reference["sha256"] != wire::sha256(&raw) || reference["bytes"] != raw.len() { return Err(invalid()); }
+            create(&folder.join(&file),&raw)?;
+            evidence.push(format!("{}/{file}",account.id));
+        }
+        let audit = serde_json::to_value(audit).map_err(|_| invalid())?;
+        create(&folder.join("audit.json"),wire::canonical(&audit)?.as_bytes())?;
+        evidence.push(format!("{}/audit.json",account.id));
+        let mut signed_row = account.row.clone();
+        signed_row["computation_id"] = json!(account.id);
+        signed_row["evidence"] = json!(evidence);
+        signed.push(signed_row);
+        audits.push(json!({"account":account.row,"computation_id":account.id,"audit":audit,
+            "tables":refs.keys().collect::<Vec<_>>() }));
+    }
+    if worker::evidence_files(source)? != packet["replay_files"] { return Err(Error::bad("verified_evidence_changed")); }
+    let report = json!({"audit_version":AUDIT,"accounts":signed,"account_audits":audits,
+        "evaluation":{"scope":"strategy_orders_engineering","qualification":qualification(),
+            "stress_reference":{"schema":"qr-advisory-stress-v1","purpose":"research_reference_only",
+                "status":"unavailable","reason":"This order-stream interface does not calculate advisory stress assessments."}}});
+    let files = worker::evidence_files(destination)?;
+    check_delivery(plan,&report,&files)?;
+    Ok((report,files))
+}
+
+pub(crate) fn check_delivery(plan: &Value, report: &Value, files: &Value) -> Result<()> {
+    worker::checked_audit(plan,report)?;
+    worker::checked_audit_files(report,files)?;
+    native_sealing::validate_stress_reference(&plan["accounts"],&report["evaluation"]["stress_reference"])?;
+    let rows = report["accounts"].as_array().ok_or_else(invalid)?;
+    let audits = report["account_audits"].as_array().filter(|a|a.len()==rows.len()).ok_or_else(invalid)?;
+    let bindings = plan["execution"]["accounts"].as_array().filter(|a|a.len()==rows.len()).ok_or_else(invalid)?;
+    let mut names = BTreeSet::new();
+    for ((row,audit),binding) in rows.iter().zip(audits).zip(bindings) {
+        let id = wire::text(row,"computation_id");
+        if id != account_id(plan,binding)? || audit["computation_id"] != id || audit["audit"]["status"] != "passed"
+            || ["role","cohort","scenario"].iter().any(|key|audit["account"][*key] != row[*key] || row[*key] != binding[*key]) {
+            return Err(invalid());
+        }
+        let evidence = row["evidence"].as_array().ok_or_else(invalid)?;
+        let tables = audit["tables"].as_array().ok_or_else(invalid)?;
+        if ["daily_equity","orders","targets","positions","accounting","corporate_actions","tax_ledger"]
+            .iter().any(|required| !tables.iter().any(|name|name.as_str() == Some(*required))) { return Err(invalid()); }
+        let mut expected = BTreeSet::from([format!("{id}/audit.json")]);
+        for reference in [&binding["input_ref"],&binding["orders_ref"]] {
+            let sha = wire::text(reference,"sha256");
+            if !wire::digest(sha) { return Err(invalid()); }
+            let name = format!("inputs/{sha}.json");
+            if files[name.as_str()] != *reference { return Err(invalid()); }
+            expected.insert(name);
+        }
+        for name in tables {
+            let name = name.as_str().ok_or_else(invalid)?;
+            if !matches!(name,"daily_equity"|"orders"|"targets"|"positions"|"accounting"|"corporate_actions"
+                |"tax_ledger"|"corporate_action_issues"|"share_exchange_ledger") { return Err(invalid()); }
+            expected.insert(format!("{id}/{name}.parquet"));
+        }
+        let actual = evidence.iter().map(|name|name.as_str().map(str::to_owned).ok_or_else(invalid))
+            .collect::<Result<BTreeSet<_>>>()?;
+        if actual != expected || actual.len() != evidence.len() { return Err(invalid()); }
+        for name in evidence { names.insert(name.as_str().ok_or_else(invalid)?.to_owned()); }
+        let key = format!("{id}/audit.json");
+        let raw = wire::canonical(&audit["audit"])?;
+        if files[key.as_str()]["sha256"] != wire::sha256(raw.as_bytes()) || files[key.as_str()]["bytes"] != raw.len() {
+            return Err(invalid());
+        }
+    }
+    if !supports(plan) || report["audit_version"] != AUDIT
+        || report["evaluation"]["scope"] != "strategy_orders_engineering"
+        || report["evaluation"]["qualification"] != qualification()
+        || files.as_object().is_none_or(|m|m.keys().ne(names.iter())) { return Err(invalid()); }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strategy_orders_use_one_shared_lane_independent_worker() {
+        let root = crate::worker_fixture::create("cash-orders-worker");
+        let archive = root.join("archive");
+        let release = root.join("release");
+        let source = root.join("replay");
+        let destination = root.join("audit");
+        for dir in [&archive,&release,&source,&destination] { fs::create_dir(dir).unwrap(); }
+        let archive = archive.canonicalize().unwrap();
+        create(&release.join("installation.json"),wire::canonical(&json!({"environment":"engineering","archive_root":archive})).unwrap().as_bytes()).unwrap();
+        let put = |value:Value| {
+            let raw = wire::canonical(&value).unwrap().into_bytes();
+            let sha = wire::sha256(&raw);
+            let path = archive.join("quant_research").join("objects").join("sha256").join(&sha[..2]).join(&sha[2..4]).join(&sha);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path,&raw).unwrap();
+            json!({"sha256":sha,"bytes":raw.len()})
+        };
+        let quote = json!({"open":10.0,"close":10.0,"pre_close":10.0,"volume":9000.0,
+            "adv20":200000.0,"up_limit":11.0,"down_limit":9.0});
+        let input = put(json!({"sessions":["2024-01-02","2024-01-03","2024-01-04"],
+            "codes":["600000.SH"],"stocks":["600000.SH"],"quotes":[[quote],[quote],[quote]],
+            "actions":[],"action_issues":[],"suspensions":[],"delisted":{},"pauses":{},
+            "targets":[],"policy":"formation","start":"2024-01-02","end":"2024-01-04",
+            "execution_units":"a_share_board_v1","initial_cash":10000.0,"cost_multiple":1.0,
+            "delay":0,"dividend_income":false,"withdrawal":false,"slippage_bps":0.0}));
+        let candidate = put(json!([
+            {"trade_date":"2024-01-02","ts_code":"600000.SH","side":"buy","quantity":100,"price":{"rule":"market_open"}},
+            {"trade_date":"2024-01-03","ts_code":"600000.SH","side":"sell","quantity":100,"price":{"rule":"open_limit","limit_price":9.9}}
+        ]));
+        let base = put(json!([]));
+        let roles = json!([{"role":"candidate","cohort":"continuous","scenario":"normal"},
+            {"role":"base","cohort":"continuous","scenario":"normal"}]);
+        let bindings = json!([{"role":"candidate","cohort":"continuous","scenario":"normal","input_ref":input,"orders_ref":candidate},
+            {"role":"base","cohort":"continuous","scenario":"normal","input_ref":input,"orders_ref":base}]);
+        let plan = json!({"schema":"qr-backtest-plan-v1","trial_id":"orders-fixture","task_id":"task","lane":"custom_lane",
+            "definition_sha256":"a".repeat(64),"plan_revision":"b".repeat(64),"build_sha256":"c".repeat(64),
+            "principals":["research"],"runner":"historical","execution":{"schema":SCHEMA,"accounts":bindings},
+            "accounts":roles,"disclosure":"owner"});
+        let origin = preflight(&plan,&release).unwrap();
+        let receipt = replay(&plan,&release,&origin,&source).unwrap();
+        let packet = json!({"plan":plan,"origin":origin,"replay_receipt":receipt,"replay_files":worker::evidence_files(&source).unwrap()});
+        let (report,files) = audit(&packet,&release,&source,&destination).unwrap();
+        assert_eq!(report["accounts"].as_array().unwrap().len(),2);
+        assert!(report["account_audits"].as_array().unwrap().iter().all(|v|v["audit"]["status"] == "passed"));
+        let mut changed = report.clone();
+        changed["accounts"][0]["computation_id"] = json!("0".repeat(64));
+        assert!(check_delivery(&plan,&changed,&files).is_err());
+        let mut changed = report.clone();
+        changed["evaluation"]["qualification"]["production_adoption_certified"] = json!(true);
+        assert!(check_delivery(&plan,&changed,&files).is_err());
+        let mut changed = files.clone();
+        let input_path = format!("inputs/{}.json",plan["execution"]["accounts"][0]["input_ref"]["sha256"].as_str().unwrap());
+        changed[input_path.as_str()]["sha256"] = json!("0".repeat(64));
+        assert!(check_delivery(&plan,&report,&changed).is_err());
+        crate::worker_fixture::cleanup(&root,"cash-orders-worker");
+    }
+}

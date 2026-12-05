@@ -22,6 +22,30 @@ _TREND58_ITEM = 'TREND58-VOLUME-MAGNITUDE'
 _TREND58_DEFINITION = '1795fd9656c264faa44ba09341bf00661cbbb3c4c377364e3d8a9e253a740d98'
 _RUST_FIRE = 'qr-fire-rust-historical-v1'
 _INDEPENDENT_SIGNAL_PROOF = 'independent-signal-proof.json'
+_REGISTERED_FIRE_AUDIT = 'fire_historical_registered_v1'
+_REGISTERED_TREND_AUDIT = 'historical_exact_registered_trend_v1'
+
+
+def historical_audit_version(plan, claimed):
+    """Select only an audit version actually defined for the registered contract."""
+    if claimed == _REGISTERED_FIRE_AUDIT:
+        from .historical_fire_reserve import is_source_plan
+
+        require(is_source_plan(plan) and plan['execution'].get('schema') == 'historical_legacy_campaign_replay_v1',
+                'historical_replacement_audit_version_differs')
+        return _REGISTERED_FIRE_AUDIT
+    if claimed == _REGISTERED_TREND_AUDIT:
+        execution = plan['execution']
+        require(plan.get('runner') == 'historical' and plan.get('lane') == 'trend_following'
+                and execution.get('schema') == 'historical_campaign_replay_v1'
+                and plan.get('trial_id') == execution.get('comparison_id')
+                and plan.get('task_id') == execution.get('run_id')
+                and plan.get('plan_revision') == _ref_sha(execution, 'plan_ref')
+                and all(digest(_ref_sha(execution, name)) for name in
+                        ('plan_ref', 'workload_ref', 'result_ref', 'request_ref', 'economic_review_ref')),
+                'historical_replacement_audit_version_differs')
+        return _REGISTERED_TREND_AUDIT
+    return 'historical_exact_native_v1'
 
 
 def _ref_sha(execution, name):
@@ -85,6 +109,8 @@ def historical_store_prefix(plan, *, settings=None):
             from .historical_fire_reserve import PREFIX as FIRE_RESERVES_PREFIX, is_source_plan as is_fire_reserve
 
             if is_fire_reserve(plan):
+                if settings is not None and 'rust_engineering_root_identity' in settings:
+                    return _rust_store_prefix(settings)
                 return FIRE_RESERVES_PREFIX
 
             if is_fsta08(plan):
@@ -93,6 +119,9 @@ def historical_store_prefix(plan, *, settings=None):
                 return 'qr_bt_eng_fire53_salvage_'
 
             return 'qr_bt_eng_fire_salvage_' if is_source_plan(plan) else None
+        if (plan.get('lane') == 'trend_following' and execution.get('schema') == 'historical_campaign_replay_v1'
+                and settings is not None and 'rust_engineering_root_identity' in settings):
+            return _rust_store_prefix(settings)
         return 'qr_bt_eng_'
     if (plan['runner'] != 't43_reconstruction' or plan['lane'] != 'trend_following'
             or execution.get('t43_opening_policy') != 'original'):
@@ -337,7 +366,7 @@ def read_replacement(result, *, comparison_id, lane, task_id, original_plan_ref,
         environment=settings['environment'], trial_id=comparison_id, task_id=task_id, lane=lane,
         definition_sha256=plan['definition_sha256'], plan_revision=plan['plan_revision'], expected_accounts=plan['accounts'],
         resolve_many=resolve_many, plan_sha256=approval['plan_sha256'], build_sha256=settings['build_sha256'],
-        audit_version='historical_exact_native_v1')
+        audit_version=historical_audit_version(plan, envelope['manifest'].get('audit_version')))
     declared = manifest['evaluation']
     if (declared.get('independent_signal_source_ref') is not None
             or execution.get('independent_signal_source_ref') is not None):

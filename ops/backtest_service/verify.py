@@ -17,7 +17,7 @@ def client_source(active, name):
     return source
 
 
-def approved_release(active, claimed_build, claimed_plan, trial, definition):
+def approved_release(active, claimed_build, claimed_plan, trial, definition, *, claimed_key=None):
     """Select a locally installed trust anchor. Treat the wire build only as a lookup hint."""
     from quant_research_backtest_service.protocol import PlanRegistry, ServiceError, digest
     from quant_research.core.experiment import canonical_hash
@@ -30,7 +30,8 @@ def approved_release(active, claimed_build, claimed_plan, trial, definition):
         if not metadata.is_file() or release.resolve().parent != active.parent:
             continue
         settings = json.loads(metadata.read_bytes())
-        if settings["environment"] != "engineering" or settings["build_sha256"] != claimed_build:
+        if (settings["environment"] != "engineering" or settings["build_sha256"] != claimed_build
+                or (claimed_key is not None and settings["key_id"] != claimed_key)):
             continue
         try:
             plan = PlanRegistry([], plan_dir=release / "plans").get(trial, definition, "research")
@@ -59,7 +60,8 @@ def main():
     from quant_research_backtest_service.protocol import verify_attestation
     response = dispatch(argparse.Namespace(action="result", run_id=args.run_id, url=f"http://127.0.0.1:{settings['port']}"))
     claims = response["manifest"]
-    settings, plan = approved_release(root, claims["build_sha256"], claims["plan_sha256"], args.trial_id, args.definition_sha256)
+    settings, plan = approved_release(root, claims["build_sha256"], claims["plan_sha256"], args.trial_id,
+                                      args.definition_sha256, claimed_key=claims["key_id"])
     archive = CentralStore(prefix=settings["store_prefix"], archive_root=settings["archive_root"])
 
     def resolve_expected(sizes):

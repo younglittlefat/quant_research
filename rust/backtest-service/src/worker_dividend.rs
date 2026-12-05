@@ -8,6 +8,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
@@ -61,11 +62,16 @@ fn read_object(root: &Path, reference: &SourceRef) -> Result<Vec<u8>> {
         .join(&digest[..2])
         .join(&digest[2..4])
         .join(digest);
+    if let Err(error) = fs::symlink_metadata(&path) {
+        return Err(if error.kind() == std::io::ErrorKind::NotFound && path.parent().is_some_and(|p| p.is_dir()) {
+            Error::bad("dividend_core_source_missing")
+        } else { Error::new("dividend_core_source_unavailable", 503) });
+    }
     let path = crate::checked_file(&path)?;
     if !path.starts_with(root) {
         return Err(invalid());
     }
-    let raw = fs::read(path).map_err(|_| Error::bad("dividend_core_source_unavailable"))?;
+    let raw = fs::read(path).map_err(|_| Error::new("dividend_core_source_unavailable", 503))?;
     if raw.len() != reference.bytes || wire::sha256(&raw) != *digest {
         return Err(Error::bad("dividend_core_source_differs"));
     }
@@ -101,10 +107,16 @@ fn prepare_with(plan: &Value, read: impl Fn(&SourceRef) -> Result<Vec<u8>>) -> R
     let reference: SourceRef = serde_json::from_value(plan["execution"]["definition_ref"].clone())
         .map_err(|_| invalid())?;
     let definition = read(&reference)?;
+    let source_error = Cell::new(None);
     let market = stock_cash_market::load_dcs_market(plan, &definition, |member| {
-        read(member).map_err(|error| stock_cash_market::service_source_error(error.code))
-    })
-    .map_err(|_| Error::bad("dividend_core_market_differs"))?;
+        read(member).map_err(|error| {
+            source_error.set(Some((error.code, error.status)));
+            stock_cash_market::service_source_error(error.code)
+        })
+    }).map_err(|_| match source_error.get() {
+        Some((code, status)) => Error::new(code, status),
+        None => Error::bad("dividend_core_market_differs"),
+    })?;
     let history = serde_json::to_value(&market.history).map_err(|_| invalid())?;
     let formation = dividend_core_signal::form(&history).map_err(Error::bad)?;
     let roles = [market.rule.as_str(), "base", market.control.as_str()];

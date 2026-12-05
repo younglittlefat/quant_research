@@ -19,8 +19,15 @@ use std::{
 #[path = "worker_fire_delivery.rs"]
 mod delivery;
 pub(crate) use delivery::{audit, check_delivery};
+#[path = "worker_fire_registered.rs"]
+mod registered;
+pub(crate) use registered::{
+    audit_registered, check_registered_delivery, registered_origin, replay_registered,
+    supports_registered, validate_registered,
+};
 
 pub(crate) const SCHEMA: &str = "qr-fire-rust-historical-v1";
+pub(crate) const REGISTERED_SCHEMA: &str = "historical_legacy_campaign_replay_v1";
 const RECEIPT: &str = "qr-fire-rust-historical-replay-v1";
 const TABLES: [&str; 10] = [
     "accounting",
@@ -85,7 +92,7 @@ fn restored(reference: &Value, old: &Value) -> Result<Vec<u8>> {
     if !alternative.is_null() {
         let alternative_path = Path::new(wire::text(alternative, "path"));
         if reference["sha256"] != alternative["sha256"]
-            || reference["bytes"] != alternative["bytes"]
+            || reference.get("bytes").is_some_and(|bytes| bytes != &alternative["bytes"])
             || alternative_path.file_name().and_then(|n| n.to_str()) != Some(digest)
         {
             return Err(unsupported());
@@ -293,9 +300,7 @@ fn contract(new: &Value, release: &Path) -> Result<Contract> {
     if old != registered
         || installation["environment"] != "engineering"
         || installation["build_sha256"] != old["build_sha256"]
-        || original_execution["schema"] != "historical_legacy_campaign_replay_v1"
-        || original_execution.get("cost_policy").is_some()
-        || original_execution.get("share_exchange_amendment").is_some()
+        || original_execution["schema"] != REGISTERED_SCHEMA
         || x["cohort"] != original_execution["cohort"]
         || ![
             "runner",
@@ -314,12 +319,40 @@ fn contract(new: &Value, release: &Path) -> Result<Contract> {
     {
         return Err(unsupported());
     }
+    contract_terms(new, old, installation)
+}
+
+fn selected_experiment<'a>(campaign: &'a Value, item: &str) -> Result<&'a Value> {
+    let experiments = array(&campaign["experiments"])?.iter()
+        .filter(|experiment| experiment["item_id"] == item).collect::<Vec<_>>();
+    if item.is_empty() || experiments.len() != 1 { return Err(unsupported()); }
+    Ok(experiments[0])
+}
+
+fn matches_calendar(calendar: &[&str], sessions: &[String], last: &Value) -> bool {
+    sessions.len() >= 2 && sessions.windows(2).all(|s| s[0] < s[1])
+        && calendar.windows(2).all(|s| s[0] < s[1]) && last.as_str() == calendar.last().copied()
+        && calendar.iter().copied().filter(|day| *day >= sessions[0].as_str() && *day <= sessions.last().unwrap().as_str())
+            .eq(sessions.iter().map(String::as_str))
+}
+
+fn contract_terms(new: &Value, old: Value, installation: Value) -> Result<Contract> {
+    let original_execution = &old["execution"];
+    if original_execution["schema"] != REGISTERED_SCHEMA
+        || original_execution.get("cost_policy").is_some()
+        || original_execution.get("share_exchange_amendment").is_some()
+    {
+        return Err(unsupported());
+    }
     let campaign = wire::parse(&restored(
         &original_execution["plan_ref"],
         original_execution,
     )?)?;
-    let mut experiments = array(&campaign["experiments"])?.iter();
-    let experiment = experiments.next().ok_or_else(unsupported)?;
+    let source_proof = wire::parse(&restored(
+        &original_execution["independent_signal_source_ref"], original_execution,
+    )?)?;
+    let item = wire::text(&source_proof,"item");
+    let experiment = selected_experiment(&campaign,item)?;
     let comparison = format!(
         "campaign:{}:{}",
         wire::hash(&campaign)?,
@@ -328,8 +361,7 @@ fn contract(new: &Value, release: &Path) -> Result<Contract> {
     let binding = &campaign["delivery_contract"];
     let provider = &binding["base_provider"];
     let config = &provider["config"];
-    if experiments.next().is_some()
-        || original_execution["comparison_id"] != comparison
+    if original_execution["comparison_id"] != comparison
         || campaign["lane"] != new["lane"]
         || campaign["initial_cash"].as_f64() != Some(1_000_000.0)
         || experiment["formula_key"] != "bank_fire_cashflow:fire44:bank_inverse_risk:v1"
@@ -343,11 +375,8 @@ fn contract(new: &Value, release: &Path) -> Result<Contract> {
     {
         return Err(unsupported());
     }
-    let source_proof = wire::parse(&restored(
-        &original_execution["independent_signal_source_ref"],
-        original_execution,
-    )?)?;
-    if source_proof["coherent_target_full_exact"] != true
+    if source_proof["schema"] != "fire_reserve_source_reconstruction_v1"
+        || source_proof["coherent_target_full_exact"] != true
         || source_proof["funded_accounts"].as_u64() != Some(0)
         || source_proof["definition_sha256"] != new["definition_sha256"]
         || &source_proof["experiment"] != experiment
@@ -372,10 +401,9 @@ fn contract(new: &Value, release: &Path) -> Result<Contract> {
         .iter()
         .map(|v| v.as_str().map(str::to_owned).ok_or_else(unsupported))
         .collect::<Result<Vec<_>>>()?;
-    if sessions.len() < 2
-        || sessions.windows(2).any(|s| s[0] >= s[1])
-        || source_proof["last_session"] != *sessions.last().unwrap()
-    {
+    let calendar = wire::parse(&restored(&source_proof["calendar_ref"],original_execution)?)?;
+    let calendar = array(&calendar)?.iter().map(|v| v.as_str().ok_or_else(unsupported)).collect::<Result<Vec<_>>>()?;
+    if !matches_calendar(&calendar,&sessions,&source_proof["last_session"]) {
         return Err(unsupported());
     }
     let review = wire::parse(&restored(
@@ -400,13 +428,38 @@ fn contract(new: &Value, release: &Path) -> Result<Contract> {
     })
 }
 
+#[cfg(test)]
+mod registration_scope_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_a_window_and_one_candidate_from_a_larger_campaign() {
+        let campaign = json!({"experiments":[{"item_id":"other"},{"item_id":"chosen"}]});
+        assert_eq!(selected_experiment(&campaign,"chosen").unwrap()["item_id"],"chosen");
+        let duplicate = json!({"experiments":[{"item_id":"chosen"},{"item_id":"chosen"}]});
+        assert!(selected_experiment(&duplicate,"chosen").is_err());
+        let calendar = ["2020-12-31","2021-01-04","2021-01-05","2022-01-04"];
+        let sessions = vec!["2021-01-04".to_owned(),"2021-01-05".to_owned()];
+        assert!(matches_calendar(&calendar,&sessions,&json!("2022-01-04")));
+        assert!(!matches_calendar(&calendar,&["2021-01-04".to_owned(),"2022-01-04".to_owned()],&json!("2022-01-04")));
+    }
+}
+
 impl Contract {
     fn market(&self, new: &Value) -> Result<FireServiceMarket> {
         let exec = &self.old["execution"];
         let manifest_ref = &new["execution"]["market_manifest_ref"];
-        let manifest_path = Path::new(wire::text(manifest_ref, "path"));
+        let direct = new["execution"]["schema"] == REGISTERED_SCHEMA;
+        let market_path = Path::new(wire::text(&self.campaign["delivery_contract"]["base_provider"]["config"], "snapshot_root"))
+            .join("fire").join("manifest.json");
+        let manifest_path = if direct { &market_path } else { Path::new(wire::text(manifest_ref, "path")) };
         let root = manifest_path.parent().ok_or_else(unsupported)?;
-        let market_manifest = source_ref(manifest_ref)?;
+        let market_manifest = if direct {
+            if !manifest_path.is_absolute() { return Err(unsupported()); }
+            fs::read(manifest_path).map_err(|_| bad("fire_frozen_source_unavailable"))?
+        } else {
+            source_ref(manifest_ref)?
+        };
         let base_ref = &self.source_proof["base_source_ref"];
         let base = restored(base_ref, exec)?;
         let mut read = |reference: &Value| {
@@ -428,14 +481,13 @@ impl Contract {
             &mut read,
         )
         .map_err(|_| bad("fire_native_market_or_formation_differs"))?;
-        let prefix =
-            &self.campaign["delivery_contract"]["base_provider"]["config"]["daily_prefix_ref"];
-        let prefix = wire::parse(&restored(prefix, exec)?)?;
+        let first = fitted.input.sessions.binary_search(&self.sessions[0]).map_err(|_| unsupported())?;
+        let prefix = fitted.input.sessions.get(first.checked_sub(2).ok_or_else(unsupported)?).ok_or_else(unsupported)?;
         if fitted.streams["candidate"]
             .receipts
             .first()
             .and_then(|v| v.get("formation_date"))
-            != prefix.get("date")
+            .and_then(Value::as_str) != Some(prefix.as_str())
         {
             return Err(bad("fire_native_opening_prefix_differs"));
         }
@@ -665,6 +717,28 @@ fn slot_json(physical: &[Physical]) -> Vec<Value> {
         .collect()
 }
 
+fn persist_book(directory: &Path, market: &mut FireServiceMarket, slot: &Slot,
+    formation: &[(&str, Vec<u8>); 2]) -> Result<Map<String, Value>> {
+    market.configure(slot.sleeve, f64::from(slot.terms.cost), slot.terms.delay, slot.terms.withdrawal)
+        .map_err(|_| bad("fire_native_input_differs"))?;
+    let book = stock_cash_account::replay(&market.input).map_err(|_| bad("fire_native_replay_failed"))?;
+    let tables = stock_cash_tables::encode_book(&book, false)
+        .map_err(|_| bad("fire_native_book_encoding_failed"))?;
+    fs::create_dir(directory).map_err(|_| bad("fire_output_create_failed"))?;
+    let mut members = Map::new();
+    for (name, bytes) in tables.iter().chain(formation.iter().map(|(name, bytes)| (name, bytes))) {
+        if !TABLES.contains(name) {
+            return Err(bad("fire_native_book_inventory_differs"));
+        }
+        let file = format!("{name}.parquet");
+        members.insert(file.clone(), create(&directory.join(file), bytes)?);
+    }
+    if members.len() != TABLES.len() {
+        return Err(bad("fire_native_book_inventory_differs"));
+    }
+    Ok(members)
+}
+
 impl Prepared {
     pub(crate) fn replay(&self, plan: &Value, output: &Path) -> Result<Value> {
         if wire::hash(plan)? != self.plan_sha256 {
@@ -676,18 +750,6 @@ impl Prepared {
         let mut formations = BTreeMap::new();
         for (index, row) in self.physical.iter().enumerate() {
             let slot = &row.slot;
-            market
-                .configure(
-                    slot.sleeve,
-                    f64::from(slot.terms.cost),
-                    slot.terms.delay,
-                    slot.terms.withdrawal,
-                )
-                .map_err(|_| bad("fire_native_input_differs"))?;
-            let book = stock_cash_account::replay(&market.input)
-                .map_err(|_| bad("fire_native_replay_failed"))?;
-            let tables = stock_cash_tables::encode_book(&book, false)
-                .map_err(|_| bad("fire_native_book_encoding_failed"))?;
             let formation = match formations.entry(slot.sleeve) {
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     entry.insert(formation_files(&market, slot.sleeve)?)
@@ -695,21 +757,7 @@ impl Prepared {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             };
             let directory = output.join(format!("account-{index:02}"));
-            fs::create_dir(&directory).map_err(|_| bad("fire_output_create_failed"))?;
-            let mut members = Map::new();
-            for (name, bytes) in tables
-                .iter()
-                .chain(formation.iter().map(|(name, bytes)| (name, bytes)))
-            {
-                if !TABLES.contains(name) {
-                    return Err(bad("fire_native_book_inventory_differs"));
-                }
-                let file = format!("{name}.parquet");
-                members.insert(file.clone(), create(&directory.join(file), bytes)?);
-            }
-            if members.len() != TABLES.len() {
-                return Err(bad("fire_native_book_inventory_differs"));
-            }
+            let members = persist_book(&directory, &mut market, slot, formation)?;
             accounts.push(
                 json!({"index":index,"role":slot.role,"scenario":slot.scenario,"tables":members}),
             );

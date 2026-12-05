@@ -57,6 +57,19 @@ pub fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or("")
 }
 
+/// Identity of the frozen economic definition used by historical campaigns.
+pub(crate) fn candidate_identity(experiment: &Value) -> Result<String> {
+    let keys = ["lane", "formula", "sources", "timing", "universe", "holding_sessions",
+        "decision_time", "execution_time", "timezone"];
+    let fields = experiment.as_object().ok_or_else(|| Error::bad("invalid_candidate_definition"))?
+        .iter().filter(|(key, _)| keys.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), match value.as_str() {
+            Some(text) => Value::String(text.split_whitespace().collect::<Vec<_>>().join(" ")),
+            None => value.clone(),
+        })).collect();
+    hash(&Value::Object(fields))
+}
+
 struct Object(usize);
 
 impl<'a> Visitor<'a> for Object {

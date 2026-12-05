@@ -21,6 +21,8 @@
 
 Rust 安装的 `plans` 还显示 `rust_route`：`available_for_preflight` 表示已有对应适配器，提交时仍核对该计划的实际来源和合同；`not_migrated` 表示尚未实现。原 Python 安装的列表格式不变。
 
+Rust 工程安装另支持 `client.ps1 submit-orders --spec FILE`：研究方一次提交每个角色的订单和行情账户输入，服务冻结内容后沿普通队列核账签发，不要求登记策略名称或 lane。命令与完整合成示例见 [通用订单入口](../../rust/backtest-service/README.md#构建和检查)。当前范围是日频开盘和预先冻结的订单流，提交者提供的行情来源不由该接口认证；回执不表示正式采用。原有历史计划和旧回执仍使用上面的命令。
+
 引用结果时同时记录 `verify` 给出的 `scope`、`run_id`、`artifact.sha256` 和 `qualification`。历史结果的 `original_accounts_checked` 是已核对的不同账户数。`limitations` 中每一项给出有冻结证据的账户数和证据摘要，`unknown` 表示尚无相符的证据。早期签名缺此字段时，客户端显示 `qualification_source=absent_from_older_manifest`。本机工程结果不得登记为生产采用。
 
 新构建的 `result` 和 `verify` 默认返回签名结果中的 `stress_reference`。agent 按 `roles[角色]` 读取。用 `verified_scenarios` 查看同周期的费用、延迟等实跑对照，用 `execution_cohort` 和 `execution.samples` 查看漏买、错过调仓、剔除标的的原生重放。每个样本列出被选日期或证券、受影响意图数和收益风险变化。`concentration.years` 给出各年盈利最集中的交易标的，`sector_concentration` 在行业来源可用时给出行业组。回撤以负数表示，回撤差为正表示变浅。结果供研究解释，缺项读 `reason`。旧签名在 `verify` 中显示 `not_recorded`。[默认口径、兼容性与验收](../../docs/research-framework/backtest-stress-reference.md)

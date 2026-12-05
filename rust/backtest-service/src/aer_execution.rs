@@ -44,6 +44,7 @@ impl Prepared {
 pub fn prepare(plan_value:&Value,blas:&AerBlas)->Result<Prepared> {
     plan::check_plan(plan_value)?;
     let (formation,contract)=aer_formation::from_plan(plan_value,blas).map_err(Error::bad)?;
+    for role in formation.roles.keys() { validate_decisions(&formation,&contract,role)?; }
     // The duration contract forms target weights natively and reads its
     // program diagnostics from the approved formation receipt, as Python does.
     if formation.receipts.is_empty() {
@@ -77,19 +78,26 @@ pub fn prepare(plan_value:&Value,blas:&AerBlas)->Result<Prepared> {
     Ok(Prepared {plan_hash,formation,contract,market,capacity,accounts})
 }
 
+fn validate_decisions(formed:&Formation,contract:&Value,role:&str)->Result<()> {
+    let details=wire::parse(&aer_formation::pinned(&contract["roles"][role]["details_ref"]).map_err(Error::bad)?)?;
+    let decisions=details["decisions"].as_array().filter(|rows| rows.len()==formed.dates().len()).ok_or_else(invalid)?;
+    for (decision,stamp) in decisions.iter().zip(formed.dates()) {
+        let day=DateTime::<Utc>::from_timestamp(stamp/1_000_000_000,0).ok_or_else(invalid)?.date_naive().to_string();
+        if decision!=&day { return Err(invalid()); }
+    }
+    Ok(())
+}
+
 fn frozen_receipt(formed:&Formation,contract:&Value,role:&str)->Result<Vec<u8>> {
     let refs=&contract["roles"][role];
     let raw=aer_formation::pinned(&refs["receipt_ref"]).map_err(Error::bad)?;
-    let details=wire::parse(&aer_formation::pinned(&refs["details_ref"]).map_err(Error::bad)?)?;
-    let decisions=details["decisions"].as_array().filter(|rows|rows.len()==formed.dates().len()).ok_or_else(invalid)?;
     let reader=SerializedFileReader::new(Bytes::copy_from_slice(&raw)).map_err(|_| invalid())?;
-    if reader.metadata().file_metadata().num_rows() != decisions.len() as i64 { return Err(invalid()); }
+    if reader.metadata().file_metadata().num_rows() != formed.dates().len() as i64 { return Err(invalid()); }
     for (i,row) in reader.get_row_iter(None).map_err(|_| invalid())?.enumerate() {
         let row=row.map_err(|_| invalid())?;
         let stamp=formed.dates()[i];
-        let day=DateTime::<Utc>::from_timestamp(stamp/1_000_000_000,0).ok_or_else(invalid)?.date_naive().to_string();
         let get=|key|row.get_column_iter().find_map(|(name,value)|(name==key).then_some(value));
-        if decisions[i]!=day || get("formation_date")!=Some(&Field::Long(stamp))
+        if get("formation_date")!=Some(&Field::Long(stamp))
             || role!="deployed" && get("risk_ready")!=Some(&Field::Bool(formed.ready[i])) { return Err(invalid()); }
     }
     Ok(raw)

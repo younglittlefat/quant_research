@@ -167,10 +167,18 @@ pub fn encode_book(
     explicit_slippage: bool,
 ) -> Result<Members> {
     let rows = serde_json::to_value(book).map_err(|error| invalid(error.to_string()))?;
-    encode_book_rows(&rows, explicit_slippage)
+    encode_book_rows_for(&rows, explicit_slippage, book.explicit_orders)
 }
 
 pub(crate) fn encode_book_rows(value: &Value, explicit_slippage: bool) -> Result<Members> {
+    encode_book_rows_for(value, explicit_slippage, false)
+}
+
+fn encode_book_rows_for(
+    value: &Value,
+    explicit_slippage: bool,
+    explicit_orders: bool,
+) -> Result<Members> {
     let object = value
         .as_object()
         .ok_or_else(|| invalid("Stock cash ledger is not a table map"))?;
@@ -186,6 +194,8 @@ pub(crate) fn encode_book_rows(value: &Value, explicit_slippage: bool) -> Result
     };
 
     let orders = rows(object, "orders")?;
+    let declared_orders =
+        explicit_orders || orders.first().is_some_and(|row| row.get("price_rule").is_some());
     // Python sum starts at integer zero. A cash-only account never adds
     // a floating fill notional, so pandas keeps the entire column as int64.
     let traded_dtype = if orders
@@ -258,7 +268,7 @@ pub(crate) fn encode_book_rows(value: &Value, explicit_slippage: bool) -> Result
     put("daily_equity", &equity)?;
     put("accounting", &accounting)?;
 
-    let mut order_schema = if orders.is_empty() {
+    let mut order_schema = if orders.is_empty() && !declared_orders {
         vec![
             ("trade_date", Null),
             ("target_id", Null),
@@ -278,7 +288,7 @@ pub(crate) fn encode_book_rows(value: &Value, explicit_slippage: bool) -> Result
             ("formation", Date),
             ("ts_code", Text),
             ("old_quantity", Int),
-            ("requested_quantity", nullable_request(orders)),
+            ("requested_quantity", if declared_orders { Int } else { nullable_request(orders) }),
             ("fill_quantity", Int),
             ("execution_price", Float),
             ("fee_cny", Float),
@@ -289,13 +299,16 @@ pub(crate) fn encode_book_rows(value: &Value, explicit_slippage: bool) -> Result
             ("adv20_cny", Float),
         ]
     };
-    if explicit_slippage || mixed && !orders.is_empty() {
+    if declared_orders || explicit_slippage || mixed && !orders.is_empty() {
         order_schema.extend([("raw_open_price", Float), ("slippage_cny", Float)]);
+    }
+    if declared_orders {
+        order_schema.extend([("price_rule", Text), ("limit_price", Float)]);
     }
     put("orders", &order_schema)?;
 
     let targets = rows(object, "targets")?;
-    let target_schema = if targets.is_empty() {
+    let target_schema = if targets.is_empty() && !declared_orders {
         vec![("trade_date", Null), ("target_id", Null)]
     } else {
         vec![
@@ -304,7 +317,7 @@ pub(crate) fn encode_book_rows(value: &Value, explicit_slippage: bool) -> Result
             ("trade_date", Date),
             ("ts_code", Text),
             ("target_weight", Float),
-            ("requested_quantity", nullable_request(targets)),
+            ("requested_quantity", if declared_orders { Int } else { nullable_request(targets) }),
             ("reason", Text),
         ]
     };
@@ -324,7 +337,7 @@ pub(crate) fn encode_book_rows(value: &Value, explicit_slippage: bool) -> Result
         ("weight", Float),
         ("stale_valuation", Bool),
     ];
-    if positions.is_empty() {
+    if positions.is_empty() && !declared_orders {
         for (index, (_, kind)) in position_schema.iter_mut().enumerate() {
             *kind = if index < 2 { Null } else { Float };
         }
@@ -333,10 +346,13 @@ pub(crate) fn encode_book_rows(value: &Value, explicit_slippage: bool) -> Result
             ("instrument_type", Text),
             (
                 "exchange_event_id",
-                nullable(positions, "exchange_event_id", Text),
+                if declared_orders { Text } else { nullable(positions, "exchange_event_id", Text) },
             ),
             ("noncash_transfer_cny", Float),
         ]);
+    }
+    if declared_orders {
+        position_schema.extend([("signed_fill_notional", Float), ("traded_cny", Float)]);
     }
     put("positions", &position_schema)?;
 
@@ -355,22 +371,25 @@ pub(crate) fn encode_book_rows(value: &Value, explicit_slippage: bool) -> Result
             ("event_id", Text),
             (
                 "deduction_due_date",
-                nullable(tax, "deduction_due_date", Date),
+                if declared_orders { Date } else { nullable(tax, "deduction_due_date", Date) },
             ),
-            ("collection_date", nullable(tax, "collection_date", Date)),
+            ("collection_date", if declared_orders { Date } else { nullable(tax, "collection_date", Date) }),
         ]);
-        if tax.is_empty() {
+        if tax.is_empty() && !declared_orders {
             for (_, kind) in &mut tax_schema {
                 *kind = Null;
             }
         }
-    } else if tax.is_empty() {
+    } else if tax.is_empty() && !declared_orders {
         tax_schema.clear();
+    }
+    if declared_orders {
+        tax_schema.push(("target_id", Text));
     }
     put("tax_ledger", &tax_schema)?;
 
     let actions = rows(object, "corporate_actions")?;
-    put("corporate_actions", &action_schema(actions, mixed))?;
+    put("corporate_actions", &action_schema(actions, mixed, declared_orders))?;
     if mixed {
         let issues = rows(object, "corporate_action_issues")?;
         let mut issue_schema = [
@@ -384,7 +403,9 @@ pub(crate) fn encode_book_rows(value: &Value, explicit_slippage: bool) -> Result
             ("affects_positions", Bool),
         ];
         for (name, kind) in &mut issue_schema {
-            *kind = nullable(issues, name, *kind);
+            if !declared_orders {
+                *kind = nullable(issues, name, *kind);
+            }
         }
         put("corporate_action_issues", &issue_schema)?;
     }
@@ -420,7 +441,7 @@ pub(crate) fn encode_book_rows(value: &Value, explicit_slippage: bool) -> Result
             ("noncash_transfers", Text),
             (
                 "noncash_transfer_net_cny",
-                if has_transfer { Float } else { Int },
+                if has_transfer || declared_orders { Float } else { Int },
             ),
             ("cash_delta", Float),
             ("fee_cny", Float),
@@ -428,7 +449,7 @@ pub(crate) fn encode_book_rows(value: &Value, explicit_slippage: bool) -> Result
             ("protocol_sha", Text),
             ("source_sha", Text),
         ];
-        if rights.is_empty() {
+        if rights.is_empty() && !declared_orders {
             for (_, kind) in &mut rights_schema {
                 *kind = Null;
             }
@@ -438,8 +459,8 @@ pub(crate) fn encode_book_rows(value: &Value, explicit_slippage: bool) -> Result
     Ok(files)
 }
 
-fn action_schema(rows: &[Value], mixed: bool) -> Vec<Field<'static>> {
-    if rows.is_empty() {
+fn action_schema(rows: &[Value], mixed: bool, explicit_orders: bool) -> Vec<Field<'static>> {
+    if rows.is_empty() && !explicit_orders {
         return Vec::new();
     }
     let mut fields = vec![
@@ -456,10 +477,10 @@ fn action_schema(rows: &[Value], mixed: bool) -> Vec<Field<'static>> {
             ("ex_date", Date),
             ("pay_date", Date),
             ("pay_session", Date),
-            ("source_ref", nullable(rows, "source_ref", Text)),
+            ("source_ref", if explicit_orders { Text } else { nullable(rows, "source_ref", Text) }),
             (
                 "distribution_type",
-                nullable(rows, "distribution_type", Text),
+                if explicit_orders { Text } else { nullable(rows, "distribution_type", Text) },
             ),
             ("entitled_quantity", Int),
             ("security_type", Text),

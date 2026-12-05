@@ -31,8 +31,9 @@ pub(crate) fn origin(value: &Value) -> Result<Value> {
 }
 
 pub(crate) fn preflight(plan: &Value, release: &Path) -> Result<Value> {
-    prepare(plan,release)?;
+    let prepared = prepare(plan,release)?;
     let mut input = origin(plan)?;
+    input["calendar"] = original::calendar_preflight(plan,prepared.formation().dates())?;
     if plan["execution"]["original_comparison"] == true {
         input["original"] = original::preflight(plan)?;
     }
@@ -40,10 +41,12 @@ pub(crate) fn preflight(plan: &Value, release: &Path) -> Result<Value> {
 }
 
 fn checked_origin(plan: &Value, value: &Value) -> Result<()> {
-    if plan["execution"]["original_comparison"] == false {
-        if *value != origin(plan)? { return Err(invalid()); }
-    } else if !wire::fields(value,&["schema","plan_sha256","original"]) || value["schema"] != "qr-aer-worker-origin-v1"
-        || value["plan_sha256"] != wire::hash(plan)? || value["original"]["schema"] != "qr-aer-original-reference-v1" {
+    let fields = if plan["execution"]["original_comparison"] == false {
+        &["schema","plan_sha256","calendar"][..]
+    } else { &["schema","plan_sha256","calendar","original"][..] };
+    if !wire::fields(value,fields) || value["schema"] != "qr-aer-worker-origin-v1"
+        || value["plan_sha256"] != wire::hash(plan)? || value["calendar"]["schema"] != "qr-aer-market-calendar-v1"
+        || plan["execution"]["original_comparison"] == true && value["original"]["schema"] != "qr-aer-original-reference-v1" {
         return Err(invalid());
     }
     Ok(())
@@ -51,7 +54,9 @@ fn checked_origin(plan: &Value, value: &Value) -> Result<()> {
 
 pub(crate) fn replay(plan: &Value, release: &Path, evidence: &Value, output: &Path) -> Result<Value> {
     checked_origin(plan,evidence)?;
-    aer_execution::replay(&prepare(plan,release)?,output)
+    let prepared = prepare(plan,release)?;
+    original::check_calendar(plan,&evidence["calendar"],prepared.formation().dates())?;
+    aer_execution::replay(&prepared,output)
 }
 
 fn create(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -94,6 +99,7 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
         return Err(invalid());
     }
     let prepared = prepare(plan, release)?;
+    original::check_calendar(plan,&packet["origin"]["calendar"],prepared.formation().dates())?;
     let mut audited = aer_execution::audit(&prepared, source, receipt)?;
     let computed = aer_evaluation::evaluate(plan, prepared.formation(), source, receipt, &audited).map_err(Error::bad)?;
     let compare_original = plan["execution"]["original_comparison"] == true;
@@ -241,6 +247,33 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires retained AER ledgers and frozen market; no account is funded"]
+    fn reaudits_all_retained_ledgers_without_funding() {
+        assert!(std::env::var_os("MYSQL_HOST").is_none() && std::env::var_os("MYSQL_PASSWORD").is_none());
+        let input = |name| PathBuf::from(std::env::var_os(name).unwrap());
+        let read = |path| wire::parse(&fs::read(path).unwrap()).unwrap();
+        let plan = read(input("QR_AER_WORKER_PLAN"));
+        let origin = read(input("QR_AER_ORIGINAL_HANDOFF"));
+        let source = input("QR_AER_ORIGINAL_LEDGER");
+        let receipt = read(source.join("receipt.json"));
+        let blas = AerBlas::load(&input("QR_AER_WORKER_RELEASE").join("openblas64.dll")).unwrap();
+        let (formation,contract) = aer_formation::from_plan(&plan,&blas).unwrap();
+        original::check_calendar(&plan,&origin["calendar"],formation.dates()).unwrap();
+        let rows = receipt["accounts"].as_array().unwrap();
+        let first = rows.first().unwrap();
+        let market = crate::aer_market::account_input(&plan,&contract,&formation,wire::text(first,"role"),
+            wire::text(first,"scenario"),wire::text(first,"computation_id")).unwrap();
+        for row in rows {
+            let id = wire::text(row,"computation_id");
+            let account = crate::aer_market::account_from_market(&market,&formation,wire::text(row,"role"),
+                wire::text(row,"scenario"),id).unwrap();
+            let audit = crate::aer_ledger_audit::audit(&account,&source.join(id),&row["tables"]).unwrap();
+            assert_eq!(audit["status"],"passed");
+        }
+        assert_eq!(rows.len(),plan["accounts"].as_array().unwrap().len());
+    }
+
+    #[test]
     #[ignore = "requires the registered duration plan and retained candidate ledger; no account is funded"]
     fn prepares_duration_and_checks_retained_ledger_without_funding() {
         let input = |name| PathBuf::from(std::env::var_os(name).unwrap());
@@ -276,6 +309,9 @@ mod tests {
         let release = PathBuf::from(std::env::var_os("QR_AER_WORKER_RELEASE").unwrap());
         let prepared = prepare(&plan, &release).unwrap();
         assert_eq!(prepared.account_count(), plan["accounts"].as_array().unwrap().len());
+        let source = preflight(&plan,&release).unwrap();
+        checked_origin(&plan,&source).unwrap();
+        original::check_calendar(&plan,&source["calendar"],prepared.formation().dates()).unwrap();
         let formation = wire::parse(&aer_formation::pinned(&plan["execution"]["formation_ref"]).unwrap()).unwrap();
         let targets = aer_formation::compare_targets(prepared.formation(), &formation).unwrap();
         assert!(targets["roles"].as_object().unwrap().values().all(|x| x["bit_differences"] == 0));

@@ -31,8 +31,12 @@ pub struct SourceProjection {
 fn bad() -> Error { Error::bad("trend_native_source_verification_failed") }
 
 fn read_known(path: &Path, hash: &str, size: usize) -> Result<Vec<u8>> {
-    let raw = fs::read(path).map_err(|_| bad())?;
-    if raw.len() != size || wire::sha256(&raw) != hash { return Err(bad()); }
+    let raw = fs::read(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound && path.parent().is_some_and(|parent| parent.is_dir()) {
+            Error::bad("trend_frozen_source_missing")
+        } else { Error::new("trend_frozen_source_unavailable",503) }
+    })?;
+    if raw.len() != size || wire::sha256(&raw) != hash { return Err(Error::bad("trend_frozen_source_differs")); }
     Ok(raw)
 }
 
@@ -152,12 +156,16 @@ mod tests {
     use super::*;
     #[test]
     fn changed_bytes_do_not_pass_the_same_declared_digest() {
-        let path = std::env::temp_dir().join(format!("qr-trend-source-{}", uuid::Uuid::new_v4()));
+        let root = if cfg!(windows) { std::path::PathBuf::from("D:/cleanup") } else { std::env::temp_dir() };
+        let name = format!("qr-trend-source-{}",uuid::Uuid::new_v4());
+        let path = root.join(&name);
         let expected = wire::sha256(b"ABC");
         fs::write(&path, b"ABC").unwrap();
         assert_eq!(read_known(&path, &expected, 3).unwrap(), b"ABC");
         fs::write(&path, b"ABD").unwrap();
-        assert!(read_known(&path, &expected, 3).is_err());
+        assert_eq!(read_known(&path, &expected, 3).unwrap_err().code,"trend_frozen_source_differs");
         fs::remove_file(&path).unwrap();
+        assert_eq!(read_known(&path, &expected, 3).unwrap_err().code,"trend_frozen_source_missing");
+        assert_eq!(read_known(&root.join(name).join("source"), &expected, 3).unwrap_err().code,"trend_frozen_source_unavailable");
     }
 }

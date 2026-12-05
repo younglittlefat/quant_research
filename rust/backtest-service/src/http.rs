@@ -2,6 +2,7 @@
 use crate::{
     dividend_preparation::{self, InputArchive},
     error::{Error, Result},
+    orders_preparation,
     plan::Registry,
     queue::{self, Store},
     wire,
@@ -26,6 +27,7 @@ pub struct Api {
     build: String,
     release: PathBuf,
     dividend: Option<dividend_preparation::Service>,
+    orders: Option<orders_preparation::Service>,
 }
 
 impl InputArchive for worker_archive::Archive {
@@ -65,6 +67,7 @@ impl Api {
             build: build.to_owned(),
             release,
             dividend: None,
+            orders: None,
         })
     }
 
@@ -73,6 +76,13 @@ impl Api {
     pub fn with_dividend(mut self, settings: &Value, archive_root: &Path, build: &str) -> Result<Self> {
         let archive = Arc::new(worker_archive::Archive::new(archive_root, Arc::clone(&self.store))?);
         self.dividend = Some(dividend_preparation::Service::new(settings, &self.registry, archive, build)?);
+        Ok(self)
+    }
+
+    pub fn with_orders(mut self, archive_root: &Path, build: &str) -> Result<Self> {
+        let root = self.registry.plan_directory().ok_or_else(|| Error::new("unsafe_plan_directory",503))?;
+        let archive = Arc::new(worker_archive::Archive::new(archive_root,Arc::clone(&self.store))?);
+        self.orders = Some(orders_preparation::Service::new(root,&self.release,archive,build)?);
         Ok(self)
     }
 
@@ -106,6 +116,9 @@ impl Api {
         if method == Method::POST && target == "/dividend-plans" {
             let preparation = self.dividend.as_ref().ok_or_else(unavailable_run)?;
             return Ok((200, preparation.prepare(body, principal)?));
+        }
+        if method == Method::POST && target == "/order-plans" {
+            return Ok((200,self.orders.as_ref().ok_or_else(unavailable_run)?.prepare(body,principal)?));
         }
         if method == Method::POST && target == "/runs" {
             let request = wire::parse(body)?;
@@ -166,6 +179,7 @@ async fn receive(api: Arc<Api>, request: Request) -> Result<(u16, Value)> {
     if header.next().is_some() {
         return Err(authentication_error());
     }
+    let principal = api.authenticate(auth)?;
 
     let method = request.method().clone();
     let uri = request.uri();
@@ -176,10 +190,11 @@ async fn receive(api: Arc<Api>, request: Request) -> Result<(u16, Value)> {
             return Err(Error::bad("unsupported_transfer_encoding"));
         }
         let mut lengths = request.headers().get_all(header::CONTENT_LENGTH).iter();
+        let limit = if target == "/order-plans" { 256 * 1024 * 1024 } else { 8192 };
         let length = lengths
             .next()
             .and_then(|v| v.to_str().ok())
-            .filter(|s| !s.is_empty() && s.len() <= 5 && s.bytes().all(|b| b.is_ascii_digit()))
+            .filter(|s| !s.is_empty() && s.len() <= 9 && s.bytes().all(|b| b.is_ascii_digit()))
             .ok_or_else(|| Error::bad("invalid_request_size"))?;
         if lengths.next().is_some() {
             return Err(Error::bad("invalid_request_size"));
@@ -187,7 +202,7 @@ async fn receive(api: Arc<Api>, request: Request) -> Result<(u16, Value)> {
         let length = length
             .parse::<usize>()
             .map_err(|_| Error::bad("invalid_request_size"))?;
-        if length > 8192 {
+        if length > limit {
             return Err(Error::new("request_too_large", 413));
         }
         if !request
@@ -204,7 +219,6 @@ async fn receive(api: Arc<Api>, request: Request) -> Result<(u16, Value)> {
         {
             return Err(Error::new("json_required", 415));
         }
-        let auth = auth.to_owned();
         let bytes = tokio::time::timeout(
             Duration::from_secs(10),
             to_bytes(request.into_body(), length),
@@ -215,15 +229,14 @@ async fn receive(api: Arc<Api>, request: Request) -> Result<(u16, Value)> {
         if bytes.len() != length {
             return Err(Error::bad("incomplete_request"));
         }
-        (auth, bytes)
+        bytes
     } else {
-        (auth.to_owned(), Default::default())
+        Default::default()
     };
-    let principal = api.authenticate(&body.0)?;
     if !plain_path {
         return Err(unavailable_run());
     }
-    tokio::task::spawn_blocking(move || api.dispatch(&principal, &method, &target, &body.1))
+    tokio::task::spawn_blocking(move || api.dispatch(&principal, &method, &target, &body))
         .await
         .map_err(|_| Error::unavailable())?
 }

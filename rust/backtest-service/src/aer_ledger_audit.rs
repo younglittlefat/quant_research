@@ -26,6 +26,16 @@ fn integer(row: &Value, key: &str) -> Result<i64> {
         .ok_or("aer_audit_schema")
 }
 
+fn identity(row: &Value, input: &Input) -> Result<()> {
+    let window = match input.cost_bps {
+        5 => "full_cost5", 8 => "full_cost8", 13 => "full_cost13", 20 => "full_cost20",
+        _ => return Err("aer_audit_execution"),
+    };
+    if text(row,"item_id")? != input.item_id || integer(row,"cost_bps")? != i64::from(input.cost_bps)
+        || text(row,"window_id")? != window { return Err("aer_audit_execution"); }
+    Ok(())
+}
+
 pub(crate) fn table(root: &Path, references: &Value, name: &str) -> Result<Vec<Value>> {
     let reference = &references[name];
     let digest = reference["sha256"].as_str().filter(|s| wire::digest(s)).ok_or("aer_audit_reference")?;
@@ -68,6 +78,21 @@ impl Checks {
         self.max = self.max.max(residual);
         Ok(())
     }
+}
+
+fn action_balances(row: &Value, cash: &mut f64, receivable: &mut f64, checks: &mut Checks) -> Result<()> {
+    match text(row,"phase")? {
+        "split_pre_open" | "record_close" => {},
+        "ex_receivable" => *receivable += number(row,"entitlement_cny")?,
+        "pay_close_non_session" | "pay_close" => {
+            let amount = number(row,"entitlement_cny")?;
+            *cash += amount;
+            *receivable -= amount;
+        }
+        _ => return Err("aer_audit_source"),
+    }
+    checks.close(*cash,number(row,"cash_after")?,1e-6)?;
+    checks.close(*receivable,number(row,"receivable_after")?,1e-6)
 }
 
 // Independent rational calculation of the source-declared share conversion.
@@ -125,6 +150,7 @@ pub(super) fn audit_rows(input: &Input, daily: &[Value], orders: &[Value], holdi
     let mut held = BTreeMap::<(usize,usize),i64>::new();
     let mut market = vec![0.0_f64;daily.len()];
     for row in holdings {
+        identity(row,input)?;
         let i = *dates.get(text(row,"trade_date")?).ok_or("aer_audit_calendar")?;
         let j = *codes.get(text(row,"ts_code")?).ok_or("aer_audit_schema")?;
         let shares = integer(row,"shares")?;
@@ -132,6 +158,9 @@ pub(super) fn audit_rows(input: &Input, daily: &[Value], orders: &[Value], holdi
         let mark = mark(i,j)?.valuation_close.ok_or("aer_audit_session")?;
         let value = number(row,"market_value_cny")?;
         checks.close(shares as f64 * mark,value,1e-6)?;
+        let nav = number(&daily[i],"nav_cny")?;
+        if nav <= 0.0 { return Err("aer_audit_financial_mismatch"); }
+        checks.close(value/nav,number(row,"weight")?,1e-12)?;
         market[i] += value;
     }
     let mut fills = BTreeMap::<(usize,usize),i64>::new();
@@ -141,17 +170,26 @@ pub(super) fn audit_rows(input: &Input, daily: &[Value], orders: &[Value], holdi
     let mut filled_count = 0usize;
     let event_dates: BTreeSet<_> = input.target_event_dates.iter().map(String::as_str).collect();
     let mut requests = BTreeMap::new();
+    let mut orders_by_day = vec![Vec::new();daily.len()];
     for row in orders {
+        identity(row,input)?;
         let i = *dates.get(text(row,"trade_date")?).ok_or("aer_audit_calendar")?;
+        orders_by_day[i].push(row);
         let j = *codes.get(text(row,"ts_code")?).ok_or("aer_audit_schema")?;
         let signal = *dates.get(text(row,"signal_date")?).ok_or("aer_audit_calendar")?;
-        if i.checked_sub(input.execution_lag) != Some(signal) || !event_dates.contains(input.sessions[signal].as_str())
-            || integer(row,"cost_bps")? != i64::from(input.cost_bps)
-            || text(row,"item_id")? != input.item_id { return Err("aer_audit_execution"); }
+        if i.checked_sub(input.execution_lag) != Some(signal) || !event_dates.contains(input.sessions[signal].as_str()) {
+            return Err("aer_audit_execution");
+        }
         let quantity = integer(row,"filled_shares")?;
         let requested = integer(row,"requested_shares")?;
         let fee = number(row,"commission_cny")?;
         let side = text(row,"side")?;
+        let reason = text(row,"reason")?;
+        if (quantity == 0 && matches!(reason,"filled"|"partial_cash_or_lot_constraint"))
+            || (quantity == requested && reason != "filled")
+            || (quantity != 0 && quantity != requested && reason != "partial_cash_or_lot_constraint") {
+            return Err("aer_audit_execution");
+        }
         if requested == 0 || side != if requested > 0 { "buy" } else { "sell" }
             || requests.insert((i,j), requested).is_some() { return Err("aer_audit_execution"); }
         fees[i] += fee;
@@ -172,7 +210,7 @@ pub(super) fn audit_rows(input: &Input, daily: &[Value], orders: &[Value], holdi
         let expected_fee = (notional * 0.0003).max(5.0) + notional * (f64::from(input.cost_bps)-3.0)/10_000.0;
         checks.close(fee,expected_fee,1e-6)?;
         if (side=="buy" && (quantity <= 0 || quantity % 100 != 0 || requested < quantity))
-            || (side=="sell" && (quantity >= 0 || requested > quantity))
+            || (side=="sell" && (quantity >= 0 || quantity != requested))
             || !matches!(side,"buy"|"sell") { return Err("aer_audit_execution"); }
         if let Some(previous) = raw.pre_close.filter(|v|v.is_finite() && *v > 0.0) {
             let ratio = price / previous;
@@ -193,10 +231,13 @@ pub(super) fn audit_rows(input: &Input, daily: &[Value], orders: &[Value], holdi
     let mut recognized = vec![0.0_f64;daily.len()];
     let mut paid = BTreeSet::new();
     let mut phases = BTreeSet::new();
+    let mut actions_by_day = vec![Vec::new();daily.len()];
     for row in actions {
+        identity(row,input)?;
         let phase = text(row,"phase")?;
         let id = text(row,"event_id")?;
         let i = *dates.get(text(row,"posting_session")?).ok_or("aer_audit_calendar")?;
+        actions_by_day[i].push(row);
         let j = *codes.get(text(row,"ts_code")?).ok_or("aer_audit_schema")?;
         if phase == "split_pre_open" {
             let event = split_by_id.get(id).ok_or("aer_audit_source")?;
@@ -278,10 +319,49 @@ pub(super) fn audit_rows(input: &Input, daily: &[Value], orders: &[Value], holdi
     let mut expected_receivable = 0.0;
     let mut previous = BTreeMap::<usize,i64>::new();
     for (i,row) in daily.iter().enumerate() {
+        identity(row,input)?;
         if text(row,"trade_date")? != input.sessions[i] { return Err("aer_audit_calendar"); }
         let nav = number(row,"nav_cny")?;
         let cash = number(row,"cash_cny")?;
         let receivable = number(row,"receivable_cny")?;
+        let mut step_cash = previous_cash;
+        let mut step_receivable = expected_receivable;
+        let mut close_started = false;
+        let mut last_phase = 0;
+        let mut last_close = None;
+        for action in &actions_by_day[i] {
+            let phase = text(action,"phase")?;
+            let rank = match phase {
+                "split_pre_open" => 0, "pay_close_non_session" => 1, "ex_receivable" => 2,
+                "record_close" | "pay_close" => 3, _ => return Err("aer_audit_source"),
+            };
+            if rank < last_phase { return Err("aer_audit_source"); }
+            last_phase = rank;
+            if rank == 3 {
+                if !close_started {
+                    for order in &orders_by_day[i] {
+                        let quantity = integer(order,"filled_shares")?;
+                        if quantity != 0 { step_cash -= quantity as f64 * number(order,"execution_price")? + number(order,"commission_cny")?; }
+                        checks.close(step_cash,number(order,"cash_after")?,1e-6)?;
+                    }
+                    close_started = true;
+                }
+                let event = cash_by_id.get(text(action,"event_id")?).ok_or("aer_audit_source")?;
+                let current = (&event.record_date,&event.event_id);
+                if last_close.is_some_and(|previous| previous > current) { return Err("aer_audit_source"); }
+                last_close = Some(current);
+            }
+            action_balances(action,&mut step_cash,&mut step_receivable,&mut checks)?;
+        }
+        if !close_started {
+            for order in &orders_by_day[i] {
+                let quantity = integer(order,"filled_shares")?;
+                if quantity != 0 { step_cash -= quantity as f64 * number(order,"execution_price")? + number(order,"commission_cny")?; }
+                checks.close(step_cash,number(order,"cash_after")?,1e-6)?;
+            }
+        }
+        checks.close(step_cash,cash,1e-6)?;
+        checks.close(step_receivable,receivable,1e-6)?;
         let mut open_nav = previous_cash + expected_receivable + recognized[i];
         for (&j, &shares) in &previous {
             let shares = shares.checked_add(*split_deltas.get(&(i,j)).unwrap_or(&0)).ok_or("aer_audit_positions")?;
@@ -292,8 +372,7 @@ pub(super) fn audit_rows(input: &Input, daily: &[Value], orders: &[Value], holdi
         checks.close(previous_cash + settled_before_open[i],number(row,"cash_available_at_open_cny")?,1e-6)?;
         expected_receivable += recognized[i] - settled[i];
         checks.close(receivable,expected_receivable,1e-6)?;
-        if nav <= 0.0 || cash < -1e-6 || previous_nav <= 0.0 || text(row,"item_id")? != input.item_id
-            || integer(row,"cost_bps")? != i64::from(input.cost_bps) { return Err("aer_audit_financial_mismatch"); }
+        if nav <= 0.0 || cash < -1e-6 || previous_nav <= 0.0 { return Err("aer_audit_financial_mismatch"); }
         checks.close(market[i]+cash+receivable,nav,1e-6)?;
         checks.close(nav/previous_nav-1.0,number(row,"daily_return")?,1e-12)?;
         let expected_cash = previous_cash-notionals[i]-fees[i]+settled[i];

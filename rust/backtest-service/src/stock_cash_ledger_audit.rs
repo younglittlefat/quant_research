@@ -1,7 +1,10 @@
 //! Independent source-to-ledger checks for persisted board-aware cash accounts.
 //! The trusted Input supplies the market and approved execution contract. This
 //! module reads and verifies Parquet members and never calls the replay engine.
-use crate::stock_cash_account::{Action, Input, Policy, Quote};
+use crate::stock_cash_account::{
+    index_orders, strategy_order_id, Action, Input, OrderSide, Policy, Quote, StrategyOrder,
+    STRATEGY_ORDER_REASON,
+};
 use bytes::Bytes;
 use chrono::{DateTime, Datelike, Months, NaiveDate, Utc};
 use parquet::{
@@ -110,6 +113,14 @@ pub(crate) fn verified_table(
     references: &BTreeMap<String, TableRef>,
     name: &str,
 ) -> Result<Vec<Row>> {
+    parquet_rows(name, verified_table_bytes(root, references, name)?)
+}
+
+fn verified_table_bytes(
+    root: &Path,
+    references: &BTreeMap<String, TableRef>,
+    name: &str,
+) -> Result<Bytes> {
     let reference = references
         .get(name)
         .ok_or_else(|| issue("stock_cash_audit_reference", format!("missing {name}")))?;
@@ -132,13 +143,28 @@ pub(crate) fn verified_table(
             format!("digest or byte count differs for {name}"),
         ));
     }
-    parquet_rows(name, Bytes::from(data))
+    Ok(Bytes::from(data))
 }
 
 fn parquet_rows(name: &str, data: Bytes) -> Result<Vec<Row>> {
+    checked_parquet_rows(name, data, None)
+}
+
+fn checked_parquet_rows(name: &str, data: Bytes, template: Option<&[u8]>) -> Result<Vec<Row>> {
     let invalid_parquet = |err| issue("stock_cash_audit_parquet", format!("{name}: {err}"));
     let reader = SerializedFileReader::new(data).map_err(invalid_parquet)?;
-    if reader.metadata().file_metadata().num_rows() == 0 {
+    let metadata = reader.metadata().file_metadata();
+    if let Some(template) = template.filter(|_| metadata.num_rows() == 0 || name == "orders") {
+        let expected = SerializedFileReader::new(Bytes::copy_from_slice(template))
+            .map_err(invalid_parquet)?;
+        if metadata.schema() != expected.metadata().file_metadata().schema() {
+            return Err(issue(
+                "stock_cash_audit_schema",
+                format!("{name} differs from the explicit order ledger schema"),
+            ));
+        }
+    }
+    if metadata.num_rows() == 0 {
         return Ok(Vec::new());
     }
     reader
@@ -268,10 +294,10 @@ struct Market<'a> {
     formations: BTreeMap<NaiveDate, BTreeMap<usize, FormationTarget>>,
 }
 impl<'a> Market<'a> {
-    fn new(input: &'a Input) -> Result<Self> {
+    fn new(input: &'a Input, explicit_orders: bool) -> Result<Self> {
         if !positive(input.initial_cash)
             || !positive(input.cost_multiple)
-            || !matches!(input.delay, 1 | 2)
+            || !explicit_orders && !matches!(input.delay, 1 | 2)
             || input
                 .slippage_bps
                 .is_some_and(|v| !v.is_finite() || !(0.0..10000.0).contains(&v))
@@ -301,7 +327,8 @@ impl<'a> Market<'a> {
             .iter()
             .map(String::as_str)
             .collect::<BTreeSet<_>>();
-        if range.len() < 2
+        let minimum_sessions = if explicit_orders { 1 } else { 2 };
+        if range.len() < minimum_sessions
             || sessions.windows(2).any(|pair| pair[0] >= pair[1])
             || symbols.len() != input.codes.len()
             || stocks.iter().any(|code| !symbols.contains_key(code))
@@ -400,25 +427,41 @@ impl<'a> Market<'a> {
         ))
     }
     fn can_fill(&self, index: usize, code: usize, quote: Quote, price: f64) -> bool {
-        if !positive(price)
-            || self.suspended(index, code)
-            || !quote.volume.is_some_and(positive)
-            || !quote.adv20.is_some_and(positive)
-        {
-            return false;
+        self.block(index, code, quote, Some(price)).is_none()
+    }
+    fn block(
+        &self,
+        index: usize,
+        code: usize,
+        quote: Quote,
+        price: Option<f64>,
+    ) -> Option<&'static str> {
+        if self.suspended(index, code) {
+            return Some("suspended");
+        }
+        let Some(price) = price.filter(|price| positive(*price)) else {
+            return Some("missing_execution_quote");
+        };
+        if !quote.volume.is_some_and(positive) {
+            return Some("zero_volume");
+        }
+        if !quote.adv20.is_some_and(positive) {
+            return Some("missing_prior_liquidity");
         }
         if self.stock(code) {
-            quote
+            let Some((up, down)) = quote
                 .up_limit
                 .zip(quote.down_limit)
-                .is_some_and(|(up, down)| {
-                    up.is_finite() && down.is_finite() && price < up - CASH && price > down + CASH
-                })
-        } else {
-            quote.pre_close.is_some_and(|reference| {
-                positive(reference) && (price / reference - 1.0).abs() < 0.095
-            })
+                .filter(|(up, down)| up.is_finite() && down.is_finite())
+            else {
+                return Some("missing_native_limit");
+            };
+            return (price >= up - CASH || price <= down + CASH).then_some("stock_price_limit");
         }
+        let Some(reference) = quote.pre_close.filter(|reference| positive(*reference)) else {
+            return Some("missing_fund_reference");
+        };
+        ((price / reference - 1.0).abs() >= 0.095).then_some("conservative_fund_band")
     }
     fn mark(&self, index: usize, code: usize, previous: Option<f64>) -> Result<f64> {
         if let Some(close) = self.input.quotes[index][code]
@@ -994,6 +1037,7 @@ fn verify_issues(
 struct TaxDay {
     assessment: f64,
     by_symbol: BTreeMap<usize, f64>,
+    by_order: BTreeMap<usize, f64>,
     pending: Vec<TaxPayment>,
     potential: f64,
 }
@@ -1044,6 +1088,7 @@ struct TaxLots<'a> {
 
 struct ExpectedTax<'a> {
     code: usize,
+    order: Option<usize>,
     acquired: NaiveDate,
     quantity: i64,
     basis: f64,
@@ -1141,6 +1186,7 @@ impl<'a> TaxLots<'a> {
         code: usize,
         day: usize,
         shares: i64,
+        order: Option<usize>,
         expected: &mut Vec<ExpectedTax<'a>>,
     ) -> Result<()> {
         let lots = self
@@ -1148,17 +1194,17 @@ impl<'a> TaxLots<'a> {
             .get_mut(&code)
             .ok_or_else(|| tax_mismatch("FIFO sale without a tax lot"))?;
         let mixed = market.input.dividend_income;
-        let mut order: Vec<_> = (0..lots.len())
+        let mut fifo: Vec<_> = (0..lots.len())
             .filter(|&index| lots[index].available <= day)
             .collect();
         // Execution and legacy tax sort available lots by acquired date and
         // then listing date. The mixed tax ledger uses acquisition insertion
-        // order, including bonus lots added before that session's net fills.
+        // order, including bonus lots added before that session's fills.
         if !mixed {
-            order.sort_by_key(|&index| (lots[index].acquired, lots[index].available));
+            fifo.sort_by_key(|&index| (lots[index].acquired, lots[index].available));
         }
         let mut remaining = shares;
-        for index in order {
+        for index in fifo {
             if remaining == 0 {
                 break;
             }
@@ -1171,6 +1217,7 @@ impl<'a> TaxLots<'a> {
                 for right in &lot.recorded {
                     expected.push(ExpectedTax {
                         code,
+                        order,
                         acquired,
                         quantity: used,
                         rate,
@@ -1182,6 +1229,7 @@ impl<'a> TaxLots<'a> {
             } else if lot.legacy_basis != 0.0 {
                 expected.push(ExpectedTax {
                     code,
+                    order,
                     acquired,
                     quantity: used,
                     rate,
@@ -1283,6 +1331,16 @@ fn verify_tax_day(
                 "FIFO sold lot identity, acquired date or quantity differs",
             ));
         }
+        if let Some(sequence) = calculated.order {
+            let order_id = strategy_order_id(
+                market.sessions[index],
+                sequence,
+                &market.input.codes[calculated.code],
+            );
+            if row.text("target_id")? != order_id {
+                return Err(tax_mismatch("FIFO tax row refers to a different explicit order"));
+            }
+        }
         if let Some(event) = calculated.event {
             if row.text("event_id")? != event {
                 return Err(tax_mismatch(
@@ -1331,7 +1389,11 @@ fn verify_tax_day(
             calculated.amount,
         )?;
         tax.assessment += calculated.amount;
-        *tax.by_symbol.entry(calculated.code).or_default() += calculated.amount;
+        if let Some(order) = calculated.order {
+            *tax.by_order.entry(order).or_default() += calculated.amount;
+        } else {
+            *tax.by_symbol.entry(calculated.code).or_default() += calculated.amount;
+        }
     }
     Ok(tax)
 }
@@ -1343,6 +1405,7 @@ fn taxes(
     orders: &BTreeMap<usize, Vec<&Row>>,
     rows: &[Row],
     mut exchange: Option<&mut ExchangeAudit>,
+    explicit: bool,
     checks: &mut Checks,
 ) -> Result<BTreeMap<usize, TaxDay>> {
     if market.stocks.is_empty() {
@@ -1370,7 +1433,7 @@ fn taxes(
         let mut expected = Vec::new();
         let mut seen = BTreeSet::new();
         if let Some(orders) = orders.get(&index) {
-            for row in orders {
+            for (sequence, row) in orders.iter().enumerate() {
                 let code = market.symbol(row)?;
                 if !market.stock(code) {
                     continue;
@@ -1385,10 +1448,7 @@ fn taxes(
                         "predecessor traded on or after the lock date",
                     ));
                 }
-                // This account's frozen order contract permits one order per
-                // security per session. The stock fill is therefore the same
-                // transaction as its end-of-day net stock settlement.
-                if !seen.insert(code) {
+                if !explicit && !seen.insert(code) {
                     return Err(tax_mismatch(
                         "more than one stock order on a net tax settlement day",
                     ));
@@ -1402,6 +1462,7 @@ fn taxes(
                         index,
                         fill.checked_neg()
                             .ok_or_else(|| tax_mismatch("FIFO sold lot size overflow"))?,
+                        explicit.then_some(sequence),
                         &mut expected,
                     )?;
                 }
@@ -1479,6 +1540,9 @@ struct InstrumentDay {
     adjustment: i64,
     fill: i64,
     price: f64,
+    used_capacity: i64,
+    signed_notional: f64,
+    traded_cny: f64,
     attribution: f64,
 }
 
@@ -1632,6 +1696,121 @@ fn verify_targets(
         }
     }
     Ok(())
+}
+
+fn verify_declared_orders(
+    market: &Market,
+    index: usize,
+    declared: &[&StrategyOrder],
+    targets: &[&Row],
+    orders: &[&Row],
+) -> Result<()> {
+    let day = market.sessions[index];
+    if targets.len() != declared.len() || orders.len() != declared.len() {
+        return Err(schema("explicit source orders and ledger row counts differ"));
+    }
+    for (sequence, ((intent, target), order)) in declared.iter().zip(targets).zip(orders).enumerate() {
+        let key = strategy_order_id(day, sequence, &intent.ts_code);
+        let quantity = if intent.side == OrderSide::Buy {
+            intent.quantity
+        } else {
+            -intent.quantity
+        };
+        for row in [target, order] {
+            if row.text("target_id")? != key
+                || row.day("trade_date")? != day
+                || row.day("formation")? != day
+                || row.text("ts_code")? != intent.ts_code
+                || row.int("requested_quantity")? != quantity
+                || row.text("reason")? != STRATEGY_ORDER_REASON
+            {
+                return Err(schema(
+                    "ledger date, symbol, side or quantity differs from explicit order",
+                ));
+            }
+        }
+        if target.maybe_num("target_weight")?.is_some()
+            || order.text("price_rule")? != intent.price.rule()
+            || order.maybe_num("limit_price")? != intent.price.limit()
+        {
+            return Err(schema("ledger price constraint differs from explicit order"));
+        }
+    }
+    Ok(())
+}
+
+fn declared_execution(
+    market: &Market,
+    index: usize,
+    code: usize,
+    intent: &StrategyOrder,
+    exchange: Option<&ExchangeAudit>,
+    cash: f64,
+    lots: &[Lot],
+    used_capacity: i64,
+) -> Result<(i64, &'static str)> {
+    let day = &market.input.sessions[index];
+    if exchange.is_some_and(|event| event.old_trading_closed(index, market, code)) {
+        return Ok((0, "old_share_exchange"));
+    }
+    if market
+        .input
+        .delisted
+        .get(&intent.ts_code)
+        .is_some_and(|end| end <= day)
+    {
+        return Ok((0, "delisted"));
+    }
+    let quote = market.input.quotes[index][code];
+    if let Some(reason) = market.block(index, code, quote, quote.open) {
+        return Ok((0, reason));
+    }
+    let opening = quote.open.unwrap();
+    let buy = intent.side == OrderSide::Buy;
+    let price = opening * (1.0 + if buy { market.slip() } else { -market.slip() });
+    if let Some(reason) = market.block(index, code, quote, Some(price)) {
+        let status = match reason {
+            "stock_price_limit" => "slippage_stock_price_limit",
+            "conservative_fund_band" => "slippage_conservative_fund_band",
+            _ => "slippage_missing_execution_quote",
+        };
+        return Ok((0, status));
+    }
+    if intent.price.limit().is_some_and(|limit| {
+        // Permit rounding in the opening price calculation at equality.
+        if buy {
+            price > limit.next_up().next_up()
+        } else {
+            price < limit.next_down().next_down()
+        }
+    }) {
+        return Ok((0, "limit_price_not_met"));
+    }
+    let (minimum, step, maximum) = normal_lot(&intent.ts_code);
+    let capacity = floor_shares(quote.adv20.unwrap() * 0.01 / opening, step)? - used_capacity;
+    let ceiling = intent.quantity.min(capacity).min(maximum);
+    let filled = if buy {
+        affordable_buy(market, index, code, ceiling, price, cash)
+    } else {
+        let available = available_shares(lots, index)?;
+        let uses = ceiling.min(available);
+        let normalized = uses / step * step;
+        if uses == available {
+            uses
+        } else if normalized >= minimum {
+            normalized
+        } else {
+            0
+        }
+    };
+    let status = if filled == intent.quantity {
+        "filled"
+    } else if filled == 0 {
+        "lot_cash_or_t1"
+    } else {
+        "partial_capacity_or_cash"
+    };
+    Ok((if buy { filled } else { -filled }, status))
 }
 
 fn quantity_error(market: &Market, index: usize, code: usize, detail: &str) -> AuditError {
@@ -1954,11 +2133,12 @@ fn verify_orders(
     orders: &[&Row],
     tax: Option<&TaxDay>,
     reserve: f64,
-    payable: f64,
+    mut payable: f64,
     cash: &mut f64,
     inventory: &mut BTreeMap<usize, Vec<Lot>>,
     movements: &mut BTreeMap<usize, InstrumentDay>,
     sizing: Option<SizingDay>,
+    explicit: Option<(&[&StrategyOrder], Option<&ExchangeAudit>)>,
     checks: &mut Checks,
 ) -> Result<OrderDay> {
     let mut totals = OrderDay::default();
@@ -1968,14 +2148,37 @@ fn verify_orders(
         .values()
         .filter(|lots| lots.iter().any(|lot| lot.shares > 0))
         .count();
-    let capture_prices = market.input.dividend_income || market.input.slippage_bps.is_some();
+    let capture_prices =
+        market.input.dividend_income || market.input.slippage_bps.is_some() || explicit.is_some();
     for (row, order) in orders.iter().enumerate() {
         let code = market.symbol(order)?;
         let symbol = &market.input.codes[code];
         let quote = market.input.quotes[index][code];
         let movement = movements.entry(code).or_default();
-        let before = count_add(movement.before, movement.adjustment)?;
+        let before = count_add(
+            count_add(movement.before, movement.adjustment)?,
+            movement.fill,
+        )?;
         let fill = order.int("fill_quantity")?;
+        if let Some((intents, exchange)) = explicit {
+            let available = (*cash - reserve - payable).max(0.0);
+            let lots = inventory.get(&code).map_or(&[][..], Vec::as_slice);
+            let (expected_fill, expected_status) = declared_execution(
+                market, index, code, intents[row], exchange, available, lots, movement.used_capacity,
+            )?;
+            if fill != expected_fill
+                || order.text("status")? != expected_status
+                || fill == 0 && order.maybe_num("execution_price")?.is_some()
+            {
+                return Err(quantity_error(
+                    market,
+                    index,
+                    code,
+                    "explicit order fill, status or empty execution price differs from source",
+                ));
+            }
+            checks.count += 3;
+        }
         if let Some(sizing) = &sizing {
             let available = (*cash - reserve - payable).max(0.0);
             let lots = inventory.get(&code).map_or(&[][..], Vec::as_slice);
@@ -2025,7 +2228,7 @@ fn verify_orders(
             ));
         }
         if fill != 0 {
-            if fill < 0 && first_buy {
+            if explicit.is_none() && fill < 0 && first_buy {
                 return Err(mismatch(
                     "stock_cash_audit_execution",
                     "sale filled after an opening buy",
@@ -2037,7 +2240,7 @@ fn verify_orders(
                 .ok_or_else(|| source("order raw opening quote is absent"))?;
             let modeled = opening * (1.0 + market.slip() * fill.signum() as f64);
             if !market.can_fill(index, code, quote, opening)
-                || market.input.slippage_bps.is_some()
+                || (market.input.slippage_bps.is_some() || explicit.is_some())
                     && !market.can_fill(index, code, quote, modeled)
             {
                 return Err(mismatch(
@@ -2058,8 +2261,11 @@ fn verify_orders(
                 fee,
                 market.fee(index, code, fill, price),
             )?;
-            let units = fill.unsigned_abs() as f64;
-            if units * opening > quote.adv20.unwrap() * 0.01 + 1e-5 {
+            let units = fill.checked_abs().ok_or_else(|| quantity_error(
+                market, index, code, "filled quantity exceeds checked range",
+            ))?;
+            let instrument_units = count_add(movement.used_capacity, units)?;
+            if instrument_units as f64 * opening > quote.adv20.unwrap() * 0.01 + 1e-5 {
                 return Err(mismatch(
                     "stock_cash_audit_execution",
                     "fill exceeds the frozen one-percent ADV cap",
@@ -2090,13 +2296,20 @@ fn verify_orders(
             }
             let expected_tax = if fill < 0 {
                 consumed_tax.insert(code);
-                tax.and_then(|tax| tax.by_symbol.get(&code))
-                    .copied()
-                    .unwrap_or(0.0)
+                tax.and_then(|tax| {
+                    if explicit.is_some() {
+                        tax.by_order.get(&row)
+                    } else {
+                        tax.by_symbol.get(&code)
+                    }
+                }).copied().unwrap_or(0.0)
             } else {
                 0.0
             };
             checks.amount("order dividend tax vs tax ledger", assessed, expected_tax)?;
+            if explicit.is_some() && market.input.dividend_income {
+                payable += expected_tax;
+            }
             *cash -= signed
                 + fee
                 + if market.input.dividend_income {
@@ -2105,7 +2318,13 @@ fn verify_orders(
                     assessed
                 };
             movement.fill = count_add(movement.fill, fill)?;
-            movement.price = price;
+            if explicit.is_some() {
+                movement.used_capacity = instrument_units;
+                movement.signed_notional += signed;
+                movement.traded_cny += signed.abs();
+            } else {
+                movement.price = price;
+            }
             movement.attribution -= fee + assessed;
             totals.notional += signed;
             totals.traded += signed.abs();
@@ -2153,6 +2372,7 @@ fn reconcile_positions<'a>(
     last_marks: &mut BTreeMap<usize, f64>,
     prior_nav: f64,
     exchange: Option<(&ExchangeAudit, &RightsDay)>,
+    explicit: bool,
     checks: &mut Checks,
 ) -> Result<(f64, f64, usize, Option<&'a Row>)> {
     let mut seen = BTreeSet::new();
@@ -2162,6 +2382,10 @@ fn reconcile_positions<'a>(
         if exchange.is_some() && row.text("ts_code")? == RIGHTS {
             if rights_row.replace(*row).is_some() {
                 return Err(exchange_error("duplicate noncash rights position"));
+            }
+            if explicit {
+                checks.amount("untraded rights signed fill", row.num("signed_fill_notional")?, 0.0)?;
+                checks.amount("untraded rights turnover", row.num("traded_cny")?, 0.0)?;
             }
             continue;
         }
@@ -2189,6 +2413,7 @@ fn reconcile_positions<'a>(
                 && movement.before == 0
                 && movement.fill == 0
                 && movement.adjustment == 0
+                && movement.used_capacity == 0
                 && (!market.input.dividend_income || movement.attribution == 0.0)
         {
             return Err(mismatch(
@@ -2212,11 +2437,20 @@ fn reconcile_positions<'a>(
         } else {
             0.0
         };
+        let execution_pnl = if movement.used_capacity > 0 {
+            movement.fill as f64 * mark - movement.signed_notional
+        } else {
+            movement.fill as f64 * (mark - movement.price)
+        };
         let expected_pnl = movement.attribution
             + movement.before as f64 * (mark - prior_mark)
-            + movement.fill as f64 * (mark - movement.price)
+            + execution_pnl
             + movement.adjustment as f64 * mark
             - transfer;
+        if explicit {
+            checks.amount("instrument signed fill", row.num("signed_fill_notional")?, movement.signed_notional)?;
+            checks.amount("instrument turnover", row.num("traded_cny")?, movement.traded_cny)?;
+        }
         checks.amount("position raw close mark", row.num("valuation_price")?, mark)?;
         checks.amount("position market value", row.num("market_value")?, value)?;
         checks.amount(
@@ -2250,6 +2484,7 @@ fn reconcile_positions<'a>(
     for (&code, item) in movements {
         if (item.before != 0
             || item.fill != 0
+            || item.used_capacity != 0
             || item.adjustment != 0
             || market.input.dividend_income && item.attribution != 0.0)
             && !seen.contains(&code)
@@ -2271,7 +2506,38 @@ pub fn audit(
     root: &Path,
     references: &BTreeMap<String, TableRef>,
 ) -> Result<Report> {
-    audit_tables(input, references.len(), |name| verified_table(root, references, name), &|_, _, _| false)
+    audit_tables(
+        input,
+        references.len(),
+        |name| verified_table(root, references, name),
+        &|_, _, _| false,
+        None,
+    )
+}
+
+/// Verify hashed ledger members against the independently supplied market and
+/// explicit orders for one account.
+pub fn audit_orders(
+    input: &Input,
+    orders: &[StrategyOrder],
+    root: &Path,
+    references: &BTreeMap<String, TableRef>,
+) -> Result<Report> {
+    let templates = crate::stock_cash_tables::encode_book(
+        &crate::stock_cash_account::Book::empty_order_book(input),
+        false,
+    ).map_err(|err| issue("stock_cash_audit_schema", err.to_string()))?;
+    audit_tables(
+        input,
+        references.len(),
+        |name| {
+            let raw = verified_table_bytes(root, references, name)?;
+            let template = templates.get(name).ok_or_else(|| schema(name))?;
+            checked_parquet_rows(name, raw, Some(template))
+        },
+        &|_, _, _| false,
+        Some(orders),
+    )
 }
 
 pub(crate) fn audit_with_omission(
@@ -2280,10 +2546,18 @@ pub(crate) fn audit_with_omission(
     omit: &super::stock_cash_account::ExecutionOmission<'_>,
 ) -> Result<Report> {
     let mut files = files;
-    audit_tables(input, files.len(), |name| {
-        let raw = files.remove(name).ok_or_else(|| issue("stock_cash_audit_reference", name))?;
-        parquet_rows(name, Bytes::from(raw))
-    }, omit)
+    audit_tables(
+        input,
+        files.len(),
+        |name| {
+            let raw = files
+                .remove(name)
+                .ok_or_else(|| issue("stock_cash_audit_reference", name))?;
+            parquet_rows(name, Bytes::from(raw))
+        },
+        omit,
+        None,
+    )
 }
 
 fn audit_tables(
@@ -2291,8 +2565,15 @@ fn audit_tables(
     table_count: usize,
     mut read: impl FnMut(&str) -> Result<Vec<Row>>,
     omit: &super::stock_cash_account::ExecutionOmission<'_>,
+    explicit: Option<&[StrategyOrder]>,
 ) -> Result<Report> {
-    let market = Market::new(input)?;
+    let market = Market::new(input, explicit.is_some())?;
+    let explicit = explicit
+        .map(|orders| {
+            index_orders(input, orders, &market.range)
+                .map_err(|err| issue("stock_cash_audit_source", err.to_string()))
+        })
+        .transpose()?;
     let required =
         7 + usize::from(input.dividend_income) + usize::from(input.share_exchange.is_some());
     if table_count != required {
@@ -2346,6 +2627,7 @@ fn audit_tables(
         &orders,
         &tax_rows,
         exchange.as_mut(),
+        explicit.is_some(),
         &mut checks,
     )?;
     let mut inventory: BTreeMap<usize, Vec<Lot>> = BTreeMap::new();
@@ -2434,14 +2716,25 @@ fn audit_tables(
         apply_events(day_events, index, &mut inventory, &mut movement)?;
         let sized = targets.get(&index).map_or(&[][..], Vec::as_slice);
         let orders = orders.get(&index).map_or(&[][..], Vec::as_slice);
-        verify_targets(&market, index, sized, orders, &movement, &mut checks)?;
+        let declared = explicit
+            .as_ref()
+            .map(|intents| intents.get(&index).map_or(&[][..], Vec::as_slice));
+        if let Some(declared) = declared {
+            verify_declared_orders(&market, index, declared, sized, orders)?;
+        } else {
+            verify_targets(&market, index, sized, orders, &movement, &mut checks)?;
+        }
         let may_refill = scheduled > 0.0
             && cash < reserve + scheduled
             && inventory.iter().any(|(&code, lots)| {
                 lots.iter().any(|lot| lot.shares > 0)
                     && input.quotes[index][code].open.is_some_and(positive)
             });
-        let intents = if may_refill {
+        let intents = if declared.is_some() {
+            sized_sessions += 1;
+            sized_orders += orders.len();
+            None
+        } else if may_refill {
             sizing_skipped_reserve_sessions += 1;
             None
         } else if input.policy == Policy::TaxAware {
@@ -2484,6 +2777,7 @@ fn audit_tables(
                 exchange: exchange.as_ref(),
                 omit,
             }),
+            declared.map(|declared| (declared, exchange.as_ref())),
             &mut checks,
         )?;
         filled_orders += fills.filled;
@@ -2508,6 +2802,7 @@ fn audit_tables(
             &mut marks,
             previous_nav,
             exchange_day,
+            explicit.is_some(),
             &mut checks,
         )?;
         let (rights_value, rights_pnl) = if let Some((event, rights)) = exchange_day {
@@ -2663,13 +2958,192 @@ fn audit_tables(
         scope:"verified native stock cash ledger members and source-based financial reconciliation",
         sessions:daily.len(), filled_orders, orders:order_rows.len(),
         action_postings:action_rows.len(),tax_rows:tax_rows.len(),exchange_rows:exchange_rows.len(),checks:checks.count,
-        max_residual_cny:checks.max_cny,evaluated_lag:input.delay,
+        max_residual_cny:checks.max_cny,evaluated_lag:if explicit.is_some() { 0 } else { input.delay },
         sized_sessions,sized_orders,sizing_skipped_reserve_sessions,sizing_skipped_tax_aware_sessions,
         limitations:vec![
             "no independent strategy formation, economic evaluation or service qualification",
             "cross-security exchange checked only for the frozen FIRE 601989 integer protocol; no theoretical Treasury execution",
             "hypothetical liquidation tax applies only to the mixed dividend contract; the legacy ledger has no such field",
-            "ordinary sizing excludes TaxAware and possible withdrawal reserve-liquidation sessions; status and unfilled reason text are not audited",
+            if explicit.is_some() {
+                "explicit orders execute in submission order against the daily opening auction"
+            } else {
+                "ordinary sizing excludes TaxAware and possible withdrawal reserve-liquidation sessions; status and unfilled reason text are not audited"
+            },
         ],
     })
+}
+
+#[cfg(test)]
+mod explicit_order_tests {
+    use super::*;
+    use crate::{stock_cash_account, stock_cash_tables};
+    use serde_json::{json, Value};
+
+    fn audit_fixture(input: &Input, orders: &[StrategyOrder], mut files: stock_cash_tables::Members)
+        -> Result<Report>
+    {
+        let templates = stock_cash_tables::encode_book(
+            &stock_cash_account::Book::empty_order_book(input), false,
+        ).unwrap();
+        audit_tables(
+            input,
+            files.len(),
+            |name| checked_parquet_rows(
+                name, Bytes::from(files.remove(name).unwrap()), Some(&templates[name]),
+            ),
+            &|_, _, _| false,
+            Some(orders),
+        )
+    }
+
+    #[test]
+    fn opening_orders_reconcile_against_frozen_intent_and_market() {
+        let quote = json!({
+            "open": 10.0, "close": 10.0, "pre_close": 10.0, "volume": 9000.0,
+            "adv20": 400000.0, "up_limit": 11.0, "down_limit": 9.0
+        });
+        let day = json!([quote, quote, quote]);
+        let mut input: Input = serde_json::from_value(json!({
+            "sessions": ["2024-01-02", "2024-01-03", "2024-01-04"],
+            "codes": ["600000.SH", "510300.SH", "600001.SH"],
+            "stocks": ["600000.SH", "600001.SH"],
+            "quotes": [day, day, day],
+            "actions": [{
+                "event_id": "test-dividend", "ts_code": "600000.SH", "record_date": "2024-01-02",
+                "ex_date": "2024-01-03", "pay_date": "2024-01-04", "pay_session": "2024-01-04",
+                "cash_per_share": 0.1, "share_ratio": 0.0, "taxable_bonus_per_share": 0.0
+            }],
+            "action_issues": [], "delisted": {}, "pauses": {},
+            "suspensions": [["2024-01-02", "600001.SH"]],
+            "policy": "formation", "targets": [], "execution_units": "a_share_board_v1",
+            "start": "2024-01-02", "end": "2024-01-04", "initial_cash": 2100.0,
+            "cost_multiple": 1.0, "delay": 0, "dividend_income": true,
+            "withdrawal": false, "slippage_bps": 10.0
+        })).unwrap();
+        let order = |date, code, side, quantity, price: Value| {
+            serde_json::from_value::<StrategyOrder>(json!({
+                "trade_date": date, "ts_code": code, "side": side, "quantity": quantity,
+                "price": price
+            })).unwrap()
+        };
+        let market = json!({"rule": "market_open"});
+        let limit = |limit_price| json!({"rule": "open_limit", "limit_price": limit_price});
+        let orders = vec![
+            order("2024-01-02", "600000.SH", "buy", 100, limit(10.02)),
+            order("2024-01-02", "600000.SH", "buy", 100, limit(10.03)),
+            order("2024-01-02", "600000.SH", "sell", 100, market.clone()),
+            order("2024-01-02", "600000.SH", "buy", 100, limit(10.0)),
+            order("2024-01-02", "600001.SH", "buy", 100, market.clone()),
+            order("2024-01-03", "510300.SH", "buy", 100, market.clone()),
+            order("2024-01-03", "600000.SH", "sell", 100, limit(9.98)),
+            order("2024-01-03", "510300.SH", "buy", 100, market.clone()),
+            order("2024-01-03", "600000.SH", "sell", 100, market.clone()),
+            order("2024-01-03", "600000.SH", "buy", 100, market.clone()),
+            order("2024-01-04", "510300.SH", "sell", 100, limit(10.0)),
+            order("2024-01-04", "600000.SH", "sell", 100, market.clone()),
+            order("2024-01-04", "600000.SH", "buy", 100, market),
+        ];
+        stock_cash_account::validate_orders(&input, &orders).unwrap();
+        input.delay = 2;
+        assert!(stock_cash_account::validate_orders(&input, &orders).is_err());
+        input.delay = 0;
+        let book = stock_cash_account::replay_orders(&input, &orders).unwrap();
+        let mut book = serde_json::to_value(book).unwrap();
+        let rows = book["orders"].as_array().unwrap();
+        assert_eq!(rows[0]["target_id"], "20240102:1:600000.SH");
+        assert_eq!(rows[1]["target_id"], "20240102:2:600000.SH");
+        assert_eq!(rows[1]["old_quantity"], 100);
+        assert_eq!(rows[2]["status"], "lot_cash_or_t1");
+        assert_eq!(rows[3]["status"], "limit_price_not_met");
+        assert_eq!(rows[3]["limit_price"], 10.0);
+        assert!(rows[3]["execution_price"].is_null());
+        assert_eq!(rows[4]["status"], "suspended");
+        assert_eq!(rows[5]["fill_quantity"], 0);
+        assert_eq!(rows[6]["fill_quantity"], -100);
+        assert_eq!(rows[7]["fill_quantity"], 100);
+        assert_eq!(rows[8]["old_quantity"], 100);
+        assert_eq!(rows[10]["status"], "limit_price_not_met");
+        assert_eq!(rows[6]["dividend_tax_cny"], 2.0);
+        assert_eq!(rows[8]["dividend_tax_cny"], 2.0);
+        assert_eq!(book["daily_equity"][2]["dividend_tax_paid_cny"], 4.0);
+        let position = book["positions"].as_array().unwrap().iter().find(|position| {
+            position["trade_date"] == "2024-01-04" && position["ts_code"] == "600000.SH"
+        }).unwrap();
+        assert_eq!(position["fill_quantity"], 0);
+        assert_eq!(position["position_after"], 100);
+        assert!((position["signed_fill_notional"].as_f64().unwrap() - 2.0).abs() < 1e-8);
+        assert!((position["traded_cny"].as_f64().unwrap() - 2000.0).abs() < 1e-8);
+        assert!(position["pnl_contribution_cny"].as_f64().unwrap() < -10.0);
+
+        let audit = |book: &Value| audit_fixture(
+            &input, &orders, stock_cash_tables::encode_book_rows(book, false).unwrap()
+        );
+        let report = audit(&book).unwrap();
+        assert_eq!(report.orders, 13);
+        assert_eq!(report.filled_orders, 8);
+        assert_eq!(report.action_postings, 2);
+        assert_eq!(report.tax_rows, 2);
+        let old_order_id = book["tax_ledger"][1]["target_id"].clone();
+        book["tax_ledger"][1]["target_id"] = book["tax_ledger"][0]["target_id"].clone();
+        assert!(audit(&book).is_err());
+        book["tax_ledger"][1]["target_id"] = old_order_id;
+        assert!(serde_json::from_value::<stock_cash_account::OrderPrice>(json!({
+            "rule":"market_open","limit_price":10.0
+        })).is_err());
+        book["orders"][3]["status"] = json!("suspended");
+        assert!(audit(&book).is_err());
+        book["orders"][3]["status"] = json!("limit_price_not_met");
+        book["orders"][3]["limit_price"] = json!(10.01);
+        assert!(audit(&book).is_err());
+
+        let empty = stock_cash_account::replay_orders(&input, &[]).unwrap();
+        let mut files = stock_cash_tables::encode_book(&empty, false).unwrap();
+        assert_eq!(audit_fixture(&input, &[], files.clone()).unwrap().orders, 0);
+        files.insert("orders", files["positions"].clone());
+        assert_eq!(audit_fixture(&input, &[], files).unwrap_err().code, "stock_cash_audit_schema");
+    }
+
+    #[test]
+    fn opening_limits_handle_tick_equality_and_share_one_daily_capacity() {
+        let quotes = json!([
+            {"open":4.4,"close":4.4,"pre_close":4.4,"volume":10000.0,"adv20":100000.0},
+            {"open":16.4,"close":16.4,"pre_close":16.4,"volume":100000.0,"adv20":2000000.0}
+        ]);
+        let input: Input = serde_json::from_value(json!({
+            "sessions":["2024-01-02","2024-01-03"], "codes":["510300.SH","510500.SH"],
+            "stocks":[], "quotes":[quotes,quotes], "actions":[], "action_issues":[],
+            "delisted":{}, "pauses":{}, "suspensions":[], "policy":"formation", "targets":[],
+            "execution_units":"a_share_board_v1", "start":"2024-01-02", "end":"2024-01-03",
+            "initial_cash":10000.0, "cost_multiple":1.0, "delay":0, "dividend_income":false,
+            "withdrawal":false, "slippage_bps":25.0
+        })).unwrap();
+        let order = |trade_date, ts_code, side, quantity, limit_price: Option<f64>| {
+            let price = limit_price.map_or(json!({"rule":"market_open"}), |price| {
+                json!({"rule":"open_limit","limit_price":price})
+            });
+            serde_json::from_value::<StrategyOrder>(json!({
+                "trade_date":trade_date, "ts_code":ts_code, "side":side, "quantity":quantity,
+                "price":price
+            })).unwrap()
+        };
+        let orders = vec![
+            order("2024-01-02", "510300.SH", "buy", 100, Some(4.411)),
+            order("2024-01-02", "510300.SH", "buy", 100, Some(4.410)),
+            order("2024-01-02", "510300.SH", "buy", i64::MAX, None),
+            order("2024-01-02", "510300.SH", "buy", 100, None),
+            order("2024-01-02", "510500.SH", "buy", 200, None),
+            order("2024-01-03", "510500.SH", "sell", 100, Some(16.360)),
+            order("2024-01-03", "510500.SH", "sell", 100, Some(16.359)),
+        ];
+        let book = stock_cash_account::replay_orders(&input, &orders).unwrap();
+        let rows = serde_json::to_value(&book).unwrap();
+        let quantity: Vec<_> = rows["orders"].as_array().unwrap().iter()
+            .map(|row| row["fill_quantity"].as_i64().unwrap()).collect();
+        assert_eq!(quantity, [100, 0, 100, 0, 200, 0, -100]);
+        assert_eq!(rows["orders"][1]["status"], "limit_price_not_met");
+        assert_eq!(rows["orders"][2]["status"], "partial_capacity_or_cash");
+        assert_eq!(rows["orders"][5]["status"], "limit_price_not_met");
+        let files = stock_cash_tables::encode_book(&book, false).unwrap();
+        assert_eq!(audit_fixture(&input, &orders, files).unwrap().filled_orders, 4);
+    }
 }

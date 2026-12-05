@@ -12,7 +12,7 @@ from quant_research_backtest_service.protocol import (
     ATTESTATION_SCHEMA, PLAN_SCHEMA, ServiceError, canonical_bytes, plan_filename, sign_manifest,
 )
 from quant_research_backtest_service.historical_replacement import (
-    historical_account_predecessor, historical_execution, historical_store_prefix, verify_historical_signal_proof,
+    historical_account_predecessor, historical_audit_version, historical_execution, historical_store_prefix, verify_historical_signal_proof,
 )
 
 
@@ -102,6 +102,48 @@ class FixtureStore:
     def get(self, kind, key, revision):
         assert canonical_hash(self.head) == revision
         return self.head, revision
+
+
+def test_registered_fire_audit_version_and_original_signal_proof(tmp_path):
+    store = FixtureStore(tmp_path / 'archive')
+    source = store.add({'frozen': 'original signal source'}, 'source.json')
+    cid = 'campaign:' + 'a' * 64 + ':FIRE44-01'
+    task = 'research-period-fire-20261009'
+    execution = {'schema': 'historical_legacy_campaign_replay_v1', 'fire_reserve_exact': 'fire_reserve_source_reconstruction_v1',
+                 'comparison_id': cid, 'run_id': task, 'independent_signal_source_ref': source}
+    plan = {'runner': 'historical', 'lane': 'bank_fire_cashflow', 'trial_id': cid, 'task_id': task, 'execution': execution}
+    assert historical_audit_version(plan, 'fire_historical_registered_v1') == 'fire_historical_registered_v1'
+    assert historical_audit_version(plan, 'historical_exact_native_v1') == 'historical_exact_native_v1'
+    assert historical_store_prefix(plan) == 'qr_bt_eng_fire_reserves_'
+    rust_settings = {'environment': 'engineering', 'store_prefix': 'qr_bt_eng_rust_fixture_', 'rust_engineering_root_identity': {}}
+    assert historical_store_prefix(plan, settings=rust_settings) == 'qr_bt_eng_rust_fixture_'
+    assert historical_store_prefix(plan, settings={**rust_settings, 'environment': 'production'}) is None
+    files = {'independent-signal-proof.json': {'sha256': source['sha256'], 'byte_size': source['bytes']}}
+    verify_historical_signal_proof(plan, execution, {'independent_signal_source_ref': source}, files, store.registered)
+    changed = deepcopy(plan)
+    changed['lane'] = 'trend_following'
+    with pytest.raises(ServiceError, match='audit_version_differs'):
+        historical_audit_version(changed, 'fire_historical_registered_v1')
+    with pytest.raises(ServiceError, match='signal_proof_differs'):
+        verify_historical_signal_proof(plan, execution, {'independent_signal_source_ref': {**source, 'sha256': 'f' * 64}},
+                                       files, store.registered)
+
+
+def test_registered_trend_audit_version_stays_bound_to_the_campaign():
+    refs = {name: {'sha256': 'a' * 64} for name in
+            ('plan_ref', 'workload_ref', 'result_ref', 'request_ref', 'economic_review_ref')}
+    execution = {'schema': 'historical_campaign_replay_v1', 'comparison_id': 'campaign:fixture:item',
+                 'run_id': 'task', **refs}
+    plan = {'runner': 'historical', 'lane': 'trend_following', 'trial_id': execution['comparison_id'],
+            'task_id': 'task', 'plan_revision': 'a' * 64, 'execution': execution}
+    assert historical_audit_version(plan, 'historical_exact_registered_trend_v1') == 'historical_exact_registered_trend_v1'
+    assert historical_store_prefix(plan) == 'qr_bt_eng_'
+    settings = {'environment': 'engineering', 'store_prefix': 'qr_bt_eng_rust_fixture_', 'rust_engineering_root_identity': {}}
+    assert historical_store_prefix(plan, settings=settings) == 'qr_bt_eng_rust_fixture_'
+    changed = deepcopy(plan)
+    changed['execution']['request_ref']['sha256'] = 'bad'
+    with pytest.raises(ServiceError, match='audit_version_differs'):
+        historical_audit_version(changed, 'historical_exact_registered_trend_v1')
 
 
 def test_rust_fire_reads_registered_contract_and_binds_new_formation_proof(tmp_path):
@@ -276,7 +318,7 @@ def historical(tmp_path, monkeypatch):
                 'public_key_hex': signer.public_key().public_bytes_raw().hex()}
     monkeypatch.setattr(supersede, 'CentralStore', lambda **kwargs: service)
     monkeypatch.setattr(supersede, 'MySQLJobs', lambda archive, environment: SimpleNamespace(get=lambda run_id: job))
-    monkeypatch.setattr(supersede, 'approved_release', lambda *args: (settings, plan))
+    monkeypatch.setattr(supersede, 'approved_release', lambda *args, **kwargs: (settings, plan))
     return SimpleNamespace(store=store, service=service, body=body, spec=spec, cid=cid, signer=signer,
                            settings=settings, plan=plan,
                            receipt=receipt, job=job, original=original, refs=refs, signed=manifest)

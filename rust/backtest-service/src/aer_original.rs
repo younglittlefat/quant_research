@@ -157,46 +157,134 @@ fn names(names: &Value) -> Result<BTreeSet<&str>> {
     Ok(dict(names)?.keys().map(String::as_str).collect())
 }
 
+fn market_reader<'a>(value: &Value, resolution: Resolution<'a>) -> Result<(Reader<'a>, Value)> {
+    let registered = &value["execution"];
+    let market = wire::parse(&aer_formation::pinned(&registered["market_plan_ref"]).map_err(Error::bad)?)?;
+    let execution = &market["execution"];
+    if market["runner"] != "historical" || market["lane"] != value["lane"]
+        || execution["cohort"] != registered["cohort"] { return Err(invalid()); }
+    let catalog = wire::parse(&aer_formation::pinned(&execution["archive_catalog_ref"]).map_err(Error::bad)?)?;
+    let object_root = Path::new(wire::text(&catalog,"object_root"));
+    let workspace = PathBuf::from(wire::text(execution,"workspace"));
+    if catalog["schema"] != "backtest_historical_read_catalog_v1" || !object_root.is_absolute()
+        || !workspace.is_absolute() || !catalog["objects"].is_object() { return Err(invalid()); }
+    let object_root = object_root.canonicalize().map_err(|_| invalid())?;
+    Ok((Reader { resolution,workspace,object_root,catalog,relocated:Map::new() },market))
+}
+
+fn check_session_dates(campaign: &Value, dates: &[i64]) -> Result<()> {
+    let sessions = list(&campaign["delivery_contract"]["sessions"])?;
+    if sessions.len() != dates.len() { return Err(Error::bad("aer_market_calendar_differs")); }
+    for (session,stamp) in sessions.iter().zip(dates) {
+        let date = chrono::DateTime::<chrono::Utc>::from_timestamp(*stamp / 1_000_000_000,0)
+            .ok_or_else(invalid)?.date_naive().to_string();
+        if session.as_str() != Some(date.as_str()) { return Err(Error::bad("aer_market_calendar_differs")); }
+    }
+    Ok(())
+}
+
+fn check_definition(value: &Value, formation: &Value, campaign: &Value, item: &str) -> Result<()> {
+    let experiments = list(&campaign["experiments"])?.iter().filter(|experiment| experiment["item_id"] == item)
+        .collect::<Vec<_>>();
+    if formation["original_item"] != item || experiments.len() != 1
+        || value["definition_sha256"] != wire::candidate_identity(experiments[0])? { return Err(invalid()); }
+    Ok(())
+}
+
+fn check_base_aliases(campaign: &Value, workload: &Value) -> Result<()> {
+    for (name,reference) in dict(&workload["base_accounts"])? {
+        let alias = &workload["base_equivalences"][name];
+        if alias.is_null() { continue; }
+        let native = &workload["native_accounts"][wire::text(alias,"native_role")];
+        let prepared = &alias["prepared_identity"];
+        let mut prepared_fields = dict(prepared)?.clone();
+        let mut native_fields = dict(&native["identity"])?.clone();
+        prepared_fields.remove("computation_files");
+        native_fields.remove("computation_files");
+        if *reference != *native || prepared_fields != native_fields
+            || prepared["computation_files"]["provider"] != wire::hash(&campaign["delivery_contract"]["base_provider"])? {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+
+    #[test]
+    fn authoritative_calendar_checks_every_session() {
+        let campaign = json!({"delivery_contract":{"sessions":["2024-01-02","2024-01-03","2024-01-04"]}});
+        let dates = [1_704_153_600_000_000_000,1_704_240_000_000_000_000,1_704_326_400_000_000_000];
+        assert!(check_session_dates(&campaign,&dates).is_ok());
+        assert!(check_session_dates(&campaign,&[dates[0],dates[2]]).is_err());
+        assert!(check_session_dates(&campaign,&[dates[0],dates[2],dates[1]]).is_err());
+    }
+
+    #[test]
+    fn original_candidate_and_true_base_are_bound() {
+        let candidate = json!({"item_id":"AER-original","lane":"adaptive_etf_rotation","formula":" x   + y "});
+        let plan = json!({"definition_sha256":wire::candidate_identity(&candidate).unwrap()});
+        let formation = json!({"original_item":"AER-original"});
+        let provider = json!({"role":"base"});
+        let campaign = json!({"experiments":[candidate],"delivery_contract":{"base_provider":provider}});
+        assert!(check_definition(&plan,&formation,&campaign,"AER-original").is_ok());
+        assert!(check_definition(&plan,&json!({"original_item":"other"}),&campaign,"AER-original").is_err());
+        let mut changed = campaign.clone();
+        changed["experiments"][0]["formula"] = json!("different");
+        assert!(check_definition(&plan,&formation,&changed,"AER-original").is_err());
+
+        let native = json!({"account_id":"old", "identity":{"cost":1,"computation_files":{"provider":"old"}}});
+        let prepared = json!({"cost":1,"computation_files":{"provider":wire::hash(&provider).unwrap()}});
+        let workload = json!({"native_accounts":{"reverse":native},"base_accounts":{"base:candidate":native},
+            "base_equivalences":{"base:candidate":{"native_role":"reverse","prepared_identity":prepared}}});
+        assert!(check_base_aliases(&campaign,&workload).is_ok());
+        let mut changed = workload.clone();
+        changed["base_accounts"]["base:candidate"]["account_id"] = json!("different");
+        assert!(check_base_aliases(&campaign,&changed).is_err());
+        changed = workload.clone();
+        changed["base_equivalences"]["base:candidate"]["prepared_identity"]["computation_files"]["provider"] = json!("different");
+        assert!(check_base_aliases(&campaign,&changed).is_err());
+    }
+}
+
+/// The coordinator resolves the frozen market calendar; children re-read the
+/// exact bytes through the digest-bound handoff without central credentials.
+pub(super) fn calendar_preflight(plan: &Value, dates: &[i64]) -> Result<Value> {
+    let (mut reader, market) = market_reader(plan,Resolution::Central(None))?;
+    let campaign = reader.document(&market["execution"]["plan_ref"])?;
+    if campaign["lane"] != plan["lane"] { return Err(invalid()); }
+    check_session_dates(&campaign,dates)?;
+    Ok(json!({"schema":"qr-aer-market-calendar-v1","campaign_sha256":market["execution"]["plan_ref"]["sha256"],
+        "relocated":reader.relocated}))
+}
+
+pub(super) fn check_calendar(plan: &Value, reference: &Value, dates: &[i64]) -> Result<()> {
+    if !wire::fields(reference,&["schema","campaign_sha256","relocated"])
+        || reference["schema"] != "qr-aer-market-calendar-v1" { return Err(invalid()); }
+    let relocated = dict(&reference["relocated"])?;
+    let (mut reader, market) = market_reader(plan,Resolution::Bound(relocated))?;
+    if reference["campaign_sha256"] != market["execution"]["plan_ref"]["sha256"] { return Err(invalid()); }
+    let campaign = reader.document(&market["execution"]["plan_ref"])?;
+    if campaign["lane"] != plan["lane"] { return Err(invalid()); }
+    check_session_dates(&campaign,dates)
+}
+
 impl<'a> Original<'a> {
     fn load(value: &Value, resolution: Resolution<'a>) -> Result<Self> {
         let registered = &value["execution"];
-        let market = wire::parse(
-            &aer_formation::pinned(&registered["market_plan_ref"]).map_err(Error::bad)?,
-        )?;
+        let (mut reader, market) = market_reader(value,resolution)?;
         let execution = &market["execution"];
-        if market["runner"] != "historical"
-            || market["lane"] != value["lane"]
-            || market["definition_sha256"] != value["definition_sha256"]
-            || execution["cohort"] != registered["cohort"]
-        {
-            return Err(invalid());
-        }
-        let catalog = wire::parse(
-            &aer_formation::pinned(&execution["archive_catalog_ref"]).map_err(Error::bad)?,
-        )?;
-        let object_root = Path::new(wire::text(&catalog, "object_root"));
-        let workspace = PathBuf::from(wire::text(execution, "workspace"));
-        if catalog["schema"] != "backtest_historical_read_catalog_v1"
-            || !object_root.is_absolute()
-            || !workspace.is_absolute()
-            || !catalog["objects"].is_object()
-        {
-            return Err(invalid());
-        }
-        let object_root = object_root.canonicalize().map_err(|_| invalid())?;
-        let mut reader = Reader {
-            resolution,
-            workspace,
-            object_root,
-            catalog,
-            relocated: Map::new(),
-        };
+        if market["definition_sha256"] != value["definition_sha256"] { return Err(invalid()); }
         let campaign = reader.document(&execution["plan_ref"])?;
         let workload = reader.document(&execution["workload_ref"])?;
         let result = reader.document(&execution["result_ref"])?;
         let campaign_id = wire::hash(&campaign)?;
         let item = wire::text(&workload, "item_id");
         let comparison_id = format!("campaign:{campaign_id}:{item}");
+        let formation = wire::parse(&aer_formation::pinned(&registered["formation_ref"]).map_err(Error::bad)?)?;
+        check_definition(value,&formation,&campaign,item)?;
         if workload["plan_id"] != campaign_id
             || result["plan_id"] != campaign_id
             || result["status"] != "completed"
@@ -236,6 +324,7 @@ impl<'a> Original<'a> {
         {
             return Err(invalid());
         }
+        check_base_aliases(&campaign,&workload)?;
         for (native, gold) in [
             ("native_accounts", "accounts"),
             ("base_accounts", "base_accounts"),
@@ -265,6 +354,9 @@ impl<'a> Original<'a> {
         for (role, _) in ROLES {
             for (scenario, cost, delay) in SCENARIOS {
                 let name = old_name(role, scenario).ok_or_else(invalid)?;
+                let expected_role = if role == "matched" { "control" } else { "candidate" };
+                let job_name = name.strip_prefix("base:").unwrap_or(&name);
+                if jobs.get(job_name).is_none_or(|job| job.0 != expected_role) { return Err(invalid()); }
                 let gold = if role == "deployed" {
                     "base_accounts"
                 } else {

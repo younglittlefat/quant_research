@@ -369,7 +369,8 @@ def account_readback(envelope, run_id, trial, definition_sha):
     service = Path(os.environ['LOCALAPPDATA']) / 'QuantResearch' / 'BacktestEngineering'
     release = Path((service / 'active-release.txt').read_text(encoding='utf-8').strip())
     claimed = envelope['manifest']
-    settings, plan = approved_release(release, claimed['build_sha256'], claimed['plan_sha256'], trial, definition_sha)
+    settings, plan = approved_release(release, claimed['build_sha256'], claimed['plan_sha256'], trial,
+                                     definition_sha, claimed_key=claimed['key_id'])
     require(plan['runner'] == 'listed_cash_native', 'Signed plan is not the native listed-cash route')
     archive = CentralStore(archive_root=settings['archive_root'])
 

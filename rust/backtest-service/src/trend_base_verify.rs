@@ -8,7 +8,7 @@ use crate::{attestation, error::{Error, Result}, trend_base_evaluation, trend_ba
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-const ORIGINAL_ENGINE: &str = "d5a5961ccb365d54d5bed71e719c03db3dbdf4d810260f7c0306752597e8394f";
+pub(crate) const ORIGINAL_ENGINE: &str = "d5a5961ccb365d54d5bed71e719c03db3dbdf4d810260f7c0306752597e8394f";
 fn bad() -> Error { Error::bad("trend_signed_historical_verification_failed") }
 
 fn checked(reference: &Value, load: &mut impl FnMut(&Value) -> Result<Vec<u8>>) -> Result<Vec<u8>> {
@@ -21,7 +21,7 @@ fn checked(reference: &Value, load: &mut impl FnMut(&Value) -> Result<Vec<u8>>) 
     Ok(bytes)
 }
 
-fn qualification(jobs: &[trend_replay::matrix::AccountJob]) -> Result<Value> {
+pub(crate) fn qualification(jobs: &[trend_replay::matrix::AccountJob]) -> Result<Value> {
     if jobs.is_empty() { return Err(bad()); }
     for job in jobs {
         let identity = &job.original_identity;
@@ -36,6 +36,57 @@ fn qualification(jobs: &[trend_replay::matrix::AccountJob]) -> Result<Value> {
         "reproduced":["original_account_tables","original_economic_evaluation"],"original_accounts_checked":jobs.len(),
         "limitations":{"opening_full_session_bar_lookahead":{"status":"confirmed",
             "original_accounts_proven":jobs.len(),"original_accounts_unproven":0,"proof_sha256":[ORIGINAL_ENGINE]}}}))
+}
+
+fn audit_book(
+    scope: &trend_replay::matrix::MatrixPlan, job: &trend_replay::matrix::AccountJob,
+    source: &crate::trend_signal_source::SourceProjection, expected: &Value,
+    mut load_output: impl FnMut(&str) -> Result<Vec<u8>>,
+) -> Result<(Value, Value)> {
+    let mut output_refs = Map::new();
+    let actual = trend_base_readback::decode_book(|name| {
+        let bytes = load_output(name)?;
+        output_refs.insert(name.to_owned(),json!({"sha256":wire::sha256(&bytes),"bytes":bytes.len()}));
+        Ok(bytes)
+    })?;
+    let (counts,differences) = trend_base_readback::compare_original_differences(&actual, expected)?;
+    let audit = trend_replay::audit::audit_verified_source(&actual,source,scope.cohort(),&job.scenario);
+    let (audit_result,audit_failure) = match audit {
+        Ok(value) => (value,Value::Null),
+        Err(error) => (Value::Null,json!({"code":error.code})),
+    };
+    let passed = differences.is_empty() && audit_failure.is_null();
+    let report = json!({"role":job.role,"scenario":job.scenario,
+        "original_account_id":job.original_account_id,"output_tables":output_refs,
+        "compared_cells":counts,"differences":differences,"independent_account_audit":audit_result,
+        "audit_failure":audit_failure,"status":if passed {"passed"} else {"failed"}});
+    Ok((actual,report))
+}
+
+/// Compare fresh, persisted books with the registered campaign's original books.
+/// The original loader checks the manifest and every table against that registration.
+pub(crate) fn audit_registered(
+    scope: &trend_replay::matrix::MatrixPlan, review: &[u8],
+    mut load_original: impl FnMut(&trend_replay::matrix::AccountJob) -> Result<(Value, String)>,
+    mut load_output: impl FnMut(usize, &str) -> Result<Vec<u8>>,
+) -> Result<Value> {
+    let source = scope.verified_source()?;
+    let mut books = Vec::new();
+    let mut accounts = Vec::new();
+    for (index, job) in scope.physical_accounts().iter().enumerate() {
+        let (expected, manifest) = load_original(job)?;
+        let (actual, mut report) = audit_book(scope, job, &source, &expected, |name| load_output(index, name))?;
+        if report["status"] != "passed" { return Err(Error::bad("trend62_independent_audit_failed")); }
+        report["original_manifest_sha256"] = json!(manifest);
+        accounts.push(report);
+        books.push(actual);
+    }
+    let evaluation = trend_base_evaluation::evaluate(scope, &books, review)?;
+    if evaluation["status"] != "matched" { return Err(Error::bad("trend62_original_evaluation_differs")); }
+    Ok(json!({"schema":"qr-trend62-registered-verification-v1","status":"passed","cohort":scope.cohort(),
+        "physical_accounts":scope.physical_accounts().len(),"logical_accounts":scope.logical_accounts().len(),
+        "accounts":accounts,"evaluation":evaluation,"evaluation_differences":evaluation["differences"],
+        "historical_qualification":qualification(scope.physical_accounts())?}))
 }
 
 /// Verify the original receipt using the supplied *trusted* release settings;
@@ -145,26 +196,11 @@ pub(crate) fn audit_contract(
             }
         }
         let expected = trend_base_readback::decode_book(|name| members.get(name).cloned().ok_or_else(bad))?;
-        let mut output_refs = Map::new();
-        let actual = trend_base_readback::decode_book(|name| {
-            let bytes = load_output(index,name)?;
-            output_refs.insert(name.to_owned(),json!({"sha256":wire::sha256(&bytes),"bytes":bytes.len()}));
-            Ok(bytes)
-        })?;
-        let (counts,differences) = trend_base_readback::compare_original_differences(&actual,&expected)?;
-        let audit = trend_replay::audit::audit_verified_source(&actual,&source,scope.cohort(),&job.scenario);
-        let (audit_result,audit_failure) = match audit {
-            Ok(value) => (value,Value::Null),
-            Err(error) => (Value::Null,json!({"code":error.code})),
-        };
-        let passed = differences.is_empty() && audit_failure.is_null();
-        failed |= !passed;
-        account_reports.push(json!({"role":job.role,"scenario":job.scenario,
-            "original_account_id":job.original_account_id,"original_manifest_sha256":original_manifest_sha256,
-            "signed_computation_id":computation,
-            "output_tables":output_refs,"compared_cells":counts,"differences":differences,
-            "independent_account_audit":audit_result,"audit_failure":audit_failure,
-            "status":if passed {"passed"} else {"failed"}}));
+        let (actual, mut report) = audit_book(scope, job, &source, &expected, |name| load_output(index,name))?;
+        failed |= report["status"] != "passed";
+        report["original_manifest_sha256"] = json!(original_manifest_sha256);
+        report["signed_computation_id"] = json!(computation);
+        account_reports.push(report);
         books.push(actual);
     }
     let evaluation = trend_base_evaluation::evaluate(scope,&books,review);

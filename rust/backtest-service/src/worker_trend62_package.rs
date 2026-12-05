@@ -35,6 +35,19 @@ fn create(path: &Path, bytes: &[u8]) -> Result<()> {
     file.write_all(bytes).and_then(|_| file.sync_all()).map_err(|_| bad())
 }
 
+pub(crate) fn table_shape(raw: &[u8]) -> Result<(u64, Vec<String>)> {
+    let reader = SerializedFileReader::new(Bytes::copy_from_slice(raw)).map_err(|_| bad())?;
+    let meta = reader.metadata().file_metadata();
+    let rows = u64::try_from(meta.num_rows()).map_err(|_| bad())?;
+    let columns = meta.schema_descr().columns().iter().map(|c| c.name().to_owned()).collect();
+    Ok((rows, columns))
+}
+
+fn audit_version(plan: &Value) -> &'static str {
+    if worker_trend62::supports_registered(plan) { worker_trend62::REGISTERED_AUDIT }
+    else { "historical_exact_native_v1" }
+}
+
 /// Write only to a pre-created empty sibling directory. Source tables are
 /// independently rehashed against the audited inventory and never modified.
 pub(crate) fn package(plan: &Value, replay: &AuditedReplay, source: &Path, source_files: &Value,
@@ -106,10 +119,7 @@ pub(crate) fn package(plan: &Value, replay: &AuditedReplay, source: &Path, sourc
             if source_ref["bytes"].as_u64() != Some(raw.len() as u64) || source_ref["sha256"] != wire::sha256(&raw) {
                 return Err(Error::bad("verified_evidence_changed"));
             }
-            let reader = SerializedFileReader::new(Bytes::copy_from_slice(&raw)).map_err(|_| bad())?;
-            let meta = reader.metadata().file_metadata();
-            let rows = u64::try_from(meta.num_rows()).map_err(|_| bad())?;
-            let columns: Vec<_> = meta.schema_descr().columns().iter().map(|c| c.name().to_owned()).collect();
+            let (rows, columns) = table_shape(&raw)?;
             let cells = rows.checked_mul(columns.len() as u64).ok_or_else(bad)?;
             if columns.is_empty() || audited["compared_cells"][*name].as_u64() != Some(cells) { return Err(bad()); }
             create(&dir.join(&filename), &raw)?;
@@ -143,7 +153,7 @@ pub(crate) fn package(plan: &Value, replay: &AuditedReplay, source: &Path, sourc
     if files.as_object().is_none_or(|m| m.len() != physical.len() * (tables.len() + 2)) { return Err(bad()); }
     let mut prepared = report.clone();
     prepared["accounts"] = Value::Array(accounts);
-    prepared["audit_version"] = json!("historical_exact_native_v1");
+    prepared["audit_version"] = json!(audit_version(plan));
     prepared["input_files"] = source_files.clone();
     prepared["evaluation"]["delivery_compatibility"] = delivery_binding(plan, &prepared, &files)?;
     check_delivery(plan, &prepared, &files)?;
@@ -160,39 +170,56 @@ fn check_evaluation(plan: &Value, report: &Value) -> Result<()> {
     let physical = physical_accounts(report)?.len();
     let planned = plan["accounts"].as_array().ok_or_else(bad)?;
     let pairs = planned.iter().filter(|account| account["role"] != "candidate").count();
-    if !worker_trend62::supports(plan)
-        || original["run_id"] != execution["original_run_id"]
-        || original["artifact_ref"]["sha256"] != execution["original_artifact_sha256"]
-        || original["plan_sha256"] != execution["original_plan_ref"]["sha256"]
-        || report["original_installation_ref"] != execution["original_installation_ref"]
-        || historical["status"] != "passed" || historical["cohort"] != execution["cohort"]
-        || historical["original_run_id"] != original["run_id"]
-        || historical["original_artifact_sha256"] != original["artifact_ref"]["sha256"]
+    if historical["status"] != "passed" || historical["cohort"] != execution["cohort"]
         || historical["physical_accounts"] != physical || historical["logical_accounts"] != planned.len()
         || historical["evaluation_differences"].as_array().is_none_or(|rows| !rows.is_empty())
         || checked["status"] != "matched" || checked["differences"].as_array().is_none_or(|rows| !rows.is_empty())
         || evaluation["original_review_sha256"] != execution["economic_review_ref"]["sha256"]
         || !["comparisons", "cohorts"].iter().all(|name| evaluation[*name].as_object().is_some_and(|m| m.len() == pairs))
-        || !["original_review_sha256", "comparisons", "cohorts", "stress_reference"].iter().all(|name|
-            evaluation[*name] == checked[*name]
-                && trend_base_evaluation::compare_reference(&original["evaluation"][*name], &evaluation[*name]).is_empty())
+        || !["original_review_sha256", "comparisons", "cohorts", "stress_reference"].iter()
+            .all(|name| evaluation[*name] == checked[*name])
         || qualification != &historical["historical_qualification"]
-        || !trend_base_evaluation::compare_reference(&original["evaluation"]["qualification"], qualification).is_empty()
         || qualification["production_adoption_certified"] != false || qualification["live_opening_tradability_certified"] != false
         || qualification["limitations"]["opening_full_session_bar_lookahead"]["original_accounts_proven"] != physical {
+        return Err(bad());
+    }
+    if worker_trend62::supports_registered(plan) {
+        let result = &report["historical_result"];
+        if report["registered_campaign"] != worker_trend62::registered_binding(plan)?
+            || !report["original_attestation"].is_null() || !report["original_installation_ref"].is_null()
+            || historical["schema"] != "qr-trend62-registered-verification-v1"
+            || result["status"] != "completed" || result["delivery_comparison_id"] != execution["comparison_id"]
+            || qualification["basis"] != "historical_exact_reproduction"
+            || qualification["original_accounts_checked"] != physical {
+            return Err(bad());
+        }
+    } else if !worker_trend62::supports(plan)
+        || original["run_id"] != execution["original_run_id"]
+        || original["artifact_ref"]["sha256"] != execution["original_artifact_sha256"]
+        || original["plan_sha256"] != execution["original_plan_ref"]["sha256"]
+        || report["original_installation_ref"] != execution["original_installation_ref"]
+        || historical["original_run_id"] != original["run_id"]
+        || historical["original_artifact_sha256"] != original["artifact_ref"]["sha256"]
+        || !["original_review_sha256", "comparisons", "cohorts", "stress_reference", "qualification"].iter()
+            .all(|name| trend_base_evaluation::compare_reference(&original["evaluation"][*name], &evaluation[*name]).is_empty()) {
         return Err(bad());
     }
     Ok(())
 }
 
 fn delivery_binding(plan: &Value, report: &Value, files: &Value) -> Result<Value> {
-    Ok(json!({"status":"verified", "scope":worker_trend62::DELIVERY_SCOPE,
+    let mut binding = json!({"status":"verified", "scope":worker_trend62::DELIVERY_SCOPE,
         "plan_sha256":wire::hash(plan)?, "evidence_sha256":wire::hash(files)?,
-        "original_attestation_sha256":wire::hash(&report["original_attestation"])?,
         "original_review_sha256":plan["execution"]["economic_review_ref"]["sha256"],
         "physical_accounts":physical_accounts(report)?.len(), "logical_accounts":plan["accounts"].as_array().ok_or_else(bad)?.len(),
         "members":files.as_object().ok_or_else(bad)?.len(),
-        "independent_signal_certified":false, "pit_first_release_certified":false}))
+        "independent_signal_certified":false, "pit_first_release_certified":false});
+    if worker_trend62::supports_registered(plan) {
+        binding["registered_campaign"] = report["registered_campaign"].clone();
+    } else {
+        binding["original_attestation_sha256"] = json!(wire::hash(&report["original_attestation"])?);
+    }
+    Ok(binding)
 }
 
 /// The independent proof signs the entire audited snapshot. The normal
@@ -220,7 +247,7 @@ pub(crate) fn check_delivery(plan: &Value, report: &Value, files: &Value) -> Res
         identities.insert(id);
     }
     let physical = physical_accounts(report)?.len();
-    if report["audit_version"] != "historical_exact_native_v1" || identities.len() != physical
+    if report["audit_version"] != audit_version(plan) || identities.len() != physical
         || members.len() != physical * (tables.len() + 2)
         || files.as_object().is_none_or(|m| m.len() != members.len())
         || report["evaluation"]["delivery_compatibility"] != delivery_binding(plan, report, files)? {

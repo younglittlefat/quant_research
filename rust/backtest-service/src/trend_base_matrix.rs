@@ -47,6 +47,18 @@ impl MatrixPlan {
     pub fn physical_accounts(&self) -> &[AccountJob] { &self.physical_accounts }
     pub fn logical_accounts(&self) -> &[LogicalAccount] { &self.logical_accounts }
 
+    /// Relocate immutable source objects without changing their frozen digest or size.
+    pub(crate) fn source_locations(&mut self, references: &Value) -> Result<()> {
+        for name in ["quotes","events","runtime"] {
+            let original = &self.sources[name];
+            let replacement = &references[name];
+            if original["sha256"] != replacement["sha256"] || original["bytes"] != replacement["bytes"]
+                || !Path::new(wire::text(replacement,"path")).is_absolute() { return Err(bad()); }
+        }
+        self.sources = references.clone();
+        Ok(())
+    }
+
     /// Re-read the actual pinned objects; no digest supplied by an output
     /// writer can substitute for this source verification.
     pub fn verified_source(&self) -> Result<crate::trend_signal_source::SourceProjection> {
@@ -150,19 +162,6 @@ fn checked_ref(reference: &Value, raw: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn candidate_identity(experiment: &Value) -> Result<String> {
-    // Match continuity.delivery.candidate_identity. Display labels, round
-    // numbers and cohort windows are outside the economic definition.
-    let keys = ["lane", "formula", "sources", "timing", "universe", "holding_sessions",
-        "decision_time", "execution_time", "timezone"];
-    let fields = experiment.as_object().ok_or_else(bad)?.iter().filter(|(key, _)| keys.contains(&key.as_str()))
-        .map(|(key, value)| (key.clone(), match value.as_str() {
-            Some(text) => Value::String(text.split_whitespace().collect::<Vec<_>>().join(" ")),
-            None => value.clone(),
-        })).collect();
-    wire::hash(&Value::Object(fields))
-}
-
 /// Match the provider's mechanism and executable parameter profile. These
 /// are capabilities of the implemented formation kernels, not plan or run IDs.
 fn check_signal(role: &str, identity: &Value, research: &Value, packet: &Value, experiment: &Value) -> Result<()> {
@@ -250,7 +249,7 @@ pub(crate) fn from_contract(plan: &Value, packet_raw: &[u8], workload_raw: &[u8]
         .iter().map(|v| v.as_str().map(str::to_owned).ok_or_else(bad)).collect::<Result<_>>()?;
     if packet["schema"] != "signal_trend_provider_v2" || research["lane"] != plan["lane"]
         || research["initial_cash"].as_f64() != Some(100_000.0) || workload["plan_id"] != wire::hash(&research)?
-        || plan["definition_sha256"] != candidate_identity(experiment)?
+        || plan["definition_sha256"] != wire::candidate_identity(experiment)?
         || cohort_packet["window"]["start"] != *sessions.first().unwrap()
         || cohort_packet["window"]["end"] != *sessions.last().unwrap()
         || tables.len() != TABLES.len() || tables.iter().map(String::as_str).collect::<BTreeSet<_>>() != TABLES.iter().copied().collect() {

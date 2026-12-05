@@ -146,6 +146,95 @@ pub struct Target {
     pub priority: Option<usize>,
 }
 
+/// One order for the opening auction of a funded session. An opening limit is
+/// a price constraint on the modeled opening fill, including slippage.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StrategyOrder {
+    pub trade_date: String,
+    pub ts_code: String,
+    pub side: OrderSide,
+    pub quantity: i64,
+    pub price: OrderPrice,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderSide {
+    Buy,
+    Sell,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields, tag = "rule", rename_all = "snake_case")]
+pub enum OrderPrice {
+    MarketOpen {},
+    OpenLimit { limit_price: f64 },
+}
+
+impl OrderPrice {
+    pub(crate) fn rule(self) -> &'static str {
+        match self {
+            Self::MarketOpen {} => "market_open",
+            Self::OpenLimit { .. } => "open_limit",
+        }
+    }
+
+    pub(crate) fn limit(self) -> Option<f64> {
+        match self {
+            Self::MarketOpen {} => None,
+            Self::OpenLimit { limit_price } => Some(limit_price),
+        }
+    }
+}
+
+pub(crate) const STRATEGY_ORDER_REASON: &str = "strategy_order";
+
+pub(crate) fn strategy_order_id(day: NaiveDate, sequence: usize, symbol: &str) -> String {
+    format!("{}:{}:{symbol}", day.format("%Y%m%d"), sequence + 1)
+}
+
+pub(crate) fn index_orders<'a>(
+    input: &Input,
+    orders: &'a [StrategyOrder],
+    funded: &std::ops::Range<usize>,
+) -> Result<BTreeMap<usize, Vec<&'a StrategyOrder>>> {
+    if input.delay != 0 {
+        return Err(invalid("Explicit orders execute on their trade_date and require delay=0"));
+    }
+    if input.policy != Policy::Formation
+        || !input.targets.is_empty()
+        || input.trailing_yields.is_some()
+        || input.withdrawal
+        || input.slot_limit.is_some()
+    {
+        return Err(invalid(
+            "Explicit orders require a cash account without target-policy controls",
+        ));
+    }
+    let symbols: BTreeSet<_> = input.codes.iter().map(String::as_str).collect();
+    let mut scheduled = BTreeMap::<_, Vec<_>>::new();
+    for order in orders {
+        let session = calendar_member(&input.sessions, &order.trade_date)
+            .ok()
+            .filter(|day| funded.contains(day))
+            .ok_or_else(|| {
+                invalid(format!("Order outside funded sessions: {}", order.trade_date))
+            })?;
+        if !symbols.contains(order.ts_code.as_str())
+            || order.quantity <= 0
+            || order.price.limit().is_some_and(|price| !positive(price))
+        {
+            return Err(invalid(format!(
+                "Invalid order: {}/{}",
+                order.trade_date, order.ts_code
+            )));
+        }
+        scheduled.entry(session).or_default().push(order);
+    }
+    Ok(scheduled)
+}
+
 #[derive(Default, Serialize)]
 pub struct Book<'a> {
     daily_equity: Vec<Equity<'a>>,
@@ -159,6 +248,19 @@ pub struct Book<'a> {
     corporate_action_issues: Option<Vec<IssueRow<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     share_exchange_ledger: Option<Vec<ExchangeRow<'a>>>,
+    #[serde(skip)]
+    pub(crate) explicit_orders: bool,
+}
+
+impl Book<'_> {
+    pub(crate) fn empty_order_book(input: &Input) -> Self {
+        Self {
+            explicit_orders: true,
+            corporate_action_issues: input.dividend_income.then(Vec::new),
+            share_exchange_ledger: input.share_exchange.is_some().then(Vec::new),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -210,6 +312,14 @@ struct Order<'a> {
     adv20_cny: Option<f64>,
     #[serde(flatten)]
     execution: Option<Execution>,
+    #[serde(flatten)]
+    declared_price: Option<DeclaredPrice>,
+}
+
+#[derive(Serialize)]
+struct DeclaredPrice {
+    price_rule: &'static str,
+    limit_price: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -233,6 +343,14 @@ struct Position<'a> {
     stale_valuation: bool,
     #[serde(flatten)]
     exchange: Option<ExchangePosition>,
+    #[serde(flatten)]
+    execution: Option<PositionExecution>,
+}
+
+#[derive(Default, Serialize)]
+struct PositionExecution {
+    signed_fill_notional: f64,
+    traded_cny: f64,
 }
 
 #[derive(Serialize)]
@@ -287,6 +405,8 @@ struct TaxRow<'a> {
     taxable_per_share: f64,
     rate: f64,
     tax_cny: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_id: Option<String>,
     #[serde(flatten)]
     deferred: Option<DeferredTax<'a>>,
 }
@@ -429,13 +549,13 @@ fn calendar_instrument(codes: &BTreeMap<&str, usize>, code: &str) -> Result<usiz
 }
 
 impl<'a> Prepared<'a> {
-    fn new(input: &'a Input) -> Result<Self> {
+    fn new(input: &'a Input, explicit_orders: bool) -> Result<Self> {
         // Reading the only accepted execution-unit variant binds this replay to
         // deterministic symbol-ordered valuation and board-specific order sizes.
         let ExecutionUnits::AShareBoardV1 = input.execution_units;
         if !positive(input.initial_cash)
             || !positive(input.cost_multiple)
-            || !matches!(input.delay, 1 | 2)
+            || !explicit_orders && !matches!(input.delay, 1 | 2)
             || input
                 .slippage_bps
                 .is_some_and(|value| !(0.0..10000.0).contains(&value))
@@ -450,7 +570,8 @@ impl<'a> Prepared<'a> {
             .iter()
             .map(|value| date(value))
             .collect::<Result<_>>()?;
-        if days.len() < 2 || days.windows(2).any(|pair| pair[0] >= pair[1]) {
+        let minimum_sessions = if explicit_orders { 1 } else { 2 };
+        if days.len() < minimum_sessions || days.windows(2).any(|pair| pair[0] >= pair[1]) {
             return Err(invalid(
                 "Stock cash calendar must contain ordered unique sessions",
             ));
@@ -459,7 +580,7 @@ impl<'a> Prepared<'a> {
         let end = date(&input.end)?;
         let window =
             days.partition_point(|day| *day < begin)..days.partition_point(|day| *day <= end);
-        if window.len() < 2 {
+        if window.len() < minimum_sessions {
             return Err(invalid("Insufficient stock cash account calendar"));
         }
         let code_ids: BTreeMap<_, _> = input.codes.iter().map(String::as_str).zip(0..).collect();
@@ -788,6 +909,7 @@ impl TaxBook {
         day: NaiveDate,
         date: &'a str,
         next_session: Option<&'a str>,
+        target_id: Option<&str>,
         mut remaining: i64,
     ) -> Result<f64> {
         let lots = self
@@ -821,6 +943,7 @@ impl TaxBook {
                     taxable_per_share: decimal_value(item.basis),
                     rate: rate as f64 / 10.0,
                     tax_cny: cents_value(amount),
+                    target_id: target_id.map(str::to_owned),
                     deferred: Some(DeferredTax {
                         event_id: &item.source.event_id,
                         deduction_due_date: next_session,
@@ -897,6 +1020,7 @@ struct Request {
     sale: Option<i64>,
     reason: &'static str,
     invest_cash: bool,
+    declared: Option<(i64, OrderPrice)>,
 }
 
 impl Request {
@@ -944,6 +1068,7 @@ impl Prepared<'_> {
                 invest_cash: input.policy == Policy::CoreCash
                     && target.ts_code == "510880.SH"
                     && weight == 1.0,
+                declared: None,
             });
             seen.insert(*code);
         }
@@ -961,6 +1086,7 @@ impl Prepared<'_> {
                         "target_out_exit"
                     },
                     invest_cash: false,
+                    declared: None,
                 }),
         );
         Ok(requests)
@@ -1146,13 +1272,38 @@ impl Costs {
         }
         Ok(target)
     }
+
+    fn affordable_order(
+        self,
+        market: &Prepared<'_>,
+        index: usize,
+        code: usize,
+        units: Units,
+        ceiling: i64,
+        price: f64,
+        cash: f64,
+    ) -> i64 {
+        let budget = cash + 1e-8;
+        let cash_lots = (budget / price / units.step as f64).ceil() as i64;
+        let mut high = (units.buy(ceiling) / units.step).min(cash_lots);
+        let mut low = 0;
+        while low < high {
+            let width = high - low;
+            let middle = low + width / 2 + width % 2;
+            let notional = (middle * units.step) as f64 * price;
+            if notional + self.fee(notional, market.days[index], market.stocks[code], false)
+                <= budget
+            {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+        units.buy(low * units.step)
+    }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Side {
-    Buy,
-    Sell,
-}
+use OrderSide as Side;
 
 #[derive(Default)]
 struct History(Vec<HistoryEntry>);
@@ -1220,9 +1371,18 @@ struct DayFinancials {
     signed_notional: f64,
     traded: f64,
     forced_sales: usize,
-    fills: BTreeMap<usize, (i64, f64)>,
+    fills: BTreeMap<usize, InstrumentFill>,
     adjustments: BTreeMap<usize, i64>,
     attribution: BTreeMap<usize, f64>,
+}
+
+#[derive(Default)]
+struct InstrumentFill {
+    quantity: i64,
+    legacy_price: f64,
+    used_capacity: i64,
+    signed_notional: f64,
+    traded_cny: f64,
 }
 
 fn post_action<'a>(
@@ -1325,11 +1485,39 @@ pub fn replay(input: &Input) -> Result<Book<'_>> {
     replay_with_omission(input, &|_, _, _| false)
 }
 
+/// Replay one independently funded, long-only account against the supplied
+/// market data. Unfilled shares expire at the end of their opening auction.
+pub fn replay_orders<'a>(input: &'a Input, orders: &[StrategyOrder]) -> Result<Book<'a>> {
+    replay_account(input, Some(orders), &|_, _, _| false)
+}
+
+/// Validate the daily market, account terms and explicit order schedule
+/// before funding the account.
+pub fn validate_orders(input: &Input, orders: &[StrategyOrder]) -> Result<()> {
+    let market = Prepared::new(input, true)?;
+    index_orders(input, orders, &market.window)?;
+    if let Some(terms) = input.share_exchange {
+        ExchangeState::new(terms, &market, input)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn replay_with_omission<'a>(
     input: &'a Input,
     omit: &ExecutionOmission<'_>,
 ) -> Result<Book<'a>> {
-    let market = Prepared::new(input)?;
+    replay_account(input, None, omit)
+}
+
+fn replay_account<'a>(
+    input: &'a Input,
+    orders: Option<&[StrategyOrder]>,
+    omit: &ExecutionOmission<'_>,
+) -> Result<Book<'a>> {
+    let market = Prepared::new(input, orders.is_some())?;
+    let orders = orders
+        .map(|orders| index_orders(input, orders, &market.window))
+        .transpose()?;
     let mixed = input.dividend_income;
     let costs = Costs {
         multiple: input.cost_multiple,
@@ -1348,7 +1536,7 @@ pub(crate) fn replay_with_omission<'a>(
     } else {
         0.0
     };
-    let capture_prices = mixed || input.slippage_bps.is_some();
+    let capture_prices = mixed || input.slippage_bps.is_some() || orders.is_some();
     let (mut cash, mut last_nav, mut receivable) = (input.initial_cash, input.initial_cash, 0.0);
     let (mut total_withdrawals, mut previous_month) = (0.0, None);
     let mut securities: BTreeMap<usize, Security> = BTreeMap::new();
@@ -1358,7 +1546,11 @@ pub(crate) fn replay_with_omission<'a>(
         .map(|_| Entitlement::default())
         .collect();
     let mut tax_book = TaxBook::default();
-    let mut book = Book::default();
+    let mut book = if orders.is_some() {
+        Book::empty_order_book(input)
+    } else {
+        Book::default()
+    };
     let mut exchange = input
         .share_exchange
         .map(|proof| ExchangeState::new(proof, &market, input))
@@ -1367,7 +1559,7 @@ pub(crate) fn replay_with_omission<'a>(
         book.share_exchange_ledger = Some(Vec::new());
     }
     let mut history = History::default();
-    let mut observations = VecDeque::with_capacity(input.delay);
+    let mut observations = VecDeque::with_capacity(if orders.is_some() { 0 } else { input.delay });
     let mut next_lot = 0;
     let first = market.days[market.window.start];
     let issue_days: Vec<_> = input
@@ -1403,7 +1595,11 @@ pub(crate) fn replay_with_omission<'a>(
             .copied()
             .unwrap_or(NaiveDate::MAX);
         let formation = index.checked_sub(input.delay);
-        let formation_date = formation.map_or("1677-09-21", |formation| &input.sessions[formation]);
+        let formation_date = if orders.is_some() {
+            date
+        } else {
+            formation.map_or("1677-09-21", |formation| &input.sessions[formation])
+        };
         let schedule = &market.events[index];
         let before: BTreeMap<_, _> = securities
             .iter()
@@ -1600,7 +1796,29 @@ pub(crate) fn replay_with_omission<'a>(
             .map(|(&code, security)| (code, security.quantity()))
             .filter(|(_, shares)| *shares > 0)
             .collect();
-        let mut requests = if input.policy == Policy::TaxAware {
+        let mut requests = if let Some(orders) = &orders {
+            orders
+                .get(&index)
+                .into_iter()
+                .flatten()
+                .map(|order| Request {
+                    code: market.code_ids[order.ts_code.as_str()],
+                    weight: None,
+                    rank: 0.0,
+                    sale: None,
+                    reason: STRATEGY_ORDER_REASON,
+                    invest_cash: false,
+                    declared: Some((
+                        if order.side == OrderSide::Buy {
+                            order.quantity
+                        } else {
+                            -order.quantity
+                        },
+                        order.price,
+                    )),
+                })
+                .collect()
+        } else if input.policy == Policy::TaxAware {
             let observed = if observations.len() == input.delay {
                 observations.front()
             } else {
@@ -1664,6 +1882,7 @@ pub(crate) fn replay_with_omission<'a>(
                         sale: Some(quantity.max(requested_sale)),
                         reason: "reserve_refill",
                         invest_cash: false,
+                        declared: None,
                     };
                     if let Some(pos) = existing {
                         requests[pos] = forced;
@@ -1689,7 +1908,9 @@ pub(crate) fn replay_with_omission<'a>(
             let old = held.get(&code).copied().unwrap_or(0);
             let quote = input.quotes[index][code];
             let units = Units::for_symbol(&input.codes[code]);
-            let delta = if let Some(sale) = request.sale {
+            let delta = if let Some((quantity, _)) = request.declared {
+                Some(quantity)
+            } else if let Some(sale) = request.sale {
                 Some(-old.min(sale))
             } else if request.weight == Some(0.0) {
                 Some(-old)
@@ -1713,17 +1934,19 @@ pub(crate) fn replay_with_omission<'a>(
             };
             sized.push((request, old, quote, units, delta));
         }
-        sized.sort_by(
-            |(left, _, _, _, left_delta), (right, _, _, _, right_delta)| {
+        if orders.is_none() {
+            sized.sort_by(|(left, _, _, _, left_delta), (right, _, _, _, right_delta)| {
                 (!left_delta.is_some_and(|q| q < 0))
                     .cmp(&!right_delta.is_some_and(|q| q < 0))
                     .then_with(|| left.rank.partial_cmp(&right.rank).unwrap())
                     .then_with(|| input.codes[left.code].cmp(&input.codes[right.code]))
-            },
-        );
+            });
+        }
         let mut stock_fills = Vec::new();
         let mut held_slots = held.len();
-        for (request, old, quote, units, mut delta) in sized {
+        for (sequence, (request, previous_quantity, quote, units, mut delta)) in
+            sized.into_iter().enumerate()
+        {
             let code = request.code;
             let symbol = input.codes[code].as_str();
             let stock = market.stocks[code];
@@ -1738,11 +1961,23 @@ pub(crate) fn replay_with_omission<'a>(
                     available_cash,
                 )?);
             }
+            let declared = request.declared.map(|(_, price)| price);
+            let previous_fills = totals.fills.get(&code);
+            let old = if declared.is_some() {
+                previous_quantity
+                    .checked_add(previous_fills.map_or(0, |item| item.quantity))
+                    .ok_or_else(|| invalid("Explicit order exceeds checked holding range"))?
+            } else {
+                previous_quantity
+            };
             let mut status = market.block(index, code, quote);
+            if declared.is_some() && market.delisted.get(&code).is_some_and(|end| *end <= day) {
+                status = "delisted";
+            }
             if exchange.as_ref().is_some_and(|state| {
                 state.old == code
                     && date >= state.terms.lock
-                    && request.weight.is_some_and(|value| value > 0.0)
+                    && (declared.is_some() || request.weight.is_some_and(|value| value > 0.0))
             }) {
                 status = "old_share_exchange";
             }
@@ -1751,6 +1986,7 @@ pub(crate) fn replay_with_omission<'a>(
             }
             let quantity = delta.unwrap_or(0);
             if status.is_empty()
+                && declared.is_none()
                 && quantity > 0
                 && old == 0
                 && held_slots >= input.slot_limit.unwrap_or(100000)
@@ -1758,7 +1994,7 @@ pub(crate) fn replay_with_omission<'a>(
                 status = "occupied_position_slots";
             }
             let side = if quantity > 0 { Side::Buy } else { Side::Sell };
-            if status.is_empty() && quantity != 0 {
+            if declared.is_none() && status.is_empty() && quantity != 0 {
                 status = history.deferral(
                     index,
                     code,
@@ -1779,7 +2015,10 @@ pub(crate) fn replay_with_omission<'a>(
                             -costs.slippage
                         })
             });
-            if input.slippage_bps.is_some() && status.is_empty() && quantity != 0 {
+            if (input.slippage_bps.is_some() || declared.is_some())
+                && status.is_empty()
+                && quantity != 0
+            {
                 status = slippage_block(market.block(
                     index,
                     code,
@@ -1789,7 +2028,25 @@ pub(crate) fn replay_with_omission<'a>(
                     },
                 ));
             }
-            let target_id = format!("{}:{symbol}", day.format("%Y%m%d"));
+            if status.is_empty()
+                && declared.and_then(OrderPrice::limit).is_some_and(|limit| {
+                    let price = model_price.unwrap();
+                    // Multiplying the opening quote by the slippage factor
+                    // can move an equal decimal limit by a couple of ULPs.
+                    if side == Side::Buy {
+                        price > limit.next_up().next_up()
+                    } else {
+                        price < limit.next_down().next_down()
+                    }
+                })
+            {
+                status = "limit_price_not_met";
+            }
+            let target_id = if declared.is_some() {
+                strategy_order_id(day, sequence, symbol)
+            } else {
+                format!("{}:{symbol}", day.format("%Y%m%d"))
+            };
             book.targets.push(RequestRow {
                 target_id: target_id.clone(),
                 formation: formation_date,
@@ -1805,17 +2062,27 @@ pub(crate) fn replay_with_omission<'a>(
                 let price = quote.open.unwrap();
                 let model_price = model_price.unwrap();
                 execution_price = Some(model_price);
-                let capacity = units.floor((quote.adv20.unwrap() * 0.01) / price)?;
+                let mut capacity = units.floor((quote.adv20.unwrap() * 0.01) / price)?;
+                if declared.is_some() {
+                    capacity -= previous_fills.map_or(0, |item| item.used_capacity);
+                }
                 if quantity > 0 {
-                    filled = units.buy(quantity.min(capacity));
-                    while filled > 0 {
-                        let notional = filled as f64 * model_price;
-                        if notional + costs.fee(notional, day, stock, false)
-                            <= available_cash + 1e-8
-                        {
-                            break;
+                    let ceiling = quantity.min(capacity);
+                    if declared.is_some() {
+                        filled = costs.affordable_order(
+                            &market, index, code, units, ceiling, model_price, available_cash,
+                        );
+                    } else {
+                        filled = units.buy(ceiling);
+                        while filled > 0 {
+                            let notional = filled as f64 * model_price;
+                            if notional + costs.fee(notional, day, stock, false)
+                                <= available_cash + 1e-8
+                            {
+                                break;
+                            }
+                            filled = units.buy(filled - units.step);
                         }
-                        filled = units.buy(filled - units.step);
                     }
                     if filled > 0 {
                         security.lots.push(Lot {
@@ -1859,6 +2126,7 @@ pub(crate) fn replay_with_omission<'a>(
                                     taxable_per_share: lot.taxable,
                                     rate,
                                     tax_cny: due,
+                                    target_id: declared.map(|_| target_id.clone()),
                                     deferred: None,
                                 });
                             }
@@ -1872,22 +2140,62 @@ pub(crate) fn replay_with_omission<'a>(
                 if filled != 0 {
                     let notional = filled as f64 * model_price;
                     fee = costs.fee(notional.abs(), day, stock, filled < 0);
-                    cash -= notional + fee + tax;
+                    if declared.is_some()
+                        && (old.checked_add(filled).is_none()
+                            || !notional.is_finite()
+                            || !fee.is_finite())
+                    {
+                        return Err(invalid(format!(
+                            "Explicit fill exceeds checked account range: {date}/{symbol}"
+                        )));
+                    }
+                    if mixed && stock && declared.is_some() {
+                        if filled > 0 {
+                            tax_book.acquire(code, day, next_day, filled);
+                        } else {
+                            tax = tax_book.assess(
+                                &market.terms,
+                                &mut book.tax_ledger,
+                                code,
+                                symbol,
+                                day,
+                                date,
+                                next_session,
+                                Some(&target_id),
+                                -filled,
+                            )?;
+                        }
+                    }
+                    cash -= notional + fee + if mixed { 0.0 } else { tax };
                     totals.costs += fee + tax;
                     totals.signed_notional += notional;
                     totals.traded += notional.abs();
-                    totals.fills.insert(code, (filled, model_price));
+                    let day_fills = totals.fills.entry(code).or_default();
+                    if declared.is_some() {
+                        day_fills.quantity = day_fills
+                            .quantity
+                            .checked_add(filled)
+                            .ok_or_else(|| invalid("Explicit orders exceed checked fill range"))?;
+                        day_fills.used_capacity += filled.abs();
+                        day_fills.signed_notional += notional;
+                        day_fills.traded_cny += notional.abs();
+                    } else {
+                        day_fills.quantity = filled;
+                        day_fills.legacy_price = model_price;
+                    }
                     *totals.attribution.entry(code).or_default() -= fee + tax;
                     totals.forced_sales += usize::from(filled < 0 && request.forced());
-                    history.add(
-                        HistoryEntry {
-                            day: index,
-                            code,
-                            side,
-                        },
-                        &input.codes,
-                    );
-                    if mixed && stock {
+                    if declared.is_none() {
+                        history.add(
+                            HistoryEntry {
+                                day: index,
+                                code,
+                                side,
+                            },
+                            &input.codes,
+                        );
+                    }
+                    if mixed && stock && declared.is_none() {
                         stock_fills.push((code, filled, book.orders.len()));
                     }
                     if old == 0 && filled > 0 {
@@ -1906,6 +2214,9 @@ pub(crate) fn replay_with_omission<'a>(
                 };
             } else if status.is_empty() {
                 status = "no_quantity_change";
+            }
+            if declared.is_some() && filled == 0 {
+                execution_price = None;
             }
             book.orders.push(Order {
                 target_id,
@@ -1931,10 +2242,13 @@ pub(crate) fn replay_with_omission<'a>(
                             * (execution_price.unwrap() - quote.open.unwrap()).abs()
                     },
                 }),
+                declared_price: declared.map(|price| DeclaredPrice {
+                    price_rule: price.rule(),
+                    limit_price: price.limit(),
+                }),
             });
         }
-        // Each admitted policy produces one order per symbol per day, making
-        // the execution fills net settlement quantities for the tax book.
+        // Target policies preserve their end-of-day tax settlement.
         for (code, filled, order) in stock_fills {
             if filled > 0 {
                 tax_book.acquire(code, day, next_day, filled);
@@ -1947,6 +2261,7 @@ pub(crate) fn replay_with_omission<'a>(
                     day,
                     date,
                     next_session,
+                    None,
                     -filled,
                 )?;
                 book.orders[order].dividend_tax_cny = assessed;
@@ -1982,7 +2297,8 @@ pub(crate) fn replay_with_omission<'a>(
         let mut positions = 0;
         for &code in &market.sorted_codes {
             let before = before.get(&code).copied().unwrap_or(0);
-            let (fill, execution) = totals.fills.get(&code).copied().unwrap_or((0, 0.0));
+            let fills = totals.fills.get(&code);
+            let fill = fills.map_or(0, |item| item.quantity);
             let adjustment = totals.adjustments.get(&code).copied().unwrap_or(0);
             let attribution = totals.attribution.get(&code).copied().unwrap_or(0.0);
             let security = securities.get_mut(&code);
@@ -1991,7 +2307,7 @@ pub(crate) fn replay_with_omission<'a>(
                 positions += 1;
             }
             if before == 0
-                && fill == 0
+                && fills.is_none()
                 && adjustment == 0
                 && current == 0
                 && (!mixed || attribution == 0.0)
@@ -2011,8 +2327,12 @@ pub(crate) fn replay_with_omission<'a>(
                 0.0
             };
             let mut price_pnl = before as f64 * (close - previous_mark.unwrap_or(close));
-            if fill != 0 {
-                price_pnl += fill as f64 * (close - execution);
+            if let Some(fills) = fills {
+                price_pnl += if orders.is_some() {
+                    fill as f64 * close - fills.signed_notional
+                } else {
+                    fill as f64 * (close - fills.legacy_price)
+                };
             }
             price_pnl += adjustment as f64 * close;
             let value = current as f64 * close;
@@ -2039,6 +2359,10 @@ pub(crate) fn replay_with_omission<'a>(
                     },
                 weight: Some(value / last_nav),
                 stale_valuation: current != 0 && !quote.close.is_some_and(f64::is_finite),
+                execution: orders.is_some().then(|| PositionExecution {
+                    signed_fill_notional: fills.map_or(0.0, |item| item.signed_notional),
+                    traded_cny: fills.map_or(0.0, |item| item.traded_cny),
+                }),
                 exchange: exchange.as_ref().map(|state| ExchangePosition {
                     instrument_type: "security",
                     exchange_event_id: (code == state.old || code == state.new)
@@ -2614,6 +2938,7 @@ impl ExchangeState {
                 - transfer,
             weight: Some(value / last_nav),
             stale_valuation: false,
+            execution: book.explicit_orders.then(PositionExecution::default),
             exchange: Some(ExchangePosition {
                 instrument_type: "noncash_right",
                 exchange_event_id: Some(self.terms.event_id),
@@ -2774,6 +3099,7 @@ fn tax_aware_requests(
             sale: None,
             reason: "after_tax_formation",
             invest_cash: false,
+            declared: None,
         })
         .collect();
     requests.extend(
@@ -2787,6 +3113,7 @@ fn tax_aware_requests(
                 sale: None,
                 reason: "target_out_exit",
                 invest_cash: false,
+                declared: None,
             }),
     );
     Ok(requests)

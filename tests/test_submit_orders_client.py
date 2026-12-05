@@ -1,0 +1,81 @@
+"""Checks for the authenticated, lane-independent order submission client."""
+from importlib.util import module_from_spec, spec_from_file_location
+from io import BytesIO
+import json
+from pathlib import Path
+import sys
+
+import pytest
+
+
+def client():
+    path = Path(__file__).resolve().parents[1] / 'ops/backtest_service/submit_orders.py'
+    spec = spec_from_file_location('submit_orders_client', path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_submission_uses_one_authenticated_request_for_owned_inputs_and_orders(tmp_path, monkeypatch, capsys):
+    module = client()
+    input_file = tmp_path / 'input.json'
+    input_file.write_text('{"sessions":[]}', encoding='utf8')
+    order = {'trade_date':'2024-01-02','ts_code':'600000.SH','side':'buy','quantity':100,
+             'price':{'rule':'market_open'}}
+    spec_file = tmp_path / 'spec.json'
+    spec_file.write_text(json.dumps({'trial_id':'trial','task_id':'task','lane':'any_lane','accounts':[
+        {'role':'candidate','cohort':'continuous','scenario':'normal','input_file':str(input_file),'orders':[order]},
+        {'role':'base','cohort':'continuous','scenario':'normal','input_file':str(input_file),'orders':[]}]}), encoding='utf8')
+    calls = []
+    reads = []
+    original_read = Path.read_bytes
+    def read_bytes(path):
+        if path.resolve() == input_file.resolve():
+            reads.append(path)
+        return original_read(path)
+
+    class Response(BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *args): self.close()
+
+    class Opener:
+        def open(self, request, timeout):
+            data = json.loads(request.data)
+            calls.append((request.full_url, data))
+            if request.full_url.endswith('/order-plans'):
+                return Response(json.dumps({'trial_id':'trial','definition_sha256':'a'*64}).encode())
+            return Response(b'{"run_id":"one","state":"queued"}')
+
+    def opener(*handlers):
+        assert isinstance(handlers[0], module.ProxyHandler) and not handlers[0].proxies
+        return Opener()
+
+    monkeypatch.setattr(module, 'build_opener', opener)
+    monkeypatch.setattr(Path, 'read_bytes', read_bytes)
+    monkeypatch.setenv('QR_BACKTEST_TOKEN', 'a'*32)
+    monkeypatch.setenv('QR_BACKTEST_URL', 'http://127.0.0.1:8765')
+    monkeypatch.setattr(sys, 'argv', ['submit_orders', '--spec', str(spec_file)])
+    module.main()
+    module.main()
+    capsys.readouterr()
+    first, run, second, repeated = calls
+    assert first[0].endswith('/order-plans') and run[0].endswith('/runs')
+    assert first[1] == second[1] and run[1]['idempotency_key'] == repeated[1]['idempotency_key']
+    assert len(first[1]['inputs']) == 1
+    assert len(reads) == 2  # one read per submission, shared by both accounts
+    assert first[1]['accounts'][0]['orders'] == [order]
+    assert first[1]['accounts'][0]['input_id'] == first[1]['accounts'][1]['input_id']
+    assert 'orders_ref' not in first[1]['accounts'][0]
+
+
+def test_duplicate_order_fields_are_rejected_before_upload(tmp_path, monkeypatch):
+    module = client()
+    spec_file = tmp_path / 'spec.json'
+    spec_file.write_text('{"trial_id":"t","task_id":"t","lane":"x","accounts":['
+                         '{"quantity":100,"quantity":200}]}', encoding='utf8')
+    monkeypatch.setenv('QR_BACKTEST_TOKEN', 'a'*32)
+    monkeypatch.setenv('QR_BACKTEST_URL', 'http://127.0.0.1:8765')
+    monkeypatch.setattr(sys, 'argv', ['submit_orders', '--spec', str(spec_file)])
+    monkeypatch.setattr(module, 'build_opener', lambda *args: pytest.fail('must not upload'))
+    with pytest.raises(ValueError, match='duplicate_json_field'):
+        module.main()

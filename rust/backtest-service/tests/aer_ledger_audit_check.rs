@@ -39,19 +39,24 @@ fn dividend_and_order_witnesses_match_the_frozen_calendar() {
         entitlement["entitlement_cny"] = json!(10.0);
         entitlement["paid"] = json!(true);
         entitlement["recognized"] = json!(true);
-        let holdings: Vec<_> = days[1..].iter().map(|day| json!({"trade_date":day,"ts_code":"A",
-            "shares":100,"market_value_cny":1000.0})).collect();
+        let holdings: Vec<_> = days[1..].iter().enumerate().map(|(i,day)| json!({"trade_date":day,"ts_code":"A",
+            "item_id":"fixture","cost_bps":5,"window_id":"full_cost5","shares":100,"market_value_cny":1000.0,
+            "weight":1000.0/if i==0 {1994.8} else {2004.8}})).collect();
         let actions: Vec<_> = [("record_close",days[1],days[1]),("ex_receivable",days[2],days[2]),(phase,days[3],pay)]
             .iter().map(|(phase,session,day)| json!({"phase":phase,"posting_session":session,"trade_date":day,
-                "ts_code":"A","event_id":"D","entitled_shares":100,"entitlement_cny":10.0,"cash_per_share":0.1})).collect();
+                "item_id":"fixture","cost_bps":5,"window_id":"full_cost5",
+                "ts_code":"A","event_id":"D","entitled_shares":100,"entitlement_cny":10.0,"cash_per_share":0.1,
+                "cash_after":if *phase=="record_close" || *phase=="ex_receivable" {994.8} else {1004.8},
+                "receivable_after":if *phase=="ex_receivable" {10.0} else {0.0}})).collect();
         let orders: Vec<_> = (0..2).map(|i| json!({"trade_date":days[i+1],"signal_date":days[i],"ts_code":"A",
             "side":"buy","requested_shares":100,"filled_shares":if i==0 {100} else {0},
-            "cost_bps":5,"item_id":"fixture","commission_cny":if i==0 {5.2} else {0.0},"execution_price":10.0})).collect();
+            "cost_bps":5,"item_id":"fixture","window_id":"full_cost5","commission_cny":if i==0 {5.2} else {0.0},
+            "execution_price":10.0,"cash_after":994.8,"reason":if i==0 {"filled"} else {"missing_open_or_zero_volume"}})).collect();
         let mut prior = 2000.0;
         let daily: Vec<_> = [(2000.0,2000.0,0.0,2000.0,2000.0),(1994.8,994.8,0.0,2000.0,2000.0),
             (2004.8,994.8,10.0,2004.8,994.8),(2004.8,1004.8,0.0,2004.8,opening_cash)]
             .into_iter().enumerate().map(|(i,(nav,cash,owed,open,available))| {
-                let row = json!({"trade_date":days[i],"item_id":"fixture","cost_bps":5,"nav_cny":nav,
+                let row = json!({"trade_date":days[i],"item_id":"fixture","cost_bps":5,"window_id":"full_cost5","nav_cny":nav,
                     "nav":nav/2000.0,"cash_cny":cash,"cash_weight":cash/nav,"receivable_cny":owed,
                     "position_count":if i==0 {0} else {1},"commission_cny":if i==1 {5.2} else {0.0},
                     "turnover":if i==1 {0.5} else {0.0},"daily_return":nav/prior-1.0,
@@ -76,7 +81,78 @@ fn dividend_and_order_witnesses_match_the_frozen_calendar() {
         changed[1]["commission_cny"] = json!(5.0);
         assert_eq!(audit(&daily,&changed,&actions).unwrap_err(),"aer_audit_financial_mismatch");
         assert_eq!(audit(&daily,&orders[..1],&actions).unwrap_err(),"aer_audit_requested_shares");
+        let mut changed = holdings.clone();
+        changed[0]["weight"] = json!(0.9);
+        assert_eq!(aer_ledger_audit::audit_rows(&input,&daily,&orders,&changed,&actions,std::slice::from_ref(&entitlement))
+            .unwrap_err(),"aer_audit_financial_mismatch");
+        changed[0] = holdings[0].clone();
+        changed[0]["item_id"] = json!("another-account");
+        assert_eq!(aer_ledger_audit::audit_rows(&input,&daily,&orders,&changed,&actions,std::slice::from_ref(&entitlement))
+            .unwrap_err(),"aer_audit_execution");
+        let mut changed = actions.clone();
+        changed[0]["window_id"] = json!("full_cost8");
+        assert_eq!(audit(&daily,&orders,&changed).unwrap_err(),"aer_audit_execution");
+        changed = actions.clone();
+        changed[2]["receivable_after"] = json!(1.0);
+        assert_eq!(audit(&daily,&orders,&changed).unwrap_err(),"aer_audit_financial_mismatch");
+        let mut changed = orders.clone();
+        changed[0]["cash_after"] = json!(995.8);
+        assert_eq!(audit(&daily,&changed,&actions).unwrap_err(),"aer_audit_financial_mismatch");
+        changed = orders.clone();
+        changed[1]["reason"] = json!("filled");
+        assert_eq!(audit(&daily,&changed,&actions).unwrap_err(),"aer_audit_execution");
     }
+}
+
+// These books are entered directly: no account replay creates the orders or balances.
+#[test]
+fn sell_fill_must_be_whole_or_zero() {
+    let days = ["2024-01-03", "2024-01-04", "2024-01-05", "2024-01-08"];
+    let input: etf_account::Input = serde_json::from_value(json!({
+        "sessions":days,"codes":["A"],"targets":[[0.7],[0.0],[0.0],[0.0]],
+        "quotes":(0..4).map(|_| vec![json!({"open":10.0,"close":10.0,"pre_close":10.0,"volume":10000.0})]).collect::<Vec<_>>(),
+        "target_event_dates":[days[0],days[1],days[2]],"dividends":[],
+        "cost_bps":5,"item_id":"fixture","initial_cash":3000.0,"execution_lag":1
+    })).unwrap();
+    let day = |i:usize, nav:f64, cash:f64, positions:i64, fee:f64, turnover:f64, prior:f64, open:f64, available:f64| {
+        json!({"trade_date":days[i],"item_id":"fixture","cost_bps":5,"window_id":"full_cost5","nav_cny":nav,"nav":nav/3000.0,
+            "cash_cny":cash,"cash_weight":cash/nav,"receivable_cny":0.0,"position_count":positions,
+            "commission_cny":fee,"turnover":turnover,"daily_return":nav/prior-1.0,
+            "open_nav_cny":open,"cash_available_at_open_cny":available})
+    };
+    let order = |i:usize, signal:usize, side:&str, requested:i64, filled:i64, fee:f64, cash:f64| {
+        json!({"trade_date":days[i],"signal_date":days[signal],"ts_code":"A","side":side,
+            "requested_shares":requested,"filled_shares":filled,"cost_bps":5,"item_id":"fixture","window_id":"full_cost5",
+            "commission_cny":fee,"execution_price":10.0,"cash_after":cash,
+            "reason":if filled==requested {"filled"} else if filled==0 {"missing_open_or_zero_volume"} else {"partial_cash_or_lot_constraint"}})
+    };
+    let holding = |i:usize, shares:i64, nav:f64| json!({"trade_date":days[i],"ts_code":"A",
+        "item_id":"fixture","cost_bps":5,"window_id":"full_cost5","shares":shares,
+        "market_value_cny":shares as f64*10.0,"weight":shares as f64*10.0/nav});
+    let daily = vec![day(0,3000.0,3000.0,0,0.0,0.0,3000.0,3000.0,3000.0),
+        day(1,2994.6,994.6,1,5.4,2000.0/3000.0,3000.0,3000.0,3000.0),
+        day(2,2989.2,2989.2,0,5.4,2000.0/2994.6,2994.6,2994.6,994.6),
+        day(3,2989.2,2989.2,0,0.0,0.0,2989.2,2989.2,2989.2)];
+    let orders = vec![order(1,0,"buy",200,200,5.4,994.6),order(2,1,"sell",-200,-200,5.4,2989.2)];
+    assert!(aer_ledger_audit::audit_rows(&input,&daily,&orders,&[holding(1,200,2994.6)],&[],&[]).is_ok());
+
+    let partial_daily = vec![daily[0].clone(),daily[1].clone(),
+        day(2,2989.4,1989.4,1,5.2,1000.0/2994.6,2994.6,2994.6,994.6),
+        day(3,2984.2,2984.2,0,5.2,1000.0/2989.4,2989.4,2989.4,1989.4)];
+    let partial_orders = vec![orders[0].clone(),order(2,1,"sell",-200,-100,5.2,1989.4),
+        order(3,2,"sell",-100,-100,5.2,2984.2)];
+    assert_eq!(aer_ledger_audit::audit_rows(&input,&partial_daily,&partial_orders,
+        &[holding(1,200,2994.6),holding(2,100,2989.4)],&[],&[]).unwrap_err(),"aer_audit_execution");
+
+    let mut blocked = input.clone();
+    blocked.quotes[2][0].volume = Some(0.0);
+    let blocked_daily = vec![daily[0].clone(),daily[1].clone(),
+        day(2,2994.6,994.6,1,0.0,0.0,2994.6,2994.6,994.6),
+        day(3,2989.2,2989.2,0,5.4,2000.0/2994.6,2994.6,2994.6,994.6)];
+    let blocked_orders = vec![orders[0].clone(),order(2,1,"sell",-200,0,0.0,994.6),
+        order(3,2,"sell",-200,-200,5.4,2989.2)];
+    assert!(aer_ledger_audit::audit_rows(&blocked,&blocked_daily,&blocked_orders,
+        &[holding(1,200,2994.6),holding(2,200,2994.6)],&[],&[]).is_ok());
 }
 
 #[test]

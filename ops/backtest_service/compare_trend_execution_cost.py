@@ -24,7 +24,7 @@ def issued_round(release, run_id, *, runner='trend_round'):
     envelope = job['attestation']
     claims = envelope['manifest']
     approved, plan = approved_release(release, claims['build_sha256'], claims['plan_sha256'],
-                                      claims['trial_id'], claims['definition_sha256'])
+                                      claims['trial_id'], claims['definition_sha256'], claimed_key=claims['key_id'])
     require(plan['runner'] == runner and approved == settings and job['run_id'] == run_id
             and all(job[key] == claims[key] for key in ('trial_id', 'definition_sha256', 'plan_sha256')),
             'trend_cost_wrong_signed_run')

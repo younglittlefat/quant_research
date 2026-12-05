@@ -10,14 +10,21 @@ use parquet::{
 
 const AUDIT: &str = "historical_exact_native_v1";
 const DIAGNOSTICS: &str = "fire_historical_daily_bank_risk_engineering";
-const FORMATION_PROOF: &str = "independent-signal-proof.json";
+pub(super) const FORMATION_PROOF: &str = "independent-signal-proof.json";
 
-fn mismatch() -> Error {
+pub(super) fn mismatch() -> Error {
     bad("fire_historical_exact_comparison_failed")
 }
 
 fn reader(raw: Vec<u8>) -> Result<SerializedFileReader<Bytes>> {
     SerializedFileReader::new(Bytes::from(raw)).map_err(|_| mismatch())
+}
+
+pub(super) fn table_shape(raw: &[u8]) -> Result<Value> {
+    let reader = reader(raw.to_vec())?;
+    let metadata = reader.metadata().file_metadata();
+    Ok(json!({"rows":metadata.num_rows(),"columns":metadata.schema_descr().columns().iter()
+        .map(|column| column.name()).collect::<Vec<_>>()}))
 }
 
 fn pandas(reader: &SerializedFileReader<Bytes>) -> Result<Value> {
@@ -38,7 +45,7 @@ fn pandas(reader: &SerializedFileReader<Bytes>) -> Result<Value> {
     Ok(value)
 }
 
-fn same_table(expected: Vec<u8>, actual: Vec<u8>) -> Result<Value> {
+pub(super) fn same_table(expected: Vec<u8>, actual: Vec<u8>) -> Result<Value> {
     let old = reader(expected)?;
     let new = reader(actual)?;
     let a = old.metadata().file_metadata();
@@ -91,7 +98,7 @@ fn same_table(expected: Vec<u8>, actual: Vec<u8>) -> Result<Value> {
     )
 }
 
-fn daily(raw: Vec<u8>, sessions: &[String]) -> Result<Vec<f64>> {
+pub(super) fn daily(raw: Vec<u8>, sessions: &[String]) -> Result<Vec<f64>> {
     let reader = reader(raw)?;
     let mut dates = Vec::new();
     let mut values = Vec::new();
@@ -137,7 +144,7 @@ fn timestamp_date(row: &Row, name: &str) -> Result<String> {
     }
 }
 
-fn participation(
+pub(super) fn participation(
     check: &Value,
     expected: &Value,
     market: &FireServiceMarket,
@@ -466,12 +473,10 @@ fn metric(value: metrics::Metrics) -> Value {
         "sessions":value.sessions})
 }
 
-fn evaluation(
+pub(super) fn calculated_evaluation(
     contract: &Contract,
-    original: &Value,
     series: &BTreeMap<String, Vec<f64>>,
-) -> Result<Value> {
-    let review = &contract.review;
+) -> Result<(Value, Value)> {
     let mut comparisons = Map::new();
     let mut cohorts = Map::new();
     let sessions = &contract.sessions;
@@ -500,15 +505,18 @@ fn evaluation(
             "drawdown_increment":pair.drawdown_increment}));
         cohorts.insert(slot.name.clone(), cohort.clone());
     }
-    let old = &original["evaluation"];
-    let matches =
-        |left, right| crate::trend_base_evaluation::compare_reference(left, right).is_empty();
     let comparisons = Value::Object(comparisons);
     let cohorts = Value::Object(cohorts);
-    if !matches(&old["comparisons"], &comparisons)
-        || !matches(&review["comparisons"], &comparisons)
-        || !matches(&old["cohorts"], &cohorts)
-        || !matches(&review["cohorts"], &cohorts)
+    Ok((comparisons, cohorts))
+}
+
+fn evaluation(contract: &Contract, original: &Value, series: &BTreeMap<String, Vec<f64>>) -> Result<Value> {
+    let (comparisons, cohorts) = calculated_evaluation(contract, series)?;
+    let review = &contract.review;
+    let old = &original["evaluation"];
+    let matches = |left, right| crate::trend_base_evaluation::compare_reference(left, right).is_empty();
+    if !matches(&old["comparisons"], &comparisons) || !matches(&review["comparisons"], &comparisons)
+        || !matches(&old["cohorts"], &cohorts) || !matches(&review["cohorts"], &cohorts)
         || series.len() != contract.logical.len()
     {
         return Err(bad("fire_economic_review_differs"));

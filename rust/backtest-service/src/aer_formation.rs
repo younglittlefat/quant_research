@@ -33,7 +33,12 @@ pub(crate) fn pinned(reference: &Value) -> Result<Vec<u8>> {
     let path = reference["path"].as_str().filter(|s| !s.is_empty()).ok_or("aer_source_reference")?;
     let digest = reference["sha256"].as_str().filter(|s| wire::digest(s)).ok_or("aer_source_reference")?;
     let size = reference["bytes"].as_u64().ok_or("aer_source_reference")?;
-    let bytes = fs::read(path).map_err(|_| "aer_source_unavailable")?;
+    let path = std::path::Path::new(path);
+    let bytes = fs::read(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound && path.parent().is_some_and(|p| p.is_dir()) {
+            "aer_source_missing"
+        } else { "aer_source_unavailable" }
+    })?;
     if bytes.len() as u64 != size || wire::sha256(&bytes) != digest { return Err("aer_source_changed"); }
     Ok(bytes)
 }

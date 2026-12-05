@@ -105,6 +105,40 @@ def signed_fixture(release, server_port, database, identity):
     return settings, sign_manifest(manifest, signing), store.object_path(metadata['sha256'])
 
 
+def test_old_attestation_uses_retained_key_when_build_and_plan_match(tmp_path):
+    from ops.backtest_service.verify import approved_release
+    from quant_research_backtest_service.protocol import verify_attestation_manifest
+
+    releases = tmp_path / 'releases'
+    releases.mkdir()
+    old, active = releases / 'old', releases / 'active'
+    with sqlite3.connect(':memory:') as database:
+        old_settings, envelope, _ = signed_fixture(old, 1, database, 'a')
+    (old / 'installation.json').write_bytes(canonical_bytes(old_settings))
+    active.mkdir()
+    shutil.copytree(old / 'plans', active / 'plans')
+    rotated = Ed25519PrivateKey.generate()
+    new_settings = {**old_settings, 'key_id': 'rotated-key',
+                    'public_key_hex': rotated.public_key().public_bytes_raw().hex()}
+    (active / 'installation.json').write_bytes(canonical_bytes(new_settings))
+    claim = envelope['manifest']
+    selected, plan = approved_release(active, claim['build_sha256'], claim['plan_sha256'],
+                                      claim['trial_id'], claim['definition_sha256'], claimed_key=claim['key_id'])
+    assert selected == old_settings
+    assert verify_attestation_manifest(
+        envelope, {selected['key_id']: selected['public_key_hex']}, environment='engineering',
+        trial_id=plan['trial_id'], task_id=plan['task_id'], lane=plan['lane'],
+        definition_sha256=plan['definition_sha256'], plan_revision=plan['plan_revision'],
+        expected_accounts=plan['accounts'], build_sha256=plan['build_sha256'], plan_sha256=claim['plan_sha256'],
+    ) == claim
+    selected, _ = approved_release(active, claim['build_sha256'], claim['plan_sha256'],
+                                   claim['trial_id'], claim['definition_sha256'], claimed_key='rotated-key')
+    assert selected == new_settings
+    with pytest.raises(ValueError):
+        approved_release(active, claim['build_sha256'], claim['plan_sha256'],
+                         claim['trial_id'], claim['definition_sha256'], claimed_key='unknown-key')
+
+
 @pytest.mark.parametrize('shell', ['pwsh', 'powershell'])
 def test_rust_only_release_preserves_installed_client_and_original_trust(tmp_path, shell):
     if os.name != 'nt' or not shutil.which(shell) or not PYTHON.is_file():

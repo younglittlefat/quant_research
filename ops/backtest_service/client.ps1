@@ -19,7 +19,7 @@ if ($env:QR_BACKTEST_RELEASE_NAME) {
     $release = (Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $serviceRoot 'active-release.txt')).Trim()
 }
 $settings = Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $release 'installation.json') | ConvertFrom-Json
-if ($Arguments[0] -eq 'submit' -and $env:QR_BACKTEST_EXPECT_SUBMIT_BUILD -and
+if ($Arguments[0] -in @('submit','submit-orders') -and $env:QR_BACKTEST_EXPECT_SUBMIT_BUILD -and
     $settings.build_sha256 -cne $env:QR_BACKTEST_EXPECT_SUBMIT_BUILD) {
     throw 'Active engineering build differs from the pinned submission release.'
 }
@@ -67,9 +67,12 @@ if ($Arguments.Count -ge 1 -and $Arguments[0] -eq 'plans') {
 } elseif ($Arguments.Count -eq 4 -and $Arguments[0] -eq 'verify') {
     & $python -B (Join-Path $PSScriptRoot 'verify.py') $release $Arguments[1] $Arguments[2] $Arguments[3]
     exit $LASTEXITCODE
+} elseif ($Arguments.Count -gt 0 -and $Arguments[0] -eq 'submit-orders') {
+    & $python -s -B (Join-Path $PSScriptRoot 'submit_orders.py') @($Arguments | Select-Object -Skip 1)
+    exit $LASTEXITCODE
 } elseif ($Arguments.Count -gt 0 -and $Arguments[0] -in @('submit','status','result','prepare-dividend')) {
     & $python -s -B -m quant_research.cli backtest @Arguments
     exit $LASTEXITCODE
 } else {
-    throw 'Use plans, prepare-dividend --definition FILE, submit --trial-id ID --definition-sha256 SHA --idempotency-key KEY, status RUN, result RUN, or verify RUN TRIAL DEFINITION_SHA.'
+    throw 'Use plans, submit-orders --spec FILE, prepare-dividend --definition FILE, submit --trial-id ID --definition-sha256 SHA --idempotency-key KEY, status RUN, result RUN, or verify RUN TRIAL DEFINITION_SHA.'
 }

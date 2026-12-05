@@ -13,7 +13,7 @@ from quant_research.continuity.campaign_delivery import final_result
 from quant_research.core.experiment import canonical_hash
 from quant_research.core.nas_paths import resolved_nas_unc
 from quant_research_backtest_service.historical_replacement import (
-    historical_account_predecessor, historical_execution, historical_original_accounts, historical_store_prefix,
+    historical_account_predecessor, historical_audit_version, historical_execution, historical_original_accounts, historical_store_prefix,
     is_exact_historical_plan, read_active_replacement, verify_historical_signal_proof,
 )
 from quant_research_backtest_service.historical_replay import logical_account
@@ -125,7 +125,7 @@ def read_signed_result(release, receipt):
     envelope = receipt['envelope']
     claims = envelope['manifest']
     settings, plan = approved_release(release, claims['build_sha256'], claims['plan_sha256'],
-                                      claims['trial_id'], claims['definition_sha256'])
+                                      claims['trial_id'], claims['definition_sha256'], claimed_key=claims['key_id'])
     build = settings['build_sha256']
     check(settings['environment'] == 'engineering' and settings['store_prefix'] == historical_store_prefix(plan, settings=settings)
           and plan['build_sha256'] == build and is_exact_historical_plan(plan)
@@ -152,7 +152,7 @@ def read_signed_result(release, receipt):
                                   definition_sha256=plan['definition_sha256'], plan_revision=plan['plan_revision'],
                                   expected_accounts=plan['accounts'], resolve_many=archive.resolve_many,
                                   build_sha256=build, run_id=job['run_id'], plan_sha256=canonical_hash(plan),
-                                  audit_version='historical_exact_native_v1', resolve_expected=resolve_expected,
+                                  audit_version=historical_audit_version(plan, claims.get('audit_version')), resolve_expected=resolve_expected,
                                   verified_bundle_bytes=raw)
     check(receipt['artifact'] == bundle, 'Receipt archive marker differs from the signed archive')
     check(plan['runner'] != 't43_reconstruction' or manifest['evaluation'].get('opening_policy') == 'original',

@@ -1,0 +1,24 @@
+{
+  "trial_id": "generic-order-example",
+  "task_id": "engineering-example",
+  "lane": "example",
+  "accounts": [
+    {
+      "role": "candidate",
+      "cohort": "continuous",
+      "scenario": "normal",
+      "input_file": "order-input.json",
+      "orders": [
+        {"trade_date": "2024-01-02", "ts_code": "600000.SH", "side": "buy", "quantity": 100, "price": {"rule": "market_open"}},
+        {"trade_date": "2024-01-03", "ts_code": "600000.SH", "side": "sell", "quantity": 100, "price": {"rule": "open_limit", "limit_price": 9.9}}
+      ]
+    },
+    {
+      "role": "base",
+      "cohort": "continuous",
+      "scenario": "normal",
+      "input_file": "order-input.json",
+      "orders": []
+    }
+  ]
+}

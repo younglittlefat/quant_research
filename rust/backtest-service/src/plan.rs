@@ -131,6 +131,8 @@ pub struct Registry {
 }
 
 impl Registry {
+    pub(crate) fn plan_directory(&self) -> Option<&Path> { self.root.as_deref() }
+
     pub fn new(plans: &Value, root: Option<&Path>) -> Result<Self> {
         let mut inline = BTreeMap::new();
         for plan in plans
@@ -164,6 +166,11 @@ impl Registry {
         let name = plan_filename(trial, definition)?;
         let mut found = self.inline.get(&name).cloned();
         if let Some(root) = &self.root {
+            // A vanished registry is an installation failure, not evidence
+            // that each individual registered trial has been withdrawn.
+            if !fs::symlink_metadata(root).is_ok_and(|m| m.is_dir() && !is_link_or_reparse(&m)) {
+                return Err(Error::new("unsafe_plan_directory", 503));
+            }
             if let Some(raw) = read_in(root, &name, "unsafe_plan_file")? {
                 check_plan(&raw)?;
                 if wire::text(&raw, "trial_id") != trial

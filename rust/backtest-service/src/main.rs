@@ -16,6 +16,7 @@ mod etf_account_tables;
 mod http;
 mod metrics;
 mod native_sealing;
+mod orders_preparation;
 mod parquet_output;
 mod plan;
 mod queue;
@@ -46,6 +47,7 @@ mod worker_archive;
 mod worker_audit;
 mod worker_dividend;
 mod worker_fire;
+mod worker_orders;
 mod worker_isolation;
 mod worker_runners;
 mod worker_signing;
@@ -253,6 +255,9 @@ fn run() -> Result<()> {
             if install["port"].as_u64() != Some(port as u64) { return Err(Error::bad("invalid_worker_installation")); }
             let release = checked_file(Path::new(conf))?.parent().ok_or_else(|| Error::bad("invalid_worker_installation"))?.to_path_buf();
             let mut api = http::Api::new(store, registry, &settings["tokens"], wire::text(&install, "build_sha256"), release)?;
+            if settings["plan_dir"].is_string() {
+                api = api.with_orders(Path::new(wire::text(&install,"archive_root")),wire::text(&install,"build_sha256"))?;
+            }
             if settings.get("dividend_prepare").is_some() {
                 api = api.with_dividend(&settings, Path::new(wire::text(&install, "archive_root")),
                     wire::text(&install, "build_sha256"))?;
