@@ -140,11 +140,18 @@ def load_case(args):
     return case, identity
 
 
+def signed_slippage(contract):
+    bps = contract["slippage_bps"] if "slippage_bps" in contract else 5.0 * contract["cost"]
+    require(type(bps) in (int, float) and 0 <= bps < 10_000, "invalid signed slippage")
+    return float(bps)
+
+
 def prepare(args, case, identity):
     runtime = json.loads(pinned(case["runtime"]))
     sessions = [session(day) for day in runtime["dates"]]
     contract, = parquet(case["reference_tables"]["execution_contract"]).to_pylist()
-    require(identity["engine"] == "PeriodTrend" and contract["engine_version"] == "trend_cash_share_v2_decimal"
+    require(identity["engine"] in ("PeriodTrend", "SignalTrend")
+            and contract["engine_version"] == "trend_cash_share_v2_decimal"
             and identity["account_window"]["start"] == sessions[0]
             and identity["account_window"]["end"] == sessions[-1]
             and contract["initial_cash"] == runtime["initial_cash"]
@@ -159,7 +166,7 @@ def prepare(args, case, identity):
             require(all(order["symbol"] in quotes[sessions[index + lag]] for order in orders[day]),
                     "source quote missing at the original execution time")
     data = {"schema": SCHEMA, "initial_cash": contract["initial_cash"], "delay": lag,
-            "slippage_bps": 5.0 * contract["cost"], "sessions": sessions, "quotes": quotes,
+            "slippage_bps": signed_slippage(contract), "sessions": sessions, "quotes": quotes,
             "orders": orders, "corporate_actions": events}
     raw = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True).encode()
     if args.output is not None:
@@ -168,6 +175,7 @@ def prepare(args, case, identity):
     return {"status": "prepared" if args.output else "checked", "item": args.item,
             "original_run_id": case["run_id"], "input_sha256": sha256(raw).hexdigest(),
             "input_bytes": len(raw), "sessions": len(sessions), "delay": lag,
+            "slippage_bps": data["slippage_bps"],
             "orders": sum(map(len, orders.values())), "signed_reference_tables": list(TABLES)}
 
 
@@ -182,6 +190,8 @@ def compare(args, case):
 
 
 def self_test():
+    assert signed_slippage({"cost": 1.0}) == 5.0
+    assert signed_slippage({"cost": 1.0, "slippage_bps": 25}) == 25.0
     sessions = ["2024-01-02", "2024-01-03", "2024-01-04"]
     sell = {"symbol": "510500.SH", "action": "sell", "shares": 300, "fill_quantity": 0}
     buy = {"symbol": "510300.SH", "action": "buy", "shares": 100, "fill_quantity": 70}
