@@ -1,10 +1,12 @@
 """Restore signal inputs and actual deployed decisions for frozen trend packets."""
 
+from contextlib import contextmanager
 from types import MethodType
+from unittest.mock import patch
 
 import pandas as pd
 
-from quant_research.adapters.storage import file_hash
+from quant_research.adapters.storage import ContentCache, file_hash
 from quant_research.continuity.contracts import environment_identity, require, verify_ref
 from quant_research.continuity.execution import provider_dependencies
 from quant_research.core.experiment import canonical_hash
@@ -17,11 +19,83 @@ from .historical_trend_provider_io import verify_trend_provider
 
 _SOURCE85_PROVIDER = 'bdae8902153ffd5e76113632de773afeb171857108bc2fefb72ff00baca7053e'
 CONTROLLED_ENGINE = 'd5a5961ccb365d54d5bed71e719c03db3dbdf4d810260f7c0306752597e8394f'
+_REUSABLE_BRIDGE = '2a1555e50da38e4a9c6b2b2e1600470984d62f9facf14e0a73434986e24c7ffa'
+_REUSABLE_POLICY = '9bee93edfa515b42e3a56a03889a1a8ca1b17eac266e2d0641f8e11186c9e817'
 
 
 def _replay_frozen_native(self, targets, details, **kwargs):
     with bound_trend_code(self.historical_signal_code, self.historical_signal_refs, self.workspace):
+        if self.historical_market is not None:
+            with self.historical_market.bind(self.quotes, self.native_decision):
+                return self.historical_native_replay(targets, details, **kwargs)
         return self.historical_native_replay(targets, details, **kwargs)
+
+
+class _HistoricalMarket:
+    """Share account-invariant facts across variants of one byte-pinned Base."""
+
+    def __init__(self):
+        self.source = None
+        self.market = None
+        self.days = ContentCache(64 << 20)
+
+    @contextmanager
+    def bind(self, quotes, settings):
+        from quant_research.runner import frame_identity
+        from quant_research_signal_runtime import trend_deployed as bridge
+        from quant_research_signals import trend_deployed as policy
+
+        require(bridge.family_mix_target is policy.family_mix_target,
+                'frozen trend bridge imports a different account policy')
+        source = canonical_hash({
+            'quotes': frame_identity(quotes), 'columns': list(quotes.columns),
+            'types': list(map(str, quotes.dtypes)), 'settings': settings,
+        })
+        if self.source != source:
+            market = bridge.prepare_market(quotes, settings['symbols'])
+            # The next historical binding may reload the module and its dataclass.
+            self.market = market.symbols, market.frames, market.scan_identity
+            self.source = source
+        market = bridge.PreparedTrendMarket(*self.market)
+        effective = bridge.effective_config(settings['config'])
+        components = effective['production']['manifest']['family_mix_config']['components']
+        momentum = policy.momentum_scores
+        cluster = policy.cluster_assignments
+
+        def prepare(input_quotes, symbols):
+            require(input_quotes is quotes and tuple(symbols) == market.symbols,
+                    'frozen trend market request differs from the bound input')
+            return market
+
+        def decide(day, portfolio, *, quotes, symbols, config):
+            require(quotes is market and tuple(symbols) == market.symbols and config == settings['config'],
+                    'frozen trend decision differs from the bound input')
+            frames = bridge.market_frames(market, symbols, day)
+            key = source, day
+            daily = self.days.get(key)
+            if daily is None:
+                signals = {c['component_id']: {
+                    symbol: int(bridge.native_scan_component(c['strategy'], frame, day, c))
+                    for symbol, frame in frames.items()
+                } for c in components}
+                scores = momentum(frames, day, effective['scoring']['momentum_weights'])
+                c = effective['clustering']
+                clusters = cluster(frames, window=c['correlation_window'], threshold=c['cut_threshold'],
+                                   method=c['linkage_method'])
+                daily = signals, scores, clusters
+                size = int(scores.memory_usage(index=True, deep=True).sum())
+                size += 2048 + 128 * (len(clusters) + sum(map(len, signals.values())))
+                self.days.put(key, daily, size)
+            signals, scores, clusters = daily
+            # The original body still receives this account's actual portfolio.
+            with (patch.object(policy, 'momentum_scores', lambda *args: scores.copy(deep=True)),
+                  patch.object(policy, 'cluster_assignments', lambda *args, **kwargs: dict(clusters))):
+                return bridge.complete_decision(day, portfolio, frames=frames,
+                                                component_signals=signals, config=effective)
+
+        with (patch.object(bridge, 'prepare_market', prepare),
+              patch.object(bridge, 'decision', decide)):
+            yield
 
 
 class FrozenTrend:
@@ -95,6 +169,12 @@ class FrozenTrend:
             account.historical_native_replay = account.replay
             account.historical_signal_code = self.code
             account.historical_signal_refs = self.code_refs
+            account.historical_market = (
+                _HistoricalMarket()
+                if (self.code.get('quant_research_signal_runtime.trend_deployed') == _REUSABLE_BRIDGE
+                    and self.code.get('quant_research_signals.trend_deployed') == _REUSABLE_POLICY)
+                else None
+            )
             account.historical_replay_sources = {'native_account_replay': file_hash(account.replay.__func__.__code__.co_filename)}
             account.replay = MethodType(_replay_frozen_native, account)
         # Older routes included the experiment SHA in the exact address. Keep both

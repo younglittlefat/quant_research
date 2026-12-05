@@ -4,6 +4,7 @@ mod http;
 mod plan;
 mod queue;
 mod trend_ledger;
+mod trend_replay;
 mod wire;
 
 use error::{Error, Result};
@@ -76,6 +77,17 @@ fn run() -> Result<()> {
             println!("{}", wire::canonical(&status)?);
             Ok(())
         }
+        ["plans", release, filters @ ..] => {
+            let plans = plan::list_release(Path::new(release), filters)?;
+            println!("{}", wire::canonical(&plans)?);
+            Ok(())
+        }
+        ["replay-trend", input, digest] => {
+            let raw = fs::read(input).map_err(|_| Error::bad("trend_replay_input_unavailable"))?;
+            let book = trend_replay::from_frozen_input(&raw, digest)?;
+            println!("{}", wire::canonical(&book)?);
+            Ok(())
+        }
         [command @ ("verify" | "reconcile-trend"), release, envelope, run, trial, definition] => {
             let envelope =
                 wire::parse(&fs::read(envelope).map_err(|_| Error::bad("envelope_unavailable"))?)?;
@@ -100,7 +112,8 @@ fn main() {
         if err.code == "invalid_arguments" {
             eprintln!(
                 "qr-backtest initialize CONFIG | serve CONFIG PORT | retry CONFIG RUN_ID | \
-                       (verify|reconcile-trend) RELEASE ENVELOPE RUN_ID TRIAL_ID DEFINITION_SHA256"
+                       (verify|reconcile-trend) RELEASE ENVELOPE RUN_ID TRIAL_ID DEFINITION_SHA256 | \
+                       replay-trend INPUT SHA256 | plans RELEASE [--lane LANE] [--item ITEM] [--cohort COHORT]"
             );
         }
         std::process::exit(1);

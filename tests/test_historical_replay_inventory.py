@@ -244,3 +244,31 @@ def test_fsta_persisted_audit_and_engine_only_receipt_are_both_checked():
         check(lane, readback, {**full, 'engine_integrity': {}}, full, 'bank')
     with pytest.raises(EvidenceError, match='independent account audit differs'):
         check('bank_fire_cashflow', readback, full, full, 'bank')
+
+
+def test_fsta_original_audit_preflight_checks_each_book_before_any_replay(tmp_path, monkeypatch):
+    roles = []
+    workload = historical_replay._Accounts.__new__(historical_replay._Accounts)
+    workload.plan = {'lane': 'financial_sector_tactical_allocation'}
+    workload.source_root = tmp_path / 'original'
+    workload.gold = {
+        'candidate': {'account_id': 'one'},
+        'alias': {'account_id': 'one'},
+        'control': {'account_id': 'two'},
+    }
+
+    def original_manifest(name):
+        roles.append(name)
+        if name == 'control':
+            raise EvidenceError('continuity', 'original frozen audit differs')
+
+    workload.original_manifest = original_manifest
+    monkeypatch.setattr(historical_replay, '_Accounts', lambda *args, **kwargs: workload)
+    monkeypatch.setattr(historical_replay, '_original_execution', lambda *args: {})
+    output = tmp_path / 'attempt'
+
+    with pytest.raises(EvidenceError, match='original frozen audit differs'):
+        historical_replay._replay_historical({}, output)
+
+    assert roles == ['candidate', 'control']
+    assert not output.exists()

@@ -244,3 +244,115 @@ fn study_plans(raw: Value, study: &str) -> Result<Registry> {
     }
     Ok(plans)
 }
+
+fn documents(directory: &Path) -> Result<Vec<(String, Value)>> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(Error::unavailable()),
+    };
+    let mut rows = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|_| Error::unavailable())?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str().filter(|name| name.ends_with(".json")) else {
+            continue;
+        };
+        let plan = read_in(directory, name, "unsafe_plan_file")?.ok_or_else(Error::unavailable)?;
+        rows.push((name.to_owned(), plan));
+    }
+    Ok(rows)
+}
+
+pub fn list_release(release: &Path, filters: &[&str]) -> Result<Value> {
+    let mut filters = filters.chunks_exact(2);
+    if !filters.remainder().is_empty() {
+        return Err(Error::bad("invalid_arguments"));
+    }
+    let mut args = BTreeMap::new();
+    for pair in &mut filters {
+        if !matches!(pair[0], "--lane" | "--item" | "--cohort")
+            || !wire::token(pair[1])
+            || args.insert(pair[0], pair[1]).is_some()
+        {
+            return Err(Error::bad("invalid_arguments"));
+        }
+    }
+    let release = release
+        .canonicalize()
+        .map_err(|_| Error::bad("installation_unavailable"))?;
+    let install = read_in(&release, "installation.json", "unsafe_installation_file")?
+        .ok_or_else(|| Error::bad("installation_unavailable"))?;
+    let build = wire::text(&install, "build_sha256");
+    if !wire::digest(build) || install["environment"] != "engineering" {
+        return Err(Error::bad("invalid_engineering_configuration"));
+    }
+    let directory = release.join("plans");
+    let mut approved = BTreeMap::new();
+    for (name, plan) in documents(&directory)? {
+        check_plan(&plan)?;
+        let key = plan_filename(
+            wire::text(&plan, "trial_id"),
+            wire::text(&plan, "definition_sha256"),
+        )?;
+        if name != key {
+            return Err(Error::new("registry_filename_identity_differs", 503));
+        }
+        approved.insert(key, plan);
+    }
+    for (name, study) in documents(&directory.join("prepared-dividend"))? {
+        let id = wire::text(&study, "study_id").to_owned();
+        if name != format!("{}.json", wire::sha256(id.as_bytes())) {
+            return Err(Error::new("prepared_dividend_study_binding_differs", 503));
+        }
+        for (key, plan) in study_plans(study, &id)?.inline {
+            if approved.insert(key, plan).is_some() {
+                return Err(Error::new("shadowed_plan", 503));
+            }
+        }
+    }
+    let mut result = Vec::new();
+    for plan in approved.values() {
+        let lane = wire::text(plan, "lane");
+        if wire::text(plan, "build_sha256") != build
+            || !plan["principals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p == "research")
+            || args.get("--lane").is_some_and(|wanted| *wanted != lane)
+        {
+            continue;
+        }
+        let trial = wire::text(plan, "trial_id");
+        let runner = wire::text(plan, "runner");
+        let item = match runner {
+            "historical" => trial.rsplit(':').next().unwrap(),
+            "dividend_core_satellite" => wire::text(&plan["execution"], "candidate"),
+            "aer_reconstruction"
+            | "t43_reconstruction"
+            | "fire53_reconstruction"
+            | "fire_reserve_reconstruction"
+            | "trend_recent_reconstruction" => wire::text(&plan["execution"], "item"),
+            _ => trial,
+        };
+        let accounts = plan["accounts"].as_array().unwrap();
+        let cohorts: BTreeSet<_> = accounts.iter().map(|a| wire::text(a, "cohort")).collect();
+        if args.get("--item").is_some_and(|wanted| *wanted != item)
+            || args
+                .get("--cohort")
+                .is_some_and(|wanted| !cohorts.contains(wanted))
+        {
+            continue;
+        }
+        let row = serde_json::json!({
+            "trial_id":trial, "definition_sha256":plan["definition_sha256"],
+            "lane":lane, "runner":runner, "item":item, "cohorts":cohorts, "accounts":accounts.len(),
+        });
+        result.push(((lane, item, cohorts, trial), row));
+    }
+    result.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(Value::Array(
+        result.into_iter().map(|(_, row)| row).collect(),
+    ))
+}

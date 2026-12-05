@@ -11,13 +11,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const CASH_TOLERANCE: f64 = 0.01;
 
-pub fn reconcile(manifest: &Value, load: impl Fn(&Value) -> Result<Vec<u8>>) -> Result<Value> {
+pub fn reconcile(
+    manifest: &Value,
+    repriced: bool,
+    load: impl Fn(&Value) -> Result<Vec<u8>>,
+) -> Result<Value> {
     let mut books = BTreeMap::new();
     let accounts = manifest["accounts"].as_array().unwrap();
     for account in accounts {
         let id = crate::wire::text(account, "computation_id");
         let members = &account["evidence"];
-        if books.insert(id, members).is_some_and(|p| p != members) {
+        let scope = (crate::wire::text(account, "scenario"), members);
+        if books.insert(id, scope).is_some_and(|prior| prior != scope) {
             return Err(Error::bad("trend_ledger_computation_members_differ"));
         }
     }
@@ -26,7 +31,7 @@ pub fn reconcile(manifest: &Value, load: impl Fn(&Value) -> Result<Vec<u8>>) -> 
     let mut orders = 0;
     let mut actions = 0;
     let mut max_residual = 0_f64;
-    for members in books.values() {
+    for (scenario, members) in books.values() {
         let load_table = |name: &str| {
             let basename = format!("{name}.parquet");
             let mut matches = members.as_array().unwrap().iter().filter(|r| {
@@ -38,7 +43,7 @@ pub fn reconcile(manifest: &Value, load: impl Fn(&Value) -> Result<Vec<u8>>) -> 
             }
             load(member)
         };
-        let stats = reconcile_book(load_table)?;
+        let stats = reconcile_book(load_table, scenario, repriced)?;
         sessions += stats.sessions;
         orders += stats.orders;
         actions += stats.actions;
@@ -209,19 +214,39 @@ fn applied_fill(fill: &Row, bps: f64) -> Result<(i64, f64, f64)> {
     Ok((qty, notional, fee))
 }
 
-fn reconcile_book(load: impl Fn(&str) -> Result<Vec<u8>>) -> Result<BookStats> {
+fn reconcile_book(
+    load: impl Fn(&str) -> Result<Vec<u8>>,
+    scenario: &str,
+    repriced: bool,
+) -> Result<BookStats> {
     let contracts = rows(load("execution_contract")?)?;
     let [contract] = contracts.as_slice() else {
         return Err(schema_error());
     };
-    if contract.len() != 4 || contract.text("engine_version")? != "trend_cash_share_v2_decimal" {
+    if contract.len() != 4 + usize::from(repriced)
+        || contract.text("engine_version")? != "trend_cash_share_v2_decimal"
+    {
         return Err(schema_error());
     }
     let initial_cash = contract.number("initial_cash")?;
-    let bps = contract.number("cost")? * 5.0;
+    let (cost, expected_delay) = match scenario {
+        "normal" => (1.0, 1),
+        "cost" => (2.0, 1),
+        "delay" => (1.0, 2),
+        _ => return Err(schema_error()),
+    };
+    let bps = if repriced {
+        let value = contract.number("slippage_bps")?;
+        if value != cost * 25.0 {
+            return Err(mismatch());
+        }
+        value
+    } else {
+        cost * 5.0
+    };
     let delay = contract.int("delay")?;
-    if initial_cash <= 0.0 || !(0.0..10_000.0).contains(&bps) || !matches!(delay, 1 | 2) {
-        return Err(schema_error());
+    if initial_cash <= 0.0 || delay != expected_delay || contract.number("cost")? != cost {
+        return Err(mismatch());
     }
 
     let days = rows(load("daily_account")?)?;

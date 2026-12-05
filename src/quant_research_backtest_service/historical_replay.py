@@ -312,6 +312,24 @@ class _Accounts:
         folder, manifest = _manifest(self.source_root, original, self.workspace)
         return folder, manifest, {}
 
+    def preflight_original_audits(self):
+        """Reject an already inconsistent frozen FSTA book before funding accounts."""
+        if self.plan['lane'] != 'financial_sector_tactical_allocation':
+            return
+        seen = set()
+        for name, original in self.gold.items():
+            account_id = original['account_id']
+            if account_id not in seen:
+                self.original_manifest(name)
+                seen.add(account_id)
+
+    def trend_market_reuse(self):
+        for row in self.prepared.values():
+            market = getattr(row['adapter'], 'historical_market', None)
+            if market is not None:
+                return {'trend_market_reuse': {'daily_hits': market.days.hits, 'daily_misses': market.days.misses}}
+        return {}
+
     def formation_scope(self):
         if self.aer253 is not None:
             return 'reconstructed_formation', 'independent_gold_allocation_five_directions_original_base'
@@ -556,6 +574,8 @@ def _replay_historical(execution, output, *, live_cost=None):
                          trend_original_engine_ref=execution.get('trend_original_engine_ref'))
     require(not output.is_relative_to(workload.source_root) and not workload.source_root.is_relative_to(output),
             'historical attempt overlaps the original account root')
+    if live_cost is None:
+        workload.preflight_original_audits()
     if workload.formation_proof is not None:
         (output / 'independent-signal-proof.json').write_bytes(workload.formation_proof.proof_bytes)
     store = RunStore(output)
@@ -591,6 +611,7 @@ def _replay_historical(execution, output, *, live_cost=None):
             'new_accounts': new_accounts, 'reused_verified_accounts': reused_accounts,
             'logical_aliases': len(completed) - len(materialized), 'original_unique_accounts': len(computed),
             'replay_input': replay_input, 'formation_source': formation_source,
+            **workload.trend_market_reuse(),
             'wall_seconds': perf_counter() - start, 'cpu_seconds': process_time() - cpu}
 
 
@@ -728,6 +749,7 @@ def _verify_historical(execution, output, replay_receipt, *, live_cost=None):
                          'historical_trend_native_live_daily_cost_v1')
     write_json(output / 'evaluation.json', evaluation)
     return {'audit_version': audit_version, 'accounts': evidence, 'evaluation': evaluation,
+            **workload.trend_market_reuse(),
             'wall_seconds': perf_counter() - start, 'cpu_seconds': process_time() - cpu}
 
 

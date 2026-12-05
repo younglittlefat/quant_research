@@ -54,11 +54,23 @@ pub fn verify(
         "stress_reference":evaluation.get("stress_reference").cloned().unwrap_or_else(||json!({"status":"not_recorded"}))
     });
     if reconcile_trend {
-        if plan["lane"] != "trend_following" || plan["runner"] != "historical" {
+        let repriced = match wire::text(&plan, "runner") {
+            "historical" if plan["execution"].get("cost_policy").is_none() => false,
+            "trend_historical_native_cost"
+                if plan["execution"]["cost_policy"] == "trend_live_daily_20261204"
+                    && evaluation["cost_policy"] == "trend_live_daily_20261204" =>
+            {
+                true
+            }
+            _ => return Err(bad("unsupported_trend_reconciliation_plan")),
+        };
+        if plan["lane"] != "trend_following" {
             return Err(bad("unsupported_trend_reconciliation_plan"));
         }
         proof["trend_ledger_reconciliation"] =
-            crate::trend_ledger::reconcile(manifest, |member| read_member(&archive, member))?;
+            crate::trend_ledger::reconcile(manifest, repriced, |member| {
+                read_member(&archive, member)
+            })?;
     }
     Ok(proof)
 }
