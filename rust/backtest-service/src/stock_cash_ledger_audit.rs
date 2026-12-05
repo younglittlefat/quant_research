@@ -1847,6 +1847,7 @@ struct SizedIntent {
     priority: Option<usize>,
     held_only: bool,
     cash_only: bool,
+    forced: bool,
     delta: Option<i64>,
 }
 
@@ -1906,21 +1907,52 @@ fn target_shares(
     ))
 }
 
+fn reserve_sales(
+    market: &Market,
+    index: usize,
+    mut required: f64,
+    movements: &BTreeMap<usize, InstrumentDay>,
+    marks: &BTreeMap<usize, f64>,
+) -> Result<BTreeMap<usize, i64>> {
+    let mut sales = BTreeMap::new();
+    if required <= 0.0 { return Ok(sales); }
+    let mut holdings = Vec::new();
+    for (&code, movement) in movements {
+        let shares = count_add(movement.before, movement.adjustment)?;
+        if shares > 0 {
+            holdings.push((code, shares, shares as f64 * marks.get(&code).copied().unwrap_or(0.0)));
+        }
+    }
+    holdings.sort_by(|left, right| right.2.total_cmp(&left.2)
+        .then_with(|| market.input.codes[left.0].cmp(&market.input.codes[right.0])));
+    for (code, shares, _) in holdings {
+        let Some(open) = market.input.quotes[index][code].open.filter(|price| positive(*price)) else { continue };
+        let price = open * 0.997 * (1.0 - market.slip());
+        let quantity = shares.min(floor_shares(((required + 5.0) / price / 100.0).ceil() * 100.0, 100)?);
+        sales.insert(code, quantity);
+        let proceeds = if market.input.slippage_bps.is_some() {
+            quantity as f64 * price
+        } else {
+            quantity as f64 * open * 0.997
+        };
+        required -= proceeds - 5.0;
+        if required <= 0.0 { break; }
+    }
+    Ok(sales)
+}
+
 fn sizing_plan(
     market: &Market,
     index: usize,
     budget: f64,
     movements: &BTreeMap<usize, InstrumentDay>,
+    mut forced_sales: BTreeMap<usize, i64>,
     orders: &[&Row],
 ) -> Result<Vec<SizedIntent>> {
-    let Some(formation) = market.formation(index) else {
-        if market.input.policy == Policy::DailyCarry {
-            return Err(source(
-                "daily carry has no known formation for a funded session",
-            ));
-        }
-        return Ok(Vec::new());
-    };
+    let formation = market.formation(index);
+    if formation.is_none() && market.input.policy == Policy::DailyCarry {
+        return Err(source("daily carry has no known formation for a funded session"));
+    }
     let mut remaining_held = BTreeMap::new();
     for (&code, movement) in movements {
         let old = count_add(movement.before, movement.adjustment)?;
@@ -1929,12 +1961,15 @@ fn sizing_plan(
         }
     }
     let mut intents = Vec::new();
-    for (&code, target) in formation {
+    for (&code, target) in formation.into_iter().flatten() {
         let old = remaining_held.remove(&code).unwrap_or(0);
+        let forced = forced_sales.remove(&code);
         let cash_only = market.input.policy == Policy::CoreCash
             && market.input.codes[code] == "510880.SH"
             && target.weight == 1.0;
-        let delta = if target.weight == 0.0 {
+        let delta = if let Some(quantity) = forced {
+            Some(if target.weight == 0.0 { -old } else { -quantity })
+        } else if target.weight == 0.0 {
             Some(-old)
         } else if let Some(open) = market.input.quotes[index][code]
             .open
@@ -1954,23 +1989,26 @@ fn sizing_plan(
             old,
             priority: target.priority,
             held_only: false,
-            cash_only,
+            cash_only: forced.is_none() && cash_only,
+            forced: forced.is_some(),
             delta,
         });
     }
-    intents.extend(remaining_held.into_iter().map(|(code, old)| SizedIntent {
-        code,
-        old,
-        weight: 0.0,
-        priority: None,
-        held_only: true,
-        cash_only: false,
-        delta: Some(-old),
-    }));
+    for (code, old) in remaining_held {
+        let forced = forced_sales.remove(&code);
+        if formation.is_some() || forced.is_some() {
+            intents.push(SizedIntent {
+                code, old, weight: 0.0, priority: None, held_only: true, cash_only: false,
+                forced: forced.is_some(), delta: Some(if formation.is_some() { -old } else { -forced.unwrap() }),
+            });
+        }
+    }
     intents.sort_by(|left, right| {
         (!left.delta.is_some_and(|value| value < 0))
             .cmp(&!right.delta.is_some_and(|value| value < 0))
+            .then_with(|| left.forced.cmp(&right.forced))
             .then_with(|| {
+                if left.forced && right.forced { return std::cmp::Ordering::Equal; }
                 let weight = || right.weight.partial_cmp(&left.weight).unwrap();
                 if market.input.policy == Policy::DailyCarry {
                     weight()
@@ -1994,7 +2032,7 @@ fn sizing_plan(
         ));
     }
     for (intent, order) in intents.iter().zip(orders) {
-        if market.symbol(order)? != intent.code {
+        if market.symbol(order)? != intent.code || (order.text("reason")? == "reserve_refill") != intent.forced {
             return Err(quantity_error(
                 market,
                 index,
@@ -2123,7 +2161,7 @@ impl SizingDay<'_> {
         }
         // Determine eligibility from inputs and preceding verified fills. The
         // reported status and its explanation never drive this calculation.
-        if history.deferral(index, code, request, open, request < 0 && intent.weight == 0.0).is_some() {
+        if history.deferral(index, code, request, open, intent.forced || request < 0 && intent.weight == 0.0).is_some() {
             return Ok(0);
         }
         let omitted = (self.omit)(&market.input.sessions[index], &market.input.codes[code], request > 0);
@@ -2573,6 +2611,35 @@ pub fn audit(
     )
 }
 
+/// Preserve the native ledger and independently link each executable
+/// pre-match request to the order stream. Zero/null rows remain diagnostics.
+pub(crate) fn audit_formed_orders(
+    input: &Input,
+    orders: &[StrategyOrder],
+    root: &Path,
+    references: &BTreeMap<String, TableRef>,
+) -> Result<Report> {
+    let mut stream = orders.iter();
+    let expected = audit_tables(input, references.len(), |name| {
+        let rows = verified_table(root, references, name)?;
+        if name == "orders" {
+            for row in &rows {
+                let Some(quantity) = row.maybe_int("requested_quantity")?.filter(|&value| value != 0) else { continue; };
+                let day = row.day("trade_date")?.to_string();
+                let symbol = row.text("ts_code")?;
+                if !stream.next().is_some_and(|order| order.trade_date == day && order.ts_code == symbol
+                    && order.quantity as u64 == quantity.unsigned_abs() && (order.side == OrderSide::Buy) == (quantity > 0)
+                    && order.price.limit().is_none()) {
+                    return Err(schema("frozen order stream differs from audited stock ledger"));
+                }
+            }
+        }
+        Ok(rows)
+    }, &|_, _, _| false, None)?;
+    if stream.next().is_some() { return Err(schema("unconsumed frozen stock orders")); }
+    Ok(expected)
+}
+
 /// Verify hashed ledger members against the independently supplied market and
 /// explicit orders for one account.
 pub fn audit_orders(
@@ -2603,7 +2670,7 @@ fn audit_frozen_orders(
 ) -> Result<Report> {
     let templates = crate::stock_cash_tables::encode_book(
         &crate::stock_cash_account::Book::empty_order_book(input),
-        false,
+        input.slippage_bps.is_some(),
     ).map_err(|err| issue("stock_cash_audit_schema", err.to_string()))?;
     audit_tables(
         input,
@@ -2725,7 +2792,7 @@ fn audit_tables(
     let mut previous_month = None;
     let mut history = FilledHistory::default();
     let (mut sized_sessions, mut sized_orders) = (0, 0);
-    let (mut sizing_skipped_reserve_sessions, mut sizing_skipped_tax_aware_sessions) = (0, 0);
+    let mut sizing_skipped_tax_aware_sessions = 0;
     let first = market.sessions[market.range.start];
     let reserve = if input.withdrawal {
         input.initial_cash * 0.08
@@ -2812,18 +2879,9 @@ fn audit_tables(
         } else {
             verify_targets(&market, index, sized, orders, &movement, &mut checks)?;
         }
-        let may_refill = scheduled > 0.0
-            && cash < reserve + scheduled
-            && inventory.iter().any(|(&code, lots)| {
-                lots.iter().any(|lot| lot.shares > 0)
-                    && input.quotes[index][code].open.is_some_and(positive)
-            });
         let intents = if declared.is_some() {
             sized_sessions += 1;
             sized_orders += orders.len();
-            None
-        } else if may_refill {
-            sizing_skipped_reserve_sessions += 1;
             None
         } else if input.policy == Policy::TaxAware {
             sizing_skipped_tax_aware_sessions += 1;
@@ -2831,21 +2889,15 @@ fn audit_tables(
         } else {
             sized_sessions += 1;
             sized_orders += orders.len();
-            for order in orders {
-                if order.text("reason")? == "reserve_refill" {
-                    return Err(quantity_error(
-                        &market,
-                        index,
-                        market.symbol(order)?,
-                        "outside a funded reserve liquidation session",
-                    ));
-                }
-            }
+            let forced = if scheduled > 0.0 {
+                reserve_sales(&market, index, reserve + scheduled - cash, &movement, &marks)?
+            } else { BTreeMap::new() };
             Some(sizing_plan(
                 &market,
                 index,
                 (previous_nav - reserve).max(0.0),
                 &movement,
+                forced,
                 orders,
             )?)
         };
@@ -3055,7 +3107,7 @@ fn audit_tables(
         max_residual_cny:checks.max_cny,evaluated_lag:if explicit.is_some() {
             history_rules.as_ref().map_or(0, |rules| rules.delay)
         } else { input.delay },
-        sized_sessions,sized_orders,sizing_skipped_reserve_sessions,sizing_skipped_tax_aware_sessions,
+        sized_sessions,sized_orders,sizing_skipped_reserve_sessions:0,sizing_skipped_tax_aware_sessions,
         limitations:vec![
             "no independent strategy formation, economic evaluation or service qualification",
             "cross-security exchange checked only for the frozen FIRE 601989 integer protocol; no theoretical Treasury execution",

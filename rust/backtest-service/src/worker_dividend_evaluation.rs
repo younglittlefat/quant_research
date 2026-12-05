@@ -1,5 +1,5 @@
 //! Economic evaluation on independently audited DCS tables.
-use super::{invalid, Account, ROLES};
+use super::{invalid, ROLES};
 use crate::{
     error::Result,
     metrics::{
@@ -60,8 +60,10 @@ impl GroupSum {
     }
 }
 
-pub(super) fn summarize(
-    account: &Account,
+pub(crate) fn summarize(
+    account: &Value,
+    input: &stock_cash_account::Input,
+    mechanism: &str,
     formation: &[Value],
     folder: &Path,
     references: &BTreeMap<String, TableRef>,
@@ -135,18 +137,17 @@ pub(super) fn summarize(
         .ok_or_else(invalid)?
         .trade_date
         .to_string();
-    let first = account
-        .input
+    let first = input
         .sessions
         .binary_search(&start)
         .map_err(|_| invalid())?;
-    let last = account
-        .input
+    let last = input
         .sessions
         .binary_search(&end)
         .map_err(|_| invalid())?;
-    let available =
-        &account.input.sessions[first - account.input.delay..=last - account.input.delay];
+    let first = first.checked_sub(input.delay).ok_or_else(invalid)?;
+    let last = last.checked_sub(input.delay).ok_or_else(invalid)?;
+    let available = &input.sessions[first..=last];
     let included = formation.iter().filter(|row| {
         available
             .binary_search_by(|day| day.as_str().cmp(wire::text(row, "formation_date")))
@@ -158,12 +159,12 @@ pub(super) fn summarize(
         .count();
     let alternate = included
         .clone()
-        .filter(|row| row["choices"][&account.mechanism] == ALTERNATE)
+        .filter(|row| row["choices"][mechanism] == ALTERNATE)
         .count();
     let cash = included
-        .filter(|row| row["choices"][&account.mechanism] == "cash")
+        .filter(|row| row["choices"][mechanism] == "cash")
         .count();
-    let role = wire::text(&account.row, "role");
+    let role = wire::text(account, "role");
     let mut output = metric(metrics::metrics(&returns).map_err(|_| invalid())?);
     let years = years
         .into_iter()
@@ -197,8 +198,8 @@ pub(super) fn summarize(
         .as_object_mut()
         .ok_or_else(invalid)?
         .extend(fields.as_object().ok_or_else(invalid)?.clone());
-    let cohort = wire::text(&account.row, "cohort");
-    let scenario = wire::text(&account.row, "scenario");
+    let cohort = wire::text(account, "cohort");
+    let scenario = wire::text(account, "scenario");
     if cohort == "continuous" {
         let measured = metrics::stress_risk(&sessions, &returns).map_err(|_| invalid())?;
         stress.scenarios.insert(
@@ -237,13 +238,13 @@ pub(super) fn summarize(
         let measured = metrics::stress_risk(&sessions, &returns).map_err(|_| invalid())?;
         stress.execution.insert(
             role.to_owned(),
-            execution_samples(&account.input, &orders, &sessions, measured)?,
+            execution_samples(input, &orders, &sessions, measured)?,
         );
     }
     Ok(output)
 }
 
-pub(super) fn comparisons(rows: &[Value]) -> Result<Vec<Value>> {
+pub(crate) fn comparisons(rows: &[Value]) -> Result<Vec<Value>> {
     let mut matrix = BTreeMap::new();
     for row in rows {
         let key = (wire::text(row, "cohort"), wire::text(row, "scenario"));
@@ -273,14 +274,14 @@ pub(super) fn comparisons(rows: &[Value]) -> Result<Vec<Value>> {
 }
 
 #[derive(Default)]
-pub(super) struct Stress {
+pub(crate) struct Stress {
     scenarios: BTreeMap<(String, String), (Vec<NaiveDate>, StressRisk)>,
     normal: BTreeMap<String, (Value, Value)>,
     execution: BTreeMap<String, Value>,
 }
 
 impl Stress {
-    pub(super) fn finish(self, count: usize) -> Result<Value> {
+    pub(crate) fn finish(self, count: usize) -> Result<Value> {
         let mut roles = Map::new();
         for role in ROLES {
             let (calendar, normal) = self

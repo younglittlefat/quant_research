@@ -3,8 +3,11 @@
 
 #[path = "../src/dividend_definition.rs"]
 mod dividend_definition;
+#[path = "../src/strategy_order.rs"] mod strategy_order;
+#[path = "../src/parquet_output.rs"] mod parquet_output;
 #[path = "../src/stock_cash_account.rs"]
 mod stock_cash_account;
+#[path = "../src/stock_cash_tables.rs"] mod stock_cash_tables;
 #[path = "../src/stock_cash_ledger_audit.rs"]
 mod stock_cash_ledger_audit;
 #[path = "../src/stock_cash_market.rs"]

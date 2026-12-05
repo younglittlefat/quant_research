@@ -34,17 +34,27 @@ def main():
     if not isinstance(token, str) or re.fullmatch(r'[A-Za-z0-9_-]{32,256}', token) is None:
         raise ValueError('Backtest service token is unavailable')
     spec = parse_json(args.spec.read_bytes())
-    if not isinstance(spec, dict) or set(spec) != {'trial_id', 'task_id', 'lane', 'accounts'}:
+    required = {'trial_id', 'task_id', 'lane', 'accounts'}
+    if not isinstance(spec, dict) or not required <= set(spec) <= required | {'admission_sha256', 'use_admitted_inputs'}:
         raise ValueError('Specify trial_id, task_id, lane and accounts')
+    admission = {}
+    if 'admission_sha256' in spec:
+        digest = spec['admission_sha256']
+        if not isinstance(digest, str) or re.fullmatch(r'[a-f0-9]{64}', digest) is None:
+            raise ValueError('Invalid operator admission SHA-256')
+        admission = {'admission_sha256': digest}
     if not isinstance(spec['accounts'], list) or not spec['accounts']:
         raise ValueError('At least one account is required')
+    use_admitted_inputs = spec.get('use_admitted_inputs', False)
+    if type(use_admitted_inputs) is not bool or use_admitted_inputs and not admission:
+        raise ValueError('use_admitted_inputs requires an operator admission')
     opener = build_opener(ProxyHandler({}), NoRedirect())
 
-    def post(path, value):
+    def post(path, value, *, timeout=90):
         raw = canonical_bytes(value)
         req = Request(endpoint.rstrip('/') + path, data=raw,
                       headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
-        with opener.open(req, timeout=90) as response:
+        with opener.open(req, timeout=timeout) as response:
             return json.load(response)
 
     bindings = []
@@ -54,12 +64,17 @@ def main():
     legacy_paths = {}
     for account in spec['accounts']:
         required = {'role', 'cohort', 'scenario', 'input_file', 'orders'}
-        if not isinstance(account, dict) or not required <= set(account) <= required | {'input_sha256', 'legacy_file', 'legacy_sha256'}:
+        if not isinstance(account, dict) or not required <= set(account) <= required | {'input_sha256', 'legacy_file', 'legacy_sha256', 'account_identity'}:
             raise ValueError('Each account requires role, cohort, scenario, input_file and orders')
         if 'legacy_sha256' in account and 'legacy_file' not in account:
             raise ValueError('legacy_sha256 requires legacy_file')
         if not isinstance(account['orders'], list):
             raise ValueError('Orders must be a list')
+        if use_admitted_inputs:
+            if re.fullmatch(r'[a-f0-9]{64}', str(account.get('input_sha256', ''))) is None:
+                raise ValueError('Admitted inputs require input_sha256')
+            bindings.append({key: account[key] for key in ('role', 'cohort', 'scenario', 'input_sha256', 'orders')})
+            continue
         if not isinstance(account['input_file'], str) or not account['input_file']:
             raise ValueError('input_file must be a path')
         input_path = (args.spec.parent / account['input_file']).resolve()
@@ -76,6 +91,8 @@ def main():
             raise ValueError('input_file differs from the frozen input_sha256')
         binding = {key: account[key] for key in ('role', 'cohort', 'scenario')}
         binding.update({'input_id': input_paths[input_path][0], 'orders': account['orders']})
+        if 'account_identity' in account:
+            binding['account_identity'] = account['account_identity']
         if 'legacy_file' in account:
             if not isinstance(account['legacy_file'], str) or not account['legacy_file']:
                 raise ValueError('legacy_file must be a path')
@@ -87,8 +104,10 @@ def main():
                 raise ValueError('legacy_file differs from the frozen legacy_sha256')
             binding['legacy'] = legacy_paths[path][0]
         bindings.append(binding)
-    plan = post('/order-plans', {key: spec[key] for key in ('trial_id', 'task_id', 'lane')}
-                | {'inputs': inputs, 'accounts': bindings})
+    plan_request = {key: spec[key] for key in ('trial_id', 'task_id', 'lane')} | {'accounts': bindings} | admission
+    if not use_admitted_inputs:
+        plan_request['inputs'] = inputs
+    plan = post('/order-plans', plan_request, timeout=600 if admission else 90)
     default_key = 'orders-' + sha256(canonical_bytes([plan['trial_id'], plan['definition_sha256'], spec['task_id']])).hexdigest()
     result = post('/runs', {'trial_id': plan['trial_id'], 'definition_sha256': plan['definition_sha256'],
                             'idempotency_key': args.idempotency_key or default_key})

@@ -17,11 +17,14 @@ mod http;
 mod metrics;
 mod native_sealing;
 mod orders_interactive;
+mod orders_admission;
 mod orders_preparation;
 mod parquet_output;
 mod plan;
 mod queue;
 mod stock_cash_account;
+mod strategy_order;
+mod stock_order_formation;
 mod stock_cash_ledger_audit;
 mod stock_cash_market;
 mod stock_cash_tables;
@@ -285,6 +288,23 @@ fn run() -> Result<()> {
             Ok(())
         }
         ["replay-order-days", input, digest] => orders_interactive::run(Path::new(input), digest),
+        ["replay-trend-days", input, digest] => orders_interactive::run_trend(Path::new(input), digest),
+        ["form-stock-orders", input, digest, output] =>
+            stock_order_formation::freeze_projected(Path::new(input), digest, Path::new(output)),
+        [command @ ("form-aer-orders" | "form-dividend-core-orders"), release, trial, definition, output] => {
+            let release = Path::new(release);
+            let plan_file = plan::plan_filename(trial, definition)?;
+            let path = checked_file(&release.join("plans").join(plan_file))?;
+            let plan = wire::parse(&fs::read(path).map_err(|_| Error::bad("plan_unavailable"))?)?;
+            if plan["trial_id"] != *trial || plan["definition_sha256"] != *definition {
+                return Err(Error::bad("invalid_plan_identity"));
+            }
+            if *command == "form-aer-orders" {
+                aer_execution::freeze_orders(&plan, release, Path::new(output))
+            } else {
+                worker_dividend::freeze_orders(&plan, release, Path::new(output))
+            }
+        }
         [command @ ("verify" | "reconcile-trend"), release, envelope, run, trial, definition] => {
             let envelope =
                 wire::parse(&fs::read(envelope).map_err(|_| Error::bad("envelope_unavailable"))?)?;

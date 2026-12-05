@@ -8,6 +8,7 @@
 #[path = "../src/aer_selector.rs"] mod aer_selector;
 #[path = "../src/aer_formation.rs"] mod aer_formation;
 #[path = "../src/parquet_output.rs"] mod parquet_output;
+#[path = "../src/strategy_order.rs"] mod strategy_order;
 #[path = "../src/stock_cash_account.rs"] mod stock_cash_account;
 #[path = "../src/stock_cash_tables.rs"] mod stock_cash_tables;
 #[path = "../src/etf_account.rs"] mod etf_account;

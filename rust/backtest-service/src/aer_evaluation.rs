@@ -22,7 +22,9 @@ struct Ledger {
 
 fn ledger(output:&Path,row:&Value,audit:&Value)->Result<Ledger> {
     let id=text(row,"computation_id")?;
-    if audit["computation_id"]!=id || audit["role"]!=row["role"] || audit["scenario"]!=row["scenario"]
+    let account = row.get("account").unwrap_or(row);
+    let checked = audit.get("account").unwrap_or(audit);
+    if audit["computation_id"]!=id || ["role","cohort","scenario"].iter().any(|key| checked[*key]!=account[*key])
         || audit["audit"]["status"]!="passed" {return Err("aer_evaluation_scope");}
     let directory=output.join(id);let refs=&row["tables"];
     let daily=aer_ledger_audit::table(&directory,refs,"daily_equity")?;
@@ -31,8 +33,8 @@ fn ledger(output:&Path,row:&Value,audit:&Value)->Result<Ledger> {
     let actions=aer_ledger_audit::table(&directory,refs,"corporate_action_ledger")?;
     let dates=daily.iter().map(|row|text(row,"trade_date").map(str::to_owned)).collect::<Result<Vec<_>>>()?;
     let returns=daily.iter().map(|row|number(row,"daily_return")).collect::<Result<Vec<_>>>()?;
-    Ok(Ledger {role:text(row,"role")?.to_owned(),scenario:text(row,"scenario")?.to_owned(),
-        cohort:text(row,"cohort")?.to_owned(),dates,returns,daily,orders,holdings,actions,
+    Ok(Ledger {role:text(account,"role")?.to_owned(),scenario:text(account,"scenario")?.to_owned(),
+        cohort:text(account,"cohort")?.to_owned(),dates,returns,daily,orders,holdings,actions,
         capacity:audit["audit"]["capacity"]["daily_adv_passed"].as_bool().ok_or("aer_evaluation_capacity")?})
 }
 
@@ -86,6 +88,32 @@ fn ready_dates(formation:&Formation)->Result<BTreeSet<String>> {
         .collect()
 }
 
+/// Recover the activity clock from the operator-pinned candidate formation receipt.
+pub(crate) fn signed_ready_dates(raw:&[u8])->Result<BTreeSet<String>> {
+    use parquet::file::reader::{FileReader, SerializedFileReader};
+    use parquet::record::Field;
+    let error = "aer_evaluation_formation_clock";
+    let reader = SerializedFileReader::new(bytes::Bytes::copy_from_slice(raw)).map_err(|_|error)?;
+    let mut previous = None;
+    let mut ready = BTreeSet::new();
+    for row in reader.get_row_iter(None).map_err(|_|error)? {
+        let row = row.map_err(|_|error)?;
+        let field = |key|row.get_column_iter().find_map(|(name,value)|(name==key).then_some(value));
+        let (Some(Field::Long(stamp)), Some(Field::Bool(active))) =
+            (field("formation_date"),field("risk_ready")) else {return Err(error)};
+        if stamp.rem_euclid(86_400_000_000_000)!=0 || previous.is_some_and(|prior| prior>=*stamp) {
+            return Err(error);
+        }
+        previous = Some(*stamp);
+        if *active {
+            let day=DateTime::<Utc>::from_timestamp(stamp/1_000_000_000,0).ok_or(error)?;
+            ready.insert(day.date_naive().to_string());
+        }
+    }
+    if previous.is_none() {return Err(error);}
+    Ok(ready)
+}
+
 /// Reproduce the standard paired evaluation and persisted-ledger stress facts.
 /// Original account comparison and signing are separate operations.
 pub fn evaluate(plan:&Value,formation:&Formation,output:&Path,receipt:&Value,audited:&Value)->Result<Value> {
@@ -93,8 +121,14 @@ pub fn evaluate(plan:&Value,formation:&Formation,output:&Path,receipt:&Value,aud
         || receipt["plan_sha256"]!=wire::hash(plan).map_err(|_|"aer_evaluation_scope")? {return Err("aer_evaluation_scope");}
     let rows=receipt["accounts"].as_array().ok_or("aer_evaluation_scope")?;
     let checks=audited["accounts"].as_array().filter(|x|x.len()==rows.len()).ok_or("aer_evaluation_scope")?;
+    evaluate_checked_rows(output,rows,checks,&ready_dates(formation)?,&receipt["plan_sha256"])
+}
+
+pub(crate) fn evaluate_checked_rows(output:&Path,rows:&[Value],checks:&[Value],ready:&BTreeSet<String>,plan_hash:&Value)->Result<Value> {
+    if rows.is_empty() || rows.len()!=checks.len() {return Err("aer_evaluation_scope");}
     let books=rows.iter().zip(checks).map(|(row,audit)|ledger(output,row,audit)).collect::<Result<Vec<_>>>()?;
-    let ready=ready_dates(formation)?;let mut activity=Map::new();let mut comparisons=Map::new();
+    if books.iter().any(|book|book.cohort!=books[0].cohort) {return Err("aer_evaluation_scope");}
+    let mut activity=Map::new();let mut comparisons=Map::new();
     let mut risks=BTreeMap::new();
     for book in &books {
         let risk=metrics::stress_risk(&book.dates,&book.returns).map_err(|_|"aer_evaluation_metrics")?;
@@ -146,7 +180,7 @@ pub fn evaluate(plan:&Value,formation:&Formation,output:&Path,receipt:&Value,aud
         "risk_basis":"all recorded sessions; 252 sessions/year; signed drawdown; native funding-adjusted returns",
         "sample_basis":"latest independent year if present; first/middle/last fill days; one buy per day; most frequent buy instrument",
         "concentration_basis":"account currency; yearly top positive net instrument PnL / sum of positive net instrument PnLs"});
-    Ok(json!({"schema":"qr-aer-reconstruction-evaluation-v1","plan_sha256":receipt["plan_sha256"],
+    Ok(json!({"schema":"qr-aer-reconstruction-evaluation-v1","plan_sha256":plan_hash,
         "comparisons":comparisons,"activity":activity,"stress_reference":stress,
         "limitations":["original financial-table comparison and service signing remain separate"]}))
 }

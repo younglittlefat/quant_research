@@ -1,0 +1,86 @@
+//! Operator-pinned research order admissions. General order submissions are unchanged.
+use crate::{error::{Error, Result}, plan, wire};
+use chrono::NaiveDate;
+use serde_json::Value;
+use std::{fs, path::Path};
+
+fn invalid() -> Error { Error::bad("invalid_research_order_admission") }
+
+pub(crate) fn reference(value: &Value) -> bool {
+    wire::fields(value, &["bytes", "sha256"])
+        && value["bytes"].as_u64().is_some_and(|n| n > 0)
+        && wire::digest(wire::text(value, "sha256"))
+}
+
+pub(crate) fn read(release: &Path, sha: &str) -> Result<(Vec<u8>, Value)> {
+    if !wire::digest(sha) { return Err(invalid()); }
+    let root = release.canonicalize().map_err(|_| invalid())?;
+    let path = crate::checked_file(&root.join("order-admissions").join(format!("{sha}.json")))
+        .map_err(|_| Error::bad("research_order_admission_unavailable"))?;
+    if path.parent() != Some(root.join("order-admissions").as_path()) { return Err(invalid()); }
+    let raw = fs::read(path).map_err(|_| invalid())?;
+    if wire::sha256(&raw) != sha { return Err(invalid()); }
+    let admission = wire::parse(&raw)?;
+    Ok((raw, admission))
+}
+
+fn date(value: &Value) -> Option<NaiveDate> {
+    let text = value.as_str()?;
+    let date = NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?;
+    (date.format("%Y-%m-%d").to_string() == text).then_some(date)
+}
+
+pub(crate) fn check(admission: &Value, plan: &Value) -> Result<()> {
+    let fields = ["schema", "trial_id", "task_id", "lane", "principal", "build_sha256",
+        "strategy_ref", "market_ref", "formation_ref", "clock", "accounts"];
+    let version_ok = match admission["schema"].as_str() {
+        Some("qr-research-order-admission-v1") => wire::fields(admission, &fields)
+            && plan["execution"].get("formation_contract").is_none(),
+        Some("qr-research-order-admission-v2") => {
+            let mut fields = fields.to_vec();
+            fields.push("formation_contract");
+            wire::fields(admission, &fields)
+                && matches!(admission["formation_contract"].as_str(),
+                    Some("trend_round" | "dividend_search" | "dividend_core_satellite" | "fire_historical_cost" | "aer_reconstruction"))
+                && admission["formation_contract"] == plan["execution"]["formation_contract"]
+        }
+        _ => false,
+    };
+    if !version_ok
+        || ["trial_id", "task_id", "lane", "build_sha256"].iter().any(|key| admission[*key] != plan[*key])
+        || plan["principals"].as_array().is_none_or(|owners| owners.as_slice() != std::slice::from_ref(&admission["principal"]))
+        || ["strategy_ref", "market_ref", "formation_ref"].iter().any(|key| !reference(&admission[*key]))
+        || admission["accounts"] != plan["execution"]["accounts"] {
+        return Err(invalid());
+    }
+    let clock = &admission["clock"];
+    if !wire::fields(clock, &["information_cutoff", "execution_phase", "timezone"])
+        || date(&clock["information_cutoff"]).is_none()
+        || clock["execution_phase"] != "open" || clock["timezone"] != "Asia/Shanghai" {
+        return Err(invalid());
+    }
+    let admitted = admission["accounts"].as_array().ok_or_else(invalid)?;
+    let rows = Value::Array(admitted.iter().map(|binding| serde_json::json!({"role":binding["role"],
+        "cohort":binding["cohort"], "scenario":binding["scenario"]})).collect());
+    if plan::account_matrix(&rows, true)? != plan::account_matrix(&plan["accounts"], true)? {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub(crate) fn load(release: &Path, plan: &Value) -> Result<Option<(Vec<u8>, Value)>> {
+    let Some(reference_value) = plan["execution"].get("admission_ref") else { return Ok(None) };
+    if !reference(reference_value) { return Err(invalid()); }
+    let (raw, admission) = read(release, wire::text(reference_value, "sha256"))?;
+    if reference_value["bytes"] != raw.len() { return Err(invalid()); }
+    check(&admission, plan)?;
+    Ok(Some((raw, admission)))
+}
+
+pub(crate) fn check_end(admission: &Value, last_session: &str) -> Result<()> {
+    let last = date(&Value::String(last_session.into())).ok_or_else(invalid)?;
+    if Some(last) > date(&admission["clock"]["information_cutoff"]) {
+        return Err(Error::bad("research_order_session_after_snapshot_cutoff"));
+    }
+    Ok(())
+}

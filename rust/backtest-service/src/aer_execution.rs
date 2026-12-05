@@ -156,6 +156,53 @@ pub fn replay(prepared:&Prepared,output:&Path)->Result<Value> {
     Ok(receipt)
 }
 
+/// Freeze the existing reconstruction formation and the strategy's pre-match
+/// requests for the common order submission interface.
+pub(crate) fn freeze_orders(plan: &Value, release: &Path, output: &Path) -> Result<()> {
+    let blas = AerBlas::load(&release.join("openblas64.dll")).map_err(Error::bad)?;
+    let prepared = prepare(plan, &blas)?;
+    let mut formation_refs = Map::new();
+    let mut formation_members = Map::new();
+    fs::create_dir(output).map_err(|_| invalid())?;
+    for (role, (targets, receipt)) in formation_tables(&prepared.formation, &prepared.contract)? {
+        let mut files = Map::new();
+        for (table, bytes) in [("frozen_targets", targets), ("formation_receipt", receipt)] {
+            let name = format!("{role}-{table}.parquet");
+            let reference = save(&output.join(&name), &bytes)?;
+            files.insert(table.to_owned(), json!({"file":name,"ref":reference}));
+            formation_members.insert(name, reference);
+        }
+        formation_refs.insert(role, Value::Object(files));
+    }
+    let mut rows = Vec::new();
+    let mut bindings = Vec::new();
+    for account in &prepared.accounts {
+        let input = aer_market::account_from_market(&prepared.market, &prepared.formation,
+            &account.role, &account.scenario, &account.id).map_err(Error::bad)?;
+        let orders = etf_account::form_orders(&input).map_err(|_| Error::bad("aer_order_formation_failed"))?;
+        let orders = serde_json::to_value(orders).map_err(|_| invalid())?;
+        let value = json!({"schema":"qr-etf-formed-orders-v1","account":input});
+        let raw = wire::canonical(&value)?;
+        let filename = format!("input-{}.json", account.id);
+        let reference = save(&output.join(&filename), raw.as_bytes())?;
+        let raw_orders = wire::canonical(&orders)?;
+        rows.push(json!({"role":account.role,"cohort":account.cohort,"scenario":account.scenario,
+            "input_file":filename,"input_sha256":reference["sha256"],"orders":orders}));
+        bindings.push(json!({"role":account.role,"cohort":account.cohort,"scenario":account.scenario,
+            "input_ref":reference,"orders_ref":{"sha256":wire::sha256(raw_orders.as_bytes()),"bytes":raw_orders.len()},
+            "account_rule":"etf_formed_cash_v1"}));
+    }
+    for (file, value) in [
+        ("formation.json", json!({"schema":"qr-order-aer-formation-v1","source_plan_sha256":prepared.plan_hash,
+            "source_formation_ref":plan["execution"]["formation_ref"],"roles":formation_refs,"members":formation_members})),
+        ("bindings.json", json!(bindings)),
+        ("spec.json", json!({"trial_id":plan["trial_id"],"task_id":plan["task_id"],"lane":plan["lane"],"accounts":rows})),
+    ] {
+        save(&output.join(file), wire::canonical(&value)?.as_bytes())?;
+    }
+    Ok(())
+}
+
 /// Recreate inputs and independently check the five persisted account ledgers.
 pub fn audit(prepared:&Prepared,output:&Path,receipt:&Value)->Result<Value> {
     if receipt["schema"]!="qr-aer-reconstruction-replay-v1" || receipt["plan_sha256"]!=prepared.plan_hash

@@ -95,6 +95,39 @@ fn set_quantity(holdings: &mut BTreeMap<String, i64>, symbol: &str, value: i64) 
     Ok(())
 }
 
+// Read only fields available at the opening observation. The daily bar's
+// high, low, close and volume are deliberately absent from this check.
+fn observed_rejection(q: &super::Quote, buy: bool, price: f64) -> Option<&'static str> {
+    let tolerance = 1e-9;
+    if q.opening_halt == Some(true) || q.full_session_halt == Some(true) {
+        return Some("known_opening_halt");
+    }
+    match q.observed_open {
+        Some(observed) if observed.is_finite() && observed > 0.0 && (observed-q.open).abs() <= tolerance => (),
+        _ => return Some("observed_open_missing_or_mismatch"),
+    }
+    let (lower, upper) = match (q.down_limit, q.up_limit) {
+        (Some(lo), Some(hi)) if lo.is_finite() && lo > 0.0 && hi.is_finite() && hi > lo => (lo, hi),
+        _ => return Some("opening_price_band_missing_or_invalid"),
+    };
+    if q.open < lower-tolerance || q.open > upper+tolerance {
+        return Some("observed_open_outside_price_band");
+    }
+    if !q.pre_close.is_finite() || q.pre_close <= 0.0 {
+        return Some("opening_reference_price_missing_or_invalid");
+    }
+    if (q.open/q.pre_close-1.0).abs() >= 0.095 {
+        return Some("opening_gap_risk_guard");
+    }
+    if (buy && q.open >= upper-tolerance) || (!buy && q.open <= lower+tolerance) {
+        return Some("opening_price_at_directional_limit");
+    }
+    if price < lower-tolerance || price > upper+tolerance {
+        return Some("opening_model_price_outside_band");
+    }
+    None
+}
+
 fn quote<'a>(source: &'a SourceProjection, day: &str, symbol: &str) -> Result<&'a SourceQuote> {
     source.quotes.get(day).and_then(|rows| rows.get(symbol)).ok_or_else(bad)
 }
@@ -120,6 +153,16 @@ pub(crate) fn audit_synthetic(book: &Value, source: &SourceProjection, scenario:
 }
 
 fn check(book: &Value, source: &SourceProjection, cohort: &str, scenario: &str) -> Result<Value> {
+    check_contract(book, source, cohort, scenario, None)
+}
+
+pub(super) fn audit_observed(book: &Value, source: &SourceProjection, input: &super::Input,
+    cohort: &str, scenario: &str) -> Result<Value> {
+    check_contract(book, source, cohort, scenario, Some(input))
+}
+
+fn check_contract(book: &Value, source: &SourceProjection, cohort: &str, scenario: &str,
+    observed: Option<&super::Input>) -> Result<Value> {
     let (delay, cost) = match scenario {
         "normal" => (1usize, 1.0), "cost" => (1, 2.0), "delay" => (2, 1.0),
         _ => return Err(Error::bad("unsupported_trend_audit_scenario")),
@@ -128,7 +171,10 @@ fn check(book: &Value, source: &SourceProjection, cohort: &str, scenario: &str) 
     if sessions.len() < 2 || !sessions.windows(2).all(|w| w[0] < w[1]) { return Err(bad()); }
     let indices: BTreeMap<_, _> = sessions.iter().enumerate().map(|(i, d)| (d.as_str(), i)).collect();
     let [contract] = rows(book, "execution_contract")?.as_slice() else { return Err(bad()); };
-    if contract.as_object().is_none_or(|v| v.len() != 4)
+    let bps = if let Some(input) = observed { input.slippage_bps } else { cost * 5.0 };
+    if contract.as_object().is_none_or(|v| v.len() != if observed.is_some() { 6 } else { 4 })
+        || observed.is_some() && (contract["opening_guard"] != "service_supplied"
+            || contract["slippage_bps"].as_u64() != Some(bps as u64))
         || integer(contract, "delay")? != delay as i64 || number(contract, "cost")? != cost
         || number(contract, "initial_cash")? != 100_000.0
         || text(contract, "engine_version")? != "trend_cash_share_v2_decimal" { return Err(bad()); }
@@ -150,6 +196,8 @@ fn check(book: &Value, source: &SourceProjection, cohort: &str, scenario: &str) 
         if weight < 0.0 || targets.insert((day.to_owned(), name.to_owned()), weight).is_some() { return Err(bad()); }
     }
     let mut requested = BTreeMap::<(&str, String, String), i64>::new();
+    let mut total_commission = 0.0;
+    let mut total_slippage = 0.0;
     let mut portfolios = BTreeMap::<&str, Value>::new();
     for (i, row) in decisions.iter().enumerate() {
         let day = text(row, "formation_date")?;
@@ -273,24 +321,30 @@ fn check(book: &Value, source: &SourceProjection, cohort: &str, scenario: &str) 
             if integer(fill, "requested_quantity")? != sign*request { return Err(bad()); }
             let market = quote(source, day, symbol)?;
             let opening = market.open;
-            if !opening.is_finite() || opening <= 0.0 || !market.pre_close.is_finite() || market.pre_close <= 0.0 {
+            if !opening.is_finite() || opening <= 0.0
+                || observed.is_none() && (!market.pre_close.is_finite() || market.pre_close <= 0.0) {
                 return Err(bad());
             }
-            let price = opening * (1.0 + sign as f64 * cost * 5.0 / 10_000.0);
+            let price = opening * (1.0 + sign as f64 * bps / 10_000.0);
             let split_since = events.iter().any(|event|
                 event.get("kind").and_then(Value::as_str) == Some("split")
                     && event.get("symbol").and_then(Value::as_str) == Some(symbol)
                     && event.get("ex_date").and_then(Value::as_str)
                         .is_some_and(|d| formation < d && d <= day.as_str()));
             let old = quantity(&holdings, symbol);
-            let (units, reason) = if split_since {
-                (0, "cancel_pre_split_quantity")
+            let rejection = if let Some(input) = observed {
+                observed_rejection(input.quotes[day].get(symbol).ok_or_else(bad)?, buy, price)
             } else if market.valuation_only || market.volume <= 0.0 || market.high == market.low
                 || (opening / market.pre_close - 1.0).abs() >= 0.095 {
-                (0, "conservative_daily_bar_guard")
+                Some("conservative_daily_bar_guard")
             } else if (buy && market.up_limit.is_some_and(|limit| opening >= limit-1e-9))
                 || (!buy && market.down_limit.is_some_and(|limit| opening <= limit+1e-9)) {
-                (0, "opening_price_at_limit")
+                Some("opening_price_at_limit")
+            } else { None };
+            let (units, reason) = if split_since {
+                (0, "cancel_pre_split_quantity")
+            } else if let Some(reason) = rejection {
+                (0, reason)
             } else {
                 let capacity = if buy {
                     let numerator = (cash-5.0)/(price*1.0003);
@@ -316,7 +370,10 @@ fn check(book: &Value, source: &SourceProjection, cohort: &str, scenario: &str) 
             close(number(fill, "execution_price")?, price, 1e-10)?;
             close(number(fill, "fill_notional")?, notional, 1e-8)?;
             close(number(fill, "cost")?, fee, 1e-9)?;
-            close(number(fill, "slippage_cost")?, units as f64*(price-opening).abs(), 1e-8)?;
+            let slippage = units as f64 * (price - opening).abs();
+            close(number(fill, "slippage_cost")?, slippage, 1e-8)?;
+            total_commission += fee;
+            total_slippage += slippage;
             let new = checked(old, signed)?;
             if signed > 0 {
                 let old_cost = costs.get(symbol).copied().unwrap_or(0.0);
@@ -399,11 +456,16 @@ fn check(book: &Value, source: &SourceProjection, cohort: &str, scenario: &str) 
     if !requested.is_empty() || !fills.is_empty() || !positions.is_empty() || !actions.is_empty() {
         return Err(bad());
     }
-    Ok(json!({"schema":"qr-trend-native-independent-audit-v1","status":"passed",
+    let mut audit = json!({"schema":"qr-trend-native-independent-audit-v1","status":"passed",
         "cohort":cohort,"scenario":scenario,"sessions":sessions.len(),"fills":fill_count,
         "actions":action_count,"max_cash_nav_residual":worst,
         "scope":"source-bound account, target and requested-order links, positions, cash, actions, equity",
         "limitations":["does not independently rederive strategy signals or every decision diagnostic",
                        "JSON records do not certify parquet dtype or empty-table schema",
-                       "not a signed or admitted service result"]}))
+                        "not a signed or admitted service result"]});
+    if observed.is_some() {
+        audit["execution_cost"] = json!({"slippage_bps":bps as u64,
+            "commission_cny":total_commission,"slippage_cny":total_slippage});
+    }
+    Ok(audit)
 }

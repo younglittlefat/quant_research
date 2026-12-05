@@ -7,6 +7,7 @@
 #[path = "../src/aer_blas.rs"] mod aer_blas;
 #[path = "../src/aer_selector.rs"] mod aer_selector;
 #[path = "../src/aer_formation.rs"] mod aer_formation;
+#[path = "../src/strategy_order.rs"] mod strategy_order;
 #[path = "../src/etf_account.rs"] mod etf_account;
 #[path = "../src/etf_account_tables.rs"] mod etf_account_tables;
 #[path = "../src/stock_cash_account.rs"] mod stock_cash_account;

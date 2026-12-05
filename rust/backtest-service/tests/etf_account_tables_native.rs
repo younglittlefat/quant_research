@@ -1,3 +1,4 @@
+#[path = "../src/strategy_order.rs"] mod strategy_order;
 #[path = "../src/etf_account.rs"]
 mod etf_account;
 #[path = "../src/etf_account_tables.rs"]

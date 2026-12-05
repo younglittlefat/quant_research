@@ -218,8 +218,23 @@ impl AuditFees {
 
 // Find the largest affordable lot by testing total cash independently of replay's
 // estimated starting quantity and downward walk.
-fn affordable_shares(request: i64, cash: f64, price: f64, fees: AuditFees) -> i64 {
+fn affordable_shares(request: i64, cash: f64, price: f64, fees: AuditFees, formed: bool) -> i64 {
     let commission_bound = ((cash - fees.minimum).max(0.0) / price / 100.0).floor() as i64;
+    if formed && request % 100 != 0 && request / 100 < commission_bound {
+        let remainder = request % 100;
+        let (mut lo, mut hi) = (0, request / 100);
+        if remainder as f64 * price + fees.charge(remainder, price) > cash + 1e-9 { return 0; }
+        while lo < hi {
+            let lots = lo + (hi - lo + 1) / 2;
+            let shares = lots * 100 + remainder;
+            if shares as f64 * price + fees.charge(shares, price) <= cash + 1e-9 {
+                lo = lots;
+            } else {
+                hi = lots - 1;
+            }
+        }
+        return lo * 100 + remainder;
+    }
     let (mut lo, mut hi) = (0, (request / 100).min(commission_bound));
     while lo < hi {
         let lots = lo + (hi - lo + 1) / 2;
@@ -237,14 +252,16 @@ struct DeclaredOrdersAudit {
     policy: crate::etf_account::ExecutionPolicy,
     fees: AuditFees,
     successful_days: BTreeMap<usize, BTreeSet<(usize, bool)>>,
+    formed: bool,
 }
 
 impl DeclaredOrdersAudit {
-    fn new(input: &Input, fees: AuditFees) -> Self {
+    fn new(input: &Input, fees: AuditFees, formed: bool) -> Self {
         let mut policy = input.execution_policy.clone().unwrap_or_default();
+        policy.enabled = Some(policy.enabled.unwrap_or(formed));
         policy.forced_exit_reason_tokens = policy.forced_exit_reason_tokens.iter()
             .map(|token| token.trim().to_lowercase()).filter(|token| !token.is_empty()).collect();
-        Self { policy, fees, successful_days: BTreeMap::new() }
+        Self { policy, fees, successful_days: BTreeMap::new(), formed }
     }
 
     fn day(&mut self, input: &Input, day: usize, requests: &[(usize, &OrderRequest<'_>)], rows: &[&Value],
@@ -291,7 +308,7 @@ impl DeclaredOrdersAudit {
                         .any(|(_, fills)| fills.contains(&(code, !buy))) {
                     (0, "policy_adjacent_reversal_cooldown")
                 } else {
-                    let filled = if buy { affordable_shares(quantity, cash, price, self.fees) } else { quantity };
+                    let filled = if buy { affordable_shares(quantity, cash, price, self.fees, self.formed) } else { quantity };
                     let reason = if filled == quantity { "filled" } else if filled == 0 { "cash_or_lot_constraint" }
                         else { "partial_cash_or_lot_constraint" };
                     (filled, reason)
@@ -325,37 +342,41 @@ impl DeclaredOrdersAudit {
 
 /// Audit five SHA-bound Parquet tables against the input market and events.
 pub fn audit(input: &Input, root: &Path, references: &Value) -> Result<Value> {
-    audit_tables(input, None, root, references)
+    audit_tables(input, None, false, root, references)
 }
 
 pub fn audit_orders(input: &Input, declared: &[OrderRequest<'_>], root: &Path, references: &Value) -> Result<Value> {
-    audit_tables(input, Some(declared), root, references)
+    audit_tables(input, Some(declared), false, root, references)
 }
 
-fn audit_tables(input: &Input, declared: Option<&[OrderRequest<'_>]>, root: &Path, references: &Value) -> Result<Value> {
+pub(crate) fn audit_formed_orders(input: &Input, declared: &[OrderRequest<'_>], root: &Path, references: &Value) -> Result<Value> {
+    audit_tables(input, Some(declared), true, root, references)
+}
+
+fn audit_tables(input: &Input, declared: Option<&[OrderRequest<'_>]>, formed: bool, root: &Path, references: &Value) -> Result<Value> {
     let read = |name| read_table(root, references, name, declared.is_some());
     let daily = read("daily_equity")?;
     let orders = read("order_ledger")?;
     let holdings = read("holding_ledger")?;
     let actions = read("corporate_action_ledger")?;
     let entitlements = read("dividend_entitlements")?;
-    audit_book(input, declared, &daily, &orders, &holdings, &actions, &entitlements)
+    audit_book(input, declared, formed, &daily, &orders, &holdings, &actions, &entitlements)
 }
 
 pub(super) fn audit_rows(input: &Input, daily: &[Value], orders: &[Value], holdings: &[Value],
     actions: &[Value], entitlements: &[Value]) -> Result<Value> {
-    audit_book(input, None, daily, orders, holdings, actions, entitlements)
+    audit_book(input, None, false, daily, orders, holdings, actions, entitlements)
 }
 
 pub(super) fn audit_order_rows(input: &Input, declared: &[OrderRequest<'_>], daily: &[Value], orders: &[Value],
     holdings: &[Value], actions: &[Value], entitlements: &[Value]) -> Result<Value> {
-    audit_book(input, Some(declared), daily, orders, holdings, actions, entitlements)
+    audit_book(input, Some(declared), false, daily, orders, holdings, actions, entitlements)
 }
 
-fn audit_book(input: &Input, declared: Option<&[OrderRequest<'_>]>, daily: &[Value], orders: &[Value],
+fn audit_book(input: &Input, declared: Option<&[OrderRequest<'_>]>, formed: bool, daily: &[Value], orders: &[Value],
     holdings: &[Value], actions: &[Value], entitlements: &[Value]) -> Result<Value> {
     let explicit = declared.is_some();
-    let execution_costs = AuditFees::new(input, explicit)?;
+    let execution_costs = AuditFees::new(input, explicit && !formed)?;
     let dates = input.sessions.iter().enumerate().map(|(i,d)| (d.as_str(),i)).collect::<BTreeMap<_,_>>();
     let codes = input.codes.iter().enumerate().map(|(i,c)| (c.as_str(),i)).collect::<BTreeMap<_,_>>();
     if daily.len()!=input.sessions.len() || dates.len()!=input.sessions.len() || codes.len()!=input.codes.len() {
@@ -397,7 +418,7 @@ fn audit_book(input: &Input, declared: Option<&[OrderRequest<'_>]>, daily: &[Val
         let i = *dates.get(request.trade_date).ok_or("aer_audit_calendar")?;
         let j = *codes.get(request.ts_code).ok_or("aer_audit_execution")?;
         if matches!(request.quantity, 0 | i64::MIN)
-            || request.limit_price.is_some_and(|price| !price.is_finite() || price <= 0.0)
+            || request.limit_price.is_some_and(|price| formed || !price.is_finite() || price <= 0.0)
             || !input.targets.is_empty() && !i.checked_sub(input.execution_lag)
                 .is_some_and(|day| event_dates.contains(input.sessions[day].as_str())) {
             return Err("aer_audit_requested_shares");
@@ -430,7 +451,7 @@ fn audit_book(input: &Input, declared: Option<&[OrderRequest<'_>]>, daily: &[Val
             return Err("aer_audit_execution");
         }
         if requested == 0 || side != (if requested > 0 { "buy" } else { "sell" })
-            || !explicit && requests.insert((i,j), requested).is_some() { return Err("aer_audit_execution"); }
+            || (!explicit || formed) && requests.insert((i,j), requested).is_some() { return Err("aer_audit_execution"); }
         fees[i] += fee;
         if quantity == 0 {
             checks.close(fee, 0.0, 0.0)?;
@@ -448,7 +469,7 @@ fn audit_book(input: &Input, declared: Option<&[OrderRequest<'_>]>, daily: &[Val
         let notional = quantity.unsigned_abs() as f64 * price;
         let expected_fee = execution_costs.charge(quantity, price);
         checks.close(fee,expected_fee,1e-6)?;
-        let valid_buy_size = quantity % 100 == 0 || !explicit && quantity % 100 == requested % 100;
+        let valid_buy_size = quantity % 100 == 0 || (!explicit || formed) && quantity % 100 == requested % 100;
         if (side=="buy" && (quantity <= 0 || !valid_buy_size || requested < quantity))
             || (side=="sell" && (quantity >= 0 || quantity != requested))
             || !matches!(side,"buy"|"sell") { return Err("aer_audit_execution"); }
@@ -570,7 +591,7 @@ fn audit_book(input: &Input, declared: Option<&[OrderRequest<'_>]>, daily: &[Val
     let mut previous_cash = input.initial_cash;
     let mut expected_receivable = 0.0;
     let mut previous = BTreeMap::<usize,i64>::new();
-    let mut declared_audit = explicit.then(|| DeclaredOrdersAudit::new(input, execution_costs));
+    let mut declared_audit = explicit.then(|| DeclaredOrdersAudit::new(input, execution_costs, formed));
     for (i,row) in daily.iter().enumerate() {
         identity(row,input,explicit)?;
         if text(row,"trade_date")? != input.sessions[i] { return Err("aer_audit_calendar"); }
@@ -658,7 +679,7 @@ fn audit_book(input: &Input, declared: Option<&[OrderRequest<'_>]>, daily: &[Val
             let split = *split_deltas.get(&(i,j)).unwrap_or(&0);
             let opening = before.checked_add(split).ok_or("aer_audit_positions")?;
             if opening.checked_add(fill) != Some(after) { return Err("aer_audit_positions"); }
-            if let Some(day) = formation.filter(|_| !explicit) {
+            if let Some(day) = formation.filter(|_| !explicit || formed) {
                 let weight = *input.targets.get(day).and_then(|row| row.get(j)).ok_or("aer_audit_source")?;
                 let desired = if weight <= 1e-12 { 0 } else if let Some(price) = mark(i,j)?.valuation_open.filter(|v| v.is_finite() && *v > 0.0) {
                     // Order sizing uses the published opening NAV. Its independent

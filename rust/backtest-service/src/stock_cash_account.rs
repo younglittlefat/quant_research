@@ -4,6 +4,7 @@ use chrono::{Datelike, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+pub use crate::strategy_order::{OrderPrice, OrderSide, StrategyOrder};
 
 #[derive(Debug)]
 pub struct ReplayError(String);
@@ -44,7 +45,7 @@ fn date(value: &str) -> Result<NaiveDate> {
     Ok(parsed)
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
     pub sessions: Vec<String>,
@@ -74,13 +75,13 @@ pub struct Input {
     pub trailing_yields: Option<BTreeMap<String, BTreeMap<String, f64>>>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionUnits {
     AShareBoardV1,
 }
 
-#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Policy {
     Formation,
@@ -89,7 +90,7 @@ pub enum Policy {
     TaxAware,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Quote {
     pub open: Option<f64>,
@@ -101,7 +102,7 @@ pub struct Quote {
     pub down_limit: Option<f64>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Action {
     pub event_id: String,
@@ -133,29 +134,16 @@ pub struct Issue {
     pub pay_date: Option<String>,
     pub error: String,
     pub source_ref: Option<String>,
-    #[serde(skip_serializing)]
     pub exposure_basis: Option<String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
     pub formation_date: String,
     pub ts_code: String,
     pub target_weight: f64,
     pub priority: Option<usize>,
-}
-
-/// One order for the opening auction of a funded session. An opening limit is
-/// a price constraint on the modeled opening fill, including slippage.
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StrategyOrder {
-    pub trade_date: String,
-    pub ts_code: String,
-    pub side: OrderSide,
-    pub quantity: i64,
-    pub price: OrderPrice,
 }
 
 /// Opt in to the historical minimum notional and reversal cooldown. The
@@ -223,36 +211,6 @@ impl<'a> FormationOrderSchedule<'a> {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum OrderSide {
-    Buy,
-    Sell,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(deny_unknown_fields, tag = "rule", rename_all = "snake_case")]
-pub enum OrderPrice {
-    MarketOpen {},
-    OpenLimit { limit_price: f64 },
-}
-
-impl OrderPrice {
-    pub(crate) fn rule(self) -> &'static str {
-        match self {
-            Self::MarketOpen {} => "market_open",
-            Self::OpenLimit { .. } => "open_limit",
-        }
-    }
-
-    pub(crate) fn limit(self) -> Option<f64> {
-        match self {
-            Self::MarketOpen {} => None,
-            Self::OpenLimit { limit_price } => Some(limit_price),
-        }
-    }
-}
-
 pub(crate) const STRATEGY_ORDER_REASON: &str = "strategy_order";
 
 pub(crate) fn strategy_order_id(day: NaiveDate, sequence: usize, symbol: &str) -> String {
@@ -265,6 +223,14 @@ pub(crate) fn index_orders<'a>(
     funded: &std::ops::Range<usize>,
 ) -> Result<BTreeMap<usize, Vec<&'a StrategyOrder>>> {
     check_order_contract(input)?;
+    index_funded_orders(input, orders, funded)
+}
+
+fn index_funded_orders<'a>(
+    input: &Input,
+    orders: &'a [StrategyOrder],
+    funded: &std::ops::Range<usize>,
+) -> Result<BTreeMap<usize, Vec<&'a StrategyOrder>>> {
     let symbols: BTreeSet<_> = input.codes.iter().map(String::as_str).collect();
     let mut scheduled = BTreeMap::<_, Vec<_>>::new();
     for order in orders {
@@ -561,8 +527,13 @@ struct RequestRow<'a> {
 
 #[derive(Serialize)]
 struct IssueRow<'a> {
-    #[serde(flatten)]
-    issue: &'a Issue,
+    event_id: Option<&'a str>,
+    ts_code: &'a str,
+    record_date: Option<&'a str>,
+    ex_date: Option<&'a str>,
+    pay_date: Option<&'a str>,
+    error: &'a str,
+    source_ref: Option<&'a str>,
     affects_positions: bool,
 }
 
@@ -1596,6 +1567,25 @@ pub fn replay(input: &Input) -> Result<Book<'_>> {
     replay_with_omission(input, &|_, _, _| false)
 }
 
+pub(crate) fn form_orders(input: &Input) -> Result<Vec<StrategyOrder>> {
+    let mut orders = Vec::new();
+    replay_account(input, OrderSource::Form(&mut orders), &|_, _, _| false)?;
+    Ok(orders)
+}
+
+pub(crate) fn validate_formed_orders(input: &Input, orders: &[StrategyOrder]) -> Result<()> {
+    let market = Prepared::new(input, false)?;
+    index_funded_orders(input, orders, &market.window)?;
+    if orders.iter().any(|order| order.price.limit().is_some()) {
+        return Err(invalid("Historical stock orders require market-open requests"));
+    }
+    Ok(())
+}
+
+pub(crate) fn replay_formed_orders<'a>(input: &'a Input, orders: &[StrategyOrder]) -> Result<Book<'a>> {
+    replay_account(input, OrderSource::Formed(orders), &|_, _, _| false)
+}
+
 /// Replay one independently funded, long-only account against the supplied
 /// market data. Unfilled shares expire at the end of their opening auction.
 pub fn replay_orders<'a>(input: &'a Input, orders: &[StrategyOrder]) -> Result<Book<'a>> {
@@ -1614,6 +1604,8 @@ type DailyOrders<'a> = dyn FnMut(&OpeningState<'_>) -> Result<Vec<StrategyOrder>
 
 enum OrderSource<'a> {
     Targets,
+    Form(&'a mut Vec<StrategyOrder>),
+    Formed(&'a [StrategyOrder]),
     Frozen(&'a [StrategyOrder], Option<&'a FormationOrderRules>),
     Daily(&'a mut DailyOrders<'a>),
 }
@@ -1667,10 +1659,20 @@ fn replay_account<'a>(
     source: OrderSource<'_>,
     omit: &ExecutionOmission<'_>,
 ) -> Result<Book<'a>> {
-    let explicit_orders = !matches!(source, OrderSource::Targets);
+    let explicit_orders = matches!(source, OrderSource::Frozen(..) | OrderSource::Daily(..));
     let market = Prepared::new(input, explicit_orders)?;
+    let (mut formed, mut expected) = (None, None);
     let (frozen, mut daily, history_rules) = match source {
         OrderSource::Targets => (None, None, None),
+        OrderSource::Form(orders) => {
+            formed = Some(orders);
+            (None, None, None)
+        }
+        OrderSource::Formed(orders) => {
+            index_funded_orders(input, orders, &market.window)?;
+            expected = Some(orders.iter());
+            (None, None, None)
+        }
         OrderSource::Frozen(orders, rules) => (
             Some(index_orders(input, orders, &market.window)?),
             None,
@@ -2166,6 +2168,21 @@ fn replay_account<'a>(
                     quote.open.unwrap(),
                     available_cash,
                 )?);
+            }
+            // Keep zero-size and missing-price target diagnostics in the
+            // historical ledger, while only nonzero requests enter the wire.
+            if let Some(quantity) = delta.filter(|&quantity| quantity != 0 && (formed.is_some() || expected.is_some())) {
+                let order = StrategyOrder {
+                    trade_date: date.to_owned(),
+                    ts_code: symbol.to_owned(),
+                    side: if quantity > 0 { OrderSide::Buy } else { OrderSide::Sell },
+                    quantity: quantity.checked_abs().ok_or_else(|| invalid("Order size overflow"))?,
+                    price: OrderPrice::MarketOpen {},
+                };
+                if let Some(orders) = &mut formed { orders.push(order); }
+                else if expected.as_mut().and_then(Iterator::next) != Some(&order) {
+                    return Err(invalid(format!("Frozen order differs from lagged target and account state: {date}/{symbol}")));
+                }
             }
             let declared = request.declared.map(|(_, price)| price);
             let previous_fills = totals.fills.get(&code);
@@ -2735,16 +2752,25 @@ fn replay_account<'a>(
                 )));
             }
             issues.push(IssueRow {
-                issue,
+                event_id: issue.event_id.as_deref(),
+                ts_code: &issue.ts_code,
+                record_date: issue.record_date.as_deref(),
+                ex_date: issue.ex_date.as_deref(),
+                pay_date: issue.pay_date.as_deref(),
+                error: &issue.error,
+                source_ref: issue.source_ref.as_deref(),
                 affects_positions,
             });
         }
         book.corporate_action_issues = Some(issues);
     }
+    if expected.is_some_and(|mut orders| orders.next().is_some()) {
+        return Err(invalid("Unconsumed historical stock orders"));
+    }
     Ok(book)
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Exchange {
     #[serde(rename = "fire_601989_floor")]

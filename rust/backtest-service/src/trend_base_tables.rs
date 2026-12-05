@@ -29,6 +29,10 @@ const CONTRACT: &[(&str, Kind)] = &[
     ("delay", Kind::Int), ("cost", Kind::Float), ("initial_cash", Kind::Float),
     ("engine_version", Kind::Text),
 ];
+const OBSERVED_CONTRACT: &[(&str, Kind)] = &[
+    ("delay", Kind::Int), ("cost", Kind::Float), ("initial_cash", Kind::Float),
+    ("engine_version", Kind::Text), ("opening_guard", Kind::Text), ("slippage_bps", Kind::Int),
+];
 const FILLS: &[(&str, Kind)] = &[
     ("trade_date", Kind::Text), ("formation_date", Kind::Text), ("order_id", Kind::Text),
     ("ts_code", Kind::Text), ("side", Kind::Text), ("requested_quantity", Kind::Int),
@@ -139,13 +143,14 @@ pub fn encode_native_book(book: &Value) -> Result<BTreeMap<String, Vec<u8>>> {
     if daily.len() < 2 || equity.len() != daily.len() || decisions.len()+1 != daily.len() || contract.len() != 1 {
         return Err(bad());
     }
+    let contract_fields = if contract[0].get("opening_guard").is_some() { OBSERVED_CONTRACT } else { CONTRACT };
     let cash_only = daily.iter().all(|row| row.get("position_count").and_then(Value::as_i64) == Some(0));
     let mut result = BTreeMap::new();
     for (filename, values, fields, empty_cash) in [
         ("daily_account.parquet", daily, DAILY, cash_only),
         ("daily_equity.parquet", equity, EQUITY, false),
         ("decisions.parquet", decisions, DECISIONS, false),
-        ("execution_contract.parquet", contract, CONTRACT, false),
+        ("execution_contract.parquet", contract, contract_fields, false),
         ("fills.parquet", rows("fills")?, FILLS, false),
         ("positions.parquet", rows("positions")?, POSITIONS, false),
         ("targets.parquet", rows("native_targets")?, TARGETS, false),

@@ -9,6 +9,7 @@
 #[path = "../src/aer_formation.rs"] mod aer_formation;
 #[path = "../src/aer_core_signal.rs"] mod aer_core_signal;
 #[path = "../src/aer_core_market.rs"] mod aer_core_market;
+#[path = "../src/strategy_order.rs"] mod strategy_order;
 #[path = "../src/etf_account.rs"] mod etf_account;
 #[path = "../src/aer_market.rs"] mod aer_market;
 #[path = "../src/aer_ledger_audit.rs"] mod aer_ledger_audit;

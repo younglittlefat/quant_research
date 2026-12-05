@@ -35,6 +35,10 @@ const CONTRACT: &[(&str, Kind)] = &[
     ("delay", Kind::Int), ("cost", Kind::Float), ("initial_cash", Kind::Float),
     ("engine_version", Kind::Text),
 ];
+const OBSERVED_CONTRACT: &[(&str, Kind)] = &[
+    ("delay", Kind::Int), ("cost", Kind::Float), ("initial_cash", Kind::Float),
+    ("engine_version", Kind::Text), ("opening_guard", Kind::Text), ("slippage_bps", Kind::Int),
+];
 const FILLS: &[(&str, Kind)] = &[
     ("trade_date", Kind::Text), ("formation_date", Kind::Text), ("order_id", Kind::Text),
     ("ts_code", Kind::Text), ("side", Kind::Text), ("requested_quantity", Kind::Int),
@@ -167,9 +171,14 @@ fn decode_table(raw: Vec<u8>, expected: &[(&str, Kind)], daily: bool) -> Result<
 /// Read all eight tables independently from the writer and reject missing,
 /// extra, reordered or wrongly typed fields, including empty-table null types.
 /// The returned diagnostic JSON uses `native_targets` for `targets.parquet`.
-pub fn decode_book(mut load: impl FnMut(&str) -> Result<Vec<u8>>) -> Result<Value> {
+pub fn decode_book(load: impl FnMut(&str) -> Result<Vec<u8>>) -> Result<Value> {
+    decode_book_with_contract(load, false)
+}
+
+pub(crate) fn decode_book_with_contract(mut load: impl FnMut(&str) -> Result<Vec<u8>>, observed: bool) -> Result<Value> {
     let mut book = Map::new();
     for &(file, member, schema) in TABLES {
+        let schema = if observed && file == "execution_contract" { OBSERVED_CONTRACT } else { schema };
         let rows = decode_table(load(&format!("{file}.parquet"))?, schema, file == "daily_account")?;
         book.insert(member.to_owned(), Value::Array(rows));
     }

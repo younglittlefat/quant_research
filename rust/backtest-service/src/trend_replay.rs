@@ -18,6 +18,7 @@ struct Input {
     initial_cash: f64,
     delay: usize,
     slippage_bps: f64,
+    opening_policy: Option<OpeningPolicy>,
     #[serde(default)] sessions: Vec<String>,
     #[serde(default)] quotes: BTreeMap<String, BTreeMap<String, Quote>>,
     orders: Option<BTreeMap<String, Vec<Order>>>,
@@ -46,11 +47,65 @@ struct Quote {
     close: f64,
     high: f64,
     low: f64,
+    #[serde(default, deserialize_with = "optional_reference_price")]
     pre_close: f64,
     volume: f64,
     valuation_only: bool,
     up_limit: Option<f64>,
     down_limit: Option<f64>,
+    observed_open: Option<f64>,
+    opening_halt: Option<bool>,
+    full_session_halt: Option<bool>,
+}
+
+fn optional_reference_price<'de, D: serde::Deserializer<'de>>(raw: D) -> std::result::Result<f64, D::Error> {
+    Ok(Option::<f64>::deserialize(raw)?.unwrap_or(f64::NAN))
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+enum OpeningPolicy {
+    #[serde(rename = "trend_observed_open_v1")]
+    Observed,
+}
+
+impl Quote {
+    fn opening_rejection(&self, buy: bool, model_price: f64, policy: Option<OpeningPolicy>) -> Option<&'static str> {
+        const EPS: f64 = 1e-9;
+        if policy.is_none() {
+            if self.valuation_only || self.volume <= 0.0 || self.high == self.low
+                || (self.open / self.pre_close - 1.0).abs() >= 0.095 {
+                return Some("conservative_daily_bar_guard");
+            }
+            return ((buy && self.up_limit.is_some_and(|limit| self.open >= limit - EPS))
+                || (!buy && self.down_limit.is_some_and(|limit| self.open <= limit + EPS)))
+                .then_some("opening_price_at_limit");
+        }
+        if self.opening_halt == Some(true) || self.full_session_halt == Some(true) {
+            return Some("known_opening_halt");
+        }
+        if !self.observed_open.is_some_and(|opening| positive(opening) && (opening - self.open).abs() <= EPS) {
+            return Some("observed_open_missing_or_mismatch");
+        }
+        let (Some(upper), Some(lower)) = (self.up_limit, self.down_limit) else {
+            return Some("opening_price_band_missing_or_invalid");
+        };
+        if !positive(lower) || !upper.is_finite() || upper <= lower {
+            return Some("opening_price_band_missing_or_invalid");
+        }
+        if self.open < lower - EPS || self.open > upper + EPS {
+            return Some("observed_open_outside_price_band");
+        }
+        if !positive(self.pre_close) {
+            return Some("opening_reference_price_missing_or_invalid");
+        }
+        if (self.open / self.pre_close - 1.0).abs() >= 0.095 {
+            return Some("opening_gap_risk_guard");
+        }
+        if (buy && self.open >= upper - EPS) || (!buy && self.open <= lower + EPS) {
+            return Some("opening_price_at_directional_limit");
+        }
+        (model_price > upper + EPS || model_price < lower - EPS).then_some("opening_model_price_outside_band")
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -166,6 +221,10 @@ struct ExecutionContract {
     cost: f64,
     initial_cash: f64,
     engine_version: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opening_guard: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slippage_bps: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -360,9 +419,10 @@ fn fill<'a>(
     held: i64,
     bps: f64,
     split_since: bool,
+    opening_policy: Option<OpeningPolicy>,
 ) -> Result<Fill<'a>> {
     let opening = quote.open;
-    if !positive(opening) || !positive(quote.pre_close) || order.shares <= 0 {
+    if !positive(opening) || (opening_policy.is_none() && !positive(quote.pre_close)) || order.shares <= 0 {
         return Err(invalid());
     }
     let buy = order.side == Side::Buy;
@@ -370,19 +430,8 @@ fn fill<'a>(
     let price = opening * (1.0 + sign as f64 * bps / 10_000.0);
     let (units, reason) = if split_since {
         (0, "cancel_pre_split_quantity")
-    } else if quote.valuation_only
-        || quote.volume <= 0.0
-        || quote.high == quote.low
-        || (opening / quote.pre_close - 1.0).abs() >= 0.095
-    {
-        (0, "conservative_daily_bar_guard")
-    } else if (buy && quote.up_limit.is_some_and(|limit| opening >= limit - 1e-9))
-        || (!buy
-            && quote
-                .down_limit
-                .is_some_and(|limit| opening <= limit + 1e-9))
-    {
-        (0, "opening_price_at_limit")
+    } else if let Some(reason) = quote.opening_rejection(buy, price, opening_policy) {
+        (0, reason)
     } else {
         let capacity = if buy {
             board_lots((cash - 5.0) / (price * 1.0003))
@@ -483,6 +532,7 @@ fn apply_projection(input: &mut Input, projection: trend_signal_source::SourcePr
     input.quotes = projection.quotes.into_iter().map(|(day, rows)| (day, rows.into_iter().map(|(s, q)| (s, Quote {
         open:q.open, close:q.close, high:q.high, low:q.low, pre_close:q.pre_close, volume:q.volume,
         valuation_only:q.valuation_only, up_limit:q.up_limit, down_limit:q.down_limit,
+        observed_open:None, opening_halt:None, full_session_halt:None,
     })).collect())).collect();
     input.corporate_actions = actions;
     Ok(projection.series)
@@ -516,6 +566,14 @@ fn validate(input: &Input) -> Result<()> {
         || !sessions.iter().all(|d| date(d))
     {
         return Err(invalid());
+    }
+    if input.opening_policy.is_some() && (input.native_source.is_some()
+        || !matches!((input.delay, input.slippage_bps), (1, 25.0 | 50.0) | (2, 25.0))
+        || input.sessions.iter().any(|day| input.quotes.get(day).is_none_or(|quotes| quotes.is_empty()
+            || quotes.values().any(|quote| quote.opening_halt != Some(quote.valuation_only)
+                || quote.full_session_halt.is_none()
+                || (quote.full_session_halt == Some(true) && !quote.valuation_only))))) {
+        return Err(Error::bad("invalid_trend_observed_open_contract"));
     }
     for action in &input.corporate_actions {
         let valid = match action {
@@ -560,15 +618,27 @@ pub(crate) struct DeclaredPolicy {
 fn replay<'a>(input: &'a Input, native: Option<(&[trend_signal_formation::ObservedSeries],
     Option<trend_signal::Role>, Option<&[trend_signal_formation::FormationDay]>)>,
     declared: Option<&DeclaredPolicy>) -> Result<Book<'a>> {
+    replay_with_callback(input, native, declared, None)
+}
+
+type DecisionCallback<'a> = dyn FnMut(&Value) -> Result<Value> + 'a;
+
+fn replay_with_callback<'a>(input: &'a Input, native: Option<(&[trend_signal_formation::ObservedSeries],
+    Option<trend_signal::Role>, Option<&[trend_signal_formation::FormationDay]>)>,
+    declared: Option<&DeclaredPolicy>, mut decide: Option<&mut DecisionCallback<'_>>) -> Result<Book<'a>> {
     validate(input)?;
-    if native.is_some() && declared.is_some() { return Err(invalid()); }
-    let complete = native.is_some() || declared.is_some();
+    if usize::from(native.is_some()) + usize::from(declared.is_some()) + usize::from(decide.is_some()) > 1 {
+        return Err(invalid());
+    }
+    let complete = native.is_some() || declared.is_some() || decide.is_some();
     let mut book = Book::default();
     if complete {
         book.native_targets = Some(Vec::new());
         book.native_decisions = Some(Vec::new());
         book.daily_equity = Some(Vec::new());
-        let scenario = if let Some(policy) = declared { policy.scenario.as_str() }
+        let scenario = if decide.is_some() {
+            match (input.delay, input.slippage_bps) { (1, 25.0) => "normal", (1, 50.0) => "cost", (2, 25.0) => "delay", _ => return Err(invalid()) }
+        } else if let Some(policy) = declared { policy.scenario.as_str() }
             else { input.native_source.as_ref().ok_or_else(invalid)?.scenario.as_str() };
         let cost = match scenario {
             "normal" | "delay" => 1.0,
@@ -578,6 +648,8 @@ fn replay<'a>(input: &'a Input, native: Option<(&[trend_signal_formation::Observ
         book.execution_contract = Some(vec![ExecutionContract {
             delay: input.delay, cost, initial_cash: input.initial_cash,
             engine_version: "trend_cash_share_v2_decimal",
+            opening_guard: input.opening_policy.map(|_| "service_supplied"),
+            slippage_bps: input.opening_policy.map(|_| input.slippage_bps as u32),
         }]);
         book.decisions = Some(Vec::new());
     }
@@ -687,6 +759,7 @@ fn replay<'a>(input: &'a Input, native: Option<(&[trend_signal_formation::Observ
                     held,
                     input.slippage_bps,
                     split,
+                    input.opening_policy,
                 )?;
                 cash -= deal.fill_notional + deal.cost;
                 if !cash.is_finite() || cash < -1e-8 {
@@ -786,7 +859,55 @@ fn replay<'a>(input: &'a Input, native: Option<(&[trend_signal_formation::Observ
             previous_nav = Some(nav);
         }
         if i + 1 < input.sessions.len() {
-            if let Some((market, role, cached)) = native.as_ref() {
+            if let Some(decide) = decide.as_mut() {
+                let mut portfolio_holdings = serde_json::Map::new();
+                for (symbol, shares) in &holdings {
+                    let close = quotes.get(*symbol).ok_or_else(invalid)?.close;
+                    portfolio_holdings.insert((*symbol).to_owned(), serde_json::json!({
+                        "shares":shares, "cost_basis":costs.get(*symbol).ok_or_else(invalid)?,
+                        "entry_date":entries.get(*symbol).ok_or_else(invalid)?.to_string(),
+                        "value": *shares as f64 * close,
+                    }));
+                }
+                let portfolio = serde_json::json!({"as_of_date":day,"cash":cash,"total_value":nav,
+                    "holdings":portfolio_holdings,"cluster_assignments":{},
+                    "metadata":{"initial_capital":input.initial_cash,"cash_source":"trade_history_ledger",
+                                "ledger_scope":"trend_current_default_family_mix"}});
+                let response = decide(&portfolio)?;
+                let decision = &response["decision"];
+                let mut requested = BTreeSet::new();
+                let orders = decision["orders"].as_array().ok_or_else(invalid)?.iter().map(|order| {
+                    let symbol = order["symbol"].as_str().filter(|symbol| quotes.contains_key(*symbol)).ok_or_else(invalid)?;
+                    let side = match order["action"].as_str() {
+                        Some("buy") => Side::Buy, Some("sell") => Side::Sell, _ => return Err(invalid()),
+                    };
+                    let shares = order["shares"].as_i64().filter(|shares| *shares > 0).ok_or_else(invalid)?;
+                    if !requested.insert((symbol, side)) { return Err(invalid()); }
+                    Ok(Order { symbol: symbol.to_owned(), side, shares })
+                }).collect::<Result<Vec<_>>>()?;
+                let positions = decision["target_portfolio"]["target_positions"].as_object().ok_or_else(invalid)?;
+                let order = response["target_order"].as_array().filter(|order| order.len() == positions.len()).ok_or_else(invalid)?;
+                let mut seen = BTreeSet::new();
+                let mut exposure = 0.0;
+                for key in order {
+                    let symbol = key.as_str().filter(|symbol| seen.insert(*symbol)).ok_or_else(invalid)?;
+                    let target = positions.get(symbol).ok_or_else(invalid)?;
+                    let weight = target.get("target_weight").or_else(|| target.get("weight"))
+                        .map(|value| value.as_f64().ok_or_else(invalid)).transpose()?.unwrap_or(0.0);
+                    if (!quotes.contains_key(symbol) && weight > 0.0) || !weight.is_finite() || weight < 0.0 {
+                        return Err(Error::bad("invalid_trend_close_target_weight"));
+                    }
+                    exposure += weight;
+                    book.native_targets.as_mut().unwrap().push(serde_json::json!({
+                        "formation_date":day,"ts_code":symbol,"target_weight":weight}));
+                }
+                if exposure > 1.0 + 1e-8 { return Err(invalid()); }
+                let executes = i + input.delay < input.sessions.len();
+                book.decisions.as_mut().unwrap().push(CompleteDecision { formation_date: day,
+                    portfolio_json: decision_json(&portfolio)?, result_json: decision_json(decision)?,
+                    execution_in_window: executes });
+                if executes { queued.insert(i+input.delay, orders); }
+            } else if let Some((market, role, cached)) = native.as_ref() {
                 let formation_day = NaiveDate::parse_from_str(day, "%Y-%m-%d").map_err(|_| invalid())?;
                 let owned;
                 let formed = if let Some(cache) = cached {
@@ -959,6 +1080,152 @@ fn replay<'a>(input: &'a Input, native: Option<(&[trend_signal_formation::Observ
         });
     }
     Ok(book)
+}
+
+fn response_orders(response: &Value) -> Result<Vec<Value>> {
+    response["decision"]["orders"].as_array().ok_or_else(invalid)?.iter().map(|order| {
+        let symbol = order["symbol"].as_str().ok_or_else(invalid)?;
+        let action = order["action"].as_str().filter(|side| matches!(*side, "buy" | "sell")).ok_or_else(invalid)?;
+        let shares = order["shares"].as_i64().filter(|&n| n > 0).ok_or_else(invalid)?;
+        Ok(serde_json::json!({"symbol":symbol,"action":action,"shares":shares}))
+    }).collect()
+}
+
+/// Engineering signal bridge. The callback sees the just-closed account only;
+/// order formation cannot read subsequent account states from this interface.
+pub(crate) fn observed_order_days(raw: &[u8], digest: &str, decide: &mut DecisionCallback<'_>) -> Result<Value> {
+    if crate::wire::sha256(raw) != digest { return Err(Error::bad("trend_replay_input_digest_differs")); }
+    let value = crate::wire::parse(raw)?;
+    let input = ObservedOrders::decode(if value["schema"] == "qr-trend-orders-v1" {
+        if !crate::wire::fields(&value, &["schema", "account"]) { return Err(invalid()); }
+        value["account"].clone()
+    } else { value })?;
+    let book = replay_with_callback(&input.0, None, None, Some(decide))?;
+    serde_json::to_value(book).map_err(|_| invalid())
+}
+
+/// The shared order worker selects this account contract by schema, regardless of lane.
+pub(crate) struct ObservedOrders(Input);
+
+impl ObservedOrders {
+    pub(crate) fn last_session(&self) -> Option<&str> {
+        self.0.sessions.last().map(String::as_str)
+    }
+
+    pub(crate) fn decode(value: Value) -> Result<Self> {
+        let input: Input = serde_json::from_value(value).map_err(|_| invalid())?;
+        if input.schema != "qr-trend-v2-close-targets-v1" || input.opening_policy != Some(OpeningPolicy::Observed)
+            || input.targets.as_ref().is_none_or(|targets| !targets.is_empty()) || input.initial_cash != 100_000.0 {
+            return Err(invalid());
+        }
+        validate(&input)?;
+        Ok(Self(input))
+    }
+
+    pub(crate) fn scenario(&self) -> &'static str {
+        match (self.0.delay, self.0.slippage_bps) {
+            (1, 25.0) => "normal", (1, 50.0) => "cost", (2, 25.0) => "delay", _ => unreachable!(),
+        }
+    }
+
+    pub(crate) fn delay(&self) -> usize { self.0.delay }
+
+    pub(crate) fn slippage_bps(&self) -> f64 { self.0.slippage_bps }
+
+    fn submitted(&self, orders: &[crate::strategy_order::StrategyOrder]) -> Result<BTreeMap<&str, Vec<Value>>> {
+        use crate::strategy_order::OrderSide;
+        let mut grouped = BTreeMap::<_, Vec<Value>>::new();
+        let mut seen = BTreeSet::new();
+        for order in orders {
+            let execution = self.0.sessions.binary_search(&order.trade_date).map_err(|_| invalid())?;
+            let formed = execution.checked_sub(self.0.delay).ok_or_else(invalid)?;
+            let day = self.0.sessions[formed].as_str();
+            let side = if order.side == OrderSide::Buy { "buy" } else { "sell" };
+            if order.price.limit().is_some() || order.quantity <= 0
+                || !self.0.quotes[day].contains_key(&order.ts_code)
+                || !self.0.quotes[&order.trade_date].contains_key(&order.ts_code)
+                || !seen.insert((execution, &order.ts_code, side)) {
+                return Err(invalid());
+            }
+            grouped.entry(day).or_default().push(serde_json::json!({"symbol":order.ts_code,"action":side,"shares":order.quantity}));
+        }
+        Ok(grouped)
+    }
+
+    pub(crate) fn validate_orders(&self, orders: &[crate::strategy_order::StrategyOrder]) -> Result<()> {
+        self.submitted(orders).map(|_| ())
+    }
+
+    pub(crate) fn validate_formation(&self, orders: &[crate::strategy_order::StrategyOrder],
+        formation: &Value) -> Result<()> {
+        let trace = formation.as_object().filter(|days| days.len() == self.0.sessions.len()-1).ok_or_else(invalid)?;
+        let mut submitted = self.submitted(orders)?;
+        for (i, day) in self.0.sessions.iter().take(trace.len()).enumerate() {
+            let response = trace.get(day).ok_or_else(invalid)?;
+            if !crate::wire::fields(response, &["decision", "target_order"]) { return Err(invalid()); }
+            let formed = response_orders(response)?;
+            if i + self.0.delay < self.0.sessions.len() && formed != submitted.remove(day.as_str()).unwrap_or_default() {
+                return Err(Error::bad("trend_formation_orders_differ"));
+            }
+        }
+        if !submitted.is_empty() { return Err(invalid()); }
+        Ok(())
+    }
+
+    pub(crate) fn replay_orders(&self, orders: &[crate::strategy_order::StrategyOrder], formation: Option<&Value>) -> Result<Value> {
+        let mut submitted = self.submitted(orders)?;
+        let book = replay_with_callback(&self.0, None, None, Some(&mut |portfolio| {
+            let day = crate::wire::text(portfolio, "as_of_date");
+            if let Some(trace) = formation { return trace.get(day).cloned().ok_or_else(invalid); }
+            Ok(serde_json::json!({"target_order":[],"decision":{"decision_date":day,
+                "decision_model":"submitted_orders","target_portfolio":{"target_positions":{}},
+                "orders":submitted.remove(day).unwrap_or_default()}}))
+        }))?;
+        serde_json::to_value(book).map_err(|_| invalid())
+    }
+
+    pub(crate) fn audit_orders(&self, orders: &[crate::strategy_order::StrategyOrder], book: &Value,
+        cohort: &str, formation: Option<&Value>) -> Result<Value> {
+        if let Some(trace) = formation { self.validate_formation(orders, trace)?; }
+        let mut submitted = self.submitted(orders)?;
+        let mut targets = book["native_targets"].as_array().ok_or_else(invalid)?.iter();
+        for row in book["decisions"].as_array().ok_or_else(invalid)? {
+            let day = crate::wire::text(row, "formation_date");
+            let actual = crate::wire::parse(crate::wire::text(row, "result_json").as_bytes())?;
+            let expected_orders = submitted.remove(day).unwrap_or_default();
+            if let Some(trace) = formation {
+                let frozen = trace.get(day).ok_or_else(invalid)?;
+                if actual != frozen["decision"] { return Err(Error::bad("trend_formation_decision_differs")); }
+                for key in frozen["target_order"].as_array().ok_or_else(invalid)? {
+                    let row = targets.next().ok_or_else(invalid)?;
+                    if row["formation_date"] != day || row["ts_code"] != *key { return Err(invalid()); }
+                }
+                continue;
+            }
+            let expected = serde_json::json!({"decision_date":day,"decision_model":"submitted_orders",
+                "target_portfolio":{"target_positions":{}},"orders":expected_orders});
+            if actual != expected { return Err(Error::bad("trend_submitted_orders_differ")); }
+        }
+        if !submitted.is_empty() || targets.next().is_some() { return Err(Error::bad("trend_submitted_orders_differ")); }
+        let source = trend_signal_source::SourceProjection {
+            sessions: self.0.sessions.clone(), series: Vec::new(),
+            quotes: self.0.quotes.iter().map(|(day, quotes)| (day.clone(), quotes.iter().map(|(code, quote)|
+                (code.clone(), trend_signal_source::SourceQuote { open:quote.open, close:quote.close,
+                    high:quote.high, low:quote.low, pre_close:quote.pre_close, volume:quote.volume,
+                    valuation_only:quote.valuation_only, up_limit:quote.up_limit, down_limit:quote.down_limit }))
+                .collect())).collect(),
+            events: Value::Array(self.0.corporate_actions.iter().map(|event| match event {
+                Action::Split { symbol, ex_date, basis } => serde_json::json!({"kind":"split","symbol":symbol,
+                    "ex_date":ex_date,"share_ratio":basis.ratio,"rounding":basis.rounding}),
+                Action::CashDividend { symbol, ex_date, record_date, pay_date, cash_per_share, entitlement_basis } =>
+                    serde_json::json!({"kind":"cash_dividend","symbol":symbol,"ex_date":ex_date,"record_date":record_date,
+                      "pay_date":pay_date,"cash_per_share":cash_per_share,"entitlement_basis":entitlement_basis.as_ref()
+                        .map(|basis|serde_json::json!({"status":"confirmed","effective_date":ex_date,
+                            "ratio":basis.ratio,"rounding":basis.rounding}))}),
+            }).collect()),
+        };
+        audit::audit_observed(book, &source, &self.0, cohort, self.scenario())
+    }
 }
 
 pub fn from_frozen_input(raw: &[u8], digest: &str) -> Result<Value> {

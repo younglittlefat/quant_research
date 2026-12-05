@@ -15,6 +15,10 @@ pub struct Capacity { averages:BTreeMap<(String,String),f64> }
 /// missing and cannot be treated as a passed capacity check.
 pub fn from_plan(plan:&Value)->Result<Capacity> {
     let market=wire::parse(&aer_formation::pinned(&plan["execution"]["market_plan_ref"])?).map_err(|_|"aer_capacity_source")?;
+    from_market_plan(&market)
+}
+
+pub(crate) fn from_market_plan(market:&Value)->Result<Capacity> {
     let source=wire::parse(&aer_formation::pinned(&market["execution"]["aer_inputs_ref"])?).map_err(|_|"aer_capacity_source")?;
     let root=Path::new(source["snapshot_root"].as_str().ok_or("aer_capacity_source")?);
     let manifest=wire::parse(&fs::read(root.join("manifest.json")).map_err(|_|"aer_capacity_source")?)

@@ -72,13 +72,19 @@ fn decode_input(raw: &[u8]) -> Result<Input> {
 }
 
 pub(crate) fn run(input: &Path, digest: &str) -> Result<()> {
-    let input = {
-        let raw = fs::read(input).map_err(|_| Error::bad("order_days_input_unavailable"))?;
-        if wire::sha256(&raw) != digest {
-            return Err(Error::bad("order_days_input_sha256_differs"));
+    let raw = fs::read(input).map_err(|_| Error::bad("order_days_input_unavailable"))?;
+    if wire::sha256(&raw) != digest {
+        return Err(Error::bad("order_days_input_sha256_differs"));
+    }
+    let value = wire::parse(&raw)?;
+    if value.get("schema").is_some() {
+        let normalized = wire::parse(wire::canonical(&value)?.as_bytes())?;
+        if let crate::worker_orders::OrderInput::Etf(input, false) = crate::worker_orders::decode_input(&normalized)? {
+            return exchange_etf(&input, digest, io::stdin().lock(), BufWriter::new(io::stdout().lock()));
         }
-        decode_input(&raw)?
-    };
+        return Err(Error::bad("invalid_order_days_input"));
+    }
+    let input = decode_input(&raw)?;
     exchange(
         &input,
         digest,
@@ -89,6 +95,54 @@ pub(crate) fn run(input: &Path, digest: &str) -> Result<()> {
         eprintln!("{error}");
         Error::bad("order_days_replay_failed")
     })
+}
+
+fn exchange_etf(input: &crate::etf_account::Input, digest: &str, mut responses: impl BufRead, mut output: impl Write) -> Result<()> {
+    fn send(output: &mut impl Write, frame: &impl Serialize) -> Result<()> {
+        serde_json::to_writer(&mut *output, frame).map_err(|_| Error::bad("order_days_output_failed"))?;
+        output.write_all(b"\n").and_then(|()| output.flush()).map_err(|_| Error::bad("order_days_output_failed"))
+    }
+    let mut line = String::new();
+    let book = crate::etf_account::replay_order_days(input, &mut |state| {
+        use crate::etf_account::invalid;
+        send(&mut output, &serde_json::json!({"type":"opening","state":state}))
+            .map_err(|error| invalid(error.to_string()))?;
+        line.clear();
+        if responses.read_line(&mut line).map_err(|error| invalid(error.to_string()))? == 0 {
+            return Err(invalid("Order stream ended before the ETF account completed"));
+        }
+        let value = wire::parse(line.as_bytes()).map_err(|error| invalid(error.to_string()))?;
+        serde_json::from_value(value).map_err(|error| invalid(error.to_string()))
+    }).map_err(|error| {
+        eprintln!("{error}");
+        Error::bad("order_days_replay_failed")
+    })?;
+    send(&mut output, &serde_json::json!({"type":"completed","input_sha256":digest,"book":book}))
+}
+
+pub(crate) fn run_trend(input: &Path, digest: &str) -> Result<()> {
+    let raw = fs::read(input).map_err(|_| Error::bad("trend_replay_input_unavailable"))?;
+    let mut responses = io::stdin().lock();
+    let mut output = BufWriter::new(io::stdout().lock());
+    let mut send = |frame: serde_json::Value| -> Result<()> {
+        let bytes = wire::canonical(&frame)?;
+        writeln!(output, "{bytes}").and_then(|()| output.flush())
+            .map_err(|_| Error::bad("trend_day_output_failed"))
+    };
+    let mut line = String::new();
+    let book = crate::trend_replay::observed_order_days(&raw, digest, &mut |portfolio| {
+        send(serde_json::json!({"type":"close","portfolio":portfolio}))?;
+        line.clear();
+        if responses.read_line(&mut line).map_err(|_| Error::bad("trend_day_input_failed"))? == 0 {
+            return Err(Error::bad("trend_day_missing_decision"));
+        }
+        let response = wire::parse(line.as_bytes())?;
+        if !wire::fields(&response, &["decision", "target_order"]) {
+            return Err(Error::bad("trend_day_invalid_decision"));
+        }
+        Ok(response)
+    })?;
+    send(serde_json::json!({"type":"completed","input_sha256":digest,"book":book}))
 }
 
 #[cfg(test)]

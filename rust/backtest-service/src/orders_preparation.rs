@@ -1,5 +1,5 @@
 //! Register lane-independent order plans against immutable engineering inputs.
-use crate::{dividend_preparation::InputArchive, error::{Error, Result}, plan, stock_cash_account::{FormationOrderRules, StrategyOrder},
+use crate::{dividend_preparation::InputArchive, error::{Error, Result}, orders_admission, plan, stock_cash_account::{FormationOrderRules, StrategyOrder},
     wire, worker_orders};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs::{self, OpenOptions}, io::{ErrorKind, Write}, path::{Path, PathBuf}, sync::Arc};
@@ -20,7 +20,10 @@ pub(crate) struct Service {
 }
 
 fn prepared_plan(request: &Value, principal: &str, build: &str) -> Result<Value> {
-    if !wire::fields(request,&["trial_id","task_id","lane","accounts"]) || !wire::token(principal) || !wire::digest(build) {
+    if !(wire::fields(request,&["trial_id","task_id","lane","accounts"])
+        || wire::fields(request,&["trial_id","task_id","lane","accounts","admission_ref"])
+        || wire::fields(request,&["trial_id","task_id","lane","accounts","admission_ref","formation_contract"]))
+        || !wire::token(principal) || !wire::digest(build) {
         return Err(invalid());
     }
     let accounts = request["accounts"].as_array().filter(|rows|!rows.is_empty()).ok_or_else(invalid)?;
@@ -36,8 +39,18 @@ fn prepared_plan(request: &Value, principal: &str, build: &str) -> Result<Value>
         matrix.push(json!({"role":account["role"],"cohort":account["cohort"],"scenario":account["scenario"]}));
     }
     plan::account_matrix(&json!(matrix),true)?;
-    let execution = json!({"schema":worker_orders::SCHEMA,"accounts":accounts});
-    let definition = wire::hash(&json!({"schema":"qr-cash-orders-definition-v1","lane":request["lane"],"accounts":accounts}))?;
+    let mut execution = json!({"schema":worker_orders::SCHEMA,"accounts":accounts});
+    let mut definition_input = json!({"schema":"qr-cash-orders-definition-v1","lane":request["lane"],"accounts":accounts});
+    if let Some(reference) = request.get("admission_ref") {
+        if !orders_admission::reference(reference) { return Err(invalid()); }
+        execution["admission_ref"] = reference.clone();
+        definition_input["admission_ref"] = reference.clone();
+    }
+    if let Some(contract) = request.get("formation_contract") {
+        execution["formation_contract"] = contract.clone();
+        definition_input["formation_contract"] = contract.clone();
+    }
+    let definition = wire::hash(&definition_input)?;
     let value = json!({"schema":"qr-backtest-plan-v1","trial_id":request["trial_id"],"task_id":request["task_id"],
         "lane":request["lane"],"definition_sha256":definition,"plan_revision":wire::hash(&execution)?,
         "build_sha256":build,"principals":[principal],"runner":"historical","execution":execution,
@@ -55,10 +68,17 @@ impl Service {
 
     pub(crate) fn prepare(&self, raw: &[u8], principal: &str) -> Result<Value> {
         let request = wire::parse(raw)?;
-        if !wire::fields(&request,&["trial_id","task_id","lane","inputs","accounts"]) { return Err(invalid()); }
+        if wire::fields(&request, &["trial_id", "task_id", "lane", "accounts", "admission_sha256"]) {
+            return self.prepare_admitted(&request, principal);
+        }
+        if !(wire::fields(&request,&["trial_id","task_id","lane","inputs","accounts"])
+            || wire::fields(&request,&["trial_id","task_id","lane","inputs","accounts","admission_sha256"])) { return Err(invalid()); }
         if !["trial_id","task_id","lane"].iter().all(|key|wire::token(wire::text(&request,key))) { return Err(invalid()); }
         let inputs = request["inputs"].as_object().filter(|v|!v.is_empty()).ok_or_else(invalid)?;
         let accounts = request["accounts"].as_array().filter(|v|!v.is_empty()).ok_or_else(invalid)?;
+        let admission = request.get("admission_sha256").map(|_| {
+            orders_admission::read(&self.release, wire::text(&request,"admission_sha256"))
+        }).transpose()?;
         let mut decoded = BTreeMap::<String,worker_orders::OrderInput>::new();
         let mut encoded = BTreeMap::<String,String>::new();
         for (name,value) in inputs {
@@ -70,7 +90,9 @@ impl Service {
         let mut matrix = Vec::with_capacity(accounts.len());
         for account in accounts {
             if !wire::fields(account,&["role","cohort","scenario","input_id","orders"])
-                && !wire::fields(account,&["role","cohort","scenario","input_id","orders","legacy"]) { return Err(invalid()); }
+                && !wire::fields(account,&["role","cohort","scenario","input_id","orders","legacy"])
+                && !wire::fields(account,&["role","cohort","scenario","input_id","orders","account_identity"])
+                && !wire::fields(account,&["role","cohort","scenario","input_id","orders","legacy","account_identity"]) { return Err(invalid()); }
             let input = decoded.get(wire::text(account,"input_id")).ok_or_else(invalid)?;
             let orders: Vec<StrategyOrder> = serde_json::from_value(account["orders"].clone()).map_err(|_| invalid())?;
             let legacy = if let Some(value) = account.get("legacy") {
@@ -83,31 +105,83 @@ impl Service {
             matrix.push(json!({"role":account["role"],"cohort":account["cohort"],"scenario":account["scenario"]}));
         }
         plan::account_matrix(&json!(matrix),true)?;
-        let mut input_refs = BTreeMap::<String,Value>::new();
-        let mut order_refs = BTreeMap::<String,Value>::new();
-        let mut legacy_refs = BTreeMap::<String,Value>::new();
+        let mut objects = BTreeMap::new();
+        let mut reference = |raw: &str| {
+            let sha = wire::sha256(raw.as_bytes());
+            objects.entry(sha.clone()).or_insert_with(||raw.to_owned());
+            json!({"sha256":sha,"bytes":raw.len()})
+        };
         let mut bindings = Vec::with_capacity(accounts.len());
         for account in accounts {
             let name = wire::text(account,"input_id");
-            if !input_refs.contains_key(name) {
-                input_refs.insert(name.to_owned(),self.archive.put_bytes(encoded[name].as_bytes())?);
-            }
             let raw = wire::canonical(&account["orders"])?;
-            let sha = wire::sha256(raw.as_bytes());
-            if !order_refs.contains_key(&sha) { order_refs.insert(sha.clone(),self.archive.put_bytes(raw.as_bytes())?); }
             let mut binding = json!({"role":account["role"],"cohort":account["cohort"],"scenario":account["scenario"],
-                "input_ref":input_refs[name],"orders_ref":order_refs[&sha]});
+                "input_ref":reference(&encoded[name]),"orders_ref":reference(&raw)});
+            if let Some(identity) = account.get("account_identity") { binding["account_identity"] = identity.clone(); }
             if let Some(rule) = decoded[name].rule() { binding["account_rule"] = json!(rule); }
             if let Some(value) = account.get("legacy") {
                 let raw = wire::canonical(value)?;
-                let sha = wire::sha256(raw.as_bytes());
-                if !legacy_refs.contains_key(&sha) { legacy_refs.insert(sha.clone(),self.archive.put_bytes(raw.as_bytes())?); }
-                binding["legacy_ref"] = legacy_refs[&sha].clone();
+                binding["legacy_ref"] = reference(&raw);
             }
             bindings.push(binding);
         }
-        let frozen = json!({"trial_id":request["trial_id"],"task_id":request["task_id"],"lane":request["lane"],"accounts":bindings});
+        let mut frozen = json!({"trial_id":request["trial_id"],"task_id":request["task_id"],"lane":request["lane"],"accounts":bindings});
+        if let Some((raw, admission)) = admission {
+            frozen["admission_ref"] = json!({"sha256":wire::sha256(&raw),"bytes":raw.len()});
+            if let Some(contract) = admission.get("formation_contract") { frozen["formation_contract"] = contract.clone(); }
+        }
         let value = prepared_plan(&frozen,principal,&self.build)?;
+        if let Some((_, admission)) = orders_admission::load(&self.release, &value)? {
+            for account in accounts {
+                let input = &decoded[wire::text(account, "input_id")];
+                orders_admission::check_end(&admission, input.last_session()?)?;
+            }
+        }
+        for (sha,raw) in objects {
+            if self.archive.put_bytes(raw.as_bytes())? != json!({"sha256":sha,"bytes":raw.len()}) {
+                return Err(invalid());
+            }
+        }
+        self.register(&value)
+    }
+
+    fn prepare_admitted(&self, request: &Value, principal: &str) -> Result<Value> {
+        let digest = wire::text(request, "admission_sha256");
+        let (raw, admission) = orders_admission::read(&self.release, digest)?;
+        let invalid = || Error::bad("invalid_research_order_admission");
+        let submitted = request["accounts"].as_array().ok_or_else(invalid)?;
+        let approved = admission["accounts"].as_array().ok_or_else(invalid)?;
+        if submitted.len() != approved.len() { return Err(invalid()); }
+        let mut orders = BTreeMap::new();
+        for (account, binding) in submitted.iter().zip(approved) {
+            if !wire::fields(account, &["role", "cohort", "scenario", "input_sha256", "orders"])
+                || ["role", "cohort", "scenario"].iter().any(|key| account[*key] != binding[*key])
+                || account["input_sha256"] != binding["input_ref"]["sha256"]
+                || !account["orders"].is_array() {
+                return Err(invalid());
+            }
+            let bytes = wire::canonical(&account["orders"])?;
+            let reference = &binding["orders_ref"];
+            let sha = wire::sha256(bytes.as_bytes());
+            if reference["sha256"] != sha || reference["bytes"] != bytes.len() {
+                return Err(invalid());
+            }
+            orders.insert(sha, bytes);
+        }
+        let mut frozen = json!({"trial_id":request["trial_id"],"task_id":request["task_id"],
+            "lane":request["lane"],"accounts":approved,"admission_ref":{"sha256":digest,"bytes":raw.len()}});
+        if let Some(contract) = admission.get("formation_contract") { frozen["formation_contract"] = contract.clone(); }
+        let value = prepared_plan(&frozen, principal, &self.build)?;
+        orders_admission::check(&admission, &value)?;
+        for (sha, bytes) in orders {
+            if self.archive.put_bytes(bytes.as_bytes())? != json!({"sha256":sha,"bytes":bytes.len()}) {
+                return Err(invalid());
+            }
+        }
+        self.register(&value)
+    }
+
+    fn register(&self, value: &Value) -> Result<Value> {
         worker_orders::preflight(&value,&self.release)?;
         let file = plan::plan_filename(wire::text(&value,"trial_id"),wire::text(&value,"definition_sha256"))?;
         let target = self.root.join(file);

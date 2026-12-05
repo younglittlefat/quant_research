@@ -1,6 +1,7 @@
 //! Five isolated accounts using authenticated historical formation witnesses.
 #![cfg(windows)]
 #[path = "../src/dividend_definition.rs"] mod dividend_definition;
+#[path = "../src/strategy_order.rs"] mod strategy_order;
 #[path = "../src/stock_cash_account.rs"] mod stock_cash_account;
 #[path = "../src/stock_cash_market.rs"] mod stock_cash_market;
 #[path = "../src/trend_signal_rolling.rs"] mod trend_signal_rolling;

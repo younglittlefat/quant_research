@@ -403,7 +403,7 @@ fn encode_book_rows_for(
             ("affects_positions", Bool),
         ];
         for (name, kind) in &mut issue_schema {
-            if !declared_orders {
+            if !declared_orders || !matches!(*name, "ts_code" | "error" | "affects_positions") {
                 *kind = nullable(issues, name, *kind);
             }
         }

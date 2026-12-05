@@ -1,4 +1,5 @@
 #[path = "../src/trend_signal_rolling.rs"] mod trend_signal_rolling;
+#[path = "../src/strategy_order.rs"] mod strategy_order;
 #[path = "../src/stock_cash_account.rs"] mod stock_cash_account;
 #[path = "../src/dividend_core_signal.rs"] mod dividend_core_signal;
 

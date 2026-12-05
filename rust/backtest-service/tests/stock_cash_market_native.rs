@@ -1,3 +1,4 @@
+#[path = "../src/strategy_order.rs"] mod strategy_order;
 #[path = "../src/stock_cash_account.rs"]
 mod stock_cash_account;
 #[path = "../src/dividend_definition.rs"]

@@ -17,7 +17,7 @@ impl std::error::Error for ReplayError {}
 
 type Result<T> = std::result::Result<T, ReplayError>;
 
-fn invalid(message: impl Into<String>) -> ReplayError {
+pub(crate) fn invalid(message: impl Into<String>) -> ReplayError {
     ReplayError(message.into())
 }
 
@@ -903,7 +903,24 @@ impl<'a> Book<'a> {
 }
 
 pub fn replay(input: &Input) -> Result<Book<'_>> {
-    replay_account(input, input.validate_axes(false)?, None)
+    replay_account(input, input.validate_axes(false)?, None, None, None, false)
+}
+
+/// Run the original target formation against fresh balances and capture the
+/// requests before matching, including orders that will not fill.
+pub(crate) fn form_orders(input: &Input) -> Result<Vec<crate::strategy_order::StrategyOrder>> {
+    use crate::strategy_order::{OrderPrice, OrderSide, StrategyOrder};
+    let mut orders = Vec::new();
+    replay_account(input, input.validate_axes(false)?, None, None, Some(&mut |date, requests| {
+        orders.extend(requests.iter().map(|request| StrategyOrder {
+            trade_date: date.to_owned(),
+            ts_code: input.codes[request.code].clone(),
+            side: if request.quantity > 0 { OrderSide::Buy } else { OrderSide::Sell },
+            quantity: request.quantity.abs(),
+            price: OrderPrice::MarketOpen {},
+        }));
+    }), false)?;
+    Ok(orders)
 }
 
 pub fn validate_orders(input: &Input, orders: &[OrderRequest<'_>]) -> Result<()> {
@@ -915,16 +932,57 @@ pub fn validate_orders(input: &Input, orders: &[OrderRequest<'_>]) -> Result<()>
 }
 
 pub fn replay_orders<'a>(input: &'a Input, orders: &[OrderRequest<'_>]) -> Result<Book<'a>> {
-    let events = input.validate_axes(true)?;
-    let scheduled = index_orders(input, &events, orders)?;
-    replay_account(input, events, Some(scheduled))
+    replay_frozen_orders(input, orders, false)
 }
 
-fn replay_account(
-    input: &Input,
+pub(crate) fn replay_formed_orders<'a>(input: &'a Input, orders: &[OrderRequest<'_>]) -> Result<Book<'a>> {
+    if !input.has_formation() || orders.iter().any(|order| order.limit_price.is_some()) {
+        return Err(invalid("Formed ETF orders require lagged targets and market-open requests"));
+    }
+    replay_frozen_orders(input, orders, true)
+}
+
+fn replay_frozen_orders<'a>(input: &'a Input, orders: &[OrderRequest<'_>], formed: bool) -> Result<Book<'a>> {
+    let events = input.validate_axes(true)?;
+    let scheduled = index_orders(input, &events, orders)?;
+    replay_account(input, events, Some(scheduled), None, None, formed)
+}
+
+#[derive(Serialize)]
+pub(crate) struct OpeningState<'a> {
+    trade_date: &'a str,
+    cash_cny: f64,
+    available_cash_cny: f64,
+    receivable_cny: f64,
+    dividend_tax_payable_cny: f64,
+    holdings: Vec<OpeningHolding<'a>>,
+    prior_close_equity: Option<&'a DailyEquity<'a>>,
+    prior_orders: &'a [Order<'a>],
+}
+
+#[derive(Serialize)]
+struct OpeningHolding<'a> {
+    ts_code: &'a str,
+    quantity: i64,
+    sellable_quantity: i64,
+}
+
+type OpeningCallback<'a> = dyn FnMut(&OpeningState<'_>) -> Result<Vec<crate::strategy_order::StrategyOrder>> + 'a;
+type FormationObserver<'a> = dyn FnMut(&str, &[ScheduledOrder]) + 'a;
+
+pub(crate) fn replay_order_days<'a>(input: &'a Input, orders: &mut OpeningCallback<'_>) -> Result<Book<'a>> {
+    replay_account(input, input.validate_axes(true)?, None, Some(orders), None, false)
+}
+
+fn replay_account<'a>(
+    input: &'a Input,
     events: Vec<bool>,
     scheduled: Option<Vec<Vec<ScheduledOrder>>>,
-) -> Result<Book<'_>> {
+    mut opening_orders: Option<&mut OpeningCallback<'_>>,
+    mut observe_formation: Option<&mut FormationObserver<'_>>,
+    formed_orders: bool,
+) -> Result<Book<'a>> {
+    let explicit = scheduled.is_some() || opening_orders.is_some();
     let (timeline, entitlements) = prepare_events(input)?;
     let (window_id, mut cost_contract) = match input.cost_bps {
         5 => (
@@ -943,7 +1001,7 @@ fn replay_account(
             "full_cost20",
             "3bps brokerage/minimum CNY5 plus 2bps or 17bps slippage; cash interest zero",
         ),
-        _ if scheduled.is_some() => (
+        _ if explicit => (
             "declared_cost",
             "3bps brokerage/minimum CNY5 plus declared residual basis points; cash interest zero",
         ),
@@ -953,8 +1011,8 @@ fn replay_account(
             ))
         }
     };
-    let fees = Fees::new(input, scheduled.is_some())?;
-    if scheduled.is_some() && (fees.brokerage_rate != 0.0003 || fees.minimum != 5.0) {
+    let fees = Fees::new(input, explicit && !formed_orders)?;
+    if explicit && !formed_orders && (fees.brokerage_rate != 0.0003 || fees.minimum != 5.0) {
         cost_contract = "declared brokerage with minimum fee, plus the residual of total cost_bps as slippage; cash interest zero";
     }
     let identity = Identity {
@@ -963,7 +1021,7 @@ fn replay_account(
         window_id,
     };
     let mut policy = input.execution_policy.clone().unwrap_or_default();
-    policy.enabled = Some(policy.enabled.unwrap_or(scheduled.is_none()));
+    policy.enabled = Some(policy.enabled.unwrap_or(!explicit || formed_orders));
     if [
         policy.min_notional,
         policy.reversal_notional,
@@ -1010,6 +1068,7 @@ fn replay_account(
     let mut history = ExecutionHistory::default();
     let (mut cash, mut receivable, mut prior_nav) = (input.initial_cash, 0.0, input.initial_cash);
     let has_splits = !input.split_events.is_empty();
+    let mut prior_orders_start = 0;
     for (day_index, (day, schedule)) in input.sessions.iter().zip(timeline).enumerate() {
         for (code, split, ratio) in schedule.splits {
             let before = positions.get(code);
@@ -1093,7 +1152,28 @@ fn replay_account(
             .checked_sub(input.execution_lag)
             .filter(|index| events[*index]);
         let mut formed = Vec::new();
-        if let (None, Some(formation)) = (&scheduled, formation) {
+        if let Some(submit) = opening_orders.as_mut() {
+            let mut holdings: Vec<_> = positions.0.iter().filter(|(_, shares)| *shares > 0)
+                .map(|(code, shares)| OpeningHolding { ts_code: &input.codes[*code], quantity: *shares,
+                    sellable_quantity: *shares }).collect();
+            holdings.sort_by_key(|holding| holding.ts_code);
+            let state = OpeningState { trade_date: day, cash_cny: cash, available_cash_cny: cash,
+                receivable_cny: receivable, dividend_tax_payable_cny: 0.0, holdings,
+                prior_close_equity: book.daily_equity.last(), prior_orders: &book.order_ledger[prior_orders_start..] };
+            for order in submit(&state)? {
+                let code = *code_indices.get(order.ts_code.as_str())
+                    .ok_or_else(|| invalid(format!("Unknown ETF order symbol: {}", order.ts_code)))?;
+                let limit_price = order.price.limit();
+                if order.trade_date != *day || order.quantity <= 0
+                    || limit_price.is_some_and(|price| !positive(price))
+                    || input.has_formation() && formation.is_none() {
+                    return Err(invalid(format!("Invalid interactive ETF order: {day}/{}", order.ts_code)));
+                }
+                let quantity = if order.side == crate::strategy_order::OrderSide::Buy { order.quantity }
+                    else { -order.quantity };
+                formed.push(ScheduledOrder { code, quantity, limit_price });
+            }
+        } else if let (None, Some(formation)) = (&scheduled, formation) {
             let weights = &input.targets[formation];
             let mut desired = vec![0; weights.len()];
             let mut buys = Vec::new();
@@ -1135,6 +1215,10 @@ fn replay_account(
             }
         }
         let requests = scheduled.as_ref().map_or(formed.as_slice(), |days| days[day_index].as_slice());
+        if let Some(observer) = &mut observe_formation {
+            observer(day, requests);
+        }
+        prior_orders_start = book.order_ledger.len();
         for &ScheduledOrder { code, quantity: request, limit_price } in requests {
             let side = if request < 0 { Side::Sell } else { Side::Buy };
             let shares = positions.get(code);
@@ -1165,7 +1249,9 @@ fn replay_account(
                     let fill = if side == Side::Sell {
                         request
                     } else {
-                        let lot_request = if scheduled.is_some() { request / 100 * 100 } else { request };
+                        // Legacy target quantities are round lots, but the delta
+                        // after a fractional split can contain an odd remainder.
+                        let lot_request = if explicit && !formed_orders { request / 100 * 100 } else { request };
                         affordable_quantity(lot_request, cash, price, fees)?
                     };
                     let reason = if fill == request {

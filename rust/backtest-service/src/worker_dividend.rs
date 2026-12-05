@@ -19,6 +19,7 @@ use stock_cash_ledger_audit::TableRef;
 
 #[path = "worker_dividend_evaluation.rs"]
 mod evaluation;
+pub(crate) use evaluation::{comparisons as compare_order_accounts, summarize as summarize_order_account, Stress as OrderStress};
 
 const AUDIT: &str = "dividend_core_satellite_v1";
 const SCOPE: &str = "independent_engineering_two_etf";
@@ -98,6 +99,17 @@ pub(crate) fn prepare(plan: &Value, release: &Path) -> Result<Prepared> {
     }
     let root = root.canonicalize().map_err(|_| invalid())?;
     prepare_with(plan, |reference| read_object(&root, reference))
+}
+
+pub(crate) fn freeze_orders(plan: &Value, release: &Path, output: &Path) -> Result<()> {
+    let prepared = prepare(plan, release)?;
+    let mechanisms = prepared.accounts.iter().map(|account| {
+        (wire::text(&account.row, "role"), account.mechanism.as_str())
+    }).collect::<BTreeMap<_, _>>();
+    let formation = json!({"source_definition_ref":plan["execution"]["definition_ref"],
+        "mechanisms":mechanisms,"receipts":prepared.formation});
+    crate::stock_order_formation::freeze(plan, formation,
+        prepared.accounts.into_iter().map(|account| (account.row, account.input)), output)
 }
 
 fn prepare_with(plan: &Value, read: impl Fn(&SourceRef) -> Result<Vec<u8>>) -> Result<Prepared> {
@@ -277,7 +289,9 @@ pub(crate) fn audit(
             create(&target_dir.join(name), &raw)?;
         }
         let summary = evaluation::summarize(
-            account,
+            &account.row,
+            &account.input,
+            &account.mechanism,
             &prepared.formation,
             &target_dir,
             &references,
@@ -528,7 +542,9 @@ mod tests {
                 stock_cash_ledger_audit::audit(&account.input, &folder, &references).unwrap();
             assert_eq!(audit.status, "passed");
             let summary = evaluation::summarize(
-                account,
+                &account.row,
+                &account.input,
+                &account.mechanism,
                 &prepared.formation,
                 &folder,
                 &references,

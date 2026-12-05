@@ -16,6 +16,7 @@
 #[path = "../src/trend_signal_rolling.rs"] mod trend_signal_rolling;
 #[path = "../src/trend_signal_source.rs"] mod trend_signal_source;
 #[path = "../src/trend_signal_volatility.rs"] mod trend_signal_volatility;
+#[path = "../src/strategy_order.rs"] mod strategy_order;
 #[path = "../src/trend_replay.rs"] mod trend_replay;
 #[path = "../src/trend_base_readback.rs"] mod trend_base_readback;
 #[path = "../src/trend_base_evaluation.rs"] mod trend_base_evaluation;
