@@ -143,6 +143,45 @@ mod tests {
     use std::{env, fs, io::Write, path::PathBuf, sync::Arc};
 
     #[test]
+    fn normal_audit_proof_rejects_swapped_job_owner_build_or_ledger() {
+        let plan = json!({"schema":"qr-backtest-plan-v1","trial_id":"fixture","task_id":"task",
+            "lane":"trend_following","definition_sha256":"a".repeat(64),"plan_revision":"c".repeat(64),
+            "build_sha256":"b".repeat(64),"principals":["research"],"runner":"historical","execution":{},
+            "accounts":[{"role":"candidate","cohort":"continuous","scenario":"normal"}],"disclosure":"owner"});
+        let job = json!({"run_id":"1".repeat(32),"trial_id":"fixture","principal":"research",
+            "definition_sha256":plan["definition_sha256"],"request_sha256":"2".repeat(64),
+            "plan_sha256":wire::hash(&plan).unwrap(),"disclosure":"owner","state":"verifying",
+            "sequence":2,"created_at":"2026-12-05T00:00:00+00:00"});
+        let owner = Owner {epoch:1, token:"3".repeat(32)};
+        let saved = json!({"files":{"nav.parquet":{"sha256":"4".repeat(64),"bytes":100}}});
+        let key = SigningKey::from_bytes(&[8;32]);
+        let claims = |p: &Value, j: &Value, s: &Value, o: &Owner|
+            audit_claims("qr_bt_eng_fixture_", "engineering", p,j,s,o,"fixture-auditor").unwrap();
+        let original = claims(&plan,&job,&saved,&owner);
+        let proof = json!({"claims":original,
+            "signature":hex::encode(key.sign(wire::canonical(&original).unwrap().as_bytes()).to_bytes())});
+        let verify = |claims: &Value| verify_audit(&proof, claims, &key.verifying_key());
+        verify(&original).unwrap();
+        for (field, value) in [("run_id","9".repeat(32)), ("request_sha256","9".repeat(64))] {
+            let mut changed = job.clone();
+            changed[field] = json!(value);
+            assert!(verify(&claims(&plan,&changed,&saved,&owner)).is_err());
+        }
+        let mut changed_plan = plan.clone();
+        changed_plan["build_sha256"] = json!("9".repeat(64));
+        let mut changed_job = job.clone();
+        changed_job["plan_sha256"] = json!(wire::hash(&changed_plan).unwrap());
+        assert!(verify(&claims(&changed_plan,&changed_job,&saved,&owner)).is_err());
+        let mut changed_files = saved.clone();
+        changed_files["files"]["nav.parquet"]["bytes"] = json!(99);
+        assert!(verify(&claims(&plan,&job,&changed_files,&owner)).is_err());
+        let next_owner = Owner {epoch:2, token:"5".repeat(32)};
+        assert!(verify(&claims(&plan,&job,&saved,&next_owner)).is_err());
+        let other_key = SigningKey::from_bytes(&[9;32]);
+        assert!(verify_audit(&proof,&original,&other_key.verifying_key()).is_err());
+    }
+
+    #[test]
     #[ignore = "requires a new operator-verified engineering MySQL/NAS fixture"]
     fn normal_signed_archive_and_fenced_success() {
         assert_eq!(env::var("QR_RUST_TEST_MYSQL").as_deref(), Ok("1"));

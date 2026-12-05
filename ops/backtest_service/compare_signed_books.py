@@ -102,6 +102,8 @@ def compare_table(name, left, right, left_files, right_files, fields):
         status = 'only_left' if left else 'only_right' if right else 'absent_both'
         return {'table': name, 'status': status}
     if not fields and left['sha256'] == right['sha256']:
+        if left['bytes'] != right['bytes']:
+            raise ValueError(f'Inconsistent signed byte length for {name}')
         return {'table': name, 'status': 'same_signed_bytes'}
     a, b = read_table(left_files, left), read_table(right_files, right)
     if fields:
@@ -133,7 +135,10 @@ def compare_runs(left, right, *, roles=None, cohort=None, scenario=None, table=N
             role, c, s = (account[key] for key in ACCOUNT_KEY)
             if (roles and roles[idx] != role) or (cohort and cohort != c) or (scenario and scenario != s):
                 continue
-            matrix[(roles[0] if roles else role, c, s)] = account
+            key = (roles[0] if roles else role, c, s)
+            if key in matrix:
+                raise ValueError(f'Duplicate signed account {key}')
+            matrix[key] = account
         matrices.append(matrix)
     keys = sorted(matrices[0].keys() | matrices[1].keys())
     if not keys:

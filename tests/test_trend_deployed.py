@@ -11,6 +11,63 @@ from quant_research_signal_runtime.trend_deployed import prepare_market
 from quant_research_signals.trend_orders import execution_policy, trade_orders
 
 
+def test_historical_market_reuses_only_market_facts_for_distinct_portfolios(monkeypatch):
+    """22017353: count expensive preparation on the original frozen Base bridge."""
+    from collections import Counter
+    from quant_research_backtest_service.historical_replay_trend import _HistoricalMarket
+    from quant_research_signal_runtime import trend_deployed as bridge
+    from quant_research_signals import trend_deployed as policy
+
+    calls = Counter()
+    quotes = pd.DataFrame({'trade_date': ['2026-01-05'], 'close': [12.]})
+    config = {'production': {'manifest': {'family_mix_config': {'components': [
+        {'component_id': 'one', 'strategy': 'fixture'}]}}},
+        'clustering': {'correlation_window': 5, 'cut_threshold': .5, 'linkage_method': 'average'},
+        'scoring': {'momentum_weights': {}}}
+    settings = {'symbols': ['A'], 'config': config}
+
+    def counted_market(frame, symbols):
+        calls['prepare'] += 1
+        return bridge.PreparedTrendMarket(tuple(symbols), {'A': frame})
+
+    def scan(strategy, frame, day, component):
+        calls['scan'] += 1
+        return 1
+
+    def complete(day, portfolio, **kwargs):
+        scores = policy.momentum_scores(None)
+        clusters = policy.cluster_assignments(None)
+        result = portfolio['cash'] - scores.iloc[0, 0] * clusters['A']
+        scores.iloc[0, 0] = 999
+        clusters.clear()
+        return result
+
+    monkeypatch.setattr(bridge, 'prepare_market', counted_market)
+    monkeypatch.setattr(bridge, 'effective_config', lambda c: c)
+    monkeypatch.setattr(bridge, 'market_frames', lambda m, symbols, day: m.frames)
+    monkeypatch.setattr(bridge, 'complete_decision', complete)
+    monkeypatch.setattr(bridge, 'native_scan_component', scan)
+    monkeypatch.setattr(policy, 'momentum_scores', lambda frames, *_: frames['A'][['close']].copy())
+    monkeypatch.setattr(policy, 'cluster_assignments', lambda *args, **kwargs: {'A': 2})
+
+    def decide(cache, cash, day='2026-01-05'):
+        with cache.bind(quotes, settings):
+            market = bridge.prepare_market(quotes, settings['symbols'])
+            return bridge.decision(day, {'cash': cash}, quotes=market, **settings)
+
+    cache = _HistoricalMarket()
+    assert [decide(cache, cash) for cash in [100, 200, 200, 100]] == [76, 176, 176, 76]
+    assert calls == {'prepare': 1, 'scan': 1}
+    assert decide(cache, 100, '2026-01-06') == 76
+    assert calls == {'prepare': 1, 'scan': 2}
+    quotes.loc[0, 'close'] = 13.
+    assert decide(cache, 100) == 74
+    config['clustering']['correlation_window'] += 1
+    assert decide(cache, 100) == 74
+    assert decide(_HistoricalMarket(), 200) == 174
+    assert calls == {'prepare': 4, 'scan': 5}
+
+
 @pytest.mark.parametrize('missing', [False, True])
 def test_momentum_tails_retain_independent_pandas_scores(missing):
     from quant_research_signals.trend_deployed import momentum_scores

@@ -17,6 +17,36 @@ from quant_research.core.experiment import canonical_hash
 from test_continuity import setup_case, direction, trial
 
 
+def test_latest_session_lookup_fetches_one_versioned_body_after_lane_scoped_selection(tmp_path, monkeypatch):
+    """cb0c546bf: the ranking of long session records must never return all bodies."""
+    store = CentralStore(prefix='qr_test_lookup_', archive_root=tmp_path)
+    lane = 'a_b%!'
+    body = {'lane': lane, 'scope': 'research', 'status': 'completed'}
+    revision = canonical_hash(body)
+    key = lane+'/closed'
+    calls = []
+    class Cursor:
+        def execute(self, sql, args):
+            calls.append((sql, args))
+        def fetchone(self):
+            return (key, revision) if len(calls) == 1 else (json.dumps(body),)
+    class Connection:
+        @contextmanager
+        def cursor(self):
+            yield Cursor()
+    @contextmanager
+    def connection():
+        yield Connection()
+    monkeypatch.setattr(store, 'connection', connection)
+    assert store.latest_completed_session(lane) == (body, revision)
+    selection, read = calls
+    query, args = selection
+    assert query.split(' FROM ')[0] == 'SELECT h.record_key,r.revision'
+    assert "h.record_key LIKE %s ESCAPE '!'" in query and query.endswith('LIMIT 1')
+    assert args == ('a!_b!%!!/%', '%/%', lane)
+    assert read[0].startswith('SELECT body FROM ') and read[1] == (key, revision)
+
+
 def test_archive_refuses_corruption_and_bad_identity(tmp_path):
     store=CentralStore(archive_root=tmp_path/'archive')
     source=tmp_path/'input';source.write_bytes(b'original')

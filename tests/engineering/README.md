@@ -1,5 +1,17 @@
 # 工程脚本使用范围
 
+## 四条研究线的 Rust 通用订单回归
+
+工作目录为主仓库，将 `PYTHONPATH` 指向本工作树的 `src` 和仓库根。Windows PowerShell 可用 `$env:PYTHONPATH="$(Resolve-Path src);$(Resolve-Path .)"`。趋势使用 `PYTHONHASHSEED=0`，AER 冻结样本使用 `20261020`，在启动 Python 前设置。
+
+| 运行范围 | 命令与验证内容 |
+| --- | --- |
+| 本机，合成数据 | `cargo test --offline --locked --manifest-path rust/backtest-service/Cargo.toml`。预先安装 Cargo.lock 对应的工具链和依赖。覆盖资金回放、独立审核、签名证明、行情复用、账户隔离和时间精度。带 `#[ignore]` 的真实冻结样本按各自说明显式启用。 |
+| 本机，历史失效模式 | `python -m pytest -q tests/test_four_lane_order_regression.py tests/test_compare_signed_books.py tests/test_formed_research_orders.py tests/test_submit_orders_client.py tests/test_trend_deployed.py tests/test_provider_binding.py`。覆盖真实 Base 的行情工作量、资金隔离、时间可见性、提交超时、验签消费和失败计时。[全仓历史索引](../../reports/rust-backtest-migration-20261205/project-history-test-audit.md) |
+| 隔离工程 MySQL，无金融账户 | `cargo test --locked --manifest-path rust/backtest-service/Cargo.toml --bin qr-backtest a_bad_new_job_does_not_block_the_next_submission -- --ignored`。使用可创建临时工程表的现有服务连接。测试创建唯一前缀，验证并发幂等、唯一 owner、过期更新和审核／封存失败的不可披露性，成功后清理该前缀的表。 |
+| 现存工程签名，只读 | `python tests/engineering/r85_order_regression.py reports/rust-backtest-migration-20261205/r85-runs.json`。从受信安装、独立签名和 NAS 实物复算 R85 八个周期。四线单例用 `python tests/engineering/four_lane_order_regression.py LANE --release INSTALL --run RUN_ID`。LANE 取 `trend`、`fire`、`aer`、`dividend`。[冻结运行与结果](../../reports/rust-backtest-migration-20261205/r85-wall.md) |
+| 四线正常工程入口 | 在独立的工程安装启动服务及 worker，将上项 `--run RUN_ID` 替换为 `--fresh-output NEW_ENGINEERING_NAS_DIR --order-trial NEW_TRIAL`。测试重新形成、登记、提交、验签读回并逐表核对。可用 `--max-wall-seconds N` 检验固定负载预算。每个新计时样本使用新试验 ID 和工程输出目录。输出包括客户端各阶段及失败尝试、worker 阶段墙钟、账户和账表数。 |
+
 2026-11-06基线33文件、5709物理行。当前研究入口为src/quant_research_signal_runtime/workflow.py，经research batch-*公开命令调用。当前回归执行tests/test_*.py。以下历史阶段工具按所属报告的冻结版本与输入恢复，阶段SHA检查对应当次实验。
 
 | 文件 | 分类 | 用途与保留依据 |

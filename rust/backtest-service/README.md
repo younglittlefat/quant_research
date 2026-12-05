@@ -1,5 +1,7 @@
 # Rust 独立回测服务
 
+本地 Cargo 套件、四线普通订单入口、隔离 MySQL 故障测试和 R85 已签账户的重验命令见[工程回归入口](../../tests/engineering/README.md#四条研究线的-rust-通用订单回归)。
+
 这里实现独立回测服务的 Rust 接替。一期迁移趋势、FIRE、AER 和红利四条研究线及共用能力，每条线对照 10 个不同策略的代表账务。其他研究线进入二期。本次禁止开展中断恢复、续作、回切及相关演练。[需求、迁移范围与切换验收](../../docs/research-framework/rust-backtest-service-requirements-20261205.md)
 
 当前先交付通用订单工程框架，供新研究开发及工程回测；选中样本尚未全部经过新订单入口的签发对照。后续还需验证未覆盖的历史账户合同、受信行情来源和权限隔离。需要正式受信回执的研究继续使用现有已采用服务。[本轮交付和 TODO](../../docs/research-framework/rust-backtest-service-requirements-20261205.md#本轮提前交付与后续工作)

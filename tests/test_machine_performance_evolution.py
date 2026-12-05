@@ -46,7 +46,8 @@ def test_reuse_binds_content_parameters_date_implementation_and_not_portfolio(mo
     prepared = runtime.PreparedTrendMarket(('A',), {'A':frame}, 'frozen-source-one')
     component = {'component_id':'test', 'strategy':'supertrend',
                  'params':{'supertrend_period':10, 'supertrend_multiplier':3.5}}
-    config = {'production':{'manifest':{'family_mix_config':{'components':[component]}}}}
+    config = {'production':{'manifest':{'family_mix_config':{'components':[component]}}},
+              'scoring':{'momentum_weights':{'20d':1.}}}
     monkeypatch.setattr(runtime, 'effective_config', lambda x:x)
     monkeypatch.setattr(runtime, 'complete_decision', lambda day, portfolio, **kw:
                         (deepcopy(kw['component_signals']), deepcopy(portfolio)))
@@ -60,6 +61,12 @@ def test_reuse_binds_content_parameters_date_implementation_and_not_portfolio(mo
         assert run() == expected and (cache.hits,cache.misses) == (0,1)
         assert run(portfolio={'cash':50}) == (expected[0],{'cash':50})
         assert (cache.hits,cache.misses) == (1,1)
+        market_cache = scope['market']
+        assert (market_cache.hits, market_cache.misses) == (1,1)
+        scoring = deepcopy(config)
+        scoring['scoring']['momentum_weights'] = {'10d': 1.}
+        run(cfg=scoring)
+        assert market_cache.misses == 2 and cache.misses == 1
         changed = deepcopy(config)
         changed['production']['manifest']['family_mix_config']['components'][0]['params']['supertrend_period'] = 3
         run(cfg=changed); run(date=str(dates[-2].date())); run(market=replace(prepared,scan_identity='new-source'))
@@ -81,7 +88,7 @@ def test_batch_reviews_authenticate_once_and_do_not_reuse_next_operation(tmp_pat
     ledger = SimpleNamespace(workspace=tmp_path,status=status)
     monkeypatch.setattr(session,'readonly_session_reads',__import__('contextlib').nullcontext)
     monkeypatch.setattr(session,'load_session',lambda ledger,**kw: (
-        {'comparisons':[{'comparison_id':str(i)} for i in range(8)]},None,None))
+        {'lane':'adaptive_etf_rotation', 'comparisons':[{'comparison_id':str(i)} for i in range(8)]},None,None))
     def inspect(spec,body,state,workspace,**kw):
         calls['inspect'].append(state['revision'])
         return {'revision':state['revision']},None,None

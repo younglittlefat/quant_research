@@ -117,15 +117,19 @@ def test_cache_index_publication_failure_keeps_committed_signed_result(cache_run
     from quant_research_backtest_service import worker as worker_module
 
     worker, queue, _, prior, _, _, _, locator, _ = cache_run
+    committed = []
 
     def cannot_publish(config, job, output, audit, envelope, signer):
         assert queue.job == job and job['state'] == 'succeeded'
+        committed.append(canonical_hash(envelope))
         raise OSError('index share unavailable')
 
     monkeypatch.setattr(worker_module, 'publish_verified_books', cannot_publish)
     completed = worker.step()
     assert completed['state'] == 'succeeded'
-    assert validate(worker, completed['attestation'])['evaluation'] == {'evidence': True}
+    assert committed == [canonical_hash(completed['attestation'])]
+    evaluation = validate(worker, completed['attestation'])['evaluation']
+    assert evaluation['evidence'] is True and evaluation['stress_reference']['approved_accounts'] == 1
     assert not locator.exists() and not (prior / PROOF_FILENAME).exists()
 
 

@@ -1016,13 +1016,39 @@ mod tests {
             "delay":0,"dividend_income":false,"withdrawal":false,"slippage_bps":0.0}));
         let mut immutable_inputs = AccountInputs::default();
         let first = immutable_inputs.load(&archive, &input, false, true).unwrap();
+        // A second disk read would now fail the digest check. This stage owns
+        // validated bytes; the independent auditor must read and verify anew.
+        let digest = input["sha256"].as_str().unwrap();
+        let member = archive.join("quant_research/objects/sha256").join(&digest[..2]).join(&digest[2..4]).join(digest);
+        fs::write(&member, vec![b' '; first.0.len()]).unwrap();
         let second = immutable_inputs.load(&archive, &input, false, true).unwrap();
+        assert_eq!(AccountInputs::default().load(&archive,&input,false,true).err().unwrap().code,
+                   "cash_orders_source_differs");
+        fs::write(&member, first.0.as_slice()).unwrap();
         assert!(Arc::ptr_eq(&first.0,&second.0) && Arc::ptr_eq(&first.1,&second.1));
         assert_eq!(immutable_inputs.retained_bytes, first.0.len());
         let mut wrong_length = input.clone();
         wrong_length["bytes"] = json!(first.0.len() + 1);
         assert!(immutable_inputs.load(&archive, &wrong_length, false, true).is_err());
         assert!(immutable_inputs.load(&archive, &input, true, true).is_err());
+        let stock = wire::parse(&first.0).unwrap();
+        for (pointer, new_value) in [("/quotes/1/0/open", json!(10.1)), ("/end", json!("2024-01-03")),
+                ("/cost_multiple", json!(2.)), ("/delay", json!(1)), ("/initial_cash", json!(9000.))] {
+            let mut variant = stock.clone();
+            *variant.pointer_mut(pointer).unwrap() = new_value;
+            let reference = put(variant);
+            let changed = immutable_inputs.load(&archive,&reference,false,true).unwrap();
+            assert!(!Arc::ptr_eq(&first.1,&changed.1), "reused altered {pointer}");
+            let hit = immutable_inputs.load(&archive,&reference,false,true).unwrap();
+            assert!(Arc::ptr_eq(&hit.1,&changed.1));
+        }
+        for cash in 1..40 {
+            let mut variant = stock.clone();
+            variant["initial_cash"] = json!(10000 + cash);
+            let reference = put(variant);
+            immutable_inputs.load(&archive,&reference,false,true).unwrap();
+        }
+        assert_eq!(immutable_inputs.entries.len(), 32);
         let mut fresh_stage = AccountInputs::default();
         let uncached = fresh_stage.load(&archive, &input, false, false).unwrap();
         assert!(fresh_stage.entries.is_empty() && !Arc::ptr_eq(&uncached.1, &first.1));

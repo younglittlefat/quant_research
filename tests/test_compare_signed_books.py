@@ -77,3 +77,16 @@ def test_projected_value_reports_full_order_context_and_detects_changed_bytes(tm
     (tmp_path / 'new.parquet').write_bytes(b'changed after receipt verification')
     with pytest.raises(ValueError, match='Signed table changed'):
         compare_runs(left, right, **opts)
+
+
+def test_equal_digest_shortcut_and_role_selection_reject_ambiguous_evidence(tmp_path):
+    left = sample(tmp_path, 'old', orders(), ['candidate'])
+    right = sample(tmp_path, 'new', orders(), ['candidate'])
+    row = right[1]['accounts'][0]
+    right[1]['accounts'].append(row)
+    with pytest.raises(ValueError, match='Duplicate signed account'):
+        compare_runs(left, right)
+    right[1]['accounts'].pop()
+    row['evidence'][0]['bytes'] += 1
+    with pytest.raises(ValueError, match='Inconsistent signed byte length'):
+        compare_runs(left, right)

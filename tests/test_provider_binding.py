@@ -175,13 +175,29 @@ def test_appending_authorization_requires_existing_delivery_closed(tmp_path, mon
         binding.extend_binding('old', 'new', body, state, tmp_path)
 
 
-def test_compute_uses_bound_pool_and_retains_original_evaluator_layout(tmp_path):
+def test_compute_uses_bound_pool_and_retains_original_evaluator_layout(tmp_path, monkeypatch):
     """Actual spawn + original fixture factory + original execute/readback/audit."""
+    import os
+    import subprocess
+    import sys
+    if os.environ.get('PYTHONHASHSEED', 'random') in ('', 'random'):
+        # Spawned providers must have the parent's actual interpreter hash seed.
+        subprocess.run([sys.executable, '-m', 'pytest', '-q',
+                        __file__ + '::test_compute_uses_bound_pool_and_retains_original_evaluator_layout'],
+                       env=dict(os.environ, PYTHONHASHSEED='0'), check=True)
+        return
     from test_continuity import setup_case, trial
     from quant_research.continuity import execution
     from quant_research.continuity import provider_pool
     from quant_research.core.experiment import canonical_hash
     from quant_research.adapters.storage import RunStore, json_value
+    # Exercise the real spawned engineering pool in this test's disposable store.
+    # The NAS admission and parent-writer checks have separate path-boundary tests.
+    from functools import partial
+    monkeypatch.setattr(provider_pool, 'ProviderPool', partial(provider_pool.ProviderPool, require_nas=False))
+    monkeypatch.setattr(binding, 'PerformanceGate', partial(binding.PerformanceGate, require_nas=False))
+    monkeypatch.setattr(binding, 'resolved_nas_unc', lambda path:
+                        Path(path).resolve() if Path(path).resolve().is_relative_to(tmp_path) else None)
 
     ledger, _, dates = setup_case(tmp_path/'lane', periods=40)
     t = trial(ledger, dates)
