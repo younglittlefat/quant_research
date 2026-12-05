@@ -51,10 +51,13 @@ def main():
     inputs = {}
     input_names = {}
     input_paths = {}
+    legacy_paths = {}
     for account in spec['accounts']:
         required = {'role', 'cohort', 'scenario', 'input_file', 'orders'}
-        if not isinstance(account, dict) or not required <= set(account) <= required | {'input_sha256'}:
+        if not isinstance(account, dict) or not required <= set(account) <= required | {'input_sha256', 'legacy_file', 'legacy_sha256'}:
             raise ValueError('Each account requires role, cohort, scenario, input_file and orders')
+        if 'legacy_sha256' in account and 'legacy_file' not in account:
+            raise ValueError('legacy_sha256 requires legacy_file')
         if not isinstance(account['orders'], list):
             raise ValueError('Orders must be a list')
         if not isinstance(account['input_file'], str) or not account['input_file']:
@@ -71,8 +74,19 @@ def main():
             input_paths[input_path] = (input_names[digest], sha256(raw).hexdigest())
         if 'input_sha256' in account and account['input_sha256'] != input_paths[input_path][1]:
             raise ValueError('input_file differs from the frozen input_sha256')
-        bindings.append({key: account[key] for key in ('role', 'cohort', 'scenario')}
-                        | {'input_id': input_paths[input_path][0], 'orders': account['orders']})
+        binding = {key: account[key] for key in ('role', 'cohort', 'scenario')}
+        binding.update({'input_id': input_paths[input_path][0], 'orders': account['orders']})
+        if 'legacy_file' in account:
+            if not isinstance(account['legacy_file'], str) or not account['legacy_file']:
+                raise ValueError('legacy_file must be a path')
+            path = (args.spec.parent / account['legacy_file']).resolve()
+            if path not in legacy_paths:
+                raw = path.read_bytes()
+                legacy_paths[path] = (parse_json(raw), sha256(raw).hexdigest())
+            if 'legacy_sha256' in account and account['legacy_sha256'] != legacy_paths[path][1]:
+                raise ValueError('legacy_file differs from the frozen legacy_sha256')
+            binding['legacy'] = legacy_paths[path][0]
+        bindings.append(binding)
     plan = post('/order-plans', {key: spec[key] for key in ('trial_id', 'task_id', 'lane')}
                 | {'inputs': inputs, 'accounts': bindings})
     default_key = 'orders-' + sha256(canonical_bytes([plan['trial_id'], plan['definition_sha256'], spec['task_id']])).hexdigest()

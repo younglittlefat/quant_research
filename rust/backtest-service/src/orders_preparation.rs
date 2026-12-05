@@ -1,5 +1,5 @@
 //! Register lane-independent order plans against immutable engineering inputs.
-use crate::{dividend_preparation::InputArchive, error::{Error, Result}, plan, stock_cash_account::{self, Input, StrategyOrder},
+use crate::{dividend_preparation::InputArchive, error::{Error, Result}, plan, stock_cash_account::{self, FormationOrderRules, Input, StrategyOrder},
     wire, worker_orders};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs::{self, OpenOptions}, io::{ErrorKind, Write}, path::{Path, PathBuf}, sync::Arc};
@@ -26,8 +26,11 @@ fn prepared_plan(request: &Value, principal: &str, build: &str) -> Result<Value>
     let accounts = request["accounts"].as_array().filter(|rows|!rows.is_empty()).ok_or_else(invalid)?;
     let mut matrix = Vec::with_capacity(accounts.len());
     for account in accounts {
-        if !wire::fields(account,&["role","cohort","scenario","input_ref","orders_ref"]) { return Err(invalid()); }
-        for name in ["input_ref","orders_ref"] {
+        if !wire::fields(account,&["role","cohort","scenario","input_ref","orders_ref"])
+            && !wire::fields(account,&["role","cohort","scenario","input_ref","orders_ref","legacy_ref"]) { return Err(invalid()); }
+        let mut names = vec!["input_ref","orders_ref"];
+        if account.get("legacy_ref").is_some() { names.push("legacy_ref"); }
+        for name in names {
             if !wire::fields(&account[name],&["sha256","bytes"]) || !wire::digest(wire::text(&account[name],"sha256"))
                 || account[name]["bytes"].as_u64().is_none_or(|size|size==0) { return Err(invalid()); }
         }
@@ -67,15 +70,23 @@ impl Service {
         }
         let mut matrix = Vec::with_capacity(accounts.len());
         for account in accounts {
-            if !wire::fields(account,&["role","cohort","scenario","input_id","orders"]) { return Err(invalid()); }
+            if !wire::fields(account,&["role","cohort","scenario","input_id","orders"])
+                && !wire::fields(account,&["role","cohort","scenario","input_id","orders","legacy"]) { return Err(invalid()); }
             let input = decoded.get(wire::text(account,"input_id")).ok_or_else(invalid)?;
             let orders: Vec<StrategyOrder> = serde_json::from_value(account["orders"].clone()).map_err(|_| invalid())?;
-            stock_cash_account::validate_orders(input,&orders).map_err(|_| invalid())?;
+            if let Some(value) = account.get("legacy") {
+                let raw = wire::canonical(value)?;
+                let rules: FormationOrderRules = serde_json::from_value(wire::parse(raw.as_bytes())?).map_err(|_| invalid())?;
+                stock_cash_account::validate_orders_with_formation(input,&orders,&rules).map_err(|_| invalid())?;
+            } else {
+                stock_cash_account::validate_orders(input,&orders).map_err(|_| invalid())?;
+            }
             matrix.push(json!({"role":account["role"],"cohort":account["cohort"],"scenario":account["scenario"]}));
         }
         plan::account_matrix(&json!(matrix),true)?;
         let mut input_refs = BTreeMap::<String,Value>::new();
         let mut order_refs = BTreeMap::<String,Value>::new();
+        let mut legacy_refs = BTreeMap::<String,Value>::new();
         let mut bindings = Vec::with_capacity(accounts.len());
         for account in accounts {
             let name = wire::text(account,"input_id");
@@ -85,8 +96,15 @@ impl Service {
             let raw = wire::canonical(&account["orders"])?;
             let sha = wire::sha256(raw.as_bytes());
             if !order_refs.contains_key(&sha) { order_refs.insert(sha.clone(),self.archive.put_bytes(raw.as_bytes())?); }
-            bindings.push(json!({"role":account["role"],"cohort":account["cohort"],"scenario":account["scenario"],
-                "input_ref":input_refs[name],"orders_ref":order_refs[&sha]}));
+            let mut binding = json!({"role":account["role"],"cohort":account["cohort"],"scenario":account["scenario"],
+                "input_ref":input_refs[name],"orders_ref":order_refs[&sha]});
+            if let Some(value) = account.get("legacy") {
+                let raw = wire::canonical(value)?;
+                let sha = wire::sha256(raw.as_bytes());
+                if !legacy_refs.contains_key(&sha) { legacy_refs.insert(sha.clone(),self.archive.put_bytes(raw.as_bytes())?); }
+                binding["legacy_ref"] = legacy_refs[&sha].clone();
+            }
+            bindings.push(binding);
         }
         let frozen = json!({"trial_id":request["trial_id"],"task_id":request["task_id"],"lane":request["lane"],"accounts":bindings});
         let value = prepared_plan(&frozen,principal,&self.build)?;
@@ -133,6 +151,9 @@ mod tests {
         let plan = prepared_plan(&request,"research",&"b".repeat(64)).unwrap();
         assert_eq!(plan["execution"]["schema"],worker_orders::SCHEMA);
         assert_eq!(plan["lane"],"custom_lane");
+        request["accounts"][0]["legacy_ref"] = reference.clone();
+        assert_ne!(prepared_plan(&request,"research",&"b".repeat(64)).unwrap()["definition_sha256"],plan["definition_sha256"]);
+        request["accounts"][0].as_object_mut().unwrap().remove("legacy_ref");
         request["accounts"][0]["orders_ref"]["sha256"] = json!("c".repeat(64));
         assert_ne!(prepared_plan(&request,"research",&"b".repeat(64)).unwrap()["definition_sha256"],plan["definition_sha256"]);
     }
@@ -147,5 +168,20 @@ mod tests {
         assert_eq!(input.actions[0].cash_per_share.to_string(),"0.10005");
         let archived: Input = serde_json::from_value(wire::parse(raw.as_bytes()).unwrap()).unwrap();
         assert_eq!(archived.actions[0].cash_per_share.to_string(),input.actions[0].cash_per_share.to_string());
+    }
+
+    #[test]
+    fn service_value_path_preserves_sub_ulp_market_quotes() {
+        for text in ["1032669271.9999999","130449443.99999999","2083930578.0000002"] {
+            let value = wire::parse(text.as_bytes()).unwrap();
+            let normalized = wire::canonical(&value).unwrap();
+            let decoded: f64 = serde_json::from_value(value).unwrap();
+            let direct: f64 = serde_json::from_slice(text.as_bytes()).unwrap();
+            let reread: f64 = serde_json::from_slice(normalized.as_bytes()).unwrap();
+            let expected = text.parse::<f64>().unwrap();
+            assert_eq!(decoded.to_bits(),expected.to_bits());
+            assert_eq!(direct.to_bits(),expected.to_bits());
+            assert_eq!(reread.to_bits(),expected.to_bits());
+        }
     }
 }

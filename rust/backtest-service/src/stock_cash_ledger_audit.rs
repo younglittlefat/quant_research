@@ -2,8 +2,8 @@
 //! The trusted Input supplies the market and approved execution contract. This
 //! module reads and verifies Parquet members and never calls the replay engine.
 use crate::stock_cash_account::{
-    index_orders, strategy_order_id, Action, Input, OrderSide, Policy, Quote, StrategyOrder,
-    STRATEGY_ORDER_REASON,
+    index_orders, strategy_order_id, Action, FormationOrderRules, FormationOrderSchedule, Input,
+    OrderSide, Policy, Quote, StrategyOrder, STRATEGY_ORDER_REASON,
 };
 use bytes::Bytes;
 use chrono::{DateTime, Datelike, Months, NaiveDate, Utc};
@@ -1546,6 +1546,7 @@ struct InstrumentDay {
     used_capacity: i64,
     signed_notional: f64,
     traded_cny: f64,
+    trade_count: usize,
     attribution: f64,
 }
 
@@ -1704,6 +1705,7 @@ fn verify_targets(
 fn verify_declared_orders(
     market: &Market,
     index: usize,
+    formation: NaiveDate,
     declared: &[&StrategyOrder],
     targets: &[&Row],
     orders: &[&Row],
@@ -1722,7 +1724,7 @@ fn verify_declared_orders(
         for row in [target, order] {
             if row.text("target_id")? != key
                 || row.day("trade_date")? != day
-                || row.day("formation")? != day
+                || row.day("formation")? != formation
                 || row.text("ts_code")? != intent.ts_code
                 || row.int("requested_quantity")? != quantity
                 || row.text("reason")? != STRATEGY_ORDER_REASON
@@ -1751,6 +1753,8 @@ fn declared_execution(
     cash: f64,
     lots: &[Lot],
     used_capacity: i64,
+    history: &FilledHistory,
+    historical: Option<&HistoricalSizing<'_>>,
 ) -> Result<(i64, &'static str)> {
     let day = &market.input.sessions[index];
     if exchange.is_some_and(|event| event.old_trading_closed(index, market, code)) {
@@ -1770,6 +1774,16 @@ fn declared_execution(
     }
     let opening = quote.open.unwrap();
     let buy = intent.side == OrderSide::Buy;
+    if let Some(rules) = historical {
+        let holding = qty(lots)?;
+        let liquidation = !buy && holding == intent.quantity && rules.weights.is_some_and(|weights| {
+            weights.get(intent.ts_code.as_str()).copied().unwrap_or(0.0) == 0.0
+        });
+        let request = if buy { intent.quantity } else { -intent.quantity };
+        if let Some(status) = history.deferral(index, code, request, opening, liquidation) {
+            return Ok((0, status));
+        }
+    }
     let price = opening * (1.0 + if buy { market.slip() } else { -market.slip() });
     if let Some(reason) = market.block(index, code, quote, Some(price)) {
         let status = match reason {
@@ -1996,9 +2010,12 @@ fn sizing_plan(
 struct FilledHistory(VecDeque<(usize, usize, i64)>);
 
 impl FilledHistory {
-    fn minimal_reversal(&self, code: usize, request: i64) -> bool {
+    fn minimal_reversal(&self, day: usize, code: usize, request: i64) -> bool {
         let (mut last, mut days) = (None, 0);
         for &(session, symbol, fill) in self.0.iter().rev() {
+            if session >= day {
+                continue;
+            }
             if last != Some(session) {
                 days += 1;
                 last = Some(session);
@@ -2013,17 +2030,42 @@ impl FilledHistory {
         false
     }
 
-    fn finish_day(&mut self, market: &Market, index: usize, mut fills: Vec<(usize, i64)>) {
-        fills.sort_unstable_by_key(|(code, _)| market.input.codes[*code].as_str());
-        self.0
-            .extend(fills.into_iter().map(|(code, fill)| (index, code, fill)));
-        self.0.drain(..self.0.len().saturating_sub(200));
+    fn deferral(
+        &self,
+        day: usize,
+        code: usize,
+        request: i64,
+        open: f64,
+        exempt: bool,
+    ) -> Option<&'static str> {
+        let notional = request.unsigned_abs() as f64 * open;
+        if exempt {
+            None
+        } else if notional < 500.0 {
+            Some("below_min_notional")
+        } else if notional < 2000.0 && self.minimal_reversal(day, code, request) {
+            Some("adjacent_reversal_cooldown")
+        } else {
+            None
+        }
+    }
+
+    fn record_fill(&mut self, codes: &[String], day: usize, code: usize, fill: i64) {
+        let key = (day, codes[code].as_str());
+        let boundary = self.0.partition_point(|&(session, symbol, _)| {
+            (session, codes[symbol].as_str()) < key
+        });
+        // Ascending history is read in reverse. Inserting before equal keys
+        // preserves the original earlier-fill priority at the cutoff.
+        self.0.insert(boundary, (day, code, fill));
+        if self.0.len() > 200 {
+            self.0.pop_front();
+        }
     }
 }
 
 struct SizingDay<'a> {
     intents: &'a [SizedIntent],
-    history: &'a FilledHistory,
     exchange: Option<&'a ExchangeAudit>,
     omit: &'a super::stock_cash_account::ExecutionOmission<'a>,
 }
@@ -2038,6 +2080,7 @@ impl SizingDay<'_> {
         cash: f64,
         slots: usize,
         lots: &[Lot],
+        history: &FilledHistory,
     ) -> Result<i64> {
         let code = intent.code;
         let quote = market.input.quotes[index][code];
@@ -2080,11 +2123,7 @@ impl SizingDay<'_> {
         }
         // Determine eligibility from inputs and preceding verified fills. The
         // reported status and its explanation never drive this calculation.
-        let notional = request.unsigned_abs() as f64 * open;
-        if !(request < 0 && intent.weight == 0.0)
-            && (notional < 500.0
-                || notional < 2000.0 && self.history.minimal_reversal(code, request))
-        {
+        if history.deferral(index, code, request, open, request < 0 && intent.weight == 0.0).is_some() {
             return Ok(0);
         }
         let omitted = (self.omit)(&market.input.sessions[index], &market.input.codes[code], request > 0);
@@ -2127,7 +2166,16 @@ struct OrderDay {
     costs: f64,
     filled: usize,
     forced: usize,
-    filled_symbols: Vec<(usize, i64)>,
+}
+
+struct HistoricalSizing<'a> {
+    weights: Option<&'a BTreeMap<&'a str, f64>>,
+}
+
+struct ExplicitSizingDay<'a> {
+    intents: &'a [&'a StrategyOrder],
+    exchange: Option<&'a ExchangeAudit>,
+    historical: Option<HistoricalSizing<'a>>,
 }
 
 fn verify_orders(
@@ -2141,7 +2189,8 @@ fn verify_orders(
     inventory: &mut BTreeMap<usize, Vec<Lot>>,
     movements: &mut BTreeMap<usize, InstrumentDay>,
     sizing: Option<SizingDay>,
-    explicit: Option<(&[&StrategyOrder], Option<&ExchangeAudit>)>,
+    explicit: Option<ExplicitSizingDay<'_>>,
+    history: &mut FilledHistory,
     checks: &mut Checks,
 ) -> Result<OrderDay> {
     let mut totals = OrderDay::default();
@@ -2153,6 +2202,7 @@ fn verify_orders(
         .count();
     let capture_prices =
         market.input.dividend_income || market.input.slippage_bps.is_some() || explicit.is_some();
+    let track_history = explicit.as_ref().is_none_or(|orders| orders.historical.is_some());
     for (row, order) in orders.iter().enumerate() {
         let code = market.symbol(order)?;
         let symbol = &market.input.codes[code];
@@ -2163,11 +2213,12 @@ fn verify_orders(
             movement.fill,
         )?;
         let fill = order.int("fill_quantity")?;
-        if let Some((intents, exchange)) = explicit {
+        if let Some(explicit) = &explicit {
             let available = (*cash - reserve - payable).max(0.0);
             let lots = inventory.get(&code).map_or(&[][..], Vec::as_slice);
             let (expected_fill, expected_status) = declared_execution(
-                market, index, code, intents[row], exchange, available, lots, movement.used_capacity,
+                market, index, code, explicit.intents[row], explicit.exchange,
+                available, lots, movement.used_capacity, history, explicit.historical.as_ref(),
             )?;
             if fill != expected_fill
                 || order.text("status")? != expected_status
@@ -2193,6 +2244,7 @@ fn verify_orders(
                 available,
                 slots,
                 lots,
+                history,
             )?;
             if fill != expected {
                 return Err(quantity_error(
@@ -2321,19 +2373,18 @@ fn verify_orders(
                     assessed
                 };
             movement.fill = count_add(movement.fill, fill)?;
+            movement.price = price;
             if explicit.is_some() {
                 movement.used_capacity = instrument_units;
                 movement.signed_notional += signed;
                 movement.traded_cny += signed.abs();
-            } else {
-                movement.price = price;
+                movement.trade_count += 1;
             }
             movement.attribution -= fee + assessed;
             totals.notional += signed;
             totals.traded += signed.abs();
             totals.costs += fee + assessed;
             totals.filled += 1;
-            totals.filled_symbols.push((code, fill));
             if before == 0 && fill > 0 {
                 slots += 1;
             } else if before > 0 && fill == -before {
@@ -2352,6 +2403,9 @@ fn verify_orders(
             order.num("cash_after")?,
             *cash,
         )?;
+        if track_history && fill != 0 {
+            history.record_fill(&market.input.codes, index, code, fill);
+        }
     }
     if tax.is_some_and(|tax| {
         tax.by_symbol
@@ -2376,6 +2430,7 @@ fn reconcile_positions<'a>(
     prior_nav: f64,
     exchange: Option<(&ExchangeAudit, &RightsDay)>,
     explicit: bool,
+    historical: bool,
     checks: &mut Checks,
 ) -> Result<(f64, f64, usize, Option<&'a Row>)> {
     let mut seen = BTreeSet::new();
@@ -2440,7 +2495,7 @@ fn reconcile_positions<'a>(
         } else {
             0.0
         };
-        let execution_pnl = if movement.used_capacity > 0 {
+        let execution_pnl = if movement.used_capacity > 0 && !(historical && movement.trade_count == 1) {
             movement.fill as f64 * mark - movement.signed_notional
         } else {
             movement.fill as f64 * (mark - movement.price)
@@ -2526,6 +2581,26 @@ pub fn audit_orders(
     root: &Path,
     references: &BTreeMap<String, TableRef>,
 ) -> Result<Report> {
+    audit_frozen_orders(input, orders, None, root, references)
+}
+
+pub(crate) fn audit_orders_with_formation(
+    input: &Input,
+    orders: &[StrategyOrder],
+    rules: &FormationOrderRules,
+    root: &Path,
+    references: &BTreeMap<String, TableRef>,
+) -> Result<Report> {
+    audit_frozen_orders(input, orders, Some(rules), root, references)
+}
+
+fn audit_frozen_orders(
+    input: &Input,
+    orders: &[StrategyOrder],
+    rules: Option<&FormationOrderRules>,
+    root: &Path,
+    references: &BTreeMap<String, TableRef>,
+) -> Result<Report> {
     let templates = crate::stock_cash_tables::encode_book(
         &crate::stock_cash_account::Book::empty_order_book(input),
         false,
@@ -2539,7 +2614,7 @@ pub fn audit_orders(
             checked_parquet_rows(name, raw, Some(template))
         },
         &|_, _, _| false,
-        Some(orders),
+        Some((orders, rules)),
     )
 }
 
@@ -2568,15 +2643,23 @@ fn audit_tables(
     table_count: usize,
     mut read: impl FnMut(&str) -> Result<Vec<Row>>,
     omit: &super::stock_cash_account::ExecutionOmission<'_>,
-    explicit: Option<&[StrategyOrder]>,
+    explicit: Option<(&[StrategyOrder], Option<&FormationOrderRules>)>,
 ) -> Result<Report> {
     let market = Market::new(input, explicit.is_some())?;
+    let history_rules = explicit.and_then(|(_, rules)| rules)
+        .map(|rules| FormationOrderSchedule::new(input, rules)
+            .map_err(|err| issue("stock_cash_audit_source", err.to_string())))
+        .transpose()?;
     let explicit = explicit
-        .map(|orders| {
+        .map(|(orders, _)| {
             index_orders(input, orders, &market.range)
                 .map_err(|err| issue("stock_cash_audit_source", err.to_string()))
         })
         .transpose()?;
+    if let Some((rules, days)) = history_rules.as_ref().zip(explicit.as_ref()) {
+        rules.require_order_days(input, days.keys().copied())
+            .map_err(|err| issue("stock_cash_audit_source", err.to_string()))?;
+    }
     let required =
         7 + usize::from(input.dividend_income) + usize::from(input.share_exchange.is_some());
     if table_count != required {
@@ -2722,8 +2805,10 @@ fn audit_tables(
         let declared = explicit
             .as_ref()
             .map(|intents| intents.get(&index).map_or(&[][..], Vec::as_slice));
+        let historical_formation = history_rules.as_ref().and_then(|rules| rules.formation(index));
         if let Some(declared) = declared {
-            verify_declared_orders(&market, index, declared, sized, orders)?;
+            let formed = historical_formation.map_or(day, |(formed, _)| market.sessions[formed]);
+            verify_declared_orders(&market, index, formed, declared, sized, orders)?;
         } else {
             verify_targets(&market, index, sized, orders, &movement, &mut checks)?;
         }
@@ -2764,7 +2849,7 @@ fn audit_tables(
                 orders,
             )?)
         };
-        let mut fills = verify_orders(
+        let fills = verify_orders(
             &market,
             index,
             orders,
@@ -2776,15 +2861,20 @@ fn audit_tables(
             &mut movement,
             intents.as_deref().map(|intents| SizingDay {
                 intents,
-                history: &history,
                 exchange: exchange.as_ref(),
                 omit,
             }),
-            declared.map(|declared| (declared, exchange.as_ref())),
+            declared.map(|intents| ExplicitSizingDay {
+                intents,
+                exchange: exchange.as_ref(),
+                historical: history_rules.as_ref().map(|_| HistoricalSizing {
+                    weights: historical_formation.map(|(_, weights)| weights),
+                }),
+            }),
+            &mut history,
             &mut checks,
         )?;
         filled_orders += fills.filled;
-        history.finish_day(&market, index, std::mem::take(&mut fills.filled_symbols));
         if input.dividend_income {
             if let Some(day_tax) = day_tax.as_mut() {
                 payable += day_tax.assessment;
@@ -2806,6 +2896,7 @@ fn audit_tables(
             previous_nav,
             exchange_day,
             explicit.is_some(),
+            history_rules.is_some(),
             &mut checks,
         )?;
         let (rights_value, rights_pnl) = if let Some((event, rights)) = exchange_day {
@@ -2961,14 +3052,20 @@ fn audit_tables(
         scope:"verified native stock cash ledger members and source-based financial reconciliation",
         sessions:daily.len(), filled_orders, orders:order_rows.len(),
         action_postings:action_rows.len(),tax_rows:tax_rows.len(),exchange_rows:exchange_rows.len(),checks:checks.count,
-        max_residual_cny:checks.max_cny,evaluated_lag:if explicit.is_some() { 0 } else { input.delay },
+        max_residual_cny:checks.max_cny,evaluated_lag:if explicit.is_some() {
+            history_rules.as_ref().map_or(0, |rules| rules.delay)
+        } else { input.delay },
         sized_sessions,sized_orders,sizing_skipped_reserve_sessions,sizing_skipped_tax_aware_sessions,
         limitations:vec![
             "no independent strategy formation, economic evaluation or service qualification",
             "cross-security exchange checked only for the frozen FIRE 601989 integer protocol; no theoretical Treasury execution",
             "hypothetical liquidation tax applies only to the mixed dividend contract; the legacy ledger has no such field",
             if explicit.is_some() {
-                "explicit orders execute in submission order against the daily opening auction"
+                if history_rules.is_some() {
+                    "explicit orders use the frozen formation clock only to evaluate historical liquidation exemptions"
+                } else {
+                    "explicit orders execute in submission order against the daily opening auction"
+                }
             } else {
                 "ordinary sizing excludes TaxAware and possible withdrawal reserve-liquidation sessions; status and unfilled reason text are not audited"
             },
@@ -2982,9 +3079,143 @@ mod explicit_order_tests {
     use crate::{stock_cash_account, stock_cash_tables};
     use serde_json::{json, Value};
 
-    fn audit_fixture(input: &Input, orders: &[StrategyOrder], mut files: stock_cash_tables::Members)
+    #[test]
+    fn historical_order_rules_recompute_liquidation_and_recent_fills() {
+        let day = vec![
+            json!({"open":4.0,"close":4.0,"pre_close":4.0,"volume":10000.0,"adv20":1000000.0});
+            4
+        ];
+        let sessions = [
+            "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05",
+            "2024-01-08", "2024-01-09", "2024-01-10",
+        ];
+        let input: Input = serde_json::from_value(json!({
+            "sessions":sessions, "codes":["A","B","C","D"], "stocks":[],
+            "quotes":vec![day; sessions.len()], "actions":[], "action_issues":[],
+            "delisted":{}, "pauses":{}, "suspensions":[], "policy":"formation", "targets":[],
+            "execution_units":"a_share_board_v1", "start":sessions[1], "end":sessions[6],
+            "initial_cash":10000.0, "cost_multiple":1.0, "delay":0, "dividend_income":false,
+            "withdrawal":false
+        })).unwrap();
+        let mut rules: FormationOrderRules = serde_json::from_value(json!({
+            "schema":"qr-legacy-formation-v1", "source_sha256":"a".repeat(64), "formation_delay":1,
+            "targets":[
+                {"formation_date":sessions[0],"ts_code":"A","target_weight":0.2},
+                {"formation_date":sessions[0],"ts_code":"B","target_weight":0.2},
+                {"formation_date":sessions[0],"ts_code":"C","target_weight":0.2},
+                {"formation_date":sessions[1],"ts_code":"A","target_weight":0.0},
+                {"formation_date":sessions[1],"ts_code":"B","target_weight":0.2},
+                {"formation_date":sessions[2],"ts_code":"B","target_weight":0.0},
+                {"formation_date":sessions[5],"ts_code":"B","target_weight":0.2}
+            ]
+        })).unwrap();
+        let order = |day, symbol, side, quantity| {
+            serde_json::from_value::<StrategyOrder>(json!({
+                "trade_date":sessions[day], "ts_code":symbol, "side":side, "quantity":quantity,
+                "price":{"rule":"market_open"}
+            })).unwrap()
+        };
+        let orders = vec![
+            order(1,"A","buy",300), order(1,"B","buy",300), order(1,"C","buy",300),
+            order(2,"A","sell",300), order(2,"B","sell",300), order(2,"C","sell",200),
+            order(2,"D","buy",100), order(6,"B","sell",300),
+        ];
+        stock_cash_account::validate_orders_with_formation(&input, &orders, &rules).unwrap();
+        let book = stock_cash_account::replay_orders_with_formation(&input, &orders, &rules).unwrap();
+        let mut historical = serde_json::to_value(&book).unwrap();
+        let rows = historical["orders"].as_array().unwrap();
+        assert_eq!(rows[3]["fill_quantity"], -300);
+        assert_eq!(rows[3]["formation"], sessions[1]);
+        // A later zero target on the execution day is not the lagged formation.
+        assert_eq!(rows[4]["status"], "adjacent_reversal_cooldown");
+        // A sale of only part of the existing holding is not liquidation.
+        assert_eq!(rows[5]["status"], "adjacent_reversal_cooldown");
+        assert_eq!(rows[6]["status"], "below_min_notional");
+        // Three empty sessions do not age the last account trading days.
+        assert_eq!(rows[7]["status"], "adjacent_reversal_cooldown");
+        let files = stock_cash_tables::encode_book(&book, false).unwrap();
+        assert_eq!(audit_fixture_with_formation(&input, &orders, Some(&rules), files.clone())
+            .unwrap().filled_orders, 4);
+        historical["orders"][4]["status"] = json!("filled");
+        let files = stock_cash_tables::encode_book_rows(&historical, false).unwrap();
+        assert!(audit_fixture_with_formation(&input, &orders, Some(&rules), files).is_err());
+        rules.targets.retain(|row| row.formation_date != sessions[5]);
+        assert!(stock_cash_account::validate_orders_with_formation(&input, &orders, &rules)
+            .unwrap_err().to_string().contains("no lagged formation"));
+        assert!(stock_cash_account::replay_orders_with_formation(&input, &orders, &rules)
+            .err().unwrap().to_string().contains("no lagged formation"));
+        let actual = stock_cash_tables::encode_book(&book, false).unwrap();
+        assert!(audit_fixture_with_formation(&input, &orders, Some(&rules), actual)
+            .unwrap_err().detail.contains("no lagged formation"));
+
+        let book = stock_cash_account::replay_orders(&input, &orders).unwrap();
+        let standard = serde_json::to_value(&book).unwrap();
+        let rows = standard["orders"].as_array().unwrap();
+        assert_eq!(rows[4]["fill_quantity"], -300);
+        assert_eq!(rows[5]["fill_quantity"], -200);
+        assert_eq!(rows[6]["fill_quantity"], 100);
+        let files = stock_cash_tables::encode_book(&book, false).unwrap();
+        assert_eq!(audit_fixture(&input, &orders, files).unwrap().filled_orders, 7);
+    }
+
+    #[test]
+    fn historical_order_audit_expires_entries_at_the_intraday_cutoff() {
+        let sessions = ["2024-01-02", "2024-01-03", "2024-01-04"];
+        let quote = json!({
+            "open":6.0,"close":6.0,"pre_close":6.0,"volume":200000.0,"adv20":20000000.0
+        });
+        let day = json!([quote, quote]);
+        let input: Input = serde_json::from_value(json!({
+            "sessions":sessions, "codes":["FILLER","OLD"], "stocks":[], "quotes":[day, day, day],
+            "actions":[], "action_issues":[], "delisted":{}, "pauses":{}, "suspensions":[],
+            "policy":"formation", "targets":[], "execution_units":"a_share_board_v1",
+            "start":sessions[1], "end":sessions[2], "initial_cash":1000000.0,
+            "cost_multiple":1.0, "delay":0, "dividend_income":false, "withdrawal":false
+        })).unwrap();
+        let rules: FormationOrderRules = serde_json::from_value(json!({
+            "schema":"qr-legacy-formation-v1", "source_sha256":"b".repeat(64), "formation_delay":1,
+            "targets":[
+                {"formation_date":sessions[0],"ts_code":"OLD","target_weight":0.1},
+                {"formation_date":sessions[1],"ts_code":"OLD","target_weight":0.1}
+            ]
+        })).unwrap();
+        let order = |day, symbol, side, quantity| {
+            serde_json::from_value::<StrategyOrder>(json!({
+                "trade_date":sessions[day], "ts_code":symbol, "side":side, "quantity":quantity,
+                "price":{"rule":"market_open"}
+            })).unwrap()
+        };
+        let filler = order(2, "FILLER", "buy", 100);
+        let reversal = order(2, "OLD", "sell", 100);
+        let mut orders = vec![order(1, "OLD", "buy", 200)];
+        orders.extend(std::iter::repeat_n(filler.clone(), 199));
+        orders.extend([reversal.clone(), filler, reversal, order(2, "OLD", "buy", 100)]);
+
+        let book = stock_cash_account::replay_orders_with_formation(&input, &orders, &rules).unwrap();
+        let value = serde_json::to_value(&book).unwrap();
+        let rows = value["orders"].as_array().unwrap();
+        assert_eq!(rows[200]["status"], "adjacent_reversal_cooldown");
+        assert_eq!(rows[201]["fill_quantity"], 100);
+        assert_eq!(rows[202]["fill_quantity"], -100);
+        // The previous sale counts toward the capacity but not toward cooldown.
+        assert_eq!(rows[203]["fill_quantity"], 100);
+        let files = stock_cash_tables::encode_book(&book, false).unwrap();
+        let report = audit_fixture_with_formation(&input, &orders, Some(&rules), files).unwrap();
+        assert_eq!((report.orders, report.filled_orders), (204, 203));
+    }
+
+    fn audit_fixture(input: &Input, orders: &[StrategyOrder], files: stock_cash_tables::Members)
         -> Result<Report>
     {
+        audit_fixture_with_formation(input, orders, None, files)
+    }
+
+    fn audit_fixture_with_formation(
+        input: &Input,
+        orders: &[StrategyOrder],
+        rules: Option<&FormationOrderRules>,
+        mut files: stock_cash_tables::Members,
+    ) -> Result<Report> {
         let templates = stock_cash_tables::encode_book(
             &stock_cash_account::Book::empty_order_book(input), false,
         ).unwrap();
@@ -2995,7 +3226,7 @@ mod explicit_order_tests {
                 name, Bytes::from(files.remove(name).unwrap()), Some(&templates[name]),
             ),
             &|_, _, _| false,
-            Some(orders),
+            Some((orders, rules)),
         )
     }
 

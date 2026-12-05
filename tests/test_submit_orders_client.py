@@ -21,12 +21,17 @@ def test_submission_uses_one_authenticated_request_for_owned_inputs_and_orders(t
     module = client()
     input_file = tmp_path / 'input.json'
     input_file.write_text('{"sessions":[]}', encoding='utf8')
+    legacy_file = tmp_path / 'legacy.json'
+    legacy = {'schema':'qr-legacy-formation-v1','source_sha256':'b'*64,'formation_delay':1,
+              'targets':[{'formation_date':'2024-01-02','ts_code':'600000.SH','target_weight':0.0}]}
+    legacy_file.write_text(json.dumps(legacy), encoding='utf8')
     order = {'trade_date':'2024-01-02','ts_code':'600000.SH','side':'buy','quantity':100,
              'price':{'rule':'market_open'}}
     spec_file = tmp_path / 'spec.json'
     spec_file.write_text(json.dumps({'trial_id':'trial','task_id':'task','lane':'any_lane','accounts':[
         {'role':'candidate','cohort':'continuous','scenario':'normal','input_file':str(input_file),
-         'input_sha256':sha256(input_file.read_bytes()).hexdigest(),'orders':[order]},
+         'input_sha256':sha256(input_file.read_bytes()).hexdigest(),'orders':[order],
+         'legacy_file':str(legacy_file),'legacy_sha256':sha256(legacy_file.read_bytes()).hexdigest()},
         {'role':'base','cohort':'continuous','scenario':'normal','input_file':str(input_file),'orders':[]}]}), encoding='utf8')
     calls = []
     reads = []
@@ -66,6 +71,7 @@ def test_submission_uses_one_authenticated_request_for_owned_inputs_and_orders(t
     assert len(first[1]['inputs']) == 1
     assert len(reads) == 2  # one read per submission, shared by both accounts
     assert first[1]['accounts'][0]['orders'] == [order]
+    assert first[1]['accounts'][0]['legacy'] == legacy and 'legacy' not in first[1]['accounts'][1]
     assert first[1]['accounts'][0]['input_id'] == first[1]['accounts'][1]['input_id']
     assert 'orders_ref' not in first[1]['accounts'][0]
 

@@ -1,6 +1,6 @@
 //! Lane-independent, frozen order submissions on the shared cash-account engine.
 use crate::{
-    error::{Error, Result}, native_sealing, plan, stock_cash_account::{self, Input, StrategyOrder},
+    error::{Error, Result}, native_sealing, plan, stock_cash_account::{self, FormationOrderRules, Input, StrategyOrder},
     stock_cash_ledger_audit::{self, TableRef}, stock_cash_market::SourceRef, stock_cash_tables,
     wire, worker,
 };
@@ -45,6 +45,7 @@ struct Account {
     orders: Arc<Vec<StrategyOrder>>,
     input_raw: Arc<Vec<u8>>,
     orders_raw: Arc<Vec<u8>>,
+    legacy: Option<(Arc<Vec<u8>>,Arc<FormationOrderRules>)>,
     id: String,
 }
 
@@ -52,8 +53,10 @@ struct Prepared { plan_sha256: String, accounts: Vec<Account> }
 
 fn account_id(plan: &Value, binding: &Value) -> Result<String> {
     let row = json!({"role":binding["role"],"cohort":binding["cohort"],"scenario":binding["scenario"]});
-    wire::hash(&json!({"schema":"qr-cash-orders-account-v1","plan_sha256":wire::hash(plan)?,
-        "build_sha256":plan["build_sha256"],"account":row,"input_ref":binding["input_ref"],"orders_ref":binding["orders_ref"]}))
+    let mut identity = json!({"schema":"qr-cash-orders-account-v1","plan_sha256":wire::hash(plan)?,
+        "build_sha256":plan["build_sha256"],"account":row,"input_ref":binding["input_ref"],"orders_ref":binding["orders_ref"]});
+    if let Some(reference) = binding.get("legacy_ref") { identity["legacy_ref"] = reference.clone(); }
+    wire::hash(&identity)
 }
 
 fn prepare(plan: &Value, release: &Path) -> Result<Prepared> {
@@ -69,10 +72,12 @@ fn prepare(plan: &Value, release: &Path) -> Result<Prepared> {
     let mut seen = BTreeSet::new();
     let mut inputs = BTreeMap::<String,(Arc<Vec<u8>>,Arc<Input>)>::new();
     let mut orders = BTreeMap::<String,(Arc<Vec<u8>>,Arc<Vec<StrategyOrder>>)>::new();
+    let mut legacy = BTreeMap::<String,(Arc<Vec<u8>>,Arc<FormationOrderRules>)>::new();
     let mut accounts = Vec::with_capacity(bindings.len());
     let plan_sha256 = wire::hash(plan)?;
     for binding in bindings {
-        if !wire::fields(binding,&["role","cohort","scenario","input_ref","orders_ref"]) { return Err(invalid()); }
+        if !wire::fields(binding,&["role","cohort","scenario","input_ref","orders_ref"])
+            && !wire::fields(binding,&["role","cohort","scenario","input_ref","orders_ref","legacy_ref"]) { return Err(invalid()); }
         let keys = ["role","cohort","scenario"];
         let tuple = keys.map(|key| wire::text(binding,key).to_owned());
         if !declared.contains(&(tuple[0].clone(),tuple[1].clone(),tuple[2].clone())) || !seen.insert(tuple.clone()) {
@@ -99,10 +104,24 @@ fn prepare(plan: &Value, release: &Path) -> Result<Prepared> {
         if input_raw.len() != input_meta.bytes || orders_raw.len() != order_meta.bytes { return Err(invalid()); }
         let input = input.clone();
         let orders = orders.clone();
-        stock_cash_account::validate_orders(&input,&orders).map_err(|_| invalid())?;
+        let formation = if let Some(reference) = binding.get("legacy_ref") {
+            let meta: SourceRef = serde_json::from_value(reference.clone()).map_err(|_| invalid())?;
+            if !legacy.contains_key(&meta.sha256) {
+                let raw = read_object(&root,reference)?;
+                let rules = serde_json::from_value::<FormationOrderRules>(wire::parse(&raw)?).map_err(|_| invalid())?;
+                legacy.insert(meta.sha256.clone(),(Arc::new(raw),Arc::new(rules)));
+            }
+            let (raw,rules) = legacy.get(&meta.sha256).ok_or_else(invalid)?;
+            if raw.len() != meta.bytes { return Err(invalid()); }
+            stock_cash_account::validate_orders_with_formation(&input,&orders,rules).map_err(|_| invalid())?;
+            Some((raw.clone(),rules.clone()))
+        } else {
+            stock_cash_account::validate_orders(&input,&orders).map_err(|_| invalid())?;
+            None
+        };
         let row = json!({"role":tuple[0],"cohort":tuple[1],"scenario":tuple[2]});
         let id = account_id(plan,binding)?;
-        accounts.push(Account { row,input,orders,input_raw:input_raw.clone(),orders_raw:orders_raw.clone(),id });
+        accounts.push(Account { row,input,orders,input_raw:input_raw.clone(),orders_raw:orders_raw.clone(),legacy:formation,id });
     }
     Ok(Prepared { plan_sha256,accounts })
 }
@@ -133,8 +152,10 @@ pub(crate) fn replay(plan: &Value, release: &Path, origin: &Value, output: &Path
     for account in &prepared.accounts {
         let folder = output.join(&account.id);
         fs::create_dir(&folder).map_err(|_| invalid())?;
-        let book = stock_cash_account::replay_orders(&account.input,&account.orders)
-            .map_err(|_| Error::bad("cash_orders_replay_failed"))?;
+        let book = match &account.legacy {
+            Some((_,rules)) => stock_cash_account::replay_orders_with_formation(&account.input,&account.orders,rules),
+            None => stock_cash_account::replay_orders(&account.input,&account.orders),
+        }.map_err(|_| Error::bad("cash_orders_replay_failed"))?;
         let files = stock_cash_tables::encode_book(&book,false).map_err(|_| invalid())?;
         if files.keys().copied().collect::<BTreeSet<_>>() != expected_tables(&account.input) { return Err(invalid()); }
         let mut refs = Map::new();
@@ -167,12 +188,16 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
             if packet["replay_files"][relative.as_str()] != *reference { return Err(invalid()); }
             tables.insert(name.clone(),serde_json::from_value::<TableRef>(reference.clone()).map_err(|_| invalid())?);
         }
-        let audit = stock_cash_ledger_audit::audit_orders(&account.input,&account.orders,&source.join(&account.id),&tables)
-            .map_err(|error| Error::bad(error.code))?;
+        let audit = match &account.legacy {
+            Some((_,rules)) => stock_cash_ledger_audit::audit_orders_with_formation(&account.input,&account.orders,rules,&source.join(&account.id),&tables),
+            None => stock_cash_ledger_audit::audit_orders(&account.input,&account.orders,&source.join(&account.id),&tables),
+        }.map_err(|error| Error::bad(error.code))?;
         let folder = destination.join(&account.id);
         fs::create_dir(&folder).map_err(|_| invalid())?;
         let mut evidence = Vec::new();
-        for (reference,raw) in [(&binding["input_ref"],&account.input_raw),(&binding["orders_ref"],&account.orders_raw)] {
+        let mut sources = vec![(&binding["input_ref"],&account.input_raw),(&binding["orders_ref"],&account.orders_raw)];
+        if let Some((raw,_)) = &account.legacy { sources.push((&binding["legacy_ref"],raw)); }
+        for (reference,raw) in sources {
             let sha = wire::text(reference,"sha256");
             let name = format!("inputs/{sha}.json");
             if copied_inputs.insert(name.clone()) { create(&destination.join(&name),raw)?; }
@@ -224,7 +249,9 @@ pub(crate) fn check_delivery(plan: &Value, report: &Value, files: &Value) -> Res
         if ["daily_equity","orders","targets","positions","accounting","corporate_actions","tax_ledger"]
             .iter().any(|required| !tables.iter().any(|name|name.as_str() == Some(*required))) { return Err(invalid()); }
         let mut expected = BTreeSet::from([format!("{id}/audit.json")]);
-        for reference in [&binding["input_ref"],&binding["orders_ref"]] {
+        let mut sources = vec![&binding["input_ref"],&binding["orders_ref"]];
+        if let Some(reference) = binding.get("legacy_ref") { sources.push(reference); }
+        for reference in sources {
             let sha = wire::text(reference,"sha256");
             if !wire::digest(sha) { return Err(invalid()); }
             let name = format!("inputs/{sha}.json");
@@ -278,8 +305,8 @@ mod tests {
         };
         let quote = json!({"open":10.0,"close":10.0,"pre_close":10.0,"volume":9000.0,
             "adv20":200000.0,"up_limit":11.0,"down_limit":9.0});
-        let input = put(json!({"sessions":["2024-01-02","2024-01-03","2024-01-04"],
-            "codes":["600000.SH"],"stocks":["600000.SH"],"quotes":[[quote],[quote],[quote]],
+        let input = put(json!({"sessions":["2024-01-01","2024-01-02","2024-01-03","2024-01-04"],
+            "codes":["600000.SH"],"stocks":["600000.SH"],"quotes":[[quote],[quote],[quote],[quote]],
             "actions":[],"action_issues":[],"suspensions":[],"delisted":{},"pauses":{},
             "targets":[],"policy":"formation","start":"2024-01-02","end":"2024-01-04",
             "execution_units":"a_share_board_v1","initial_cash":10000.0,"cost_multiple":1.0,
@@ -288,10 +315,14 @@ mod tests {
             {"trade_date":"2024-01-02","ts_code":"600000.SH","side":"buy","quantity":100,"price":{"rule":"market_open"}},
             {"trade_date":"2024-01-03","ts_code":"600000.SH","side":"sell","quantity":100,"price":{"rule":"open_limit","limit_price":9.9}}
         ]));
+        let legacy = put(json!({"schema":"qr-legacy-formation-v1","source_sha256":"a".repeat(64),
+            "formation_delay":1,"targets":[
+                {"formation_date":"2024-01-01","ts_code":"600000.SH","target_weight":0.2},
+                {"formation_date":"2024-01-02","ts_code":"600000.SH","target_weight":0.0}]}));
         let base = put(json!([]));
         let roles = json!([{"role":"candidate","cohort":"continuous","scenario":"normal"},
             {"role":"base","cohort":"continuous","scenario":"normal"}]);
-        let bindings = json!([{"role":"candidate","cohort":"continuous","scenario":"normal","input_ref":input,"orders_ref":candidate},
+        let bindings = json!([{"role":"candidate","cohort":"continuous","scenario":"normal","input_ref":input,"orders_ref":candidate,"legacy_ref":legacy},
             {"role":"base","cohort":"continuous","scenario":"normal","input_ref":input,"orders_ref":base}]);
         let plan = json!({"schema":"qr-backtest-plan-v1","trial_id":"orders-fixture","task_id":"task","lane":"custom_lane",
             "definition_sha256":"a".repeat(64),"plan_revision":"b".repeat(64),"build_sha256":"c".repeat(64),
@@ -313,6 +344,9 @@ mod tests {
         let input_path = format!("inputs/{}.json",plan["execution"]["accounts"][0]["input_ref"]["sha256"].as_str().unwrap());
         changed[input_path.as_str()]["sha256"] = json!("0".repeat(64));
         assert!(check_delivery(&plan,&report,&changed).is_err());
+        let mut changed = plan.clone();
+        changed["execution"]["accounts"][0]["legacy_ref"]["sha256"] = json!("d".repeat(64));
+        assert!(check_delivery(&changed,&report,&files).is_err());
         crate::worker_fixture::cleanup(&root,"cash-orders-worker");
     }
 }

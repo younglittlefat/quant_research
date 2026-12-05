@@ -158,6 +158,71 @@ pub struct StrategyOrder {
     pub price: OrderPrice,
 }
 
+/// Opt in to the historical minimum notional and reversal cooldown. The
+/// formation clock applies to evidence for a liquidation exemption; orders
+/// are still submitted for their declared execution sessions.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FormationOrderRules {
+    pub schema: String,
+    pub source_sha256: String,
+    pub formation_delay: usize,
+    pub targets: Vec<Target>,
+}
+
+pub(crate) struct FormationOrderSchedule<'a> {
+    pub(crate) delay: usize,
+    groups: BTreeMap<usize, BTreeMap<&'a str, f64>>,
+}
+
+impl<'a> FormationOrderSchedule<'a> {
+    pub(crate) fn new(input: &Input, rules: &'a FormationOrderRules) -> Result<Self> {
+        if rules.schema != "qr-legacy-formation-v1"
+            || !valid_hash(&rules.source_sha256)
+            || !matches!(rules.formation_delay, 1 | 2)
+            || rules.targets.is_empty()
+        {
+            return Err(invalid("Historical order rules require a frozen formation and lag"));
+        }
+        let codes: BTreeSet<_> = input.codes.iter().map(String::as_str).collect();
+        let mut groups = BTreeMap::<_, BTreeMap<_, _>>::new();
+        for target in &rules.targets {
+            let day = calendar_member(&input.sessions, &target.formation_date)
+                .map_err(|_| invalid("Historical order formation is outside market sessions"))?;
+            if !codes.contains(target.ts_code.as_str())
+                || !target.target_weight.is_finite()
+                || target.target_weight < 0.0
+                || groups.entry(day).or_default()
+                    .insert(target.ts_code.as_str(), target.target_weight).is_some()
+            {
+                return Err(invalid("Invalid or duplicate historical order formation target"));
+            }
+        }
+        if groups.values().any(|weights| weights.values().sum::<f64>() > 1.0 + 1e-9) {
+            return Err(invalid("Historical order formation exceeds full allocation"));
+        }
+        Ok(Self { delay: rules.formation_delay, groups })
+    }
+
+    pub(crate) fn formation(&self, execution: usize) -> Option<(usize, &BTreeMap<&'a str, f64>)> {
+        let day = execution.checked_sub(self.delay)?;
+        self.groups.get(&day).map(|weights| (day, weights))
+    }
+
+    pub(crate) fn require_order_days(
+        &self,
+        input: &Input,
+        mut execution_days: impl Iterator<Item = usize>,
+    ) -> Result<()> {
+        if let Some(index) = execution_days.find(|&day| self.formation(day).is_none()) {
+            return Err(invalid(format!(
+                "Historical order session has no lagged formation: {}", input.sessions[index]
+            )));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum OrderSide {
@@ -1428,6 +1493,7 @@ struct InstrumentFill {
     used_capacity: i64,
     signed_notional: f64,
     traded_cny: f64,
+    trade_count: usize,
 }
 
 fn post_action<'a>(
@@ -1533,14 +1599,22 @@ pub fn replay(input: &Input) -> Result<Book<'_>> {
 /// Replay one independently funded, long-only account against the supplied
 /// market data. Unfilled shares expire at the end of their opening auction.
 pub fn replay_orders<'a>(input: &'a Input, orders: &[StrategyOrder]) -> Result<Book<'a>> {
-    replay_account(input, OrderSource::Frozen(orders), &|_, _, _| false)
+    replay_account(input, OrderSource::Frozen(orders, None), &|_, _, _| false)
+}
+
+pub(crate) fn replay_orders_with_formation<'a>(
+    input: &'a Input,
+    orders: &[StrategyOrder],
+    rules: &FormationOrderRules,
+) -> Result<Book<'a>> {
+    replay_account(input, OrderSource::Frozen(orders, Some(rules)), &|_, _, _| false)
 }
 
 type DailyOrders<'a> = dyn FnMut(&OpeningState<'_>) -> Result<Vec<StrategyOrder>> + 'a;
 
 enum OrderSource<'a> {
     Targets,
-    Frozen(&'a [StrategyOrder]),
+    Frozen(&'a [StrategyOrder], Option<&'a FormationOrderRules>),
     Daily(&'a mut DailyOrders<'a>),
 }
 
@@ -1554,8 +1628,27 @@ pub(crate) fn replay_order_days<'a>(
 /// Validate the daily market, account terms and explicit order schedule
 /// before funding the account.
 pub fn validate_orders(input: &Input, orders: &[StrategyOrder]) -> Result<()> {
+    validate_frozen_orders(input, orders, None)
+}
+
+pub(crate) fn validate_orders_with_formation(
+    input: &Input,
+    orders: &[StrategyOrder],
+    rules: &FormationOrderRules,
+) -> Result<()> {
+    validate_frozen_orders(input, orders, Some(rules))
+}
+
+fn validate_frozen_orders(
+    input: &Input,
+    orders: &[StrategyOrder],
+    rules: Option<&FormationOrderRules>,
+) -> Result<()> {
     let market = Prepared::new(input, true)?;
-    index_orders(input, orders, &market.window)?;
+    let days = index_orders(input, orders, &market.window)?;
+    if let Some(rules) = rules {
+        FormationOrderSchedule::new(input, rules)?.require_order_days(input, days.keys().copied())?;
+    }
     if let Some(terms) = input.share_exchange {
         ExchangeState::new(terms, &market, input)?;
     }
@@ -1576,14 +1669,21 @@ fn replay_account<'a>(
 ) -> Result<Book<'a>> {
     let explicit_orders = !matches!(source, OrderSource::Targets);
     let market = Prepared::new(input, explicit_orders)?;
-    let (frozen, mut daily) = match source {
-        OrderSource::Targets => (None, None),
-        OrderSource::Frozen(orders) => (Some(index_orders(input, orders, &market.window)?), None),
+    let (frozen, mut daily, history_rules) = match source {
+        OrderSource::Targets => (None, None, None),
+        OrderSource::Frozen(orders, rules) => (
+            Some(index_orders(input, orders, &market.window)?),
+            None,
+            rules.map(|rules| FormationOrderSchedule::new(input, rules)).transpose()?,
+        ),
         OrderSource::Daily(next_orders) => {
             check_order_contract(input)?;
-            (None, Some(next_orders))
+            (None, Some(next_orders), None)
         }
     };
+    if let Some((rules, days)) = history_rules.as_ref().zip(frozen.as_ref()) {
+        rules.require_order_days(input, days.keys().copied())?;
+    }
     let mixed = input.dividend_income;
     let costs = Costs {
         multiple: input.cost_multiple,
@@ -1662,8 +1762,9 @@ fn replay_account<'a>(
             .copied()
             .unwrap_or(NaiveDate::MAX);
         let formation = index.checked_sub(input.delay);
+        let historical_formation = history_rules.as_ref().and_then(|rules| rules.formation(index));
         let formation_date = if explicit_orders {
-            date
+            historical_formation.map_or(date, |(formed, _)| input.sessions[formed].as_str())
         } else {
             formation.map_or("1677-09-21", |formation| &input.sessions[formation])
         };
@@ -2099,13 +2200,20 @@ fn replay_account<'a>(
                 status = "occupied_position_slots";
             }
             let side = if quantity > 0 { Side::Buy } else { Side::Sell };
-            if declared.is_none() && status.is_empty() && quantity != 0 {
+            if (declared.is_none() || history_rules.is_some()) && status.is_empty() && quantity != 0 {
+                let exempt = if declared.is_some() {
+                    quantity == -old && old > 0 && historical_formation.is_some_and(|(_, weights)| {
+                        weights.get(symbol).copied().unwrap_or(0.0) == 0.0
+                    })
+                } else {
+                    side == Side::Sell && (request.weight == Some(0.0) || request.forced())
+                };
                 status = history.deferral(
                     index,
                     code,
                     side,
                     quantity.unsigned_abs() as f64 * quote.open.unwrap(),
-                    side == Side::Sell && (request.weight == Some(0.0) || request.forced()),
+                    exempt,
                 );
             }
             if status.is_empty() && quantity != 0 && !request.forced() && omit(date, symbol, quantity > 0) {
@@ -2271,6 +2379,7 @@ fn replay_account<'a>(
                     totals.signed_notional += notional;
                     totals.traded += notional.abs();
                     let day_fills = totals.fills.entry(code).or_default();
+                    day_fills.legacy_price = model_price;
                     if declared.is_some() {
                         day_fills.quantity = day_fills
                             .quantity
@@ -2279,13 +2388,13 @@ fn replay_account<'a>(
                         day_fills.used_capacity += filled.abs();
                         day_fills.signed_notional += notional;
                         day_fills.traded_cny += notional.abs();
+                        day_fills.trade_count += 1;
                     } else {
                         day_fills.quantity = filled;
-                        day_fills.legacy_price = model_price;
                     }
                     *totals.attribution.entry(code).or_default() -= fee + tax;
                     totals.forced_sales += usize::from(filled < 0 && request.forced());
-                    if declared.is_none() {
+                    if declared.is_none() || history_rules.is_some() {
                         history.add(
                             HistoryEntry {
                                 day: index,
@@ -2439,7 +2548,7 @@ fn replay_account<'a>(
             };
             let mut price_pnl = before as f64 * (close - previous_mark.unwrap_or(close));
             if let Some(fills) = fills {
-                price_pnl += if explicit_orders {
+                price_pnl += if explicit_orders && !(history_rules.is_some() && fills.trade_count == 1) {
                     fill as f64 * close - fills.signed_notional
                 } else {
                     fill as f64 * (close - fills.legacy_price)
