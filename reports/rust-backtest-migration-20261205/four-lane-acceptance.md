@@ -70,3 +70,18 @@ $right = Join-Path $installed 'rust-standard-order-eac6fee77b'
 
 - 趋势 2026 新签与同周期原签的角色、周期、情景集合完全一致。独立调用原收集器使用的 `check_cost_attestation`，原签通过，新签返回 `trend signed execution-cost attestation differs from the plan`。新签的 `audit_version` 为 `cash_orders_v1`，没有原消费合同要求的费用政策、情景滑点与配对评价。后续需从该次签名账和受信合同核算这些字段，并验收现有收集与复盘路径。此项验证限于该校验函数。[费用校验](../../src/quant_research_backtest_service/trend_round.py) · [收集器](../../ops/backtest_service/publish_trend_round.py)
 - 红利 DSD01 新签对本报告所列原签，三个角色各四种情景，八类账户表共 96 张逐列值相同，含税批次和订单。每个角色格的原签均引用同一张共享的 `formation.parquet`，新签缺这个成员。形成证据应按新研究的准入合同核对。
+- AER235-02-R2 连续户另与同版本对手组的参考签名 `717e11b344a14dcc858c27b3ff91019d` 核对（安装 `rust-aer-paired-053567197b`，runner 为 `aer_reconstruction`）。候选、已部署策略、固定五年、固定十年、匹配对照的三种情景完全配对。五类资金表共 75 张与参考签名字节相同。按新签形成声明逐角色定位、核对账户引用的 SHA 和字节数后，冻结目标和形成回执共 30 个账户级引用逐值相同，实际为五个角色的 10 个命名成员。普通候选 248 笔请求含 32 笔买单、41 笔卖单零成交。此构建的回执仍缺原生配对评价。
+
+- DCS02 对照旧工程安装 `rust-dcs-2d2034aced` 的 `d10c8b71a7e14f46828baf1d48fc00fb`。签名矩阵覆盖八个周期共 96 格，所有八类表共 768 张逐列值相同。旧签另有账户评价和配对比较；这两个字段在上述通用订单中间版本的签名评价里缺失。
+
+### R85 费用校验修正后的回执
+
+安装 `rust-complete-research-42fa1e2ff575`，试验 `rust-orders-LC-TS85-cash-start-2026`，工程运行 `ece5cb60d9c146b9b59bb6f1ab77a1ab`，签名包 `aafa43b2921e6437ab8f3046a220bdfe33a1013df29b504f24387aa594d22f63`。重新核验获准计划、87 格和 NAS 实物后，原费用函数通过，普通、成本和延迟情景分别为 25、50、25 bps。
+
+本次复核时该临时安装的 HTTP 端口已无法连接。把该次普通客户端留存的 `verify` 与 `result` 两份实际响应交给原收集函数 `_service_receipt`，保留签名、计划和完整归档核验，复现 `trend_signed_account_manifest_absent`。87 格中没有一格提供收集器所需的 `accounts/<computation_id>/manifest.json`。该构建的签名评价也缺少配对比较、活动计数和趋势归因等原复盘字段。整轮读回仍待验收。
+
+### FIRE66 首次全矩阵回放失败
+
+工程安装 `rust-complete-research-6469635c277e` 的 `82a33b7e54154f699fffa20404b4e86f` 冻结 26 个账户格，终态 `replay_failed`，作业事件记录 `native_replay_process_failed`，子进程记录 `invalid_cash_orders_contract`。回放目录只有首个账户的空目录。按计划和输入摘要重新计算账户身份，定位为连续候选普通户，579 笔请求，合同单边滑点 5 bps。
+
+该股票账户生成 `raw_open_price` 和 `slippage_cny`，本次形成订单路径却向 Parquet 编码器传入 `explicit_slippage=false`，使选取的订单列与行内容冲突。可用于复测的原签包含 578 行非零滑点。2020-01-13 的 511010.SH 成交 2,900 份，原始开盘价 119.699 元，执行价 119.7588495 元，滑点金额约 173.56355 元。修正应覆盖首格和其后的提款强卖格，验收以修正构建的独立签名账为准。[账户与价格列](../../rust/backtest-service/src/stock_cash_account.rs) · [账表编码](../../rust/backtest-service/src/stock_cash_tables.rs)
