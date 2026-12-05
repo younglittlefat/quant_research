@@ -63,6 +63,18 @@ pub(crate) fn decode_input(value: &Value) -> Result<OrderInput> {
     }
 }
 
+pub(crate) fn form_target_orders(bytes: &[u8]) -> Result<Vec<StrategyOrder>> {
+    let value = wire::parse(bytes)?;
+    if value["schema"] == "qr-stock-formed-orders-v1" {
+        if let OrderInput::FormedStock(input) = decode_formed_stock(bytes)? {
+            return stock_cash_account::form_orders(&input).map_err(|_| Error::bad("stock_order_formation_failed"));
+        }
+    } else if let OrderInput::Etf(input, true) = decode_input(&value)? {
+        return etf_account::form_orders(&input).map_err(|_| Error::bad("etf_order_formation_failed"));
+    }
+    Err(Error::bad("formation_input_requires_frozen_targets"))
+}
+
 fn etf_requests(orders: &[StrategyOrder]) -> Result<Vec<etf_account::OrderRequest<'_>>> {
     orders.iter().map(|order| {
         if order.quantity <= 0 { return Err(invalid()); }

@@ -8,7 +8,7 @@ import sys
 
 from quant_research.adapters.central import CentralStore
 from quant_research_backtest_service.admission import publish_once
-from quant_research_backtest_service.protocol import PlanRegistry, canonical_bytes, parse_json, plan_filename, require
+from quant_research_backtest_service.protocol import PlanRegistry, canonical_bytes, parse_json, plan_filename, require, token
 
 from .form_stock_orders import freeze_projection
 from .form_trend_orders import freeze
@@ -41,13 +41,53 @@ def source_objects(value):
             yield from source_objects(child)
 
 
+def trend_sources(store, runtime):
+    refs = list(source_objects(runtime))
+    registry = runtime.get('trend_attribution', {}).get('registry_ref')
+    if registry is not None:
+        path = store.resolve_many([registry['sha256']], expected_sizes={registry['sha256']:registry['bytes']})[registry['sha256']]
+        # The frozen registry identifies its source history. The original reader
+        # opens the label table itself when reconstructing episode attribution.
+        manifest = parse_json(path.read_bytes())
+        if 'labels_ref' in manifest:
+            refs.append(manifest['labels_ref'])
+    sizes = {ref['sha256']: ref['bytes'] for ref in refs}
+    return store.resolve_many(sizes, expected_sizes=sizes)
+
+
+def publish_spec(release, output, admission, rows):
+    digest = sha256(canonical_bytes(admission)).hexdigest()
+    directory = release / 'order-admissions'
+    directory.mkdir(exist_ok=True)
+    immutable(directory / (digest + '.json'), admission)
+    result = output / 'admitted-spec.json'
+    immutable(result, {k: admission[k] for k in ('trial_id', 'task_id', 'lane')} |
+              {'accounts': rows, 'use_admitted_inputs': True, 'admission_sha256': digest})
+    return result
+
+
 def prepare(args):
+    require(token(args.order_trial), 'invalid_order_trial_id')
     source, target, output = (path.resolve() for path in (args.source_release, args.release, args.output))
     settings = parse_json((target / 'installation.json').read_bytes())
     old = parse_json((source / 'installation.json').read_bytes())
     store, original = store_for(settings), store_for(old)
     binary = target / 'qr-backtest.exe'
     require(reference(binary)['sha256'] == settings['build_sha256'], 'installed_order_binary_differs')
+    formed_study = getattr(args, 'formed_study_sha256', None)
+    if formed_study is not None:
+        from .formed_research_orders import external_study
+        require(not (args.trial_id or args.definition_sha256 or args.candidate or args.cohort),
+                'formed_study_selects_its_own_matrix')
+        study, proof_ref, cutoff, rows = external_study(original, store, formed_study, output / 'formation', binary)
+        admission = {k: study[k] for k in ('formation_contract', 'task_id', 'lane', 'strategy_ref', 'market_ref', 'accounts')}
+        if 'source_execution' in study:
+            admission['source_execution'] = study['source_execution']
+        admission.update(schema='qr-research-order-admission-v2', trial_id=args.order_trial, principal='research',
+                         build_sha256=settings['build_sha256'], formation_ref=proof_ref,
+                         clock=dict(information_cutoff=cutoff, execution_phase='open', timezone='Asia/Shanghai'))
+        return publish_spec(target, output / 'formation', admission, rows)
+    require(args.trial_id and args.definition_sha256, 'registered_trial_and_definition_required')
     plan = PlanRegistry([], plan_dir=source / 'plans').get(args.trial_id, args.definition_sha256, 'research')
     require(plan['build_sha256'] == old['build_sha256'], 'registered_order_source_build_differs')
     runner, execution = plan['runner'], plan['execution']
@@ -62,12 +102,13 @@ def prepare(args):
         require(source_tree.is_dir(), 'registered_trend_formation_source_unavailable')
         repo = Path(__file__).resolve().parents[2]
         env = dict(os.environ, PYTHONPATH=os.pathsep.join((str(source_tree),str(repo))), PYTHONDONTWRITEBYTECODE='1')
+        strategy = original.resolve(execution['definition_ref']['sha256'])
+        market = original.resolve(execution['runtime_ref']['sha256'])
+        runtime_sources = trend_sources(original, parse_json(market.read_bytes()))
         subprocess.run([sys.executable,'-s','-B','-m','ops.backtest_service.form_trend_orders',
                         '--plan',source/'plans'/plan_filename(args.trial_id,args.definition_sha256),
                         '--source-release',source,'--rust',binary,'--output',destination,'--trial',args.order_trial],
                        cwd=repo, env=env, check=True)
-        strategy = original.resolve(execution['definition_ref']['sha256'])
-        market = original.resolve(execution['runtime_ref']['sha256'])
     elif runner in ('aer_reconstruction','dividend_core_satellite'):
         if runner == 'aer_reconstruction':
             argv += ['form-aer-orders']
@@ -109,8 +150,7 @@ def prepare(args):
         cutoffs.append(data['account']['sessions'][-1])
     files = {strategy,market,proof,*inputs,*destination.rglob('*.parquet')}
     if runner == 'trend_round':
-        source_sizes = {ref['sha256']:ref['bytes'] for ref in source_objects(parse_json(market.read_bytes()))}
-        files.update(original.resolve_many(source_sizes, expected_sizes=source_sizes).values())
+        files.update(runtime_sources.values())
     if runner == 'dividend_search':
         files.add(original.resolve(execution['freeze_ref']['sha256']))
     objects = [store.stage_object(path, reference(path)['sha256']) for path in files]
@@ -123,21 +163,17 @@ def prepare(args):
                      accounts=bindings, clock=dict(information_cutoff=max(cutoffs),execution_phase='open',timezone='Asia/Shanghai'))
     if runner in ('trend_round','dividend_search'):
         admission['source_execution'] = execution
-    admission_sha = sha256(canonical_bytes(admission)).hexdigest()
-    directory = target / 'order-admissions'
-    directory.mkdir(exist_ok=True)
-    immutable(directory / (admission_sha+'.json'), admission)
-    result = destination/'admitted-spec.json'
-    immutable(result, {**spec, 'trial_id':args.order_trial, 'use_admitted_inputs':True, 'admission_sha256':admission_sha})
-    return result
+    return publish_spec(target, destination, admission, spec['accounts'])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('source-release','release','output'):
         parser.add_argument('--'+name, type=Path, required=True)
-    for name in ('trial-id','definition-sha256','order-trial'):
-        parser.add_argument('--'+name, required=True)
+    parser.add_argument('--trial-id')
+    parser.add_argument('--definition-sha256')
+    parser.add_argument('--formed-study-sha256', help='Operator-selected CAS declaration of a new study with preformed orders')
+    parser.add_argument('--order-trial', required=True)
     parser.add_argument('--candidate', help='Select a complete candidate/Base/control comparison for engineering acceptance')
     parser.add_argument('--cohort', help='Select one active dividend cohort for engineering acceptance')
     print(prepare(parser.parse_args()))

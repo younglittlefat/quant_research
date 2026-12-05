@@ -99,12 +99,18 @@ pub(crate) fn signed_ready_dates(raw:&[u8])->Result<BTreeSet<String>> {
     for row in reader.get_row_iter(None).map_err(|_|error)? {
         let row = row.map_err(|_|error)?;
         let field = |key|row.get_column_iter().find_map(|(name,value)|(name==key).then_some(value));
-        let (Some(Field::Long(stamp)), Some(Field::Bool(active))) =
-            (field("formation_date"),field("risk_ready")) else {return Err(error)};
-        if stamp.rem_euclid(86_400_000_000_000)!=0 || previous.is_some_and(|prior| prior>=*stamp) {
+        let stamp = match field("formation_date") {
+            Some(Field::Date(day)) => i64::from(*day).checked_mul(86_400_000_000_000),
+            Some(Field::TimestampMillis(ms)) => ms.checked_mul(1_000_000),
+            Some(Field::TimestampMicros(us)) => us.checked_mul(1_000),
+            Some(Field::Long(ns)) => Some(*ns),
+            _ => None,
+        }.ok_or(error)?;
+        let Some(Field::Bool(active)) = field("risk_ready") else {return Err(error)};
+        if stamp.rem_euclid(86_400_000_000_000)!=0 || previous.is_some_and(|prior| prior>=stamp) {
             return Err(error);
         }
-        previous = Some(*stamp);
+        previous = Some(stamp);
         if *active {
             let day=DateTime::<Utc>::from_timestamp(stamp/1_000_000_000,0).ok_or(error)?;
             ready.insert(day.date_naive().to_string());

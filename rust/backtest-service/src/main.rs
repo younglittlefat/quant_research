@@ -291,6 +291,13 @@ fn run() -> Result<()> {
         }
         ["replay-order-days", input, digest] => orders_interactive::run(Path::new(input), digest),
         ["replay-trend-days", input, digest] => orders_interactive::run_trend(Path::new(input), digest),
+        ["form-target-orders", input, digest] => {
+            let bytes = fs::read(checked_file(Path::new(input))?).map_err(|_| Error::bad("formation_input_unavailable"))?;
+            if wire::sha256(&bytes) != *digest { return Err(Error::bad("formation_input_sha256_differs")); }
+            let orders = worker_orders::form_target_orders(&bytes)?;
+            println!("{}", wire::canonical(&serde_json::to_value(orders).map_err(|_| Error::bad("invalid_order_batch"))?)?);
+            Ok(())
+        }
         ["form-stock-orders", input, digest, output] =>
             stock_order_formation::freeze_projected(Path::new(input), digest, Path::new(output)),
         [command @ ("form-aer-orders" | "form-dividend-core-orders"), release, trial, definition, output] => {
