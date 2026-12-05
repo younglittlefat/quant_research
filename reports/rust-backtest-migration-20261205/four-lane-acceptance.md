@@ -56,3 +56,17 @@ $right = Join-Path $installed 'rust-standard-order-eac6fee77b'
 | AER 签名回执作内存篡改试验 | 原回执通过验签，仅修改内存副本的首个账户情景后，同一信任锚返回 `invalid_attestation_signature`。 |
 
 以上为历史参考及对账工具的工程验证。四条线新版本的安装号、普通客户端提交、签名矩阵和独立账务复核结果需按各自新运行记录。
+
+## 开发中构建的独立复核
+
+2026-12-05，逐份通过安装信任锚、登记计划、完整角色与 NAS 签名成员核验。下表均为工程环境，runner 为 `historical`，各自安装名为 `rust-complete-research-` 加表中后缀。四个构建合计签发 210 个账户格，其中红利占两份回执。FIRE66 的本轮提款验证另待成功回执。
+
+| 安装后缀 | 试验与周期 | 账户格 | 运行 ID | 签名包 SHA-256 |
+| --- | --- | ---: | --- | --- |
+| `556d29703b13` | R85，2026 年独立现金户 | 87 | `58edaf68bf8647ca805d886b103ee03c` | `090b3ba3c0e7b398e196040c483f1722c7c9866328b3daa66d93f010959cea67` |
+| `0043bc741f67` | AER235-02-R2，连续户 | 15 | `54c65ecc388d4a9cb1af78843db74e0a` | `5beb0d6104889dca33b113da85540bf55e619383651471147237cb9dd54737be` |
+| `86acab9bb955` | 红利 DCS02，连续及七个独立年度 | 96 | `a871b55024ad46afa3bb020281a9fd72` | `0c93e32d7c8fd84ce5dedb63120f3d1629ce750a6d9203bfd7da401551ba6f21` |
+| `fab394828eba` | 红利 DSD01，连续户，候选、Base 与直接控制 | 12 | `2c4acf5522af4c80aae761cbc2eba84e` | `8339cef8f2955c73f5470af2d7a49d1a998b9297238e07e94f18ef5c7e3b200d` |
+
+- 趋势 2026 新签与同周期原签的角色、周期、情景集合完全一致。独立调用原收集器使用的 `check_cost_attestation`，原签通过，新签返回 `trend signed execution-cost attestation differs from the plan`。新签的 `audit_version` 为 `cash_orders_v1`，没有原消费合同要求的费用政策、情景滑点与配对评价。后续需从该次签名账和受信合同核算这些字段，并验收现有收集与复盘路径。此项验证限于该校验函数。[费用校验](../../src/quant_research_backtest_service/trend_round.py) · [收集器](../../ops/backtest_service/publish_trend_round.py)
+- 红利 DSD01 新签对本报告所列原签，三个角色各四种情景，八类账户表共 96 张逐列值相同，含税批次和订单。每个角色格的原签均引用同一张共享的 `formation.parquet`，新签缺这个成员。形成证据应按新研究的准入合同核对。
