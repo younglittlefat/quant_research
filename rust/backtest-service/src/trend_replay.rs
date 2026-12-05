@@ -1173,9 +1173,20 @@ impl ObservedOrders {
     }
 
     pub(crate) fn replay_orders(&self, orders: &[crate::strategy_order::StrategyOrder], formation: Option<&Value>) -> Result<Value> {
+        self.replay_orders_checked(orders, formation, None)
+    }
+
+    pub(crate) fn replay_orders_checked(&self, orders: &[crate::strategy_order::StrategyOrder],
+        formation: Option<&Value>, state: Option<&Value>) -> Result<Value> {
+        if state.is_some_and(|s|s.as_object().is_none_or(|days|days.len()+1 != self.0.sessions.len())) {
+            return Err(Error::bad("trend_order_feedback_clock_differs"));
+        }
         let mut submitted = self.submitted(orders)?;
         let book = replay_with_callback(&self.0, None, None, Some(&mut |portfolio| {
             let day = crate::wire::text(portfolio, "as_of_date");
+            if let Some(state) = state {
+                if state[day] != crate::wire::hash(portfolio)? {return Err(Error::bad("trend_order_feedback_state_differs"));}
+            }
             if let Some(trace) = formation { return trace.get(day).cloned().ok_or_else(invalid); }
             Ok(serde_json::json!({"target_order":[],"decision":{"decision_date":day,
                 "decision_model":"submitted_orders","target_portfolio":{"target_positions":{}},

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import time
 from zipfile import ZipFile
@@ -20,10 +21,10 @@ from quant_research_backtest_service.admission import publish_once
 from quant_research_backtest_service.dividend_search import SCHEMA
 from quant_research_backtest_service.jobs import ACTIVE
 from quant_research_backtest_service.worker import runtime_build_sha256
-from quant_research_backtest_service.protocol import digest, member_name, parse_json, plan_filename, require, token
+from quant_research_backtest_service.protocol import digest, member_name, parse_json, require, token
 from quant_research_signal_runtime.dividend_search_review import (
     active_reference_books, attribution_sources, frozen_active_comparison, frozen_research_criteria, markdown, review,
-    signed_evidence,
+    registered_study_plan, signed_evidence,
 )
 from quant_research_signal_runtime.dividend_service_results import current_signed
 
@@ -229,7 +230,12 @@ def checked_report(args, store, frozen, frozen_revision, original, root, inputs,
     identity = frozen['inputs']['definition.json']['sha256']
     submitted, checked, envelope = (parse_json(inputs[name]) for name in ('submission.json', 'verification.json', 'envelope.json'))
     run = submitted['run_id']
-    require(submitted['trial_id'] == trial and submitted['definition_sha256'] == identity and
+    transport_digest = identity
+    if submitted['definition_sha256'] != identity:
+        with ZipFile(original.store.resolve(args.release_sha256)) as bundle:
+            registered, _ = registered_study_plan(bundle, trial, identity)
+        transport_digest = registered['definition_sha256']
+    require(submitted['trial_id'] == trial and submitted['definition_sha256'] == transport_digest and
             checked['scope'] == 'engineering' and checked['run_id'] == run and checked['trial_id'] == trial,
             'submission_or_verification_differs')
     binding = dict(freeze_revision=frozen_revision, release_sha256=args.release_sha256,
@@ -296,7 +302,7 @@ def service_json(instance, *arguments, build):
     require(re.fullmatch('[a-z0-9][a-z0-9-]*', instance), 'invalid_service_instance')
     env = dict(os.environ, QR_BACKTEST_INSTANCE=instance, QR_BACKTEST_EXPECT_SUBMIT_BUILD=build)
     env.pop('QR_BACKTEST_RELEASE_NAME', None)
-    return subprocess.check_output(['pwsh', '-NoProfile', '-File', str(Path(__file__).with_name('client.ps1')),
+    return subprocess.check_output([shutil.which('pwsh') or 'powershell', '-NoProfile', '-File', str(Path(__file__).with_name('client.ps1')),
                                     *arguments], env=env)
 
 
@@ -309,15 +315,15 @@ def collect(args, store, session, revision, *, refresh=False):
     study, identity = frozen['study'], frozen['inputs']['definition.json']['sha256']
     trial = study + ':batch'
     with ZipFile(original.store.resolve(args.release_sha256)) as bundle:
-        plan = parse_json(bundle.read('plans/' + plan_filename(trial, identity)))
+        plan, source = registered_study_plan(bundle, trial, identity)
         release = parse_json(bundle.read('release-manifest.json'))
-    require(plan['trial_id'] == trial and plan['definition_sha256'] == identity and plan['runner'] == 'dividend_search'
-            and plan['execution']['freeze_ref']['sha256'] == frozen['inputs']['freeze.md']['sha256']
+    require(plan['trial_id'] == trial and source['freeze_ref']['sha256'] == frozen['inputs']['freeze.md']['sha256']
             and plan['build_sha256'] == release['build_sha256'] and release['environment'] == 'engineering',
             'collection_plan_differs')
     if not args.apply:
         return dict(study=study, trial=trial, planned_accounts=len(plan['accounts']))
     folder = args.folder
+    transport_digest = plan['definition_sha256']
 
     def obtain(name, validate, *command):
         file = folder / name
@@ -332,15 +338,15 @@ def collect(args, store, session, revision, *, refresh=False):
 
     def check_job(job):
         require(re.fullmatch('[a-f0-9]{32}', job['run_id']) and job['trial_id'] == trial and
-                job['definition_sha256'] == identity, 'collection_submission_differs')
+                job['definition_sha256'] == transport_digest, 'collection_submission_differs')
 
-    job = obtain('submission.json', check_job, 'submit', '--trial-id', trial, '--definition-sha256', identity,
-                 '--idempotency-key', 'dividend-' + study + '-' + identity[:16])
+    job = obtain('submission.json', check_job, 'submit', '--trial-id', trial, '--definition-sha256', transport_digest,
+                 '--idempotency-key', 'dividend-' + study + '-' + transport_digest[:16])
     run = job['run_id']
     if not all((folder / name).is_file() for name in ('verification.json', 'envelope.json')):
         while True:
             state = parse_json(service_json(args.instance, 'status', run, build=release['build_sha256']))
-            require(state['run_id'] == run and state['trial_id'] == trial and state['definition_sha256'] == identity,
+            require(state['run_id'] == run and state['trial_id'] == trial and state['definition_sha256'] == transport_digest,
                     'collection_status_differs')
             if state['state'] == 'succeeded':
                 break
@@ -352,11 +358,11 @@ def collect(args, store, session, revision, *, refresh=False):
                 and proof['run_id'] == run and proof['trial_id'] == trial and proof['scope'] == 'engineering',
                 'collection_verification_differs')
 
-    proof = obtain('verification.json', check_proof, 'verify', run, trial, identity)
+    proof = obtain('verification.json', check_proof, 'verify', run, trial, transport_digest)
 
     def check_envelope(envelope):
         manifest = envelope['manifest']
-        require(manifest['run_id'] == run and manifest['definition_sha256'] == identity and
+        require(manifest['run_id'] == run and manifest['definition_sha256'] == transport_digest and
                 manifest['artifact_ref'] == proof['artifact'] and manifest['build_sha256'] == proof['build_sha256'],
                 'collection_envelope_differs')
 

@@ -363,6 +363,7 @@ def _signed_service_scope(body, mandate, workspace):
     """Check the frozen engineering transport, independent of financial versions."""
     from quant_research_backtest_service.protocol import PlanRegistry
     from quant_research_backtest_service.trend_round import COHORTS, SCENARIOS, execution_identity_fields, suite_roles
+    from quant_research_backtest_service.trend_order_contract import financial_execution, strategy_digest
     from quant_research_backtest_service.trend_opening_policy import POLICY
 
     policy = mandate.get('efficiency_policy', {})
@@ -418,17 +419,17 @@ def _signed_service_scope(body, mandate, workspace):
     plans = {cohort: _signed_read(plan_ref, workspace)
              for cohort, plan_ref in transport['plan_refs'].items()}
     PlanRegistry(list(plans.values()))
-    require(len({canonical_hash(execution_identity_fields(plan['execution'], 'normal'))
+    require(len({(plan['runner'],canonical_hash(execution_identity_fields(financial_execution(plan), 'normal')))
                  for plan in plans.values()}) == 1, 'signed service cost policy differs across cohorts')
     for cohort, plan in plans.items():
-        execution = plan['execution']
+        execution = financial_execution(plan)
         expected = {(role, cohort, scenario)
                     for role in definition['roles'] for scenario in SCENARIOS}
         observed = {(row['role'], row['cohort'], row['scenario']) for row in plan['accounts']}
         require(plan['task_id'] == body['run_id'] and plan['lane'] == body['lane'] and
-                plan['runner'] == 'trend_round' and plan['build_sha256'] == transport['build_sha256'] and
+                plan['runner'] in ('trend_round', 'historical') and plan['build_sha256'] == transport['build_sha256'] and
                 'research' in plan['principals'] and
-                plan['definition_sha256'] == definition_ref['sha256'] and
+                strategy_digest(plan) == definition_ref['sha256'] and
                 execution.get('schema') == 'trend_round_v1' and
                 execution.get('cohort') == cohort and
                 execution.get('candidate') == definition['candidate_id'] and
@@ -445,6 +446,7 @@ def _signed_service_scope(body, mandate, workspace):
 
 def _signed_service_spec(spec, mandate, workspace, plans, runtime, definition):
     from quant_research_backtest_service.trend_round import SCENARIOS, common_roles, execution_identity_fields
+    from quant_research_backtest_service.trend_order_contract import financial_execution
 
     require(spec.get('kind') == 'campaign' and spec.get('plan_ref') and spec.get('workload_ref'),
             'signed service requires a native campaign workload')
@@ -493,7 +495,7 @@ def _signed_service_spec(spec, mandate, workspace, plans, runtime, definition):
         identity = workload['native_accounts'][name]['identity']
         price_fields = {key: identity[key] for key in ('cost_policy', 'slippage_bps', 'minimum_rebalance_notional')
                         if key in identity}
-        require(price_fields == execution_identity_fields(service_plan['execution'], scenario),
+        require(price_fields == execution_identity_fields(financial_execution(service_plan), scenario),
                 'signed service cost policy differs from the approved account job', role=name)
         actual_roles.add((service_role, scenario))
     require(len(jobs) == len(expected_roles) * len(SCENARIOS) and
@@ -514,6 +516,7 @@ def _signed_service_finish(body, mandate, workspace, spec, *, correct, evidence_
     from .session import _operation_workloads
     from quant_research_backtest_service.protocol import verify_attestation
     from quant_research_backtest_service.trend_round import check_cost_attestation
+    from quant_research_backtest_service.trend_order_contract import financial_execution
 
     transport, plans, runtime, definition = _signed_service_scope(body, mandate, workspace)
     cohort, service_plan, candidate_role, plan, workload = _signed_service_spec(
@@ -570,7 +573,7 @@ def _signed_service_finish(body, mandate, workspace, spec, *, correct, evidence_
         if operation is not None:
             operation[key] = cached
     manifest = cached
-    check_cost_attestation(service_plan['execution'], manifest)
+    check_cost_attestation(financial_execution(service_plan), manifest)
     matrix = {(row['role'], row['cohort'], row['scenario']): row for row in manifest['accounts']}
     from .delivery import _account_signature
 

@@ -52,6 +52,8 @@ mod worker_audit;
 mod worker_dividend;
 mod worker_fire;
 mod worker_orders;
+mod trend_order_evaluation;
+mod stock_order_evaluation;
 mod worker_isolation;
 mod worker_runners;
 mod worker_signing;

@@ -1,9 +1,20 @@
 //! Capture native stock policy requests before matching for the shared order protocol.
 use crate::{error::{Error, Result}, plan, stock_cash_account::{self, Input}, wire};
 use serde_json::{json, Map, Value};
-use std::{fs, io::Write, path::Path};
+use std::{collections::BTreeSet, fs, io::Write, path::Path};
 
 const RULE: &str = "stock_formed_cash_v1";
+
+pub(crate) const FIRE_TABLES: [&str; 2] = ["frozen_targets", "formation_receipt"];
+
+pub(crate) fn formation_members(contract: &str, count: usize) -> BTreeSet<String> {
+    match contract {
+        "dividend_search" => BTreeSet::from(["formation.parquet".to_owned()]),
+        "fire_historical_cost" => (0..count).flat_map(|i|
+            FIRE_TABLES.map(|name| format!("fire-{i:03}-{name}.parquet"))).collect(),
+        _ => BTreeSet::new(),
+    }
+}
 
 pub(crate) fn freeze_projected(path: &Path, sha: &str, output: &Path) -> Result<()> {
     let invalid = || Error::bad("invalid_stock_order_formation_input");
@@ -37,18 +48,14 @@ pub(crate) fn freeze_projected(path: &Path, sha: &str, output: &Path) -> Result<
         frozen.capture(rows[index].clone(), &input)?;
     }
     let details = document["details"].take();
-    if document["source"]["runner"] == "dividend_search" && details.get("members").is_none() {
-        return Err(invalid());
-    }
-    if let Some(members) = details.get("members") {
-        if document["source"]["runner"] != "dividend_search" || !wire::fields(members, &["formation.parquet"]) {
-            return Err(invalid());
-        }
-        let name = "formation.parquet";
+    let members = details["members"].as_object().ok_or_else(invalid)?;
+    let names = formation_members(wire::text(&document["source"],"runner"), rows.len());
+    if names.is_empty() || names.iter().ne(members.keys()) { return Err(invalid()); }
+    for (name, reference) in members {
         let expected = root.join(name);
         if crate::checked_file(&expected)? != expected { return Err(invalid()); }
         let table = fs::read(expected).map_err(|_| invalid())?;
-        if members[name] != json!({"bytes":table.len(),"sha256":wire::sha256(&table)}) {
+        if *reference != json!({"bytes":table.len(),"sha256":wire::sha256(&table)}) {
             return Err(invalid());
         }
         save(output, name, &table)?;

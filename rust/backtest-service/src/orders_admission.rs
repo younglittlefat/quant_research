@@ -39,7 +39,24 @@ pub(crate) fn check(admission: &Value, plan: &Value) -> Result<()> {
         Some("qr-research-order-admission-v2") => {
             let mut fields = fields.to_vec();
             fields.push("formation_contract");
+            if let Some(source) = admission.get("source_execution") {
+                fields.push("source_execution");
+                let valid = match admission["formation_contract"].as_str() {
+                    Some("dividend_search") => wire::fields(source, &["definition_ref","freeze_ref","input_zip_sha256","packet_sha256"])
+                        && reference(&source["freeze_ref"])
+                        && ["input_zip_sha256","packet_sha256"].iter().all(|key| wire::digest(wire::text(source,key))),
+                    Some("trend_round") => !(source["schema"] != "trend_round_v1" || source["runtime_ref"] != admission["market_ref"]
+                    || source["cost_policy"] != "trend_live_daily_20261204" || source["initial_cash"].as_f64()!=Some(100_000.0)
+                    || source.get("minimum_rebalance_notional").is_some()
+                    || plan["accounts"].as_array().is_none_or(|rows|rows.iter().any(|row| row["cohort"]!=source["cohort"]))),
+                    _ => false,
+                };
+                if !valid || source["definition_ref"] != admission["strategy_ref"] {
+                    return Err(invalid());
+                }
+            }
             wire::fields(admission, &fields)
+                && admission.get("source_execution") == plan["execution"].get("source_execution")
                 && matches!(admission["formation_contract"].as_str(),
                     Some("trend_round" | "dividend_search" | "dividend_core_satellite" | "fire_historical_cost" | "aer_reconstruction"))
                 && admission["formation_contract"] == plan["execution"]["formation_contract"]

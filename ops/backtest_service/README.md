@@ -25,6 +25,23 @@ Rust 工程安装另支持 `client.ps1 submit-orders --spec FILE`：研究方一
 
 本机隔离 Rust 工程服务当前使用 `QR_BACKTEST_RELEASE_NAME=rust-standard-order-research`；新终端按[快速开始](../../rust/backtest-service/README.md#构建和检查)显式选择。现有默认服务与正式研究回执入口保持原样。
 
+### 冻结研究经通用订单提交
+
+操作员可把工程安装已登记的研究定义、行情及形成证据绑定到目标 Rust 构建。当前入口接收趋势整轮、FIRE 提款、AER 重构、红利主动选股和红利核心卫星五类源计划。源计划决定角色和情景。趋势每周期形成一份，主动红利默认形成计划内的全部账户。新策略先按所属研究线的冻结流程取得源计划。
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path src).Path
+& D:/miniconda3/envs/backtesting/python.exe -s -B -m ops.backtest_service.admit_research_orders `
+  --source-release $sourceRelease --trial-id $sourceTrial --definition-sha256 $sourceDefinition `
+  --release $rustRelease --order-trial $orderTrial --output $newOutput
+$env:QR_BACKTEST_RELEASE_NAME = Split-Path -Leaf $rustRelease
+$prepared = & ./ops/backtest_service/client.ps1 prepare-orders --spec (Join-Path $newOutput 'formation/admitted-spec.json') | ConvertFrom-Json
+& ./ops/backtest_service/client.ps1 submit --trial-id $prepared.trial_id --definition-sha256 $prepared.definition_sha256 --idempotency-key $requestKey
+& ./ops/backtest_service/client.ps1 verify $run $prepared.trial_id $prepared.definition_sha256 --tables
+```
+
+`$sourceRelease` 和 `$rustRelease` 分别为源安装和目标安装的绝对目录。`$newOutput` 是本次形成的新目录，`$run` 取自普通提交的返回值。准备阶段登记不可变计划，随后用返回的订单定义摘要排队。账户身份中的策略定义、历史费用和形成源码仍由原研究合同决定。逐线读回进度见[工程验收](../../reports/rust-backtest-migration-20261205/four-lane-acceptance.md)。
+
 引用结果时同时记录 `verify` 给出的 `scope`、`run_id`、`artifact.sha256` 和 `qualification`。历史结果的 `original_accounts_checked` 是已核对的不同账户数。`limitations` 中每一项给出有冻结证据的账户数和证据摘要，`unknown` 表示尚无相符的证据。早期签名缺此字段时，客户端显示 `qualification_source=absent_from_older_manifest`。本机工程结果不得登记为生产采用。
 
 新构建的 `result` 和 `verify` 默认返回签名结果中的 `stress_reference`。agent 按 `roles[角色]` 读取。用 `verified_scenarios` 查看同周期的费用、延迟等实跑对照，用 `execution_cohort` 和 `execution.samples` 查看漏买、错过调仓、剔除标的的原生重放。每个样本列出被选日期或证券、受影响意图数和收益风险变化。`concentration.years` 给出各年盈利最集中的交易标的，`sector_concentration` 在行业来源可用时给出行业组。回撤以负数表示，回撤差为正表示变浅。结果供研究解释，缺项读 `reason`。旧签名在 `verify` 中显示 `not_recorded`。[默认口径、兼容性与验收](../../docs/research-framework/backtest-stress-reference.md)

@@ -197,9 +197,7 @@ fn formation_evidence(plan: &Value) -> Result<BTreeSet<String>> {
     for (role, _, _) in &accounts {
         files.extend(tables.iter().map(|table| format!("{role}-{table}.parquet")));
     }
-    if plan["execution"]["formation_contract"] == "dividend_search" {
-        files.insert("formation.parquet".into());
-    }
+    files.extend(crate::stock_order_formation::formation_members(wire::text(&plan["execution"],"formation_contract"), accounts.len()));
     Ok(files)
 }
 
@@ -213,7 +211,12 @@ fn require_formation_schema(plan: &Value, proof: Option<&Value>) -> Result<()> {
     let proof = proof.filter(|proof| proof["schema"] == expected).ok_or_else(invalid)?;
     let details = &proof["details"];
     let compatible = match plan["execution"]["formation_contract"].as_str() {
-        Some("dividend_search") => details["source_contract"]["schema"] == "qr-dividend-search-v1",
+        Some("dividend_search") => {
+            let contract = &details["source_contract"];
+            wire::fields(contract, &["definition_ref","freeze_ref","input_zip_sha256","packet_sha256"])
+                && ["definition_ref","freeze_ref"].iter().all(|key| orders_admission::reference(&contract[*key]))
+                && ["input_zip_sha256","packet_sha256"].iter().all(|key|wire::digest(wire::text(contract,key)))
+        }
         Some("dividend_core_satellite") => orders_admission::reference(&details["source_definition_ref"]),
         Some("fire_historical_cost") => details.get("source_ref").is_some(),
         _ => true,
@@ -271,6 +274,15 @@ fn prepare(plan: &Value, release: &Path) -> Result<Prepared> {
     }
     let formation = admission_files.get("formation_ref.json").map(|raw| wire::parse(raw)).transpose()?;
     require_formation_schema(plan, formation.as_ref())?;
+    if plan["execution"]["formation_contract"] == "dividend_search" {
+        let contract = &formation.as_ref().ok_or_else(invalid)?["details"]["source_contract"];
+        let declaration = &admission.as_ref().ok_or_else(invalid)?.1;
+        let market = wire::parse(admission_files.get("market_ref.json").ok_or_else(invalid)?)?;
+        if contract["definition_ref"] != declaration["strategy_ref"] ||
+            ["input_zip_sha256","packet_sha256"].iter().any(|key| market[*key] != contract[*key]) {
+            return Err(Error::bad("dividend_order_formation_source_differs"));
+        }
+    }
     if let Some(formation) = &formation {
         if formation["schema"] == "qr-order-aer-formation-v1" {
             let roles = formation["roles"].as_object().ok_or_else(invalid)?;
@@ -312,11 +324,14 @@ fn prepare(plan: &Value, release: &Path) -> Result<Prepared> {
             }
         } else if formation["schema"] == "qr-order-stock-formation-v1" {
             if let Some(members) = formation["details"].get("members") {
-                let name = "formation.parquet";
-                if plan["lane"] != "a_share_dividend_income" || !wire::fields(members, &[name]) {
-                    return Err(invalid());
+                let contract = plan["execution"]["formation_contract"].as_str().unwrap_or("dividend_search");
+                let count = plan["accounts"].as_array().ok_or_else(invalid)?.len();
+                let names = crate::stock_order_formation::formation_members(contract, count);
+                let members = members.as_object().ok_or_else(invalid)?;
+                if names.is_empty() || names.iter().ne(members.keys()) { return Err(invalid()); }
+                for (name, reference) in members {
+                    admission_files.insert(name.clone(), read_object(&root, reference)?);
                 }
-                admission_files.insert(name.to_owned(), read_object(&root, &members[name])?);
             }
         }
     }
@@ -531,6 +546,11 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
     let mut audits = Vec::new();
     let formation = prepared.admission_files.get("formation_ref.json")
         .map(|raw| wire::parse(raw)).transpose()?;
+    let mut trend_evaluation = if plan["execution"]["formation_contract"] == "trend_round" {
+        let source = |name: &str| wire::parse(prepared.admission_files.get(name).ok_or_else(invalid)?);
+        Some(crate::trend_order_evaluation::Round::new(source("strategy_ref.json")?, source("market_ref.json")?,
+            &formation.as_ref().ok_or_else(invalid)?["evaluation_inputs"], wire::text(&plan["accounts"][0],"cohort"))?)
+    } else { None };
     let aer = if plan["execution"]["formation_contract"] == "aer_reconstruction" {
         let market = wire::parse(prepared.admission_files.get("market_ref.json").ok_or_else(invalid)?)?;
         let capacity = crate::aer_capacity::from_market_plan(&market).map_err(Error::bad)?;
@@ -542,6 +562,10 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
         && proof["details"].get("source_definition_ref").is_some());
     let mut dcs_stress = crate::worker_dividend::OrderStress::default();
     let mut dcs_summaries = Vec::new();
+    let stock_contract = plan["execution"]["formation_contract"].as_str();
+    let fire = stock_contract == Some("fire_historical_cost");
+    let mut stock_round = matches!(stock_contract, Some("fire_historical_cost" | "dividend_search"))
+        .then(|| crate::stock_order_evaluation::StockRound::new(&plan["accounts"])).transpose()?;
     let mut copied_inputs = BTreeSet::new();
     fs::create_dir(destination.join("inputs")).map_err(|_| invalid())?;
     let mut research_refs = Map::new();
@@ -580,6 +604,9 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
                 let result = stock_cash_ledger_audit::audit_formed_orders(input, &account.orders,
                     &source.join(&account.id), &tables).map_err(|error| Error::bad(error.code))?;
                 let mut audited = serde_json::to_value(&result).map_err(|_| invalid())?;
+                if let Some(round) = &mut stock_round {
+                    round.observe(&account.row, input, &source.join(&account.id), &tables, &audited, fire)?;
+                }
                 if let Some(formation) = dcs {
                     let details = &formation["details"];
                     let role = wire::text(&account.row, "role");
@@ -617,13 +644,23 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
                     }
                     Ok(raw)
                 }, true)?;
-                input.audit_orders(&account.orders, &book, wire::text(&account.row, "cohort"), account.formation.as_ref())?
+                let checked = input.audit_orders(&account.orders, &book, wire::text(&account.row, "cohort"), account.formation.as_ref())?;
+                if let Some(round) = &mut trend_evaluation { round.observe(&account.row, &book, input)?; }
+                checked
             }
         };
         let relative = signed_account_dir(&account.id, trend_round);
         let folder = destination.join(&relative);
         fs::create_dir(&folder).map_err(|_| invalid())?;
         let mut evidence: Vec<_> = research_refs.keys().cloned().collect();
+        if plan["execution"]["formation_contract"] == "fire_historical_cost" {
+            for table in crate::stock_order_formation::FIRE_TABLES {
+                let name = format!("fire-{:03}-{table}.parquet", audits.len());
+                let raw = prepared.admission_files.get(&name).ok_or_else(invalid)?;
+                create(&folder.join(format!("{table}.parquet")), raw)?;
+                evidence.push(format!("{relative}/{table}.parquet"));
+            }
+        }
         let mut sources = vec![(&binding["input_ref"],account.input_raw.as_slice()),(&binding["orders_ref"],account.orders_raw.as_slice())];
         if let Some((raw,_)) = &account.legacy { sources.push((&binding["legacy_ref"],raw)); }
         for (reference,raw) in sources {
@@ -640,7 +677,14 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
             evidence.push(format!("{relative}/{file}"));
         }
         let audit_raw = wire::canonical(&audit)?;
-        create(&folder.join("audit.json"),audit_raw.as_bytes())?;
+        if stock_contract == Some("dividend_search") {
+            create(&folder.join("order_audit.json"),audit_raw.as_bytes())?;
+            evidence.push(format!("{relative}/order_audit.json"));
+            let summary = stock_round.as_ref().ok_or_else(invalid)?.latest_summary()?;
+            create(&folder.join("audit.json"),wire::canonical(summary)?.as_bytes())?;
+        } else {
+            create(&folder.join("audit.json"),audit_raw.as_bytes())?;
+        }
         evidence.push(format!("{relative}/audit.json"));
         if trend_round {
             let identity = &binding["account_identity"]["identity"];
@@ -681,6 +725,7 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
         report["evaluation"]["research_admission"] = Value::Object(research_refs);
     }
     if plan["execution"]["formation_contract"] == "trend_round" {
+        trend_evaluation.ok_or_else(invalid)?.finish(&mut report["evaluation"])?;
         report["audit_version"] = json!(TREND_COST_AUDIT);
         report["evaluation"]["cost_policy"] = json!(TREND_COST_POLICY);
         report["evaluation"]["scenario_slippage_bps"] = trend_rates(&report)?;
@@ -690,6 +735,7 @@ pub(crate) fn audit(packet: &Value, release: &Path, source: &Path, destination: 
         report["evaluation"]["accounts"] = json!(dcs_summaries);
         report["evaluation"]["stress_reference"] = dcs_stress.finish(len)?;
     }
+    if let Some(round) = stock_round { round.finish(&mut report["evaluation"], fire)?; }
     if let Some((_, ready)) = aer {
         let computed = crate::aer_evaluation::evaluate_checked_rows(
             source, receipt["accounts"].as_array().ok_or_else(invalid)?,
@@ -754,7 +800,7 @@ pub(crate) fn check_delivery(plan: &Value, report: &Value, files: &Value) -> Res
     };
     let trend = plan["execution"]["formation_contract"] == "trend_round";
     let mut names = BTreeSet::new();
-    for ((row,audit),binding) in rows.iter().zip(audits).zip(bindings) {
+    for (i, ((row,audit),binding)) in rows.iter().zip(audits).zip(bindings).enumerate() {
         let id = wire::text(row,"computation_id");
         if id != account_id(plan,binding)? || audit["computation_id"] != id || audit["audit"]["status"] != "passed"
             || ["role","cohort","scenario"].iter().any(|key|audit["account"][*key] != row[*key] || row[*key] != binding[*key]) {
@@ -781,6 +827,24 @@ pub(crate) fn check_delivery(plan: &Value, report: &Value, files: &Value) -> Res
         }
         let relative = signed_account_dir(id, trend);
         let mut expected = BTreeSet::from([format!("{relative}/audit.json")]);
+        let summary_audit = plan["execution"]["formation_contract"] == "dividend_search";
+        if summary_audit {
+            let summary = &report["evaluation"]["accounts"][i];
+            if ["role","cohort","scenario"].iter().any(|key| summary[*key]!=row[*key]) { return Err(invalid()); }
+            let raw = wire::canonical(summary)?;
+            if files[format!("{relative}/audit.json")] != json!({"sha256":wire::sha256(raw.as_bytes()),"bytes":raw.len()}) {
+                return Err(invalid());
+            }
+            expected.insert(format!("{relative}/order_audit.json"));
+        }
+        if plan["execution"]["formation_contract"] == "fire_historical_cost" {
+            for table in crate::stock_order_formation::FIRE_TABLES {
+                let path = format!("{relative}/{table}.parquet");
+                let proof = format!("research/fire-{i:03}-{table}.parquet");
+                if files[&path] != files[&proof] { return Err(invalid()); }
+                expected.insert(path);
+            }
+        }
         if trend {
             expected.insert(format!("{relative}/manifest.json"));
         }
@@ -802,7 +866,8 @@ pub(crate) fn check_delivery(plan: &Value, report: &Value, files: &Value) -> Res
             .collect::<Result<BTreeSet<_>>>()?;
         if actual != expected || actual.len() != evidence.len() { return Err(invalid()); }
         for name in evidence { names.insert(name.as_str().ok_or_else(invalid)?.to_owned()); }
-        let key = format!("{relative}/audit.json");
+        let audit_file = if summary_audit { "order_audit.json" } else { "audit.json" };
+        let key = format!("{relative}/{audit_file}");
         let raw = wire::canonical(&audit["audit"])?;
         if files[key.as_str()]["sha256"] != wire::sha256(raw.as_bytes()) || files[key.as_str()]["bytes"] != raw.len() {
             return Err(invalid());
@@ -822,7 +887,7 @@ pub(crate) fn check_delivery(plan: &Value, report: &Value, files: &Value) -> Res
         return Err(invalid());
     }
     if !supports(plan) || report["audit_version"] != if trend { TREND_COST_AUDIT } else { AUDIT }
-        || report["evaluation"]["scope"] != "strategy_orders_engineering"
+        || report["evaluation"]["scope"] != if trend { "trend_following_round" } else { "strategy_orders_engineering" }
         || report["evaluation"]["qualification"] != qualification()
         || files.as_object().is_none_or(|m|m.keys().ne(names.iter())) { return Err(invalid()); }
     Ok(())

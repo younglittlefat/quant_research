@@ -53,14 +53,15 @@ def project(market, targets, *, start, end, capital, cost, delay, policy, divide
                 slot_limit=14 if not dividend and policy == 'formation' else None, trailing_yields=None)
 
 
-def fire(plan, capture):
+def fire(plan, capture, directory):
     execution = plan['execution']
     with historical_catalog_scope(historical_replay._catalog_execution(execution)):
         workload = historical_replay._Accounts(historical_replay._original_execution(execution, 'fire'))
         require(workload.fire is not None, 'FIRE order projection requires admitted independent formations')
         roles = {historical_replay.logical_account(name, workload.plan): name for name in workload.gold}
         formations = {}
-        for row in plan['accounts']:
+        members = {}
+        for index, row in enumerate(plan['accounts']):
             adapter, targets, details, terms, _ = workload.by_name(roles[row['role'], row['scenario']])
             exchange = adapter.share_exchange
             if exchange is not None:
@@ -78,8 +79,13 @@ def fire(plan, capture):
                               cost=terms['cost'], delay=terms['delay'], withdrawal=terms['withdrawal'],
                               exchange=exchange, policy=policy, **options)
             capture(row, account)
+            for table, frame in (('frozen_targets', targets), ('formation_receipt', details['receipt'])):
+                path = directory / f'fire-{index:03}-{table}.parquet'
+                dividend_first_round.persist(path, frame)
+                raw = path.read_bytes()
+                members[path.name] = {'sha256': sha256(raw).hexdigest(), 'bytes': len(raw)}
             formations[row['role']] = {'native_policy': details['mode'], 'decisions': [day(d) for d in details['decisions']]}
-    return {'roles': formations, 'source_ref': execution['independent_signal_source_ref']}
+    return {'roles': formations, 'source_ref': execution['independent_signal_source_ref'], 'members': members}
 
 
 def active_dividend(plan, archive, candidate, cohort, capture, formation_path):
@@ -117,7 +123,7 @@ def freeze_projection(plan, archive, output, *, candidate=None, cohort=None):
         accounts.append({'row': row, 'input_ref': freeze(path, account)})
 
     if plan['runner'] == 'fire_historical_cost' and candidate is None:
-        details = fire(plan, capture)
+        details = fire(plan, capture, output.parent)
         source = plan
     else:
         require(plan['runner'] == 'dividend_search', 'unsupported stock order projection')

@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import subprocess
+from collections import Counter
 
 import pandas as pd
 
@@ -93,14 +94,55 @@ def standard_orders(trace, sessions, delay):
             for i, day in enumerate(sessions[:-delay]) for order in trace[day]['decision']['orders']]
 
 
+def stress_orders(book, binary, path, digest, account, targets):
+    fills = sorted((row['trade_date'],row['ts_code'],row['fill_quantity'] > 0) for row in book['fills'] if row['fill_quantity'])
+    if not fills:
+        return []
+    def spread(values):
+        return [values[i] for i in sorted({0,(len(values)-1)//2,len(values)-1})]
+    days = spread(sorted({day for day, _, _ in fills}))
+    buy_days, counts = {}, Counter()
+    for day, symbol, buy in fills:
+        if buy:
+            buy_days.setdefault(day, [day,symbol])
+            counts[symbol] += 1
+    cases = [('miss_rebalances', days, lambda day, code, buy: day in days)]
+    if counts:
+        selected = spread(list(buy_days.values()))
+        most = min(counts, key=lambda symbol: (-counts[symbol],symbol))
+        cases.extend([('miss_buys', selected, lambda day, code, buy: buy and [day,code] in selected),
+                      ('omit_instrument', [most], lambda day, code, buy: buy and code == most)])
+    sessions = account.sessions.strftime('%Y-%m-%d').tolist()
+    result = []
+    for name, selection, omit in cases:
+        suppressed, state, trace = set(), {}, {}
+        decide = account._decision(targets)
+        next_day = dict(zip(sessions, sessions[1:]))
+        def stressed(day, portfolio):
+            state[day] = sha256(canonical_bytes(portfolio)).hexdigest()
+            decision = decide(day, portfolio)
+            keep = []
+            for order in decision['orders']:
+                intent = (next_day[day],order['symbol'],order['action']=='buy')
+                if omit(*intent):
+                    suppressed.add(intent)
+                else:
+                    keep.append(order)
+            return dict(decision, orders=keep)
+        run_live(binary, path, digest, stressed, trace)
+        result.append({'case':name,'selection':selection,'suppressed':sorted(suppressed),
+                       'orders':standard_orders(trace,sessions,1),'close_state_sha256':state})
+    return result
+
+
 @family_mix_market_scope('replay')
 def form(execution, archive, binary, destination, *, task, trial):
     if execution.get('cost_policy') != trend_round.LIVE_DAILY_COST or 'minimum_rebalance_notional' in execution:
         raise ValueError('The Rust order contract requires the frozen 25/50/25 bps round without a notional floor')
-    _, definition, formed = trend_round._prepare(execution, archive)
+    runtime, definition, formed = trend_round._prepare(execution, archive)
     destination.mkdir()
     formations = trend_round._formations(destination, formed, verify=False)
-    traces, accounts, bindings = {}, [], []
+    traces, accounts, bindings, stress = {}, [], [], {}
     inputs = {}
     files = trend_round.computation_files()
     for row in trend_round.matrix(execution, definition):
@@ -117,7 +159,9 @@ def form(execution, archive, binary, destination, *, task, trial):
             inputs[digest] = path, freeze(path, wrapper)
         path, input_ref = inputs[digest]
         trace = {}
-        run_live(binary, path, digest, account._decision(targets), trace)
+        book = run_live(binary, path, digest, account._decision(targets), trace)
+        if cohort == 'cash_start_2026' and scenario == 'normal':
+            stress[role] = stress_orders(book, binary, path, digest, account, targets)
         orders = standard_orders(trace, data['sessions'], data['delay'])
         traces[f'{role}/{cohort}/{scenario}'] = trace
         account_identity = {'identity': identity, 'account_id': sha256(canonical_bytes(identity)).hexdigest()}
@@ -133,8 +177,22 @@ def form(execution, archive, binary, destination, *, task, trial):
         for ref in role['files'].values():
             path = destination / ref['path']
             members[path.name] = {'sha256': ref['sha256'], 'bytes': path.stat().st_size}
+    # Frozen descriptive labels never enter the account or its decision callback.
+    evaluation = {'assets': {role: sorted(account.assets) for role, (account, _, _) in formed.items()},
+                  'opening_policy': execution['opening_policy'], 'execution_samples': stress}
+    try:
+        labels = trend_round._regimes(runtime, formed, archive)
+    except trend_round.AttributionUnavailable as exc:
+        evaluation['attribution_unavailable'] = str(exc)
+    else:
+        episodes = labels[['ts_code', 'episode_id', 'regime', 'episode_start',
+                           'episode_end', 'ongoing']].drop_duplicates().copy()
+        for key in ('episode_start', 'episode_end'):
+            episodes[key] = pd.to_datetime(episodes[key]).dt.strftime('%Y-%m-%d')
+        evaluation['episodes'] = episodes.sort_values(['ts_code', 'episode_start']).to_dict('records')
     freeze(destination / 'formation.json', {'schema': 'qr-order-formation-v1', 'accounts': traces,
-                                            'signal_tables': formations, 'members': members})
+                                            'signal_tables': formations, 'members': members,
+                                            'evaluation_inputs': evaluation})
     freeze(destination / 'bindings.json', bindings)
     freeze(destination / 'spec.json', {'trial_id': trial, 'task_id': task, 'lane': 'trend_following',
                                       'accounts': accounts})
@@ -152,6 +210,8 @@ def main():
     settings = parse_json((args.source_release / 'installation.json').read_bytes())
     if settings['environment'] != 'engineering' or plan['runner'] != 'trend_round':
         parser.error('Expected an engineering trend round plan')
+    if not Path(trend_round.__file__).resolve().is_relative_to((args.source_release / 'src').resolve()):
+        parser.error('Load the registered trend formation source from the source release')
     store = CentralStore(prefix=settings['store_prefix'], archive_root=settings['archive_root'])
     form(plan['execution'], store, args.rust, args.output, task=plan['task_id'], trial=args.trial)
 

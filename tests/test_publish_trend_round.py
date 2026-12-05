@@ -524,7 +524,7 @@ def test_signed_suite_rejects_missing_role_before_archive_access(monkeypatch):
                              for row in plan['accounts'][:-1]]}
     proof = {'verified_accounts': 54, 'scope': 'engineering', 'run_id': 'r' * 32,
              'trial_id': 'suite', 'artifact': manifest['artifact_ref']}
-    replies = [(b'{}', proof), (b'{}', {'manifest': manifest})]
+    replies = [(publisher.canonical_bytes(value), value) for value in (proof, {'manifest': manifest})]
     monkeypatch.setattr(publisher, '_client', lambda *args: replies.pop(0))
     with pytest.raises(Exception, match='trend_signed_suite_incomplete'):
         publisher._service_receipt('engineering', plan, 'r' * 32, object(), {})

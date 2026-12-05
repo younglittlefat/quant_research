@@ -22,7 +22,8 @@ pub(crate) struct Service {
 fn prepared_plan(request: &Value, principal: &str, build: &str) -> Result<Value> {
     if !(wire::fields(request,&["trial_id","task_id","lane","accounts"])
         || wire::fields(request,&["trial_id","task_id","lane","accounts","admission_ref"])
-        || wire::fields(request,&["trial_id","task_id","lane","accounts","admission_ref","formation_contract"]))
+        || wire::fields(request,&["trial_id","task_id","lane","accounts","admission_ref","formation_contract"])
+        || wire::fields(request,&["trial_id","task_id","lane","accounts","admission_ref","formation_contract","source_execution"]))
         || !wire::token(principal) || !wire::digest(build) {
         return Err(invalid());
     }
@@ -49,6 +50,10 @@ fn prepared_plan(request: &Value, principal: &str, build: &str) -> Result<Value>
     if let Some(contract) = request.get("formation_contract") {
         execution["formation_contract"] = contract.clone();
         definition_input["formation_contract"] = contract.clone();
+    }
+    if let Some(source) = request.get("source_execution") {
+        execution["source_execution"] = source.clone();
+        definition_input["source_execution"] = source.clone();
     }
     let definition = wire::hash(&definition_input)?;
     let value = json!({"schema":"qr-backtest-plan-v1","trial_id":request["trial_id"],"task_id":request["task_id"],
@@ -129,6 +134,7 @@ impl Service {
         if let Some((raw, admission)) = admission {
             frozen["admission_ref"] = json!({"sha256":wire::sha256(&raw),"bytes":raw.len()});
             if let Some(contract) = admission.get("formation_contract") { frozen["formation_contract"] = contract.clone(); }
+            if let Some(source) = admission.get("source_execution") { frozen["source_execution"] = source.clone(); }
         }
         let value = prepared_plan(&frozen,principal,&self.build)?;
         if let Some((_, admission)) = orders_admission::load(&self.release, &value)? {
@@ -171,6 +177,7 @@ impl Service {
         let mut frozen = json!({"trial_id":request["trial_id"],"task_id":request["task_id"],
             "lane":request["lane"],"accounts":approved,"admission_ref":{"sha256":digest,"bytes":raw.len()}});
         if let Some(contract) = admission.get("formation_contract") { frozen["formation_contract"] = contract.clone(); }
+        if let Some(source) = admission.get("source_execution") { frozen["source_execution"] = source.clone(); }
         let value = prepared_plan(&frozen, principal, &self.build)?;
         orders_admission::check(&admission, &value)?;
         for (sha, bytes) in orders {

@@ -19,7 +19,7 @@ if ($env:QR_BACKTEST_RELEASE_NAME) {
     $release = (Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $serviceRoot 'active-release.txt')).Trim()
 }
 $settings = Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $release 'installation.json') | ConvertFrom-Json
-if ($Arguments[0] -in @('submit','submit-orders') -and $env:QR_BACKTEST_EXPECT_SUBMIT_BUILD -and
+if ($Arguments[0] -in @('submit','submit-orders','prepare-orders') -and $env:QR_BACKTEST_EXPECT_SUBMIT_BUILD -and
     $settings.build_sha256 -cne $env:QR_BACKTEST_EXPECT_SUBMIT_BUILD) {
     throw 'Active engineering build differs from the pinned submission release.'
 }
@@ -67,6 +67,9 @@ if ($Arguments.Count -ge 1 -and $Arguments[0] -eq 'plans') {
 } elseif (($Arguments.Count -eq 4 -or ($Arguments.Count -eq 5 -and $Arguments[4] -eq '--tables')) -and $Arguments[0] -eq 'verify') {
     & $python -B (Join-Path $PSScriptRoot 'verify.py') $release @($Arguments | Select-Object -Skip 1)
     exit $LASTEXITCODE
+} elseif ($Arguments.Count -gt 0 -and $Arguments[0] -eq 'prepare-orders') {
+    & $python -s -B (Join-Path $PSScriptRoot 'submit_orders.py') --prepare-only @($Arguments | Select-Object -Skip 1)
+    exit $LASTEXITCODE
 } elseif ($Arguments.Count -gt 0 -and $Arguments[0] -eq 'submit-orders') {
     & $python -s -B (Join-Path $PSScriptRoot 'submit_orders.py') @($Arguments | Select-Object -Skip 1)
     exit $LASTEXITCODE
@@ -74,5 +77,5 @@ if ($Arguments.Count -ge 1 -and $Arguments[0] -eq 'plans') {
     & $python -s -B -m quant_research.cli backtest @Arguments
     exit $LASTEXITCODE
 } else {
-    throw 'Use plans, submit-orders --spec FILE, prepare-dividend --definition FILE, submit --trial-id ID --definition-sha256 SHA --idempotency-key KEY, status RUN, result RUN, or verify RUN TRIAL DEFINITION_SHA.'
+    throw 'Use plans, prepare-orders --spec FILE, submit-orders --spec FILE, prepare-dividend --definition FILE, submit --trial-id ID --definition-sha256 SHA --idempotency-key KEY, status RUN, result RUN, or verify RUN TRIAL DEFINITION_SHA.'
 }

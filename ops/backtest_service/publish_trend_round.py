@@ -44,6 +44,7 @@ from quant_research_signal_runtime import trend_qualification
 from quant_research_backtest_service.protocol import (canonical_bytes, exact_fields, member_name, parse_json, plan_filename, require,
                                                         verify_attestation)
 from quant_research_backtest_service.trend_opening_policy import POLICY
+from quant_research_backtest_service.trend_order_contract import financial_execution, strategy_digest
 from quant_research_backtest_service.trend_round import (COHORTS, COMMON_ROLES, SCENARIOS, _identity, _prepare,
                                                           check_cost_attestation, common_roles,
                                                           computation_files, execution_identity_fields,
@@ -90,8 +91,18 @@ def _archive_files(store, paths):
     store.resolve_many(sizes, expected_sizes=sizes)
 
 
-def _release_source_check(release, files):
+def _release_source_check(release, files, plans=None):
     """Reject a research checkout different from the installed financial code."""
+    if plans and all(plan.get('runner') == 'historical' for plan in plans.values()):
+        for plan in plans.values():
+            execution = plan['execution']
+            financial_execution(plan)
+            bindings = execution['accounts']
+            require(bindings and len(bindings) == len(plan['accounts']) and
+                    all(b['account_identity']['identity']['computation_files'] == files and
+                        canonical_hash(b['account_identity']['identity']) == b['account_identity']['account_id']
+                        for b in bindings), 'trend_release_formation_sources_differ')
+        return
     for name, digest in files.items():
         relative = ('quant_research/' + name if name.startswith('markets/') else
                     name.replace('.', '/') + '.py')
@@ -103,10 +114,12 @@ def _service_plans(release, task_id, runtime_sha, definition_sha, suite):
     result = {}
     for path in (release / 'plans').glob('*.json'):
         plan = read_json(path)
-        if (plan.get('runner') != 'trend_round' or plan.get('task_id') != task_id
-                or plan.get('definition_sha256') != definition_sha):
+        if plan.get('task_id') != task_id or (plan.get('runner') != 'trend_round' and
+                not (plan.get('runner') == 'historical' and plan['execution'].get('formation_contract') == 'trend_round')):
             continue
-        execution = plan['execution']
+        if strategy_digest(plan) != definition_sha:
+            continue
+        execution = financial_execution(plan)
         if execution.get('candidate') != suite or execution.get('runtime_ref', {}).get('sha256') != runtime_sha:
             continue
         cohort = execution['cohort']
@@ -114,10 +127,10 @@ def _service_plans(release, task_id, runtime_sha, definition_sha, suite):
                 execution['definition_ref']['sha256'] == definition_sha and
                 execution['initial_cash'] == 100000 and execution['opening_policy'] == POLICY,
                 'trend_service_plan_differs')
-        require(path.name == plan_filename(plan['trial_id'], definition_sha), 'trend_service_plan_name_differs')
+        require(path.name == plan_filename(plan['trial_id'], plan['definition_sha256']), 'trend_service_plan_name_differs')
         result[cohort] = plan
     require(set(result) == set(COHORT_ORDER), 'trend_service_cohorts_incomplete')
-    require(len({canonical_hash(execution_identity_fields(plan['execution'], 'normal'))
+    require(len({(plan['runner'], canonical_hash(execution_identity_fields(financial_execution(plan), 'normal')))
                  for plan in result.values()}) == 1, 'trend_service_cost_policy_differs_across_cohorts')
     return result
 
@@ -247,9 +260,9 @@ def prepare_freeze(ledger, archive, release, runtime_path, definition_path, fold
             {'new', 'inherited', 'variant', 'reopening', 'duplicate', 'unknown'},
             'trend_round_definition_differs')
     files = computation_files()
-    _release_source_check(release, files)
     plans = _service_plans(release, task['run_id'], sha256(runtime_raw).hexdigest(),
                            sha256(definition_raw).hexdigest(), definition['candidate_id'])
+    _release_source_check(release, files, plans)
     mandate = state['versions'][state['active_version']]['mandate']
     # Reject an incompatible transport before preparing every cohort's signals.
     from quant_research.continuity.provider_binding import require_binding
@@ -257,7 +270,7 @@ def prepare_freeze(ledger, archive, release, runtime_path, definition_path, fold
     result = []
     for cohort in COHORT_ORDER:
         service_plan = plans[cohort]
-        execution = service_plan['execution']
+        execution = financial_execution(service_plan)
         require(execution['runtime_ref']['bytes'] == len(runtime_raw) and
                 execution['definition_ref']['bytes'] == len(definition_raw) and
                 service_plan['accounts'] == matrix(execution, definition),
@@ -374,7 +387,7 @@ def _client(instance, build, *arguments):
     require(re.fullmatch('[a-z0-9][a-z0-9-]*', instance), 'invalid_trend_service_instance')
     env = dict(os.environ, QR_BACKTEST_INSTANCE=instance, QR_BACKTEST_EXPECT_SUBMIT_BUILD=build)
     env.pop('QR_BACKTEST_RELEASE_NAME', None)
-    raw = subprocess.check_output(['pwsh', '-NoProfile', '-File', str(Path(__file__).with_name('client.ps1')),
+    raw = subprocess.check_output([shutil.which('pwsh') or 'powershell', '-NoProfile', '-File', str(Path(__file__).with_name('client.ps1')),
                                    *arguments], env=env)
     return raw, parse_json(raw)
 
@@ -382,8 +395,18 @@ def _client(instance, build, *arguments):
 def _service_receipt(instance, service_plan, run_id, archive, trust):
     trial, definition_sha = service_plan['trial_id'], service_plan['definition_sha256']
     build = service_plan['build_sha256']
-    verify_raw, proof = _client(instance, build, 'verify', run_id, trial, definition_sha)
-    envelope_raw, envelope = _client(instance, build, 'result', run_id)
+    verify_raw, _ = _client(instance, build, 'verify', run_id, trial, definition_sha)
+    envelope_raw, _ = _client(instance, build, 'result', run_id)
+    return checked_service_receipt(service_plan, run_id, archive, trust, verify_raw, envelope_raw)
+
+
+def checked_service_receipt(service_plan, run_id, archive, trust, verify_raw, envelope_raw):
+    """Verify the saved client responses and their full archive using the enrolled release."""
+    trial, definition_sha = service_plan['trial_id'], service_plan['definition_sha256']
+    build = service_plan['build_sha256']
+    proof, envelope = parse_json(verify_raw), parse_json(envelope_raw)
+    require(isinstance(envelope, dict) and isinstance(envelope.get('manifest'), dict)
+            and isinstance(proof, dict), 'trend_signed_suite_incomplete')
     manifest = envelope['manifest']
     expected = {(row['role'], row['cohort'], row['scenario']) for row in service_plan['accounts']}
     actual = {(row['role'], row['cohort'], row['scenario']) for row in manifest['accounts']}
@@ -410,7 +433,7 @@ def _service_receipt(instance, service_plan, run_id, archive, trust):
                        run_id=run_id, plan_sha256=canonical_hash(service_plan),
                        resolve_expected=lambda sizes: archive.resolve_many(sizes, expected_sizes=sizes),
                        verified_bundle_bytes=bundle_raw)
-    check_cost_attestation(service_plan['execution'], manifest)
+    check_cost_attestation(financial_execution(service_plan), manifest)
     bundle = parse_json(bundle_raw)
     require(bundle['schema'] == 1 and isinstance(bundle['files'], dict), 'trend_signed_bundle_invalid')
     by_role = {(row['role'], row['scenario']): row for row in manifest['accounts']}
@@ -777,13 +800,13 @@ def _publish_frozen_rows(ledger, archive, release, runtime_path, definition_path
                 row['plan']['delivery_contract']['mandate_sha256'] == active['sha256']
                 for row in rows), 'trend_publish_active_mandate_differs_from_frozen_plan')
     files = computation_files()
-    _release_source_check(release, files)
+    _release_source_check(release, files, approved)
     require(all(settings[key] == transport[key] for key in
                 ('environment', 'store_prefix', 'archive_root', 'build_sha256', 'key_id', 'public_key_hex'))
             and transport['task_id'] == task['run_id'], 'trend_publish_release_or_task_differs')
     runtime_raw, definition_raw = runtime_path.read_bytes(), definition_path.read_bytes()
     runtime, definition = parse_json(runtime_raw), parse_json(definition_raw)
-    first = next(iter(approved.values()))['execution']
+    first = financial_execution(next(iter(approved.values())))
     for raw, ref in ((runtime_raw, first['runtime_ref']),
                      (definition_raw, first['definition_ref'])):
         exact_fields(ref, ('sha256', 'bytes'), 'invalid_trend_source_ref')
@@ -822,7 +845,7 @@ def _publish_frozen_rows(ledger, archive, release, runtime_path, definition_path
             'trend_publish_candidate_inventory_differs')
     if for_collect:
         from quant_research.continuity.provider_binding import _signed_service_spec
-        require(all(plan['accounts'] == matrix(plan['execution'], definition) for plan in approved.values()),
+        require(all(plan['accounts'] == matrix(financial_execution(plan), definition) for plan in approved.values()),
                 'trend_service_plan_matrix_differs')
         for row in rows:
             cohort, *_ = _signed_service_spec(row['spec'], mandate, ledger.workspace,
@@ -841,7 +864,7 @@ def _publish_frozen_rows(ledger, archive, release, runtime_path, definition_path
                 and set(controls[item_id]) <= set(definition['roles']),
                 'trend_publish_registered_plan_differs_from_frozen_definition')
         _base_provider_is_frozen(row['plan']['delivery_contract'], files,
-                                 approved[row['cohort']]['execution'])
+                                 financial_execution(approved[row['cohort']]))
     return rows
 
 
@@ -1347,7 +1370,7 @@ def _review_rows(ledger, folder, task):
 def review(ledger, folder, *, task=None):
     rows, mandate, transport, approved = _review_rows(ledger, folder, task)
     definition_ref = rows[0]['plan']['delivery_contract']['base_provider']['config']['definition_ref']
-    require(all(plan['definition_sha256'] == definition_ref['sha256'] for plan in approved.values()),
+    require(all(strategy_digest(plan) == definition_ref['sha256'] for plan in approved.values()),
             'trend_review_study_definition_differs')
     definition = read_json(verify_ref(definition_ref, ledger.workspace))
     return review_numeric(rows, mandate, ledger.workspace, transport, approved,

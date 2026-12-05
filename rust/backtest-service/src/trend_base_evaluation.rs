@@ -8,29 +8,29 @@ use std::collections::{BTreeMap, BTreeSet};
 
 fn bad() -> Error { Error::bad("trend_historical_evaluation_invalid") }
 
-fn metric(value: metrics::Metrics) -> Value {
+pub(crate) fn metric(value: metrics::Metrics) -> Value {
     json!({"annual_return":value.annual_return,"annual_volatility":value.annual_volatility,
         "max_drawdown":value.max_drawdown,"sharpe":value.sharpe,"total_return":value.total_return,
         "sessions":value.sessions})
 }
 
-fn pair(value: metrics::PairedMetrics) -> Value {
+pub(crate) fn pair(value: metrics::PairedMetrics) -> Value {
     json!({"candidate":metric(value.candidate),"control":metric(value.control),
         "annual_return_gap":value.annual_return_gap,"volatility_increment":value.volatility_increment,
         "drawdown_increment":value.drawdown_increment})
 }
 
-fn risk(value: metrics::StressRisk) -> Value {
+pub(crate) fn risk(value: metrics::StressRisk) -> Value {
     json!({"annual_return":value.annual_return,"annual_volatility":value.annual_volatility,
         "max_drawdown":value.max_drawdown,"total_return":value.total_return,"sessions":value.sessions})
 }
 
-fn gap(value: metrics::StressGaps) -> Value {
+pub(crate) fn gap(value: metrics::StressGaps) -> Value {
     json!({"annual_return":value.annual_return,"annual_volatility":value.annual_volatility,
         "max_drawdown":value.max_drawdown})
 }
 
-fn window(value: metrics::AdverseWindow<String>) -> Value {
+pub(crate) fn window(value: metrics::AdverseWindow<String>) -> Value {
     match value {
         metrics::AdverseWindow::Available { sessions,start,end,total_return } =>
             json!({"status":"available","sessions":sessions,"start":start,"end":end,"total_return":total_return}),
@@ -85,11 +85,15 @@ pub fn compare_reference(expected: &Value, actual: &Value) -> Vec<Value> {
 
 struct Daily { dates: Vec<String>, returns: Vec<f64> }
 
+pub(crate) fn stress_concentration(book: &Value, dates: &[String], returns: &[f64]) -> Result<Value> {
+    concentration(book, &Daily{dates:dates.to_vec(),returns:returns.to_vec()})
+}
+
 #[derive(Clone, Copy, Default)]
-struct GroupSum { sum: f64, compensation: f64 }
+pub(crate) struct GroupSum { pub(crate) sum: f64, compensation: f64 }
 
 impl GroupSum {
-    fn add(&mut self, value: f64) {
+    pub(crate) fn add(&mut self, value: f64) {
         let y = value - self.compensation;
         let next = self.sum + y;
         self.compensation = next - self.sum - y;
@@ -100,20 +104,20 @@ impl GroupSum {
 /// Independently reconstruct traded-instrument PnL from marks, signed fill
 /// notionals, explicit costs and ex-date dividend claims. Both reconciliation
 /// tolerances are the original Python requirements, not pass/fail relaxations.
-fn concentration(book: &Value, daily: &Daily) -> Result<Value> {
+pub(crate) fn instrument_pnl(book: &Value, dates: &[String], returns: &[f64],
+    mut symbols: BTreeSet<String>, mut observe: impl FnMut(&str, &str, f64, bool) -> Result<()>) -> Result<Vec<String>> {
     let rows = |name: &str| book.get(name).and_then(Value::as_array).ok_or_else(bad);
     let positions = rows("positions")?;
     let fills = rows("fills")?;
     let actions = rows("corporate_actions")?;
     let account = rows("daily_account")?;
-    if account.len() != daily.dates.len() { return Err(bad()); }
-    let day_index: BTreeMap<_,_> = daily.dates.iter().enumerate().map(|(i,d)| (d.as_str(),i)).collect();
-    if day_index.len() != daily.dates.len() { return Err(bad()); }
-    let mut symbols = BTreeSet::new();
+    if account.len() != dates.len() || dates.len() != returns.len() { return Err(bad()); }
+    let day_index: BTreeMap<_,_> = dates.iter().enumerate().map(|(i,d)| (d.as_str(),i)).collect();
+    if day_index.len() != dates.len() { return Err(bad()); }
     for row in positions.iter().chain(fills) { symbols.insert(text(row,"ts_code")?.to_owned()); }
     let symbols: Vec<_> = symbols.into_iter().collect();
     let symbol_index: BTreeMap<_,_> = symbols.iter().enumerate().map(|(i,s)| (s.as_str(),i)).collect();
-    let slots = daily.dates.len().checked_mul(symbols.len()).ok_or_else(bad)?;
+    let slots = dates.len().checked_mul(symbols.len()).ok_or_else(bad)?;
     if slots > 5_000_000 { return Err(bad()); }
     let mut marks = vec![GroupSum::default();slots];
     let mut notional = vec![GroupSum::default();slots];
@@ -137,14 +141,11 @@ fn concentration(book: &Value, daily: &Daily) -> Result<Value> {
             if let Some(i) = offset(row)? { dividends[i].add(num(row,"receivable_delta")?); }
         }
     }
-    let mut annual: BTreeMap<String, Vec<GroupSum>> = BTreeMap::new();
     let mut previous_nav = 100_000.0;
     let mut previous_marks = vec![0.0;symbols.len()];
     for (day, row) in account.iter().enumerate() {
-        if text(row,"trade_date")? != daily.dates[day] { return Err(bad()); }
+        if text(row,"trade_date")? != dates[day] { return Err(bad()); }
         let nav = num(row,"reported_nav")?;
-        let year = daily.dates[day].get(..4).filter(|y| y.bytes().all(|b| b.is_ascii_digit())).ok_or_else(bad)?;
-        let totals = annual.entry(year.to_owned()).or_insert_with(|| vec![GroupSum::default();symbols.len()]);
         let mut pnl = Vec::with_capacity(symbols.len());
         let mut group_total = GroupSum::default();
         for symbol in 0..symbols.len() {
@@ -155,19 +156,32 @@ fn concentration(book: &Value, daily: &Daily) -> Result<Value> {
             previous_marks[symbol] = mark;
             pnl.push(value);
             group_total.add(value);
-            totals[symbol].add(value);
+            observe(&dates[day], &symbols[symbol], value, mark > 0.0)?;
         }
         let expected = nav-previous_nav;
         if (metrics::numpy_sum(&pnl,|x| x)-expected).abs() > 1e-6 { return Err(bad()); }
-        let expected_from_return = nav / (1.0+daily.returns[day]) * daily.returns[day];
+        let expected_from_return = nav / (1.0+returns[day]) * returns[day];
         if !expected_from_return.is_finite() || (group_total.sum-expected_from_return).abs() > 1e-5 {
             return Err(bad());
         }
         previous_nav = nav;
     }
+    Ok(symbols)
+}
+
+fn concentration(book: &Value, daily: &Daily) -> Result<Value> {
+    let mut annual: BTreeMap<String, BTreeMap<String, GroupSum>> = BTreeMap::new();
+    for day in &daily.dates {
+        let year = day.get(..4).filter(|y| y.bytes().all(|b| b.is_ascii_digit())).ok_or_else(bad)?;
+        annual.entry(year.to_owned()).or_default();
+    }
+    let symbols = instrument_pnl(book, &daily.dates, &daily.returns, BTreeSet::new(), |day, symbol, value, _| {
+        annual.get_mut(&day[..4]).ok_or_else(bad)?.entry(symbol.to_owned()).or_default().add(value);
+        Ok(())
+    })?;
     let mut years = Map::new();
     for (year, amounts) in annual {
-        let net: Vec<_> = amounts.iter().map(|v| v.sum).collect();
+        let net: Vec<_> = amounts.values().map(|v| v.sum).collect();
         let absolute: Vec<_> = net.iter().map(|v| v.abs()).collect();
         let mut positive: Vec<_> = net.iter().enumerate().filter(|(_,v)| **v > 0.0).collect();
         positive.sort_by(|a,b| b.1.total_cmp(a.1).then_with(|| a.0.cmp(&b.0)));

@@ -85,3 +85,20 @@ $right = Join-Path $installed 'rust-standard-order-eac6fee77b'
 工程安装 `rust-complete-research-6469635c277e` 的 `82a33b7e54154f699fffa20404b4e86f` 冻结 26 个账户格，终态 `replay_failed`，作业事件记录 `native_replay_process_failed`，子进程记录 `invalid_cash_orders_contract`。回放目录只有首个账户的空目录。按计划和输入摘要重新计算账户身份，定位为连续候选普通户，579 笔请求，合同单边滑点 5 bps。
 
 该股票账户生成 `raw_open_price` 和 `slippage_cny`，本次形成订单路径却向 Parquet 编码器传入 `explicit_slippage=false`，使选取的订单列与行内容冲突。可用于复测的原签包含 578 行非零滑点。2020-01-13 的 511010.SH 成交 2,900 份，原始开盘价 119.699 元，执行价 119.7588495 元，滑点金额约 173.56355 元。修正应覆盖首格和其后的提款强卖格，验收以修正构建的独立签名账为准。[账户与价格列](../../rust/backtest-service/src/stock_cash_account.rs) · [账表编码](../../rust/backtest-service/src/stock_cash_tables.rs)
+
+### 原评价与提款账的工程复测
+
+| 样本及工程安装 | 运行 ID | 签名包 SHA-256 | 验签后与原签对照 |
+| --- | --- | --- | --- |
+| FIRE66 连续户，`rust-complete-research-84789cda614e` | `fc98792222134eb3baa5fb781e443744` | `6ebaf9477c6d8fb7cf367d32b2b358a75f94d44b1df8f9dcc8811b0414c0d288` | 26 格八种资金与执行表共 208 张逐列值相同。原签每格另有冻结目标与形成回执。两种形成表在此构建中尚未落入账户证据。全程 700.69 秒。 |
+| R85 的 2026 年独立户，`rust-complete-research-81d4a153fa3b` | `070df5bb8fda472796b437143f26bda5` | `ed52e9640a39835debab5d27bb1d1abd5c810e7d82232c5b4d32b4b6fd9b3d82` | 87 格的活动、完整趋势归因、9 个候选的配对比较、日期与本金合同均与原签相同。用 Python 原费用对账函数从新账重算配对结果，通过精确相等检查。重新形成使用了当前研究代码，抽核 TS85-09 的账户身份中有四个源码摘要与原冻结版本不同。 |
+| AER235-02-R2 连续户，`rust-complete-research-bd277acd03ce` | `2cf4e83f798e45688fe37384884d95b6` | `021e3a76c01ed5a7642e8795b27c28f8dfab45fe78ad9589c69b5a742ed66a3d` | 15 格投入 Rust 公共订单执行。配对比较、成交活动和完整的 `stress_reference` 与原签 `717e11b344a14dcc858c27b3ff91019d` 逐字段相同。 |
+
+FIRE 本次构建为 `b3b8b6d9bf32df2224a88de0efcf2d30a885e1c921e4de257072012190a7ebf5`。上表趋势和 AER 共用构建 `a55d0827ea2cf693a797446e94de3edac284a6a4a40c9fe1e7996fe3e5448b49`。上述运行均由工程环境签发。
+
+### 主动红利与 FIRE 形成证据复签
+
+两次工程运行共用构建 `b4787aee96c7b014a69553223e44bdae216216e8503fd28cbf528b70d668726f`。
+
+- 红利 DSD01 在 `rust-complete-research-399eb3c4e8d1` 签发运行 `d2f6b597e4704fa1becc4edc08adea99`，签名包 `5c8d533879e355e052e4a16ce2bc16e4fea05fdb3237ed97edf2e29353438f2d`，用时 125.62 秒。候选、被动基准、去机制对照各四种情景。按各账户签名引用读回八种原始账表、共享形成表和冻结输入日历，原服务的 `dividend_search.evaluate` 在 12 格均通过目标、订单及资金审核。原复盘的 `dividend_search_review.recalculate` 在同 12 格重算净收益、风险、现金、分红及 FIFO 补税，全部通过。[原评价](../../src/quant_research_backtest_service/dividend_search.py) · [原复盘](../../src/quant_research_signal_runtime/dividend_search_review.py)
+- FIRE66 在 `rust-complete-research-07c6149357b9` 签发运行 `9b804a3e27f54154bb402066aff25e25`，签名包 `7f53bed979b848d491d526ad212324c522307e1503cfd6e415747fcc0304ebd4`，用时 727.81 秒。26 个账户均通过客户端和 Rust 验签。与原签逐格核对后，208 张资金及执行表逐列值相同，26 张冻结目标与 26 张形成回执均与原件字节相同。新包在 `research/` 下另附了共享的形成证据。

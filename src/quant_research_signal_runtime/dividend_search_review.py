@@ -190,14 +190,34 @@ def recalculate(tables, initial, signed, calendar):
     return actual
 
 
+def registered_study_plan(bundle, trial, definition_sha):
+    original = 'plans/' + plan_filename(trial, definition_sha)
+    if original in bundle.namelist():
+        plan = parse_json(bundle.read(original))
+        require(plan['runner'] == 'dividend_search' and plan['trial_id'] == trial and
+                plan['definition_sha256'] == definition_sha, 'dividend_review_plan_differs')
+        return plan, plan['execution']
+    matches = []
+    for name in bundle.namelist():
+        if not name.startswith('plans/') or not name.endswith('.json'):
+            continue
+        plan = parse_json(bundle.read(name))
+        execution = plan.get('execution', {})
+        source = execution.get('source_execution', {})
+        if (plan.get('trial_id') == trial and plan.get('runner') == 'historical' and
+                execution.get('schema') == 'qr-cash-orders-v1' and execution.get('formation_contract') == 'dividend_search'
+                and execution.get('admission_ref') and source.get('definition_ref', {}).get('sha256') == definition_sha):
+            require(name == 'plans/' + plan_filename(trial, plan['definition_sha256']), 'dividend_review_plan_name_differs')
+            matches.append((plan,source))
+    require(len(matches) == 1, 'dividend_review_order_study_plan_missing_or_ambiguous')
+    return matches[0]
+
+
 def signed_evidence(store, envelope, release_sha, trial, definition_sha, run):
     with ZipFile(store.resolve(release_sha)) as bundle:
         release = parse_json(bundle.read("release-manifest.json"))
-        plan = parse_json(bundle.read("plans/" + plan_filename(trial, definition_sha)))
-    require(plan["runner"] == "dividend_search" and plan["lane"] == "a_share_dividend_income"
-            and plan["trial_id"] == trial and plan["definition_sha256"] == definition_sha,
-            "dividend_review_plan_differs")
-    execution = plan["execution"]
+        plan, execution = registered_study_plan(bundle, trial, definition_sha)
+    require(plan["lane"] == "a_share_dividend_income", "dividend_review_plan_differs")
     raw = {}
     for name in ("definition_ref", "freeze_ref"):
         ref = execution[name]
@@ -215,9 +235,10 @@ def signed_evidence(store, envelope, release_sha, trial, definition_sha, run):
             and release["environment"] == "engineering", "dividend_review_scope_differs")
     manifest = verify_attestation(
         envelope, {release["key_id"]: release["public_key_hex"]}, environment="engineering",
-        trial_id=trial, definition_sha256=definition_sha, task_id=plan["task_id"], lane=plan["lane"],
+        trial_id=trial, definition_sha256=plan["definition_sha256"], task_id=plan["task_id"], lane=plan["lane"],
         plan_revision=plan["plan_revision"], expected_accounts=accounts, build_sha256=release["build_sha256"],
-        audit_version="dividend_search_account_v1", run_id=run, plan_sha256=canonical_hash(plan),
+        audit_version=("cash_orders_v1" if plan["runner"] == "historical" else "dividend_search_account_v1"),
+        run_id=run, plan_sha256=canonical_hash(plan),
         resolve_many=store.resolve_many, resolve_expected=lambda sizes: store.resolve_many(sizes, expected_sizes=sizes))
     return manifest, definition, raw["freeze_ref"], execution
 
@@ -228,6 +249,9 @@ def _account_key(row):
 
 def _signed_account_digests(entry):
     prefix = "/".join(_account_key(entry)) + "/"
+    order_prefix = entry.get("computation_id","") + "/"
+    if any(ref["path"] == order_prefix+"order_audit.json" for ref in entry["evidence"]):
+        prefix = order_prefix
     return {ref["path"][len(prefix):]: ref["sha256"]
             for ref in entry["evidence"] if ref["path"].startswith(prefix)}
 

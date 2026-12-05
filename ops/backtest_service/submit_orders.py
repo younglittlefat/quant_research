@@ -22,6 +22,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--spec', required=True, type=Path)
     parser.add_argument('--idempotency-key', default=None)
+    parser.add_argument('--prepare-only', action='store_true', help='Register the immutable order plan before queuing an account')
     args = parser.parse_args()
     endpoint = os.environ.get('QR_BACKTEST_URL', 'http://127.0.0.1:8765')
     parsed = urlsplit(endpoint)
@@ -108,6 +109,9 @@ def main():
     if not use_admitted_inputs:
         plan_request['inputs'] = inputs
     plan = post('/order-plans', plan_request, timeout=600 if admission else 90)
+    if args.prepare_only:
+        print(json.dumps(plan, ensure_ascii=False))
+        return
     default_key = 'orders-' + sha256(canonical_bytes([plan['trial_id'], plan['definition_sha256'], spec['task_id']])).hexdigest()
     result = post('/runs', {'trial_id': plan['trial_id'], 'definition_sha256': plan['definition_sha256'],
                             'idempotency_key': args.idempotency_key or default_key})

@@ -200,9 +200,19 @@ pub(crate) fn summarize(
         .extend(fields.as_object().ok_or_else(invalid)?.clone());
     let cohort = wire::text(account, "cohort");
     let scenario = wire::text(account, "scenario");
-    if cohort == "continuous" {
+    stress.observe(role, scenario, input, &orders, &positions, &session_pnl,
+        cohort == "continuous", cohort == "cash_start_2026")?;
+    Ok(output)
+}
+
+impl Stress {
+    pub(crate) fn observe(&mut self, role: &str, scenario: &str, input: &stock_cash_account::Input,
+        orders: &[Row], positions: &[Row], session_pnl: &[SessionPnl], main: bool, sample: bool) -> Result<()> {
+    let sessions: Vec<_> = session_pnl.iter().map(|row| row.trade_date).collect();
+    let returns: Vec<_> = session_pnl.iter().map(|row| row.daily_return).collect();
+    if main {
         let measured = metrics::stress_risk(&sessions, &returns).map_err(|_| invalid())?;
-        stress.scenarios.insert(
+        self.scenarios.insert(
             (role.to_owned(), scenario.to_owned()),
             (sessions.clone(), measured),
         );
@@ -217,7 +227,7 @@ pub(crate) fn summarize(
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let contribution = match stress_concentration::concentration(&session_pnl, &pnl) {
+            let contribution = match stress_concentration::concentration(session_pnl, &pnl) {
                 Ok(value) => json!(value),
                 Err(error) => unavailable(format!("instrument attribution: {error:?}")),
             };
@@ -231,17 +241,18 @@ pub(crate) fn summarize(
                         "end":end.to_string(),"total_return":total_return}),
                 AdverseWindow::Unavailable { reason } => unavailable(reason),
             };
-            stress.normal.insert(role.to_owned(), (contribution, worst));
+            self.normal.insert(role.to_owned(), (contribution, worst));
         }
     }
-    if cohort == "cash_start_2026" && scenario == "normal" {
+    if sample && scenario == "normal" {
         let measured = metrics::stress_risk(&sessions, &returns).map_err(|_| invalid())?;
-        stress.execution.insert(
+        self.execution.insert(
             role.to_owned(),
-            execution_samples(input, &orders, &sessions, measured)?,
+            execution_samples(input, orders, &sessions, measured)?,
         );
     }
-    Ok(output)
+    Ok(())
+    }
 }
 
 pub(crate) fn comparisons(rows: &[Value]) -> Result<Vec<Value>> {
@@ -282,8 +293,13 @@ pub(crate) struct Stress {
 
 impl Stress {
     pub(crate) fn finish(self, count: usize) -> Result<Value> {
+        let cohorts = ROLES.into_iter().map(|role| (role.to_owned(), ("continuous".to_owned(),"cash_start_2026".to_owned()))).collect();
+        self.finish_cohorts(count, &cohorts)
+    }
+
+    pub(crate) fn finish_cohorts(self, count: usize, cohorts: &BTreeMap<String,(String,String)>) -> Result<Value> {
         let mut roles = Map::new();
-        for role in ROLES {
+        for (role,(main,sample)) in cohorts {
             let (calendar, normal) = self
                 .scenarios
                 .get(&(role.to_owned(), "normal".to_owned()))
@@ -304,10 +320,10 @@ impl Stress {
                     )
                 })
                 .collect();
-            roles.insert(role.to_owned(),json!({"cohort":"continuous","normal":risk(*normal),
+            roles.insert(role.to_owned(),json!({"cohort":main,"normal":risk(*normal),
                 "verified_scenarios":scenarios,"worst_realized_20_sessions":window,"concentration":attribution,
                 "sector_concentration":unavailable("no frozen industry mapping for this account"),
-                "execution_cohort":"cash_start_2026","execution":self.execution.get(role).ok_or_else(invalid)?}));
+                "execution_cohort":sample,"execution":self.execution.get(role).ok_or_else(invalid)?}));
         }
         Ok(
             json!({"schema":"qr-advisory-stress-v1","purpose":"research_reference_only","approved_accounts":count,
@@ -422,7 +438,7 @@ fn omission_result(
     let omit = |day: &str, code: &str, buy| case.excludes(day, code, buy);
     let book = stock_cash_account::replay_with_omission(input, &omit).map_err(|_| invalid())?;
     let book = serde_json::to_value(book).map_err(|_| invalid())?;
-    let tables = stock_cash_tables::encode_book_rows(&book, false).map_err(|_| invalid())?;
+    let tables = stock_cash_tables::encode_book_rows(&book, input.slippage_bps.is_some()).map_err(|_| invalid())?;
     stock_cash_ledger_audit::audit_with_omission(input, tables, &omit)?;
     let daily = book["daily_equity"].as_array().ok_or_else(invalid)?;
     let expected: Vec<_> = sessions.iter().map(ToString::to_string).collect();
