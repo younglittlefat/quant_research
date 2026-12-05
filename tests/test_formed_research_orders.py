@@ -33,6 +33,16 @@ def test_fire_study_requires_withdrawal_accounts_and_the_normal_reverse_control(
         study_matrix({**study, 'accounts': missing_scenario}, missing_scenario)
 
 
+def test_trend_cannot_relabel_a_funded_control_as_the_deployed_comparator():
+    matrix = [dict(role=role, cohort='continuous', scenario=scenario)
+              for role in ('candidate', 'family_mix', 'cash') for scenario in ('normal', 'cost', 'delay')]
+    study = dict(task_id='fixture', lane='trend_following', formation_contract='trend_round',
+                 accounts=matrix, candidate_roles=['candidate'], base_roles=['family_mix'], control_roles=['cash'])
+    study_matrix(study, matrix)
+    with pytest.raises(ServiceError, match='trend_formed_study_deployed_role_differs'):
+        study_matrix({**study, 'base_roles': ['cash'], 'control_roles': ['family_mix']}, matrix)
+
+
 def test_stock_formation_preserves_prefix_and_rejects_a_late_publication_or_changed_weight():
     row = dict(formation_date='2020-01-02', ts_code='A', target_weight=0.5)
     account = dict(sessions=['2020-01-02'], targets=[row])
@@ -42,5 +52,7 @@ def test_stock_formation_preserves_prefix_and_rejects_a_late_publication_or_chan
     check_stock_targets(account, pd.concat([known, future]), 'candidate', dividend=False)
     with pytest.raises(ServiceError, match='stock_signal_published_after_formation'):
         check_stock_targets(account, known.assign(available_at='2020-01-03'), 'candidate', dividend=False)
+    with pytest.raises(ServiceError, match='stock_signal_published_after_formation'):
+        check_stock_targets(account, known.assign(available_at=pd.NaT), 'candidate', dividend=False)
     with pytest.raises(AssertionError):
         check_stock_targets(account, known.assign(target_weight=0.1), 'candidate', dividend=False)

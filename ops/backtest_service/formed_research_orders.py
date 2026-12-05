@@ -45,7 +45,9 @@ def study_matrix(study, matrix):
     roles = set.union(*role_sets)
     require(sum(map(len, role_sets)) == len(roles) and roles == {r['role'] for r in rows},
             'formed_study_role_inventory_differs')
-    if contract == 'aer_reconstruction':
+    if contract == 'trend_round':
+        require(bases == {'family_mix'}, 'trend_formed_study_deployed_role_differs')
+    elif contract == 'aer_reconstruction':
         require(candidates == {'candidate'} and bases == {'deployed'}, 'aer_formed_study_role_contract_differs')
     elif contract == 'dividend_search':
         require(bases == {'base'} and controls == {'control_' + role for role in candidates},
@@ -117,7 +119,8 @@ def check_stock_targets(account, table, role, *, dividend):
     table['formation_date'] = pd.to_datetime(table.formation_date)
     table = table.loc[table.formation_date.isin(pd.DatetimeIndex(account['sessions']))]
     if 'available_at' in table:
-        require(not (pd.to_datetime(table.available_at) > table.formation_date).any(),
+        available = pd.to_datetime(table.available_at)
+        require(available.notna().all() and available.le(table.formation_date).all(),
                 'stock_signal_published_after_formation')
     actual = pd.DataFrame.from_records(account['targets'], columns=columns)
     actual['formation_date'] = pd.to_datetime(actual.formation_date)
