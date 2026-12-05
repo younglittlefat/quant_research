@@ -4,6 +4,8 @@
 
 60 项均有工程环境签名参考，涉及 59 个不同服务作业：DSS01 与 DSS04 是同一作业的两个候选角色。其中六项 EMN 依原准入计划在原工程服务补签；这些参考尚未完成 Rust 对照。
 
+新接口的独立验收已从原签提取 R85 八周期的候选与对手、FIRE 强制卖出及提款、AER 零成交买卖和红利 FIFO 延迟扣税。参考运行、具体事件及客户端逐账对照命令见[四条研究线的逐账验收样本](four-lane-acceptance.md)。
+
 参考材料包括[候补复测和逐格限制](../salvage-reserves-20261129/README.md)、[历史原费率对账](../live-execution-cost-20261204/original-cost-control.md)、[AER 原费率对账](../live-execution-cost-20261204/original-baseline-aer.md)、[FSTA 原费率对账](../live-execution-cost-20261204/original-baseline-fsta.md)和[分红核心与卫星验收](../dividend-core-satellite-20261201/README.md)。
 
 ## 趋势与红利螺旋候选的通用订单迁移清单
