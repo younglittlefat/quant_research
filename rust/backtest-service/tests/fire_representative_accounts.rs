@@ -574,6 +574,80 @@ mod fire66_order_input {
         });
         println!("{}", save(&out, "evidence.json", &serde_json::to_vec_pretty(&descriptor).unwrap()));
     }
+
+    #[test]
+    #[ignore = "prepares selected frozen FIRE order inputs only; no funded account"]
+    fn freezes_selected_standard_order_inputs() {
+        let (spec_sha, spec) = specification();
+        let requested = std::env::var("QR_FIRE_STANDARD_ITEMS").unwrap();
+        let selected: BTreeSet<_> = requested.split(',').collect();
+        assert!(!selected.is_empty() && selected.len() == requested.split(',').count());
+        let cases: Vec<_> = spec["cases"].as_array().unwrap().iter()
+            .filter(|case| selected.contains(case["item"].as_str().unwrap())).collect();
+        assert_eq!(cases.len(), selected.len());
+        let shared = &spec["shared"];
+        let refs = References {
+            manifest: &check(&shared["market_manifest"]),
+            market: &check(&shared["market"]),
+            quotes: &check(&shared["quotes"]),
+            lookup: &shared["by_sha"],
+        };
+        let root = path_env("QR_FIRE_STANDARD_OUTPUT").canonicalize().unwrap();
+        let cleanup = Path::new(r"D:\cleanup").canonicalize().unwrap();
+        assert!(root.starts_with(&cleanup) && root != cleanup && root.read_dir().unwrap().count() == 0);
+        for case in cases {
+            let item = case["item"].as_str().unwrap();
+            assert!(item.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'));
+            let frozen = check(&case["old_evidence"]["frozen_targets.parquet"]);
+            let raw_orders = check(&case["old_evidence"]["orders.parquet"]);
+            let plan = data(&case["service_plan"]);
+            let original = data(&case["old_evidence"]["manifest.json"]);
+            for file in ["frozen_targets.parquet", "orders.parquet"] {
+                assert_eq!(case["old_evidence"][file]["sha256"],original["tables"][file.trim_end_matches(".parquet")]["sha256"]);
+            }
+            assert_eq!(case["account"],json!({"cohort":"continuous","role":"candidate","scenario":"normal"}));
+            let original_market = stock_cash_market::load_fire_native197_market(
+                &plan,refs.manifest,refs.market,refs.quotes,|r| refs.read(r)
+            ).unwrap();
+            assert_eq!(original_market.item(),item);
+            let account = original_market.historical_audit_input("candidate","normal",&frozen).unwrap();
+            assert_eq!(account.targets.len(),case["expected_target_rows"].as_u64().unwrap() as usize);
+            let (orders,provenance) = intent(&account,&raw_orders);
+            let projected = market(&account,&provenance);
+            let rules = json!({"schema":"qr-legacy-formation-v1","source_sha256":digest(&frozen),
+                "formation_delay":account.delay,"targets":account.targets.iter().map(|t|
+                    json!({"formation_date":t.formation_date,"ts_code":t.ts_code,"target_weight":t.target_weight})
+                ).collect::<Vec<_>>()});
+            let explicit: Input = serde_json::from_value(projected.clone()).unwrap();
+            let parsed: Vec<StrategyOrder> = serde_json::from_value(json!(orders)).unwrap();
+            let parsed_rules = serde_json::from_value(rules.clone()).unwrap();
+            stock_cash_account::validate_orders_with_formation(&explicit,&parsed,&parsed_rules).unwrap();
+            let projection = verify_projection(case,&explicit,&raw_orders);
+            let out = root.join(item);
+            fs::create_dir(&out).unwrap();
+            let mut files = BTreeMap::new();
+            files.insert("market.json",save(&out,"market.json",&serde_json::to_vec(&projected).unwrap()));
+            files.insert("orders.json",save(&out,"orders.json",&serde_json::to_vec(&orders).unwrap()));
+            files.insert("legacy-formation.json",save(&out,"legacy-formation.json",&serde_json::to_vec(&rules).unwrap()));
+            files.insert("intent_provenance.json",save(&out,"intent_provenance.json",&serde_json::to_vec(&provenance).unwrap()));
+            files.insert("original_orders.parquet",save(&out,"original_orders.parquet",&raw_orders));
+            files.insert("frozen_targets.parquet",save(&out,"frozen_targets.parquet",&frozen));
+            let descriptor = json!({"schema":"qr-fire-formed-orders-fixture-v1","status":"prepared","item":item,
+                "original_run_id":case["original_run_id"],"original_artifact":case["original_artifact"],
+                "source_spec":{"path":path_env("QR_FIRE_REPRESENTATIVE_SPEC"),"sha256":spec_sha,
+                    "bytes":fs::metadata(path_env("QR_FIRE_REPRESENTATIVE_SPEC")).unwrap().len()},
+                "original_account":case["account"],"original_tables":case["old_evidence"],
+                "attestation":case["attestation"],"signed_plan":case["service_plan"],
+                "market_sources":{"manifest":shared["market_manifest"],"market":shared["market"],"quotes":shared["quotes"]},
+                "original_terms":{"formation_delay":account.delay,"slot_limit":account.slot_limit,
+                    "initial_cash":account.initial_cash,"cost_multiple":account.cost_multiple,"slippage_bps":account.slippage_bps,
+                    "withdrawal":account.withdrawal},
+                "files":files,"source_rows":provenance.len(),"orders":orders.len(),
+                "frozen_formation_rows":account.targets.len(),"symbols":explicit.codes.len(),"projection_check":projection,
+                "scope":"requested quantities at the original execution session; no account run"});
+            println!("{item}: {}",save(&out,"evidence.json",&serde_json::to_vec_pretty(&descriptor).unwrap()));
+        }
+    }
 }
 
 #[test]
